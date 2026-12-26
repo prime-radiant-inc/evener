@@ -118,107 +118,112 @@ func TestServePluginSelectionValidationPrecedesMarketplaceSeeding(t *testing.T) 
 	}
 }
 
-func TestServePassesResolvedPluginDirsToSessionConfig(t *testing.T) {
-	installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
-	selectedDir := t.TempDir()
-	deps := defaultServeDeps()
-	deps.ensureConfigDirs = func() error { return nil }
-	deps.seedMarketplaces = func(context.Context) error { return nil }
-	deps.resolvePlugins = func(context.Context, []string, *[]string) (plugins.LaunchPluginResolution, error) {
-		return plugins.LaunchPluginResolution{SelectedDirs: []string{selectedDir}}, nil
-	}
-	var got []string
-	deps.provisionSandbox = func(_ *execenv.LocalExecutionEnvironment, cfg *agent.SessionConfig, _ string) error {
-		got = append([]string(nil), cfg.PluginDirs...)
-		return errors.New("stop after config")
-	}
-	err := runServeWithDeps([]string{
-		"--model", "openai/gpt-test", "--dir", t.TempDir(), "--state-dir", t.TempDir(),
-		"--enabled-plugins=alpha", "--plugin-dir", selectedDir,
-	}, deps)
-	if err == nil || !strings.Contains(err.Error(), "stop after config") {
-		t.Fatalf("serve error = %v", err)
-	}
-	if !reflect.DeepEqual(got, []string{selectedDir}) {
-		t.Fatalf("session plugin dirs = %v, want %v", got, []string{selectedDir})
-	}
-}
-
-func TestServePluginRootFlagUsesHubValidatedRegistryAfterDisablement(t *testing.T) {
-	hubRoot := filepath.Join(t.TempDir(), "hub-root")
-	hubInstalledDir := filepath.Join(hubRoot, "installed-alpha")
-	writeTask3Plugin(t, hubInstalledDir, "alpha")
-	if err := plugins.SaveRegistry(filepath.Join(hubRoot, "installed_plugins.json"), plugins.Registry{
-		Plugins: map[string][]plugins.InstallEntry{
-			"alpha@acme": {{
-				InstallPath: hubInstalledDir,
-				Version:     "1.0.0",
-				Enabled:     true,
-				Source:      plugins.Source{Kind: plugins.SourceDirectory, Path: hubInstalledDir},
-			}},
+// TestServePluginFlagsReachTheSessionConfig covers both plugin resolution
+// paths into the new session config: explicit --plugin-dir selections reach
+// the session from the resolver, and --plugin-root selects the hub-validated
+// registry copy even when disabled and a same-name ambient copy exists.
+func TestServePluginFlagsReachTheSessionConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		installProvider bool
+		configure       func(t *testing.T, deps *serveDeps) (args []string, want []string)
+	}{
+		{
+			name:            "resolved plugin directories reach the session config",
+			installProvider: true,
+			configure: func(t *testing.T, deps *serveDeps) ([]string, []string) {
+				selectedDir := t.TempDir()
+				deps.resolvePlugins = func(context.Context, []string, *[]string) (plugins.LaunchPluginResolution, error) {
+					return plugins.LaunchPluginResolution{SelectedDirs: []string{selectedDir}}, nil
+				}
+				return []string{
+					"--model", "openai/gpt-test", "--dir", t.TempDir(), "--state-dir", t.TempDir(),
+					"--enabled-plugins=alpha", "--plugin-dir", selectedDir,
+				}, []string{selectedDir}
+			},
 		},
-	}); err != nil {
-		t.Fatalf("SaveRegistry(enabled): %v", err)
-	}
-	selected := []string{"alpha"}
-	if _, err := plugins.NewManager(hubRoot).ResolveForLaunch(context.Background(), nil, &selected); err != nil {
-		t.Fatalf("hub validation ResolveForLaunch: %v", err)
-	}
-	if err := plugins.SaveRegistry(filepath.Join(hubRoot, "installed_plugins.json"), plugins.Registry{
-		Plugins: map[string][]plugins.InstallEntry{
-			"alpha@acme": {{
-				InstallPath: hubInstalledDir,
-				Version:     "1.0.0",
-				Enabled:     false,
-				Source:      plugins.Source{Kind: plugins.SourceDirectory, Path: hubInstalledDir},
-			}},
+		{
+			name: "plugin root uses the hub-validated registry after disablement",
+			configure: func(t *testing.T, deps *serveDeps) ([]string, []string) {
+				hubRoot := filepath.Join(t.TempDir(), "hub-root")
+				hubInstalledDir := filepath.Join(hubRoot, "installed-alpha")
+				writeTask3Plugin(t, hubInstalledDir, "alpha")
+				if err := plugins.SaveRegistry(filepath.Join(hubRoot, "installed_plugins.json"), plugins.Registry{
+					Plugins: map[string][]plugins.InstallEntry{
+						"alpha@acme": {{
+							InstallPath: hubInstalledDir,
+							Version:     "1.0.0",
+							Enabled:     true,
+							Source:      plugins.Source{Kind: plugins.SourceDirectory, Path: hubInstalledDir},
+						}},
+					},
+				}); err != nil {
+					t.Fatalf("SaveRegistry(enabled): %v", err)
+				}
+				selected := []string{"alpha"}
+				if _, err := plugins.NewManager(hubRoot).ResolveForLaunch(context.Background(), nil, &selected); err != nil {
+					t.Fatalf("hub validation ResolveForLaunch: %v", err)
+				}
+				if err := plugins.SaveRegistry(filepath.Join(hubRoot, "installed_plugins.json"), plugins.Registry{
+					Plugins: map[string][]plugins.InstallEntry{
+						"alpha@acme": {{
+							InstallPath: hubInstalledDir,
+							Version:     "1.0.0",
+							Enabled:     false,
+							Source:      plugins.Source{Kind: plugins.SourceDirectory, Path: hubInstalledDir},
+						}},
+					},
+				}); err != nil {
+					t.Fatalf("SaveRegistry(disabled): %v", err)
+				}
+				xdgConfigHome := filepath.Join(t.TempDir(), "ambient-config")
+				ambientRoot := filepath.Join(xdgConfigHome, "evener", "plugins")
+				ambientInstalledDir := filepath.Join(ambientRoot, "installed-alpha")
+				writeTask3Plugin(t, ambientInstalledDir, "alpha")
+				if err := plugins.SaveRegistry(filepath.Join(ambientRoot, "installed_plugins.json"), plugins.Registry{
+					Plugins: map[string][]plugins.InstallEntry{
+						"alpha@acme": {{
+							InstallPath: ambientInstalledDir,
+							Version:     "9.9.9",
+							Enabled:     true,
+							Source:      plugins.Source{Kind: plugins.SourceDirectory, Path: ambientInstalledDir},
+						}},
+					},
+				}); err != nil {
+					t.Fatalf("SaveRegistry(ambient): %v", err)
+				}
+				t.Setenv("XDG_CONFIG_HOME", xdgConfigHome)
+				return []string{
+					"--model", "openai/gpt-test",
+					"--dir", t.TempDir(),
+					"--state-dir", t.TempDir(),
+					"--plugin-root", hubRoot,
+					"--enabled-plugins=alpha",
+				}, []string{filepath.Join(hubRoot, "installed-alpha")}
+			},
 		},
-	}); err != nil {
-		t.Fatalf("SaveRegistry(disabled): %v", err)
-	}
-
-	xdgConfigHome := filepath.Join(t.TempDir(), "ambient-config")
-	ambientRoot := filepath.Join(xdgConfigHome, "evener", "plugins")
-	ambientInstalledDir := filepath.Join(ambientRoot, "installed-alpha")
-	writeTask3Plugin(t, ambientInstalledDir, "alpha")
-	if err := plugins.SaveRegistry(filepath.Join(ambientRoot, "installed_plugins.json"), plugins.Registry{
-		Plugins: map[string][]plugins.InstallEntry{
-			"alpha@acme": {{
-				InstallPath: ambientInstalledDir,
-				Version:     "9.9.9",
-				Enabled:     true,
-				Source:      plugins.Source{Kind: plugins.SourceDirectory, Path: ambientInstalledDir},
-			}},
-		},
-	}); err != nil {
-		t.Fatalf("SaveRegistry(ambient): %v", err)
-	}
-	t.Setenv("XDG_CONFIG_HOME", xdgConfigHome)
-
-	deps := defaultServeDeps()
-	deps.ensureConfigDirs = func() error { return nil }
-	deps.seedMarketplaces = func(context.Context) error { return nil }
-	var got []string
-	deps.provisionSandbox = func(_ *execenv.LocalExecutionEnvironment, cfg *agent.SessionConfig, _ string) error {
-		got = append([]string(nil), cfg.PluginDirs...)
-		return errors.New("stop after config")
-	}
-
-	err := runServeWithDeps([]string{
-		"--model", "openai/gpt-test",
-		"--dir", t.TempDir(),
-		"--state-dir", t.TempDir(),
-		"--plugin-root", hubRoot,
-		"--enabled-plugins=alpha",
-	}, deps)
-	if err == nil || !strings.Contains(err.Error(), "stop after config") {
-		t.Fatalf("serve error = %v", err)
-	}
-	// Off by default is not unavailable: the explicit selection loads the
-	// plugin from the hub-validated root, and the ambient registry's same-name
-	// copy stays out.
-	if !reflect.DeepEqual(got, []string{hubInstalledDir}) {
-		t.Fatalf("session plugin dirs = %v, want the hub-root copy %v", got, []string{hubInstalledDir})
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.installProvider {
+				installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
+			}
+			deps := defaultServeDeps()
+			deps.ensureConfigDirs = func() error { return nil }
+			deps.seedMarketplaces = func(context.Context) error { return nil }
+			var got []string
+			deps.provisionSandbox = func(_ *execenv.LocalExecutionEnvironment, cfg *agent.SessionConfig, _ string) error {
+				got = append([]string(nil), cfg.PluginDirs...)
+				return errors.New("stop after config")
+			}
+			args, want := tc.configure(t, &deps)
+			err := runServeWithDeps(args, deps)
+			if err == nil || !strings.Contains(err.Error(), "stop after config") {
+				t.Fatalf("serve error = %v", err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("session plugin dirs = %v, want %v", got, want)
+			}
+		})
 	}
 }
 
@@ -1612,113 +1617,110 @@ func TestServeDisposesTheSandboxScratchOnFailedStartup(t *testing.T) {
 	}
 }
 
-// A hub hands every session it spawns the hub's own concrete AGENTS.md path,
-// the way it hands over the plugin root, so a per-launch XDG_CONFIG_HOME
-// override cannot make Settings and the session read different files.
-func TestServeAgentsDocFlagReachesTheSessionConfig(t *testing.T) {
-	installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
-	deps := defaultServeDeps()
-	deps.ensureConfigDirs = func() error { return nil }
-	deps.seedMarketplaces = func(context.Context) error { return nil }
-	wantPath := filepath.Join(t.TempDir(), "AGENTS.md")
-	got := ""
-	deps.newSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
-		got = cfg.AgentsDocPath
-		return nil, errNoSessionToday
+// TestServeFreshSessionConfigFlagsReachTheSessionConfig covers the flag
+// boundaries for fresh-session configuration: --agents-doc supplies the
+// AgentsDocPath, --max-subagent-depth maps the parser's -1, 0 and positive
+// values onto the depth and disable choice, and --compact-at-percent accepts a
+// value in range while refusing values outside it before a session is built.
+func TestServeFreshSessionConfigFlagsReachTheSessionConfig(t *testing.T) {
+	type flagCase struct {
+		name  string
+		args  []string
+		check func(t *testing.T, err error, got agent.SessionConfig, built bool)
 	}
-
-	err := runServeWithDeps([]string{
-		"--model", "openai/gpt-test", "--dir", t.TempDir(), "--state-dir", t.TempDir(),
-		"--agents-doc", wantPath,
-	}, deps)
-	if !errors.Is(err, errNoSessionToday) {
-		t.Fatalf("serve error = %v, want the session-creation failure", err)
-	}
-	if got != wantPath {
-		t.Fatalf("SessionConfig.AgentsDocPath = %q, want %q", got, wantPath)
-	}
-}
-
-// TestServeMaxSubagentDepthFlagReachesTheSessionConfig pins the serve flag
-// boundary: the parser's -1 leaves the default in place, an explicit 0 becomes
-// the config's disable choice, and a positive value becomes the depth.
-func TestServeMaxSubagentDepthFlagReachesTheSessionConfig(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		args         []string
-		wantDepth    int
-		wantDisabled bool
+		name  string
+		cases func(*testing.T) []flagCase
 	}{
-		{"unset leaves the default", nil, 0, false},
-		{"zero disables", []string{"--max-subagent-depth", "0"}, 0, true},
-		{"positive sets the depth", []string{"--max-subagent-depth", "3"}, 3, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
-			deps := defaultServeDeps()
-			deps.ensureConfigDirs = func() error { return nil }
-			deps.seedMarketplaces = func(context.Context) error { return nil }
-			var got agent.SessionConfig
-			deps.newSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
-				got = cfg
-				return nil, errNoSessionToday
-			}
-
-			args := []string{"--model", "openai/gpt-test", "--dir", t.TempDir(), "--state-dir", t.TempDir()}
-			args = append(args, tc.args...)
-			if err := runServeWithDeps(args, deps); !errors.Is(err, errNoSessionToday) {
-				t.Fatalf("serve error = %v, want the session-creation failure", err)
-			}
-			if got.MaxSubagentDepth != tc.wantDepth || got.DisableSubagents != tc.wantDisabled {
-				t.Fatalf("SessionConfig = depth %d disabled %v, want depth %d disabled %v", got.MaxSubagentDepth, got.DisableSubagents, tc.wantDepth, tc.wantDisabled)
-			}
-		})
-	}
-}
-
-// TestServeCompactAtPercentFlagReachesTheSessionConfig pins the flag boundary:
-// an unset flag leaves the session default, a value in range becomes the
-// config's trigger, and a value out of range stops the launch before a
-// session is built.
-func TestServeCompactAtPercentFlagReachesTheSessionConfig(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		args    []string
-		want    int
-		refused bool
-	}{
-		{"unset leaves the default", nil, 0, false},
-		{"in range", []string{"--compact-at-percent", "75"}, 75, false},
-		{"below the floor", []string{"--compact-at-percent", "5"}, 0, true},
-		{"above the window", []string{"--compact-at-percent", "101"}, 0, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
-			deps := defaultServeDeps()
-			deps.ensureConfigDirs = func() error { return nil }
-			deps.seedMarketplaces = func(context.Context) error { return nil }
-			built := false
-			var got agent.SessionConfig
-			deps.newSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
-				built = true
-				got = cfg
-				return nil, errNoSessionToday
-			}
-
-			args := []string{"--model", "openai/gpt-test", "--dir", t.TempDir(), "--state-dir", t.TempDir()}
-			args = append(args, tc.args...)
-			err := runServeWithDeps(args, deps)
-			if tc.refused {
-				if err == nil || errors.Is(err, errNoSessionToday) || built {
-					t.Fatalf("serve error = %v (session built: %v), want a refusal before any session", err, built)
+		{
+			name: "agents doc flag reaches the session config",
+			cases: func(t *testing.T) []flagCase {
+				wantPath := filepath.Join(t.TempDir(), "AGENTS.md")
+				return []flagCase{{
+					args: []string{"--agents-doc", wantPath},
+					check: func(t *testing.T, err error, got agent.SessionConfig, _ bool) {
+						if !errors.Is(err, errNoSessionToday) {
+							t.Fatalf("serve error = %v, want the session-creation failure", err)
+						}
+						if got.AgentsDocPath != wantPath {
+							t.Fatalf("SessionConfig.AgentsDocPath = %q, want %q", got.AgentsDocPath, wantPath)
+						}
+					},
+				}}
+			},
+		},
+		{
+			name: "max subagent depth flag reaches the session config",
+			cases: func(*testing.T) []flagCase {
+				check := func(wantDepth int, wantDisabled bool) func(*testing.T, error, agent.SessionConfig, bool) {
+					return func(t *testing.T, err error, got agent.SessionConfig, _ bool) {
+						if !errors.Is(err, errNoSessionToday) {
+							t.Fatalf("serve error = %v, want the session-creation failure", err)
+						}
+						if got.MaxSubagentDepth != wantDepth || got.DisableSubagents != wantDisabled {
+							t.Fatalf("SessionConfig = depth %d disabled %v, want depth %d disabled %v", got.MaxSubagentDepth, got.DisableSubagents, wantDepth, wantDisabled)
+						}
+					}
 				}
-				return
-			}
-			if !errors.Is(err, errNoSessionToday) {
-				t.Fatalf("serve error = %v, want the session-creation failure", err)
-			}
-			if got.CompactAtPercent != tc.want {
-				t.Fatalf("SessionConfig.CompactAtPercent = %d, want %d", got.CompactAtPercent, tc.want)
+				return []flagCase{
+					{name: "unset leaves the default", check: check(0, false)},
+					{name: "zero disables", args: []string{"--max-subagent-depth", "0"}, check: check(0, true)},
+					{name: "positive sets the depth", args: []string{"--max-subagent-depth", "3"}, check: check(3, false)},
+				}
+			},
+		},
+		{
+			name: "compact at percent flag reaches the session config",
+			cases: func(*testing.T) []flagCase {
+				check := func(want int, refused bool) func(*testing.T, error, agent.SessionConfig, bool) {
+					return func(t *testing.T, err error, got agent.SessionConfig, built bool) {
+						if refused {
+							if err == nil || errors.Is(err, errNoSessionToday) || built {
+								t.Fatalf("serve error = %v (session built: %v), want a refusal before any session", err, built)
+							}
+							return
+						}
+						if !errors.Is(err, errNoSessionToday) {
+							t.Fatalf("serve error = %v, want the session-creation failure", err)
+						}
+						if got.CompactAtPercent != want {
+							t.Fatalf("SessionConfig.CompactAtPercent = %d, want %d", got.CompactAtPercent, want)
+						}
+					}
+				}
+				return []flagCase{
+					{name: "unset leaves the default", check: check(0, false)},
+					{name: "in range", args: []string{"--compact-at-percent", "75"}, check: check(75, false)},
+					{name: "below the floor", args: []string{"--compact-at-percent", "5"}, check: check(0, true)},
+					{name: "above the window", args: []string{"--compact-at-percent", "101"}, check: check(0, true)},
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, c := range tc.cases(t) {
+				run := func(t *testing.T) {
+					installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
+					deps := defaultServeDeps()
+					deps.ensureConfigDirs = func() error { return nil }
+					deps.seedMarketplaces = func(context.Context) error { return nil }
+					built := false
+					var got agent.SessionConfig
+					deps.newSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+						built = true
+						got = cfg
+						return nil, errNoSessionToday
+					}
+					args := []string{"--model", "openai/gpt-test", "--dir", t.TempDir(), "--state-dir", t.TempDir()}
+					args = append(args, c.args...)
+					err := runServeWithDeps(args, deps)
+					c.check(t, err, got, built)
+				}
+				if c.name == "" {
+					run(t)
+				} else {
+					t.Run(c.name, run)
+				}
 			}
 		})
 	}
