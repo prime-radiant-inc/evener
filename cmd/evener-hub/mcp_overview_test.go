@@ -337,13 +337,22 @@ func newHubOAuthTestController(t *testing.T, cfg hubcore.WebConfig) *hubMCPAuthC
 	return controller
 }
 
-func hubStoredTokenRecord(serverURL, endpoint, clientID, accessToken string) mcpauth.TokenRecord {
+func hubMinimalTokenRecord(serverURL, endpoint, clientID, accessToken string) mcpauth.TokenRecord {
 	return mcpauth.TokenRecord{
 		Version: 1, Issuer: serverURL, Endpoint: endpoint, Resource: endpoint, TokenEndpoint: serverURL + "/token",
-		TokenEndpointAuthMethod: "none", ClientID: clientID, ClientSource: mcpauth.ClientSourceConfig,
-		RedirectURI: mcpauth.DefaultRedirectURI, RequestedScopes: []string{"read"}, GrantedScopes: []string{"read"},
-		SignInGeneration: 1, AccessToken: accessToken, TokenType: "Bearer", State: mcpauth.TokenStateOK,
+		ClientID: clientID, AccessToken: accessToken, SignInGeneration: 1, State: mcpauth.TokenStateOK,
 	}
+}
+
+func hubStoredTokenRecord(serverURL, endpoint, clientID, accessToken string) mcpauth.TokenRecord {
+	record := hubMinimalTokenRecord(serverURL, endpoint, clientID, accessToken)
+	record.TokenEndpointAuthMethod = "none"
+	record.ClientSource = mcpauth.ClientSourceConfig
+	record.RedirectURI = mcpauth.DefaultRedirectURI
+	record.RequestedScopes = []string{"read"}
+	record.GrantedScopes = []string{"read"}
+	record.TokenType = "Bearer"
+	return record
 }
 
 func hubTokenCount(t *testing.T, storeRoot, endpoint string) int {

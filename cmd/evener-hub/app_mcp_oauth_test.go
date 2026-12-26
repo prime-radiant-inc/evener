@@ -455,7 +455,7 @@ func hubWorkDir(t *testing.T) string {
 	return workDir
 }
 
-func setupHubOAuthAlpha(t *testing.T, opts hubOAuthServerOptions, oauthConfig map[string]any) (oauth *hubOAuthTestServer, storeRoot, configPath string, httpClient *http.Client) {
+func setupHubOAuthServer(t *testing.T, name string, opts hubOAuthServerOptions, oauthConfig map[string]any) (oauth *hubOAuthTestServer, storeRoot, configPath string, httpClient *http.Client) {
 	t.Helper()
 	isolateHubMCPOAuthEnv(t)
 	oauth = startHubOAuthTestServer(t, opts)
@@ -464,7 +464,7 @@ func setupHubOAuthAlpha(t *testing.T, opts hubOAuthServerOptions, oauthConfig ma
 		server["oauth"] = oauthConfig
 	}
 	configPath = filepath.Join(t.TempDir(), "mcp.json")
-	writeHubMCPConfig(t, configPath, map[string]map[string]any{"alpha": server})
+	writeHubMCPConfig(t, configPath, map[string]map[string]any{name: server})
 	storeRoot = startHubOAuthStoreRoot(t)
 	httpClient = trustHubOAuthServers(t, oauth.srv)
 	return oauth, storeRoot, configPath, httpClient
@@ -472,7 +472,7 @@ func setupHubOAuthAlpha(t *testing.T, opts hubOAuthServerOptions, oauthConfig ma
 
 func startHubOAuthAlphaClient(t *testing.T, opts hubOAuthServerOptions, oauthConfig map[string]any) (*hubOAuthTestServer, string, *appwire.Client) {
 	t.Helper()
-	oauth, storeRoot, configPath, httpClient := setupHubOAuthAlpha(t, opts, oauthConfig)
+	oauth, storeRoot, configPath, httpClient := setupHubOAuthServer(t, "alpha", opts, oauthConfig)
 	return oauth, storeRoot, startHubOAuthRPC(t, newHubOAuthTestConfig(t, storeRoot, configPath, httpClient))
 }
 
@@ -556,7 +556,7 @@ func TestHubMCPOAuth_OverviewPlainHTTPNonLoopbackNotOAuthEligible(t *testing.T) 
 }
 
 func TestHubMCPOAuth_StoreRetryAfterRepair(t *testing.T) {
-	oauth, storeRoot, configPath, httpClient := setupHubOAuthAlpha(t, hubOAuthServerOptions{prmScopes: []string{"read"}},
+	oauth, storeRoot, configPath, httpClient := setupHubOAuthServer(t, "alpha", hubOAuthServerOptions{prmScopes: []string{"read"}},
 		map[string]any{"clientId": "config-client", "scopes": []string{"read"}})
 	if err := os.WriteFile(storeRoot, []byte("not a directory"), 0o600); err != nil {
 		t.Fatalf("writing blocking store-root file: %v", err)
@@ -947,6 +947,7 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 			revocationBody:   "RAW-REVOCATION-BODY-secret",
 		}, map[string]any{"clientId": "config-client"})
 		record := hubStoredTokenRecord(oauth.URL, oauth.Endpoint, "config-client", "logout-access-token-secret")
+		record.TokenEndpointAuthMethod = ""
 		record.RevocationEndpoint = oauth.URL + "/revoke"
 		record.RevocationAuthMethod = "none"
 		record.RefreshToken = "logout-refresh-token-secret"
@@ -1048,11 +1049,11 @@ func TestHubMCPOAuth_OverviewMultiIssuerInsufficientScopeUsesProbeIssuer(t *test
 	})
 
 	storeRoot := startHubOAuthStoreRoot(t)
-	recordA := hubStoredTokenRecord(issuerA, endpoint, "multi403-client", "tok-a-1")
+	recordA := hubMinimalTokenRecord(issuerA, endpoint, "multi403-client", "tok-a-1")
 	recordA.GrantedScopes = []string{"files:read"}
 	recordA.DeniedScopeSets = [][]string{{"issuer-a:denied"}}
 	seedHubOAuthToken(t, storeRoot, recordA)
-	recordB := hubStoredTokenRecord(issuerB, endpoint, "multi403-client", "tok-b-2")
+	recordB := hubMinimalTokenRecord(issuerB, endpoint, "multi403-client", "tok-b-2")
 	recordB.GrantedScopes = []string{"files:read", "files:write"}
 	recordB.PendingRequiredScopes = []string{"stale-b:scope"}
 	recordB.DeniedScopeSets = [][]string{{"issuer-b:denied"}}
@@ -1164,23 +1165,40 @@ func TestHubMCPOAuth_MultiIssuerReauthSelectionAndScopePreservation(t *testing.T
 	})
 
 	storeRoot := startHubOAuthStoreRoot(t)
-	seed := func(issuer, endpoint, clientID, accessToken, granted, pending, denied string, generation int64) {
-		record := hubStoredTokenRecord(issuer, endpoint, clientID, accessToken)
-		record.GrantedScopes = []string{granted}
-		record.PendingRequiredScopes = []string{pending}
-		record.DeniedScopeSets = [][]string{{denied}}
-		record.SignInGeneration = generation
+	type multiIssuerSeed struct {
+		issuer, endpoint, clientID, accessToken string
+		granted, pending, denied                string
+		generation                              int64
+	}
+	seed := func(rec multiIssuerSeed) {
+		record := hubMinimalTokenRecord(rec.issuer, rec.endpoint, rec.clientID, rec.accessToken)
+		record.GrantedScopes = []string{rec.granted}
+		record.PendingRequiredScopes = []string{rec.pending}
+		record.DeniedScopeSets = [][]string{{rec.denied}}
+		record.SignInGeneration = rec.generation
 		record.State = mcpauth.TokenStateReauthRequired
 		seedHubOAuthToken(t, storeRoot, record)
 	}
 
 	// Case A: Both issuers advertised and reauth_required; issuerB has newer generation.
-	seed(bothIssA, bothEP, "cli-a", "tok-a", "old:read", "old:write", "old:admin", 1)
-	seed(bothIssB, bothEP, "cli-b", "tok-b", "files:read", "files:write", "admin:all", 2)
+	seed(multiIssuerSeed{
+		issuer: bothIssA, endpoint: bothEP, clientID: "cli-a", accessToken: "tok-a",
+		granted: "old:read", pending: "old:write", denied: "old:admin", generation: 1,
+	})
+	seed(multiIssuerSeed{
+		issuer: bothIssB, endpoint: bothEP, clientID: "cli-b", accessToken: "tok-b",
+		granted: "files:read", pending: "files:write", denied: "admin:all", generation: 2,
+	})
 
 	// Case B: Newer stored issuerB is no longer advertised; older advertised issuerA is reauth_required.
-	seed(fallbackIssA, fallbackEP, "cli-a", "tok-a", "files:read", "files:write", "admin:all", 1)
-	seed(fallbackIssB, fallbackEP, "cli-b", "tok-b", "stale:read", "stale:write", "stale:admin", 2)
+	seed(multiIssuerSeed{
+		issuer: fallbackIssA, endpoint: fallbackEP, clientID: "cli-a", accessToken: "tok-a",
+		granted: "files:read", pending: "files:write", denied: "admin:all", generation: 1,
+	})
+	seed(multiIssuerSeed{
+		issuer: fallbackIssB, endpoint: fallbackEP, clientID: "cli-b", accessToken: "tok-b",
+		granted: "stale:read", pending: "stale:write", denied: "stale:admin", generation: 2,
+	})
 
 	httpClient := trustHubOAuthServers(t, bothSrv, fallbackSrv)
 	cfg := newHubOAuthTestConfig(t, storeRoot, configPath, httpClient)
@@ -1459,7 +1477,7 @@ func TestHubMCPOAuth_OverviewDistinguishesNeedsAuthFromInsufficientScope(t *test
 	storeRoot := startHubOAuthStoreRoot(t)
 	// Seed an old OK token under an unadvertised issuer with pending + denied
 	// scopes so the live probe gets ErrKindNeedsAuth (401).
-	switchedRec := hubStoredTokenRecord("https://old-issuer.example", needsAuthSrv.Endpoint, "old-client", "old-issuer-access")
+	switchedRec := hubMinimalTokenRecord("https://old-issuer.example", needsAuthSrv.Endpoint, "old-client", "old-issuer-access")
 	switchedRec.GrantedScopes = []string{"files:read"}
 	switchedRec.PendingRequiredScopes = []string{"files:write"}
 	switchedRec.DeniedScopeSets = [][]string{{"admin:all"}}
@@ -1467,7 +1485,7 @@ func TestHubMCPOAuth_OverviewDistinguishesNeedsAuthFromInsufficientScope(t *test
 
 	// Seed an old reauth_required token under an unadvertised issuer on a second
 	// server whose PRM migrated to reauthSwitchedSrv.Issuer.
-	reauthRec := hubStoredTokenRecord("https://old-reauth-issuer.example", reauthSwitchedSrv.Endpoint, "old-reauth-client", "old-reauth-access")
+	reauthRec := hubMinimalTokenRecord("https://old-reauth-issuer.example", reauthSwitchedSrv.Endpoint, "old-reauth-client", "old-reauth-access")
 	reauthRec.GrantedScopes = []string{"files:read"}
 	reauthRec.PendingRequiredScopes = []string{"stale:write"}
 	reauthRec.DeniedScopeSets = [][]string{{"admin:all"}}
@@ -1475,7 +1493,7 @@ func TestHubMCPOAuth_OverviewDistinguishesNeedsAuthFromInsufficientScope(t *test
 	seedHubOAuthToken(t, storeRoot, reauthRec)
 
 	// Seed a valid OK token for stepup's issuer where the probe returns 403 insufficient_scope.
-	stepUpRec := hubStoredTokenRecord(stepUpSrv.URL, stepUpSrv.Endpoint, "stepup-client", "stepup-access")
+	stepUpRec := hubMinimalTokenRecord(stepUpSrv.URL, stepUpSrv.Endpoint, "stepup-client", "stepup-access")
 	stepUpRec.GrantedScopes = []string{"files:read"}
 	seedHubOAuthToken(t, storeRoot, stepUpRec)
 
@@ -1678,8 +1696,12 @@ func TestHubMCPOAuth_LogoutRefusesStaleFingerprint(t *testing.T) {
 		}
 	}
 	writeHubMCPConfig(t, configPath, serverConfig(serverA.Endpoint))
-	seedHubOAuthToken(t, storeRoot, hubStoredTokenRecord(serverA.URL, serverA.Endpoint, "config-client", "endpoint-a-access-token"))
-	seedHubOAuthToken(t, storeRoot, hubStoredTokenRecord(serverB.URL, serverB.Endpoint, "config-client", "endpoint-b-access-token"))
+	recordA := hubStoredTokenRecord(serverA.URL, serverA.Endpoint, "config-client", "endpoint-a-access-token")
+	recordA.TokenEndpointAuthMethod = ""
+	seedHubOAuthToken(t, storeRoot, recordA)
+	recordB := hubStoredTokenRecord(serverB.URL, serverB.Endpoint, "config-client", "endpoint-b-access-token")
+	recordB.TokenEndpointAuthMethod = ""
+	seedHubOAuthToken(t, storeRoot, recordB)
 	client := startHubOAuthRPC(t, newHubOAuthTestConfig(t, storeRoot, configPath, httpClient))
 	overview := requestHubMCPOverview(t, client, appwire.MCPOverviewParams{})
 	rowA, ok := findHubMCPOverviewRow(overview, "alpha")
@@ -1749,9 +1771,11 @@ func findHubMCPOverviewRow(overview appwire.SettingsMCPOverview, name string) (a
 
 func TestHubMCPOAuth_RemoteForwarding(t *testing.T) {
 	t.Run("forwards all four methods without touching local store", func(t *testing.T) {
-		local, storeRoot, configPath, httpClient := setupHubOAuthAlpha(t, hubOAuthServerOptions{prmScopes: []string{"read"}},
+		local, storeRoot, configPath, httpClient := setupHubOAuthServer(t, "local-server", hubOAuthServerOptions{prmScopes: []string{"read"}},
 			map[string]any{"clientId": "config-client"})
-		seedHubOAuthToken(t, storeRoot, hubStoredTokenRecord(local.URL, local.Endpoint, "config-client", "local-access-token"))
+		localRecord := hubStoredTokenRecord(local.URL, local.Endpoint, "config-client", "local-access-token")
+		localRecord.TokenEndpointAuthMethod = ""
+		seedHubOAuthToken(t, storeRoot, localRecord)
 
 		remote, calls, _ := scriptedAdminRemote(t, func(method string, _ json.RawMessage) hostAdminReply {
 			return hostAdminReply{result: map[string]any{"forwarded": method}}
