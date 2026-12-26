@@ -74,7 +74,6 @@ public final class SessionTranscript {
     @ObservationIgnored private let hubReach: @MainActor () -> HubReach
     @ObservationIgnored private let persistence: any Persistence
     @ObservationIgnored private let readingKey: String
-    @ObservationIgnored private let calendar: Calendar
     /// Each turn's rows from the last projection, so a frame rebuilds only
     /// the turns it changed.
     @ObservationIgnored private let timelineCache = TranscriptTimelineCache()
@@ -87,7 +86,6 @@ public final class SessionTranscript {
     private var reading: ReadingRecord
     @ObservationIgnored private var projectedTurns: [TurnModel]?
     @ObservationIgnored private var projectedAsks: Set<PendingAskCall> = []
-    @ObservationIgnored private var projectedOlder = false
     @ObservationIgnored private var inFront = false
     /// The person's setting when the conversation last came to the front.
     @ObservationIgnored private var openAtUnread = true
@@ -122,15 +120,13 @@ public final class SessionTranscript {
         pendingInputs: @escaping @MainActor () -> [PendingInput],
         hubReach: @escaping @MainActor () -> HubReach,
         persistence: any Persistence,
-        readingKey: String,
-        calendar: Calendar = .autoupdatingCurrent
+        readingKey: String
     ) {
         self.thread = thread
         self.pendingInputs = pendingInputs
         self.hubReach = hubReach
         self.persistence = persistence
         self.readingKey = readingKey
-        self.calendar = calendar
         reading = (try? persistence.load(ReadingRecord.self, forKey: readingKey)) ?? ReadingRecord()
     }
 
@@ -251,13 +247,11 @@ public final class SessionTranscript {
                             session: $0.imageSessionID, history: $0.snapshot?.incarnation)
         }
         let asks = model.map { Set(AskQuestions.live(in: $0).map(\.key.call)) } ?? []
-        let older = model.map { $0.olderFrontier != .none } ?? false
         if loaded, !changed, wasSaved == showingSavedHistory, displayInstance == instance,
-           projectedTurns == turns, projectedAsks == asks, projectedOlder == older { return }
+           projectedTurns == turns, projectedAsks == asks { return }
         displayInstance = instance
         projectedTurns = turns
         projectedAsks = asks
-        projectedOlder = older
 
         let cwd = model?.cwd.nonEmpty ?? savedCheckpoint?.cwd.nonEmpty
         let timeline = timelineCache.timeline(turns: turns, openAskCalls: asks, cwd: cwd)
@@ -272,7 +266,7 @@ public final class SessionTranscript {
             displayCache = cache
             visible = cache.timeline(turns: turns, openAskCalls: asks, cwd: cwd, verbosity: verbosity)
         }
-        let rows = TranscriptRows.session(visible, turns: turns, olderToLoad: older, calendar: calendar, verbosity: verbosity)
+        let rows = TranscriptRows.session(visible, verbosity: verbosity)
         if let searchCache {
             // Find can reveal a hidden diagnostic as well as a hidden tool.
             // Keep accounting at the reader's visibility, since it is not a
@@ -284,7 +278,7 @@ public final class SessionTranscript {
             detail.advanced.hookExits = .all
             detail.advanced.roundTimings = true
             let timeline = searchCache.timeline(turns: turns, openAskCalls: asks, cwd: cwd, verbosity: detail)
-            let candidates = TranscriptRows.session(timeline, turns: turns, olderToLoad: older, calendar: calendar, verbosity: detail)
+            let candidates = TranscriptRows.session(timeline, verbosity: detail)
             if searchRows != candidates { searchRows = candidates }
         }
         var recorded: Set<String> = []
@@ -306,10 +300,10 @@ public final class SessionTranscript {
         if inFront, let model { decideOpening(model) }
     }
 
-    func rows(inLocatedHistory turns: [TurnModel], hasEarlier: Bool) -> [TranscriptRow] {
+    func rows(inLocatedHistory turns: [TurnModel]) -> [TranscriptRow] {
         let turns = thread.model?.settlingCutOffCalls(turns) ?? turns
         let timeline = TranscriptTimelineCache().timeline(turns: turns, openAskCalls: [], cwd: thread.model?.cwd, verbosity: verbosity)
-        return TranscriptRows.session(timeline, turns: turns, olderToLoad: hasEarlier, calendar: calendar, verbosity: verbosity)
+        return TranscriptRows.session(timeline, verbosity: verbosity)
     }
 
     /// The conversation came to the front: where it opens is decided afresh,

@@ -1276,7 +1276,7 @@ struct ThreadStoreTests {
         let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "place")
         let passage = try #require(handle.store.model?.history?.turns)
         #expect(passage.flatMap(\.items).map(\.status) == ["inProgress"])
-        let steps = reader.rows(inLocatedHistory: passage, hasEarlier: false).flatMap { row in
+        let steps = reader.rows(inLocatedHistory: passage).flatMap { row in
             if case .run(let run) = row.content { run.steps } else { [row] }
         }
         let shown = steps.compactMap { step -> Activity? in

@@ -36,27 +36,6 @@ struct TranscriptEndWatchTests {
         #expect(!covered.reachedEnd(from: endInSight))
     }
 
-    @Test func roomBelowBringsTheEndIntoSightOnlyForAReaderNearIt() {
-        // The end is 90 points below the reader, and 24 of them keep it out
-        // of sight.
-        #expect(readingBack.endStaysOutOfSight(givingRoomBelow: 0))
-        #expect(readingBack.endStaysOutOfSight(givingRoomBelow: 66))
-        #expect(!readingBack.endStaysOutOfSight(givingRoomBelow: 66.5))
-        #expect(!readingBack.endStaysOutOfSight(givingRoomBelow: 85))
-        let farBack = endWatch(readableTop: 400, readableBottom: 900, contentHeight: 1590)
-        #expect(farBack.endStaysOutOfSight(givingRoomBelow: 85))
-        // A reader who has the end in sight already keeps it.
-        #expect(!endInSight.endStaysOutOfSight(givingRoomBelow: 0))
-    }
-
-    @Test(arguments: [500, 600, 640, 708] as [CGFloat])
-    func roomBelowBringsTheEndIntoSightEverywhereInAConversationThatBarelyScrolls(contentHeight: CGFloat) {
-        for top in stride(from: 0, through: max(0, contentHeight - 600), by: 1) {
-            let watch = endWatch(readableTop: top, readableBottom: top + 600, contentHeight: contentHeight)
-            #expect(!watch.endStaysOutOfSight(givingRoomBelow: 85))
-        }
-    }
-
     @Test func aSlowDragReachesTheEndAPixelAtATime() {
         let pixel: CGFloat = 1.0 / 3
         var watch = endWatch(readableTop: 1000, readableBottom: 1560, contentHeight: 1590)
@@ -69,16 +48,6 @@ struct TranscriptEndWatchTests {
         }
         // Taken as a whole, the drag reached the end too.
         #expect(watch.reachedEnd(from: start))
-    }
-
-    @Test func onlyContentScrolledAboveTheReadablePartCountsAsAboveIt() {
-        let watch = { (top: CGFloat) in
-            TranscriptEndWatch(readableTop: top, viewportHeight: 500, contentHeight: 1590)
-        }
-        #expect(!watch(0).hasContentAbove)
-        #expect(watch(40).hasContentAbove)
-        // Pulled down past the top, nothing is above.
-        #expect(!watch(-30).hasContentAbove)
     }
 
     @Test func aMoveSmallerThanAnyPixelIsNotAScroll() {

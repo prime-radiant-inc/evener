@@ -41,9 +41,6 @@ public struct TranscriptRow: Hashable, Sendable, Identifiable {
         case attachments(Attachments)
         /// Consecutive steps, folded into one line.
         case run(Run)
-        /// A time marker before a turn that starts after a gap or on a new
-        /// day. `startsDay` says the turn before it was on an earlier day.
-        case time(Date, startsDay: Bool = false)
         /// Only the turn accounting the hub supplied and the reader enabled.
         case metrics(durationMs: Int?, usage: EvenerUsage?, cost: String?)
     }
@@ -54,7 +51,6 @@ public struct TranscriptRow: Hashable, Sendable, Identifiable {
     /// transcript key, else the id.
     public var key: String {
         switch content {
-        case .time: return id
         case .assistant(let message): return message.displayKey ?? transcriptKey ?? id
         case .activity(let activity): return activity.key ?? transcriptKey ?? id
         case .failure(let failure): return failure.displayKey ?? transcriptKey ?? id

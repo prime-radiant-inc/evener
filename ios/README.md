@@ -4,30 +4,31 @@ The native iOS client for an Evener hub, written in Swift and SwiftUI. It
 speaks AppWire to the hub directly. There is no web view.
 
 On the Board, tap a section count under the hub name to jump to its sessions.
-In a conversation, the title has room to wrap above the transcript. The header
-shows the project when known, or the parent conversation for a delegate.
-Scroll toward earlier messages to hide the heading and make room to read.
-A short scroll back from the latest messages leaves it in place.
-Scroll back toward the latest messages to bring it back.
-While the heading is away, and while Find is open, the bar shows the name.
+The conversation title stays small in the navigation bar while you scroll
+or use Find. Under it you can see the session state and the project when
+known, or the parent conversation for a delegate. Tap a delegate's name
+to see its full identity.
 In landscape, while the on-screen keyboard is up for a message or an answer,
 the toolbar and the heading step aside. A question's card keeps the question,
 cut to what fits, your answer or note, and Next or Send beside it. It all comes
 back when the keyboard goes.
 On a Duo the side toolbar stays. Nothing steps aside during Find, with a
 hardware keyboard, or at the accessibility text sizes.
-The current activity stays at the top, even when the title scrolls away.
+The current activity stays at the top as you scroll.
 It uses the Board's description unless the conversation has moved on to
 a new step or retry. Tap a wait on agents to see who's running.
 
 Your messages sit in trailing chat bubbles. Pull the transcript left to see
-when you sent a message, when the agent replied, or when an action started. In Find, the time moves from the start
+when you sent a message, when the agent replied, or when an action started.
+For earlier days, the date appears beside the time. In Find, the time moves from the start
 of the reply to the selected passage, including an excerpt below a code
-block. Let go to hide the times. Scrolling a
+block. Let go to hide the times. Pauses and changes of day leave no
+timestamps in the conversation. Scrolling a
 wide photo strip, code block, table or diff sideways leaves the transcript
 still. The agent's work between two things it says is one action group,
 headed by its count at every level: closed at Chat and open at every other
-level. A group belongs to one turn and lists a call from its start. Hook
+level. Consecutive actions share a count even across turns. A message,
+report, unread divider or other visible item separates groups. Hook
 results and notes handed over count as actions; thoughts, nudges and
 reminders sit among them uncounted. A group counts what it opens to at the
 current level, so Chat, which hides hook context and handed-over notes,
@@ -36,12 +37,9 @@ level. The count line stays in its place from
 the first action, carries that action's time, and says how many of its actions failed, open or folded,
 with the failed mark ahead of its words, or the working ring while any of
 its work runs. At Tools, Activity, Full and Custom each later action keeps
-its own time; at Chat and Intent the count line's time stands for them all.
-A running call carries the ring in place of its glyph. The
-unread divider sits
-between turns, so it never splits a group.
-If a reading preset folds the time marker you stopped at, you stay at the
-action that replaced it.
+its own time. In an expanded Chat or Intent group, pulling sideways also
+shows the time of the first action in each later turn.
+A running call carries the ring in place of its glyph.
 
 What you open or close in the recorded transcript stays that way, kept
 with your reading place for each conversation through leaving it, new work
@@ -407,9 +405,9 @@ among the rows around it that opens to what failed. A failed turn states
 its error once: an error notice that says the same thing is left out, and
 an earlier, different error stays. When the agent ends a turn quietly, its
 note is said as a reply is, on the replies' edge, in lighter ink, and its
-commentary is set as a reply's Markdown in the same ink. A turn's timing,
-tokens and cost, when Diagnostics shows them, are a small marker under the
-turn, like its time.
+commentary is set as a reply's Markdown in the same ink. Diagnostics can
+show a turn's duration, token count and cost under it. Pull left to see
+when a message arrived.
 
 What the agent thought or did unfolds in place, with a chevron after its
 words. What lives elsewhere, a job, a watch or an agent, is a row with a
@@ -708,9 +706,9 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |
 | `conversation.overview`, `conversation.overview.details`, `conversation.section.<section>` | The session sections menu, its directory, and its direct section choices |
 | `conversation.find` | Find in the transcript |
-| `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title and its identity sheet |
+| `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title (alias with the parent as its value) and its identity sheet |
 | `conversation.needsYou`, `conversation.needsYou.<ref>` | The floating triage button and the sessions its hold lists |
-| `conversation.heading`, `conversation.title`, `conversation.project`, `conversation.parent` | Transcript header, session title, and project or parent |
+| `conversation.heading`, `conversation.title`, `conversation.project` | Compact transcript header, session title and project |
 | `board.rowAction.info`, `overview.info.actions`, `overview.info.action.<command>` | Session info from the Board and its command menu |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |
 | `find.field`, `find.count`, `find.previous`, `find.next`, `find.done` | Find's bar |

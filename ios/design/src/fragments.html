@@ -82,8 +82,12 @@ Fragments for the round two artboards. Each is expanded inline where a body writ
 </div>
 <!-- frag: tb-board -->
 <div class="tb"><button class="gb" aria-label="Settings">@@ic-gear@@</button><span class="gap"></span><button class="gb" aria-label="Search">@@ic-search@@</button><button class="gb new" aria-label="New session">@@ic-compose@@</button></div>
+<!-- frag: conv-name -->
+<div style="flex:1;min-width:0;text-align:center"><p class="tt">Fix dead-letter replays that drop signatures</p><p class="m" style="color:var(--ink2)">harbor</p></div>
+<!-- frag: conv-tools -->
+<div class="gp"><button aria-label="Session details">@@ic-list@@</button><button aria-label="Find">@@ic-search@@</button></div>
 <!-- frag: tb-conv -->
-<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><span class="gap"></span><div class="gp"><button aria-label="Session details">@@ic-list@@</button><button aria-label="Find">@@ic-search@@</button></div></div>
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button>@@conv-name@@@@conv-tools@@</div>
 <!-- frag: pulse-a -->
 <span class="pt" aria-hidden="true"><i class="z"></i><i class="z"></i><i style="height:8px;opacity:.5"></i><i class="z"></i><i style="height:12px;opacity:.7"></i><i style="height:6px;opacity:.85"></i><i style="height:18px"></i></span>
 <!-- frag: pulse-b -->
@@ -173,7 +177,7 @@ Fragments for the round two artboards. Each is expanded inline where a body writ
 <!-- frag: axcaret -->
 <i style="display:inline-block;width:3px;height:44px;border-radius:2px;background:var(--accent);vertical-align:-8px;margin-left:2px"></i>
 <!-- frag: axtb -->
-<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Add a retry budget to the webhook sender</p><div class="gp"><button aria-label="Session details">@@ic-list@@</button><button aria-label="Find">@@ic-search@@</button></div></div>
+<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back">@@ic-back@@</button><div style="flex:1;min-width:0;text-align:center"><p class="tt">Add a retry budget to the webhook sender</p><p style="font:13px/18px var(--sf);color:var(--ink2)">harbor</p></div>@@conv-tools@@</div>
 <!-- frag: axpill -->
 <div style="padding:0 16px 6px;flex:none"><button class="pill" style="height:58px;padding:0 14px;gap:10px;border-radius:29px;font:36px/43px var(--sf)"><span class="ring" style="width:20px;height:20px;border-width:3px"></span>1 agent running<i class="cv" style="width:10px;height:10px;border-width:2.6px 2.6px 0 0"></i></button></div>
 <!-- frag: axbtns -->
