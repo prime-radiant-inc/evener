@@ -1587,3 +1587,22 @@ func TestSeatbeltLiveGitLinkThroughTheDataVolume(t *testing.T) {
 		t.Errorf("a command changed the config: %s", out)
 	}
 }
+
+// A command changes no link on the way to another worktree's config, also when
+// the link is in that worktree's own entry.
+func TestSeatbeltLiveLinksInAWorktreeEntryKeepTheirPlace(t *testing.T) {
+	requireLiveSeatbelt(t)
+	hub, link, file := linkConfigInsideItsEntry(t)
+	w := grantWrapper(t, RealProber{}.Probe(), SandboxPolicy{Mode: ModeWorkspaceWrite}, hub)
+	before := readLink(t, link)
+	for _, script := range []string{"rm '" + link + "'", "ln -sfn '" + hub + "/made' '" + link + "'", "echo x >> '" + file + "'"} {
+		out, _ := confineAndRun(t, w, hub, script)
+		if readLink(t, link) != before || physicalLanding(link) != file || strings.HasSuffix(readFile(t, file), "x\n") {
+			t.Fatalf("%s changed what git reads: %s", script, out)
+		}
+	}
+	entry := filepath.Dir(link)
+	if out, err := confineAndRun(t, w, hub, "echo x > '"+entry+"/other' && rm '"+entry+"/other'"); err != nil {
+		t.Errorf("writing beside the link: %v: %s", err, out)
+	}
+}

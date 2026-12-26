@@ -135,7 +135,7 @@ The policy itself depends only on what the user chose:
   a folder is held itself; files beneath it that git does not read stay writable. A
   command checks the ones in its own git dir, not those in other linked worktrees'
   entries, which the profile denies by one rule, plus one for each file they lead
-  to. The file tools write none of those files, on both systems. Bubblewrap cannot mount on a link,
+  to and each other link on the way. The file tools write none of those files, on both systems. Bubblewrap cannot mount on a link,
   so a command could replace it: on Linux a writable session is refused, and the
   refusal names the link, where it leads and what to do. Any other protected name
   that is a link, such as `.git/hooks`, refuses the command on both systems.

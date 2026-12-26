@@ -96,3 +96,33 @@ func TestDerivedPolicyGrantsNoGitDataOutsideTheWorkspace(t *testing.T) {
 		t.Errorf("%s is writable", store)
 	}
 }
+
+// linkConfigInsideItsEntry gives a checkout a linked worktree whose
+// config.worktree leads to a file through a second link in the same entry.
+func linkConfigInsideItsEntry(t *testing.T) (hub, link, file string) {
+	t.Helper()
+	hub, _ = materializeWorktrees(t, 1, false)
+	entry := filepath.Join(hub, ".git", "worktrees", "lane0")
+	link, file = filepath.Join(entry, "second"), filepath.Join(varTmpDir(t), "file")
+	appendFile(t, file, "[user]\n\tname = one\n")
+	symlink(t, file, link)
+	symlink(t, "second", filepath.Join(entry, "config.worktree"))
+	return hub, link, file
+}
+
+// The profile denies each link on the way to another worktree's config that the
+// rule for the whole registry leaves out.
+func TestSeatbeltDeniesLinksInAWorktreeEntry(t *testing.T) {
+	requireGit(t)
+	hub, link, file := linkConfigInsideItsEntry(t)
+	rp := grantWrapper(t, hostWithHome(t, "darwin"), SandboxPolicy{Mode: ModeWorkspaceWrite}, hub).Policy()
+	text, params := SeatbeltPolicy(rp, SessionDirs{}, identifier.ResolveClean)
+	for _, p := range []string{link, file} {
+		if !writeDenied(text, params, p) {
+			t.Errorf("%s is not write-denied", p)
+		}
+	}
+	if own := filepath.Join(filepath.Dir(link), "config.worktree"); writeDenied(text, params, own) {
+		t.Errorf("%s has a rule of its own beside the registry's", own)
+	}
+}

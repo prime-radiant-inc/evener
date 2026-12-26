@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"primeradiant.com/evener/identifier"
 )
 
 // The static SBPL sections, embedded verbatim (mirrors Codex's include_str!): a
@@ -403,7 +401,7 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 			places := physicalPlaces(p)
 			last := len(places) - 1
 			for _, link := range places[:last] {
-				if !identifier.PathUnder(link, root) {
+				if !worktreeConfigScopedCovered(link, root) {
 					denyLink(link)
 				}
 			}
