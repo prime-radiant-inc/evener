@@ -201,7 +201,7 @@ func TestSandboxReprovisionAfterCleanup(t *testing.T) {
 	if env.Wrapper == nil {
 		t.Fatal("first provision must attach a wrapper")
 	}
-	tmp1 := env.Wrapper.SessionTmp()
+	tmp1 := env.Wrapper.ScratchDir()
 	if _, err := os.Stat(tmp1); err != nil {
 		t.Fatalf("first session tmp must exist: %v", err)
 	}
@@ -242,7 +242,7 @@ func TestSandboxReprovisionAfterCleanup(t *testing.T) {
 	if clearEnv.Sandbox == nil || !clearEnv.Sandbox.Enforced() || clearEnv.Wrapper == nil {
 		t.Fatal("re-provision must rebuild an enforced env")
 	}
-	tmp2 := clearEnv.Wrapper.SessionTmp()
+	tmp2 := clearEnv.Wrapper.ScratchDir()
 	if tmp2 == tmp1 {
 		t.Error("re-provision must mint a fresh tmp, not reuse the retained one")
 	}
@@ -334,7 +334,7 @@ func TestProvisionSandboxNamesTheFreshSessionsScratch(t *testing.T) {
 	if cfg.SessionID == "" {
 		t.Fatal("provisioning a fresh session left SessionConfig.SessionID empty, so NewSession picks an ID the scratch is not named after")
 	}
-	want := filepath.Join("evener-scratch-"+cfg.SessionID, cfg.SessionID)
+	want := filepath.Join("scratch", cfg.SessionID, cfg.SessionID)
 	if got := env.SessionScratchDir(); !strings.HasSuffix(got, want) {
 		t.Errorf("session scratch = %q, want it at %s in the system temp dir", got, want)
 	}

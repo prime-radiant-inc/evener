@@ -66,7 +66,12 @@ func newScriptedLaneRepoWithConfig(t *testing.T, cfg SessionConfig) *scriptedLan
 	t.Helper()
 	root := scriptedCanonicalDir(t, t.TempDir())
 	stateDir := scriptedCanonicalDir(t, t.TempDir())
-	if err := os.MkdirAll(filepath.Join(root, ".git", "worktrees"), 0o755); err != nil {
+	for _, dir := range []string{"worktrees", "objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(root, ".git", dir), 0o755); err != nil {
+			t.Fatalf("create scripted main git dir: %v", err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
 		t.Fatalf("create scripted main git dir: %v", err)
 	}
 

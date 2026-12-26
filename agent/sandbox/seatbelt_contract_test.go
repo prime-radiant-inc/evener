@@ -26,7 +26,7 @@ func TestSeatbeltContractParity(t *testing.T) {
 		if err != nil || rp.Backend != sandbox.BackendSeatbelt {
 			return rp, err
 		}
-		_, params := sandbox.SeatbeltPolicy(rp, "/evener-session-tmp", nil)
+		_, params := sandbox.SeatbeltPolicy(rp, sandbox.SessionDirs{Scratch: "/evener-session-scratch", Tmp: "/evener-session-tmp"}, nil)
 
 		grantedRoots := map[string]bool{}
 		maskedDenied := map[string]bool{}

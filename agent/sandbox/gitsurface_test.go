@@ -3,10 +3,13 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -30,7 +33,7 @@ func gitSurfaceFixture(t *testing.T, kind WorkspaceKind, mode Mode) (ResolvedPol
 
 func mustWrapper(t *testing.T, rp ResolvedPolicy) *Wrapper {
 	t.Helper()
-	w, err := NewWrapper(rp, "/usr/bin/bwrap", t.TempDir())
+	w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -66,7 +69,7 @@ func TestPrepareGitSurfacesCreatesCommondirForMainCheckout(t *testing.T) {
 	}
 	// The prepared surface must be pinned over ITSELF, never over /dev/null —
 	// a /dev/null pin is what materialized the empty file in the first place.
-	args := buildBwrapArgv(rp, t.TempDir(), cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 	if !hasSeq(args, "--ro-bind", commondir, commondir) {
 		t.Errorf("commondir must be re-bound read-only over itself: %v", args)
 	}
@@ -75,22 +78,22 @@ func TestPrepareGitSurfacesCreatesCommondirForMainCheckout(t *testing.T) {
 	}
 }
 
-// The surfaces evener does NOT prepare must be left strictly alone: preparation is
-// a write into the user's real .git, so it is confined to the one surface whose
-// empty residue is fatal.
-func TestPrepareGitSurfacesTouchesOnlyCommondir(t *testing.T) {
+// Every missing protected surface under a write root is created before it is
+// pinned, with content git reads as carrying no directive, and no staging file
+// is left in the user's .git.
+func TestPrepareGitSurfacesCreatesEveryMissingSurfaceInert(t *testing.T) {
 	requireGit(t)
 	rp, cwd := gitSurfaceFixture(t, MainCheckout, ModeWorkspaceWrite)
 	gitDir := filepath.Join(cwd, ".git")
 
 	mustWrapper(t, rp)
 
-	for _, leaf := range []string{"config.worktree", "gitdir"} {
-		if pathExists(filepath.Join(gitDir, leaf)) {
-			t.Errorf("%s must not be pre-created: it has no correct inert content and its empty residue is harmless", leaf)
-		}
+	if fi, err := os.Lstat(filepath.Join(gitDir, "config.worktree")); err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
+		t.Errorf("config.worktree = %v, %v; want an empty regular file", fi, err)
 	}
-	// No staging file may be left behind in the user's .git.
+	if fi, err := os.Lstat(filepath.Join(gitDir, "hooks")); err != nil || !fi.IsDir() {
+		t.Errorf("hooks = %v, %v; want a directory", fi, err)
+	}
 	entries, err := os.ReadDir(gitDir)
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +103,46 @@ func TestPrepareGitSurfacesTouchesOnlyCommondir(t *testing.T) {
 			t.Errorf("preparation left a staging file behind: %s", e.Name())
 		}
 	}
+}
+
+// A bare repository is its own common dir wherever it is kept, so a session in a
+// worktree linked to it leaves it usable.
+func TestPrepareGitSurfacesKeepsABareRepositoryUsable(t *testing.T) {
+	requireGit(t)
+	base := canonicalTempDir(t)
+	src, bare, lane := filepath.Join(base, "src"), filepath.Join(base, "worktrees", "repo.git"), filepath.Join(base, "lane")
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, src, "init", "-q")
+	gittest.Run(t, src, "commit", "-q", "--allow-empty", "-m", "start")
+	gittest.Run(t, src, "clone", "-q", "--bare", src, bare)
+	gittest.Run(t, bare, "worktree", "add", "-q", lane, "-b", "lane")
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite}, bwrapFacts(t.TempDir()), lane)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mustWrapper(t, rp)
+
+	if got := readFile(t, filepath.Join(bare, "commondir")); got != ".\n" {
+		t.Errorf("commondir = %q, want %q", got, ".\n")
+	}
+	gittest.Run(t, bare, "log", "-1")
+	gittest.Run(t, lane, "log", "-1")
+}
+
+// A worktree's own entry leads to the common dir two directories up.
+func TestPrepareGitSurfacesRestoresAnEntrysCommondir(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, LinkedWorktree, ModeWorkspaceWrite)
+	if err := os.Remove(filepath.Join(rp.Git.GitDir, "commondir")); err != nil {
+		t.Fatal(err)
+	}
+
+	mustWrapper(t, rp)
+
+	gittest.Run(t, cwd, "log", "-1")
 }
 
 // Preparation must never modify a surface that already exists — truncating a real
@@ -115,9 +158,7 @@ func TestPrepareGitSurfacesNeverModifiesExistingFile(t *testing.T) {
 	config := filepath.Join(cwd, ".git", "config")
 	before := readFile(t, config)
 
-	if err := prepareGitSurfaces(rp); err != nil {
-		t.Fatalf("prepareGitSurfaces: %v", err)
-	}
+	mustWrapper(t, rp)
 
 	if got := readFile(t, commondir); got != sentinel {
 		t.Errorf("existing commondir was rewritten: got %q, want %q", got, sentinel)
@@ -139,7 +180,7 @@ func TestPrepareGitSurfacesIsConcurrencySafe(t *testing.T) {
 	errs := make([]error, 8)
 	for i := range errs {
 		wg.Go(func() {
-			errs[i] = prepareGitSurfaces(rp)
+			_, errs[i] = NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: t.TempDir()})
 		})
 	}
 	wg.Wait()
@@ -196,7 +237,7 @@ func TestBwrapCommonDirGrantedWritableForLinkedWorktree(t *testing.T) {
 	if cd == "" || isUnderAnyRoot(cd, rp.Spawned.WriteRoots) {
 		t.Fatalf("fixture precondition: a linked worktree's common dir %q must sit outside every write root", cd)
 	}
-	args := buildBwrapArgv(rp, t.TempDir(), cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 	if !hasSeq(args, "--bind", cd, cd) {
 		t.Fatalf("common dir %q must be bound writable at directory level: %v", cd, args)
 	}
@@ -215,9 +256,9 @@ func TestBwrapCommonDirNotGrantedForMainCheckout(t *testing.T) {
 	if got := commonDirWriteGrant(rp); got != "" {
 		t.Errorf("a main checkout's .git is already under the worktree write root; extra grant %q is a widening", got)
 	}
-	args := buildBwrapArgv(rp, t.TempDir(), cwd)
-	if hasSeq(args, "--bind", rp.Git.CommonDir, rp.Git.CommonDir) {
-		t.Errorf("main checkout must not get a separate common-dir bind: %v", args)
+	_ = cwd
+	if slices.Contains(bwrapWriteRoots(rp), rp.Git.CommonDir) {
+		t.Errorf("main checkout must not get a separate common-dir write root: %v", bwrapWriteRoots(rp))
 	}
 }
 
@@ -227,7 +268,7 @@ func TestBwrapCommonDirNotGrantedInReadOnlyMode(t *testing.T) {
 	if got := commonDirWriteGrant(rp); got != "" {
 		t.Errorf("a read-only session must never bind the common dir writable, got %q", got)
 	}
-	args := buildBwrapArgv(rp, t.TempDir(), cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 	if hasSeq(args, "--bind", rp.Git.CommonDir, rp.Git.CommonDir) {
 		t.Errorf("read-only session must not bind the common dir writable: %v", args)
 	}
@@ -301,7 +342,7 @@ func TestBwrapProtectedGitSurfacesStayWriteDenied(t *testing.T) {
 			t.Run(kind.String()+"/"+mode.String(), func(t *testing.T) {
 				rp, cwd := gitSurfaceFixture(t, kind, mode)
 				mustWrapper(t, rp) // preparation runs exactly as it does in production
-				args := buildBwrapArgv(rp, t.TempDir(), cwd)
+				args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 				mounts := parseBwrapMounts(args)
 				if len(rp.Git.ProtectedPaths) == 0 {
 					t.Fatalf("fixture precondition: %v/%v resolved no protected paths", kind, mode)
@@ -326,7 +367,7 @@ func TestBwrapProtectedRebindsFollowCommonDirGrant(t *testing.T) {
 	requireGit(t)
 	rp, cwd := gitSurfaceFixture(t, LinkedWorktree, ModeWorkspaceWrite)
 	mustWrapper(t, rp)
-	args := buildBwrapArgv(rp, t.TempDir(), cwd)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 	mounts := parseBwrapMounts(args)
 	cd := rp.Git.CommonDir
 	grant := seqIndex(args, "--bind", cd, cd)
@@ -350,5 +391,45 @@ func TestBwrapProtectedRebindsFollowCommonDirGrant(t *testing.T) {
 	}
 	if protectedInCommon == 0 {
 		t.Fatal("fixture precondition: the common dir must carry protected surfaces")
+	}
+}
+
+// A submodule costs a command five mounts on Linux (its git dir's place, its
+// config, config.worktree, hooks and commondir) and ten parameters on macOS, two
+// spellings of each. git reads a gitdir file only in a linked worktree's entry.
+func TestSubmoduleCostsAFixedNumberOfMounts(t *testing.T) {
+	requireGit(t)
+	measure := func(facts HostFacts, submodules int) int {
+		cwd := materializeWorkspace(t, MainCheckout)
+		for i := range submodules {
+			newGitDir(t, filepath.Join(cwd, ".git", "modules", "sub"+strconv.Itoa(i)))
+		}
+		net := true
+		rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, facts, cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rp.Backend == BackendSeatbelt {
+			_, params := SeatbeltPolicy(rp, SessionDirs{}, identityCanon)
+			return len(params)
+		}
+		mounts := 0
+		for _, arg := range buildBwrapArgv(rp, SessionDirs{}, cwd) {
+			if slices.Contains([]string{"--bind", "--ro-bind", "--tmpfs"}, arg) {
+				mounts++
+			}
+		}
+		return mounts
+	}
+	for name, tc := range map[string]struct {
+		facts HostFacts
+		want  int
+	}{
+		"bubblewrap": {bwrapFacts(t.TempDir()), 5},
+		"Seatbelt":   {seatbeltHost(), 10},
+	} {
+		if got := measure(tc.facts, 4) - measure(tc.facts, 1); got != 3*tc.want {
+			t.Errorf("%s: three more submodules cost %d, want %d", name, got, 3*tc.want)
+		}
 	}
 }

@@ -446,7 +446,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "evener-hub TestMain: %v\n", err)
 		os.Exit(2)
 	}
-	// Collects the session scratch and temp containers that sessions under test
+	// Collects the session scratch and temp directories that sessions under test
 	// retain at close; testEnv's root is created inside it.
 	hostTemp, err := sandboxtest.RedirectHostTemp("evener-hub-test-")
 	if err != nil {

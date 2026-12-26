@@ -655,7 +655,7 @@ func (runtime delegateRuntime) prepareIsolation(ctx context.Context, reservation
 			return delegateIsolation{}, fmt.Errorf("delegate isolation path %q does not match reserved path %q", path, workingDir)
 		}
 	}
-	env, ownsFresh, err := s.prepareSubagentEnvironmentFor(workingDir, requestedSandbox, reservation.descriptor.ChildSessionID)
+	env, ownsFresh, err := s.prepareSubagentEnvironmentFor(workingDir, requestedSandbox, reservation.descriptor.ChildSessionID, "")
 	if err != nil {
 		rollback()
 		return delegateIsolation{}, err

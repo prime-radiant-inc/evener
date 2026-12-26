@@ -3,6 +3,8 @@ package execenv
 import (
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/agent/sandbox"
 )
 
 // TestSplitLeaf covers splitLeaf for various inputs.
@@ -36,22 +38,22 @@ func TestDirOrDot(t *testing.T) {
 	}
 }
 
-// TestRelComponents covers relComponents for various inputs.
+// TestRelComponents covers sandbox.RelComponents for various inputs.
 func TestRelComponents(t *testing.T) {
-	if got := relComponents("."); len(got) != 0 {
-		t.Errorf("relComponents(\".\") = %v, want nil", got)
+	if got := sandbox.RelComponents("."); len(got) != 0 {
+		t.Errorf("sandbox.RelComponents(\".\") = %v, want nil", got)
 	}
-	if got := relComponents(""); len(got) != 0 {
-		t.Errorf("relComponents(\"\") = %v, want nil", got)
+	if got := sandbox.RelComponents(""); len(got) != 0 {
+		t.Errorf("sandbox.RelComponents(\"\") = %v, want nil", got)
 	}
-	got := relComponents("a/b/c")
+	got := sandbox.RelComponents("a/b/c")
 	want := []string{"a", "b", "c"}
 	if len(got) != len(want) {
-		t.Fatalf("relComponents(\"a/b/c\") = %v, want %v", got, want)
+		t.Fatalf("sandbox.RelComponents(\"a/b/c\") = %v, want %v", got, want)
 	}
 	for i := range got {
 		if got[i] != want[i] {
-			t.Errorf("relComponents(\"a/b/c\")[%d] = %q, want %q", i, got[i], want[i])
+			t.Errorf("sandbox.RelComponents(\"a/b/c\")[%d] = %q, want %q", i, got[i], want[i])
 		}
 	}
 }

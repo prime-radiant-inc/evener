@@ -11,7 +11,7 @@ import (
 // refuses rather than returning an unconfined argv.
 func TestSeatbeltStubRefuses(t *testing.T) {
 	t.Parallel()
-	argv, err := seatbeltWrap([]string{"/bin/echo", "hi"}, ResolvedPolicy{Backend: BackendSeatbelt}, "/tmp/s", "/work")
+	argv, err := seatbeltWrap([]string{"/bin/echo", "hi"}, ResolvedPolicy{Backend: BackendSeatbelt}, SessionDirs{Scratch: "/tmp/s", Tmp: "/tmp/t"}, "/work")
 	if !errors.Is(err, errSeatbeltUnavailable) {
 		t.Errorf("stub must return errSeatbeltUnavailable, got %v", err)
 	}
@@ -26,7 +26,7 @@ func TestSeatbeltStubRefuses(t *testing.T) {
 // rather than returning the command UNCONFINED.
 func TestWrapSeatbeltPanicsOnNonDarwin(t *testing.T) {
 	t.Parallel()
-	w, err := NewWrapper(ResolvedPolicy{Backend: BackendSeatbelt}, "/usr/bin/sandbox-exec", "/tmp/s")
+	w, err := NewWrapper(ResolvedPolicy{Backend: BackendSeatbelt}, "/usr/bin/sandbox-exec", SessionDirs{Scratch: "/tmp/s"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}

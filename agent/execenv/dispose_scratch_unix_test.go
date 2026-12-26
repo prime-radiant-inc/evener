@@ -51,7 +51,7 @@ func TestAdoptSessionScratchCarriesTheScratchName(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = clone.EndSessionScratch() })
-	if got, want := filepath.Clean(clone.SessionScratchDir()), filepath.Join(base, "evener-scratch-ROOTY", "ROOTY"); got != want {
+	if got, want := filepath.Clean(clone.SessionScratchDir()), sandbox.SessionScratchDirPath(base, "ROOTY", "ROOTY"); got != want {
 		t.Errorf("scratch after the swap = %q, want the session's named %q", got, want)
 	}
 }
@@ -65,7 +65,7 @@ func TestFailedEnableSandboxKeepsANamedScratch(t *testing.T) {
 	env := NewLocalExecutionEnvironment(lane)
 	env.sandboxTmpBase = base
 	env.SetScratchIdentity("ROOTZ", "ROOTZ")
-	scratch := filepath.Join(base, "evener-scratch-ROOTZ", "ROOTZ")
+	scratch := sandbox.SessionScratchDirPath(base, "ROOTZ", "ROOTZ")
 	if err := os.MkdirAll(scratch, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -84,54 +84,251 @@ func TestFailedEnableSandboxKeepsANamedScratch(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(scratch, "notes.md")); err != nil {
 		t.Errorf("the failed EnableSandbox removed the session's named scratch: %v", err)
 	}
-	reopened, err := sandbox.OpenSessionScratch(base, lane, "ROOTZ", "ROOTZ")
+	reopened, err := sandbox.OpenSessionScratch(base, "ROOTZ", "ROOTZ")
 	if err != nil {
 		t.Fatalf("the failed EnableSandbox left the scratch's lease held: %v", err)
 	}
 	_ = reopened.Retain()
 }
 
-// TestEndSessionScratchKeepsANamedScratchAndPrunesItsCaches: a session's named
-// scratch outlives the session's end (it goes when the hub archives the
-// session), so the end prunes only the regenerable caches.
-func TestEndSessionScratchKeepsANamedScratchAndPrunesItsCaches(t *testing.T) {
-	base := resolvedTempBase(t)
-	env := NewLocalExecutionEnvironment(t.TempDir())
+// sessionShapes are the ways a session's environment is provisioned: a nil
+// policy leaves it unsandboxed.
+var sessionShapes = []struct {
+	name   string
+	policy func(t *testing.T, home, lane string) *sandbox.ResolvedPolicy
+}{
+	{"unsandboxed", func(*testing.T, string, string) *sandbox.ResolvedPolicy { return nil }},
+	{"write-blocked", func(*testing.T, string, string) *sandbox.ResolvedPolicy {
+		return &sandbox.ResolvedPolicy{Mode: sandbox.ModeOff, WriteBlocked: true}
+	}},
+	{"sandboxed", func(t *testing.T, home, lane string) *sandbox.ResolvedPolicy {
+		return resolvedAt(t, home, lane, sandbox.ModeWorkspaceWrite)
+	}},
+}
+
+// namedSessionEnv builds an environment for session sessionID in rootID's tree,
+// provisioned as policy says, with its scratch under base.
+func namedSessionEnv(t *testing.T, base, lane, rootID, sessionID string, policy *sandbox.ResolvedPolicy) *LocalExecutionEnvironment {
+	t.Helper()
+	env := NewLocalExecutionEnvironment(lane)
 	env.sandboxTmpBase = base
-	env.SetScratchIdentity("ROOTX", "ROOTX")
-	if _, err := env.ExecCommand(context.Background(), "true", 5000, "", nil); err != nil {
+	env.SetScratchIdentity(rootID, sessionID)
+	if policy != nil {
+		if err := env.EnableSandbox(policy); err != nil {
+			t.Fatalf("EnableSandbox: %v", err)
+		}
+	}
+	// Building a command's environment is what provisions an unsandboxed session.
+	_ = env.commandEnvironment(nil)
+	return env
+}
+
+// Scratch is <base>/evener-<uid>/scratch/<root>/<session> and temp is
+// <base>/evener-<uid>/tmp/<session>, sandboxed or not.
+func TestSessionDirsMatchAcrossSandboxModes(t *testing.T) {
+	requireSessionTmpPlatform(t)
+	base := resolvedTempBase(t)
+	world := canonicalWorldTemp(t)
+	wantScratch := sandbox.SessionScratchDirPath(base, "ROOT", "S1")
+	wantTmp := filepath.Join(sandbox.UserTempDir(world), "tmp", "S1")
+	for _, shape := range sessionShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			home, lane := t.TempDir(), t.TempDir()
+			env := namedSessionEnv(t, base, lane, "ROOT", "S1", shape.policy(t, home, lane))
+			t.Cleanup(func() { _ = env.DisposeSessionScratch() })
+
+			var scratch, tmp string
+			if env.Wrapper != nil {
+				scratch, tmp = env.Wrapper.ScratchDir(), env.Wrapper.TmpDir()
+			} else {
+				vars := envToMap(env.commandEnvironment(nil))
+				scratch, tmp = vars["EVENER_SCRATCH_DIR"], vars["TMPDIR"]
+			}
+			if scratch != wantScratch || env.SessionScratchDir() != wantScratch {
+				t.Errorf("scratch = %q (reported %q), want %q", scratch, env.SessionScratchDir(), wantScratch)
+			}
+			if tmp != wantTmp {
+				t.Errorf("temp = %q, want %q", tmp, wantTmp)
+			}
+		})
+	}
+}
+
+// A session's named scratch outlives its end (it goes when the hub archives the
+// session) and is reopened on resume; its temp directory, redirected tool caches
+// and all, goes with the session.
+func TestEndSessionScratchKeepsScratchDropsTemp(t *testing.T) {
+	requireSessionTmpPlatform(t)
+	for _, shape := range sessionShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			base := resolvedTempBase(t)
+			world := canonicalWorldTemp(t)
+			home, lane := t.TempDir(), t.TempDir()
+			env := namedSessionEnv(t, base, lane, "ROOTX", "ROOTX", shape.policy(t, home, lane))
+			scratch := sandbox.SessionScratchDirPath(base, "ROOTX", "ROOTX")
+			tmp := filepath.Join(sandbox.UserTempDir(world), "tmp", "ROOTX")
+			cached := filepath.Join(tmp, ".evener-cache", "gocache", "x")
+			if err := os.MkdirAll(filepath.Dir(cached), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{filepath.Join(scratch, "notes.md"), filepath.Join(tmp, "f"), cached} {
+				if err := os.WriteFile(path, []byte("x"), 0o400); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The Go module cache is read-only, directories included.
+			if err := os.Chmod(filepath.Dir(cached), 0o500); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := env.EndSessionScratch(); err != nil {
+				t.Fatalf("EndSessionScratch: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(scratch, "notes.md")); err != nil {
+				t.Errorf("the session end removed the named scratch's file: %v", err)
+			}
+			if _, err := os.Lstat(tmp); !os.IsNotExist(err) {
+				t.Errorf("the session end kept the temp directory: %v", err)
+			}
+
+			next := namedSessionEnv(t, base, lane, "ROOTX", "ROOTX", shape.policy(t, home, lane))
+			t.Cleanup(func() { _ = next.DisposeSessionScratch() })
+			if got := next.SessionScratchDir(); got != scratch {
+				t.Errorf("resumed scratch = %q, want the same %q", got, scratch)
+			}
+		})
+	}
+}
+
+// A re-rooted clone of a sandboxed environment shares its directories and owns
+// neither; a session that swaps onto it takes ownership of both with it.
+func TestSandboxedTempFollowsTheSwap(t *testing.T) {
+	requireSessionTmpPlatform(t)
+	base := resolvedTempBase(t)
+	canonicalWorldTemp(t)
+	home, lane := t.TempDir(), t.TempDir()
+	original := namedSessionEnv(t, base, lane, "ROOTW", "ROOTW", resolvedAt(t, home, lane, sandbox.ModeWorkspaceWrite))
+	t.Cleanup(func() { _ = original.DisposeSessionScratch() })
+	tmp := original.Wrapper.TmpDir()
+	cloneAt := func() *LocalExecutionEnvironment {
+		dir, err := os.MkdirTemp(lane, "clone")
+		if err != nil {
+			t.Fatal(err)
+		}
+		clone := original.WithWorkingDirectory(dir)
+		if clone.Wrapper == nil || clone.Wrapper.TmpDir() != tmp {
+			t.Fatalf("a re-rooted clone must share the temp directory %q", tmp)
+		}
+		return clone
+	}
+
+	bystander := cloneAt()
+	if err := bystander.DisposeSessionScratch(); err != nil {
 		t.Fatal(err)
 	}
-	scratch := env.SessionScratchDir()
-	if want := filepath.Join(base, "evener-scratch-ROOTX", "ROOTX"); filepath.Clean(scratch) != want {
-		t.Fatalf("named scratch = %q, want %q", scratch, want)
+	if _, err := os.Stat(tmp); err != nil {
+		t.Fatalf("disposing a clone removed its parent's temp directory: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Join(scratch, "gocache", "ab"), 0o700); err != nil {
+
+	clone := cloneAt()
+	t.Cleanup(func() { _ = clone.DisposeSessionScratch() })
+	clone.AdoptSessionScratch(original)
+	if err := original.DisposeSessionScratch(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(scratch, "notes.md"), []byte("keep"), 0o600); err != nil {
+	if _, err := os.Stat(tmp); err != nil {
+		t.Fatalf("the original's disposal removed the directory it handed over: %v", err)
+	}
+	if err := clone.DisposeSessionScratch(); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.EndSessionScratch(); err != nil {
-		t.Fatalf("EndSessionScratch: %v", err)
+	if _, err := os.Lstat(tmp); !os.IsNotExist(err) {
+		t.Errorf("the clone's disposal left the directory: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(scratch, "notes.md")); err != nil {
-		t.Errorf("the session end removed the named scratch's file: %v", err)
+}
+
+// An environment that could not make a temp directory exports the one it is
+// handed later.
+func TestAnAdoptedTempDirIsExportedAfterAFailure(t *testing.T) {
+	requireSessionTmpPlatform(t)
+	env := NewLocalExecutionEnvironment(t.TempDir())
+	restore := sandbox.SetWorldTempBasesForTesting(nil)
+	failed := env.ownedTmpDir()
+	restore()
+	if failed != "" {
+		t.Fatalf("temp directory with no base to hold it = %q", failed)
 	}
-	if _, err := os.Lstat(filepath.Join(scratch, "gocache")); !os.IsNotExist(err) {
-		t.Errorf("the session end kept the cache: %v", err)
+	worldTempForTest(t)
+	other := NewLocalExecutionEnvironment(t.TempDir())
+	want := other.ownedTmpDir()
+	env.AdoptSessionScratch(other)
+	t.Cleanup(func() { _ = env.DisposeSessionScratch() })
+	if got := envToMap(env.commandEnvironment(nil))["TMPDIR"]; want == "" || got != want {
+		t.Errorf("TMPDIR = %q, want the adopted directory %q", got, want)
 	}
-	// The next session with the same identity reopens it.
-	next := NewLocalExecutionEnvironment(t.TempDir())
-	next.sandboxTmpBase = base
-	next.SetScratchIdentity("ROOTX", "ROOTX")
-	if _, err := next.ExecCommand(context.Background(), "true", 5000, "", nil); err != nil {
-		t.Fatal(err)
+}
+
+// An enforced sandbox needs both directories and keeps neither when it cannot
+// have both. A write-blocked environment with no kernel wrapper takes whichever
+// it can get.
+func TestSandboxNeedsBothDirectories(t *testing.T) {
+	requireSessionTmpPlatform(t)
+	enforced := func(t *testing.T, env *LocalExecutionEnvironment) error {
+		return env.EnableSandbox(resolvedAt(t, t.TempDir(), env.RootDir, sandbox.ModeWorkspaceWrite))
 	}
-	if got := next.SessionScratchDir(); filepath.Clean(got) != filepath.Clean(scratch) {
-		t.Errorf("resumed scratch = %q, want the same %q", got, scratch)
-	}
-	_ = next.EndSessionScratch()
+	writeBlocked := &sandbox.ResolvedPolicy{Mode: sandbox.ModeOff, WriteBlocked: true}
+
+	t.Run("no temp", func(t *testing.T) {
+		t.Cleanup(sandbox.SetWorldTempBasesForTesting(nil))
+		base := resolvedTempBase(t)
+		env := NewLocalExecutionEnvironment(t.TempDir())
+		env.sandboxTmpBase = base
+		if err := enforced(t, env); err == nil {
+			t.Fatal("an enforced sandbox with no temp directory must fail")
+		}
+		if env.Sandbox != nil || env.Wrapper != nil {
+			t.Error("a failed EnableSandbox left the environment half sandboxed")
+		}
+		left, err := os.ReadDir(filepath.Join(sandbox.UserTempDir(base), "disposable"))
+		if err != nil || len(left) != 0 {
+			t.Errorf("a failed EnableSandbox left scratch behind: %v %v", left, err)
+		}
+		if err := env.EnableSandbox(writeBlocked); err != nil {
+			t.Fatalf("write-blocked: %v", err)
+		}
+		t.Cleanup(func() { _ = env.DisposeSessionScratch() })
+		if env.SessionScratchDir() == "" {
+			t.Error("a write-blocked environment with no temp directory lost its scratch too")
+		}
+	})
+
+	t.Run("no scratch", func(t *testing.T) {
+		world := canonicalWorldTemp(t)
+		env := NewLocalExecutionEnvironment(t.TempDir())
+		env.sandboxTmpBase = world
+		if err := os.Mkdir(sandbox.UserTempDir(world), 0o711); err != nil {
+			t.Fatal(err)
+		}
+		for _, tree := range []string{"scratch", "disposable"} {
+			if err := os.WriteFile(filepath.Join(sandbox.UserTempDir(world), tree), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := enforced(t, env); err == nil {
+			t.Fatal("an enforced sandbox with no scratch must fail")
+		}
+		if left, _ := os.ReadDir(filepath.Join(sandbox.UserTempDir(world), "tmp")); len(left) != 0 {
+			t.Errorf("a failed EnableSandbox left a temp directory behind: %v", left)
+		}
+		if err := env.EnableSandbox(writeBlocked); err != nil {
+			t.Fatalf("write-blocked: %v", err)
+		}
+		t.Cleanup(func() { _ = env.DisposeSessionScratch() })
+		tmp := envToMap(env.commandEnvironment(nil))["TMPDIR"]
+		if !strings.HasPrefix(tmp, sandbox.UserTempDir(world)) {
+			t.Errorf("a write-blocked environment with no scratch lost its temp directory too: TMPDIR = %q", tmp)
+		}
+	})
 }
 
 func TestEndSessionScratchRemovesADisposableScratch(t *testing.T) {
@@ -153,7 +350,7 @@ func TestDisposeSessionScratchRemovesScratchAndTmp(t *testing.T) {
 	if _, err := env.ExecCommand(context.Background(), "true", 5000, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	scratch, tmp := env.unsandboxedScratchDir(), env.unsandboxedTmpDir()
+	scratch, tmp := env.unsandboxedScratchDir(), env.ownedTmpDir()
 	if scratch == "" || tmp == "" {
 		t.Fatalf("no scratch/tmp minted: %q %q", scratch, tmp)
 	}
@@ -177,11 +374,11 @@ func TestDisposeSessionScratchKeepsADetachedCommandsTmp(t *testing.T) {
 		t.Fatal(err)
 	}
 	killDetachedAtCleanup(t, started)
-	scratch, tmp := env.unsandboxedScratchDir(), env.unsandboxedTmpDir()
+	scratch, tmp := env.unsandboxedScratchDir(), env.ownedTmpDir()
 	if scratch == "" || tmp == "" {
 		t.Fatalf("no scratch/tmp minted: %q %q", scratch, tmp)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(tmp)) })
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
 	if err := env.DisposeSessionScratch(); err != nil {
 		t.Fatalf("DisposeSessionScratch: %v", err)
 	}
@@ -193,10 +390,9 @@ func TestDisposeSessionScratchKeepsADetachedCommandsTmp(t *testing.T) {
 	}
 }
 
-// TestDetachedCommandFromAConfinedEnvKeepsItsTMPDIR: an unsandboxed env whose
-// file tools are confined names its private scratch as TMPDIR, and that scratch
-// is deleted when the session ends; a detached command outlives the session, so
-// its TMPDIR must be the world-usable container the disposal keeps.
+// TestDetachedCommandFromAConfinedEnvKeepsItsTMPDIR: a detached command
+// outlives the session, so the temp directory it was given must survive the
+// disposal that takes the session's scratch.
 func TestDetachedCommandFromAConfinedEnvKeepsItsTMPDIR(t *testing.T) {
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	if err := env.EnableSandbox(&sandbox.ResolvedPolicy{Mode: sandbox.ModeOff, WriteBlocked: true}); err != nil {
@@ -216,7 +412,7 @@ func TestDetachedCommandFromAConfinedEnvKeepsItsTMPDIR(t *testing.T) {
 	if tmpdir == "" {
 		t.Fatal("the detached command ran with no TMPDIR")
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(tmpdir)) })
+	t.Cleanup(func() { _ = os.RemoveAll(tmpdir) })
 	if err := env.DisposeSessionScratch(); err != nil {
 		t.Fatalf("DisposeSessionScratch: %v", err)
 	}
@@ -248,52 +444,52 @@ func TestDetachedCommandHasNoScratchDirVar(t *testing.T) {
 // so what they cached there stays warm and one directory serves the session. The
 // clone owns it from then on: ending the original leaves it, ending the clone
 // removes it.
-func TestAdoptSessionScratchMovesTheTmpContainer(t *testing.T) {
+func TestAdoptSessionScratchMovesTheTempDir(t *testing.T) {
 	original := NewLocalExecutionEnvironment(t.TempDir())
 	t.Cleanup(func() { _ = original.DisposeSessionScratch() })
-	tmp := original.unsandboxedTmpDir()
+	tmp := original.ownedTmpDir()
 	if tmp == "" {
-		t.Fatal("no TMPDIR container minted")
+		t.Fatal("no TMPDIR directory minted")
 	}
 	clone := original.WithWorkingDirectory(t.TempDir())
 	t.Cleanup(func() { _ = clone.DisposeSessionScratch() })
 
 	clone.AdoptSessionScratch(original)
 
-	if got := clone.unsandboxedTmpDir(); got != tmp {
+	if got := clone.ownedTmpDir(); got != tmp {
 		t.Errorf("TMPDIR after the swap = %q, want the original's %q", got, tmp)
 	}
 	if err := original.DisposeSessionScratch(); err != nil {
 		t.Fatalf("dispose the original: %v", err)
 	}
 	if _, err := os.Stat(tmp); err != nil {
-		t.Errorf("the original's disposal removed the container it handed over: %v", err)
+		t.Errorf("the original's disposal removed the directory it handed over: %v", err)
 	}
 	if err := clone.DisposeSessionScratch(); err != nil {
 		t.Fatalf("dispose the clone: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Dir(tmp)); !os.IsNotExist(err) {
-		t.Errorf("the clone's disposal left the container: %v", err)
+	if _, err := os.Lstat(tmp); !os.IsNotExist(err) {
+		t.Errorf("the clone's disposal left the directory: %v", err)
 	}
 }
 
-// A child sharing the launch environment mints a container there while the
+// A child sharing the launch environment mints a temp directory there while the
 // session is away on a clone. Coming back must not change the child's TMPDIR or
 // remove the one the session's own running commands use, repeated trips must not
-// accumulate containers, and the environment's end removes both.
-func TestAdoptSessionScratchKeepsBothTmpContainersInUse(t *testing.T) {
+// accumulate directories, and the environment's end removes both.
+func TestAdoptSessionScratchKeepsBothTempDirsInUse(t *testing.T) {
 	launch := NewLocalExecutionEnvironment(t.TempDir())
 	t.Cleanup(func() { _ = launch.DisposeSessionScratch() })
-	sessionTmp := launch.unsandboxedTmpDir()
+	sessionTmp := launch.ownedTmpDir()
 	var childTmp string
 	for trip := range 3 {
 		clone := launch.WithWorkingDirectory(t.TempDir())
 		t.Cleanup(func() { _ = clone.DisposeSessionScratch() })
 		clone.AdoptSessionScratch(launch)
-		if got := clone.unsandboxedTmpDir(); got != sessionTmp {
+		if got := clone.ownedTmpDir(); got != sessionTmp {
 			t.Fatalf("trip %d: the session's TMPDIR = %q, want %q", trip, got, sessionTmp)
 		}
-		got := launch.unsandboxedTmpDir()
+		got := launch.ownedTmpDir()
 		if trip == 0 {
 			childTmp = got
 			if childTmp == "" || childTmp == sessionTmp {
@@ -304,7 +500,7 @@ func TestAdoptSessionScratchKeepsBothTmpContainersInUse(t *testing.T) {
 			t.Fatalf("trip %d: the child's TMPDIR = %q, want %q", trip, got, childTmp)
 		}
 		launch.AdoptSessionScratch(clone)
-		if got := launch.unsandboxedTmpDir(); got != childTmp {
+		if got := launch.ownedTmpDir(); got != childTmp {
 			t.Fatalf("trip %d: the return changed the child's TMPDIR to %q, want %q", trip, got, childTmp)
 		}
 		if err := clone.DisposeSessionScratch(); err != nil {
@@ -318,15 +514,15 @@ func TestAdoptSessionScratchKeepsBothTmpContainersInUse(t *testing.T) {
 		t.Fatalf("DisposeSessionScratch: %v", err)
 	}
 	for _, dir := range []string{sessionTmp, childTmp} {
-		if _, err := os.Lstat(filepath.Dir(dir)); !os.IsNotExist(err) {
-			t.Errorf("container of %s survived the session's end: %v", dir, err)
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			t.Errorf("%s survived the session's end: %v", dir, err)
 		}
 	}
 }
 
 // A detached command keeps its TMPDIR however many times the session swaps
 // environments before it ends.
-func TestAdoptedTmpContainerKeepsADetachedCommandsTmp(t *testing.T) {
+func TestAdoptedTempDirKeepsADetachedCommandsTmp(t *testing.T) {
 	original := NewLocalExecutionEnvironment(t.TempDir())
 	if !original.DetachSupported() {
 		t.Skip("detach unsupported here")
@@ -336,14 +532,14 @@ func TestAdoptedTmpContainerKeepsADetachedCommandsTmp(t *testing.T) {
 		t.Fatal(err)
 	}
 	killDetachedAtCleanup(t, started)
-	tmp := original.unsandboxedTmpDir()
+	tmp := original.ownedTmpDir()
 	if tmp == "" {
-		t.Fatal("no TMPDIR container minted")
+		t.Fatal("no TMPDIR directory minted")
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(tmp)) })
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
 	clone := original.WithWorkingDirectory(t.TempDir())
 	clone.AdoptSessionScratch(original)
-	if got := clone.unsandboxedTmpDir(); got != tmp {
+	if got := clone.ownedTmpDir(); got != tmp {
 		t.Errorf("TMPDIR after the swap = %q, want the original's %q", got, tmp)
 	}
 	for _, env := range []*LocalExecutionEnvironment{original, clone} {

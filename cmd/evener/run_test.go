@@ -20,11 +20,13 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/htmlapps"
 	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/auth/openai/oaitest"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/plugins"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
 
@@ -1878,5 +1880,41 @@ func TestRootBareTextFallbackRunStdout(t *testing.T) {
 	}
 	if strings.Contains(errOut, "[communicate:end_turn]") {
 		t.Fatalf("expected [communicate:end_turn] echo to be omitted from stderr:\n%s", errOut)
+	}
+}
+
+// A run started by another session's command says where its scratch is when it
+// had to go in that session's temp directory, and says nothing when it is kept.
+func TestRunReportsScratchThatGoesWithTheOuterSession(t *testing.T) {
+	outer := filepath.Join(sandbox.UserTempDir(testfs.CanonicalTempDir(t)), "tmp", "OUTER")
+	lasting := testfs.CanonicalTempDir(t)
+	if err := errors.Join(os.MkdirAll(outer, 0o700), os.Chmod(lasting, 0o777|os.ModeSticky)); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		world    []string
+		reported bool
+	}{
+		"no other base":       {nil, true},
+		"another base serves": {[]string{lasting}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("TMPDIR", outer)
+			t.Cleanup(sandbox.SetWorldTempBasesForTesting(tc.world))
+			installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+			oldEnsure := runEnsureUserConfigDirs
+			t.Cleanup(func() { runEnsureUserConfigDirs = oldEnsure })
+			runEnsureUserConfigDirs = func() error { return nil }
+			dir, stderr := testfs.CanonicalTempDir(t), &bytes.Buffer{}
+			if err := run(context.Background(), runConfig{
+				prompt: "hello", model: "openai/gpt-test", workDir: dir, stateDir: dir,
+				noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: stderr,
+			}); err != nil {
+				t.Fatalf("run: %v\n%s", err, stderr)
+			}
+			if got := strings.Contains(stderr.String(), outer); got != tc.reported {
+				t.Errorf("reported %t, want %t:\n%s", got, tc.reported, stderr)
+			}
+		})
 	}
 }

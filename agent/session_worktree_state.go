@@ -503,12 +503,14 @@ func resolveLaneMainRoot(local *execenv.LocalExecutionEnvironment, lanePath stri
 
 // laneControlEnv builds the control environment a delegate-lane lifecycle step
 // runs its git through: a clone rooted at the lane's main repository root, which
-// the lane's record names. Only a lane without a record, or whose main checkout is
-// no longer there, is asked itself, through resolveLaneMainRoot. The clone is this
-// step's alone, and its first command mints a scratch and takes its lease, so done
-// disposes it and the caller runs it on the way out — every caller gets one by
-// construction. ok is false when the lane is not part of a repository. The caller
-// applies whatever control policy its step needs.
+// the lane's record names, under the control policy, since locking, unlocking and
+// removing a lane edit the worktree registry. Only a lane without a record, or
+// whose main checkout is no longer there, is asked itself, through
+// resolveLaneMainRoot. The clone is this step's alone, and its first command mints
+// a scratch and takes its lease, so done disposes it and the caller runs it on the
+// way out — every caller gets one by construction. ok is false when the lane is not
+// part of a repository. A control policy the host cannot satisfy fails the clone's
+// commands.
 func (s *Session) laneControlEnv(local *execenv.LocalExecutionEnvironment, lanePath string) (controlEnv *execenv.LocalExecutionEnvironment, mainRoot string, done func(), ok bool) {
 	if _, sc, err := s.laneRecord(filepath.Base(lanePath), lanePath); err == nil && directoryExists(sc.OriginalRoot) {
 		mainRoot = sc.OriginalRoot
@@ -519,7 +521,7 @@ func (s *Session) laneControlEnv(local *execenv.LocalExecutionEnvironment, laneP
 	if mainRoot == "" {
 		return nil, "", nil, false
 	}
-	controlEnv = local.WithWorkingDirectory(mainRoot)
+	controlEnv = local.WithControlPolicy(mainRoot)
 	return controlEnv, mainRoot, func() { _ = controlEnv.DisposeSessionScratch() }, true
 }
 
@@ -873,29 +875,31 @@ func (s *Session) TransferWorktreeLaneTo(newSessionID string) (func(), error) {
 }
 
 // rewriteLaneLock replaces the lane lock file's marker without unlocking it:
-// the expected marker is verified through the control file layer, then written
-// atomically over the lock file, so a competing git worktree lock sees the path
-// occupied throughout. The control policy's write authority is checked before
-// the file layer is asked to write.
+// through the lane's registry entry descriptor (laneRegistryEntry), the
+// expected marker is verified and then replaced in one step, so a competing git
+// worktree lock sees the path occupied throughout and the edit stays in the
+// entry it opened. The control policy's write authority is checked before
+// anything is written.
 func (s *Session) rewriteLaneLock(files execenv.FileMutator, lanePath, expected, marker string) error {
-	lockFile, err := laneLockFile(lanePath)
+	entry, err := laneRegistryEntry(files, lanePath)
 	if err != nil {
 		return err
 	}
-	current, err := files.ReadFileRaw(lockFile)
+	defer entry.Close()
+	current, err := entry.read("locked")
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(string(current)) != expected {
 		return errors.New("lane lock is no longer the expected marker")
 	}
-	if err := requireWritableDir(files, filepath.Dir(lockFile)); err != nil {
+	if err := requireWritableDir(files, entry.path); err != nil {
 		return err
 	}
 	if hook := s.cfg.testOnly.worktree.beforeLaneLockRewrite; hook != nil {
 		hook(lanePath)
 	}
-	return files.WriteFileRaw(lockFile, []byte(marker+"\n"), 0o644)
+	return entry.replace("locked", []byte(marker+"\n"))
 }
 
 // exitWorktree implements worktreeGuard.exitWorktree() (spec §7): restore the

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -270,8 +271,9 @@ func (c *processRuntimeCommand) appendTrace(root string, scratch map[string]stri
 		// Scratch dirs are fresh random paths per environment (commit
 		// bf79673f5: every spawn exports EVENER_SCRATCH_DIR/TMPDIR), so they must
 		// be normalized like root for the determinism oracle.
-		for dir, placeholder := range scratch {
-			env[i] = strings.ReplaceAll(env[i], dir, placeholder)
+		// Longest first: one temp directory's name can be a prefix of another's.
+		for _, dir := range slices.SortedFunc(maps.Keys(scratch), func(a, b string) int { return len(b) - len(a) }) {
+			env[i] = strings.ReplaceAll(env[i], dir, scratch[dir])
 		}
 		env[i] = strings.ReplaceAll(env[i], root, "$ROOT")
 	}
@@ -297,13 +299,7 @@ func runProcessRuntimeProgram(t *testing.T, program []byte) processRuntimeTrace 
 	// Container provisioning must not depend on the machine's /tmp (AGENTS.md's
 	// determinism rule), so this fixture points it at a base inside the fixture and
 	// made world-usable, exactly as the production bases are.
-	worldBase := filepath.Join(root, "world-temp")
-	if err := os.Mkdir(worldBase, 0o700); err != nil {
-		t.Fatalf("make fixture world temp base: %v", err)
-	}
-	if err := os.Chmod(worldBase, 0o777|os.ModeSticky); err != nil {
-		t.Fatalf("open fixture world temp base: %v", err)
-	}
+	worldBase := openTempBase(t, filepath.Join(root, "world-temp"))
 	t.Cleanup(sandbox.SetWorldTempBasesForTesting([]string{worldBase}))
 	sub := filepath.Join(root, "sub")
 	venvBin := filepath.Join(sub, ".venv", "bin")
@@ -588,8 +584,8 @@ func runProcessRuntimeProgram(t *testing.T, program []byte) processRuntimeTrace 
 	//
 	// TMPDIR no longer names that scratch on THIS fixture. The env above carries
 	// no policy at all (Sandbox == nil), so its file tools are UNCONFINED and each
-	// env mints a world-usable session temp container in a host temp whose leaf is
-	// the exported TMPDIR (#495): a descendant that becomes another uid cannot
+	// env mints a world-usable session temp directory in a host temp and exports
+	// it as TMPDIR (#495): a descendant that becomes another uid cannot
 	// write the private 0700 scratch, and that is the bug the split fixes. The
 	// write-blocked (file-tool-confined) shape, which keeps TMPDIR == scratch, is
 	// covered by agent/execenv/sandbox_lifecycle_test.go and the sandbox prompt
@@ -619,12 +615,10 @@ func runProcessRuntimeProgram(t *testing.T, program []byte) processRuntimeTrace 
 		"EVENER_SCRATCH_DIR": childScratch,
 		"TMPDIR":             childTmp,
 	}, nil)
-	// The container leaf is as random per environment as the scratch dir, so it
-	// has to be normalized too or the determinism oracle would see a fresh path on
-	// every replay. The container itself appears in no env value, so mapping the
-	// leaf is enough. Where TMPDIR names the scratch itself (no container), the
-	// scratch placeholder already covers it, so only add the temp placeholders
-	// when the paths differ.
+	// The temp directory sits under this replay's own base, so it has to be
+	// normalized too. Where TMPDIR names the scratch itself, the scratch
+	// placeholder already covers it, so only add the temp placeholders when the
+	// paths differ.
 	scratchPlaceholders := map[string]string{
 		scratch: "$SCRATCH", childScratch: "$CHILD_SCRATCH",
 	}

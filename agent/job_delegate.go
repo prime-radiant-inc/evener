@@ -176,6 +176,7 @@ func (s *Session) sandboxHostFactsForEnv(env execenv.ExecutionEnvironment) sandb
 			prober = s.cfg.testOnly.sandboxProber
 		}
 		s.sandboxHostFactsValue = prober.Probe()
+		s.sandboxHostFactsValue.SessionStateDir = s.cfg.StateDir
 		s.sandboxHostFactsValue.AddSessionCredentialDirs(s.cfg.MCPOAuthStoreRoot, s.cfg.RendezvousDir)
 	})
 	return s.sandboxHostFactsValue

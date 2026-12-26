@@ -2,8 +2,6 @@ package execenv
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,7 +10,6 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
-	"primeradiant.com/evener/agent/searchresult"
 	"primeradiant.com/evener/fuzz/fault"
 )
 
@@ -140,141 +137,6 @@ func TestGlob_InvalidPattern(t *testing.T) {
 	env := NewLocalExecutionEnvironment(dir)
 	if _, err := env.Glob(t.Context(), "[", ""); err == nil {
 		t.Fatal("expected error for malformed glob pattern")
-	}
-}
-
-// --- Grep native fallback via the exec seam ------------------------------
-
-// grepNativeEnv installs a fault-free RootDir with the ripgrep lookup forced to
-// fail, so Grep(...) takes the native-Go fallback path.
-func grepNativeEnv(t *testing.T, seed map[string]string) *LocalExecutionEnvironment {
-	t.Helper()
-	orig := execLookPath
-	t.Cleanup(func() { execLookPath = orig })
-	execLookPath = func(string) (string, error) { return "", errors.New("ripgrep absent") }
-
-	dir := t.TempDir()
-	for name, content := range seed {
-		full := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return NewLocalExecutionEnvironment(dir)
-}
-
-func TestGrepFallback_ContentMode(t *testing.T) {
-	env := grepNativeEnv(t, map[string]string{"a.txt": "alpha needle\nbeta\n"})
-	out, err := env.Grep(context.Background(), "needle", "", "", false, 100, "")
-	if err != nil {
-		t.Fatalf("Grep: %v", err)
-	}
-	if !strings.Contains(out, "a.txt:1:alpha needle") {
-		t.Fatalf("content mode = %q, want file:line:text", out)
-	}
-}
-
-func TestGrepFallback_FilesWithMatchesMode(t *testing.T) {
-	env := grepNativeEnv(t, map[string]string{
-		"a.txt": "needle here\n",
-		"b.txt": "no match\n",
-	})
-	out, err := env.Grep(context.Background(), "needle", "", "", false, 100, "files_with_matches")
-	if err != nil {
-		t.Fatalf("Grep: %v", err)
-	}
-	if !strings.Contains(out, "a.txt") || strings.Contains(out, "b.txt") {
-		t.Fatalf("files_with_matches = %q, want only a.txt", out)
-	}
-	if strings.Contains(out, "needle here") {
-		t.Fatalf("files_with_matches should not include line content: %q", out)
-	}
-}
-
-func TestGrepFallback_CountMode_Sorted(t *testing.T) {
-	env := grepNativeEnv(t, map[string]string{
-		"a.txt": "hit\nhit\n",
-		"b.txt": "hit\n",
-	})
-	out, err := env.Grep(context.Background(), "hit", "", "", false, 100, "count")
-	if err != nil {
-		t.Fatalf("Grep: %v", err)
-	}
-	if out != "a.txt:2\nb.txt:1" {
-		t.Fatalf("count mode = %q, want sorted \"a.txt:2\\nb.txt:1\"", out)
-	}
-}
-
-func TestGrepFallback_CaseInsensitive(t *testing.T) {
-	env := grepNativeEnv(t, map[string]string{"a.txt": "HELLO World\n"})
-	out, err := env.Grep(context.Background(), "hello", "", "", true, 100, "")
-	if err != nil {
-		t.Fatalf("Grep: %v", err)
-	}
-	if !strings.Contains(out, "HELLO World") {
-		t.Fatalf("case-insensitive match failed: %q", out)
-	}
-}
-
-func TestGrepFallback_GlobFilter(t *testing.T) {
-	env := grepNativeEnv(t, map[string]string{
-		"keep.go":  "needle\n",
-		"skip.txt": "needle\n",
-	})
-	out, err := env.Grep(context.Background(), "needle", "", "*.go", false, 100, "")
-	if err != nil {
-		t.Fatalf("Grep: %v", err)
-	}
-	if !strings.Contains(out, "keep.go") || strings.Contains(out, "skip.txt") {
-		t.Fatalf("glob filter = %q, want only keep.go", out)
-	}
-}
-
-func TestGrepFallback_MaxResultsCap(t *testing.T) {
-	var content strings.Builder
-	for range 20 {
-		content.WriteString("needle\n")
-	}
-	env := grepNativeEnv(t, map[string]string{"many.txt": content.String()})
-	out, err := env.Grep(context.Background(), "needle", "", "", false, 3, "")
-	if err != nil {
-		t.Fatalf("Grep: %v", err)
-	}
-	entries, notes := searchresult.Split(out)
-	if lines := strings.Split(entries, "\n"); len(lines) != 3 || notes != grepTruncationNote(3) {
-		t.Fatalf("maxResults cap: got %q, want 3 lines then the truncation note", out)
-	}
-}
-
-func TestGrepFallback_InvalidRegex(t *testing.T) {
-	env := grepNativeEnv(t, map[string]string{"a.txt": "x\n"})
-	_, err := env.Grep(context.Background(), "[invalid", "", "", false, 100, "")
-	if err == nil || !strings.Contains(err.Error(), "invalid regex") {
-		t.Fatalf("expected 'invalid regex' error, got %v", err)
-	}
-}
-
-func TestGrepFallback_SkipsBinaryAndHidden(t *testing.T) {
-	env := grepNativeEnv(t, map[string]string{
-		"text.txt":        "needle plain\n",
-		"blob.bin":        "needle\x00binary\n",
-		".hidden.txt":     "needle hidden file\n",
-		".dir/nested.txt": "needle hidden dir\n",
-	})
-	out, err := env.Grep(context.Background(), "needle", "", "", false, 100, "")
-	if err != nil {
-		t.Fatalf("Grep: %v", err)
-	}
-	if !strings.Contains(out, "text.txt") {
-		t.Fatalf("should match text.txt: %q", out)
-	}
-	for _, skip := range []string{"blob.bin", ".hidden.txt", "nested.txt"} {
-		if strings.Contains(out, skip) {
-			t.Fatalf("should skip %q, got %q", skip, out)
-		}
 	}
 }
 

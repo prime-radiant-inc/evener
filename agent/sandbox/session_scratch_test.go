@@ -1,14 +1,10 @@
 package sandbox
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
-
-	"primeradiant.com/evener/identifier"
 )
 
 // SessionScratchDirPath must answer the exact directory OpenSessionScratch
@@ -17,7 +13,7 @@ import (
 func TestSessionScratchDirPathMatchesTheAllocatedScratch(t *testing.T) {
 	t.Parallel()
 	base := canonicalTempDir(t)
-	opened, err := OpenSessionScratch(base, t.TempDir(), "ROOTP", "ROOTP")
+	opened, err := OpenSessionScratch(base, "ROOTP", "ROOTP")
 	if err != nil {
 		t.Fatalf("open scratch: %v", err)
 	}
@@ -25,7 +21,7 @@ func TestSessionScratchDirPathMatchesTheAllocatedScratch(t *testing.T) {
 	if got := SessionScratchDirPath(base, "ROOTP", "ROOTP"); got != opened.Dir {
 		t.Fatalf("SessionScratchDirPath = %q, want the allocated %q", got, opened.Dir)
 	}
-	child, err := OpenSessionScratch(base, t.TempDir(), "ROOTP", "CHILDP")
+	child, err := OpenSessionScratch(base, "ROOTP", "CHILDP")
 	if err != nil {
 		t.Fatalf("open child scratch: %v", err)
 	}
@@ -45,7 +41,6 @@ func TestSessionScratchDirPathRefusesIdentitiesThatCannotNameOne(t *testing.T) {
 		{t.TempDir(), "..", "ROOTQ"},
 		{t.TempDir(), "ROOTQ", "../evil"},
 		{t.TempDir(), "ROOTQ", "sub/dir"},
-		{t.TempDir(), "evener-sandbox-x", "ROOTQ"},
 	} {
 		if got := SessionScratchDirPath(args.base, args.rootID, args.sessionID); got != "" {
 			t.Fatalf("SessionScratchDirPath(%q, %q, %q) = %q, want empty", args.base, args.rootID, args.sessionID, got)
@@ -55,12 +50,12 @@ func TestSessionScratchDirPathRefusesIdentitiesThatCannotNameOne(t *testing.T) {
 
 func TestSessionScratchLifecycle(t *testing.T) {
 	base := t.TempDir()
-	scratch, err := NewSessionScratch(base, t.TempDir())
+	scratch, err := NewSessionScratch(base)
 	if err != nil {
 		t.Fatalf("NewSessionScratch: %v", err)
 	}
-	if !strings.HasPrefix(filepath.Base(scratch.Dir), sessionScratchPrefix) {
-		t.Errorf("session scratch %q must carry the %q prefix", scratch.Dir, sessionScratchPrefix)
+	if !isUserTempTree(filepath.Dir(scratch.Dir), disposableTreeName) {
+		t.Errorf("session scratch %q is not in the disposable tree", scratch.Dir)
 	}
 	if fi, err := os.Stat(scratch.Dir); err != nil || !fi.IsDir() {
 		t.Fatalf("scratch must exist as a directory: %v", err)
@@ -80,7 +75,7 @@ func TestSessionScratchLifecycle(t *testing.T) {
 
 func TestSessionScratchRetainReleasesLeaseWithoutRemovingDirectory(t *testing.T) {
 	base := t.TempDir()
-	scratch, err := NewSessionScratch(base, t.TempDir())
+	scratch, err := NewSessionScratch(base)
 	if err != nil {
 		t.Fatalf("NewSessionScratch: %v", err)
 	}
@@ -118,34 +113,31 @@ func TestSessionScratchCleanupRefusesUnownedPath(t *testing.T) {
 	}
 }
 
-func TestSessionScratchAgeSweepsOnlyStaleEvenerDirs(t *testing.T) {
-	base := t.TempDir()
-	stale := filepath.Join(base, sessionScratchPrefix+"crashed")
-	fresh := filepath.Join(base, sessionScratchPrefix+"fresh")
-	foreign := filepath.Join(base, "not-evener-keepme")
-	for _, dir := range []string{stale, fresh, foreign} {
+func TestSessionScratchAgeSweepsOnlyStaleDisposableDirs(t *testing.T) {
+	base, disposable := disposableTreeForTest(t)
+	stale := filepath.Join(disposable, "crashed")
+	fresh := filepath.Join(disposable, "fresh")
+	named := filepath.Join(UserTempDir(base), scratchTreeName, "ROOT")
+	for _, dir := range []string{stale, fresh, named} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	old := time.Now().Add(-48 * time.Hour)
-	for _, dir := range []string{stale, foreign} {
+	for _, dir := range []string{stale, named} {
 		if err := os.Chtimes(dir, old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	sweepCrashedSessionScratch(base)
-	scratch, err := NewSessionScratch(base, t.TempDir())
-	if err != nil {
-		t.Fatalf("NewSessionScratch: %v", err)
+	if err := sweepDisposableSessionScratch(base); err != nil {
+		t.Fatalf("sweep: %v", err)
 	}
-	t.Cleanup(func() { _ = scratch.Cleanup() })
 
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Errorf("stale crashed-session directory remains: %v", err)
 	}
-	for _, dir := range []string{fresh, foreign} {
+	for _, dir := range []string{fresh, named} {
 		if _, err := os.Stat(dir); err != nil {
 			t.Errorf("sweep removed %q: %v", dir, err)
 		}
@@ -154,8 +146,7 @@ func TestSessionScratchAgeSweepsOnlyStaleEvenerDirs(t *testing.T) {
 
 func TestSessionScratchSweepSkipsOldLiveLease(t *testing.T) {
 	base := t.TempDir()
-	workspace := t.TempDir()
-	live, err := NewSessionScratch(base, workspace)
+	live, err := NewSessionScratch(base)
 	if err != nil {
 		t.Fatalf("create live scratch: %v", err)
 	}
@@ -165,8 +156,10 @@ func TestSessionScratchSweepSkipsOldLiveLease(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sweepCrashedSessionScratch(base)
-	next, err := NewSessionScratch(base, workspace)
+	if err := sweepDisposableSessionScratch(base); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	next, err := NewSessionScratch(base)
 	if err != nil {
 		t.Fatalf("create next scratch: %v", err)
 	}
@@ -177,8 +170,8 @@ func TestSessionScratchSweepSkipsOldLiveLease(t *testing.T) {
 }
 
 func TestSessionScratchSweepRemovesOldReleasedLease(t *testing.T) {
-	base := t.TempDir()
-	crashed := filepath.Join(base, sessionScratchPrefix+"released")
+	base, disposable := disposableTreeForTest(t)
+	crashed := filepath.Join(disposable, "released")
 	if err := os.Mkdir(crashed, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -194,8 +187,10 @@ func TestSessionScratchSweepRemovesOldReleasedLease(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sweepCrashedSessionScratch(base)
-	scratch, err := NewSessionScratch(base, t.TempDir())
+	if err := sweepDisposableSessionScratch(base); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	scratch, err := NewSessionScratch(base)
 	if err != nil {
 		t.Fatalf("NewSessionScratch: %v", err)
 	}
@@ -209,8 +204,8 @@ func TestSessionScratchSweepRemovesOldReleasedLease(t *testing.T) {
 // before retention was removed still holds its pin file, and nothing reads pins
 // any more, so an old unleased one is ordinary leftover scratch.
 func TestSweepReclaimsAnOldDirectoryThatStillCarriesARetentionPin(t *testing.T) {
-	base := t.TempDir()
-	dir := filepath.Join(base, sessionScratchPrefix+"pinned")
+	base, disposable := disposableTreeForTest(t)
+	dir := filepath.Join(disposable, "pinned")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +216,7 @@ func TestSweepReclaimsAnOldDirectoryThatStillCarriesARetentionPin(t *testing.T) 
 	if err := os.Chtimes(dir, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if err := sweepCrashedSessionScratch(base); err != nil {
+	if err := sweepDisposableSessionScratch(base); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
@@ -230,8 +225,8 @@ func TestSweepReclaimsAnOldDirectoryThatStillCarriesARetentionPin(t *testing.T) 
 }
 
 func TestNewSessionScratchDoesNotSweepReleasedDirectories(t *testing.T) {
-	base := t.TempDir()
-	released := filepath.Join(base, sessionScratchPrefix+"released")
+	base, disposable := disposableTreeForTest(t)
+	released := filepath.Join(disposable, "released")
 	if err := os.Mkdir(released, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +242,7 @@ func TestNewSessionScratchDoesNotSweepReleasedDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	scratch, err := NewSessionScratch(base, t.TempDir())
+	scratch, err := NewSessionScratch(base)
 	if err != nil {
 		t.Fatalf("NewSessionScratch: %v", err)
 	}
@@ -257,43 +252,12 @@ func TestNewSessionScratchDoesNotSweepReleasedDirectories(t *testing.T) {
 	}
 }
 
-func TestSessionScratchFallsBackOutsideWorkspace(t *testing.T) {
-	workspace := t.TempDir()
-	cacheBase := t.TempDir()
-	canonicalCacheBase, err := filepath.EvalSymlinks(cacheBase)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldTemp, oldCache := sessionScratchTempDir, sessionScratchUserCacheDir
-	sessionScratchTempDir = func() string { return filepath.Join(workspace, "tmp") }
-	sessionScratchUserCacheDir = func() (string, error) { return cacheBase, nil }
-	t.Cleanup(func() {
-		sessionScratchTempDir = oldTemp
-		sessionScratchUserCacheDir = oldCache
-	})
-	if err := os.MkdirAll(sessionScratchTempDir(), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	scratch, err := NewSessionScratch("", workspace)
-	if err != nil {
-		t.Fatalf("NewSessionScratch: %v", err)
-	}
-	t.Cleanup(func() { _ = scratch.Cleanup() })
-	if !identifier.PathUnder(scratch.Dir, canonicalCacheBase) {
-		t.Fatalf("scratch %q is not under cache fallback %q", scratch.Dir, cacheBase)
-	}
-	if identifier.PathUnder(scratch.Dir, workspace) {
-		t.Fatalf("scratch %q is inside workspace %q", scratch.Dir, workspace)
-	}
-}
-
 func TestSessionScratchDoesNotChmodCandidateBase(t *testing.T) {
 	base := t.TempDir()
 	if err := os.Chmod(base, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	scratch, err := NewSessionScratch(base, t.TempDir())
+	scratch, err := NewSessionScratch(base)
 	if err != nil {
 		t.Fatalf("NewSessionScratch: %v", err)
 	}
@@ -320,46 +284,22 @@ func fileMode(t *testing.T, path string) os.FileMode {
 	return info.Mode().Perm()
 }
 
-func TestSweepCrashedSessionScratchReportsUnusableBase(t *testing.T) {
-	missing := filepath.Join(t.TempDir(), "missing-base")
+func TestSweepCrashedSessionScratchReportsUnreadableDirectory(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
 	if err := sweepCrashedSessionScratch(missing); err == nil {
-		t.Error("sweep of an unreadable base reported success")
-	}
-
-	oldTemp, oldCache := sessionScratchTempDir, sessionScratchUserCacheDir
-	sessionScratchTempDir = func() string { return missing }
-	sessionScratchUserCacheDir = func() (string, error) { return "", errors.New("no cache dir") }
-	// The sweep also walks every world-usable host temp base a session temp
-	// container may live in, so "no usable base" has to make those unusable too.
-	// The assertion (a sweep with nothing it can read reports failure) is
-	// unchanged; only the fixture covers the second base class.
-	t.Cleanup(SetWorldTempBasesForTesting([]string{missing}))
-	t.Cleanup(func() {
-		sessionScratchTempDir = oldTemp
-		sessionScratchUserCacheDir = oldCache
-	})
-	if err := SweepCrashedSessionScratch(t.TempDir()); err == nil {
-		t.Error("sweep with no usable scratch base reported success")
+		t.Error("sweep of an unreadable directory reported success")
 	}
 }
 
-func TestSessionScratchAllocationLeavesCacheBaseAloneWhenTempBaseWorks(t *testing.T) {
-	consulted := false
-	oldCache := sessionScratchUserCacheDir
-	sessionScratchUserCacheDir = func() (string, error) {
-		consulted = true
-		return "", errors.New("cache base is unavailable")
-	}
-	t.Cleanup(func() { sessionScratchUserCacheDir = oldCache })
-
-	scratch, err := NewSessionScratch(t.TempDir(), t.TempDir())
+// disposableTreeForTest returns a fresh temp base and the disposable tree in it.
+func disposableTreeForTest(t *testing.T) (base, disposable string) {
+	t.Helper()
+	base = t.TempDir()
+	disposable, err := ensureUserTempTree(base, disposableTreeName, 0o700)
 	if err != nil {
-		t.Fatalf("NewSessionScratch: %v", err)
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = scratch.Cleanup() })
-	if consulted {
-		t.Error("allocation reached for the user cache base while the temp base was usable")
-	}
+	return base, disposable
 }
 
 func TestNilSessionScratchCleanupIsANoop(t *testing.T) {
@@ -369,31 +309,18 @@ func TestNilSessionScratchCleanupIsANoop(t *testing.T) {
 	}
 }
 
-// TestNewSessionScratchSkipsAFileAsABase: a base that exists but is not a
-// directory cannot hold scratch. Allocation moves on to the next base and, with
-// none left, fails without creating anything.
-func TestNewSessionScratchSkipsAFileAsABase(t *testing.T) {
+// TestNewSessionScratchRefusesAFileAsABase: a base that exists but is not a
+// directory cannot hold scratch, so allocation fails and leaves it as it was.
+func TestNewSessionScratchRefusesAFileAsABase(t *testing.T) {
 	fileBase := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(fileBase, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	oldCache := sessionScratchUserCacheDir
-	t.Cleanup(func() { sessionScratchUserCacheDir = oldCache })
-
-	cacheBase := t.TempDir()
-	sessionScratchUserCacheDir = func() (string, error) { return cacheBase, nil }
-	scratch, err := NewSessionScratch(fileBase, t.TempDir())
-	if err != nil {
-		t.Fatalf("NewSessionScratch with a usable fallback base: %v", err)
-	}
-	t.Cleanup(func() { _ = scratch.Cleanup() })
-	if got := filepath.Dir(scratch.Dir); got != identifier.ResolveClean(cacheBase) {
-		t.Errorf("scratch allocated in %q, want the fallback base %q", got, cacheBase)
-	}
-
-	sessionScratchUserCacheDir = func() (string, error) { return fileBase, nil }
-	if scratch, err := NewSessionScratch(fileBase, t.TempDir()); err == nil {
+	if scratch, err := NewSessionScratch(fileBase); err == nil {
 		t.Fatalf("NewSessionScratch allocated under a file: %+v", scratch)
+	}
+	if data, err := os.ReadFile(fileBase); err != nil || string(data) != "x" {
+		t.Errorf("the file named as a base changed: %q, %v", data, err)
 	}
 }
 
@@ -412,7 +339,7 @@ func (vanishedEntry) Info() (os.FileInfo, error) { return nil, os.ErrNotExist }
 // stat, so the listing is swapped.
 func TestSweepSkipsAnEntryThatVanishedMidSweep(t *testing.T) {
 	base := t.TempDir()
-	stale := filepath.Join(base, sessionScratchPrefix+"stale")
+	stale := filepath.Join(base, "stale")
 	if err := os.Mkdir(stale, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +351,7 @@ func TestSweepSkipsAnEntryThatVanishedMidSweep(t *testing.T) {
 	t.Cleanup(func() { sessionScratchReadDir = prev })
 	sessionScratchReadDir = func(dir string) ([]os.DirEntry, error) {
 		entries, err := os.ReadDir(dir)
-		return append([]os.DirEntry{vanishedEntry{sessionScratchPrefix + "vanished"}, vanishedEntry{"." + sessionScratchPrefix + "x" + crashedSessionScratchTombstoneSuffix}}, entries...), err
+		return append([]os.DirEntry{vanishedEntry{"vanished"}, vanishedEntry{".x" + crashedSessionScratchTombstoneSuffix}}, entries...), err
 	}
 	if err := sweepCrashedSessionScratch(base); err != nil {
 		t.Fatalf("sweep = %v, want nil", err)

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -184,4 +185,46 @@ func rootGrantsAny(roots []string, target string) bool {
 
 func hasDotDotPrefix(rel string) bool {
 	return rel == ".." || (len(rel) >= 3 && rel[0] == '.' && rel[1] == '.' && rel[2] == filepath.Separator)
+}
+
+// A sandboxed session is not moved to a worktree that contains its scratch and
+// temp directories, and goes on working where it was.
+func TestEnterWorktreeRefusesARootHoldingTheSessionDirs(t *testing.T) {
+	if !sandbox.SessionTmpSupported {
+		t.Skip("no session temp directory on this platform")
+	}
+	_, laneA, laneB, home := sbxMainAndLanes(t)
+	base := filepath.Join(laneB, "tmp")
+	if err := os.Mkdir(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", base)
+	t.Cleanup(sandbox.SetWorldTempBasesForTesting([]string{base}))
+
+	s := sbxWorktreeSession(t)
+	env := execenv.NewLocalExecutionEnvironment(laneA)
+	if err := env.EnableSandbox(sbxResolve(t, sbxBwrapFacts(home), laneA, sandbox.ModeWorkspaceWrite)); err != nil {
+		t.Fatalf("EnableSandbox: %v", err)
+	}
+	t.Cleanup(func() { _ = env.DisposeSessionScratch() })
+	if err := s.swapEnvAndRefresh(env, nil); err != nil {
+		t.Fatalf("swapEnvAndRefresh: %v", err)
+	}
+
+	err := s.enterWorktree(laneB, true)
+	if _, refused := errors.AsType[*sandbox.RefusalError](err); !refused {
+		t.Fatalf("enterWorktree error = %v, want a sandbox refusal", err)
+	}
+	cur := s.currentEnv().(*execenv.LocalExecutionEnvironment)
+	if cur != env || cur.Wrapper == nil || cur.RootDir != laneA {
+		t.Fatalf("a refused switch must leave the session confined in %s, got %+v", laneA, cur)
+	}
+	for _, dir := range []string{laneA, cur.SessionScratchDir()} {
+		if _, err := cur.WriteFile(filepath.Join(dir, "after"), "x"); err != nil {
+			t.Errorf("writing in %s after the refusal: %v", dir, err)
+		}
+	}
 }

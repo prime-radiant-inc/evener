@@ -512,7 +512,7 @@ func TestFileOnlySteerIsUserInitiatedForCopilot(t *testing.T) {
 		Name:      "report.csv",
 		MediaType: "text/csv",
 		Size:      12,
-		Path:      "/tmp/evener-scratch-a/s1/uploads/report.csv",
+		Path:      "/tmp/evener-1000/scratch/a/s1/uploads/report.csv",
 		Marker:    1,
 	}
 	toolCall := schema.NewTurn(schema.TurnAssistant, llm.Message{

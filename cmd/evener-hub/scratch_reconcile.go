@@ -50,10 +50,15 @@ func reconcileArchivedScratch(ctx context.Context, past *hubcore.PastIndex, arch
 
 // recordedScratchTempDirs is each distinct temp dir the past sessions' daemons
 // recorded (SessionMeta.ScratchTempDir). A daemon started with its own TMPDIR
-// keeps its scratch there, out of the hub's own temp dir.
+// keeps its scratch there, out of the hub's own temp dir. A root's tree can be in
+// any of them: a delegate may keep its scratch in another base than its root.
 func recordedScratchTempDirs(past *hubcore.PastIndex) []string {
+	if past == nil {
+		return nil
+	}
 	var dirs []string
-	for _, entry := range past.All() {
+	entries, _ := past.Installed()
+	for _, entry := range entries {
 		if dir := entry.Row().ScratchTempDir; dir != "" && !slices.Contains(dirs, dir) {
 			dirs = append(dirs, dir)
 		}

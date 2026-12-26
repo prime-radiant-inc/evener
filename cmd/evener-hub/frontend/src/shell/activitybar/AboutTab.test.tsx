@@ -182,7 +182,7 @@ test("About renders the explicit remote session's hydrated accounting", async ()
 
 test.each([
   { root: "artifacts", dir: "/state/projects/p/sessions/s/artifacts", path: "reports/audit.md" },
-  { root: "scratch", dir: "/tmp/evener-scratch-s/s", path: "notes/report.md" },
+  { root: "scratch", dir: "/tmp/evener-1000/scratch/s/s", path: "notes/report.md" },
 ] as const)("Links opens a file URL under the session's $root root", async ({ root, dir, path }) => {
   const client = activityClient();
   client.on("thread/read", ({ ref: readRef }) => {

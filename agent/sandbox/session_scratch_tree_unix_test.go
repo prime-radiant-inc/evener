@@ -12,15 +12,15 @@ import (
 
 func TestOpenSessionScratchIsPerSessionAndReopensTheSamePath(t *testing.T) {
 	base := canonicalTempDir(t)
-	root, err := OpenSessionScratch(base, t.TempDir(), "ROOT1", "ROOT1")
+	root, err := OpenSessionScratch(base, "ROOT1", "ROOT1")
 	if err != nil {
 		t.Fatalf("open root scratch: %v", err)
 	}
-	child, err := OpenSessionScratch(base, t.TempDir(), "ROOT1", "CHILD1")
+	child, err := OpenSessionScratch(base, "ROOT1", "CHILD1")
 	if err != nil {
 		t.Fatalf("open child scratch: %v", err)
 	}
-	tree := filepath.Join(base, sessionScratchTreePrefix+"ROOT1")
+	tree := scratchTreePath(base, "ROOT1")
 	if root.Dir != filepath.Join(tree, "ROOT1") || child.Dir != filepath.Join(tree, "CHILD1") {
 		t.Fatalf("root %q and child %q are not siblings under %q", root.Dir, child.Dir, tree)
 	}
@@ -30,7 +30,7 @@ func TestOpenSessionScratchIsPerSessionAndReopensTheSamePath(t *testing.T) {
 	if err := root.Retain(); err != nil {
 		t.Fatal(err)
 	}
-	again, err := OpenSessionScratch(base, t.TempDir(), "ROOT1", "ROOT1")
+	again, err := OpenSessionScratch(base, "ROOT1", "ROOT1")
 	if err != nil {
 		t.Fatalf("reopen root scratch: %v", err)
 	}
@@ -46,12 +46,12 @@ func TestOpenSessionScratchIsPerSessionAndReopensTheSamePath(t *testing.T) {
 
 func TestOpenSessionScratchRefusesALiveLease(t *testing.T) {
 	base := t.TempDir()
-	first, err := OpenSessionScratch(base, t.TempDir(), "ROOT2", "ROOT2")
+	first, err := OpenSessionScratch(base, "ROOT2", "ROOT2")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = first.Retain() })
-	if _, err := OpenSessionScratch(base, t.TempDir(), "ROOT2", "ROOT2"); err == nil {
+	if _, err := OpenSessionScratch(base, "ROOT2", "ROOT2"); err == nil {
 		t.Fatal("a second open of a scratch whose lease is held succeeded")
 	}
 }
@@ -59,66 +59,35 @@ func TestOpenSessionScratchRefusesALiveLease(t *testing.T) {
 func TestOpenSessionScratchRefusesASymlinkedTree(t *testing.T) {
 	base := t.TempDir()
 	elsewhere := t.TempDir()
-	if err := os.Symlink(elsewhere, filepath.Join(base, sessionScratchTreePrefix+"ROOT3")); err != nil {
+	if _, err := ensureUserTempTree(base, scratchTreeName, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenSessionScratch(base, t.TempDir(), "ROOT3", "ROOT3"); err == nil {
+	if err := os.Symlink(elsewhere, scratchTreePath(base, "ROOT3")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenSessionScratch(base, "ROOT3", "ROOT3"); err == nil {
 		t.Fatal("opened a scratch tree that is a symlink")
 	}
 }
 
 func TestOpenSessionScratchRefusesAnUnsafeID(t *testing.T) {
 	for _, id := range []string{"", "..", "a/b", "."} {
-		if _, err := OpenSessionScratch(t.TempDir(), t.TempDir(), id, "X"); err == nil {
+		if _, err := OpenSessionScratch(t.TempDir(), id, "X"); err == nil {
 			t.Errorf("root id %q accepted", id)
 		}
-		if _, err := OpenSessionScratch(t.TempDir(), t.TempDir(), "X", id); err == nil {
+		if _, err := OpenSessionScratch(t.TempDir(), "X", id); err == nil {
 			t.Errorf("session id %q accepted", id)
 		}
 	}
 }
 
-func TestSessionScratchPruneCachesKeepsEverythingElse(t *testing.T) {
-	s, err := OpenSessionScratch(t.TempDir(), t.TempDir(), "ROOT4", "ROOT4")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Retain() })
-	readOnlyModuleTree(t, s.Dir) // gomodcache/...
-	for _, name := range SessionCacheDirNames {
-		if err := os.MkdirAll(filepath.Join(s.Dir, name, "ab"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(s.Dir, name, "ab", "entry-d"), []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(s.Dir, "notes.md"), []byte("keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.PruneCaches(); err != nil {
-		t.Fatalf("PruneCaches: %v", err)
-	}
-	for _, name := range SessionCacheDirNames {
-		if _, err := os.Lstat(filepath.Join(s.Dir, name)); !os.IsNotExist(err) {
-			t.Errorf("cache %s survived the prune: %v", name, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(s.Dir, "notes.md")); err != nil {
-		t.Errorf("the prune removed a non-cache file: %v", err)
-	}
-}
-
 func TestRemoveSessionScratchTreeRemovesRootAndChildren(t *testing.T) {
-	base := t.TempDir()
-	prev := sessionScratchTempDir
-	sessionScratchTempDir = func() string { return base }
-	t.Cleanup(func() { sessionScratchTempDir = prev })
-	root, err := OpenSessionScratch("", t.TempDir(), "ROOT5", "ROOT5")
+	base := isolateSessionScratchTreeBase(t)
+	root, err := OpenSessionScratch("", "ROOT5", "ROOT5")
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := OpenSessionScratch("", t.TempDir(), "ROOT5", "CHILD5")
+	child, err := OpenSessionScratch("", "ROOT5", "CHILD5")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +97,7 @@ func TestRemoveSessionScratchTreeRemovesRootAndChildren(t *testing.T) {
 	if err := RemoveSessionScratchTree("ROOT5"); err != nil {
 		t.Fatalf("RemoveSessionScratchTree: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(base, sessionScratchTreePrefix+"ROOT5")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(scratchTreePath(base, "ROOT5")); !os.IsNotExist(err) {
 		t.Fatalf("the tree survived: %v", err)
 	}
 	if err := RemoveSessionScratchTree("NEVERMINTED"); err != nil {
@@ -136,45 +105,48 @@ func TestRemoveSessionScratchTreeRemovesRootAndChildren(t *testing.T) {
 	}
 }
 
-// isolateSessionScratchTreeBases pins both scratch bases — the process temp dir and
-// the user cache dir — at fresh temp dirs, so a test sees only the trees it mints
-// rather than the machine's live sessions. It swaps the package-wide seams, so the
-// calling test runs serially, and captures each base once.
-func isolateSessionScratchTreeBases(t *testing.T) (tempBase, cacheBase string) {
+// isolateSessionScratchTreeBase pins the process temp dir at a fresh one, so a
+// test sees only the trees it mints rather than the machine's live sessions.
+func isolateSessionScratchTreeBase(t *testing.T) (tempBase string) {
 	t.Helper()
-	tempBase, cacheBase = t.TempDir(), t.TempDir()
-	prevTemp, prevCache := sessionScratchTempDir, sessionScratchUserCacheDir
-	sessionScratchTempDir = func() string { return tempBase }
-	sessionScratchUserCacheDir = func() (string, error) { return cacheBase, nil }
-	t.Cleanup(func() {
-		sessionScratchTempDir, sessionScratchUserCacheDir = prevTemp, prevCache
-	})
-	return tempBase, cacheBase
+	tempBase = t.TempDir()
+	useOnlyTempDir(t, tempBase)
+	return tempBase
 }
 
-// The listing covers both bases a session may have used. ROOTA is minted in the temp
-// base and ROOTB in the user cache base, each pinned to its base, so the listing
-// finding ROOTB proves the cache base was scanned rather than both roots arriving
-// through the temp base.
+// useOnlyTempDir makes dir the process temp dir and the only base scratch can
+// live in: no world temp base serves. It swaps package-wide seams, so the
+// calling test runs serially.
+func useOnlyTempDir(t *testing.T, dir string) {
+	t.Helper()
+	previous := sessionScratchTempDir
+	sessionScratchTempDir = func() string { return dir }
+	t.Cleanup(func() { sessionScratchTempDir = previous })
+	t.Cleanup(SetWorldTempBasesForTesting(nil))
+}
+
+// scratchTreePath is where rootID's tree lives in base.
+func scratchTreePath(base, rootID string) string {
+	return filepath.Join(UserTempDir(base), scratchTreeName, rootID)
+}
+
+// The listing covers this process's temp dir and the extra bases a caller names.
 func TestSessionScratchTreeRootIDsListsExistingTrees(t *testing.T) {
-	tempBase, cacheBase := isolateSessionScratchTreeBases(t)
+	tempBase, extraBase := isolateSessionScratchTreeBase(t), t.TempDir()
 	mint := func(base, root string) {
 		t.Helper()
-		s, err := OpenSessionScratch(base, t.TempDir(), root, root)
+		s, err := OpenSessionScratch(base, root, root)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat(filepath.Join(base, sessionScratchTreePrefix+root)); err != nil {
+		if _, err := os.Stat(scratchTreePath(base, root)); err != nil {
 			t.Fatalf("%s was not minted in base %s: %v", root, base, err)
 		}
 		_ = s.Retain()
 	}
 	mint(tempBase, "ROOTA")
-	mint(cacheBase, "ROOTB")
-	if err := os.MkdirAll(filepath.Join(tempBase, "evener-sandbox-123"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	got := SessionScratchTreeRootIDs(context.Background())
+	mint(extraBase, "ROOTB")
+	got := SessionScratchTreeRootIDs(context.Background(), extraBase)
 	slices.Sort(got)
 	if want := []string{"ROOTA", "ROOTB"}; !slices.Equal(got, want) {
 		t.Errorf("SessionScratchTreeRootIDs = %v, want %v", got, want)
@@ -190,15 +162,13 @@ func TestSessionScratchTreeInARelativeTempDirIsRemoved(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(cwd, "reltmp"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	prev := sessionScratchTempDir
-	sessionScratchTempDir = func() string { return "reltmp" }
-	t.Cleanup(func() { sessionScratchTempDir = prev })
-	s, err := OpenSessionScratch(filepath.Join(cwd, "reltmp"), t.TempDir(), "ROOTL", "ROOTL")
+	useOnlyTempDir(t, "reltmp")
+	s, err := OpenSessionScratch(filepath.Join(cwd, "reltmp"), "ROOTL", "ROOTL")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Retain()
-	if want := filepath.Join(cwd, "reltmp", sessionScratchTreePrefix+"ROOTL", "ROOTL"); s.Dir != want {
+	if want := filepath.Join(scratchTreePath(filepath.Join(cwd, "reltmp"), "ROOTL"), "ROOTL"); s.Dir != want {
 		t.Fatalf("scratch opened at %q, want %q under the relative temp dir", s.Dir, want)
 	}
 
@@ -208,7 +178,7 @@ func TestSessionScratchTreeInARelativeTempDirIsRemoved(t *testing.T) {
 	if err := RemoveSessionScratchTree("ROOTL"); err != nil {
 		t.Fatalf("RemoveSessionScratchTree: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(cwd, "reltmp", sessionScratchTreePrefix+"ROOTL")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(scratchTreePath(filepath.Join(cwd, "reltmp"), "ROOTL")); !os.IsNotExist(err) {
 		t.Errorf("the tree under the relative temp dir survived: %v", err)
 	}
 }
@@ -222,9 +192,7 @@ func TestAnEmptyTempDirIsNotAScratchTreeBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prev := sessionScratchTempDir
-	sessionScratchTempDir = func() string { return "" }
-	t.Cleanup(func() { sessionScratchTempDir = prev })
+	useOnlyTempDir(t, "")
 	for _, base := range SessionScratchTreeBases() {
 		if base == cwd || base == resolved {
 			t.Errorf("an empty temp dir made the working directory %s a scratch tree base", base)
@@ -237,10 +205,8 @@ func TestAnEmptyTempDirIsNotAScratchTreeBase(t *testing.T) {
 // caller names, the temp dirs the sessions' metas record.
 func TestSessionScratchTreesInAnExtraBaseAreFoundAndRemoved(t *testing.T) {
 	hubBase, daemonBase := t.TempDir(), t.TempDir()
-	prev := sessionScratchTempDir
-	sessionScratchTempDir = func() string { return hubBase }
-	t.Cleanup(func() { sessionScratchTempDir = prev })
-	s, err := OpenSessionScratch(daemonBase, t.TempDir(), "ROOTE", "ROOTE")
+	useOnlyTempDir(t, hubBase)
+	s, err := OpenSessionScratch(daemonBase, "ROOTE", "ROOTE")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +218,7 @@ func TestSessionScratchTreesInAnExtraBaseAreFoundAndRemoved(t *testing.T) {
 	if err := RemoveSessionScratchTree("ROOTE", daemonBase); err != nil {
 		t.Fatalf("RemoveSessionScratchTree: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(daemonBase, sessionScratchTreePrefix+"ROOTE")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(scratchTreePath(daemonBase, "ROOTE")); !os.IsNotExist(err) {
 		t.Errorf("the tree in the extra base survived: %v", err)
 	}
 }
@@ -260,11 +226,8 @@ func TestSessionScratchTreesInAnExtraBaseAreFoundAndRemoved(t *testing.T) {
 // A removal that crashed after renaming a scratch to its tombstone leaves the
 // tombstone; the next removal takes it and the tree.
 func TestRemoveSessionScratchTreeTakesALeftoverTombstone(t *testing.T) {
-	base := t.TempDir()
-	prev := sessionScratchTempDir
-	sessionScratchTempDir = func() string { return base }
-	t.Cleanup(func() { sessionScratchTempDir = prev })
-	tree := filepath.Join(base, sessionScratchTreePrefix+"ROOT9")
+	base := isolateSessionScratchTreeBase(t)
+	tree := scratchTreePath(base, "ROOT9")
 	tombstone := filepath.Join(tree, sessionScratchTombstonePrefix+"ROOT9")
 	if err := os.MkdirAll(tombstone, 0o700); err != nil {
 		t.Fatal(err)
@@ -282,23 +245,23 @@ func TestRemoveSessionScratchTreeTakesALeftoverTombstone(t *testing.T) {
 // the tree, the tree goes too rather than lingering empty forever.
 func TestCleanupOfTheLastNamedScratchRemovesItsTree(t *testing.T) {
 	base := t.TempDir()
-	only, err := OpenSessionScratch(base, t.TempDir(), "ROOT7", "ROOT7")
+	only, err := OpenSessionScratch(base, "ROOT7", "ROOT7")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := only.Cleanup(); err != nil {
 		t.Fatalf("Cleanup: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(base, sessionScratchTreePrefix+"ROOT7")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(scratchTreePath(base, "ROOT7")); !os.IsNotExist(err) {
 		t.Errorf("the empty tree survived its last scratch's removal: %v", err)
 	}
 
-	kept, err := OpenSessionScratch(base, t.TempDir(), "ROOT8", "ROOT8")
+	kept, err := OpenSessionScratch(base, "ROOT8", "ROOT8")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = kept.Retain()
-	gone, err := OpenSessionScratch(base, t.TempDir(), "ROOT8", "CHILD8")
+	gone, err := OpenSessionScratch(base, "ROOT8", "CHILD8")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,16 +277,13 @@ func TestCleanupOfTheLastNamedScratchRemovesItsTree(t *testing.T) {
 // the tree (on archive) skips that session's scratch and the tree around it,
 // and removes the released sessions' scratch.
 func TestRemoveSessionScratchTreeSkipsALiveSession(t *testing.T) {
-	base := t.TempDir()
-	prev := sessionScratchTempDir
-	sessionScratchTempDir = func() string { return base }
-	t.Cleanup(func() { sessionScratchTempDir = prev })
-	live, err := OpenSessionScratch("", t.TempDir(), "ROOT6", "ROOT6")
+	base := isolateSessionScratchTreeBase(t)
+	live, err := OpenSessionScratch("", "ROOT6", "ROOT6")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = live.Retain() })
-	done, err := OpenSessionScratch("", t.TempDir(), "ROOT6", "CHILD6")
+	done, err := OpenSessionScratch("", "ROOT6", "CHILD6")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,22 +304,22 @@ func TestRemoveSessionScratchTreeSkipsALiveSession(t *testing.T) {
 	if err := RemoveSessionScratchTree("ROOT6"); err != nil {
 		t.Fatalf("RemoveSessionScratchTree after the end: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(base, sessionScratchTreePrefix+"ROOT6")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(scratchTreePath(base, "ROOT6")); !os.IsNotExist(err) {
 		t.Errorf("the tree survived its last session's end: %v", err)
 	}
 }
 
 // The bwrap shell re-binds the tree scratchTreeOf names, so only a named
-// session's scratch may report one. A disposable scratch allocated under a temp
-// base that happens to carry the tree prefix must report none, or the shell
-// would see that whole base.
+// session's scratch may report one. A disposable scratch allocated in a temp
+// base inside some session's tree must report none, or the shell would see that
+// whole base.
 func TestScratchTreeOfNamesOnlyANamedSessionsTree(t *testing.T) {
 	base := canonicalTempDir(t)
-	lookalike := filepath.Join(base, sessionScratchTreePrefix+"tmpdir")
-	if err := os.Mkdir(lookalike, 0o700); err != nil {
+	lookalike := scratchTreePath(base, "tmpdir")
+	if err := os.MkdirAll(lookalike, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	disposable, err := NewSessionScratch(lookalike, t.TempDir())
+	disposable, err := NewSessionScratch(lookalike)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,15 +333,12 @@ func TestScratchTreeOfNamesOnlyANamedSessionsTree(t *testing.T) {
 		t.Errorf("a disposable scratch under %q must not report Named", lookalike)
 	}
 
-	named, err := OpenSessionScratch(base, t.TempDir(), "ROOT1", "CHILD1")
+	named, err := OpenSessionScratch(base, "ROOT1", "CHILD1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = named.Cleanup() })
-	if got, want := scratchTreeOf(named.Dir), filepath.Join(base, sessionScratchTreePrefix+"ROOT1"); got != want {
+	if got, want := scratchTreeOf(named.Dir), scratchTreePath(base, "ROOT1"); got != want {
 		t.Errorf("scratchTreeOf(%q) = %q, want %q", named.Dir, got, want)
-	}
-	if _, err := OpenSessionScratch(base, t.TempDir(), "ROOT1", sessionScratchPrefix+"x"); err == nil {
-		t.Error("a session id carrying the disposable-scratch prefix must be refused")
 	}
 }

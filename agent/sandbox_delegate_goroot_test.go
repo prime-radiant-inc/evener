@@ -63,7 +63,7 @@ func TestExplicitDelegateSandboxLeavesTheParentWorktreeToolchainBehind(t *testin
 			testOnly:   testConfig{sandboxProber: sandboxtest.FakeProber{Facts: facts}},
 		}, env: env}
 
-		child, owns, err := s.prepareSubagentEnvironmentFor(laneB, &sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, Network: &net}, "")
+		child, owns, err := s.prepareSubagentEnvironmentFor(laneB, &sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, Network: &net}, "", "")
 		if err != nil {
 			t.Fatalf("prepare the delegate environment: %v", err)
 		}

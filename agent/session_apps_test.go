@@ -429,7 +429,7 @@ func TestSessionAppsRestore(t *testing.T) {
 	if _, _, err := tool.ApplyPatch(context.Background(), e, "*** Begin Patch\n*** Add File: "+path+"\n+saved\n*** End Patch"); err != nil {
 		t.Fatal(err)
 	}
-	child, owns, err := s.prepareSubagentEnvironmentFor("", nil, "child")
+	child, owns, err := s.prepareSubagentEnvironmentFor("", nil, "child", "")
 	if err != nil || !owns || child.(*execenv.LocalExecutionEnvironment).AppsDir() != "" {
 		t.Fatalf("child inherited root: %v", err)
 	}

@@ -5,9 +5,12 @@ package execenv
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
+
+	"golang.org/x/sys/unix"
+
+	"primeradiant.com/evener/agent/sandbox"
 )
 
 // This file holds the platform-independent helpers that only the Unix
@@ -21,6 +24,22 @@ var (
 	secureRandRead     = rand.Read
 )
 
+// canonicalPathOfFd returns the kernel's canonical path for an open fd, with its
+// real on-disk casing and normalization. It is used to check the denylist again
+// after opening, so no other spelling of a masked path gets through.
+func canonicalPathOfFd(fd int) (string, error) { return sandbox.FdPath(fd) }
+
+// openBeneathRoot opens rel beneath rootFd such that no symlink is traversed and
+// the result can never escape rootFd (sandbox.OpenBeneath).
+func openBeneathRoot(rootFd int, rel string, flags int, mode uint32) (int, error) {
+	return sandbox.OpenBeneath(rootFd, rel, flags, mode)
+}
+
+// openRootDir opens an allowed root as a cached anchor fd.
+func openRootDir(path string) (int, error) {
+	return unix.Open(path, sandbox.DirOpenFlags|unix.O_CLOEXEC, 0)
+}
+
 // approvedTarget returns where the granted operation on abs lands: the target
 // the human approved. It refuses when abs no longer resolves there — a symlink
 // in its parent was retargeted after approval — so the operation never reaches
@@ -31,20 +50,6 @@ func (s *sandboxFS) approvedTarget(tool, abs string) (string, error) {
 	}
 	return s.grant.target, nil
 }
-
-// errEscapesRoot is the sentinel a component walk returns when a path would
-// escape its anchoring root (the component-walk analogue of openat2's EXDEV
-// under RESOLVE_BENEATH). Kept package-level so both the darwin walk and the
-// shared error mapper agree on it.
-var errEscapesRoot = errors.New("path escapes sandbox root")
-
-// errSymlinkComponent is the sentinel a component walk returns when it refused to
-// traverse a component: a symlinked directory opened with O_DIRECTORY|O_NOFOLLOW
-// surfaces as either ELOOP or ENOTDIR depending on kernel check order (and a real
-// swap during a race can flip which), so the walks map BOTH to this one sentinel
-// without a second, race-prone lstat — the open already refused to follow, and
-// this only classifies the resulting error into a legible typed denial.
-var errSymlinkComponent = errors.New("sandbox: refused non-traversable path component")
 
 // isGrantedRoot reports whether abs is exactly one of the policy's granted roots
 // (file-tool read or write roots), whose parent may lie outside the policy.

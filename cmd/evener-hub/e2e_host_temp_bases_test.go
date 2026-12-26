@@ -19,7 +19,7 @@ import (
 // TestE2E_ServeStartupSweepStaysInsideTheHostTempBases runs a real `evener
 // serve` with EVENER_HOST_TEMP_BASES naming one base and proves the startup
 // crashed-scratch sweep in that separate process reclaims an abandoned session
-// temp container there while one in another base, standing in for the
+// temp directory there while one in another base, standing in for the
 // machine's /tmp, survives. No setting inside this test process reaches a
 // child evener, so before the variable existed every evener the non-short suite
 // started swept the developer's real /tmp and /var/tmp.
@@ -31,8 +31,8 @@ func TestE2E_ServeStartupSweepStaysInsideTheHostTempBases(t *testing.T) {
 
 	named := worldUsableHostTempBase(t)
 	stoodInForTmp := worldUsableHostTempBase(t)
-	abandoned := abandonedSessionTmpContainer(t, named)
-	decoy := abandonedSessionTmpContainer(t, stoodInForTmp)
+	abandoned := abandonedSessionTmp(t, named)
+	decoy := abandonedSessionTmp(t, stoodInForTmp)
 
 	provider, err := fakellm.New()
 	if err != nil {
@@ -66,8 +66,8 @@ api_key  = "fakellm-not-a-secret"
 		"--dir", t.TempDir(),
 		"--state-dir", t.TempDir(),
 	)
-	// Every base the sweep walks is this test's own: the scratch bases through
-	// TMPDIR and the user cache dir, the host temp bases through the variable
+	// Every base the sweep walks is this test's own: the scratch base through
+	// TMPDIR, the host temp bases through the variable
 	// under test. Later entries win, so these replace the inherited values.
 	daemon.Env = append(os.Environ(),
 		"HOME="+home,
@@ -101,7 +101,7 @@ api_key  = "fakellm-not-a-secret"
 	})
 
 	// The sweep runs on its own goroutine and reports nothing when it
-	// succeeds, so the container's removal is the only completion there is to
+	// succeeds, so the directory's removal is the only completion there is to
 	// watch. The deadline is a tripwire for a sweep that never comes.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -111,7 +111,7 @@ api_key  = "fakellm-not-a-secret"
 		select {
 		case err := <-exited:
 			exited <- err
-			t.Fatalf("evener serve exited (%v) with the abandoned container %q in %s still in place", err, abandoned, envvars.EVENERHostTempBases.Name)
+			t.Fatalf("evener serve exited (%v) with the abandoned temp directory %q in %s still in place", err, abandoned, envvars.EVENERHostTempBases.Name)
 		default:
 		}
 		if time.Now().After(deadline) {
@@ -125,7 +125,7 @@ api_key  = "fakellm-not-a-secret"
 }
 
 // worldUsableHostTempBase creates a directory with /tmp's own mode, which a
-// session temp container is only ever minted in.
+// session temp directory is only ever minted in.
 func worldUsableHostTempBase(t *testing.T) string {
 	t.Helper()
 	base := filepath.Join(t.TempDir(), "host-temp")
@@ -138,13 +138,13 @@ func worldUsableHostTempBase(t *testing.T) string {
 	return base
 }
 
-// abandonedSessionTmpContainer leaves in base what a session that closed two
-// days ago and never came back leaves: a retained container, lease released,
+// abandonedSessionTmp leaves in base what a session that closed two
+// days ago and never came back leaves: a retained directory, lease released,
 // older than the sweep's reclaim window.
-func abandonedSessionTmpContainer(t *testing.T, base string) string {
+func abandonedSessionTmp(t *testing.T, base string) string {
 	t.Helper()
 	restore := sandboxpkg.SetWorldTempBasesForTesting([]string{base})
-	tmp, err := sandboxpkg.NewSessionTmp()
+	tmp, err := sandboxpkg.NewSessionTmp("abandoned", nil)
 	restore()
 	if err != nil {
 		t.Fatalf("NewSessionTmp in %q: %v", base, err)
@@ -152,10 +152,9 @@ func abandonedSessionTmpContainer(t *testing.T, base string) string {
 	if err := tmp.Retain(); err != nil {
 		t.Fatalf("Retain: %v", err)
 	}
-	container := filepath.Dir(tmp.Dir)
 	stale := time.Now().Add(-48 * time.Hour)
-	if err := os.Chtimes(container, stale, stale); err != nil {
+	if err := os.Chtimes(tmp.Dir, stale, stale); err != nil {
 		t.Fatal(err)
 	}
-	return container
+	return tmp.Dir
 }

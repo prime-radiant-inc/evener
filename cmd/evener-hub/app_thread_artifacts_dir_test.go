@@ -101,7 +101,7 @@ func TestThreadReadLeavesRemoteArtifactsDirUnset(t *testing.T) {
 // only because the thread's own source is the ref's host: a value that arrived
 // under no such ownership is still cleared.
 func TestThreadReadPreservesTheOwningHubsRoots(t *testing.T) {
-	const scratch = "/tmp/evener-scratch-remote/remote"
+	const scratch = "/tmp/evener-1000/scratch/remote/remote"
 	const artifacts = "/remote/state/sessions/remote/artifacts"
 	remote, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
 		switch method {
@@ -139,7 +139,7 @@ func TestThreadReadPreservesTheOwningHubsRoots(t *testing.T) {
 // session picked from the fleet must already know the directories its files
 // live in, before its transcript is read.
 func TestThreadListPreservesTheOwningHubsRoots(t *testing.T) {
-	const scratch = "/tmp/evener-scratch-remote/remote"
+	const scratch = "/tmp/evener-1000/scratch/remote/remote"
 	const artifacts = "/remote/state/sessions/remote/artifacts"
 	remote, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
 		switch method {

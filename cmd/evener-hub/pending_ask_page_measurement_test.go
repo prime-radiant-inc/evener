@@ -60,7 +60,7 @@ func TestE2E_PendingAskPageWholeResponseMeasurement(t *testing.T) {
 	for _, endpoint := range endpoints {
 		// These are real allocator-owned directories and persisted metadata,
 		// consumed by sessionScratchRoot, not copied response paths.
-		scratch, err := agentsandbox.OpenSessionScratch(scratchBase, workingDir, endpoint.SessionID, endpoint.SessionID)
+		scratch, err := agentsandbox.OpenSessionScratch(scratchBase, endpoint.SessionID, endpoint.SessionID)
 		if err != nil {
 			t.Fatal(err)
 		}

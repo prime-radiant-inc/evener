@@ -44,6 +44,7 @@ func scriptedContractGit(t TestingT, dir string, args ...string) {
 				t.Fatalf("scripted git init mkdir %q: %v", path, err)
 			}
 		}
+		writeStructuralFile(t, filepath.Join(gitDir, "HEAD"), "ref: refs/heads/main\n")
 		writeStructuralFile(t, filepath.Join(gitDir, "config"), "[core]\nrepositoryformatversion = 0\n")
 	case "commit":
 		return
@@ -61,6 +62,7 @@ func scriptedContractGit(t TestingT, dir string, args ...string) {
 			t.Fatalf("scripted git worktree root %q: %v", path, err)
 		}
 		writeStructuralFile(t, filepath.Join(path, ".git"), "gitdir: "+gitDir+"\n")
+		writeStructuralFile(t, filepath.Join(gitDir, "gitdir"), filepath.Join(path, ".git")+"\n")
 	default:
 		t.Fatalf("unsupported scripted git command: %v", args)
 	}
