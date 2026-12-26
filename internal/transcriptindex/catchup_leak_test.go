@@ -172,8 +172,8 @@ func TestCatchUpToInsideTheCausingEntryStillRebuilds(t *testing.T) {
 		name:   "kill-turn-mid",
 		header: transcript.Header{SessionID: "kill_turn_mid", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"},
 		lines: []fixtureLine{
-			entryLine(opens("turn_m1", schema.TurnSpanExecution, user("question"))),
-			entryLine(completion("turn_m1", schema.TurnCompleted, 100, 100)),
+			entryLine(withoutTimestamp(opens("turn_m1", schema.TurnSpanExecution, user("question")))),
+			entryLine(withoutTimestamp(completion("turn_m1", schema.TurnCompleted, 100, 100))),
 		},
 	}
 	path, lines := writeHeaderOnly(t, fx)

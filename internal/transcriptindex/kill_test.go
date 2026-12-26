@@ -95,7 +95,7 @@ func TestIndexKilledBetweenFlushesRecoversReadably(t *testing.T) {
 		name:   "kill-between-flushes",
 		header: transcript.Header{SessionID: "kill_between_flushes", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"},
 		lines: []fixtureLine{
-			entryLine(opens("turn_flush", schema.TurnSpanExecution, user("question"))),
+			entryLine(withoutTimestamp(opens("turn_flush", schema.TurnSpanExecution, user("question")))),
 			entryLine(withModel(inTurn("turn_flush", assistant(text("answer"))), "gpt-kill-model")),
 		},
 	}
@@ -140,7 +140,7 @@ func TestIndexExtensionKilledAfterExistingTurnItemsRecoversOrdinals(t *testing.T
 		name:   "kill-ordinals",
 		header: transcript.Header{SessionID: "kill_ordinals", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"},
 		lines: []fixtureLine{
-			entryLine(opens("turn_ord", schema.TurnSpanExecution, user("question"))),
+			entryLine(withoutTimestamp(opens("turn_ord", schema.TurnSpanExecution, user("question")))),
 			entryLine(inTurn("turn_ord", assistant(text("one")))),
 			entryLine(inTurn("turn_ord", assistant(text("two")))),
 			entryLine(inTurn("turn_ord", assistant(text("three")))),
@@ -229,9 +229,9 @@ func TestAdoptedWriteThroughTableWritesStringsThrough(t *testing.T) {
 		header: transcript.Header{SessionID: "kill_write_through", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"},
 	}
 	for i := 1; i <= 12; i++ {
-		fx.lines = append(fx.lines, entryLine(opens(
+		fx.lines = append(fx.lines, entryLine(withoutTimestamp(opens(
 			fmt.Sprintf("turn_mix_%d", i), schema.TurnSpanExecution, user(fmt.Sprintf("question %d", i)),
-		)))
+		))))
 	}
 	fx.lines = append(fx.lines, entryLine(withModel(inTurn("turn_mix_1", assistant(text("answer"))), "gpt-mix-model")))
 	path, lines := writeHeaderOnly(t, fx)
@@ -290,14 +290,14 @@ func TestTableLimitFlipStopsBufferingStrings(t *testing.T) {
 		name:   "kill-flip",
 		header: transcript.Header{SessionID: "kill_flip", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"},
 		lines: []fixtureLine{
-			entryLine(opens("turn_flip", schema.TurnSpanExecution, user("question"))),
+			entryLine(withoutTimestamp(opens("turn_flip", schema.TurnSpanExecution, user("question")))),
 			entryLine(withModel(inTurn("turn_flip", assistant(text("answer"))), "gpt-flip-model")),
 		},
 	}
 	for i := 2; i <= 5; i++ {
-		fx.lines = append(fx.lines, entryLine(opens(
+		fx.lines = append(fx.lines, entryLine(withoutTimestamp(opens(
 			fmt.Sprintf("turn_flip_%d", i), schema.TurnSpanExecution, user(fmt.Sprintf("question %d", i)),
-		)))
+		))))
 	}
 	path, lines := writeHeaderOnly(t, fx)
 	dir := t.TempDir()

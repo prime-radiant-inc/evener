@@ -101,6 +101,13 @@ func at(turn schema.Turn, second int) schema.Turn {
 	return turn
 }
 
+// withoutTimestamp clears a turn entry's own timestamp, leaving fields such
+// as Completion.CompletedAt intact.
+func withoutTimestamp(turn schema.Turn) schema.Turn {
+	turn.Timestamp = time.Time{}
+	return turn
+}
+
 func withUsage(turn schema.Turn, input, output, cacheRead, total int) schema.Turn {
 	turn.Usage = llm.Usage{InputTokens: input, OutputTokens: output, TotalTokens: total}
 	if cacheRead != 0 {
