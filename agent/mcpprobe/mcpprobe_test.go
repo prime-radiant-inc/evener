@@ -1708,8 +1708,11 @@ func TestProbe_HTTP_HeadersAttached(t *testing.T) {
 			if len(results) != 1 || results[0].Status != "available" || (tc.wantEmptyError && results[0].Error != "") {
 				t.Fatalf("results = %+v, want one available row", results)
 			}
-			if gotAuth != tc.header {
-				t.Errorf("server saw Authorization = %q, want the configured header injected", gotAuth)
+			mu.Lock()
+			seenAuth := gotAuth
+			mu.Unlock()
+			if seenAuth != tc.header {
+				t.Errorf("server saw Authorization = %q, want the configured header injected", seenAuth)
 			}
 		})
 	}
