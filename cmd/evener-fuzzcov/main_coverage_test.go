@@ -395,7 +395,7 @@ func TestCommandLineErrorCases(t *testing.T) {
 		{name: "no flags", args: nil},
 		{name: "unknown flag", args: []string{"-unknown-flag"}},
 		{name: "gap-only without registry", args: []string{"-gap-only", "-modules", "."}, wantErrPart: "requires -registry"},
-		{name: "gap-only bad registry", args: []string{"-gap-only", "-registry", "/nonexistent/path"}},
+		{name: "gap-only bad registry", args: []string{"-gap-only", "-modules", ".", "-registry", "/nonexistent/path"}},
 		{
 			name:       "unsupported mode via Run",
 			args:       []string{"-modules", "."},

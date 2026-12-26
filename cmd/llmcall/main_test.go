@@ -335,19 +335,20 @@ func TestRunLLMCallRequestCases(t *testing.T) {
 
 func TestRunLLMCallErrorCases(t *testing.T) {
 	tests := []struct {
-		name          string
-		cfg           llmCallConfig
-		adapterName   string
-		resp          llm.Response
-		adapterErr    error
-		schemaJSON    string
-		missingSchema bool
-		newClient     func() (*llm.Client, error)
-		canceled      bool
-		wantNotCalled bool
-		wantErr       error
-		wantSyntaxErr bool
-		wantAnyErr    bool
+		name           string
+		cfg            llmCallConfig
+		adapterName    string
+		resp           llm.Response
+		adapterErr     error
+		schemaJSON     string
+		missingSchema  bool
+		defaultStreams bool
+		newClient      func() (*llm.Client, error)
+		canceled       bool
+		wantNotCalled  bool
+		wantErr        error
+		wantSyntaxErr  bool
+		wantAnyErr     bool
 	}{
 		{
 			name: "tool calls are forbidden",
@@ -419,10 +420,11 @@ func TestRunLLMCallErrorCases(t *testing.T) {
 			cfg:  llmCallConfig{prompt: "p", provider: "fake", model: "m", format: "text"},
 		},
 		{
-			name:       "client setup error",
-			cfg:        llmCallConfig{prompt: "p", provider: "fake", model: "m", format: "text"},
-			newClient:  func() (*llm.Client, error) { return nil, errors.New("setup") },
-			wantAnyErr: true,
+			name:           "client setup error",
+			cfg:            llmCallConfig{prompt: "p", provider: "fake", model: "m", format: "text"},
+			defaultStreams: true,
+			newClient:      func() (*llm.Client, error) { return nil, errors.New("setup") },
+			wantAnyErr:     true,
 		},
 		{
 			name: "system text and file conflict",
@@ -494,9 +496,11 @@ func TestRunLLMCallErrorCases(t *testing.T) {
 			if tt.missingSchema {
 				cfg.schema = filepath.Join(t.TempDir(), "missing.json")
 			}
-			var stdout, stderr bytes.Buffer
-			cfg.stdout = &stdout
-			cfg.stderr = &stderr
+			if !tt.defaultStreams {
+				var stdout, stderr bytes.Buffer
+				cfg.stdout = &stdout
+				cfg.stderr = &stderr
+			}
 			called := false
 			if tt.newClient != nil {
 				old := newLLMClient
