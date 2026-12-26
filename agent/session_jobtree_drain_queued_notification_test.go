@@ -1,6 +1,10 @@
 package agent
 
-import "testing"
+import (
+	"testing"
+
+	"primeradiant.com/evener/agent/internal/jobstore"
+)
 
 // A queued job notification no turn has accepted yet is work the drain still
 // owes the model, so it counts as outstanding and as a live component even when
@@ -16,13 +20,14 @@ func TestDrainTreatsAQueuedJobNotificationAsOutstandingWork(t *testing.T) {
 		t.Fatalf("idle session: live = %v, err = %v; want false", live, err)
 	}
 
-	s.pendingJobNotifsMu.Lock()
-	s.pendingJobNotifs = append(s.pendingJobNotifs, jobNotification{
-		Kind:   jobNotificationKindTerminal,
-		JobID:  "job-queued",
-		Status: "completed",
-	})
-	s.pendingJobNotifsMu.Unlock()
+	s.enqueueJobNotification(jobNotificationFromRecord(&jobstore.JobRecord{
+		JobID:          "job-queued",
+		Type:           jobstore.JobShell,
+		OwnerSessionID: s.id,
+		Status:         jobstore.StatusCompleted,
+		Reason:         "exit_zero",
+		TerminalGen:    jobstore.NewTerminalGeneration(),
+	}))
 
 	if outstanding, err := s.treeHasOutstandingWorkBesidesOwnJobs(); err != nil || !outstanding {
 		t.Fatalf("queued notification: outstanding = %v, err = %v; want true", outstanding, err)

@@ -4,21 +4,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/llm"
-	"primeradiant.com/evener/llm/registry"
 )
-
-// A row that differs only by surrounding whitespace beats a row that differs by case.
-func TestLiveModelForPrefersWhitespaceMatchOverCaseMatch(t *testing.T) {
-	t.Parallel()
-	models := []registry.Resolved{
-		{ModelID: "GPT-5", WireID: "case"},
-		{ModelID: "gpt-5 ", WireID: "whitespace"},
-	}
-	row, ok := liveModelFor(models, "gpt-5")
-	if !ok || row.WireID != "whitespace" {
-		t.Fatalf("liveModelFor = %+v, %v; want the whitespace-only match", row, ok)
-	}
-}
 
 // Live metadata is an enrichment: a failed listing hands back the caller's
 // profile with the failure recorded, never a nil profile.

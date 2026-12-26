@@ -67,10 +67,10 @@ func TestS3Cov_HasMeaningfulNodeOutput(t *testing.T) {
 	if !hasMeaningfulNodeOutput(nodeOutput{Message: "hi"}) {
 		t.Fatal("message should be meaningful")
 	}
-	if !hasMeaningfulNodeOutput(nodeOutput{Decision: "go"}) {
+	if !hasMeaningfulNodeOutput(normalizeNodeOutput(map[string]any{"decision": "go"})) {
 		t.Fatal("decision should be meaningful")
 	}
-	if hasMeaningfulNodeOutput(nodeOutput{Message: "  "}) {
+	if hasMeaningfulNodeOutput(normalizeNodeOutput(map[string]any{"message": "  "})) {
 		t.Fatal("blank message should not be meaningful")
 	}
 	if !hasMeaningfulNodeOutput(nodeOutput{Data: map[string]any{"k": 1}}) {

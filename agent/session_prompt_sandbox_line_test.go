@@ -1,18 +1,13 @@
 package agent
 
-import (
-	"testing"
-
-	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/sandbox"
-)
+import "testing"
 
 // The sandbox line of the system prompt tells the model whether its network is
 // on or off, so the two policies must render differently.
 func TestSandboxPromptLineDisclosesTheNetworkDecision(t *testing.T) {
 	t.Parallel()
-	local := execenv.NewLocalExecutionEnvironment(t.TempDir())
-	local.Sandbox = &sandbox.ResolvedPolicy{Mode: sandbox.ModeRestricted, Network: false}
+	// One environment for both lines, so only the network decision differs.
+	local := netEnv(t, false)
 	off := sandboxPromptLine(local)
 	local.Sandbox.Network = true
 	on := sandboxPromptLine(local)
