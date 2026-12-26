@@ -211,14 +211,12 @@ func subagentStartRunCount(t *testing.T, marker string) int {
 // that carry the sentinel, and reports whether each one is the wrapped text
 // deliverHookContext queues.
 func subagentStartHookContextTurns(child *Session) (int, bool) {
-	child.mu.Lock()
-	defer child.mu.Unlock()
 	count := 0
 	wrapped := true
-	for _, turn := range child.history {
-		if turn.Kind != schema.TurnSteering || turn.SteeringKind != events.SteeringKindHookContext {
-			continue
-		}
+	// Older turns may be stubbed out of resident history, so read them hydrated.
+	for _, turn := range child.hydrateResidentTurns(func(turn schema.Turn) bool {
+		return turn.Kind == schema.TurnSteering && turn.SteeringKind == events.SteeringKindHookContext
+	}) {
 		if !strings.Contains(turn.Message.Text(), subagentStartSentinel) {
 			continue
 		}
