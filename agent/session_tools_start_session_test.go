@@ -64,8 +64,7 @@ func newStartSessionTestSession(t *testing.T, change func(*SessionConfig)) *Sess
 func startSessionToolDefinition(s *Session) *llm.ToolDefinition {
 	for _, def := range s.ToolDefinitions() {
 		if def.Name == startSessionToolName {
-			copy := def
-			return &copy
+			return &def
 		}
 	}
 	return nil

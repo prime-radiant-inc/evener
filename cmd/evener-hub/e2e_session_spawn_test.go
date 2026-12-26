@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -303,8 +304,8 @@ func requireNoManagerTools(t *testing.T, call *fakellm.Call, label string) {
 
 func latestToolContent(call *fakellm.Call) string {
 	messages, _ := call.Body["messages"].([]any)
-	for i := len(messages) - 1; i >= 0; i-- {
-		message, _ := messages[i].(map[string]any)
+	for _, raw := range slices.Backward(messages) {
+		message, _ := raw.(map[string]any)
 		if message["role"] != "tool" {
 			continue
 		}
