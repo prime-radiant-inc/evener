@@ -33,16 +33,11 @@ func subagentMeta(t *testing.T, stateDir, sid, parent string) {
 	}
 }
 
-// TestProbeMetricsComputedFromTranscripts pins #187's first sub-claim: the
-// probe manifest's metrics block must not be parsed-and-dropped dead weight.
-// The runner must actually compute the named metrics from the run's
-// transcripts so a caller comparing prompting arms reads them out of
-// result.json instead of hand-reading transcripts.
-//
-// A probe's execution deadline bounds the probe run, not the collection of a
-// transcript it already wrote. Here the probe is killed at its deadline after
-// its transcript landed, so collection meets an expired execution deadline;
-// the metrics the manifest asked for must still be reported, and the readable
+// TestRunProbeCollectsMetricsAfterTheExecutionDeadlineExpires checks that a
+// probe's execution deadline bounds the probe run, not collection of a
+// transcript it already wrote. The probe is killed at its deadline after its
+// transcript landed, so collection meets an expired execution deadline; the
+// metrics the manifest asked for must still be reported, and the readable
 // transcript must not be reported as unavailable.
 func TestRunProbeCollectsMetricsAfterTheExecutionDeadlineExpires(t *testing.T) {
 	dir := t.TempDir()
@@ -121,7 +116,11 @@ func flagValue(args []string, name string) string {
 	return ""
 }
 
-// TestProbeMetricsFromTranscripts pins provider wire-name classification,
+// TestProbeMetricsFromTranscripts pins #187's first sub-claim: the probe
+// manifest's metrics block must not be parsed-and-dropped dead weight. The
+// runner computes the named metrics from the run's transcripts so a caller
+// comparing prompting arms reads them out of result.json instead of
+// hand-reading transcripts. It also pins provider wire-name classification,
 // repeated-read detection, premature-fix and prose/text-only handling, and
 // root-session-only round and metric scoping.
 func TestProbeMetricsFromTranscripts(t *testing.T) {

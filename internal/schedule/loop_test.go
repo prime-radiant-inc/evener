@@ -1660,10 +1660,6 @@ func TestLoopRunLogsTickErrorsAndSuppressesShutdownCancel(t *testing.T) {
 	t.Cleanup(h.loop.Stop)
 
 	testwait.Until(t, "background tick error logged", func() bool { return handler.count() > 0 })
-	if handler.count() == 0 {
-		h.loop.Stop()
-		t.Fatal("expected background tick error to be logged")
-	}
 
 	// Stopping the loop cancels its context; shutdown cancellation must not emit another warning.
 	beforeStop := handler.count()
