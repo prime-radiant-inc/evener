@@ -174,6 +174,3 @@ func (s scriptedProbeSystem) combinedOutput(_ context.Context, _ string, _ ...st
 func (s scriptedProbeSystem) output(_ context.Context, _ string, _ ...string) ([]byte, error) {
 	return s.kernel, s.kernelErr
 }
-func (s scriptedProbeSystem) outputEnv(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {
-	return s.output(ctx, name, args...)
-}

@@ -1,38 +1,41 @@
 package sandbox
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testfs"
 )
 
-// goRootDirs materializes two directories standing in for a Go toolchain
-// installed under the home directory: the one on PATH, and a newer toolchain
-// the go command downloaded into its module cache. Each carries a bin/go so the
-// probe's shape check admits it, and both exist on disk because the probe and
-// RootGuard stat a candidate. Paths are symlink-resolved because a grant is
-// compared in canonical form.
-func goRootDirs(t *testing.T) (onPath, switched string) {
+// goRootDir materializes a directory standing in for a Go toolchain installed
+// under the home directory, with the go binary a PATH entry names. It exists on
+// disk because the probe reads the layout and RootGuard stats a grant, and its
+// path is symlink-resolved because a grant is compared in canonical form.
+func goRootDir(t *testing.T) string {
 	t.Helper()
-	base := testfs.CanonicalTempDir(t)
-	onPath = filepath.Join(base, "sdk", "go1.27.5")
-	switched = filepath.Join(base, "go", "pkg", "mod", "golang.org", "toolchain")
-	for _, root := range []string{onPath, switched} {
-		if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(root, "bin", "go"), nil, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	root := filepath.Join(testfs.CanonicalTempDir(t), "sdk", "go1.27.5")
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	return onPath, switched
+	if err := os.WriteFile(filepath.Join(root, "bin", "go"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// goLink returns a path standing in for a go that PATH names through a link
+// from a bin directory outside the toolchain (Homebrew's, ~/.local/bin).
+func goLink(t *testing.T, target, dir string) string {
+	t.Helper()
+	link := filepath.Join(dir, "go")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	return link
 }
 
 // goRootHosts are the host facts of each backend restricted mode runs on. The
@@ -53,7 +56,7 @@ func goRootHosts(goRoot string) map[string]HostFacts {
 // that consults ReadRoots).
 func TestGoRootGrantByMode(t *testing.T) {
 	t.Parallel()
-	root, _ := goRootDirs(t)
+	root := goRootDir(t)
 	cwd := mainRepo(t)
 
 	for name, host := range goRootHosts(root) {
@@ -84,7 +87,7 @@ func TestGoRootGrantByMode(t *testing.T) {
 }
 
 // TestGoRootRefusesSharedTrees proves the grant reuses the RootGuard. The root
-// comes from a binary PATH resolves, so it is untrusted input like every other
+// is derived from a PATH entry, so it is untrusted input like every other
 // configured root: one that names the home directory, an ancestor of it, or a
 // temp root would hand a spawned process a whole multi-tenant tree, and the
 // denylist could not catch it because that tree sits above every masked path.
@@ -122,19 +125,12 @@ func TestGoRootRefusesSharedTrees(t *testing.T) {
 	}
 }
 
-// goRootProbeSystem stands in for a host with a go on PATH. Asked for its
-// GOROOT outside any module it names the toolchain it was started from; asked
-// inside a module whose go.mod wants a newer Go, it names the newer toolchain
-// the go command switched to in its module cache, the way the real one does.
+// goRootProbeSystem stands in for a host whose own PATH holds, or does not
+// hold, the given go.
 type goRootProbeSystem struct {
 	stubProbeSystem
 	goBin             string
-	noGoOnProcessPath bool      // this process's PATH holds no go
-	goEnvErr          error     //
-	goEnv             *[]string // receives the environment the probe hands go, when set
-	outsideModule     string    // GOROOT as answered from a directory with no go.mod
-	insideModule      string    // GOROOT as answered from inside the evener module
-	goBinaryPresent   bool
+	noGoOnProcessPath bool
 }
 
 func (s goRootProbeSystem) lookPath(name string) (string, error) {
@@ -144,131 +140,70 @@ func (s goRootProbeSystem) lookPath(name string) (string, error) {
 	return "", errors.New("not found")
 }
 
-func (s goRootProbeSystem) output(ctx context.Context, name string, args ...string) ([]byte, error) {
-	if name != s.goBin {
-		return s.stubProbeSystem.output(ctx, name, args...)
-	}
-	if s.goEnvErr != nil {
-		return nil, s.goEnvErr
-	}
-	// -C names the directory the go command runs from. Only this host's root
-	// holds no go.mod; started from any other directory the command switches.
-	if slices.Equal(args, []string{"env", "-C", "/", "GOROOT"}) {
-		return []byte(s.outsideModule + "\n"), nil
-	}
-	return []byte(s.insideModule + "\n"), nil
-}
-
-func (s goRootProbeSystem) nonDirectoryFile(path string) bool {
-	return s.goBinaryPresent && (path == filepath.Join(s.outsideModule, "bin", "go") || path == filepath.Join(s.insideModule, "bin", "go"))
-}
-
-// outputEnv hands the probe's environment to the slice goEnv names, then answers
-// as output.
-func (s goRootProbeSystem) outputEnv(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
-	if s.goEnv != nil {
-		*s.goEnv = env
-	}
-	return s.output(ctx, name, args...)
-}
-
-// TestProbeGoRootNamesTheToolchainOnPath: the probe asks the go on PATH for its
-// GOROOT from outside any module. Run from the session's checkout instead, the
-// same command names a toolchain the go command downloaded for that module,
-// which is not the one a go test in a smaller module runs.
+// TestProbeGoRootNamesTheToolchainOnPath: PATH names go through the toolchain's
+// own bin directory, or through a link from another bin directory. Either way
+// the grant is the toolchain the binary lives in.
 func TestProbeGoRootNamesTheToolchainOnPath(t *testing.T) {
 	t.Parallel()
-	onPath, switched := goRootDirs(t)
-	system := goRootProbeSystem{
-		goBin:           filepath.Join(onPath, "bin", "go"),
-		outsideModule:   onPath,
-		insideModule:    switched,
-		goBinaryPresent: true,
-	}
+	root := goRootDir(t)
+	goBin := filepath.Join(root, "bin", "go")
 
-	if got := probeGoRoot(system); got != onPath {
-		t.Errorf("probeGoRoot = %q, want the toolchain on PATH %q (the switched toolchain is %q)", got, onPath, switched)
-	}
-}
-
-// TestProbeGoRootContributesNothing: a host with no go on PATH, a go that
-// cannot answer, or an answer that is not a Go toolchain directory must leave
-// the fact empty rather than emit a bogus root. A session never fails to start
-// over it.
-func TestProbeGoRootContributesNothing(t *testing.T) {
-	t.Parallel()
-	onPath, _ := goRootDirs(t)
-	goBin := filepath.Join(onPath, "bin", "go")
-	for _, tc := range []struct {
-		name   string
-		system goRootProbeSystem
-	}{
-		{"no go on PATH", goRootProbeSystem{}},
-		{"go fails to answer", goRootProbeSystem{goBin: goBin, goEnvErr: errors.New("exit status 2")}},
-		{"go is silent", goRootProbeSystem{goBin: goBin, outsideModule: "  ", goBinaryPresent: true}},
-		{"the named directory is absent", goRootProbeSystem{goBin: goBin, outsideModule: "/nonexistent/go", goBinaryPresent: true}},
-		{"the named directory holds no go binary", goRootProbeSystem{goBin: goBin, outsideModule: onPath}},
+	for name, path := range map[string]string{
+		"the toolchain's own bin directory": goBin,
+		"a link from another bin directory": goLink(t, goBin, t.TempDir()),
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if got := probeGoRoot(tc.system); got != "" {
-				t.Errorf("probeGoRoot = %q, want nothing", got)
+			if got := probeGoRoot(goRootProbeSystem{goBin: path}); got != root {
+				t.Errorf("probeGoRoot(%q) = %q, want %q", path, got, root)
 			}
 		})
 	}
 }
 
-// TestProbeGoRootRunsGoWithoutAConfigDirectory: go records telemetry under the
-// user's configuration directory, from a child that outlives the command, so a
-// caller that redirected that directory and removes it afterwards races the
-// writer. The probe hands go no such directory and passes everything else
-// through.
-func TestProbeGoRootRunsGoWithoutAConfigDirectory(t *testing.T) {
+// TestProbeGoRootContributesNothing: no go on PATH, a link whose target is
+// gone, a version manager's shim (a program of its own, not a link into a
+// toolchain), or a relative entry must report nothing rather than emit a
+// bogus root. A session never fails to start over it.
+func TestProbeGoRootContributesNothing(t *testing.T) {
 	t.Parallel()
-	onPath, _ := goRootDirs(t)
-	var goEnv []string
-	stub := stubProbeSystem{env: map[string]string{
-		"HOME":            "/Users/tester/session-home",
-		"XDG_CONFIG_HOME": "/Users/tester/session-config",
-		"GOROOT":          onPath,
-		"PATH":            "/usr/bin:/bin",
-	}}
-	system := goRootProbeSystem{
-		stubProbeSystem: stub,
-		goBin:           filepath.Join(onPath, "bin", "go"),
-		goEnv:           &goEnv,
-		outsideModule:   onPath,
-		goBinaryPresent: true,
+	root := goRootDir(t)
+	shims := t.TempDir()
+	if err := os.WriteFile(filepath.Join(shims, "go"), nil, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if got := probeGoRoot(system); got != onPath {
-		t.Fatalf("probeGoRoot = %q, want %q", got, onPath)
-	}
-	if len(goEnv) == 0 {
-		t.Fatal("the probe handed go no environment")
-	}
-	for _, kv := range goEnv {
-		if strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
-			t.Errorf("the probe handed go the caller's configuration directory: %s", kv)
-		}
-	}
-	if !slices.Contains(goEnv, "GOROOT="+onPath) {
-		t.Errorf("the probe dropped the rest of the environment: %v", goEnv)
+
+	for _, tc := range []struct{ name, path string }{
+		{"no go on PATH", ""},
+		{"a version manager's shim", filepath.Join(shims, "go")},
+		{"a link whose target is gone", goLink(t, filepath.Join(root, "bin", "missing"), t.TempDir())},
+		{"a relative PATH entry", "relative/bin/go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := probeGoRoot(goRootProbeSystem{goBin: tc.path}); got != "" {
+				t.Errorf("probeGoRoot(%q) = %q, want nothing", tc.path, got)
+			}
+		})
 	}
 }
 
 // TestProbeGoRootResolvesGoOnTheCommandPath: a daemon started outside the login
 // shell (launchd, systemd, a GUI app) inherits a PATH without the developer
 // tool directories, so the probe resolves go where a spawned command does, on
-// the PATH commands are given, and falls back to this process's PATH only when
-// that one holds no go.
+// the PATH commands are given. When that PATH is set it is the only one
+// consulted: a go only the daemon's own PATH holds is not one a spawned
+// command can run.
 func TestProbeGoRootResolvesGoOnTheCommandPath(t *testing.T) {
 	t.Parallel()
-	onPath, _ := goRootDirs(t)
-	withGo, withoutGo, withGoDirectory := t.TempDir(), t.TempDir(), t.TempDir()
-	if err := os.Symlink(filepath.Join(onPath, "bin", "go"), filepath.Join(withGo, "go")); err != nil {
+	root := goRootDir(t)
+	goBin := filepath.Join(root, "bin", "go")
+	direct, linked, directory, empty := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.Symlink(goBin, filepath.Join(direct, "go")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(withGoDirectory, "go"), 0o755); err != nil {
+	goLink(t, goBin, linked)
+	if err := os.Mkdir(filepath.Join(directory, "go"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -278,24 +213,11 @@ func TestProbeGoRootResolvesGoOnTheCommandPath(t *testing.T) {
 		system      goRootProbeSystem
 		want        string
 	}{
-		{
-			name:        "go is on the command PATH only",
-			commandPath: withGo,
-			system:      goRootProbeSystem{goBin: filepath.Join(withGo, "go"), noGoOnProcessPath: true, outsideModule: onPath, goBinaryPresent: true},
-			want:        onPath,
-		},
-		{
-			name:        "the command PATH holds no go",
-			commandPath: withoutGo,
-			system:      goRootProbeSystem{goBin: filepath.Join(onPath, "bin", "go"), outsideModule: onPath, goBinaryPresent: true},
-			want:        onPath,
-		},
-		{
-			name:        "the command PATH names a directory called go",
-			commandPath: withGoDirectory,
-			system:      goRootProbeSystem{goBin: filepath.Join(onPath, "bin", "go"), outsideModule: onPath, goBinaryPresent: true},
-			want:        onPath,
-		},
+		{"go is on the command PATH only", direct, goRootProbeSystem{noGoOnProcessPath: true}, root},
+		{"the command PATH links to it", linked, goRootProbeSystem{noGoOnProcessPath: true}, root},
+		{"the command PATH names a directory called go", directory, goRootProbeSystem{goBin: goBin}, ""},
+		{"the command PATH holds no go", empty, goRootProbeSystem{goBin: goBin}, ""},
+		{"no command PATH leaves this process's", "", goRootProbeSystem{goBin: goBin}, root},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

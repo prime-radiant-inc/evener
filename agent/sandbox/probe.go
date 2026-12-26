@@ -411,7 +411,6 @@ type probeSystem interface {
 	run(context.Context, string, ...string) error
 	combinedOutput(context.Context, string, ...string) ([]byte, error)
 	output(context.Context, string, ...string) ([]byte, error)
-	outputEnv(context.Context, []string, string, ...string) ([]byte, error)
 }
 
 type hostProbeSystem struct{}
@@ -490,15 +489,7 @@ func (hostProbeSystem) combinedOutput(ctx context.Context, name string, args ...
 }
 
 func (hostProbeSystem) output(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return hostProbeSystem{}.outputEnv(ctx, nil, name, args...)
-}
-
-// outputEnv runs the command with env as its whole environment; nil leaves it
-// inheriting this process's.
-func (hostProbeSystem) outputEnv(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = env
-	return cmd.Output()
+	return exec.CommandContext(ctx, name, args...).Output()
 }
 
 // probeCommandTimeout bounds each capability-probe subprocess.
@@ -517,17 +508,18 @@ func (p RealProber) Probe() HostFacts {
 	return probeHost(system)
 }
 
-// commandPathSystem resolves go on the PATH spawned commands get, falling back
-// to this process's PATH when that one holds none. Only go is resolved this
-// way: it is the one tool the probe must find exactly where a spawned command
-// finds it.
+// commandPathSystem resolves go on the PATH spawned commands get. Only go is
+// resolved this way: it is the one tool the probe must find exactly where a
+// spawned command finds it. An empty command PATH is this process's own; a set
+// one is the only one consulted, because a go it does not hold is not one a
+// spawned command can run.
 type commandPathSystem struct {
 	probeSystem
 	commandPath string
 }
 
 func (s commandPathSystem) lookPath(name string) (string, error) {
-	if name != "go" {
+	if name != "go" || s.commandPath == "" {
 		return s.probeSystem.lookPath(name)
 	}
 	for _, dir := range filepath.SplitList(s.commandPath) {
@@ -540,7 +532,7 @@ func (s commandPathSystem) lookPath(name string) (string, error) {
 			return path, nil
 		}
 	}
-	return s.probeSystem.lookPath(name)
+	return "", errors.New("go is not on the PATH spawned commands get")
 }
 
 func probeHost(system probeSystem) HostFacts {
@@ -1196,47 +1188,22 @@ func goEnvFile(system probeSystem) string {
 	return file
 }
 
-// probeGoRoot returns the GOROOT of the go command on PATH, or "" when no go is
-// on PATH or it does not answer with a directory holding a go binary. The root
-// is whatever that binary prints, so a broken go must not turn some other
-// directory into a grant.
+// probeGoRoot returns the GOROOT of the go command a spawned process runs, or
+// "" when no go is on PATH or its toolchain layout is not on disk. Nothing is
+// executed: PATH may name a program a project supplies, and the probe runs
+// before any sandbox exists. PATH often names a link from another bin
+// directory (Homebrew's, ~/.local/bin), so the toolchain is where the link
+// ends. A version manager's shim is a program of its own and is not followed.
 func probeGoRoot(system probeSystem) string {
 	goBin, err := system.lookPath("go")
 	if err != nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), probeCommandTimeout)
-	defer cancel()
-	// Ask from a directory with no go.mod. Inside a module whose go.mod wants a
-	// newer Go, the go command switches to the toolchain it downloaded into its
-	// module cache and reports that toolchain's root, not the one it runs from.
-	// go also records telemetry under the user's configuration directory, from
-	// a child that outlives the command, so it is handed no such directory: a
-	// caller may have redirected it somewhere it is about to remove.
-	out, err := system.outputEnv(ctx, goProbeEnv(system.environ()), goBin, "env", "-C", "/", "GOROOT")
-	if err != nil {
+	bin, err := filepath.EvalSymlinks(goBin)
+	if err != nil || filepath.Base(bin) != "go" || filepath.Base(filepath.Dir(bin)) != "bin" {
 		return ""
 	}
-	root := CanonicalDir(strings.TrimSpace(string(out)))
-	if root == "" || !system.nonDirectoryFile(filepath.Join(root, "bin", "go")) {
-		return ""
-	}
-	return root
-}
-
-// goProbeEnv is this process's environment without the variables that locate the
-// user's configuration directory: Go reads telemetry and its env file from
-// there, and neither decides where the go binary's own toolchain lives. A GOROOT
-// set with `go env -w` is therefore not seen; the binary's location answers.
-func goProbeEnv(environ []string) []string {
-	out := make([]string, 0, len(environ))
-	for _, kv := range environ {
-		if strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
+	return CanonicalDir(filepath.Dir(filepath.Dir(bin)))
 }
 
 // goPathEntries returns the GOPATH entries the go command uses on this host: the

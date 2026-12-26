@@ -222,16 +222,17 @@ An individual filesystem call already in progress may still block until it retur
   it adds nothing to any write surface, and the denylist still wins over it.
 
   The Go toolchain is part of that set too, **read-only**: the GOROOT of the
-  `go` on `PATH`, the directory a `go` invocation execs its compile and vet
-  tools out of. A toolchain under `/usr/local` or `/opt` already sits inside
+  `go` a spawned command runs, the directory it execs its compile and vet
+  tools from. A toolchain under `/usr/local` or `/opt` already sits inside
   the system roots. One installed under your home directory (`~/.local/go`,
-  `~/sdk/go1.x`, or a version manager's install) does not, and without the
-  grant `restricted` mode could not run `go test` there at all. The probe
-  resolves `go` where a spawned command does, on the login shell's `PATH` when
-  the daemon was started outside one, and asks that binary for its root from a
-  directory with no `go.mod`, because inside a module the go command may
-  report a newer toolchain it downloaded for that module instead of the one it
-  runs from. The root passes through the
+  `~/sdk/go1.x`) does not, and without the grant `restricted` mode could not
+  run `go test` there at all. The probe resolves `go` where a spawned command
+  does, on the login shell's `PATH` when the daemon was started outside one,
+  and follows a link to the toolchain it ends in (Homebrew's, `~/.local/bin`).
+  It runs nothing and follows no version manager's shim: the probe works before
+  any sandbox exists, and `PATH` may name a program a project supplies. The
+  grant is the toolchain directory; a link to it from elsewhere on `PATH` is
+  not itself carried into the sandbox. The root passes through the
   same shared-tree guard as the developer-toolchain directories, the grant
   reaches the spawned layer only, and it adds nothing to any write surface.
 

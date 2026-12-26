@@ -165,9 +165,6 @@ func (s managedProbeSystem) combinedOutput(context.Context, string, ...string) (
 func (s managedProbeSystem) output(context.Context, string, ...string) ([]byte, error) {
 	return nil, errors.New("no")
 }
-func (s managedProbeSystem) outputEnv(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {
-	return s.output(ctx, name, args...)
-}
 
 // A symlinked config root reaches cache and bundled by a different spelling
 // than the probe records. The exemption must still match, and a user-skills
