@@ -95,12 +95,12 @@ func (r *StreamRunner) incomplete(parseErr error) error {
 	return StreamReadError(r.Provider, r.IncompleteMsg, parseErr)
 }
 
-// StreamReadError is the retryable stream error for a stream whose read ended
-// in parseErr. A size bound violation reports itself; any other failure reads
-// as message.
+// StreamReadError classifies a stream whose read ended in parseErr. A size
+// bound violation ends with a permanent stream error so the retry chain does
+// not repeat the same oversized request; any other read failure is retryable.
 func StreamReadError(provider, message string, parseErr error) error {
 	if errors.Is(parseErr, ErrResponseTooLarge) || errors.Is(parseErr, llm.ErrSSEEventTooLarge) {
-		message = parseErr.Error()
+		return llm.NewPermanentStreamError(provider, parseErr.Error(), parseErr)
 	}
 	return llm.NewStreamError(provider, message, parseErr)
 }
@@ -112,7 +112,7 @@ func (r *StreamRunner) adapterTimeoutSource(ctx context.Context) llm.APITimeoutS
 // Run drives the SSE decode loop. It never cancels: cancellation happens in
 // Finish or in the adapter's OnEvent. A response that outgrows
 // [maxStreamResponseBytes], or an event that outgrows ParseSSE's bound, ends
-// the stream like any other failed read.
+// the stream with a permanent stream error.
 func (r *StreamRunner) Run(ctx context.Context) {
 	body := BoundResponseBody(r.Resp.Body, maxStreamResponseBytes)
 	parseErr := llm.ParseSSE(ctx, body, r.OnEvent)

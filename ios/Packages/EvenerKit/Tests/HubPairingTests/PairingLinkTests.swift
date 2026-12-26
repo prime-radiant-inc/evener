@@ -32,6 +32,7 @@ import Testing
         "https://hub.example/auth/token?",
         "https://hub.example/auth/token#",
         "https://hub.example/auth/token/extra",
+        "https://hub.example/auth/code/c0de",
         "https://hub.example/a/../auth/token",
         "https://hub.example/auth/%ZZ",
         "https://hub.example/auth/%C3",
@@ -61,5 +62,24 @@ import Testing
     ])
     func refusesWhatTheReferenceRefuses(_ text: String) {
         #expect(throws: PairingLinkError.self) { try HubCredential(pairingLink: text) }
+    }
+
+    @Test func readsASingleUseSignInLinkAndHidesItsCode() throws {
+        let link = try SignInLink(pairingLink: "http://Hub.Example:9180/auth/code/a%2Fb")
+        #expect(link.origin.serialized == "http://hub.example:9180")
+        #expect(link.code == "a/b")
+        #expect(link.exchangeURL.absoluteString == "http://hub.example:9180/auth/code/a%2Fb")
+        #expect(!String(describing: link).contains("a/b"))
+        #expect(!String(reflecting: link).contains("a/b"))
+    }
+
+    @Test(arguments: [
+        "https://hub.example/auth/token",
+        "https://hub.example/auth/code/",
+        "https://hub.example/auth/code/a/b",
+        "https://hub.example/auth/code/c0de?next=/",
+    ])
+    func refusesInvalidSignInLinks(_ text: String) {
+        #expect(throws: PairingLinkError.self) { try SignInLink(pairingLink: text) }
     }
 }
