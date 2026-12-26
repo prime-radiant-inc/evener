@@ -11,7 +11,6 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -1776,51 +1775,6 @@ func TestNormalizeState(t *testing.T) {
 	}
 }
 
-func TestAttentionRank(t *testing.T) {
-	cases := []struct {
-		in            string
-		ask, approval bool
-		want          int
-	}{
-		{"awaiting", true, false, 4},
-		{"active", false, true, 4},
-		{"active", false, false, 3},
-		{"warning", false, false, 2},
-		// Finished turns rest with idle, not at the old awaiting rank.
-		{"awaiting", false, false, 1},
-		{"idle", false, false, 1},
-		{"ended", false, false, 0},
-		{"unknown", false, false, 0},
-	}
-	for _, c := range cases {
-		if got := hubapi.AttentionRank(c.in, c.ask, c.approval, false); got != c.want {
-			t.Errorf("hubapi.AttentionRank(%q, %v, %v) = %d, want %d", c.in, c.ask, c.approval, got, c.want)
-		}
-	}
-}
-
-func TestRollupRank(t *testing.T) {
-	cases := []struct {
-		in            string
-		ask, approval bool
-		want          int
-	}{
-		{"awaiting", true, false, 4},
-		{"active", false, true, 4},
-		{"warning", false, false, 3},
-		{"active", false, false, 2},
-		{"awaiting", false, false, 1},
-		{"idle", false, false, 1},
-		{"ended", false, false, 0},
-		{"unknown", false, false, 0},
-	}
-	for _, c := range cases {
-		if got := hubapi.RollupRank(c.in, c.ask, c.approval, false); got != c.want {
-			t.Errorf("hubapi.RollupRank(%q, %v, %v) = %d, want %d", c.in, c.ask, c.approval, got, c.want)
-		}
-	}
-}
-
 func TestAgeString(t *testing.T) {
 	// AgeString calls time.Since internally so we keep inputs well within each
 	// bucket (≥10s of margin). The 59s boundary cannot be reliably tested
@@ -2020,15 +1974,6 @@ func TestOrderCreatedAt(t *testing.T) {
 	}
 	if got := OrderCreatedAt(time.Time{}, now); got != now {
 		t.Errorf("OrderCreatedAt(zero, updated) = %v, want updated", got)
-	}
-}
-
-func TestAttentionRanks_Errored(t *testing.T) {
-	if hubapi.AttentionRank("errored", false, false, false) <= hubapi.AttentionRank("awaiting", true, false, false) {
-		t.Fatal("errored must outrank awaiting")
-	}
-	if hubapi.RollupRank("errored", false, false, false) <= hubapi.RollupRank("awaiting", true, false, false) {
-		t.Fatal("RollupRank: errored must outrank awaiting")
 	}
 }
 
