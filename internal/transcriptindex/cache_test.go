@@ -1,6 +1,7 @@
 package transcriptindex
 
 import (
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -287,7 +288,7 @@ func TestCacheConcurrentAcquireSharesOneOpen(t *testing.T) {
 		{
 			name: "injected open",
 			newCache: func(t *testing.T, opens *atomic.Int32) (*Cache, string) {
-				path := writeFixture(t, fixture{name: "cache", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}})
+				path := writeFixture(t, helloFixture("cache"))
 				c := NewCacheWithOpen(4, func(path, dir string) (*Index, error) {
 					opens.Add(1)
 					return OpenRefusing(path, dir)
@@ -523,4 +524,45 @@ func TestAReleasedCacheHandleDropsItsRecordBuffers(t *testing.T) {
 	}
 	assertAllWindows(t, y, path)
 	c.Release(y)
+}
+
+func TestNewCacheWithOpenRefusingOpensWithoutCatchUp(t *testing.T) {
+	path := writeFixture(t, helloFixture("cache"))
+	c := NewCacheWithOpen(4, OpenRefusing)
+	defer c.Close() //nolint:errcheck // test cleanup
+
+	x, err := c.Acquire(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The miss opened without catching up: no build directory, no CURRENT.
+	entries, err := os.ReadDir(DirFor(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != lockFileName {
+		t.Fatalf("sidecar after a refusing cache miss = %d entries, want only the lock file", len(entries))
+	}
+	// The handle the cache handed out carries the refusing policy.
+	requireRefusal(t, x.CatchUp(), 0)
+	c.Release(x)
+}
+
+func TestNewCacheKeepsOpensCatchUpAndRebuildBehavior(t *testing.T) {
+	path := writeFixture(t, helloFixture("cache"))
+	c := NewCache(2)
+	defer c.Close() //nolint:errcheck // test cleanup
+
+	x, err := c.Acquire(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Open caught up and rebuilt: a live build exists and reads succeed.
+	if x.rebuilds == 0 {
+		t.Fatal("NewCache's miss did not rebuild a never-indexed transcript")
+	}
+	if _, err := x.Latest(5); err != nil {
+		t.Fatal(err)
+	}
+	c.Release(x)
 }
