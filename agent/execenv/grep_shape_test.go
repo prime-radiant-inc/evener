@@ -12,6 +12,60 @@ import (
 	"testing"
 )
 
+// grepShapeArm is one grep implementation the shape table runs a row through.
+type grepShapeArm struct {
+	name string
+	env  *LocalExecutionEnvironment
+}
+
+// grepShapeCase is one search and the lines each arm must produce for it. A
+// blank pattern defaults to "foo", and a zero maxResults defaults to 100.
+type grepShapeCase struct {
+	name, path, mode, pattern string
+	glob                      string
+	context, maxResults       int
+	caseInsensitive           bool
+	want                      []string
+}
+
+// grepShapeArms builds the fallback arm and, when ripgrep is installed, the
+// ripgrep arm over root.
+func grepShapeArms(t *testing.T, root string) []grepShapeArm {
+	t.Helper()
+	fallback := NewLocalExecutionEnvironment(root)
+	t.Cleanup(fallback.Cleanup)
+	fallback.lookPath = func(string) (string, error) { return "", errors.New("rg unavailable") }
+	arms := []grepShapeArm{{"fallback", fallback}}
+	if rg, err := exec.LookPath("rg"); err == nil {
+		withRg := NewLocalExecutionEnvironment(root)
+		t.Cleanup(withRg.Cleanup)
+		withRg.lookPath = func(string) (string, error) { return rg, nil }
+		arms = append(arms, grepShapeArm{"ripgrep", withRg})
+	}
+	return arms
+}
+
+// runGrepShapeCase runs tc through every arm over the arm's root and compares
+// each arm's lines with tc.want.
+func runGrepShapeCase(t *testing.T, arms []grepShapeArm, tc grepShapeCase) {
+	t.Helper()
+	pattern := cmp.Or(tc.pattern, "foo")
+	maxResults := cmp.Or(tc.maxResults, 100)
+	for _, arm := range arms {
+		got, err := arm.env.Grep(context.Background(), pattern, tc.path, tc.glob, tc.caseInsensitive, maxResults, tc.mode, tc.context)
+		if err != nil {
+			t.Fatalf("%s: Grep: %v", arm.name, err)
+		}
+		if strings.HasSuffix(got, "\n") {
+			t.Errorf("%s: output ends with a newline: %q", arm.name, got)
+		}
+		lines := strings.Split(got, "\n")
+		if !slices.Equal(lines, tc.want) {
+			t.Errorf("%s: lines = %q, want %q", arm.name, lines, tc.want)
+		}
+	}
+}
+
 // writeGrepShapeTree lays out a small tree both grep implementations search
 // the same way: two matching files at different depths, a file with no match,
 // and a file whose match sits alone with context around it. The ctx/ files
@@ -96,28 +150,9 @@ func writeGrepShapeTree(t *testing.T) string {
 // installed only the fallback is checked.
 func TestGrepEmitsOneShapeWithOrWithoutRipgrep(t *testing.T) {
 	root := writeGrepShapeTree(t)
-	fallback := NewLocalExecutionEnvironment(root)
-	defer fallback.Cleanup()
-	fallback.lookPath = func(string) (string, error) { return "", errors.New("rg unavailable") }
-	type grepArm struct {
-		name string
-		env  *LocalExecutionEnvironment
-	}
-	arms := []grepArm{{"fallback", fallback}}
-	if rg, err := exec.LookPath("rg"); err == nil {
-		withRg := NewLocalExecutionEnvironment(root)
-		defer withRg.Cleanup()
-		withRg.lookPath = func(string) (string, error) { return rg, nil }
-		arms = append(arms, grepArm{"ripgrep", withRg})
-	}
+	arms := grepShapeArms(t, root)
 
-	cases := []struct {
-		name, path, mode, pattern string
-		glob                      string
-		context, maxResults       int
-		caseInsensitive           bool
-		want                      []string
-	}{
+	cases := []grepShapeCase{
 		{name: "content from the root", mode: "content", want: []string{
 			filepath.FromSlash("a.go") + ":2:foo one",
 			filepath.FromSlash("ctx/deep") + ":1:foo deep",
@@ -283,21 +318,7 @@ func TestGrepEmitsOneShapeWithOrWithoutRipgrep(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			pattern := cmp.Or(tc.pattern, "foo")
-			maxResults := cmp.Or(tc.maxResults, 100)
-			for _, arm := range arms {
-				got, err := arm.env.Grep(context.Background(), pattern, tc.path, tc.glob, tc.caseInsensitive, maxResults, tc.mode, tc.context)
-				if err != nil {
-					t.Fatalf("%s: Grep: %v", arm.name, err)
-				}
-				if strings.HasSuffix(got, "\n") {
-					t.Errorf("%s: output ends with a newline: %q", arm.name, got)
-				}
-				lines := strings.Split(got, "\n")
-				if !slices.Equal(lines, tc.want) {
-					t.Errorf("%s: lines = %q, want %q", arm.name, lines, tc.want)
-				}
-			}
+			runGrepShapeCase(t, arms, tc)
 		})
 	}
 }

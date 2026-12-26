@@ -14,15 +14,24 @@ import (
 	"primeradiant.com/evener/agent/searchresult"
 )
 
-// writeGrepTruncationTree lays out three files with one match each, and a
-// fourth file holding three matching lines for a search of one named file.
+// writeGrepTruncationTree lays out three files with one match each, a fourth
+// file holding three matching lines for a search of one named file, context
+// windows apart, and files for the result and count caps.
 func writeGrepTruncationTree(t *testing.T, root string) {
 	t.Helper()
 	files := map[string]string{
-		"tree/a.txt": "needle a\n",
-		"tree/b.txt": "needle b\n",
-		"tree/c.txt": "needle c\n",
-		"three.txt":  "needle 1\nneedle 2\nneedle 3\n",
+		"tree/a.txt":         "needle a\n",
+		"tree/b.txt":         "needle b\n",
+		"tree/c.txt":         "needle c\n",
+		"three.txt":          "needle 1\nneedle 2\nneedle 3\n",
+		"ctx/apart":          "hit 1\nx\ny\nz\nhit 2\n",
+		"cap/many.txt":       strings.Repeat("match line\n", 20),
+		"capneedle/many.txt": strings.Repeat("needle\n", 20),
+		"capcount/a.txt":     "hit\n",
+		"capcount/b.txt":     "hit\n",
+		"capcount/c.txt":     "hit\n",
+		"capcount/d.txt":     "hit\n",
+		"capcount/e.txt":     "hit\n",
 	}
 	for name, content := range files {
 		path := filepath.Join(root, filepath.FromSlash(name))
@@ -92,6 +101,98 @@ func TestSandboxGrepSaysWhenTheCapCutItsResults(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeRestricted)
 	writeGrepTruncationTree(t, worktree)
 	checkGrepTruncation(t, "sandboxed", env, worktree)
+}
+
+// TestGrepCapDisclosure pins the note a cut search shows and how the results
+// cap counts output rows: context lines and separators included, exact-cap
+// output without a note, and count rows capped with the same note, across the
+// fallback, ripgrep and sandboxed arms.
+func TestGrepCapDisclosure(t *testing.T) {
+	type grepCapCase struct {
+		name string
+		run  func(t *testing.T)
+	}
+	root := t.TempDir()
+	writeGrepTruncationTree(t, root)
+	arms := grepShapeArms(t, root)
+	cases := []grepCapCase{
+		{
+			name: "fallback and ripgrep disclose a cap cut",
+			run: func(t *testing.T) {
+				checkGrepTruncation(t, "fallback", arms[0].env, root)
+				if len(arms) < 2 {
+					t.Skip("ripgrep not installed; cannot check the rg arm")
+				}
+				checkGrepTruncation(t, "ripgrep", arms[1].env, root)
+			},
+		},
+		{
+			name: "sandboxed arm discloses a cap cut",
+			run: func(t *testing.T) {
+				env, _, worktree := sandboxedEnv(t, sandbox.ModeRestricted)
+				writeGrepTruncationTree(t, worktree)
+				checkGrepTruncation(t, "sandboxed", env, worktree)
+			},
+		},
+	}
+	for _, sc := range []grepShapeCase{
+		{
+			name: "the cap counts context lines and separators", path: "ctx/apart", pattern: "hit", context: 1, maxResults: 4, want: []string{
+				"1:hit 1", "2-x", "--", "4-z", "", grepTruncationNote(4),
+			},
+		},
+		{
+			name: "output exactly at the cap has no note", path: "ctx/apart", pattern: "hit", context: 1, maxResults: 5, want: []string{
+				"1:hit 1", "2-x", "--", "4-z", "5:hit 2",
+			},
+		},
+		{
+			name: "the result cap keeps the first five matching lines", path: "cap", pattern: "match", maxResults: 5, want: []string{
+				"cap/many.txt:1:match line",
+				"cap/many.txt:2:match line",
+				"cap/many.txt:3:match line",
+				"cap/many.txt:4:match line",
+				"cap/many.txt:5:match line",
+				"",
+				grepTruncationNote(5),
+			},
+		},
+		{
+			name: "the fallback result cap keeps three matching lines", path: "capneedle", pattern: "needle", maxResults: 3, want: []string{
+				"capneedle/many.txt:1:needle",
+				"capneedle/many.txt:2:needle",
+				"capneedle/many.txt:3:needle",
+				"",
+				grepTruncationNote(3),
+			},
+		},
+		{
+			name: "count mode reports every matching file under the cap", path: "capcount", pattern: "hit", mode: "count", want: []string{
+				"capcount/a.txt:1",
+				"capcount/b.txt:1",
+				"capcount/c.txt:1",
+				"capcount/d.txt:1",
+				"capcount/e.txt:1",
+			},
+		},
+		{
+			name: "count mode caps matching rows with the truncation note", path: "capcount", pattern: "hit", mode: "count", maxResults: 3, want: []string{
+				"capcount/a.txt:1",
+				"capcount/b.txt:1",
+				"capcount/c.txt:1",
+				"",
+				grepTruncationNote(3),
+			},
+		},
+	} {
+		cases = append(cases, grepCapCase{
+			name: sc.name,
+			run:  func(t *testing.T) { runGrepShapeCase(t, arms, sc) },
+		})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, tc.run)
+	}
 }
 
 // stubGrepRetainedBytes shrinks the retained-output byte budget and restores
