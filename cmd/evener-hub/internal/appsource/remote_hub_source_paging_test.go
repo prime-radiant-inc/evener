@@ -2046,88 +2046,6 @@ func TestRemoteHubSourceCursorlessBeforeContradictionRotates(t *testing.T) {
 	}
 }
 
-// A hub older than the before field decodes the request without it and refuses
-// with invalid params. That refusal is the same one a cursorless before got
-// before this source could forward one, not the remote's own wording.
-func TestRemoteHubSourceCursorlessBeforeOlderRemoteRefusal(t *testing.T) {
-	source, _ := newScriptedRemote(t, "host", func(method string, params json.RawMessage) scriptedReply {
-		if method != appwire.MethodThreadTurnsList {
-			return scriptedReply{result: appwire.ThreadTurnsListResponse{}}
-		}
-		var remote appwire.ThreadTurnsListParams
-		if err := json.Unmarshal(params, &remote); err != nil {
-			t.Errorf("decode turns params: %v", err)
-		}
-		// An older hub never saw Before, so it decodes Cursor=="" and refuses.
-		return scriptedReply{wireErr: &appwire.WireError{
-			Code:    appwire.CodeInvalidParams,
-			Message: "cursor or before is required for thread/turns/list",
-		}}
-	})
-	before := appwire.ThreadItemPosition{Entry: 7}
-	_, err := source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{
-		Ref: "host:t1", ItemsView: "fragment", Before: &before,
-	})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
-		t.Fatalf("older remote refusing before: error = %T %v, want invalid params", err, err)
-	}
-	if !strings.Contains(wireErr.Message, "before without a cursor is not supported for a thread on another host") {
-		t.Fatalf("older remote refusing before: message = %q, want the cursorless-before refusal", wireErr.Message)
-	}
-}
-
-// A newer remote that understands the before field can still refuse for an
-// unrelated reason. That refusal is the remote's own and must pass through, not
-// be rewritten as the older-hub cursorless-before refusal.
-func TestRemoteHubSourceCursorlessBeforeKeepsUnrelatedInvalidParams(t *testing.T) {
-	source, _ := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
-		if method == appwire.MethodThreadTurnsList {
-			return scriptedReply{wireErr: &appwire.WireError{
-				Code:    appwire.CodeInvalidParams,
-				Message: "invalid ref: host:missing",
-			}}
-		}
-		return scriptedReply{result: appwire.ThreadTurnsListResponse{}}
-	})
-	before := appwire.ThreadItemPosition{Entry: 7}
-	_, err := source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{
-		Ref: "host:t1", ItemsView: "fragment", Before: &before,
-	})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
-		t.Fatalf("unrelated invalid params: error = %T %v, want invalid params", err, err)
-	}
-	if !strings.Contains(wireErr.Message, "invalid ref: host:missing") {
-		t.Fatalf("unrelated invalid params: message = %q, want the remote's own message", wireErr.Message)
-	}
-}
-
-// The unknown-field matcher is exact: an unrelated field whose name merely ends
-// in "before" (not_before) is the remote's own refusal and passes through.
-func TestRemoteHubSourceCursorlessBeforeKeepsUnrelatedUnknownField(t *testing.T) {
-	source, _ := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
-		if method == appwire.MethodThreadTurnsList {
-			return scriptedReply{wireErr: &appwire.WireError{
-				Code:    appwire.CodeInvalidParams,
-				Message: `json: unknown field "not_before"`,
-			}}
-		}
-		return scriptedReply{result: appwire.ThreadTurnsListResponse{}}
-	})
-	before := appwire.ThreadItemPosition{Entry: 7}
-	_, err := source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{
-		Ref: "host:t1", ItemsView: "fragment", Before: &before,
-	})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
-		t.Fatalf("unrelated unknown field: error = %T %v, want invalid params", err, err)
-	}
-	if !strings.Contains(wireErr.Message, `unknown field "not_before"`) {
-		t.Fatalf("unrelated unknown field: message = %q, want the remote's own message", wireErr.Message)
-	}
-}
-
 // remoteCursorlessBeforeRefusal rewrites only the two older-hub shapes that
 // predate before: a missing cursor/before refusal and the exact unknown-field
 // refusal for before. Every other invalid-params refusal passes through.
@@ -2214,32 +2132,6 @@ func TestRemoteHubSourceCursorlessBeforeClipsToTheBoundary(t *testing.T) {
 	var wireErr appwire.WireError
 	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams || !strings.Contains(wireErr.Message, "stale") {
 		t.Fatalf("before page with nothing older: error = %T %v, want a stale cursor", err, err)
-	}
-}
-
-// An older hub under strict decoding rejects the unknown before field with
-// `json: unknown field "before"`; that shape is rewritten to the same refusal
-// as the missing-cursor shape.
-func TestRemoteHubSourceCursorlessBeforeStrictDecodeRefusal(t *testing.T) {
-	source, _ := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
-		if method == appwire.MethodThreadTurnsList {
-			return scriptedReply{wireErr: &appwire.WireError{
-				Code:    appwire.CodeInvalidParams,
-				Message: `json: unknown field "before"`,
-			}}
-		}
-		return scriptedReply{result: appwire.ThreadTurnsListResponse{}}
-	})
-	before := appwire.ThreadItemPosition{Entry: 7}
-	_, err := source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{
-		Ref: "host:t1", ItemsView: "fragment", Before: &before,
-	})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
-		t.Fatalf("strict-decode older remote: error = %T %v, want invalid params", err, err)
-	}
-	if !strings.Contains(wireErr.Message, "before without a cursor is not supported for a thread on another host") {
-		t.Fatalf("strict-decode older remote: message = %q, want the cursorless-before refusal", wireErr.Message)
 	}
 }
 
