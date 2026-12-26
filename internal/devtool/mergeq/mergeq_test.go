@@ -571,6 +571,327 @@ func TestDropWithoutAClassifiableReasonStillNamesTheRun(t *testing.T) {
 	}
 }
 
+// TestDropOutcomes covers the drop class and merge-group reference a removal
+// event produces. A drop's class follows the event's own removal reason or
+// event error, and the run reference names the resolved run, the candidate
+// checks page, the queue branch prefix, or the generic run depending on what
+// the lookup found.
+func TestDropOutcomes(t *testing.T) {
+	const (
+		queueBranch = "gh-readonly-queue/main/pr-6499-114743f798cd16a42e0522a247157273e1203c28"
+		runURL      = "https://github.com/prime-radiant-inc/evener/actions/runs/123456789"
+		prefix      = "gh-readonly-queue/main/pr-6499-"
+	)
+	queueRun := GroupRun{DatabaseID: 123456789, URL: runURL, Conclusion: "failure", HeadBranch: queueBranch}
+	cases := []struct {
+		name          string
+		prID          string
+		base          string
+		now           time.Time
+		age           time.Duration
+		reason        string
+		noEvent       bool
+		dropErr       error
+		runs          []GroupRun
+		runsErr       error
+		wantClass     DropClass
+		wantGroupID   int64
+		notGroupID    int64
+		wantGroupURL  string
+		wantPrefix    string
+		wantChecksURL string
+		wantReason    string
+		notReason     string
+		noRunLookup   bool
+	}{
+		{
+			name:         "failed_checks names the run",
+			base:         "main",
+			reason:       "failed_checks",
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropChecksFailed,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:         "checks_timed_out names the run",
+			base:         "main",
+			reason:       "checks_timed_out",
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropChecksTimedOut,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:         "unavailable reason names the run",
+			base:         "main",
+			reason:       "",
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropReasonUnavailable,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:         "unknown reason names the run",
+			base:         "main",
+			reason:       "merge_conflict",
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropReasonOther,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:         "stale failed checks event names the run",
+			base:         "main",
+			age:          time.Hour,
+			reason:       "failed_checks",
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropEventStale,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:         "stale merged event names the run",
+			base:         "main",
+			age:          time.Hour,
+			reason:       "merged",
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropEventStale,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:         "unreadable event names the run",
+			base:         "main",
+			noEvent:      true,
+			dropErr:      errors.New("HTTP 500"),
+			runs:         []GroupRun{queueRun},
+			wantClass:    DropReasonUnreadable,
+			wantGroupID:  123456789,
+			wantGroupURL: runURL,
+			wantReason:   runURL,
+		},
+		{
+			name:      "base tip run is chosen over another PR's run",
+			base:      "main",
+			reason:    "failed_checks",
+			wantClass: DropChecksFailed,
+			runs: []GroupRun{
+				{DatabaseID: 987654321, URL: "https://example.invalid/other", HeadBranch: "gh-readonly-queue/main/pr-6500-114743f798cd16a42e0522a247157273e1203c28"},
+				{DatabaseID: 123456789, URL: "https://example.invalid/want", HeadBranch: queueBranch},
+			},
+			wantGroupID:  123456789,
+			notGroupID:   987654321,
+			wantGroupURL: "https://example.invalid/want",
+			wantReason:   "https://example.invalid/want",
+		},
+		{
+			name:        "empty base skips the run lookup",
+			base:        "",
+			reason:      "failed_checks",
+			wantClass:   DropChecksFailed,
+			noRunLookup: true,
+		},
+		{
+			name:        "absent base skips the run lookup",
+			base:        "-",
+			reason:      "failed_checks",
+			wantClass:   DropChecksFailed,
+			noRunLookup: true,
+		},
+		{
+			name:       "run list failure names the prefix",
+			base:       "main",
+			reason:     "failed_checks",
+			runsErr:    errors.New("HTTP 500"),
+			wantClass:  DropChecksFailed,
+			wantPrefix: prefix,
+			wantReason: prefix,
+		},
+		{
+			name:   "empty run list names the prefix",
+			base:   "main",
+			reason: "failed_checks",
+			runs: []GroupRun{{
+				DatabaseID: 555,
+				URL:        "https://example.invalid/other",
+				Conclusion: "failure",
+				HeadBranch: "gh-readonly-queue/main/pr-6500-deadbeef",
+			}},
+			wantClass:  DropChecksFailed,
+			wantPrefix: prefix,
+			wantReason: prefix,
+		},
+		{
+			name:   "newest run for this PR is named",
+			base:   "main",
+			reason: "failed_checks",
+			runs: []GroupRun{
+				{DatabaseID: 111222333, URL: "https://example.invalid/new", Conclusion: "failure", HeadBranch: "gh-readonly-queue/main/pr-6499-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				{DatabaseID: 999888777, URL: "https://example.invalid/old", Conclusion: "success", HeadBranch: "gh-readonly-queue/main/pr-6499-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+			},
+			wantClass:    DropChecksFailed,
+			wantGroupID:  111222333,
+			notGroupID:   999888777,
+			wantGroupURL: "https://example.invalid/new",
+			wantReason:   "https://example.invalid/new",
+		},
+		{
+			name:      "failed_checks names the failed sibling run",
+			prID:      "PR_8736",
+			base:      "main",
+			now:       time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC),
+			reason:    "failed_checks",
+			wantClass: DropChecksFailed,
+			runs: []GroupRun{
+				{DatabaseID: 48879467349, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/48879467349", Conclusion: "success", HeadBranch: queueBranch, HeadSHA: "cafebabe"},
+				{DatabaseID: 48879467316, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/48879467316", Conclusion: "failure", HeadBranch: queueBranch, HeadSHA: "cafebabe"},
+			},
+			wantGroupID:  48879467316,
+			wantGroupURL: "https://github.com/prime-radiant-inc/evener/actions/runs/48879467316",
+			wantReason:   "https://github.com/prime-radiant-inc/evener/actions/runs/48879467316",
+			notReason:    "https://github.com/prime-radiant-inc/evener/actions/runs/48879467349",
+		},
+		{
+			name:      "failed_checks with running siblings names the candidate checks page",
+			prID:      "PR_8843",
+			base:      "main",
+			now:       time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC),
+			reason:    "failed_checks",
+			wantClass: DropChecksFailed,
+			runs: []GroupRun{
+				{DatabaseID: 49155995458, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/49155995458", HeadBranch: prefix + "e72c78bb483bd905a89155dfaecf0ee00ad1d33f", HeadSHA: "e72c78bb483bd905a89155dfaecf0ee00ad1d33f"},
+				{DatabaseID: 49155995328, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/49155995328", HeadBranch: prefix + "e72c78bb483bd905a89155dfaecf0ee00ad1d33f", HeadSHA: "e72c78bb483bd905a89155dfaecf0ee00ad1d33f"},
+			},
+			wantChecksURL: "https://github.com/prime-radiant-inc/evener/commit/e72c78bb483bd905a89155dfaecf0ee00ad1d33f/checks",
+			wantReason:    "https://github.com/prime-radiant-inc/evener/commit/e72c78bb483bd905a89155dfaecf0ee00ad1d33f/checks",
+			notReason:     "https://github.com/prime-radiant-inc/evener/actions/runs/49155995458",
+		},
+		{
+			name:      "failed_checks ignores a stale candidate failure",
+			base:      "main",
+			now:       time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC),
+			reason:    "failed_checks",
+			wantClass: DropChecksFailed,
+			runs: []GroupRun{
+				{DatabaseID: 2001, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/2001", HeadBranch: prefix + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", HeadSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				{DatabaseID: 2002, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/2002", HeadBranch: prefix + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", HeadSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				{DatabaseID: 1001, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/1001", Conclusion: "failure", HeadBranch: prefix + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", HeadSHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+			},
+			wantChecksURL: "https://github.com/prime-radiant-inc/evener/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/checks",
+			wantReason:    "https://github.com/prime-radiant-inc/evener/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/checks",
+			notReason:     "https://github.com/prime-radiant-inc/evener/actions/runs/1001",
+		},
+		{
+			name:   "run without a conclusion names its identity",
+			base:   "main",
+			reason: "failed_checks",
+			runs: []GroupRun{{
+				DatabaseID: 444555666,
+				URL:        "https://example.invalid/runs/444555666",
+				HeadBranch: "gh-readonly-queue/main/pr-6499-deadbeef",
+			}},
+			wantClass:    DropChecksFailed,
+			wantGroupID:  444555666,
+			wantGroupURL: "https://example.invalid/runs/444555666",
+			wantReason:   "https://example.invalid/runs/444555666",
+		},
+		{
+			name:         "unreadable reason still names the run",
+			base:         "main",
+			noEvent:      true,
+			dropErr:      errors.New("HTTP 500"),
+			runs:         []GroupRun{{DatabaseID: 42, URL: "https://example.invalid/42", HeadBranch: "gh-readonly-queue/main/pr-6499-deadbeef"}},
+			wantClass:    DropReasonUnreadable,
+			wantGroupID:  42,
+			wantGroupURL: "https://example.invalid/42",
+			wantReason:   "https://example.invalid/42",
+		},
+	}
+	start := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := tc.now
+			if now.IsZero() {
+				now = start
+			}
+			prID := tc.prID
+			if prID == "" {
+				prID = "PR_6499"
+			}
+			age := tc.age
+			if age == 0 {
+				age = time.Minute
+			}
+			var event *DropEvent
+			if !tc.noEvent {
+				event = &DropEvent{CreatedAt: now.Add(-age), Reason: tc.reason}
+			}
+			c := &scriptedClient{
+				statusScript: []scriptedStatus{
+					{status: Status{ID: prID, State: "OPEN", Base: tc.base, Entry: queueEntry(1)}},
+					{status: Status{ID: prID, State: "OPEN", Base: tc.base}},
+				},
+				drop:    event,
+				dropErr: tc.dropErr,
+				runs:    tc.runs,
+				runsErr: tc.runsErr,
+			}
+			clock := c.clock(&now)
+			out, exitErr := Execute(context.Background(), opts(time.Minute), c, clock)
+			if exitErr != nil {
+				t.Fatalf("Execute: %v", exitErr)
+			}
+			if out.Kind != Dropped {
+				t.Fatalf("Kind = %v, want Dropped", out.Kind)
+			}
+			if out.DropClass != tc.wantClass {
+				t.Fatalf("DropClass = %v, want %v", out.DropClass, tc.wantClass)
+			}
+			if tc.wantGroupID == 0 {
+				if out.Run.Group != nil {
+					t.Fatalf("drop resolved run %q, want no resolved run", out.Run.String())
+				}
+			} else {
+				if out.Run.Group == nil {
+					t.Fatalf("drop named no resolved run; fallback was %q", out.Run.String())
+				}
+				if out.Run.Group.DatabaseID != tc.wantGroupID || out.Run.Group.URL != tc.wantGroupURL {
+					t.Fatalf("drop named run %d (%s), want %d (%s)", out.Run.Group.DatabaseID, out.Run.Group.URL, tc.wantGroupID, tc.wantGroupURL)
+				}
+				if tc.notGroupID != 0 && out.Run.Group.DatabaseID == tc.notGroupID {
+					t.Fatalf("drop named the other run %d, want %d", tc.notGroupID, tc.wantGroupID)
+				}
+			}
+			if out.Run.Prefix != tc.wantPrefix {
+				t.Fatalf("drop prefix = %q, want %q", out.Run.Prefix, tc.wantPrefix)
+			}
+			if out.Run.ChecksURL != tc.wantChecksURL {
+				t.Fatalf("drop checks page = %q, want %q", out.Run.ChecksURL, tc.wantChecksURL)
+			}
+			if tc.wantReason != "" && !strings.Contains(out.Reason, tc.wantReason) {
+				t.Fatalf("drop reason = %q, want it to name %s", out.Reason, tc.wantReason)
+			}
+			if tc.notReason != "" && strings.Contains(out.Reason, tc.notReason) {
+				t.Fatalf("drop reason = %q, want it to exclude %s", out.Reason, tc.notReason)
+			}
+			wantRunCalls := 1
+			if tc.noRunLookup {
+				wantRunCalls = 0
+			}
+			if got := len(c.callsTo("MergeGroupRuns")); got != wantRunCalls {
+				t.Fatalf("run list was read %d time(s), want %d", got, wantRunCalls)
+			}
+		})
+	}
+}
+
 // TestLookupFailureIsRefused pins the class of a failed status read.
 func TestLookupFailureIsRefused(t *testing.T) {
 	t.Parallel()

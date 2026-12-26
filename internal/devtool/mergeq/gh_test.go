@@ -625,6 +625,74 @@ func TestParseStatusRefusesAMissingPullRequest(t *testing.T) {
 	}
 }
 
+// TestParseStatus covers the fields the decisions act on: the PR id and state,
+// its base branch, its merge commit and its queue entry, all out of one query,
+// and refuses an answer with no pull request.
+func TestParseStatus(t *testing.T) {
+	sha := "deadbeef"
+	cases := []struct {
+		name         string
+		body         string
+		wantErr      bool
+		wantID       string
+		wantState    string
+		wantBase     string
+		wantEntry    *QueueEntry
+		wantMergeSHA *string
+	}{
+		{
+			name:      "reads the queue entry and base",
+			body:      `{"data":{"repository":{"pullRequest":{"id":"PR_6499","state":"OPEN","baseRefName":"main","mergeCommit":null,"mergeQueueEntry":{"position":3,"state":"QUEUED"}}}}}`,
+			wantID:    "PR_6499",
+			wantState: "OPEN",
+			wantBase:  "main",
+			wantEntry: &QueueEntry{Position: 3, State: "QUEUED"},
+		},
+		{
+			name:         "reads a merge commit and absent entry",
+			body:         `{"data":{"repository":{"pullRequest":{"id":"PR_1","state":"MERGED","baseRefName":"main","mergeCommit":{"oid":"deadbeef"},"mergeQueueEntry":null}}}}`,
+			wantEntry:    nil,
+			wantMergeSHA: &sha,
+		},
+		{
+			name:    "refuses a missing pull request",
+			body:    `{"data":{"repository":{"pullRequest":null}}}`,
+			wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := parseStatus([]byte(tc.body))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("a null pullRequest must be an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseStatus: %v", err)
+			}
+			if tc.wantID != "" && (st.ID != tc.wantID || st.State != tc.wantState || st.Base != tc.wantBase) {
+				t.Fatalf("status = %+v, want id %s, %s, base %s", st, tc.wantID, tc.wantState, tc.wantBase)
+			}
+			if tc.wantEntry == nil {
+				if st.Entry != nil {
+					t.Fatalf("entry = %+v, want nil for a null answer", st.Entry)
+				}
+			} else if st.Entry == nil || st.Entry.Position != tc.wantEntry.Position || st.Entry.State != tc.wantEntry.State {
+				t.Fatalf("entry = %+v, want position %d in %s", st.Entry, tc.wantEntry.Position, tc.wantEntry.State)
+			}
+			if tc.wantMergeSHA == nil {
+				if st.MergeCommit != nil {
+					t.Fatalf("mergeCommit = %v, want nil for a null answer", *st.MergeCommit)
+				}
+			} else if st.MergeSHA() != *tc.wantMergeSHA {
+				t.Fatalf("MergeSHA() = %q, want %s", st.MergeSHA(), *tc.wantMergeSHA)
+			}
+		})
+	}
+}
+
 // TestParseMergedCommitReadsThePRsOwnState pins that the PR's own state, not
 // the queue snapshot, is what says MERGED, and a non-MERGED state is not a
 // merge.
@@ -690,6 +758,59 @@ func TestParseDropEventReadsANullNodeAsNone(t *testing.T) {
 	}
 	if event != nil {
 		t.Fatalf("event = %+v, want nil for a null node", event)
+	}
+}
+
+// TestParseDropEvent covers the removal-event parser: one timeline node's
+// timestamp and reason, and the nil event for an empty timeline or a null node.
+func TestParseDropEvent(t *testing.T) {
+	wantTime := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name       string
+		body       string
+		wantNil    bool
+		wantReason string
+		wantTime   time.Time
+	}{
+		{
+			name:       "reads the queues own reason",
+			body:       `{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[{"createdAt":"2026-11-17T12:00:00Z","reason":"failed_checks"}]}}}}}`,
+			wantReason: "failed_checks",
+			wantTime:   wantTime,
+		},
+		{
+			name:    "reads an empty timeline as none",
+			body:    `{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[]}}}}}`,
+			wantNil: true,
+		},
+		{
+			name:    "reads a null node as none",
+			body:    `{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[null]}}}}}`,
+			wantNil: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			event, err := parseDropEvent([]byte(tc.body))
+			if err != nil {
+				t.Fatalf("parseDropEvent: %v", err)
+			}
+			if tc.wantNil {
+				if event != nil {
+					t.Fatalf("event = %+v, want nil for no timeline event", event)
+				}
+				return
+			}
+			if event == nil {
+				t.Fatal("parseDropEvent returned no event for a timeline with one")
+			}
+			if event.Reason != tc.wantReason {
+				t.Fatalf("Reason = %q, want %s", event.Reason, tc.wantReason)
+			}
+			if !event.CreatedAt.Equal(tc.wantTime) {
+				t.Fatalf("CreatedAt = %v, want %v", event.CreatedAt, tc.wantTime)
+			}
+		})
 	}
 }
 
@@ -797,6 +918,82 @@ func TestGraphqlRefusalWantsRejectionTypesNotJustAType(t *testing.T) {
 			msg, got := graphqlRefusal([]byte(tc.body))
 			if got != tc.want {
 				t.Fatalf("graphqlRefusal(%s) = %q, %v, want a refusal of %v: %s", tc.body, msg, got, tc.want, tc.rationale)
+			}
+		})
+	}
+}
+
+// TestGraphqlRefusal covers what makes a reply a definitive refusal: a
+// nonempty message on a pathless error whose type establishes a request-level
+// rejection. A field-resolution error, an untyped failure, an execution-time
+// type, an unrecognized type, a body with no errors or an empty errors array is
+// not a refusal.
+func TestGraphqlRefusal(t *testing.T) {
+	const defaultRationale = "reading this the other way either skips the read-back for a write that may have landed or spends one on a request GitHub declined"
+	for _, tc := range []struct {
+		name      string
+		body      string
+		want      bool
+		rationale string
+	}{
+		{
+			name:      "a request-level rejection is a refusal",
+			body:      `{"data":{"enqueuePullRequest":null},"errors":[{"type":"UNPROCESSABLE","message":"protected branch"}]}`,
+			want:      true,
+			rationale: "a request-level rejection is decided before the mutation runs",
+		},
+		{
+			name: "another request-level type is a refusal too",
+			body: `{"data":{"enqueuePullRequest":null},"errors":[{"type":"FORBIDDEN","message":"not authorized to jump the queue"}]}`,
+			want: true,
+		},
+		{
+			name: "a field-resolution error is not",
+			body: `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":3}}},"errors":[{"type":"INTERNAL","path":["enqueuePullRequest"],"message":"something went wrong"}]}`,
+			want: false,
+		},
+		{
+			name: "an untyped execution failure is not",
+			body: `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":3}}},"errors":[{"message":"internal error"}]}`,
+			want: false,
+		},
+		{
+			name: "a whole body with no errors is not",
+			body: `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"position":3}}}}`,
+			want: false,
+		},
+		{
+			name: "an empty errors array is not",
+			body: `{"data":{"enqueuePullRequest":null},"errors":[]}`,
+			want: false,
+		},
+		{
+			name:      "an execution-time INTERNAL is not a refusal",
+			body:      `{"data":{"enqueuePullRequest":null},"errors":[{"type":"INTERNAL","message":"something went wrong while running the mutation"}]}`,
+			want:      false,
+			rationale: "INTERNAL names a failure while running the request, so the write may already have landed",
+		},
+		{
+			name:      "an unrecognized type is not a refusal",
+			body:      `{"data":{"enqueuePullRequest":null},"errors":[{"type":"SOMETHING_NEW","message":"..."}]}`,
+			want:      false,
+			rationale: "a classification this reader has not seen establish rejection is not evidence of one",
+		},
+		{
+			name:      "UNAUTHENTICATED is a refusal too",
+			body:      `{"data":{"enqueuePullRequest":null},"errors":[{"type":"UNAUTHENTICATED","message":"bad credentials"}]}`,
+			want:      true,
+			rationale: "the request was declined before anything was executed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, got := graphqlRefusal([]byte(tc.body))
+			if got != tc.want {
+				rationale := tc.rationale
+				if rationale == "" {
+					rationale = defaultRationale
+				}
+				t.Fatalf("graphqlRefusal(%s) = %q, %v, want a refusal of %v: %s", tc.body, msg, got, tc.want, rationale)
 			}
 		})
 	}
