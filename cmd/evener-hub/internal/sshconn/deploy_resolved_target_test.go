@@ -25,29 +25,17 @@ import (
 // non-interactive PATH cannot resolve.
 func TestPushDeployReturnsResolvedTarget(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"} // no evener_path
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		joined := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(joined, "command -v evener"):
-			return []byte(evenerPathMissingMarker + "\n"), nil
-		case strings.Contains(joined, "mkdir -p /home/dev/.local/bin"):
-			return nil, nil
-		case strings.Contains(joined, "evener_resolve"):
-			return nil, exitStatus(t, 1)
-		case strings.Contains(joined, "if [ -e "):
-			return []byte("/home/dev/.local/bin/evener\n"), nil
-		case strings.Contains(joined, "cat >"):
-			if stdin != nil {
-				_, _ = io.ReadAll(stdin)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{BuildBinary: writeStageBinary})
+	f := newPushDeployHost(t, host, Options{BuildBinary: writeStageBinary})
+	f.answer(opCommandLookup, func([]string) ([]byte, error) {
+		return []byte(evenerPathMissingMarker + "\n"), nil
+	})
+	f.answer(opMakeDir, func([]string) ([]byte, error) { return nil, nil })
+	f.answer(opResolveExec, func([]string) ([]byte, error) { return nil, exitStatus(t, 1) })
+	f.answer(opCreateTarget, func([]string) ([]byte, error) {
+		return []byte("/home/dev/.local/bin/evener\n"), nil
+	})
 
-	target, err := m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
+	target, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
 	if err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
