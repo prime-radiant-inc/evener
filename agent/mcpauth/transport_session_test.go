@@ -215,52 +215,28 @@ func TestAuthenticator_InFlight403AfterLogoutOrAccountSwitch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			store := newTestStore(t)
-			oauthServer, script := newTransportOAuthServer(t)
-
-			requestHeld := make(chan struct{})
-			release403 := make(chan struct{})
-			var heldOnce, releaseOnce sync.Once
-			release := func() { releaseOnce.Do(func() { close(release403) }) }
-			t.Cleanup(release)
-
-			var callNum atomic.Int32
-			mcpSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/mcp" {
-					http.NotFound(w, r)
-					return
-				}
-				switch callNum.Add(1) {
-				case 1:
-					w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "", "files:read"))
-					w.WriteHeader(http.StatusUnauthorized)
-				case 2:
-					w.WriteHeader(http.StatusOK)
-				case 3:
-					heldOnce.Do(func() { close(requestHeld) })
-					<-release403
-					w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "insufficient_scope", "files:write"))
-					w.WriteHeader(http.StatusForbidden)
-				default:
-					w.WriteHeader(http.StatusOK)
-				}
-			}))
-			t.Cleanup(mcpSrv.Close)
-
-			endpoint := mcpSrv.URL + "/mcp"
-			transportScriptMetadata(script, oauthServer, endpoint, oauthServer.URL)
-			combinedClient := newMultiTLSClient(t, oauthServer.Client, mcpSrv)
+			script := newOAuthScript()
+			server, held := newHeldScriptedOAuthServer(t, script, "/mcp", 3)
+			endpoint := server.URL + "/mcp"
+			transportScriptMetadata(script, server, endpoint, server.URL)
+			script.handle("/mcp",
+				transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+				transportOKResponse(),
+				transportForbiddenResponse(server.URL+"/prm", "insufficient_scope", "files:write"),
+				transportOKResponse(),
+			)
 			cfg := transportTestConfig()
 
-			accountA := seedTransportToken(t, store, oauthServer.URL, endpoint, "token-account-a", "refresh-a")
+			accountA := seedTransportToken(t, store, server.URL, endpoint, "token-account-a", "refresh-a")
 			accountA.RequestedScopes = []string{"files:read", "files:write"}
 			accountA.GrantedScopes = []string{"files:read"}
 			accountA.SignInGeneration = 1
 			saveStoreTestToken(t, store, accountA)
 
-			manager := NewTokenManager(store, ManagerOptions{HTTPClient: combinedClient})
-			auth := NewAuthenticator(store, combinedClient)
+			manager := NewTokenManager(store, ManagerOptions{HTTPClient: server.Client})
+			auth := NewAuthenticator(store, server.Client)
 			auth.Manager = manager
-			client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
+			client, err := auth.NewHTTPClient(server.Client, endpoint, cfg, ClientOptions{})
 			if err != nil {
 				t.Fatalf("NewHTTPClient: %v", err)
 			}
@@ -279,11 +255,11 @@ func TestAuthenticator_InFlight403AfterLogoutOrAccountSwitch(t *testing.T) {
 				}
 				errCh <- reqErr
 			}()
-			testwait.Receive(t, "the in-flight request to reach the server", requestHeld)
+			testwait.Receive(t, "the in-flight request to reach the server", held.Held())
 			tc.mutate(t, store, manager, endpoint, cfg, accountA)
-			release()
+			held.Release()
 			requireAuthErrorKind(t, <-errCh, ErrKindInsufficientScope)
-			tc.verify(t, store, oauthServer.URL, endpoint)
+			tc.verify(t, store, server.URL, endpoint)
 			if ch, found, err := store.LoadChallenge(endpoint); err != nil || found {
 				t.Fatalf("late 403 wrote stale challenge record: (%+v, found=%v, err=%v)", ch, found, err)
 			}
@@ -325,68 +301,33 @@ func TestAuthenticator_SameIssuerLogoutAndSignInLate401(t *testing.T) {
 	t.Run("late 401 after same-issuer logout and new login does not replay under account B", func(t *testing.T) {
 		t.Parallel()
 		store := newTestStore(t)
-		oauthServer, script := newTransportOAuthServer(t)
-
-		requestHeld := make(chan struct{})
-		release401 := make(chan struct{})
-		var heldOnce, releaseOnce sync.Once
-		release := func() { releaseOnce.Do(func() { close(release401) }) }
-		t.Cleanup(release)
-
-		var (
-			mu         sync.Mutex
-			callNum    int
-			seenAuths  []string
-			seenBodies []string
-		)
-		mcpSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/mcp" {
-				http.NotFound(w, r)
-				return
-			}
-			body := transportReadAllAndClose(t, &http.Response{Body: r.Body})
-			mu.Lock()
-			callNum++
-			n := callNum
-			seenAuths = append(seenAuths, r.Header.Get("Authorization"))
-			seenBodies = append(seenBodies, body)
-			mu.Unlock()
-			switch n {
-			case 1:
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-			case 2:
-				w.WriteHeader(http.StatusOK)
-			case 3:
-				heldOnce.Do(func() { close(requestHeld) })
-				<-release401
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "invalid_token", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-			default:
-				w.WriteHeader(http.StatusOK)
-			}
-		}))
-		t.Cleanup(mcpSrv.Close)
-
-		endpoint := mcpSrv.URL + "/mcp"
+		script := newOAuthScript()
+		server, held := newHeldScriptedOAuthServer(t, script, "/mcp", 3)
+		endpoint := server.URL + "/mcp"
 		cfg := transportTestConfig()
-		script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, oauthServer.URL))
-		script.handleJSON("/.well-known/oauth-authorization-server", flowTestAuthMetadata(oauthServer.URL, func(meta map[string]any) {
+		script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+		script.handleJSON("/.well-known/oauth-authorization-server", flowTestAuthMetadata(server.URL, func(meta map[string]any) {
 			meta["authorization_response_iss_parameter_supported"] = true
 		}))
 		script.handle("/token",
 			oauthScriptResponse{JSON: flowTestTokenSuccess("account-a-token", "account-a-refresh", "files:read")},
 			oauthScriptResponse{JSON: flowTestTokenSuccess("account-b-token", "account-b-refresh", "files:read")},
 		)
+		script.handle("/mcp",
+			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+			transportOKResponse(),
+			transportChallengeResponse(server.URL+"/prm", "invalid_token", "files:read"),
+			transportOKResponse(),
+		)
 
-		combinedClient := newMultiTLSClient(t, oauthServer.Client, mcpSrv)
+		combinedClient := server.Client
 		resolver := &flowFakeResolver{resolve: func(_ context.Context, name, _ string) (ResolvedServer, error) {
 			return flowTestResolved(t, name, endpoint, cfg), nil
 		}}
 		svc := NewService(store, combinedClient, resolver.Resolve)
-		saveFlowTestChallenge(t, store, flowTestChallenge(endpoint, EndpointFingerprint(endpoint, &cfg), oauthServer.URL+"/prm", []string{"files:read"}, nil, time.Now()))
+		saveFlowTestChallenge(t, store, flowTestChallenge(endpoint, EndpointFingerprint(endpoint, &cfg), server.URL+"/prm", []string{"files:read"}, nil, time.Now()))
 
-		recA := doRealLogin(t, svc, endpoint, oauthServer.URL, "code-account-a")
+		recA := doRealLogin(t, svc, endpoint, server.URL, "code-account-a")
 		if recA.SignInGeneration != 1 || recA.SignInID == "" || recA.AccessToken != "account-a-token" {
 			t.Fatalf("account A record = %+v, want gen 1 account-a-token with SignInID", recA)
 		}
@@ -421,37 +362,35 @@ func TestAuthenticator_SameIssuerLogoutAndSignInLate401(t *testing.T) {
 			resCh <- postResult{err: doErr}
 		}()
 
-		testwait.Receive(t, "account A's in-flight request to reach the server", requestHeld)
+		testwait.Receive(t, "account A's in-flight request to reach the server", held.Held())
 
 		// Logout deletes the token record, so signing in as account B at the
 		// SAME issuer starts again at SignInGeneration == 1.
 		if _, err := manager.LogoutWithConfig(context.Background(), endpoint, cfg); err != nil {
 			t.Fatalf("LogoutWithConfig: %v", err)
 		}
-		saveFlowTestChallenge(t, store, flowTestChallenge(endpoint, EndpointFingerprint(endpoint, &cfg), oauthServer.URL+"/prm", []string{"files:read"}, nil, time.Now()))
-		recB := doRealLogin(t, svc, endpoint, oauthServer.URL, "code-account-b")
+		saveFlowTestChallenge(t, store, flowTestChallenge(endpoint, EndpointFingerprint(endpoint, &cfg), server.URL+"/prm", []string{"files:read"}, nil, time.Now()))
+		recB := doRealLogin(t, svc, endpoint, server.URL, "code-account-b")
 		if recB.SignInGeneration != 1 || recB.SignInID == "" || recB.SignInID == recA.SignInID || recB.AccessToken != "account-b-token" {
 			t.Fatalf("account B record = %+v, want gen 1 account-b-token with distinct SignInID (A=%q)", recB, recA.SignInID)
 		}
-		oauthServer.ResetRequests()
+		tokenBefore := len(server.RequestsAt("/token"))
 
-		release()
+		held.Release()
 		res := <-resCh
 		requireAuthErrorKind(t, res.err, ErrKindNeedsAuth)
 
-		mu.Lock()
-		gotAuths := slices.Clone(seenAuths)
-		gotBodies := slices.Clone(seenBodies)
-		mu.Unlock()
-		for i, authHeader := range gotAuths {
+		mcpReqs := server.RequestsAt("/mcp")
+		for i, request := range mcpReqs {
+			authHeader := request.Header.Get("Authorization")
 			if authHeader == "Bearer account-b-token" {
-				t.Fatalf("account A request %d (%q) was replayed under account B's bearer token", i, gotBodies[i])
+				t.Fatalf("account A request %d (%q) was replayed under account B's bearer token", i, string(request.Body))
 			}
 		}
-		if tokenReqs := oauthServer.RequestsAt("/token"); len(tokenReqs) != 0 {
-			t.Fatalf("/token requests = %d after late 401, want 0", len(tokenReqs))
+		if tokenReqs := len(server.RequestsAt("/token")) - tokenBefore; tokenReqs != 0 {
+			t.Fatalf("/token requests = %d after late 401, want 0", tokenReqs)
 		}
-		storedB, found, err := store.LoadToken(oauthServer.URL, endpoint)
+		storedB, found, err := store.LoadToken(server.URL, endpoint)
 		if err != nil || !found {
 			t.Fatalf("LoadToken(B) = (%+v, found=%v, err=%v)", storedB, found, err)
 		}
@@ -490,37 +429,21 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			store := newTestStore(t)
-			oauthServer, script := newTransportOAuthServer(t)
-
-			var callNum atomic.Int32
-			mcpSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/mcp" {
-					http.NotFound(w, r)
-					return
-				}
-				switch callNum.Add(1) {
-				case 1:
-					w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "", "files:read"))
-					w.WriteHeader(http.StatusUnauthorized)
-				case 2:
-					w.WriteHeader(http.StatusOK)
-				default:
-					w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "invalid_token", "files:read"))
-					w.WriteHeader(http.StatusUnauthorized)
-				}
-			}))
-			t.Cleanup(mcpSrv.Close)
-
-			endpoint := mcpSrv.URL + "/mcp"
-			transportScriptMetadata(script, oauthServer, endpoint, oauthServer.URL)
-			combinedClient := newMultiTLSClient(t, oauthServer.Client, mcpSrv)
+			server, script := newTransportOAuthServer(t)
+			endpoint := server.URL + "/mcp"
+			transportScriptMetadata(script, server, endpoint, server.URL)
+			script.handle("/mcp",
+				transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+				transportOKResponse(),
+				transportChallengeResponse(server.URL+"/prm", "invalid_token", "files:read"),
+			)
 			cfg := transportTestConfig()
-			recA := seedTransportToken(t, store, oauthServer.URL, endpoint, "token-a", "refresh-a")
+			recA := seedTransportToken(t, store, server.URL, endpoint, "token-a", "refresh-a")
 			recA.SignInID = "signin-a"
 			saveStoreTestToken(t, store, recA)
 
-			auth := NewAuthenticator(store, combinedClient)
-			client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
+			auth := NewAuthenticator(store, server.Client)
+			client, err := auth.NewHTTPClient(server.Client, endpoint, cfg, ClientOptions{})
 			if err != nil {
 				t.Fatalf("NewHTTPClient: %v", err)
 			}
@@ -528,7 +451,7 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 
 			// Hold the token lock so the 401 refresh enters refreshAndRetry with
 			// matchedBefore=true, then mutate A and delete the challenge before unlocking.
-			holderLock, err := store.AcquireTokenLock(context.Background(), oauthServer.URL, endpoint)
+			holderLock, err := store.AcquireTokenLock(context.Background(), server.URL, endpoint)
 			if err != nil {
 				t.Fatalf("AcquireTokenLock: %v", err)
 			}
@@ -574,48 +497,25 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 	t.Run("same-sign-in cross-process rotation preserves 403 pending and denied scopes and challenge", func(t *testing.T) {
 		t.Parallel()
 		store := newTestStore(t)
-		oauthServer, script := newTransportOAuthServer(t)
-
-		requestHeld := make(chan struct{})
-		release403 := make(chan struct{})
-		var heldOnce, releaseOnce sync.Once
-		release := func() { releaseOnce.Do(func() { close(release403) }) }
-		t.Cleanup(release)
-
-		var callNum atomic.Int32
-		mcpSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/mcp" {
-				http.NotFound(w, r)
-				return
-			}
-			switch callNum.Add(1) {
-			case 1:
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-			case 2:
-				w.WriteHeader(http.StatusOK)
-			default:
-				heldOnce.Do(func() { close(requestHeld) })
-				<-release403
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "insufficient_scope", "files:write"))
-				w.WriteHeader(http.StatusForbidden)
-			}
-		}))
-		t.Cleanup(mcpSrv.Close)
-
-		endpoint := mcpSrv.URL + "/mcp"
-		transportScriptMetadata(script, oauthServer, endpoint, oauthServer.URL)
-		combinedClient := newMultiTLSClient(t, oauthServer.Client, mcpSrv)
+		script := newOAuthScript()
+		server, held := newHeldScriptedOAuthServer(t, script, "/mcp", 3)
+		endpoint := server.URL + "/mcp"
+		transportScriptMetadata(script, server, endpoint, server.URL)
+		script.handle("/mcp",
+			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+			transportOKResponse(),
+			transportForbiddenResponse(server.URL+"/prm", "insufficient_scope", "files:write"),
+		)
 		cfg := transportTestConfig()
-		rec := seedTransportToken(t, store, oauthServer.URL, endpoint, "token-v1", "refresh-v1")
+		rec := seedTransportToken(t, store, server.URL, endpoint, "token-v1", "refresh-v1")
 		rec.SignInID = "signin-same"
 		rec.SignInGeneration = 1
 		rec.RequestedScopes = []string{"files:read", "files:write"}
 		rec.GrantedScopes = []string{"files:read"}
 		saveStoreTestToken(t, store, rec)
 
-		auth := NewAuthenticator(store, combinedClient)
-		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
+		auth := NewAuthenticator(store, server.Client)
+		client, err := auth.NewHTTPClient(server.Client, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -629,19 +529,19 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 			}
 			errCh <- reqErr
 		}()
-		<-requestHeld
+		<-held.Held()
 
 		// Another process rotates token within the SAME sign-in before the 403 arrives.
 		rotated := rec
 		rotated.AccessToken = "token-v2"
 		rotated.RefreshToken = "refresh-v2"
 		saveStoreTestToken(t, store, rotated)
-		release()
+		held.Release()
 
 		reqErr := <-errCh
 		requireAuthErrorKind(t, reqErr, ErrKindInsufficientScope)
 
-		stored, found, err := store.LoadToken(oauthServer.URL, endpoint)
+		stored, found, err := store.LoadToken(server.URL, endpoint)
 		if err != nil || !found {
 			t.Fatalf("LoadToken = (%+v, found=%v, err=%v)", stored, found, err)
 		}
@@ -671,46 +571,22 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 	t.Run("non-replayable 401 after logout or switch does not resurrect challenge or stamp fingerprint", func(t *testing.T) {
 		t.Parallel()
 		store := newTestStore(t)
-		oauthServer, script := newTransportOAuthServer(t)
-
-		requestHeld := make(chan struct{})
-		release401 := make(chan struct{})
-		var heldOnce, releaseOnce sync.Once
-		release := func() { releaseOnce.Do(func() { close(release401) }) }
-		t.Cleanup(release)
-
-		var callNum atomic.Int32
-		mcpSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/mcp" {
-				http.NotFound(w, r)
-				return
-			}
-			switch callNum.Add(1) {
-			case 1:
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-			case 2:
-				w.WriteHeader(http.StatusOK)
-			default:
-				_, _ = io.Copy(io.Discard, r.Body)
-				heldOnce.Do(func() { close(requestHeld) })
-				<-release401
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthServer.URL+"/prm", "invalid_token", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-			}
-		}))
-		t.Cleanup(mcpSrv.Close)
-
-		endpoint := mcpSrv.URL + "/mcp"
-		transportScriptMetadata(script, oauthServer, endpoint, oauthServer.URL)
-		combinedClient := newMultiTLSClient(t, oauthServer.Client, mcpSrv)
+		script := newOAuthScript()
+		server, held := newHeldScriptedOAuthServer(t, script, "/mcp", 3)
+		endpoint := server.URL + "/mcp"
+		transportScriptMetadata(script, server, endpoint, server.URL)
+		script.handle("/mcp",
+			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+			transportOKResponse(),
+			transportChallengeResponse(server.URL+"/prm", "invalid_token", "files:read"),
+		)
 		cfg := transportTestConfig()
-		recA := seedTransportToken(t, store, oauthServer.URL, endpoint, "token-a", "refresh-a")
+		recA := seedTransportToken(t, store, server.URL, endpoint, "token-a", "refresh-a")
 		recA.SignInID = "signin-nonreplay-a"
 		saveStoreTestToken(t, store, recA)
 
-		auth := NewAuthenticator(store, combinedClient)
-		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
+		auth := NewAuthenticator(store, server.Client)
+		client, err := auth.NewHTTPClient(server.Client, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -732,7 +608,7 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 			}
 			errCh <- reqErr
 		}()
-		<-requestHeld
+		<-held.Held()
 
 		// Switch to account B and clear challenge before the 401 arrives.
 		recB := recA
@@ -746,7 +622,7 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CredentialFingerprint(B): %v", err)
 		}
-		release()
+		held.Release()
 
 		reqErr := <-errCh
 		requireAuthErrorKind(t, reqErr, ErrKindNeedsAuth)
@@ -762,76 +638,39 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 	t.Run("abandoned refresh failing after logout does not resurrect challenge or stamp fingerprint", func(t *testing.T) {
 		t.Parallel()
 		store := newTestStore(t)
-		tokenStarted := make(chan struct{})
-		releaseToken := make(chan struct{})
-		var startOnce, releaseOnce sync.Once
-		unblockToken := func() { releaseOnce.Do(func() { close(releaseToken) }) }
-		t.Cleanup(unblockToken)
-
-		var oauthURL string
-		var endpoint string
-		oauthSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/prm":
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"resource":"`+endpoint+`","authorization_servers":["`+oauthURL+`"],"scopes_supported":["files:read"]}`)
-			case "/.well-known/oauth-authorization-server":
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"issuer":"`+oauthURL+`","authorization_endpoint":"`+oauthURL+`/authorize","token_endpoint":"`+oauthURL+`/token","code_challenge_methods_supported":["S256"]}`)
-			case "/token":
-				_, _ = io.Copy(io.Discard, r.Body)
-				startOnce.Do(func() { close(tokenStarted) })
-				<-releaseToken
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(oauthSrv.Close)
-		oauthURL = oauthSrv.URL
-
-		var callNum atomic.Int32
-		mcpSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/mcp" {
-				http.NotFound(w, r)
-				return
-			}
-			switch callNum.Add(1) {
-			case 1:
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthURL+"/prm", "", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-			case 2:
-				w.WriteHeader(http.StatusOK)
-			default:
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthURL+"/prm", "invalid_token", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-			}
-		}))
-		t.Cleanup(mcpSrv.Close)
-
-		endpoint = mcpSrv.URL + "/mcp"
-		combinedClient := newMultiTLSClient(t, oauthSrv.Client(), mcpSrv)
+		script := newOAuthScript()
+		server, held := newHeldScriptedOAuthServer(t, script, "/token", 1)
+		endpoint := server.URL + "/mcp"
+		script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+		script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadata(server.URL))
+		script.handle("/token", oauthScriptResponse{
+			Status: http.StatusBadRequest,
+			JSON:   map[string]any{"error": "invalid_grant"},
+		})
+		script.handle("/mcp",
+			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+			transportOKResponse(),
+			transportChallengeResponse(server.URL+"/prm", "invalid_token", "files:read"),
+		)
 		cfg := transportTestConfig()
-		recA := seedTransportToken(t, store, oauthURL, endpoint, "token-a", "refresh-a")
+		recA := seedTransportToken(t, store, server.URL, endpoint, "token-a", "refresh-a")
 		recA.SignInID = "signin-abandoned-a"
 		saveStoreTestToken(t, store, recA)
 
-		auth := NewAuthenticator(store, combinedClient)
+		auth := NewAuthenticator(store, server.Client)
 		// The abandoned refresh reads this clock between deciding to record its
 		// challenge and taking the challenge lock. The sign-out lands there.
 		var refreshFailed, signedOut atomic.Bool
 		auth.Now = func() time.Time {
 			if refreshFailed.Load() && signedOut.CompareAndSwap(false, true) {
-				if _, err := NewTokenManager(store, ManagerOptions{HTTPClient: combinedClient}).Logout(context.Background(), endpoint); err != nil {
+				if _, err := NewTokenManager(store, ManagerOptions{HTTPClient: server.Client}).Logout(context.Background(), endpoint); err != nil {
 					t.Errorf("Logout: %v", err)
 				}
 			}
 			return transportTestNow
 		}
 		t.Cleanup(func() { _ = auth.WaitPendingRefreshes(context.Background()) })
-		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
+		client, err := auth.NewHTTPClient(server.Client, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -850,21 +689,21 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 			}
 			errCh <- reqErr
 		}()
-		<-tokenStarted
+		<-held.Held()
 		// Cancel the caller request while /token is dispatched so the refresh
 		// enters the abandoned branch.
 		cancelReq()
 		<-errCh
 
 		refreshFailed.Store(true)
-		unblockToken()
+		held.Release()
 		if err := auth.WaitPendingRefreshes(context.Background()); err != nil {
 			t.Fatalf("WaitPendingRefreshes: %v", err)
 		}
 		if !signedOut.Load() {
 			t.Fatal("the abandoned refresh never reached its challenge record")
 		}
-		if stored, found, err := store.LoadToken(oauthURL, endpoint); err != nil || found {
+		if stored, found, err := store.LoadToken(server.URL, endpoint); err != nil || found {
 			t.Fatalf("token after logout = (%+v, found=%v, err=%v), want none", stored, found, err)
 		}
 		if ch, found, err := store.LoadChallenge(endpoint); err != nil || found {
@@ -886,45 +725,14 @@ func TestAuthenticator_ColdAttachStoreChangeAndClientMismatch(t *testing.T) {
 	t.Run("cold challenge attach aborts without caching or sending stale token when store changes during discovery", func(t *testing.T) {
 		t.Parallel()
 		store := newTestStore(t)
-		var (
-			mu        sync.Mutex
-			seenAuths []string
-			endpoint  string
-			oauthURL  string
-		)
-		mcpSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/mcp" {
-				http.NotFound(w, r)
-				return
-			}
-			mu.Lock()
-			seenAuths = append(seenAuths, r.Header.Get("Authorization"))
-			mu.Unlock()
-			w.Header().Set("WWW-Authenticate", transportChallengeHeader(oauthURL+"/prm", "", "files:read"))
-			w.WriteHeader(http.StatusUnauthorized)
-		}))
-		t.Cleanup(mcpSrv.Close)
-		endpoint = mcpSrv.URL + "/mcp"
-
+		server, script := newTransportOAuthServer(t)
+		endpoint := server.URL + "/mcp"
+		script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+		script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadata(server.URL))
+		script.handle("/mcp", transportChallengeResponse(server.URL+"/prm", "", "files:read"))
 		var loggedOut sync.Once
-		oauthSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/prm":
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"resource":"`+endpoint+`","authorization_servers":["`+oauthURL+`"],"scopes_supported":["files:read"]}`)
-			case "/.well-known/oauth-authorization-server":
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"issuer":"`+oauthURL+`","authorization_endpoint":"`+oauthURL+`/authorize","token_endpoint":"`+oauthURL+`/token","code_challenge_methods_supported":["S256"]}`)
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(oauthSrv.Close)
-		oauthURL = oauthSrv.URL
-
-		combinedClient := newMultiTLSClient(t, oauthSrv.Client(), mcpSrv)
 		cfg := transportTestConfig()
-		rec := seedTransportToken(t, store, oauthURL, endpoint, "stale-logged-out-token", "refresh-1")
+		rec := seedTransportToken(t, store, server.URL, endpoint, "stale-logged-out-token", "refresh-1")
 		rec.SignInID = "signin-cold-1"
 		saveStoreTestToken(t, store, rec)
 
@@ -938,7 +746,7 @@ func TestAuthenticator_ColdAttachStoreChangeAndClientMismatch(t *testing.T) {
 		// and sendAttempt) using store.syncDir!
 		store.syncDir = func(dir string) error {
 			loggedOut.Do(func() {
-				lock, err := store.AcquireTokenLock(context.Background(), oauthURL, endpoint)
+				lock, err := store.AcquireTokenLock(context.Background(), server.URL, endpoint)
 				if err == nil {
 					_ = lock.Delete()
 					lock.Unlock()
@@ -947,8 +755,8 @@ func TestAuthenticator_ColdAttachStoreChangeAndClientMismatch(t *testing.T) {
 			return nil
 		}
 
-		auth := NewAuthenticator(store, combinedClient)
-		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
+		auth := NewAuthenticator(store, server.Client)
+		client, err := auth.NewHTTPClient(server.Client, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -957,11 +765,8 @@ func TestAuthenticator_ColdAttachStoreChangeAndClientMismatch(t *testing.T) {
 			closeResponse(resp)
 		}
 		requireAuthErrorKind(t, reqErr, ErrKindNeedsAuth)
-		mu.Lock()
-		gotAuths := slices.Clone(seenAuths)
-		mu.Unlock()
-		for _, h := range gotAuths {
-			if h != "" {
+		for _, request := range server.RequestsAt("/mcp") {
+			if h := request.Header.Get("Authorization"); h != "" {
 				t.Fatalf("MCP server received stale Authorization %q after logout during cold attach", h)
 			}
 		}
@@ -1349,46 +1154,25 @@ func TestAuthenticator_ResolveColdSelectionDoesNotWaitOnSlowLaterIssuer(t *testi
 	t.Run("stops at earlier usable issuer without contacting slow later issuer", func(t *testing.T) {
 		t.Parallel()
 		store := newTestStore(t)
-		releaseSlow := make(chan struct{})
-		var releaseOnce sync.Once
-		t.Cleanup(func() { releaseOnce.Do(func() { close(releaseSlow) }) })
-		var slowHits atomic.Int32
-
-		var srvURL string
-		var endpoint string
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/mcp":
-				if r.Header.Get("Authorization") == "Bearer token-issuer-a" {
-					w.WriteHeader(http.StatusOK)
-					return
-				}
-				w.Header().Set("WWW-Authenticate", transportChallengeHeader(srvURL+"/prm", "", "files:read"))
-				w.WriteHeader(http.StatusUnauthorized)
-			case "/prm":
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"resource":"`+endpoint+`","authorization_servers":["`+srvURL+`/issuer-a","`+srvURL+`/issuer-b"],"scopes_supported":["files:read"]}`)
-			case "/.well-known/oauth-authorization-server/issuer-a":
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"issuer":"`+srvURL+`/issuer-a","authorization_endpoint":"`+srvURL+`/issuer-a/authorize","token_endpoint":"`+srvURL+`/issuer-a/token","code_challenge_methods_supported":["S256"]}`)
-			case "/.well-known/oauth-authorization-server/issuer-b":
-				slowHits.Add(1)
-				select {
-				case <-releaseSlow:
-				case <-r.Context().Done():
-				}
-				w.WriteHeader(http.StatusGatewayTimeout)
-			default:
-				http.NotFound(w, r)
-			}
+		script := newOAuthScript()
+		server, _ := newHeldScriptedOAuthServer(t, script, "/.well-known/oauth-authorization-server/issuer-b", 1)
+		issuerA := server.URL + "/issuer-a"
+		issuerB := server.URL + "/issuer-b"
+		endpoint := server.URL + "/mcp"
+		script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, issuerA, issuerB))
+		script.handleJSON("/.well-known/oauth-authorization-server/issuer-a", flowTestAuthMetadata(issuerA, func(meta map[string]any) {
+			meta["authorization_endpoint"] = issuerA + "/authorize"
+			meta["token_endpoint"] = issuerA + "/token"
 		}))
-		t.Cleanup(srv.Close)
-		srvURL = srv.URL
-		endpoint = srvURL + "/mcp"
+		script.handle("/.well-known/oauth-authorization-server/issuer-b", oauthScriptResponse{Status: http.StatusGatewayTimeout})
+		script.handle("/mcp",
+			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+			transportOKResponse(),
+		)
 
-		seedTransportToken(t, store, srvURL+"/issuer-a", endpoint, "token-issuer-a", "refresh-a")
-		auth := NewAuthenticator(store, srv.Client())
-		client, err := auth.NewHTTPClient(srv.Client(), endpoint, transportTestConfig(), ClientOptions{})
+		seedTransportToken(t, store, issuerA, endpoint, "token-issuer-a", "refresh-a")
+		auth := NewAuthenticator(store, server.Client)
+		client, err := auth.NewHTTPClient(server.Client, endpoint, transportTestConfig(), ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -1407,7 +1191,11 @@ func TestAuthenticator_ResolveColdSelectionDoesNotWaitOnSlowLaterIssuer(t *testi
 			t.Fatalf("status = %d, want 200", resp.StatusCode)
 		}
 		transportReadAllAndClose(t, resp)
-		if got := slowHits.Load(); got != 0 {
+		mcpReqs := server.RequestsAt("/mcp")
+		if len(mcpReqs) != 2 || mcpReqs[1].Header.Get("Authorization") != "Bearer token-issuer-a" {
+			t.Fatalf("/mcp requests = %+v, want anonymous challenge then Bearer token-issuer-a retry", mcpReqs)
+		}
+		if got := len(server.RequestsAt("/.well-known/oauth-authorization-server/issuer-b")); got != 0 {
 			t.Fatalf("slow later issuer metadata requests = %d, want 0", got)
 		}
 	})
@@ -1555,58 +1343,39 @@ func TestAuthenticator_InsufficientScopeTransientOrStorageErrorPreservesLiveCred
 		t.Parallel()
 		store := newTestStore(t)
 		cfg := transportTestConfig()
-		var (
-			srvURL    string
-			endpoint  string
-			tokenPath string
-			mcpCalls  atomic.Int32
-			lastAuth  atomic.Value
+		server, script := newTransportOAuthServer(t)
+		endpoint := server.URL + "/mcp"
+		transportScriptMetadata(script, server, endpoint, server.URL)
+		script.handle("/mcp",
+			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+			transportOKResponse(),
+			transportForbiddenResponse(server.URL+"/prm", "insufficient_scope", "files:write"),
+			transportOKResponse(),
+			oauthScriptResponse{Status: http.StatusInternalServerError},
 		)
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/prm":
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(flowTestProtectedResource(endpoint, []string{"files:read", "files:write"}, srvURL))
-			case "/.well-known/oauth-authorization-server":
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(flowTestAuthMetadata(srvURL, func(meta map[string]any) {
-					meta["authorization_endpoint"] = srvURL + "/authorize"
-					meta["token_endpoint"] = srvURL + "/token"
-				}))
-			case "/mcp":
-				lastAuth.Store(r.Header.Get("Authorization"))
-				switch mcpCalls.Add(1) {
-				case 1:
-					w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+srvURL+`/prm", scope="files:read"`)
-					w.WriteHeader(http.StatusUnauthorized)
-				case 2, 4:
-					w.WriteHeader(http.StatusOK)
-				case 3:
-					// Inject a storage error specifically while handlePresentedInsufficientScope runs
-					// (checked in Go via perm&0o077 regardless of euid).
-					if err := os.Chmod(tokenPath, 0o644); err != nil {
-						t.Errorf("Chmod(0644): %v", err)
-					}
-					w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+srvURL+`/prm", error="insufficient_scope", scope="files:write"`)
-					w.WriteHeader(http.StatusForbidden)
-				default:
-					w.WriteHeader(http.StatusInternalServerError)
-				}
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(srv.Close)
-		srvURL = srv.URL
-		endpoint = srvURL + "/mcp"
-		tokenPath = store.tokenPath(srvURL, endpoint)
-		rec := seedTransportToken(t, store, srvURL, endpoint, "token-live-2", "refresh-live-2")
+		tokenPath := store.tokenPath(server.URL, endpoint)
+		rec := seedTransportToken(t, store, server.URL, endpoint, "token-live-2", "refresh-live-2")
 		rec.SignInID = "signin-live-2"
 		saveStoreTestToken(t, store, rec)
 
-		auth := NewAuthenticator(store, srv.Client())
+		baseTransport := server.Client.Transport
+		var mcpCalls atomic.Int32
+		wrappedClient := *server.Client
+		wrappedClient.Transport = roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+			resp, err := baseTransport.RoundTrip(request)
+			if err == nil && request.URL.Path == "/mcp" && mcpCalls.Add(1) == 3 {
+				// Inject a storage error specifically while handlePresentedInsufficientScope runs
+				// (checked in Go via perm&0o077 regardless of euid).
+				if err := os.Chmod(tokenPath, 0o644); err != nil {
+					t.Errorf("Chmod(0644): %v", err)
+				}
+			}
+			return resp, err
+		})
+
+		auth := NewAuthenticator(store, server.Client)
 		auth.Now = func() time.Time { return transportTestNow }
-		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
+		client, err := auth.NewHTTPClient(&wrappedClient, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -1632,7 +1401,12 @@ func TestAuthenticator_InsufficientScopeTransientOrStorageErrorPreservesLiveCred
 		if nextResp.StatusCode != http.StatusOK {
 			t.Fatalf("granted call status = %d, want 200", nextResp.StatusCode)
 		}
-		if got, _ := lastAuth.Load().(string); got != "Bearer token-live-2" || mcpCalls.Load() != 4 {
+		mcpReqs := server.RequestsAt("/mcp")
+		lastAuth := ""
+		if len(mcpReqs) > 0 {
+			lastAuth = mcpReqs[len(mcpReqs)-1].Header.Get("Authorization")
+		}
+		if got := lastAuth; got != "Bearer token-live-2" || mcpCalls.Load() != 4 {
 			t.Fatalf("granted call lastAuth = %q calls = %d, want Bearer token-live-2 and 4 calls", got, mcpCalls.Load())
 		}
 	})
@@ -1736,6 +1510,99 @@ func TestAuthenticator_ColdSelectionExpiredNonRefreshable(t *testing.T) {
 			t.Fatalf("error issuer = %q, want %q", authErr.Issuer, issuer)
 		}
 	})
+}
+
+func TestAuthenticator_ColdAuthFailureDoesNotStampConcurrentFingerprint(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		holdPath    string
+		setup       func(script *oauthScript, server *oauthTestServer, endpoint string)
+		seedAccess  string
+		seedRefresh string
+		seedSignIn  string
+		wantKind    AuthErrorKind
+		label       string
+	}{
+		{
+			name:     "cold 401 needs_auth when sign-in lands during AS discovery",
+			holdPath: "/.well-known/oauth-authorization-server",
+			setup: func(script *oauthScript, server *oauthTestServer, endpoint string) {
+				script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+				script.handleJSON("/.well-known/oauth-authorization-server", flowTestAuthMetadata(server.URL, func(meta map[string]any) {
+					meta["authorization_endpoint"] = server.URL + "/authorize"
+					meta["token_endpoint"] = server.URL + "/token"
+				}))
+				script.handle("/mcp", transportChallengeResponse(server.URL+"/prm", "", "files:read"))
+			},
+			seedAccess:  "token-post-login",
+			seedRefresh: "refresh-post-login",
+			seedSignIn:  "signin-concurrent",
+			wantKind:    ErrKindNeedsAuth,
+			label:       "401",
+		},
+		{
+			name:     "cold 403 insufficient_scope when sign-in lands during request",
+			holdPath: "/mcp",
+			setup: func(script *oauthScript, server *oauthTestServer, _ string) {
+				script.handle("/mcp", transportForbiddenResponse(server.URL+"/prm", "insufficient_scope", "files:write"))
+			},
+			seedAccess:  "token-post-403-login",
+			seedRefresh: "refresh-post-403",
+			seedSignIn:  "signin-concurrent-403",
+			wantKind:    ErrKindInsufficientScope,
+			label:       "403",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := newTestStore(t)
+			cfg := transportTestConfig()
+			script := newOAuthScript()
+			server, held := newHeldScriptedOAuthServer(t, script, tc.holdPath, 1)
+			endpoint := server.URL + "/mcp"
+			tc.setup(script, server, endpoint)
+
+			auth := NewAuthenticator(store, server.Client)
+			auth.Now = func() time.Time { return transportTestNow }
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
+			if err != nil {
+				t.Fatalf("NewHTTPClient: %v", err)
+			}
+
+			errCh := make(chan error, 1)
+			go func() {
+				resp, getErr := client.Get(endpoint)
+				if resp != nil {
+					closeResponse(resp)
+				}
+				errCh <- getErr
+			}()
+
+			<-held.Held()
+			rec := seedTransportToken(t, store, server.URL, endpoint, tc.seedAccess, tc.seedRefresh)
+			rec.SignInID = tc.seedSignIn
+			saveStoreTestToken(t, store, rec)
+			postLoginFP, err := store.CredentialFingerprint(endpoint)
+			if err != nil {
+				t.Fatalf("CredentialFingerprint(post-login): %v", err)
+			}
+			held.Release()
+
+			getErr := <-errCh
+			requireAuthErrorKind(t, getErr, tc.wantKind)
+			currentFP, err := store.CredentialFingerprint(endpoint)
+			if err != nil {
+				t.Fatalf("CredentialFingerprint(current): %v", err)
+			}
+			gotFP := clientBoundFingerprint(t, client)
+			if gotFP == postLoginFP || gotFP == currentFP {
+				t.Fatalf("stale cold %s stamped post-login fingerprint: got=%q postLogin=%q current=%q", tc.label, gotFP, postLoginFP, currentFP)
+			}
+		})
+	}
 }
 
 func TestAuthenticator_ColdNeedsAuthDoesNotStampConcurrentLoginFingerprint(t *testing.T) {
@@ -2220,88 +2087,36 @@ func TestAuthenticator_CrossIssuerSignInDuringInFlightDoesNotStampNewFingerprint
 		t.Parallel()
 		store := newTestStore(t)
 		cfg := transportTestConfig()
-
-		var issuerAURL, issuerBURL string
-		issuerA := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch r.URL.Path {
-			case "/.well-known/oauth-authorization-server":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"issuer":                           issuerAURL,
-					"authorization_endpoint":           issuerAURL + "/authorize",
-					"token_endpoint":                   issuerAURL + "/token",
-					"code_challenge_methods_supported": []string{"S256"},
-				})
-			case "/token":
-				w.WriteHeader(http.StatusBadRequest)
-				_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"})
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
+		script := newOAuthScript()
+		server, held := newHeldScriptedOAuthServer(t, script, "/mcp", 3)
+		issuerA := server.URL + "/issuer-a"
+		issuerB := server.URL + "/issuer-b"
+		endpoint := server.URL + "/mcp"
+		script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, issuerB, issuerA))
+		script.handleJSON("/.well-known/oauth-authorization-server/issuer-a", flowTestAuthMetadata(issuerA, func(meta map[string]any) {
+			meta["authorization_endpoint"] = issuerA + "/authorize"
+			meta["token_endpoint"] = issuerA + "/token"
 		}))
-		t.Cleanup(issuerA.Close)
-		issuerAURL = issuerA.URL
-		issuerB := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"issuer":                           issuerBURL,
-				"authorization_endpoint":           issuerBURL + "/authorize",
-				"token_endpoint":                   issuerBURL + "/token",
-				"code_challenge_methods_supported": []string{"S256"},
-			})
+		script.handleJSON("/.well-known/oauth-authorization-server/issuer-b", flowTestAuthMetadata(issuerB, func(meta map[string]any) {
+			meta["authorization_endpoint"] = issuerB + "/authorize"
+			meta["token_endpoint"] = issuerB + "/token"
 		}))
-		t.Cleanup(issuerB.Close)
-		issuerBURL = issuerB.URL
-
-		callHeld := make(chan struct{})
-		releaseCall := make(chan struct{})
-		var heldOnce, releaseOnce sync.Once
-		unblock := func() { releaseOnce.Do(func() { close(releaseCall) }) }
-		t.Cleanup(unblock)
-
-		var (
-			srvURL   string
-			endpoint string
-			callNum  atomic.Int32
+		script.handle("/issuer-a/token", oauthScriptResponse{
+			Status: http.StatusBadRequest,
+			JSON:   map[string]any{"error": "invalid_grant"},
+		})
+		script.handle("/mcp",
+			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+			transportOKResponse(),
+			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
 		)
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/prm":
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"resource":              endpoint,
-					"authorization_servers": []string{issuerBURL, issuerAURL},
-					"scopes_supported":      []string{"files:read"},
-				})
-			case "/mcp":
-				if callNum.Add(1) == 1 {
-					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, srvURL+"/prm"))
-					w.WriteHeader(http.StatusUnauthorized)
-					return
-				}
-				if r.Header.Get("Authorization") == "Bearer token-a" && callNum.Load() == 2 {
-					w.WriteHeader(http.StatusOK)
-					return
-				}
-				heldOnce.Do(func() { close(callHeld) })
-				<-releaseCall
-				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, srvURL+"/prm"))
-				w.WriteHeader(http.StatusUnauthorized)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		t.Cleanup(srv.Close)
-		srvURL = srv.URL
-		endpoint = srvURL + "/mcp"
 
-		recA := seedTransportToken(t, store, issuerAURL, endpoint, "token-a", "refresh-a")
+		recA := seedTransportToken(t, store, issuerA, endpoint, "token-a", "refresh-a")
 		recA.SignInID = "signin-issuer-a"
 		recA.SignInGeneration = 1
 		saveStoreTestToken(t, store, recA)
 
-		tlsClient := newMultiTLSClient(t, srv.Client(), issuerA, issuerB)
-		auth := NewAuthenticator(store, tlsClient)
+		auth := NewAuthenticator(store, server.Client)
 		auth.Now = func() time.Time { return transportTestNow }
 		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 		if err != nil {
@@ -2309,6 +2124,10 @@ func TestAuthenticator_CrossIssuerSignInDuringInFlightDoesNotStampNewFingerprint
 		}
 
 		transportWarmUp(t, client, endpoint)
+		warmReqs := server.RequestsAt("/mcp")
+		if len(warmReqs) != 2 || warmReqs[1].Header.Get("Authorization") != "Bearer token-a" {
+			t.Fatalf("warm-up /mcp requests = %+v, want anonymous challenge then Bearer token-a retry", warmReqs)
+		}
 
 		errCh := make(chan error, 1)
 		go func() {
@@ -2318,14 +2137,14 @@ func TestAuthenticator_CrossIssuerSignInDuringInFlightDoesNotStampNewFingerprint
 			}
 			errCh <- callErr
 		}()
-		<-callHeld
+		<-held.Held()
 
 		// Sign in on Issuer B while Issuer A's request is in flight.
-		recB := seedTransportToken(t, store, issuerBURL, endpoint, "token-b", "refresh-b")
+		recB := seedTransportToken(t, store, issuerB, endpoint, "token-b", "refresh-b")
 		recB.SignInID = "signin-issuer-b"
 		recB.SignInGeneration = 2
 		saveStoreTestToken(t, store, recB)
-		unblock()
+		held.Release()
 
 		callErr := <-errCh
 		authErr := requireAuthErrorKind(t, callErr)
@@ -2498,53 +2317,19 @@ func TestAuthenticator_AnonymousRequestRetriesAfterMidFlightBind(t *testing.T) {
 		t.Parallel()
 		store := newTestStore(t)
 		cfg := transportTestConfig()
+		script := newOAuthScript()
+		server, held := newHeldScriptedOAuthServer(t, script, "/mcp", 1)
+		endpoint := server.URL + "/mcp"
+		script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+		script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadata(server.URL))
+		script.handle("/mcp",
+			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+			transportOKResponse(),
+		)
 
-		getStarted := make(chan struct{})
-		releaseGet := make(chan struct{})
-		var startOnce sync.Once
-		var srvURL, endpoint string
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/prm":
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"resource":              endpoint,
-					"authorization_servers": []string{srvURL},
-					"scopes_supported":      []string{"files:read"},
-				})
-			case "/.well-known/oauth-authorization-server":
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"issuer":                           srvURL,
-					"authorization_endpoint":           srvURL + "/authorize",
-					"token_endpoint":                   srvURL + "/token",
-					"code_challenge_methods_supported": []string{"S256"},
-				})
-			case "/mcp":
-				if r.Method == http.MethodGet && r.Header.Get("Authorization") == "" {
-					startOnce.Do(func() { close(getStarted) })
-					select {
-					case <-releaseGet:
-					case <-r.Context().Done():
-						return
-					}
-				}
-				if r.Header.Get("Authorization") != "Bearer bound-mid-flight-token" {
-					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, srvURL+"/prm"))
-					w.WriteHeader(http.StatusUnauthorized)
-					return
-				}
-				w.WriteHeader(http.StatusOK)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		t.Cleanup(srv.Close)
-		srvURL = srv.URL
-		endpoint = srvURL + "/mcp"
-
-		seedTransportToken(t, store, srvURL, endpoint, "bound-mid-flight-token", "bound-mid-flight-refresh")
-		client := transportNewClient(t, store, srv.Client(), endpoint, cfg)
+		seedTransportToken(t, store, server.URL, endpoint, "bound-mid-flight-token", "bound-mid-flight-refresh")
+		client := transportNewClient(t, store, server.Client, endpoint, cfg)
 
 		type getResult struct {
 			resp *http.Response
@@ -2556,14 +2341,14 @@ func TestAuthenticator_AnonymousRequestRetriesAfterMidFlightBind(t *testing.T) {
 			getDone <- getResult{resp: resp, err: err}
 		}()
 
-		<-getStarted
+		<-held.Held()
 		postResp, postErr := client.Post(endpoint, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 		if postErr != nil || postResp.StatusCode != http.StatusOK {
-			close(releaseGet)
+			held.Release()
 			t.Fatalf("sibling POST = (%v, %v), want 200 OK", postResp, postErr)
 		}
 		transportReadAllAndClose(t, postResp)
-		close(releaseGet)
+		held.Release()
 
 		res := <-getDone
 		if res.err != nil {
@@ -2572,6 +2357,16 @@ func TestAuthenticator_AnonymousRequestRetriesAfterMidFlightBind(t *testing.T) {
 		defer closeResponse(res.resp)
 		if res.resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET status = %d, want 200 OK after handleColdAfterBind retry", res.resp.StatusCode)
+		}
+		mcpReqs := server.RequestsAt("/mcp")
+		wantAuths := []string{"", "", "Bearer bound-mid-flight-token", "Bearer bound-mid-flight-token"}
+		if len(mcpReqs) != len(wantAuths) {
+			t.Fatalf("/mcp request count = %d, want %d", len(mcpReqs), len(wantAuths))
+		}
+		for i, want := range wantAuths {
+			if got := mcpReqs[i].Header.Get("Authorization"); got != want {
+				t.Fatalf("/mcp request %d Authorization = %q, want %q", i, got, want)
+			}
 		}
 	})
 }
@@ -2707,15 +2502,17 @@ func TestAuthenticator_StoredTokenIssuerTransientMetadataFailure(t *testing.T) {
 		wantOK         bool
 		wantErrKind    AuthErrorKind
 		wantErrIssuerB bool
+		wantAuth       string
 	}{
 		{
 			name:        "usable stored token issuer transient AS metadata returns transient not other issuer needs_auth",
 			wantErrKind: ErrKindTransient,
 		},
 		{
-			name:   "later usable stored issuer succeeds when earlier stored issuer metadata fails transiently",
-			seedB:  true,
-			wantOK: true,
+			name:     "later usable stored issuer succeeds when earlier stored issuer metadata fails transiently",
+			seedB:    true,
+			wantOK:   true,
+			wantAuth: "Bearer usable-token-b",
 		},
 		{
 			name:           "terminal config error on stored issuer metadata still falls back to healthy issuer needs_auth",
@@ -2728,52 +2525,29 @@ func TestAuthenticator_StoredTokenIssuerTransientMetadataFailure(t *testing.T) {
 			t.Parallel()
 			store := newTestStore(t)
 			cfg := transportTestConfig()
-
-			var issuerAURL, issuerBURL string
-			issuerA := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				if !tc.issuerAPlain {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				meta := oauthAuthServerMetadataAt(issuerAURL, issuerAURL)
+			server, script := newTransportOAuthServer(t)
+			issuerA := server.URL + "/issuer-a"
+			issuerB := server.URL + "/issuer-b"
+			endpoint := server.URL + "/mcp"
+			if tc.issuerAPlain {
+				meta := oauthAuthServerMetadataAt(issuerA, issuerA)
 				meta["code_challenge_methods_supported"] = []string{"plain"}
-				writeTransportJSON(w, http.StatusOK, meta)
-			}))
-			t.Cleanup(issuerA.Close)
-			issuerAURL = issuerA.URL
-
-			issuerB := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				writeTransportJSON(w, http.StatusOK, oauthAuthServerMetadataAt(issuerBURL, issuerBURL))
-			}))
-			t.Cleanup(issuerB.Close)
-			issuerBURL = issuerB.URL
-
-			var srvURL, endpoint string
-			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/prm":
-					writeTransportJSON(w, http.StatusOK, flowTestProtectedResource(endpoint, []string{"files:read"}, issuerAURL, issuerBURL))
-				case "/mcp":
-					if tc.seedB && r.Header.Get("Authorization") == "Bearer usable-token-b" {
-						w.WriteHeader(http.StatusOK)
-						return
-					}
-					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, srvURL+"/prm"))
-					w.WriteHeader(http.StatusUnauthorized)
-				default:
-					w.WriteHeader(http.StatusNotFound)
-				}
-			}))
-			t.Cleanup(srv.Close)
-			srvURL = srv.URL
-			endpoint = srvURL + "/mcp"
-
-			seedTransportToken(t, store, issuerAURL, endpoint, "usable-token-a", "refresh-a")
-			if tc.seedB {
-				seedTransportToken(t, store, issuerBURL, endpoint, "usable-token-b", "refresh-b")
+				script.handleJSON("/.well-known/oauth-authorization-server/issuer-a", meta)
+			} else {
+				script.handle("/.well-known/oauth-authorization-server/issuer-a", oauthScriptResponse{Status: http.StatusServiceUnavailable})
 			}
-			tlsClient := newMultiTLSClient(t, srv.Client(), issuerA, issuerB)
-			client := transportNewClient(t, store, tlsClient, endpoint, cfg)
+			script.handleJSON("/.well-known/oauth-authorization-server/issuer-b", oauthAuthServerMetadataAt(issuerB, issuerB))
+			script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, issuerA, issuerB))
+			script.handle("/mcp",
+				transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+				transportOKResponse(),
+			)
+
+			seedTransportToken(t, store, issuerA, endpoint, "usable-token-a", "refresh-a")
+			if tc.seedB {
+				seedTransportToken(t, store, issuerB, endpoint, "usable-token-b", "refresh-b")
+			}
+			client := transportNewClient(t, store, server.Client, endpoint, cfg)
 
 			resp, err := client.Get(endpoint)
 			if tc.wantOK {
@@ -2781,21 +2555,28 @@ func TestAuthenticator_StoredTokenIssuerTransientMetadataFailure(t *testing.T) {
 					t.Fatalf("GET with usable issuer B = (%v, %v), want 200 OK", resp, err)
 				}
 				transportReadAllAndClose(t, resp)
+				mcpReqs := server.RequestsAt("/mcp")
+				if len(mcpReqs) != 2 || mcpReqs[1].Header.Get("Authorization") != tc.wantAuth {
+					t.Fatalf("/mcp requests = %+v, want challenge then %q", mcpReqs, tc.wantAuth)
+				}
 				return
 			}
 			if resp != nil {
 				closeResponse(resp)
 			}
 			authErr := requireAuthErrorKind(t, err, tc.wantErrKind)
-			wantIss := issuerAURL
+			if mcpReqs := server.RequestsAt("/mcp"); len(mcpReqs) > 1 && mcpReqs[1].Header.Get("Authorization") != tc.wantAuth {
+				t.Fatalf("/mcp retry Authorization = %q, want %q", mcpReqs[1].Header.Get("Authorization"), tc.wantAuth)
+			}
+			wantIss := issuerA
 			if tc.wantErrIssuerB {
-				wantIss = issuerBURL
+				wantIss = issuerB
 			}
 			if authErr.Issuer != wantIss {
 				t.Fatalf("error issuer = %q, want %q", authErr.Issuer, wantIss)
 			}
 			if tc.wantErrKind == ErrKindTransient {
-				if rec := transportMustLoadToken(t, store, issuerAURL, endpoint); rec.State != TokenStateOK {
+				if rec := transportMustLoadToken(t, store, issuerA, endpoint); rec.State != TokenStateOK {
 					t.Fatalf("stored token A = %+v, want intact TokenStateOK", rec)
 				}
 			}
@@ -2868,74 +2649,40 @@ func TestAuthenticator_ColdSelectionTriesLaterUsableIssuerOnRefreshPendingReconc
 		t.Parallel()
 		store := newTestStore(t)
 		cfg := transportTestConfig()
-
-		var issuerAURL, issuerBURL string
-		issuerA := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"issuer":                           issuerAURL,
-				"authorization_endpoint":           issuerAURL + "/authorize",
-				"token_endpoint":                   issuerAURL + "/token",
-				"code_challenge_methods_supported": []string{"S256"},
-			})
+		server, script := newTransportOAuthServer(t)
+		issuerA := server.URL + "/issuer-a"
+		issuerB := server.URL + "/issuer-b"
+		endpoint := server.URL + "/mcp"
+		script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, issuerA, issuerB))
+		script.handleJSON("/.well-known/oauth-authorization-server/issuer-a", flowTestAuthMetadata(issuerA, func(meta map[string]any) {
+			meta["authorization_endpoint"] = issuerA + "/authorize"
+			meta["token_endpoint"] = issuerA + "/token"
 		}))
-		t.Cleanup(issuerA.Close)
-		issuerAURL = issuerA.URL
-
-		issuerB := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"issuer":                           issuerBURL,
-				"authorization_endpoint":           issuerBURL + "/authorize",
-				"token_endpoint":                   issuerBURL + "/token",
-				"code_challenge_methods_supported": []string{"S256"},
-			})
+		script.handleJSON("/.well-known/oauth-authorization-server/issuer-b", flowTestAuthMetadata(issuerB, func(meta map[string]any) {
+			meta["authorization_endpoint"] = issuerB + "/authorize"
+			meta["token_endpoint"] = issuerB + "/token"
 		}))
-		t.Cleanup(issuerB.Close)
-		issuerBURL = issuerB.URL
+		script.handle("/mcp",
+			transportChallengeResponse(server.URL+"/prm", "", ""),
+			transportOKResponse(),
+		)
 
-		var srvURL, endpoint string
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/prm":
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"resource":              endpoint,
-					"authorization_servers": []string{issuerAURL, issuerBURL},
-					"scopes_supported":      []string{"files:read"},
-				})
-			case "/mcp":
-				if r.Header.Get("Authorization") == "Bearer usable-issuer-b" {
-					w.WriteHeader(http.StatusOK)
-					return
-				}
-				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q`, srvURL+"/prm"))
-				w.WriteHeader(http.StatusUnauthorized)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		t.Cleanup(srv.Close)
-		srvURL = srv.URL
-		endpoint = srvURL + "/mcp"
-
-		recA := seedTransportToken(t, store, issuerAURL, endpoint, "pending-a", "refresh-a")
+		recA := seedTransportToken(t, store, issuerA, endpoint, "pending-a", "refresh-a")
 		recA.State = TokenStateRefreshPending
 		saveStoreTestToken(t, store, recA)
-		seedTransportToken(t, store, issuerBURL, endpoint, "usable-issuer-b", "refresh-b")
+		seedTransportToken(t, store, issuerB, endpoint, "usable-issuer-b", "refresh-b")
 
 		// Hold issuer A's token lock so reconcileColdRefreshPending hits LockWaitTimeout.
-		holder, err := store.AcquireTokenLock(context.Background(), issuerAURL, endpoint)
+		holder, err := store.AcquireTokenLock(context.Background(), issuerA, endpoint)
 		if err != nil {
 			t.Fatalf("AcquireTokenLock(issuerA): %v", err)
 		}
 		t.Cleanup(holder.Unlock)
 
-		tlsClient := newMultiTLSClient(t, srv.Client(), issuerA, issuerB)
-		auth := NewAuthenticator(store, tlsClient)
+		auth := NewAuthenticator(store, server.Client)
 		auth.Now = func() time.Time { return transportTestNow }
 		auth.Manager = NewTokenManager(store, ManagerOptions{
-			HTTPClient:      tlsClient,
+			HTTPClient:      server.Client,
 			Now:             auth.Now,
 			LockWaitTimeout: 40 * time.Millisecond,
 		})
@@ -2948,6 +2695,10 @@ func TestAuthenticator_ColdSelectionTriesLaterUsableIssuerOnRefreshPendingReconc
 			t.Fatalf("GET with issuer A lock contention and usable issuer B = (%v, %v), want 200 OK via issuer B", resp, err)
 		}
 		transportReadAllAndClose(t, resp)
+		mcpReqs := server.RequestsAt("/mcp")
+		if len(mcpReqs) != 2 || mcpReqs[1].Header.Get("Authorization") != "Bearer usable-issuer-b" {
+			t.Fatalf("/mcp requests = %+v, want anonymous challenge then Bearer usable-issuer-b retry", mcpReqs)
+		}
 	})
 }
 
@@ -3040,55 +2791,26 @@ func TestAuthenticator_LateCold401DoesNotResurrectClearedChallenge(t *testing.T)
 		t.Parallel()
 		store := newTestStore(t)
 		cfg := transportTestConfig()
-
-		asHeld := make(chan struct{})
-		releaseAS := make(chan struct{})
-		var heldOnce, releaseOnce sync.Once
-		unblockAS := func() { releaseOnce.Do(func() { close(releaseAS) }) }
-		t.Cleanup(unblockAS)
-
-		var srvURL, endpoint string
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch r.URL.Path {
-			case "/prm":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"resource":              endpoint,
-					"authorization_servers": []string{srvURL},
-				})
-			case "/.well-known/oauth-authorization-server":
-				heldOnce.Do(func() { close(asHeld) })
-				<-releaseAS
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"issuer":                           srvURL,
-					"authorization_endpoint":           srvURL + "/authorize",
-					"token_endpoint":                   srvURL + "/token",
-					"code_challenge_methods_supported": []string{"S256"},
-				})
-			case "/mcp":
-				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="stale:logout"`, srvURL+"/prm"))
-				w.WriteHeader(http.StatusUnauthorized)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		t.Cleanup(srv.Close)
-		srvURL = srv.URL
-		endpoint = srvURL + "/mcp"
+		script := newOAuthScript()
+		server, held := newHeldScriptedOAuthServer(t, script, "/.well-known/oauth-authorization-server", 1)
+		endpoint := server.URL + "/mcp"
+		script.handleJSON("/prm", flowTestProtectedResource(endpoint, nil, server.URL))
+		script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadata(server.URL))
+		script.handle("/mcp", transportChallengeResponse(server.URL+"/prm", "", "stale:logout"))
 
 		// Seed an existing challenge with no tokens on disk.
 		if err := store.SaveChallenge(ChallengeRecord{
 			Version:             recordVersion,
 			Endpoint:            endpoint,
 			ConfigFingerprint:   EndpointFingerprint(endpoint, &cfg),
-			ResourceMetadataURL: srvURL + "/prm",
+			ResourceMetadataURL: server.URL + "/prm",
 			Scopes:              []string{"before:logout"},
 			ObservedAt:          transportTestNow,
 		}); err != nil {
 			t.Fatalf("SaveChallenge: %v", err)
 		}
 
-		client := transportNewClient(t, store, srv.Client(), endpoint, cfg)
+		client := transportNewClient(t, store, server.Client, endpoint, cfg)
 		errCh := make(chan error, 1)
 		go func() {
 			resp, callErr := client.Get(endpoint)
@@ -3098,14 +2820,14 @@ func TestAuthenticator_LateCold401DoesNotResurrectClearedChallenge(t *testing.T)
 			errCh <- callErr
 		}()
 
-		testwait.Receive(t, "the cold 401 to reach the AS metadata fetch", asHeld)
+		testwait.Receive(t, "the cold 401 to reach the AS metadata fetch", held.Held())
 
 		// Logout clears the endpoint challenge while tokens directory stays empty.
-		tokenMgr := NewTokenManager(store, ManagerOptions{HTTPClient: srv.Client()})
+		tokenMgr := NewTokenManager(store, ManagerOptions{HTTPClient: server.Client})
 		if res, err := tokenMgr.Logout(context.Background(), endpoint); err != nil || !res.Removed {
 			t.Fatalf("Logout = (%+v, %v), want Removed=true", res, err)
 		}
-		unblockAS()
+		held.Release()
 
 		callErr := <-errCh
 		requireAuthErrorKind(t, callErr, ErrKindNeedsAuth)
