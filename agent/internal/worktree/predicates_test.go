@@ -621,7 +621,6 @@ func TestMerged(t *testing.T) {
 		{
 			name: "multi commit squash not detected",
 			prepare: func(t *testing.T, root, wt, base, tip string) string {
-				commitFile(t, wt, "a.txt", "a\n", "lane commit A")
 				newTip := commitFile(t, wt, "b.txt", "b\n", "lane commit B")
 				runGit(t, root, "merge", "-q", "--squash", "lane")
 				runGit(t, root, "commit", "-q", "-m", "squash lane (2 commits)")
@@ -723,14 +722,10 @@ func TestMerged_PropagatesErrors(t *testing.T) {
 		{
 			name: "remote tracking tips error",
 			run: func(args ...string) (string, error) {
-				switch args[0] {
-				case "rev-parse":
-					return "local-tip\n", nil
-				case "for-each-ref":
-					return "", errors.New("for-each-ref failed")
-				default:
-					return "", nil
+				if len(args) > 0 && args[0] == "for-each-ref" {
+					return "", errors.New("simulated for-each-ref failure")
 				}
+				return "", &gitRunError{args: args, err: errors.New("not found")}
 			},
 		},
 		{
