@@ -151,6 +151,10 @@ func (s *sandboxFS) grepConfinedNative(ctx context.Context, pattern, base, globF
 // never builds a sandboxFS, so the card decision is unreachable.
 func (s *sandboxFS) grantFdRecheckRefuses(string, bool) bool { return false }
 
+func (s *sandboxFS) checkReadableFile(string, string, *os.File) error {
+	return errSandboxUnsupported()
+}
+
 // MakeEmptyDirBelow needs a no-follow open, which this platform lacks; no
 // sandbox runs here to ask for it.
 func MakeEmptyDirBelow(base, rel string) (dir string, made bool, err error) {

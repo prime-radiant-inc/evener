@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 
+	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/internal/linecap"
 )
 
@@ -221,6 +222,12 @@ func scanEventsFromWithDiagnostics(ctx context.Context, path string, fromOffset 
 			return nil, 0, ReadDiagnostics{}, nil
 		}
 		return nil, 0, ReadDiagnostics{}, fmt.Errorf("jobstore: read %s: %w", path, err)
+	}
+	if osFile, ok := f.(*os.File); ok {
+		if err := filecheck.Check(ctx, path, osFile); err != nil {
+			_ = f.Close()
+			return nil, 0, ReadDiagnostics{}, err
+		}
 	}
 	defer func() { _ = f.Close() }()
 	// The file's own length, which is what makes "unterminated" accountable. A

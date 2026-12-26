@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -175,6 +176,10 @@ func apiLog(ctx context.Context, stateBase, selector string, opts APILogOpts, mo
 func apiLogForPaths(ctx context.Context, paths Paths, opts APILogOpts, mode apilog.DecodeMode) (APILogResult, error) {
 	f, err := os.Open(paths.APILogPath)
 	if err != nil {
+		return APILogResult{}, fmt.Errorf("open API log %s: %w", paths.APILogPath, err)
+	}
+	if err := filecheck.Check(ctx, paths.APILogPath, f); err != nil {
+		_ = f.Close()
 		return APILogResult{}, fmt.Errorf("open API log %s: %w", paths.APILogPath, err)
 	}
 	defer func() { _ = f.Close() }()
@@ -390,6 +395,10 @@ func apiHealthForPaths(ctx context.Context, paths Paths) (APIHealthResult, error
 			return APIHealthResult{}, fmt.Errorf("open API log %s: %w", paths.APILogPath, err)
 		}
 	} else {
+		if err := filecheck.Check(ctx, paths.APILogPath, f); err != nil {
+			_ = f.Close()
+			return APIHealthResult{}, fmt.Errorf("open API log %s: %w", paths.APILogPath, err)
+		}
 		defer func() { _ = f.Close() }()
 	}
 
@@ -703,12 +712,22 @@ type APILogValidationResult struct {
 // open (see llm/apilog.ScanRecovery for the bounded open-time recovery scan
 // this deliberately does not replace).
 func ValidateAPILog(stateBase, selector string) (APILogValidationResult, error) {
+	return ValidateAPILogContext(context.Background(), stateBase, selector)
+}
+
+// ValidateAPILogContext is ValidateAPILog with a context carrying any per-open
+// file check configured by the caller.
+func ValidateAPILogContext(ctx context.Context, stateBase, selector string) (APILogValidationResult, error) {
 	paths, err := Locate(stateBase, selector)
 	if err != nil {
 		return APILogValidationResult{}, err
 	}
 	f, err := os.Open(paths.APILogPath)
 	if err != nil {
+		return APILogValidationResult{}, fmt.Errorf("open API log %s: %w", paths.APILogPath, err)
+	}
+	if err := filecheck.Check(ctx, paths.APILogPath, f); err != nil {
+		_ = f.Close()
 		return APILogValidationResult{}, fmt.Errorf("open API log %s: %w", paths.APILogPath, err)
 	}
 	defer func() { _ = f.Close() }()

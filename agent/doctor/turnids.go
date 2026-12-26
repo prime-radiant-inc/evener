@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 )
@@ -113,6 +114,9 @@ func ScanTurnIDs(ctx context.Context, stateBase string, opts TurnIDOpts) (TurnID
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return TurnIDScan{}, ctxErr
+			}
+			if _, denied := sandbox.AsDenied(err); denied {
+				return TurnIDScan{}, err
 			}
 			scan.Unreadable = append(scan.Unreadable, UnreadableTranscript{
 				SessionID:     paths.SessionID,
