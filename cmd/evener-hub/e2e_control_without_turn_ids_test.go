@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -27,9 +28,9 @@ func localInstanceIDForTestRef(ref string) string {
 // drain and promote carry no expectedTurnId at any layer, because what such a
 // field asserts -- "the session is still in the state I saw" -- is not what any
 // of those buttons means, and asserting it can only ever turn a success into a
-// refusal. What remains names a real object: clientMutationId everywhere,
-// expectedEntryId on promote and cancel. Stop's precondition is the session's
-// wire state.
+// refusal. The preconditions that remain are the ones that name a real object:
+// clientMutationId everywhere, expectedQueueRevision on drain, expectedEntryId
+// on promote and cancel. Stop's precondition is the session's wire state.
 //
 // Everything here runs against a real evener-hub process, the real evener daemon it
 // spawns, and the real AppWire socket, because that is the only place the rule
@@ -384,12 +385,12 @@ func TestE2E_SteerAfterAStopReachesTheModelAndTheTranscript(t *testing.T) {
 	next.RespondToolCall("communicate", communicateArgs("steer after stop done"))
 }
 
-// TestE2E_AStaleQueueSnapshotSteersNoWrongMessage covers a client that works
-// from a queue that has moved on. expectedEntryId on promoteQueuedAsSteer names
-// one message: once that message is gone the request is accepted with nothing to
-// do, and never steers the message that took its place. drainAsSteer asks for
-// the whole queue, so whatever revision it names it takes what waits.
-func TestE2E_AStaleQueueSnapshotSteersNoWrongMessage(t *testing.T) {
+// TestE2E_QueuePreconditionsStillRefuseAStaleClient verifies that
+// expectedQueueRevision on drainAsSteer refuses a client working from a stale
+// queue snapshot so it never blindly steers messages queued since its read,
+// while expectedEntryId on promoteQueuedAsSteer names one specific message and
+// never steers another message in its place once consumed.
+func TestE2E_QueuePreconditionsStillRefuseAStaleClient(t *testing.T) {
 	stack, provider := startE2EHubStack(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -434,6 +435,20 @@ func TestE2E_AStaleQueueSnapshotSteersNoWrongMessage(t *testing.T) {
 			current.Revision)
 	}
 
+	// --- drainAsSteer against a revision that has moved on --------------------
+	_, err = clientRequest[appwire.TurnDrainAsSteerResponse](ctx, client, appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{
+		Ref:                   ref,
+		ClientMutationID:      newMutationID(t),
+		ExpectedInstanceID:    localInstanceIDForTestRef(ref),
+		ExpectedQueueRevision: staleSnapshot.Revision,
+	})
+	var wire appwire.WireError
+	if !errors.As(err, &wire) || wire.Code != appwire.CodeConflict {
+		t.Fatalf("turn/drainAsSteer with expectedQueueRevision %d while queue is at %d: err=%v, want CodeConflict",
+			staleSnapshot.Revision, current.Revision, err)
+	}
+	awaitQueueDepth(ctx, t, client, ref, 2)
+
 	// --- promoteQueuedAsSteer against an entry that has been consumed ---------
 	// Cancelling the head is how a real client's snapshot goes stale without the
 	// depth changing under it: index 0 now names a different message.
@@ -473,15 +488,15 @@ func TestE2E_AStaleQueueSnapshotSteersNoWrongMessage(t *testing.T) {
 		t.Fatalf("queue holds %q, want the live entry %q untouched", left.IDs[0], liveEntryID)
 	}
 
-	// --- drainAsSteer against a revision that has moved on --------------------
+	// --- drainAsSteer with the current revision succeeds ----------------------
 	drained, err := clientRequest[appwire.TurnDrainAsSteerResponse](ctx, client, appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{
 		Ref:                   ref,
 		ClientMutationID:      newMutationID(t),
 		ExpectedInstanceID:    localInstanceIDForTestRef(ref),
-		ExpectedQueueRevision: staleSnapshot.Revision,
+		ExpectedQueueRevision: afterCancel.Revision,
 	})
 	if err != nil {
-		t.Fatalf("turn/drainAsSteer with revision %d while the queue is at %d: %v", staleSnapshot.Revision, afterCancel.Revision, err)
+		t.Fatalf("turn/drainAsSteer with current revision %d: %v", afterCancel.Revision, err)
 	}
 	if !slices.Equal(drained.Receipt.ConsumedClientMutationIDs, []string{second.Receipt.ClientMutationID}) {
 		t.Fatalf("turn/drainAsSteer took %q, want the message that still waited, %q", drained.Receipt.ConsumedClientMutationIDs, second.Receipt.ClientMutationID)

@@ -137,22 +137,24 @@ drops during the start and the client sends the message again. `evener run
 --resume` runs no starts: one that a dead daemon left stays for the next daemon,
 and neither the queue nor a goal waits for it.
 
-Drain and promote act on the queue as it is when they arrive, so a turn that
-takes a message at that moment sends neither back to the person. A drain steers
-every message that still waits, whatever revision of the queue the client saw. A
-start that waits is such a message: the drain takes it along in the place it was
+Drain checks `expectedQueueRevision` against the durable queue revision when it
+arrives and refuses with `conflict` when the queue has moved since the client's
+snapshot, so a stale client refreshes the queue instead of steering messages it
+never saw. When the revision matches, drain steers every message that waits,
+including a start that waits: the drain takes it along in the place it was
 accepted in, and the receipt names it among the consumed ones. The start's own
 receipt then reports it removed, as that of a consumed queued message does, and
 the same start sent again runs nothing. Three starts keep their own turn: the
 one that runs next anyway, whose prompt the drained words follow, the reply to a
-question, and a spoken one that carries what its speaker had heard so far. A
-promote steers the message it names, wherever that stands now. A message a turn
-or another request took first is not sent twice, and no other message is steered
-in its place: a drain or promote that finds nothing left is applied with nothing
-to do and releases no hold. A drain is refused when the queue the client saw was
-empty and it brings no words of its own, and a promote when it names a message
-this session never queued. Cancel takes out the message it names, wherever that
-stands now, and is refused once the message has left the queue.
+question, and a spoken one that carries what its speaker had heard so far.
+Promote acts on the queue as it is when it arrives: it steers the message it
+names, wherever that stands now. A message a turn or another request took first
+is not sent twice, and no other message is steered in its place: a promote (or a
+retried in-flight drain) that finds nothing left is applied with nothing to do
+and releases no hold. A drain is also refused when the queue is empty and it
+brings no words of its own, and a promote when it names a message this session
+never queued. Cancel takes out the message it names, wherever that stands now,
+and is refused once the message has left the queue.
 
 Accepted input needs no further message to run. When a daemon crashes with some
 of it left, the hub

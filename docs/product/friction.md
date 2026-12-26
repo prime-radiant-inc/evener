@@ -728,11 +728,12 @@ here.
 ### R10 Sessions stopped without a crash or a message
 
 **Current behavior.** The hub starts a session again by itself only when its
-daemon crashed with accepted messages to run. An ordinary restart of the machine
-ends the daemons with `SIGTERM`, which is not a crash, so their sessions stay
-stopped even with messages waiting. A session that crashed with nothing but an
-active goal stays stopped as well. `resume_killed_sessions_on_boot` covers both
-at the hub's next start, and is off by default.
+daemon crashed with unstarted accepted messages to run. An ordinary restart of
+the machine ends the daemons with `SIGTERM`, which is not a crash, so their
+sessions stay stopped even with messages waiting. A session that crashed
+mid-turn or with nothing but an active goal stays stopped as well unless opted
+in. `resume_killed_sessions_on_boot` covers mid-turn crashes and boot-time
+resumes, and is off by default.
 
 **Evidence.** `inputToRun` in
 [crash_restart.go](../../cmd/evener-hub/crash_restart.go) counts journaled input
