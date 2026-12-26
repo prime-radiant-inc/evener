@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 	}
 	requireNoStartSessionTool(t, defaultCall, "default session")
 	requireNoManagerTools(t, defaultCall, "default session")
-	assertSpawnPermission(t, awaitSpawnThread(ctx, t, client, defaultSession.Ref, defaultSession.InstanceID), false)
+	assertSpawnPermission(t, awaitSpawnThread(ctx, t, client, defaultSession.Ref, defaultSession.InstanceID).Evener, false)
 	defaultCall.RespondToolCall("communicate", communicateArgs("default spawning unavailable"))
 
 	// Per-launch On under a default-off hub: the parent can start a child, and
@@ -64,30 +65,11 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 	}
 	requireStartSessionTool(t, overrideCall, "override-On session")
 	requireNoManagerTools(t, overrideCall, "override-On session")
-	assertSpawnPermission(t, awaitSpawnThread(ctx, t, client, overrideParent.Ref, overrideParent.InstanceID), true)
+	overrideParentState := awaitSpawnThread(ctx, t, client, overrideParent.Ref, overrideParent.InstanceID)
+	assertSpawnPermission(t, overrideParentState.Evener, true)
 	overrideCall.RespondToolCall("start_session", map[string]any{"task": overrideChildTask})
-	var overrideChildCall *fakellm.Call
-	var overrideChildRef string
-	for overrideChildCall == nil || overrideChildRef == "" {
-		call := next()
-		switch {
-		case call.Contains(overrideOpening):
-			overrideChildRef = childRefFromSpawnResult(t, latestToolContent(call), known)
-			known[overrideChildRef] = true
-			registerSpawnShutdown(t, client, overrideChildRef)
-			childState := awaitSpawnThread(ctx, t, client, overrideChildRef, "")
-			assertSpawnedSessionIndependent(t, childState, overrideParent.Ref)
-			assertSpawnPermission(t, childState, false)
-			call.RespondToolCall("communicate", communicateArgs("override child started"))
-		case call.Contains(overrideChildTask):
-			if overrideChildCall != nil {
-				t.Fatalf("duplicate model request for override child: %v", call.Texts())
-			}
-			overrideChildCall = call
-		default:
-			t.Fatalf("unexpected provider request while starting override child: %v", call.Texts())
-		}
-	}
+	_, overrideChildCall := awaitSpawnedChild(ctx, t, next, client, known, overrideParentState,
+		overrideOpening, overrideChildTask, "override child", false)
 	requireNoStartSessionTool(t, overrideChildCall, "override-On child")
 	requireNoManagerTools(t, overrideChildCall, "override-On child")
 	overrideChildCall.RespondToolCall("communicate", communicateArgs("override child task delivered"))
@@ -95,8 +77,8 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 	// Raise the global default on the running hub. New launches read the file,
 	// while an already-started session keeps its startup permission.
 	globalOn := true
-	resolved, err := clientRequest[spawnLaunchResolved](ctx, client, appwire.MethodEvenerLaunchSetLayer, spawnLaunchSetLayerParams{
-		CWD: stack.workDir, Layer: "global", Config: spawnLaunchOverrides{SessionSpawning: &globalOn},
+	resolved, err := clientRequest[appwire.LaunchConfigResolved](ctx, client, appwire.MethodEvenerLaunchSetLayer, appwire.LaunchConfigSetLayerParams{
+		CWD: stack.workDir, Layer: "global", Config: appwire.LaunchConfigLayer{SessionSpawning: &globalOn},
 	})
 	if err != nil {
 		t.Fatalf("set global session_spawning: %v", err)
@@ -104,7 +86,7 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 	if resolved.Effective.SessionSpawning == nil || !*resolved.Effective.SessionSpawning {
 		t.Fatalf("global launch.toml session_spawning did not resolve true: %+v", resolved)
 	}
-	assertSpawnPermission(t, awaitSpawnThread(ctx, t, client, defaultSession.Ref, defaultSession.InstanceID), false)
+	assertSpawnPermission(t, awaitSpawnThread(ctx, t, client, defaultSession.Ref, defaultSession.InstanceID).Evener, false)
 
 	// Global On: a new launch can start a child, and that child can start a
 	// grandchild because it sees the same hub default at its own startup.
@@ -116,55 +98,16 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 	}
 	requireStartSessionTool(t, globalParentCall, "global-On session")
 	requireNoManagerTools(t, globalParentCall, "global-On session")
-	assertSpawnPermission(t, awaitSpawnThread(ctx, t, client, globalParent.Ref, globalParent.InstanceID), true)
+	globalParentState := awaitSpawnThread(ctx, t, client, globalParent.Ref, globalParent.InstanceID)
+	assertSpawnPermission(t, globalParentState.Evener, true)
 	globalParentCall.RespondToolCall("start_session", map[string]any{"task": globalChildTask})
-	var globalChildCall *fakellm.Call
-	var globalChildRef string
-	for globalChildCall == nil || globalChildRef == "" {
-		call := next()
-		switch {
-		case call.Contains(globalOpening):
-			globalChildRef = childRefFromSpawnResult(t, latestToolContent(call), known)
-			known[globalChildRef] = true
-			registerSpawnShutdown(t, client, globalChildRef)
-			childState := awaitSpawnThread(ctx, t, client, globalChildRef, "")
-			assertSpawnedSessionIndependent(t, childState, globalParent.Ref)
-			assertSpawnPermission(t, childState, true)
-			call.RespondToolCall("communicate", communicateArgs("global child started"))
-		case call.Contains(globalChildTask):
-			if globalChildCall != nil {
-				t.Fatalf("duplicate model request for global child: %v", call.Texts())
-			}
-			globalChildCall = call
-		default:
-			t.Fatalf("unexpected provider request while starting global child: %v", call.Texts())
-		}
-	}
+	globalChildState, globalChildCall := awaitSpawnedChild(ctx, t, next, client, known, globalParentState,
+		globalOpening, globalChildTask, "global child", true)
 	requireStartSessionTool(t, globalChildCall, "global-On child")
 	requireNoManagerTools(t, globalChildCall, "global-On child")
 	globalChildCall.RespondToolCall("start_session", map[string]any{"task": grandchildTask})
-	var grandchildCall *fakellm.Call
-	var grandchildRef string
-	for grandchildCall == nil || grandchildRef == "" {
-		call := next()
-		switch {
-		case call.Contains(globalChildTask):
-			grandchildRef = childRefFromSpawnResult(t, latestToolContent(call), known)
-			known[grandchildRef] = true
-			registerSpawnShutdown(t, client, grandchildRef)
-			grandchildState := awaitSpawnThread(ctx, t, client, grandchildRef, "")
-			assertSpawnedSessionIndependent(t, grandchildState, globalChildRef)
-			assertSpawnPermission(t, grandchildState, true)
-			call.RespondToolCall("communicate", communicateArgs("grandchild started"))
-		case call.Contains(grandchildTask):
-			if grandchildCall != nil {
-				t.Fatalf("duplicate model request for grandchild: %v", call.Texts())
-			}
-			grandchildCall = call
-		default:
-			t.Fatalf("unexpected provider request while starting grandchild: %v", call.Texts())
-		}
-	}
+	_, grandchildCall := awaitSpawnedChild(ctx, t, next, client, known, globalChildState,
+		globalChildTask, grandchildTask, "grandchild", true)
 	requireNoManagerTools(t, grandchildCall, "global-On grandchild")
 	grandchildCall.RespondToolCall("communicate", communicateArgs("grandchild task delivered"))
 
@@ -178,58 +121,41 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 	}
 	requireNoStartSessionTool(t, offCall, "override-Off session")
 	requireNoManagerTools(t, offCall, "override-Off session")
-	assertSpawnPermission(t, awaitSpawnThread(ctx, t, client, offSession.Ref, offSession.InstanceID), false)
+	assertSpawnPermission(t, awaitSpawnThread(ctx, t, client, offSession.Ref, offSession.InstanceID).Evener, false)
 	offCall.RespondToolCall("communicate", communicateArgs("override spawning disabled"))
 }
 
-type spawnLaunchOverrides struct {
-	Sandbox         string `json:"sandbox,omitempty"`
-	SessionSpawning *bool  `json:"sessionSpawning,omitempty"`
-}
-
-type spawnThreadStartParams struct {
-	Harness         string                `json:"harness,omitempty"`
-	CWD             string                `json:"cwd"`
-	Model           string                `json:"model"`
-	LaunchOverrides *spawnLaunchOverrides `json:"launchOverrides,omitempty"`
-}
-
-type spawnThreadEvener struct {
-	Ref             string `json:"ref"`
-	InstanceID      string `json:"instanceId"`
-	Manager         bool   `json:"manager"`
-	Kind            string `json:"kind"`
-	ParentRef       string `json:"parentRef"`
-	SessionSpawning bool   `json:"sessionSpawning"`
-}
-
-type spawnThreadSnapshot struct {
-	Evener spawnThreadEvener `json:"evener"`
-}
-
-type spawnThreadStartResponse struct {
-	Thread spawnThreadSnapshot `json:"thread"`
-}
-
-type spawnThreadReadResponse struct {
-	Thread spawnThreadSnapshot `json:"thread"`
-}
-
-type spawnLaunchSetLayerParams struct {
-	CWD    string               `json:"cwd"`
-	Layer  string               `json:"layer"`
-	Config spawnLaunchOverrides `json:"config"`
-}
-
-type spawnLaunchResolved struct {
-	Effective spawnLaunchOverrides `json:"effective"`
-}
-
-func startSpawnSession(ctx context.Context, t *testing.T, client *appwire.Client, stack hubStack, opening string, spawning *bool) spawnThreadEvener {
+func awaitSpawnedChild(ctx context.Context, t *testing.T, next func() *fakellm.Call, client *appwire.Client, known map[string]bool, parent appwire.Thread, parentOpening, childTask, label string, wantSpawning bool) (appwire.Thread, *fakellm.Call) {
 	t.Helper()
-	started, err := clientRequest[spawnThreadStartResponse](ctx, client, appwire.MethodThreadStart, spawnThreadStartParams{
+	var child appwire.Thread
+	var childCall *fakellm.Call
+	for childCall == nil || child.Evener.Ref == "" {
+		call := next()
+		switch {
+		case call.Contains(parentOpening):
+			ref := childRefFromSpawnResult(t, latestToolContent(call), known)
+			known[ref] = true
+			registerSpawnShutdown(t, client, ref)
+			child = awaitSpawnThread(ctx, t, client, ref, "")
+			assertSpawnedSessionMatchesParent(t, child, parent, wantSpawning)
+			call.RespondToolCall("communicate", communicateArgs(label+" started"))
+		case call.Contains(childTask):
+			if childCall != nil {
+				t.Fatalf("duplicate model request for %s: %v", label, call.Texts())
+			}
+			childCall = call
+		default:
+			t.Fatalf("unexpected provider request while starting %s: %v", label, call.Texts())
+		}
+	}
+	return child, childCall
+}
+
+func startSpawnSession(ctx context.Context, t *testing.T, client *appwire.Client, stack hubStack, opening string, spawning *bool) appwire.EvenerThread {
+	t.Helper()
+	started, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, appwire.ThreadStartParams{
 		Harness: "evener", CWD: stack.workDir, Model: stack.model,
-		LaunchOverrides: &spawnLaunchOverrides{Sandbox: "off", SessionSpawning: spawning},
+		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off", SessionSpawning: spawning},
 	})
 	if err != nil {
 		t.Fatalf("thread/start: %v", err)
@@ -259,30 +185,59 @@ func registerSpawnShutdown(t *testing.T, client *appwire.Client, ref string) {
 	})
 }
 
-func awaitSpawnThread(ctx context.Context, t *testing.T, client *appwire.Client, ref, instanceID string) spawnThreadEvener {
+func awaitSpawnThread(ctx context.Context, t *testing.T, client *appwire.Client, ref, instanceID string) appwire.Thread {
 	t.Helper()
-	var last spawnThreadEvener
+	var last appwire.Thread
 	testwait.UntilSeen(t, "session "+ref+" snapshot", func() (bool, string) {
-		read, err := clientRequest[spawnThreadReadResponse](ctx, client, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: ref})
+		read, err := clientRequest[appwire.ThreadReadResponse](ctx, client, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: ref})
 		if err != nil {
-			last = spawnThreadEvener{}
+			last = appwire.Thread{}
 			return false, err.Error()
 		}
-		last = read.Thread.Evener
-		done := last.Ref == ref && last.InstanceID != "" && (instanceID == "" || last.InstanceID == instanceID)
+		last = read.Thread
+		done := last.Evener.Ref == ref && last.Evener.InstanceID != "" && (instanceID == "" || last.Evener.InstanceID == instanceID)
 		return done, fmt.Sprintf("%+v", last)
 	})
 	return last
 }
 
-func assertSpawnPermission(t *testing.T, state spawnThreadEvener, want bool) {
+func assertSpawnPermission(t *testing.T, state appwire.EvenerThread, want bool) {
 	t.Helper()
 	if state.SessionSpawning != want {
 		t.Fatalf("session %s sessionSpawning = %v, want %v: %+v", state.Ref, state.SessionSpawning, want, state)
 	}
 }
 
-func assertSpawnedSessionIndependent(t *testing.T, state spawnThreadEvener, parentRef string) {
+func assertSpawnedSessionMatchesParent(t *testing.T, child, parent appwire.Thread, wantSpawning bool) {
+	t.Helper()
+	assertSpawnedSessionIndependent(t, child.Evener, parent.Evener.Ref)
+	assertSpawnPermission(t, child.Evener, wantSpawning)
+	if parent.CWD == "" || child.CWD == "" {
+		t.Fatalf("spawned session %s CWD = %q, parent CWD = %q", child.Evener.Ref, child.CWD, parent.CWD)
+	}
+	childCWD, err := filepath.EvalSymlinks(child.CWD)
+	if err != nil {
+		t.Fatalf("resolve spawned session %s CWD %q: %v", child.Evener.Ref, child.CWD, err)
+	}
+	parentCWD, err := filepath.EvalSymlinks(parent.CWD)
+	if err != nil {
+		t.Fatalf("resolve parent %s CWD %q: %v", parent.Evener.Ref, parent.CWD, err)
+	}
+	if childCWD != parentCWD {
+		t.Fatalf("spawned session %s CWD = %q, parent CWD = %q", child.Evener.Ref, childCWD, parentCWD)
+	}
+	if child.ModelProvider == "" || child.ModelProvider != parent.ModelProvider {
+		t.Fatalf("spawned session %s model = %q, parent model = %q", child.Evener.Ref, child.ModelProvider, parent.ModelProvider)
+	}
+	if child.Evener.Access == nil || parent.Evener.Access == nil {
+		t.Fatalf("spawned session %s access = %v, parent access = %v", child.Evener.Ref, child.Evener.Access, parent.Evener.Access)
+	}
+	if *child.Evener.Access != *parent.Evener.Access {
+		t.Fatalf("spawned session %s access = %+v, parent access = %+v", child.Evener.Ref, *child.Evener.Access, *parent.Evener.Access)
+	}
+}
+
+func assertSpawnedSessionIndependent(t *testing.T, state appwire.EvenerThread, parentRef string) {
 	t.Helper()
 	if state.Ref == "" || state.Ref == parentRef {
 		t.Fatalf("spawned session ref = %q, parent ref = %q", state.Ref, parentRef)
@@ -307,25 +262,12 @@ func spawnToolFunction(call *fakellm.Call, name string) map[string]any {
 	return nil
 }
 
-func spawnToolNames(call *fakellm.Call) []string {
-	tools, _ := call.Body["tools"].([]any)
-	names := make([]string, 0, len(tools))
-	for _, raw := range tools {
-		tool, _ := raw.(map[string]any)
-		fn, _ := tool["function"].(map[string]any)
-		if name, _ := fn["name"].(string); name != "" {
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
 func requireStartSessionTool(t *testing.T, call *fakellm.Call, label string) {
 	t.Helper()
-	fn := spawnToolFunction(call, "start_session")
-	if fn == nil {
-		t.Fatalf("%s did not advertise start_session; tools=%v", label, spawnToolNames(call))
+	if !managerRequestHasTool(call, "start_session") {
+		t.Fatalf("%s did not advertise start_session", label)
 	}
+	fn := spawnToolFunction(call, "start_session")
 	params, _ := fn["parameters"].(map[string]any)
 	props, _ := params["properties"].(map[string]any)
 	if len(props) != 1 || props["task"] == nil {
@@ -354,7 +296,7 @@ func requireNoManagerTools(t *testing.T, call *fakellm.Call, label string) {
 	t.Helper()
 	for _, name := range []string{"session_control", "schedule"} {
 		if managerRequestHasTool(call, name) {
-			t.Fatalf("%s advertised Manager tool %s; tools=%v", label, name, spawnToolNames(call))
+			t.Fatalf("%s advertised Manager tool %s", label, name)
 		}
 	}
 }
