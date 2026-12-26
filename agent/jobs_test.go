@@ -27,6 +27,21 @@ func init() {
 	defaultCloseGrace = testCloseGrace
 }
 
+// productionCloseGrace is the window init replaces. Package variables are
+// initialized before any init runs, so it holds production's own value.
+var productionCloseGrace = defaultCloseGrace
+
+// useProductionCloseGrace gives a session that closes over a live background
+// job production's graceful-shutdown window instead of the short test one.
+// Under load a job's finalization can outlast the short window; close then
+// abandons the job, which goes on writing to a state directory the test is
+// about to inspect or remove. Close returns as soon as the job finishes, so the
+// wider window costs nothing on a normal run.
+// TRIPWIRE: the window only runs out on a genuine finalization hang.
+func useProductionCloseGrace(s *Session) {
+	s.jobManager.closeGrace = productionCloseGrace
+}
+
 func newTestJM(t *testing.T) *jobManager {
 	t.Helper()
 	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(jobNotification) {})
