@@ -265,10 +265,11 @@ type redirectProvider struct {
 	secondStarted chan struct{}
 }
 
-// newRedirectProvider starts a redirecting server and returns its recorded
-// request channel. The default status is 302 and the default request buffer is
-// two hops; tests that expect one request or need to observe the second hop
-// starting set the corresponding option.
+// newRedirectProvider starts a redirecting server and returns the provider
+// whose requests field holds the recorded request channel. The default status
+// is 302 and the default request buffer is two hops; tests that expect one
+// request or need to observe the second hop starting set the corresponding
+// option.
 func newRedirectProvider(t *testing.T, opts redirectProviderOptions) *redirectProvider {
 	t.Helper()
 	status := opts.status
