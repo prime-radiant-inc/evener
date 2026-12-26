@@ -1,6 +1,7 @@
 package cmdutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,7 +33,7 @@ type cmdutilSeedConfig struct {
 	name          string
 	providersTOML []byte
 	wantErr       bool
-	wantDefault   string
+	wantDefault   string // non-empty asserts the exact default provider
 	wantContains  []string
 }
 
@@ -104,12 +105,21 @@ func checkCmdutilConfigHomeFileReportsLoadError(t *testing.T) {
 	// With EVENER_PROVIDERS_CONFIG unset, the providers path resolves under
 	// XDG_CONFIG_HOME; a file there makes LoadClient return that path error.
 	t.Setenv(envvars.XDGConfigHome.Name, badConfigHome)
+	t.Setenv(envvars.EVENERCredentialsConfig.Name, filepath.Join(t.TempDir(), "missing-credentials.toml"))
 	client, err := LoadClient("")
 	if err == nil {
 		t.Fatal("LoadClient() with a file as config home error = nil, want error")
 	}
 	if client != nil {
 		t.Fatal("LoadClient() client != nil with a file as config home")
+	}
+	wantPath := filepath.Join(badConfigHome, "evener", "providers.toml")
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) {
+		t.Fatalf("LoadClient() error = %T %v, want *os.PathError for %s", err, err, wantPath)
+	}
+	if pathErr.Path != wantPath {
+		t.Fatalf("LoadClient() error path = %q, want %q", pathErr.Path, wantPath)
 	}
 }
 
@@ -256,8 +266,10 @@ func checkCmdutilSeedProvidersConfig(t *testing.T, tc cmdutilSeedConfig) {
 	if err != nil {
 		t.Fatalf("LoadClient() error = %v", err)
 	}
-	if got := client.DefaultProvider(); got != tc.wantDefault {
-		t.Fatalf("DefaultProvider() = %q, want %q", got, tc.wantDefault)
+	if tc.wantDefault != "" {
+		if got := client.DefaultProvider(); got != tc.wantDefault {
+			t.Fatalf("DefaultProvider() = %q, want %q", got, tc.wantDefault)
+		}
 	}
 	got := client.ProviderNames()
 	for _, want := range tc.wantContains {
