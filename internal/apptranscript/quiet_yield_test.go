@@ -378,7 +378,7 @@ func quietRows() []quietRow {
 					const turnID = "turn_note"
 					state := json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":true,"communicate_quiet":true,"communicate_quiet_commentary":"companion-prose"` + note.noteJSON + `}`)
 					entries := []schema.Turn{
-						quietUser(format, turnID, quietTestTS, "wait", false),
+						quietUser(format, turnID, quietTestTS, "wait", true),
 						quietCompanion(format, turnID, "r1", quietAuthor(), quietTestTS.Add(time.Second),
 							quietText("companion-prose"),
 							quietCall("call_q", "communicate", quietArgs(format))),
@@ -418,7 +418,7 @@ func quietRows() []quietRow {
 					longMultiline := "Waiting on subagent\n" + strings.Repeat("x", 260)
 					longSingleLine := "Waiting on subagent " + strings.Repeat("y", 260)
 					entries := []schema.Turn{
-						quietUser(format, turnID, quietTestTS, "go", false),
+						quietUser(format, turnID, quietTestTS, "go", true),
 						quietYieldAssistant(format, turnID, "r_single", quietAuthor(), quietTestTS.Add(time.Second),
 							quietThink("quiet-thought"), quietText("Waiting on build")),
 						quietYieldAssistant(format, turnID, "r_multi", quietAuthor(), quietTestTS.Add(2*time.Second),
@@ -465,7 +465,7 @@ func quietRows() []quietRow {
 				entries: func(t *testing.T) []schema.Turn {
 					const turnID = "turn_q"
 					entries := []schema.Turn{
-						quietUser(format, turnID, quietTestTS, "wait", false),
+						quietUser(format, turnID, quietTestTS, "wait", true),
 						quietAssistant(format, turnID, "r1", quietAuthor(), quietTestTS.Add(time.Second),
 							quietCall("call_q", "communicate", json.RawMessage(`{}`))),
 						quietResults(format, turnID, "r1", nil, quietTestTS.Add(2*time.Second),
@@ -618,7 +618,7 @@ func quietRows() []quietRow {
 			entries: func(t *testing.T) []schema.Turn {
 				const turnID = "turn_interrupted_quiet"
 				return []schema.Turn{
-					quietUser(schema.TurnFormatIdentity, turnID, quietTestTS, "start", false),
+					quietUser(schema.TurnFormatIdentity, turnID, quietTestTS, "start", true),
 					quietCompanion(schema.TurnFormatIdentity, turnID, "r1", quietAuthor(), quietTestTS.Add(time.Second),
 						quietText("Companion before crash"),
 						quietCall("call_q_crash", "communicate", quietYieldArgs)),
