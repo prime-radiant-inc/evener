@@ -1284,3 +1284,544 @@ func TestDoctor_PassesOverAnEntryWithNoInstalls(t *testing.T) {
 		t.Fatalf("findings with an empty entry = %+v, want %+v", got, want)
 	}
 }
+
+// saveDoctorRegistry writes plugins as m's installed_plugins.json.
+func saveDoctorRegistry(t *testing.T, m *Manager, plugins map[string][]InstallEntry) {
+	t.Helper()
+	if err := SaveRegistry(m.registryPath(), Registry{Plugins: plugins}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// doctorPluginStore builds a store holding one enabled or disabled widget
+// install whose source is derived from its install directory.
+func doctorPluginStore(t *testing.T, version string, enabled bool, src func(dir string) Source, extras map[string]string) *Manager {
+	t.Helper()
+	m := NewManager(t.TempDir())
+	dir := filepath.Join(t.TempDir(), "widget")
+	writePlugin(t, dir, "widget", extras)
+	saveDoctorRegistry(t, m, map[string][]InstallEntry{
+		"widget@acme": {{InstallPath: dir, Version: version, Enabled: enabled, Source: src(dir)}},
+	})
+	return m
+}
+
+// doctorCheckCase is one doctor check against one store state. setup returns
+// an optional verify closure for assertions that need fixture state taken
+// before Doctor runs. wantCheck selects a finding by its Check; wantMessage
+// selects one by a message substring when no check is named.
+type doctorCheckCase struct {
+	name                    string
+	setup                   func(t *testing.T) (m *Manager, verify func(t *testing.T, findings []DoctorFinding))
+	run                     func(m *Manager) ([]DoctorFinding, error)
+	wantCheck, wantMessage  string
+	wantLevel, wantCategory string
+	wantRemediation         bool
+	wantNoRemediation       bool
+	wantMessageParts        []string
+	wantRemediationParts    []string
+	forbidRemediationParts  []string
+	absent                  []string
+}
+
+// TestDoctorChecks covers Doctor's per-check findings, each in its own row.
+func TestDoctorChecks(t *testing.T) {
+	dirSource := func(dir string) Source { return Source{Kind: SourceDirectory, Path: dir} }
+	cases := []doctorCheckCase{
+		{
+			name: "orphan-entry-missing-install-path",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				saveDoctorRegistry(t, m, map[string][]InstallEntry{
+					"widget@acme": {{InstallPath: filepath.Join(m.Root, "nowhere"), Version: "1.0.0", Enabled: true, Source: Source{Kind: SourceDirectory, Path: "/nowhere"}}},
+				})
+				return m, nil
+			},
+			wantCheck: checkInstallPathInaccessible, wantLevel: LevelFail, wantRemediation: true, wantMessageParts: []string{"widget@acme"},
+		},
+		{
+			name: "orphan-entry-not-a-directory",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				filePath := filepath.Join(m.Root, "not-a-dir")
+				if err := os.MkdirAll(m.Root, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filePath, []byte("x"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				saveDoctorRegistry(t, m, map[string][]InstallEntry{
+					"widget@acme": {{InstallPath: filePath, Version: "1.0.0", Enabled: true, Source: Source{Kind: SourceDirectory, Path: filePath}}},
+				})
+				return m, nil
+			},
+			wantCheck: checkInstallPathNotDir, wantLevel: LevelFail,
+		},
+		{
+			name: "retained-cache-revision",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				writePlugin(t, m.pluginCacheDir("acme", "widget", "deadbeef"), "widget", nil)
+				saveDoctorRegistry(t, m, map[string][]InstallEntry{})
+				return m, nil
+			},
+			wantCheck: checkRetainedCacheRevision, wantLevel: LevelOK, wantCategory: catRegistry, wantNoRemediation: true,
+		},
+		{
+			name: "referenced-cache-dir-not-retained",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				dir := m.pluginCacheDir("acme", "widget", "deadbeef")
+				writePlugin(t, dir, "widget", nil)
+				saveDoctorRegistry(t, m, map[string][]InstallEntry{
+					"widget@acme": {{InstallPath: dir, Version: "1.0.0", Enabled: true, Source: Source{Kind: SourceDirectory, Path: dir}}},
+				})
+				return m, nil
+			},
+			absent: []string{checkRetainedCacheRevision},
+		},
+		{
+			name: "version-mismatch-warns",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				return doctorPluginStore(t, "0.9.0", true, dirSource, nil), nil
+			},
+			wantCheck: checkVersionMismatch, wantLevel: LevelWarn, wantMessageParts: []string{"0.9.0", "1.0.0"},
+		},
+		{
+			name: "version-match-no-warning",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				return doctorPluginStore(t, "1.0.0", true, dirSource, nil), nil
+			},
+			absent: []string{checkVersionMismatch},
+		},
+		{
+			name: "version-mismatch-directory-source-remediation",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				return doctorPluginStore(t, "0.9.0", true, dirSource, nil), nil
+			},
+			wantCheck:              checkVersionMismatch,
+			forbidRemediationParts: []string{"evener plugin upgrade"},
+			wantRemediationParts:   []string{"evener plugin remove widget@acme", "evener plugin install widget@acme"},
+		},
+		{
+			name: "version-mismatch-git-source-remediation",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				return doctorPluginStore(t, "0.9.0", true, func(string) Source {
+					return Source{Kind: SourceURL, URL: "https://example.com/widget.git"}
+				}, nil), nil
+			},
+			wantCheck:            checkVersionMismatch,
+			wantRemediationParts: []string{"evener plugin upgrade widget@acme"},
+		},
+		{
+			name: "broken-component-fails-validation",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				return doctorPluginStore(t, "1.0.0", true, dirSource, map[string]string{"agents/broken.md": "no frontmatter here"}), nil
+			},
+			wantCheck: checkComponentInvalid, wantLevel: LevelFail, wantCategory: "component",
+		},
+		{
+			name: "disabled-broken-plugin-skips-component-check",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				return doctorPluginStore(t, "1.0.0", false, dirSource, map[string]string{"agents/broken.md": "no frontmatter here"}), nil
+			},
+			absent: []string{checkComponentInvalid, checkComponentLoads},
+		},
+		{
+			name: "auto-upgrade-on-directory-source-warns",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				dir := filepath.Join(t.TempDir(), "widget")
+				writePlugin(t, dir, "widget", nil)
+				saveDoctorRegistry(t, m, map[string][]InstallEntry{
+					"widget@acme": {{InstallPath: dir, Version: "1.0.0", Enabled: true, AutoUpgrade: true, Source: Source{Kind: SourceDirectory, Path: dir}}},
+				})
+				return m, nil
+			},
+			wantCheck: checkAutoUpgradeInPlace, wantLevel: LevelWarn, wantCategory: "autoupgrade",
+		},
+		{
+			name: "auto-upgrade-on-rel-source-no-warning",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				dir := filepath.Join(t.TempDir(), "widget")
+				writePlugin(t, dir, "widget", nil)
+				saveDoctorRegistry(t, m, map[string][]InstallEntry{
+					"widget@acme": {{InstallPath: dir, Version: "1.0.0", Enabled: true, AutoUpgrade: true, Source: Source{Kind: SourceDirectory, Path: "./plugins/widget", Rel: true}}},
+				})
+				return m, nil
+			},
+			absent: []string{checkAutoUpgradeInPlace},
+		},
+		{
+			name: "auto-upgrade-on-git-source-no-warning",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				dir := filepath.Join(t.TempDir(), "widget")
+				writePlugin(t, dir, "widget", nil)
+				saveDoctorRegistry(t, m, map[string][]InstallEntry{
+					"widget@acme": {{InstallPath: dir, Version: "1.0.0", Enabled: true, AutoUpgrade: true, Source: Source{Kind: SourceURL, URL: "https://example.com/widget.git"}}},
+				})
+				return m, nil
+			},
+			absent: []string{checkAutoUpgradeInPlace},
+		},
+		{
+			name: "marketplace-missing-clone",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				loc := filepath.Join(m.Root, "marketplaces", "acme")
+				if err := m.saveMarketplaces(Marketplaces{"acme": {Source: Source{Kind: SourceURL, URL: "https://example.com/acme.git"}, InstallLocation: loc, LastUpdated: time.Now()}}); err != nil {
+					t.Fatal(err)
+				}
+				return m, nil
+			},
+			wantMessage: "acme", wantLevel: LevelFail, wantCategory: "marketplace",
+		},
+		{
+			name: "marketplace-bad-json",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				dir := t.TempDir() // exists, but has no .claude-plugin/marketplace.json
+				if err := m.saveMarketplaces(Marketplaces{"local": {Source: Source{Kind: SourceDirectory, Path: dir}, InstallLocation: dir, LastUpdated: time.Now()}}); err != nil {
+					t.Fatal(err)
+				}
+				return m, nil
+			},
+			wantCheck: checkMarketplaceCatalogInvalid, wantLevel: LevelFail,
+		},
+		{
+			name: "marketplace-seeded-pointer-ok",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				if err := m.saveMarketplaces(Marketplaces{"acme": {Source: Source{Kind: SourceGitHub, Repo: "acme/plugins"}}}); err != nil {
+					t.Fatal(err)
+				}
+				return m, nil
+			},
+			wantCheck: checkMarketplaceUnfetched, wantMessage: "acme", wantLevel: LevelOK,
+		},
+		{
+			name: "marketplace-not-a-git-repo",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				skipWithoutGit(t)
+				m := NewManager(t.TempDir())
+				dir := t.TempDir() // a real directory, but never `git init`-ed
+				if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "marketplace.json"),
+					[]byte(`{"name":"acme","owner":{"name":"o"},"plugins":[]}`), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := m.saveMarketplaces(Marketplaces{"acme": {Source: Source{Kind: SourceURL, URL: "https://example.com/acme.git"}, InstallLocation: dir, LastUpdated: time.Now()}}); err != nil {
+					t.Fatal(err)
+				}
+				return m, nil
+			},
+			wantCheck: checkMarketplaceNotGitRepo, wantLevel: LevelFail,
+		},
+		{
+			name: "marketplace-stale-warns",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				skipWithoutGit(t)
+				src := makeMarketplaceRepo(t, "acme")
+				m := NewManager(t.TempDir())
+				mustAddMarketplace(context.Background(), t, m, "", Source{Kind: SourceURL, URL: src})
+				mk, err := m.loadMarketplaces()
+				if err != nil {
+					t.Fatal(err)
+				}
+				ref := mk["acme"]
+				ref.LastUpdated = time.Now().Add(-60 * 24 * time.Hour)
+				mk["acme"] = ref
+				if err := m.saveMarketplaces(mk); err != nil {
+					t.Fatal(err)
+				}
+				return m, nil
+			},
+			wantMessage: "acme", wantCheck: checkMarketplaceStale, wantLevel: LevelWarn,
+		},
+		{
+			name: "marketplace-healthy-directory-source",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				dir := makeMarketplaceRepoDirNoGit(t, "acme")
+				if err := m.saveMarketplaces(Marketplaces{"acme": {Source: Source{Kind: SourceDirectory, Path: dir}, InstallLocation: dir, LastUpdated: time.Now().Add(-999 * 24 * time.Hour)}}); err != nil {
+					t.Fatal(err)
+				}
+				return m, nil
+			},
+			wantMessage: "acme", wantLevel: LevelOK,
+		},
+		{
+			name: "marketplace-under-refused-name-is-pending-rename",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				m.Stderr = io.Discard
+				plantLegacyMarketplace(t, m, "foo@bar", "widget")
+				before := readStoreFile(t, m.marketplacesFile())
+				return m, func(t *testing.T, findings []DoctorFinding) {
+					var about []DoctorFinding
+					for _, f := range findings {
+						if f.Category == catMarketplace && strings.HasPrefix(f.Message, "foo@bar:") {
+							about = append(about, f)
+						}
+					}
+					if len(about) != 1 {
+						t.Fatalf("marketplace findings about foo@bar = %+v, want exactly the pending rename", about)
+					}
+					f := about[0]
+					if f.Level != LevelWarn {
+						t.Errorf("level = %s, want %s; finding=%+v", f.Level, LevelWarn, f)
+					}
+					if f.Check != checkMarketplacePendingRename {
+						t.Errorf("finding = %+v, want the pending rename", f)
+					}
+					if !strings.Contains(f.Remediation, "evener plugin marketplace list") {
+						t.Errorf("remediation = %q, want it to point at a listing, which renames", f.Remediation)
+					}
+					if got := readStoreFile(t, m.marketplacesFile()); got != before {
+						t.Fatalf("Doctor changed %s:\n%s", marketplacesFileName, got)
+					}
+				}
+			},
+		},
+		{
+			name: "marketplace-pending-rename-long-name",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				m.Stderr = io.Discard
+				name := strings.Repeat("a", 300)
+				for _, dir := range []string{m.marketplacesDir(), m.cacheDir()} {
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := m.saveMarketplaces(Marketplaces{name: {
+					Source:      Source{Kind: SourceURL, URL: "https://example.invalid/x.git"},
+					LastUpdated: time.Date(2031, 4, 1, 0, 0, 0, 0, time.UTC),
+				}}); err != nil {
+					t.Fatal(err)
+				}
+				return m, nil
+			},
+			wantCheck: checkMarketplacePendingRename,
+		},
+		{
+			name: "environment-writable",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				return m, func(t *testing.T, findings []DoctorFinding) {
+					wantGitLevel, wantGitCheck := LevelWarn, checkGitMissing
+					if gitAvailable() {
+						wantGitLevel, wantGitCheck = LevelOK, checkGitAvailable
+					}
+					g := findCheck(t, findings, wantGitCheck)
+					if g.Level != wantGitLevel {
+						t.Errorf("git environment finding level = %s, want %s", g.Level, wantGitLevel)
+					}
+				}
+			},
+			wantCheck: checkStoreRootWritable, wantLevel: LevelOK,
+		},
+		{
+			name: "store-root-not-yet-created",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				root := filepath.Join(t.TempDir(), "nope", "plugins")
+				return NewManager(root), func(t *testing.T, findings []DoctorFinding) {
+					if _, statErr := os.Stat(root); !errors.Is(statErr, fs.ErrNotExist) {
+						t.Fatalf("Doctor must not create the store root %s (stat err = %v)", root, statErr)
+					}
+					for _, f := range findings {
+						if f.Category == catEnvironment && f.Level == LevelFail {
+							t.Errorf("a not-yet-created store root must not FAIL: %+v", f)
+						}
+					}
+				}
+			},
+		},
+		{
+			name: "cache-unreadable",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				if err := os.MkdirAll(m.Root, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(m.cacheDir(), []byte("not a directory"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cache := snapshotMigrationTree(t, m.cacheDir())
+				return m, func(t *testing.T, _ []DoctorFinding) { assertMigrationTree(t, cache) }
+			},
+			wantCheck: checkCacheUnreadable, wantLevel: LevelFail, wantCategory: catRegistry,
+		},
+		{
+			name: "orphan-scan-registry-unreadable",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				m := NewManager(t.TempDir())
+				writePlugin(t, m.pluginCacheDir("acme", "widget", "deadbeef"), "widget", nil)
+				if err := os.WriteFile(m.registryPath(), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return m, func(t *testing.T, findings []DoctorFinding) {
+					if len(findings) != 1 {
+						t.Fatalf("findings = %+v, want the one registry FAIL", findings)
+					}
+				}
+			},
+			run:       func(m *Manager) ([]DoctorFinding, error) { return m.doctorOrphanCacheDirs(), nil },
+			wantCheck: checkOrphanScanRegistryUnreadable, wantLevel: LevelFail,
+		},
+		{
+			name: "orphan-scan-skips-unreadable-directories",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				requireUnreadablePathEnforced(t)
+				m := NewManager(t.TempDir())
+				orphan := m.pluginCacheDir("acme", "widget", "deadbeef")
+				writePlugin(t, orphan, "widget", nil)
+				saveDoctorRegistry(t, m, map[string][]InstallEntry{})
+				for _, sealed := range []string{
+					filepath.Join(m.cacheDir(), "sealed-marketplace"),
+					filepath.Join(m.cacheDir(), "acme", "sealed-plugin"),
+				} {
+					if err := os.MkdirAll(sealed, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(sealed, 0o000); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(sealed, 0o700) })
+				}
+				return m, func(t *testing.T, findings []DoctorFinding) {
+					if len(findings) != 1 || findings[0].Check != checkRetainedCacheRevision || findings[0].Path != orphan {
+						t.Fatalf("findings = %+v, want only the readable retained revision at %s", findings, orphan)
+					}
+				}
+			},
+			run:       func(m *Manager) ([]DoctorFinding, error) { return m.doctorOrphanCacheDirs(), nil },
+			wantCheck: checkRetainedCacheRevision,
+		},
+		{
+			name: "clean-store-has-no-fail-or-warn",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				return doctorPluginStore(t, "1.0.0", true, dirSource, nil), func(t *testing.T, findings []DoctorFinding) {
+					for _, f := range findings {
+						if f.Category == catEnvironment && f.Level == LevelWarn {
+							continue // git-availability is a machine property, not a store defect
+						}
+						if f.Level == LevelWarn || f.Level == LevelFail {
+							t.Errorf("clean store produced a non-OK finding: %+v", f)
+						}
+					}
+				}
+			},
+		},
+		{
+			name: "rel-source-in-directory-marketplace-used-in-place",
+			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
+				dir := makeDirectoryMarketplace(t, "local", "widget")
+				m := NewManager(t.TempDir())
+				mustAddMarketplace(context.Background(), t, m, "", Source{Kind: SourceDirectory, Path: dir})
+				if _, err := m.Install(context.Background(), "widget", "local"); err != nil {
+					t.Fatalf("Install: %v", err)
+				}
+				if err := m.SetAutoUpgrade(context.Background(), "widget", "local", true); err != nil {
+					t.Fatalf("SetAutoUpgrade: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "plugins", "widget", ".claude-plugin", "plugin.json"), []byte(`{"name":"widget","version":"2.0.0"}`), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return m, func(t *testing.T, findings []DoctorFinding) {
+					if !hasCheck(findings, checkAutoUpgradeInPlace) {
+						t.Errorf("no auto-upgrade warning for an in-place plugin; findings=%+v", findings)
+					}
+				}
+			},
+			wantCheck:              checkVersionMismatch,
+			forbidRemediationParts: []string{"evener plugin upgrade"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, verify := tc.setup(t)
+			run := tc.run
+			if run == nil {
+				run = func(m *Manager) ([]DoctorFinding, error) { return m.Doctor() }
+			}
+			findings, err := run(m)
+			if err != nil {
+				t.Fatalf("Doctor: %v", err)
+			}
+			if tc.wantCheck != "" || tc.wantMessage != "" {
+				var f DoctorFinding
+				if tc.wantCheck != "" {
+					f = findCheck(t, findings, tc.wantCheck)
+				} else {
+					f = findFinding(t, findings, tc.wantMessage)
+				}
+				if tc.wantLevel != "" && f.Level != tc.wantLevel {
+					t.Errorf("level = %s, want %s; finding=%+v", f.Level, tc.wantLevel, f)
+				}
+				if tc.wantCategory != "" && f.Category != tc.wantCategory {
+					t.Errorf("category = %s, want %s; finding=%+v", f.Category, tc.wantCategory, f)
+				}
+				if tc.wantRemediation && f.Remediation == "" {
+					t.Error("finding has no remediation")
+				}
+				if tc.wantNoRemediation && f.Remediation != "" {
+					t.Errorf("finding = %+v, want no remediation", f)
+				}
+				for _, part := range tc.wantMessageParts {
+					if !strings.Contains(f.Message, part) {
+						t.Errorf("message = %q, want it to name %q", f.Message, part)
+					}
+				}
+				for _, part := range tc.wantRemediationParts {
+					if !strings.Contains(f.Remediation, part) {
+						t.Errorf("remediation = %q, want it to name %q", f.Remediation, part)
+					}
+				}
+				for _, part := range tc.forbidRemediationParts {
+					if strings.Contains(f.Remediation, part) {
+						t.Errorf("remediation = %q, want it not to name %q", f.Remediation, part)
+					}
+				}
+			}
+			for _, check := range tc.absent {
+				if hasCheck(findings, check) {
+					t.Errorf("findings = %+v, want no %s finding", findings, check)
+				}
+			}
+			if verify != nil {
+				verify(t, findings)
+			}
+		})
+	}
+}
+
+// TestDoctorCorruptStoreFileReturnsError covers both store bookkeeping files
+// failing to parse.
+func TestDoctorCorruptStoreFileReturnsError(t *testing.T) {
+	for _, tc := range []struct{ name, file string }{
+		{"registry", registryFileName},
+		{"marketplaces", marketplacesFileName},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewManager(t.TempDir())
+			if err := os.MkdirAll(m.Root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path, err := m.storePath(tc.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("{not json"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Doctor(); err == nil {
+				t.Fatalf("Doctor should surface a corrupt %s as an error", tc.file)
+			}
+		})
+	}
+}
