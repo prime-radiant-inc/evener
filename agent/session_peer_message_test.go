@@ -617,4 +617,71 @@ func TestPeerMessageLineageSurvivesAutonomousTurnsUntilHumanInput(t *testing.T) 
 			t.Fatalf("human turn carried %d session messages, want 0", got)
 		}
 	})
+
+	t.Run("fresh peer exchange after human renewal on sender seeds receiver lineage", func(t *testing.T) {
+		t.Parallel()
+		fresh := provenance.WithSessionMessage(nil, "local:peer", "fresh-1")
+
+		// Native steering-carrier path: receiver holds 9 unrenewed IDs from an
+		// earlier exchange, then accepts message #1 of a human-renewed exchange.
+		s := peerMessagingSession(t, nil)
+		hub := &peersHubClient{}
+		s.SetHubClient(hub)
+		s.replaceActiveProvenance(incoming)
+
+		msg := peerMessageForTest("fresh-1", "renewed by my user")
+		msg.Provenance = fresh
+		acceptPeerMessageForTest(t, s, msg)
+		turnID, ok := s.claimSteeringCarrierTurn()
+		if !ok {
+			t.Fatal("claimSteeringCarrierTurn refused accepted peer message")
+		}
+		ctx := tripwireCtx(t)
+		if err := s.acceptSteeringCarrierInput(ctx, queuedClientMutationIdentity{
+			ClientMutationID: "fresh-1",
+			StableTurnID:     turnID,
+			SteeringCarrier:  true,
+		}); err != nil {
+			t.Fatalf("acceptSteeringCarrierInput: %v", err)
+		}
+		if call := callDelegateSend(s, `{"to":"local:peer","content":"reply on renewed exchange"}`); call.IsError {
+			t.Fatalf("delegate_send on renewed exchange: %s", call.Output)
+		}
+		if got := provenance.SessionMessages(hub.messages[len(hub.messages)-1].Provenance); got != 1 {
+			t.Fatalf("renewed native peer turn carried %d session messages, want 1", got)
+		}
+		s.finishProcessingAtBoundary(ctx, SessionIdle)
+
+		// Subsequent autonomous continuation must retain the renewed count (1).
+		s.acceptContinuationInput(ctx, "continue toward goal", "turn_cont_renewed")
+		if got := provenance.SessionMessages(s.activeCausalProvenance()); got != 1 {
+			t.Fatalf("goal continuation after renewed exchange carried %d session messages, want 1", got)
+		}
+
+		// Tools-only daemon path: same seeding rule for SteeringKindSessionMessage.
+		ext := peerMessagingSession(t, func(c *SessionConfig) { c.ToolsOnly = true })
+		ext.replaceActiveProvenance(incoming)
+		ext.BeginExternalTurn(HeadlessInputClaim{
+			Kind: HeadlessInputSteering,
+			Steering: []HeadlessSteeringInput{{
+				ClientMutationID: "fresh-1",
+				Source:           events.SteeringSourcePeer,
+				SteeringKind:     events.SteeringKindSessionMessage,
+				Provenance:       fresh,
+			}},
+		})
+		if got := provenance.SessionMessages(ext.activeCausalProvenance()); got != 1 {
+			t.Fatalf("renewed tools-only peer turn carried %d session messages, want 1", got)
+		}
+		ext.BeginExternalTurn(HeadlessInputClaim{
+			Kind: HeadlessInputSteering,
+			Steering: []HeadlessSteeringInput{{
+				Text:         "background job finished",
+				SteeringKind: events.SteeringKindNotification,
+			}},
+		})
+		if got := provenance.SessionMessages(ext.activeCausalProvenance()); got != 1 {
+			t.Fatalf("daemon notification after renewed exchange carried %d session messages, want 1", got)
+		}
+	})
 }

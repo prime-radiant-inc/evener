@@ -100,7 +100,8 @@ func (s *Session) unionActiveProvenance(p *provenance.Causal) {
 }
 
 func (s *Session) foldDrainedSteeringProvenance(msgs []steeringMessage) {
-	if slices.ContainsFunc(msgs, s.isHumanSteeringMessage) {
+	if slices.ContainsFunc(msgs, s.isHumanSteeringMessage) ||
+		slices.ContainsFunc(msgs, func(msg steeringMessage) bool { return msg.Kind == events.SteeringKindSessionMessage }) {
 		s.resetUnrenewedSessionMessages()
 	}
 	for _, msg := range msgs {

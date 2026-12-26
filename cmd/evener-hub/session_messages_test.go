@@ -322,16 +322,18 @@ func TestSessionMessageLoopAcrossAutonomousTurnsStopsAtTheLineageLimit(t *testin
 		for steps := 0; steps < 4*maxLineageSessionMessages && len(peerWoken) > 0 && delivered <= maxLineageSessionMessages; steps++ {
 			next := peerWoken[0]
 			peerWoken = peerWoken[1:]
+			// Capture before ProcessPendingUserInput so a fast child completion
+			// handled before it returns does not leave this loop waiting forever.
+			beforeForward := rightAdapter.forwardTurns.Load()
 			if _, _, err := next.ProcessPendingUserInput(ctx, nil); err != nil {
 				t.Fatal(err)
 			}
 			if next == right.session && delivered <= maxLineageSessionMessages {
-				beforeForward := rightAdapter.forwardTurns.Load()
 				for rightAdapter.forwardTurns.Load() == beforeForward {
 					select {
 					case <-notifyCh:
 					case <-ctx.Done():
-						t.Fatal("timed out waiting for subagent attention completion wake")
+						t.Fatalf("timed out waiting for subagent attention completion wake (delivered=%d before=%d got=%d)", delivered, beforeForward, rightAdapter.forwardTurns.Load())
 					}
 					if _, err := right.session.ProcessInputKind(ctx, "", nil, agent.EntryNotification); err != nil {
 						t.Fatal(err)
