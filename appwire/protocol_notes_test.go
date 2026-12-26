@@ -77,6 +77,24 @@ func TestNotesWireCatalog(t *testing.T) {
 	}
 }
 
+// TestNotesAgentToolVerbsAreNotRPCMethods pins that the agent-tool verbs
+// (notes/agent/set, urls/add) stay out of the method catalog: they are
+// agent-invoked tools with no hub-to-daemon RPC route (cross-channel
+// invocation fails as unknown method by construction), the same way
+// update_goal has no catalog entry. They carry no mutation envelope, so the
+// mutation validator ignores them as well.
+func TestNotesAgentToolVerbsAreNotRPCMethods(t *testing.T) {
+	for _, method := range []string{MethodNotesAgentSet, MethodUrlsAdd} {
+		t.Run(method, func(t *testing.T) {
+			for _, m := range Methods {
+				if m.Name == method {
+					t.Fatalf("agent-tool verb is in the RPC method catalog")
+				}
+			}
+		})
+	}
+}
+
 // TestNotesMutationParamsRequireIdentityAndFence pins the retry-safe envelope
 // on the two hub RPCs: a valid shape passes, and anything missing
 // clientMutationId or expectedInstanceId is rejected. Agent-tool verbs carry

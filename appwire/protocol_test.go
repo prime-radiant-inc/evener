@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -66,6 +68,22 @@ func TestPluginPreviewIsHubOnly(t *testing.T) {
 	}
 }
 
+// notificationPayloads pins the payload type of each notification a feature
+// test used to pin on its own.
+var notificationPayloads = map[string]any{
+	NotifyEvenerDelegateUpdated:                  EvenerDelegateParams{},
+	NotifyEvenerJobsTreeUpdated:                  JobsTreeUpdatedParams{},
+	NotifyEvenerNavigationInvalidated:            NavigationInvalidatedPayload{},
+	NotifyEvenerSettingsTranscriptDisplayChanged: TranscriptDisplayChangedParams{},
+	NotifyEvenerSettingsKeybindingsChanged:       KeybindingsOverrides{},
+	NotifyEvenerSettingsAgentsDocChanged:         AgentsDocResponse{},
+	NotifyEvenerNotesUpdated:                     NotesUpdatedParams{},
+	NotifyEvenerUrlsUpdated:                      UrlsUpdatedParams{},
+	NotifyMCPServerOAuthLoginCompleted:           NotifyMCPServerOAuthLoginCompletedParams{},
+	NotifyEvenerJobStarted:                       EvenerJobParams{},
+	NotifyEvenerJobFinished:                      EvenerJobParams{},
+}
+
 func TestNotificationCatalogWellFormed(t *testing.T) {
 	seen := map[string]bool{}
 	for i, n := range Notifications {
@@ -80,22 +98,20 @@ func TestNotificationCatalogWellFormed(t *testing.T) {
 			t.Errorf("notification %q has empty Summary", n.Name)
 		}
 	}
-	for name, want := range map[string]any{
-		NotifyEvenerDelegateUpdated:       EvenerDelegateParams{},
-		NotifyEvenerJobsTreeUpdated:       JobsTreeUpdatedParams{},
-		NotifyEvenerNavigationInvalidated: NavigationInvalidatedPayload{},
-	} {
-		for _, n := range Notifications {
-			if n.Name != name {
-				continue
+	for _, name := range slices.Sorted(maps.Keys(notificationPayloads)) {
+		want := reflect.TypeOf(notificationPayloads[name])
+		t.Run(name, func(t *testing.T) {
+			for _, n := range Notifications {
+				if n.Name != name {
+					continue
+				}
+				if got := reflect.TypeOf(n.Payload); got != want {
+					t.Errorf("payload type = %s, want %s", got, want)
+				}
+				return
 			}
-			if reflect.TypeOf(n.Payload) != reflect.TypeOf(want) {
-				t.Fatalf("notification %q payload type = %T, want %T", name, n.Payload, want)
-			}
-			goto found
-		}
-		t.Fatalf("notification %q missing from catalog", name)
-	found:
+			t.Fatalf("notification %q missing from catalog", name)
+		})
 	}
 }
 
