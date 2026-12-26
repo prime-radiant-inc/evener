@@ -110,8 +110,8 @@ The policy itself depends only on what the user chose:
   place lies inside a writable root. A read root inside a writable root by its
   own path stays writable. Before each command Evener walks each protected name
   down from its writable root without following links, and refuses the command
-  if a link sits anywhere on that walk. The worktree root's own `.git` may be a
-  link to a directory: see the next item.
+  if a link sits anywhere on that walk. Links git reads the repository through
+  are the exception: see the next two items.
 - When the worktree root's `.git` is a link to a directory, the policy records
   the link's target as written and the canonical git dir. The config and hooks
   in that git dir are protected by canonical path, as for a real `.git`, and so
@@ -121,8 +121,17 @@ The policy itself depends only on what the user chose:
   recorded git dir with no link on that canonical path. Otherwise the command is
   refused, with the link and its recorded target in the refusal, and commands
   run again once the identical link is back. No grant or mount goes through the
-  link. Any other protected name that is a link, such as `.git/hooks`, refuses
-  the command, and so does a config include spelled through the `.git` link.
+  link.
+- A linked `.git` pointer file, git config or included file is recorded the same
+  way, with every link on the way to it. On macOS sessions start with them:
+  commands and file tools cannot change a link, the file it leads to or the
+  directories above either, also where that file lies in an extra writable root,
+  and each command and derived policy needs the recorded link, as for `.git`. A
+  command checks the ones in its own git dir, not those in other linked worktrees'
+  entries, which the profile denies by one rule. Bubblewrap cannot mount on a link,
+  so a command could replace it: on Linux a writable session is refused, and the
+  refusal names the link, where it leads and what to do. Any other protected name
+  that is a link, such as `.git/hooks`, refuses the command on both systems.
 - On Linux, each directory strictly between the outermost writable root that
   holds a protected name and that name is a mountpoint covered by that root's
   own bind, and so is a writable root inside another. The read-only binds and
@@ -696,7 +705,8 @@ linked worktree's pointer file, and so does the linked worktree's git directory
 under `<main>/.git/worktrees/<id>/`: a sandboxed command or file tool cannot
 rename or remove them, nor their parent directories. When `.git` is a symlink,
 both backends hold the git directory it resolves to and Seatbelt also holds the
-link itself; bubblewrap cannot mount on one. What is inside stays writable as
+link itself; bubblewrap cannot mount on one, so a linked pointer file refuses there.
+What is inside stays writable as
 described above, and other project directories and nested repositories move and
 delete normally. So do other linked worktrees on macOS; under bubblewrap git
 cannot move or remove them, and `manage_worktree` removes one from outside the

@@ -85,9 +85,10 @@ type GitLayout struct {
 	// to the worktree root; for a .git directory, that directory.
 	pointer string
 
-	// links records a worktree root's .git that is a link to a directory. Each
-	// spawn and derived policy holds the entry to this record (gitLink.intact).
-	// No grant or mount goes through a link.
+	// links records the links git reads this repository through: a worktree
+	// root's .git, and each one inside a writable root on the way to a pointer,
+	// config or included file. Each spawn and derived policy holds a link to
+	// this record (gitLink.intact). No grant or mount goes through a link.
 	links []gitLink
 
 	// narrowedFrom is the repository's worktree root when WorktreeRoot is only a
@@ -133,15 +134,38 @@ func (l GitLayout) pointerLinked() bool {
 	return l.Kind != MainCheckout && l.pointer != l.GitDir
 }
 
-// gitLink is a .git that is a link to a directory: its place, its target as
-// written, and the canonical git dir it leads to.
-type gitLink struct{ entry, target, gitDir string }
+// gitLink is a link git reads the repository through: its place, its target as
+// written, and the canonical place it leads to. gitDir marks a .git that is a
+// link to a git directory.
+type gitLink struct {
+	entry, target, place string
+	gitDir               bool
+}
 
 // intact reports whether the link still has the recorded target and leads to
-// the git dir at its recorded place.
+// its recorded place, a git directory still being there.
 func (g gitLink) intact() bool {
 	target, err := os.Readlink(g.entry)
-	return err == nil && target == g.target && identifier.ResolveClean(g.entry) == g.gitDir && isRealDir(g.gitDir)
+	return err == nil && target == g.target && physicalLanding(g.entry) == g.place && (!g.gitDir || isRealDir(g.place))
+}
+
+// changedGitLinkRefusal is the refusal of a sandbox where a link git reads the
+// repository through is no longer the one the policy was built from.
+func changedGitLinkRefusal(rp ResolvedPolicy, link gitLink) error {
+	return rp.refuse(RefusalDefinitive,
+		fmt.Sprintf("%s is no longer the symbolic link to %s (at %s) that this session's sandbox was built from; commands run again once that link is restored",
+			link.entry, link.target, link.place))
+}
+
+// protectReadThrough protects paths, which git reads the repository through, and
+// records those that are links.
+func (l *GitLayout) protectReadThrough(paths []string) {
+	for _, p := range paths {
+		l.ProtectedPaths = appendUnique(l.ProtectedPaths, p)
+		if target, err := os.Readlink(p); err == nil && l.linkAt(p) == (gitLink{}) {
+			l.links = append(l.links, gitLink{entry: p, target: target, place: physicalLanding(p)})
+		}
+	}
 }
 
 // linkAt returns the recorded link at path, or the zero gitLink.
@@ -261,7 +285,7 @@ func classifyWorkspaceLayout(cwd string, ceilings []string) (GitLayout, error) {
 		// swaps in an attacker-controlled git dir. Protect the symlink from writes.
 		// (A real .git DIRECTORY must stay writable — its metadata lives inside.)
 		if linked {
-			layout.links = []gitLink{{entry, target, gitDir}}
+			layout.links = []gitLink{{entry, target, gitDir, true}}
 			layout.ProtectedPaths = appendUnique(layout.ProtectedPaths, entry)
 		}
 		return layout, nil
@@ -307,8 +331,8 @@ func classifyWorkspaceLayout(cwd string, ceilings []string) (GitLayout, error) {
 	}
 	// The .git pointer file itself lives inside the writable worktree; rewriting
 	// it ("gitdir: ./evil") redirects git to an attacker-planted dir. Protect it.
-	// So is the file a link in its place leads to.
-	layout.ProtectedPaths = appendUnique(appendUnique(layout.ProtectedPaths, entry), physicalLanding(entry))
+	// So is every link in its place, and the file they lead to.
+	layout.protectReadThrough(physicalPlaces(entry))
 	layout.pointer = pointer
 	return layout, nil
 }
@@ -668,9 +692,7 @@ func withIncludeProtections(l GitLayout) (GitLayout, error) {
 		}
 		extra = append(extra, found...)
 	}
-	for _, e := range extra {
-		l.ProtectedPaths = appendUnique(l.ProtectedPaths, e)
-	}
+	l.protectReadThrough(extra)
 	// Adding include targets can, in pathological cases, overlap a writable git-
 	// metadata path; keep the two sets disjoint.
 	l.WritablePaths = removeProtectedFromWritable(l.WritablePaths, l.ProtectedPaths)
@@ -678,9 +700,9 @@ func withIncludeProtections(l GitLayout) (GitLayout, error) {
 }
 
 // scanConfigIncludes reads one git config file, following links to it as git
-// does, and recurses into every include target it names. It returns the files
-// that lie within a writable region: by their spelling, by where they lead, and
-// any link between.
+// does, and recurses into every include target it names. For each file with any
+// of these places within a writable region it returns them all: its spelling,
+// where it leads, and every link between.
 // configFile is as git spells it, not cleaned: a ".." after a link is the parent
 // of where the link leads. A missing/unreadable file has no includes to follow. A
 // glob include path that could reach a writable region is unresolvable → error
@@ -692,10 +714,8 @@ func scanConfigIncludes(configFile string, writable []string, seen map[string]bo
 	// Every link on the way decides which file git reads, so each place counts.
 	var out []string
 	places := physicalPlaces(configFile)
-	for _, p := range append(places, filepath.Clean(configFile)) {
-		if isUnderAnyRoot(p, writable) {
-			out = append(out, p)
-		}
+	if spelled := append(places, filepath.Clean(configFile)); slices.ContainsFunc(spelled, func(p string) bool { return isUnderAnyRoot(p, writable) }) {
+		out = spelled
 	}
 	// Relative includes start from the folder that holds the config, or the link
 	// to it.

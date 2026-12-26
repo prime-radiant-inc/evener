@@ -64,7 +64,8 @@ func (rp *ResolvedPolicy) ReRoot(cwd string) (*ResolvedPolicy, error) {
 // Comparing the first rule against the root session, not this policy, keeps
 // every step in that repository. A child at this
 // policy's own worktree root must also find its .git to be the link this policy
-// recorded, or no link when it recorded none. An accepted child inherits the
+// recorded, or no link when it recorded none, and so must any child a config or
+// included file both protect. An accepted child inherits the
 // root's common dir and, unless it is in the root's repository, whose surfaces
 // it lists itself, this policy's protected git surfaces, which a write root
 // inside the workspace can hold. It gets no read root for a Go toolchain that a
@@ -95,9 +96,19 @@ func (rp *ResolvedPolicy) AcceptDerived(child ResolvedPolicy) (ResolvedPolicy, e
 		}
 		return ResolvedPolicy{}, child.refuse(RefusalDefinitive, reason)
 	}
+	for _, link := range slices.Concat(rp.Git.links, g.links) {
+		recorded := rp.Git.linkAt(link.entry)
+		if recorded == g.linkAt(link.entry) || !slices.Contains(rp.Git.ProtectedPaths, link.entry) || !slices.Contains(g.ProtectedPaths, link.entry) {
+			continue
+		}
+		if recorded == (gitLink{}) {
+			return ResolvedPolicy{}, relocatedRefusal(child, link.entry)
+		}
+		return ResolvedPolicy{}, changedGitLinkRefusal(child, recorded)
+	}
 	entry := filepath.Join(rp.Git.WorktreeRoot, ".git")
 	now, recorded := g.linkAt(filepath.Join(g.WorktreeRoot, ".git")), rp.Git.linkAt(entry)
-	if worktree == workspace && (now.target != recorded.target || !samePlace(now.gitDir, recorded.gitDir)) {
+	if worktree == workspace && (now.target != recorded.target || !samePlace(now.place, recorded.place)) {
 		return ResolvedPolicy{}, relocatedRefusal(child, entry)
 	}
 	if !sameRepository {

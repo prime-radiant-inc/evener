@@ -1467,3 +1467,8 @@ func TestSeatbeltLiveNarrowedFolderCommits(t *testing.T) {
 	requireLiveSeatbelt(t)
 	testNarrowedFolderCommits(t, varTmpDir(t), RealProber{}.Probe())
 }
+
+func TestSeatbeltLiveLinkedGitFilesKeepTheirPlace(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkLinkedGitFilesKeepTheirPlace(t, RealProber{}.Probe())
+}

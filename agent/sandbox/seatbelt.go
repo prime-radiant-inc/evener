@@ -351,16 +351,23 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 	roots, others := worktreeConfigRoots(rp.Git.ProtectedPaths)
 	pi := 0
 	for _, p := range others {
-		at := ps.canon(p)
-		if rp.Git.linkAt(p) != (gitLink{}) {
-			// The link itself is protected, at its own place. The git dir it
-			// leads to stays writable, but for its own protected paths.
-			at = filepath.Join(ps.canon(filepath.Dir(p)), filepath.Base(p))
+		places := []string{ps.canon(p)}
+		if link := rp.Git.linkAt(p); link != (gitLink{}) {
+			// The link itself is protected, at its own place, and so is a file
+			// it leads to. A directory it leads to stays writable, but for the
+			// protected paths in it.
+			at := filepath.Join(ps.canon(filepath.Dir(p)), filepath.Base(p))
+			if isRealDir(link.place) {
+				places = nil
+			}
+			places = append(places, at)
 		}
-		for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PROTECTED_%d", pi), at) {
-			rules = append(rules, "(deny file-write* "+literalAndSubpath(k)+")")
+		for _, at := range places {
+			for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PROTECTED_%d", pi), at) {
+				rules = append(rules, "(deny file-write* "+literalAndSubpath(k)+")")
+			}
+			pi++
 		}
-		pi++
 	}
 	// Seed the common git dir's worktrees root even when the checkout had no
 	// linked worktrees at Resolve time: the first worktree created during the

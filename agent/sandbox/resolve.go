@@ -885,12 +885,18 @@ func (rp ResolvedPolicy) outsideReadOnlyRegistries(names []string) []string {
 // read-only registry stands for the names in it. On Seatbelt a worktrees
 // directory stands for the config files of every linked worktree in it: the
 // profile denies those files by one rule for the whole directory, and denies
-// the place any that is a link leads to (denySection).
+// the place any that is a link leads to (denySection). Links recorded in the
+// session's own git dir are named beside it.
 func (rp ResolvedPolicy) spawnNames() []string {
 	if rp.Backend != BackendSeatbelt {
 		return append(rp.outsideReadOnlyRegistries(rp.protectedNames()), rp.readOnlyRegistries()...)
 	}
 	roots, others := worktreeConfigRoots(rp.protectedNames())
+	for _, link := range rp.Git.links {
+		if filepath.Dir(link.entry) == rp.Git.GitDir {
+			others = append(others, link.entry)
+		}
+	}
 	return append(others, roots...)
 }
 
