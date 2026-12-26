@@ -877,12 +877,19 @@ func (h *managerHold) holdContext(ctx context.Context) bool {
 	}
 }
 
-func (h *managerHold) wait(t *testing.T) {
+func (h *managerHold) wait(t *testing.T, message string) {
 	t.Helper()
+	if !h.enteredWithin(5 * time.Second) {
+		t.Fatal(message)
+	}
+}
+
+func (h *managerHold) enteredWithin(timeout time.Duration) bool {
 	select {
 	case <-h.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("held request never reached server")
+		return true
+	case <-time.After(timeout):
+		return false
 	}
 }
 
@@ -1956,7 +1963,7 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 
 		firstCh := make(chan callResult, 1)
 		go func() { firstCh <- runCall(ctx) }()
-		replacement.wait(t)
+		replacement.wait(t, "first call did not enter replacement dial")
 
 		// A caller with a short deadline aborts waiting without breaking the in-flight replacement.
 		shortCtx, shortCancel := context.WithTimeout(ctx, 40*time.Millisecond)
@@ -2064,7 +2071,7 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 
 		firstCh := make(chan callResult, 1)
 		go func() { firstCh <- runCall() }()
-		replacement.wait(t)
+		replacement.wait(t, "first SSE call did not enter replacement dial")
 
 		secondWaiting := make(chan struct{})
 		var waitOnce sync.Once

@@ -165,7 +165,7 @@ func TestManager_ConcurrentFlightUnaffectedByOneCallerCancellation(t *testing.T)
 			_, err := managerDirectToolCall(ctx1, t, reg, "sharedflight__echo")
 			err1Ch <- err
 		}()
-		replacement.wait(t)
+		replacement.wait(t, "caller 1 never entered replacement dial")
 
 		// Caller 2 joins the shared flight with a healthy live context.
 		type call2Outcome struct {

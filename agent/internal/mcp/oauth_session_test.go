@@ -91,7 +91,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			firstCh <- res{out: out, err: err}
 		}()
 
-		heldCall.wait(t)
+		heldCall.wait(t, "first tool call never reached server")
 
 		if _, err := tokenMgr.LogoutWithConfig(ctx, endpoint, *cfg.OAuth); err != nil {
 			t.Fatalf("LogoutWithConfig: %v", err)
@@ -179,7 +179,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			firstCh <- err
 		}()
 
-		heldCall.wait(t)
+		heldCall.wait(t, "first tool call never reached server")
 
 		recB := managerTokenRecord(oauth.srv.URL, endpoint, tokenB, "refresh-b")
 		recB.SignInGeneration = 2
@@ -272,7 +272,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			firstCh <- err
 		}()
 
-		heldCall.wait(t)
+		heldCall.wait(t, "first tool call never reached server")
 
 		recB := managerTokenRecord(oauth.srv.URL, endpoint, tokenB, "refresh-b")
 		recB.RequestedScopes = []string{"files:read", "files:write"}
@@ -383,7 +383,7 @@ func TestManager_InFlightLogoutAndAccountSwitch(t *testing.T) {
 			firstCh <- err
 		}()
 
-		heldCall.wait(t)
+		heldCall.wait(t, "first tool call never reached server")
 
 		// Log out issuer A and switch to issuer B while call 1 is held.
 		if _, err := tokenMgr.LogoutWithConfig(ctx, endpoint, *cfg.OAuth); err != nil {
@@ -871,7 +871,7 @@ func TestManager_RetryFailedToolsRegisteredCtxCancelAndInFlight(t *testing.T) {
 			_, err := managerDirectToolCall(ctx, t, reg, "retryflight__echo")
 			callErrCh <- err
 		}()
-		replacement.wait(t)
+		replacement.wait(t, "concurrent tool call did not start replacement dial")
 		close(releaseFP)
 
 		select {
@@ -939,7 +939,7 @@ func TestManager_StandaloneGETHeaderSetupDeadline(t *testing.T) {
 			mgr, outcomes = NewManager(setupCtx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
 		}()
 
-		getHold.wait(t)
+		getHold.wait(t, "streamable standalone GET never reached server")
 		cancel()
 		select {
 		case <-done:
@@ -1003,7 +1003,10 @@ func TestManager_StandaloneGETHeaderSetupDeadline(t *testing.T) {
 			getHold.releaseHold()
 			mgr.Close()
 		}()
-		getHold.wait(t)
+		if !getHold.enteredWithin(5 * time.Second) {
+			setupCancel()
+			t.Fatal("standalone GET never opened")
+		}
 
 		// Cancel setupCtx immediately after setup returns; the healthy stream must stay open!
 		setupCancel()
@@ -1147,6 +1150,7 @@ func TestManager_BackgroundRefusalBeforeRegistration(t *testing.T) {
 						}
 						return
 					case 2:
+						// Background reconnect hits 401 -> refresh fails -> needs_auth before RegisterTools!
 						managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
 						return
 					default:
@@ -2406,7 +2410,7 @@ func TestManager_CrossIssuerSignInDuringInFlightRecovers(t *testing.T) {
 		_, err := managerDirectToolCall(ctx, t, reg, "multi__echo")
 		firstErrCh <- err
 	}()
-	heldCall.wait(t)
+	heldCall.wait(t, "first call never reached server")
 
 	// Cross-issuer sign-in while Issuer A's call is in flight; server now expects Issuer B.
 	recB := managerTokenRecord(issuerB.srv.URL, endpoint, tokenB, "refresh-b")
