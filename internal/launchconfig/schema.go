@@ -38,6 +38,14 @@ const CommitProvenanceScopeMessage = "commit_provenance is only available in the
 // merge, hub save path and resume policy.
 const CommitProvenanceField = "commit_provenance"
 
+// SessionSpawningScopeMessage is the single wording for the rule that the
+// session-spawning field is a global default with a per-launch override.
+const SessionSpawningScopeMessage = "session_spawning is only available in the global layer and per launch"
+
+// SessionSpawningField is the launch-layer field name shared by the schema,
+// merge and hub save path.
+const SessionSpawningField = "session_spawning"
+
 // MCPConfigsField, MCPsField and EnvField are the launch-layer field names
 // that feed a spawned session's MCP configuration, shared by the schema, the
 // resolver's merge marks and the hub's MCP overview.
@@ -149,6 +157,7 @@ func buildLaunchOptionSchema() []LaunchOption {
 	return []LaunchOption{
 		{Field: "agent", WireField: "agent", Label: "Agent", Description: "Name of the agent binary to run. Defaults to evener.", Group: LaunchGroupAgent, Kind: LaunchControlText, DefaultableLayers: defaultLayers, PerLaunch: true, DriverSupport: evenerOnly, BuiltinDefault: "default"},
 		{Field: CommitProvenanceField, WireField: "commitProvenance", Label: "Commit provenance", Description: "Record the Evener version, model, host and session ID in commit messages the model writes. Covers only commits whose message the model drafts. Default on.", Group: LaunchGroupAgent, Kind: LaunchControlSelect, DefaultableLayers: []LaunchLayerSupport{LaunchLayerGlobal}, PerLaunch: true, Choices: commitProvenanceChoices(), DriverSupport: evenerOnly, BuiltinDefault: commitprovenance.ModeCoauthor},
+		{Field: SessionSpawningField, WireField: "sessionSpawning", Label: "Session spawning", Description: "Allow this session to start child sessions. Off by default. A per-launch choice applies only to the session being started; resumed sessions keep their saved state.", Group: LaunchGroupAgent, Kind: LaunchControlBoolean, DefaultableLayers: []LaunchLayerSupport{LaunchLayerGlobal}, PerLaunch: true, DriverSupport: evenerOnly, BuiltinDefaultBool: &builtinBoolFalse},
 		{Field: "memory_enabled", WireField: "memoryEnabled", Label: "Memory", Description: "Evener's cross-session memory. Off starts the session with no memory tools, no memory index or reminders in its context, and no gardening-memory skill. Stored memory files are kept; a resumed session keeps the state it was created with.", Group: LaunchGroupAgent, Kind: LaunchControlBoolean, DefaultableLayers: defaultLayers, PerLaunch: true, DriverSupport: evenerOnly, BuiltinDefaultBool: &builtinBoolTrue},
 		{Field: "model", WireField: "model", Label: "Model", Description: "Primary model used for the main reasoning loop. Overrides " + envvars.EVENERModel.Name + " env var.", Group: LaunchGroupModel, Kind: LaunchControlModelPicker, DefaultableLayers: defaultLayers, PerLaunch: true, EnvFallback: &LaunchOptionEnvFallback{Name: envvars.EVENERModel.Name}, DriverSupport: evenerOnly},
 		{Field: "reasoning_effort", WireField: "reasoningEffort", Label: "Reasoning effort", Description: "Extended thinking budget for models that support it. Higher effort increases cost and latency.", Group: LaunchGroupModel, Kind: LaunchControlSelect, DefaultableLayers: defaultLayers, PerLaunch: true, EnvFallback: &LaunchOptionEnvFallback{Name: envvars.EVENERReasoningEffort.Name}, Choices: reasoningChoices(), DriverSupport: evenerOnly},

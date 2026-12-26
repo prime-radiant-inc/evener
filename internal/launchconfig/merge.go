@@ -129,6 +129,16 @@ func mergeLayers(layers map[LayerName]Layer) (Resolved, []Diagnostic) {
 				mergeScalar(&m, &eff.CommitProvenance, mode, "commit_provenance")
 			}
 		}
+		if l.SessionSpawning != nil {
+			if !AllowsLayer(SessionSpawningField, name) {
+				diags = append(diags, Diagnostic{
+					Layer: name, Field: SessionSpawningField,
+					Message: SessionSpawningScopeMessage,
+				})
+			} else {
+				mergePtr(&m, &eff.SessionSpawning, l.SessionSpawning, SessionSpawningField)
+			}
+		}
 		mergePtr(&m, &eff.SandboxNet, l.SandboxNet, "sandbox_net")
 		mergePtr(&m, &eff.CompactAtPercent, l.CompactAtPercent, "compact_at_percent")
 		mergePtr(&m, &eff.MaxRounds, l.MaxRounds, "max_rounds")

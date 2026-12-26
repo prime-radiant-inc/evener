@@ -33,6 +33,10 @@ var errEnabledPluginsPerLaunch = errors.New("enabledPlugins is per-launch only")
 // is a global default and a per-launch override, never project-specific.
 var errCommitProvenanceScope = errors.New(launchconfig.CommitProvenanceScopeMessage)
 
+// errSessionSpawningScope refuses persisting the field in a project layer: it
+// is a global default and a per-launch override, never project-specific.
+var errSessionSpawningScope = errors.New(launchconfig.SessionSpawningScopeMessage)
+
 // hubLaunchController owns the evener/launch/* RPC handlers.
 type hubLaunchController struct {
 	stateRoot string
@@ -257,6 +261,9 @@ func (c *hubLaunchController) SetLayer(ctx context.Context, params appwire.Launc
 			return appwire.LaunchConfigResolved{}, appwire.InvalidParams(err.Error())
 		}
 		layer.CommitProvenance = mode
+	}
+	if layer.SessionSpawning != nil && !launchconfig.AllowsLayer(launchconfig.SessionSpawningField, launchconfig.LayerName(params.Layer)) {
+		return appwire.LaunchConfigResolved{}, invalidParamsFor(errSessionSpawningScope)
 	}
 	// Refuse credential keys in env before persisting.
 	for k := range layer.Env {

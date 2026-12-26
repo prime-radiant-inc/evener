@@ -30,6 +30,11 @@ func ToArgs(r Resolved) []string {
 	if e.CommitProvenance != "" {
 		add("--commit-provenance", e.CommitProvenance)
 	}
+	// Boolean startup capability: rendered only when enabled, so off and unset
+	// both leave the daemon's own default (off) in force.
+	if e.SessionSpawning != nil && *e.SessionSpawning {
+		out = append(out, "--session-spawning")
+	}
 	if e.WorktreeDir != "" {
 		add("--worktree-dir", e.WorktreeDir)
 	}
