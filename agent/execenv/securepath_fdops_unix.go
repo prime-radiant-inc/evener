@@ -380,11 +380,9 @@ func (s *sandboxFS) openWriteParentPolicy(tool, abs string, create, subtree bool
 			return -1, "", err
 		}
 		if subtree {
-			for _, spelling := range []string{abs, s.grant.target} {
-				if err := s.denyPathPolicy(tool, abs, spelling, s.canonicalRecheck, true); err != nil {
-					_ = unix.Close(parentFd)
-					return -1, "", err
-				}
+			if err := s.denyPathPolicy(tool, abs, abs, s.canonicalRecheck, true); err != nil {
+				_ = unix.Close(parentFd)
+				return -1, "", err
 			}
 			if err := s.recheckFdPolicy(tool, abs, parentFd, leaf, true); err != nil {
 				_ = unix.Close(parentFd)

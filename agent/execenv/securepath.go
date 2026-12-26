@@ -560,12 +560,10 @@ func (s *sandboxFS) realPathIn(root, rel string) string {
 	return filepath.Join(canon, filepath.FromSlash(rel))
 }
 
-// realReadPath returns the real path openRead opens for abs. Outside every
-// granted root that is the path itself, which is opened with no link in it.
+// realReadPath returns the real path openRead opens for the directory abs. Outside
+// every granted root that is the path itself, which is opened with no link in it. A
+// per-invocation grant names one file, never a directory.
 func (s *sandboxFS) realReadPath(abs string) string {
-	if s.isGranted(abs) {
-		return s.grant.target
-	}
 	if root, rel, ok := s.readAnchor(abs); ok {
 		return s.realPathIn(root, rel)
 	}
