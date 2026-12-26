@@ -131,7 +131,7 @@ struct SessionCommandsTests {
     }
 
     enum UnconfirmedCompactionReread: CaseIterable, Sendable {
-        case unchangedIdle, runningModelTurn, failedRead
+        case unchangedIdle, runningModelTurn, contextCompactionNoticeOnly, unpositionedCompactionOnly, failedRead
     }
 
     @Test(arguments: UnconfirmedCompactionReread.allCases)
@@ -152,6 +152,37 @@ struct SessionCommandsTests {
             runningTurn.thread.evener.activeTurnId = "turn_9"
             runningTurn.thread.evener.capabilities.send = false
             try await answerRead(wire, runningTurn)
+        case .contextCompactionNoticeOnly:
+            var noticed = Kit.read([
+                Self.compactionTurn(0),
+                Kit.turn("turn_notice", 2, [
+                    Kit.item("turn_notice", 1) {
+                        $0.type = "systemMessage"
+                        $0.eventKind = .contextCompaction
+                        $0.transcriptEntryIndex = 2
+                        $0.text = "notice"
+                    },
+                ]),
+            ], length: 101)
+            noticed.thread.evener.ref = ref
+            noticed.thread.evener.capabilities.compact = true
+            try await answerRead(wire, noticed)
+        case .unpositionedCompactionOnly:
+            var unpositioned = Kit.read([
+                Self.compactionTurn(0),
+                Kit.turn("turn_unpositioned", 2, [
+                    Kit.item("turn_unpositioned", 1) {
+                        $0.type = "systemMessage"
+                        $0.eventKind = .compaction
+                        $0.position = nil
+                        $0.transcriptEntryIndex = 0
+                        $0.text = "summary"
+                    },
+                ]),
+            ], length: 101)
+            unpositioned.thread.evener.ref = ref
+            unpositioned.thread.evener.capabilities.compact = true
+            try await answerRead(wire, unpositioned)
         case .failedRead:
             let readFrame = try #require(await wire.next("evener/thread/history/read"))
             wire.fail(readFrame)

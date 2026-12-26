@@ -25,7 +25,6 @@ import type {
   AppwireClientLike,
   CurrentTranscriptAdmission,
   GoalSetResponse,
-  ItemModel,
   JobActivityJob,
   JobOutputPage,
   MethodName,
@@ -8890,54 +8889,35 @@ interface CompactionBaseline {
   incarnation?: string;
   newestPosition?: ThreadItemPosition;
   maxEntryIndex?: number;
-  compactionKeys: Set<string>;
 }
 
-function isCompactionItem(item: Pick<ItemModel, "type" | "eventKind">): boolean {
-  return (
-    item.eventKind === "compaction" ||
-    item.eventKind === "context_compaction" ||
-    item.type === "compaction" ||
-    item.type === "contextCompaction"
-  );
-}
-
-function compactionItemKey(item: Pick<ItemModel, "id" | "transcriptKey" | "overlayKey">): string {
-  return item.overlayKey ?? item.transcriptKey ?? item.id;
-}
-
-function threadItemsForCompaction(model: ThreadModel): ItemModel[] {
-  const items: ItemModel[] = [];
-  for (const turn of model.turns) items.push(...turn.items);
-  if (model.history && model.history.turns !== model.turns) {
-    for (const turn of model.history.turns) items.push(...turn.items);
-  }
-  return items;
+function recordedTurnsForCompaction(model: ThreadModel) {
+  return model.history ? model.history.turns : model.turns;
 }
 
 function captureCompactionBaseline(model: ThreadModel | undefined): CompactionBaseline | undefined {
   if (!model) return undefined;
   let newestPosition: ThreadItemPosition | undefined;
   let maxEntryIndex: number | undefined;
-  const compactionKeys = new Set<string>();
-  for (const item of threadItemsForCompaction(model)) {
-    if (!item.overlayKey && item.position && (!newestPosition || comparePositions(item.position, newestPosition) > 0)) {
-      newestPosition = item.position;
+  for (const turn of recordedTurnsForCompaction(model)) {
+    for (const item of turn.items) {
+      if (item.overlayKey) continue;
+      if (item.position && (!newestPosition || comparePositions(item.position, newestPosition) > 0)) {
+        newestPosition = item.position;
+      }
+      if (
+        item.transcriptEntryIndex !== undefined &&
+        (maxEntryIndex === undefined || item.transcriptEntryIndex > maxEntryIndex)
+      ) {
+        maxEntryIndex = item.transcriptEntryIndex;
+      }
     }
-    if (
-      item.transcriptEntryIndex !== undefined &&
-      (maxEntryIndex === undefined || item.transcriptEntryIndex > maxEntryIndex)
-    ) {
-      maxEntryIndex = item.transcriptEntryIndex;
-    }
-    if (isCompactionItem(item)) compactionKeys.add(compactionItemKey(item));
   }
   return {
     instanceId: model.instanceId,
     incarnation: model.history?.incarnation,
     newestPosition,
     maxEntryIndex,
-    compactionKeys,
   };
 }
 
@@ -8955,21 +8935,25 @@ function compactionObservedSince(baseline: CompactionBaseline | undefined, after
   }
   if (isThreadCompacting(after)) return true;
   if (!baseline) return false;
-  for (const item of threadItemsForCompaction(after)) {
-    if (!isCompactionItem(item)) continue;
-    if (item.overlayKey) {
-      if (!baseline.compactionKeys.has(item.overlayKey)) return true;
-      continue;
+  for (const turn of recordedTurnsForCompaction(after)) {
+    for (const item of turn.items) {
+      if (item.overlayKey || item.eventKind !== "compaction") continue;
+      if (item.position && baseline.newestPosition) {
+        if (comparePositions(item.position, baseline.newestPosition) > 0) return true;
+        continue;
+      }
+      if (item.transcriptEntryIndex !== undefined && baseline.maxEntryIndex !== undefined) {
+        if (item.transcriptEntryIndex > baseline.maxEntryIndex) return true;
+        continue;
+      }
+      if (
+        baseline.newestPosition === undefined &&
+        baseline.maxEntryIndex === undefined &&
+        (item.position !== undefined || item.transcriptEntryIndex !== undefined)
+      ) {
+        return true;
+      }
     }
-    if (item.position && baseline.newestPosition) {
-      if (comparePositions(item.position, baseline.newestPosition) > 0) return true;
-      continue;
-    }
-    if (item.transcriptEntryIndex !== undefined && baseline.maxEntryIndex !== undefined) {
-      if (item.transcriptEntryIndex > baseline.maxEntryIndex) return true;
-      continue;
-    }
-    if (!baseline.compactionKeys.has(compactionItemKey(item))) return true;
   }
   return false;
 }

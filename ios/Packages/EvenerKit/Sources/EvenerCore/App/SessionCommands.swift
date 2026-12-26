@@ -236,7 +236,6 @@ private struct CompactionBaseline {
     private var incarnation: String?
     private var newestPosition: ThreadItemPosition?
     private var maxEntryIndex: Int?
-    private var compactionKeys: Set<String> = []
     private let captured: Bool
 
     init(_ model: ThreadModel?) {
@@ -247,15 +246,16 @@ private struct CompactionBaseline {
         captured = true
         instanceId = model.instanceId
         incarnation = model.history?.incarnation
-        for item in Self.items(in: model) {
-            if item.overlayKey == nil, let position = item.position,
-               newestPosition == nil || comparePositions(position, newestPosition) == .orderedDescending {
-                newestPosition = position
+        for turn in Self.recordedTurns(in: model) {
+            for item in turn.items where item.overlayKey == nil {
+                if let position = item.position,
+                   newestPosition == nil || comparePositions(position, newestPosition) == .orderedDescending {
+                    newestPosition = position
+                }
+                if let index = item.transcriptEntryIndex, maxEntryIndex == nil || index > (maxEntryIndex ?? 0) {
+                    maxEntryIndex = index
+                }
             }
-            if let index = item.transcriptEntryIndex, maxEntryIndex == nil || index > (maxEntryIndex ?? 0) {
-                maxEntryIndex = index
-            }
-            if Self.isCompaction(item) { compactionKeys.insert(Self.key(of: item)) }
         }
     }
 
@@ -273,38 +273,26 @@ private struct CompactionBaseline {
             return true
         }
         guard captured else { return false }
-        for item in Self.items(in: after) where Self.isCompaction(item) {
-            if let overlayKey = item.overlayKey {
-                if !compactionKeys.contains(overlayKey) { return true }
-                continue
+        for turn in Self.recordedTurns(in: after) {
+            for item in turn.items where item.overlayKey == nil && item.eventKind == .compaction {
+                if let position = item.position, let newestPosition {
+                    if comparePositions(position, newestPosition) == .orderedDescending { return true }
+                    continue
+                }
+                if let index = item.transcriptEntryIndex, let maxEntryIndex {
+                    if index > maxEntryIndex { return true }
+                    continue
+                }
+                if newestPosition == nil, maxEntryIndex == nil,
+                   item.position != nil || item.transcriptEntryIndex != nil {
+                    return true
+                }
             }
-            if let position = item.position, let newestPosition {
-                if comparePositions(position, newestPosition) == .orderedDescending { return true }
-                continue
-            }
-            if let index = item.transcriptEntryIndex, let maxEntryIndex {
-                if index > maxEntryIndex { return true }
-                continue
-            }
-            if !compactionKeys.contains(Self.key(of: item)) { return true }
         }
         return false
     }
 
-    private static func items(in model: ThreadModel) -> [ItemModel] {
-        var all = model.turns.flatMap(\.items)
-        if let historyTurns = model.history?.turns { all.append(contentsOf: historyTurns.flatMap(\.items)) }
-        return all
-    }
-
-    private static func isCompaction(_ item: ItemModel) -> Bool {
-        item.eventKind == .compaction
-            || item.eventKind == .contextCompaction
-            || item.type == "compaction"
-            || item.type == "contextCompaction"
-    }
-
-    private static func key(of item: ItemModel) -> String {
-        item.overlayKey ?? item.transcriptKey ?? item.id
+    private static func recordedTurns(in model: ThreadModel) -> [TurnModel] {
+        model.history?.turns ?? model.turns
     }
 }

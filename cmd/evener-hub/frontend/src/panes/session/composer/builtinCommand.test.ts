@@ -184,6 +184,63 @@ test.each<[string, (fake: FakeClient) => void]>([
     },
   ],
   [
+    "only shows a context_compaction notice",
+    (fake) => {
+      fake.on("thread/read", () => ({
+        thread: testThread("ref_a", {
+          turns: [
+            compactionTurn(1),
+            {
+              id: "turn_notice",
+              itemsView: "full",
+              status: "completed",
+              items: [
+                {
+                  id: "item_notice_2",
+                  transcriptKey: "item_notice_2",
+                  position: { entry: 2, item: 0 },
+                  transcriptEntryIndex: 2,
+                  turnId: "turn_notice",
+                  type: "systemMessage",
+                  eventKind: "context_compaction",
+                  text: "notice",
+                  status: "completed",
+                },
+              ],
+            },
+          ],
+        }),
+      }));
+    },
+  ],
+  [
+    "only shows an unpositioned compaction item",
+    (fake) => {
+      fake.on("thread/read", () => ({
+        thread: testThread("ref_a", {
+          turns: [
+            compactionTurn(1),
+            {
+              id: "turn_unpositioned",
+              itemsView: "full",
+              status: "completed",
+              items: [
+                {
+                  id: "item_compaction_unpositioned",
+                  turnId: "turn_unpositioned",
+                  type: "systemMessage",
+                  eventKind: "compaction",
+                  text: "summary",
+                  status: "completed",
+                },
+              ],
+            },
+          ],
+        }),
+      }));
+    },
+  ],
+  [
     "cannot be reread after the timeout",
     (fake) => {
       fake.on("thread/read", () => {
