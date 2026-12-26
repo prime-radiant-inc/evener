@@ -8,12 +8,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/procgroup"
 )
 
@@ -658,5 +660,32 @@ func wrapCommandForSandbox(cmd *exec.Cmd, wrapper *sandbox.Wrapper, dir string) 
 		return nil
 	}
 	cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, wrapper.Policy(), wrapper.SessionDirs(), dir)
+	if !strings.Contains(cmd.Args[0], "/") {
+		keepAbsolutePathEntries(cmd)
+	}
 	return wrapper.Confine(cmd, dir)
+}
+
+// keepAbsolutePathEntries drops the empty and relative entries from the PATH of
+// a program named without a path. The sandbox launcher searches that PATH for it
+// itself, with the sandbox's own view of the files, so the name can't be
+// resolved for it here. With no entry left the program can't be found, and it
+// doesn't start: the launcher would read an empty PATH as the working directory.
+func keepAbsolutePathEntries(cmd *exec.Cmd) {
+	if pathEntriesAreAbsolute(cmd.Env) {
+		return
+	}
+	pathPrefix := envvars.Path.Name + "="
+	for i, kv := range slices.Backward(cmd.Env) {
+		value, ok := strings.CutPrefix(kv, pathPrefix)
+		if !ok {
+			continue
+		}
+		dirs := slices.DeleteFunc(filepath.SplitList(value), func(dir string) bool { return !filepath.IsAbs(dir) })
+		cmd.Env[i] = pathPrefix + strings.Join(dirs, string(os.PathListSeparator))
+		if len(dirs) == 0 && cmd.Err == nil {
+			cmd.Err = &exec.Error{Name: cmd.Args[0], Err: exec.ErrNotFound}
+		}
+		return
+	}
 }

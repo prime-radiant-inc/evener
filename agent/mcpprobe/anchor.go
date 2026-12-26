@@ -50,7 +50,13 @@ func LaunchLookupPath(launchPath, dir string) func(string) (string, error) {
 			relative := !filepath.IsAbs(entry)
 			lookupDir := entry
 			if relative {
-				lookupDir = filepath.Join(dir, entry)
+				// The lookup searches absolute directories only, and dir may be
+				// relative to this process.
+				anchored, err := filepath.Abs(filepath.Join(dir, entry))
+				if err != nil {
+					return "", &exec.Error{Name: name, Err: err}
+				}
+				lookupDir = anchored
 			}
 			resolved, ok := execenv.LookPathInPathValue(name, lookupDir)
 			if !ok {
