@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -414,6 +415,39 @@ func (a *midTurnCrashSnapshotAdapter) Stream(context.Context, llm.Request) (llm.
 	return nil, llm.ErrStreamUnsupported
 }
 
+func copyCrashSnapshotTree(dstRoot, srcRoot string) error {
+	return filepath.WalkDir(srcRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if strings.Contains(d.Name(), ".tmp-") {
+			return nil
+		}
+		rel, err := filepath.Rel(srcRoot, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dstRoot, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o600)
+	})
+}
+
 func newMidTurnUnfinishedFixture(t *testing.T, withQueuedFollowUp bool) *unfinishedInputFixture {
 	t.Helper()
 	const project = "project-midturn-0000000000"
@@ -425,7 +459,7 @@ func newMidTurnUnfinishedFixture(t *testing.T, withQueuedFollowUp bool) *unfinis
 	client := llm.NewClient()
 	client.Register(&midTurnCrashSnapshotAdapter{
 		capture: func() {
-			if err := os.CopyFS(crashed, os.DirFS(running)); err != nil {
+			if err := copyCrashSnapshotTree(crashed, running); err != nil {
 				t.Errorf("copy mid-turn crash snapshot: %v", err)
 			}
 			cancelTurn()

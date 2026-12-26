@@ -77,7 +77,7 @@ evener hub restart
 
 It restarts in place, and running sessions keep going. Pass the same `--config` and environment the service uses. The web app has **Restart hub** under **Settings → Hub**.
 
-A session whose process crashes while it holds accepted messages whose turn had not yet begun starts again by itself, even when the hub was down at the time. A session whose turn was cut off mid-run stays stopped unless `resume_killed_sessions_on_boot = true`, because re-running an interrupted turn unattended can repeat a command whose external effect already happened.
+A session whose process crashes with waiting messages and no interrupted turn starts again by itself, even when the hub was down at the time. A session whose turn was cut off mid-run stays stopped unless `resume_killed_sessions_on_boot = true`, because re-running an interrupted turn unattended can repeat a command whose external effect already happened.
 
 If the session can't start, the hub goes on trying. If it does start and crashes seven times before it finishes a message, the hub gives up. The messages that hadn't begun stay waiting, and any cut-off turn stays unfinished in the transcript. Send another message or resume the session to run them.
 

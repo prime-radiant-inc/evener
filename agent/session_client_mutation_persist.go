@@ -142,11 +142,31 @@ func ReadPersistedClientMutationProjection(ctx context.Context, stateDir, sessio
 // Like ReadPersistedClientMutationProjection, it answers for a session no
 // process runs and saves nothing.
 func ReadPersistedUnfinishedInput(ctx context.Context, stateDir, sessionID string) (ids []string, runs bool, err error) {
+	return readPersistedUnfinishedInput(ctx, stateDir, sessionID, true)
+}
+
+// ReadPersistedUnstartedInput reports the accepted messages a stopped session
+// has not finished when none of its turns had begun running before the process
+// died. When an execution was already incorporated into a running turn, runs is
+// false so an unattended crash restart without resume_killed_sessions_on_boot
+// never re-executes a mid-flight turn.
+func ReadPersistedUnstartedInput(ctx context.Context, stateDir, sessionID string) (ids []string, runs bool, err error) {
+	return readPersistedUnfinishedInput(ctx, stateDir, sessionID, false)
+}
+
+func readPersistedUnfinishedInput(ctx context.Context, stateDir, sessionID string, allowIncorporated bool) (ids []string, runs bool, err error) {
 	snapshot, _, err := readSettledClientMutationSnapshot(ctx, stateDir, sessionID)
 	if err != nil {
 		return nil, false, err
 	}
-	unfinished := map[string]bool{}
+	if !allowIncorporated {
+		for _, pending := range snapshot.PendingExecutions {
+			if pending.ExecutionState == "incorporated" {
+				return nil, false, nil
+			}
+		}
+	}
+	unfinished := make(map[string]bool, len(snapshot.PendingExecutions)+len(snapshot.InputQueue))
 	for id := range snapshot.PendingExecutions {
 		unfinished[id] = true
 	}

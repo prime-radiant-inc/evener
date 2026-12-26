@@ -332,10 +332,10 @@ journal holds and the transcript does not.
 ## A session that crashed with messages to run
 
 The sender of an accepted message holds a receipt and does not send it again.
-When the session's daemon dies before any turn has begun running, the hub
+When the session's daemon dies with waiting messages and no interrupted turn, the hub
 [starts the session again](../../cmd/evener-hub/crash_restart.go) without anyone
-acting, and the new daemon runs the messages in their order, each once. A turn
-the crash cut off mid-run is re-executed unattended only when
+acting, and the new daemon runs the messages in their order, each once. A session
+with a turn cut off mid-run is re-executed unattended only when
 `resume_killed_sessions_on_boot = true`, because continuing an interrupted turn
 can repeat a command whose external effect had already happened.
 
