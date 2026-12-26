@@ -290,6 +290,10 @@ for the background queue.
    [snapshot of the occupied slots](../internals/evener-hub-web-routing.md#stalled-reads).
 3. **Merge and publish.** The store checks ownership and generation, replays
    notifications across the read's snapshot boundary and publishes the model.
+   For an agent-started session, the shared client validates the opening
+   input's `agentRef` and `agentSessionId` and keeps the task text verbatim.
+   The [model-only frame](history-content.md#request-only-frame-escaping)
+   stays out of browser history.
    An answer of whole rows, as a daemon without outline history sends it, names
    only its latest page. Updates that arrived during the read still refresh the
    older rows the page holds. A read that fails or is replaced leaves them to the

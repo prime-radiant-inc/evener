@@ -69,17 +69,14 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 	}
 	assertAgentOpening := func(parent, child appwire.Thread, call *fakellm.Call, rawTask, marker, label string, escaped bool) {
 		t.Helper()
-		parentRef, err := appwire.ParseRef(parent.Evener.Ref)
-		if err != nil {
-			t.Fatalf("%s parent ref %q: %v", label, parent.Evener.Ref, err)
-		}
 		turn := readSpawnOpeningTurn(t, stack, child.Evener.Ref, marker)
-		if turn.Actor.Kind != "agent" {
-			t.Fatalf("%s opening actor = %+v, want agent", label, turn.Actor)
+		want := schema.SessionActor{Kind: "agent", AgentRef: parent.Evener.Ref, AgentSessionID: parent.Evener.InstanceID}
+		if turn.Actor != want {
+			t.Fatalf("%s opening actor = %+v, want %+v", label, turn.Actor, want)
 		}
 		if turn.Authorship == nil || turn.Authorship.Author.Kind != schema.TranscriptAuthorAgent ||
-			turn.Authorship.Author.SessionID != parentRef.ThreadID {
-			t.Fatalf("%s opening authorship = %+v, want agent authored by parent session %q", label, turn.Authorship, parentRef.ThreadID)
+			turn.Authorship.Author.SessionID != parent.Evener.InstanceID {
+			t.Fatalf("%s opening authorship = %+v, want agent authored by parent session %q", label, turn.Authorship, parent.Evener.InstanceID)
 		}
 		if got := turn.Message.Text(); got != rawTask {
 			t.Fatalf("%s saved opening = %q, want raw task %q", label, got, rawTask)

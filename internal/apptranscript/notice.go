@@ -201,7 +201,7 @@ func projectedActor(actor schema.SessionActor) *appwire.SessionActor {
 	if actor.Kind == "" {
 		return nil
 	}
-	return &appwire.SessionActor{Kind: actor.Kind, ManagerRef: actor.ManagerRef}
+	return new(appwire.SessionActor(actor))
 }
 
 func noticeAnnouncement(notice schema.NoticeInfo) (NoticeAnnouncement, bool) {

@@ -1388,6 +1388,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// Skill routes keep the original input as the turn's text; their prepared
 	// activations admit below, after the input turn is recorded. A known skill
 	// failure is a visible failed input, never ordinary chat fall-through.
+	queuedIdentity := queuedClientMutationFromContext(ctx)
 	var skillSelection *schema.SkillInputRecord
 	var skillBatch *skillActivationBatch
 	var skillRouteErr error
@@ -1395,7 +1396,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		skillSelection = durable.Selection
 		skillBatch = durable.Batch
 		skillRouteErr = durable.Err
-	} else if kind == EntryUserInput {
+	} else if kind == EntryUserInput && s.clientMutationActor(queuedIdentity.ClientMutationID).Kind != "agent" {
 		result := s.expandSlashCommand(ctx, input)
 		if result.Handled {
 			input = result.Text
@@ -1422,7 +1423,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// no turn of its own) only resolves the pending ask when the steer it is
 	// about to carry actually answers it: computed before the lock below
 	// since it reads the client-mutation journal, not session state.
-	queuedIdentity := queuedClientMutationFromContext(ctx)
 	carrierAnswersAsk := s.steeringCarrierClaimAnswersAsk(queuedIdentity)
 	carrierAskResolution := s.clientMutationAskResolution(queuedIdentity.ClientMutationID)
 
@@ -2746,7 +2746,6 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	} else {
 		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
 		turn.ConversationInputIDs = s.conversationInputIDs(queuedIdentity.ClientMutationID)
-		turn.Authorship = humanTranscriptAuthorship()
 		if selected := durableSkillSelectionFromContext(ctx); selected != nil {
 			turn.CommandInput = selected.CommandInput
 			turn.Message = appendSelectedCommands(turn.Message, selected.CommandInput, selected.CommandBodies)
@@ -2755,6 +2754,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
 		turn.StableTurnID = queuedIdentity.StableTurnID
 		turn.Actor = s.clientMutationActor(queuedIdentity.ClientMutationID)
+		turn.Authorship = inputTranscriptAuthorship(turn.Actor)
 		turn.Files = cloneAttachedFiles(queuedIdentity.Files)
 		if skillInput != nil {
 			turn.SkillState = &schema.SkillTurnState{Input: skillInput}

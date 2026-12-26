@@ -9,6 +9,9 @@ import (
 	"primeradiant.com/evener/cmdutil"
 )
 
+// The hub owns the opening task's sender. It is never a thread/start option.
+type sessionStarterKey struct{}
+
 func (o *sessionOperations) spawnSession(ctx context.Context, caller appwire.ManagerView, req appwire.SessionSpawnRequest) (appwire.ThreadStartResponse, error) {
 	binding, ok := ctx.Value(sessionBindingContextKey{}).(appwire.SessionBinding)
 	if !ok || binding.BindingID == "" || binding.Ref != caller.Ref || binding.InstanceID != caller.InstanceID {
@@ -22,6 +25,10 @@ func (o *sessionOperations) spawnSession(ctx context.Context, caller appwire.Man
 	if err != nil {
 		return appwire.ThreadStartResponse{}, err
 	}
+	ctx = context.WithValue(ctx, sessionStarterKey{}, appwire.SessionActorProof{
+		CallerRef: binding.Ref,
+		Actor:     appwire.SessionActor{Kind: "agent", AgentSessionID: binding.InstanceID},
+	})
 	return hubThreadStart(ctx, o.cfg, o.sources, params)
 }
 

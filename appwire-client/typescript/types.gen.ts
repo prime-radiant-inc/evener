@@ -4907,6 +4907,8 @@ export interface SessionActivitySummary {
 export interface SessionActor {
   kind: string;
   managerRef?: string;
+  agentRef?: string;
+  agentSessionId?: string;
 }
 
 export interface SessionActorProof {

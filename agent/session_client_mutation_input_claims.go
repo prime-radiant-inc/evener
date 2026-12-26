@@ -95,7 +95,7 @@ func HeadlessUserInputTurn(clientMutationID, stableTurnID, text string, actor sc
 	if clientMutationID != "" {
 		turn.ConversationInputIDs = []string{"client:" + clientMutationID}
 	}
-	turn.Authorship = humanTranscriptAuthorship()
+	turn.Authorship = inputTranscriptAuthorship(actor)
 	return turn
 }
 
@@ -360,7 +360,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 			claim = HeadlessInputClaim{
 				Kind:             HeadlessInputStart,
 				ClientMutationID: id,
-				Actor:            schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef},
+				Actor:            schema.SessionActor(pending.Actor),
 				TurnID:           pending.TurnID,
 				Text:             queued.Text,
 				QueuedEntryIDs:   slices.Clone(pending.QueueEntryIDs),

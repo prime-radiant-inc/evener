@@ -404,6 +404,9 @@ func startInitialThreadTurn(
 	turnParams := appwire.TurnStartParams{
 		Ref: ref, ClientMutationID: clientMutationID, ExpectedInstanceID: expectedInstanceID, Input: input,
 	}
+	if proof, ok := ctx.Value(sessionStarterKey{}).(appwire.SessionActorProof); ok {
+		turnParams.ManagerProof = &proof
+	}
 	turnResp, err := withDeletionTargetOwnership(ctx, cfg, ref, sessionID, clientMutationID, func() (appwire.TurnStartResponse, error) {
 		if err := sessionActionRecoveryError(ctx, cfg, ref, sessionID, startEpoch); err != nil {
 			return appwire.TurnStartResponse{}, err

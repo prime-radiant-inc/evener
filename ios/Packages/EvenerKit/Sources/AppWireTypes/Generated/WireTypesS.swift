@@ -2337,18 +2337,26 @@ public struct SessionActivitySummary: Codable, Hashable, Sendable {
 public struct SessionActor: Codable, Hashable, Sendable {
     public var kind: String
     public var managerRef: String
+    public var agentRef: String
+    public var agentSessionId: String
 
     public init(
         kind: String = "",
-        managerRef: String = ""
+        managerRef: String = "",
+        agentRef: String = "",
+        agentSessionId: String = ""
     ) {
         self.kind = kind
         self.managerRef = managerRef
+        self.agentRef = agentRef
+        self.agentSessionId = agentSessionId
     }
 
     private enum CodingKeys: String, CodingKey {
         case kind
         case managerRef
+        case agentRef
+        case agentSessionId
     }
 
     public init(from decoder: any Decoder) throws {
@@ -2359,6 +2367,8 @@ public struct SessionActor: Codable, Hashable, Sendable {
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
         self.managerRef = try container.decodeIfPresent(String.self, forKey: .managerRef) ?? ""
+        self.agentRef = try container.decodeIfPresent(String.self, forKey: .agentRef) ?? ""
+        self.agentSessionId = try container.decodeIfPresent(String.self, forKey: .agentSessionId) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -2366,6 +2376,12 @@ public struct SessionActor: Codable, Hashable, Sendable {
         try container.encode(self.kind, forKey: .kind)
         if !self.managerRef.isEmpty {
             try container.encode(self.managerRef, forKey: .managerRef)
+        }
+        if !self.agentRef.isEmpty {
+            try container.encode(self.agentRef, forKey: .agentRef)
+        }
+        if !self.agentSessionId.isEmpty {
+            try container.encode(self.agentSessionId, forKey: .agentSessionId)
         }
     }
 }

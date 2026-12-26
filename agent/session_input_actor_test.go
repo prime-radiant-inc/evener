@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -48,6 +49,53 @@ func TestManagerInputActorRetryAndPendingQuestion(t *testing.T) {
 	defer restored.Close()
 	if got := restored.clientMutations.snapshot().Journal[p.ClientMutationID].Actor; got != manager {
 		t.Fatalf("reloaded actor = %+v", got)
+	}
+}
+
+func TestSessionStarterTaskRemainsLiteralAcrossRetry(t *testing.T) {
+	adapter := newMessagingAdapter("WORKER-BRIEF")
+	adapter.script("root",
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
+	)
+	root := newMessagingRoot(t, adapter, nil)
+	root.pluginCommands = map[string]plugin.Command{
+		"review": {Name: "review", Body: "expanded $ARGUMENTS", Source: "project"},
+	}
+	starter := schema.SessionActor{Kind: "agent", AgentRef: "local:parent", AgentSessionID: "parent-session"}
+	const task = "/review diff"
+	p := appwire.TurnStartParams{ClientMutationID: "opening", Input: []appwire.InputItem{{Type: "text", Text: task}}}
+	first, err := root.AcceptClientMutationStartAs(p, starter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := root.AcceptClientMutationStartAs(p, schema.SessionActor{Kind: "human"})
+	if err != nil || retry.Turn.ID != first.Turn.ID {
+		t.Fatalf("retry = %+v, err = %v", retry, err)
+	}
+	if _, ran, err := root.ProcessClientMutationStart(t.Context(), nil); err != nil || !ran {
+		t.Fatalf("opening: ran=%v err=%v", ran, err)
+	}
+	if _, err := root.ProcessInput(t.Context(), task, nil); err != nil {
+		t.Fatal(err)
+	}
+	root.mu.Lock()
+	defer root.mu.Unlock()
+	var inputs []schema.Turn
+	for _, turn := range root.history {
+		if turn.Kind == schema.TurnUserInput {
+			inputs = append(inputs, turn)
+		}
+	}
+	if len(inputs) != 2 {
+		t.Fatalf("got %d input turns", len(inputs))
+	}
+	opener := inputs[0]
+	if opener.Message.Text() != task || opener.Actor != starter || opener.Authorship == nil || opener.Authorship.Author.Kind != schema.TranscriptAuthorAgent || opener.Authorship.Author.SessionID != "parent-session" {
+		t.Fatalf("opening task = %q, actor = %+v, authorship = %+v", opener.Message.Text(), opener.Actor, opener.Authorship)
+	}
+	if human := inputs[1]; human.Message.Text() != "expanded diff" || human.Authorship == nil || human.Authorship.Author.Kind != schema.TranscriptAuthorHuman {
+		t.Fatalf("human turn = %q, authorship = %+v", human.Message.Text(), human.Authorship)
 	}
 }
 

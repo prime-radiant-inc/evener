@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Server) handleAppTurnStart(ctx context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-	actor, manager, err := s.inputActor(ctx, params.ManagerProof)
+	actor, attributed, err := s.startActor(ctx, params.ManagerProof)
 	if err != nil {
 		return appwire.TurnStartResponse{}, err
 	}
@@ -23,10 +23,10 @@ func (s *Server) handleAppTurnStart(ctx context.Context, params appwire.TurnStar
 	defer unlock()
 	callbacks := s.retrySafeTurnFunctions()
 	fn := callbacks.Start
-	if manager {
+	if attributed {
 		as := callbacks.StartAs
 		if as == nil {
-			return appwire.TurnStartResponse{}, appwire.Unavailable("Manager turn start not available")
+			return appwire.TurnStartResponse{}, appwire.Unavailable("attributed turn start not available")
 		}
 		fn = func(p appwire.TurnStartParams) (appwire.TurnStartResponse, error) { return as(p, actor) }
 	}

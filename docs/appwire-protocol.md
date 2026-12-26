@@ -4864,6 +4864,8 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `kind` | string |  |  |
 | `managerRef` | string | yes |  |
+| `agentRef` | string | yes |  |
+| `agentSessionId` | string | yes |  |
 
 
 ### `SessionActorProof`

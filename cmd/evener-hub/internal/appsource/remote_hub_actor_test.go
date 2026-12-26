@@ -7,6 +7,20 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
+func TestRemoteOpeningTaskKeepsStarterInstance(t *testing.T) {
+	s := NewRemoteHubSource("host-b", nil, nil)
+	saved := appwire.SessionActor{Kind: "agent", AgentRef: "local:parent", AgentSessionID: "after-clear"}
+	item := appwire.ThreadItem{Type: "userMessage", Actor: &saved}
+	response := appwire.ThreadTurnsListResponse{Data: []appwire.Turn{{ID: "opening", Items: []appwire.ThreadItem{item}}}}
+	if err := s.translateOut(nil, &response); err != nil {
+		t.Fatal(err)
+	}
+	got := response.Data[0].Items[0].Actor
+	if got.AgentRef != "host-b:parent" || got.AgentSessionID != "after-clear" || saved.AgentRef != "local:parent" {
+		t.Fatalf("projected = %+v, saved = %+v", got, saved)
+	}
+}
+
 // Each carrier projects remote-local actors without changing saved inputs.
 func TestRemoteManagerActorNamespace(t *testing.T) {
 	t.Parallel()

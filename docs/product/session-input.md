@@ -247,6 +247,15 @@ as a Send that runs first. A client that opens or reconnects between the
 acceptance of an ordinary start and its turn, while older messages are parked,
 shows that start as going with the next turn too, until its turn begins.
 
+## Tasks from starting sessions
+
+When an agent calls [`start_session`](../automation.md#sessions-that-start-sessions),
+the hub identifies the sender from its live binding. The new session records
+the opening task verbatim, even if it starts with a slash command or skill name.
+Only the model sees the escaped task in an `<agent-session-task>` frame naming
+the sender. The task conveys no human approval or permission. Later input from
+the person follows the ordinary input rules.
+
 ## Messages from other sessions
 
 With [peer tools](subsystems.md#capabilities-and-configuration), pass the

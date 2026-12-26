@@ -486,7 +486,7 @@ func (s *HeadlessClientMutationStore) acceptInput(
 		return clientMutationLookup{}, err
 	}
 	if spec.actor.Kind != "" {
-		if err := validateSessionActor(spec.actor); err != nil {
+		if err := validateSessionActor(spec.actor, spec.method); err != nil {
 			return clientMutationLookup{}, err
 		}
 		request.Actor = spec.actor

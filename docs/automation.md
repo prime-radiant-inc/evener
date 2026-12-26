@@ -99,6 +99,8 @@ The exact tool requests are in the [Manager tool reference](../internal/bundled/
 
 A native root session allowed to spawn sessions can call `start_session` with a required `task`. It starts an independent ordinary session in the same project and returns that session's canonical link.
 
+The new session records the task exactly as the starting agent wrote it and credits that agent. The model receives a [labeled assignment](product/session-input.md#tasks-from-starting-sessions) that carries no human approval. A leading slash stays literal.
+
 The new session is not a delegate (see [Delegates, jobs and watches](concepts.md#delegates-jobs-and-watches)). The starting session gets no management or supervision authority over it, and the two sessions use ordinary [messages from other sessions](product/session-input.md#messages-from-other-sessions) rules if they exchange messages.
 
 Session spawning is off by default. See [configuration](configuration.md#session-spawning) for the host default, per-launch override, `--session-spawning`, preserved grants and recursive starts.

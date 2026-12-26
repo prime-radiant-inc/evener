@@ -1672,7 +1672,7 @@ func pendingSteeringActor(pending appwire.PendingMutation) schema.SessionActor {
 	if pending.Method == clientMutationMethodSessionMessage {
 		return schema.SessionActor{}
 	}
-	return schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef}
+	return schema.SessionActor(pending.Actor)
 }
 
 func clientSteeringFromSnapshot(snapshot clientMutationSnapshot) []steeringMessage {
@@ -2039,11 +2039,11 @@ func (s *Session) recordClientMutationFailure(
 		// bytes rewrites the same path.
 		queued.Images = s.persistInputImages(queued.Images)
 		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(queued.Text, queued.Images, s.modelFacingFiles(queued.Files), queued.SkillNames))
-		turn.Authorship = humanTranscriptAuthorship()
 		turn.CommandInput = commandInputRecordFromQueued(queued)
 		turn.ClientMutationID = clientMutationID
 		attachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)
 		turn.Actor = s.clientMutationActor(clientMutationID)
+		turn.Authorship = inputTranscriptAuthorship(turn.Actor)
 		turn.StableTurnID = pending.TurnID
 		turn.Files = cloneAttachedFiles(queued.Files)
 		s.setClientMutationAskEvidence(&turn, clientMutationID, "")

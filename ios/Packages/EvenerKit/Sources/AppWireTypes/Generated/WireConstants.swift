@@ -105,4 +105,5 @@ public enum AgentToolName {
     /// even where no question tool is registered (registerCommunicateTool).
     public static let askUser: String = "ask_user"
     public static let schedule: String = "schedule"
+    public static let startSession: String = "start_session"
 }
