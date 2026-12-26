@@ -137,7 +137,16 @@ func SeatbeltPolicy(rp ResolvedPolicy, dirs SessionDirs, canon Canonicalizer) (s
 	if canon == nil {
 		canon = identityCanon
 	}
-	ps := &paramSet{canon: canon}
+	// Writable roots and session directories are canonical already (Resolve,
+	// NewWrapper). They are named as recorded, never by where a link put in
+	// their place since then leads.
+	recorded := slices.Concat(rp.Spawned.WriteRoots, dirs.List())
+	ps := &paramSet{canon: func(p string) string {
+		if slices.Contains(recorded, p) {
+			return p
+		}
+		return canon(p)
+	}}
 
 	readKeys := readRootKeys(rp, dirs, ps)
 	read := buildAllowRule("file-read*", readKeys)

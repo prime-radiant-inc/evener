@@ -17,10 +17,9 @@ import (
 // checkSpawn is run before every confined spawn. It holds the paths the
 // backend acts on to the ones the policy recorded:
 //
-//   - On bubblewrap, each writable root and session directory is opened by its
-//     canonical path without following links; one that now holds a link
-//     refuses the command. One that no longer exists is skipped, as the argv
-//     skips it.
+//   - Each writable root and session directory is opened by its canonical path
+//     without following links; one that now holds a link refuses the command.
+//     One that no longer exists is skipped.
 //   - On both backends, each of names (the policy's spawnNames) under a
 //     writable root is walked down from that root without following links, as
 //     far as the deepest component that exists; a link anywhere on the way
@@ -58,11 +57,9 @@ func (w *Wrapper) checkSpawn(names []string) error {
 		chains[root] = chain
 		return chain, nil
 	}
-	if rp.Backend == BackendBwrap {
-		for _, root := range slices.Concat(writeRoots, w.dirs.List()) {
-			if _, err := openRoot(root); err != nil && !isMissing(err) {
-				return err
-			}
+	for _, root := range slices.Concat(writeRoots, w.dirs.List()) {
+		if _, err := openRoot(root); err != nil && !isMissing(err) {
+			return err
 		}
 	}
 	found := make(map[string]bool, len(names)) // the names that exist

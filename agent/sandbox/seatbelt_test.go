@@ -853,7 +853,8 @@ func TestCanonicalizeLongestPrefix(t *testing.T) {
 func TestSeatbeltCanonicalizeRoots(t *testing.T) {
 	t.Parallel()
 	// A canonicalizer mapping /tmp -> /private/tmp (the macOS firmlink) must make
-	// the emitted -D param carry the canonical path.
+	// the emitted -D param of a read root carry the canonical path. A write root
+	// is canonical when the policy is built, and is named as it is.
 	canon := func(p string) string {
 		if p == "/tmp/work" {
 			return "/private/tmp/work"
@@ -861,13 +862,14 @@ func TestSeatbeltCanonicalizeRoots(t *testing.T) {
 		return p
 	}
 	rp := ResolvedPolicy{
-		Mode:    ModeWorkspaceWrite,
-		Spawned: AccessScope{Read: ReadAnywhere, WriteRoots: []string{"/tmp/work"}},
+		Mode:    ModeRestricted,
+		Spawned: AccessScope{Read: ReadWorktreeOnly, ReadRoots: []string{"/tmp/work"}, WriteRoots: []string{"/private/tmp/out"}},
 	}
 	_, params := SeatbeltPolicy(rp, SessionDirs{}, canon)
-	p, ok := paramFor(params, "WRITABLE_ROOT_0")
-	if !ok || p.Path != "/private/tmp/work" {
-		t.Errorf("canonicalizer not applied: WRITABLE_ROOT_0 = %+v, want /private/tmp/work", p)
+	for key, want := range map[string]string{"READABLE_ROOT_0": "/private/tmp/work", "WRITABLE_ROOT_0": "/private/tmp/out"} {
+		if p, ok := paramFor(params, key); !ok || p.Path != want {
+			t.Errorf("%s = %+v, want %s", key, p, want)
+		}
 	}
 }
 
@@ -934,13 +936,10 @@ func TestSeatbeltReadRootGrantsBothSymlinkSpellings(t *testing.T) {
 	t.Parallel()
 	const link = "/Users/tester/.gitconfig"
 	const target = "/Users/tester/dotfiles/gitconfig"
-	const writeLink = "/Users/tester/worktree"
+	const worktree = "/Users/tester/worktree"
 	canon := func(p string) string {
-		switch p {
-		case link:
+		if p == link {
 			return target
-		case writeLink:
-			return "/Users/tester/real-worktree"
 		}
 		return p
 	}
@@ -948,8 +947,8 @@ func TestSeatbeltReadRootGrantsBothSymlinkSpellings(t *testing.T) {
 		Mode: ModeRestricted,
 		Spawned: AccessScope{
 			Read:       ReadWorktreeOnly,
-			ReadRoots:  []string{writeLink, link},
-			WriteRoots: []string{writeLink},
+			ReadRoots:  []string{worktree, link},
+			WriteRoots: []string{worktree},
 		},
 	}
 	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/tmp/session"}, canon)
@@ -974,8 +973,8 @@ func TestSeatbeltReadRootGrantsBothSymlinkSpellings(t *testing.T) {
 		}
 	}
 	// The WRITE surface gets no such alias: only the canonical spelling is granted.
-	if got := byKey["WRITABLE_ROOT_0"]; got != "/Users/tester/real-worktree" {
-		t.Errorf("WRITABLE_ROOT_0 = %q, want the canonical write root", got)
+	if got := byKey["WRITABLE_ROOT_0"]; got != worktree {
+		t.Errorf("WRITABLE_ROOT_0 = %q, want the write root %q", got, worktree)
 	}
 	if _, aliased := byKey["WRITABLE_ROOT_0_LINK"]; aliased {
 		t.Errorf("a write root must not gain a literal-spelling alias: %v", params)

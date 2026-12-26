@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // These tests drive the REAL /usr/bin/sandbox-exec on macOS and assert the
@@ -75,7 +76,7 @@ func liveResolveKind(t *testing.T, kind WorkspaceKind, mode Mode, netOn bool, ex
 // dir the child may use.
 func runUnderSeatbelt(t *testing.T, rp ResolvedPolicy, cwd string, command ...string) (string, int) {
 	t.Helper()
-	sessionTmp := t.TempDir()
+	sessionTmp := testfs.CanonicalTempDir(t)
 	argv, err := seatbeltWrap(command, rp, SessionDirs{Scratch: sessionTmp}, cwd)
 	if err != nil {
 		t.Fatalf("seatbeltWrap: %v", err)
@@ -656,7 +657,7 @@ func TestSeatbeltLiveGoTestTelemetryDenialIsTheOnlyStderr(t *testing.T) {
 	writeFile(t, filepath.Join(cwd, "go.mod"), "module evener-live-telemetry-probe\n\ngo 1.21\n")
 	writeFile(t, filepath.Join(cwd, "probe_test.go"), "package probe\n\nimport \"testing\"\n\nfunc TestProbe(t *testing.T) {}\n")
 
-	sessionTmp := t.TempDir()
+	sessionTmp := testfs.CanonicalTempDir(t)
 	argv, err := seatbeltWrap([]string{goBin, "test", "./..."}, rp, SessionDirs{Scratch: sessionTmp}, cwd)
 	if err != nil {
 		t.Fatalf("seatbeltWrap: %v", err)
@@ -726,7 +727,7 @@ func unexpectedStderr(stderr string) []string {
 // a test can assert on stderr alone.
 func runUnderSeatbeltSplit(t *testing.T, rp ResolvedPolicy, cwd string, command ...string) (stdout, stderr string, exit int) {
 	t.Helper()
-	sessionTmp := t.TempDir()
+	sessionTmp := testfs.CanonicalTempDir(t)
 	argv, err := seatbeltWrap(command, rp, SessionDirs{Scratch: sessionTmp}, cwd)
 	if err != nil {
 		t.Fatalf("seatbeltWrap: %v", err)
@@ -863,7 +864,7 @@ func TestSeatbeltLiveGlobalGitConfigReadableInRestrictedMode(t *testing.T) {
 // seam differs.
 func runUnderSeatbeltCanon(t *testing.T, rp ResolvedPolicy, cwd string, canon Canonicalizer, command ...string) (string, int) {
 	t.Helper()
-	sessionTmp := t.TempDir()
+	sessionTmp := testfs.CanonicalTempDir(t)
 	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: sessionTmp}, canon)
 	argv := seatbeltArgs(pathToSeatbelt, text, params, command)
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // argv[0] is the hard-coded /usr/bin/sandbox-exec
@@ -1311,7 +1312,7 @@ func TestSeatbeltLiveRestrictedNetworkUnixSockets(t *testing.T) {
 func TestSeatbeltLiveChildEnvFdReachesConfinedChild(t *testing.T) {
 	requireLiveSeatbelt(t)
 	rp, cwd := liveResolve(t, ModeRestricted, true)
-	sessionTmp := t.TempDir()
+	sessionTmp := testfs.CanonicalTempDir(t)
 	w, err := NewWrapper(rp, pathToSeatbelt, SessionDirs{Scratch: sessionTmp})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
@@ -1471,4 +1472,9 @@ func TestSeatbeltLiveNarrowedFolderCommits(t *testing.T) {
 func TestSeatbeltLiveLinkedGitFilesKeepTheirPlace(t *testing.T) {
 	requireLiveSeatbelt(t)
 	checkLinkedGitFilesKeepTheirPlace(t, RealProber{}.Probe())
+}
+
+func TestSeatbeltLiveRootsKeepTheirPlace(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkRootsKeepTheirPlace(t, RealProber{}.Probe(), runConfined(t))
 }

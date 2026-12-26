@@ -102,7 +102,8 @@ The policy itself depends only on what the user chose:
   inside a writable root leads somewhere other than the recorded path. Before each command, Evener opens every
   chosen writable root and the session's scratch and temp with no symlink
   anywhere in the path, and refuses the command with a sandbox refusal if one is
-  now a link.
+  now a link. The Seatbelt profile names each of them by its recorded path, so a
+  link put there later grants nothing where it leads.
 - The **protected names** of a command are every path that must not change under
   a writable root: each mask, each protected git surface, the per-user temp
   directory `<base>/evener-<uid>` of every temp base inside a writable root,
