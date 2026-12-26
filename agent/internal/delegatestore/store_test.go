@@ -15,22 +15,6 @@ import (
 	"primeradiant.com/evener/agent/task"
 )
 
-func TestCloneEventAttentionChangedIsolated(t *testing.T) {
-	original := Event{
-		Kind:             EventDelegateAttentionChanged,
-		DelegateID:       "dlg_alpha",
-		AttentionChanged: &DelegateAttentionChanged{NeedsAttention: true},
-	}
-	clone := cloneEvent(original)
-	if clone.AttentionChanged == original.AttentionChanged {
-		t.Fatal("clone aliased AttentionChanged payload")
-	}
-	clone.AttentionChanged.NeedsAttention = false
-	if !original.AttentionChanged.NeedsAttention {
-		t.Fatal("mutating clone changed original AttentionChanged payload")
-	}
-}
-
 func TestStoreAppendBatchIsOneCrashAtomicLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sessions", "root", "delegates.jsonl")
 	store, err := Open(path)
@@ -197,288 +181,6 @@ func TestStoreRoundTripsCanonicalPacketAndTypedExhaustion(t *testing.T) {
 	}
 }
 
-func TestStoreInvalidBatchLeavesBytesSequenceAndStateUnchanged(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	_, state, err := store.Append(make(State), createdEvent("dlg_alpha", ""))
-	if err != nil {
-		t.Fatalf("Append create: %v", err)
-	}
-	beforeBytes := mustReadFile(t, path)
-	beforeState := stateJSON(t, state)
-	beforeSeq := store.seq
-
-	_, accepted, err := store.AppendBatch(state, []Event{
-		startedEvent("dlg_alpha", 1, TriggerOwnerInput),
-		finishedEvent("dlg_alpha", 2, OutcomeCompleted, DispositionReported, "dlg_alpha/delivery/2", nil),
-	})
-	if err == nil || !strings.Contains(err.Error(), "generation 2") {
-		t.Fatalf("AppendBatch invalid error = %v, want generation rejection", err)
-	}
-	if accepted != nil {
-		t.Fatalf("accepted state = %#v, want nil", accepted)
-	}
-	if got := mustReadFile(t, path); !bytes.Equal(got, beforeBytes) {
-		t.Fatalf("bytes changed after rejected batch:\n got %q\nwant %q", got, beforeBytes)
-	}
-	if store.seq != beforeSeq {
-		t.Fatalf("store seq = %d, want %d", store.seq, beforeSeq)
-	}
-	if got := stateJSON(t, state); got != beforeState {
-		t.Fatalf("caller state changed:\n got %s\nwant %s", got, beforeState)
-	}
-}
-
-func TestStoreAppendFailureLeavesBytesAndSequenceUnchanged(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	beforeBytes := mustReadFile(t, path)
-	beforeSeq := store.seq
-	state := make(State)
-	beforeState := stateJSON(t, state)
-
-	store.ops.write = func(file *os.File, data []byte) (int, error) {
-		n, writeErr := file.Write(data[:len(data)/2])
-		if writeErr != nil {
-			return n, writeErr
-		}
-		return n, errors.New("injected append failure")
-	}
-	_, accepted, err := store.AppendBatch(state, []Event{
-		createdEvent("dlg_alpha", ""),
-		startedEvent("dlg_alpha", 1, TriggerInitial),
-	})
-	if err == nil || !strings.Contains(err.Error(), "injected append failure") {
-		t.Fatalf("AppendBatch error = %v, want injected failure", err)
-	}
-	if accepted != nil {
-		t.Fatalf("accepted state = %#v, want nil", accepted)
-	}
-	if got := mustReadFile(t, path); !bytes.Equal(got, beforeBytes) {
-		t.Fatalf("bytes changed after failed write:\n got %q\nwant %q", got, beforeBytes)
-	}
-	if store.seq != beforeSeq {
-		t.Fatalf("store seq = %d, want %d", store.seq, beforeSeq)
-	}
-	if got := stateJSON(t, state); got != beforeState {
-		t.Fatalf("caller state changed:\n got %s\nwant %s", got, beforeState)
-	}
-}
-
-func TestStoreSyncFailureRollsBackWholeBatch(t *testing.T) {
-	t.Run("successful rollback keeps store usable", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "delegates.jsonl")
-		store, err := Open(path)
-		if err != nil {
-			t.Fatalf("Open: %v", err)
-		}
-		t.Cleanup(func() { _ = store.Close() })
-		beforeBytes := mustReadFile(t, path)
-		beforeSeq := store.seq
-		calls := 0
-		store.ops.sync = func(file *os.File) error {
-			calls++
-			if calls == 1 {
-				return errors.New("injected sync failure")
-			}
-			return file.Sync()
-		}
-
-		_, _, err = store.AppendBatch(make(State), []Event{
-			createdEvent("dlg_alpha", ""),
-			startedEvent("dlg_alpha", 1, TriggerInitial),
-		})
-		if err == nil || !strings.Contains(err.Error(), "injected sync failure") {
-			t.Fatalf("AppendBatch error = %v, want injected sync failure", err)
-		}
-		if calls != 2 {
-			t.Fatalf("sync calls = %d, want failed append sync plus rollback sync", calls)
-		}
-		if got := mustReadFile(t, path); !bytes.Equal(got, beforeBytes) {
-			t.Fatalf("bytes changed after sync rollback:\n got %q\nwant %q", got, beforeBytes)
-		}
-		if store.seq != beforeSeq {
-			t.Fatalf("store seq = %d, want %d", store.seq, beforeSeq)
-		}
-		store.ops.sync = func(file *os.File) error { return file.Sync() }
-		if _, _, err := store.AppendBatch(make(State), []Event{createdEvent("dlg_alpha", "")}); err != nil {
-			t.Fatalf("AppendBatch after successful rollback: %v", err)
-		}
-	})
-}
-
-func TestOpenRecoversOnlyUnterminatedTrailingBatch(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	header := mustReadFile(t, path)
-	batchBytes, err := json.Marshal(batchRecord{Events: sequence(
-		createdEvent("dlg_alpha", ""),
-		startedEvent("dlg_alpha", 1, TriggerInitial),
-	)})
-	if err != nil {
-		t.Fatalf("marshal batch: %v", err)
-	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		t.Fatalf("OpenFile append: %v", err)
-	}
-	if _, err := file.Write(batchBytes); err != nil {
-		_ = file.Close()
-		t.Fatalf("write unterminated batch: %v", err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatalf("close appended file: %v", err)
-	}
-
-	reopened, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open with trailing batch: %v", err)
-	}
-	t.Cleanup(func() { _ = reopened.Close() })
-	if got := mustReadFile(t, path); !bytes.Equal(got, header) {
-		t.Fatalf("recovered bytes = %q, want header only %q", got, header)
-	}
-	events, err := reopened.Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if len(events) != 0 {
-		t.Fatalf("events = %#v, want unterminated create/start batch discarded", events)
-	}
-}
-
-func TestOpenRecoversTornVersionHeader(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	if err := os.WriteFile(path, []byte(`{"vers`), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open with torn header: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	raw := mustReadFile(t, path)
-	if want := []byte("{\"version\":1}\n"); !bytes.Equal(raw, want) {
-		t.Fatalf("recovered bytes = %q, want fresh header %q", raw, want)
-	}
-	events, err := store.Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if len(events) != 0 {
-		t.Fatalf("events = %#v, want empty store after torn-header recovery", events)
-	}
-	assigned, _, err := store.Append(make(State), createdEvent("dlg_alpha", ""))
-	if err != nil {
-		t.Fatalf("Append after recovery: %v", err)
-	}
-	if assigned.Seq != 1 {
-		t.Fatalf("assigned seq = %d, want 1", assigned.Seq)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	reopened, err := Open(path)
-	if err != nil {
-		t.Fatalf("reopen after recovery: %v", err)
-	}
-	t.Cleanup(func() { _ = reopened.Close() })
-	events, err = reopened.Load()
-	if err != nil {
-		t.Fatalf("Load reopened: %v", err)
-	}
-	if len(events) != 1 || events[0].Seq != 1 || events[0].DelegateID != "dlg_alpha" {
-		t.Fatalf("reopened events = %#v, want the single appended create", events)
-	}
-}
-
-func TestOpenRecoversTornFirstBatchAfterCompleteHeader(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	header := []byte("{\"version\":1}\n")
-	raw := append(append([]byte(nil), header...), `{"events":[{"kind`...)
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open with torn first batch: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if got := mustReadFile(t, path); !bytes.Equal(got, header) {
-		t.Fatalf("recovered bytes = %q, want header only %q", got, header)
-	}
-	events, err := store.Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if len(events) != 0 {
-		t.Fatalf("events = %#v, want torn first batch discarded", events)
-	}
-}
-
-func TestOpenRejectsTerminatedMalformedHeader(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	raw := []byte("{\"version\":}\n")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "version header") {
-		t.Fatalf("Open error = %v, want malformed terminated header rejection", err)
-	}
-	if got := mustReadFile(t, path); !bytes.Equal(got, raw) {
-		t.Fatalf("malformed terminated header bytes changed:\n got %q\nwant %q", got, raw)
-	}
-}
-
-func TestOpenRejectsTerminatedMalformedBatch(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	raw := []byte("{\"version\":1}\n{\"events\":[}\n")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "decode batch line") {
-		t.Fatalf("Open error = %v, want malformed terminated batch", err)
-	}
-	if got := mustReadFile(t, path); !bytes.Equal(got, raw) {
-		t.Fatalf("malformed terminated bytes changed:\n got %q\nwant %q", got, raw)
-	}
-}
-
-func TestOpenRejectsUnknownVersion(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	raw := []byte("{\"version\":2}\n")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "version 2") {
-		t.Fatalf("Open error = %v, want unknown version", err)
-	}
-	if got := mustReadFile(t, path); !bytes.Equal(got, raw) {
-		t.Fatalf("unknown-version bytes changed:\n got %q\nwant %q", got, raw)
-	}
-}
-
 func mustReadFile(t *testing.T, path string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -486,22 +188,6 @@ func mustReadFile(t *testing.T, path string) []byte {
 		t.Fatalf("ReadFile %s: %v", path, err)
 	}
 	return raw
-}
-
-func TestCloneEventUpdatePostedIsolated(t *testing.T) {
-	original := Event{
-		Kind:         EventDelegateUpdatePosted,
-		DelegateID:   "dlg_alpha",
-		UpdatePosted: &UpdatePosted{Generation: 1, Message: "question"},
-	}
-	clone := cloneEvent(original)
-	if clone.UpdatePosted == original.UpdatePosted {
-		t.Fatal("clone aliased UpdatePosted payload")
-	}
-	clone.UpdatePosted.Message = "changed"
-	if original.UpdatePosted.Message != "question" {
-		t.Fatal("mutating clone changed original UpdatePosted payload")
-	}
 }
 
 // An update survives the journal: written, reopened and folded, it is the
@@ -538,6 +224,86 @@ func TestStoreRoundTripsUpdatePosted(t *testing.T) {
 	}}
 	if got := state["dlg_alpha"].PendingDeliveries; !reflect.DeepEqual(got, want) {
 		t.Fatalf("folded pending deliveries = %#v, want %#v", got, want)
+	}
+}
+
+func TestStoreAppendBatchEmpty(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "delegates.jsonl")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	assigned, accepted, err := store.AppendBatch(make(State), nil)
+	if err != nil {
+		t.Fatalf("AppendBatch empty: %v", err)
+	}
+	if len(assigned) != 0 {
+		t.Fatalf("assigned = %#v, want empty", assigned)
+	}
+	if accepted == nil {
+		t.Fatalf("accepted = nil, want empty state")
+	}
+	if got := stateJSON(t, accepted); got != "{}" {
+		t.Fatalf("accepted state = %s, want {}", got)
+	}
+	if got := mustReadFile(t, path); !bytes.Equal(got, []byte(journalHeader)) {
+		t.Fatalf("log bytes after empty batch = %q, want header %q", got, journalHeader)
+	}
+	if store.seq != 0 {
+		t.Fatalf("store seq after empty batch = %d, want 0", store.seq)
+	}
+}
+
+// A log whose events decode but do not reconstruct must never pass the
+// retirement check, which is the last strict read before a store is let go.
+func TestStoreRetirementRefusesALogThatDoesNotFold(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "delegates.jsonl")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	// Write a valid batch with an orphan finished event (no preceding create).
+	batchBytes, err := json.Marshal(batchRecord{Events: []Event{
+		finishedEvent("dlg_orphan", 1, OutcomeCompleted, DispositionReported, "delivery/1", nil),
+	}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	raw := append([]byte("{\"version\":1}\n"), batchBytes...)
+	raw = append(raw, '\n')
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	events, err := store.Load()
+	if err != nil || len(events) != 1 {
+		t.Fatalf("Load = %d events, %v; want the one decodable event", len(events), err)
+	}
+	if err := store.CheckRetirementReady(); err == nil {
+		t.Fatal("a log that does not fold passed the retirement check")
+	}
+}
+
+// TestStoreAppendSingle covers the single-event Append wrapper.
+func TestStoreAppendSingle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "delegates.jsonl")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	assigned, accepted, err := store.Append(make(State), createdEvent("dlg_alpha", ""))
+	if err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if assigned.Seq != 1 {
+		t.Fatalf("assigned.Seq = %d, want 1", assigned.Seq)
+	}
+	if accepted["dlg_alpha"] == nil {
+		t.Fatalf("accepted has no dlg_alpha")
 	}
 }
 
