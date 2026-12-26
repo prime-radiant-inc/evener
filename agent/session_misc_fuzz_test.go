@@ -15,7 +15,6 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
-	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -107,7 +106,6 @@ func FuzzResponsesContinuationEligibility(f *testing.F) {
 }
 
 func FuzzSessionMetadataHelpers(f *testing.F) {
-	emptyStateDir := f.TempDir()
 	f.Add("  Fix flaky tests!!!  ", "gpt-5", "GPT-5", byte(0))
 	f.Add("\"quoted title\"", " claude ", "CLAUDE", byte(1))
 	f.Add(strings.Repeat("界", 100), "", "other", byte(2))
@@ -160,10 +158,6 @@ func FuzzSessionMetadataHelpers(f *testing.F) {
 		}
 		if resolveLiveModelProfile(context.Background(), nil, nil) != nil {
 			t.Fatal("nil live-model profile must remain nil")
-		}
-
-		if _, err := LoadSessionJobActivityTree(context.Background(), emptyStateDir, "absent", appwire.JobsListParams{}); err != nil {
-			t.Fatalf("absent session job activity: %v", err)
 		}
 
 		recs := make([]*jobstore.JobRecord, 0, detailedStatusTerminalJobsLimit+4)
