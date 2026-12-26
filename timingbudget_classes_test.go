@@ -167,51 +167,46 @@ func TestTimingBudgetClassMapAuditIgnoresGrepFormattingConfig(t *testing.T) {
 	}
 }
 
-// TestTimingBudgetRunnerBoundTestsStayUnnamed pins the 2026-10-14 ruling (issue
-// #4615): four groups of tests whose wall time tracks how busy the runner is, not
-// the code, were removed from the ceiling map so they fall back to the flat
-// warn-only perTestCeilingSeconds. The kept names are asserted too, so this fails
-// on an emptied or renamed map and not only on a re-added runner-bound test.
+// Runner-bound tests use the flat warning threshold. Check kept names too
+// so an empty ceiling map cannot satisfy the exclusions.
 func TestTimingBudgetRunnerBoundTestsStayUnnamed(t *testing.T) {
 	ceilings := ceilingMap(t)
-	for _, tc := range []struct {
-		name   string
-		wantIn bool
-	}{
-		// Runner-bound: removed by #4615, must stay unnamed.
-		{name: "TestCrossCompileWindows"},
-		{name: "TestServeDevUsageAndUnknownSubcommand"},
-		{name: "TestInstallHomeGeneratedHome"},
-		{name: "TestInstallFailsWhenABinaryCopyFails"},
-		{name: "TestAppendEntryByEntryMatchesTheReference"},
-		{name: "TestChangedSinceReturnsWhatLaterEntriesChanged"},
-		{name: "TestCorruptSidecarRebuilds"},
-		{name: "TestItemTurnsFromEntriesAvoidsFileScanAndDecode"},
-		{name: "TestModuleRunnerRunsSelectedModulesWithPrivateHomes"},
-		{name: "TestModuleRunnerRefusesAZeroTestRun"},
-		{name: "TestModuleRunnerPropagatesAModuleFailure"},
-		{name: "TestModuleRunnerHonorsWaveOverrides"},
-		{name: "TestModuleRunnerEnumerationHonorsTheCallersBuildFlags"},
-		{name: "TestModuleRunnerCapturesTheTimingRowsItAlreadyRan"},
-		// Tests whose wall time tracks the runner's load, moved off kept classes.
-		{name: "TestLoadSessionJobActivityTree_TuesdayFullyFoldsAndFullyPaginates"},
-		{name: "TestE2E_RetireOverlappedByAnotherOwnershipAction"},
-		// Kept: one representative per former class, so an emptied map fails.
-		{name: "TestDelegateUpdateArrivingMidTurnIsNotRerunWhenTheMarkerCannotBeWritten", wantIn: true},
-		{name: "TestHostDeployFilesystemSafety", wantIn: true},
-		{name: "TestSessionActivityReportCaptureBudgetPreservesPageContinuation", wantIn: true},
-		{name: "TestDaemonRetirementProcessDirectPositiveExits", wantIn: true},
-		{name: "TestMemoryEvalIsolation", wantIn: true},
-		{name: "TestGitCloneSurvivesAHookThatOrphansAPipeHolder", wantIn: true},
-		{name: "TestE2E_StopIsOfferedWheneverTheWireSaysActive", wantIn: true},
+	warnOnly := []string{
+		"TestServeDevUsageAndUnknownSubcommand",
+		"TestInstallTarget",
+		"TestAppendEntryByEntryMatchesTheReference",
+		"TestChangedSinceReturnsExactlyTheChangedRecords",
+		"TestCorruptSidecarRebuilds",
+		"TestItemTurnsFromEntriesAvoidsFileScanAndDecode",
+		"TestModuleRunnerRunsSelectedModulesWithPrivateHomes",
+		"TestModuleRunnerRefusesAZeroTestRun",
+		"TestModuleRunnerPropagatesAModuleFailure",
+		"TestModuleRunnerHonorsWaveOverrides",
+		"TestModuleRunnerEnumerationHonorsTheCallersBuildFlags",
+		"TestModuleRunnerCapturesTheTimingRowsItAlreadyRan",
+		"TestLoadSessionJobActivityTree_TuesdayFullyFoldsAndFullyPaginates",
+		"TestE2E_RetireOverlappedByAnotherOwnershipAction",
+	}
+	defined := ceilingDeclarations(t, warnOnly, nil)
+	for _, name := range warnOnly {
+		if len(defined[name]) == 0 {
+			t.Errorf("no test defines the runner-bound name %q", name)
+		}
+		if _, ok := ceilings[name]; ok {
+			t.Errorf("runner-bound test %q should use the flat warning threshold", name)
+		}
+	}
+	for _, name := range []string{
+		"TestDelegateUpdateArrivingMidTurnIsNotRerunWhenTheMarkerCannotBeWritten",
+		"TestHostDeployFilesystemSafety",
+		"TestSessionActivityReportCaptureBudgetPreservesPageContinuation",
+		"TestDaemonRetirementProcessDirectPositiveExits",
+		"TestMemoryEvalIsolation",
+		"TestGitCloneSurvivesAHookThatOrphansAPipeHolder",
+		"TestE2E_StopIsOfferedWheneverTheWireSaysActive",
 	} {
-		_, ok := ceilings[tc.name]
-		switch {
-		case ok && !tc.wantIn:
-			t.Errorf("testing-budget.json's perTestCeiling still names the runner-bound test %q; "+
-				"the 2026-10-14 ruling (#4615) removed it so it stays on the flat warn-only ceiling", tc.name)
-		case !ok && tc.wantIn:
-			t.Errorf("testing-budget.json's perTestCeiling no longer names the kept test %q", tc.name)
+		if _, ok := ceilings[name]; !ok {
+			t.Errorf("testing-budget.json's perTestCeiling no longer names the kept test %q", name)
 		}
 	}
 }

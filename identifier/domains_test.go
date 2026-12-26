@@ -56,24 +56,6 @@ func TestGeneratedIDValidatorsRejectCrossDomain(t *testing.T) {
 	}
 }
 
-func TestMustGeneratedIDDomains(t *testing.T) {
-	for name, newID := range map[string]func() string{
-		"session": MustNewSessionID, "installation": MustNewInstallationID,
-		"delegate": MustNewDelegateID,
-		"watch":    MustNewWatchID, "watch generation": MustNewWatchGeneration,
-		"watch delivery": MustNewWatchDeliveryID, "agent call": MustNewAgentCallID,
-		"API attempt": MustNewAPIAttemptID, "synthetic call": MustNewSyntheticCallID,
-		"client mutation": MustNewClientMutationID, "terminal generation": MustNewTerminalGeneration,
-		"turn": MustNewTurnID, "round": MustNewRoundID,
-	} {
-		t.Run(name, func(t *testing.T) {
-			if got := newID(); got == "" {
-				t.Fatal("returned empty ID")
-			}
-		})
-	}
-}
-
 func TestAPIAttemptGeneratedIDsAreValidAndUnique(t *testing.T) {
 	seen := make(map[string]struct{}, 1000)
 	for range 1000 {

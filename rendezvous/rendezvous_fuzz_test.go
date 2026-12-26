@@ -27,14 +27,8 @@ func FuzzList(f *testing.F) {
 			t.Fatalf("write fixture: %v", err)
 		}
 
-		entries, err := List(dir)
-		if err != nil {
+		if _, err := List(dir); err != nil {
 			t.Fatalf("List returned an error for a corrupt-file directory (should skip): %v\n raw=%q", err, raw)
-		}
-		// Entries that did parse must be self-consistent: a parsed entry came from
-		// json.Unmarshal succeeding, so it is at minimum a valid Entry value. Touch
-		// a field to guarantee the slice is usable (catches a partially-built slice).
-		for range entries {
 		}
 	})
 }

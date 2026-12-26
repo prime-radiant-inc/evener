@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -250,11 +251,7 @@ func TestMigrateMemoryScopeRecoversAStagedIndex(t *testing.T) {
 	}
 }
 
-// When the index cannot be linked to its backup name for a reason other
-// than a taken name (here a read-only scope directory; a filesystem without
-// hard links fails the same way), migration reports the error and keeps
-// MEMORY.md, so a later run can still migrate it. Nothing is backed up.
-func TestMigrateMemoryScopeKeepsTheIndexWhenTheLinkFails(t *testing.T) {
+func TestMigrateMemoryScopeKeepsTheIndexWhenTheBackupWriteFails(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory modes")
@@ -271,13 +268,34 @@ func TestMigrateMemoryScopeKeepsTheIndexWhenTheLinkFails(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(scope, 0o700) })
 	err := migrateMemoryScope(env)
-	if err == nil || errors.Is(err, fs.ErrExist) {
-		t.Fatalf("migration with an unlinkable index returned %v, want the link error", err)
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("migration in a read-only scope returned %v, want a permission error", err)
 	}
 	if raw, err := os.ReadFile(filepath.Join(scope, indexFile)); err != nil || string(raw) != index {
 		t.Fatalf("MEMORY.md=%q err=%v, want it kept", raw, err)
 	}
 	if backups := memoryBackups(t, scope); len(backups) != 0 {
 		t.Fatalf("backups %q, want none", backups)
+	}
+}
+
+func TestMoveLegacyMemoryIndexKeepsTheIndexWhenTheLinkFails(t *testing.T) {
+	t.Parallel()
+	env, scope := newMemoryMigrateScope(t)
+	legacy := filepath.Join(scope, indexFile)
+	index := "hand-written index"
+	if err := os.WriteFile(legacy, []byte(index), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Only the link destination is too long. The private copy can be written.
+	backup := filepath.Join(scope, strings.Repeat("x", 1024))
+	if err := moveLegacyMemoryIndex(env, scope, legacy, []byte(index), backup); !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Fatalf("move returned %v, want ENAMETOOLONG", err)
+	}
+	if raw, err := os.ReadFile(legacy); err != nil || string(raw) != index {
+		t.Fatalf("index after link failure = %q, %v", raw, err)
+	}
+	if names := memoryRootNames(t, scope); len(names) != 1 || names[0] != indexFile {
+		t.Fatalf("unexpected files after link failure: %q", names)
 	}
 }

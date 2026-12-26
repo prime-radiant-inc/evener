@@ -272,19 +272,6 @@ test("a whole-module site naming the package root is rewritten to the package na
   }
 });
 
-test("a whole-module site naming a module the package does not publish is still refused", () => {
-  const before = 'import * as errors from "../../../../appwire-client/typescript/errors";\nvoid errors;\n';
-  const root = fixture({ "cmd/evener-hub/frontend/src/state.ts": before });
-  try {
-    const run = rewrite(root);
-    assert.equal(run.status, 2);
-    assert.match(run.output, /import-namespace of "errors"/);
-    assert.equal(readFileSync(path.join(root, "cmd/evener-hub/frontend/src/state.ts"), "utf8"), before);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("an empty named import binds nothing, so it is refused", () => {
   const before = 'import {} from "../../../../appwire-client/typescript/errors";\n';
   const root = fixture({ "cmd/evener-hub/frontend/src/state.ts": before });

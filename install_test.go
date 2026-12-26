@@ -161,13 +161,16 @@ func installGeneratedHome(t *testing.T, repoRoot, fixtureRoot string) {
 
 	expectedAgents := expectedBundledAgents(t, repoRoot)
 	expectedSkills := expectedBundledSkills(t, repoRoot)
-	status := installedServeStatus(t, fixtureRoot, env, evenerBin)
+	diagnostics := installedServeDiagnostics(t, fixtureRoot, env, evenerBin)
 
-	if status.Detailed == nil {
+	if diagnostics == nil {
 		t.Fatal("installed evener serve AppWire thread omitted diagnostics")
 	}
-	installedSkillNames := status.Detailed.SkillNames()
-	assertContainsAll(t, "bundled agents", status.Detailed.Agents, expectedAgents)
+	installedSkillNames := make([]string, len(diagnostics.Skills))
+	for i, skill := range diagnostics.Skills {
+		installedSkillNames[i] = skill.Name
+	}
+	assertContainsAll(t, "bundled agents", diagnostics.Agents, expectedAgents)
 	assertSameSet(t, "bundled skills", installedSkillNames, expectedSkills)
 }
 
@@ -783,7 +786,7 @@ func TestInstallScriptWarnsAboutLegacySerf(t *testing.T) {
 	}
 }
 
-func installedServeStatus(t *testing.T, repoRoot string, baseEnv []string, evenerBin string) installedStatus {
+func installedServeDiagnostics(t *testing.T, repoRoot string, baseEnv []string, evenerBin string) *appwire.EvenerDiagnostics {
 	t.Helper()
 
 	runDir := t.TempDir()
@@ -898,36 +901,7 @@ api_key  = "sk-install-test"
 	if err != nil {
 		t.Fatalf("read installed evener serve thread: %v", err)
 	}
-	diagnostics := response.Thread.Evener.Diagnostics
-	if diagnostics == nil {
-		return installedStatus{}
-	}
-	detailed := &installedDetailedStatus{Agents: diagnostics.Agents}
-	for _, skill := range diagnostics.Skills {
-		detailed.Skills = append(detailed.Skills, installedSkillInfo{Name: skill.Name})
-	}
-	return installedStatus{Detailed: detailed}
-}
-
-type installedStatus struct {
-	Detailed *installedDetailedStatus `json:"detailed"`
-}
-
-type installedDetailedStatus struct {
-	Agents []string             `json:"agents"`
-	Skills []installedSkillInfo `json:"skills"`
-}
-
-type installedSkillInfo struct {
-	Name string `json:"name"`
-}
-
-func (s installedDetailedStatus) SkillNames() []string {
-	names := make([]string, 0, len(s.Skills))
-	for _, meta := range s.Skills {
-		names = append(names, meta.Name)
-	}
-	return names
+	return response.Thread.Evener.Diagnostics
 }
 
 func expectedBundledAgents(t *testing.T, repoRoot string) []string {
