@@ -84,34 +84,48 @@ func TestRefusals(t *testing.T) {
 		plan string
 		args []string
 	}{
-		"a client that is a path":           {plan: strings.ReplaceAll(good, "web-1", "../../web-1")},
-		"a client with the name of another": {plan: strings.ReplaceAll(good, "web-1", "hub")},
-		"a field that nobody reads":         {plan: strings.Replace(good, `"seed"`, `"sed":2,"seed"`, 1)},
-		"a step that does not exist":        {plan: plan("web-1", `,{"at":200,"do":"dance"}`)},
-		"a mode that does not exist":        {plan: plan("web-1", `,{"at":200,"do":"cut","on":"web-1","mode":"silnt"}`)},
-		"a step on somebody who is absent":  {plan: plan("web-1", `,{"at":200,"do":"cut","on":"web-2"}`)},
-		"a step on somebody it cannot hit":  {plan: plan("web-1", `,{"at":200,"do":"kill","on":"provider"}`)},
-		"a chat that nobody began":          {plan: plan("web-1", `,{"at":200,"do":"open","on":"web-1","chat":2}`)},
-		"work that the model does not know": {plan: strings.Replace(good, "[say]", "[rn 5]", 1)},
-		"a moment that does not exist":      {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"daemon","from":"sayd"}}`)},
-		"a chat that has begun already":     {plan: plan("web-1", `,{"at":200,"do":"start","on":"web-1","chat":1,"text":"m2 [say]"}`)},
-		"a message that was sent already":   {plan: plan("web-1", `,{"at":200,"do":"send","on":"web-1","chat":1,"text":"m1 [say]"}`)},
-		"a number that is none":             {plan: strings.Replace(good, "[say]", "[run 3O00]", 1)},
-		"a slow file without a time":        {plan: plan("web-1", `,{"at":200,"do":"slowfile","text":"log","mode":"read","for":100}`)},
-		"a kind of file that is none":       {plan: plan("web-1", `,{"at":200,"do":"spoil","on":"daemon","chat":1,"text":"records","mode":"read"}`)},
-		"a file that may not be lost":       {plan: plan("web-1", `,{"at":200,"do":"spoil","on":"daemon","chat":1,"text":"meta","mode":"gone"}`)},
-		"a line of a crash":                 {plan: plan("web-1", `,{"at":200,"do":"crash","on":"daemon","chat":1,"n":1,"line":"x"}`)},
-		"two modes at once":                 {plan: plan("web-1", `,{"at":200,"do":"cut","on":"web-1","mode":"reset silent"}`)},
-		"a write of somebody without files": {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"provider","op":1}}`)},
-		"a message whose number is missing": {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"web-1"}}`)},
-		"a write that nothing waits for":    {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"daemon","from":"said","file":"x"}}`)},
-		"a version that nobody knows":       {plan: plan("web-1", `,{"at":0,"do":"version","on":"hub","text":"outlnie"}`)},
-		"a web page older than its hub":     {plan: plan("web-1", `,{"at":0,"do":"version","on":"web-1","text":"outline"}`)},
-		"another machine that restarts":     {plan: plan("web-1", `,{"at":200,"do":"upgrade","on":"far","mode":"restart"}`)},
-		"less of a run that differs":        {plan: good, args: []string{"-twice", "-shrink"}},
-		"results that cannot be written":    {plan: good, args: []string{"-results", "/dev/full"}},
-		"more seeds than there are":         {plan: good, args: []string{"-n", "9223372036854775807", "-limit", "1s", "-plan", "dst/plans"}},
-		"a film of two runs":                {plan: good, args: []string{"-n", "2", "-film", "/dev/null"}},
+		"a client that is a path":                {plan: strings.ReplaceAll(good, "web-1", "../../web-1")},
+		"a client with the name of another":      {plan: strings.ReplaceAll(good, "web-1", "hub")},
+		"a field that nobody reads":              {plan: strings.Replace(good, `"seed"`, `"sed":2,"seed"`, 1)},
+		"a step that does not exist":             {plan: plan("web-1", `,{"at":200,"do":"dance"}`)},
+		"a mode that does not exist":             {plan: plan("web-1", `,{"at":200,"do":"cut","on":"web-1","mode":"silnt"}`)},
+		"a step on somebody who is absent":       {plan: plan("web-1", `,{"at":200,"do":"cut","on":"web-2"}`)},
+		"a step on somebody it cannot hit":       {plan: plan("web-1", `,{"at":200,"do":"kill","on":"provider"}`)},
+		"a chat that nobody began":               {plan: plan("web-1", `,{"at":200,"do":"open","on":"web-1","chat":2}`)},
+		"work that the model does not know":      {plan: strings.Replace(good, "[say]", "[rn 5]", 1)},
+		"a moment that does not exist":           {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"daemon","from":"sayd"}}`)},
+		"a chat that has begun already":          {plan: plan("web-1", `,{"at":200,"do":"start","on":"web-1","chat":1,"text":"m2 [say]"}`)},
+		"a message that was sent already":        {plan: plan("web-1", `,{"at":200,"do":"send","on":"web-1","chat":1,"text":"m1 [say]"}`)},
+		"a number that is none":                  {plan: strings.Replace(good, "[say]", "[run 3O00]", 1)},
+		"a slow file without a time":             {plan: plan("web-1", `,{"at":200,"do":"slowfile","text":"log","mode":"read","for":100}`)},
+		"a kind of file that is none":            {plan: plan("web-1", `,{"at":200,"do":"spoil","on":"daemon","chat":1,"text":"records","mode":"read"}`)},
+		"a file that may not be lost":            {plan: plan("web-1", `,{"at":200,"do":"spoil","on":"daemon","chat":1,"text":"meta","mode":"gone"}`)},
+		"a line of a crash":                      {plan: plan("web-1", `,{"at":200,"do":"crash","on":"daemon","chat":1,"n":1,"line":"x"}`)},
+		"two modes at once":                      {plan: plan("web-1", `,{"at":200,"do":"cut","on":"web-1","mode":"reset silent"}`)},
+		"a write of somebody without files":      {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"provider","op":1}}`)},
+		"a message whose number is missing":      {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"web-1"}}`)},
+		"a write that nothing waits for":         {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"daemon","from":"said","file":"x"}}`)},
+		"a version that nobody knows":            {plan: plan("web-1", `,{"at":0,"do":"version","on":"hub","text":"outlnie"}`)},
+		"a web page older than its hub":          {plan: plan("web-1", `,{"at":0,"do":"version","on":"web-1","text":"outline"}`)},
+		"another machine that restarts":          {plan: plan("web-1", `,{"at":200,"do":"upgrade","on":"far","mode":"restart"}`)},
+		"a machine for a step that goes nowhere": {plan: plan("web-1", `,{"at":200,"do":"badfile","host":"far","text":"log","mode":"read","for":100}`)},
+		"a second version of the same program":   {plan: plan("web-1", `,{"at":0,"do":"version","on":"hub","text":"outline"},{"at":0,"do":"version","on":"hub"}`)},
+		"a version that comes later":             {plan: plan("web-1", `,{"at":200,"do":"version","on":"hub","text":"outline"}`)},
+		"a goal that the model does not know":    {plan: plan("web-1", `,{"at":200,"do":"goal","on":"web-1","chat":1,"text":"g1 [rn 5]"}`)},
+		"a draft that the model does not know":   {plan: plan("web-1", `,{"at":200,"do":"draft","on":"web-1","chat":1,"text":"m2 [rn 5]"}`)},
+		"a draft with a picture":                 {plan: plan("web-1", `,{"at":200,"do":"draft","on":"web-1","chat":1,"text":"m2 [image 9] [say]"}`)},
+		"a copy with a picture":                  {plan: plan("web-1", `,{"at":200,"do":"fork","on":"web-1","chat":1,"n":2,"mode":"edit","text":"m2 [image 9] [say]"}`)},
+		"storage that fails in no way":           {plan: plan("web-1", `,{"at":200,"do":"storage","on":"web-1","for":100}`)},
+		"writes of a page":                       {plan: plan("web-1", `,{"at":200,"do":"arm","on":"web-1","n":1,"for":100}`)},
+		"an old chat whose first message waits":  {plan: plan("web-1", `,{"at":0,"do":"found","chat":2,"text":"+m2 [say]"}`)},
+		"an old chat that ran past what waits":   {plan: plan("web-1", `,{"at":0,"do":"found","chat":2,"text":"m2 [say] | +m3 [say] | m4 [say]"}`)},
+		"an old chat of an unknown shape":        {plan: plan("web-1", `,{"at":0,"do":"found","chat":2,"text":"m2 [say]","n":9}`)},
+		"an old chat with an unknown end":        {plan: plan("web-1", `,{"at":0,"do":"found","chat":2,"text":"m2 [say]","for":9}`)},
+		"an old chat with too little to fold":    {plan: plan("web-1", `,{"at":0,"do":"found","chat":2,"text":"m2 [say]","mode":"fold"}`)},
+		"less of a run that differs":             {plan: good, args: []string{"-twice", "-shrink"}},
+		"results that cannot be written":         {plan: good, args: []string{"-results", "/dev/full"}},
+		"more seeds than there are":              {plan: good, args: []string{"-n", "9223372036854775807", "-limit", "1s", "-plan", "dst/plans"}},
+		"a film of two runs":                     {plan: good, args: []string{"-n", "2", "-film", "/dev/null"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -783,6 +797,34 @@ func TestAFaultOfStorageThatStrikesNobodyIsMissed(t *testing.T) {
 		runs, out := replay(t, fmt.Sprintf(plan, x.kind, x.mode, x.n, x.then))
 		if did := runs[0].Did["storage c"]; did != x.strikes {
 			t.Errorf("%+v: %d faults count\n%s", x, did, out)
+		}
+	}
+}
+
+// An armed crash that did not come is given up after a while. One that was armed
+// since goes on.
+func TestALaterArmedCrashIsNotGivenUp(t *testing.T) {
+	runs, out := replay(t, `{"seed":77,"clients":[{"id":"ios-1","kind":"ios"}],"steps":[{"at":100,"do":"start","on":"ios-1","chat":1,"text":"m1 [say]"},
+		{"at":7000,"do":"arm","on":"ios-1","n":100000,"for":500},{"at":8500,"do":"arm","on":"ios-1","n":1,"for":500},{"at":9500,"do":"send","on":"ios-1","chat":1,"text":"m2 [say]"}]}`, "-v")
+	if crashes := regexp.MustCompile(`(?m) ios-1 +end `).FindAll(out, -1); len(crashes) < 2 { // and at the end of the run
+		t.Errorf("the app did not crash: %v\n%s", runs[0].Problems, out)
+	}
+}
+
+// A file that is damaged as it was before suffers nothing.
+func TestDamageThatChangesNothingIsMissed(t *testing.T) {
+	const plan = `{"seed":77,"clients":[{"id":"web-1","kind":"web"}],"steps":[{"at":100,"do":"start","on":"web-1","chat":1,"text":"m1 [say]"},
+		{"at":12000,"do":"spoil","on":"daemon","chat":1,"mode":"empty","text":"log"}%s]}`
+	for again, want := range map[string]int{"": 0, `,{"at":12001,"do":"spoil","on":"daemon","chat":1,"mode":"empty","text":"log"}`: 1} {
+		runs, out := replay(t, fmt.Sprintf(plan, again))
+		missed := 0
+		for _, x := range runs[0].Problems {
+			if x.Kind == "missed" {
+				missed++
+			}
+		}
+		if missed != want {
+			t.Errorf("%d steps are missed, want %d\n%s", missed, want, out)
 		}
 	}
 }

@@ -75,6 +75,7 @@ func init() {
 				said = append(said, fmt.Sprintf("m%d%s [say]", g.marker, r.pick("", " [run 20]", " [many 3 10]", " [x3 run 10]", " [job 50]")))
 			}
 			found := Step{Do: "found", Chat: s.Chat, N: r.n(shapes), For: int64(r.n(ends))}
+			past := len(said)
 			if found.N >= shapeStable && r.one(50) { // the older version kept a journal of the clients' messages
 				for range r.pickInt(1, 1, 2, 4) {
 					g.marker++
@@ -83,7 +84,7 @@ func init() {
 			}
 			var more []string
 			for _, x := range []string{leftFold, leftJobs, leftSteer, leftPin, leftStar, leftShelf} {
-				if r.one(30) {
+				if r.one(30) && (x != leftFold || past > 1) {
 					more = append(more, x)
 				}
 			}
@@ -102,7 +103,7 @@ func init() {
 				g.add(Step{Do: "answer", On: s.On, Chat: s.Chat, N: r.n(2)})
 				g.gap()
 			}
-			s.Do = "send"
+			s.Do, s.Host = "send", ""
 			return 0
 		},
 		Setup: func(r *Runner) error {

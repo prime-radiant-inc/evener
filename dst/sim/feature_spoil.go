@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -190,6 +191,10 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 		for i := len(text) / 2; i < min(len(text), len(text)/2+40); i++ {
 			text[i] = 0
 		}
+	}
+	if err == nil && how != "gone" && bytes.Equal(before, text) {
+		r.due(s, "there was nothing in the file to damage")
+		return
 	}
 	if how != "gone" {
 		err = errors.Join(err, os.WriteFile(path, text, 0o600))

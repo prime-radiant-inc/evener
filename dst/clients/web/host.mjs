@@ -81,10 +81,11 @@ export function createWebWorld(dist = process.env.DST_WEB_DIST ?? path.join(here
           show(true);
           return;
         case "frozen":
-          realm.frozen = true;
-          document._visibility = "hidden";
-          realm.focused = false;
-          return;
+          if (realm.frozen) return;
+          show(true);
+          return () => {
+            realm.frozen = true;
+          };
         case "offline":
         case "online":
           if (navigator.onLine === (state === "online")) return;

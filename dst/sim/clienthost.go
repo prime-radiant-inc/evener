@@ -170,6 +170,7 @@ type hostDead struct{ error }
 // Client is one running client: a browser tab or a phone app.
 type Client struct {
 	revive   func() // starts it again after an armed crash
+	arms     int    // how often a crash was armed or came
 	w        *World
 	Host     *Host
 	ID       string

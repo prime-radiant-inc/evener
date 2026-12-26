@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -42,16 +43,36 @@ var _ = Register(&Feature{
 			}
 		},
 		"end": func(r *Runner, c *Client, s Step) {
-			if chat := r.Chats[s.Chat]; chat != nil && chat.ID != "" && c != nil && c.Running() {
-				r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "closed", chat, ""})
-			}
 			r.wish(c, s, map[string]any{}, "thread/shutdown", map[string]any{"ref": nil})
 		},
 		"delete": func(r *Runner, c *Client, s Step) {
 			r.wish(c, s, map[string]any{}, "evener/session/delete", map[string]any{"ref": nil})
 		},
 	},
-	Settle: (*Runner).learn,
+	Setup: func(r *Runner) error {
+		r.W.OnAsk["thread/shutdown"] = func(_ *Client, message []byte) { // it may be carried out without an answer
+			var m struct {
+				Params struct {
+					Ref string `json:"ref"`
+				} `json:"params"`
+			}
+			if json.Unmarshal(message, &m) != nil {
+				return
+			}
+			if chat := r.chatOf(m.Params.Ref); chat != nil {
+				r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "closed", chat, ""})
+			}
+		}
+		return nil
+	},
+	Settle: func(r *Runner) {
+		r.learn()
+		r.Ends = slices.DeleteFunc(r.Ends, func(e End) bool {
+			return e.Why == "closed" && slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {
+				return x.Method == "thread/shutdown" && x.Asked == e.At && x.Outcome != "unknown" && x.Info != "mutationOutcomeUnknown" && x.Info != "sessionUnavailable"
+			})
+		})
+	},
 	Check: func(r *Runner, e *Evidence) {
 		for _, c := range r.chats() {
 			switch {

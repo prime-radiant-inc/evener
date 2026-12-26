@@ -95,6 +95,14 @@ type listed struct {
 	} `json:"delegates"`
 }
 
+// unlisted reports whether a file is damaged from which a conversation lists its
+// work.
+func (r *Runner) unlisted(c *Chat) bool {
+	return slices.ContainsFunc(r.spoils, func(s spoiled) bool {
+		return s.chat == c && slices.Contains([]string{"jobs", "helper jobs", "helpers", "record", "helper record"}, s.kind)
+	})
+}
+
 // checkLists compares the lists of a conversation's work with what is saved.
 func (r *Runner) checkLists(c *Chat) {
 	list := func(what, scope string) (shown map[string]bool, ok bool) {
@@ -123,7 +131,7 @@ func (r *Runner) checkLists(c *Chat) {
 				add(h.ID, h.Terminal)
 			}
 			for _, i := range x.Page.Issues {
-				if len(r.spoils) == 0 { // a list has to say so when the disk has lost a part of it
+				if !r.unlisted(c) { // a list has to say so when the disk has lost a part of it
 					r.W.fault("incomplete", fmt.Sprintf("the list of the %s of chat %d leaves something out: %s", what, c.Slot, i.Code))
 				}
 			}
@@ -173,7 +181,7 @@ func (r *Runner) checkLists(c *Chat) {
 		atWork[id] = !h.open
 		read(h.session)
 	}
-	if slices.ContainsFunc(r.spoils, func(s spoiled) bool { return s.chat == c && !strings.HasSuffix(s.kind, "tasks") }) {
+	if r.unlisted(c) {
 		return
 	}
 	compare("jobs", "session", own)

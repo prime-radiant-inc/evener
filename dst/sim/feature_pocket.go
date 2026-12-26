@@ -92,15 +92,20 @@ var _ = Register(&Feature{
 			if c == nil || !c.Running() {
 				return
 			}
-			armed, came := true, r.due(s, "the app did not write so often")
+			c.arms++ // which takes the place of an earlier one
+			n, came := c.arms, r.due(s, "the app did not write so often")
 			r.later("disarm "+s.On, 2000, func() { // a crash that did not come by then has nothing to do with this moment
-				if armed && c.Running() {
+				if c.arms != n {
+					return
+				}
+				if c.Running() {
 					c.do(map[string]any{"op": "arm", "crashAfterWrites": 1 << 40})
 				}
-				c.revive, armed = nil, false
+				c.revive = nil
 			})
 			c.revive = func() {
-				c.revive, armed = nil, false
+				c.revive = nil
+				c.arms++
 				came()
 				r.later("arm "+s.On, s.For, func() {
 					if !c.Running() {

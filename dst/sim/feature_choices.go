@@ -224,6 +224,22 @@ type final struct {
 	} `json:"thread"`
 }
 
+// inherits reports whether a session may run with the model that was picked for
+// another: it is the same one, a copy of it, or a helper, whoever its caller is.
+func (r *Runner) inherits(session, from string) bool {
+	chats := r.chats()
+	i := slices.IndexFunc(chats, func(c *Chat) bool { return c.ID == session })
+	if i < 0 {
+		return true
+	}
+	for c := chats[i]; c != nil; c = c.From {
+		if c.ID == from {
+			return true
+		}
+	}
+	return false
+}
+
 // checkFallbacks finds rounds that a model could not do although the
 // installation names others for that case, and that no other was asked for. The
 // list that held when the step began counts.
@@ -237,9 +253,9 @@ func (r *Runner) checkFallbacks() {
 	}
 	for i, x := range r.W.Provider.Calls {
 		if slices.ContainsFunc(r.W.Decided, func(d *Decision) bool { // from then on the list may be shorter
-			return d.What == "model" && d.Value == otherMaker && !d.No && d.Asked.Microseconds() <= x.At
+			return d.What == "model" && d.Value == otherMaker && !d.No && d.Asked.Microseconds() <= x.At && r.inherits(x.Session, d.Of)
 		}) {
-			break
+			continue
 		}
 		if x.Did != "balk" || x.Done || x.Model == "sim-3" || r.disturbed(x) || r.deleted(x.Session) || r.setUpBefore(x.Session) { // the last of the list may have nobody behind it
 			continue

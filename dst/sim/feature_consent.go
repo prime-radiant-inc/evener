@@ -206,7 +206,7 @@ func (r *Runner) checkConsent(e *Evidence) {
 		a.yes, a.no = a.yes || yes, a.no || no
 		heard[w.Requests[id].Path] = a
 		if c := r.chatOf(w.Requests[id].Ref); yes && !a.unsure && c != nil && !r.interrupted(c, allowed[id]) {
-			if _, err := os.Stat(w.Requests[id].Path); err != nil && !w.hadBadDisk(0, w.Now()) {
+			if _, err := os.Stat(w.Requests[id].Path); err != nil && !w.hadBadDisk(allowed[id]-10*time.Second, allowed[id]+time.Minute) {
 				w.fault("lost", fmt.Sprintf("a person allowed to write %s in chat %d, but it was not written", base(w.Requests[id].Path), c.Slot))
 			}
 		}

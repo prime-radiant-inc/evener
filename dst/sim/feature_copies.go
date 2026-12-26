@@ -149,7 +149,7 @@ func (r *Runner) fork(c *Client, s Step) {
 	asked.before = markersIn(row.Text)[0]
 	action := map[string]any{"do": "fork", "key": row.Key}
 	if mode == "edit" {
-		action["text"] = s.Text
+		action["text"], _ = attachments(s.Text)
 		asked.typed = &Submission{Marker: markerOf(s.Text), Client: s.On, Chat: s.N, Mode: "edit", At: r.W.Now().Microseconds(), text: s.Text}
 	}
 	ended := func(taken bool, why string) {

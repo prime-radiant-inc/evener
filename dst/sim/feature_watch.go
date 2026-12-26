@@ -20,6 +20,9 @@ var (
 	timerDue = regexp.MustCompile(`reason="after"[^>]* watch_id="(watch_[0-9A-Za-z]+)"`)
 )
 
+// timerLate is how long a timer may be overdue at the end of a run.
+const timerLate = time.Minute
+
 // watch: the model has itself told when a background command prints something,
 // is still at work, or a time has passed.
 var _ = Register(&Feature{
@@ -74,10 +77,11 @@ var _ = Register(&Feature{
 	Check: func(r *Runner, e *Evidence) {
 		for _, c := range r.chats() {
 			rec := e.Records[c.Slot]
-			if rec == nil || c.Daemon == nil || r.stopPressed(c) || rec.asking() {
+			if rec == nil || c.Daemon == nil {
 				continue
 			}
 			set, fired := c.timers(rec)
+			held := r.stopPressed(c) || rec.asking() || c.Gone == "cleared" || c.Daemon.Exited
 			asking := false // a question holds back what would begin a turn
 			for _, x := range rec.Entries {
 				asking = asking && x.Kind != "USER_INPUT"
@@ -91,7 +95,7 @@ var _ = Register(&Feature{
 				}
 			}
 			for _, id := range slices.Sorted(maps.Keys(set)) {
-				if fired[id] == 0 && !asking && c.Gone != "cleared" && !c.Daemon.Exited && time.Since(set[id]) > time.Minute {
+				if fired[id] == 0 && !asking && !held && time.Since(set[id]) > timerLate {
 					r.W.fault("lost", fmt.Sprintf("timer %s of chat %d never went off", id, c.Slot))
 				}
 			}
@@ -122,10 +126,16 @@ func (c *Chat) timers(rec *Record) (set map[string]time.Time, fired map[string]i
 	return set, fired
 }
 
-// ring lets every timer go off that a session has set. The records are read
-// once, before the screens are compared with them, so nothing may begin a turn
-// in between.
+// ring lets every timer go off that a session has set, and waits for the late
+// ones until they count as lost. The records are read once, before the screens
+// are compared with them, so nothing may begin a turn in between.
 func (r *Runner) ring() {
+	r.ringUntil(0)
+	r.ringUntil(timerLate)
+}
+
+// ringUntil runs until the last timer that has not gone off is overdue by late.
+func (r *Runner) ringUntil(late time.Duration) {
 	var last time.Time
 	for _, c := range r.chats() {
 		if c.File == "" || c.Daemon == nil || c.Daemon.Exited {
@@ -135,14 +145,14 @@ func (r *Runner) ring() {
 		if err != nil { // Check says so
 			continue
 		}
-		set, _ := c.timers(rec)
-		for _, due := range set {
-			if due.After(last) {
+		set, fired := c.timers(rec)
+		for id, due := range set {
+			if fired[id] == 0 && due.After(last) {
 				last = due
 			}
 		}
 	}
-	if wait := time.Until(last); wait > 0 {
+	if wait := time.Until(last.Add(late)); wait > 0 {
 		r.W.Run(wait+time.Second, nil)
 		r.settled()
 	}

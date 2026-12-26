@@ -34,7 +34,6 @@
    "do": "send",
    "on": "ios-3",
    "chat": 1,
-   "host": "far",
    "text": "m1 [run 420] [load compact_context] [fold 1] [wait 860]"
   },
   {

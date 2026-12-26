@@ -26,7 +26,6 @@
    "do": "send",
    "on": "ios-2",
    "chat": 1,
-   "host": "far",
    "text": "m1 [wait 1063]"
   },
   {

@@ -131,8 +131,12 @@ func (p Plan) check() error {
 		}
 		there, ids = append(there, c.ID), append(ids, c.ID)
 	}
-	pages := func(id string) bool {
-		return slices.ContainsFunc(p.Clients, func(c ClientPlan) bool { return c.ID == id && c.Kind == "web" })
+	kind := func(id string) string {
+		i := slices.IndexFunc(p.Clients, func(c ClientPlan) bool { return c.ID == id })
+		if i < 0 {
+			return ""
+		}
+		return p.Clients[i].Kind
 	}
 	for i, s := range p.Steps {
 		if err := s.check(there, ids); err != nil {
@@ -173,11 +177,20 @@ func (p Plan) check() error {
 				return fmt.Errorf("step %d, %s: %w", i+1, s.Do, err)
 			}
 		}
+		if s.Do == "arm" && kind(s.On) != "ios" {
+			return fmt.Errorf("step %d, %s: only a phone counts what it writes", i+1, s.Do)
+		}
+		if (s.Do == "draft" || s.Do == "fork") && !p.Drawn && strings.Contains(s.Text, "[image ") { // drawn ones go without it
+			return fmt.Errorf("step %d, %s: it takes no picture along", i+1, s.Do)
+		}
 		if s.Do == "version" || s.Do == "upgrade" {
-			if pages(s.On) {
+			if kind(s.On) == "web" {
 				return fmt.Errorf("step %d, %s: a web client is as old as the hub that it comes from", i+1, s.Do)
 			}
 			had, own := lacks[s.On]
+			if s.Do == "version" && (own || s.At != 0) {
+				return fmt.Errorf("step %d, %s: each has one, from the start; an upgrade comes later", i+1, s.Do)
+			}
 			if !own && on == client {
 				had = lacks["app"]
 			}
@@ -208,6 +221,9 @@ func (s Step) check(there, ids []string) error {
 	if s.Host != "" && s.Host != farHost {
 		return fmt.Errorf("there is no machine %q", s.Host)
 	}
+	if s.Host != "" && s.Do != "start" {
+		return errors.New("only a start says on which machine")
+	}
 	if s.At < 0 || s.For < 0 || s.N < 0 || s.Chat < 0 {
 		return errors.New("a number is below 0")
 	}
@@ -233,10 +249,19 @@ func (s Step) check(there, ids []string) error {
 			return fmt.Errorf("there is no kind of file %q", s.Text)
 		}
 	}
-	if s.Do == "hide" && s.Mode == "" {
-		return errors.New("it says in mode how the client is hidden")
+	if (s.Do == "hide" || s.Do == "storage") && s.Mode == "" {
+		return errors.New("it says in mode what happens to the client")
 	}
-	for _, d := range s.script() {
+	if s.Do == "found" {
+		if err := s.checkFound(); err != nil {
+			return err
+		}
+	}
+	said := s.script()
+	if s.Do == "goal" || s.Do == "draft" {
+		said = parseScript(s.Text)
+	}
+	for _, d := range said {
 		if !slices.Contains(verbs, d.verb) && modelVerb(d.verb) == nil {
 			return fmt.Errorf("the model does not know [%s]", d.verb)
 		}
@@ -273,6 +298,31 @@ func (s Step) check(there, ids []string) error {
 		return errors.New("when: without op it waits for from or for owed")
 	case w.Op < 0 || w.Quiet < 0 || w.Owed < 0 || w.Skip < 0 || w.For < 0 || w.Locks < 0 || w.Limit < 0:
 		return errors.New("when: a number is below 0")
+	}
+	return nil
+}
+
+// checkFound says why no older version can have left such a conversation.
+func (s Step) checkFound() error {
+	ran := 0
+	for i, text := range strings.Split(s.Text, " | ") {
+		if strings.HasPrefix(text, waits) || strings.HasPrefix(text, claimed) {
+			continue
+		}
+		if ran < i {
+			return errors.New("messages that had not run come after those that had")
+		}
+		ran++
+	}
+	switch {
+	case ran == 0:
+		return errors.New("its first message has run")
+	case s.N >= shapes:
+		return fmt.Errorf("n is the shape of its record, below %d", shapes)
+	case s.For >= ends:
+		return fmt.Errorf("for is how the old program ended, below %d", ends)
+	case ran == 1 && slices.Contains(strings.Fields(s.Mode), leftFold):
+		return errors.New("a fold takes two messages that have run")
 	}
 	return nil
 }

@@ -389,6 +389,18 @@ def test_frozen_and_offline(host, hub):
     equal([t["text"] for t in hub.turns], ["hello"])
 
 
+def test_frozen_in_front(host, hub):
+    phone = Phone(host, hub)
+    phone.boot()
+    phone.open()
+    phone.call("visibility", state="frozen")
+    equal(phone.view()["connected"], False)
+    phone.now += 60_000
+    phone.call("visibility", state="visible")
+    phone.run(60)
+    equal(phone.view()["connected"], True)
+
+
 def picture(size):
     return (b"\x89PNG" + bytes(i * 7 % 251 for i in range(size)))[:size]
 

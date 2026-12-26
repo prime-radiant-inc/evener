@@ -161,7 +161,12 @@ final class Host {
             switch request["state"]?.string {
             case "visible": phone.setVisible(true)
             case "hidden": phone.setVisible(false)
-            case "frozen": device.frozen = true
+            case "frozen":
+                if !device.frozen {
+                    phone.setVisible(false)
+                    settle(phone)
+                }
+                device.frozen = true
             case "offline": device.setOffline(true)
             case "online": device.setOffline(false)
             case "refresh":

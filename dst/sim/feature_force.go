@@ -158,7 +158,7 @@ func (r *Runner) endedByForce(chat *Chat, from ask) {
 	f := forced{chat: chat, session: chat.ID, by: from.client, asked: time.Duration(from.at) * time.Microsecond, done: r.W.Now()}
 	r.Ends = append(r.Ends, End{chat.ID, from.at, "ended", chat, ""})
 	r.forced = append(r.forced, f)
-	r.excuses = append(r.excuses, fenced)
+	r.excuses = append(r.excuses, regexp.MustCompile(fmt.Sprintf(fenced, regexp.QuoteMeta(chat.ID))))
 	for _, p := range chat.daemons {
 		if !p.Exited && !p.Ending && r.since(p) < f.asked {
 			r.W.fault("unheeded", fmt.Sprintf("the hub told %s that chat %d is ended by force, but %s goes on", f.by, chat.Slot, p.Label))
@@ -168,7 +168,7 @@ func (r *Runner) endedByForce(chat *Chat, from ask) {
 
 // fenced is how the hub's own start of a session with messages to run is
 // turned down after a person ended its program.
-var fenced = regexp.MustCompile(`^\[hub\] a crashed session could not be restarted .*session recovery (changed before resume|requires a fresh explicit)`)
+const fenced = `^\[hub\] a crashed session could not be restarted .*%s.*session recovery (changed before resume|requires a fresh explicit)`
 
 // heldByForce reports when somebody ended the program of a conversation by
 // force, if it has not run again since. The session then keeps what was on its
