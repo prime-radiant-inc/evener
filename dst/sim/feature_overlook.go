@@ -62,9 +62,9 @@ var _ = Register(&Feature{
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"overlook": func(r *Runner, _ *Client, s Step) {
 			if c := r.Chats[s.Chat]; c != nil && c.ID != "" {
-				r.call("evener/thread/jobs/list", map[string]any{"ref": r.refOf(c), "scope": "session"}, nil)
-				r.call("evener/thread/delegates/list", map[string]any{"ref": r.refOf(c), "scope": "subtree"}, nil)
-				r.call("evener/jobs/list", map[string]any{"ref": r.refOf(c)}, nil)
+				r.call("evener/thread/jobs/list", map[string]any{"ref": r.refOf(c), "scope": "session"}, r.step.heard())
+				r.call("evener/thread/delegates/list", map[string]any{"ref": r.refOf(c), "scope": "subtree"}, r.step.heard())
+				r.call("evener/jobs/list", map[string]any{"ref": r.refOf(c)}, r.step.heard())
 			}
 		},
 	},

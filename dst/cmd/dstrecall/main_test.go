@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"regexp"
 	"testing"
@@ -39,5 +40,24 @@ func TestOnlyNamesWhatIsThere(t *testing.T) {
 	o.only = "b"
 	if names, err := o.chosen([]string{"a", "b"}); err != nil || len(names) != 1 || names[0] != "b" {
 		t.Errorf("%v, %v", names, err)
+	}
+}
+
+// A file that Go embeds is as much a part of the program as its source: with the
+// clean program the repair would still be in.
+func TestAPatchOfAnEmbeddedFileNeedsItsOwnProgram(t *testing.T) {
+	for name, want := range map[string][3]bool{
+		"hub/server.go":                          {true, false, false},
+		"agent/prompts/system.md.tmpl":           {true, false, false},
+		"cmd/evener-hub/frontend/embed.go":       {true, false, false},
+		"cmd/evener-hub/frontend/src/main.tsx":   {false, false, true},
+		"appwire-client/typescript/client.ts":    {false, false, true},
+		"ios/Packages/EvenerKit/Sources/A.swift": {false, true, false},
+	} {
+		patch := fmt.Sprintf("--- a/%[1]s\n+++ b/%[1]s\n@@ -1 +1 @@\n-new\n+old\n", name)
+		var got [3]bool
+		if got[0], got[1], got[2] = touches([]byte(patch)); got != want {
+			t.Errorf("%s: program, iPhone, other clients: %v, want %v", name, got, want)
+		}
 	}
 }

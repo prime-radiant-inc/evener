@@ -101,7 +101,7 @@ var _ = Register(&Feature{
 			if chat == nil {
 				return
 			}
-			if ok, _ := r.act(c, map[string]any{"do": "notes", "text": s.Text}); ok {
+			if ok, _ := r.perform(c, map[string]any{"do": "notes", "text": s.Text}); ok {
 				r.note(c, r.refOf(chat), s.Text, typed)
 			}
 		},

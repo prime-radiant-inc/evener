@@ -124,7 +124,7 @@ func init() {
 		},
 		Check: (*Runner).checkPins,
 		Do: map[string]func(r *Runner, c *Client, s Step){
-			"found": func(*Runner, *Client, Step) {}, // there since before the start
+			"found": func(r *Runner, _ *Client, _ Step) { r.step.did(true) }, // there since before the start
 		},
 	})
 }

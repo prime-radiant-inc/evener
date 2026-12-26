@@ -135,6 +135,7 @@ type Disk struct {
 	Short     func()        // called when there is no room for a write
 	FullAfter int64         // bytes left before Full; ignored when negative
 	SyncDelay time.Duration // how long fsync takes
+	Slowed    func()        // called when somebody waits for that
 	Bad       []*BadFiles
 	Written   int64
 }

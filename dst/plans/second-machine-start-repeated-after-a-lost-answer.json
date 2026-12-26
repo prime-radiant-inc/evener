@@ -1,5 +1,5 @@
 {
- "seed": 1004069,
+ "seed": 1004072,
  "lag": 2500,
  "clients": [
   {
@@ -21,13 +21,7 @@
    "text": "m1 [crew 1001 2 0 773]"
   },
   {
-   "at": 5386,
-   "do": "open",
-   "on": "ios-2",
-   "chat": 1
-  },
-  {
-   "at": 6702,
+   "at": 9702,
    "do": "start",
    "on": "ios-1",
    "chat": 2,
@@ -35,7 +29,7 @@
    "text": "m2 [wait 1615]"
   },
   {
-   "at": 8825,
+   "at": 11825,
    "do": "cut",
    "on": "ssh",
    "mode": "silent",

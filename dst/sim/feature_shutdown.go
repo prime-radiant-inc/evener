@@ -63,9 +63,10 @@ var _ = Register(&Feature{
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"dismiss": func(r *Runner, _ *Client, s Step) {
 			chat := r.Chats[s.Chat]
-			if chat == nil || chat.Daemon == nil || chat.Daemon.Exited {
+			if chat == nil || !alive(chat.Daemon) {
 				return
 			}
+			r.step.did(true)
 			p := chat.Daemon
 			r.W.K.Signal(p, syscall.SIGTERM)
 			r.later("dismiss", s.For, func() {
@@ -79,6 +80,7 @@ var _ = Register(&Feature{
 			if w.Off {
 				return
 			}
+			r.step.did(true)
 			w.Off = true
 			m := w.K.First()
 			for _, p := range m.Procs() {

@@ -83,7 +83,9 @@ func pressWaiting(r *Runner, c *Client, s Step) {
 		return
 	}
 	row := v.Open.Pending[len(v.Open.Pending)-1]
+	step := r.step
 	moved := func(taken bool, _ string) {
+		step.did(taken)
 		for _, x := range r.Sent {
 			if taken && x.Marker == markerOf(row.Text) {
 				x.again = true

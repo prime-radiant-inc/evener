@@ -3,14 +3,24 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
+
+// needs skips a test on a machine that lacks a tool.
+func needs(t *testing.T, tool string) {
+	t.Helper()
+	if _, err := exec.LookPath(tool); err != nil {
+		t.Skipf("%s is not on PATH", tool)
+	}
+}
 
 // TestUndoReachesEmbeddedFiles checks that a patch counts whatever it changes
 // in the product: a program with the repair still in it would pass for one
 // without.
 func TestUndoReachesEmbeddedFiles(t *testing.T) {
+	needs(t, "patch")
 	root := t.TempDir()
 	t.Chdir(root)
 	write := func(name, text string) {

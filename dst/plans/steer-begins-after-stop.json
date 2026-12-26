@@ -1,5 +1,5 @@
 {
- "seed": 1010696,
+ "seed": 1010697,
  "think": 20000,
  "clients": [
   {
@@ -14,20 +14,6 @@
    "on": "ios-1",
    "chat": 1,
    "text": "m1 [jobs 43 23322] [write] [say 3 77]"
-  },
-  {
-   "at": 808,
-   "do": "remove",
-   "on": "ios-1",
-   "chat": 1,
-   "when": {
-    "on": "daemon",
-    "op": 30,
-    "file": "mutations/",
-    "after": true,
-    "for": 1463,
-    "limit": 5000
-   }
   },
   {
    "at": 839,

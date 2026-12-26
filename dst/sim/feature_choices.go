@@ -139,7 +139,9 @@ func (g *generator) goal() string {
 
 // try performs an action. If the client turns it down, no hears why.
 func (r *Runner) try(c *Client, action map[string]any, no func(why string)) {
+	step := r.step
 	ended := func(taken bool, why string) {
+		step.did(taken)
 		if !taken {
 			no(why)
 		}
@@ -172,11 +174,11 @@ func (r *Runner) wish(c *Client, s Step, action map[string]any, method string, p
 	if _, ok := params["ref"]; ok {
 		params["ref"] = r.refOf(chat)
 	}
-	asked := r.W.Now()
+	asked, step := r.W.Now(), r.step
 	r.try(c, action, func(why string) {
 		switch {
 		case lacks(action, why):
-			r.call(method, params, nil)
+			r.call(method, params, step.heard())
 		case why == goalWent:
 			r.goalLost(c, chat, asked)
 		}

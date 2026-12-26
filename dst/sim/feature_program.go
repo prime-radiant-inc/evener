@@ -84,7 +84,7 @@ func (r *Runner) program(s Step) {
 		return
 	}
 	ref, method, text := r.refOf(chat), "turn/start", s.Text
-	done := func(string) {}
+	done, step := func(string) {}, r.step
 	switch s.Do {
 	case "send":
 		if s.Mode != "" {
@@ -126,7 +126,10 @@ func (r *Runner) program(s Step) {
 			params["input"] = inputOf(text)
 		}
 	}
-	r.insist(method, params, done)
+	r.insist(method, params, func(outcome string) {
+		step.did(outcome != refused || s.Do == "answer") // an answer that comes too late has met what it was sent to meet
+		done(outcome)
+	})
 	if s.Do != "stop" && r.peer != nil {
 		r.peer.wrote = append(r.peer.wrote, w.Now())
 	}

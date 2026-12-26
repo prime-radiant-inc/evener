@@ -108,6 +108,7 @@ var _ = Register(&Feature{
 			if tables == "" { // it is gone already
 				return
 			}
+			r.step.did(true)
 			r.excuses = append(r.excuses, noSpare)
 			r.without = spareAccount // also after its return, for a daemon that has started without it
 			if s.For > 0 {

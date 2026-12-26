@@ -26,6 +26,7 @@ type Link struct {
 	Min, Max time.Duration // one-way delay of a segment
 	Down     bool          // nothing arrives, nobody is told
 	Refuse   bool          // new connections are refused
+	Met      int           // how often Refuse or Down has stopped somebody
 	Window   int           // bytes in flight before a writer waits
 	Forgets  time.Duration // how long an accepting half waits for a peer that vanished
 	conns    map[*Conn]bool
@@ -243,6 +244,9 @@ func (n *Network) connect(ctx context.Context, m *Machine, port string) (*Conn, 
 	// that answers nothing. Elsewhere the handshake is sent again, as TCP does.
 	file := filepath.IsAbs(port)
 	for again := time.Second; link.Down && !file || m.Off; again *= 2 {
+		if link.Down && !file {
+			link.Met++
+		}
 		select {
 		case <-time.After(again):
 		case <-ctx.Done():
@@ -255,6 +259,9 @@ func (n *Network) connect(ctx context.Context, m *Machine, port string) (*Conn, 
 		return nil, ctx.Err()
 	}
 	if l = m.ports[port]; l == nil || l.closed || link.Refuse {
+		if link.Refuse {
+			link.Met++
+		}
 		return nil, os.NewSyscallError("connect", syscall.ECONNREFUSED)
 	}
 	n.nconn++
@@ -435,6 +442,9 @@ func (c *Conn) send(arrive func()) {
 			return
 		}
 		if c.link.Down || c.peer.p.On.Off || len(c.held) > 0 {
+			if c.link.Down {
+				c.link.Met++
+			}
 			c.hold(next)
 			return
 		}
@@ -512,16 +522,19 @@ func (l *Link) Reset(told Told) int {
 
 // Vanish makes every connection on the link lead nowhere, as a router that
 // forgot them does. Nobody is told; the side with keepalive notices in minutes.
-func (l *Link) Vanish() {
+func (l *Link) Vanish() int {
+	n := 0
 	for _, c := range sortedConns(l.conns) {
 		if c.closed || c.inErr != nil || c.gone {
 			continue
 		}
+		n++
 		c.gone, c.held = true, nil
 		if c.server {
 			time.AfterFunc(l.Forgets, func() { c.fail(syscall.ETIMEDOUT, syscall.ETIMEDOUT) })
 		}
 	}
+	return n
 }
 
 // Connected reports whether the process has a connection whose other end is

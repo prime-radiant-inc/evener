@@ -67,7 +67,7 @@ func (r *Runner) Settle() {
 	w.K.Trace.Note("plan", "settle", "")
 	r.settling = true
 	r.heal()
-	r.checkDues()
+	defer r.checkDues() // what somebody has begun may end only now
 	for _, p := range w.K.Procs() {
 		p.CrashNever()
 		p.FailAt(nil)
@@ -228,7 +228,7 @@ func (r *Runner) oneMore(chat *Chat, n int) bool {
 	r.W.Run(2*time.Second, nil)
 	s := Step{Do: "send", On: c.ID, Chat: chat.Slot, Text: fmt.Sprintf("m%d [say]", n)}
 	r.W.K.Trace.Note("plan", "step", s.String())
-	r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
+	r.submit(nil, c, s, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
 	r.settled()
 	return r.Sent[len(r.Sent)-1].Taken
 }

@@ -136,14 +136,14 @@ func (r *Runner) permit(c *Client, s Step) {
 	if c == nil || !c.Running() || chat == nil || chat.ID == "" {
 		return
 	}
-	action := map[string]any{"do": s.Do}
+	action, step := map[string]any{"do": s.Do}, r.step
 	r.try(c, action, func(why string) {
 		if !lacks(action, why) {
 			return
 		}
 		r.call("thread/read", map[string]any{"ref": r.refOf(chat), "includeTurns": false}, func(outcome string, raw json.RawMessage) {
 			if all := requests(raw); outcome == agreed && len(all) > 0 {
-				r.call("evener/sandbox/escalation/resolve", map[string]any{"ref": r.refOf(chat), "escalationId": all[0].ID, "approve": s.Do == "approve"}, nil)
+				r.call("evener/sandbox/escalation/resolve", map[string]any{"ref": r.refOf(chat), "escalationId": all[0].ID, "approve": s.Do == "approve"}, step.heard())
 			}
 		})
 	})

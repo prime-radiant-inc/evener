@@ -30,6 +30,7 @@ var _ = Register(&Feature{
 			if chat == nil || chat.ID == "" {
 				return
 			}
+			step := r.step
 			r.call("evener/daemon/list", map[string]any{}, func(outcome string, raw json.RawMessage) {
 				var m struct {
 					Daemons []struct {
@@ -41,7 +42,7 @@ var _ = Register(&Feature{
 				}
 				for _, d := range m.Daemons {
 					if ref, _ := d.Identity["ref"].(string); strings.HasSuffix(ref, chat.ID) {
-						r.call("evener/daemon/retire", map[string]any{"identity": d.Identity}, nil)
+						r.call("evener/daemon/retire", map[string]any{"identity": d.Identity}, step.heard())
 						return
 					}
 				}
@@ -70,7 +71,9 @@ var _ = Register(&Feature{
 // steered moves waiting messages into the turn that runs, so that they no
 // longer keep their place in the queue.
 func (r *Runner) steered(c *Client, action map[string]any, rows ...Row) {
+	step := r.step
 	done := func(taken bool, _ string) {
+		step.did(taken)
 		if !taken {
 			return
 		}

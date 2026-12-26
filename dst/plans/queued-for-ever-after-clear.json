@@ -29,13 +29,6 @@
    "text": "m2 [say]"
   },
   {
-   "at": 9225,
-   "do": "answer",
-   "on": "ios-1",
-   "chat": 1,
-   "n": 1
-  },
-  {
    "at": 22416,
    "do": "clear",
    "on": "ios-1",

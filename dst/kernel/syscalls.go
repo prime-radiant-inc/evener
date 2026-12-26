@@ -186,6 +186,7 @@ func (k *Kernel) trap(p *Proc, gp, nr uintptr, a [6]uintptr) {
 			k.Trace.file(p, "fsync", f.path, 0)
 		}
 		if p.On.Disk.SyncDelay > 0 {
+			p.On.Disk.Slowed()
 			k.wait(gp, image, p.On.Disk.SyncDelay, func() (uintptr, uintptr, bool) { return 0, 0, false }, func() (uintptr, uintptr) { return k.call(p, unix.SYS_FSYNC, a) })
 			return
 		}

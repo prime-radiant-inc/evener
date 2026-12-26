@@ -187,6 +187,7 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 		_ = os.WriteFile(path, text, 0o600)
 	}
 	r.W.K.Trace.Note("plan", "spoil", kind+" "+how+" "+r.W.K.Short(path))
+	r.step.did(true)
 	r.spoils = slices.DeleteFunc(r.spoils, func(old spoiled) bool { return old.path == path }) // only the last damage says what is left
 	r.files.damaged(path, before, text)
 	r.spoils = append(r.spoils, spoiled{c, kind, path, text})

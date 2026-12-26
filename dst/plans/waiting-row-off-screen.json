@@ -1,1 +1,186 @@
-{"seed": 4000030, "think": 20000, "clients": [{"id": "web-1", "kind": "web"}], "steps": [{"at": 0, "do": "version", "on": "hub", "text": "outline history files sort creation"}, {"at": 62, "do": "start", "on": "web-1", "chat": 1, "text": "m1 [load job_watch] [ticks 12 2067] [spy 1] [say 5 18]", "when": {"on": "web-1", "op": 4, "limit": 1500}}, {"at": 25815, "do": "older", "on": "web-1", "chat": 1, "n": 3, "when": {"on": "hub", "op": 3, "file": "jobs.jsonl", "after": true, "for": 824, "locks": 1, "any": true, "limit": 1500}}, {"at": 25853, "do": "send", "on": "web-1", "chat": 1, "text": "m2 [job 50] [say]"}, {"at": 25886, "do": "stop", "on": "web-1", "chat": 1, "when": {"on": "daemon", "op": 27, "file": "mutations/", "after": true, "for": 785, "locks": 8, "limit": 5000}}, {"at": 25921, "do": "send", "on": "web-1", "chat": 1, "text": "m3 [say]", "mode": "steer"}, {"at": 26199, "do": "older", "on": "web-1", "chat": 1, "n": 2}, {"at": 29695, "do": "answer", "on": "web-1", "chat": 1}, {"at": 29937, "do": "send", "on": "web-1", "chat": 1, "text": "m4 [wait 255]"}, {"at": 29998, "do": "send", "on": "web-1", "chat": 1, "text": "m5 [run 50] [say]", "mode": "queue"}, {"at": 30041, "do": "send", "on": "web-1", "chat": 1, "text": "m6 [say]"}, {"at": 30073, "do": "send", "on": "web-1", "chat": 1, "text": "m7 [say]", "mode": "steer", "when": {"on": "daemon", "op": 8, "file": "mutations/", "after": true, "for": 1248, "limit": 5000}}, {"at": 30355, "do": "send", "on": "web-1", "chat": 1, "text": "m8 [run 513] [say]"}, {"at": 30469, "do": "send", "on": "web-1", "chat": 1, "text": "m9 [say]", "mode": "queue", "when": {"on": "daemon", "op": 34, "file": "mutations/", "for": 517, "locks": 16, "any": true, "limit": 5000}}, {"at": 30490, "do": "remove", "on": "web-1", "chat": 1, "when": {"on": "hub", "op": 3, "file": "tasks/", "after": true, "for": 840, "locks": 50, "limit": 1500}}, {"at": 30544, "do": "send", "on": "web-1", "chat": 1, "text": "m10 [say]", "when": {"on": "hub", "op": 4, "file": "transcript.jsonl", "for": 588, "limit": 1500}}, {"at": 62866, "do": "send", "on": "web-1", "chat": 1, "text": "m11 [say 5 189]", "mode": "queue", "when": {"on": "hub", "op": 8, "for": 538, "locks": 117, "limit": 1500}}, {"at": 63456, "do": "open", "on": "web-1", "chat": 1, "when": {"on": "web-1", "op": 8, "limit": 1500}}, {"at": 63456, "do": "power", "mode": "lazy", "for": 4584, "when": {"on": "daemon", "op": 3, "for": 587, "locks": 1, "limit": 1500}}, {"at": 63834, "do": "send", "on": "web-1", "chat": 1, "text": "m12 [image 66000] [image 140000] [wait 166]", "when": {"on": "web-1", "op": 3, "limit": 1500}}], "uses": ["background", "big", "compact", "disk", "long", "machine", "mixed", "past", "pause", "power", "quiet", "settings", "spoil", "storage", "tasks", "tree", "turns", "watch"], "settings": "context_strategy = \"ooda\"\n"}
+{
+ "seed": 4000030,
+ "think": 20000,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 0,
+   "do": "version",
+   "on": "hub",
+   "text": "outline history files sort creation"
+  },
+  {
+   "at": 62,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [load job_watch] [ticks 12 2067] [spy 1] [say 5 18]"
+  },
+  {
+   "at": 27315,
+   "do": "older",
+   "on": "web-1",
+   "chat": 1,
+   "n": 3
+  },
+  {
+   "at": 28853,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m2 [job 50] [say]"
+  },
+  {
+   "at": 28886,
+   "do": "stop",
+   "on": "web-1",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 27,
+    "file": "mutations/",
+    "after": true,
+    "for": 785,
+    "locks": 8,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 28921,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m3 [say]",
+   "mode": "steer"
+  },
+  {
+   "at": 29199,
+   "do": "older",
+   "on": "web-1",
+   "chat": 1,
+   "n": 2
+  },
+  {
+   "at": 32937,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m4 [wait 255]"
+  },
+  {
+   "at": 32998,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m5 [run 50] [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 33041,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m6 [say]"
+  },
+  {
+   "at": 33073,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m7 [say]",
+   "mode": "steer",
+   "when": {
+    "on": "daemon",
+    "op": 8,
+    "file": "mutations/",
+    "after": true,
+    "for": 1248,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 33355,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m8 [run 513] [say]"
+  },
+  {
+   "at": 33469,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m9 [say]",
+   "mode": "queue",
+   "when": {
+    "on": "daemon",
+    "op": 34,
+    "file": "mutations/",
+    "for": 517,
+    "locks": 16,
+    "any": true,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 35044,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m10 [say]"
+  },
+  {
+   "at": 68866,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m11 [say 5 189]",
+   "mode": "queue"
+  },
+  {
+   "at": 70956,
+   "do": "open",
+   "on": "web-1",
+   "chat": 1
+  },
+  {
+   "at": 72456,
+   "do": "power",
+   "mode": "lazy",
+   "for": 4584
+  },
+  {
+   "at": 74334,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m12 [image 66000] [image 140000] [wait 166]"
+  }
+ ],
+ "uses": [
+  "background",
+  "big",
+  "compact",
+  "disk",
+  "long",
+  "machine",
+  "mixed",
+  "past",
+  "pause",
+  "power",
+  "quiet",
+  "settings",
+  "spoil",
+  "storage",
+  "tasks",
+  "tree",
+  "turns",
+  "watch"
+ ],
+ "settings": "context_strategy = \"ooda\"\n"
+}

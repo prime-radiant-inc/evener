@@ -33,7 +33,9 @@ var _ = Register(&Feature{
 				if v.Projects[0].Favorite == x.on {
 					return
 				}
+				step := r.step
 				done := func(taken bool, _ string) {
+					step.did(taken)
 					if taken {
 						r.favors = append(r.favors, x)
 					}

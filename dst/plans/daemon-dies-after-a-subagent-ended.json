@@ -27,12 +27,6 @@
    "chat": 1
   },
   {
-   "at": 1685,
-   "do": "remove",
-   "on": "web-2",
-   "chat": 1
-  },
-  {
    "at": 1856,
    "do": "send",
    "on": "web-2",
@@ -59,20 +53,6 @@
    "chat": 1,
    "text": "m9 [run 702] [say 3 206]",
    "mode": "queue"
-  },
-  {
-   "at": 50088,
-   "do": "answer",
-   "on": "web-2",
-   "chat": 1
-  },
-  {
-   "at": 62745,
-   "do": "send",
-   "on": "web-2",
-   "chat": 1,
-   "text": "m10 [say 3 220]",
-   "mode": "steer"
   },
   {
    "at": 63517,

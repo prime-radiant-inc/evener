@@ -37,7 +37,7 @@ var _ = Register(&Feature{
 		}},
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
-		"retry-turn":    func(r *Runner, c *Client, s Step) { r.act(c, map[string]any{"do": "retry-turn"}) },
+		"retry-turn":    func(r *Runner, c *Client, s Step) { r.perform(c, map[string]any{"do": "retry-turn"}) },
 		"retry-pending": func(r *Runner, c *Client, s Step) { r.retryPending(c, "") },
 	},
 })
@@ -53,7 +53,9 @@ func (r *Runner) retryPending(c *Client, state string) bool {
 		if state != "" && x.State != state || !slices.ContainsFunc(x.Controls, func(l string) bool { return l == "Check" || l == "Retry" || l == "Send now" }) {
 			continue
 		}
+		step := r.step
 		again := func(taken bool, _ string) {
+			step.did(taken)
 			for _, s := range r.Sent {
 				s.again = s.again || taken && s.Marker == markerOf(x.Text)
 			}

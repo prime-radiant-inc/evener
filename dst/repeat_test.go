@@ -109,9 +109,24 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+// played is what a run came to.
+type played struct {
+	Trace    string
+	Problems []struct{ Kind, Detail string }
+}
+
 // play runs a plan with some options and returns the traces of the runs, and
 // what the simulator printed.
 func play(t *testing.T, plan string, args ...string) (traces []string, out []byte) {
+	t.Helper()
+	runs, out := replay(t, plan, args...)
+	for _, r := range runs {
+		traces = append(traces, r.Trace)
+	}
+	return traces, out
+}
+
+func replay(t *testing.T, plan string, args ...string) (runs []played, out []byte) {
 	t.Helper()
 	bin := os.Getenv("DST_BIN")
 	if bin == "" {
@@ -133,13 +148,13 @@ func play(t *testing.T, plan string, args ...string) (traces []string, out []byt
 		t.Fatal(err)
 	}
 	for line := range strings.Lines(string(b)) {
-		var r struct{ Trace string }
+		var r played
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			t.Fatal(err)
 		}
-		traces = append(traces, r.Trace)
+		runs = append(runs, r)
 	}
-	return traces, out
+	return runs, out
 }
 
 const twoMessages = `{"seed":1,"clients":[{"id":"web-1","kind":"web"}],"steps":[
@@ -208,5 +223,69 @@ func TestSumStopsWhenTheClientCodeChanges(t *testing.T) {
 	}
 	if code := sum("5-8", "x"); code != 2 {
 		t.Errorf("other client code went on, with exit status %d", code)
+	}
+}
+
+// TestNoStepIsSilent gives each step a target that is away, busy or gone. The
+// run must say that the step came to nothing: without that it would seem to have
+// shown that the product bears it.
+func TestNoStepIsSilent(t *testing.T) {
+	const page = `"on":"web-1","chat":1`
+	for do, steps := range map[string]string{
+		"crash":         `{"at":3100,"do":"kill","on":"hub","for":9000},{"at":4000,"do":"crash","on":"hub","n":1,"for":100}`,
+		"kill":          `{"at":3100,"do":"kill","on":"hub","for":9000},{"at":4000,"do":"kill","on":"hub","for":100}`,
+		"term":          `{"at":3100,"do":"kill","on":"hub","for":9000},{"at":4000,"do":"term","on":"hub","for":100}`,
+		"restart":       `{"at":3100,"do":"kill","on":"hub","for":9000},{"at":4000,"do":"restart","on":"hub"}`,
+		"fail":          `{"at":3100,"do":"kill","on":"daemon","chat":1},{"at":3200,"do":"fail","on":"daemon","chat":1,"n":1,"mode":"io"}`,
+		"dismiss":       `{"at":3100,"do":"kill","on":"daemon","chat":1},{"at":3200,"do":"dismiss","on":"daemon","chat":1,"for":100}`,
+		"full":          `{"at":3100,"do":"full","n":900000000,"for":100}`,
+		"slowdisk":      `{"at":9000,"do":"slowdisk","n":100,"for":1}`,
+		"outage":        `{"at":9000,"do":"outage","on":"provider","for":1}`,
+		"cut":           `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"cut","on":"web-1","for":100}`,
+		"vanish":        `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"vanish","on":"web-1"}`,
+		"stall":         `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"stall","on":"web-1","for":100}`,
+		"reload":        `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"reload","on":"web-1","mode":"close","for":100}`,
+		"hide":          `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"hide","on":"web-1","mode":"hidden","for":100}`,
+		"power":         `{"at":3100,"do":"power","for":9000},{"at":4000,"do":"power","for":100}`,
+		"start":         `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"start","on":"web-1","chat":2,"text":"m3 [say]"}`,
+		"send":          `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"send",` + page + `,"text":"m3 [say]"}`,
+		"open":          `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"open",` + page + `}`,
+		"leave":         `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"leave","on":"web-1"}`,
+		"rename":        `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"rename",` + page + `,"text":"other"}`,
+		"archive":       `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"archive",` + page + `}`,
+		"stop":          `{"at":9000,"do":"stop",` + page + `}`,
+		"answer":        `{"at":9000,"do":"answer",` + page + `}`,
+		"edit":          `{"at":9000,"do":"edit",` + page + `,"text":"m3 [say]"}`,
+		"remove":        `{"at":9000,"do":"remove",` + page + `}`,
+		"stop-in-list":  `{"at":9000,"do":"stop-in-list",` + page + `}`,
+		"stop-job":      `{"at":9000,"do":"stop-job",` + page + `}`,
+		"stop-helper":   `{"at":9000,"do":"stop-helper",` + page + `}`,
+		"retry-turn":    `{"at":9000,"do":"retry-turn",` + page + `}`,
+		"retry-pending": `{"at":9000,"do":"retry-pending",` + page + `}`,
+		"steer-pending": `{"at":9000,"do":"steer-pending",` + page + `}`,
+		"promote":       `{"at":9000,"do":"promote",` + page + `}`,
+		"drain":         `{"at":9000,"do":"drain",` + page + `}`,
+		"approve":       `{"at":9000,"do":"approve",` + page + `}`,
+		"press":         `{"at":9000,"do":"press","on":"web-1"}`,
+		"fork":          `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"fork",` + page + `,"mode":"defer 0","n":2}`,
+		"compact":       `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"compact",` + page + `}`,
+		"end":           `{"at":3100,"do":"reload","on":"web-1","mode":"close","for":9000},{"at":4000,"do":"end",` + page + `}`,
+		"badfile":       `{"at":9000,"do":"badfile","text":"no such file","mode":"read","for":100}`,
+		"spoil":         `{"at":3200,"do":"spoil","on":"daemon","chat":1,"text":"helper meta/none.json","mode":"gone"}`,
+	} {
+		t.Run(do, func(t *testing.T) {
+			plan := fmt.Sprintf(`{"seed":1,"clients":[{"id":"web-1","kind":"web"}],"steps":[
+				{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [say]"},%s]}`, steps)
+			runs, _ := replay(t, plan)
+			for _, r := range runs {
+				said := regexp.MustCompile(`"do":"` + do + `"`)
+				for _, x := range r.Problems {
+					if x.Kind == "missed" && said.MatchString(x.Detail) {
+						return
+					}
+				}
+				t.Errorf("the step is silent: %+v", r.Problems)
+			}
+		})
 	}
 }

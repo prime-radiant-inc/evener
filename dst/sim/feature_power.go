@@ -19,6 +19,7 @@ var _ = Register(&Feature{
 			if r.W.Off {
 				return // there is no power to lose
 			}
+			r.step.did(true)
 			r.switchOff(s.Mode == "lazy")
 			r.later("power", s.For, r.switchOn)
 		},

@@ -232,12 +232,27 @@ func (o *options) run() error {
 	return nil
 }
 
-var goFile = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/\S+\.go$`)
+var changed = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/(\S+)`)
 
-var (
-	swiftFile = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/ios/`)
-	otherFile = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/(?:[^i]|i[^o]|io[^s]|ios[^/])`)
-)
+// clientTree holds what only the client hosts bundle, but for Go files.
+var clientTree = regexp.MustCompile(`^(?:cmd/evener-hub/frontend|appwire-client/typescript|ios)/`)
+
+// touches tells what a patch changes: the program, with all that it embeds, the
+// iPhone's code, or code of another client.
+func touches(patch []byte) (program, ios, others bool) {
+	for _, m := range changed.FindAllSubmatch(patch, -1) {
+		name := string(m[1])
+		switch {
+		case strings.HasSuffix(name, ".go") || !clientTree.MatchString(name):
+			program = true
+		case strings.HasPrefix(name, "ios/"):
+			ios = true
+		default:
+			others = true
+		}
+	}
+	return program, ios, others
+}
 
 // program is the current code with one fix taken out.
 type program struct {
@@ -261,7 +276,8 @@ func (o *options) build(name, patch string) program {
 	}
 	work, _ := filepath.Abs(filepath.Join(p.dir, "work"))
 	args := []string{"run", "./dst/cmd/dstbuild", "-undo", patch, "-work", work}
-	if goFile.Match(text) {
+	ofProgram, ofPhone, ofOthers := touches(text)
+	if ofProgram {
 		p.bin, _ = filepath.Abs(filepath.Join(p.dir, "dst"))
 		args = append(args, "-o", p.bin, "./cmd/evener")
 	}
@@ -280,9 +296,9 @@ func (o *options) build(name, patch string) program {
 	if _, err := os.Stat(filepath.Join(work, "src")); err == nil {
 		p.env = append(p.env, "EVENER_SRC="+filepath.Join(work, "src"),
 			"DST_WEB_DIST="+filepath.Join(work, "web"))
-		if swiftFile.Match(text) {
+		if ofPhone {
 			if !slices.Contains(strings.Split(o.clients, ","), "ios") {
-				if !otherFile.Match(text) {
+				if !ofProgram && !ofOthers {
 					return fail(errors.New("the patch changes only iPhone code, and -clients leaves the iPhone out"), nil)
 				}
 				return p

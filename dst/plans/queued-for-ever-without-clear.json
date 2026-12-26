@@ -60,30 +60,10 @@
    }
   },
   {
-   "at": 3652,
-   "do": "stop-helper",
-   "on": "ios-3",
-   "chat": 1,
-   "n": 3
-  },
-  {
-   "at": 5609,
-   "do": "stop-helper",
-   "on": "ios-2",
-   "chat": 2,
-   "n": 3
-  },
-  {
    "at": 6959,
    "do": "far-hub",
    "mode": "kill",
    "for": 2385
-  },
-  {
-   "at": 7027,
-   "do": "answer",
-   "on": "ios-2",
-   "chat": 2
   },
   {
    "at": 10838,
@@ -107,64 +87,10 @@
    "text": "m4 [run 615] [say]"
   },
   {
-   "at": 11348,
-   "do": "send",
-   "on": "ios-2",
-   "chat": 2,
-   "text": "m5 [say]"
-  },
-  {
-   "at": 11361,
-   "do": "send",
-   "on": "ios-2",
-   "chat": 2,
-   "text": "m6 [say]",
-   "mode": "steer",
-   "when": {
-    "on": "daemon",
-    "op": 30,
-    "for": 407,
-    "locks": 104,
-    "limit": 5000
-   }
-  },
-  {
-   "at": 11388,
-   "do": "send",
-   "on": "ios-1",
-   "chat": 2,
-   "text": "m7 [say]",
-   "mode": "steer"
-  },
-  {
-   "at": 11392,
-   "do": "stop-job",
-   "on": "ios-3",
-   "chat": 1,
-   "n": 3,
-   "when": {
-    "on": "daemon",
-    "op": 1,
-    "file": "jobs.jsonl",
-    "from": "exit",
-    "after": true,
-    "for": 278,
-    "locks": 3,
-    "limit": 5000
-   }
-  },
-  {
    "at": 11402,
    "do": "kill",
    "on": "hub",
    "for": 18063
-  },
-  {
-   "at": 12043,
-   "do": "send",
-   "on": "ios-2",
-   "chat": 2,
-   "text": "m8 [run 445] [say]"
   },
   {
    "at": 12193,
@@ -175,97 +101,11 @@
    "mode": "queue"
   },
   {
-   "at": 12208,
-   "do": "stop",
-   "on": "ios-2",
-   "chat": 2,
-   "when": {
-    "on": "daemon",
-    "op": 7,
-    "after": true,
-    "for": 130,
-    "limit": 5000
-   }
-  },
-  {
-   "at": 15983,
-   "do": "clear",
-   "on": "ios-2",
-   "chat": 2
-  },
-  {
-   "at": 17478,
-   "do": "send",
-   "on": "ios-2",
-   "chat": 2,
-   "text": "m10 [fail 281]"
-  },
-  {
-   "at": 17544,
-   "do": "send",
-   "on": "ios-1",
-   "chat": 2,
-   "text": "m11 [say]",
-   "mode": "steer",
-   "when": {
-    "on": "daemon",
-    "op": 4,
-    "from": "said",
-    "for": 986,
-    "limit": 5000
-   }
-  },
-  {
-   "at": 17692,
-   "do": "crash",
-   "on": "hub",
-   "mode": "after",
-   "n": 48,
-   "for": 6
-  },
-  {
-   "at": 21449,
-   "do": "send",
-   "on": "ios-1",
-   "chat": 2,
-   "text": "m12 [crew 1001 4 6 1024] [say 2 42]",
-   "mode": "steer"
-  },
-  {
-   "at": 21562,
-   "do": "stop-job",
-   "on": "ios-3",
-   "chat": 1,
-   "n": 1
-  },
-  {
-   "at": 21577,
-   "do": "send",
-   "on": "ios-3",
-   "chat": 1,
-   "text": "m13 [say]",
-   "mode": "steer"
-  },
-  {
-   "at": 21596,
-   "do": "fork",
-   "on": "ios-1",
-   "chat": 2,
-   "mode": "defer 1",
-   "n": 3
-  },
-  {
    "at": 21657,
    "do": "send",
    "on": "ios-3",
    "chat": 1,
    "text": "m14 [jobs 2 2593] [run 524] [jobs 1 15706] [say 4 169]"
-  },
-  {
-   "at": 22188,
-   "do": "compact",
-   "on": "ios-1",
-   "chat": 3
   },
   {
    "at": 22242,
@@ -274,60 +114,11 @@
    "for": 55028
   },
   {
-   "at": 22262,
-   "do": "send",
-   "on": "ios-2",
-   "chat": 2,
-   "text": "m15 [fail 210]"
-  },
-  {
-   "at": 22350,
-   "do": "stop",
-   "on": "ios-2",
-   "chat": 2,
-   "when": {
-    "on": "daemon",
-    "op": 32,
-    "file": "mutations/",
-    "for": 595,
-    "limit": 5000
-   }
-  },
-  {
-   "at": 22355,
-   "do": "send",
-   "on": "ios-2",
-   "chat": 2,
-   "text": "m16 [say]",
-   "mode": "queue"
-  },
-  {
-   "at": 23387,
-   "do": "send",
-   "on": "ios-2",
-   "chat": 2,
-   "text": "m17 [link 377] [say 7 65]"
-  },
-  {
-   "at": 23569,
-   "do": "fork",
-   "on": "ios-2",
-   "chat": 2,
-   "mode": "defer 2",
-   "n": 4
-  },
-  {
    "at": 40603,
    "do": "send",
    "on": "ios-3",
    "chat": 1,
    "text": "m18 [limit 2] [say 4 52]"
-  },
-  {
-   "at": 51321,
-   "do": "open",
-   "on": "ios-3",
-   "chat": 3
   },
   {
    "at": 51338,
@@ -352,54 +143,6 @@
    "mode": "queue"
   },
   {
-   "at": 51555,
-   "do": "stop",
-   "on": "ios-1",
-   "chat": 3,
-   "when": {
-    "on": "daemon",
-    "op": 38,
-    "file": "mutations/",
-    "after": true,
-    "for": 1072,
-    "limit": 5000
-   }
-  },
-  {
-   "at": 51595,
-   "do": "send",
-   "on": "ios-1",
-   "chat": 3,
-   "text": "m22 [say]",
-   "mode": "steer"
-  },
-  {
-   "at": 51600,
-   "do": "send",
-   "on": "ios-2",
-   "chat": 4,
-   "text": "m23 [wait 245]"
-  },
-  {
-   "at": 51633,
-   "do": "stop",
-   "on": "ios-2",
-   "chat": 4,
-   "when": {
-    "on": "daemon",
-    "op": 15,
-    "from": "said",
-    "for": 461,
-    "limit": 5000
-   }
-  },
-  {
-   "at": 51669,
-   "do": "remove",
-   "on": "ios-2",
-   "chat": 4
-  },
-  {
    "at": 51677,
    "do": "send",
    "on": "ios-3",
@@ -407,73 +150,11 @@
    "text": "m24 [run 251] [say]"
   },
   {
-   "at": 51816,
-   "do": "stop",
-   "on": "ios-1",
-   "chat": 3,
-   "when": {
-    "on": "daemon",
-    "op": 0,
-    "from": "said",
-    "for": 18,
-    "limit": 5000
-   }
-  },
-  {
    "at": 51831,
    "do": "send",
    "on": "ios-3",
    "chat": 3,
    "text": "m25 [say]"
-  },
-  {
-   "at": 55112,
-   "do": "stall",
-   "on": "ssh",
-   "for": 47866
-  },
-  {
-   "at": 55184,
-   "do": "send",
-   "on": "ios-2",
-   "chat": 4,
-   "text": "m26 [fail 468]"
-  },
-  {
-   "at": 55209,
-   "do": "send",
-   "on": "ios-2",
-   "chat": 4,
-   "text": "m27 [run 50] [say]",
-   "mode": "queue"
-  },
-  {
-   "at": 55237,
-   "do": "send",
-   "on": "ios-2",
-   "chat": 4,
-   "text": "m28 [run 50] [say]",
-   "mode": "queue"
-  },
-  {
-   "at": 55293,
-   "do": "answer",
-   "on": "ios-2",
-   "chat": 4,
-   "when": {
-    "on": "daemon",
-    "op": 18,
-    "file": "mutations/",
-    "after": true,
-    "for": 104,
-    "limit": 5000
-   }
-  },
-  {
-   "at": 55329,
-   "do": "stop",
-   "on": "ios-2",
-   "chat": 4
   },
   {
    "at": 55490,
@@ -495,71 +176,14 @@
    "do": "send",
    "on": "ios-1",
    "chat": 3,
-   "text": "m31 [say]",
-   "when": {
-    "on": "daemon",
-    "op": 31,
-    "file": "mutations/",
-    "for": 1205,
-    "limit": 5000
-   }
+   "text": "m31 [say]"
   },
   {
-   "at": 56421,
+   "at": 61421,
    "do": "send",
    "on": "ios-3",
    "chat": 3,
    "text": "m32 [wait 670]"
-  },
-  {
-   "at": 56439,
-   "do": "stop",
-   "on": "ios-1",
-   "chat": 3,
-   "when": {
-    "on": "daemon",
-    "op": 27,
-    "from": "said",
-    "for": 1027,
-    "locks": 2,
-    "limit": 5000
-   }
-  },
-  {
-   "at": 56502,
-   "do": "cut",
-   "on": "ssh",
-   "mode": "silent",
-   "for": 92
-  },
-  {
-   "at": 56506,
-   "do": "stop-helper",
-   "on": "ios-3",
-   "chat": 3,
-   "n": 1,
-   "when": {
-    "on": "daemon",
-    "op": 0,
-    "from": "helper",
-    "for": 32,
-    "limit": 5000
-   }
-  },
-  {
-   "at": 57338,
-   "do": "clear",
-   "on": "ios-3",
-   "chat": 3
-  },
-  {
-   "at": 57882,
-   "do": "fork",
-   "on": "ios-2",
-   "chat": 4,
-   "text": "m33 [wait 2061]",
-   "mode": "edit 0",
-   "n": 5
   }
  ],
  "uses": [

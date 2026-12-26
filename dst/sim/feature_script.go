@@ -94,7 +94,12 @@ func (r *Runner) recite(chat *Chat, lines []string) {
 		x.lines = append(x.lines, l)
 		demands = append(demands, demand{lineMethods[l.verb], params})
 	}
+	step, left := r.step, len(lines)
 	r.talk(demands, func(i int, end reply) {
+		if end.outcome != refused {
+			left--
+		}
+		step.did(left == 0)
 		l := x.lines[i]
 		l.outcome = end.outcome
 		if l.said != nil {

@@ -60,29 +60,11 @@
    "chat": 1
   },
   {
-   "at": 63959,
-   "do": "answer",
-   "on": "ios-2",
-   "chat": 1
-  },
-  {
-   "at": 64098,
-   "do": "answer",
-   "on": "ios-1",
-   "chat": 1
-  },
-  {
    "at": 64406,
    "do": "send",
    "on": "ios-2",
    "chat": 1,
    "text": "m5 [say]"
-  },
-  {
-   "at": 83622,
-   "do": "stop",
-   "on": "ios-2",
-   "chat": 1
   },
   {
    "at": 84210,
@@ -149,31 +131,11 @@
    "text": "m10 [broken 1] [say]"
   },
   {
-   "at": 89919,
-   "do": "stop",
-   "on": "ios-2",
-   "chat": 1
-  },
-  {
    "at": 90491,
    "do": "send",
    "on": "ios-2",
    "chat": 1,
    "text": "m11 [say]"
-  },
-  {
-   "at": 90499,
-   "do": "older",
-   "on": "ios-1",
-   "chat": 2,
-   "n": 1
-  },
-  {
-   "at": 90891,
-   "do": "older",
-   "on": "ios-2",
-   "chat": 1,
-   "n": 3
   },
   {
    "at": 90925,
@@ -183,39 +145,11 @@
    "for": 1182
   },
   {
-   "at": 93623,
-   "do": "older",
-   "on": "ios-2",
-   "chat": 1,
-   "n": 3
-  },
-  {
    "at": 94623,
    "do": "send",
    "on": "ios-1",
    "chat": 2,
    "text": "m12 [ask] [say]"
-  },
-  {
-   "at": 94623,
-   "do": "answer",
-   "on": "ios-1",
-   "chat": 2,
-   "n": 1,
-   "when": {
-    "on": "ios-1",
-    "op": 0,
-    "ask": true,
-    "limit": 8000
-   }
-  },
-  {
-   "at": 94919,
-   "do": "send",
-   "on": "ios-3",
-   "chat": 1,
-   "text": "m13 [run 1151] [broken 1] [wait 360]",
-   "mode": "steer"
   },
   {
    "at": 95213,
@@ -244,24 +178,6 @@
    "text": "m15 [crew 1004 2 7 1044] [say]"
   },
   {
-   "at": 95266,
-   "do": "spoil",
-   "on": "daemon",
-   "chat": 1,
-   "text": "helper index",
-   "mode": "read",
-   "n": 38,
-   "for": 6765,
-   "when": {
-    "on": "daemon",
-    "op": 5,
-    "file": "delegates.jsonl",
-    "after": true,
-    "for": 1,
-    "limit": 6000
-   }
-  },
-  {
    "at": 95606,
    "do": "send",
    "on": "ios-3",
@@ -270,37 +186,11 @@
   },
   {
    "at": 95759,
-   "do": "send",
-   "on": "ios-1",
-   "chat": 2,
-   "text": "m18 [ask] [say]"
-  },
-  {
-   "at": 95759,
    "do": "crash",
    "on": "daemon",
    "chat": 2,
    "mode": "after",
    "n": 22
-  },
-  {
-   "at": 95759,
-   "do": "answer",
-   "on": "ios-1",
-   "chat": 2,
-   "n": 1,
-   "when": {
-    "on": "ios-1",
-    "op": 0,
-    "ask": true,
-    "limit": 8000
-   }
-  },
-  {
-   "at": 95761,
-   "do": "stop",
-   "on": "ios-1",
-   "chat": 2
   },
   {
    "at": 99196,
@@ -331,14 +221,6 @@
    "do": "open",
    "on": "ios-2",
    "chat": 2
-  },
-  {
-   "at": 101287,
-   "do": "send",
-   "on": "ios-1",
-   "chat": 2,
-   "text": "m20 [say]",
-   "mode": "steer"
   }
  ],
  "uses": [

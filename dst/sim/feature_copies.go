@@ -122,15 +122,16 @@ func (r *Runner) fork(c *Client, s Step) {
 	}
 	asked := &copying{Step: s, from: from.Slot, by: c, at: r.W.Now().Microseconds()}
 	r.copies[r.refOf(from)] = append(r.copies[r.refOf(from)], asked)
-	params := map[string]any{"ref": r.refOf(from)}
+	params, step := map[string]any{"ref": r.refOf(from)}, r.step
 	send := func() {
 		b, _ := json.Marshal(params)
 		asked.params = string(b)
 		r.call("thread/fork", params, func(outcome string, _ json.RawMessage) {
+			step.did(outcome != refused)
 			if chat := r.Chats[s.N]; outcome == agreed && chat != nil {
 				r.act(c, map[string]any{"do": "open", "session": r.refOf(chat)})
 				if s.Text != "" {
-					r.submit(c, Step{Do: "send", On: s.On, Chat: s.N, Text: s.Text}, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
+					r.submit(nil, c, Step{Do: "send", On: s.On, Chat: s.N, Text: s.Text}, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
 				}
 			}
 		})
@@ -152,6 +153,7 @@ func (r *Runner) fork(c *Client, s Step) {
 		asked.typed = &Submission{Marker: markerOf(s.Text), Client: s.On, Chat: s.N, Mode: "edit", At: r.W.Now().Microseconds(), text: s.Text}
 	}
 	ended := func(taken bool, why string) {
+		step.did(taken)
 		switch {
 		case taken && asked.typed != nil:
 			asked.typed.Taken, r.tookBy[asked.typed.Marker] = true, c

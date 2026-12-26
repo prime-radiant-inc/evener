@@ -13,6 +13,7 @@ import (
 // TestMarksStandWhereThePatchChanges checks that every kind of change gets a
 // counter that runs with it, and that no line moves.
 func TestMarksStandWhereThePatchChanges(t *testing.T) {
+	needs(t, "diff")
 	const before = `package p
 
 func f(a, b bool) int {

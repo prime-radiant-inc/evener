@@ -28,81 +28,41 @@
    "at": 130,
    "do": "open",
    "on": "ios-1",
-   "chat": 1,
-   "when": {
-    "on": "daemon",
-    "op": 2,
-    "file": "hostops/",
-    "for": 365,
-    "locks": 60,
-    "any": true,
-    "limit": 1500
-   }
+   "chat": 1
   },
   {
-   "at": 363,
+   "at": 1863,
    "do": "send",
    "on": "ios-1",
    "chat": 1,
    "text": "m2 [say 7 7]"
   },
   {
-   "at": 368,
-   "do": "older",
-   "on": "ios-2",
-   "chat": 1,
-   "n": 2,
-   "hasty": true
-  },
-  {
-   "at": 461,
+   "at": 1961,
    "do": "send",
    "on": "ios-2",
    "chat": 1,
-   "text": "m3 [x50 run 0] [run 1114] [say]",
-   "when": {
-    "on": "hub",
-    "op": 3,
-    "file": ".log.jsonl",
-    "after": true,
-    "for": 211,
-    "limit": 1500
-   }
+   "text": "m3 [x50 run 0] [run 1114] [say]"
   },
   {
-   "at": 461,
+   "at": 3461,
    "do": "spoil",
    "on": "daemon",
    "chat": 1,
    "text": "record",
    "mode": "empty",
    "n": 71,
-   "for": 12656,
-   "when": {
-    "on": "daemon",
-    "op": 5,
-    "file": "jobs.jsonl",
-    "for": 1,
-    "limit": 6000
-   }
+   "for": 12656
   },
   {
-   "at": 1889,
+   "at": 10889,
    "do": "send",
    "on": "ios-1",
    "chat": 1,
-   "text": "m4 [many 3 134] [run 1211] [say 8 75]",
-   "when": {
-    "on": "daemon",
-    "op": 0,
-    "from": "helper",
-    "skip": 4,
-    "for": 19,
-    "limit": 5000
-   }
+   "text": "m4 [many 3 134] [run 1211] [say 8 75]"
   },
   {
-   "at": 1893,
+   "at": 15893,
    "do": "send",
    "on": "ios-1",
    "chat": 1,
@@ -115,66 +75,31 @@
    }
   },
   {
-   "at": 2941,
+   "at": 16941,
    "do": "open",
    "on": "ios-3",
    "chat": 1
   },
   {
-   "at": 3118,
+   "at": 17118,
    "do": "stop",
    "on": "ios-2",
-   "chat": 1,
-   "when": {
-    "on": "daemon",
-    "op": 3,
-    "file": "mutations/",
-    "after": true,
-    "for": 549,
-    "limit": 1500
-   }
+   "chat": 1
   },
   {
-   "at": 5370,
+   "at": 20870,
    "do": "send",
    "on": "ios-3",
    "chat": 1,
    "text": "m6 [x6 run 0] [run 131] [say 7 62]",
-   "mode": "steer",
-   "when": {
-    "on": "daemon",
-    "op": 8,
-    "for": 191,
-    "limit": 1500
-   }
+   "mode": "steer"
   },
   {
-   "at": 8394,
-   "do": "remove",
-   "on": "ios-1",
-   "chat": 1
-  },
-  {
-   "at": 8397,
+   "at": 25397,
    "do": "send",
    "on": "ios-3",
    "chat": 1,
    "text": "m7 [say]"
-  },
-  {
-   "at": 8988,
-   "do": "older",
-   "on": "ios-2",
-   "chat": 1,
-   "n": 1,
-   "when": {
-    "on": "hub",
-    "op": 1,
-    "file": "/run/",
-    "after": true,
-    "for": 74,
-    "limit": 1500
-   }
   }
  ],
  "uses": [

@@ -34,13 +34,6 @@
    "chat": 1
   },
   {
-   "at": 2777,
-   "do": "answer",
-   "on": "ios-1",
-   "chat": 1,
-   "n": 1
-  },
-  {
    "at": 2794,
    "do": "send",
    "on": "ios-2",

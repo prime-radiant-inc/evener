@@ -83,7 +83,7 @@ var _ = Register(&Feature{
 	},
 	Settle: settleVersions,
 	Do: map[string]func(r *Runner, c *Client, s Step){
-		"version": func(*Runner, *Client, Step) {}, // so from the start
+		"version": func(r *Runner, _ *Client, _ Step) { r.step.did(true) }, // so from the start
 		"upgrade": upgrade,
 	},
 })
@@ -115,8 +115,10 @@ func upgrade(r *Runner, c *Client, s Step) {
 	had, refused := r.versions.installed[s.On], r.versions.farOlder()
 	r.versions.installed[s.On] = slices.DeleteFunc(strings.Fields(s.Text), func(n string) bool { return !slices.Contains(had, n) })
 	r.disturb("upgrade")
+	step := r.step
 	switch {
 	case c != nil:
+		step.did(true) // the steps below say what comes of them
 		r.Do(Step{Do: "reload", On: s.On, Mode: "close", For: s.For})
 	case s.On == farHost && r.W.Far != nil:
 		stopFarHub(r, nil, s)
@@ -124,12 +126,14 @@ func upgrade(r *Runner, c *Client, s Step) {
 			r.later("connect", s.For+3000, func() { r.call(appwire.MethodEvenerHostAttach, map[string]any{"host": farHost}, nil) })
 		}
 	case s.On != "hub":
+		step.did(true)
 	case s.Mode == "restart":
+		step.did(true)
 		r.Do(Step{Do: "restart", On: "hub"})
 	case s.Mode == "term":
-		r.stopHub(s, func(p *kernel.Proc) { r.W.K.Signal(p, syscall.SIGTERM) })
+		r.stopHub(s, func(p *kernel.Proc) { step.did(true); r.W.K.Signal(p, syscall.SIGTERM) })
 	default:
-		r.stopHub(s, func(p *kernel.Proc) { r.W.K.Kill(p, "replaced by another version") })
+		r.stopHub(s, func(p *kernel.Proc) { step.did(true); r.W.K.Kill(p, "replaced by another version") })
 	}
 }
 

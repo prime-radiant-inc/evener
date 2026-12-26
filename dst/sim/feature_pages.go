@@ -40,7 +40,9 @@ var _ = Register(&Feature{
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"visit": func(r *Runner, c *Client, s Step) {
 			// A visit that something else cut short left the page folded.
+			step := r.step
 			done := func(taken bool, _ string) {
+				step.did(taken)
 				if taken {
 					r.more[c] = unfolded{s.N, c.Boot, r.onScreen(c, 0)}
 				}

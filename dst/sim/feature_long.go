@@ -86,7 +86,7 @@ var _ = Register(&Feature{
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"older": func(r *Runner, c *Client, s Step) {
 			for range s.N {
-				if ok, _ := r.act(c, map[string]any{"do": "load-older"}); !ok {
+				if ok, _ := r.perform(c, map[string]any{"do": "load-older"}); !ok {
 					return
 				}
 				r.W.Run(ms2(200), nil)

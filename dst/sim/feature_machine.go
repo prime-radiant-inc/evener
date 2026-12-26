@@ -196,6 +196,7 @@ func stopFarHub(r *Runner, _ *Client, s Step) {
 	if p == nil {
 		return
 	}
+	r.step.did(true)
 	r.disturb(s.Do)
 	p.Then(func() {
 		if !f.Off {
@@ -220,6 +221,7 @@ func reboot(r *Runner, _ *Client, s Step) {
 	if f.Off {
 		return
 	}
+	r.step.did(true)
 	w.Provider.active -= w.Provider.away
 	w.Provider.away = 0
 	r.cuts = append(r.cuts, cut{farHost, w.Now().Microseconds()})
@@ -235,7 +237,12 @@ func reboot(r *Runner, _ *Client, s Step) {
 
 // pressStart presses Start once more in a form that still holds its text.
 func pressStart(r *Runner, c *Client, _ Step) {
-	if c != nil && c.Running() {
+	if c == nil {
+		return
+	}
+	v := c.Look()
+	r.step.did(v != nil && v.Starting != nil && len(markersIn(v.Starting.Draft.Text)) > 0)
+	if c.Running() {
 		r.pressAgain(c, true, "")
 	}
 }

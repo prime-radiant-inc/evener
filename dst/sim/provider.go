@@ -36,6 +36,7 @@ type Provider struct {
 	Calls  []*Call
 	asked  map[string]int
 	Down   bool              // refuses every request
+	Missed func()            // called when it is down and somebody asks
 	Models []string          // what it offers
 	Think  int               // the longest time the model takes to begin an answer, in ms
 	balked map[string]string // by session, marker and round: the model that could not do it
@@ -412,6 +413,7 @@ func (p *Provider) answer(rw http.ResponseWriter, r *http.Request, streaming boo
 	}
 	if p.Down {
 		c.Did = "down"
+		p.Missed()
 		refuse(503, "overloaded")
 		return
 	}

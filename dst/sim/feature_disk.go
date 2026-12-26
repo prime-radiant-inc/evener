@@ -105,7 +105,7 @@ var _ = Register(&Feature{
 			r.badFiles("slow file", s, &kernel.BadFiles{Match: s.Text, Op: s.Mode, After: ms2(s.N)})
 		},
 		"outage": func(r *Runner, _ *Client, s Step) {
-			r.W.Provider.Down = true
+			r.W.Provider.Down, r.W.Provider.Missed = true, r.due(s, "nobody asked the model")
 			r.later("outage", s.For, func() { r.W.Provider.Down = false })
 		},
 	},

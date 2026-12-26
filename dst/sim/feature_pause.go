@@ -24,6 +24,6 @@ var _ = Register(&Feature{
 		}},
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
-		"pause": func(*Runner, *Client, Step) {}, // its When is all there is to it
+		"pause": func(r *Runner, _ *Client, _ Step) { r.step.did(true) }, // its When is all there is to it
 	},
 })

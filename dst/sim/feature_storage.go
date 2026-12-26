@@ -76,7 +76,7 @@ var _ = Register(&Feature{
 				return
 			}
 			text, _ := attachments(s.Text)
-			r.act(c, map[string]any{"do": "draft", "text": text})
+			r.perform(c, map[string]any{"do": "draft", "text": text})
 		},
 		"storage": func(r *Runner, c *Client, s Step) {
 			if c == nil || c.Host.Kind == "ios" && s.Mode != "quota" && s.Mode != "abort-next-tx" { // its host has no other faults
@@ -87,7 +87,11 @@ var _ = Register(&Feature{
 				ms, after = s.N, 0
 			}
 			c.storage(s.Mode, ms, after)
-			r.later("storage "+s.On, s.For, func() { c.storage("none", 0, 0) })
+			step := r.step
+			r.later("storage "+s.On, s.For, func() {
+				step.did(c.missed == nil) // else nobody has opened it since
+				c.storage("none", 0, 0)
+			})
 		},
 	},
 })
