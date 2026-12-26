@@ -643,7 +643,7 @@
    * This is the resting rule: a pointer that cannot hover reveals the menu
    * with no fade and needs the room, while a hover-capable pointer cancels the
    * gutter and fades the text under the trigger instead (the hover query
-   * below). */
+   * below), except on a row that carries a disclosure chevron. */
   :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .titleLine {
     padding-right: var(--space-6);
   }
@@ -705,14 +705,20 @@
  * floating trigger instead of colliding with it. A mask rather than a scrim:
  * it needs no fill to match the treeitem's own resting, hovered or selected
  * wash. Only the gradient's alpha matters, so the opaque stop is the text's
- * own currentColor in place of a color literal. */
+ * own currentColor in place of a color literal. A row that carries a disclosure
+ * chevron (an archived session with its fork originals, in the Three lines
+ * layout) is left out: the chevron trails the title at the same edge the menu
+ * floats over, so fading the text there would fade the control too. Such a row
+ * keeps the gutter, which holds the two apart. */
 @media (min-width: 900px) and (hover: hover) {
-  :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .titleLine {
+  :global(:root):not([data-workspace-viewport="mobile"])
+    .railRow.flatSession:not(:has(.chevronButton))
+    .titleLine {
     padding-right: 0;
   }
 
   :global(:root):not([data-workspace-viewport="mobile"])
-    .railRow.flatSession:is(:hover, :has(.actions:is(:focus-within, [data-open="true"])))
+    .railRow.flatSession:not(:has(.chevronButton)):is(:hover, :has(.actions:is(:focus-within, [data-open="true"])))
     .textCol {
     mask-image: linear-gradient(
       to right,

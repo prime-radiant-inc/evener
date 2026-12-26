@@ -611,8 +611,9 @@ desktop rail, including Live rows, it appears on row hover, while its menu is
 open, or when the trigger itself has focus. Its trailing slot floats, vertically
 centered, over the full-width row text instead of beside it, and the text fades
 out under the trigger while the menu is revealed. Where a pointer cannot hover,
-the row keeps a right gutter for the menu instead. The menu and disclosure
-remain separate controls.
+the row keeps a right gutter for the menu instead, as does any row that carries
+a disclosure chevron, so the chevron stays visible beside the floating menu.
+The menu and disclosure remain separate controls.
 
 **Dock tabs, sashes and the status bar.** A dock tab is a pill seated in the tab strip
 with a hairline of strip around it and no divider between tabs. The focused group's
