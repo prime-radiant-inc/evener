@@ -33,6 +33,16 @@ func openRefusing(t testing.TB, path, dir string) *Index {
 	return x
 }
 
+func openWithoutCatchUp(t testing.TB, path, dir string) *Index {
+	t.Helper()
+	x, err := OpenWithoutCatchUp(path, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = x.Close() })
+	return x
+}
+
 // authorForeignSidecar writes a sidecar whose live build claims a foreign
 // projection identity: the shape a week-old daemon leaves behind when a
 // schema-fingerprint change lands. Hand-authored on purpose — seeding through
@@ -259,6 +269,65 @@ func openCommittedSidecar(t *testing.T, fx fixture) (path, dir string) {
 	return path, dir
 }
 
+// unreadableCurrent opens a committed sidecar over fx and makes its CURRENT
+// pointer unreadable, restoring the mode at cleanup.
+func unreadableCurrent(t *testing.T, fx fixture) (path, dir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("relies on a Unix file permission to make CURRENT unreadable")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the file permission this test relies on")
+	}
+	path, dir = openCommittedSidecar(t, fx)
+	if err := os.Chmod(filepath.Join(dir, currentFileName), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, currentFileName), 0o644) })
+	return path, dir
+}
+
+// foreignSidecarWrite writes a one-entry transcript and an identity-stale
+// sidecar naming the given committed entry count.
+func foreignSidecarWrite(t *testing.T, entries uint64) (path, dir string) {
+	t.Helper()
+	path = writeFixture(t, fixture{header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}})
+	dir = t.TempDir()
+	authorForeignSidecar(t, dir, entries)
+	return path, dir
+}
+
+// corruptOutOfTail builds a healthy sidecar over bigFixture, records the
+// healthy reference, and then corrupts the first entry. It returns the healthy
+// handle opened before the corruption.
+func corruptOutOfTail(t *testing.T) (path, dir string, healthy *Index, want []appitempaging.TranscriptItemCandidate) {
+	t.Helper()
+	fx, headerLen := bigFixture(t)
+	path = writeFixture(t, fx)
+	dir = t.TempDir()
+	healthy = openIndex(t, path, dir)
+	want = referenceCandidates(t, path)
+	corruptFirstEntry(t, path, headerLen)
+	return path, dir, healthy, want
+}
+
+// repairThroughForeignHandle has a fresh ordinary handle rebuild the sidecar
+// from the transcript and the refusing handle converge onto it through refresh.
+func repairThroughForeignHandle(t *testing.T, path, dir string, x *Index) {
+	t.Helper()
+	repair := openIndex(t, path, dir)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repair.Rebuild(info.Size()); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.CatchUp(); err != nil {
+		t.Fatalf("the refusing handle did not converge after the repair: %v", err)
+	}
+}
+
 func TestOpenRefusingOpensWithoutCatchingUp(t *testing.T) {
 	fx := fixture{name: "fresh", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}}
 	path := writeFixture(t, fx)
@@ -287,9 +356,7 @@ func TestOpenRefusingOpensWithoutCatchingUp(t *testing.T) {
 
 func TestRefusingCatchUpRefusesEachRebuildTrigger(t *testing.T) {
 	t.Run("identity-stale sidecar", func(t *testing.T) {
-		path := writeFixture(t, fixture{name: "stale", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}})
-		dir := t.TempDir()
-		authorForeignSidecar(t, dir, 38)
+		path, dir := foreignSidecarWrite(t, 38)
 		x := openRefusing(t, path, dir)
 		before := snapshotSidecar(t, dir, false)
 		// The ordinal survives the failed adoption: the refusal reads it off
@@ -582,17 +649,7 @@ func TestALeftoverUpdateRefusalKeepsReadsRefusingUntilTheRepair(t *testing.T) {
 // ordinary error, so the hub treats the read as transient instead of arming
 // a repair that cannot fix permissions.
 func TestARefusingWindowReadOverAnUnreadableCurrentAnswersTheOrdinaryError(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("relies on a Unix file permission to make CURRENT unreadable")
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the file permission this test relies on")
-	}
-	path, dir := openCommittedSidecar(t, preludeFixture())
-	if err := os.Chmod(filepath.Join(dir, currentFileName), 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, currentFileName), 0o644) })
+	path, dir := unreadableCurrent(t, preludeFixture())
 
 	x := openRefusing(t, path, dir)
 	_, err := x.Latest(5)
@@ -612,17 +669,7 @@ func TestARefusingWindowReadOverAnUnreadableCurrentAnswersTheOrdinaryError(t *te
 // only refuse, so without the classification the access failure masquerades
 // as a rebuild refusal and arms a doomed repair.
 func TestARefusingCatchUpOverAnUnreadableCurrentAnswersTheOrdinaryError(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("relies on a Unix file permission to make CURRENT unreadable")
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the file permission this test relies on")
-	}
-	path, dir := openCommittedSidecar(t, preludeFixture())
-	if err := os.Chmod(filepath.Join(dir, currentFileName), 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, currentFileName), 0o644) })
+	path, dir := unreadableCurrent(t, preludeFixture())
 
 	x := openRefusing(t, path, dir)
 	err := x.CatchUp()
@@ -691,12 +738,7 @@ func TestRefusingHandleExtendsIncrementallyWithoutRebuilding(t *testing.T) {
 
 func TestCorruptRecordOnARefusingWindowReadRefusesAndMarksStale(t *testing.T) {
 	t.Run("refusing handle", func(t *testing.T) {
-		fx, headerLen := bigFixture(t)
-		path := writeFixture(t, fx)
-		dir := t.TempDir()
-		openIndex(t, path, dir)
-		want := referenceCandidates(t, path)
-		corruptFirstEntry(t, path, headerLen)
+		path, dir, _, want := corruptOutOfTail(t)
 
 		x := openRefusing(t, path, dir)
 		if err := x.CatchUp(); err != nil {
@@ -716,12 +758,7 @@ func TestCorruptRecordOnARefusingWindowReadRefusesAndMarksStale(t *testing.T) {
 	})
 
 	t.Run("ordinary handle keeps the raw error", func(t *testing.T) {
-		fx, headerLen := bigFixture(t)
-		path := writeFixture(t, fx)
-		dir := t.TempDir()
-		y := openIndex(t, path, dir)
-		want := referenceCandidates(t, path)
-		corruptFirstEntry(t, path, headerLen)
+		_, _, y, want := corruptOutOfTail(t)
 
 		_, err := y.Before(want[1].Position, 5)
 		if !errors.Is(err, errCorrupt) {
@@ -763,17 +800,7 @@ func TestACorruptTurnIDReferenceRefusesAndRepairs(t *testing.T) {
 
 	// A foreign handle's rebuild re-encodes the reference from the
 	// transcript, and the refusing handle converges onto the fresh build.
-	repair := openIndex(t, path, dir)
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := repair.Rebuild(info.Size()); err != nil {
-		t.Fatal(err)
-	}
-	if err := x.CatchUp(); err != nil {
-		t.Fatalf("the refusing handle did not converge after the repair: %v", err)
-	}
+	repairThroughForeignHandle(t, path, dir, x)
 	if _, err := x.Latest(5); err != nil {
 		t.Fatal(err)
 	}
@@ -839,29 +866,14 @@ func TestAStoredHeaderLengthThatCannotDecodeRefusesAndRepairs(t *testing.T) {
 
 	// A foreign handle's rebuild recomputes the stored header offsets from
 	// the transcript, and the refusing handle converges onto the fresh build.
-	repair := openIndex(t, path, dir)
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := repair.Rebuild(info.Size()); err != nil {
-		t.Fatal(err)
-	}
-	if err := x.CatchUp(); err != nil {
-		t.Fatalf("the refusing handle did not converge after the repair: %v", err)
-	}
+	repairThroughForeignHandle(t, path, dir, x)
 	if _, err := x.Latest(5); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestCorruptRecordConvergesThroughAForeignRepair(t *testing.T) {
-	fx, headerLen := bigFixture(t)
-	path := writeFixture(t, fx)
-	dir := t.TempDir()
-	openIndex(t, path, dir)
-	want := referenceCandidates(t, path)
-	corruptFirstEntry(t, path, headerLen)
+	path, dir, _, want := corruptOutOfTail(t)
 
 	x := openRefusing(t, path, dir)
 	if err := x.CatchUp(); err != nil {
@@ -874,22 +886,11 @@ func TestCorruptRecordConvergesThroughAForeignRepair(t *testing.T) {
 	requireRefusal(t, x.CatchUp(), lastRecordedEntry(t, dir))
 
 	// A foreign handle's rebuild commits a fresh build over the corrupt one
-	// (quarantining the corrupted entry, as a scan of it must).
-	repair := openIndex(t, path, dir)
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := repair.Rebuild(info.Size()); err != nil {
-		t.Fatal(err)
-	}
-
-	// The refusing handle adopts the new build through refresh, its stale
+	// (quarantining the corrupted entry, as a scan of it must), and the
+	// refusing handle adopts the new build through refresh, its stale
 	// marks clear with the adoption, and the read that refused now succeeds —
 	// where keeping the marks would refuse forever.
-	if err := x.CatchUp(); err != nil {
-		t.Fatalf("the refusing handle did not converge after the repair: %v", err)
-	}
+	repairThroughForeignHandle(t, path, dir, x)
 	x.mu.Lock()
 	stale, rebuilds := x.stale, x.rebuilds
 	x.mu.Unlock()
@@ -947,11 +948,7 @@ func TestRebuildIfStillRefusedSkipsABuildTheRefusalDidNotName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x, err := OpenWithoutCatchUp(path, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer x.Close() //nolint:errcheck // the test's own handle; hygiene only
+	x := openWithoutCatchUp(t, path, dir)
 
 	// The delayed registration: the refusal named a build another reader's
 	// repair has already replaced.
@@ -969,18 +966,12 @@ func TestRebuildIfStillRefusedSkipsABuildTheRefusalDidNotName(t *testing.T) {
 }
 
 func TestRebuildIfStillRefusedRebuildsTheBuildTheRefusalStillNames(t *testing.T) {
-	path := writeFixture(t, fixture{name: "stale", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}})
-	dir := t.TempDir()
-	authorForeignSidecar(t, dir, 1)
+	path, dir := foreignSidecarWrite(t, 1)
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	x, err := OpenWithoutCatchUp(path, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer x.Close() //nolint:errcheck // the test's own handle; hygiene only
+	x := openWithoutCatchUp(t, path, dir)
 
 	if err := x.RebuildIfStillRefused(info.Size(), "build_foreign"); err != nil {
 		t.Fatal(err)
@@ -1003,11 +994,7 @@ func TestRebuildIfStillRefusedRebuildsWhenNoBuildAnswersTheRefusal(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	x, err := OpenWithoutCatchUp(path, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer x.Close() //nolint:errcheck // the test's own handle; hygiene only
+	x := openWithoutCatchUp(t, path, dir)
 
 	// The refusal carried no build name and nothing has committed one since.
 	if err := x.RebuildIfStillRefused(info.Size(), ""); err != nil {
@@ -1026,26 +1013,12 @@ func TestRebuildIfStillRefusedRebuildsWhenNoBuildAnswersTheRefusal(t *testing.T)
 // sidecar still broken, or guessing a rebuild, whose committed CURRENT would
 // bury an access fault a permission change cannot fix.
 func TestRebuildIfStillRefusedAnswersAnUnreadableCurrentOrdinarily(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("relies on a Unix file permission to make CURRENT unreadable")
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the file permission this test relies on")
-	}
-	path, dir := openCommittedSidecar(t, preludeFixture())
+	path, dir := unreadableCurrent(t, preludeFixture())
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(filepath.Join(dir, currentFileName), 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, currentFileName), 0o644) })
-	x, err := OpenWithoutCatchUp(path, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer x.Close() //nolint:errcheck // the test's own handle; hygiene only
+	x := openWithoutCatchUp(t, path, dir)
 
 	err = x.RebuildIfStillRefused(info.Size(), "")
 	if err == nil {
@@ -1058,9 +1031,7 @@ func TestRebuildIfStillRefusedAnswersAnUnreadableCurrentOrdinarily(t *testing.T)
 
 func TestOrdinaryHandlesStillRebuildWhereRefusingHandlesRefuse(t *testing.T) {
 	t.Run("Open rebuilds an identity-stale sidecar", func(t *testing.T) {
-		path := writeFixture(t, fixture{name: "stale", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}})
-		dir := t.TempDir()
-		authorForeignSidecar(t, dir, 1)
+		path, dir := foreignSidecarWrite(t, 1)
 		y := openIndex(t, path, dir)
 		if y.rebuilds == 0 {
 			t.Fatal("Open did not rebuild the identity-stale sidecar")
@@ -1069,12 +1040,7 @@ func TestOrdinaryHandlesStillRebuildWhereRefusingHandlesRefuse(t *testing.T) {
 	})
 
 	t.Run("catch-up rebuilds a stale-marked index", func(t *testing.T) {
-		fx, headerLen := bigFixture(t)
-		path := writeFixture(t, fx)
-		dir := t.TempDir()
-		y := openIndex(t, path, dir)
-		want := referenceCandidates(t, path)
-		corruptFirstEntry(t, path, headerLen)
+		_, _, y, want := corruptOutOfTail(t)
 		if _, err := y.Before(want[1].Position, 5); !errors.Is(err, errCorrupt) {
 			t.Fatalf("err = %v, want the raw corrupt error", err)
 		}
@@ -1151,12 +1117,7 @@ func TestOrdinaryHandlesStillRebuildWhereRefusingHandlesRefuse(t *testing.T) {
 // adopting a different committed build clears them instead of rebuilding
 // redundantly.
 func TestForeignBuildAdoptionClearsStaleMarks(t *testing.T) {
-	fx, headerLen := bigFixture(t)
-	path := writeFixture(t, fx)
-	dir := t.TempDir()
-	y := openIndex(t, path, dir)
-	want := referenceCandidates(t, path)
-	corruptFirstEntry(t, path, headerLen)
+	path, dir, y, want := corruptOutOfTail(t)
 	if _, err := y.Before(want[1].Position, 5); !errors.Is(err, errCorrupt) {
 		t.Fatalf("err = %v, want the raw corrupt error", err)
 	}
@@ -1190,12 +1151,7 @@ func TestForeignBuildAdoptionClearsStaleMarks(t *testing.T) {
 // stale-marked handle that adopts a changed meta for the same build keeps its
 // marks and still rebuilds at its next extension, exactly as today.
 func TestChangedMetaAdoptionKeepsStaleMarks(t *testing.T) {
-	fx, headerLen := bigFixture(t)
-	path := writeFixture(t, fx)
-	dir := t.TempDir()
-	y := openIndex(t, path, dir)
-	want := referenceCandidates(t, path)
-	corruptFirstEntry(t, path, headerLen)
+	path, dir, y, want := corruptOutOfTail(t)
 	if _, err := y.Before(want[1].Position, 5); !errors.Is(err, errCorrupt) {
 		t.Fatalf("err = %v, want the raw corrupt error", err)
 	}
