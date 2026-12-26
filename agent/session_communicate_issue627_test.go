@@ -263,6 +263,9 @@ func TestPrepareToolCall_SupersetEnvelopeNotFilled(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	rt := reg.Get("communicate")
+	if _, filled := communicateEnvelopeFor(rt, "communicate"); filled {
+		t.Fatal("superset envelope must not pass the envelope fill gate")
+	}
 
 	call := llm.ToolCallData{ID: "r2-superset", Name: "communicate",
 		Arguments: json.RawMessage(`{"next":"send_and_end_turn","content":"m","output":{"data":{"a":1}}}`)}
