@@ -108,10 +108,14 @@ func shellFixTurns(tool, args string) []schema.Turn {
 }
 
 func flagValue(args []string, name string) string {
-	for i, arg := range args {
-		if arg == name && i+1 < len(args) {
+	for i := range slices.Backward(args) {
+		if args[i] != name {
+			continue
+		}
+		if i+1 < len(args) {
 			return args[i+1]
 		}
+		return ""
 	}
 	return ""
 }
