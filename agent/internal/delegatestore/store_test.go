@@ -1064,7 +1064,9 @@ func TestStoreAppendBatchRejections(t *testing.T) {
 		name            string
 		state           State
 		events          []Event
-		preload         bool
+		preload         []Event
+		wantSeq         uint64
+		wantState       string
 		wantErrContains string
 		wantErrIs       []error
 	}{
@@ -1072,16 +1074,20 @@ func TestStoreAppendBatchRejections(t *testing.T) {
 			name:            "nil aggregate in supplied state",
 			state:           State{"dlg_nil": nil},
 			events:          []Event{createdEvent("dlg_test", "")},
+			wantState:       `{"dlg_nil":null}`,
 			wantErrContains: "aggregate is nil",
 		},
 		{
 			name:      "finished event for missing delegate",
+			state:     make(State),
 			events:    []Event{finishedEvent("dlg_nonexistent", 1, OutcomeCompleted, DispositionReported, "delivery/1", nil)},
+			wantState: `{}`,
 			wantErrIs: []error{ErrDelegateNotFound},
 		},
 		{
 			name:    "invalid generation in batch",
-			preload: true,
+			preload: []Event{createdEvent("dlg_alpha", "")},
+			wantSeq: 1,
 			events: []Event{
 				startedEvent("dlg_alpha", 1, TriggerOwnerInput),
 				finishedEvent("dlg_alpha", 2, OutcomeCompleted, DispositionReported, "dlg_alpha/delivery/2", nil),
@@ -1092,12 +1098,29 @@ func TestStoreAppendBatchRejections(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store, path := openStore(t)
 			state := tc.state
-			if tc.preload {
-				state = appendCreated(t, store, make(State), "dlg_alpha")
+			wantBytes := []byte(journalHeader)
+			wantState := tc.wantState
+			if len(tc.preload) > 0 {
+				preload := sequence(append([]Event(nil), tc.preload...)...)
+				for _, event := range preload {
+					_, next, err := store.Append(state, event)
+					if err != nil {
+						t.Fatalf("append preload event: %v", err)
+					}
+					state = next
+				}
+				folded, err := Fold(preload)
+				if err != nil {
+					t.Fatalf("Fold preload: %v", err)
+				}
+				wantState = stateJSON(t, folded)
+				batch, err := json.Marshal(batchRecord{Events: preload})
+				if err != nil {
+					t.Fatalf("marshal preload batch: %v", err)
+				}
+				wantBytes = append(wantBytes, batch...)
+				wantBytes = append(wantBytes, '\n')
 			}
-			beforeBytes := mustReadFile(t, path)
-			beforeState := stateJSON(t, state)
-			beforeSeq := store.seq
 
 			_, accepted, err := store.AppendBatch(state, tc.events)
 			if err == nil {
@@ -1114,14 +1137,17 @@ func TestStoreAppendBatchRejections(t *testing.T) {
 			if accepted != nil {
 				t.Fatalf("accepted state = %#v, want nil", accepted)
 			}
-			if got := mustReadFile(t, path); !bytes.Equal(got, beforeBytes) {
-				t.Fatalf("bytes changed after rejected batch:\n got %q\nwant %q", got, beforeBytes)
+			if got := mustReadFile(t, path); !bytes.Equal(got, wantBytes) {
+				t.Fatalf("log bytes after rejected batch:\n got %q\nwant %q", got, wantBytes)
 			}
-			if store.seq != beforeSeq {
-				t.Fatalf("store seq = %d, want %d", store.seq, beforeSeq)
+			if store.seq != tc.wantSeq {
+				t.Fatalf("store seq = %d, want %d", store.seq, tc.wantSeq)
 			}
-			if got := stateJSON(t, state); got != beforeState {
-				t.Fatalf("caller state changed:\n got %s\nwant %s", got, beforeState)
+			if store.refused != nil {
+				t.Fatalf("rejected batch left the store refusing later batches")
+			}
+			if got := stateJSON(t, state); got != wantState {
+				t.Fatalf("caller state after rejection:\n got %s\nwant %s", got, wantState)
 			}
 		})
 	}
