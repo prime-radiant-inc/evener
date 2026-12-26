@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1131,5 +1132,388 @@ func TestReloadInvalidEditRetainsUsableRegistry(t *testing.T) {
 	}
 	if _, ok := h.Get().Instance("gw"); !ok {
 		t.Fatal("repair lost provider identity")
+	}
+}
+
+// identityFixture builds one registry for the instance-identity comparison:
+// each input supplies its own config, env and state files.
+type identityFixture struct {
+	config     string
+	env        map[string]string
+	store      fakeCredentialSource
+	stateFiles map[string]string
+}
+
+func loadIdentityFixture(t *testing.T, f identityFixture) *registry.Registry {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "providers.toml")
+	if err := os.WriteFile(path, []byte(f.config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	for name, content := range f.stateFiles {
+		target := filepath.Join(state, name)
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := []registry.Option{
+		registry.WithConfigPath(path),
+		registry.WithEnv(func(k string) (string, bool) {
+			v, ok := f.env[k]
+			return v, ok
+		}),
+		registry.WithStateRoot(state),
+		registry.WithOffline(true),
+		registry.WithoutCache(),
+	}
+	if f.store != nil {
+		opts = append(opts, registry.WithCredentials(f.store))
+	}
+	r, err := registry.Load(opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestInstanceIdentityReflectsLaunchInputs(t *testing.T) {
+	credentialConfig := "[providers.gw]\nbase = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key_env = [\"ROT_KEY\"]\n"
+	protocolConfig := func(rowProtocol string) string {
+		return "[providers.gw]\nbase = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nprotocol = \"openai-chat\"\napi_key_env = [\"WORK_KEY\"]\ndefault_model = \"m\"\n" +
+			"[providers.gw.models.\"m\"]\nprotocol = \"" + rowProtocol + "\"\n"
+	}
+	codexConfig := func(extra string) string {
+		return "[providers.codex]\nbase = \"openai-codex\"\n" + extra
+	}
+	oauthRecord := func(account, token string) map[string]string {
+		return map[string]string{"auth/codex.json": fmt.Sprintf(`{"version":1,"provider":"openai-codex","source":"oauth","obtained_at":"2026-01-01T00:00:00Z","token_type":"Bearer","access_token":%q,"refresh_token":"ref","expiry":"2027-01-01T00:00:00Z","email":"a@example.com","account_id":%q}`, token, account)}
+	}
+	idTokenRecord := func(t *testing.T, account string) map[string]string {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{"account_id": account})
+		if err != nil {
+			t.Fatal(err)
+		}
+		idToken := "h." + base64.RawURLEncoding.EncodeToString(payload) + ".s"
+		return map[string]string{"auth/codex.json": `{"version":1,"provider":"openai-codex","source":"oauth","access_token":"tok","refresh_token":"ref","id_token":"` + idToken + `"}`}
+	}
+	for _, tc := range []struct {
+		name     string
+		instance string
+		a, b     identityFixture
+		wantSame bool
+	}{
+		{
+			name:     "credential rotation",
+			instance: "gw",
+			a:        identityFixture{config: credentialConfig, env: map[string]string{"ROT_KEY": "sk-old"}, store: fakeCredentialSource{}},
+			b:        identityFixture{config: credentialConfig, env: map[string]string{"ROT_KEY": "sk-new-rotated-longer"}, store: fakeCredentialSource{}},
+		},
+		{
+			name:     "same-length credential rotation",
+			instance: "gw",
+			a:        identityFixture{config: credentialConfig, env: map[string]string{"ROT_KEY": "sk-aaaa"}, store: fakeCredentialSource{}},
+			b:        identityFixture{config: credentialConfig, env: map[string]string{"ROT_KEY": "sk-bbbb"}, store: fakeCredentialSource{}},
+		},
+		{
+			name:     "listing row protocol override",
+			instance: "gw",
+			a:        identityFixture{config: protocolConfig("openai-chat"), env: map[string]string{"WORK_KEY": "sk-test"}},
+			b:        identityFixture{config: protocolConfig("openai-responses"), env: map[string]string{"WORK_KEY": "sk-test"}},
+		},
+		{
+			name:     "codex client version",
+			instance: "codex",
+			a:        identityFixture{config: codexConfig("codex_client_version = \"0.888.0\"\n")},
+			b:        identityFixture{config: codexConfig("codex_client_version = \"0.166.0\"\n")},
+		},
+		{
+			name:     "oauth account swap",
+			instance: "codex",
+			a:        identityFixture{config: codexConfig(""), stateFiles: oauthRecord("acct_A", "tok-1")},
+			b:        identityFixture{config: codexConfig(""), stateFiles: oauthRecord("acct_B", "tok-2")},
+		},
+		{
+			name:     "oauth token refresh",
+			instance: "codex",
+			a:        identityFixture{config: codexConfig(""), stateFiles: oauthRecord("acct_A", "tok-1")},
+			b:        identityFixture{config: codexConfig(""), stateFiles: oauthRecord("acct_A", "tok-rotated")},
+			wantSame: true,
+		},
+		{
+			name:     "id token account switch",
+			instance: "codex",
+			a:        identityFixture{config: codexConfig(""), stateFiles: idTokenRecord(t, "acct_A")},
+			b:        identityFixture{config: codexConfig(""), stateFiles: idTokenRecord(t, "acct_B")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := instanceIdentity(loadIdentityFixture(t, tc.a), tc.instance)
+			b := instanceIdentity(loadIdentityFixture(t, tc.b), tc.instance)
+			if (a == b) != tc.wantSame {
+				t.Fatalf("identities equal = %v, want %v", a == b, tc.wantSame)
+			}
+		})
+	}
+}
+
+func TestInstanceIdentityADCRotation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		store      fakeCredentialSource
+		wantSame   bool
+		wantStored bool
+	}{
+		{
+			name:       "stored credential outranks ADC file",
+			store:      fakeCredentialSource{"gadc": `{"type":"authorized_user","client_id":"a","client_secret":"b","refresh_token":"c"}`},
+			wantSame:   true,
+			wantStored: true,
+		},
+		{
+			name:     "ADC file is launch credential without store",
+			store:    fakeCredentialSource{},
+			wantSame: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adc := filepath.Join(t.TempDir(), "adc.json")
+			if err := os.WriteFile(adc, []byte(`{"type":"authorized_user","client_id":"a"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adc)
+			path := filepath.Join(t.TempDir(), "providers.toml")
+			cfg := "[providers.gadc]\nbase = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nauth = \"gcp-adc\"\n"
+			if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r, err := registry.Load(
+				registry.WithConfigPath(path),
+				registry.WithCredentials(tc.store),
+				registry.WithStateRoot(t.TempDir()),
+				registry.WithOffline(true),
+				registry.WithoutCache(),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantStored {
+				if pres, perr := r.ResolveInstancePresence("gadc"); perr != nil || pres.Credential.Source != "store" {
+					t.Fatalf("fixture: presence source = %q err = %v; want the stored credential to win", pres.Credential.Source, perr)
+				}
+			}
+			first := instanceIdentity(r, "gadc")
+			if err := os.WriteFile(adc, []byte(`{"type":"authorized_user","client_id":"b"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			second := instanceIdentity(r, "gadc")
+			if (second == first) != tc.wantSame {
+				t.Fatalf("identity unchanged = %v, want %v", second == first, tc.wantSame)
+			}
+		})
+	}
+}
+
+func TestReloadForgetsRecreatedIncarnationState(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		check func(t *testing.T, h *ProviderRegistry)
+	}{
+		{
+			name: "live rows do not carry forward",
+			check: func(t *testing.T, h *ProviderRegistry) {
+				if got := h.Get().LiveModels("groq"); len(got) != 0 {
+					t.Fatalf("live ids = %+v: rows from the previous incarnation carried forward", got)
+				}
+			},
+		},
+		{
+			name: "cached snapshot is forgotten",
+			check: func(t *testing.T, h *ProviderRegistry) {
+				h.mu.Lock()
+				_, kept := h.lastGoodLive["groq"]
+				h.mu.Unlock()
+				if kept {
+					t.Fatal("snapshot for a recreated name survived the reload")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "providers.toml")
+			valid := "[providers.other]\nbase = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"sk\"\n"
+			if err := os.WriteFile(path, []byte(valid), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("EVENER_PROVIDERS_CONFIG", path)
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("GROQ_API_KEY", "")
+			h := NewProviderRegistry(hermeticLoader)
+			t.Setenv("GROQ_API_KEY", "gk")
+			if err := os.WriteFile(path, []byte("default = \"openai\"\n[instances.openai]\ntype = \"openai\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Reload(); err == nil {
+				t.Fatal("broken file must fail Reload")
+			}
+			if _, ok := h.Get().Instance("groq"); !ok {
+				t.Fatal("the implicit-only fallback should know groq")
+			}
+			h.ReapplyLive(mustBegin(t, h, "groq"), "groq", h.identityOf(t, "groq"), []registry.Model{{ID: "gpt-live-x"}})
+			if got := h.Get().LiveModels("groq"); len(got) == 0 {
+				t.Fatal("no live rows on the fallback")
+			}
+			h.mu.Lock()
+			_, recorded := h.lastGoodLive["groq"]
+			h.mu.Unlock()
+			if !recorded {
+				t.Fatal("the fallback's landing recorded no snapshot, so this test proves nothing")
+			}
+			if err := os.WriteFile(path, []byte(valid), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Reload(); err != nil {
+				t.Fatalf("Reload: %v", err)
+			}
+			if _, ok := h.Get().Instance("groq"); !ok {
+				t.Fatal("groq missing after the successful reload")
+			}
+			tc.check(t, h)
+		})
+	}
+}
+
+func newReloadedProviderRegistry(t *testing.T) *ProviderRegistry {
+	t.Helper()
+	h := NewProviderRegistry(hermeticLoader)
+	if err := h.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if h.Get() == nil {
+		t.Fatal("holder has no registry after Reload")
+	}
+	return h
+}
+
+func TestReapplyLiveDropsStaleListings(t *testing.T) {
+	liveIDs := func(t *testing.T, h *ProviderRegistry, instance string) []string {
+		t.Helper()
+		got := h.Get().LiveModels(instance)
+		ids := make([]string, 0, len(got))
+		for _, m := range got {
+			ids = append(ids, m.ID)
+		}
+		return ids
+	}
+	for _, tc := range []struct {
+		name    string
+		run     func(t *testing.T) []string
+		wantIDs []string
+	}{
+		{
+			name: "changed endpoint",
+			run: func(t *testing.T) []string {
+				t.Setenv("GROQ_API_KEY", "gk")
+				h := newReloadedProviderRegistry(t)
+				reg, tok, _ := h.BeginLiveFetchReg("groq")
+				if reg == nil {
+					t.Fatal("no registry snapshot")
+				}
+				if _, ok := reg.Instance("groq"); !ok {
+					t.Fatal("no groq instance to fingerprint")
+				}
+				_, _, _ = h.BeginLiveFetchReg("groq")
+				h.ReapplyLive(tok, "groq", "stale-endpoint-X", []registry.Model{{ID: "gpt-live-x"}})
+				return liveIDs(t, h, "groq")
+			},
+			wantIDs: []string{},
+		},
+		{
+			name: "recreated instance",
+			run: func(t *testing.T) []string {
+				path := filepath.Join(t.TempDir(), "providers.toml")
+				entry := "[providers.gw]\nbase = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"sk\"\n"
+				other := "[providers.other]\nbase = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"sk\"\n"
+				if err := os.WriteFile(path, []byte(entry), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("EVENER_PROVIDERS_CONFIG", path)
+				t.Setenv("XDG_STATE_HOME", t.TempDir())
+				t.Setenv("HOME", t.TempDir())
+				h := newReloadedProviderRegistry(t)
+				_, tok, id := h.BeginLiveFetchReg("gw")
+				if err := os.WriteFile(path, []byte(other), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.Reload(); err != nil {
+					t.Fatalf("Reload after removal: %v", err)
+				}
+				if _, ok := h.Get().Instance("gw"); ok {
+					t.Fatal("gw survived its removal")
+				}
+				if err := os.WriteFile(path, []byte(entry), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.Reload(); err != nil {
+					t.Fatalf("Reload after re-add: %v", err)
+				}
+				if _, ok := h.Get().Instance("gw"); !ok {
+					t.Fatal("gw did not come back")
+				}
+				if got := h.identityOf(t, "gw"); got != id {
+					t.Fatalf("identity changed across the remove/re-add (%q -> %q), so this test would pass for the wrong reason", id, got)
+				}
+				h.ReapplyLive(tok, "gw", id, []registry.Model{{ID: "gpt-live-x"}})
+				return liveIDs(t, h, "gw")
+			},
+			wantIDs: []string{},
+		},
+		{
+			name: "cancelled newer fetch",
+			run: func(t *testing.T) []string {
+				h := newReloadedProviderRegistry(t)
+				_, older, idOlder := h.BeginLiveFetchReg("gw")
+				_, _, _ = h.BeginLiveFetchReg("gw")
+				h.ReapplyLive(older, "gw", idOlder, []registry.Model{{ID: "gpt-live-x"}})
+				return liveIDs(t, h, "gw")
+			},
+			wantIDs: []string{"gpt-live-x"},
+		},
+		{
+			name: "out-of-order fetch",
+			run: func(t *testing.T) []string {
+				h := newReloadedProviderRegistry(t)
+				_, slow, idSlow := h.BeginLiveFetchReg("gw")
+				_, fast, idFast := h.BeginLiveFetchReg("gw")
+				h.ReapplyLive(fast, "gw", idFast, []registry.Model{{ID: "gpt-new-x"}})
+				h.ReapplyLive(slow, "gw", idSlow, []registry.Model{{ID: "gpt-old-x"}})
+				return liveIDs(t, h, "gw")
+			},
+			wantIDs: []string{"gpt-new-x"},
+		},
+		{
+			name: "superseded fetch",
+			run: func(t *testing.T) []string {
+				h := newReloadedProviderRegistry(t)
+				_, older, idOld := h.BeginLiveFetchReg("gw")
+				_, newer, idNew := h.BeginLiveFetchReg("gw")
+				h.ReapplyLive(older, "gw", idOld, []registry.Model{{ID: "gpt-old-x"}})
+				h.ReapplyLive(newer, "gw", idNew, []registry.Model{{ID: "gpt-new-x"}})
+				h.ReapplyLive(older, "gw", idOld, []registry.Model{{ID: "gpt-old-x"}})
+				return liveIDs(t, h, "gw")
+			},
+			wantIDs: []string{"gpt-new-x"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.run(t); !slices.Equal(got, tc.wantIDs) {
+				t.Fatalf("live ids = %v, want %v", got, tc.wantIDs)
+			}
+		})
 	}
 }

@@ -2399,3 +2399,49 @@ func TestRootIndexTopLevelExcludesNestedAndForkRows(t *testing.T) {
 		t.Fatalf("orphan fork should remain top-level")
 	}
 }
+
+// TestTreeTiers_CarryAskPendingFromLiveEntry pins that every row builder
+// carries the entry's ask-pending flag: a session asking for an answer shows
+// the marker on its NeedsYou, Live and project rows alike.
+func TestTreeTiers_CarryAskPendingFromLiveEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		check func(t *testing.T, tree Tree)
+	}{
+		{
+			name: "needs you",
+			check: func(t *testing.T, tree Tree) {
+				if len(tree.NeedsYou) != 1 || !tree.NeedsYou[0].AskPending {
+					t.Fatalf("NeedsYou node must carry AskPending=true, got %+v", tree.NeedsYou)
+				}
+			},
+		},
+		{
+			name: "live",
+			check: func(t *testing.T, tree Tree) {
+				if len(tree.Live) != 1 || !tree.Live[0].AskPending {
+					t.Fatalf("Live node must carry AskPending=true, got %+v", tree.Live)
+				}
+			},
+		},
+		{
+			name: "project",
+			check: func(t *testing.T, tree Tree) {
+				if len(tree.Projects) != 1 {
+					t.Fatalf("expected 1 project, got %d: %+v", len(tree.Projects), tree.Projects)
+				}
+				sessions := allSessions(tree.Projects[0])
+				if len(sessions) != 1 || !sessions[0].AskPending {
+					t.Fatalf("project session node must carry AskPending=true, got %+v", sessions)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			metas := []schema.SessionMeta{{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
+			live := []LiveEntry{{PID: 1, SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
+			tc.check(t, buildTree(metas, live))
+		})
+	}
+}
