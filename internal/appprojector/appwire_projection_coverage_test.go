@@ -1,97 +1,128 @@
 package appprojector
 
 import (
+	"reflect"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
 )
 
-func TestDelegateActivityAfterEmptyCandidate(t *testing.T) {
-	if delegateActivityAfter("", "2024-01-01T00:00:00Z") {
-		t.Fatal("empty candidate should return false")
+func TestDelegateActivityAfter(t *testing.T) {
+	const ts = "2024-01-01T00:00:00Z"
+	cases := []struct {
+		name      string
+		candidate string
+		current   string
+		want      bool
+	}{
+		{"empty candidate", "", ts, false},
+		{"empty current", ts, "", true},
+		{"newer candidate", "2024-01-02T00:00:00Z", ts, true},
+		{"older candidate", ts, "2024-01-02T00:00:00Z", false},
+		{"invalid candidate", "not-a-timestamp", ts, false},
+		{"invalid current", ts, "not-a-timestamp", false},
+		{"same timestamp", ts, ts, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := delegateActivityAfter(tc.candidate, tc.current); got != tc.want {
+				t.Fatalf("delegateActivityAfter(%q, %q) = %v, want %v", tc.candidate, tc.current, got, tc.want)
+			}
+		})
 	}
 }
 
-func TestDelegateActivityAfterEmptyCurrent(t *testing.T) {
-	if !delegateActivityAfter("2024-01-01T00:00:00Z", "") {
-		t.Fatal("non-empty candidate with empty current should return true")
+func TestMergeAppwireDelegateInfoRevisionAndActivity(t *testing.T) {
+	empty := appwire.EvenerDelegateInfo{}
+	base := appwire.EvenerDelegateInfo{
+		DelegateID:         "dlg_1",
+		ProjectionRevision: 1,
+		LatestActivityAt:   "2024-01-02T00:00:00Z",
 	}
-}
-
-func TestDelegateActivityAfterNewerCandidate(t *testing.T) {
-	if !delegateActivityAfter("2024-01-02T00:00:00Z", "2024-01-01T00:00:00Z") {
-		t.Fatal("newer candidate should return true")
+	cases := []struct {
+		name     string
+		current  appwire.EvenerDelegateInfo
+		incoming appwire.EvenerDelegateInfo
+		want     appwire.EvenerDelegateInfo
+		changed  bool
+	}{
+		{
+			name:    "new incoming revision",
+			current: appwire.EvenerDelegateInfo{DelegateID: "dlg_1", ProjectionRevision: 1},
+			incoming: appwire.EvenerDelegateInfo{
+				DelegateID:         "dlg_1",
+				ProjectionRevision: 2,
+				Status:             "running",
+			},
+			want: appwire.EvenerDelegateInfo{
+				DelegateID:         "dlg_1",
+				ProjectionRevision: 2,
+				Status:             "running",
+			},
+			changed: true,
+		},
+		{
+			name:     "newer activity at the same revision",
+			current:  appwire.EvenerDelegateInfo{DelegateID: "dlg_1", ProjectionRevision: 1, LatestActivityAt: "2024-01-02T00:00:00Z"},
+			incoming: appwire.EvenerDelegateInfo{DelegateID: "dlg_1", ProjectionRevision: 1, LatestActivityAt: "2024-01-03T00:00:00Z"},
+			want:     appwire.EvenerDelegateInfo{DelegateID: "dlg_1", ProjectionRevision: 1, LatestActivityAt: "2024-01-03T00:00:00Z"},
+			changed:  true,
+		},
+		{
+			name:    "older activity at the same revision",
+			current: base,
+			incoming: appwire.EvenerDelegateInfo{
+				DelegateID:         "dlg_1",
+				ProjectionRevision: 1,
+				LatestActivityAt:   "2024-01-01T00:00:00Z",
+			},
+			want:    base,
+			changed: false,
+		},
+		{
+			name:    "empty current",
+			current: empty,
+			incoming: appwire.EvenerDelegateInfo{
+				DelegateID:         "dlg_1",
+				ProjectionRevision: 1,
+			},
+			want: appwire.EvenerDelegateInfo{
+				DelegateID:         "dlg_1",
+				ProjectionRevision: 1,
+			},
+			changed: true,
+		},
+		{
+			name: "newer activity in the incoming revision",
+			current: appwire.EvenerDelegateInfo{
+				DelegateID:         "dlg_1",
+				ProjectionRevision: 1,
+				LatestActivityAt:   "2024-01-03T00:00:00Z",
+			},
+			incoming: appwire.EvenerDelegateInfo{
+				DelegateID:         "dlg_1",
+				ProjectionRevision: 2,
+				LatestActivityAt:   "2024-01-01T00:00:00Z",
+			},
+			want: appwire.EvenerDelegateInfo{
+				DelegateID:         "dlg_1",
+				ProjectionRevision: 2,
+				LatestActivityAt:   "2024-01-03T00:00:00Z",
+			},
+			changed: true,
+		},
 	}
-}
-
-func TestDelegateActivityAfterOlderCandidate(t *testing.T) {
-	if delegateActivityAfter("2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z") {
-		t.Fatal("older candidate should return false")
-	}
-}
-
-func TestDelegateActivityAfterInvalidTimestamp(t *testing.T) {
-	if delegateActivityAfter("not-a-timestamp", "2024-01-01T00:00:00Z") {
-		t.Fatal("invalid candidate should return false")
-	}
-	if delegateActivityAfter("2024-01-01T00:00:00Z", "not-a-timestamp") {
-		t.Fatal("invalid current should return false")
-	}
-}
-
-func TestDelegateActivityAfterSameTimestamp(t *testing.T) {
-	ts := "2024-01-01T00:00:00Z"
-	if delegateActivityAfter(ts, ts) {
-		t.Fatal("same timestamp should return false (not strictly after)")
-	}
-}
-
-func TestMergeAppwireDelegateInfoNewIncoming(t *testing.T) {
-	current := appwire.EvenerDelegateInfo{DelegateID: "dlg_1", ProjectionRevision: 1}
-	incoming := appwire.EvenerDelegateInfo{DelegateID: "dlg_1", ProjectionRevision: 2, Status: "running"}
-	merged, changed := mergeAppwireDelegateInfo(current, incoming)
-	if !changed {
-		t.Fatal("higher projection revision should trigger merge")
-	}
-	if merged.ProjectionRevision != 2 || merged.Status != "running" {
-		t.Fatal("should merge incoming fields")
-	}
-}
-
-func TestMergeAppwireDelegateInfoSameRevisionNewerActivity(t *testing.T) {
-	current := appwire.EvenerDelegateInfo{DelegateID: "dlg_1", ProjectionRevision: 1, LatestActivityAt: "2024-01-02T00:00:00Z"}
-	incoming := appwire.EvenerDelegateInfo{DelegateID: "dlg_1", ProjectionRevision: 1, LatestActivityAt: "2024-01-03T00:00:00Z"}
-	merged, changed := mergeAppwireDelegateInfo(current, incoming)
-	if !changed {
-		t.Fatal("newer activity at same revision should trigger update")
-	}
-	if merged.LatestActivityAt != "2024-01-03T00:00:00Z" {
-		t.Fatalf("should use newer activity timestamp, got %q", merged.LatestActivityAt)
-	}
-}
-
-func TestMergeAppwireDelegateInfoNoChange(t *testing.T) {
-	current := appwire.EvenerDelegateInfo{DelegateID: "dlg_1", ProjectionRevision: 1, LatestActivityAt: "2024-01-02T00:00:00Z"}
-	incoming := appwire.EvenerDelegateInfo{DelegateID: "dlg_1", ProjectionRevision: 1, LatestActivityAt: "2024-01-01T00:00:00Z"}
-	merged, changed := mergeAppwireDelegateInfo(current, incoming)
-	if changed {
-		t.Fatal("older activity at same revision should not trigger update")
-	}
-	if merged.LatestActivityAt != "2024-01-02T00:00:00Z" {
-		t.Fatal("should keep current activity timestamp")
-	}
-}
-
-func TestMergeAppwireDelegateInfoEmptyCurrent(t *testing.T) {
-	current := appwire.EvenerDelegateInfo{}
-	incoming := appwire.EvenerDelegateInfo{DelegateID: "dlg_1", ProjectionRevision: 1}
-	merged, changed := mergeAppwireDelegateInfo(current, incoming)
-	if !changed {
-		t.Fatal("empty current DelegateID should trigger merge")
-	}
-	if merged.DelegateID != "dlg_1" {
-		t.Fatal("should use incoming")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			merged, changed := mergeAppwireDelegateInfo(tc.current, tc.incoming)
+			if changed != tc.changed {
+				t.Fatalf("changed = %v, want %v", changed, tc.changed)
+			}
+			if !reflect.DeepEqual(merged, tc.want) {
+				t.Fatalf("merged = %+v, want %+v", merged, tc.want)
+			}
+		})
 	}
 }
 
