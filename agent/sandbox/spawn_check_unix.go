@@ -25,9 +25,8 @@ import (
 //     far as the deepest component that exists; a link anywhere on the way
 //     refuses the command.
 //     The exception is a link git read the repository through when the policy
-//     was built (GitLayout.links): it must still be that link. Bubblewrap
-//     cannot keep a command from replacing a link, so there only the worktree
-//     root's own .git may be one.
+//     was built (GitLayout.links): it must still be that link. On bubblewrap
+//     only the worktree root's own .git may be one.
 //   - On bubblewrap, a read root named through a link inside a writable root
 //     must not lead elsewhere now: the sandbox shows the link as it is.
 //   - On bubblewrap, a protected git surface or worktree registry that is

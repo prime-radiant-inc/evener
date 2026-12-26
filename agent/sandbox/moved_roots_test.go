@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -36,12 +35,10 @@ func checkRootsKeepTheirPlace(t *testing.T, facts HostFacts, run func(w *Wrapper
 					}
 				}
 				if c.git {
-					gittest.Run(t, cwd, "init", "-q")
+					newRepository(t, cwd)
 				}
 				opened := filepath.Join(base, "opened")
-				if err := os.Symlink(cwd, opened); err != nil {
-					t.Fatal(err)
-				}
+				symlink(t, cwd, opened)
 				rp, err := Resolve(SandboxPolicy{Mode: mode, ExtraWritableRoots: []string{extra}}, facts, opened)
 				if err != nil {
 					t.Fatal(err)
@@ -65,9 +62,7 @@ func checkRootsKeepTheirPlace(t *testing.T, facts HostFacts, run func(w *Wrapper
 				if err := os.Rename(place, place+".old"); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(other, place); err != nil {
-					t.Fatal(err)
-				}
+				symlink(t, other, place)
 				err = run(w, opened, writes)
 				requirePolicyRefusal(t, err)
 				if !strings.Contains(err.Error(), place) {
@@ -138,9 +133,7 @@ func TestSeatbeltProfileGrantsRootsAtTheirRecordedPlace(t *testing.T) {
 			if err := os.Rename(root, root+".old"); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(other, root); err != nil {
-				t.Fatal(err)
-			}
+			symlink(t, other, root)
 			_, params := SeatbeltPolicy(rp, dirs, identifier.ResolveClean)
 			for _, p := range params {
 				if p.Path == other {
