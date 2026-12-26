@@ -1111,11 +1111,13 @@ func TestAuthenticator_GETAndDELETEFailedResponseBodyLifecycle(t *testing.T) {
 
 	cases := []struct {
 		name         string
+		scriptToken  bool
 		mcpResponses func(serverURL string) []oauthScriptResponse
 		verify       func(t *testing.T, env transportTestEnv, tracking *transportTrackingTransport, response *http.Response, err error)
 	}{
 		{
-			name: "failed responses are closed before retries and on terminal error",
+			name:        "failed responses are closed before retries and on terminal error",
+			scriptToken: true,
 			mcpResponses: func(serverURL string) []oauthScriptResponse {
 				return []oauthScriptResponse{
 					transportChallengeResponse(serverURL+"/prm", "", "files:read"),
@@ -1196,7 +1198,9 @@ func TestAuthenticator_GETAndDELETEFailedResponseBodyLifecycle(t *testing.T) {
 			t.Parallel()
 			env := newTransportTestEnv(t)
 			env.script.handle("/mcp", tc.mcpResponses(env.server.URL)...)
-			env.script.handleJSON("/token", flowTestTokenSuccess(transportTestRefreshed, transportTestRotated, ""))
+			if tc.scriptToken {
+				env.script.handleJSON("/token", flowTestTokenSuccess(transportTestRefreshed, transportTestRotated, ""))
+			}
 			seedTransportToken(t, env.store, env.server.URL, env.endpoint, transportTestAccessToken, transportTestRefreshToken)
 
 			tracking := &transportTrackingTransport{base: env.server.Client.Transport}
