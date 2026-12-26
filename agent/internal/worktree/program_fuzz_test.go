@@ -24,7 +24,152 @@ func FuzzWorktreePredicatesProgram(f *testing.F) {
 		tip = "tip-" + hex.EncodeToString([]byte(tip))
 		base = "base-" + hex.EncodeToString([]byte(base))
 
-		assertWorktreeCleanAndUnchangedPrograms(t, target, tip, base)
+		clean, offending, err := CleanTree(func(args ...string) (string, error) {
+			return "", nil
+		}, "/fixture/worktree")
+		if err != nil || !clean || len(offending) != 0 {
+			t.Fatalf("CleanTree clean = %v, %#v, %v", clean, offending, err)
+		}
+		clean, offending, err = CleanTree(func(args ...string) (string, error) {
+			return " M changed.go\n?? new.txt\n", nil
+		}, "/fixture/worktree")
+		if err != nil || clean || !reflectStringSlicesEqual(offending, []string{" M changed.go", "?? new.txt"}) {
+			t.Fatalf("CleanTree dirty = %v, %#v, %v", clean, offending, err)
+		}
+		if _, _, err := CleanTree(func(args ...string) (string, error) {
+			return "", errors.New("status fault")
+		}, "/fixture/worktree"); err == nil {
+			t.Fatal("CleanTree status failure did not propagate")
+		}
+
+		unchanged, err := Unchanged(func(args ...string) (string, error) {
+			switch args[2] {
+			case "status":
+				return "", nil
+			case "rev-parse":
+				return base + "\n", nil
+			default:
+				return "", errors.New("unexpected command")
+			}
+		}, "/fixture/worktree", base)
+		if err != nil || !unchanged {
+			t.Fatalf("Unchanged equal clean = %v, %v", unchanged, err)
+		}
+		unchanged, err = Unchanged(func(args ...string) (string, error) {
+			return " M changed.go\n", nil
+		}, "/fixture/worktree", base)
+		if err != nil || unchanged {
+			t.Fatalf("Unchanged dirty = %v, %v", unchanged, err)
+		}
+		if _, err := Unchanged(func(args ...string) (string, error) {
+			if len(args) > 2 && args[2] == "status" {
+				return "", nil
+			}
+			return "", errors.New("head fault")
+		}, "/fixture/worktree", base); err == nil {
+			t.Fatal("Unchanged head failure did not propagate")
+		}
+		unchanged, err = Unchanged(func(args ...string) (string, error) {
+			if len(args) > 2 && args[2] == "status" {
+				return "", nil
+			}
+			return "other-tip\n", nil
+		}, "/fixture/worktree", base)
+		if err != nil || unchanged {
+			t.Fatalf("Unchanged moved tip = %v, %v", unchanged, err)
+		}
+		if _, err := Unchanged(func(args ...string) (string, error) {
+			return "", errors.New("status fault")
+		}, "/fixture/worktree", base); err == nil {
+			t.Fatal("Unchanged status failure did not propagate")
+		}
+
+		if sha, ok := resolveRef(func(args ...string) (string, error) { return tip + "\n", nil }, "refs/heads/"+target); !ok || sha != tip {
+			t.Fatalf("resolveRef success = %q, %v", sha, ok)
+		}
+		if _, ok := resolveRef(func(args ...string) (string, error) { return "", errors.New("missing") }, "refs/heads/"+target); ok {
+			t.Fatal("resolveRef missing = ok")
+		}
+		tips, err := remoteTrackingTips(func(args ...string) (string, error) {
+			return "malformed\nrefs/remotes/origin/" + target + " remote-tip\n", nil
+		}, target)
+		if err != nil || len(tips) != 1 || tips[0].ref != "refs/remotes/origin/"+target || tips[0].sha != "remote-tip" {
+			t.Fatalf("remoteTrackingTips = %#v, %v", tips, err)
+		}
+		if _, err := remoteTrackingTips(func(args ...string) (string, error) { return "", errors.New("remote fault") }, target); err == nil {
+			t.Fatal("remoteTrackingTips fault did not propagate")
+		}
+
+		ancestor, err := isAncestor(func(args ...string) (string, error) { return "", nil }, tip, base)
+		if err != nil || !ancestor {
+			t.Fatalf("isAncestor true = %v, %v", ancestor, err)
+		}
+		ancestor, err = isAncestor(func(args ...string) (string, error) { return "", worktreeProgramExitError(1) }, tip, base)
+		if err != nil || ancestor {
+			t.Fatalf("isAncestor negative = %v, %v", ancestor, err)
+		}
+		if _, err := isAncestor(func(args ...string) (string, error) { return "", worktreeProgramExitError(128) }, tip, base); err == nil {
+			t.Fatal("isAncestor genuine failure did not propagate")
+		}
+		behind, err := isBehind(func(args ...string) (string, error) { return "", nil }, tip, tip)
+		if err != nil || behind {
+			t.Fatalf("isBehind equal = %v, %v", behind, err)
+		}
+
+		cherry, err := cherryEquivalent(func(args ...string) (string, error) { return "- patch-one\n- patch-two\n", nil }, "target", tip, base)
+		if err != nil || !cherry {
+			t.Fatalf("cherryEquivalent all equivalent = %v, %v", cherry, err)
+		}
+		cherry, err = cherryEquivalent(func(args ...string) (string, error) { return "+ unique\n", nil }, "target", tip, base)
+		if err != nil || cherry {
+			t.Fatalf("cherryEquivalent unique = %v, %v", cherry, err)
+		}
+		cherry, err = cherryEquivalent(func(args ...string) (string, error) { return "", nil }, "target", tip, base)
+		if err != nil || cherry {
+			t.Fatalf("cherryEquivalent empty = %v, %v", cherry, err)
+		}
+		if _, err := cherryEquivalent(func(args ...string) (string, error) { return "", errors.New("cherry fault") }, "target", tip, base); err == nil {
+			t.Fatal("cherryEquivalent fault did not propagate")
+		}
+
+		merged, arm, err := checkMerged(func(args ...string) (string, error) {
+			if args[0] == "merge-base" {
+				return "", worktreeProgramExitError(1)
+			}
+			return "- equivalent\n", nil
+		}, tip, "target", base)
+		if err != nil || !merged || arm != "cherry" {
+			t.Fatalf("checkMerged cherry = %v, %q, %v", merged, arm, err)
+		}
+		merged, arm, err = checkMerged(func(args ...string) (string, error) {
+			return "", nil
+		}, tip, "target", base)
+		if err != nil || !merged || arm != "ancestry" {
+			t.Fatalf("checkMerged ancestry = %v, %q, %v", merged, arm, err)
+		}
+		merged, arm, err = checkMerged(func(args ...string) (string, error) {
+			if args[0] == "merge-base" {
+				return "", worktreeProgramExitError(1)
+			}
+			return "+ unique\n", nil
+		}, tip, "target", base)
+		if err != nil || merged || arm != "" {
+			t.Fatalf("checkMerged unmerged = %v, %q, %v", merged, arm, err)
+		}
+		if _, _, err := checkMerged(func(args ...string) (string, error) {
+			return "", errors.New("merge-base fault")
+		}, tip, "target", base); err == nil {
+			t.Fatal("checkMerged ancestry fault did not propagate")
+		}
+		if _, _, err := checkMerged(func(args ...string) (string, error) {
+			if args[0] == "merge-base" {
+				return "", worktreeProgramExitError(1)
+			}
+			return "", errors.New("cherry fault")
+		}, tip, "target", base); err == nil {
+			t.Fatal("checkMerged cherry fault did not propagate")
+		}
+
 		assertWorktreeMergedTablePrograms(t, target, tip, base)
 		assertWorktreeDecisionAndVersionPrograms(t, target)
 		if !Adopted("moved", base, "removed") || Adopted(base, base, "removed") || Adopted("removed", base, "removed") {
@@ -48,6 +193,127 @@ func reflectStringSlicesEqual(got, want []string) bool {
 		}
 	}
 	return true
+}
+
+func scriptedGit(responses map[string]func(args []string) (string, error)) GitRunner {
+	return func(args ...string) (string, error) {
+		if response, ok := responses[args[0]]; ok {
+			return response(args)
+		}
+		return "", errors.New("unexpected command")
+	}
+}
+
+func reply(output string, err error) func(args []string) (string, error) {
+	return func([]string) (string, error) { return output, err }
+}
+
+func assertWorktreeMergedTablePrograms(t *testing.T, target, tip, base string) {
+	t.Helper()
+	tests := []struct {
+		name        string
+		run         GitRunner
+		emptyTarget bool
+		want        MergedResult
+		wantErr     bool
+	}{
+		{
+			name:        "empty target",
+			run:         scriptedGit(nil),
+			emptyTarget: true,
+			want:        MergedResult{TargetUnknown: true},
+		},
+		{
+			name: "ancestry",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("target-tip\n", nil),
+				"for-each-ref": reply("", nil),
+				"merge-base":   reply("", nil),
+			}),
+			want: MergedResult{Merged: true, Arm: "ancestry", TargetRef: "refs/heads/" + target},
+		},
+		{
+			name: "remote-only",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("", errors.New("missing local")),
+				"for-each-ref": reply("refs/remotes/origin/"+target+" remote-tip\n", nil),
+				"merge-base":   reply("", nil),
+			}),
+			want: MergedResult{Merged: true, Arm: "ancestry", TargetRef: "refs/remotes/origin/" + target},
+		},
+		{
+			name: "remote-ahead",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("local-tip\n", nil),
+				"for-each-ref": reply("refs/remotes/origin/"+target+" remote-tip\n", nil),
+				"merge-base": func(args []string) (string, error) {
+					if args[2] == "local-tip" {
+						return "", nil
+					}
+					if args[3] == "local-tip" {
+						return "", worktreeProgramExitError(1)
+					}
+					return "", nil
+				},
+				"cherry": reply("+ unique\n", nil),
+			}),
+			want: MergedResult{Merged: true, Arm: "ancestry", TargetRef: "refs/remotes/origin/" + target},
+		},
+		{
+			name: "remote comparison fault",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("local-tip\n", nil),
+				"for-each-ref": reply("refs/remotes/origin/"+target+" remote-tip\n", nil),
+			}),
+			wantErr: true,
+		},
+		{
+			name: "candidate check fault",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("local-tip\n", nil),
+				"for-each-ref": reply("", nil),
+			}),
+			wantErr: true,
+		},
+		{
+			name: "no refs",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"for-each-ref": reply("", nil),
+			}),
+			want: MergedResult{TargetUnknown: true},
+		},
+		{
+			name: "remote lookup fault",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("target-tip\n", nil),
+				"for-each-ref": reply("", errors.New("remote lookup fault")),
+			}),
+			wantErr: true,
+		},
+		{
+			name: "unmerged local candidate",
+			run: scriptedGit(map[string]func(args []string) (string, error){
+				"rev-parse":    reply("target-tip\n", nil),
+				"for-each-ref": reply("", nil),
+				"merge-base":   reply("", worktreeProgramExitError(1)),
+				"cherry":       reply("+ unique\n", nil),
+			}),
+			want: MergedResult{TargetRef: "refs/heads/" + target},
+		},
+	}
+	for _, tc := range tests {
+		mergeTarget := target
+		if tc.emptyTarget {
+			mergeTarget = ""
+		}
+		got, err := Merged(tc.run, tip, mergeTarget, base)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("Merged %s = %#v, %v; wantErr %v", tc.name, got, err, tc.wantErr)
+		}
+		if err == nil && got != tc.want {
+			t.Fatalf("Merged %s = %#v, want %#v", tc.name, got, tc.want)
+		}
+	}
 }
 
 // FuzzSidecarLifecycleProgram drives the persisted metadata lifecycle through
@@ -212,483 +478,6 @@ func assertWorktreeDecisionAndVersionPrograms(t *testing.T, target string) {
 	} {
 		if err := CheckGitVersion(run); err == nil {
 			t.Fatal("unsupported CheckGitVersion input succeeded")
-		}
-	}
-}
-
-func assertWorktreeCleanAndUnchangedPrograms(t *testing.T, target, tip, base string) {
-	t.Helper()
-
-	for _, tc := range []struct {
-		name          string
-		run           GitRunner
-		wantClean     bool
-		wantOffending []string
-		wantErr       bool
-	}{
-		{
-			name:      "clean",
-			run:       func(args ...string) (string, error) { return "", nil },
-			wantClean: true,
-		},
-		{
-			name: "dirty",
-			run: func(args ...string) (string, error) {
-				return " M changed.go\n?? new.txt\n", nil
-			},
-			wantClean:     false,
-			wantOffending: []string{" M changed.go", "?? new.txt"},
-		},
-		{
-			name:    "status fault",
-			run:     func(args ...string) (string, error) { return "", errors.New("status fault") },
-			wantErr: true,
-		},
-	} {
-		clean, offending, err := CleanTree(tc.run, "/fixture/worktree")
-		if tc.wantErr {
-			if err == nil {
-				t.Fatalf("CleanTree %s = %v, %#v, nil error, want error", tc.name, clean, offending)
-			}
-			continue
-		}
-		if err != nil {
-			t.Fatalf("CleanTree %s: %v", tc.name, err)
-		}
-		if clean != tc.wantClean {
-			t.Fatalf("CleanTree %s clean = %v, want %v", tc.name, clean, tc.wantClean)
-		}
-		if tc.wantOffending != nil {
-			if !reflectStringSlicesEqual(offending, tc.wantOffending) {
-				t.Fatalf("CleanTree %s offending = %#v, want %#v", tc.name, offending, tc.wantOffending)
-			}
-		} else if len(offending) != 0 {
-			t.Fatalf("CleanTree %s offending = %#v, want none", tc.name, offending)
-		}
-	}
-
-	for _, tc := range []struct {
-		name    string
-		run     GitRunner
-		want    bool
-		wantErr bool
-	}{
-		{
-			name: "equal clean",
-			run: func(args ...string) (string, error) {
-				switch args[2] {
-				case "status":
-					return "", nil
-				case "rev-parse":
-					return base + "\n", nil
-				default:
-					return "", errors.New("unexpected command")
-				}
-			},
-			want: true,
-		},
-		{
-			name: "dirty",
-			run:  func(args ...string) (string, error) { return " M changed.go\n", nil },
-			want: false,
-		},
-		{
-			name: "head fault",
-			run: func(args ...string) (string, error) {
-				if len(args) > 2 && args[2] == "status" {
-					return "", nil
-				}
-				return "", errors.New("head fault")
-			},
-			wantErr: true,
-		},
-		{
-			name: "moved tip",
-			run: func(args ...string) (string, error) {
-				if len(args) > 2 && args[2] == "status" {
-					return "", nil
-				}
-				return "other-tip\n", nil
-			},
-			want: false,
-		},
-		{
-			name:    "status fault",
-			run:     func(args ...string) (string, error) { return "", errors.New("status fault") },
-			wantErr: true,
-		},
-	} {
-		unchanged, err := Unchanged(tc.run, "/fixture/worktree", base)
-		if tc.wantErr {
-			if err == nil {
-				t.Fatalf("Unchanged %s = %v, nil error, want error", tc.name, unchanged)
-			}
-			continue
-		}
-		if err != nil || unchanged != tc.want {
-			t.Fatalf("Unchanged %s = %v, %v, want %v", tc.name, unchanged, err, tc.want)
-		}
-	}
-
-	for _, tc := range []struct {
-		name    string
-		run     GitRunner
-		wantOK  bool
-		wantSHA string
-	}{
-		{
-			name:    "success",
-			run:     func(args ...string) (string, error) { return tip + "\n", nil },
-			wantOK:  true,
-			wantSHA: tip,
-		},
-		{
-			name:   "missing",
-			run:    func(args ...string) (string, error) { return "", errors.New("missing") },
-			wantOK: false,
-		},
-	} {
-		sha, ok := resolveRef(tc.run, "refs/heads/"+target)
-		if ok != tc.wantOK || sha != tc.wantSHA {
-			t.Fatalf("resolveRef %s = %q, %v, want %q, %v", tc.name, sha, ok, tc.wantSHA, tc.wantOK)
-		}
-	}
-
-	for _, tc := range []struct {
-		name    string
-		run     GitRunner
-		want    []refTip
-		wantErr bool
-	}{
-		{
-			name: "parses valid line and skips malformed",
-			run: func(args ...string) (string, error) {
-				return "malformed\nrefs/remotes/origin/" + target + " remote-tip\n", nil
-			},
-			want: []refTip{{ref: "refs/remotes/origin/" + target, sha: "remote-tip"}},
-		},
-		{
-			name:    "fault",
-			run:     func(args ...string) (string, error) { return "", errors.New("remote fault") },
-			wantErr: true,
-		},
-	} {
-		tips, err := remoteTrackingTips(tc.run, target)
-		if tc.wantErr {
-			if err == nil {
-				t.Fatalf("remoteTrackingTips %s = %#v, nil error, want error", tc.name, tips)
-			}
-			continue
-		}
-		if err != nil || len(tips) != len(tc.want) || tips[0] != tc.want[0] {
-			t.Fatalf("remoteTrackingTips %s = %#v, %v, want %#v", tc.name, tips, err, tc.want)
-		}
-	}
-
-	for _, tc := range []struct {
-		name    string
-		run     GitRunner
-		want    bool
-		wantErr bool
-	}{
-		{
-			name: "true",
-			run:  func(args ...string) (string, error) { return "", nil },
-			want: true,
-		},
-		{
-			name: "negative",
-			run:  func(args ...string) (string, error) { return "", worktreeProgramExitError(1) },
-			want: false,
-		},
-		{
-			name:    "genuine failure",
-			run:     func(args ...string) (string, error) { return "", worktreeProgramExitError(128) },
-			wantErr: true,
-		},
-	} {
-		ancestor, err := isAncestor(tc.run, tip, base)
-		if tc.wantErr {
-			if err == nil {
-				t.Fatalf("isAncestor %s = %v, nil error, want error", tc.name, ancestor)
-			}
-			continue
-		}
-		if err != nil || ancestor != tc.want {
-			t.Fatalf("isAncestor %s = %v, %v, want %v", tc.name, ancestor, err, tc.want)
-		}
-	}
-	behind, err := isBehind(func(args ...string) (string, error) { return "", nil }, tip, tip)
-	if err != nil || behind {
-		t.Fatalf("isBehind equal = %v, %v", behind, err)
-	}
-
-	for _, tc := range []struct {
-		name    string
-		run     GitRunner
-		want    bool
-		wantErr bool
-	}{
-		{
-			name: "all equivalent",
-			run:  func(args ...string) (string, error) { return "- patch-one\n- patch-two\n", nil },
-			want: true,
-		},
-		{
-			name: "unique",
-			run:  func(args ...string) (string, error) { return "+ unique\n", nil },
-			want: false,
-		},
-		{
-			name: "empty",
-			run:  func(args ...string) (string, error) { return "", nil },
-			want: false,
-		},
-		{
-			name:    "fault",
-			run:     func(args ...string) (string, error) { return "", errors.New("cherry fault") },
-			wantErr: true,
-		},
-	} {
-		cherry, err := cherryEquivalent(tc.run, "target", tip, base)
-		if tc.wantErr {
-			if err == nil {
-				t.Fatalf("cherryEquivalent %s = %v, nil error, want error", tc.name, cherry)
-			}
-			continue
-		}
-		if err != nil || cherry != tc.want {
-			t.Fatalf("cherryEquivalent %s = %v, %v, want %v", tc.name, cherry, err, tc.want)
-		}
-	}
-
-	for _, tc := range []struct {
-		name       string
-		run        GitRunner
-		wantMerged bool
-		wantArm    string
-		wantErr    bool
-	}{
-		{
-			name: "cherry",
-			run: func(args ...string) (string, error) {
-				if args[0] == "merge-base" {
-					return "", worktreeProgramExitError(1)
-				}
-				return "- equivalent\n", nil
-			},
-			wantMerged: true,
-			wantArm:    "cherry",
-		},
-		{
-			name:       "ancestry",
-			run:        func(args ...string) (string, error) { return "", nil },
-			wantMerged: true,
-			wantArm:    "ancestry",
-		},
-		{
-			name: "unmerged",
-			run: func(args ...string) (string, error) {
-				if args[0] == "merge-base" {
-					return "", worktreeProgramExitError(1)
-				}
-				return "+ unique\n", nil
-			},
-			wantMerged: false,
-			wantArm:    "",
-		},
-		{
-			name:    "ancestry fault",
-			run:     func(args ...string) (string, error) { return "", errors.New("merge-base fault") },
-			wantErr: true,
-		},
-		{
-			name: "cherry fault",
-			run: func(args ...string) (string, error) {
-				if args[0] == "merge-base" {
-					return "", worktreeProgramExitError(1)
-				}
-				return "", errors.New("cherry fault")
-			},
-			wantErr: true,
-		},
-	} {
-		merged, arm, err := checkMerged(tc.run, tip, "target", base)
-		if tc.wantErr {
-			if err == nil {
-				t.Fatalf("checkMerged %s = %v, %q, nil error, want error", tc.name, merged, arm)
-			}
-			continue
-		}
-		if err != nil || merged != tc.wantMerged || arm != tc.wantArm {
-			t.Fatalf("checkMerged %s = %v, %q, %v, want %v, %q", tc.name, merged, arm, err, tc.wantMerged, tc.wantArm)
-		}
-	}
-}
-
-func assertWorktreeMergedTablePrograms(t *testing.T, target, tip, base string) {
-	t.Helper()
-	for _, tc := range []struct {
-		name          string
-		run           GitRunner
-		emptyTarget   bool
-		wantMerged    bool
-		wantTargetRef string
-		wantUnknown   bool
-		wantErr       bool
-	}{
-		{
-			name:        "empty target",
-			run:         func(args ...string) (string, error) { return "", errors.New("missing") },
-			emptyTarget: true,
-			wantUnknown: true,
-		},
-		{
-			name: "ancestry",
-			run: func(args ...string) (string, error) {
-				switch args[0] {
-				case "rev-parse":
-					return "target-tip\n", nil
-				case "for-each-ref":
-					return "", nil
-				case "merge-base":
-					return "", nil
-				default:
-					return "", errors.New("unexpected command")
-				}
-			},
-			wantMerged:    true,
-			wantTargetRef: "refs/heads/" + target,
-		},
-		{
-			name: "remote-only",
-			run: func(args ...string) (string, error) {
-				switch args[0] {
-				case "rev-parse":
-					return "", errors.New("missing local")
-				case "for-each-ref":
-					return "refs/remotes/origin/" + target + " remote-tip\n", nil
-				case "merge-base":
-					return "", nil
-				default:
-					return "", errors.New("unexpected command")
-				}
-			},
-			wantMerged:    true,
-			wantTargetRef: "refs/remotes/origin/" + target,
-		},
-		{
-			name: "remote-ahead",
-			run: func(args ...string) (string, error) {
-				switch args[0] {
-				case "rev-parse":
-					return "local-tip\n", nil
-				case "for-each-ref":
-					return "refs/remotes/origin/" + target + " remote-tip\n", nil
-				case "merge-base":
-					if args[2] == "local-tip" {
-						return "", nil
-					}
-					if args[3] == "local-tip" {
-						return "", worktreeProgramExitError(1)
-					}
-					return "", nil
-				case "cherry":
-					return "+ unique\n", nil
-				default:
-					return "", errors.New("unexpected command")
-				}
-			},
-			wantMerged:    true,
-			wantTargetRef: "refs/remotes/origin/" + target,
-		},
-		{
-			name: "remote comparison fault",
-			run: func(args ...string) (string, error) {
-				switch args[0] {
-				case "rev-parse":
-					return "local-tip\n", nil
-				case "for-each-ref":
-					return "refs/remotes/origin/" + target + " remote-tip\n", nil
-				default:
-					return "", errors.New("comparison fault")
-				}
-			},
-			wantErr: true,
-		},
-		{
-			name: "candidate check fault",
-			run: func(args ...string) (string, error) {
-				switch args[0] {
-				case "rev-parse":
-					return "local-tip\n", nil
-				case "for-each-ref":
-					return "", nil
-				default:
-					return "", errors.New("merge check fault")
-				}
-			},
-			wantErr: true,
-		},
-		{
-			name: "no refs",
-			run: func(args ...string) (string, error) {
-				if args[0] == "for-each-ref" {
-					return "", nil
-				}
-				return "", errors.New("missing")
-			},
-			wantUnknown: true,
-		},
-		{
-			name: "remote lookup fault",
-			run: func(args ...string) (string, error) {
-				if args[0] == "for-each-ref" {
-					return "", errors.New("remote lookup fault")
-				}
-				return "target-tip\n", nil
-			},
-			wantErr: true,
-		},
-		{
-			name: "unmerged local candidate",
-			run: func(args ...string) (string, error) {
-				switch args[0] {
-				case "rev-parse":
-					return "target-tip\n", nil
-				case "for-each-ref":
-					return "", nil
-				case "merge-base":
-					return "", worktreeProgramExitError(1)
-				case "cherry":
-					return "+ unique\n", nil
-				default:
-					return "", errors.New("unexpected command")
-				}
-			},
-			wantMerged:    false,
-			wantTargetRef: "refs/heads/" + target,
-		},
-	} {
-		mergeTarget := target
-		if tc.emptyTarget {
-			mergeTarget = ""
-		}
-		got, err := Merged(tc.run, tip, mergeTarget, base)
-		if tc.wantErr {
-			if err == nil {
-				t.Fatalf("Merged %s = %#v, nil error, want error", tc.name, got)
-			}
-			continue
-		}
-		if err != nil {
-			t.Fatalf("Merged %s: %v", tc.name, err)
-		}
-		if got.Merged != tc.wantMerged || got.TargetUnknown != tc.wantUnknown {
-			t.Fatalf("Merged %s = %#v, want Merged=%v TargetUnknown=%v", tc.name, got, tc.wantMerged, tc.wantUnknown)
-		}
-		if tc.wantTargetRef != "" && got.TargetRef != tc.wantTargetRef {
-			t.Fatalf("Merged %s TargetRef = %q, want %q", tc.name, got.TargetRef, tc.wantTargetRef)
 		}
 	}
 }

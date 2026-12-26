@@ -679,9 +679,6 @@ func TestWriteSidecarExclFilesAndRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ReadSidecar: %v", err)
 			}
-			if got != sc {
-				t.Fatalf("round trip mismatch: got %+v, want %+v", got, sc)
-			}
 			assertSidecarFieldsEqual(t, got, sc)
 		})
 	}

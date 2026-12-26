@@ -383,6 +383,7 @@ func TestCleanTree(t *testing.T) {
 		target    func(root string) string
 		wantClean bool
 		wantLines int
+		wantFile  string
 		wantErr   bool
 	}{
 		{
@@ -398,6 +399,7 @@ func TestCleanTree(t *testing.T) {
 			},
 			wantClean: false,
 			wantLines: 1,
+			wantFile:  "f.txt",
 		},
 		{
 			name: "untracked file",
@@ -408,6 +410,7 @@ func TestCleanTree(t *testing.T) {
 			},
 			wantClean: false,
 			wantLines: 1,
+			wantFile:  "new.txt",
 		},
 		{
 			name:    "nonexistent path",
@@ -442,6 +445,9 @@ func TestCleanTree(t *testing.T) {
 			if len(offending) != tt.wantLines {
 				t.Fatalf("len(offending) = %d, want %d: %v", len(offending), tt.wantLines, offending)
 			}
+			if tt.wantFile != "" && !strings.Contains(offending[0], tt.wantFile) {
+				t.Fatalf("expected offending line mentioning %s, got %v", tt.wantFile, offending)
+			}
 		})
 	}
 }
@@ -452,30 +458,36 @@ func TestUnchanged(t *testing.T) {
 		name    string
 		prepare func(t *testing.T, root, base string)
 		path    func(root string) string
-		tip     func(root, base string) string
 		want    bool
 		wantErr bool
 		unborn  bool
 	}{
 		{
 			name: "clean tree and tip equals base",
+			prepare: func(t *testing.T, root, base string) {
+				addWorktree(t, root, "lane", base)
+			},
+			path: func(root string) string { return filepath.Join(root, "lane") },
 			want: true,
 		},
 		{
 			name: "clean tree but tip moved",
 			prepare: func(t *testing.T, root, base string) {
-				commitFile(t, root, "moved.txt", "moved\n", "moved")
+				wt := addWorktree(t, root, "lane", base)
+				commitFile(t, wt, "lane.txt", "lane work\n", "lane commit")
 			},
-			tip:  func(root, base string) string { return "moved-tip" },
+			path: func(root string) string { return filepath.Join(root, "lane") },
 			want: false,
 		},
 		{
 			name: "dirty tree but tip equals base",
 			prepare: func(t *testing.T, root, base string) {
-				if err := os.WriteFile(filepath.Join(root, "dirty.txt"), []byte("dirty\n"), 0o644); err != nil {
-					t.Fatalf("write dirty.txt: %v", err)
+				wt := addWorktree(t, root, "lane", base)
+				if err := os.WriteFile(filepath.Join(wt, "scratch.txt"), []byte("dirty\n"), 0o644); err != nil {
+					t.Fatalf("write scratch.txt: %v", err)
 				}
 			},
+			path: func(root string) string { return filepath.Join(root, "lane") },
 			want: false,
 		},
 		{
@@ -510,11 +522,7 @@ func TestUnchanged(t *testing.T) {
 			if tt.path != nil {
 				path = tt.path(root)
 			}
-			tip := base
-			if tt.tip != nil {
-				tip = tt.tip(root, base)
-			}
-			got, err := Unchanged(makeGitRunner(t, root), path, tip)
+			got, err := Unchanged(makeGitRunner(t, root), path, base)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("Unchanged = %v, nil error, want error", got)
@@ -635,6 +643,14 @@ func TestMerged(t *testing.T) {
 			name: "remote tracking tip ahead of local",
 			prepare: func(t *testing.T, root, wt, base, tip string) string {
 				pushLaneMergeToRemoteTracking(t, root, "main")
+				localMainSHA := strings.TrimSpace(runGit(t, root, "rev-parse", "refs/heads/main"))
+				if localMainSHA != base {
+					t.Fatalf("fixture setup: expected local main to stay at base %s, got %s", base, localMainSHA)
+				}
+				remoteMainSHA := strings.TrimSpace(runGit(t, root, "rev-parse", "refs/remotes/origin/main"))
+				if remoteMainSHA == base {
+					t.Fatalf("fixture setup: expected refs/remotes/origin/main to be ahead of base")
+				}
 				return ""
 			},
 			target:        "main",
