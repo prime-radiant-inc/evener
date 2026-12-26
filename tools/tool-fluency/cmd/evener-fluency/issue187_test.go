@@ -114,6 +114,15 @@ func shellFixTurns(tool, args string) []schema.Turn {
 	}
 }
 
+func flagValue(args []string, name string) string {
+	for i, arg := range args {
+		if arg == name && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
 // TestProbeMetricsFromTranscripts pins provider wire-name classification,
 // repeated-read detection, premature-fix and prose/text-only handling, and
 // root-session-only round and metric scoping.
@@ -496,17 +505,10 @@ func TestWireNamesDeriveFromTheRunProfile(t *testing.T) {
 // nil SystemPromptAppend. The wiring below is exactly runSuite's, so this
 // test goes through the same define/parse/read sequence the runner uses.
 func TestSystemPromptAppendFlagsSurviveParse(t *testing.T) {
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	cfg := runConfig{}
-	var systemPromptAppend cmdutil.StringSliceFlag
-	defineRunFlags(fs, &cfg, &systemPromptAppend)
-	if err := fs.Parse([]string{
+	cfg := parseRunFlags(t,
 		"--system-prompt-append", "/tmp/append-a.md",
 		"--system-prompt-append", "/tmp/append-b.md",
-	}); err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	cfg.systemPromptAppend = []string(systemPromptAppend)
+	)
 
 	want := []string{"/tmp/append-a.md", "/tmp/append-b.md"}
 	if !slices.Equal(cfg.systemPromptAppend, want) {
@@ -528,12 +530,7 @@ func TestMaxRoundsFlagIsAuthoritative(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cliProbeArgs: %v", err)
 	}
-	value := ""
-	for i, a := range args {
-		if a == "--max-rounds" && i+1 < len(args) {
-			value = args[i+1]
-		}
-	}
+	value := flagValue(args, "--max-rounds")
 	if value != "40" {
 		t.Fatalf("--max-rounds forwarded %q, want \"40\" (flag must be authoritative)", value)
 	}
@@ -548,13 +545,7 @@ func TestMaxRoundsFlagIsAuthoritative(t *testing.T) {
 
 	// The default when the flag is unset must be the parsed flag default,
 	// and both harnesses must agree with it.
-	var parsed runConfig
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	var parsedSystemPromptAppend cmdutil.StringSliceFlag
-	defineRunFlags(fs, &parsed, &parsedSystemPromptAppend)
-	if err := fs.Parse(nil); err != nil {
-		t.Fatalf("parse defaults: %v", err)
-	}
+	parsed := parseRunFlags(t)
 	if parsed.maxRounds != defaultMaxRounds {
 		t.Fatalf("default maxRounds = %d, want %d", parsed.maxRounds, defaultMaxRounds)
 	}
@@ -563,12 +554,7 @@ func TestMaxRoundsFlagIsAuthoritative(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cliProbeArgs: %v", err)
 	}
-	defValue := ""
-	for i, a := range defArgs {
-		if a == "--max-rounds" && i+1 < len(defArgs) {
-			defValue = defArgs[i+1]
-		}
-	}
+	defValue := flagValue(defArgs, "--max-rounds")
 	if defValue != "80" {
 		t.Fatalf("default --max-rounds forwarded %q, want \"80\" (prior hardcode as default)", defValue)
 	}
@@ -661,5 +647,66 @@ func TestCliProbeArgsInheritOperatorEnvLeavesPluginResolutionToOperatorDefault(t
 	}
 	if slices.Contains(args, "--enabled-plugins") {
 		t.Fatalf("args = %v, want no --enabled-plugins with --inherit-operator-env", args)
+	}
+}
+
+func TestInheritOperatorEnvFlag(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{
+			name: "default is false",
+		},
+		{
+			name: "flag sets true",
+			args: []string{"--inherit-operator-env"},
+			want: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			parsed := parseRunFlags(t, test.args...)
+			if parsed.inheritOperatorEnv != test.want {
+				t.Fatalf("inheritOperatorEnv = %v, want %v", parsed.inheritOperatorEnv, test.want)
+			}
+		})
+	}
+}
+
+func TestCliProbeArgsOperatorPlugins(t *testing.T) {
+	tests := []struct {
+		name        string
+		inherit     bool
+		wantEnabled bool
+	}{
+		{
+			name:        "hermetic run disables operator plugins",
+			wantEnabled: true,
+		},
+		{
+			name:    "inherit operator env leaves plugin resolution to default",
+			inherit: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := runConfig{model: "openai/m", reasoningEffort: "low", maxRounds: 1, inheritOperatorEnv: test.inherit}
+			args, err := cliProbeArgs(cfg, probeFile{Prompt: "p"}, probeResult{WorkDir: "/work", StateDir: "/state"})
+			if err != nil {
+				t.Fatalf("cliProbeArgs: %v", err)
+			}
+			if !test.wantEnabled {
+				if slices.Contains(args, "--enabled-plugins") {
+					t.Fatalf("args = %v, want no --enabled-plugins with --inherit-operator-env", args)
+				}
+				return
+			}
+			idx := slices.Index(args, "--enabled-plugins")
+			if idx == -1 || idx+1 >= len(args) || args[idx+1] != "" {
+				t.Fatalf("args = %v, want --enabled-plugins with an explicit empty selection", args)
+			}
+		})
 	}
 }
