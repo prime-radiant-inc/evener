@@ -1400,3 +1400,231 @@ func TestTokenManager_LogoutRemovesTempFiles(t *testing.T) {
 		}
 	})
 }
+
+func TestTokenManager_LogoutManualClientSecretLock(t *testing.T) {
+	t.Parallel()
+
+	const rotatedLogoutSecret = "rotated-logout-secret-marker"
+
+	for _, tc := range []struct {
+		name            string
+		clientID        string
+		clientSecret    string
+		lockWaitTimeout time.Duration
+		rotate          bool
+	}{
+		{
+			name:         "concurrent manual client secret rotation waits for client lock before revoking",
+			clientID:     "manual-logout-rotating-client",
+			clientSecret: "stale-logout-secret-marker",
+			rotate:       true,
+		},
+		{
+			name:            "client lock wait timeout during logout removes local credential with sanitized warning",
+			clientID:        "manual-logout-timeout-client",
+			clientSecret:    "manual-logout-timeout-secret-marker",
+			lockWaitTimeout: 50 * time.Millisecond,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server, script := newTransportOAuthServer(t)
+			script.handle("/revoke", oauthScriptResponse{
+				Status: http.StatusOK,
+				Before: func(w http.ResponseWriter, r *http.Request) bool {
+					if !tc.rotate {
+						return false
+					}
+					id, secret, ok := r.BasicAuth()
+					if !ok || id != tc.clientID || secret != rotatedLogoutSecret {
+						w.WriteHeader(http.StatusUnauthorized)
+						return true
+					}
+					return false
+				},
+			})
+			store, _ := newStoreTestRoot(t)
+			clientRec := ClientRecord{
+				Version:                 recordVersion,
+				Issuer:                  tokenManagerTestIssuer,
+				Source:                  ClientSourceManual,
+				ClientID:                tc.clientID,
+				ClientSecret:            tc.clientSecret,
+				RedirectURI:             tokenManagerTestRedirect,
+				Endpoint:                tokenManagerTestEndpoint,
+				TokenEndpointAuthMethod: authMethodClientSecretBasic,
+				RevocationAuthMethod:    authMethodClientSecretBasic,
+			}
+			if err := store.SaveClient(clientRec); err != nil {
+				t.Fatalf("SaveClient: %v", err)
+			}
+			record := logoutTestTokenRecord(server.URL+"/token", server.URL+"/revoke", tokenManagerTestIssuer, tokenManagerTestEndpoint)
+			record.ClientID = clientRec.ClientID
+			record.ClientSource = ClientSourceManual
+			record.TokenEndpointAuthMethod = authMethodClientSecretBasic
+			record.RevocationAuthMethod = authMethodClientSecretBasic
+			saveStoreTestToken(t, store, record)
+			holder, err := store.AcquireManualClientLock(context.Background(), tokenManagerTestIssuer, tokenManagerTestEndpoint, tokenManagerTestRedirect)
+			if err != nil {
+				t.Fatalf("AcquireClientLock: %v", err)
+			}
+			defer holder.Unlock()
+			manager := NewTokenManager(store, ManagerOptions{
+				HTTPClient:      server.Client,
+				LockWaitTimeout: tc.lockWaitTimeout,
+			})
+
+			if tc.rotate {
+				contended := newOAuthGate(t)
+				store.onLockContention = contended.Reach
+				type logoutRes struct {
+					res LogoutResult
+					err error
+				}
+				done := make(chan logoutRes, 1)
+				go func() {
+					res, logoutErr := manager.Logout(context.Background(), tokenManagerTestEndpoint)
+					done <- logoutRes{res: res, err: logoutErr}
+				}()
+				select {
+				case <-contended.Reached():
+				case out := <-done:
+					t.Fatalf("Logout completed without contending on per-issuer client lock: res=%+v err=%v", out.res, out.err)
+				case <-time.After(5 * time.Second):
+					t.Fatal("Logout neither contended on per-issuer client lock nor returned")
+				}
+				rotatedClient := clientRec
+				rotatedClient.ClientSecret = rotatedLogoutSecret
+				if err := holder.Save(rotatedClient); err != nil {
+					t.Fatalf("holder.Save(rotated): %v", err)
+				}
+				holder.Unlock()
+				out := <-done
+				if out.err != nil {
+					t.Fatalf("Logout after client secret rotation failed: %v", out.err)
+				}
+				if !out.res.Removed || out.res.Warning != "" {
+					t.Fatalf("Logout result = %+v, want Removed=true and empty Warning", out.res)
+				}
+				revokeRequests := server.RequestsAt("/revoke")
+				if len(revokeRequests) != 1 {
+					t.Fatalf("revocation endpoint received %d requests, want 1", len(revokeRequests))
+				}
+				id, secret := tokenTestBasicCredentials(t, revokeRequests[0].Header.Get("Authorization"))
+				if id != clientRec.ClientID || secret != rotatedLogoutSecret {
+					t.Fatalf("revocation endpoint saw client (%q, %q), want (%q, %q)", id, secret, clientRec.ClientID, rotatedLogoutSecret)
+				}
+				return
+			}
+
+			res, err := manager.Logout(context.Background(), tokenManagerTestEndpoint)
+			if err != nil {
+				t.Fatalf("Logout on client lock timeout returned error: %v", err)
+			}
+			if !res.Removed || res.Warning == "" {
+				t.Fatalf("Logout result = %+v, want Removed=true and sanitized non-empty Warning", res)
+			}
+			assertNoSecretMarkers(t, res.Warning, clientRec.ClientSecret, record.AccessToken, record.RefreshToken)
+			if got := len(server.Requests()); got != 0 {
+				t.Fatalf("revocation endpoint received %d requests on client lock timeout, want 0", got)
+			}
+			if _, found, loadErr := store.LoadToken(record.Issuer, record.Endpoint); loadErr != nil || found {
+				t.Fatalf("LoadToken after logout = (found=%v, err=%v), want absent", found, loadErr)
+			}
+		})
+	}
+}
+
+func TestTokenManager_LogoutAllInvalidatesInFlightChallengeWriters(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name           string
+		holdPath       string
+		challengeScope string
+		start          func(t *testing.T, store *Store, server *oauthTestServer, endpoint string, cfg Config) func() error
+		verify         func(t *testing.T, err error)
+	}{
+		{
+			name:           "in-flight cold 401 does not resurrect challenge after LogoutAll when no challenge file existed",
+			holdPath:       "/.well-known/oauth-authorization-server",
+			challengeScope: "stale:logoutall",
+			start: func(t *testing.T, store *Store, server *oauthTestServer, endpoint string, cfg Config) func() error {
+				client := transportNewClient(t, store, server.Client, endpoint, cfg)
+				done := getAsync(client, endpoint)
+				return func() error { return (<-done).err }
+			},
+			verify: func(t *testing.T, err error) {
+				requireAuthErrorKind(t, err, ErrKindNeedsAuth)
+			},
+		},
+		{
+			name:           "in-flight BeginLogin saveProbedChallenge does not resurrect challenge after LogoutAll when no challenge file existed",
+			holdPath:       "/prm",
+			challengeScope: "probed:logoutall",
+			start: func(t *testing.T, store *Store, server *oauthTestServer, endpoint string, cfg Config) func() error {
+				service := NewService(store, server.Client, func(context.Context, string, string) (ResolvedServer, error) {
+					return ResolvedServer{
+						Name:        "srv",
+						Transport:   "http",
+						Endpoint:    endpoint,
+						OAuth:       cfg,
+						Fingerprint: EndpointFingerprint(endpoint, &cfg),
+					}, nil
+				})
+				service.Now = func() time.Time { return transportTestNow }
+				loginErrCh := make(chan error, 1)
+				go func() {
+					_, loginErr := service.BeginLogin(context.Background(), BeginLoginRequest{Name: "srv"})
+					loginErrCh <- loginErr
+				}()
+				return func() error { return <-loginErrCh }
+			},
+			verify: func(t *testing.T, err error) {
+				if err != nil {
+					t.Fatalf("BeginLogin: %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := newTestStore(t)
+			cfg := transportTestConfig()
+			server, script := newTransportOAuthServer(t)
+			endpoint := server.URL + "/mcp"
+			gate := newOAuthGate(t)
+			prmResponse := oauthScriptResponse{JSON: flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL)}
+			asResponse := oauthScriptResponse{JSON: oauthAuthServerMetadataAt(server.URL, server.URL)}
+			if tc.holdPath == "/prm" {
+				prmResponse.Before = func(_ http.ResponseWriter, _ *http.Request) bool {
+					gate.Hold()
+					return false
+				}
+			} else {
+				asResponse.Before = func(_ http.ResponseWriter, _ *http.Request) bool {
+					gate.Hold()
+					return false
+				}
+			}
+			script.handle("/prm", prmResponse)
+			script.handle("/.well-known/oauth-authorization-server", asResponse)
+			script.handle("/mcp", transportChallengeResponse(server.URL+"/prm", "", tc.challengeScope))
+
+			if _, found, err := store.LoadChallenge(endpoint); err != nil || found {
+				t.Fatalf("unexpected pre-existing challenge: found=%v err=%v", found, err)
+			}
+			await := tc.start(t, store, server, endpoint, cfg)
+			testwait.Receive(t, "the in-flight challenge writer to reach "+tc.holdPath, gate.Reached())
+			mgr := NewTokenManager(store, ManagerOptions{HTTPClient: server.Client})
+			if _, err := mgr.LogoutAll(context.Background()); err != nil {
+				t.Fatalf("LogoutAll: %v", err)
+			}
+			gate.Release()
+			tc.verify(t, await())
+			if ch, found, err := store.LoadChallenge(endpoint); err != nil || found {
+				t.Fatalf("in-flight challenge writer resurrected challenge after LogoutAll: ch=%+v found=%v err=%v", ch, found, err)
+			}
+		})
+	}
+}

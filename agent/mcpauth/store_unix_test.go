@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -1263,4 +1264,205 @@ func TestStore_CorruptChallengeGenerationSelfHealsWithoutResurrection(t *testing
 			})
 		}
 	})
+}
+
+func writeLooseChallengeGenerationFile(t *testing.T, store *Store, endpoint string) {
+	t.Helper()
+	epGenPath := store.challengeGenPathForKey(EndpointKey(endpoint))
+	if err := os.WriteFile(epGenPath, []byte("0"), 0o600); err != nil {
+		t.Errorf("WriteFile epGenPath: %v", err)
+	}
+	if err := os.Chmod(epGenPath, 0o644); err != nil {
+		t.Errorf("Chmod epGenPath: %v", err)
+	}
+}
+
+func TestAuthenticator_MidRequestChallengeGenerationErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		setup      func(t *testing.T) (*http.Client, string)
+		beforeGet  func(t *testing.T, client *http.Client, endpoint string)
+		wantKind   AuthErrorKind
+		wantUnsafe bool
+	}{
+		{
+			name: "cold 401 with loose generation file surfaces unsafeStoreFileError",
+			setup: func(t *testing.T) (*http.Client, string) {
+				store, _ := newStoreTestRoot(t)
+				cfg := transportTestConfig()
+				oauthServer, script := newTransportOAuthServer(t)
+				endpoint := oauthServer.URL + "/mcp"
+				script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, oauthServer.URL))
+				script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(oauthServer.URL, oauthServer.URL))
+				script.handle("/mcp", oauthScriptResponse{
+					Status:  http.StatusUnauthorized,
+					Headers: map[string]string{"WWW-Authenticate": transportChallengeHeader(oauthServer.URL+"/prm", "", "files:read")},
+					Before: func(_ http.ResponseWriter, _ *http.Request) bool {
+						writeLooseChallengeGenerationFile(t, store, endpoint)
+						return false
+					},
+				})
+				return transportNewClient(t, store, oauthServer.Client, endpoint, cfg), endpoint
+			},
+			wantKind:   ErrKindConfiguration,
+			wantUnsafe: true,
+		},
+		{
+			name: "cold 403 with loose generation file keeps configuration primary",
+			setup: func(t *testing.T) (*http.Client, string) {
+				store, _ := newStoreTestRoot(t)
+				cfg := transportTestConfig()
+				oauthServer, script := newTransportOAuthServer(t)
+				endpoint := oauthServer.URL + "/mcp"
+				script.handle("/mcp", oauthScriptResponse{
+					Status:  http.StatusForbidden,
+					Headers: map[string]string{"WWW-Authenticate": `Bearer error="insufficient_scope", scope="files:write"`},
+					Before: func(_ http.ResponseWriter, _ *http.Request) bool {
+						writeLooseChallengeGenerationFile(t, store, endpoint)
+						return false
+					},
+				})
+				return transportNewClient(t, store, oauthServer.Client, endpoint, cfg), endpoint
+			},
+			wantKind:   ErrKindConfiguration,
+			wantUnsafe: true,
+		},
+		{
+			name: "cold 401 transient generation lock contention preserves needs_auth",
+			setup: func(t *testing.T) (*http.Client, string) {
+				store, _ := newStoreTestRoot(t)
+				store.lockWaitTimeout = 40 * time.Millisecond
+				cfg := transportTestConfig()
+				oauthServer, script := newTransportOAuthServer(t)
+				endpoint := oauthServer.URL + "/mcp"
+				script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, oauthServer.URL))
+				script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(oauthServer.URL, oauthServer.URL))
+				var (
+					releaseMu     sync.Mutex
+					releaseGlobal func()
+				)
+				t.Cleanup(func() {
+					releaseMu.Lock()
+					release := releaseGlobal
+					releaseGlobal = nil
+					releaseMu.Unlock()
+					if release != nil {
+						release()
+					}
+				})
+				script.handle("/mcp", oauthScriptResponse{
+					Status:  http.StatusUnauthorized,
+					Headers: map[string]string{"WWW-Authenticate": transportChallengeHeader(oauthServer.URL+"/prm", "", "files:read")},
+					Before: func(_ http.ResponseWriter, _ *http.Request) bool {
+						release, lockErr := store.acquireGlobalChallengeLock(context.Background())
+						if lockErr != nil {
+							t.Errorf("acquireGlobalChallengeLock: %v", lockErr)
+							return false
+						}
+						releaseMu.Lock()
+						releaseGlobal = release
+						releaseMu.Unlock()
+						return false
+					},
+				})
+				return transportNewClient(t, store, oauthServer.Client, endpoint, cfg), endpoint
+			},
+			wantKind: ErrKindNeedsAuth,
+		},
+		{
+			name: "cold attach with usable token surfaces loose generation file",
+			setup: func(t *testing.T) (*http.Client, string) {
+				store, _ := newStoreTestRoot(t)
+				cfg := transportTestConfig()
+				oauthServer, script := newTransportOAuthServer(t)
+				endpoint := oauthServer.URL + "/mcp"
+				headerPRM := oauthServer.URL + "/header-only-prm"
+				script.handleJSON("/header-only-prm", flowTestProtectedResource(endpoint, []string{"files:read"}, oauthServer.URL))
+				script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(oauthServer.URL, oauthServer.URL))
+				script.handle("/mcp",
+					oauthScriptResponse{
+						Status:  http.StatusUnauthorized,
+						Headers: map[string]string{"WWW-Authenticate": transportChallengeHeader(headerPRM, "", "files:read")},
+						Before: func(_ http.ResponseWriter, _ *http.Request) bool {
+							writeLooseChallengeGenerationFile(t, store, endpoint)
+							return false
+						},
+					},
+					oauthScriptResponse{
+						Before: func(_ http.ResponseWriter, r *http.Request) bool {
+							if got := r.Header.Get("Authorization"); got != "Bearer usable-tok-cold" {
+								t.Errorf("cold attach /mcp Authorization = %q, want %q", got, "Bearer usable-tok-cold")
+							}
+							return false
+						},
+					},
+				)
+				rec := seedTransportToken(t, store, oauthServer.URL, endpoint, "usable-tok-cold", "ref-cold")
+				rec.SignInID = "signin-cold-unsafe-gen"
+				saveStoreTestToken(t, store, rec)
+				return transportNewClient(t, store, oauthServer.Client, endpoint, cfg), endpoint
+			},
+			wantKind:   ErrKindConfiguration,
+			wantUnsafe: true,
+		},
+		{
+			name: "refreshAndRetry surfaces loose generation file",
+			setup: func(t *testing.T) (*http.Client, string) {
+				store, _ := newStoreTestRoot(t)
+				cfg := transportTestConfig()
+				oauthServer, script := newTransportOAuthServer(t)
+				endpoint := oauthServer.URL + "/mcp"
+				headerPRM := oauthServer.URL + "/header-only-prm"
+				script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, oauthServer.URL))
+				script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(oauthServer.URL, oauthServer.URL))
+				script.handle("/mcp",
+					transportChallengeResponse(oauthServer.URL+"/prm", "", "files:read"),
+					transportOKResponse(),
+					transportChallengeResponse(headerPRM, "invalid_token", "audit:refresh"),
+					transportOKResponse(),
+				)
+				script.handle("/token", oauthScriptResponse{
+					JSON: flowTestTokenSuccess("refreshed-tok-v2", "refreshed-ref-v2", "files:read"),
+					Before: func(_ http.ResponseWriter, _ *http.Request) bool {
+						writeLooseChallengeGenerationFile(t, store, endpoint)
+						return false
+					},
+				})
+				rec := seedTransportToken(t, store, oauthServer.URL, endpoint, "warm-tok-v1", "warm-ref-v1")
+				rec.SignInID = "signin-refresh-unsafe-gen"
+				saveStoreTestToken(t, store, rec)
+				return transportNewClient(t, store, oauthServer.Client, endpoint, cfg), endpoint
+			},
+			beforeGet: func(t *testing.T, client *http.Client, endpoint string) {
+				warm, err := client.Get(endpoint)
+				if err != nil || warm.StatusCode != http.StatusOK {
+					t.Fatalf("warm GET = (%v, %v), want 200 OK", warm, err)
+				}
+				transportReadAllAndClose(t, warm)
+			},
+			wantKind:   ErrKindConfiguration,
+			wantUnsafe: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client, endpoint := tc.setup(t)
+			if tc.beforeGet != nil {
+				tc.beforeGet(t, client, endpoint)
+			}
+			resp, reqErr := client.Get(endpoint)
+			if resp != nil {
+				closeResponse(resp)
+			}
+			requireAuthErrorKind(t, reqErr, tc.wantKind)
+			if got := authErrorKind(reqErr); got != tc.wantKind {
+				t.Fatalf("authErrorKind(%v) = %q, want %q", reqErr, got, tc.wantKind)
+			}
+			if tc.wantUnsafe && !isUnsafeStoreFileError(reqErr) {
+				t.Fatalf("err = %v, want wrapped unsafeStoreFileError", reqErr)
+			}
+		})
+	}
 }

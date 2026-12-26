@@ -1654,3 +1654,609 @@ func TestAuthenticator_NonReplayableBodyClosedOnPreSendErrors(t *testing.T) {
 		})
 	}
 }
+
+func requireChallengeMetadataScope(t *testing.T, store *Store, endpoint, wantPRM, wantScope string) *ChallengeRecord {
+	t.Helper()
+	ch, found, err := store.LoadChallenge(endpoint)
+	if err != nil || !found {
+		t.Fatalf("LoadChallenge = (%+v, found=%v, err=%v), want persisted challenge", ch, found, err)
+	}
+	if ch.ResourceMetadataURL != wantPRM {
+		t.Fatalf("ResourceMetadataURL = %q, want %q", ch.ResourceMetadataURL, wantPRM)
+	}
+	if !slices.Contains(ch.Scopes, wantScope) {
+		t.Fatalf("Scopes = %v, want %q preserved", ch.Scopes, wantScope)
+	}
+	return ch
+}
+
+func requirePersistedChallengeFingerprint(t *testing.T, store *Store, client *http.Client, endpoint, wantPRM, wantScope string) {
+	t.Helper()
+	requireChallengeMetadataScope(t, store, endpoint, wantPRM, wantScope)
+	currentFP, err := store.CredentialFingerprint(endpoint)
+	if err != nil {
+		t.Fatalf("CredentialFingerprint: %v", err)
+	}
+	if gotFP := clientBoundFingerprint(t, client); gotFP != currentFP {
+		t.Fatalf("bound fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
+	}
+}
+
+func TestAuthenticator_ColdAfterBindChallengePersistence(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		headerPRMPath string
+		scope         string
+		seedAccess    string
+		seedRefresh   string
+		signInID      string
+		configure     func(t *testing.T, server *oauthTestServer, script *oauthScript, endpoint, headerPRM string, gate *oauthGate)
+		drive         func(t *testing.T, store *Store, client *http.Client, endpoint string, gate *oauthGate)
+	}{
+		{
+			name:          "sibling cold request receiving header-only PRM and scope after bind persists challenge on retry success",
+			headerPRMPath: "/header-only-cold-after-bind-prm",
+			scope:         "cold:afterbind",
+			seedAccess:    "stored-cold-token",
+			seedRefresh:   "stored-cold-refresh",
+			signInID:      "signin-cold-after-bind",
+			configure: func(t *testing.T, server *oauthTestServer, script *oauthScript, endpoint, headerPRM string, gate *oauthGate) {
+				script.handleJSON("/.well-known/oauth-protected-resource/mcp", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+				script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(server.URL, server.URL))
+				script.handle("/mcp",
+					oauthScriptResponse{
+						Status:  http.StatusUnauthorized,
+						Headers: map[string]string{"WWW-Authenticate": "Bearer"},
+						Before: func(_ http.ResponseWriter, _ *http.Request) bool {
+							gate.Wait()
+							return false
+						},
+					},
+					oauthScriptResponse{
+						Status:  http.StatusUnauthorized,
+						Headers: map[string]string{"WWW-Authenticate": fmt.Sprintf(`Bearer resource_metadata=%q, scope="cold:afterbind"`, headerPRM)},
+						Before: func(_ http.ResponseWriter, _ *http.Request) bool {
+							gate.Hold()
+							return false
+						},
+					},
+					oauthScriptResponse{
+						Before: func(_ http.ResponseWriter, r *http.Request) bool {
+							if got := r.Header.Get("Authorization"); got != "Bearer stored-cold-token" {
+								t.Errorf("/mcp Authorization = %q, want %q", got, "Bearer stored-cold-token")
+							}
+							return false
+						},
+					},
+				)
+			},
+			drive: func(t *testing.T, store *Store, client *http.Client, endpoint string, gate *oauthGate) {
+				results := make(chan asyncGetResult, 2)
+				startAsyncGet(client, endpoint, results)
+				startAsyncGet(client, endpoint, results)
+				testwait.Receive(t, "the second cold request to reach anonymous /mcp", gate.Reached())
+				first := <-results
+				if first.err != nil || first.status != http.StatusOK {
+					t.Fatalf("first cold request = (%d, %v), want (200, nil)", first.status, first.err)
+				}
+				if _, found, err := store.LoadChallenge(endpoint); err != nil || found {
+					t.Fatalf("expected no challenge after bare-401 bind, got found=%v err=%v", found, err)
+				}
+				gate.Release()
+				second := <-results
+				if second.err != nil || second.status != http.StatusOK {
+					t.Fatalf("second cold request after bind = (%d, %v), want (200, nil)", second.status, second.err)
+				}
+			},
+		},
+		{
+			name:          "non-replayable cold-after-bind POST persists challenge before returning needs_auth",
+			headerPRMPath: "/header-only-nonreplay-prm",
+			scope:         "cold:nonreplay",
+			seedAccess:    "stored-cold-post-token",
+			seedRefresh:   "stored-cold-post-refresh",
+			signInID:      "signin-cold-nonreplay",
+			configure: func(t *testing.T, server *oauthTestServer, script *oauthScript, endpoint, headerPRM string, gate *oauthGate) {
+				script.handleJSON("/.well-known/oauth-protected-resource/mcp", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+				script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(server.URL, server.URL))
+				script.handle("/mcp",
+					oauthScriptResponse{
+						Status:  http.StatusUnauthorized,
+						Headers: map[string]string{"WWW-Authenticate": fmt.Sprintf(`Bearer resource_metadata=%q, scope="cold:nonreplay"`, headerPRM)},
+						Before: func(_ http.ResponseWriter, r *http.Request) bool {
+							if r.Method != http.MethodPost || r.Header.Get("Authorization") == "Bearer stored-cold-post-token" {
+								t.Errorf("held /mcp request = (%s, %q), want anonymous POST", r.Method, r.Header.Get("Authorization"))
+							}
+							gate.Hold()
+							return false
+						},
+					},
+					oauthScriptResponse{
+						Status:  http.StatusUnauthorized,
+						Headers: map[string]string{"WWW-Authenticate": "Bearer"},
+						Before: func(_ http.ResponseWriter, r *http.Request) bool {
+							if r.Method != http.MethodGet || r.Header.Get("Authorization") == "Bearer stored-cold-post-token" {
+								t.Errorf("sibling /mcp request = (%s, %q), want anonymous GET", r.Method, r.Header.Get("Authorization"))
+							}
+							return false
+						},
+					},
+					oauthScriptResponse{
+						Before: func(_ http.ResponseWriter, r *http.Request) bool {
+							if got := r.Header.Get("Authorization"); got != "Bearer stored-cold-post-token" {
+								t.Errorf("/mcp Authorization = %q, want %q", got, "Bearer stored-cold-post-token")
+							}
+							return false
+						},
+					},
+				)
+			},
+			drive: func(t *testing.T, _ *Store, client *http.Client, endpoint string, gate *oauthGate) {
+				postErrCh := make(chan error, 1)
+				go func() {
+					large := bytes.Repeat([]byte("x"), maxReplayRequestBodyBytes+32)
+					req, reqErr := http.NewRequest(http.MethodPost, endpoint, io.NopCloser(bytes.NewReader(large)))
+					if reqErr != nil {
+						postErrCh <- reqErr
+						return
+					}
+					req.GetBody = nil
+					resp, callErr := client.Do(req)
+					if resp != nil {
+						closeResponse(resp)
+					}
+					postErrCh <- callErr
+				}()
+				testwait.Receive(t, "the cold non-replayable POST to reach /mcp", gate.Reached())
+				warm, err := client.Get(endpoint)
+				if err != nil || warm.StatusCode != http.StatusOK {
+					t.Fatalf("sibling GET = (%v, %v), want 200 OK", warm, err)
+				}
+				transportReadAllAndClose(t, warm)
+				gate.Release()
+				requireAuthErrorKind(t, <-postErrCh, ErrKindNeedsAuth)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := newTestStore(t)
+			cfg := transportTestConfig()
+			server, script := newTransportOAuthServer(t)
+			endpoint := server.URL + "/mcp"
+			headerPRM := server.URL + tc.headerPRMPath
+			gate := newOAuthGate(t)
+			tc.configure(t, server, script, endpoint, headerPRM, gate)
+			rec := seedTransportToken(t, store, server.URL, endpoint, tc.seedAccess, tc.seedRefresh)
+			rec.SignInID = tc.signInID
+			saveStoreTestToken(t, store, rec)
+			client := transportNewClientWithNow(t, store, server.Client, endpoint, cfg, transportTestNow)
+			tc.drive(t, store, client, endpoint, gate)
+			requirePersistedChallengeFingerprint(t, store, client, endpoint, headerPRM, tc.scope)
+		})
+	}
+}
+
+func TestAuthenticator_ColdChallengeSameSignInRotation(t *testing.T) {
+	t.Parallel()
+
+	expiredAt := transportTestNow.Add(-time.Minute)
+	for _, tc := range []struct {
+		name         string
+		initialID    string
+		refreshedTok string
+		acceptAuth   string
+		mutate       func(rec TokenRecord) TokenRecord
+		wantErrKind  AuthErrorKind
+		wantAuths    []string
+	}{
+		{
+			name:       "adopts concurrent same-sign-in rotation during discovery",
+			initialID:  "signin-cold-rotate",
+			acceptAuth: "Bearer rotated-during-discovery",
+			mutate: func(rec TokenRecord) TokenRecord {
+				rec.AccessToken = "rotated-during-discovery"
+				rec.RefreshToken = "refresh-v2"
+				return rec
+			},
+			wantAuths: []string{"Bearer rotated-during-discovery"},
+		},
+		{
+			name:         "hands off to refresh when same-sign-in rotation during discovery yields expired record",
+			initialID:    "signin-cold-rotate-expired",
+			refreshedTok: "refreshed-after-cold-rotate",
+			acceptAuth:   "Bearer refreshed-after-cold-rotate",
+			mutate: func(rec TokenRecord) TokenRecord {
+				rec.AccessToken = "rotated-but-expired"
+				rec.RefreshToken = "refresh-v2"
+				rec.Expiry = &expiredAt
+				return rec
+			},
+			wantAuths: []string{"Bearer refreshed-after-cold-rotate"},
+		},
+		{
+			name:      "refuses concurrent account switch during discovery",
+			initialID: "signin-account-a",
+			mutate: func(rec TokenRecord) TokenRecord {
+				rec.SignInID = "signin-account-b"
+				rec.AccessToken = "account-b-token"
+				return rec
+			},
+			wantErrKind: ErrKindNeedsAuth,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := newTestStore(t)
+			cfg := transportTestConfig()
+			server, script := newTransportOAuthServer(t)
+			endpoint := server.URL + "/mcp"
+			asGate := newOAuthGate(t)
+			script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+			script.handle("/.well-known/oauth-authorization-server", oauthScriptResponse{
+				JSON: oauthAuthServerMetadataAt(server.URL, server.URL),
+				Before: func(_ http.ResponseWriter, _ *http.Request) bool {
+					asGate.Hold()
+					return false
+				},
+			})
+			if tc.refreshedTok == "" {
+				script.handle("/token", oauthScriptResponse{Status: http.StatusNotFound})
+			} else {
+				script.handleJSON("/token", flowTestTokenSuccess(tc.refreshedTok, "refresh-v3", "files:read"))
+			}
+			script.handle("/mcp",
+				oauthScriptResponse{
+					Status:  http.StatusUnauthorized,
+					Headers: map[string]string{"WWW-Authenticate": fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, server.URL+"/prm")},
+					Before: func(_ http.ResponseWriter, r *http.Request) bool {
+						if got := r.Header.Get("Authorization"); got != "" {
+							t.Errorf("anonymous /mcp request carried Authorization %q", got)
+						}
+						return false
+					},
+				},
+				oauthScriptResponse{
+					Before: func(_ http.ResponseWriter, r *http.Request) bool {
+						got := r.Header.Get("Authorization")
+						if got == "" {
+							t.Errorf("/mcp authenticated request missing Authorization")
+							return false
+						}
+						if tc.acceptAuth != "" && got != tc.acceptAuth {
+							t.Errorf("/mcp Authorization = %q, want %q", got, tc.acceptAuth)
+						}
+						return false
+					},
+				},
+			)
+			rec := seedTransportToken(t, store, server.URL, endpoint, "initial-before-discovery", "refresh-v1")
+			rec.SignInID = tc.initialID
+			rec.SignInGeneration = 1
+			saveStoreTestToken(t, store, rec)
+			client := transportNewClient(t, store, server.Client, endpoint, cfg)
+			done := getAsync(client, endpoint)
+			testwait.Receive(t, "the cold discovery to reach the AS metadata fetch", asGate.Reached())
+			saveStoreTestToken(t, store, tc.mutate(rec))
+			asGate.Release()
+			out := <-done
+			if tc.wantErrKind != "" {
+				requireAuthErrorKind(t, out.err, tc.wantErrKind)
+			} else if out.err != nil || out.status != http.StatusOK {
+				t.Fatalf("cold GET = (%d, %v), want (200, nil)", out.status, out.err)
+			}
+			var got []string
+			for _, request := range server.RequestsAt("/mcp") {
+				if authHeader := request.Header.Get("Authorization"); authHeader != "" {
+					got = append(got, authHeader)
+				}
+			}
+			if !slices.Equal(got, tc.wantAuths) {
+				t.Fatalf("seen Authorization headers = %v, want %v", got, tc.wantAuths)
+			}
+		})
+	}
+}
+
+func TestAuthenticator_DispatchedRefreshTimeoutChallengePersistence(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name           string
+		scope          string
+		prmPath        string
+		refreshTimeout time.Duration
+		abandonRequest bool
+		unsent         bool
+		wantKind       AuthErrorKind
+		wantDeadline   bool
+		wantChallenge  bool
+	}{
+		{
+			name:           "foreground dispatched refresh timeout records challenge and updates bound fingerprint",
+			scope:          "audit:timeout",
+			prmPath:        "/header-timeout-prm",
+			refreshTimeout: 50 * time.Millisecond,
+			wantKind:       ErrKindReauthRequired,
+			wantDeadline:   true,
+			wantChallenge:  true,
+		},
+		{
+			name:           "abandoned detached dispatched refresh timeout records challenge and updates bound fingerprint",
+			scope:          "audit:abandoned",
+			prmPath:        "/header-abandoned-prm",
+			refreshTimeout: 100 * time.Millisecond,
+			abandonRequest: true,
+			wantKind:       ErrKindTransient,
+			wantChallenge:  true,
+		},
+		{
+			name:          "genuinely transient unsent refresh timeout still skips challenge capture",
+			scope:         "unsent-timeout",
+			unsent:        true,
+			wantKind:      ErrKindTransient,
+			wantChallenge: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := newTestStore(t)
+			cfg := transportTestConfig()
+			server, script := newTransportOAuthServer(t)
+			endpoint := server.URL + "/mcp"
+			headerPRM := server.URL + tc.prmPath
+			script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+			script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(server.URL, server.URL))
+			finalResponse := transportChallengeResponse(headerPRM, "invalid_token", tc.scope)
+			if !tc.wantChallenge {
+				finalResponse = oauthScriptResponse{
+					Status:  http.StatusUnauthorized,
+					Headers: map[string]string{"WWW-Authenticate": `Bearer error="invalid_token"`},
+				}
+			}
+			script.handle("/mcp",
+				transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+				transportOKResponse(),
+				finalResponse,
+			)
+			var tokenGate *oauthGate
+			if !tc.unsent {
+				tokenGate = newOAuthGate(t)
+				script.handle("/token", oauthScriptResponse{
+					Before: func(_ http.ResponseWriter, r *http.Request) bool {
+						_ = store.DeleteChallenge(endpoint)
+						tokenGate.Reach()
+						tokenGate.Await(r.Context())
+						panic(http.ErrAbortHandler)
+					},
+				})
+			}
+			seedAccess, seedRefresh := "warm-tok-1", "warm-ref-1"
+			if tc.unsent {
+				seedAccess, seedRefresh = "warm-tok-unsent", "warm-ref-unsent"
+			}
+			rec := seedTransportToken(t, store, server.URL, endpoint, seedAccess, seedRefresh)
+			rec.SignInID = "signin-" + tc.scope
+			saveStoreTestToken(t, store, rec)
+			httpClient := server.Client
+			if tc.unsent {
+				httpClient = &http.Client{
+					Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+						return nil, context.DeadlineExceeded
+					}),
+				}
+			}
+			auth := NewAuthenticator(store, server.Client)
+			auth.Now = func() time.Time { return transportTestNow }
+			auth.Manager = NewTokenManager(store, ManagerOptions{
+				HTTPClient:     httpClient,
+				Now:            auth.Now,
+				RefreshTimeout: tc.refreshTimeout,
+			})
+			t.Cleanup(func() { _ = auth.WaitPendingRefreshes(context.Background()) })
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
+			if err != nil {
+				t.Fatalf("NewHTTPClient: %v", err)
+			}
+			transportWarmUp(t, client, endpoint)
+			if tc.unsent {
+				if err := store.DeleteChallenge(endpoint); err != nil {
+					t.Fatalf("DeleteChallenge: %v", err)
+				}
+				resp, err := client.Get(endpoint)
+				if resp != nil {
+					closeResponse(resp)
+				}
+				requireAuthErrorKind(t, err, tc.wantKind)
+				if ch, found, loadErr := store.LoadChallenge(endpoint); loadErr != nil || found {
+					t.Fatalf("LoadChallenge = (%+v, found=%v, err=%v), want no challenge persisted on transient timeout", ch, found, loadErr)
+				}
+				return
+			}
+			if tc.abandonRequest {
+				reqCtx, cancelReq := context.WithCancel(context.Background())
+				defer cancelReq()
+				req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+				if err != nil {
+					t.Fatalf("NewRequestWithContext: %v", err)
+				}
+				errCh := make(chan error, 1)
+				go func() {
+					resp, callErr := client.Do(req)
+					if resp != nil {
+						closeResponse(resp)
+					}
+					errCh <- callErr
+				}()
+				testwait.Receive(t, "the dispatched refresh to reach /token", tokenGate.Reached())
+				cancelReq()
+				requireAuthErrorKind(t, <-errCh, tc.wantKind)
+				if waitErr := auth.WaitPendingRefreshes(context.Background()); waitErr != nil {
+					t.Fatalf("WaitPendingRefreshes: %v", waitErr)
+				}
+			} else {
+				resp, err := client.Get(endpoint)
+				if resp != nil {
+					closeResponse(resp)
+				}
+				requireAuthErrorKind(t, err, tc.wantKind)
+				if tc.wantDeadline && !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("error = %v, want wrapped context.DeadlineExceeded", err)
+				}
+			}
+			stored := transportMustLoadToken(t, store, server.URL, endpoint)
+			if stored.State != TokenStateReauthRequired {
+				t.Fatalf("token state = %q, want reauth_required", stored.State)
+			}
+			requirePersistedChallengeFingerprint(t, store, client, endpoint, headerPRM, tc.scope)
+		})
+	}
+}
+
+func TestAuthenticator_Warm401RefreshRejectionPreservesChallenge(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name           string
+		headerPRMPath  string
+		challengeScope string
+		tokenAccess    string
+		tokenRefresh   string
+		seedAccess     string
+		seedRefresh    string
+		signInID       string
+		finalResponse  func(*oauthTestServer) oauthScriptResponse
+		resetRequests  bool
+		post           bool
+		verify         func(t *testing.T, store *Store, server *oauthTestServer, endpoint, headerPRM string, err error)
+	}{
+		{
+			name:           "401 with metadata and scope -> refresh -> bare 401 preserves stored metadata, scopes, and error scopes",
+			headerPRMPath:  "/header-only-prm-bare401",
+			challengeScope: "audit:first",
+			tokenAccess:    "warm-bare-v2",
+			tokenRefresh:   "warm-bare-refresh-v2",
+			seedAccess:     "warm-bare-v1",
+			seedRefresh:    "warm-bare-refresh-v1",
+			signInID:       "signin-warm-bare401",
+			finalResponse: func(*oauthTestServer) oauthScriptResponse {
+				return oauthScriptResponse{
+					Status:  http.StatusUnauthorized,
+					Headers: map[string]string{"WWW-Authenticate": "Bearer"},
+				}
+			},
+			verify: func(t *testing.T, store *Store, _ *oauthTestServer, endpoint, headerPRM string, err error) {
+				authErr := requireAuthErrorKind(t, err, ErrKindReauthRequired)
+				if !slices.Contains(authErr.Scopes, "audit:first") {
+					t.Fatalf("AuthError.Scopes = %v, want audit:first preserved from initial 401", authErr.Scopes)
+				}
+				requireChallengeMetadataScope(t, store, endpoint, headerPRM, "audit:first")
+			},
+		},
+		{
+			name:           "401 with metadata and scope -> refresh -> 403 insufficient_scope without metadata preserves PRM, scopes, and required scopes",
+			headerPRMPath:  "/header-only-prm-403",
+			challengeScope: "audit:first",
+			tokenAccess:    "warm-403-v2",
+			tokenRefresh:   "warm-403-refresh-v2",
+			seedAccess:     "warm-403-v1",
+			seedRefresh:    "warm-403-refresh-v1",
+			signInID:       "signin-warm-403",
+			finalResponse: func(*oauthTestServer) oauthScriptResponse {
+				return oauthScriptResponse{
+					Status:  http.StatusForbidden,
+					Headers: map[string]string{"WWW-Authenticate": `Bearer error="insufficient_scope", scope="admin:write"`},
+				}
+			},
+			resetRequests: true,
+			verify: func(t *testing.T, store *Store, server *oauthTestServer, endpoint, headerPRM string, err error) {
+				authErr := requireAuthErrorKind(t, err, ErrKindInsufficientScope)
+				if !slices.Equal(authErr.Scopes, []string{"admin:write"}) {
+					t.Fatalf("AuthError.Scopes = %v, want [admin:write]", authErr.Scopes)
+				}
+				if got := len(server.RequestsAt("/mcp")); got != 2 {
+					t.Fatalf("/mcp requests = %d, want 2 (no automatic retry on 403)", got)
+				}
+				ch := requireChallengeMetadataScope(t, store, endpoint, headerPRM, "audit:first")
+				if !slices.Contains(ch.RequiredScopes, "admin:write") {
+					t.Fatalf("stored RequiredScopes = %v, want admin:write", ch.RequiredScopes)
+				}
+				tok := transportMustLoadToken(t, store, server.URL, endpoint)
+				if !slices.Contains(tok.PendingRequiredScopes, "admin:write") {
+					t.Fatalf("token PendingRequiredScopes = %v, want admin:write", tok.PendingRequiredScopes)
+				}
+			},
+		},
+		{
+			name:           "401 with metadata and scope -> refresh -> retry transport error persists prior challenge",
+			headerPRMPath:  "/header-only-prm-transport-err",
+			challengeScope: "audit:transport",
+			tokenAccess:    "warm-err-v2",
+			tokenRefresh:   "warm-err-refresh-v2",
+			seedAccess:     "warm-err-v1",
+			seedRefresh:    "warm-err-refresh-v1",
+			signInID:       "signin-warm-transport-err",
+			finalResponse: func(*oauthTestServer) oauthScriptResponse {
+				return oauthScriptResponse{
+					Before: func(_ http.ResponseWriter, _ *http.Request) bool { panic(http.ErrAbortHandler) },
+				}
+			},
+			post: true,
+			verify: func(t *testing.T, store *Store, _ *oauthTestServer, endpoint, headerPRM string, err error) {
+				if err == nil {
+					t.Fatal("retry POST after hijacked close succeeded, want transport error")
+				}
+				requireChallengeMetadataScope(t, store, endpoint, headerPRM, "audit:transport")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := newTestStore(t)
+			cfg := transportTestConfig()
+			server, script := newTransportOAuthServer(t)
+			endpoint := server.URL + "/mcp"
+			headerPRM := server.URL + tc.headerPRMPath
+			script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+			script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadata(server.URL))
+			script.handle("/mcp",
+				transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+				transportOKResponse(),
+				transportChallengeResponse(headerPRM, "invalid_token", tc.challengeScope),
+				tc.finalResponse(server),
+			)
+			script.handleJSON("/token", flowTestTokenSuccess(tc.tokenAccess, tc.tokenRefresh, "files:read"))
+			rec := seedTransportToken(t, store, server.URL, endpoint, tc.seedAccess, tc.seedRefresh)
+			rec.SignInID = tc.signInID
+			saveStoreTestToken(t, store, rec)
+			auth := NewAuthenticator(store, server.Client)
+			auth.Now = func() time.Time { return transportTestNow }
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
+			if err != nil {
+				t.Fatalf("NewHTTPClient: %v", err)
+			}
+			transportWarmUp(t, client, endpoint)
+			if err := store.DeleteChallenge(endpoint); err != nil {
+				t.Fatalf("DeleteChallenge: %v", err)
+			}
+			if tc.resetRequests {
+				server.ResetRequests()
+			}
+			var (
+				resp   *http.Response
+				reqErr error
+			)
+			if tc.post {
+				resp, reqErr = client.Post(endpoint, "application/json", bytes.NewReader([]byte(`{"jsonrpc":"2.0","method":"ping"}`)))
+			} else {
+				resp, reqErr = client.Get(endpoint)
+			}
+			if resp != nil {
+				closeResponse(resp)
+			}
+			tc.verify(t, store, server, endpoint, headerPRM, reqErr)
+		})
+	}
+}

@@ -21,12 +21,15 @@ import (
 // oauthScriptResponse describes one scripted response from an oauthTestServer.
 // Status defaults to 200. JSON is marshaled as the response body when non-nil;
 // otherwise Body is written verbatim. The {{base}} placeholder in both JSON and
-// raw bodies expands to the test server's base URL.
+// raw bodies expands to the test server's base URL. Before runs after any
+// request hold and before the response is written. Returning true means the
+// hook wrote the response itself.
 type oauthScriptResponse struct {
 	Status  int
 	JSON    any
 	Body    string
 	Headers map[string]string
+	Before  func(http.ResponseWriter, *http.Request) bool
 }
 
 // oauthScript maps exact request paths to scripted responses. Responses for a
@@ -221,6 +224,78 @@ func (h *oauthRequestHold) claim(path string) bool {
 
 func (h *oauthRequestHold) wait() { <-h.release }
 
+// oauthGate coordinates a scripted response with a test goroutine. Hold marks
+// reached and blocks until Release; Wait blocks until reached or Release; Await
+// blocks until the request context ends or Release.
+type oauthGate struct {
+	reached     chan struct{}
+	released    chan struct{}
+	reachOnce   sync.Once
+	releaseOnce sync.Once
+}
+
+func newOAuthGate(t *testing.T) *oauthGate {
+	t.Helper()
+	gate := &oauthGate{
+		reached:  make(chan struct{}),
+		released: make(chan struct{}),
+	}
+	t.Cleanup(gate.Release)
+	return gate
+}
+
+func (g *oauthGate) Reach() {
+	g.reachOnce.Do(func() { close(g.reached) })
+}
+
+func (g *oauthGate) Reached() <-chan struct{} { return g.reached }
+
+func (g *oauthGate) Release() {
+	g.releaseOnce.Do(func() { close(g.released) })
+}
+
+func (g *oauthGate) Hold() {
+	g.Reach()
+	<-g.released
+}
+
+func (g *oauthGate) Wait() {
+	select {
+	case <-g.reached:
+	case <-g.released:
+	}
+}
+
+func (g *oauthGate) Await(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+	case <-g.released:
+	}
+}
+
+type asyncGetResult struct {
+	status int
+	err    error
+}
+
+func startAsyncGet(client *http.Client, url string, done chan<- asyncGetResult) {
+	go func() {
+		resp, err := client.Get(url)
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+			closeResponse(resp)
+		}
+		done <- asyncGetResult{status: status, err: err}
+	}()
+}
+
+func getAsync(client *http.Client, url string) <-chan asyncGetResult {
+	done := make(chan asyncGetResult, 1)
+	startAsyncGet(client, url, done)
+	return done
+}
+
 // startTLSOAuthTestServer starts a local TLS server that serves scripted PRM,
 // AS metadata, token, registration, and document responses. Requests are
 // recorded for assertions; an optional hold pauses a selected request until
@@ -275,6 +350,9 @@ func (s *oauthTestServer) handle(w http.ResponseWriter, r *http.Request) {
 
 	if len(responses) == 0 {
 		http.NotFound(w, r)
+		return
+	}
+	if response.Before != nil && response.Before(w, r) {
 		return
 	}
 	status := response.Status
