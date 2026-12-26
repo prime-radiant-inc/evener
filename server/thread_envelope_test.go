@@ -20,12 +20,9 @@ import (
 // under test is the envelope, because the refresh lives in BridgeEvent:
 // RecordAppEvent alone would prove nothing about freshness.
 func feedBridge(srv *Server, evs ...events.SessionEvent) {
-	ch := make(chan events.SessionEvent, len(evs))
 	for _, ev := range evs {
-		ch <- ev
+		BridgeEvent(srv, ev, nil)
 	}
-	close(ch)
-	bridgeForTest(srv, ch, nil)
 }
 
 // readThreadOverWire performs a thread/read through a real connection and
