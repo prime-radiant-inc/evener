@@ -18,15 +18,23 @@ import (
 
 func TestMCPCLIConfigOverridesLaunchInlineServer(t *testing.T) {
 	// Not parallel: t.Setenv mutates process-wide environment state.
+	const (
+		procOnlyVar = "EVENER_TEST_CLI_OVERRIDE_PROC"
+		launchVar   = "EVENER_TEST_CLI_OVERRIDE_LAUNCH"
+	)
+	t.Setenv(procOnlyVar, "proc-segment")
+	t.Setenv(launchVar, "wrong-process-segment")
 	launchRoot := t.TempDir()
 	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", launchRoot)
-	launchTOML := "[[mcps]]\nname = \"shared\"\ncommand = \"/bin/launch-stdio\"\nargs = [\"--from-launch\"]\n"
+	launchTOML := "[env]\n" +
+		launchVar + ` = "launch-segment"` + "\n" +
+		"[[mcps]]\nname = \"shared\"\ncommand = \"/bin/launch-stdio\"\nargs = [\"--from-launch\"]\n"
 	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte(launchTOML), 0o600); err != nil {
 		t.Fatalf("WriteFile launch.toml: %v", err)
 	}
 	cliConfig := filepath.Join(t.TempDir(), "cli.json")
 	writeMCPConfigFile(t, cliConfig, map[string]map[string]any{
-		"shared": {"type": "http", "url": "https://cli.example.invalid/mcp"},
+		"shared": {"type": "http", "url": "https://cli.example.invalid/${" + procOnlyVar + "}/${" + launchVar + "}/mcp"},
 	})
 
 	var opts mcpCommonOptions
@@ -41,7 +49,7 @@ func TestMCPCLIConfigOverridesLaunchInlineServer(t *testing.T) {
 	if !ok {
 		t.Fatalf("resolved configs missing shared server: %+v", result.Configs)
 	}
-	if cfg.Type != "http" || cfg.URL != "https://cli.example.invalid/mcp" {
+	if cfg.Type != "http" || cfg.URL != "https://cli.example.invalid/proc-segment/launch-segment/mcp" {
 		t.Fatalf("shared server = %+v, want the CLI --mcp-config HTTP definition", cfg)
 	}
 }
