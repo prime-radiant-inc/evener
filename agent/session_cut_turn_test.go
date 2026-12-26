@@ -218,11 +218,12 @@ func TestATurnABrokenEntryCutShortGoesOnByItself(t *testing.T) {
 			if syncs != nil {
 				r.requireStopped(t)
 				syncs()
-				// The entry's own retry sleeps on this clock, and may start
-				// that sleep late.
+				r.retry()
+				// The unsynced entry's own retry sleeps on this clock too, and
+				// may start that sleep late. Close waits for it.
 				senders := closedWhenDone(&r.sendersWG)
 				testwait.Until(t, "the unsynced entry's retry to end", func() bool {
-					r.retry()
+					r.clk.Advance(durabilityRetryMaxDelay)
 					select {
 					case <-senders:
 						return true
