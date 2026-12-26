@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2274,5 +2275,1111 @@ func TestRunPostCompactFor_FailureIsUserOnly(t *testing.T) {
 	}
 	if got.Stopped {
 		t.Fatalf("PostCompact has no decision control, got Stopped")
+	}
+}
+
+// --- Table-driven hook runner cases ---
+
+// eventHook pairs a hook with the event it is registered under.
+type eventHook struct {
+	event plugin.HookEvent
+	hook  plugin.RegisteredHook
+}
+
+// commandHook builds a command hook with the five-second timeout the runner
+// cases use.
+func commandHook(event plugin.HookEvent, matcher, command string) eventHook {
+	return eventHook{event: event, hook: plugin.RegisteredHook{
+		Matcher: matcher, Type: "command", Timeout: 5, Command: command,
+	}}
+}
+
+// namedCommandHook builds a command hook whose plugin name identifies it in
+// operator-facing failure warnings.
+func namedCommandHook(event plugin.HookEvent, matcher, pluginName, command string) eventHook {
+	h := commandHook(event, matcher, command)
+	h.hook.PluginName = pluginName
+	return h
+}
+
+// hookRunOutcome carries the result from whichever hook runner a table row
+// dispatches.
+type hookRunOutcome struct {
+	run  RunResult
+	stop StopResult
+	pre  PreToolUseResult
+}
+
+// runHooks registers hooks on a fresh runner and dispatches one event.
+func runHooks(t *testing.T, event plugin.HookEvent, hooks []eventHook, input Input, target string) hookRunOutcome {
+	t.Helper()
+	r := newRunner(nil, "")
+	for _, h := range hooks {
+		r.Add(h.event, h.hook)
+	}
+	return dispatchHooks(t, r, event, input, target)
+}
+
+// dispatchHooks calls the runner method for event with input and matcher
+// target.
+func dispatchHooks(t *testing.T, r *Runner, event plugin.HookEvent, input Input, target string) hookRunOutcome {
+	t.Helper()
+	ctx := context.Background()
+	switch event {
+	case plugin.HookPreToolUse:
+		return hookRunOutcome{pre: r.RunPreToolUse(ctx, input)}
+	case plugin.HookStop:
+		return hookRunOutcome{stop: r.RunStop(ctx, input)}
+	case plugin.HookSubagentStop:
+		return hookRunOutcome{stop: r.RunSubagentStopFor(ctx, input, target)}
+	case plugin.HookPostToolUse:
+		return hookRunOutcome{run: r.RunPostToolUse(ctx, input)}
+	case plugin.HookPostToolUseFailure:
+		return hookRunOutcome{run: r.RunPostToolUseFailure(ctx, input)}
+	case plugin.HookPostToolBatch:
+		return hookRunOutcome{run: r.RunPostToolBatch(ctx, input)}
+	case plugin.HookUserPromptSubmit:
+		return hookRunOutcome{run: r.RunUserPromptSubmit(ctx, input)}
+	case plugin.HookSessionStart:
+		return hookRunOutcome{run: r.RunSessionStartFor(ctx, input, plugin.SessionStartKind(target))}
+	case plugin.HookSubagentStart:
+		return hookRunOutcome{run: r.RunSubagentStartFor(ctx, input, target)}
+	case plugin.HookSessionEnd:
+		r.RunSessionEndFor(ctx, input, target)
+	case plugin.HookPreCompact:
+		return hookRunOutcome{run: r.RunPreCompactFor(ctx, input, target)}
+	case plugin.HookPostCompact:
+		return hookRunOutcome{run: r.RunPostCompactFor(ctx, input, target)}
+	case plugin.HookNotification:
+		return hookRunOutcome{run: r.RunNotification(ctx, input)}
+	case plugin.HookStopFailure:
+		return hookRunOutcome{run: r.RunStopFailureFor(ctx, input, target)}
+	default:
+		t.Fatalf("dispatchHooks: unsupported event %q", event)
+	}
+	return hookRunOutcome{}
+}
+
+func TestRunResultHookOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		event  plugin.HookEvent
+		hooks  []eventHook
+		input  Input
+		target string
+		check  func(t *testing.T, got RunResult)
+	}{
+		{
+			name:   "SessionStart plain stdout reaches the model without a callback",
+			event:  plugin.HookSessionStart,
+			hooks:  []eventHook{commandHook(plugin.HookSessionStart, "*", `echo bootstrap`)},
+			input:  Input{CWD: "/tmp", HookEventName: "SessionStart"},
+			target: "startup",
+			check: func(t *testing.T, got RunResult) {
+				if len(got.ModelContext) != 1 || got.ModelContext[0] != "bootstrap" {
+					t.Fatalf("SessionStart plain stdout must reach the model: ModelContext = %v", got.ModelContext)
+				}
+			},
+		},
+		{
+			name:   "SessionStart JSON systemMessage goes to the user",
+			event:  plugin.HookSessionStart,
+			hooks:  []eventHook{commandHook(plugin.HookSessionStart, "*", `echo '{"systemMessage":"user-msg"}'`)},
+			input:  Input{CWD: "/tmp", HookEventName: "SessionStart"},
+			target: "startup",
+			check: func(t *testing.T, got RunResult) {
+				if len(got.UserMessages) != 1 || got.UserMessages[0] != "user-msg" {
+					t.Fatalf("JSON systemMessage on a context event must go to the user; UserMessages = %v", got.UserMessages)
+				}
+				if len(got.ModelContext) != 0 {
+					t.Fatalf("JSON systemMessage must not reach the model; ModelContext = %v", got.ModelContext)
+				}
+			},
+		},
+		{
+			name:   "SessionStart failure is one summarized warning",
+			event:  plugin.HookSessionStart,
+			hooks:  []eventHook{namedCommandHook(plugin.HookSessionStart, "*", "superpowers", `printf 'line one\nline two\n' >&2; exit 126`)},
+			input:  Input{CWD: "/tmp", HookEventName: "SessionStart"},
+			target: "startup",
+			check: func(t *testing.T, got RunResult) {
+				if len(got.ModelContext) != 0 {
+					t.Fatalf("a failed SessionStart hook must not steer the model at all; ModelContext = %q", got.ModelContext)
+				}
+				if len(got.UserMessages) != 1 {
+					t.Fatalf("a failed SessionStart hook must surface exactly one warning; UserMessages = %q", got.UserMessages)
+				}
+				line := got.UserMessages[0]
+				if strings.Contains(line, "\n") {
+					t.Errorf("the warning must be ONE line, got:\n%s", line)
+				}
+				if !strings.HasPrefix(line, "SessionStart hook superpowers failed (exit 126)") {
+					t.Errorf("the warning must name the event, the hook, and the exit code; got %q", line)
+				}
+				if strings.Contains(line, "line two") {
+					t.Errorf("the warning must not carry the hook's whole stderr; got %q", line)
+				}
+			},
+		},
+		{
+			name:   "SessionStart failure names an unattributed hook",
+			event:  plugin.HookSessionStart,
+			hooks:  []eventHook{commandHook(plugin.HookSessionStart, "*", `exit 3`)},
+			input:  Input{CWD: "/tmp", HookEventName: "SessionStart"},
+			target: "startup",
+			check: func(t *testing.T, got RunResult) {
+				if len(got.UserMessages) != 1 || got.UserMessages[0] != "SessionStart hook failed (exit 3)" {
+					t.Fatalf("UserMessages = %q, want one %q", got.UserMessages, "SessionStart hook failed (exit 3)")
+				}
+				if len(got.ModelContext) != 0 {
+					t.Fatalf("ModelContext = %q, want none", got.ModelContext)
+				}
+			},
+		},
+		{
+			name:  "UserPromptSubmit pipes the prompt field to stdin",
+			event: plugin.HookUserPromptSubmit,
+			hooks: []eventHook{commandHook(plugin.HookUserPromptSubmit, "*", `grep -q '"prompt":"hello world"' && echo "prompt-present" || echo "prompt-MISSING"`)},
+			input: Input{HookEventName: "UserPromptSubmit", Prompt: "hello world", UserPrompt: "hello world"},
+			check: func(t *testing.T, got RunResult) {
+				joined := strings.Join(got.ModelContext, " ")
+				if !strings.Contains(joined, "prompt-present") {
+					t.Fatalf("command hook did not see top-level \"prompt\" on stdin; messages = %v", got.ModelContext)
+				}
+			},
+		},
+		{
+			name:  "Notification additionalContext reaches the model",
+			event: plugin.HookNotification,
+			hooks: []eventHook{commandHook(plugin.HookNotification, "*", `echo '{"hookSpecificOutput":{"additionalContext":"to-model"}}'`)},
+			input: Input{CWD: "/tmp", HookEventName: "Notification"},
+			check: func(t *testing.T, got RunResult) {
+				if len(got.ModelContext) != 1 || got.ModelContext[0] != "to-model" {
+					t.Fatalf("Notification additionalContext must reach the model; ModelContext = %v", got.ModelContext)
+				}
+			},
+		},
+		{
+			name:  "Notification plain stdout goes to the user",
+			event: plugin.HookNotification,
+			hooks: []eventHook{commandHook(plugin.HookNotification, "*", `echo notice`)},
+			input: Input{CWD: "/tmp", HookEventName: "Notification"},
+			check: func(t *testing.T, got RunResult) {
+				if len(got.UserMessages) != 1 || got.UserMessages[0] != "notice" {
+					t.Fatalf("Notification plain stdout must go to the user; UserMessages = %v", got.UserMessages)
+				}
+				if len(got.ModelContext) != 0 {
+					t.Fatalf("Notification plain stdout must not reach the model; ModelContext = %v", got.ModelContext)
+				}
+			},
+		},
+		{
+			name:  "Notification discards continue:false",
+			event: plugin.HookNotification,
+			hooks: []eventHook{commandHook(plugin.HookNotification, "", `echo '{"continue":false,"stopReason":"no more"}'`)},
+			input: Input{HookEventName: "Notification"},
+			check: func(t *testing.T, got RunResult) {
+				if got.Stopped {
+					t.Fatalf("Notification must discard continue:false")
+				}
+			},
+		},
+		{
+			name:   "PreCompact additionalContext reaches the model",
+			event:  plugin.HookPreCompact,
+			hooks:  []eventHook{commandHook(plugin.HookPreCompact, "*", `echo '{"hookSpecificOutput":{"additionalContext":"to-model"}}'`)},
+			input:  Input{CWD: "/tmp", HookEventName: "PreCompact"},
+			target: "auto",
+			check: func(t *testing.T, got RunResult) {
+				if len(got.ModelContext) != 1 || got.ModelContext[0] != "to-model" {
+					t.Fatalf("PreCompact additionalContext must reach the model; ModelContext = %v", got.ModelContext)
+				}
+			},
+		},
+		{
+			name:   "PreCompact plain stdout goes to the user",
+			event:  plugin.HookPreCompact,
+			hooks:  []eventHook{commandHook(plugin.HookPreCompact, "*", `echo compacting`)},
+			input:  Input{CWD: "/tmp", HookEventName: "PreCompact"},
+			target: "auto",
+			check: func(t *testing.T, got RunResult) {
+				if len(got.UserMessages) != 1 || got.UserMessages[0] != "compacting" {
+					t.Fatalf("PreCompact plain stdout must go to the user; UserMessages = %v", got.UserMessages)
+				}
+			},
+		},
+		{
+			name:  "PostToolUse routes additionalContext to the model and systemMessage to the user",
+			event: plugin.HookPostToolUse,
+			hooks: []eventHook{commandHook(plugin.HookPostToolUse, "*", `echo '{"systemMessage":"to-user","hookSpecificOutput":{"additionalContext":"to-model"}}'`)},
+			input: Input{CWD: "/tmp", HookEventName: "PostToolUse", ToolName: "Bash"},
+			check: func(t *testing.T, got RunResult) {
+				if len(got.ModelContext) != 1 || got.ModelContext[0] != "to-model" {
+					t.Fatalf("ModelContext = %v, want [to-model]", got.ModelContext)
+				}
+				if len(got.UserMessages) != 1 || got.UserMessages[0] != "to-user" {
+					t.Fatalf("UserMessages = %v, want [to-user]", got.UserMessages)
+				}
+			},
+		},
+		{
+			name:  "PostToolUse exit 2 stderr reaches the model",
+			event: plugin.HookPostToolUse,
+			hooks: []eventHook{namedCommandHook(plugin.HookPostToolUse, "*", "superpowers", `echo "raw stderr for the model" >&2; exit 2`)},
+			input: Input{CWD: "/tmp", HookEventName: "PostToolUse", ToolName: "shell"},
+			check: func(t *testing.T, got RunResult) {
+				if len(got.ModelContext) != 1 || !strings.Contains(got.ModelContext[0], "raw stderr for the model") {
+					t.Fatalf("PostToolUse exit-2 stderr must still reach the model; ModelContext = %q", got.ModelContext)
+				}
+				if len(got.UserMessages) != 0 {
+					t.Fatalf("PostToolUse exit-2 stderr must not go to the user: UserMessages = %v", got.UserMessages)
+				}
+			},
+		},
+		{
+			name:  "PostToolUse plain stdout goes to the user",
+			event: plugin.HookPostToolUse,
+			hooks: []eventHook{commandHook(plugin.HookPostToolUse, "*", `echo logged`)},
+			input: Input{CWD: "/tmp", HookEventName: "PostToolUse", ToolName: "Bash"},
+			check: func(t *testing.T, got RunResult) {
+				if len(got.UserMessages) != 1 || got.UserMessages[0] != "logged" {
+					t.Fatalf("PostToolUse plain stdout must go to the user: UserMessages = %v", got.UserMessages)
+				}
+				if len(got.ModelContext) != 0 {
+					t.Fatalf("PostToolUse plain stdout must not reach the model: ModelContext = %v", got.ModelContext)
+				}
+			},
+		},
+		{
+			name:  "PostToolUse honors continue:false",
+			event: plugin.HookPostToolUse,
+			hooks: []eventHook{commandHook(plugin.HookPostToolUse, "", `echo '{"continue":false,"stopReason":"stop here"}'`)},
+			input: Input{HookEventName: "PostToolUse"},
+			check: func(t *testing.T, got RunResult) {
+				if !got.Stopped {
+					t.Fatalf("PostToolUse must honor continue:false")
+				}
+				if got.StopReason == "" {
+					t.Fatalf("StopReason must be carried")
+				}
+			},
+		},
+		{
+			name:  "PostToolUseFailure dispatches its own hooks and routes both buckets",
+			event: plugin.HookPostToolUseFailure,
+			hooks: []eventHook{
+				commandHook(plugin.HookPostToolUseFailure, "Bash", `echo '{"systemMessage":"failure-to-user","hookSpecificOutput":{"hookEventName":"PostToolUseFailure","additionalContext":"failure-to-model"}}'`),
+				commandHook(plugin.HookPostToolUse, "*", `echo '{"systemMessage":"success-hook-fired"}'`),
+			},
+			input: Input{CWD: "/tmp", HookEventName: "PostToolUseFailure", ToolName: "Bash"},
+			check: func(t *testing.T, got RunResult) {
+				if len(got.ModelContext) != 1 || got.ModelContext[0] != "failure-to-model" {
+					t.Fatalf("ModelContext = %v, want [failure-to-model]", got.ModelContext)
+				}
+				if len(got.UserMessages) != 1 || got.UserMessages[0] != "failure-to-user" {
+					t.Fatalf("UserMessages = %v, want [failure-to-user]", got.UserMessages)
+				}
+				for _, msg := range append(got.ModelContext, got.UserMessages...) {
+					if strings.Contains(msg, "success-hook-fired") {
+						t.Fatalf("RunPostToolUseFailure dispatched a PostToolUse hook: %v", msg)
+					}
+				}
+			},
+		},
+		{
+			name:  "PostToolUseFailure honors continue:false",
+			event: plugin.HookPostToolUseFailure,
+			hooks: []eventHook{commandHook(plugin.HookPostToolUseFailure, "", `echo '{"continue":false,"stopReason":"stop after failure"}'`)},
+			input: Input{HookEventName: "PostToolUseFailure", ToolName: "Bash"},
+			check: func(t *testing.T, got RunResult) {
+				if !got.Stopped {
+					t.Fatal("PostToolUseFailure must honor continue:false")
+				}
+				if got.StopReason != "stop after failure" {
+					t.Fatalf("StopReason = %q, want %q", got.StopReason, "stop after failure")
+				}
+			},
+		},
+		{
+			name:   "SubagentStart honors continue:false",
+			event:  plugin.HookSubagentStart,
+			hooks:  []eventHook{commandHook(plugin.HookSubagentStart, "", `echo '{"continue":false,"stopReason":"no spawn"}'`)},
+			input:  Input{HookEventName: "SubagentStart"},
+			target: "subagent",
+			check: func(t *testing.T, got RunResult) {
+				if !got.Stopped || got.StopReason != "no spawn" {
+					t.Fatalf("Stopped/StopReason = %t/%q, want true/%q", got.Stopped, got.StopReason, "no spawn")
+				}
+			},
+		},
+		{
+			name:   "SubagentStart exit 2 warns the user only",
+			event:  plugin.HookSubagentStart,
+			hooks:  []eventHook{commandHook(plugin.HookSubagentStart, "", `echo "spawn warning" >&2; exit 2`)},
+			input:  Input{HookEventName: "SubagentStart"},
+			target: "subagent",
+			check: func(t *testing.T, got RunResult) {
+				if len(got.ModelContext) != 0 {
+					t.Fatalf("exit 2 must not reach the model, got %v", got.ModelContext)
+				}
+				if len(got.UserMessages) != 1 {
+					t.Fatalf("exit 2 stderr must reach the user, got %v", got.UserMessages)
+				}
+				if !strings.Contains(got.UserMessages[0], "SubagentStart") {
+					t.Fatalf("a failed SubagentStart hook must warn with the event, hook, and exit code; got %q", got.UserMessages[0])
+				}
+			},
+		},
+		{
+			name:   "SubagentStart drops decision block",
+			event:  plugin.HookSubagentStart,
+			hooks:  []eventHook{commandHook(plugin.HookSubagentStart, "", `echo '{"decision":"block","reason":"no spawn"}'`)},
+			input:  Input{HookEventName: "SubagentStart"},
+			target: "subagent",
+			check: func(t *testing.T, got RunResult) {
+				if got.Stopped {
+					t.Fatalf("SubagentStart decision:block must be dropped, got Stopped with %q", got.StopReason)
+				}
+			},
+		},
+		{
+			name:   "PostCompact discards output and continue:false",
+			event:  plugin.HookPostCompact,
+			hooks:  []eventHook{commandHook(plugin.HookPostCompact, "", `echo '{"systemMessage":"x","continue":false,"hookSpecificOutput":{"hookEventName":"PostCompact","additionalContext":"y"}}'`)},
+			input:  Input{},
+			target: "auto",
+			check: func(t *testing.T, got RunResult) {
+				if len(got.ModelContext) != 0 || len(got.UserMessages) != 0 || got.Stopped {
+					t.Fatalf("PostCompact output must be discarded, got %+v", got)
+				}
+			},
+		},
+		{
+			name:   "PostCompact failure reaches only the user",
+			event:  plugin.HookPostCompact,
+			hooks:  []eventHook{namedCommandHook(plugin.HookPostCompact, "", "compact-plugin", `printf 'first line\nsecond line\n' >&2; exit 2`)},
+			input:  Input{},
+			target: "auto",
+			check: func(t *testing.T, got RunResult) {
+				if len(got.ModelContext) != 0 {
+					t.Fatalf("PostCompact failure must not reach the model, got %v", got.ModelContext)
+				}
+				if len(got.UserMessages) != 1 {
+					t.Fatalf("PostCompact failure must reach the user as one line, got %v", got.UserMessages)
+				}
+				line := got.UserMessages[0]
+				for _, want := range []string{"PostCompact", "compact-plugin", "first line"} {
+					if !strings.Contains(line, want) {
+						t.Fatalf("failure line %q must name the event, hook, exit code, and stderr; missing %q", line, want)
+					}
+				}
+				if strings.Contains(line, "second line") {
+					t.Fatalf("failure line %q must be bounded to the first output line", line)
+				}
+				if got.Stopped {
+					t.Fatalf("PostCompact has no decision control, got Stopped")
+				}
+			},
+		},
+		{
+			name:  "StopFailure discards output and carries only the terminal sequence",
+			event: plugin.HookStopFailure,
+			hooks: []eventHook{
+				commandHook(plugin.HookStopFailure, "*", `printf '%s' '{"continue":false,"stopReason":"stop","systemMessage":"user","hookSpecificOutput":{"additionalContext":"model"},"terminalSequence":"done"}'`),
+				commandHook(plugin.HookStopFailure, "*", `echo "failure-hook-stderr" >&2; exit 2`),
+			},
+			input:  Input{HookEventName: "StopFailure"},
+			target: "rate_limit",
+			check: func(t *testing.T, got RunResult) {
+				if got.Stopped || got.StopReason != "" {
+					t.Fatalf("Stopped = %v (%q), want no stop: continue:false and exit 2 are discarded", got.Stopped, got.StopReason)
+				}
+				if len(got.ModelContext) != 0 || len(got.UserMessages) != 0 {
+					t.Fatalf("ModelContext = %q, UserMessages = %q, want all output discarded", got.ModelContext, got.UserMessages)
+				}
+				if len(got.TerminalSequences) != 1 || got.TerminalSequences[0] != "done" {
+					t.Fatalf("TerminalSequences = %q, want the parsed terminal sequence", got.TerminalSequences)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runHooks(t, tc.event, tc.hooks, tc.input, tc.target).run
+			tc.check(t, got)
+		})
+	}
+}
+
+func TestRunPostToolBatchHookOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		matcher string
+		command string
+		check   func(t *testing.T, got RunResult)
+	}{
+		{
+			name:    "configured matcher is ignored",
+			matcher: "Bash",
+			command: `echo '{"hookSpecificOutput":{"hookEventName":"PostToolBatch","additionalContext":"batch-note"}}'`,
+			check: func(t *testing.T, got RunResult) {
+				if len(got.ModelContext) != 1 {
+					t.Fatalf("a matcher must not skip PostToolBatch; ModelContext = %v", got.ModelContext)
+				}
+			},
+		},
+		{
+			name:    "exit 2 stops the loop and carries the first stderr line",
+			command: `printf 'first line\nsecond line\nthird line\n' >&2; exit 2`,
+			check: func(t *testing.T, got RunResult) {
+				if !got.Stopped {
+					t.Fatalf("exit 2 must stop the loop, got %+v", got)
+				}
+				if got.StopReason != "first line" {
+					t.Fatalf("StopReason = %q, want just the first line %q", got.StopReason, "first line")
+				}
+			},
+		},
+		{
+			name:    "decision block stops with the reason",
+			command: `echo '{"decision":"block","reason":"batch says stop"}'`,
+			check: func(t *testing.T, got RunResult) {
+				if !got.Stopped || got.StopReason != "batch says stop" {
+					t.Fatalf("decision:block = %+v, want Stopped with the reason", got)
+				}
+			},
+		},
+		{
+			name:    "continue:false carries the reason",
+			command: `echo '{"continue":false,"reason":"batch says stop"}'`,
+			check: func(t *testing.T, got RunResult) {
+				if !got.Stopped {
+					t.Fatalf("continue:false must stop the loop, got %+v", got)
+				}
+				if got.StopReason != "batch says stop" {
+					t.Fatalf("StopReason = %q, want the JSON reason %q", got.StopReason, "batch says stop")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runHooks(t, plugin.HookPostToolBatch,
+				[]eventHook{commandHook(plugin.HookPostToolBatch, tc.matcher, tc.command)},
+				Input{HookEventName: "PostToolBatch"}, "").run
+			tc.check(t, got)
+		})
+	}
+}
+
+func TestRunPreToolUseHookOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hooks []eventHook
+		input Input
+		check func(t *testing.T, got PreToolUseResult)
+	}{
+		{
+			name:  "permissionDecision deny",
+			hooks: []eventHook{commandHook(plugin.HookPreToolUse, "*", `echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"not allowed"}}'`)},
+			input: Input{CWD: "/tmp", HookEventName: "PreToolUse", ToolName: "Write"},
+			check: func(t *testing.T, got PreToolUseResult) {
+				if !got.Denied {
+					t.Fatal("expected Denied=true")
+				}
+				if got.DenyMessage != "not allowed" {
+					t.Fatalf("DenyMessage = %q, want %q", got.DenyMessage, "not allowed")
+				}
+			},
+		},
+		{
+			name:  "exit 2 denies with stderr",
+			hooks: []eventHook{commandHook(plugin.HookPreToolUse, "*", `echo "blocked by hook" >&2; exit 2`)},
+			input: Input{CWD: "/tmp", HookEventName: "PreToolUse", ToolName: "Write"},
+			check: func(t *testing.T, got PreToolUseResult) {
+				if !got.Denied {
+					t.Fatal("expected exit code 2 to deny PreToolUse")
+				}
+				if !strings.Contains(got.DenyMessage, "blocked by hook") {
+					t.Fatalf("DenyMessage = %q, want hook stderr", got.DenyMessage)
+				}
+				if len(got.ModelContext) != 0 {
+					t.Fatalf("exit-2 deny must not populate ModelContext: %v", got.ModelContext)
+				}
+				if len(got.UserMessages) != 0 {
+					t.Fatalf("exit-2 deny must not populate UserMessages: %v", got.UserMessages)
+				}
+			},
+		},
+		{
+			name:  "deprecated top-level block denies",
+			hooks: []eventHook{commandHook(plugin.HookPreToolUse, "*", `echo '{"decision":"block","reason":"legacy"}'`)},
+			input: Input{CWD: "/tmp", HookEventName: "PreToolUse", ToolName: "Bash"},
+			check: func(t *testing.T, got PreToolUseResult) {
+				if !got.Denied {
+					t.Fatal("deprecated top-level block must deny PreToolUse")
+				}
+				if got.DenyMessage != "legacy" {
+					t.Fatalf("DenyMessage = %q, want legacy", got.DenyMessage)
+				}
+			},
+		},
+		{
+			name:  "ask proceeds with a user diagnostic",
+			hooks: []eventHook{commandHook(plugin.HookPreToolUse, "*", `echo '{"hookSpecificOutput":{"permissionDecision":"ask"}}'`)},
+			input: Input{CWD: "/tmp", HookEventName: "PreToolUse", ToolName: "Bash"},
+			check: func(t *testing.T, got PreToolUseResult) {
+				if got.Denied {
+					t.Fatal("ask must not deny (evener has no permission prompt)")
+				}
+				if len(got.UserMessages) != 1 || !strings.Contains(got.UserMessages[0], "ask") {
+					t.Fatalf("ask must add a UserMessages diagnostic naming the decision; got %v", got.UserMessages)
+				}
+			},
+		},
+		{
+			name: "allow does not override deny",
+			hooks: []eventHook{
+				commandHook(plugin.HookPreToolUse, "*", `echo '{"hookSpecificOutput":{"permissionDecision":"allow"}}'`),
+				commandHook(plugin.HookPreToolUse, "*", `echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"no"}}'`),
+			},
+			input: Input{CWD: "/tmp", HookEventName: "PreToolUse", ToolName: "Bash"},
+			check: func(t *testing.T, got PreToolUseResult) {
+				if !got.Denied {
+					t.Fatal("a deny from any hook must win over a co-occurring allow")
+				}
+			},
+		},
+		{
+			name:  "non-deny error stderr routes to the model",
+			hooks: []eventHook{commandHook(plugin.HookPreToolUse, "*", `echo "infra" >&2; exit 1`)},
+			input: Input{CWD: "/tmp", HookEventName: "PreToolUse", ToolName: "Bash"},
+			check: func(t *testing.T, got PreToolUseResult) {
+				if got.Denied {
+					t.Fatal("exit 1 is a non-blocking error, not a deny")
+				}
+				if len(got.ModelContext) == 0 || !strings.Contains(got.ModelContext[0], "infra") {
+					t.Fatalf("non-deny PreToolUse error stderr must reach the model: ModelContext = %v", got.ModelContext)
+				}
+			},
+		},
+		{
+			name:  "deny still routes additionalContext",
+			hooks: []eventHook{commandHook(plugin.HookPreToolUse, "*", `echo '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"no","additionalContext":"ctx-for-model"}}'`)},
+			input: Input{CWD: "/tmp", HookEventName: "PreToolUse", ToolName: "Bash"},
+			check: func(t *testing.T, got PreToolUseResult) {
+				if !got.Denied || got.DenyMessage != "no" {
+					t.Fatalf("expected deny with reason; Denied=%v DenyMessage=%q", got.Denied, got.DenyMessage)
+				}
+				if len(got.ModelContext) != 1 || got.ModelContext[0] != "ctx-for-model" {
+					t.Fatalf("denied call must still deliver additionalContext to the model; ModelContext = %v", got.ModelContext)
+				}
+				if len(got.UserMessages) != 0 {
+					t.Fatalf("deny reason must not leak to UserMessages; got %v", got.UserMessages)
+				}
+			},
+		},
+		{
+			name:  "deny still surfaces systemMessage to the user",
+			hooks: []eventHook{commandHook(plugin.HookPreToolUse, "*", `echo '{"systemMessage":"contact security","hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"blocked"}}'`)},
+			input: Input{CWD: "/tmp", HookEventName: "PreToolUse", ToolName: "Bash"},
+			check: func(t *testing.T, got PreToolUseResult) {
+				if !got.Denied || got.DenyMessage != "blocked" {
+					t.Fatalf("expected deny with reason 'blocked'; Denied=%v DenyMessage=%q", got.Denied, got.DenyMessage)
+				}
+				if len(got.UserMessages) != 1 || got.UserMessages[0] != "contact security" {
+					t.Fatalf("deny must still surface the systemMessage to the user; UserMessages = %v", got.UserMessages)
+				}
+			},
+		},
+		{
+			name:  "defer proceeds with a user diagnostic",
+			hooks: []eventHook{commandHook(plugin.HookPreToolUse, "*", `echo '{"hookSpecificOutput":{"permissionDecision":"defer"}}'`)},
+			input: Input{CWD: "/tmp", HookEventName: "PreToolUse", ToolName: "Bash"},
+			check: func(t *testing.T, got PreToolUseResult) {
+				if got.Denied {
+					t.Fatal("defer must not deny")
+				}
+				if len(got.UserMessages) != 1 || !strings.Contains(got.UserMessages[0], "defer") {
+					t.Fatalf("defer must add a UserMessages diagnostic naming the decision; got %v", got.UserMessages)
+				}
+			},
+		},
+		{
+			name:  "continue:false stops",
+			hooks: []eventHook{commandHook(plugin.HookPreToolUse, "", `echo '{"continue":false,"stopReason":"stop"}'`)},
+			input: Input{HookEventName: "PreToolUse", ToolName: "Bash"},
+			check: func(t *testing.T, got PreToolUseResult) {
+				if !got.Stopped {
+					t.Fatal("PreToolUse must honor continue:false")
+				}
+				if got.StopReason != "stop" {
+					t.Fatalf("StopReason = %q, want %q", got.StopReason, "stop")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runHooks(t, plugin.HookPreToolUse, tc.hooks, tc.input, "").pre
+			tc.check(t, got)
+		})
+	}
+}
+
+func TestRunStopHookOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		event  plugin.HookEvent
+		hooks  []eventHook
+		input  Input
+		target string
+		check  func(t *testing.T, got StopResult)
+	}{
+		{
+			name:  "Stop exit 2 blocks and routes stderr to the model",
+			event: plugin.HookStop,
+			hooks: []eventHook{commandHook(plugin.HookStop, "*", `echo "stay" >&2; exit 2`)},
+			input: Input{CWD: "/tmp", HookEventName: "Stop"},
+			check: func(t *testing.T, got StopResult) {
+				if !got.Blocked {
+					t.Fatal("Stop exit 2 must block")
+				}
+				if len(got.ModelContext) == 0 || !strings.Contains(got.ModelContext[0], "stay") {
+					t.Fatalf("Stop exit-2 stderr must reach the model: ModelContext = %v", got.ModelContext)
+				}
+			},
+		},
+		{
+			name:  "Stop honors continue:false",
+			event: plugin.HookStop,
+			hooks: []eventHook{commandHook(plugin.HookStop, "", `echo '{"continue":false,"stopReason":"stop"}'`)},
+			input: Input{HookEventName: "Stop"},
+			check: func(t *testing.T, got StopResult) {
+				if !got.Stopped {
+					t.Fatal("Stop must honor continue:false")
+				}
+				if got.StopReason != "stop" {
+					t.Fatalf("StopReason = %q, want %q", got.StopReason, "stop")
+				}
+			},
+		},
+		{
+			name:   "SubagentStop honors continue:false",
+			event:  plugin.HookSubagentStop,
+			hooks:  []eventHook{commandHook(plugin.HookSubagentStop, "", `echo '{"continue":false,"stopReason":"stop"}'`)},
+			input:  Input{HookEventName: "SubagentStop"},
+			target: "subagent",
+			check: func(t *testing.T, got StopResult) {
+				if !got.Stopped {
+					t.Fatal("SubagentStop must honor continue:false")
+				}
+				if got.StopReason != "stop" {
+					t.Fatalf("StopReason = %q, want %q", got.StopReason, "stop")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runHooks(t, tc.event, tc.hooks, tc.input, tc.target).stop
+			tc.check(t, got)
+		})
+	}
+}
+
+type matchTargetCount struct {
+	target string
+	want   int
+}
+
+func TestMatchHooks_TargetCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		hook    plugin.RegisteredHook
+		targets []matchTargetCount
+	}{
+		{
+			name:    "pipe-list matches each listed tool",
+			hook:    plugin.RegisteredHook{Matcher: "Write|Edit", Type: "command", Command: "echo matched", Timeout: 5},
+			targets: []matchTargetCount{{"Write", 1}, {"Edit", 1}, {"Bash", 0}},
+		},
+		{
+			name:    "wildcard matches every tool",
+			hook:    plugin.RegisteredHook{Matcher: "*", Type: "command", Command: "echo wildcard", Timeout: 5},
+			targets: []matchTargetCount{{"Write", 1}, {"Read", 1}, {"Bash", 1}, {"anything", 1}},
+		},
+		{
+			name:    "exact matcher does not substring-match",
+			hook:    plugin.RegisteredHook{Matcher: "Bash", Type: "command", Command: "echo x"},
+			targets: []matchTargetCount{{"BashOutput", 0}, {"Bash", 1}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunner(nil, "")
+			r.Add(plugin.HookPreToolUse, tc.hook)
+			for _, target := range tc.targets {
+				if got := r.MatchHooks(plugin.HookPreToolUse, target.target); len(got) != target.want {
+					t.Fatalf("MatchHooks(%q) = %d matches, want %d", target.target, len(got), target.want)
+				}
+			}
+		})
+	}
+}
+
+func TestRunSubagentStartFor_AgentTypeMatcher(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		hook        plugin.RegisteredHook
+		input       Input
+		target      string
+		wantContext []string
+		missInput   Input
+		missTarget  string
+	}{
+		{
+			name: "matches the plugin agent type",
+			hook: plugin.RegisteredHook{Matcher: "^toolsmith:toolsmith$", Type: "command", Timeout: 5,
+				Command: `echo '{"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":"injected"}}'`},
+			input:       Input{HookEventName: "SubagentStart"},
+			target:      "toolsmith:toolsmith",
+			wantContext: []string{"injected"},
+			missInput:   Input{HookEventName: "SubagentStart"},
+			missTarget:  "other",
+		},
+		{
+			name: "matches an agent type named like a tool",
+			hook: plugin.RegisteredHook{Matcher: "^shell$", Type: "command", Timeout: 5,
+				Command: `echo '{"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":"shell injected"}}'`},
+			input:       Input{HookEventName: "SubagentStart", AgentType: "shell"},
+			target:      "shell",
+			wantContext: []string{"shell injected"},
+			missInput:   Input{HookEventName: "SubagentStart", AgentType: "Bash"},
+			missTarget:  "Bash",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunner(nil, "")
+			r.Add(plugin.HookSubagentStart, tc.hook)
+			got := r.RunSubagentStartFor(context.Background(), tc.input, tc.target)
+			if !slices.Equal(got.ModelContext, tc.wantContext) {
+				t.Fatalf("ModelContext = %v, want %v", got.ModelContext, tc.wantContext)
+			}
+			miss := r.RunSubagentStartFor(context.Background(), tc.missInput, tc.missTarget)
+			if len(miss.ModelContext) != 0 {
+				t.Fatalf("a non-matching agent type must not match, got %v", miss.ModelContext)
+			}
+		})
+	}
+}
+
+type triggerExpectation struct {
+	trigger   string
+	wantModel int
+}
+
+func TestRunPreCompactFor_TriggerMatcher(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hook     plugin.RegisteredHook
+		triggers []triggerExpectation
+	}{
+		{
+			name: "manual matcher fires only for manual",
+			hook: plugin.RegisteredHook{Matcher: "manual", Type: "command", Timeout: 5,
+				Command: `echo '{"hookSpecificOutput":{"hookEventName":"PreCompact","additionalContext":"manual-note"}}'`},
+			triggers: []triggerExpectation{{"manual", 1}, {"auto", 0}},
+		},
+		{
+			name: "either-trigger matcher fires for both",
+			hook: plugin.RegisteredHook{Matcher: "auto|manual", Type: "command", Timeout: 5,
+				Command: `echo '{"hookSpecificOutput":{"hookEventName":"PreCompact","additionalContext":"either-note"}}'`},
+			triggers: []triggerExpectation{{"auto", 1}, {"manual", 1}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunner(nil, "")
+			r.Add(plugin.HookPreCompact, tc.hook)
+			for _, tr := range tc.triggers {
+				got := r.RunPreCompactFor(context.Background(), Input{}, tr.trigger)
+				if len(got.ModelContext) != tr.wantModel {
+					t.Fatalf("RunPreCompactFor(%q) ModelContext = %v, want %d entries", tr.trigger, got.ModelContext, tr.wantModel)
+				}
+			}
+		})
+	}
+}
+
+type markerHook struct {
+	matcher string
+	marker  string
+}
+
+func TestHookMatcherTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		event      plugin.HookEvent
+		input      Input
+		target     string
+		hooks      []markerHook
+		check      func(t *testing.T, got hookRunOutcome)
+		wantRan    []string
+		wantNotRan []string
+	}{
+		{
+			name:   "SessionEnd matches the clear reason",
+			event:  plugin.HookSessionEnd,
+			input:  Input{HookEventName: "SessionEnd", Reason: "clear"},
+			target: "clear",
+			hooks: []markerHook{
+				{matcher: "clear", marker: "clear"},
+				{matcher: "other", marker: "other"},
+			},
+			wantRan:    []string{"clear"},
+			wantNotRan: []string{"other"},
+		},
+		{
+			name:   "SessionEnd matches prompt_input_exit",
+			event:  plugin.HookSessionEnd,
+			input:  Input{HookEventName: "SessionEnd", Reason: "prompt_input_exit"},
+			target: "prompt_input_exit",
+			hooks: []markerHook{
+				{matcher: "prompt_input_exit", marker: "prompt-input-exit"},
+				{matcher: "resume", marker: "resume"},
+				{matcher: "logout", marker: "logout"},
+			},
+			wantRan:    []string{"prompt-input-exit"},
+			wantNotRan: []string{"resume", "logout"},
+		},
+		{
+			name:   "SubagentStop matches the child agent type",
+			event:  plugin.HookSubagentStop,
+			input:  Input{HookEventName: "SubagentStop"},
+			target: "toolsmith:toolsmith",
+			hooks: []markerHook{
+				{matcher: "toolsmith:toolsmith", marker: "agent-type-hit"},
+				{matcher: "subagent", marker: "agent-type-miss"},
+			},
+			check: func(t *testing.T, got hookRunOutcome) {
+				if got.stop.Blocked || got.stop.Stopped {
+					t.Fatalf("a plain touch hook must not block or stop: %+v", got.stop)
+				}
+			},
+			wantRan:    []string{"agent-type-hit"},
+			wantNotRan: []string{"agent-type-miss"},
+		},
+		{
+			name:  "Notification matches the notification type",
+			event: plugin.HookNotification,
+			input: Input{HookEventName: "Notification", NotificationType: "warning"},
+			hooks: []markerHook{
+				{matcher: "warning", marker: "warning"},
+				{matcher: "idle_prompt", marker: "idle"},
+			},
+			wantRan:    []string{"warning"},
+			wantNotRan: []string{"idle"},
+		},
+		{
+			name:  "Stop ignores a configured matcher",
+			event: plugin.HookStop,
+			input: Input{HookEventName: "Stop"},
+			hooks: []markerHook{
+				{matcher: "Bash", marker: "stop-ran"},
+			},
+			check: func(t *testing.T, got hookRunOutcome) {
+				if got.stop.Blocked || got.stop.Stopped {
+					t.Fatalf("a plain touch hook must not block or stop: %+v", got.stop)
+				}
+			},
+			wantRan: []string{"stop-ran"},
+		},
+		{
+			name:  "UserPromptSubmit ignores a configured matcher",
+			event: plugin.HookUserPromptSubmit,
+			input: Input{HookEventName: "UserPromptSubmit", Prompt: "hello"},
+			hooks: []markerHook{
+				{matcher: "startup", marker: "user-prompt-ran"},
+			},
+			check: func(t *testing.T, got hookRunOutcome) {
+				if got.run.Stopped {
+					t.Fatalf("a plain touch hook must not stop the prompt: %+v", got.run)
+				}
+			},
+			wantRan: []string{"user-prompt-ran"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			r := newRunner(nil, "")
+			for _, mh := range tc.hooks {
+				r.Add(tc.event, plugin.RegisteredHook{
+					Matcher: mh.matcher,
+					Type:    "command",
+					Timeout: 5,
+					Command: "touch " + shellquote.Literal(filepath.Join(dir, mh.marker)),
+				})
+			}
+			got := dispatchHooks(t, r, tc.event, tc.input, tc.target)
+			if tc.check != nil {
+				tc.check(t, got)
+			}
+			for _, name := range tc.wantRan {
+				if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+					t.Fatalf("the %s-matched hook did not fire: %v", name, err)
+				}
+			}
+			for _, name := range tc.wantNotRan {
+				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Fatalf("the %s-matched hook fired unexpectedly; stat err = %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSupportedSummaryRunnableHooks(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hooks []eventHook
+		want  map[plugin.HookEvent]int
+	}{
+		{
+			name: "counts runnable hooks per event",
+			hooks: []eventHook{
+				{event: plugin.HookPreToolUse, hook: plugin.RegisteredHook{Matcher: "*", Type: "command", Command: "echo a"}},
+				{event: plugin.HookPreToolUse, hook: plugin.RegisteredHook{Matcher: "Write", Type: "command", Command: "echo b"}},
+				{event: plugin.HookPostToolUse, hook: plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "check"}},
+				{event: plugin.HookSessionStart, hook: plugin.RegisteredHook{Matcher: "*", Type: "command", Command: "echo start"}},
+			},
+			want: map[plugin.HookEvent]int{
+				plugin.HookPreToolUse:   2,
+				plugin.HookPostToolUse:  1,
+				plugin.HookSessionStart: 1,
+			},
+		},
+		{
+			name: "empty runner has no events",
+			want: map[plugin.HookEvent]int{},
+		},
+		{
+			name: "excludes unsupported handlers and invalid matchers",
+			hooks: []eventHook{
+				{event: plugin.HookPreToolUse, hook: plugin.RegisteredHook{Matcher: "*", Type: "command", Command: "echo a"}},
+				{event: plugin.HookPreToolUse, hook: plugin.RegisteredHook{Matcher: "*", Type: "http"}},
+				{event: plugin.HookPostToolUse, hook: plugin.RegisteredHook{Matcher: "(", Type: "command", Command: "echo b"}},
+				{event: plugin.HookSessionStart, hook: plugin.RegisteredHook{Matcher: "Write", Type: "prompt", Prompt: "check"}},
+			},
+			want: map[plugin.HookEvent]int{
+				plugin.HookPreToolUse:   1,
+				plugin.HookSessionStart: 1,
+			},
+		},
+		{
+			name: "PostToolBatch counts a hook with an invalid matcher",
+			hooks: []eventHook{
+				{event: plugin.HookPostToolBatch, hook: plugin.RegisteredHook{Matcher: "(", Type: "command", Command: "echo batch"}},
+			},
+			want: map[plugin.HookEvent]int{plugin.HookPostToolBatch: 1},
+		},
+		{
+			name: "Stop counts a hook with an invalid matcher",
+			hooks: []eventHook{
+				{event: plugin.HookStop, hook: plugin.RegisteredHook{Matcher: "(", Type: "command", Command: "echo stop"}},
+			},
+			want: map[plugin.HookEvent]int{plugin.HookStop: 1},
+		},
+		{
+			name: "UserPromptSubmit counts a hook with an invalid matcher",
+			hooks: []eventHook{
+				{event: plugin.HookUserPromptSubmit, hook: plugin.RegisteredHook{Matcher: "(", Type: "command", Command: "echo prompt"}},
+			},
+			want: map[plugin.HookEvent]int{plugin.HookUserPromptSubmit: 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunner(nil, "")
+			for _, eh := range tc.hooks {
+				r.Add(eh.event, eh.hook)
+			}
+			summary := r.SupportedSummary()
+			if len(summary) != len(tc.want) {
+				t.Fatalf("SupportedSummary() = %v, want %v", summary, tc.want)
+			}
+			for event, want := range tc.want {
+				if summary[event] != want {
+					t.Fatalf("SupportedSummary()[%s] = %d, want %d", event, summary[event], want)
+				}
+			}
+		})
+	}
+}
+
+func TestValidateMatcherDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		hooks       []eventHook
+		wantDiags   int
+		wantPlugin  string
+		wantEvent   string
+		wantMatcher string
+	}{
+		{
+			name: "PostToolBatch invalid matcher is not diagnosed",
+			hooks: []eventHook{
+				{event: plugin.HookPostToolBatch, hook: plugin.RegisteredHook{Matcher: "(", Type: "command", Command: "echo batch", PluginName: "batch-plugin"}},
+			},
+			wantDiags: 0,
+		},
+		{
+			name: "Stop invalid matcher is not diagnosed",
+			hooks: []eventHook{
+				{event: plugin.HookStop, hook: plugin.RegisteredHook{Matcher: "(", Type: "command", Command: "echo stop", PluginName: "stop-plugin"}},
+			},
+			wantDiags: 0,
+		},
+		{
+			name: "MCP-prefixed matcher is diagnosed",
+			hooks: []eventHook{
+				{event: plugin.HookPreToolUse, hook: plugin.RegisteredHook{Matcher: "mcp__memory__search", Type: "command", Command: "echo claude-form", PluginName: "porting-plugin"}},
+				{event: plugin.HookPreToolUse, hook: plugin.RegisteredHook{Matcher: "memory__.*", Type: "command", Command: "echo registered-form", PluginName: "porting-plugin"}},
+			},
+			wantDiags:   1,
+			wantPlugin:  "porting-plugin",
+			wantEvent:   string(plugin.HookPreToolUse),
+			wantMatcher: "mcp__memory__search",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunner(nil, "")
+			for _, eh := range tc.hooks {
+				r.Add(eh.event, eh.hook)
+			}
+			diags := r.Validate()
+			if len(diags) != tc.wantDiags {
+				t.Fatalf("Validate() = %+v, want %d diagnostics", diags, tc.wantDiags)
+			}
+			if tc.wantDiags == 0 {
+				return
+			}
+			d := diags[0]
+			if d.PluginName != tc.wantPlugin {
+				t.Fatalf("PluginName = %q, want %q", d.PluginName, tc.wantPlugin)
+			}
+			if d.Event != tc.wantEvent {
+				t.Fatalf("Event = %q, want %q", d.Event, tc.wantEvent)
+			}
+			if d.Matcher != tc.wantMatcher {
+				t.Fatalf("Matcher = %q, want the mcp__-form matcher", d.Matcher)
+			}
+		})
+	}
+}
+
+func TestParseHookOutput_PermissionDecisionDeny(t *testing.T) {
+	o := parseHookOutput(`{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"dangerous operation"}}`, 0, nil)
+	if o.PermissionDecision != "deny" {
+		t.Fatalf("PermissionDecision = %q, want deny", o.PermissionDecision)
+	}
+	if o.PermissionReason != "dangerous operation" {
+		t.Fatalf("PermissionReason = %q, want %q", o.PermissionReason, "dangerous operation")
+	}
+	if o.SystemMessage != "" {
+		t.Fatalf("SystemMessage = %q, want empty (reason routes to PermissionReason)", o.SystemMessage)
 	}
 }
