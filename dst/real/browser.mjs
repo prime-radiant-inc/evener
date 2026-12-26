@@ -55,6 +55,7 @@ let reader;
 // The reader itself failed. What a page shows is then unknown, which is never the same as an empty page.
 export class ReaderFault extends Error {}
 
+const PROMPT = "[data-testid=spawn-prompt-card] [role=textbox]";
 const taken = { taken: true };
 const refused = (why) => ({ taken: false, why });
 const PATIENCE = 15000;
@@ -202,19 +203,20 @@ export class Client {
     for (let i = 0; i < 40 && this.ref() !== null; i++) await this.page.waitForTimeout(50);
     return this.ref() === null ? taken : refused("the session is still open");
   }
-  // Presses again what a person already sent and finds back in the box, rather than typing over it.
-  async held(editor, holds, submit) {
+  // Finds back in the box what a person already sent, and presses that again, unless `pressed`, rather than typing over
+  // it. `again` says that the press went through. The person's new message has not been sent then.
+  async held(editor, { holds, pressed }, submit) {
     const message = holds(await editor.innerText());
     if (message === undefined) return undefined;
-    const { taken: again } = await this.press(submit, "the same control again");
-    return { ...refused(`the box still holds ${message}`), again };
+    const again = !pressed && (await this.press(submit, "the same control again")).taken;
+    return { ...refused(`the box still holds ${message}`), held: message, again };
   }
-  async do_send({ text, mode, holds }) {
+  async do_send({ text, mode, ...box }) {
     // A conversation that is still being started has no address, and no composer of its own.
     await this.page.waitForURL((u) => /^\/(s|thread)\//.test(u.pathname)).catch(() => {});
     const editor = this.pane().locator("[data-testid=composer-form] [role=textbox]");
     if (!(await this.there(editor))) return refused("the composer is hidden");
-    const held = await this.held(editor, holds, this.pane().locator("[data-testid=composer-submit]"));
+    const held = await this.held(editor, box, this.pane().locator("[data-testid=composer-submit]"));
     if (held) return held;
     await this.write(editor, text);
     return this.press(this.pane().locator(mode === "steer" ? "[data-testid=composer-steer]" : "[data-testid=composer-submit]"), mode === "steer" ? "Steer" : "Send");
@@ -296,12 +298,18 @@ export class Client {
     await this.at("button", { hasText: /^\s*new session\s*$/i }).or(this.page.getByRole("button", { name: /^new session$/i })).first().click();
     return (await this.there(card)) ? taken : refused("the new-session form did not appear");
   }
-  async do_start({ text, cwd, holds }) {
+  // What an earlier start has left in the form, or undefined if that is free for a new one.
+  async left(box) {
     const opened = await this.do_form();
-    if (!opened.taken) return opened;
-    const editor = this.at("[data-testid=spawn-prompt-card]").locator("[role=textbox]");
-    const held = await this.held(editor, holds, this.at("[data-testid=spawn-submit]"));
-    if (held) return held;
+    return opened.taken ? this.held(this.at(PROMPT), box, this.at("[data-testid=spawn-submit]")) : opened;
+  }
+  async do_finish(box) {
+    return (await this.left(box)) ?? refused("the form holds no earlier start");
+  }
+  async do_start({ text, cwd, ...box }) {
+    const left = await this.left(box);
+    if (left) return left;
+    const editor = this.at(PROMPT);
     const shown = this.at("[data-testid=spawn-cwd-value]");
     if ((await shown.count()) === 0 || (await shown.getAttribute("title")) !== cwd) {
       await this.at("[data-testid=spawn-cwd-trigger], [data-label='Working directory']").click();

@@ -20,6 +20,7 @@ const (
 	unmarked    = "not noticed, and nothing is marked that could tell whether it was reached"
 	notDone     = "a step of the plan was not carried out"
 	notCompiled = "did not build"
+	cutOff      = "shows nothing, because the simulator broke the run off"
 )
 
 // guard undoes, for every plan that names a patch, the repair which the plan
@@ -66,7 +67,7 @@ func (o *options) guard() error {
 		}
 		byPatch[p.Undo] = append(byPatch[p.Undo], file)
 	}
-	silent, all := 0, 0
+	silent, unknown, all := 0, 0, 0
 	for _, patch := range slices.Sorted(maps.Keys(byPatch)) {
 		plans := byPatch[patch]
 		name, isPatch := strings.CutSuffix(patch, ".patch")
@@ -92,18 +93,20 @@ func (o *options) guard() error {
 				what = notCompiled + ": " + p.err
 			}
 			all++
-			if what != reports {
+			if strings.HasPrefix(what, cutOff) || strings.HasPrefix(what, notCompiled) {
+				unknown++
+			} else if what != reports {
 				silent++
 			}
 			fmt.Printf("%s: %s\n", name, what)
 		}
 	}
-	fmt.Printf("%d of %d plans report it when their repair is undone; %d plans name no patch, %d have a client that -clients leaves out\n", all-silent, all, without, absent)
+	fmt.Printf("%d of %d plans report it when their repair is undone; %d plans name no patch, %d have a client that -clients leaves out\n", all-silent-unknown, all, without, absent)
 	if all == 0 {
 		return errors.New("no plan was tried")
 	}
-	if silent > 0 {
-		return fmt.Errorf("%d plans no longer guard their repair", silent)
+	if silent+unknown > 0 {
+		return fmt.Errorf("%d plans no longer guard their repair, and for %d nothing is known", silent, unknown)
 	}
 	return nil
 }
@@ -144,19 +147,20 @@ func (o *options) replay(p program, plans []string) (map[string]string, error) {
 }
 
 func (f finding) became(guards *regexp.Regexp, marked bool) string {
+	if why := f.cut(); why != "" {
+		return cutOff + ": " + why
+	}
 	undone := false
 	for _, x := range f.Problems {
 		if x.Kind == "spin" && guards.String() != "" && guards.MatchString("spin: "+x.What) { // it ended the run, and is the defect
 			return reports
-		} else if slices.Contains([]string{"missed", "harness", "start", "spin"}, x.Kind) { // the run did not come to its checks
+		} else if slices.Contains([]string{"missed", "start", "spin"}, x.Kind) { // the run did not come to its checks
 			undone = true
 		} else if guards.MatchString(x.Kind + ": " + x.What) {
 			return reports
 		}
 	}
 	switch {
-	case f.Died != "":
-		return "the simulator failed: " + f.Died
 	case undone:
 		return notDone
 	case len(f.Hits) > 0:

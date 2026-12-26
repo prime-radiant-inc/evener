@@ -4,7 +4,7 @@
 // (npm ci and npx playwright install chromium there) or another one named by EVENER_CHROMIUM_PATH, an evener with the
 // web app built in (make build), strace for crashes at a write and a slow disk, and root for a full disk.
 
-import { copyFileSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -33,11 +33,14 @@ Beyond the simulator's steps, {"do":"look","text":"name"} records what every cli
 {"do":"press","on":"web-1","text":"[data-testid=x] [role=y]"} clicks a control of the open conversation, and {"do":"settle"} waits until the installation
 is quiet, answering no questions.
 EVENER_CHROMIUM_PATH names a Chromium or Chrome to use in place of Playwright's own.
+One process has one tracer at most, so a crash, a full disk and a slow disk may follow each other but not overlap.
 A problem of the kind "missed" says that a step was not carried out, or that the moment it waits for did not come. The
 checks here are fewer than the simulator's; the first line of a run names the kinds they can find.
 Exit code: 0 clean, 1 problems, 2 the harness failed: also when the plan cannot be played as it is written, when a page
 is not the web app or cannot be read, or when the plan's first Start began no conversation although nothing disturbed it.`;
 
+// Nobody may be reading what is printed any more; result.json has all of it.
+for (const to of [process.stdout, process.stderr]) to.on("error", () => {});
 // Whatever fails before main has begun, or outside of it, is a failure of the harness too.
 process.on("uncaughtException", (e) => {
   console.error(`harness: ${e.stack}`);
@@ -67,6 +70,7 @@ if (!/^[\w./ ,=~+-]+$/.test(os.tmpdir())) {
   process.exit(2);
 }
 mkdirSync(out, { recursive: true });
+rmSync(path.join(out, "result.json"), { force: true }); // whatever ends this run early, nobody takes the last one's for its own
 const began = performance.now();
 const now = () => Math.round(performance.now() - began);
 const log = [];
@@ -80,7 +84,8 @@ machine = new Machine({ root: mkdtempSync(path.join(os.tmpdir(), "real-")), bin:
 const provider = new Provider({ seed: plan.seed?.rawJSON, think: plan.think, workDir: machine.path("work"), now });
 const clients = new Map();
 const profiles = new Map();
-const chats = new Map(); // slot -> {slot, first, id, file, daemon}
+const chats = new Map(); // slot -> {slot, first, id, file, daemon, instead}
+const finished = []; // starts for which a person first finished an earlier one: {step, why, chat, earlier}
 const sent = [];
 const ends = [];
 const looks = {}; // name -> client -> {view, words}
@@ -125,7 +130,13 @@ async function submit(c, step, action) {
   const s = { marker: step.text.split(" ")[0], client: step.on, chat: step.chat, mode: step.mode ?? "", at: now(), text: step.text };
   const holds = (text) => markersIn(text).find((m) => m !== s.marker && sent.some((x) => x.marker === m && x.taken && !x.withdrawn));
   sent.push(s);
-  const r = await act(c, { ...action, holds });
+  let r = await act(c, { ...action, holds });
+  if (r.again) {
+    for (const x of sent) if (x.marker === r.held) x.again = true;
+    await sleep(100);
+    r = { ...(await act(c, { ...action, holds, pressed: true })), again: true };
+  }
+  if (action.do === "send") s.chat = onScreen(c, s.chat); // it may have changed while the box was cleared
   Object.assign(s, { taken: r.taken, ...(r.why ? { why: r.why } : {}) });
   if (r.covered) problems.push({ kind: "stuck", detail: `${step.on} cannot send ${s.marker}: ${r.why}` });
   return r;
@@ -163,6 +174,7 @@ function identify() {
       note("plan", "chat", `${c.slot} is ${id}`);
     }
   }
+  for (const f of finished) if (f.earlier.id !== "") f.chat.instead = f.earlier.slot;
   for (const c of chats.values()) {
     if (c.daemon && !machine.alive(c.daemon)) {
       ends.push({ session: c.id, at: now(), why: "died" });
@@ -184,6 +196,12 @@ async function daemonOf(chat) {
   return chat.daemon;
 }
 const refOf = (c) => `local:${c.id}`;
+// The conversation that a client shows, or else `slot`.
+function onScreen(c, slot) {
+  if (!c?.running) return slot;
+  identify();
+  return [...chats.values()].find((x) => x.id && refOf(x) === c.ref())?.slot ?? slot;
+}
 
 // ---- the plan ----
 
@@ -220,6 +238,29 @@ function strikes(step, link, effect, otherwise) {
   awaited.set(step, otherwise);
   return link.onStrike(effect, () => awaited.delete(step));
 }
+// When each step comes, as if no hand took any time.
+function times() {
+  let [base, last, t] = [0, 0, 0];
+  return plan.steps.map((s) => {
+    const at = s.at ?? last;
+    if (opt.gap && at - last > opt.gap) base -= at - last - opt.gap;
+    last = at;
+    return (t = Math.max(t, base + at));
+  });
+}
+// Two steps that would have strace follow one process at the same time, or undefined. Nobody knows beforehand when a
+// crash comes, so only the second is counted for which its tracer stays at least; one that is still there when the next
+// wants in ends the run as a failure of the harness.
+function clash() {
+  const when = times();
+  const spans = plan.steps.flatMap((s, i) => (TRACED.includes(s.do) ? [{ ...s, name: `step ${i + 1} (${s.do})`, from: when[i], to: when[i] + (s.do === "crash" ? 1000 : (s.for ?? 0)) }] : []));
+  const born = plan.steps.findIndex((s) => s.do === "start" && s.chat === 1);
+  if (opt["crash-when"] && born >= 0 && !spans.some((x) => x.do === "crash")) spans.push({ do: "crash", on: "daemon", chat: 1, name: "--crash-when", from: when[born], to: when[born] + 1000 });
+  spans.sort((a, b) => a.from - b.from);
+  const same = (a, b) => a.do !== "crash" || b.do !== "crash" || (a.on === b.on && (a.on === "hub" || a.chat === b.chat));
+  return spans.flatMap((b, i) => spans.slice(0, i).filter((a) => b.from <= a.to && same(a, b)).map((a) => [a.name, b.name]))[0];
+}
+const TRACED = ["crash", "full", "slowdisk"];
 const crashAt = (step) => ({ n: Math.max(step.n ?? 1, 1), when: step.once ?? opt["crash-when"] });
 
 // Says why a plan cannot be replayed as it is written, or "" if it can. A plan that aims a step at one write of the
@@ -264,19 +305,22 @@ function unsupported() {
     const aimed = s.do === "crash" && (s.once || opt["crash-when"]);
     if (s.do === "crash" && !aimed && s.mode !== "after") return `step ${i + 1} is a crash "${s.mode || "before"}" a write that has a number, and nobody can tell beforehand which write that will be: use "after", or "once"`;
     if (aimed && !/^[^:]+:./.test(s.once ?? opt["crash-when"])) return `step ${i + 1} waits for ${JSON.stringify(s.once ?? opt["crash-when"])}, which is not 'GLOB:TEXT'`;
-    if (["crash", "full", "slowdisk"].includes(s.do) && !hasStrace) return `step ${i + 1} (${s.do}) needs strace`;
+    if (TRACED.includes(s.do) && !hasStrace) return `step ${i + 1} (${s.do}) needs strace`;
     if (aimed ? s.once && (s.mode || s.n || s.text) : s.mode ? !MODES[s.do]?.includes(s.mode) : s.do === "hide") return `step ${i + 1} (${s.do}) has the mode "${s.mode ?? ""}"${aimed ? ', "n" or "text" beside "once"' : ""}, which cannot be done here`;
     if (s.do === "full" && (s.n ?? 0) % 4096 !== 0) return `step ${i + 1} leaves ${s.n} bytes of the disk, and a real one is filled by blocks of 4096`;
     if (s.do === "slowdisk" && !(s.n > 0)) return `step ${i + 1} does not say in "n" how slow the disk is`;
     if (Object.hasOwn(TEXT, s.do) && !TEXT[s.do].test(s.text ?? "")) return `step ${i + 1} (${s.do}) has the text ${JSON.stringify(s.text ?? "")}, which does not have the form ${TEXT[s.do]}`;
     if (s.host) return `step ${i + 1} starts a conversation on "${s.host}", and there is one machine here`;
     if (s.do === "look" && !NAME.test(s.text)) return `step ${i + 1} looks under the name ${JSON.stringify(s.text)}, which cannot be one of a file`;
+    if (s.do === "start" && begun.has(s.chat)) return `step ${i + 1} starts conversation ${s.chat} a second time, and nothing would look at the first any more`;
     if (s.do === "start") begun.add(s.chat);
     if (s.chat !== undefined ? !Number.isInteger(s.chat) || !begun.has(s.chat) : ["start", "open", "rename", "archive"].includes(s.do) || s.on === "daemon") return `step ${i + 1} (${s.do}) names no conversation that a step has begun: ${s.chat}`;
     if (![...ids, ...(ON[s.do] ?? [])].includes(s.on)) return `step ${i + 1} (${s.do}) is on ${JSON.stringify(s.on)}, which is not here`;
     const verb = ["start", "send", "edit"].includes(s.do) && unknownVerb(s.text);
     if (verb) return `step ${i + 1} has the model do "${verb}", which it cannot do here`;
   }
+  const two = clash();
+  if (two) return `${two.join(" and ")} overlap, and each needs a tracer on the same process, which has one at most`;
   return "";
 }
 const NAME = /^[\w-]+$/;
@@ -299,8 +343,13 @@ const ON = { kill: processes, crash: processes, term: ["hub"], restart: ["hub"],
 
 const DO = {
   async start(c, s) {
-    chats.set(s.chat, { slot: s.chat, first: s.text.split(" ")[0], id: "", file: "", daemon: 0 });
-    did(s, await submit(c, s, { do: "start", text: s.text, cwd: machine.path("work") }));
+    const chat = { slot: s.chat, first: s.text.split(" ")[0], id: "", file: "", daemon: 0, instead: 0 };
+    chats.set(s.chat, chat);
+    const r = await submit(c, s, { do: "start", text: s.text, cwd: machine.path("work") });
+    // The person starts first what the form still held, and the plan goes on with that conversation, once it is there.
+    const earlier = r.again && r.held && [...chats.values()].find((x) => x.first === r.held);
+    if (earlier) finished.push({ step: s, why: r.why, chat, earlier });
+    else did(s, r);
   },
   send: async (c, s) => did(s, await submit(c, s, { do: "send", text: s.text, mode: s.mode })),
   // Nobody opens a conversation that is not there yet, so one that is being started is waited for.
@@ -372,8 +421,7 @@ const DO = {
   settle: async (_, s) => (await quiet(calm, false)) || missed(s, "the installation did not come to rest"),
 };
 const UNBORN = { taken: false, why: "the conversation is not there yet" };
-// A message that is sent with what already stands in the box was not refused.
-const did = (s, r) => r.taken || r.again || missed(s, r.why);
+const did = (s, r) => r.taken || missed(s, r.why);
 
 // The plan's first Start, unless something stood in its way before it or in the seconds in which its session is made.
 // Only then may it leave no conversation; otherwise a run without one has shown nothing.
@@ -381,8 +429,9 @@ function healthyStart() {
   const at = plan.steps.findIndex((s) => s.do === "start");
   if (at < 0) return undefined;
   const start = plan.steps[at];
+  const when = times();
   const blocks = (s) => s.on === "hub" || ["full", "slowdisk"].includes(s.do) || (["cut", "stall", "reload", "hide"].includes(s.do) && s.on === start.on);
-  return plan.steps.some((s, i) => blocks(s) && (i < at || s.at - start.at < 3000)) ? undefined : start;
+  return plan.steps.some((s, i) => blocks(s) && (i < at || when[i] - when[at] < 3000)) ? undefined : start;
 }
 
 async function answer(c, pick) {
@@ -419,7 +468,7 @@ async function play() {
     note("plan", "step", JSON.stringify(s));
     const c = clients.get(s.on);
     // Messages, Stop and pending rows go to whatever is on the screen.
-    if (["send", "stop", "edit", "remove"].includes(s.do) && c?.running) s.chat = [...chats.values()].find((x) => x.id && refOf(x) === c.ref())?.slot ?? s.chat;
+    if (["send", "stop", "edit", "remove"].includes(s.do) && c?.running) s.chat = onScreen(c, chats.get(s.chat)?.instead || s.chat);
     await DO[s.do](c, s, chats.get(s.chat));
     base += now() - from; // a hand takes time; the plan's pauses are counted from when it is done
   }
@@ -448,6 +497,16 @@ async function quiet(still, answering = true) {
   return false;
 }
 
+// Whoever left the form of a conversation that never began, because nobody could say whether the hub had heard, finds the
+// text there and presses Start again.
+async function startAgain(c) {
+  const start = sent.findLast((s) => s.client === c.id && s.taken && !s.withdrawn && chats.get(s.chat)?.first === s.marker);
+  if (start === undefined || chats.get(start.chat).id !== "") return false;
+  const { again } = await act(c, { do: "finish", holds: (text) => markersIn(text).find((m) => m === start.marker) });
+  if (again) start.again = true;
+  return again === true;
+}
+
 async function settle() {
   note("plan", "settle");
   for (const x of [...undo]) await x.f();
@@ -460,7 +519,17 @@ async function settle() {
   if (machine.hub === null) await machine.startHub();
   for (const c of clients.values()) if (!c.running) await c.start();
   await sleep(5000);
-  return quiet(calm);
+  let calmed = await quiet(calm);
+  let pressed = false;
+  for (const c of clients.values()) if (c.running) pressed = (await startAgain(c)) || pressed;
+  if (pressed) calmed = await quiet(calm);
+  for (const { step, why, chat } of finished) if (!chat.instead) missed(step, `${why}, which began no conversation when it was pressed again`);
+  // A start that is pressed twice makes one conversation.
+  for (const file of machine.transcripts().filter((file) => ![...chats.values()].some((c) => c.file === file))) {
+    const twice = [...chats.values()].find((c) => readFileSync(file, "utf8").includes(`${c.first} [`));
+    if (twice) problems.push({ kind: "repeated", detail: `chat ${twice.slot} was started twice: ${path.basename(file)}` });
+  }
+  return calmed;
 }
 
 async function harness(e) {
@@ -482,6 +551,7 @@ async function main() {
   const why = unsupported();
   if (why) {
     console.error(why);
+    await machine.close(opt.keep);
     process.exit(2);
   }
   await machine.layOut({ smallDisk: plan.steps.some((s) => s.do === "full"), settings: plan.settings });

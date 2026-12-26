@@ -182,8 +182,12 @@ export class Machine {
       for (const s of all) s.kill("SIGINT");
     };
   }
-  // Attaches strace to a process and everything that it starts. A process has one tracer at most.
+  // Attaches strace to a process and everything that it starts. A process has one tracer at most; one that was told to
+  // stop needs a moment to let go.
   async trace(pid, inject, onCall, calls = FILE_CALLS, more = []) {
+    const followed = () => /^TracerPid:\t[1-9]/m.test(read(`/proc/${pid}/status`));
+    for (let i = 0; i < 100 && followed(); i++) await sleep(10);
+    if (followed()) throw new Error(`an earlier crash, full or slow disk of this plan still follows pid ${pid}, and a process has one tracer at most`);
     const child = spawn("strace", ["-f", "-y", "-qq", "-s", "0", "-e", `trace=${calls}`, ...(inject ? ["-e", `inject=${calls}:${inject}`] : []), ...more, "-p", String(pid)], { stdio: ["ignore", "ignore", "pipe"] });
     const begun = new Map(); // calls that another thread's line interrupted
     let rest = "";

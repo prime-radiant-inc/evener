@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestFindingKeepsEveryBitOfItsSeed(t *testing.T) {
@@ -24,7 +27,7 @@ func TestFindingKeepsEveryBitOfItsSeed(t *testing.T) {
 
 // A run that ended before its checks says nothing about the repair.
 func TestARunWithoutItsChecksIsNotSilence(t *testing.T) {
-	for _, kind := range []string{"missed", "harness", "start", "spin"} {
+	for _, kind := range []string{"missed", "start", "spin"} {
 		f, err := readFinding([]byte(`{"plan":{"seed":1},"hits":{"0":1},"problems":[{"kind":"` + kind + `"}]}`))
 		if err != nil {
 			t.Fatal(err)
@@ -45,6 +48,85 @@ func TestALoopIsTheReportOfThePlanThatGuardsAgainstIt(t *testing.T) {
 	for guards, want := range map[string]string{"^(spin|stuck)": reports, "^stuck": notDone, "": notDone} {
 		if became := f.became(regexp.MustCompile(guards), true); became != want {
 			t.Errorf("%q: %s", guards, became)
+		}
+	}
+}
+
+// What the simulator itself broke off shows nothing, whatever it had reported
+// until then: its lack may have brought that about.
+func TestARunThatTheSimulatorCutOffIsNoReport(t *testing.T) {
+	for _, line := range []string{
+		`{"plan":{"seed":1},"hits":{"0":1},"problems":[{"kind":"lost"},{"kind":"harness"}]}`,
+		`{"plan":{"seed":1},"hits":{"0":1},"problems":[{"kind":"spin"},{"kind":"harness"}]}`,
+		`{"plan":{"seed":1},"hits":{"0":1},"problems":[{"kind":"lost"}],"died":"no result"}`,
+		`{"plan":{"seed":1},"hits":{"0":1},"died":"no result"}`,
+	} {
+		f, err := readFinding([]byte(line))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if became := f.became(regexp.MustCompile("^(lost|spin|harness)"), true); !strings.HasPrefix(became, cutOff) {
+			t.Errorf("%s: %s", line, became)
+		}
+	}
+}
+
+// simulator writes a program that stands in for the simulator: it answers every
+// plan of a directory, or every seed, with what is given here.
+func simulator(t *testing.T, outcomes ...string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "dst")
+	script := `#!/bin/sh
+n=8 seed=1
+while [ $# -gt 0 ]; do
+	case $1 in -results) file=$2 ;; -n) n=$2 ;; -seed) seed=$2 ;; esac
+	shift
+done
+i=0
+while [ $i -lt $n ]; do
+	case $((i % ` + strconv.Itoa(len(outcomes)) + `)) in
+`
+	var cases strings.Builder
+	for i, x := range outcomes {
+		fmt.Fprintf(&cases, "\t%d) what='%s' ;;\n", i, x)
+	}
+	script += cases.String() + `	esac
+	echo "{\"plan\":{\"seed\":$((seed + i))}$what}" >>"$file"
+	i=$((i + 1))
+done
+exit 1
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func TestASearchCountsNoRunThatTheSimulatorCutOff(t *testing.T) {
+	const (
+		fine   = ``
+		lost   = `,"problems":[{"kind":"lost"}]`
+		loop   = `,"problems":[{"kind":"spin"}]`
+		full   = `,"problems":[{"kind":"lost"},{"kind":"harness"}]`
+		failed = `,"died":"no result"`
+	)
+	for name, x := range map[string]struct {
+		undone, clean       []string
+		hits, off, doubtful int
+	}{
+		"a problem":                              {[]string{lost, fine}, []string{fine}, 2, 0, 0},
+		"an endless loop":                        {[]string{loop, fine}, []string{fine}, 2, 0, 0},
+		"cut off":                                {[]string{full, failed}, []string{fine}, 0, 4, 0},
+		"cut off beside a problem":               {[]string{full, lost}, []string{fine}, 2, 2, 0},
+		"both programs":                          {[]string{lost, fine}, []string{fine, lost}, 0, 0, 2},
+		"the clean program is cut off":           {[]string{lost, fine}, []string{fine, full}, 0, 2, 0},
+		"the clean program ends":                 {[]string{lost, fine}, []string{failed}, 0, 2, 0},
+		"the clean program is cut off and fails": {[]string{lost, fine}, []string{failed, lost}, 0, 0, 2},
+	} {
+		o := options{clean: simulator(t, x.clean...), out: t.TempDir(), n: 4, jobs: 1, seed: 1, limit: time.Hour, count: true}
+		v := o.search(program{name: "case", dir: t.TempDir(), bin: simulator(t, x.undone...), env: os.Environ()})
+		if v.BuildErr != "" || v.Seeds != 4 || v.Hits != x.hits || v.Found != (x.hits > 0) || v.CutOff != x.off || v.Doubtful != x.doubtful {
+			t.Errorf("%s: %+v", name, v)
 		}
 	}
 }

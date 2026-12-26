@@ -715,6 +715,51 @@ func TestAPlanRunsNoCommandOfItsOwn(t *testing.T) {
 	}
 }
 
+// strace stands behind a crash, a full disk and a slow disk on a real machine,
+// and follows a process only alone. Who starts the run hears that before it.
+func TestTwoFaultsThatNeedOneTracerAreRefused(t *testing.T) {
+	if _, err := exec.LookPath("strace"); err != nil {
+		t.Skip("without strace none of these faults can be played")
+	}
+	dir := t.TempDir()
+	bin, ran := filepath.Join(dir, "evener"), filepath.Join(dir, "ran")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch "+ran+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	slow, full := `{"at":9000,"do":"slowdisk","n":100,"for":1500}`, `{"at":%d,"do":"full","for":1500}`
+	hub, daemon := `{"at":%d,"do":"crash","on":"hub","n":1,"mode":"after","for":300}`, `{"at":%d,"do":"crash","on":"daemon","chat":%d,"once":"work/.ran:m1"}`
+	for _, x := range []struct {
+		steps string
+		args  []string
+		plays bool
+	}{
+		{slow + "," + fmt.Sprintf(full, 10000), nil, false},
+		{slow + "," + `{"at":10000,"do":"slowdisk","n":50,"for":10}`, nil, false},
+		{slow + "," + fmt.Sprintf(hub, 10000), nil, false},
+		{slow + "," + fmt.Sprintf(daemon, 10000, 1), nil, false},
+		{fmt.Sprintf(hub, 8500) + "," + slow, nil, false},
+		{fmt.Sprintf(hub, 8500) + "," + fmt.Sprintf(hub, 8600), nil, false},
+		{slow + "," + `{"at":12000,"do":"slowdisk","n":50,"for":10}`, []string{"--gap", "1000"}, false},
+		{`{"at":600,"do":"slowdisk","n":50,"for":10}`, []string{"--crash-when", "work/.ran:m1"}, false},
+		{slow + "," + `{"at":12000,"do":"slowdisk","n":50,"for":10}`, nil, true},
+		{slow + "," + fmt.Sprintf(hub, 12000) + `,{"at":15000,"do":"slowdisk","n":50,"for":10}`, nil, true},
+		{fmt.Sprintf(daemon, 9000, 1) + "," + fmt.Sprintf(daemon, 9000, 2), nil, true},
+	} {
+		_ = os.Remove(ran)
+		file := filepath.Join(dir, "plan.json")
+		plan := `{"seed":1,"clients":[{"id":"web-1","kind":"web"}],"steps":[{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [say]"},{"at":500,"do":"start","on":"web-1","chat":2,"text":"m2 [say]"},` + x.steps + `]}`
+		if err := os.WriteFile(file, []byte(plan), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("node", append([]string{"real/run.mjs", "--bin", bin, "--plan", file, "--out", filepath.Join(dir, "out")}, x.args...)...)
+		cmd.Env = append(os.Environ(), "TMPDIR="+dir)
+		out, _ := cmd.CombinedOutput()
+		if _, err := os.Stat(ran); (err == nil) != x.plays {
+			t.Errorf("started: %v, want %v: %s %v\n%s", err == nil, x.plays, x.steps, x.args, out)
+		}
+	}
+}
+
 // A fault of the storage counts when it has refused or delayed something, not
 // when it was set up.
 func TestAFaultOfStorageThatStrikesNobodyIsMissed(t *testing.T) {

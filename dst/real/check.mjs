@@ -122,7 +122,7 @@ export function check({ chats, sent, shown, looks, provider, ran, ends, uncaught
   for (const s of sent) {
     const due = written(s.marker, sent.filter((x) => x.taken && !x.withdrawn));
     if (s.taken && !s.withdrawn && (times.get(s.marker) ?? 0) < due && !kept.has(s.marker)) fault("lost", `message ${s.marker}, taken by ${s.client} for chat ${s.chat}, is neither saved nor shown`);
-    if (s.mode === "" && s.taken && saved.has(s.marker)) {
+    if (s.mode === "" && s.taken && !s.again && saved.has(s.marker)) {
       const p = last.get(`${s.client} ${s.chat}`);
       if (p !== undefined && saved.get(p.marker) > saved.get(s.marker)) fault("order", `${s.client} sent ${p.marker} before ${s.marker} in chat ${s.chat}, but they are saved the other way round`);
       last.set(`${s.client} ${s.chat}`, s);

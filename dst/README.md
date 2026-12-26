@@ -123,6 +123,11 @@ for, and how to provoke it, stays out, because the simulator must find it by its
 change to the code around such a fix changes the patch with it; one that no longer
 applies is reported as not built, and `dstrecall` ends with an error.
 
+A run that the simulator itself broke off (`harness`, such as too much memory, or a failure of its own)
+is no evidence, whatever it reported before: neither with the fix undone, nor when the current code is to
+confirm it. `dstrecall` counts such seeds apart, as `cut_off`. An endless loop of the program (`spin`) and a
+program that does not come up (`start`) end a run too, but they are findings.
+
 For a missed case, `dstrecall` also says whether the simulator got there at all. The
 program it searches counts how often each place ran that the patch changes; that
 changes nothing about a run. The line of the case lists them under `marks`:
@@ -175,7 +180,8 @@ A plan can name, under `undo`, what takes its repair out again: a patch in `dst/
 or a case of `dst/recall`. `make crash-sim-guards` (`dstrecall -plans dst/plans`) builds the
 program without each of these repairs and says whether the plan reports it. One that stays
 silent guards nothing any more, because the code around it has changed: it was `never
-reached`, or `reached, not noticed`. The command ends with an error then. The nightly job
+reached`, or `reached, not noticed`. When the simulator broke the run off, nothing is known; an endless
+loop counts only for a plan whose `guards` names `spin`. The command ends with an error then. The nightly job
 runs it; every patch takes a build. For a patch in Swift, `dstrecall -clients …,ios`
 builds an iPhone host of its own, which takes minutes; a patch of nothing but Swift that the host does not
 contain, such as a screen, is refused, and so is one when the iPhone takes no part.

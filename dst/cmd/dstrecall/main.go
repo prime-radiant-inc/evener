@@ -63,7 +63,24 @@ func readFinding(line []byte) (f finding, err error) {
 	return f, nil
 }
 
-func (f finding) broken() bool { return len(f.Problems) > 0 || f.Died != "" }
+// cut says why the simulator itself broke the run off or could not do all of
+// it: too much memory, something that the simulated machine lacks, a failure of
+// its own. Such a run shows nothing about the program, whatever else it
+// reported. An endless loop ends a run too, but is the program's.
+func (f finding) cut() string {
+	if f.Died != "" {
+		return f.Died
+	}
+	for _, p := range f.Problems {
+		if p.Kind == "harness" {
+			return p.Kind + ": " + p.What
+		}
+	}
+	return ""
+}
+
+// broken reports whether the program broke a rule in a run that counts.
+func (f finding) broken() bool { return f.cut() == "" && len(f.Problems) > 0 }
 
 type verdict struct {
 	Case     string   `json:"case"`
@@ -74,6 +91,8 @@ type verdict struct {
 	Hits     int      `json:"hits,omitempty"` // with -count, how many seeds find it
 	Seeds    int      `json:"seeds"`
 	Doubtful int      `json:"doubtful,omitempty"` // failures that the current code shows too
+	CutOff   int      `json:"cut_off,omitempty"`  // seeds that show nothing, because the simulator broke off that run, or one that was to confirm it
+	CutFirst string   `json:"cut_first,omitempty"`
 	Seconds  float64  `json:"seconds"`
 	BuildErr string   `json:"build_error,omitempty"`
 	Marks    []mark   `json:"marks,omitempty"` // what the patch changes, and whether it ran at all
@@ -167,8 +186,10 @@ func (o *options) run() error {
 	}
 	var names []string
 	for _, e := range entries {
-		dir := filepath.Join(o.cases, e.Name())
-		if _, err := os.Stat(filepath.Join(dir, "undo.patch")); err != nil {
+		if _, err := os.Stat(filepath.Join(o.cases, e.Name(), "undo.patch")); err != nil {
+			if e.IsDir() {
+				fmt.Fprintln(os.Stderr, "dstrecall: this is no case:", err)
+			}
 			continue
 		}
 		names = append(names, e.Name())
@@ -200,8 +221,12 @@ func (o *options) run() error {
 			fmt.Println(string(b))
 		}
 	}
-	found, broken, missed, never := 0, 0, 0, 0
+	found, broken, missed, never, cut, open := 0, 0, 0, 0, 0, 0
 	for _, v := range all {
+		cut += v.CutOff
+		if v.CutOff > 0 && !v.Found {
+			open++
+		}
 		if !v.Found && len(v.Marks) > 0 {
 			missed++
 			if !v.ran() {
@@ -218,6 +243,9 @@ func (o *options) run() error {
 	fmt.Printf("%d of %d found; %d did not build\n", found, len(all), broken)
 	if missed > 0 {
 		fmt.Printf("of %d missed ones with marks, %d never ran what was undone\n", missed, never)
+	}
+	if cut > 0 {
+		fmt.Printf("%d seeds show nothing, because the simulator broke a run off; %d of the cases not found have such seeds\n", cut, open)
 	}
 	b, err := json.MarshalIndent(all, "", " ")
 	if err != nil {
@@ -345,13 +373,24 @@ func (o *options) search(p program) verdict {
 				m.Runs++
 				m.Times += n
 			}
-			if !f.broken() {
-				continue
+			cut := f.cut()
+			if f.broken() {
+				fails, why, err := o.cleanFails(f)
+				if err != nil {
+					return fail(err)
+				}
+				if fails {
+					v.Doubtful++
+					continue
+				}
+				cut = why
 			}
-			if ok, err := o.cleanWithout(f); err != nil {
-				return fail(err)
-			} else if !ok {
-				v.Doubtful++
+			if cut != "" {
+				if v.CutOff++; v.CutOff == 1 {
+					v.CutFirst = fmt.Sprintf("seed %d: %s", f.seed, cut)
+				}
+			}
+			if cut != "" || !f.broken() {
 				continue
 			}
 			v.Hits++
@@ -364,11 +403,7 @@ func (o *options) search(p program) verdict {
 					v.Kinds = append(v.Kinds, p.Kind)
 				}
 			}
-			if len(f.Problems) > 0 {
-				v.First = f.Problems[0].Kind + ": " + f.Problems[0].What
-			} else {
-				v.First = f.Died
-			}
+			v.First = f.Problems[0].Kind + ": " + f.Problems[0].What
 			if !o.count {
 				break
 			}
@@ -383,27 +418,34 @@ func (o *options) search(p program) verdict {
 
 const interleavings = 8
 
-// cleanWithout reports whether the current code passes the plan of f, with its
-// own seed and with others.
-func (o *options) cleanWithout(f finding) (bool, error) {
+// cleanFails reports whether the current code fails the plan of f too, with its
+// own seed or with others. When it does not, but the simulator broke off one of
+// the runs, cut says why: then nobody knows.
+func (o *options) cleanFails(f finding) (fails bool, cut string, err error) {
 	dir := filepath.Join(o.out, "clean")
 	plans := filepath.Join(dir, "plans")
 	if err := errors.Join(os.RemoveAll(plans), os.MkdirAll(plans, 0o700)); err != nil {
-		return false, err
+		return false, "", err
 	}
 	for i := range uint64(interleavings) {
 		plan := maps.Clone(f.Plan)
 		plan["seed"] = f.seed + i<<32
 		b, err := json.Marshal(plan)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
 		if err := os.WriteFile(filepath.Join(plans, fmt.Sprintf("%d.json", i)), b, 0o600); err != nil {
-			return false, err
+			return false, "", err
 		}
 	}
 	got, _, err := o.simulate(o.clean, os.Environ(), dir, "-plan", plans)
-	return err == nil && len(got) == interleavings && !slices.ContainsFunc(got, finding.broken), err
+	if err == nil && len(got) != interleavings {
+		err = fmt.Errorf("%d results for %d runs of the current code", len(got), interleavings)
+	}
+	for _, x := range got {
+		cut = cmp.Or(cut, x.cut())
+	}
+	return slices.ContainsFunc(got, finding.broken), cut, err
 }
 
 // simulate returns what the runs reported and the processor time they took.
