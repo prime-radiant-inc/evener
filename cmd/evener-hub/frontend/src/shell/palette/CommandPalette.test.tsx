@@ -20,8 +20,11 @@ import "../../panes/sessionPanels";
 import type {
   ItemModel,
   NavigationSessionSummary,
+  SearchHit,
   SearchResponse,
   SearchResult,
+  SearchSnippetPart,
+  ThreadItemPosition,
   ThreadModel,
   ThreadReadResponse,
   TurnModel,
@@ -1507,6 +1510,50 @@ test("choosing a thought or action row in In session hands Find the words and th
   await waitFor(() => expect(screen.getByTestId("find-request").getAttribute("data-item")).toBe("call1"));
 });
 
+test("a quoted search offers the session's matching rows and hands Find the words without the quotes", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", { turns: [turn([item("msg1", "the search party met")])] });
+
+  render(
+    <>
+      <NeedsYouProvider>
+        <CommandPalette />
+      </NeedsYouProvider>
+      <FindProbe />
+    </>,
+  );
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), '"search party"');
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+
+  await user.click(paletteRowsOfKind("insession")[0] as HTMLElement);
+  await waitFor(() => expect(screen.getByTestId("find-request").getAttribute("data-query")).toBe("search party"));
+  expect(screen.getByTestId("find-request").getAttribute("data-item")).toBe("msg1");
+});
+
+test("a quoted search hands the Find in session header action the words without the quotes", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", { turns: [turn([item("msg1", "the search party met")])] });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), '"search party"');
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+
+  await user.click(screen.getByTestId("palette-open-find"));
+
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "search party", target: "p1" });
+  expect(request.result.current?.itemId).toBeUndefined();
+});
+
 test("a Tools-preset call's own lines are offered In session and hand Find the call", async () => {
   const user = userEvent.setup();
   scriptSearch({ live: [], past: [] });
@@ -1668,6 +1715,162 @@ describe("remote search results", () => {
     expect(live?.textContent).toContain("frobnitz worker");
     // The matched substring is wrapped in <mark> (§2.3 highlighting).
     expect(within(live as HTMLElement).getByText("frobnitz").tagName).toBe("MARK");
+  });
+
+  test("lists sessions found by message text once each, with a snippet", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const part = (text: string, match = false): SearchSnippetPart => ({ text, match });
+    const position: ThreadItemPosition = { entry: 0, item: 1 };
+    const hits: SearchHit[] = [{ transcriptKey: "k1", position, snippet: [part("ran "), part("search party", true)] }];
+    const result = (ref: string, title: string, hits?: SearchHit[]): SearchResult => ({
+      id: ref,
+      ref,
+      title,
+      project: "proj",
+      state: "ended",
+      age: "1d",
+      hits,
+    });
+    scriptSearch({
+      live: [],
+      past: [result("local:p1", "Planner one")],
+      inSessions: [
+        result("local:m2", "Quiet helper"),
+        result("local:p1", "Planner one", hits),
+        result("local:m1", "Old notes", hits),
+      ],
+    });
+
+    render(
+      <NeedsYouProvider>
+        <CommandPalette />
+      </NeedsYouProvider>,
+    );
+    act(() => openPalette());
+    await user.type(screen.getByRole("combobox"), "frobnitz");
+
+    await waitFor(() => expect(paletteSection("messages")).not.toBeNull());
+    // The message rows come after the Past rows, and a session already listed
+    // as a live or past row gets no second row.
+    expect(paletteSection("past")?.compareDocumentPosition(paletteSection("messages") as Node)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    const rows = paletteRowsOfKind("message");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("Quiet helper");
+    expect(rows[1]?.textContent).toContain("Old notes");
+    const plannerRows = screen.getAllByRole("option").filter((row) => row.textContent?.includes("Planner one"));
+    expect(plannerRows).toHaveLength(1);
+    expect(within(plannerRows[0] as HTMLElement).getByText("search party").tagName).toBe("MARK");
+    expect(within(rows[1] as HTMLElement).getByText("search party").tagName).toBe("MARK");
+
+    await user.click(rows[1] as HTMLElement);
+
+    await waitFor(() => expect(window.location.pathname).toBe(`/s/${encodeURIComponent("local:m1")}`));
+  });
+
+  test("the focused session's own message match adds no row ahead of its In session rows", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const hits: SearchHit[] = [
+      { transcriptKey: "k1", position: { entry: 0, item: 1 }, snippet: [{ text: "search party", match: true }] },
+    ];
+    const found = (ref: string, title: string): SearchResult => ({
+      id: ref,
+      ref,
+      title,
+      project: "proj",
+      state: "ended",
+      age: "1d",
+      hits,
+    });
+    scriptSearch({ live: [], past: [], inSessions: [found("ref_a", "Open session"), found("local:m1", "Old notes")] });
+    focusSession("ref_a", { turns: [turn([item("msg1", "the search party met")])] });
+    const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+    render(
+      <>
+        <NeedsYouProvider>
+          <CommandPalette />
+        </NeedsYouProvider>
+        <FindProbe />
+      </>,
+    );
+    act(() => openPalette());
+    await user.type(screen.getByRole("combobox"), "search party");
+
+    // A row that opened the session already open would only take the default
+    // selection away from the transcript row Find can land on.
+    await waitFor(() => expect(paletteRowsOfKind("message")).toHaveLength(1));
+    expect(paletteRowsOfKind("message")[0]?.textContent).toContain("Old notes");
+    expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(request.result.current).toMatchObject({ query: "search party", itemId: "msg1" }));
+  });
+
+  test("the open session keeps the hub's row when its own scan cannot find the words", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const hits: SearchHit[] = [
+      {
+        transcriptKey: "k1",
+        position: { entry: 0, item: 1 },
+        snippet: [
+          { text: "search, ", match: true },
+          { text: "party", match: true },
+        ],
+      },
+    ];
+    scriptSearch({
+      live: [],
+      past: [],
+      inSessions: [
+        { id: "ref_a", ref: "ref_a", title: "Open session", project: "proj", state: "active", age: "now", hits },
+      ],
+    });
+    // The hub matches a quoted phrase across the comma; the palette's own scan
+    // looks for the words as typed, so it has no row for this reply.
+    focusSession("ref_a", { turns: [turn([item("msg1", "the search, party met")])] });
+
+    render(
+      <NeedsYouProvider>
+        <CommandPalette />
+      </NeedsYouProvider>,
+    );
+    act(() => openPalette());
+    await user.type(screen.getByRole("combobox"), '"search party"');
+
+    expect(paletteRowsOfKind("insession")).toHaveLength(0);
+    await waitFor(() => expect(paletteRowsOfKind("message")).toHaveLength(1));
+    expect(within(paletteRowsOfKind("message")[0] as HTMLElement).getByText("party").tagName).toBe("MARK");
+  });
+
+  test("opens the first session found by message text on Enter", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const hits: SearchHit[] = [
+      { transcriptKey: "k1", position: { entry: 0, item: 1 }, snippet: [{ text: "ran search party", match: true }] },
+    ];
+    scriptSearch({
+      live: [],
+      past: [],
+      inSessions: [
+        { id: "local:m1", ref: "local:m1", title: "Old notes", project: "proj", state: "ended", age: "1d", hits },
+      ],
+    });
+
+    render(
+      <NeedsYouProvider>
+        <CommandPalette />
+      </NeedsYouProvider>,
+    );
+    act(() => openPalette());
+    await user.type(screen.getByRole("combobox"), "search party");
+    await waitFor(() => expect(paletteRowsOfKind("message")).toHaveLength(1));
+    expect(paletteRowsOfKind("message")[0]?.getAttribute("aria-selected")).toBe("true");
+
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(window.location.pathname).toBe(`/s/${encodeURIComponent("local:m1")}`));
   });
 
   // --- grouped subagent hits ---
@@ -2889,25 +3092,28 @@ test("openSearchPalette recognizes qualified /plugin:name catalog commands for c
   expect(fake.calls.some((call) => call.method === "turn/start")).toBe(false);
 });
 
+// A job notification whose matching phrase sits only in the clipped raw
+// disclosure its row hides: Find can land on it, the palette's own scan cannot.
+const clippedJobNotification: ItemModel = {
+  id: "i-job",
+  turnId: "t1",
+  type: "steering",
+  text: [
+    '<job-notification job_id="j1" event="completed" job_type="shell" status="completed" reason="exit_zero" output_bytes="900" exit_code="0">',
+    "Job j1 completed.",
+    "excerpt:",
+    "clipped-secret-phrase-only-in-raw-disclosure",
+    "tail-output-padding ".repeat(40),
+    "</job-notification>",
+  ].join("\n"),
+};
+
 test("openSearchPalette offers Find in session for a clipped job-notification excerpt in a fully loaded session while keeping truly unmatched queries open", async () => {
   const user = userEvent.setup();
   scriptSearch({ live: [], past: [] });
-  const clippedNotification: ItemModel = {
-    id: "i-job",
-    turnId: "t1",
-    type: "steering",
-    text: [
-      '<job-notification job_id="j1" event="completed" job_type="shell" status="completed" reason="exit_zero" output_bytes="900" exit_code="0">',
-      "Job j1 completed.",
-      "excerpt:",
-      "clipped-secret-phrase-only-in-raw-disclosure",
-      "tail-output-padding ".repeat(40),
-      "</job-notification>",
-    ].join("\n"),
-  };
   focusSession("ref_a", {
     // Fully loaded session: no olderCursor.
-    turns: [turn([clippedNotification])],
+    turns: [turn([clippedJobNotification])],
   });
   const request = renderHook(() => useFindRequest("ref_a", "p1"));
 
@@ -2934,6 +3140,27 @@ test("openSearchPalette offers Find in session for a clipped job-notification ex
   expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
   await user.keyboard("{Enter}");
   expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+test("a quoted search offers Find in session for a match only the raw text holds, and hands Find the words", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", { turns: [turn([clippedJobNotification])] });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), '"clipped-secret-phrase"');
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "clipped-secret-phrase", target: "p1" });
 });
 
 test("preserves an explicitly selected In session row across streaming assistant updates while the query is unchanged", async () => {

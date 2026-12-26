@@ -7,8 +7,7 @@ import { PromptCard } from "./index";
 import promptCardStyles from "./promptcard.module.css";
 
 const motionMock = vi.hoisted(() => ({
-  animate: vi.fn((_element: Element, _target: Record<string, string>, _transition: unknown) => ({
-    finished: Promise.resolve(),
+  animate: vi.fn((_from: number, _to: number, _transition: unknown) => ({
     stop: vi.fn(),
   })),
   reduced: false,
@@ -190,7 +189,7 @@ test("folding animates from the card's previous height", () => {
   expect(motionMock.animate).not.toHaveBeenCalled();
   rerender(<LiveCard folded />);
   expect(motionMock.animate).toHaveBeenCalledTimes(1);
-  expect(motionMock.animate.mock.calls[0]?.[1]).toEqual({ height: "38px" });
+  expect(motionMock.animate.mock.calls[0]?.slice(0, 2)).toEqual([90, 38]);
 });
 
 // The page lays out around the card's root. A scroll port above the composer
@@ -253,7 +252,7 @@ test("folding keeps the outgoing height around the card until the animation star
 
 test("the animating card carries the marker that anchors its controls", () => {
   const { rerender } = render(<LiveCard />);
-  motionMock.animate.mockImplementationOnce(() => ({ finished: new Promise<void>(() => {}), stop: vi.fn() }));
+  motionMock.animate.mockImplementationOnce(() => ({ stop: vi.fn() }));
   rerender(<LiveCard folded />);
   expect(screen.getByTestId("card").getAttribute("data-animating")).toBe("true");
 });
