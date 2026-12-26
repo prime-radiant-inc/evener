@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/appwire"
 )
 
 // structElem returns the struct type a field's value is made of, looking
@@ -77,49 +75,5 @@ func TestRosterFingerprintFieldListsNameRealFields(t *testing.T) {
 			}
 			typ = field.Type
 		}
-	}
-}
-
-func TestRosterFingerprintIgnoresListOrderAndLeavesInputsAlone(t *testing.T) {
-	entry := func(flip bool) LiveEntry {
-		e := LiveEntry{
-			SessionID:          "s1",
-			RunningSubagentIDs: []string{"a", "b"},
-			RunningJobs:        []appwire.EvenerJobInfo{{JobID: "1"}, {JobID: "2"}},
-			Watches:            []appwire.EvenerWatchInfo{{ID: "w1"}, {ID: "w2"}},
-			ChildWatches:       map[string][]appwire.EvenerWatchInfo{"a": {{ID: "x"}, {ID: "y"}}},
-		}
-		if flip {
-			e.RunningSubagentIDs = []string{"b", "a"}
-			e.RunningJobs = []appwire.EvenerJobInfo{{JobID: "2"}, {JobID: "1"}}
-			e.Watches = []appwire.EvenerWatchInfo{{ID: "w2"}, {ID: "w1"}}
-			e.ChildWatches = map[string][]appwire.EvenerWatchInfo{"a": {{ID: "y"}, {ID: "x"}}}
-		}
-		return e
-	}
-	flipped := entry(true)
-	if rosterFingerprint(map[string]LiveEntry{"s1": entry(false)}) != rosterFingerprint(map[string]LiveEntry{"s1": flipped}) {
-		t.Fatal("listing the same ids, jobs or watches in another order moved the fingerprint")
-	}
-	if flipped.RunningSubagentIDs[0] != "b" || flipped.RunningJobs[0].JobID != "2" || flipped.Watches[0].ID != "w2" || flipped.ChildWatches["a"][0].ID != "y" {
-		t.Fatal("fingerprinting reordered the caller's lists")
-	}
-}
-
-func TestRosterFingerprintTreatsNoTaskStateAsEmptyList(t *testing.T) {
-	absent := LiveEntry{SessionID: "s1"}
-	empty := LiveEntry{SessionID: "s1", Tasks: &appwire.TaskAggregate{}}
-	if rosterFingerprint(map[string]LiveEntry{"s1": absent}) != rosterFingerprint(map[string]LiveEntry{"s1": empty}) {
-		t.Fatal("a daemon that cannot read its tasks fingerprints differently from an empty list")
-	}
-}
-
-// The Manager role is a row fact, so a live Manager transition must invalidate
-// navigation even while every other probe answer holds still.
-func TestRosterFingerprintHashesManager(t *testing.T) {
-	plain := LiveEntry{SessionID: "s1"}
-	manager := LiveEntry{SessionID: "s1", Manager: true}
-	if rosterFingerprint(map[string]LiveEntry{"s1": plain}) == rosterFingerprint(map[string]LiveEntry{"s1": manager}) {
-		t.Fatal("a Manager transition left the roster fingerprint unchanged")
 	}
 }

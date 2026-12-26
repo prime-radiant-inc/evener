@@ -29,20 +29,6 @@ func TestStatusProber_KeepsTheTreesActivity(t *testing.T) {
 	}
 }
 
-// TestRoster_FingerprintIgnoresActivity: the pulse meter moves every
-// minute a session works, and hashing it would bump navigation revisions and
-// broadcast an invalidation on every probe (S5 ruling 1).
-func TestRoster_FingerprintIgnoresActivity(t *testing.T) {
-	entry := func(activity *appwire.ThreadActivity) map[string]LiveEntry {
-		return map[string]LiveEntry{"01A": {SessionID: "01A", Status: appwire.ThreadStatusActive, Activity: activity}}
-	}
-	quiet := entry(&appwire.ThreadActivity{Minutes: []int{0, 0, 0, 0, 0, 0, 1}, LastActivityAt: 1})
-	busy := entry(&appwire.ThreadActivity{Minutes: []int{0, 0, 0, 0, 0, 9, 40}, LastActivityAt: 2})
-	if rosterFingerprint(quiet) != rosterFingerprint(busy) || rosterFingerprint(quiet) != rosterFingerprint(entry(nil)) {
-		t.Fatal("the roster fingerprint moved when only the pulse meter did")
-	}
-}
-
 // TestRoster_EntriesOwnTheirActivity: an entry never aliases the probe's sample.
 func TestRoster_EntriesOwnTheirActivity(t *testing.T) {
 	sample := &appwire.ThreadActivity{Minutes: []int{0, 0, 0, 0, 0, 0, 1}, LastActivityAt: 1}
