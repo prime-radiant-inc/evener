@@ -332,10 +332,11 @@ sleep 30
 `), 0o755)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	holder := lintScript(repo, "scripts/lib/golangci-lint-serial.sh", "./...")
-	holder = exec.CommandContext(ctx, holder.Path, holder.Args[1:]...)
+	base := lintScript(repo, "scripts/lib/golangci-lint-serial.sh", "./...")
+	holder := exec.CommandContext(ctx, base.Path, base.Args[1:]...)
 	holder.Dir = repo
-	holder.Env = append(lintScript(repo, "scripts/lib/golangci-lint-serial.sh").Env, "HOLDER_READY="+ready)
+	holder.Env = base.Env
+	holder.Env = append(holder.Env, "HOLDER_READY="+ready)
 	if err := holder.Start(); err != nil {
 		t.Fatalf("start holder: %v", err)
 	}

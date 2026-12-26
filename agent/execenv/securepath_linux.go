@@ -66,25 +66,28 @@ func policyNeedsCaseRecheck(policy *sandbox.ResolvedPolicy) bool {
 	})
 }
 
-// dirIsCaseInsensitive performs a strictly read-only probe for case-folding
-// on dir: it checks FS_CASEFOLD_FL via FS_IOC_GETFLAGS and tests whether
-// flipping an ASCII letter in dir's basename or a bounded sample of its
-// children resolves to the same inode via os.SameFile.
+// dirIsCaseInsensitive performs a strictly read-only, non-blocking probe for
+// case-folding on dir: it opens dir once with O_DIRECTORY|O_NONBLOCK (so a
+// FIFO or non-directory returns false immediately), checks FS_CASEFOLD_FL via
+// FS_IOC_GETFLAGS on that fd, and tests whether flipping an ASCII letter in
+// dir's basename or a bounded sample of its children resolves to the same
+// inode via os.SameFile.
 func dirIsCaseInsensitive(dir string) bool {
 	if dir == "" {
 		return false
 	}
-	if hasCasefoldFlag(dir) {
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), dir)
+	defer func() { _ = f.Close() }()
+	if flags, ierr := unix.IoctlGetInt(int(f.Fd()), unix.FS_IOC_GETFLAGS); ierr == nil && flags&fsCasefoldFlag != 0 {
 		return true
 	}
 	if sameFileWithFlippedCase(dir) {
 		return true
 	}
-	f, err := os.Open(dir)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = f.Close() }()
 	names, err := f.Readdirnames(32)
 	if len(names) == 0 && err != nil {
 		return false
@@ -95,19 +98,6 @@ func dirIsCaseInsensitive(dir string) bool {
 		}
 	}
 	return false
-}
-
-func hasCasefoldFlag(dir string) bool {
-	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = unix.Close(fd) }()
-	flags, err := unix.IoctlGetInt(fd, unix.FS_IOC_GETFLAGS)
-	if err != nil {
-		return false
-	}
-	return flags&fsCasefoldFlag != 0
 }
 
 // flipFirstASCIILetter returns p with the first ASCII letter in its basename

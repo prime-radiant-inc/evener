@@ -293,10 +293,6 @@ func TestPolicyNeedsCaseRecheck(t *testing.T) {
 		MaskedPaths: []string{filepath.Join(maskedDir, ".ssh")},
 	}
 
-	if policyNeedsCaseRecheck(pol) {
-		t.Fatal("case-sensitive temp directory must not trigger canonical recheck")
-	}
-
 	if got := flipFirstASCIILetter(filepath.Join(base, "alpha")); filepath.Base(got) != "Alpha" {
 		t.Fatalf("flipFirstASCIILetter(alpha) = %q, want Alpha", got)
 	}
@@ -306,6 +302,12 @@ func TestPolicyNeedsCaseRecheck(t *testing.T) {
 
 	origProbe := caseRecheckProbe
 	t.Cleanup(func() { caseRecheckProbe = origProbe })
+
+	caseRecheckProbe = func(string) bool { return false }
+	if policyNeedsCaseRecheck(pol) {
+		t.Fatal("expected policyNeedsCaseRecheck to return false when probe reports case-sensitive")
+	}
+
 	caseRecheckProbe = func(dir string) bool {
 		return dir == maskedDir
 	}
@@ -319,6 +321,35 @@ func TestPolicyNeedsCaseRecheck(t *testing.T) {
 	}
 }
 
+func TestDirIsCaseInsensitive(t *testing.T) {
+	base := realTempDir(t)
+	fifo := filepath.Join(base, "pipe")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("Mkfifo: %v", err)
+	}
+	if dirIsCaseInsensitive(fifo) {
+		t.Fatal("dirIsCaseInsensitive must return false for a FIFO without blocking")
+	}
+
+	probeDir := filepath.Join(base, "probe")
+	if err := os.MkdirAll(probeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(probeDir, "sample.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := sameFileWithFlippedCase(probeDir) || sameFileWithFlippedCase(filepath.Join(probeDir, "sample.txt"))
+	if fd, err := unix.Open(probeDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0); err == nil {
+		if flags, ierr := unix.IoctlGetInt(fd, unix.FS_IOC_GETFLAGS); ierr == nil && flags&fsCasefoldFlag != 0 {
+			want = true
+		}
+		_ = unix.Close(fd)
+	}
+	if got := dirIsCaseInsensitive(probeDir); got != want {
+		t.Fatalf("dirIsCaseInsensitive(%q) = %v, want %v", probeDir, got, want)
+	}
+}
+
 func TestSandboxCanonicalRecheckDeniesCaseFoldedEchoedFdPaths(t *testing.T) {
 	base := realTempDir(t)
 	wt := filepath.Join(base, "work")
@@ -328,7 +359,9 @@ func TestSandboxCanonicalRecheckDeniesCaseFoldedEchoedFdPaths(t *testing.T) {
 	carveOut := filepath.Join(wt, "config", "skills")
 	skillFile := filepath.Join(carveOut, "guide.md")
 	carveGit := filepath.Join(carveOut, ".git", "config")
-	for _, p := range []string{envFile, keyFile, skillFile, carveGit} {
+	siblingSkills := filepath.Join(wt, "config", "SKILLS")
+	siblingSecret := filepath.Join(siblingSkills, "secret.txt")
+	for _, p := range []string{envFile, keyFile, skillFile, carveGit, siblingSecret} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -359,11 +392,14 @@ func TestSandboxCanonicalRecheckDeniesCaseFoldedEchoedFdPaths(t *testing.T) {
 	// casing that differs from the masked policy entry.
 	origCanon := canonicalPathForFd
 	t.Cleanup(func() { canonicalPathForFd = origCanon })
+	origSameInode := sameInode
+	t.Cleanup(func() { sameInode = origSameInode })
 
 	for _, tc := range []struct {
 		name      string
 		target    string
 		echoed    string
+		aliasSame bool
 		wantDeny  bool
 		checkLeaf bool
 	}{
@@ -382,29 +418,47 @@ func TestSandboxCanonicalRecheckDeniesCaseFoldedEchoedFdPaths(t *testing.T) {
 			checkLeaf: true,
 		},
 		{
-			name:      "uppercase carve-out remains readable",
+			name:      "uppercase carve-out alias of same inode remains readable",
 			target:    skillFile,
 			echoed:    filepath.Join(wt, "CONFIG", "SKILLS", "guide.md"),
+			aliasSame: true,
 			wantDeny:  false,
 			checkLeaf: true,
 		},
 		{
-			name:      "exact mask prefix with uppercase carve-out remains readable",
+			name:      "exact mask prefix with uppercase carve-out alias remains readable",
 			target:    skillFile,
 			echoed:    filepath.Join(wt, "config", "SKILLS", "guide.md"),
+			aliasSame: true,
 			wantDeny:  false,
+			checkLeaf: true,
+		},
+		{
+			name:      "distinct sibling dir with flipped case stays masked",
+			target:    siblingSecret,
+			echoed:    siblingSecret,
+			aliasSame: false,
+			wantDeny:  true,
 			checkLeaf: true,
 		},
 		{
 			name:      "uppercase git inside carve-out stays masked",
 			target:    carveGit,
 			echoed:    filepath.Join(wt, "CONFIG", "SKILLS", ".GIT", "config"),
+			aliasSame: true,
 			wantDeny:  true,
 			checkLeaf: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			canonicalPathForFd = func(int) (string, error) { return tc.echoed, nil }
+			if tc.aliasSame {
+				sameInode = func(a, b string) bool {
+					return equalOrUnderFold(a, carveOut) && b == carveOut
+				}
+			} else {
+				sameInode = origSameInode
+			}
 
 			fd, err := unix.Open(tc.target, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 			if err != nil {

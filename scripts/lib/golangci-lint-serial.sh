@@ -33,7 +33,7 @@ else
 	echo "golangci-lint: starting; if another run takes $bounded_dir/golangci-lint.lock first, this waits for it" >&9
 fi
 serial_lock="$lock_dir/golangci-lint-serial.lock"
-if command -v flock >/dev/null 2>&1; then
+if [ "$(uname -s)" = "Linux" ] && command -v flock >/dev/null 2>&1; then
 	exec 8>>"$serial_lock"
 	if ! flock -w "$timeout_sec" 8; then
 		echo "golangci-lint: timed out after ${timeout_sec}s waiting for $serial_lock" >&9

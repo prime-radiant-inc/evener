@@ -468,16 +468,62 @@ func (s *sandboxFS) underMaskedFold(abs string, write bool) bool {
 	}
 	for _, root := range s.policy.UnmaskedRoots {
 		cr := sandbox.StripDataVolumeAlias(filepath.Clean(root))
-		if !equalOrUnderFold(clean, cr) {
+		prefix, ok := foldPrefix(clean, cr)
+		if !ok {
 			continue
 		}
 		if exactMasked && identifier.PathUnder(clean, cr) {
 			// Exact match already evaluated inside Masks (e.g. .git or live overlap).
 			return true
 		}
-		return hasGitSegmentBelowFold(clean, cr)
+		if !identifier.PathUnder(clean, cr) && !sameInode(prefix, cr) {
+			// On a case-sensitive volume a sibling directory differing only in
+			// letter case is distinct from the unmasked carve-out.
+			continue
+		}
+		return s.policy.Masks(cr) || hasGitSegmentBelowFold(clean, cr)
 	}
 	return true
+}
+
+// sameInode compares two path spellings without following symlinks to confirm
+// they name the same filesystem entry. Tests swap it to simulate case-folding
+// aliases on a case-sensitive host.
+var sameInode = sameInodeOnDisk
+
+func sameInodeOnDisk(a, b string) bool {
+	fa, aerr := os.Lstat(a)
+	fb, berr := os.Lstat(b)
+	return aerr == nil && berr == nil && os.SameFile(fa, fb)
+}
+
+// foldPrefix returns the prefix of p matching root's path depth when
+// equalOrUnderFold(p, root) is true.
+func foldPrefix(p, root string) (string, bool) {
+	const sep = string(filepath.Separator)
+	p, root = filepath.Clean(p), filepath.Clean(root)
+	if !equalOrUnderFold(p, root) {
+		return "", false
+	}
+	if root == sep {
+		return sep, true
+	}
+	depth := strings.Count(root, sep)
+	if !strings.HasPrefix(p, sep) {
+		depth++
+	}
+	pos := 0
+	for i := range depth + 1 {
+		idx := strings.Index(p[pos:], sep)
+		if idx < 0 {
+			return p, true
+		}
+		if i == depth {
+			return p[:pos+idx], true
+		}
+		pos += idx + 1
+	}
+	return p, true
 }
 
 // hasGitSegmentBelowFold reports whether p contains a .git component (in any
