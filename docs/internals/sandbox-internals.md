@@ -751,7 +751,7 @@ worktree:
   worktree root, reaches the git dir with no symlink on the way;
 - the common dir holds `HEAD`, `objects` and `refs`;
 - the git dir names this worktree: a linked worktree's `<gitdir>/gitdir` is this
-  worktree's `.git`, and the `core.worktree` (from `config.worktree`, else
+  worktree's `.git`, also when that is a link to the pointer file, and the `core.worktree` (from `config.worktree`, else
   `config`) of a submodule or of a linked `.git`'s git dir is this worktree.
 
 A git dir under both a `worktrees/` and a `.git/modules/` segment (a submodule

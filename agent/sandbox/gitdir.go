@@ -386,7 +386,10 @@ func acceptOutsideGitDir(l GitLayout, pointer string) bool {
 	switch l.Kind {
 	case LinkedWorktree:
 		back, err := identifier.ReadRegularNoFollow(filepath.Join(l.GitDir, "gitdir"), gitConfigMaxBytes)
-		return err == nil && samePlace(resolveAgainst(l.GitDir, strings.TrimSpace(string(back))), filepath.Join(l.WorktreeRoot, ".git"))
+		// The entry names a .git by its own place, which can hold a link to the
+		// pointer file.
+		folder, name := filepath.Split(strings.TrimSpace(string(back)))
+		return err == nil && samePlace(filepath.Join(resolveAgainst(l.GitDir, folder), name), filepath.Join(l.WorktreeRoot, ".git"))
 	case Submodule, MainCheckout:
 		for _, name := range []string{"config.worktree", "config"} {
 			data, err := identifier.ReadRegularNoFollow(filepath.Join(l.GitDir, name), gitConfigMaxBytes)

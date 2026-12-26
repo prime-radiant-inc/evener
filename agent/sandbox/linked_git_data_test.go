@@ -126,3 +126,34 @@ func TestSeatbeltDeniesLinksInAWorktreeEntry(t *testing.T) {
 		t.Errorf("%s has a rule of its own beside the registry's", own)
 	}
 }
+
+// linkedPointerWorktree makes a linked worktree whose .git is a link to its
+// pointer file.
+func linkedPointerWorktree(t *testing.T) string {
+	t.Helper()
+	cwd := materializeWorkspace(t, LinkedWorktree)
+	entry := filepath.Join(cwd, ".git")
+	return moveBehindLink(t, cwd, entry, clean(t.TempDir())).cwd
+}
+
+// Two worktrees whose .git lead to one pointer file: only the one its entry names
+// is granted the git dir.
+func TestAPointerFileOfAnotherWorktreeGrantsNothing(t *testing.T) {
+	requireGit(t)
+	owner := linkedPointerWorktree(t)
+	pointer := physicalLanding(filepath.Join(owner, ".git"))
+	other := clean(t.TempDir())
+	symlink(t, pointer, filepath.Join(other, ".git"))
+	if !classify(t, other).OutsideRefused {
+		t.Errorf("%s is granted the git dir of %s", other, owner)
+	}
+	// The worktree the pointer file is in is not the one the entry names either.
+	holder := clean(t.TempDir())
+	if err := os.Rename(pointer, filepath.Join(holder, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	relink(t, filepath.Join(holder, ".git"), filepath.Join(owner, "between"))
+	if !classify(t, holder).OutsideRefused {
+		t.Errorf("%s is granted the git dir of %s", holder, owner)
+	}
+}

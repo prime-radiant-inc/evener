@@ -108,8 +108,8 @@ func writeInclude(t *testing.T, file, path string) {
 	appendFile(t, file, "[include]\n\tpath = "+path+"\n")
 }
 
-// A .git that is a link to a pointer file is read as git reads it, without
-// grants outside the worktree, and the pointer file is protected in its place.
+// A .git that is a link to a pointer file is read as git reads it, and the pointer
+// file is protected in its place.
 func TestALinkedGitPointerFileIsFollowed(t *testing.T) {
 	requireGit(t)
 	cwd := materializeWorkspace(t, LinkedWorktree)
@@ -119,8 +119,8 @@ func TestALinkedGitPointerFileIsFollowed(t *testing.T) {
 	}
 	symlink(t, "pointer", filepath.Join(cwd, ".git"))
 	l := classify(t, cwd)
-	if l.Kind != LinkedWorktree || !l.OutsideRefused {
-		t.Errorf("classified as %v with outside grants refused %v, want %v and true", l.Kind, l.OutsideRefused, LinkedWorktree)
+	if l.Kind != LinkedWorktree || l.OutsideRefused {
+		t.Errorf("classified as %v with outside grants refused %v, want %v and false", l.Kind, l.OutsideRefused, LinkedWorktree)
 	}
 	for _, p := range []string{filepath.Join(cwd, ".git"), pointer} {
 		if !slices.Contains(l.ProtectedPaths, p) {

@@ -1606,3 +1606,14 @@ func TestSeatbeltLiveLinksInAWorktreeEntryKeepTheirPlace(t *testing.T) {
 		t.Errorf("writing beside the link: %v: %s", err, out)
 	}
 }
+
+// A command commits in a linked worktree whose .git is a link to its pointer file.
+func TestSeatbeltLiveCommitWithALinkedPointerFile(t *testing.T) {
+	requireLiveSeatbelt(t)
+	cwd := linkedPointerWorktree(t)
+	w := grantWrapper(t, RealProber{}.Probe(), SandboxPolicy{Mode: ModeWorkspaceWrite}, cwd)
+	const commit = "echo new > added && git add added && git -c user.name=x -c user.email=x@example.com commit -qm linked && git log -1 --format=%s"
+	if out, err := confineAndRun(t, w, cwd, commit); err != nil || !strings.Contains(out, "linked") {
+		t.Errorf("committing: %v: %s", err, out)
+	}
+}
