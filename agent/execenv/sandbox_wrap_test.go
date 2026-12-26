@@ -111,6 +111,21 @@ func TestWrapForSandboxKeepsAbsolutePathEntriesForDirectPrograms(t *testing.T) {
 		}
 	}
 
+	// The sandbox adds the developer toolchain to PATH, where it may be the only
+	// absolute entry.
+	policy := *env.Sandbox
+	policy.ToolchainBinDir = t.TempDir()
+	withToolchain, err := sandbox.NewWrapper(policy, "/usr/bin/bwrap", sandbox.SessionDirs{Scratch: t.TempDir(), Tmp: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolchain := systemCommandRuntimeFactory{}.Argv("sh", "argument").(*systemCommandRuntime)
+	toolchain.Configure(commandRuntimeConfig{Dir: cwd, Env: []string{"PATH=bin"}, Wrapper: withToolchain})
+	t.Cleanup(func() { _ = sandbox.Admit(context.Background(), toolchain.cmd) })
+	if got := sandboxtest.ConfinedChildEnv(t, toolchain.cmd)["PATH"]; got != policy.ToolchainBinDir || toolchain.cmd.Err != nil || toolchain.confineErr != nil {
+		t.Errorf("PATH = %q, start error %v, %v, want the toolchain directory %q and none", got, toolchain.cmd.Err, toolchain.confineErr, policy.ToolchainBinDir)
+	}
+
 	// This process's own PATH finds sh; the child's doesn't.
 	for _, path := range []string{"", ".", ":bin"} {
 		rt := systemCommandRuntimeFactory{}.Argv("sh", "argument").(*systemCommandRuntime)

@@ -201,9 +201,6 @@ func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
 		c.cmd.Path = config.ExecutablePath
 		c.cmd.Err = nil
 	}
-	if c.argv && config.Wrapper != nil && !strings.Contains(c.cmd.Args[0], "/") {
-		c.keepAbsolutePathEntries()
-	}
 	c.confineErr = wrapCommandForSandbox(c.cmd, config.Wrapper, config.Dir)
 	c.admitCtx = config.Context
 	if c.admitCtx == nil {
@@ -219,32 +216,6 @@ func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
 	} else {
 		c.combinedOutput = config.CombinedOutput
 	}
-}
-
-// keepAbsolutePathEntries drops the empty and relative entries from the PATH of a
-// directly run bare name. A sandbox launcher searches that PATH for it itself,
-// with the sandbox's own view of the files, so the name can't be resolved for it
-// here. With no entry left the program can't be found, and it doesn't start: the
-// launcher would read an empty PATH as the working directory.
-func (c *systemCommandRuntime) keepAbsolutePathEntries() {
-	if pathEntriesAreAbsolute(c.cmd.Env) {
-		return
-	}
-	pathPrefix := envvars.Path.Name + "="
-	env := slices.Clone(c.cmd.Env)
-	for i, kv := range slices.Backward(env) {
-		value, ok := strings.CutPrefix(kv, pathPrefix)
-		if !ok {
-			continue
-		}
-		dirs := slices.DeleteFunc(filepath.SplitList(value), func(dir string) bool { return !filepath.IsAbs(dir) })
-		env[i] = pathPrefix + strings.Join(dirs, string(os.PathListSeparator))
-		if len(dirs) == 0 && c.cmd.Err == nil {
-			c.cmd.Err = &exec.Error{Name: c.cmd.Args[0], Err: exec.ErrNotFound}
-		}
-		break
-	}
-	c.cmd.Env = env
 }
 
 // Start starts the command and, when it is sandboxed, admits it (Admit). A
@@ -689,5 +660,32 @@ func wrapCommandForSandbox(cmd *exec.Cmd, wrapper *sandbox.Wrapper, dir string) 
 		return nil
 	}
 	cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, wrapper.Policy(), wrapper.SessionDirs(), dir)
+	if !strings.Contains(cmd.Args[0], "/") {
+		keepAbsolutePathEntries(cmd)
+	}
 	return wrapper.Confine(cmd, dir)
+}
+
+// keepAbsolutePathEntries drops the empty and relative entries from the PATH of
+// a program named without a path. The sandbox launcher searches that PATH for it
+// itself, with the sandbox's own view of the files, so the name can't be
+// resolved for it here. With no entry left the program can't be found, and it
+// doesn't start: the launcher would read an empty PATH as the working directory.
+func keepAbsolutePathEntries(cmd *exec.Cmd) {
+	if pathEntriesAreAbsolute(cmd.Env) {
+		return
+	}
+	pathPrefix := envvars.Path.Name + "="
+	for i, kv := range slices.Backward(cmd.Env) {
+		value, ok := strings.CutPrefix(kv, pathPrefix)
+		if !ok {
+			continue
+		}
+		dirs := slices.DeleteFunc(filepath.SplitList(value), func(dir string) bool { return !filepath.IsAbs(dir) })
+		cmd.Env[i] = pathPrefix + strings.Join(dirs, string(os.PathListSeparator))
+		if len(dirs) == 0 && cmd.Err == nil {
+			cmd.Err = &exec.Error{Name: cmd.Args[0], Err: exec.ErrNotFound}
+		}
+		return
+	}
 }
