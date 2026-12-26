@@ -94,7 +94,7 @@ Every deletion PR names the surviving test and shows a seeded bug failing it. Th
 - **Cause.** The gate selects by name (`^(Test|Example)`), by `-short`, by build tag and by OS. A test that misses one is skipped quietly.
 - **Fix.**
   1. Turn the selector lists into ordinary `Test` functions: hubcore 265, launchconfig 108, appsource 46, fspaths 40, hubedge 31, hostlock 5. Keep appsource's registry row until a real decoder target replaces it.
-  2. Run the real bubblewrap tests without `-short` in `tests / root`, and fail if they skip.
+  2. Extend the existing real-bubblewrap step in `tests / root-repo` to run `agent/sandbox`, `agent/execenv` and `agent/internal/hooks` without `-short`, retaining `pass`-event checks so a skipped test fails.
   3. Shrink `FuzzTestSkip` (`internal/devtool/gatesurface/gatesurface.go:22`), which hides nine untagged tests.
   4. Run iPhone UI tests nightly, green classes first.
   5. Add a macOS Go job limited to sandbox, execenv, codemode and command paths (decision 3).
@@ -359,7 +359,7 @@ Area reports hold a few smaller questions.
 | `@file` defect | Confirmed, and reproduced by the macOS run |
 | Selector fuzz targets | Confirmed for hubcore, including the race-only test |
 | Discarded and replayed fuzz work | Confirmed in three `agent` files |
-| Bubblewrap tests skipped | Confirmed: skipped under `-short`, which is dropped only for the root module. CI names one test. |
+| Bubblewrap tests skipped | Confirmed: skipped under `-short`, which is dropped only for the root module. `tests / root-repo` currently names two `agent/sandbox` tests. |
 | macOS and iPhone jobs | Confirmed. Every `ci.yml` job is Ubuntu, one UI test runs on PRs, and `BoardTests` (26) runs nightly. |
 | Vitest workers | Confirmed the formula and the missing override. The 14 reports are the slice's. |
 | Lint sequence | Confirmed in `make/linting.mk` |

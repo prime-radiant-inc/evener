@@ -248,13 +248,13 @@ Lane 2. Net +6 over 1 PR. Risk: low. Gate: none. Depends on: nothing.
 
 Lane 2. Net +15 over 1 PR. Risk: low. Gate: none. Depends on: nothing.
 
-- **Steps:** Recipe R. Run `agent/sandbox`, `agent/execenv` and `agent/internal/hooks` without `-short` in `tests / root`, which already installs bwrap. Check the pid count in `escape_test.go`, which is only printed today.
-- **Proof:** Drop the credential mask: `TestBwrapConfinesAndMasks` fails. Drop `--unshare-net`: `TestEscapeNetOff` fails. Remove bwrap from the runner: the step fails instead of skipping.
+- **Steps:** Recipe R. Extend the existing `"Sandbox regressions that need a real bwrap"` step in `tests / root-repo` (`ci.yml`, `matrix.scope == 'root-repo'`, which already provisions enforcing bwrap) to run `agent/sandbox`, `agent/execenv` and `agent/internal/hooks` without `-short`, retaining its JSON `pass`-event assertions across the required cases (`TestBwrapProbeLeavesNoAdoptedChild`, `TestBwrapWorkspaceGitDirStays`, `TestBwrapConfinesAndMasks`, `TestEscapeNetOff`, etc.) so a skipped or missing test fails the job. Check the pid count in `escape_test.go`, which is only printed today.
+- **Proof:** Drop the credential mask: `TestBwrapConfinesAndMasks` fails. Drop `--unshare-net`: `TestEscapeNetOff` fails. Remove bwrap from the runner: the step's `pass`-event check fails instead of skipping.
 - **Docs:** `testing.md`.
 
 | PR | Findings | Net | Files |
 |---|---|--:|---|
-| CI-02 | `x-never-run` 1 | +15 | `agent/sandbox/`: bwrap_integration_test, escape_test, reroot_integration_test, contract_backend_test, backend_test; `agent/execenv/`: sandbox_wrap_test; `agent/internal/hooks/`: sandbox_test; `scripts/gate/`: run-module-tests.sh |
+| CI-02 | `x-never-run` 1 | +15 | `.github/workflows/`: ci.yml; `agent/sandbox/`: bwrap_integration_test, escape_test, reroot_integration_test, contract_backend_test, backend_test; `agent/execenv/`: sandbox_wrap_test; `agent/internal/hooks/`: sandbox_test; `scripts/gate/`: run-module-tests.sh |
 
 #### CI-04. Stop one benchmark walk from running agent lanes on web-only PRs
 
@@ -349,7 +349,7 @@ Lane 2. Net +93 over 3 PRs. Risk: low. Gate: none. Depends on: nothing.
 Lane 2. Net +15 over 1 PR. Risk: low. Gate: Decision: Root tooling in the race lane. Depends on: nothing.
 
 - **Steps:** Recipe R. Race runs only. Do it before MV-05, which splits that package. Largest pieces: The race lane re-runs the root tooling package, which has no production Go code; The race lane re-runs the root package's shell-script tests.
-- **Proof:** With the variable unset, the root package still runs in `tests / root`.
+- **Proof:** With the variable unset, the root package still runs in `tests / root-repo`.
 - **Docs:** files that name these tests: `docs/internals/simplification-audit.md`.
 - **Shares test files with other lanes:** GO-B9.
 
@@ -1393,8 +1393,8 @@ Lane 15. Net +34 over 1 PR. Risk: low. Gate: none. Depends on: nothing.
 
 Lane 15. Net -470 over 1 PR. Risk: medium. Gate: Decision: Small deletions. Depends on: CV-03.
 
-- **Steps:** Recipe D. Keep `pendingTextJoined` as a plain join. Web, `transcriptItems.ts:5` and `scripts/qualify-package.mjs:161` use it (`mobile-native/` was removed in #9682). Delete `appendChunk`, the proxy view and `chunkViewBackingForTests`, then `chunkview.test.ts` and `testing/reducerHooks.ts`. Feed plain arrays to `currentTranscript.test.ts:1978-2019` and keep its round-trip checks. Leave the `index.ts` export, the imports in `transcriptItems.ts` and `tokenFlood.bench.ts`, and the `tsconfig.build.json` entry in place, and fix the comments that name `appendChunk`. Largest pieces: The append machinery is tested but has no production caller.
-- **Proof:** `pendingTextJoined` drops the last chunk; `make test-api-package` fails at `appwire-client/typescript/scripts/qualify-package.mjs:161` (`pendingTextJoined(["a", "b"]) === "ab"`).
+- **Steps:** Recipe D. Keep `pendingTextJoined` as a plain join. Web, `transcriptItems.ts:5` and `scripts/qualify-package.mjs:161` use it (`mobile-native/` was removed in #9682). Delete `appendChunk`, the proxy view and `chunkViewBackingForTests`, then `chunkview.test.ts` and `testing/reducerHooks.ts`. In `web/panes/session/transcript/messages/reasoningFormat.test.ts`, remove the two live chunk-view proxy cases and their `@evener/appwire-client/testing/reducerHooks` (and unused `tokenFlood`) imports while keeping the plain-array `joinedReasoningParagraphs` cases. Feed plain arrays to `currentTranscript.test.ts:1978-2019` and keep its round-trip checks. Leave the `index.ts` export, the imports in `transcriptItems.ts` and `tokenFlood.bench.ts`, and the `tsconfig.build.json` entry in place, and fix the comments that name `appendChunk`. Largest pieces: The append machinery is tested but has no production caller.
+- **Proof:** `make test-web` (typecheck and Vitest) passes without `testing/reducerHooks.ts`; `pendingTextJoined` drops the last chunk and `make test-api-package` fails at `appwire-client/typescript/scripts/qualify-package.mjs:161` (`pendingTextJoined(["a", "b"]) === "ab"`).
 
 | PR | Findings | Net | Files |
 |---|---|--:|---|
