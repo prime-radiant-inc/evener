@@ -1645,15 +1645,25 @@ func SearchTokens(q string) []string {
 	})
 }
 
+// quotedSpans are q's spans between paired double quotes, in order: the text
+// between the first and second quote, the third and fourth, and so on.
+func quotedSpans(q string) []string {
+	var spans []string
+	for i, span := range strings.Split(q, `"`) {
+		if i%2 == 1 {
+			spans = append(spans, span)
+		}
+	}
+	return spans
+}
+
 // SearchPhrase is the words of q's first quoted span, as SearchTokens reads
 // them, or nil when q quotes no word. ftsQuery matches them as one phrase, so
 // a hit's snippet anchors on them rather than on an earlier word that merely
 // shares a prefix with one of them.
 func SearchPhrase(q string) []string {
-	// The odd spans sit between the first and second quote, the third and
-	// fourth, and so on, exactly as ftsQuery reads them.
-	for i, span := range strings.Split(q, `"`) {
-		if tokens := SearchTokens(span); i%2 == 1 && len(tokens) > 0 {
+	for _, span := range quotedSpans(q) {
+		if tokens := SearchTokens(span); len(tokens) > 0 {
 			return tokens
 		}
 	}

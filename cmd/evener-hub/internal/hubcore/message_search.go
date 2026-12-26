@@ -621,10 +621,7 @@ func (x *MessageSearch) forgetGeneration(sessionID string) int64 {
 // with no word of at least two letters or digits searches nothing, unless it
 // quotes a phrase of two or more words.
 func (x *MessageSearch) Match(ctx context.Context, query string, hitsPerSession int) (map[string]MessageMatch, error) {
-	// A phrase of one-letter words ("I/O") is as narrow as a longer word: its
-	// words must sit together, so it cannot flood the answer the way a lone
-	// one-letter prefix would.
-	if !hasMessageSearchWord(SearchTokens(query)) && len(SearchPhrase(query)) < 2 {
+	if !hasMessageSearchQuery(query) {
 		return map[string]MessageMatch{}, nil
 	}
 	rows, err := x.db.QueryContext(ctx, `SELECT m.id, m.session_id, m.transcript_key, m.entry, m.item, m.sub
@@ -649,6 +646,23 @@ WHERE messages_fts MATCH ?`, ftsQuery(query))
 		matches[sessionID] = match
 	}
 	return matches, rows.Err()
+}
+
+// hasMessageSearchQuery reports whether query is worth a search: it has a
+// word of the minimum length, or any quoted span holds two or more words. A
+// phrase of one-letter words ("I/O") is as narrow as a longer word, since its
+// words must sit together, so it cannot flood the answer the way a lone
+// one-letter prefix would.
+func hasMessageSearchQuery(query string) bool {
+	if hasMessageSearchWord(SearchTokens(query)) {
+		return true
+	}
+	for _, span := range quotedSpans(query) {
+		if len(SearchTokens(span)) >= 2 {
+			return true
+		}
+	}
+	return false
 }
 
 // hasMessageSearchWord reports whether any token holds at least

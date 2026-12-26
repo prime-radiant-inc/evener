@@ -328,6 +328,7 @@ func TestMessageSearchMatchesAQuotedPhrase(t *testing.T) {
 		schema.NewTurn(schema.TurnUserInput, llm.User("the search, party was late")),
 		schema.NewTurn(schema.TurnUserInput, llm.User("the I/O port")),
 		schema.NewTurn(schema.TurnUserInput, llm.User("i and o apart")),
+		schema.NewTurn(schema.TurnUserInput, llm.User("port c handles I/O")),
 	)
 	index := openTestMessageSearch(t)
 	if _, err := index.Refresh(ctx, []MessageSearchSession{{ID: "s1", TranscriptPath: path}}); err != nil {
@@ -343,7 +344,9 @@ func TestMessageSearchMatchesAQuotedPhrase(t *testing.T) {
 		{"search party", 4},       // unquoted: both words somewhere in one message
 		{`"search party" met`, 1}, // a phrase mixes with plain words
 		{`"""`, 0},                // quotes alone search nothing
-		{`"I/O"`, 1},              // one-letter words match as a phrase, together
+		{`"I/O"`, 2},              // one-letter words match as a phrase, together
+		{`"C" "I/O"`, 1},          // one-letter phrases admit a search in either order
+		{`"I/O" "C"`, 1},
 	}
 	for _, c := range cases {
 		matches, err := index.Match(ctx, c.query, 10)
