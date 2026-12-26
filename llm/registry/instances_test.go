@@ -1032,11 +1032,6 @@ func gwModelConfig(rest string) string {
 	return gwHead + rest + "[providers.gw.models.\"house-model\"]\n"
 }
 
-// gwProbeModelConfig appends the standard house-model row to a gwProbeHead config.
-func gwProbeModelConfig(rest string) string {
-	return gwProbeHead + rest + "[providers.gw.models.\"house-model\"]\n"
-}
-
 // stubCommand swaps the package-level valueexpr.RunCommand seam for one
 // test. A test that calls it must not call t.Parallel.
 func stubCommand(t *testing.T, run func(string, []string) (string, error)) {
