@@ -28,6 +28,7 @@ var fingerprintShownSubagentFields = []string{
 }
 
 var fingerprintShownRosterFields = []string{
+	"SessionID",
 	"probedName",
 	"Status", "ActiveTurnID", "ActiveTurnStartedAt", "ProbeState", "Crashed", "PendingAsk", "AwaitingAnswer", "PendingEscalation",
 	"PendingEscalations.EscalationID",
@@ -59,6 +60,8 @@ const (
 	changeLeaf changeKind = iota
 	changePointerNil
 	changeMapKey
+	changeSliceAppend
+	changeMapEntry
 )
 
 type fieldChange struct {
@@ -94,7 +97,7 @@ func stepName(steps []fieldStep) string {
 	return b.String()
 }
 
-func collectFieldChanges(typ reflect.Type, path string, steps []fieldStep, out *[]fieldChange, unexported *[]string) {
+func collectFieldChanges(typ reflect.Type, path string, steps []fieldStep, sliceLen, mapLen int, out *[]fieldChange, unexported *[]string) {
 	if typ == reflect.TypeFor[time.Time]() {
 		*out = append(*out, fieldChange{name: stepName(steps), path: path, steps: slices.Clone(steps), kind: changeLeaf})
 		return
@@ -105,19 +108,30 @@ func collectFieldChanges(typ reflect.Type, path string, steps []fieldStep, out *
 			name: stepName(steps) + " (pointer)", path: path, steps: slices.Clone(steps),
 			kind: changePointerNil,
 		})
-		collectFieldChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 'p'}), out, unexported)
+		collectFieldChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 'p'}), sliceLen, mapLen, out, unexported)
 	case reflect.Slice:
-		// fillNonZero gives every slice two elements; walk both so a hash
-		// that reads only one element is caught.
-		for index := range 2 {
-			collectFieldChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 's', index: index}), out, unexported)
+		// The fixture fills every slice to sliceLen elements; walk all of them
+		// so a hash that reads only one element is caught at both two- and
+		// one-element shapes.
+		*out = append(*out, fieldChange{
+			name: stepName(steps) + " (append)", path: path, steps: slices.Clone(steps),
+			kind: changeSliceAppend,
+		})
+		for index := range sliceLen {
+			collectFieldChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 's', index: index}), sliceLen, mapLen, out, unexported)
 		}
 	case reflect.Map:
+		if mapLen > 0 {
+			*out = append(*out, fieldChange{
+				name: stepName(steps) + " (map key)", path: path, steps: slices.Clone(steps),
+				kind: changeMapKey,
+			})
+			collectFieldChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 'm'}), sliceLen, mapLen, out, unexported)
+		}
 		*out = append(*out, fieldChange{
-			name: stepName(steps) + " (map key)", path: path, steps: slices.Clone(steps),
-			kind: changeMapKey,
+			name: stepName(steps) + " (add entry)", path: path, steps: slices.Clone(steps),
+			kind: changeMapEntry,
 		})
-		collectFieldChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 'm'}), out, unexported)
 	case reflect.Struct:
 		for f := range typ.Fields() {
 			fp := f.Name
@@ -128,7 +142,7 @@ func collectFieldChanges(typ reflect.Type, path string, steps []fieldStep, out *
 				*unexported = append(*unexported, fp)
 				continue
 			}
-			collectFieldChanges(f.Type, fp, append(slices.Clone(steps), fieldStep{op: 'f', field: f.Name}), out, unexported)
+			collectFieldChanges(f.Type, fp, append(slices.Clone(steps), fieldStep{op: 'f', field: f.Name}), sliceLen, mapLen, out, unexported)
 		}
 	default:
 		*out = append(*out, fieldChange{name: stepName(steps), path: path, steps: slices.Clone(steps), kind: changeLeaf})
@@ -146,6 +160,10 @@ func changeLeafAt(v reflect.Value, steps []fieldStep, kind changeKind) bool {
 			return changePointerValue(v)
 		case changeMapKey:
 			return changeMapKeyValue(v)
+		case changeSliceAppend:
+			return changeSliceAppendValue(v)
+		case changeMapEntry:
+			return changeMapEntryValue(v)
 		}
 		return false
 	}
@@ -223,6 +241,34 @@ func changeMapKeyValue(v reflect.Value) bool {
 	return true
 }
 
+func changeSliceAppendValue(v reflect.Value) bool {
+	if !v.CanSet() {
+		return false
+	}
+	elem := reflect.New(v.Type().Elem()).Elem()
+	fillNonZeroWithShape(elem, 2, 1)
+	v.Set(reflect.Append(v, elem))
+	return true
+}
+
+func changeMapEntryValue(v reflect.Value) bool {
+	if !v.CanSet() || v.Type().Key().Kind() != reflect.String {
+		return false
+	}
+	key := reflect.New(v.Type().Key()).Elem()
+	key.SetString("added")
+	for n := 0; v.MapIndex(key).IsValid(); n++ {
+		key.SetString("added-" + strconv.Itoa(n))
+	}
+	value := reflect.New(v.Type().Elem()).Elem()
+	fillNonZeroWithShape(value, 2, 1)
+	if v.IsNil() {
+		v.Set(reflect.MakeMap(v.Type()))
+	}
+	v.SetMapIndex(key, value)
+	return true
+}
+
 func fieldPathShown(path string, shown []string) bool {
 	for _, p := range shown {
 		if path == p || strings.HasPrefix(path, p+".") {
@@ -244,9 +290,9 @@ func containerPathShown(path string, shown []string) bool {
 	return false
 }
 
-func fullSessionMeta() schema.SessionMeta {
+func fullSessionMeta(sliceLen, mapLen int) schema.SessionMeta {
 	var meta schema.SessionMeta
-	fillNonZero(reflect.ValueOf(&meta).Elem())
+	fillNonZeroWithShape(reflect.ValueOf(&meta).Elem(), sliceLen, mapLen)
 	return meta
 }
 
@@ -254,27 +300,27 @@ func fingerprintRootOfMeta(meta schema.SessionMeta) uint64 {
 	return rootFingerprint([]PastEntry{{row: rowFromMeta(meta)}})
 }
 
-func fullLiveEntry() LiveEntry {
+func fullLiveEntry(sliceLen, mapLen int) LiveEntry {
 	var entry LiveEntry
-	fillNonZero(reflect.ValueOf(&entry).Elem())
+	fillNonZeroWithShape(reflect.ValueOf(&entry).Elem(), sliceLen, mapLen)
 	entry.probedName = "probed"
 	entry.subagentsListed = true
 	return entry
 }
 
 func fingerprintOfEntry(entry LiveEntry) uint64 {
-	return rosterFingerprint(map[string]LiveEntry{"s1": entry})
+	return rosterFingerprint(map[string]LiveEntry{entry.SessionID: entry})
 }
 
 // checkFieldChanges changes every leaf field, pointer nilness and map key of
 // typ one at a time and asserts the fingerprint moves exactly for fields the
 // row shows.
-func checkFieldChanges(t *testing.T, typ reflect.Type, newBase func() reflect.Value, fingerprint func(reflect.Value) uint64, shown []string) []string {
+func checkFieldChanges(t *testing.T, typ reflect.Type, newBase func() reflect.Value, fingerprint func(reflect.Value) uint64, shown []string, sliceLen, mapLen int) []string {
 	t.Helper()
 	baseFP := fingerprint(newBase())
 	var changes []fieldChange
 	var unexported []string
-	collectFieldChanges(typ, "", nil, &changes, &unexported)
+	collectFieldChanges(typ, "", nil, sliceLen, mapLen, &changes, &unexported)
 	for _, ch := range changes {
 		isShown := fieldPathShown(ch.path, shown)
 		if ch.kind != changeLeaf {
@@ -302,6 +348,15 @@ func checkFieldChanges(t *testing.T, typ reflect.Type, newBase func() reflect.Va
 // expected shown paths are independent of the production lists; the walk is
 // over every field of the root type so a field dropped from the hash fails.
 func TestFingerprintMovesWhenAnyShownFieldChanges(t *testing.T) {
+	collectionShapes := []struct {
+		name             string
+		sliceLen, mapLen int
+	}{
+		{"two-element slices and one-entry maps", 2, 1},
+		{"one-element slices and one-entry maps", 1, 1},
+		{"empty slices and one-entry maps", 0, 1},
+		{"one-element slices and empty maps", 1, 0},
+	}
 	for _, tc := range []struct {
 		name       string
 		isSubagent bool
@@ -311,38 +366,46 @@ func TestFingerprintMovesWhenAnyShownFieldChanges(t *testing.T) {
 		{"subagent", true, fingerprintShownSubagentFields},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			newBase := func() reflect.Value {
-				meta := fullSessionMeta()
-				meta.IsSubagent = tc.isSubagent
-				return reflect.ValueOf(&meta).Elem()
-			}
-			unexported := checkFieldChanges(t, reflect.TypeFor[schema.SessionMeta](), newBase, func(v reflect.Value) uint64 {
-				return fingerprintRootOfMeta(v.Interface().(schema.SessionMeta))
-			}, tc.shown)
-			if len(unexported) != 0 {
-				t.Fatalf("SessionMeta has unexported fields %v, which this test cannot change", unexported)
+			for _, shape := range collectionShapes {
+				t.Run(shape.name, func(t *testing.T) {
+					newBase := func() reflect.Value {
+						meta := fullSessionMeta(shape.sliceLen, shape.mapLen)
+						meta.IsSubagent = tc.isSubagent
+						return reflect.ValueOf(&meta).Elem()
+					}
+					unexported := checkFieldChanges(t, reflect.TypeFor[schema.SessionMeta](), newBase, func(v reflect.Value) uint64 {
+						return fingerprintRootOfMeta(v.Interface().(schema.SessionMeta))
+					}, tc.shown, shape.sliceLen, shape.mapLen)
+					if len(unexported) != 0 {
+						t.Fatalf("SessionMeta has unexported fields %v, which this test cannot change", unexported)
+					}
+				})
 			}
 		})
 	}
 
 	t.Run("roster", func(t *testing.T) {
-		newBase := func() reflect.Value {
-			entry := fullLiveEntry()
-			return reflect.ValueOf(&entry).Elem()
+		for _, shape := range collectionShapes {
+			t.Run(shape.name, func(t *testing.T) {
+				newBase := func() reflect.Value {
+					entry := fullLiveEntry(shape.sliceLen, shape.mapLen)
+					return reflect.ValueOf(&entry).Elem()
+				}
+				unexported := checkFieldChanges(t, reflect.TypeFor[LiveEntry](), newBase, func(v reflect.Value) uint64 {
+					return fingerprintOfEntry(v.Interface().(LiveEntry))
+				}, fingerprintShownRosterFields, shape.sliceLen, shape.mapLen)
+				if !slices.Equal(unexported, []string{"probedName", "subagentsListed"}) {
+					t.Fatalf("LiveEntry unexported fields = %v, want probedName and subagentsListed", unexported)
+				}
+			})
 		}
-		unexported := checkFieldChanges(t, reflect.TypeFor[LiveEntry](), newBase, func(v reflect.Value) uint64 {
-			return fingerprintOfEntry(v.Interface().(LiveEntry))
-		}, fingerprintShownRosterFields)
-		if !slices.Equal(unexported, []string{"probedName", "subagentsListed"}) {
-			t.Fatalf("LiveEntry unexported fields = %v, want probedName and subagentsListed", unexported)
-		}
-		baseFP := fingerprintOfEntry(fullLiveEntry())
-		changedProbeName := fullLiveEntry()
+		baseFP := fingerprintOfEntry(fullLiveEntry(2, 1))
+		changedProbeName := fullLiveEntry(2, 1)
 		changedProbeName.probedName = "probed-other"
 		if fingerprintOfEntry(changedProbeName) == baseFP {
 			t.Error("changing shown field probedName did not move the roster fingerprint")
 		}
-		changedListed := fullLiveEntry()
+		changedListed := fullLiveEntry(2, 1)
 		changedListed.subagentsListed = false
 		if fingerprintOfEntry(changedListed) != baseFP {
 			t.Error("changing not-shown field subagentsListed moved the roster fingerprint")
@@ -360,10 +423,16 @@ func TestFingerprintMovesWhenAnyShownFieldChanges(t *testing.T) {
 		if rootFingerprint([]PastEntry{root, other}) == withSub {
 			t.Error("renaming a subagent did not move the root fingerprint")
 		}
-		rosterBase := map[string]LiveEntry{"s1": {SessionID: "s1", Status: appwire.ThreadStatusIdle}}
-		rosterRenamed := map[string]LiveEntry{"s2": {SessionID: "s2", Status: appwire.ThreadStatusIdle}}
-		if rosterFingerprint(rosterBase) == rosterFingerprint(rosterRenamed) {
-			t.Error("renaming a roster session did not move the roster fingerprint")
+	})
+
+	t.Run("roster empty child watch map", func(t *testing.T) {
+		withoutWatches := fullLiveEntry(2, 1)
+		withoutWatches.ChildWatches = nil
+		baseFP := fingerprintOfEntry(withoutWatches)
+		changed := CloneLiveEntry(withoutWatches)
+		changed.Status = withoutWatches.Status + "-changed"
+		if fingerprintOfEntry(changed) == baseFP {
+			t.Error("changing Status with an empty child watch map did not move the roster fingerprint")
 		}
 	})
 }
@@ -443,6 +512,16 @@ func TestFingerprintTreatsEquivalentValuesAlike(t *testing.T) {
 		}
 		if child := same.ChildWatches["b"]; len(child) != 1 || child[0].ID != "z" {
 			t.Errorf("fingerprinting reordered ChildWatches[b]: %+v, want id [z]", same.ChildWatches["b"])
+		}
+		changedOnlyWatch := CloneLiveEntry(base)
+		changedOnlyWatch.ChildWatches["b"] = []appwire.EvenerWatchInfo{watch("z2")}
+		if got := fingerprintOfEntry(changedOnlyWatch); got == baseFP {
+			t.Error("changing a child's only watch did not move the roster fingerprint")
+		}
+		removedOnlyWatch := CloneLiveEntry(base)
+		delete(removedOnlyWatch.ChildWatches, "b")
+		if got := fingerprintOfEntry(removedOnlyWatch); got == baseFP {
+			t.Error("removing a child's only watch did not move the roster fingerprint")
 		}
 		absentTasks := base
 		absentTasks.Tasks = nil
