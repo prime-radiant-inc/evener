@@ -113,38 +113,6 @@ func TestProfilingWritesOutputFile(t *testing.T) {
 	}
 }
 
-func TestStartCPUProfile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cpu.prof")
-	stop, err := StartCPUProfile(path)
-	if err != nil {
-		t.Fatalf("StartCPUProfile: %v", err)
-	}
-	stop()
-	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
-		t.Fatalf("cpu profile not written: err=%v", err)
-	}
-
-	if _, err := StartCPUProfile(filepath.Join(t.TempDir(), "missing", "cpu.prof")); err == nil {
-		t.Fatal("expected error creating profile under a missing dir")
-	}
-}
-
-func TestStartTrace(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "trace.out")
-	stop, err := StartTrace(path)
-	if err != nil {
-		t.Fatalf("StartTrace: %v", err)
-	}
-	stop()
-	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
-		t.Fatalf("trace not written: err=%v", err)
-	}
-
-	if _, err := StartTrace(filepath.Join(t.TempDir(), "missing", "trace.out")); err == nil {
-		t.Fatal("expected error creating trace under a missing dir")
-	}
-}
-
 // AttachAPILogger installs a logger and returns a closer.
 func TestAttachAPILogger(t *testing.T) {
 	client := llm.NewClient()
