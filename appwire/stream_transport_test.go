@@ -1383,3 +1383,190 @@ func TestSharedStreamTransportSlowProgressingLargeFrameCompletes(t *testing.T) {
 		}
 	})
 }
+
+// TestStreamTransportOversizeFrameIsTerminal proves an over-limit frame is
+// terminal whether the whole line was buffered or arrived on the wire followed
+// by bytes that look like a valid frame.
+func TestStreamTransportOversizeFrameIsTerminal(t *testing.T) {
+	cases := []struct {
+		name         string
+		newTransport func(*testing.T) *StreamTransport
+		secondFatal  string
+	}{
+		{
+			name: "buffered over-limit line",
+			newTransport: func(*testing.T) *StreamTransport {
+				const limit = 8
+				feed := append(bytes.Repeat([]byte("x"), limit+4), '\n')
+				return NewStreamTransportWithLimit(&memoryStream{r: bytes.NewReader(feed)}, limit)
+			},
+			secondFatal: "second Recv = %v, want the poisoning ErrStreamFrameTooLarge",
+		},
+		{
+			name: "oversize frame followed by valid frame",
+			newTransport: func(t *testing.T) *StreamTransport {
+				const limit = 64
+				a, b := net.Pipe()
+				t.Cleanup(func() {
+					_ = a.Close()
+					_ = b.Close()
+				})
+				tr := NewStreamTransportWithLimit(b, limit)
+				go func() {
+					_, _ = a.Write(bytes.Repeat([]byte("x"), 4*limit))
+					_, _ = a.Write([]byte("{\"response\":{\"id\":1,\"result\":{}}}\n"))
+				}()
+				return tr
+			},
+			secondFatal: "second Recv err = %v, want the poisoning ErrStreamFrameTooLarge",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := tc.newTransport(t)
+			if _, err := tr.Recv(context.Background()); !errors.Is(err, ErrStreamFrameTooLarge) {
+				t.Fatalf("Recv err = %v, want ErrStreamFrameTooLarge", err)
+			}
+			if _, err := tr.Recv(context.Background()); !errors.Is(err, ErrStreamFrameTooLarge) {
+				t.Fatalf(tc.secondFatal, err)
+			}
+		})
+	}
+}
+
+// TestStreamTransportCanceledRecvReportsCancellation pins that a canceled Recv
+// latches context.Canceled whether the read was parked on a no-op close stream
+// or on a real pipe whose Close interrupted the read.
+func TestStreamTransportCanceledRecvReportsCancellation(t *testing.T) {
+	cases := []struct {
+		name       string
+		setup      func(*testing.T) (*StreamTransport, <-chan struct{}, func())
+		finalFatal string
+	}{
+		{
+			name: "parked read stream",
+			setup: func(*testing.T) (*StreamTransport, <-chan struct{}, func()) {
+				stream := &parkedReadStream{entered: make(chan struct{}, 1), release: make(chan struct{})}
+				return NewStreamTransport(stream), stream.entered, func() { close(stream.release) }
+			},
+			finalFatal: "Recv after a canceled Recv = %v, want the latched context.Canceled",
+		},
+		{
+			name: "real close interrupts read",
+			setup: func(t *testing.T) (*StreamTransport, <-chan struct{}, func()) {
+				a, b := net.Pipe()
+				t.Cleanup(func() {
+					_ = a.Close()
+					_ = b.Close()
+				})
+				reader := &signalingPipeEnd{Conn: b, entered: make(chan struct{}, 1)}
+				return NewStreamTransport(reader), reader.entered, func() {}
+			},
+			finalFatal: "Recv after the cancel-induced close = %v, want the latched context.Canceled",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, entered, release := tc.setup(t)
+			ctx, cancel := context.WithCancel(t.Context())
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := tr.Recv(ctx)
+				done <- err
+			}()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("Recv never reached the stream")
+			}
+			cancel()
+			release()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Recv err = %v, want context.Canceled", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Recv did not return after cancellation")
+			}
+			if _, err := tr.Recv(context.Background()); !errors.Is(err, context.Canceled) {
+				t.Fatalf(tc.finalFatal, err)
+			}
+		})
+	}
+}
+
+// TestStreamTransportQueuedSendHonorsCancelOrSeesPoison pins the two outcomes
+// for a send queued behind a stalled write: its own canceled context, or the
+// poisoning that lands while the holder still owns the lock.
+func TestStreamTransportQueuedSendHonorsCancelOrSeesPoison(t *testing.T) {
+	cases := []struct {
+		name            string
+		queuedContext   func() (context.Context, context.CancelFunc)
+		act             func(context.CancelFunc, *StreamTransport)
+		waitHolderFirst bool
+		wantErr         error
+		errFatal        string
+		timeoutFatal    string
+	}{
+		{
+			name: "honors canceled context",
+			queuedContext: func() (context.Context, context.CancelFunc) {
+				return context.WithCancel(context.Background())
+			},
+			act:          func(cancel context.CancelFunc, _ *StreamTransport) { cancel() },
+			wantErr:      context.Canceled,
+			errFatal:     "queued Send err = %v, want context.Canceled",
+			timeoutFatal: "a Send queued on the write lock did not honor its canceled context",
+		},
+		{
+			name: "sees poisoning",
+			queuedContext: func() (context.Context, context.CancelFunc) {
+				return context.Background(), func() {}
+			},
+			act:             func(_ context.CancelFunc, tr *StreamTransport) { tr.poison(io.ErrShortWrite) },
+			waitHolderFirst: true,
+			wantErr:         io.ErrShortWrite,
+			errFatal:        "queued Send err = %v, want the poisoning io.ErrShortWrite",
+			timeoutFatal:    "queued Send did not return",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := &blockingWriteStream{entered: make(chan struct{}, 1), release: make(chan struct{})}
+				tr := NewStreamTransport(st)
+				holder := make(chan error, 1)
+				go func() {
+					holder <- tr.Send(context.Background(), ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`)))
+				}()
+				st.awaitWrite(t)
+
+				queuedCtx, cancelQueued := tc.queuedContext()
+				queued := make(chan error, 1)
+				go func() {
+					queued <- tr.Send(queuedCtx, ResponseMessage(NewIntID(2), json.RawMessage(`{"ok":true}`)))
+				}()
+				synctest.Wait()
+				tc.act(cancelQueued, tr)
+				if tc.waitHolderFirst {
+					close(st.release)
+					<-holder
+				}
+				select {
+				case err := <-queued:
+					if !errors.Is(err, tc.wantErr) {
+						t.Fatalf(tc.errFatal, err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal(tc.timeoutFatal)
+				}
+				if !tc.waitHolderFirst {
+					close(st.release)
+					<-holder
+				}
+			})
+		})
+	}
+}

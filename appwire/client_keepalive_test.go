@@ -138,3 +138,60 @@ func TestRunClientKeepaliveReturnsWhenContextIsCanceled(t *testing.T) {
 		t.Fatal("keepalive loop kept running after its context was canceled")
 	}
 }
+
+// TestClientKeepaliveTearsDownOnPingFailureOrPongTimeout pins the two keepalive
+// teardown causes: a ping returning an error, and a ping that exceeds the pong
+// timeout.
+func TestClientKeepaliveTearsDownOnPingFailureOrPongTimeout(t *testing.T) {
+	cases := []struct {
+		name        string
+		transport   func() (Transport, *pingingTransport)
+		interval    time.Duration
+		pongTimeout time.Duration
+		fatalWait   string
+		fatalClosed string
+	}{
+		{
+			name: "ping failure",
+			transport: func() (Transport, *pingingTransport) {
+				base := newPingingTransport()
+				base.pingFails.Store(true)
+				return base, base
+			},
+			interval:    time.Millisecond,
+			pongTimeout: 50 * time.Millisecond,
+			fatalWait:   "keepalive did not tear down the client after a failed ping",
+			fatalClosed: "keepalive did not close the transport after a failed ping",
+		},
+		{
+			name: "pong timeout",
+			transport: func() (Transport, *pingingTransport) {
+				base := newPingingTransport()
+				return &blockingPingerTransport{base}, base
+			},
+			interval:    time.Millisecond,
+			pongTimeout: 5 * time.Millisecond,
+			fatalWait:   "keepalive did not tear down the client after pong timeout",
+			fatalClosed: "keepalive did not close the transport after pong timeout",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			transport, base := tc.transport()
+			client := NewClient(transport)
+			client.startWithKeepalive(t.Context(), tc.interval, tc.pongTimeout)
+
+			select {
+			case _, ok := <-client.Notifications():
+				if ok {
+					t.Fatal("expected notifications channel to close, got a value")
+				}
+			case <-time.After(time.Second):
+				t.Fatal(tc.fatalWait)
+			}
+			if !base.closed.Load() {
+				t.Fatal(tc.fatalClosed)
+			}
+		})
+	}
+}
