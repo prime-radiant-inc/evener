@@ -59,6 +59,91 @@ func TestAuthOpenAIFaultSeams(t *testing.T) {
 	}
 }
 
+func TestAuthStorageIOErrorsSurface(t *testing.T) {
+	type ioErrResult struct {
+		deleted bool
+		err     error
+	}
+	tests := []struct {
+		name  string
+		path  func(stateDir string) string
+		run   func(stateDir string) ioErrResult
+		check func(t *testing.T, result ioErrResult)
+	}{
+		{
+			name: "load auth unexpected read error",
+			path: func(stateDir string) string { return AuthFilePath(stateDir, "openai") },
+			run: func(stateDir string) ioErrResult {
+				_, err := LoadAuth(stateDir, "openai")
+				return ioErrResult{err: err}
+			},
+			check: func(t *testing.T, result ioErrResult) {
+				if result.err == nil {
+					t.Fatal("LoadAuth() error = nil, want read error")
+				}
+				if errors.Is(result.err, ErrAuthNotFound) || errors.Is(result.err, ErrAuthCorrupt) {
+					t.Fatalf("LoadAuth() error = %v, want unexpected read error", result.err)
+				}
+			},
+		},
+		{
+			name: "save auth write error",
+			path: func(stateDir string) string { return AuthFilePath(stateDir, "openai") },
+			run: func(stateDir string) ioErrResult {
+				return ioErrResult{err: SaveAuth(stateDir, "openai", sampleAuthRecord())}
+			},
+			check: func(t *testing.T, result ioErrResult) {
+				if result.err == nil {
+					t.Fatal("SaveAuth() error = nil, want write error")
+				}
+			},
+		},
+		{
+			name: "refresh rejection write error",
+			path: func(stateDir string) string { return RefreshRejectionPath(stateDir, "openai") },
+			run: func(stateDir string) ioErrResult {
+				record := sampleAuthRecord()
+				return ioErrResult{err: RecordRefreshRejection(stateDir, "openai", record, time.Now())}
+			},
+			check: func(t *testing.T, result ioErrResult) {
+				if result.err == nil {
+					t.Fatal("RecordRefreshRejection() error = nil, want write error")
+				}
+			},
+		},
+		{
+			name: "delete auth remove error",
+			path: func(stateDir string) string { return AuthFilePath(stateDir, "openai") },
+			run: func(stateDir string) ioErrResult {
+				deleted, err := DeleteAuth(stateDir, "openai")
+				return ioErrResult{deleted: deleted, err: err}
+			},
+			check: func(t *testing.T, result ioErrResult) {
+				if result.err == nil {
+					t.Fatal("DeleteAuth() error = nil, want remove error")
+				}
+				if result.deleted {
+					t.Fatal("DeleteAuth() deleted = true, want false")
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			path := tt.path(stateDir)
+			if err := os.MkdirAll(path, 0o755); err != nil {
+				t.Fatalf("MkdirAll(%q) error = %v", path, err)
+			}
+			if err := os.WriteFile(filepath.Join(path, "keep"), []byte("x"), 0o600); err != nil {
+				t.Fatalf("WriteFile() error = %v", err)
+			}
+
+			tt.check(t, tt.run(stateDir))
+		})
+	}
+}
+
 func runAuthFaultSeamCase(t *testing.T, selector byte) {
 	t.Helper()
 	switch selector % 17 {
