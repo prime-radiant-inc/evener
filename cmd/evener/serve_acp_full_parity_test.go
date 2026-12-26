@@ -47,6 +47,7 @@ func TestValidateACPLaunchFullModeFlags(t *testing.T) {
 		fs.Int("app-replay-size", 0, "")
 		fs.Bool("non-interactive", false, "")
 		fs.Bool("manager", false, "")
+		fs.Bool("session-spawning", false, "")
 		fs.Bool("peer-messaging", false, "")
 		fs.String("plugin-root", "", "")
 		fs.String("agents-doc", "", "")
@@ -86,6 +87,7 @@ func TestValidateACPLaunchFullModeFlags(t *testing.T) {
 		{"--acp-harness=claude", "--context-strategy=session-log"},
 		{"--acp-harness=claude", "--code-llm-model=openai/gpt-5"},
 		{"--acp-harness=claude", "--share-task-store"},
+		{"--acp-harness=claude", "--session-spawning"},
 	}
 	for _, args := range alwaysRejected {
 		fs := newServeFlagSet(args)
@@ -440,6 +442,9 @@ func TestServeACPFullParityAskUserPluginsAndToolState(t *testing.T) {
 	}
 	if threadAfter.Thread.Evener.Manager {
 		t.Fatalf("expected non-manager ACP root to report Manager=false")
+	}
+	if threadAfter.Thread.Evener.SessionSpawning {
+		t.Fatalf("expected ACP root to report SessionSpawning=false")
 	}
 
 	// Publishing Manager on a full-mode ACP server exposes Evener.Manager=true
