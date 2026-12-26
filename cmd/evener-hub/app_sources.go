@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
@@ -553,71 +554,184 @@ func sessionRequestRecoveryEpoch(ctx context.Context, cfg hubcore.WebConfig, ref
 
 type sessionConnectionRecoveryKey struct{}
 
-// connectionRecovery names the newest recovery that a connection's client is
-// known to have behind it. What the client sent before that is refused, also
-// when the hub reads it late. sequence is the one that held when the hub read
-// the request at hand, latest the one that holds for the requests it reads now.
+// connectionRecoveryState tracks a connection's baseline recovery sequence at
+// connect time plus per-session renewals earned when the client reads a
+// specific session after a forced stop. Renewals are strictly per session so
+// reading an unrelated session neither triggers a peer ping nor lifts the
+// forced-stop fence on another session.
+type connectionRecoveryState struct {
+	connectedAt uint64
+	mu          sync.RWMutex
+	bySession   map[string]uint64
+}
+
+func (s *connectionRecoveryState) snapshot() map[string]uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.bySession) == 0 {
+		return nil
+	}
+	return maps.Clone(s.bySession)
+}
+
+func (s *connectionRecoveryState) renew(ids []string, sequence uint64) {
+	if len(ids) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bySession == nil {
+		s.bySession = make(map[string]uint64, len(ids))
+	}
+	for _, id := range ids {
+		if id != "" && s.bySession[id] < sequence {
+			s.bySession[id] = sequence
+		}
+	}
+}
+
+// connectionRecovery captures the recovery sequences that held on a connection
+// when the hub read the request at hand.
 type connectionRecovery struct {
-	sequence uint64
-	latest   *atomic.Uint64
+	connectedAt uint64
+	bySession   map[string]uint64
+	state       *connectionRecoveryState
+}
+
+func (c connectionRecovery) sequenceFor(sessionID string) uint64 {
+	if seq := c.bySession[sessionID]; seq > c.connectedAt {
+		return seq
+	}
+	return c.connectedAt
 }
 
 func admitSessionConnection(ctx context.Context, cfg hubcore.WebConfig) context.Context {
 	if cfg.ResumeLocks == nil {
 		return ctx
 	}
-	latest := &atomic.Uint64{}
-	latest.Store(cfg.ResumeLocks.RecoverySequence())
-	return withConnectionRecovery(ctx, latest)
+	state := &connectionRecoveryState{connectedAt: cfg.ResumeLocks.RecoverySequence()}
+	return withConnectionRecovery(ctx, state)
 }
 
-func withConnectionRecovery(ctx context.Context, latest *atomic.Uint64) context.Context {
-	return context.WithValue(ctx, sessionConnectionRecoveryKey{}, connectionRecovery{sequence: latest.Load(), latest: latest})
+func withConnectionRecovery(ctx context.Context, state *connectionRecoveryState) context.Context {
+	return context.WithValue(ctx, sessionConnectionRecoveryKey{}, connectionRecovery{
+		connectedAt: state.connectedAt,
+		bySession:   state.snapshot(),
+		state:       state,
+	})
 }
 
 // admitConnectionRequest keeps for a request what its connection had behind it
 // when the hub read the request.
 func admitConnectionRequest(ctx context.Context) context.Context {
-	if connection, ok := ctx.Value(sessionConnectionRecoveryKey{}).(connectionRecovery); ok {
-		return withConnectionRecovery(ctx, connection.latest)
+	if connection, ok := ctx.Value(sessionConnectionRecoveryKey{}).(connectionRecovery); ok && connection.state != nil {
+		return withConnectionRecovery(ctx, connection.state)
 	}
 	return ctx
 }
 
-// renewSessionConnection puts every recovery so far behind the connection of
-// the read that ctx carries, as a reconnect would. The client answers a ping
-// first: nothing it sent before the recovery can still be on its way then. A
-// client that does not answer keeps the refusals it has.
-func renewSessionConnection(ctx context.Context, cfg hubcore.WebConfig) context.Context {
+func sessionConnectionAliases(cfg hubcore.WebConfig, targetID string) []string {
+	aliases := cfg.ResumeLocks.RecoveryAliases(targetID)
+	if current := currentSessionID(cfg, "", targetID); current != "" && current != targetID {
+		aliases = append(aliases, cfg.ResumeLocks.RecoveryAliases(current)...)
+	}
+	if resolved := cfg.ResumeLocks.ResolvedSessionID(targetID); resolved != "" && resolved != targetID {
+		aliases = append(aliases, cfg.ResumeLocks.RecoveryAliases(resolved)...)
+	}
+	slices.Sort(aliases)
+	return slices.Compact(aliases)
+}
+
+// renewSessionConnection puts the read target's completed recoveries behind
+// the connection of the read that ctx carries, scoped strictly to that session.
+// Sessions without a recovery newer than this connection's current sequence
+// pay no peer ping. When the target session was force-stopped since this
+// connection last observed it, the client answers a ping first so nothing sent
+// before the recovery can still be unread on the socket.
+func renewSessionConnection(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string) context.Context {
 	connection, ok := ctx.Value(sessionConnectionRecoveryKey{}).(connectionRecovery)
-	if !ok || cfg.ResumeLocks == nil {
+	if !ok || connection.state == nil || cfg.ResumeLocks == nil {
 		return ctx
 	}
-	sequence := cfg.ResumeLocks.RecoverySequence()
-	if connection.latest.Load() < sequence {
-		if err := appserver.ConfirmPeer(ctx); err != nil {
+	if ref != "" {
+		parsed, err := appwire.ParseRef(ref)
+		if err != nil || parsed.SourceID != appwire.LocalSourceID {
 			return ctx
 		}
-		for known := connection.latest.Load(); known < sequence && !connection.latest.CompareAndSwap(known, sequence); {
-			known = connection.latest.Load()
+		threadID = parsed.ThreadID
+	}
+	targetID := strings.TrimSpace(threadID)
+	if targetID == "" {
+		return ctx
+	}
+	aliases := sessionConnectionAliases(cfg, targetID)
+	var required uint64
+	for _, alias := range aliases {
+		if seq := cfg.ResumeLocks.RecoveryState(alias).LastRecoverySequence; seq > required {
+			required = seq
 		}
 	}
-	return withConnectionRecovery(ctx, connection.latest)
+	if cfg.ResumeLocks.RecoverySequence() > connection.connectedAt {
+		seen := make(map[string]bool)
+		curr := targetID
+		for curr != "" && !seen[curr] {
+			seen[curr] = true
+			child, found, err := ownershipEntry(ctx, cfg, curr)
+			if err != nil {
+				break
+			}
+			row := child.Row()
+			if !found || (!row.IsSubagent && (row.JobTreeRootSessionID == "" || row.JobTreeRootSessionID == curr)) {
+				break
+			}
+			parent := row.ParentSessionID
+			if parent == "" {
+				break
+			}
+			owned, err := agent.SessionOwnsDelegate(ctx, child.StateDir, parent, curr)
+			if err != nil || !owned {
+				break
+			}
+			state := cfg.ResumeLocks.RecoveryState(parent)
+			if state.Stopping > 0 || (state.ResumeRequired && !state.ExitConfirmed) {
+				return ctx
+			}
+			if state.LastRecoverySequence > required {
+				required = state.LastRecoverySequence
+			}
+			curr = parent
+		}
+	}
+	needsRenewal := false
+	for _, alias := range aliases {
+		if connection.sequenceFor(alias) < required {
+			needsRenewal = true
+			break
+		}
+	}
+	if !needsRenewal {
+		return ctx
+	}
+	if err := appserver.ConfirmPeer(ctx); err != nil {
+		return ctx
+	}
+	connection.state.renew(aliases, required)
+	return withConnectionRecovery(ctx, connection.state)
 }
 
 func sessionConnectionRecoveryError(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string) error {
 	connection, ok := ctx.Value(sessionConnectionRecoveryKey{}).(connectionRecovery)
-	sequence := connection.sequence
 	if cfg.ResumeLocks == nil {
 		return nil
 	}
 	stale := func() error {
 		return sessionRecoveryAdmissionError{appwire.Unavailable("session recovery requires Resume on a fresh connection before submitting another action")}
 	}
-	if ok && sessionRecoveryState(cfg, ref, threadID).LastRecoverySequence > sequence {
+	targetID := deletionThreadID(ref, threadID)
+	if ok && sessionRecoveryState(cfg, ref, threadID).LastRecoverySequence > connection.sequenceFor(targetID) {
 		return stale()
 	}
-	if (!ok || cfg.ResumeLocks.RecoverySequence() <= sequence) && !cfg.ResumeLocks.HasUnconfirmedRecovery() {
+	if (!ok || cfg.ResumeLocks.RecoverySequence() <= connection.connectedAt) && !cfg.ResumeLocks.HasUnconfirmedRecovery() {
 		return nil
 	}
 	if ref != "" {
@@ -659,7 +773,7 @@ func sessionConnectionRecoveryError(ctx context.Context, cfg hubcore.WebConfig, 
 		if state.Stopping > 0 || (state.ResumeRequired && !state.ExitConfirmed) {
 			return sessionRecoveryAdmissionError{appwire.Unavailable("delegate owner exit is unconfirmed; recover the owner before submitting another action")}
 		}
-		if ok && state.LastRecoverySequence > sequence {
+		if ok && state.LastRecoverySequence > max(connection.sequenceFor(targetID), connection.sequenceFor(parent)) {
 			return stale()
 		}
 		threadID = parent
