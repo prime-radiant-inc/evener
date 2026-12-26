@@ -206,11 +206,8 @@ struct TranscriptBlockView: View, Equatable {
             ImageStrip(
                 images: attachments.images, fromSender: attachments.images.allSatisfy { $0.image.source == nil },
                 shelf: shelf, read: { [scope] in try await scope.imageData(for: $0) }, open: openImage)
-        case .time(let date, _):
-            TimeMarker(date: date)
         case .metrics(let duration, let usage, let cost):
-            // A marker, as a time is: the turn's numbers on one line, or one
-            // under another where the line will not fit.
+            // Keep the turn’s numbers on one line where they fit.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Space.xs) { turnFacts(duration, usage: usage, cost: cost, separated: true) }
                 VStack(alignment: .leading) { turnFacts(duration, usage: usage, cost: cost, separated: false) }
@@ -348,14 +345,9 @@ struct TranscriptBlockView: View, Equatable {
         }
     }
 
-    /// How far the block stands from a different kind of thing above it: a
-    /// turn's gap, and more over the line that divides what is new and over
-    /// a new day's first time.
+    /// The divider between read and unread needs more room than a turn break.
     private var apart: CGFloat {
         if case .seenDivider = block.content { return Space.xxl }
-        if case .row(let row, _) = block.content, case .time(_, let startsDay) = row.content, startsDay {
-            return Space.xxl
-        }
         return Space.xl
     }
 }

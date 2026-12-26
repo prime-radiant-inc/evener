@@ -17,28 +17,18 @@ public struct TranscriptEndWatch: Equatable, Sendable {
         self.contentHeight = contentHeight
     }
 
-    /// Content has scrolled above the readable part. Under half a point is
-    /// the rounding of a list at rest at its top.
-    public var hasContentAbove: Bool { readableTop > 0.5 }
-
     /// Where in the content the readable part of the screen ends.
     var readableBottom: CGFloat { readableTop + viewportHeight }
 
     /// The last of the content is in sight, or all but a line of it.
     public var atEnd: Bool { contentHeight - readableBottom < Self.endMargin }
 
-    /// The end is out of sight, and would still be if the readable part
-    /// grew by `room` at its bottom.
-    public func endStaysOutOfSight(givingRoomBelow room: CGFloat) -> Bool {
-        contentHeight - readableBottom - room >= Self.endMargin
-    }
-
     /// The view moved back up content that kept its height: a finger
     /// did that, even when the scroll phase has not said so yet. Rows
     /// measured above the screen move the offset too, but they change
     /// the content's height with it, and a bar that comes or grows
     /// moves the offset but not what is readable.
-    public func scrolledBack(from old: Self) -> Bool {
+    func scrolledBack(from old: Self) -> Bool {
         readableTop < old.readableTop - 0.5 && contentHeight == old.contentHeight
     }
 

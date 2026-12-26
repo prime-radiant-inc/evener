@@ -181,10 +181,26 @@ public final class TranscriptPresentation {
     /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
         rowsWillChange()
-        if find != nil, blocks.first(where: { $0.id == blockID })?.isCall == true {
+        let block = blocks.first { $0.id == blockID }
+        if find != nil, block?.isCall == true {
             find?.manuallyToggledCalls.insert(blockID)
         }
-        opened[blockID] = !(isShownOpen(blockID) ?? opened[blockID] ?? false)
+        switch block?.content {
+        case .actionGroup(_, let open):
+            for id in block?.actionFoldIDs ?? [] { opened[id] = !open }
+            // Preserve a default-open group across the unread line when the two
+            // share a header again. Find's temporary reveals don't count.
+            if open, transcript.verbosity.actionGroupOpensByDefault, dividerTurnId != nil,
+                let divider = blocks.firstIndex(where: { if case .seenDivider = $0.content { true } else { false } }),
+                divider > 0, blocks[divider - 1].memberOf == blockID, divider + 1 < blocks.count,
+                case .actionGroup(_, true) = blocks[divider + 1].content, opened[blocks[divider + 1].id] == nil {
+                opened[blocks[divider + 1].id] = true
+            }
+        case .row(_, let open), .step(_, let open), .warning(_, let open):
+            opened[blockID] = !open
+        default:
+            opened[blockID] = !(notificationIsOpen(blockID) ?? opened[blockID] ?? false)
+        }
         saveFolds()
         arrange()
         // Opening this disclosure requests its evidence. An automatic Find match does not.
@@ -193,16 +209,8 @@ public final class TranscriptPresentation {
         }
     }
 
-    /// Whether the disclosure `id` is open as the blocks show it; nil when
-    /// no block shows it.
-    private func isShownOpen(_ id: String) -> Bool? {
+    private func notificationIsOpen(_ id: String) -> Bool? {
         for block in blocks {
-            if block.id == id {
-                switch block.content {
-                case .row(_, let open), .actionGroup(_, let open), .step(_, let open), .warning(_, let open): return open
-                default: return nil
-                }
-            }
             guard case .row(let row, _) = block.content, case .notice(let notice) = row.content,
                   let fragments = notice.notifications,
                   let index = fragments.indices.first(where: { block.notificationFoldID($0) == id }) else { continue }
@@ -265,7 +273,7 @@ public final class TranscriptPresentation {
 
     private func blockHolding(_ key: String, in blocks: [TranscriptBlock]) -> String? {
         for item in arrangedRows(rowsForDisplay(), dividerTurnId: dividerTurnId, warnings: warnings) {
-            if case .group(let id, let members) = item, members.contains(where: { $0.key == key }) { return id }
+            if case .group(let ids, let members) = item, members.contains(where: { $0.key == key }) { return ids[0] }
             if item.firstRow.key == key { return blocks.first { $0.rowKey == key }?.id }
         }
         return nil
@@ -1133,8 +1141,8 @@ public final class TranscriptPresentation {
                 }
             case .step(let step):
                 reveal(step)
-            case .group(let id, let members):
-                for member in members { reveal(member, group: id) }
+            case .group(let ids, let members):
+                for member in members { reveal(member, group: ids[0]) }
             }
         }
         // A warning with no place in a turn folds what it says under its

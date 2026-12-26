@@ -21,6 +21,7 @@ struct ConversationView: View {
     @State private var fieldTyping = false
     @State private var keyboardUp = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -55,7 +56,8 @@ struct ConversationView: View {
         // the toolbar, the heading and the rest of a question's card give
         // theirs to what is being written. Find keeps its own layout, and so do
         // the accessibility text sizes, where the short card has not been fitted.
-        let typingInShortWindow = verticalSizeClass == .compact && keyboardUp && fieldTyping
+        let shortWindow = verticalSizeClass == .compact || (duoRail && horizontalSizeClass == .compact)
+        let typingInShortWindow = shortWindow && keyboardUp && fieldTyping
             && presentation.find == nil && !typeSize.isAccessibilitySize
         ConversationFrame(
             showsDock: showsDock, holdsOnlyTheQueue: !holdsDockContent, holdsStopWhenDivided: showsStopWhenDivided,
@@ -142,8 +144,8 @@ struct FieldTyping: PreferenceKey {
 }
 
 extension EnvironmentValues {
-    /// A message or an answer is being typed on the on-screen keyboard in a
-    /// window of compact height.
+    /// A message or an answer is being typed on the on-screen keyboard on a
+    /// landscape phone or on the narrow Duo cover.
     @Entry var typingInShortWindow = false
     /// A draft action can leave Find or located history, but it can't dismiss a decision.
     @Entry var canRevealDraft = true

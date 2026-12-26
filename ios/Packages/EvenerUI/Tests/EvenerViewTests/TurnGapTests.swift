@@ -86,9 +86,13 @@ struct TurnGapTests {
     }
 
     @Test(arguments: RowKind.allCases, RowKind.allCases)
-    func aTurnsFirstRowStartsLowerUnderAnyRowOfTheTurnBefore(above: RowKind, below: RowKind) throws {
+    func aNewTurnAddsSpaceUnlessBothActionsShareOneCount(above: RowKind, below: RowKind) throws {
         let first = try row(below, "below", turn: "turn-2")
         let blocks = arrange([try row(above, "above", turn: "turn-1"), first])
+        if above == .countLine, below == .countLine {
+            #expect(blocks.count == 1)
+            return
+        }
         #expect(try spaceAboveLast(of: blocks, showing: first) == Space.m)
     }
 
@@ -104,7 +108,7 @@ struct TurnGapTests {
 
     @Test func aTurnsFirstRowStartsLowerUnderTheLastRowOfAnOpenStretch() throws {
         let read = try row(.countLine, "read", turn: "turn-1")
-        let first = try row(.countLine, "first", turn: "turn-2")
+        let first = try row(.notice, "first", turn: "turn-2")
         let countLine = try #require(arrange([read]).first)
         let blocks = arrange([read, first], opened: [countLine.id: true])
         try #require(blocks.count == 3 && blocks[1].isCall, "the stretch is not open")
@@ -123,14 +127,13 @@ struct TurnGapTests {
 
     /// The small things that are not rows and can begin a turn.
     enum SmallKind: String, CaseIterable, Sendable {
-        case numbers, note, time
+        case numbers, note
     }
 
     private func small(_ kind: SmallKind, _ id: String, turn: String) -> TranscriptRow {
         let content: TranscriptRow.Content = switch kind {
         case .numbers: .metrics(durationMs: 1_000, usage: nil, cost: nil)
         case .note: .note(text: "Ship it")
-        case .time: .time(Date(timeIntervalSince1970: 1_000_000))
         }
         return TranscriptRow(id: id, content: content, turnId: turn)
     }
@@ -199,16 +202,10 @@ struct TurnGapTests {
         let numbers = small(.numbers, "numbers", turn: "turn-1")
         #expect(try spaceAboveLast(of: arrange([note, numbers]), showing: numbers) == Space.s)
         #expect(try spaceAboveLast(of: arrange([message(turn: "turn-1"), numbers]), showing: numbers) == Space.s)
-        let time = small(.time, "time", turn: "turn-1")
-        #expect(try spaceAboveLast(of: arrange([time, note]), showing: note) == Space.s)
     }
 
-    /// The marker or the message began the turn, so the row under it is the
-    /// turn's second thing.
     @Test func aRowUnderWhatBeganItsTurnKeepsClose() throws {
         let read = try row(.countLine, "read", turn: "turn-1")
-        let time = small(.time, "time", turn: "turn-1")
-        #expect(try spaceAboveLast(of: arrange([time, read]), showing: read) == 0)
         #expect(try spaceAboveLast(of: arrange([message(turn: "turn-1"), read]), showing: read) == Space.xs)
     }
 }

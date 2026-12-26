@@ -903,6 +903,61 @@ struct TranscriptPresentationTests {
         #expect(presentation.startBlockID == near.id)
     }
 
+    @Test(arguments: [true, false], [true, false])
+    func anOpenActionStaysVisibleWhenTheDividerMoves(openByDefault: Bool, toggleFar: Bool) async throws {
+        try await checkActionAfterDividerMoves(openByDefault: openByDefault, toggleFar: toggleFar, inFind: false)
+    }
+
+    @Test func closingAGroupInFindKeepsTheOtherOpenWhenTheDividerMoves() async throws {
+        try await checkActionAfterDividerMoves(openByDefault: true, toggleFar: false, inFind: true)
+    }
+
+    private func checkActionAfterDividerMoves(openByDefault: Bool, toggleFar: Bool, inFind: Bool) async throws {
+        let (hub, scope, near, far) = try await unreadActionGroups()
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        if openByDefault {
+            hub.transcriptDisplay.setLocal(.tools)
+            try await settled("Tools shows individual actions") { presentation.arrangedVerbosity == .tools }
+        }
+        if inFind { presentation.beginFind() }
+        presentation.toggle(toggleFar ? far.id : near.id)
+        if inFind { presentation.endFind() }
+        let reading = openByDefault == toggleFar ? near : far
+        let action = try #require(presentation.blocks.last { $0.memberOf == reading.id })
+        presentation.leftEnd()
+        presentation.settled(on: action.id)
+
+        scope.transcript.leftFront()
+        scope.transcript.cameToFront(openAtUnread: false)
+        try await settled("the divider is gone") {
+            presentation.isReady && !presentation.blocks.contains { $0.id == far.id }
+        }
+        #expect(presentation.blocks.contains { $0.id == action.id && $0.memberOf == near.id })
+        #expect(presentation.startBlockID == action.id)
+
+        presentation.toggle(near.id)
+        #expect(presentation.blocks.map(\.id) == [near.id])
+        #expect(scope.transcript.folds?.opened[far.id] == false)
+        presentation.toggle(near.id)
+        #expect(scope.transcript.folds?.opened[far.id] == true)
+    }
+
+    @Test func closingAGroupDuringFindDoesNotSaveAnAutomaticReveal() async throws {
+        let (hub, scope, near, far) = try await unreadActionGroups()
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("Tools shows individual actions") { presentation.arrangedVerbosity == .tools }
+        presentation.toggle(far.id)
+        presentation.beginFind()
+        presentation.setFindQuery("far side needle", near: nil)
+        #expect(presentation.blocks.contains { $0.memberOf == far.id })
+        presentation.toggle(near.id)
+        presentation.endFind()
+        #expect(!presentation.blocks.contains { $0.memberOf == far.id })
+    }
+
     @Test(arguments: [true, false])
     func aSavedActionOpensAtItsGroupAcrossTurns(reading: Bool) async throws {
         let (hub, scope, _, far) = try await unreadActionGroups()

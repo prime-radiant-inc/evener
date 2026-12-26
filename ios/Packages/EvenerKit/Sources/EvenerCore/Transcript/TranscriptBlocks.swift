@@ -82,6 +82,8 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// The id of the open action group that lists this block; nil for a
     /// block outside one.
     public internal(set) var memberOf: String? = nil
+    /// Each stretch needs the same choice when the unread divider splits the group.
+    var actionFoldIDs: [String] = []
     /// Whether the block is the last one its open action group lists, where
     /// the line that joins the group's members ends.
     public internal(set) var isLastMember = false
@@ -378,14 +380,18 @@ extension TranscriptBlock {
                 appendRow(row)
             case .step(let step):
                 appendStep(step)
-            case .group(let id, let members):
+            case .group(let ids, let members):
+                let id = ids[0]
                 let tally = ActionTally(members: members)
-                let open = isOpen(id, byDefault: verbosity.actionGroupOpensByDefault)
+                // New turns follow the header's fold. Keep an explicitly opened group visible when joining.
+                let expanded = (opened[id] ?? verbosity.actionGroupOpensByDefault) || ids.dropFirst().contains { opened[$0] == true }
+                let open = findDisclosures[id] ?? expanded
                 // The header stands for its first action, as it does at
                 // levels and in Find states that show no thought before it.
                 let call = members.first { $0.countsAsAction } ?? head
                 append(id, .actionGroup(tally, isOpen: open), row: call, joins: .machinery(head.turnId))
                 let header = blocks.count - 1
+                blocks[header].actionFoldIDs = ids
                 guard open else {
                     // A closed group stands for everything it hides. Its
                     // rows only Find reveals stand after it on their own.
@@ -557,9 +563,8 @@ enum ArrangedRow {
     case row(TranscriptRow)
     /// A call of a run, on a line of its own.
     case step(TranscriptRow)
-    /// An action group: a stretch of work, in order, with what
-    /// its count line reports.
-    case group(id: String, members: [TranscriptRow])
+    /// One or more stretches of work under the first stretch's count line.
+    case group(ids: [String], members: [TranscriptRow])
 
     var firstRow: TranscriptRow {
         switch self {
@@ -588,21 +593,20 @@ func actionGroupID(_ key: String) -> String {
 /// stands after the stretch on its own.
 func arrangedRows(_ rows: [TranscriptRow], dividerTurnId: String?, warnings: [UnplacedWarning]) -> [ArrangedRow] {
     var arranged: [ArrangedRow] = []
-    // A group's first counted action gives it its id across all its turns.
-    var groupID: String?
+    var groupIDs: [String] = []
     var members: [TranscriptRow] = []
     var stretch: [TranscriptRow] = []
     // Rows only Find reveals after the stretch so far, until it goes on.
     var held: [ArrangedRow] = []
     func close(joinNext: Bool = false) {
         if let action = stretch.first(where: \.countsAsAction) {
-            if groupID == nil { groupID = actionGroupID(action.key) }
+            groupIDs.append(actionGroupID(action.key))
             members += stretch
             stretch = []
             if joinNext, held.isEmpty { return }
         }
-        if let groupID { arranged.append(.group(id: groupID, members: members)) }
-        groupID = nil
+        if !groupIDs.isEmpty { arranged.append(.group(ids: groupIDs, members: members)) }
+        groupIDs = []
         members = []
         // No counted member: a call only Find reveals stays a call.
         arranged += stretch.map { $0.isOrdinaryAction ? ArrangedRow.step($0) : ArrangedRow.row($0) }

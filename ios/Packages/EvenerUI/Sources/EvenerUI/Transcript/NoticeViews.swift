@@ -6,7 +6,7 @@ import SwiftUI
 
 // What the system says in a transcript: notices and warnings as rows, what
 // a delegate, a job or a watch delivered as rows that go to it, a failed
-// turn as a card or a row, time markers, and the seen divider.
+// turn as a card or a row, and the seen divider.
 
 /// A system notice or a steer: a row. One that holds text for the agent
 /// opens to it in place. Each notification a steer delivers is a row of its
@@ -611,24 +611,6 @@ struct FailedTurnRow: View {
             .foregroundStyle(Signal.failed.ink)
         guard let title = words.title else { return failed }
         return Text("\(failed) \(Text(verbatim: title))", comment: "The row of an older failed turn: that it failed, then the failure's title.")
-    }
-}
-
-/// When a turn began, where the transcript pauses long enough to say.
-struct TimeMarker: View {
-    let date: Date
-
-    var body: some View {
-        // Today needs no date; an older turn says which day.
-        let format: Date.FormatStyle =
-            Calendar.autoupdatingCurrent.isDateInToday(date)
-            ? .dateTime.hour().minute()
-            : .dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()
-        Text(date, format: format)
-            .textStyle(.caption)
-            .foregroundStyle(Theme.inkTertiary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("transcript.row.time")
     }
 }
 

@@ -1,24 +1,12 @@
-Pairing your iPhone again with a hub you already have now keeps that hub's saved conversations, Board and notifications. Before, they were cleared and downloaded again.
+The session title stays small when you scroll in either direction. Messages and steps sit closer together, and the conversation no longer shifts to make room for a larger title. Try reading back while a reply comes in.
 
-A phone or device that pairs from now on gets a sign-in of its own, and on the iPhone the QR code and the Share invitation button under Pair another client each give one. The hub's Settings list these under Clients, in Signed-in browsers and devices, where you can sign out one without disturbing the others. A phone paired before this release keeps working and is not in the list.
+Pull the conversation to the side to see times. They no longer appear between messages, even after a long pause or a change of day. Consecutive groups of actions now share one count. Tap it to see all the steps in order.
 
-Sessions can now send messages to each other on one hub, and between a hub and a host connected to it, but not between two hosts of one hub. On the iPhone, the conversation shows which session sent such a message, and you can open that session from there.
+On the iPhone Duo cover, the question, your answer and the Next button stay above the keyboard as you type. The shortcut back to a question waits until the whole card has left the screen.
 
-The iPhone now shows every message a session has accepted and not yet run, whichever device sent it. A message that a steer carries into the running turn stays on screen while it travels, and so does a message accepted just before the program that runs the session stopped.
+If you clear a session on another device, the iPhone drops its cleared messages from the queue. Stop applies only to the turn you stopped, even if the next one has already started. A message that arrives while the iPhone loads earlier history stays in the conversation.
 
-Messages no longer stay Queued, or on Delivers with the next turn, for good after a long turn filled the conversation with steps. A message that waits behind a Stop that got no answer no longer stays Sending for good. Messages written while offline to a session that has since been deleted no longer stay Sending for good. You can edit or discard them.
-
-When the program that runs a session has stopped, its waiting messages offer no Edit or Remove until it resumes. Before, Edit could make the message run twice.
-
-Pressing Stop just as a turn ends, or after the program that runs the session has stopped, no longer shows Stop as failed. Messages that Stop held are handed back when you run Clear context, so you can edit or discard them. When you discard your answer to a question before it goes out, or the hub refuses it for good, the question comes back with its choices as long as the session still waits for it. When the session cannot clear yet, for example while it waits for your answer, Clear context no longer holds up the messages you send after it. Pressing Start or a Fork command again while the first press has not been confirmed no longer starts a second session or fork.
-
-A session now gets its real title on every device, also when you open it on a second device moments after it started. Before, it could keep a stand-in title that starts with session. The context meter, token counts, cost and work time of an open session now stay current while it works.
-
-A step that was cut off when the program that runs the session stopped now shows as failed while that program is stopped. A step that ended no longer shows as running on the older pages of a conversation, after the connection was lost or after you scroll back in a conversation on another computer. Compact context no longer shows an error while a long compaction goes on. Before, a long one looked as if it had failed, and Stop did nothing during the wait.
-
-The iPhone app no longer closes itself when it is shown a number too large to hold.
-
-A project's settings now list each MCP config file inside the project that its launch settings name, under its own path, next to .evener/mcp.json. Each one has to be approved once before its servers start.
+If a session fails to start or quits before it confirms delivery, the iPhone tries to send your message again. If the hub cannot read the conversation history, the message waits. You can press and hold an unsent message to discard it.
 
 Known issues: When your iPhone is connected directly to a host's hub, a message from a session on the controller still shows a link to that session. The link does not open yet. Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
 
