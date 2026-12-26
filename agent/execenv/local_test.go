@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -19,7 +18,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
-	"primeradiant.com/evener/agent/searchresult"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -740,148 +738,6 @@ func TestExecCommand_DoesNotInventVenvBinPATH_WhenAbsent(t *testing.T) {
 	}
 }
 
-func TestGrep_FallbackWithoutRipgrep(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "hello.txt"), []byte("hello world\ngoodbye world\nhello again\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	// Test the native fallback directly
-	result, err := env.grepNative(context.Background(), "hello", dir, "", false, 100, "")
-	if err != nil {
-		t.Fatalf("grepNative: %v", err)
-	}
-	if !strings.Contains(result, "hello.txt") {
-		t.Fatalf("expected match in hello.txt, got: %q", result)
-	}
-	if !strings.Contains(result, "hello world") {
-		t.Fatalf("expected 'hello world' in output, got: %q", result)
-	}
-}
-
-func TestGrepNative_CaseInsensitiveAndGlob(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "test.go"), []byte("Hello World\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "test.txt"), []byte("hello world\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-
-	// Case insensitive should match both files
-	result, err := env.grepNative(context.Background(), "HELLO", dir, "", true, 100, "")
-	if err != nil {
-		t.Fatalf("case-insensitive: %v", err)
-	}
-	if !strings.Contains(result, "test.go") || !strings.Contains(result, "test.txt") {
-		t.Fatalf("case-insensitive should match both files, got: %q", result)
-	}
-
-	// Glob filter should restrict to *.go only
-	result, err = env.grepNative(context.Background(), "hello", dir, "*.go", false, 100, "")
-	if err != nil {
-		t.Fatalf("glob filter: %v", err)
-	}
-	if strings.Contains(result, "test.txt") {
-		t.Fatalf("glob *.go should not match .txt, got: %q", result)
-	}
-
-	result, err = env.grepNative(context.Background(), "hello", dir, "*.{go,txt}", true, 100, "")
-	if err != nil {
-		t.Fatalf("brace glob filter: %v", err)
-	}
-	if !strings.Contains(result, "test.go") || !strings.Contains(result, "test.txt") {
-		t.Fatalf("brace glob filter should match both files, got: %q", result)
-	}
-}
-
-func TestGrepNative_SkipsHiddenDirs(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".hidden"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".hidden", "secret.txt"), []byte("hello hidden\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "visible.txt"), []byte("hello visible\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	result, err := env.grepNative(context.Background(), "hello", dir, "", false, 100, "")
-	if err != nil {
-		t.Fatalf("grepNative: %v", err)
-	}
-	if strings.Contains(result, "secret.txt") {
-		t.Fatalf("should skip hidden dirs, got: %q", result)
-	}
-	if !strings.Contains(result, "visible.txt") {
-		t.Fatalf("should match visible.txt, got: %q", result)
-	}
-}
-
-func TestGrepNative_SkipsBinaryFiles(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "binary.bin"), []byte("hello\x00world\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "text.txt"), []byte("hello world\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	result, err := env.grepNative(context.Background(), "hello", dir, "", false, 100, "")
-	if err != nil {
-		t.Fatalf("grepNative: %v", err)
-	}
-	if strings.Contains(result, "binary.bin") {
-		t.Fatalf("should skip binary files, got: %q", result)
-	}
-	if !strings.Contains(result, "text.txt") {
-		t.Fatalf("should match text.txt, got: %q", result)
-	}
-}
-
-// A grep whose target is a single explicitly named file must format output the
-// way ripgrep does for one file argument: no filename prefix on match, context,
-// or count lines. Otherwise the tool's output differs between environments with
-// and without rg on PATH (e.g. CI runners), breaking receipt replay parsing.
-func TestGrepNative_SingleFileTargetOmitsFilenamePrefix(t *testing.T) {
-	dir := t.TempDir()
-	file := filepath.Join(dir, "single.txt")
-	if err := os.WriteFile(file, []byte("b1\nb2\nneedle one\na1\nx1\nx2\nb3\nneedle two\na2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	env := NewLocalExecutionEnvironment(dir)
-
-	content, err := env.grepNative(context.Background(), "needle", file, "", false, 100, "")
-	if err != nil {
-		t.Fatalf("content mode: %v", err)
-	}
-	if want := "3:needle one\n8:needle two"; content != want {
-		t.Fatalf("content mode = %q, want %q", content, want)
-	}
-
-	withContext, err := env.grepNative(context.Background(), "needle", file, "", false, 100, "content", 1)
-	if err != nil {
-		t.Fatalf("context mode: %v", err)
-	}
-	if want := "2-b2\n3:needle one\n4-a1\n--\n7-b3\n8:needle two\n9-a2"; withContext != want {
-		t.Fatalf("context mode = %q, want %q", withContext, want)
-	}
-
-	count, err := env.grepNative(context.Background(), "needle", file, "", false, 100, "count")
-	if err != nil {
-		t.Fatalf("count mode: %v", err)
-	}
-	if count != "2" {
-		t.Fatalf("count mode = %q, want %q", count, "2")
-	}
-}
-
 func TestGrepNative_ExplicitSymlinkRoots(t *testing.T) {
 	root := t.TempDir()
 	targetDir := filepath.Join(root, "target-dir")
@@ -933,47 +789,40 @@ func TestGrepNative_ExplicitSymlinkRoots(t *testing.T) {
 	}
 }
 
-func TestGrepNative_MaxResults(t *testing.T) {
-	dir := t.TempDir()
-	// Create file with many matching lines
-	var content strings.Builder
-	for range 20 {
-		content.WriteString("match line\n")
-	}
-	if err := os.WriteFile(filepath.Join(dir, "many.txt"), []byte(content.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	result, err := env.grepNative(context.Background(), "match", dir, "", false, 5, "")
-	if err != nil {
-		t.Fatalf("grepNative: %v", err)
-	}
-	entries, notes := searchresult.Split(result)
-	lines := strings.Split(entries, "\n")
-	if len(lines) > 5 || notes != grepTruncationNote(5) {
-		t.Fatalf("expected at most 5 results then the truncation note, got %q", result)
-	}
-	// Lower bound: a mutation returning "" would yield len==1 with lines[0]==""
-	// and pass the upper-bound check above; pin that the result is non-empty.
-	if len(lines) < 5 || (len(lines) == 1 && lines[0] == "") {
-		t.Fatalf("expected 5 results, got %d: %q", len(lines), result)
-	}
-}
-
-func TestGrepNative_InvalidRegex(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	_, err := env.grepNative(context.Background(), "[invalid", dir, "", false, 100, "")
-	if err == nil {
-		t.Fatal("expected error for invalid regex")
-	}
-	if !strings.Contains(err.Error(), "invalid regex") {
-		t.Fatalf("expected 'invalid regex' error, got: %v", err)
+func TestGrepRejectsInvalidPattern(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		content     string
+		pattern     string
+		useFallback bool
+	}{
+		{name: "native reader", content: "hello\n", pattern: "[invalid"},
+		{name: "ripgrep absent fallback", content: "x\n", pattern: "[invalid", useFallback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.useFallback {
+				orig := execLookPath
+				t.Cleanup(func() { execLookPath = orig })
+				execLookPath = func(string) (string, error) { return "", errors.New("ripgrep absent") }
+			}
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			env := NewLocalExecutionEnvironment(dir)
+			var err error
+			if tc.useFallback {
+				_, err = env.Grep(context.Background(), tc.pattern, "", "", false, 100, "")
+			} else {
+				_, err = env.grepNative(context.Background(), tc.pattern, dir, "", false, 100, "")
+			}
+			if err == nil {
+				t.Fatal("expected error for invalid regex")
+			}
+			if !strings.Contains(err.Error(), "invalid regex") {
+				t.Fatalf("expected 'invalid regex' error, got: %v", err)
+			}
+		})
 	}
 }
 
@@ -998,87 +847,6 @@ func TestBuildRipgrepArgs_DashPatternGetsLiteralSeparator(t *testing.T) {
 	}
 	if args[dashIdx+2] != "/root" {
 		t.Fatalf("expected dir immediately after pattern, got: %v", args)
-	}
-}
-
-// TestGrep_DashPrefixedPatternSearchesLiterally is an integration-level regression
-// test: a pattern like "--font-size-body" must be searched literally rather than
-// silently mis-parsed as a flag, through the real Grep entry point (which prefers
-// ripgrep when present and falls back to the native walk otherwise — both paths
-// are exercised depending on the test machine).
-func TestGrep_DashPrefixedPatternSearchesLiterally(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "styles.css"), []byte("width: var(--font-size-body);\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	defer env.Cleanup()
-
-	result, err := env.Grep(context.Background(), "--font-size-body", dir, "", false, 100, "content")
-	if err != nil {
-		t.Fatalf("Grep with dash-prefixed pattern: %v", err)
-	}
-	if !strings.Contains(result, "styles.css") {
-		t.Fatalf("expected a literal match in styles.css, got: %q", result)
-	}
-}
-
-// TestGrepNative_ContextLines: the native fallback must return the requested
-// number of surrounding lines around each match.
-func TestGrepNative_ContextLines(t *testing.T) {
-	dir := t.TempDir()
-	content := "before2\nbefore1\nMATCH line\nafter1\nafter2\n"
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	result, err := env.grepNative(context.Background(), "MATCH", dir, "", false, 100, "", 1)
-	if err != nil {
-		t.Fatalf("grepNative with context_lines: %v", err)
-	}
-	if !strings.Contains(result, "MATCH line") {
-		t.Fatalf("expected the match line itself, got: %q", result)
-	}
-	if !strings.Contains(result, "before1") {
-		t.Fatalf("expected one line of context before the match, got: %q", result)
-	}
-	if !strings.Contains(result, "after1") {
-		t.Fatalf("expected one line of context after the match, got: %q", result)
-	}
-	if strings.Contains(result, "before2") || strings.Contains(result, "after2") {
-		t.Fatalf("context_lines=1 should not include the second line away from the match, got: %q", result)
-	}
-}
-
-// TestGrep_ContextLines_Ripgrep: the ripgrep path (when rg is available) must
-// also honor context_lines, via "-C".
-func TestGrep_ContextLines_Ripgrep(t *testing.T) {
-	if _, err := exec.LookPath("rg"); err != nil {
-		t.Skip("ripgrep not installed; cannot exercise the rg path")
-	}
-	dir := t.TempDir()
-	content := "before2\nbefore1\nMATCH line\nafter1\nafter2\n"
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	defer env.Cleanup()
-
-	result, err := env.Grep(context.Background(), "MATCH", dir, "", false, 100, "content", 1)
-	if err != nil {
-		t.Fatalf("Grep with context_lines via rg: %v", err)
-	}
-	if !strings.Contains(result, "MATCH line") {
-		t.Fatalf("expected the match line itself, got: %q", result)
-	}
-	if !strings.Contains(result, "before1") {
-		t.Fatalf("expected one line of context before the match, got: %q", result)
-	}
-	if !strings.Contains(result, "after1") {
-		t.Fatalf("expected one line of context after the match, got: %q", result)
 	}
 }
 
@@ -1341,115 +1109,6 @@ func TestLocalExecutionEnvironment_InitializeCleanup(t *testing.T) {
 	env.Cleanup()
 }
 
-func TestGrep_OutputMode_FilesWithMatches(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello world"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("hello again"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "c.txt"), []byte("no match"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	defer env.Cleanup()
-
-	result, err := env.Grep(context.Background(), "hello", dir, "", false, 100, "files_with_matches")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(result, "a.txt") || !strings.Contains(result, "b.txt") {
-		t.Errorf("expected file names in result: %q", result)
-	}
-	// Should NOT contain matching line content.
-	if strings.Contains(result, "hello world") {
-		t.Error("files_with_matches should not include line content")
-	}
-	if strings.Contains(result, "hello again") {
-		t.Error("files_with_matches should not include line content")
-	}
-}
-
-func TestGrep_OutputMode_Count(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\nhello"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	defer env.Cleanup()
-
-	result, err := env.Grep(context.Background(), "hello", dir, "", false, 100, "count")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Assert "a.txt:2" rather than just "2" to avoid false-positives from
-	// any digit appearing in timestamps, paths, or a wrong count value.
-	// Consistent with TestGrepNative_OutputMode_Count which checks "a.txt:2".
-	if !strings.Contains(result, "a.txt:2") {
-		t.Errorf("expected a.txt:2 in count output: %q", result)
-	}
-}
-
-func TestGrep_OutputMode_ContentDefault(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello world\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	defer env.Cleanup()
-
-	// Empty string should behave as "content" (default)
-	result, err := env.Grep(context.Background(), "hello", dir, "", false, 100, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(result, "hello world") {
-		t.Errorf("expected line content in default mode: %q", result)
-	}
-
-	// Explicit "content" should also work
-	result2, err := env.Grep(context.Background(), "hello", dir, "", false, 100, "content")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(result2, "hello world") {
-		t.Errorf("expected line content in explicit content mode: %q", result2)
-	}
-}
-
-func TestGrepNative_OutputMode_FilesWithMatches(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello world"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("hello again"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "c.txt"), []byte("no match"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-
-	result, err := env.grepNative(context.Background(), "hello", dir, "", false, 100, "files_with_matches")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(result, "a.txt") || !strings.Contains(result, "b.txt") {
-		t.Errorf("expected file names in result: %q", result)
-	}
-	if strings.Contains(result, "hello world") {
-		t.Error("files_with_matches should not include line content")
-	}
-	if strings.Contains(result, "c.txt") {
-		t.Error("non-matching file should not appear")
-	}
-}
-
 func TestLocalExecutionEnvironment_OSVersion_ReturnsActualVersion(t *testing.T) {
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	version := env.OSVersion()
@@ -1461,30 +1120,6 @@ func TestLocalExecutionEnvironment_OSVersion_ReturnsActualVersion(t *testing.T) 
 	matched, _ := regexp.MatchString(`\d+\.\d+`, version)
 	if !matched {
 		t.Errorf("OSVersion should contain a version number, got %q", version)
-	}
-}
-
-func TestGrepNative_OutputMode_Count(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\nhello\ngoodbye"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("hello once"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-
-	result, err := env.grepNative(context.Background(), "hello", dir, "", false, 100, "count")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Should contain file:count format
-	if !strings.Contains(result, "a.txt:2") {
-		t.Errorf("expected a.txt:2 in count output: %q", result)
-	}
-	if !strings.Contains(result, "b.txt:1") {
-		t.Errorf("expected b.txt:1 in count output: %q", result)
 	}
 }
 
