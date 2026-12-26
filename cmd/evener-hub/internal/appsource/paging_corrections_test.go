@@ -126,17 +126,16 @@ func TestCompleteToBoundedAuthenticatesHistory(t *testing.T) {
 
 func TestCanceledItemPagingPreservesState(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		operation string
-		items     int
+		name  string
+		items int
 	}{
-		{name: "conversion", operation: "conversion", items: 1},
-		{name: "read", operation: "read", items: 2},
-		{name: "list", operation: "list", items: 2},
+		{name: "conversion", items: 1},
+		{name: "read", items: 2},
+		{name: "list", items: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var seeded []appwire.ThreadItem
-			if tc.operation != "conversion" {
+			if tc.name != "conversion" {
 				seeded = correctionItems(tc.items)
 			}
 			source, _ := newLocalDaemonItemTransitionSource(t, seeded)
@@ -149,7 +148,7 @@ func TestCanceledItemPagingPreservesState(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			var err error
-			switch tc.operation {
+			switch tc.name {
 			case "conversion":
 				rewritten := correctionItems(tc.items)
 				rewritten[0].TranscriptKey = "rewritten"
