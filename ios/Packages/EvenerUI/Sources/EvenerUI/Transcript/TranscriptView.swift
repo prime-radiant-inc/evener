@@ -642,7 +642,7 @@ private struct TranscriptPage: View {
         let line = bodyFont.lineHeight
         let destination = max(0, readingWindow.top + direction * (page ? max(line, (viewportHeight ?? 0) - line) : line))
         opening = nil
-        presentation.leftEnd()
+        if destination < readingWindow.top { presentation.leftEnd() }
         position.scrollTo(y: destination)
     }
 
