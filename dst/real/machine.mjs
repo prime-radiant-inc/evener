@@ -62,6 +62,7 @@ export class Machine {
     const child = spawn(this.path("bin/evener"), ["hub"], { env: this.env(), cwd: this.path("home"), stdio: ["ignore", log, log], detached: true });
     closeSync(log);
     this.hub = child;
+    if (this.slow) this.slow.push(this.slowed(child.pid));
     child.once("exit", (code, by) => {
       this.note("hub", "exit", `${by ?? code}`);
       if (this.hub === child) this.hub = null;
@@ -140,8 +141,13 @@ export class Machine {
   }
   // Holds every fsync of the installation for `ms`.
   slowDisk(ms) {
-    const all = this.processes().filter((p) => p.name === "evener").map((p) => this.trace(p.pid, `delay_enter=${ms * 1000}`, () => {}, "fsync,fdatasync"));
-    return () => all.forEach((s) => s.kill("SIGINT"));
+    this.slowed = (pid) => this.trace(pid, `delay_enter=${ms * 1000}`, () => {}, "fsync,fdatasync");
+    const all = this.processes().filter((p) => p.name === "evener").map((p) => this.slowed(p.pid));
+    this.slow = all; // a hub that starts meanwhile joins them
+    return () => {
+      if (this.slow === all) this.slow = null;
+      for (const s of all) s.kill("SIGINT");
+    };
   }
   trace(pid, inject, onCall, calls = FILE_CALLS) {
     const child = spawn("strace", ["-f", "-y", "-qq", "-s", "0", "-e", `trace=${calls}`, "-e", `inject=${calls}:${inject}`, "-p", String(pid)], { stdio: ["ignore", "ignore", "pipe"] });

@@ -61,13 +61,13 @@ const PATIENCE = 15000;
 
 export class Client {
   constructor({ id, profile, link, note }) {
-    Object.assign(this, { id, profile, link, note, page: null, uncaught: [] });
+    Object.assign(this, { id, profile, link, note, page: null, uncaught: [], address: "/" });
   }
   get running() {
     return this.page !== null;
   }
 
-  // A page load. The first page of a profile signs in with the login link.
+  // A page load. The first page of a profile signs in with the login link, and a tab that was open keeps its address.
   async start() {
     const { context } = this.profile;
     const page = await context.newPage();
@@ -80,7 +80,7 @@ export class Client {
     page.on("dialog", (d) => d.accept().catch(() => {}));
     await page.addInitScript(await (reader ??= bundled()));
     this.page = page;
-    this.answer = await page.goto(this.profile.origin + (this.profile.signedIn ? "/" : this.profile.login), { waitUntil: "commit", timeout: 15000 }).catch((e) => this.note(this.id, "load", e.message.split("\n")[0]));
+    this.answer = await page.goto(this.profile.origin + (this.profile.signedIn ? this.address : this.profile.login), { waitUntil: "commit", timeout: 15000 }).catch((e) => this.note(this.id, "load", e.message.split("\n")[0]));
     this.answer = this.answer?.status();
     this.profile.signedIn ||= !new URL(page.url()).pathname.startsWith("/auth/");
   }
@@ -88,6 +88,8 @@ export class Client {
   // Ends the page: a crash runs none of its code, a close lets it say goodbye.
   async stop(crash) {
     const { page, cdp } = this;
+    const at = new URL(page.url());
+    if (this.profile.signedIn && at.origin === this.profile.origin) this.address = at.pathname + at.search + at.hash;
     this.page = null;
     if (crash) {
       const gone = page.waitForEvent("crash", { timeout: 3000 }).catch(() => {});

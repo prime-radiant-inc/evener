@@ -211,8 +211,11 @@ func cut(s string, n int) string {
 // doubled returns the seeds that both have counted.
 func (t *Tally) doubled(o *Tally) (both Ranges) {
 	for _, q := range o.Parts {
-		p := t.Part(q.Kind)
-		alone := q.Done.Without(p.Done)
+		i := slices.IndexFunc(t.Parts, func(p *Part) bool { return p.Kind == q.Kind })
+		if i < 0 {
+			continue
+		}
+		alone := q.Done.Without(t.Parts[i].Done)
 		for _, x := range q.Done.Without(alone).r {
 			both.add(x)
 		}

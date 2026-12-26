@@ -101,7 +101,7 @@ func (p Plan) check() error {
 		there, ids = append(there, c.ID), append(ids, c.ID)
 	}
 	for i, s := range p.Steps {
-		if err := s.check(there); err != nil {
+		if err := s.check(there, ids); err != nil {
 			return fmt.Errorf("step %d, %s: %w", i+1, s.Do, err)
 		}
 		on := s.On
@@ -128,7 +128,7 @@ func (p Plan) check() error {
 	return nil
 }
 
-func (s Step) check(there []string) error {
+func (s Step) check(there, ids []string) error {
 	if !slices.Contains(steps, s.Do) && stepVerb(s.Do) == nil {
 		return errors.New("there is no such step")
 	}
@@ -148,6 +148,9 @@ func (s Step) check(there []string) error {
 			}
 		}
 	}
+	if s.Do == "hide" && s.Mode == "" {
+		return errors.New("it says in mode how the client is hidden")
+	}
 	for _, d := range s.script() {
 		if !slices.Contains(verbs, d.verb) && modelVerb(d.verb) == nil {
 			return fmt.Errorf("the model does not know [%s]", d.verb)
@@ -162,6 +165,10 @@ func (s Step) check(there []string) error {
 		return fmt.Errorf("when: there is no point %q in the life of a process", w.At)
 	case !slices.Contains([]string{"", "said", "helper", "called", "exit"}, w.From):
 		return fmt.Errorf("when: there is no moment %q", w.From)
+	case w.Ask && (w.Op > 0 || !slices.Contains(ids, w.On)):
+		return errors.New("when: ask waits for the question of a client, without op")
+	case slices.Contains(ids, w.On) && (When{On: w.On, Op: w.Op, Line: w.Line, Ask: w.Ask, Limit: w.Limit}) != *w:
+		return errors.New("when: of a client there are only op, line, ask and limit")
 	case w.Op < 0 || w.Quiet < 0 || w.Owed < 0 || w.Skip < 0 || w.For < 0 || w.Locks < 0 || w.Limit < 0:
 		return errors.New("when: a number is below 0")
 	}

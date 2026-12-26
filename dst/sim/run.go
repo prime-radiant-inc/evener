@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -110,7 +111,6 @@ type Runner struct {
 	copies   map[string][]*copying // by source: copies that nobody has confirmed
 	peer     *Client               // a program that talks to the hub by itself
 	calls    int                   // requests of the peer without an answer
-	came     int                   // faults and steps that came at the write they waited for
 	scripts  int                   // requests that the program has made up
 	versions *versions             // nil when every program is of one version
 	stopping *kernel.Proc          // the hub that a step ends, which also says when it comes back
@@ -187,6 +187,14 @@ func (r *Runner) checkDues() {
 			r.W.fault("missed", fmt.Sprintf("a step of this plan came to nothing: %s: %s", x.missed, x.step))
 		}
 	}
+}
+
+// swept reports whether the step that -sweep moves came to its write. It is the
+// first with that step: what the step does then may count on more.
+func (r *Runner) swept() bool {
+	s := r.Plan.lonely()
+	i := slices.IndexFunc(r.dues, func(x *due) bool { return s != nil && x.step == *s })
+	return i >= 0 && r.dues[i].came
 }
 
 func (r *Runner) heal() {
@@ -514,7 +522,6 @@ func (r *Runner) Do(s Step) {
 		errno := map[string]syscall.Errno{"space": syscall.ENOSPC}[s.Mode]
 		p.FailAt(&kernel.Failure{Op: s.N, File: s.Text, Line: s.Line, Errno: cmp.Or(errno, syscall.EIO), For: ms2(int(s.For)), Begin: func() {
 			r.disturb("bad file").to = w.Now() + ms2(int(s.For))
-			r.came++
 			came()
 		}})
 	case "restart":
@@ -601,7 +608,6 @@ func (r *Runner) arm(p *kernel.Proc, s Step, at kernel.CrashPoint) {
 	came := r.due(s, "the program did not write so often")
 	p.Then(func() {
 		if p.Crashed {
-			r.came++
 			came()
 		}
 	})
@@ -1223,14 +1229,13 @@ func (r *Runner) await(s Step) time.Duration {
 	met := false
 	p.HoldAt(&kernel.Hold{
 		Op: s.When.Op, File: s.When.File, Line: s.When.Line, Quiet: ms2(int(s.When.Quiet)), After: s.When.After, For: ms2(int(s.When.For)),
-		Locks: s.When.Locks, Any: s.When.Any, Begin: func() { met = true; r.came++; came() },
+		Locks: s.When.Locks, Any: s.When.Any, Begin: func() { met = true; came() },
 	})
 	w.Run(limit-time.Since(start), func() bool { return (met && s.When.Locks == 0) || simrt.Stalled() != nil })
 	p.HoldAt(nil)
 	if s.When.Locks > 0 {
 		w.K.Trace.Note("plan", "stall", where(simrt.Stalled()))
 		if simrt.Stalled() != nil {
-			r.came++
 			came()
 		}
 		simrt.Stall(0, 0, 0, 0)
@@ -1313,7 +1318,7 @@ func (r *Runner) Play() {
 	if r.Plan.Lag > 0 {
 		t := r.disturb("a busy processor")
 		t.to = lasting
-		simrt.Lag(uint32(uint64(r.Plan.Lag) << 32 / 1e6))
+		simrt.Lag(uint32(min(uint64(r.Plan.Lag)<<32/mostLag, math.MaxUint32)))
 		r.restores = append(r.restores, &restore{name: t.what, f: func() {
 			t.to = w.Now()
 			w.K.Trace.Note("plan", "lag", strconv.FormatUint(simrt.Lag(0), 10)+" times")

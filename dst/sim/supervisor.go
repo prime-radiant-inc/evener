@@ -155,7 +155,7 @@ func born(hosts map[string]*Host) {
 		fatal(err)
 	}
 	for n := j.Shift; n > 0; n -= 1000 {
-		wasted = append(wasted, make([]byte, 1+n%1000))
+		wasted = append(wasted, make([]byte, min(n, 1000)))
 	}
 	root, err := ownDisk()
 	if err != nil {

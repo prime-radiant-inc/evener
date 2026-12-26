@@ -82,7 +82,7 @@ func (r *Result) addCost(o *Result) {
 
 // parseShard reads "I/N".
 func parseShard(shard string) (i, n uint64, err error) {
-	if _, err := fmt.Sscanf(shard, "%d/%d", &i, &n); err != nil || i < 1 || i > n {
+	if _, err := fmt.Sscanf(shard, "%d/%d", &i, &n); err != nil || i < 1 || i > n || shard != fmt.Sprintf("%d/%d", i, n) {
 		return 0, 0, fmt.Errorf("-shard %s: want I/N with I from 1 to N", shard)
 	}
 	return i, n, nil

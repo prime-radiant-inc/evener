@@ -3,9 +3,11 @@ package dst_test
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -89,6 +91,7 @@ func TestRefusals(t *testing.T) {
 		"work that the model does not know": {plan: strings.Replace(good, "[say]", "[rn 5]", 1)},
 		"a moment that does not exist":      {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"daemon","from":"sayd"}}`)},
 		"results that cannot be written":    {plan: good, args: []string{"-results", "/dev/full"}},
+		"more seeds than there are":         {plan: good, args: []string{"-n", "9223372036854775807", "-limit", "1s", "-plan", "dst/plans"}},
 		"a film of two runs":                {plan: good, args: []string{"-n", "2", "-film", "/dev/null"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -101,6 +104,75 @@ func TestRefusals(t *testing.T) {
 			cmd.Dir = ".."
 			if out, _ := cmd.CombinedOutput(); cmd.ProcessState.ExitCode() != 2 {
 				t.Errorf("%v, want the exit status 2\n%s", cmd.ProcessState, out)
+			}
+		})
+	}
+}
+
+// play runs a plan with some options and returns the traces of the runs, and
+// what the simulator printed.
+func play(t *testing.T, plan string, args ...string) (traces []string, out []byte) {
+	t.Helper()
+	bin := os.Getenv("DST_BIN")
+	if bin == "" {
+		t.Skip("DST_BIN names no simulator")
+	}
+	dir := t.TempDir()
+	file, results := filepath.Join(dir, "plan.json"), filepath.Join(dir, "results.jsonl")
+	if err := os.WriteFile(file, []byte(plan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, append([]string{"-plan", file, "-root", dir, "-results", results}, args...)...)
+	cmd.Dir = ".."
+	out, err := cmd.CombinedOutput()
+	if err != nil && cmd.ProcessState.ExitCode() != 1 {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	b, err := os.ReadFile(results)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(b)) {
+		var r struct{ Trace string }
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatal(err)
+		}
+		traces = append(traces, r.Trace)
+	}
+	return traces, out
+}
+
+const twoMessages = `{"seed":1,"clients":[{"id":"web-1","kind":"web"}],"steps":[
+	{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [say]"},
+	{"at":3000,"do":"send","on":"web-1","chat":1,"text":"m2 [run 300] [run 300] [say]"}%s]}`
+
+// The most that -lag takes has goroutines wait: the trace says how often.
+func TestTheMostLagIsNotNone(t *testing.T) {
+	_, out := play(t, fmt.Sprintf(twoMessages, ""), "-lag", "1000000", "-v")
+	if m := regexp.MustCompile(`(?m) lag +(\d+)`).FindSubmatch(out); m == nil || string(m[1]) == "0" {
+		t.Errorf("goroutines waited %q times", m)
+	}
+}
+
+// TestSweepGoesOn checks that -sweep goes from one moment to the next with each
+// kind of moment that a step can count.
+func TestSweepGoesOn(t *testing.T) {
+	stop := func(when string) string {
+		return `,{"at":3100,"do":"stop","on":"web-1","chat":1,"when":{` + when + `,"op":1,"limit":2000}}`
+	}
+	for name, step := range map[string]string{
+		"a message to a client":       stop(`"on":"web-1"`),
+		"a write":                     stop(`"on":"daemon","file":".transcript"`),
+		"a lock after a write":        stop(`"on":"daemon","file":".transcript","locks":5,"for":50`),
+		"a write after a moment":      stop(`"on":"daemon","from":"called","for":50`),
+		"a point in a process's life": `,{"at":3100,"do":"restart","on":"hub"}` + strings.Replace(stop(`"on":"hub","at":"listens"`), "3100", "3101", 1),
+		"a crash":                     `,{"at":3100,"do":"crash","on":"daemon","chat":1,"n":1,"text":".transcript"}`,
+		"a failure":                   `,{"at":3100,"do":"fail","on":"daemon","chat":1,"n":1,"text":".transcript","mode":"io"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			traces, _ := play(t, fmt.Sprintf(twoMessages, step), "-sweep", "-limit", "4s")
+			if len(traces) < 2 || traces[0] == traces[1] {
+				t.Errorf("the runs were %v", traces)
 			}
 		})
 	}

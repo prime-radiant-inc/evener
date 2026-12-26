@@ -186,10 +186,12 @@ async function stopHub(step, stop) {
   stop(machine.hub.pid);
   gone.then(() => later("start hub", step.for, () => machine.hub === null && machine.startHub()));
 }
-const crashAt = (step) => ({ n: step.n, mode: step.mode, when: step.once ?? opt["crash-when"] });
+const crashAt = (step) => ({ n: Math.max(step.n ?? 1, 1), mode: step.mode, when: step.once ?? opt["crash-when"] });
 
 // Says why a plan cannot be replayed as it is written, or "" if it can. A plan that aims a step at one write of the
-// simulated machine is a different plan without the aim: a clean result would prove nothing.
+// simulated machine is a different plan without the aim: a clean result would prove nothing. So every step, mode and
+// field is either done here as in ../sim/run.go or refused. Only "seed" and "yield" mean less: the machine orders the
+// goroutines itself. "guards" does not hide other problems here.
 function unsupported() {
   if (plan.clients?.length > 0 !== true || plan.steps?.length > 0 !== true) return "a plan needs clients and steps";
   const other = plan.clients.find((c) => c.kind !== "web");
@@ -198,18 +200,28 @@ function unsupported() {
   const ids = plan.clients.map((c) => c.id);
   const bad = ids.find((id, i) => !NAME.test(id) || id.startsWith("fresh") || ids.indexOf(id) !== i);
   if (bad !== undefined) return `a client cannot be named ${JSON.stringify(bad)}`;
+  const odd = Object.keys(plan).find((k) => !PLAN.includes(k));
+  if (odd) return `the plan has "${odd}", which nothing here follows`;
   if (plan.wake) return 'the plan has somebody go on in every conversation at the end ("wake"), which nobody does here';
   const lacks = plan.uses?.find((name) => SETUPS.includes(name));
   if (lacks) return `the plan needs "${lacks}", which cannot be set up here`;
+  const begun = new Set();
   for (const [i, s] of plan.steps.entries()) {
+    const strange = Object.keys(s).find((k) => !STEP.includes(k));
+    if (strange) return `step ${i + 1} has "${strange}", which nothing here follows`;
     const aim = s.when ? "when" : s.do === "crash" && s.text && !s.once ? "text" : "";
     const hint = s.do === "crash" ? '; give the step "once" in its place, or use --crash-when' : "; take it out and give the step a time";
     if (aim && !(aim === "text" && opt["crash-when"])) return `step ${i + 1} (${s.do}) waits for a write ("${aim}"), which cannot be aimed at here${hint}`;
     if (DO[s.do] === undefined) return `step ${i + 1} is "${s.do}", which cannot be done here`;
-    if (s.do === "cut" && !["reset", "silent"].includes(s.mode ?? "reset")) return `step ${i + 1} cuts in the mode "${s.mode}", which cannot be done here`;
+    const aimed = s.do === "crash" && (s.once || opt["crash-when"]);
+    if (aimed ? s.once && (s.mode || s.n || s.text) : s.mode ? !MODES[s.do]?.includes(s.mode) : s.do === "hide") return `step ${i + 1} (${s.do}) has the mode "${s.mode ?? ""}"${aimed ? ', "n" or "text" beside "once"' : ""}, which cannot be done here`;
+    if (s.do === "full" && (s.n ?? 0) % 4096 !== 0) return `step ${i + 1} leaves ${s.n} bytes of the disk, and a real one is filled by blocks of 4096`;
+    if (s.do === "slowdisk" && !(s.n > 0)) return `step ${i + 1} does not say in "n" how slow the disk is`;
+    if (s.do === "press" && !s.text) return `step ${i + 1} names no control in "text"`;
     if (s.host) return `step ${i + 1} starts a conversation on "${s.host}", and there is one machine here`;
     if (s.do === "look" && !NAME.test(s.text)) return `step ${i + 1} looks under the name ${JSON.stringify(s.text)}, which cannot be one of a file`;
-    if (s.chat !== undefined && !Number.isInteger(s.chat)) return `step ${i + 1} names no conversation: ${JSON.stringify(s.chat)}`;
+    if (s.do === "start") begun.add(s.chat);
+    if (s.chat !== undefined ? !Number.isInteger(s.chat) || !begun.has(s.chat) : ["start", "open", "rename", "archive"].includes(s.do) || s.on === "daemon") return `step ${i + 1} (${s.do}) names no conversation that a step has begun: ${s.chat}`;
     if (![...ids, ...(ON[s.do] ?? [])].includes(s.on)) return `step ${i + 1} (${s.do}) is on ${JSON.stringify(s.on)}, which is not here`;
     const verb = ["start", "send", "edit"].includes(s.do) && unknownVerb(s.text);
     if (verb) return `step ${i + 1} has the model do "${verb}", which it cannot do here`;
@@ -217,10 +229,13 @@ function unsupported() {
   return "";
 }
 const NAME = /^[\w-]+$/;
-const SETUPS = ["pids", "machine", "mixed", "power", "accounts", "consent", "past"]; // features that change the installation, or that nothing here plays
+const PLAN = ["name", "seed", "yield", "slow", "think", "clients", "steps", "uses", "settings", "guards", "undo"];
+const STEP = ["at", "do", "on", "chat", "host", "text", "mode", "n", "for", "when", "once"];
+const MODES = { send: ["queue", "steer"], crash: ["before", "after"], cut: ["reset", "silent"], reload: ["close", "crash"], hide: ["hidden", "frozen", "offline"] };
+const SETUPS = ["accounts", "choices", "consent", "machine", "manage", "mixed", "notes", "past", "pids", "power", "tree"]; // those that change the installation
 // Whom a step can hit beside the clients.
 const processes = ["hub", "daemon"];
-const ON = { kill: processes, crash: processes, term: ["hub"], restart: ["hub", undefined], stall: ["daemons"], full: [undefined], slowdisk: [undefined], look: [undefined], settle: [undefined] };
+const ON = { kill: processes, crash: processes, term: ["hub"], restart: ["hub"], full: [undefined], slowdisk: [undefined], look: [undefined], settle: [undefined] };
 
 const DO = {
   async start(c, s) {
@@ -260,12 +275,6 @@ const DO = {
     later(`cut ${s.on}`, s.for, () => (c.link.refuse = false));
   },
   stall(c, s) {
-    if (s.on === "daemons") {
-      // The link between hub and daemons has no wire to hold here; the daemons stand still instead.
-      const pids = [...chats.values()].map((x) => x.daemon).filter(Boolean);
-      for (const pid of pids) machine.kill(pid, "SIGSTOP");
-      return later("stall daemons", s.for, () => pids.filter((p) => machine.alive(p)).forEach((p) => machine.kill(p, "SIGCONT")));
-    }
     c.link.down = true;
     later(`stall ${s.on}`, s.for, () => c.link.heal());
   },
@@ -298,7 +307,7 @@ function healthyStart() {
   const at = plan.steps.findIndex((s) => s.do === "start");
   if (at < 0) return undefined;
   const start = plan.steps[at];
-  const blocks = (s) => s.on === "hub" || ["full", "slowdisk"].includes(s.do) || (["cut", "stall", "reload", "hide"].includes(s.do) && [start.on, "daemons"].includes(s.on));
+  const blocks = (s) => s.on === "hub" || ["full", "slowdisk"].includes(s.do) || (["cut", "stall", "reload", "hide"].includes(s.do) && s.on === start.on);
   return plan.steps.some((s, i) => blocks(s) && (i < at || s.at - start.at < 3000)) ? undefined : start;
 }
 

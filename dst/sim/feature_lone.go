@@ -108,10 +108,14 @@ func (g *generator) press(on string, chat int, do string, w *When) Step {
 	return s
 }
 
-// lonely returns the step of a plan that waits for a certain write, or nil.
+// lonely returns the step of a plan that waits for a certain write, message to
+// a client or point in the life of a process, or nil.
 func (p *Plan) lonely() *Step {
 	i := slices.IndexFunc(p.Steps, func(s Step) bool {
-		return s.Do == "crash" || s.Do == "fail" || s.When != nil && s.When.Op > 0 && s.When.From == ""
+		if s.When == nil {
+			return s.Do == "crash" || s.Do == "fail"
+		}
+		return s.When.Op > 0
 	})
 	if i < 0 {
 		return nil

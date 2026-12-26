@@ -103,7 +103,7 @@ func TestWithoutLeavesTheOthers(t *testing.T) {
 }
 
 func TestRangesRefuseNonsense(t *testing.T) {
-	for _, text := range []string{"x", "5-", "9-3", "1,,2"} {
+	for _, text := range []string{"x", "5-", "9-3", "1,,2", "0-18446744073709551615"} {
 		if err := new(Ranges).UnmarshalText([]byte(text)); err == nil {
 			t.Errorf("%q was read", text)
 		}
@@ -176,6 +176,10 @@ func TestSeedsAreNotCountedTwice(t *testing.T) {
 	b.Part(kind).Add(run(9))
 	if a.Merge(b) == nil {
 		t.Error("two tallies of seed 9 were added up")
+	}
+	b.Part(Kind{Commit: "d", Clients: "web"}).Add(run(1))
+	if a.Merge(b) == nil || len(a.Parts) != 1 || a.Parts[0].Runs != 2 {
+		t.Errorf("a tally that was refused left %d kinds of runs", len(a.Parts))
 	}
 }
 

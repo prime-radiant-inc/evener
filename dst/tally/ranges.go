@@ -1,6 +1,7 @@
 package tally
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -148,6 +149,9 @@ func (s *Ranges) UnmarshalText(b []byte) error {
 			return fmt.Errorf("seeds %q run backwards", part)
 		}
 		s.add(span{x, y})
+	}
+	if s.Len() == 0 {
+		return errors.New("there is one seed too many to count them")
 	}
 	return nil
 }

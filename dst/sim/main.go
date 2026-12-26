@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -115,6 +116,7 @@ func Main(evener func()) {
 		{"plan", "seed", "seeds", "shard", "features", "with", "draw", "sum"},
 		{"seeds", "seed", "n"},
 		{"sweep", "twice", "sum"},
+		{"draw", "j", "q", "v", "keep", "cost", "show", "dump", "film", "steps", "cpuprofile", "heapprofile", "shrink", "sweep", "twice", "memory", "shift", "limit", "results", "missed"},
 		// What is written down for one run, or changes it, must not count for the others.
 		{"sum", "shift", "cpuprofile", "heapprofile"},
 	} {
@@ -134,10 +136,13 @@ func Main(evener func()) {
 	if *want == "" {
 		wanted = nil
 	}
-	if *runs < 1 || *jobs < 1 || o.Memory < 1 {
-		fatal(errors.New("-n, -j and -memory are at least 1"))
+	if *missed != "" && *planFile == "" {
+		fatal(errors.New("-missed is about plans that guard against something, and there is no -plan"))
 	}
-	if *limit < 0 || *shift < 0 || *lag > mostLag || given("lag") && *lag < 0 {
+	if *runs < 1 || *jobs < 1 || *jobs > mostJobs || o.Memory < 1 {
+		fatal(fmt.Errorf("-n, -j and -memory are at least 1, and -j is at most %d", mostJobs))
+	}
+	if *limit < 0 || *shift < 0 || *shift > mostShift || *lag > mostLag || given("lag") && *lag < 0 {
 		fatal(errors.New("-limit, -shift or -lag is out of range"))
 	}
 	if *seed+uint64(*runs-1) < *seed {
@@ -223,6 +228,9 @@ func Main(evener func()) {
 	}
 	left := seeds.Len()
 	if plans != nil {
+		if *runs > math.MaxInt/len(plans) {
+			fatal(fmt.Errorf("-n %d is too much for %d plans", *runs, len(plans)))
+		}
 		left = uint64(*runs * len(plans))
 	}
 	if left == 0 && sum == nil && *shard == "" {
@@ -230,6 +238,13 @@ func Main(evener func()) {
 	}
 	if one := oneRun(o); one != "" && (left > 1 || *twice || *sweep || *shrink) {
 		fatal(fmt.Errorf("%s keeps what one run leaves, and there are more", one))
+	}
+	if *sweep {
+		for _, p := range plans {
+			if p.lonely() == nil {
+				fatal(fmt.Errorf("%s: -sweep moves a crash, a failure or a when from write to write, and there is none", p.title()))
+			}
+		}
 	}
 	s := &supervisor{kinds: kinds, hostDir: *hostDir, twice: *twice, shift: *shift}
 	if *sweep {
@@ -303,7 +318,7 @@ func Main(evener func()) {
 				r.Problems = append(r.Problems, Problem{Kind: "harness", Detail: fmt.Sprintf("not repeatable: %d events %s and %d events %s", x.Events, x.Trace, r.Events, r.Trace)})
 			}
 		}
-		reached = r.Came > 0
+		reached = r.Swept
 		total++
 		if *missed != "" && r.missed() {
 			late = append(late, r.Plan.title())
@@ -316,7 +331,11 @@ func Main(evener func()) {
 		mute += btoi(r.Died == "" && r.Answered == 0)
 		if !*quiet || len(r.Problems) > 0 || r.Died != "" {
 			if *sweep {
-				fmt.Printf("at write %d, ", r.Plan.write())
+				if n := r.Plan.write(); n > 0 {
+					fmt.Printf("at write %d, ", n)
+				} else {
+					fmt.Print("nothing to sweep, ")
+				}
 			}
 			r.print()
 		}
@@ -376,6 +395,10 @@ func Main(evener func()) {
 		os.Exit(1)
 	}
 }
+
+// A run at the same time as others has a process and client hosts of its own,
+// and what -shift wastes is wasted in each.
+const mostJobs, mostShift = 256, 1 << 30
 
 func given(name string) (is bool) {
 	flag.Visit(func(f *flag.Flag) { is = is || f.Name == name })
@@ -475,10 +498,10 @@ type Result struct {
 	Refusals  []Refusal      `json:"refusals,omitempty"`
 	Logged    []string       `json:"logged,omitempty"`
 	Asked     map[string]int `json:"asked,omitempty"`
-	Came      int            `json:"came,omitempty"` // faults and steps that came at the write they waited for
-	Answered  int            `json:"answered"`       // answers that the model gave to the end; none means that the plan tried nothing
-	Did       map[string]int `json:"did,omitempty"`  // how often the plan did what, to which kind of client or process
-	Hits      map[int]int    `json:"hits,omitempty"` // how often the places ran that dstbuild -marks has marked
+	Swept     bool           `json:"swept,omitempty"` // the step that -sweep moves came to its write
+	Answered  int            `json:"answered"`        // answers that the model gave to the end; none means that the plan tried nothing
+	Did       map[string]int `json:"did,omitempty"`   // how often the plan did what, to which kind of client or process
+	Hits      map[int]int    `json:"hits,omitempty"`  // how often the places ran that dstbuild -marks has marked
 }
 
 // bad reports whether the run failed: a plan that guards against something
@@ -560,10 +583,15 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 		}
 	}
 	if o.Dump != "" {
+		none := true
 		for _, p := range w.K.Procs() {
 			if strings.HasPrefix(p.Label, o.Dump) {
 				fmt.Printf("== %s\n%s\n", p.Label, p.Stacks())
+				none = false
 			}
+		}
+		if none {
+			fmt.Printf("== no process is called %s\n", o.Dump)
 		}
 	}
 	if o.Show {
@@ -571,7 +599,7 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}
 	steps, hash, _ := simrt.State()
 	out = &Result{Plan: p, Events: uint64(w.K.Trace.Count), Trace: fmt.Sprintf("%016x", w.K.Trace.Hash), Sched: fmt.Sprintf("%016x", hash),
-		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Came: r.came, Did: r.Did, Hits: hits.All(), Phases: r.Phases, Full: w.full}
+		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Swept: r.swept(), Did: r.Did, Hits: hits.All(), Phases: r.Phases, Full: w.full}
 	for _, c := range w.Provider.Calls {
 		out.Answered += btoi(c.Done && !c.Side)
 	}
