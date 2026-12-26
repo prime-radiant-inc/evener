@@ -416,15 +416,15 @@ func TestRunLLMCallErrorCases(t *testing.T) {
 			wantAnyErr:    true,
 		},
 		{
-			name: "base config succeeds",
-			cfg:  llmCallConfig{prompt: "p", provider: "fake", model: "m", format: "text"},
-		},
-		{
-			name:           "client setup error",
+			name:           "base config succeeds",
 			cfg:            llmCallConfig{prompt: "p", provider: "fake", model: "m", format: "text"},
 			defaultStreams: true,
-			newClient:      func() (*llm.Client, error) { return nil, errors.New("setup") },
-			wantAnyErr:     true,
+		},
+		{
+			name:       "client setup error",
+			cfg:        llmCallConfig{prompt: "p", provider: "fake", model: "m", format: "text"},
+			newClient:  func() (*llm.Client, error) { return nil, errors.New("setup") },
+			wantAnyErr: true,
 		},
 		{
 			name: "system text and file conflict",
