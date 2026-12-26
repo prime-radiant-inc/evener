@@ -45,6 +45,13 @@ Run the full frontend unit, typecheck, and Biome gate from the repository root:
 make test-web
 ```
 
+### Stalled test runs
+
+Vitest bounds a test with its timeout and a hook with `hookTimeout`, but nothing bounds a file's import, and neither deadline can fire in a worker thread blocked in a native call. Such a file reports nothing and the run waits on it in silence. `vite.config.ts` installs a watchdog (`scripts/stallWatchdog.mjs`) on Vitest's main thread for every entry point: a file that reports nothing for four minutes (two minutes past the suite's longest test timeout) fails the run. The report names each stalled file and where it stopped (importing, in a test, or in a hook), lists the other running files and the host's load average, and the run exits 137: a worker blocked in a native call would hold a normal exit until that call returns. The cause is the phase the report names, not the test's assertions:
+
+- **Importing, with little CPU use.** The worker is waiting on the host, usually on filesystem metadata (a stalled process samples in `realpath` and `getattrlist`). Measure metadata calls before changing timeouts or dependencies: `cd cmd/evener-hub/frontend && time node -e 'const fs = require("node:fs"); for (const f of fs.readdirSync("node_modules", { recursive: true })) fs.realpathSync("node_modules/" + f)'` takes under two seconds on a healthy Mac. On a macOS host where those calls are slow, a Linux container that bind-mounts the checkout inherits the delay, and an exact copy of the source on a container volume does not, so run the suite from a volume copy until the host recovers.
+- **In a test or hook, under load.** The worker is starved of CPU or memory. Both `npm test` (`make test-web`) and `vite.config.ts`'s default `maxWorkers` size the worker pool from the host's spare capacity at start time ([testing.md](testing.md#frontend-setup-boundary)), backing off from four workers toward the two-worker `vmThreads` floor as load rises. Start-time sizing cannot shrink a run already in flight when heavy local workloads begin mid-suite, so on a loaded host run the targeted files you changed and leave the full suite to a quiet machine or CI.
+
 ## Web E2E smoke tests (`@playwright/test`)
 
 Playwright (`cmd/evener-hub/frontend/e2e/`) provides a small, fast smoke suite (~8 to 15 journeys) running real Chromium against a real built `evener hub` (serving the embedded `frontend/dist`), real `evener` daemons, and a deterministic scripted `fakellm` provider launched by `evener-dev dev web-e2e-server`.
