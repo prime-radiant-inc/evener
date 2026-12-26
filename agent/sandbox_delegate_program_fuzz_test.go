@@ -201,14 +201,14 @@ func delegateSandboxSnapshotContract(t *testing.T, selector byte, path string) {
 	if cloneSandboxSnapshot(nil) != nil {
 		t.Fatal("nil snapshot clone was non-nil")
 	}
-	restored, ok := sandboxPolicyFromSnapshot(snap)
-	if !ok || restored.Mode != input.Mode || restored.Network == nil || *restored.Network != value {
-		t.Fatalf("snapshot did not round-trip: policy=%+v ok=%v", restored, ok)
+	restored := sandboxPolicyFromStableSnapshot(snap)
+	if restored == nil || restored.Mode != input.Mode || restored.Network == nil || *restored.Network != value {
+		t.Fatalf("snapshot did not round-trip: policy=%+v", restored)
 	}
-	if _, ok := sandboxPolicyFromSnapshot(nil); ok {
+	if sandboxPolicyFromStableSnapshot(nil) != nil {
 		t.Fatal("nil snapshot was accepted")
 	}
-	if _, ok := sandboxPolicyFromSnapshot(&delegatestore.SandboxSnapshot{Mode: "not-a-mode"}); ok {
+	if sandboxPolicyFromStableSnapshot(&delegatestore.SandboxSnapshot{Mode: "not-a-mode"}) != nil {
 		t.Fatal("invalid snapshot mode was accepted")
 	}
 }

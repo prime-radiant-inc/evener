@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -161,8 +162,8 @@ func FuzzSessionMetadataHelpers(f *testing.F) {
 			t.Fatal("nil live-model profile must remain nil")
 		}
 
-		if got, err := LoadSessionHistoricalJobRecords(emptyStateDir, "absent"); err != nil || len(got) != 0 {
-			t.Fatalf("absent historical jobs=(%v,%v), want empty", got, err)
+		if _, err := LoadSessionJobActivityTree(context.Background(), emptyStateDir, "absent", appwire.JobsListParams{}); err != nil {
+			t.Fatalf("absent session job activity: %v", err)
 		}
 
 		recs := make([]*jobstore.JobRecord, 0, detailedStatusTerminalJobsLimit+4)

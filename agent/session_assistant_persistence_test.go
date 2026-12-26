@@ -278,7 +278,7 @@ func TestSession_TranscriptAppendFailureEmitsOneWarning(t *testing.T) {
 			return nil
 		}},
 		{"durable steering", true, func(s *Session) error {
-			return s.appendSteeringTurnDurably("durable", "")
+			return s.appendSteeringTurnDurablyForOwner("durable", "", "turn_owner")
 		}},
 		{"assistant response", true, func(s *Session) error {
 			return s.appendAssistantTurn(llm.Response{Message: llm.Assistant("assistant")}, ModelAttemptMetadata{})
