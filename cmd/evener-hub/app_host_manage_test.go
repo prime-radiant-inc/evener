@@ -470,11 +470,8 @@ func TestHostManageNotForwarded(t *testing.T) {
 // hub.toml with their key paths, read back through the loader identically, and
 // the rewritten file is 0600 and carries the machine-managed banner.
 func TestHubTOMLStoreRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(path, []byte("addr = \"127.0.0.1:9180\"\n"), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	path := writeTempHubTOML(t, "addr = \"127.0.0.1:9180\"\n")
+	dir := filepath.Dir(path)
 	want := []hostreg.Host{
 		{Name: "b", SSH: "b.example", KeyPath: "/k/b"},
 		{Name: "a", SSH: "a.example", User: "u"},
@@ -548,11 +545,7 @@ func TestHubTOMLRewriteIsDeterministic(t *testing.T) {
 // TestHostManageAddPersistsHubTOML pins that add rewrites hub.toml in place
 // and a fresh boot over the same config path reloads the entry.
 func TestHostManageAddPersistsHubTOML(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	m := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{}, configPath, nil, nil)
 	if _, err := m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "side", Address: "s.example", KeyPath: "/k/s"}}); err != nil {
 		t.Fatalf("Add = %v", err)
@@ -582,11 +575,7 @@ func TestHostManageAddPersistsHubTOML(t *testing.T) {
 // TestHostManageRemovePersists pins that remove rewrites hub.toml without the
 // entry, so a restart does not resurrect it.
 func TestHostManageRemovePersists(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	m := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{}, configPath, nil, nil)
 	if _, err := m.Add(context.Background(), appwire.HostAddParams{Entry: appwire.HostEntry{Name: "side", Address: "s.example"}}); err != nil {
 		t.Fatalf("Add = %v", err)
@@ -989,11 +978,7 @@ func TestHostManageRowsRetainAttachState(t *testing.T) {
 // fully intact — nothing is exposed before the durable commit lands, and no
 // removal happens ahead of its persistence.
 func TestHostManageSaveFailureCommitsNothing(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	sources := appsource.NewRegistry()
 	m := newHubHostManager(sources, nil, hubcore.WebConfig{}, configPath, nil, nil)
 	// First add succeeds and creates the hub.toml store.
@@ -1051,11 +1036,7 @@ func TestHostManageSaveFailureCommitsNothing(t *testing.T) {
 // re-persists the pre-add contents, so the durable state never keeps a change
 // the API reported as failed.
 func TestHostManageAddRollsHubTOMLBackWhenLiveInsertFails(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	// A manager with no registry: its AddHost refuses deterministically — the
 	// one seam that fails between the durable write and the live insert.
 	manager := sshconn.New(nil, sshconn.Options{})
@@ -1617,11 +1598,7 @@ type parkedRemoval struct {
 // removal still writing hub.toml into the temp dir.
 func startParkedRemoval(t *testing.T, name string) *parkedRemoval {
 	t.Helper()
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	reg, err := hostreg.New(nil)
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)
@@ -2028,10 +2005,7 @@ func TestHostManageAddRefusalKeepsRetainedState(t *testing.T) {
 // add leaves neither a live entry nor a durable one — the durable-first write
 // is compensated back.
 func TestHostManageAddRefusesAHeldGateWithTheTypedBusyError(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	reg, err := hostreg.New(nil)
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -28,28 +27,6 @@ import (
 	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
-
-type forceStopControllerFunc func(daemonprocess.Target) (daemonprocess.Process, error)
-
-func (f forceStopControllerFunc) Open(target daemonprocess.Target) (daemonprocess.Process, error) {
-	return f(target)
-}
-
-type forceStopProcess struct {
-	events           *[]string
-	killErr, waitErr error
-	onWait           func()
-}
-
-func (p *forceStopProcess) Kill() error { *p.events = append(*p.events, "kill"); return p.killErr }
-func (p *forceStopProcess) Wait(context.Context) error {
-	*p.events = append(*p.events, "wait")
-	if p.onWait != nil {
-		p.onWait()
-	}
-	return p.waitErr
-}
-func (p *forceStopProcess) Close() error { *p.events = append(*p.events, "close"); return nil }
 
 func TestHubForceStopConfirmsExitAndPreservesSavedData(t *testing.T) {
 	for _, protocol := range []string{"evener-appwire-v3", appwire.ProtocolVersion} {
@@ -224,24 +201,6 @@ func TestForceStopRejectsAmbiguousAndForeignTargets(t *testing.T) {
 	}
 }
 
-type waitingForceStopProcess struct {
-	entered, release chan struct{}
-	confirmed        atomic.Bool
-}
-
-func (p *waitingForceStopProcess) Kill() error { return nil }
-func (p *waitingForceStopProcess) Wait(ctx context.Context) error {
-	close(p.entered)
-	select {
-	case <-p.release:
-		p.confirmed.Store(true)
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-func (p *waitingForceStopProcess) Close() error { return nil }
-
 func TestForceStopRevalidationComparesTimestampInstants(t *testing.T) {
 	runDir := t.TempDir()
 	entry := rendezvous.Entry{PID: 4242, SessionID: "current", WorkspaceRef: "local:stable", StartedAt: time.Date(2026, 9, 7, 12, 0, 0, 0, time.FixedZone("offset", 1200))}
@@ -359,19 +318,6 @@ func TestConfirmedStoppedShortcutRefreshesAfterStop(t *testing.T) {
 		t.Errorf("confirmed-stopped shortcut did not bump inputs: %d <= %d", got, before)
 	}
 }
-
-type forceStopProberFunc func(rendezvous.Entry) hubcore.ProbeResult
-
-func (f forceStopProberFunc) Probe(entry rendezvous.Entry) hubcore.ProbeResult { return f(entry) }
-
-type fixtureExitProcess struct {
-	input   io.Closer
-	command *exec.Cmd
-}
-
-func (p *fixtureExitProcess) Kill() error                { return p.input.Close() }
-func (p *fixtureExitProcess) Wait(context.Context) error { return p.command.Wait() }
-func (p *fixtureExitProcess) Close() error               { return nil }
 
 func TestHubForceStopUnconfirmedRootReadAndExplicitResume(t *testing.T) {
 	var sessionID string
@@ -1937,31 +1883,6 @@ func TestForceStopRefusesStaleIdentityAmongSameRefResidents(t *testing.T) {
 	if state := locks.RecoveryState(shared); state.Stopping != 0 || state.ResumeRequired {
 		t.Fatalf("stale identity fenced recovery: %+v", state)
 	}
-}
-
-// exitedPID is the PID of a fixture process that has already exited: a
-// rendezvous file naming it is a crashed daemon's on any host. A fixed number
-// is dead on one machine and somebody's live process on another - on a
-// GitHub runner it was - and the roster probes the file's PID against the
-// real process table.
-func exitedPID(t *testing.T) int {
-	t.Helper()
-	command := exec.CommandContext(t.Context(), "cat")
-	input, err := command.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	process := &fixtureExitProcess{input: input, command: command}
-	if err := process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	if err := process.Wait(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	return command.Process.Pid
 }
 
 // TestConfirmedStopAdmissionBarrierDefersRegistrationDuringNoOp pins the

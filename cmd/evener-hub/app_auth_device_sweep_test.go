@@ -190,16 +190,3 @@ func TestAuth_CopilotDevicePollSlowDownAdvancesNextPollAt(t *testing.T) {
 		t.Fatalf("GitHub calls at slow_down's deadline = %d, want 2", calls)
 	}
 }
-
-// startCopilotDeviceFlow starts one Copilot device flow and returns its id.
-func startCopilotDeviceFlow(t *testing.T, ctrl *hubAuthController, provider string) string {
-	t.Helper()
-	start, err := ctrl.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: provider})
-	if err != nil {
-		t.Fatalf("DeviceStart(%s): %v", provider, err)
-	}
-	if start.Fallback || start.FlowID == "" {
-		t.Fatalf("DeviceStart(%s) = %+v, want a device flow", provider, start)
-	}
-	return start.FlowID
-}

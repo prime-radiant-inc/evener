@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -63,11 +62,7 @@ func hostManageWiringConfig(t *testing.T, configPath string, entries []hostreg.H
 // evener/host/add as a duplicate, and — because hub.toml is the machine-managed
 // store the hub writes — is removable like any other live host.
 func TestHostManageConfiguredHostThroughRealServer(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cfg, reg, _ := hostManageWiringConfig(t, configPath,
 		[]hostreg.Host{{Name: "m4", SSH: "m4.example", User: "ops"}},
 		detachRefusingRunner{})
@@ -143,11 +138,7 @@ func TestHostManageConfiguredHostThroughRealServer(t *testing.T) {
 // restart), and removes cleanly — registry entry, source, row, and file entry
 // all go.
 func TestHostManageUIAddedHostThroughRealServer(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cfg, reg, _ := hostManageWiringConfig(t, configPath,
 		[]hostreg.Host{{Name: "m4", SSH: "m4.example"}},
 		&dialRecordingRunner{})
@@ -247,11 +238,7 @@ func TestHostManageUIAddedHostThroughRealServer(t *testing.T) {
 // attachable over a real /rpc dispatch, never "unknown host" to an attach that
 // validated against a second, separate registry copy.
 func TestHostManageNilRegistryAddAttachThroughRealServer(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	// The dial stub runs on server goroutines (the attach handler, and the
 	// navigation snapshot's reads of the configured source), so the record
 	// needs its own lock.
@@ -320,11 +307,7 @@ func TestHostManageNilRegistryAddAttachThroughRealServer(t *testing.T) {
 // must render offline, never Attached with no facts behind it (an online row
 // whose Connect action the UI hides because it looks already up).
 func TestHostManageHubTOMLRowWithoutAttachedLookupStaysOffline(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cfg := hubcore.WebConfig{
 		Past: hubcore.NewPastIndex(""),
 		// RemoteHostClient wired so newHubSourceRegistry registers the
@@ -359,11 +342,7 @@ func TestHostManageHubTOMLRowWithoutAttachedLookupStaysOffline(t *testing.T) {
 // SSH manager), and the host admin proxy accepts it instead of rejecting it as
 // an unknown name against a static copy of the configured entries.
 func TestHostManageRuntimeHostClassifiedRemoteThroughRealServer(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	runner := &dialRecordingRunner{}
 	cfg, _, _ := hostManageWiringConfig(t, configPath,
 		[]hostreg.Host{{Name: "m4", SSH: "m4.example"}}, runner)
@@ -419,11 +398,7 @@ func TestHostManageRuntimeHostClassifiedRemoteThroughRealServer(t *testing.T) {
 // inserted where host/list and host/attach never read. The fallback is the
 // manager's registry now: one instance behind every surface.
 func TestHostManageManagerWithoutRegistrySharesTheManagers(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	// The manager over its own registry, exactly the way runMain builds it —
 	// but the config deliberately threads no RemoteHostRegistry alongside it.
 	entries := []hostreg.Host{{Name: "m4", SSH: "m4.example"}}
@@ -499,11 +474,7 @@ func TestHostManageManagerWithoutRegistrySharesTheManagers(t *testing.T) {
 // 30-second tick rewrote the cache. Remove prunes the host's cached rows with
 // the same commit, so the first tree render after it sees nothing.
 func TestHostManageRemovePrunesRemoteThreadCache(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cache := &hubcore.RemoteThreadCache{}
 	cfg := hubcore.WebConfig{
 		Past:                 hubcore.NewPastIndex(""),
@@ -579,11 +550,7 @@ func TestHostManageRemovePrunesRemoteThreadCache(t *testing.T) {
 // walk captured under the old registration stays rejected (round-7 M1: the
 // old host's sessions must not publish under the re-added identity).
 func TestHostManageRemoveBlocksInFlightRefreshRepublish(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cache := &hubcore.RemoteThreadCache{}
 	cfg := hubcore.WebConfig{
 		Past:                 hubcore.NewPastIndex(""),
@@ -694,11 +661,7 @@ func TestHostManageRemoveBlocksInFlightRefreshRepublish(t *testing.T) {
 // every other piece of its per-name state, while an untouched source's
 // retention survives.
 func TestHostManageRemoveDropsLastGoodThreads(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cfg, _, _ := hostManageWiringConfig(t, configPath,
 		[]hostreg.Host{{Name: "m4", SSH: "m4.example"}},
 		detachRefusingRunner{})
@@ -741,11 +704,7 @@ func TestHostManageRemoveDropsLastGoodThreads(t *testing.T) {
 // retention → remove leaves the map holding only the live sources instead of
 // one entry (and its thread rows) per name ever added.
 func TestHostManageRemoveChurnBoundedLastGoodThreads(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cfg, _, _ := hostManageWiringConfig(t, configPath, nil, detachRefusingRunner{})
 	hub, web := newHubRPCTestServerWithWeb(t, cfg)
 	defer hub.Close()
@@ -784,11 +743,7 @@ func TestHostManageRemoveChurnBoundedLastGoodThreads(t *testing.T) {
 // no sleeps: the parked list signals entry and blocks on release, so the
 // remove lands inside the round-trip exactly.
 func TestHostManageRemoveDuringInFlightListSkipsLastGoodStore(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cache := &hubcore.RemoteThreadCache{}
 	cfg, _, _ := hostManageWiringConfig(t, configPath, nil, detachRefusingRunner{})
 	// The cache the walk's store fence and the remove's RemoveSource share.
@@ -884,11 +839,7 @@ func TestHostManageRemoveDuringInFlightListSkipsLastGoodStore(t *testing.T) {
 // source whose registration is gone as stale, so a host added and removed
 // inside one refresh walk stays removed.
 func TestHostManageRemoveBlocksPostCaptureAddedHostRepublish(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cache := &hubcore.RemoteThreadCache{}
 	cfg := hubcore.WebConfig{
 		Past:                 hubcore.NewPastIndex(""),
@@ -965,11 +916,7 @@ func TestHostManageRemoveBlocksPostCaptureAddedHostRepublish(t *testing.T) {
 // publish now drops an uncaptured source's rows unconditionally: no
 // read-time capture claims them, so no registration is known to own them.
 func TestHostManageRemoveReAddStillBlocksPostCaptureAddedHostRepublish(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cache := &hubcore.RemoteThreadCache{}
 	cfg := hubcore.WebConfig{
 		Past:                 hubcore.NewPastIndex(""),
@@ -1049,11 +996,7 @@ func TestHostManageRemoveReAddStillBlocksPostCaptureAddedHostRepublish(t *testin
 // add → read → remove → re-add sequence broke; the read-time capture keeps
 // the same visible behavior without the unsound rule.
 func TestHostManageStillLiveHostAddedMidWalkPublishes(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cache := &hubcore.RemoteThreadCache{}
 	cfg := hubcore.WebConfig{
 		Past:                 hubcore.NewPastIndex(""),
@@ -1110,11 +1053,7 @@ func TestHostManageStillLiveHostAddedMidWalkPublishes(t *testing.T) {
 // the source becomes registry-visible, the same discipline the manager's
 // runtime add follows.
 func TestHostManageConfiguredHostsRegisterCacheGeneration(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cache := &hubcore.RemoteThreadCache{}
 	cfg, _, _ := hostManageWiringConfig(t, configPath,
 		[]hostreg.Host{{Name: "m4", SSH: "m4.example"}},
@@ -1144,10 +1083,7 @@ func committedRowForTest(t *testing.T, result appwire.HostMutationResult) appwir
 // one navigation sink, and a host add through the router converges the
 // manifest's sources — the per-handler invalidate gates this replaced.
 func TestHostManageMutationsInvalidateNavigationThroughTheRegisteredSink(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cfg, hosts, _ := hostManageWiringConfig(t, configPath, nil, detachRefusingRunner{})
 	sources := appsource.NewRegistry()
 	server := appserver.NewServer(appserver.ServerConfig{ServerName: "test"})

@@ -48,9 +48,7 @@ func TestHubForkCapabilityReadAndStatusMatchHubOwnership(t *testing.T) {
 	roster.Refresh()
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster, StateDir: runDir}))
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	for _, turns := range []bool{false, true} {
 		read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: turns, Subscribe: true, ItemLimit: 40})
 		if err != nil {
@@ -745,9 +743,7 @@ func TestHubRelayedForkCapabilityFollowsLiveRecovery(t *testing.T) {
 		ResumeLocks: locks,
 	}))
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, Subscribe: true, ItemLimit: 40})
 	if err != nil {
 		t.Fatal(err)
@@ -1189,9 +1185,7 @@ func TestHubForkCapabilityHonoursDaemonReportedRecoveryStatus(t *testing.T) {
 				StateDir: runDir,
 			}))
 			t.Cleanup(hub.Close)
-			client := dialHubRPC(t, hub)
-			t.Cleanup(func() { _ = client.Close() })
-			mustInitializeHubClient(t, client)
+			client := dialHubRPCInitialized(t, hub)
 			list, err := client.ThreadList(t.Context(), appwire.ThreadListParams{})
 			if err != nil {
 				t.Fatal(err)
@@ -2063,9 +2057,7 @@ func TestHubForkCapabilityFencesTheSessionAStableRefResolvesTo(t *testing.T) {
 			}
 			hub := newHubRPCTestServer(t, cfg)
 			t.Cleanup(hub.Close)
-			client := dialHubRPC(t, hub)
-			t.Cleanup(func() { _ = client.Close() })
-			mustInitializeHubClient(t, client)
+			client := dialHubRPCInitialized(t, hub)
 			list, err := client.ThreadList(t.Context(), appwire.ThreadListParams{})
 			if err != nil {
 				t.Fatal(err)
@@ -2578,9 +2570,7 @@ func TestHubRelayProjectsForkOnlyForStatusNotifications(t *testing.T) {
 		StateDir: runDir,
 	}))
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	if _, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, Subscribe: true, ItemLimit: 40}); err != nil {
 		t.Fatal(err)
 	}

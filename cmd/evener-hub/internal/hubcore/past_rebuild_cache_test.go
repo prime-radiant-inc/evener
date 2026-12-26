@@ -21,8 +21,7 @@ const (
 // a subagent of it.
 func cacheFixture(t *testing.T) (idx *PastIndex, project string) {
 	t.Helper()
-	root := t.TempDir()
-	project = filepath.Join(root, "projects", "project-x-0123456789")
+	root, project := newPastTestProject(t)
 	if err := os.MkdirAll(schema.SessionsDir(project), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +31,7 @@ func cacheFixture(t *testing.T) (idx *PastIndex, project string) {
 		ID: cacheSubID, Name: "sub", UpdatedAt: base.Add(time.Minute),
 		IsSubagent: true, ParentSessionID: cacheRootID, JobTreeRootSessionID: cacheRootID,
 	})
-	return closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*"))), project
+	return newPastIndex(t, filepath.Join(root, "projects", "*")), project
 }
 
 // countRebuildDecodes replaces Rebuild's meta loader with a counting wrapper
