@@ -2,6 +2,8 @@ package agent
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 
@@ -172,6 +174,24 @@ func peerMessagePayloadsMatch(id string, leftRaw, rightRaw json.RawMessage) bool
 	}
 	right, ok := canonicalizePeerMessagePayload(id, rightRaw)
 	return ok && bytes.Equal(left, right)
+}
+
+func canonicalPeerMessagePayloadHash(id string, raw json.RawMessage) (string, bool) {
+	out, ok := canonicalizePeerMessagePayload(id, raw)
+	if !ok {
+		return "", false
+	}
+	sum := sha256.Sum256(out)
+	return hex.EncodeToString(sum[:]), true
+}
+
+func settlePeerMessagePayloadHash(record *clientMutationRecord) {
+	if record.Method != clientMutationMethodSessionMessage || len(record.Payload) == 0 {
+		return
+	}
+	if hash, ok := canonicalPeerMessagePayloadHash(record.ClientMutationID, record.Payload); ok {
+		record.PayloadHash = hash
+	}
 }
 
 func canonicalizePeerMessagePayload(id string, raw json.RawMessage) ([]byte, bool) {

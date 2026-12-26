@@ -51,6 +51,7 @@ func retainClientMutationJournal(snapshot *clientMutationSnapshot, now time.Time
 		if record.SettledAt.IsZero() {
 			record.SettledAt = now.UTC().Truncate(time.Millisecond)
 		}
+		settlePeerMessagePayloadHash(&record)
 		record.Payload = nil
 		record.CommandPreparations = nil
 		snapshot.Journal[id] = record

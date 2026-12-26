@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,9 +190,10 @@ func TestSessionMessageLoopStopsAtTheLineageLimit(t *testing.T) {
 // existing subagent (EntryDelegateAttention -> parent EntryNotification)
 // before replying to its peer, exercising autonomous subagent ping-pong.
 type delegatingForwardAdapter struct {
-	parentID string
-	to       string
-	childID  string
+	parentID     string
+	to           string
+	childID      string
+	forwardTurns atomic.Int64
 }
 
 func (*delegatingForwardAdapter) Name() string { return "openai" }
@@ -230,6 +232,7 @@ func (a *delegatingForwardAdapter) Complete(_ context.Context, r llm.Request) (l
 	if strings.Contains(text, "<agent-peer-message") {
 		return activityRelayTool("delegate_send", map[string]any{"to": a.childID, "content": "check", "max_wait_ms": 0}), nil
 	}
+	a.forwardTurns.Add(1)
 	return activityRelayTool("delegate_send", map[string]any{"to": a.to, "content": "your turn"}), nil
 }
 
@@ -279,6 +282,9 @@ func TestSessionMessageLoopAcrossAutonomousTurnsStopsAtTheLineageLimit(t *testin
 			peerWoken = append(peerWoken, s)
 			return s.AcceptPeerMessage(m)
 		})
+		// Keep pending peer-input wakes off notifyCh so notifyCh fires only for
+		// delegate attention completions.
+		right.session.SetPendingUserInputWakeFunc(func() {})
 		right.session.SetNotifyFunc(func() {
 			select {
 			case notifyCh <- struct{}{}:
@@ -320,13 +326,16 @@ func TestSessionMessageLoopAcrossAutonomousTurnsStopsAtTheLineageLimit(t *testin
 				t.Fatal(err)
 			}
 			if next == right.session && delivered <= maxLineageSessionMessages {
-				select {
-				case <-notifyCh:
-				case <-ctx.Done():
-					t.Fatal("timed out waiting for subagent attention completion wake")
-				}
-				if _, err := right.session.ProcessInputKind(ctx, "", nil, agent.EntryNotification); err != nil {
-					t.Fatal(err)
+				beforeForward := rightAdapter.forwardTurns.Load()
+				for rightAdapter.forwardTurns.Load() == beforeForward {
+					select {
+					case <-notifyCh:
+					case <-ctx.Done():
+						t.Fatal("timed out waiting for subagent attention completion wake")
+					}
+					if _, err := right.session.ProcessInputKind(ctx, "", nil, agent.EntryNotification); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 		}

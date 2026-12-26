@@ -471,6 +471,20 @@ func TestPeerMessageRetryAcrossSenderSourceAliasDeliversOnce(t *testing.T) {
 	_, err = s.AcceptPeerMessage(diffBody)
 	requireWireCode(t, err, appwire.CodeInvalidRequest)
 
+	// After native incorporation discards the journal payload, an alias-changing
+	// retry must still replay cleanly while changed sender/body still conflict.
+	if err := s.finalizeIncorporatedSteering(first.ID); err != nil {
+		t.Fatalf("finalizeIncorporatedSteering: %v", err)
+	}
+	afterDelivery, err := s.AcceptPeerMessage(retried)
+	if err != nil || afterDelivery != firstDelivery {
+		t.Fatalf("post-incorporation retry across source alias = (%q, %v), want (%q, nil)", afterDelivery, err, firstDelivery)
+	}
+	_, err = s.AcceptPeerMessage(diffSender)
+	requireWireCode(t, err, appwire.CodeInvalidRequest)
+	_, err = s.AcceptPeerMessage(diffBody)
+	requireWireCode(t, err, appwire.CodeInvalidRequest)
+
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
 	if _, err := store.AcceptPeerMessage(first, false); err != nil {
 		t.Fatalf("headless first AcceptPeerMessage: %v", err)

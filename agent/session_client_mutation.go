@@ -191,7 +191,11 @@ func (r clientMutationRecord) answers(request clientMutationRequest) bool {
 		entryID := request.Preconditions.ExpectedEntryID
 		return entryID != "" && r.Preconditions.ExpectedEntryID == entryID
 	case clientMutationMethodSessionMessage:
-		return peerMessagePayloadsMatch(r.ClientMutationID, r.Payload, request.Payload)
+		if peerMessagePayloadsMatch(r.ClientMutationID, r.Payload, request.Payload) {
+			return true
+		}
+		hash, ok := canonicalPeerMessagePayloadHash(request.ClientMutationID, request.Payload)
+		return len(r.Payload) == 0 && ok && r.PayloadHash == hash
 	default:
 		return false
 	}
