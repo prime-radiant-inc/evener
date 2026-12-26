@@ -1036,7 +1036,7 @@ func TestDefinitionSchemaShapes(t *testing.T) {
 		},
 		{
 			name:                      "delegate",
-			def:                       DefDelegateWithSandbox(agentTypes, DelegateSandboxSchema{Available: true, Modes: []string{"off", "read-only", "workspace-write", "restricted"}}),
+			def:                       DefDelegate(),
 			strictFalse:               true,
 			additionalPropertiesFalse: true,
 			requiredExactly:           []string{"prompt"},
@@ -1049,7 +1049,18 @@ func TestDefinitionSchemaShapes(t *testing.T) {
 			check: func(t *testing.T, def llm.ToolDefinition) {
 				t.Helper()
 				props := def.Parameters["properties"].(map[string]any)
-				at := props["agent_type"].(map[string]any)
+				configured := DefDelegateWithSandbox(agentTypes, DelegateSandboxSchema{
+					Available: true,
+					Modes:     []string{"off", "read-only", "workspace-write", "restricted"},
+				})
+				if configured.Name != "delegate" {
+					t.Fatalf("configured name = %q, want delegate", configured.Name)
+				}
+				if configured.Strict == nil || *configured.Strict {
+					t.Fatalf("configured Strict = %v, want false", configured.Strict)
+				}
+				configuredProps := configured.Parameters["properties"].(map[string]any)
+				at := configuredProps["agent_type"].(map[string]any)
 				enum := at["enum"].([]string)
 				if len(enum) != 2 || enum[0] != "explorer" || enum[1] != "implementer" {
 					t.Errorf("agent_type enum = %v, want [explorer implementer]", enum)
@@ -1058,7 +1069,7 @@ func TestDefinitionSchemaShapes(t *testing.T) {
 				if enum[0] != "explorer" {
 					t.Errorf("agent_type enum was not copied: %v", enum)
 				}
-				effortEnum := props["reasoning_effort"].(map[string]any)["enum"].([]string)
+				effortEnum := configuredProps["reasoning_effort"].(map[string]any)["enum"].([]string)
 				wantEffortEnum := []string{"minimal", "low", "medium", "high", "xhigh", "max", "none"}
 				if !reflect.DeepEqual(effortEnum, wantEffortEnum) {
 					t.Errorf("reasoning_effort enum = %v, want %v", effortEnum, wantEffortEnum)
@@ -1097,11 +1108,36 @@ func TestDefinitionSchemaShapes(t *testing.T) {
 						t.Errorf("sandbox description must define the modes (missing %q), got %q", want, sbDesc)
 					}
 				}
+				configuredSB, ok := configuredProps["sandbox"].(map[string]any)
+				if !ok {
+					t.Fatalf("configured sandbox = %T, want map[string]any", configuredProps["sandbox"])
+				}
+				if got, ok := configuredSB["enum"].([]string); !ok || !reflect.DeepEqual(got, wantSandbox) {
+					t.Errorf("configured sandbox enum = %v, want %v", configuredSB["enum"], wantSandbox)
+				}
 				if _, hasOneOf := def.Parameters["oneOf"]; hasOneOf {
 					t.Fatal("DefDelegate must not carry a oneOf constraint")
 				}
-				if _, has := DefDelegate().Parameters["properties"].(map[string]any)["agent_type"].(map[string]any)["enum"]; has {
+				if _, has := props["agent_type"].(map[string]any)["enum"]; has {
 					t.Errorf("agent_type must have no enum when no types are available")
+				}
+				configuredWatchParent, ok := configuredProps["watch_parent"].(map[string]any)
+				if !ok {
+					t.Fatalf("configured watch_parent = %T, want map[string]any", configuredProps["watch_parent"])
+				}
+				if got, _ := configuredWatchParent["type"].(string); got != "boolean" {
+					t.Errorf("configured watch_parent type = %q, want boolean", got)
+				}
+				if desc, _ := configuredWatchParent["description"].(string); strings.TrimSpace(desc) == "" {
+					t.Fatal("configured watch_parent description is empty")
+				}
+				if !strings.Contains(configured.Description, "watch_parent=true") {
+					t.Errorf("configured delegate description = %q, want watch_parent=true", configured.Description)
+				}
+				for _, leaked := range []string{"send_and_end_turn", "log_quietly_and_end_turn"} {
+					if strings.Contains(configured.Description, leaked) {
+						t.Fatalf("configured delegate description must not teach observer reporting (%q): %q", leaked, configured.Description)
+					}
 				}
 				noSandbox := DefDelegateWithSandbox(nil, DelegateSandboxSchema{Available: false})
 				if _, has := noSandbox.Parameters["properties"].(map[string]any)["sandbox"]; has {
