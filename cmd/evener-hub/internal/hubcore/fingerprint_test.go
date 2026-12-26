@@ -51,10 +51,19 @@ type fieldStep struct {
 	field string
 }
 
-type leafChange struct {
+type changeKind uint8
+
+const (
+	changeLeaf changeKind = iota
+	changePointerNil
+	changeMapKey
+)
+
+type fieldChange struct {
 	name  string
 	path  string
 	steps []fieldStep
+	kind  changeKind
 }
 
 func stepName(steps []fieldStep) string {
@@ -77,18 +86,26 @@ func stepName(steps []fieldStep) string {
 	return b.String()
 }
 
-func collectLeafChanges(typ reflect.Type, path string, steps []fieldStep, out *[]leafChange, unexported *[]string) {
+func collectFieldChanges(typ reflect.Type, path string, steps []fieldStep, out *[]fieldChange, unexported *[]string) {
 	if typ == reflect.TypeFor[time.Time]() {
-		*out = append(*out, leafChange{name: stepName(steps), path: path, steps: slices.Clone(steps)})
+		*out = append(*out, fieldChange{name: stepName(steps), path: path, steps: slices.Clone(steps), kind: changeLeaf})
 		return
 	}
 	switch typ.Kind() {
 	case reflect.Pointer:
-		collectLeafChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 'p'}), out, unexported)
+		*out = append(*out, fieldChange{
+			name: stepName(steps) + " (pointer)", path: path, steps: slices.Clone(steps),
+			kind: changePointerNil,
+		})
+		collectFieldChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 'p'}), out, unexported)
 	case reflect.Slice:
-		collectLeafChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 's'}), out, unexported)
+		collectFieldChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 's'}), out, unexported)
 	case reflect.Map:
-		collectLeafChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 'm'}), out, unexported)
+		*out = append(*out, fieldChange{
+			name: stepName(steps) + " (map key)", path: path, steps: slices.Clone(steps),
+			kind: changeMapKey,
+		})
+		collectFieldChanges(typ.Elem(), path, append(slices.Clone(steps), fieldStep{op: 'm'}), out, unexported)
 	case reflect.Struct:
 		for f := range typ.Fields() {
 			fp := f.Name
@@ -99,25 +116,35 @@ func collectLeafChanges(typ reflect.Type, path string, steps []fieldStep, out *[
 				*unexported = append(*unexported, fp)
 				continue
 			}
-			collectLeafChanges(f.Type, fp, append(slices.Clone(steps), fieldStep{op: 'f', field: f.Name}), out, unexported)
+			collectFieldChanges(f.Type, fp, append(slices.Clone(steps), fieldStep{op: 'f', field: f.Name}), out, unexported)
 		}
 	default:
-		*out = append(*out, leafChange{name: stepName(steps), path: path, steps: slices.Clone(steps)})
+		*out = append(*out, fieldChange{name: stepName(steps), path: path, steps: slices.Clone(steps), kind: changeLeaf})
 	}
 }
 
-func changeLeafAt(v reflect.Value, steps []fieldStep) bool {
+// changeLeafAt walks steps and changes the value it reaches by kind: a leaf
+// value, a pointer set to nil, or a map key renamed.
+func changeLeafAt(v reflect.Value, steps []fieldStep, kind changeKind) bool {
 	if len(steps) == 0 {
-		return changeLeafValue(v)
+		switch kind {
+		case changeLeaf:
+			return changeLeafValue(v)
+		case changePointerNil:
+			return changePointerValue(v)
+		case changeMapKey:
+			return changeMapKeyValue(v)
+		}
+		return false
 	}
 	s := steps[0]
 	switch s.op {
 	case 'f':
-		return changeLeafAt(v.FieldByName(s.field), steps[1:])
+		return changeLeafAt(v.FieldByName(s.field), steps[1:], kind)
 	case 'p':
-		return !v.IsNil() && changeLeafAt(v.Elem(), steps[1:])
+		return !v.IsNil() && changeLeafAt(v.Elem(), steps[1:], kind)
 	case 's':
-		return v.Len() > 0 && changeLeafAt(v.Index(0), steps[1:])
+		return v.Len() > 0 && changeLeafAt(v.Index(0), steps[1:], kind)
 	case 'm':
 		keys := sortedMapKeys(v)
 		if len(keys) == 0 {
@@ -125,7 +152,7 @@ func changeLeafAt(v reflect.Value, steps []fieldStep) bool {
 		}
 		elem := reflect.New(v.Type().Elem()).Elem()
 		elem.Set(v.MapIndex(keys[0]))
-		if !changeLeafAt(elem, steps[1:]) {
+		if !changeLeafAt(elem, steps[1:], kind) {
 			return false
 		}
 		v.SetMapIndex(keys[0], elem)
@@ -159,9 +186,46 @@ func changeLeafValue(v reflect.Value) bool {
 	return true
 }
 
+func changePointerValue(v reflect.Value) bool {
+	if !v.CanSet() {
+		return false
+	}
+	if v.IsNil() {
+		v.Set(reflect.New(v.Type().Elem()))
+		return true
+	}
+	v.Set(reflect.Zero(v.Type()))
+	return true
+}
+
+func changeMapKeyValue(v reflect.Value) bool {
+	if !v.CanSet() || v.Type().Key().Kind() != reflect.String || v.Len() == 0 {
+		return false
+	}
+	keys := sortedMapKeys(v)
+	old := keys[0]
+	newKey := reflect.New(v.Type().Key()).Elem()
+	newKey.SetString(old.String() + "-changed")
+	v.SetMapIndex(newKey, v.MapIndex(old))
+	v.SetMapIndex(old, reflect.Value{})
+	return true
+}
+
 func fieldPathShown(path string, shown []string) bool {
 	for _, p := range shown {
 		if path == p || strings.HasPrefix(path, p+".") {
+			return true
+		}
+	}
+	return false
+}
+
+func containerPathShown(path string, shown []string) bool {
+	if fieldPathShown(path, shown) {
+		return true
+	}
+	for _, p := range shown {
+		if strings.HasPrefix(p, path+".") {
 			return true
 		}
 	}
@@ -190,19 +254,23 @@ func fingerprintOfEntry(entry LiveEntry) uint64 {
 	return rosterFingerprint(map[string]LiveEntry{"s1": entry})
 }
 
-// checkFieldChanges changes every leaf field of typ one at a time and asserts
-// the fingerprint moves exactly for leaves the row shows.
+// checkFieldChanges changes every leaf field, pointer nilness and map key of
+// typ one at a time and asserts the fingerprint moves exactly for fields the
+// row shows.
 func checkFieldChanges(t *testing.T, typ reflect.Type, newBase func() reflect.Value, fingerprint func(reflect.Value) uint64, shown []string) []string {
 	t.Helper()
 	baseFP := fingerprint(newBase())
-	var changes []leafChange
+	var changes []fieldChange
 	var unexported []string
-	collectLeafChanges(typ, "", nil, &changes, &unexported)
+	collectFieldChanges(typ, "", nil, &changes, &unexported)
 	for _, ch := range changes {
 		isShown := fieldPathShown(ch.path, shown)
+		if ch.kind != changeLeaf {
+			isShown = containerPathShown(ch.path, shown)
+		}
 		t.Run(ch.name, func(t *testing.T) {
 			v := newBase()
-			if !changeLeafAt(v, ch.steps) {
+			if !changeLeafAt(v, ch.steps, ch.kind) {
 				t.Fatalf("could not change %s", ch.path)
 			}
 			moved := fingerprint(v) != baseFP
