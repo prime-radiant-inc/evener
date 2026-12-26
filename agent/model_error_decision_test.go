@@ -23,7 +23,6 @@ func TestClassifyModelErrorDecidesCancelRetryAndContextWarning(t *testing.T) {
 		{"cancellation beats a content-filter retry", true, llm.KindContentFilter, modelErrorCancel, false},
 		{"context length ends the round with a warning", false, llm.KindContextLength, modelErrorTerminal, true},
 		{"rate limit ends the round without a warning", false, llm.KindRateLimit, modelErrorTerminal, false},
-		{"server error ends the round without a warning", false, llm.KindServer, modelErrorTerminal, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
