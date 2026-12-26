@@ -2,8 +2,10 @@ package agent
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -114,8 +116,10 @@ func prepareDrainAsSteerInput(
 	record *clientMutationRecord,
 	params *appwire.TurnDrainAsSteerParams,
 ) error {
-	// A drain asks for the whole queue, so it takes what waits when it arrives.
-	// The revision it names says only whether the queue moved on the way.
+	if snapshot.QueueRevision != params.ExpectedQueueRevision {
+		rejectClientMutation(record, appwire.Conflict("queue revision changed"))
+		return nil
+	}
 	waiting := slices.DeleteFunc(slices.Clone(snapshot.InputQueue), func(entry clientMutationQueueEntry) bool {
 		return clientMutationQueueEntryReserved(snapshot, entry.ID)
 	})
@@ -124,15 +128,38 @@ func prepareDrainAsSteerInput(
 			rejectClientMutation(record, appwire.Conflict("queue contains an entry reserved by another mutation"))
 			return nil
 		}
-		if snapshot.QueueRevision == params.ExpectedQueueRevision {
-			rejectClientMutation(record, appwire.Conflict("queue is empty"))
-			return nil
-		}
+		rejectClientMutation(record, appwire.Conflict("queue is empty"))
+		return nil
 	}
 	reserveClientMutationTurnID(snapshot, record)
 	record.StableQueueEntryIDs = clientMutationQueueIDs(waiting)
 	record.ExecutionState = "accepted"
 	return nil
+}
+
+// ReadPersistedUnstartedInput reports the accepted messages a stopped session
+// has not finished when none of its turns had begun running before the process
+// died. When an execution was already incorporated into a running turn, runs is
+// false so an unattended crash restart without resume_killed_sessions_on_boot
+// never re-executes a mid-flight turn.
+func ReadPersistedUnstartedInput(ctx context.Context, stateDir, sessionID string) (ids []string, runs bool, err error) {
+	snapshot, _, err := readSettledClientMutationSnapshot(ctx, stateDir, sessionID)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, pending := range snapshot.PendingExecutions {
+		if pending.ExecutionState == "incorporated" {
+			return nil, false, nil
+		}
+	}
+	unfinished := make(map[string]bool, len(snapshot.PendingExecutions)+len(snapshot.InputQueue))
+	for id := range snapshot.PendingExecutions {
+		unfinished[id] = true
+	}
+	for _, entry := range snapshot.InputQueue {
+		unfinished[entry.ClientMutationID] = true
+	}
+	return slices.Sorted(maps.Keys(unfinished)), unfinishedInputRuns(&snapshot), nil
 }
 
 // nameConversationInputs records which messages the words of an accepted
