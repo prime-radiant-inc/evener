@@ -1579,6 +1579,7 @@ func TestApplyPatchConfinedRejectsPathsOutsideRoot(t *testing.T) {
 			},
 		},
 		{
+			// An absolute path outside the root directory is rejected.
 			name: "confined_rejects_absolute_path_outside_root",
 			patches: []string{
 				"*** Begin Patch\n*** Add File: /etc/shadow\n+nope\n*** End Patch\n",
