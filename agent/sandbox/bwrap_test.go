@@ -1350,3 +1350,64 @@ func TestBuildBwrapArgvRecreatesACarveOutSpellingUnderDevShm(t *testing.T) {
 		t.Errorf("a carve-out spelled under /dev/shm must be recreated as a link in read-anywhere modes: %v", args)
 	}
 }
+
+// TestBuildBwrapArgvKeepsALinkedReadRootALink: a read root that is a link whose
+// target another granted root exposes keeps its spelling as a link. A bind over
+// the link's path would put the target file there, and a program reached
+// through the link (the go on PATH) locates its toolchain by where the link
+// ends, not by the link.
+func TestBuildBwrapArgvKeepsALinkedReadRootALink(t *testing.T) {
+	base := t.TempDir()
+	toolchain := filepath.Join(base, "sdk", "go")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolchain, "bin", "go"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "local-bin", "go")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(toolchain, "bin", "go"), link); err != nil {
+		t.Fatal(err)
+	}
+
+	rp, cwd, _ := resolveFixture(t, ModeRestricted, true)
+	rp.Spawned.ReadRoots = append(rp.Spawned.ReadRoots, toolchain, link)
+	args := buildBwrapArgv(rp, "", cwd)
+
+	if !hasSeq(args, "--symlink", filepath.Join(toolchain, "bin", "go"), link) {
+		t.Errorf("a linked read root must keep its spelling as a link to the granted target: %v", args)
+	}
+	if hasSeq(args, "--ro-bind", link, link) {
+		t.Errorf("a linked read root must not be bound over its own path: %v", args)
+	}
+}
+
+// TestBuildBwrapArgvBindsALinkedDirectoryRoot: a read root that is a link to a
+// DIRECTORY keeps the bind it always had. On a merged-usr host /bin, /sbin and
+// /lib are links into /usr, and recreating those as links changed every
+// restricted sandbox on such a host. Only a link to a single file is recreated.
+func TestBuildBwrapArgvBindsALinkedDirectoryRoot(t *testing.T) {
+	base := t.TempDir()
+	usr := filepath.Join(base, "usr")
+	if err := os.MkdirAll(usr, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(base, "bin")
+	if err := os.Symlink(usr, bin); err != nil {
+		t.Fatal(err)
+	}
+
+	rp, cwd, _ := resolveFixture(t, ModeRestricted, true)
+	rp.Spawned.ReadRoots = append(rp.Spawned.ReadRoots, usr, bin)
+	args := buildBwrapArgv(rp, "", cwd)
+
+	if !hasSeq(args, "--ro-bind", bin, bin) {
+		t.Errorf("a read root that links to a directory must be bound at its path: %v", args)
+	}
+	if hasSeq(args, "--symlink", usr, bin) {
+		t.Errorf("a read root that links to a directory must not be recreated as a link: %v", args)
+	}
+}

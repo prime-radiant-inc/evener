@@ -65,6 +65,36 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 
 	// Filesystem read baseline.
 	sp := rp.Spawned
+	// linkedFile reports whether read root r is a link to a file that another
+	// granted read root already exposes, and returns that file. Such a root is
+	// recreated as a link: a bind over the link's path would put the target file
+	// there, and a program reached through the link (the go on PATH) locates its
+	// toolchain by where the link ends. A directory link (/bin into /usr/bin on
+	// a merged-usr host) is bound at its path as it always was.
+	linkedFile := func(r string) (string, bool) {
+		if !isSymlink(r) {
+			return "", false
+		}
+		resolved, err := filepath.EvalSymlinks(r)
+		if err != nil || !isUnderAnyRoot(resolved, sp.ReadRoots) {
+			return "", false
+		}
+		if info, err := os.Stat(resolved); err != nil || info.IsDir() {
+			return "", false
+		}
+		return resolved, true
+	}
+	// insideAnotherRoot reports whether path lies inside a granted read root
+	// other than itself. That tree is bound, so it already carries the host's
+	// own link at the path.
+	insideAnotherRoot := func(path string) bool {
+		for _, root := range sp.ReadRoots {
+			if root != path && identifier.PathUnder(path, root) {
+				return true
+			}
+		}
+		return false
+	}
 	if sp.Read == ReadAnywhere {
 		// Reads anywhere minus the masks applied below: bind the whole tree
 		// read-only, then re-open writable roots and re-mask denied subpaths.
@@ -75,7 +105,11 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 		add("--tmpfs", "/")
 		for _, r := range sp.ReadRoots {
 			if pathExists(r) {
-				add("--ro-bind", r, r)
+				if target, ok := linkedFile(r); ok && !insideAnotherRoot(r) {
+					add("--symlink", target, r)
+				} else {
+					add("--ro-bind", r, r)
+				}
 			}
 		}
 	}
@@ -136,7 +170,11 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 			continue
 		}
 		reboundRO[r] = true
-		add("--ro-bind", r, r)
+		if target, ok := linkedFile(r); ok {
+			add("--symlink", target, r)
+		} else {
+			add("--ro-bind", r, r)
+		}
 	}
 	// A re-bound root can contain the session tmp (the scratch tree, or a
 	// /dev/shm workspace whose session scratch lives beneath it); its read-only

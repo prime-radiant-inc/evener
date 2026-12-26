@@ -1087,7 +1087,8 @@ func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree 
 		// execute), the host's developer-toolchain directories (macOS ships git and
 		// friends as xcrun shims that exec the real binary out of the active
 		// developer directory — ruled 2026-08-06), the Go toolchain root
-		// (HostFacts.GoRoot), the user's global git config
+		// (HostFacts.GoRoot) with the link PATH reaches it through
+		// (HostFacts.GoLinkPath), the user's global git config
 		// FILES (git fatals on a present-but-unreadable ~/.gitconfig, so without
 		// them git was unusable in this mode on any host with a global config —
 		// read-only and file-exact, ruled 2026-08-07), the session's hook/MCP-server
@@ -1104,7 +1105,7 @@ func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree 
 		// ReadRoots entry re-binds it (#6208). A masked root still stays masked in
 		// every mode: the fail-closed filter below applies to all of them.
 		devRoots := guardedHostRoots(host.DeveloperToolRoots, host.Home, worktree)
-		goRoot := guardedHostRoots([]string{host.GoRoot}, host.Home, worktree)
+		goRoot := guardedHostRoots([]string{host.GoRoot, host.GoLinkPath}, host.Home, worktree)
 		gitConfig := guardedHostRoots(slices.Concat(host.GitGlobalConfigPaths, host.GitSystemConfigPaths), host.Home, worktree)
 		readSpawn := dedupeRoots(slices.Concat(readFile, layout.ReadGrantPaths, defaultSystemReadRoots, devRoots, goRoot, gitConfig, policy.InfraReadRoots))
 		writeSpawn := dedupeRoots(slices.Concat(writeFile, layout.WritablePaths))

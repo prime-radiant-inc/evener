@@ -229,10 +229,13 @@ An individual filesystem call already in progress may still block until it retur
   run `go test` there at all. The probe resolves `go` where a spawned command
   does, on the login shell's `PATH` when the daemon was started outside one,
   and follows a link to the toolchain it ends in (Homebrew's, `~/.local/bin`).
+  A directory counts as the toolchain only when it holds the toolchain's own
+  tools, so a wrapper script named `go` elsewhere grants nothing beside itself.
   It runs nothing and follows no version manager's shim: the probe works before
-  any sandbox exists, and `PATH` may name a program a project supplies. The
-  grant is the toolchain directory; a link to it from elsewhere on `PATH` is
-  not itself carried into the sandbox. The root passes through the
+  any sandbox exists, and `PATH` may name a program a project supplies. When
+  `PATH` reaches `go` through a link outside the toolchain, that one link is
+  granted beside it, because the link's path is what a spawned command runs.
+  The root passes through the
   same shared-tree guard as the developer-toolchain directories, the grant
   reaches the spawned layer only, and it adds nothing to any write surface.
 

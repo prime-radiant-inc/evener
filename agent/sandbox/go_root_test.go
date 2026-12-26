@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -22,6 +23,15 @@ func goRootDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "bin", "go"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The toolchain's own tools, which the probe requires before granting, for
+	// the platform the fake host reports.
+	tool := filepath.Join(root, "pkg", "tool", (goRootProbeSystem{}).goos()+"_"+runtime.GOARCH)
+	if err := os.MkdirAll(tool, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tool, "compile"), nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -108,6 +118,7 @@ func TestGoRootRefusesSharedTrees(t *testing.T) {
 			for name, base := range goRootHosts(tc.goRoot) {
 				host := base
 				host.Home = home
+				host.GoLinkPath = tc.goRoot
 				rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
 				if err != nil {
 					t.Fatalf("Resolve(%s): %v", name, err)
@@ -120,6 +131,34 @@ func TestGoRootRefusesSharedTrees(t *testing.T) {
 						t.Errorf("%s granted %q, an ancestor of the worktree %q", name, granted, cwd)
 					}
 				}
+			}
+		})
+	}
+}
+
+// TestRestrictedGrantsGoLinkToSpawnedOnly: when PATH reaches go through a link
+// outside the toolchain, the link is granted beside the toolchain, again to the
+// spawned layer alone, because that is the spelling a spawned command runs.
+func TestRestrictedGrantsGoLinkToSpawnedOnly(t *testing.T) {
+	t.Parallel()
+	root := goRootDir(t)
+	link := goLink(t, filepath.Join(root, "bin", "go"), t.TempDir())
+	cwd := mainRepo(t)
+
+	for name, base := range goRootHosts(root) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			host := base
+			host.GoLinkPath = link
+			rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
+			if err != nil {
+				t.Fatalf("Resolve(restricted): %v", err)
+			}
+			if !slices.Contains(rp.Spawned.ReadRoots, link) {
+				t.Errorf("restricted spawned read roots must include the go link %q, got %v", link, rp.Spawned.ReadRoots)
+			}
+			if slices.Contains(rp.FileTool.ReadRoots, link) {
+				t.Errorf("the go link %q must NOT reach the file-tool layer: %v", link, rp.FileTool.ReadRoots)
 			}
 		})
 	}
@@ -140,6 +179,13 @@ func (s goRootProbeSystem) lookPath(name string) (string, error) {
 	return "", errors.New("not found")
 }
 
+// nonDirectoryFile answers from the real filesystem: the probe reads the
+// toolchain layout around the path lookPath named.
+func (s goRootProbeSystem) nonDirectoryFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
 // TestProbeGoRootNamesTheToolchainOnPath: PATH names go through the toolchain's
 // own bin directory, or through a link from another bin directory. Either way
 // the grant is the toolchain the binary lives in.
@@ -147,15 +193,21 @@ func TestProbeGoRootNamesTheToolchainOnPath(t *testing.T) {
 	t.Parallel()
 	root := goRootDir(t)
 	goBin := filepath.Join(root, "bin", "go")
+	link := goLink(t, goBin, t.TempDir())
 
-	for name, path := range map[string]string{
-		"the toolchain's own bin directory": goBin,
-		"a link from another bin directory": goLink(t, goBin, t.TempDir()),
+	// PATH reaches go through the toolchain's own bin directory, or through a
+	// link from another bin directory. Either way the grant is the toolchain
+	// the binary lives in; a link outside it is reported too, because that is
+	// the spelling a spawned command runs.
+	for name, tc := range map[string]struct{ path, wantLink string }{
+		"the toolchain's own bin directory": {goBin, ""},
+		"a link from another bin directory": {link, link},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if got := probeGoRoot(goRootProbeSystem{goBin: path}); got != root {
-				t.Errorf("probeGoRoot(%q) = %q, want %q", path, got, root)
+			got, gotLink := probeGoRoot(goRootProbeSystem{goBin: tc.path})
+			if got != root || gotLink != tc.wantLink {
+				t.Errorf("probeGoRoot(%q) = (%q, %q), want (%q, %q)", tc.path, got, gotLink, root, tc.wantLink)
 			}
 		})
 	}
@@ -172,17 +224,27 @@ func TestProbeGoRootContributesNothing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(shims, "go"), nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// A wrapper script named go in a bin directory of its own, with no toolchain
+	// tools beside it.
+	wrapper := filepath.Join(t.TempDir(), "local", "bin")
+	if err := os.MkdirAll(wrapper, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wrapper, "go"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct{ name, path string }{
 		{"no go on PATH", ""},
 		{"a version manager's shim", filepath.Join(shims, "go")},
+		{"a wrapper script in a bin directory", filepath.Join(wrapper, "go")},
 		{"a link whose target is gone", goLink(t, filepath.Join(root, "bin", "missing"), t.TempDir())},
 		{"a relative PATH entry", "relative/bin/go"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := probeGoRoot(goRootProbeSystem{goBin: tc.path}); got != "" {
-				t.Errorf("probeGoRoot(%q) = %q, want nothing", tc.path, got)
+			if got, link := probeGoRoot(goRootProbeSystem{goBin: tc.path}); got != "" || link != "" {
+				t.Errorf("probeGoRoot(%q) = (%q, %q), want nothing", tc.path, got, link)
 			}
 		})
 	}
@@ -211,19 +273,20 @@ func TestProbeGoRootResolvesGoOnTheCommandPath(t *testing.T) {
 		name        string
 		commandPath string
 		system      goRootProbeSystem
-		want        string
+		wantRoot    string
+		wantLink    string
 	}{
-		{"go is on the command PATH only", direct, goRootProbeSystem{noGoOnProcessPath: true}, root},
-		{"the command PATH links to it", linked, goRootProbeSystem{noGoOnProcessPath: true}, root},
-		{"the command PATH names a directory called go", directory, goRootProbeSystem{goBin: goBin}, ""},
-		{"the command PATH holds no go", empty, goRootProbeSystem{goBin: goBin}, ""},
-		{"no command PATH leaves this process's", "", goRootProbeSystem{goBin: goBin}, root},
+		{"go is on the command PATH only", direct, goRootProbeSystem{noGoOnProcessPath: true}, root, filepath.Join(direct, "go")},
+		{"the command PATH links to it", linked, goRootProbeSystem{noGoOnProcessPath: true}, root, filepath.Join(linked, "go")},
+		{"the command PATH names a directory called go", directory, goRootProbeSystem{goBin: goBin}, "", ""},
+		{"the command PATH holds no go", empty, goRootProbeSystem{goBin: goBin}, "", ""},
+		{"no command PATH leaves this process's", "", goRootProbeSystem{goBin: goBin}, root, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := (RealProber{system: tc.system, CommandPATH: tc.commandPath}).Probe().GoRoot
-			if got != tc.want {
-				t.Errorf("GoRoot = %q, want %q", got, tc.want)
+			facts := (RealProber{system: tc.system, CommandPATH: tc.commandPath}).Probe()
+			if facts.GoRoot != tc.wantRoot || facts.GoLinkPath != tc.wantLink {
+				t.Errorf("probe = (%q, %q), want (%q, %q)", facts.GoRoot, facts.GoLinkPath, tc.wantRoot, tc.wantLink)
 			}
 		})
 	}

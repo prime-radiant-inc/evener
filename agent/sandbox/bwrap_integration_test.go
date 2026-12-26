@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -684,5 +685,60 @@ func TestBwrapWorkspaceGitDirStays(t *testing.T) {
 					})
 			})
 		}
+	}
+}
+
+// TestBwrapRestrictedRunsGoThroughItsLink: PATH names go through a link from a
+// bin directory outside the toolchain. The sandbox must carry that link, or the
+// shell cannot find go, and go must still find its toolchain through it: the
+// program locates its toolchain by where the link ends.
+func TestBwrapRestrictedRunsGoThroughItsLink(t *testing.T) {
+	facts := requireRealBwrap(t)
+
+	// Outside /tmp, which the sandbox replaces with a tmpfs.
+	base, err := os.MkdirTemp("/var/tmp", "sbxgolink-")
+	if err != nil {
+		t.Skipf("create non-/tmp sandbox fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+
+	toolchain := filepath.Join(base, "sdk", "go")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A stand-in for go that reports the toolchain it runs from, located the
+	// way the go command locates GOROOT: by its own path, links resolved.
+	const goScript = "#!/bin/sh\nself=$(readlink -f \"$0\")\necho \"root=$(dirname \"$(dirname \"$self\")\")\"\n"
+	if err := os.WriteFile(filepath.Join(toolchain, "bin", "go"), []byte(goScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "local-bin", "go")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(toolchain, "bin", "go"), link); err != nil {
+		t.Fatal(err)
+	}
+
+	main := filepath.Join(base, "main")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, main, "init", "-q")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	wt := filepath.Join(base, "wt")
+	gittest.Run(t, main, "worktree", "add", "-q", wt)
+	cwd := identifier.ResolveClean(wt)
+
+	facts.Home = t.TempDir()
+	facts.GoRoot = toolchain
+	facts.GoLinkPath = link
+	out, err := runWrapped(t, facts, ModeRestricted, true, cwd, t.TempDir(),
+		fmt.Sprintf("PATH=%s:/usr/bin:/bin; command -v go && go", filepath.Dir(link)))
+	if err != nil {
+		t.Fatalf("restricted sandbox failed to run go through its link: %v\n%s", err, out)
+	}
+	if want := "root=" + toolchain; !strings.Contains(out, want) {
+		t.Errorf("go did not locate its toolchain through the link; want %q in:\n%s", want, out)
 	}
 }

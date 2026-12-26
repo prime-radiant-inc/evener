@@ -196,9 +196,16 @@ type HostFacts struct {
 	//
 	// READ-ONLY, and only consulted by restricted mode (the other modes' spawned
 	// layer already reads everything but the denylist). Empty when no go is on
-	// PATH or it does not answer with a toolchain directory; a session never
-	// fails to start over it.
+	// PATH or the toolchain's layout is not on disk; a session never fails to
+	// start over it.
 	GoRoot string
+
+	// GoLinkPath is the path PATH names for that go when it lies outside the
+	// toolchain: a link to the toolchain's own go from another bin directory
+	// (Homebrew's, ~/.local/bin). A spawned command runs go by this spelling, so
+	// restricted mode grants it beside the toolchain, this one file alone. Empty
+	// when PATH names the toolchain's own go.
+	GoLinkPath string
 
 	// XDGCacheHome is $XDG_CACHE_HOME, which moves ~/.cache and with it Go's
 	// default GOCACHE; empty when unset.
@@ -560,7 +567,7 @@ func probeHost(system probeSystem) HostFacts {
 	facts.GoEnvFile = goEnvFile(system)
 	facts.GoModCache = goEnvValue(system, envvars.GoModCache.Name)
 	facts.GoCache = goEnvValue(system, envvars.GoCache.Name)
-	facts.GoRoot = probeGoRoot(system)
+	facts.GoRoot, facts.GoLinkPath = probeGoRoot(system)
 	facts.XDGCacheHome = system.getenv(envvars.XDGCacheHome.Name)
 	facts.NpmConfigCache = envValueFold(system.environ(), npmConfigCacheEnv)
 	facts.CargoHome = system.getenv(envvars.CargoHome.Name)
@@ -1188,22 +1195,38 @@ func goEnvFile(system probeSystem) string {
 	return file
 }
 
-// probeGoRoot returns the GOROOT of the go command a spawned process runs, or
-// "" when no go is on PATH or its toolchain layout is not on disk. Nothing is
-// executed: PATH may name a program a project supplies, and the probe runs
-// before any sandbox exists. PATH often names a link from another bin
-// directory (Homebrew's, ~/.local/bin), so the toolchain is where the link
-// ends. A version manager's shim is a program of its own and is not followed.
-func probeGoRoot(system probeSystem) string {
+// probeGoRoot returns the GOROOT of the go command a spawned process runs and,
+// when PATH reaches that go through a link outside the toolchain, the link's
+// own path, which is the spelling the command runs and the sandbox must carry.
+// Either is "" when no go is on PATH or its toolchain layout is not on disk.
+// Nothing is executed: PATH may name a program a project supplies, and the probe
+// runs before any sandbox exists. PATH often names a link from another bin
+// directory (Homebrew's, ~/.local/bin), so the toolchain is where the link ends.
+// A version manager's shim is a program of its own and is not followed.
+func probeGoRoot(system probeSystem) (root, link string) {
 	goBin, err := system.lookPath("go")
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	bin, err := filepath.EvalSymlinks(goBin)
 	if err != nil || filepath.Base(bin) != "go" || filepath.Base(filepath.Dir(bin)) != "bin" {
-		return ""
+		return "", ""
 	}
-	return CanonicalDir(filepath.Dir(filepath.Dir(bin)))
+	// The tools the binary runs live in its toolchain. A wrapper script named
+	// go in some other bin directory has none, and granting that directory would
+	// expose whatever else is kept beside it.
+	root = filepath.Dir(filepath.Dir(bin))
+	compile := filepath.Join(root, "pkg", "tool", system.goos()+"_"+runtime.GOARCH, "compile")
+	if !system.nonDirectoryFile(compile) {
+		return "", ""
+	}
+	if root = CanonicalDir(root); root == "" {
+		return "", ""
+	}
+	if goBin = filepath.Clean(goBin); filepath.IsAbs(goBin) && !identifier.PathUnder(goBin, root) {
+		link = goBin
+	}
+	return root, link
 }
 
 // goPathEntries returns the GOPATH entries the go command uses on this host: the

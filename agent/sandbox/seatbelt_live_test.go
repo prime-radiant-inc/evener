@@ -1365,3 +1365,60 @@ func TestSeatbeltLiveWorkspaceGitDirStays(t *testing.T) {
 		})
 	}
 }
+
+// TestSeatbeltLiveRestrictedRunsGoThroughItsLink: PATH names go through a link
+// from a bin directory outside the toolchain. The sandbox must carry that link,
+// or the shell cannot find go, and go must still find its toolchain through it:
+// the program locates its toolchain by where the link ends.
+func TestSeatbeltLiveRestrictedRunsGoThroughItsLink(t *testing.T) {
+	requireLiveSeatbelt(t)
+	facts := RealProber{}.Probe()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	toolchain := filepath.Join(base, "sdk", "go")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A stand-in for go that reports the toolchain it runs from, located the
+	// way the go command locates GOROOT: by its own path, links resolved.
+	const goScript = "#!/bin/sh\nself=$(realpath \"$0\")\necho \"root=$(dirname \"$(dirname \"$self\")\")\"\n"
+	if err := os.WriteFile(filepath.Join(toolchain, "bin", "go"), []byte(goScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "local-bin", "go")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(toolchain, "bin", "go"), link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exec.LookPath("realpath"); err != nil {
+		t.Skip("live seatbelt test: realpath not found on PATH")
+	}
+
+	cwd := materializeWorkspace(t, MainCheckout)
+	net := true
+	facts.GoRoot, facts.GoLinkPath = toolchain, link
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted, Network: &net}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	sessionTmp := t.TempDir()
+	argv, err := seatbeltWrap([]string{"/bin/sh", "-c", fmt.Sprintf("PATH=%s:/usr/bin:/bin; command -v go && go", filepath.Dir(link))}, rp, sessionTmp, cwd)
+	if err != nil {
+		t.Fatalf("seatbeltWrap: %v", err)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // argv[0] is the hard-coded /usr/bin/sandbox-exec
+	cmd.Dir = cwd
+	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("restricted sandbox failed to run go through its link: %v\n%s", err, out)
+	}
+	if want := "root=" + toolchain; !strings.Contains(string(out), want) {
+		t.Errorf("go did not locate its toolchain through the link; want %q in:\n%s", want, out)
+	}
+}
