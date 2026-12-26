@@ -124,9 +124,9 @@ func (s *sandboxFS) closeStaleFdsLocked() {
 // returns it verbatim so genuine ENOENT/EACCES surface exactly as today.
 func (s *sandboxFS) mapOpenErr(tool, p string, err error) error {
 	switch {
-	case errors.Is(err, unix.ELOOP), errors.Is(err, errSymlinkComponent):
+	case errors.Is(err, unix.ELOOP), errors.Is(err, sandbox.ErrSymlinkComponent):
 		return s.deny(tool, p, denyReasonSymlink)
-	case errors.Is(err, unix.EXDEV), errors.Is(err, errEscapesRoot):
+	case errors.Is(err, unix.EXDEV), errors.Is(err, sandbox.ErrEscapesRoot):
 		return s.deny(tool, p, denyReasonEscape)
 	default:
 		return err
@@ -157,14 +157,14 @@ func (s *sandboxFS) rootFd(root string) (int, error) {
 	// A carve-out root swapped for a symlink after resolution would otherwise be
 	// followed here; it must still resolve to its own place under its mask.
 	if carveOut && !s.policy.CarveOutIntact(root) {
-		return -1, errEscapesRoot
+		return -1, sandbox.ErrEscapesRoot
 	}
 	var fd int
 	var err error
 	if s.apps != nil && root == s.apps.Name() {
 		fd, err = openRelativeToFile(s.apps, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC)
 	} else {
-		fd, err = openRootDir(root)
+		fd, err = s.openRecordedRoot(root, carveOut)
 	}
 	if err != nil {
 		return -1, err
@@ -173,10 +173,23 @@ func (s *sandboxFS) rootFd(root string) (int, error) {
 	// swapped between the check above and the open.
 	if carveOut && !s.carveOutFdValid(root, fd) {
 		_ = unix.Close(fd)
-		return -1, errEscapesRoot
+		return -1, sandbox.ErrEscapesRoot
 	}
 	s.rootFds[root] = fd
 	return fd, nil
+}
+
+// openRecordedRoot opens root at the canonical path recorded when the policy
+// was built, with no symlink anywhere in it, so a root replaced by a link, or
+// a root missing then and later created as one, is refused rather than
+// followed. A carve-out follows its spelling and is validated against its
+// pinned place by the caller; a policy not built by Resolve records nothing,
+// so its roots open as spelled.
+func (s *sandboxFS) openRecordedRoot(root string, carveOut bool) (int, error) {
+	if canon, ok := s.policy.FileToolRootAt(root); ok && !carveOut {
+		return sandbox.OpenNoSymlinks(canon, sandbox.DirOpenFlags, 0)
+	}
+	return openRootDir(root)
 }
 
 // carveOutFdValid reports whether fd, a directory opened for the carve-out
@@ -254,7 +267,7 @@ func (s *sandboxFS) openAnywhereMinusMasked(tool, abs string, flags int) (int, e
 	if s.underMasked(abs) {
 		return -1, s.deny(tool, abs, denyReasonMasked)
 	}
-	fd, err := openAbsNoSymlinks(abs, flags, 0)
+	fd, err := sandbox.OpenNoSymlinks(abs, flags, 0)
 	if err != nil {
 		return -1, s.mapOpenErr(tool, abs, err)
 	}
@@ -344,14 +357,14 @@ func (s *sandboxFS) recheckFdPolicy(tool, orig string, fd int, leaf string, subt
 // refusal because the grant could not complete at that target either.
 func (s *sandboxFS) grantFdRecheckRefuses(target string, write bool) bool {
 	if write {
-		parentFd, err := openAbsNoSymlinks(filepath.Dir(target), unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		parentFd, err := sandbox.OpenNoSymlinks(filepath.Dir(target), unix.O_RDONLY|unix.O_DIRECTORY, 0)
 		if err != nil {
 			return true
 		}
 		defer func() { _ = unix.Close(parentFd) }()
 		return s.recheckFdPolicy("write_file", target, parentFd, filepath.Base(target), false) != nil
 	}
-	fd, err := openAbsNoSymlinks(target, unix.O_RDONLY|unix.O_NONBLOCK, 0)
+	fd, err := sandbox.OpenNoSymlinks(target, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return true
 	}
@@ -414,7 +427,7 @@ func (s *sandboxFS) openWriteParentPolicy(tool, abs string, create, subtree bool
 	}
 	rootFd, err := s.rootFd(root)
 	if err != nil {
-		return -1, "", err
+		return -1, "", s.mapOpenErr(tool, abs, err)
 	}
 	if create {
 		if err := s.ensureDirsBeneath(tool, abs, rootFd, dir, 0o755, false, false); err != nil {
@@ -433,7 +446,7 @@ func (s *sandboxFS) openWriteParentPolicy(tool, abs string, create, subtree bool
 }
 
 // grantedWriteParent opens the parent directory of the single granted leaf's
-// approved target WITHOUT following any symlink: openAbsNoSymlinks refuses every
+// approved target WITHOUT following any symlink: sandbox.OpenNoSymlinks refuses every
 // symlink in that parent path (a symlinked component → ELOOP → typed denial), so
 // the grant can never redirect the write off the approved target. It does NOT
 // create missing intermediate directories — an out-of-policy path's parents are
@@ -456,7 +469,7 @@ func (s *sandboxFS) grantedWriteParent(tool, abs string) (int, string, error) {
 	if leaf == "" || leaf == "." || leaf == string(filepath.Separator) {
 		return -1, "", s.deny(tool, abs, denyReasonRootTarget)
 	}
-	parentFd, err := openAbsNoSymlinks(filepath.Dir(target), unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	parentFd, err := sandbox.OpenNoSymlinks(filepath.Dir(target), unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return -1, "", s.mapOpenErr(tool, abs, err)
 	}
@@ -984,7 +997,7 @@ func (s *sandboxFS) mkdirNode(tool, abs string, perm os.FileMode, explicitPerm, 
 	}
 	rootFd, err := s.rootFd(root)
 	if err != nil {
-		return err
+		return s.mapOpenErr(tool, abs, err)
 	}
 	if err := s.ensureDirsBeneath(tool, abs, rootFd, rel, perm, explicitPerm, true); err != nil {
 		return s.mapOpenErr(tool, abs, err)
@@ -1465,7 +1478,7 @@ func readDirEntries(dirFd int) ([]os.DirEntry, error) {
 // non-symlink components return EEXIST (on the leaf when leafNonDirEEXIST is
 // true) or ENOTDIR (on intermediates) instead of a symlink denial.
 func (s *sandboxFS) ensureDirsBeneath(tool, orig string, rootFd int, relDir string, perm os.FileMode, explicitPerm, leafNonDirEEXIST bool) error {
-	comps := relComponents(relDir)
+	comps := sandbox.RelComponents(relDir)
 	if len(comps) == 0 {
 		return nil
 	}
@@ -1480,7 +1493,7 @@ func (s *sandboxFS) ensureDirsBeneath(tool, orig string, rootFd int, relDir stri
 	for i, comp := range comps {
 		if comp == ".." {
 			closeCur()
-			return errEscapesRoot
+			return sandbox.ErrEscapesRoot
 		}
 		if rerr := s.recheckFdPolicy(tool, orig, cur, comp, false); rerr != nil {
 			closeCur()
@@ -1496,7 +1509,7 @@ func (s *sandboxFS) ensureDirsBeneath(tool, orig string, rootFd int, relDir stri
 		next, err := unix.Openat(cur, comp, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
 			if errors.Is(err, unix.ELOOP) {
-				err = errSymlinkComponent
+				err = sandbox.ErrSymlinkComponent
 			} else if errors.Is(err, unix.ENOTDIR) {
 				var st unix.Stat_t
 				if serr := unix.Fstatat(cur, comp, &st, unix.AT_SYMLINK_NOFOLLOW); serr == nil && st.Mode&unix.S_IFMT != unix.S_IFLNK && st.Mode&unix.S_IFMT != unix.S_IFDIR {
@@ -1504,7 +1517,7 @@ func (s *sandboxFS) ensureDirsBeneath(tool, orig string, rootFd int, relDir stri
 						err = syscall.EEXIST
 					}
 				} else {
-					err = errSymlinkComponent
+					err = sandbox.ErrSymlinkComponent
 				}
 			}
 			closeCur()
@@ -1543,7 +1556,7 @@ func MakeEmptyDirBelow(base, rel string) (dir string, made bool, err error) {
 		if fd >= 0 {
 			_ = unix.Close(fd)
 		}
-		if fd, err = openAbsNoSymlinks(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0); err != nil {
+		if fd, err = sandbox.OpenNoSymlinks(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0); err != nil {
 			return "", false, fmt.Errorf("open %q without following symlinks: %w", dir, err)
 		}
 	}

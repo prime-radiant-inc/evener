@@ -9,7 +9,7 @@ import (
 	"primeradiant.com/evener/gittest"
 )
 
-// TestMain collects the session scratch and temp containers these tests'
+// TestMain collects the session scratch and temp directories these tests'
 // environments retain at close, which only the 24h crashed-scratch sweep would
 // otherwise reclaim, and removes them when the run ends. It isolates the git
 // every test spawns, through RunGit and the project resolver as much as through

@@ -111,6 +111,9 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 		})
 	}
 
+	const gitEnv = "export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e; branch=$(git branch --show-current); "
+	const addWorktrees, absorbSubmodule = "worktree", "absorb submodule"
+	const absorb = "git clone -q ../../upstream k && git config -f .gitmodules submodule.k.path k && git config -f .gitmodules submodule.k.url ../../upstream && git add .gitmodules k && git submodule absorbgitdirs k"
 	works := []struct{ name, script string }{
 		{"project directories", "mkdir -p a/b && mv a c && rmdir c/b c"},
 		{"sibling directories", "mkdir -p ../s/b && mv ../s ../../s && rmdir ../../s/b ../../s"},
@@ -121,8 +124,8 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 		{"stash", "echo x > f && git add f && git stash -q && git stash pop -q"},
 		{"rebase", "git checkout -qb topic && git commit -q --allow-empty -m t && git checkout -q $branch && git commit -q --allow-empty -m m && git rebase -q topic"},
 		{"gc", "git gc -q --prune=now"},
-		{"worktree", "git worktree add -q wt && git worktree move wt wt2 && git worktree remove wt2 && git worktree add -q wt3 && mv wt3 gone && git worktree prune"},
-		{"absorb submodule", "git clone -q ../../upstream k && git config -f .gitmodules submodule.k.path k && git config -f .gitmodules submodule.k.url ../../upstream && git add .gitmodules k && git submodule absorbgitdirs k && test -f k/.git"},
+		{addWorktrees, "git worktree add -q wt && git worktree move wt wt2 && git worktree remove wt2 && git worktree add -q wt3 && mv wt3 gone && git worktree prune"},
+		{absorbSubmodule, absorb + " && test -f k/.git"},
 	}
 	if facts.OS == "darwin" {
 		// Bubblewrap mounts the existing worktree's config files, so the kernel
@@ -136,9 +139,15 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 			if workspace == "lane" && tc.name == "existing worktree" {
 				continue // the lane is the workspace itself
 			}
+			if facts.OS == "linux" && tc.name == addWorktrees {
+				continue // refused there, see below
+			}
+			if facts.OS == "linux" && workspace == "lane" && tc.name == absorbSubmodule {
+				continue // refused there, see below
+			}
 			t.Run("works/"+workspace+"/"+tc.name, func(t *testing.T) {
 				rp, cwd := setup(t, workspace, true)
-				if out, ok := run(t, rp, cwd, "export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e; branch=$(git branch --show-current); "+tc.script); !ok {
+				if out, ok := run(t, rp, cwd, gitEnv+tc.script); !ok {
 					t.Errorf("%q failed:\n%s", tc.script, out)
 				}
 			})
@@ -156,6 +165,93 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 		packed, err := os.ReadFile(filepath.Join(rp.Git.CommonDir, "packed-refs"))
 		if err != nil || !strings.Contains(string(packed), "refs/heads/later") {
 			t.Errorf("packed-refs was not replaced: %v\n%s", err, packed)
+		}
+	})
+
+	if facts.OS != "linux" {
+		return
+	}
+	// Bubblewrap shows a command the worktree registry read-only, so git refuses
+	// to add, remove or move a worktree. The repository keeps working, and what
+	// git had done before it was refused is put right outside the sandbox.
+	refused := func(t *testing.T, rp ResolvedPolicy, cwd, script string) {
+		t.Helper()
+		if out, ok := run(t, rp, cwd, gitEnv+script); ok {
+			t.Errorf("%q succeeded:\n%s", script, out)
+		}
+		if out, ok := run(t, rp, cwd, gitEnv+"echo x > after && git add after && git commit -qm after && git status --short"); !ok {
+			t.Errorf("git stopped working after %q:\n%s", script, out)
+		}
+	}
+	recorded := func(t *testing.T, cwd, path string) (there, prunable bool) {
+		t.Helper()
+		for entry := range strings.SplitSeq(gittest.Run(t, cwd, "worktree", "list", "--porcelain"), "\n\n") {
+			if strings.HasPrefix(entry, "worktree "+path+"\n") {
+				return true, strings.Contains(entry, "\nprunable")
+			}
+		}
+		return false, false
+	}
+	for _, workspace := range []string{"repo", "lane"} {
+		t.Run("refused/"+workspace+"/worktree add", func(t *testing.T) {
+			rp, cwd := setup(t, workspace, true)
+			refused(t, rp, cwd, "git worktree add -q wt")
+			if pathExists(filepath.Join(cwd, "wt")) {
+				t.Error("a refused add left a checkout")
+			}
+			if there, _ := recorded(t, cwd, filepath.Join(cwd, "wt")); there {
+				t.Error("a refused add left a registry entry")
+			}
+			// Git creates the branch first and leaves it.
+			gittest.Run(t, cwd, "rev-parse", "--verify", "-q", "refs/heads/wt")
+		})
+		t.Run("refused/"+workspace+"/worktree remove", func(t *testing.T) {
+			rp, cwd := setup(t, workspace, true)
+			other := filepath.Join(filepath.Dir(cwd), "other")
+			gittest.Run(t, cwd, "worktree", "add", "-q", other)
+			refused(t, rp, cwd, "git worktree remove ../other")
+			if pathExists(other) {
+				t.Error("git kept the checkout, which it deletes before the registry entry")
+			}
+			if there, prunable := recorded(t, cwd, other); !there || !prunable {
+				t.Errorf("recorded %v, prunable %v; want the entry left for prune", there, prunable)
+			}
+			gittest.Run(t, cwd, "worktree", "prune")
+			if there, _ := recorded(t, cwd, other); there {
+				t.Error("prune outside the sandbox left the entry")
+			}
+		})
+		t.Run("refused/"+workspace+"/worktree move", func(t *testing.T) {
+			rp, cwd := setup(t, workspace, true)
+			other, moved := filepath.Join(filepath.Dir(cwd), "other"), filepath.Join(filepath.Dir(cwd), "moved")
+			gittest.Run(t, cwd, "worktree", "add", "-q", other)
+			refused(t, rp, cwd, "git worktree move ../other ../moved")
+			// Git moves the checkout before it updates the registry entry.
+			if !pathExists(moved) || pathExists(other) {
+				t.Error("the checkout is not at its new place")
+			}
+			if there, _ := recorded(t, cwd, other); !there {
+				t.Error("the registry entry no longer names the old place")
+			}
+			gittest.Run(t, cwd, "worktree", "repair", moved)
+			if there, prunable := recorded(t, cwd, moved); !there || prunable {
+				t.Errorf("recorded %v, prunable %v; want the entry repaired", there, prunable)
+			}
+		})
+	}
+	// The lane's own registry entry is a mount of its own, and git moves a
+	// submodule's git dir there by a rename, which cannot cross mounts.
+	t.Run("refused/lane/"+absorbSubmodule, func(t *testing.T) {
+		rp, cwd := setup(t, "lane", true)
+		refused(t, rp, cwd, absorb)
+		if !isRealDir(filepath.Join(cwd, "k", ".git")) {
+			t.Error("the submodule's git dir left its place")
+		}
+		if pathExists(filepath.Join(rp.Git.GitDir, "modules", "k")) {
+			t.Error("part of the submodule's git dir was moved")
+		}
+		if out, ok := run(t, rp, cwd, gitEnv+"cd k && echo x > f && git add f && git commit -qm f && git fsck --no-dangling"); !ok {
+			t.Errorf("the submodule stopped working:\n%s", out)
 		}
 	})
 }

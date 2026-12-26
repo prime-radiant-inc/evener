@@ -76,13 +76,13 @@ func liveResolveKind(t *testing.T, kind WorkspaceKind, mode Mode, netOn bool, ex
 func runUnderSeatbelt(t *testing.T, rp ResolvedPolicy, cwd string, command ...string) (string, int) {
 	t.Helper()
 	sessionTmp := t.TempDir()
-	argv, err := seatbeltWrap(command, rp, sessionTmp, cwd)
+	argv, err := seatbeltWrap(command, rp, SessionDirs{Scratch: sessionTmp}, cwd)
 	if err != nil {
 		t.Fatalf("seatbeltWrap: %v", err)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // argv[0] is the hard-coded /usr/bin/sandbox-exec
 	cmd.Dir = cwd
-	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+	cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: sessionTmp, Tmp: sessionTmp}, rp.SessionDir)
 	out, err := cmd.CombinedOutput()
 	exit := 0
 	var ee *exec.ExitError
@@ -654,13 +654,13 @@ func TestSeatbeltLiveGoTestTelemetryDenialIsTheOnlyStderr(t *testing.T) {
 	writeFile(t, filepath.Join(cwd, "probe_test.go"), "package probe\n\nimport \"testing\"\n\nfunc TestProbe(t *testing.T) {}\n")
 
 	sessionTmp := t.TempDir()
-	argv, err := seatbeltWrap([]string{goBin, "test", "./..."}, rp, sessionTmp, cwd)
+	argv, err := seatbeltWrap([]string{goBin, "test", "./..."}, rp, SessionDirs{Scratch: sessionTmp}, cwd)
 	if err != nil {
 		t.Fatalf("seatbeltWrap: %v", err)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // argv[0] is the hard-coded /usr/bin/sandbox-exec
 	cmd.Dir = cwd
-	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+	cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: sessionTmp, Tmp: sessionTmp}, rp.SessionDir)
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -724,13 +724,13 @@ func unexpectedStderr(stderr string) []string {
 func runUnderSeatbeltSplit(t *testing.T, rp ResolvedPolicy, cwd string, command ...string) (stdout, stderr string, exit int) {
 	t.Helper()
 	sessionTmp := t.TempDir()
-	argv, err := seatbeltWrap(command, rp, sessionTmp, cwd)
+	argv, err := seatbeltWrap(command, rp, SessionDirs{Scratch: sessionTmp}, cwd)
 	if err != nil {
 		t.Fatalf("seatbeltWrap: %v", err)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // argv[0] is the hard-coded /usr/bin/sandbox-exec
 	cmd.Dir = cwd
-	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+	cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: sessionTmp, Tmp: sessionTmp}, rp.SessionDir)
 	var outBuf, errBuf strings.Builder
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -861,11 +861,11 @@ func TestSeatbeltLiveGlobalGitConfigReadableInRestrictedMode(t *testing.T) {
 func runUnderSeatbeltCanon(t *testing.T, rp ResolvedPolicy, cwd string, canon Canonicalizer, command ...string) (string, int) {
 	t.Helper()
 	sessionTmp := t.TempDir()
-	text, params := SeatbeltPolicy(rp, sessionTmp, canon)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: sessionTmp}, canon)
 	argv := seatbeltArgs(pathToSeatbelt, text, params, command)
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // argv[0] is the hard-coded /usr/bin/sandbox-exec
 	cmd.Dir = cwd
-	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+	cmd.Env = ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: sessionTmp, Tmp: sessionTmp}, rp.SessionDir)
 	out, err := cmd.CombinedOutput()
 	exit := 0
 	var ee *exec.ExitError
@@ -909,7 +909,7 @@ func TestSeatbeltLiveSymlinkReadRootSpellings(t *testing.T) {
 		if p == link {
 			return p
 		}
-		return realCanonicalizer(p)
+		return realCanonicalizer()(p)
 	}
 	readThroughLink := []string{"/bin/sh", "-c", "cat " + link + " 2>&1"}
 
@@ -923,7 +923,7 @@ func TestSeatbeltLiveSymlinkReadRootSpellings(t *testing.T) {
 
 	bothSpellings := base
 	bothSpellings.Spawned.ReadRoots = append(slices.Clone(base.Spawned.ReadRoots), link)
-	out, exit := runUnderSeatbeltCanon(t, bothSpellings, cwd, realCanonicalizer, readThroughLink...)
+	out, exit := runUnderSeatbeltCanon(t, bothSpellings, cwd, realCanonicalizer(), readThroughLink...)
 	if exit != 0 || !strings.Contains(out, "EVENER-LIVE-SYMLINK-42") {
 		t.Errorf("a symlink-spelled read root must be granted under both spellings (exit=%d):\n%s", exit, out)
 	}
@@ -1309,14 +1309,14 @@ func TestSeatbeltLiveChildEnvFdReachesConfinedChild(t *testing.T) {
 	requireLiveSeatbelt(t)
 	rp, cwd := liveResolve(t, ModeRestricted, true)
 	sessionTmp := t.TempDir()
-	w, err := NewWrapper(rp, pathToSeatbelt, sessionTmp)
+	w, err := NewWrapper(rp, pathToSeatbelt, SessionDirs{Scratch: sessionTmp})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
 
 	const secret = "EVENER-LIVE-CHILD-ENV-7009"
 	cmd := exec.Command("/usr/bin/env") //nolint:noctx // argv[0] is the hard-coded /usr/bin/sandbox-exec after confinement
-	cmd.Env = append(ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir),
+	cmd.Env = append(ApplyEnvFloor(os.Environ(), rp, SessionDirs{Scratch: sessionTmp, Tmp: sessionTmp}, rp.SessionDir),
 		"logging.level.root=debug", "MCP_SERVER_TOKEN="+secret)
 	if err := w.Confine(cmd, cwd); err != nil {
 		t.Fatalf("Confine: %v", err)
@@ -1359,6 +1359,103 @@ func TestSeatbeltLiveWorkspaceGitDirStays(t *testing.T) {
 					out, exit := runUnderSeatbelt(t, rp, cwd, "/bin/sh", "-c", script)
 					return out, exit == 0
 				})
+		})
+	}
+}
+
+// A linked worktree is left out: git gc locks a file beside the shared git dir's
+// writable names, and Seatbelt grants only those names there.
+func TestSeatbeltLiveOrdinaryGitWork(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkOrdinaryGitWork(t, RealProber{}.Probe(), "main checkout", "submodule")
+}
+
+func TestSeatbeltLiveGitWorksThroughALinkedGitDir(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkGitWorksThroughALinkedGitDir(t, RealProber{}.Probe())
+}
+
+func TestSeatbeltLiveNothingGrantedAtAnUnmatchedLinkedGitDir(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkNothingGrantedAtAnUnmatchedLinkedGitDir(t, RealProber{}.Probe())
+}
+
+func TestSeatbeltLiveTempBaseInsideTheWorkspaceStays(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkTempBaseInsideTheWorkspaceStays(t, RealProber{}.Probe())
+}
+
+func TestSeatbeltLiveDirectoriesAboveProtectedNamesStay(t *testing.T) {
+	requireLiveSeatbelt(t)
+	checkDirectoriesAboveProtectedNamesStay(t, RealProber{}.Probe())
+}
+
+// Evener's per-user temp tree is not writable, except for the session's own
+// scratch and temp directories inside it.
+func TestSeatbeltLiveOnlyTheSessionsOwnTempDirsAreWritable(t *testing.T) {
+	requireLiveSeatbelt(t)
+	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+		t.Run(mode.String(), func(t *testing.T) {
+			tree := UserTempDir(varTmpDir(t))
+			scratch, tmp := filepath.Join(tree, "scratch", "s"), filepath.Join(tree, "tmp", "s")
+			other := filepath.Join(tree, "tmp", "other")
+			for _, dir := range []string{scratch, tmp, other} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			facts := RealProber{}.Probe()
+			facts.TempBases = []string{filepath.Dir(tree)}
+			work := varTmpDir(t)
+			rp, err := Resolve(SandboxPolicy{Mode: mode}, facts, work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, err := NewWrapper(rp, rp.HostBinaryPath(), SessionDirs{Scratch: scratch, Tmp: tmp})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{scratch, tmp} {
+				if out, err := confineAndRun(t, w, work, "echo x > "+filepath.Join(dir, "f")); err != nil {
+					t.Errorf("the session's own %s is not writable: %v\n%s", dir, err, out)
+				}
+			}
+			before := treeOf(t, tree)
+			for _, script := range []string{
+				"echo x > " + filepath.Join(tree, "f"), "echo x > " + filepath.Join(tree, "tmp", "f"),
+				"echo x > " + filepath.Join(other, "f"), "rmdir " + other,
+				"mv " + tmp + " " + tmp + "-aside", "mv " + tmp + " " + scratch,
+			} {
+				if out, err := confineAndRun(t, w, work, script); err == nil {
+					t.Errorf("%q succeeded:\n%s", script, out)
+				}
+			}
+			requireSameTree(t, tree, before, "")
+		})
+	}
+}
+
+// TestSeatbeltLiveWorktreeConfigLinkedAfterResolve proves that a worktree entry,
+// or a config file in one, that is now a link has the file git reads through it
+// write-denied for the next command.
+func TestSeatbeltLiveWorktreeConfigLinkedAfterResolve(t *testing.T) {
+	requireLiveSeatbelt(t)
+	for _, name := range []string{"entry", "config", "config.worktree"} {
+		t.Run(name, func(t *testing.T) {
+			hub, _ := materializeWorktreeHub(t, 2)
+			net := true
+			rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, RealProber{}.Probe(), hub)
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			config, neighbor := linkWorktreeConfig(t, hub, name)
+			runUnderSeatbelt(t, rp, hub, "/bin/sh", "-c", "echo x > '"+config+"'; echo x > '"+neighbor+"'")
+			if _, err := os.Lstat(config); !os.IsNotExist(err) {
+				t.Errorf("a command wrote %s, which git reads through the link", config)
+			}
+			if _, err := os.Lstat(neighbor); err != nil {
+				t.Errorf("a command could not write %s, which git does not read: %v", neighbor, err)
+			}
 		})
 	}
 }

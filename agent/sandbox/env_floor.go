@@ -2,14 +2,27 @@ package sandbox
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/identifier"
+)
+
+// The cache directories the env floor redirects tool caches into, all under
+// sessionCacheDirName in the session's temp directory (NewSessionTmp).
+const (
+	sessionCacheDirName = ".evener-cache"
+	goCacheDirName      = "gocache"
+	goModCacheDirName   = "gomodcache"
+	goPathDirName       = "gopath"
+	npmCacheDirName     = "npm"
+	cargoHomeDirName    = "cargo"
 )
 
 // floorExactDrops are environment variables removed from every spawned process in
@@ -44,8 +57,11 @@ var floorPrefixDrops = []string{
 //   - puts the resolved developer-toolchain bin directory on PATH ahead of the
 //     system directories, so a spawned `git` is the real git and not the
 //     /usr/bin xcrun shim (which is loud and slow under a sandbox),
-//   - points TMPDIR and EVENER_SCRATCH_DIR at the per-session scratch, and
-//   - redirects the language cache vars into the session tmp so a sandboxed
+//   - points EVENER_SCRATCH_DIR at the session's scratch and TMPDIR at its temp
+//     directory,
+//   - turns off the parts of git gc that edit the worktree registry when that
+//     is read-only (withoutRegistryCleanup), and
+//   - redirects the language cache vars under the temp directory so a sandboxed
 //     build can never poison a cache a later build consumes: all of them
 //     (GOCACHE / GOMODCACHE / GOPATH / npm_config_cache / CARGO_HOME) under the
 //     session-private strategy, and under the overlay the Go caches it does not
@@ -60,7 +76,7 @@ var floorPrefixDrops = []string{
 // branch inspects the filesystem at the cache paths it judges (servedByOverlay).
 // Every spawn site calls ApplyEnvFloor with the directory it confines the
 // process to, so no spawned process escapes the floor.
-func ApplyEnvFloor(env []string, policy ResolvedPolicy, sessionScratch, workingDir string) []string {
+func ApplyEnvFloor(env []string, policy ResolvedPolicy, dirs SessionDirs, workingDir string) []string {
 	out := make([]string, 0, len(env)+4)
 	redirected, pinned := redirectedCacheVars(env, policy, workingDir)
 	goEnvOff := spawnGoEnvFileRefused(env, policy)
@@ -77,7 +93,7 @@ func ApplyEnvFloor(env []string, policy ResolvedPolicy, sessionScratch, workingD
 			continue
 		}
 		if redirected[canonicalCacheVar(name)] {
-			continue // re-added below, pointing into the session scratch
+			continue // re-added below, pointing into the session cache directory
 		}
 		if _, ok := pinned[name]; ok {
 			continue // re-added below, pinned to the served cache
@@ -98,14 +114,18 @@ func ApplyEnvFloor(env []string, policy ResolvedPolicy, sessionScratch, workingD
 		out = append(out, name+"="+value)
 	}
 	out = applyToolchainPath(out, policy.ToolchainBinDir)
-	out = ApplySessionScratchEnv(out, sessionScratch)
-	if sessionScratch != "" {
+	out = ApplySessionScratchEnv(out, dirs)
+	if slices.Contains(policy.readOnlyRegistries(), worktreeRegistry(policy.Git.CommonDir)) {
+		out = withoutRegistryCleanup(out)
+	}
+	if dirs.Tmp != "" {
+		cacheDir := filepath.Join(dirs.Tmp, sessionCacheDirName)
 		for _, r := range []struct{ name, value string }{
-			{envvars.GoCache.Name, filepath.Join(sessionScratch, goCacheDirName)},
-			{envvars.GoModCache.Name, filepath.Join(sessionScratch, goModCacheDirName)},
-			{envvars.GoPath.Name, sessionGoPath(env, policy, sessionScratch)},
-			{npmConfigCacheEnv, filepath.Join(sessionScratch, npmCacheDirName)},
-			{envvars.CargoHome.Name, filepath.Join(sessionScratch, cargoHomeDirName)},
+			{envvars.GoCache.Name, filepath.Join(cacheDir, goCacheDirName)},
+			{envvars.GoModCache.Name, filepath.Join(cacheDir, goModCacheDirName)},
+			{envvars.GoPath.Name, sessionGoPath(env, policy, cacheDir)},
+			{npmConfigCacheEnv, filepath.Join(cacheDir, npmCacheDirName)},
+			{envvars.CargoHome.Name, filepath.Join(cacheDir, cargoHomeDirName)},
 		} {
 			if redirected[r.name] {
 				out = append(out, r.name+"="+r.value)
@@ -115,15 +135,38 @@ func ApplyEnvFloor(env []string, policy ResolvedPolicy, sessionScratch, workingD
 	return out
 }
 
+// withoutRegistryCleanup appends the git settings that make git gc, and the
+// cleanup a commit starts, leave the worktree registry alone. Expiring reflogs
+// takes a lock in every worktree's entry, so with a read-only registry it fails,
+// and the packing that follows it never runs. Pruning the entry of a worktree
+// long gone fails too, with an error after every cleanup. The settings go after
+// the GIT_CONFIG_COUNT entries env already has; a count git itself refuses is
+// left for git to report.
+func withoutRegistryCleanup(env []string) []string {
+	count := 0
+	if v := envVars(env)[gitConfigCountEnv]; v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return env
+		}
+		count = n
+	}
+	for _, key := range []string{"gc.reflogExpire", "gc.reflogExpireUnreachable", "gc.worktreePruneExpire"} {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", count, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=never", count))
+		count++
+	}
+	return append(env, fmt.Sprintf("%s=%d", gitConfigCountEnv, count))
+}
+
 // redirectedCacheVars names the cache variables the floor points into the
-// session scratch: every one under the session-private strategy. Under the
+// session cache directory: every one under the session-private strategy. Under the
 // overlay, any Go cache whose directory the overlay does not serve
 // (overlayCacheDirs; its root was dropped, say inside the worktree) or that
 // lies in a persistent write root re-bound on top of the overlay, which would
 // otherwise stay persistently writable, and all of them when the spawn's
 // go env file cannot be judged (unreadable now, relative, or not the probe's),
 // since the overlay cannot know where go will write. npm's and cargo's caches
-// go to the scratch when the overlay does not serve their directory and no
+// go to the session cache when the overlay does not serve their directory and no
 // persistent write root covers it (an un-overlayable root, #4220, included).
 //
 // GOMODCACHE goes alongside GOCACHE because an ambient value can name any
@@ -131,13 +174,13 @@ func ApplyEnvFloor(env []string, policy ResolvedPolicy, sessionScratch, workingD
 // its first entry's pkg/sumdb whatever GOMODCACHE says (see sessionGoPath), yet
 // GOMODCACHE stays set explicitly: an environment value overrides one written
 // with `go env -w`, which deriving it from GOPATH would not. PATH is left alone,
-// so `go install` output in the scratch GOPATH's bin runs by its path: a
+// so `go install` output in the session GOPATH's bin runs by its path: a
 // session-writable directory on PATH would let anything the model writes there
 // shadow the commands every spawn site runs, hooks included.
 //
 // The second result pins a served GOMODCACHE that go would otherwise derive
 // from a redirected GOPATH: without the pin the spawn's go would put its
-// module cache in the scratch GOPATH and lose the warm one it is served.
+// module cache in the session GOPATH and lose the warm one it is served.
 func redirectedCacheVars(env []string, policy ResolvedPolicy, workingDir string) (map[string]bool, map[string]string) {
 	out := map[string]bool{}
 	pins := map[string]string{}
@@ -159,7 +202,7 @@ func redirectedCacheVars(env []string, policy ResolvedPolicy, workingDir string)
 				out[name] = true
 			}
 		}
-		// npm's and cargo's caches go to the scratch when the overlay does not
+		// npm's and cargo's caches go to the session cache when the overlay does not
 		// serve their directory and no persistent write root covers it: read-only
 		// otherwise, whether the root was dropped or the host's filesystem refuses
 		// its overlay (#4220), or the directory lies outside every cache root (a
@@ -534,22 +577,22 @@ func underAMask(policy ResolvedPolicy, p string) bool {
 	})
 }
 
-// sessionGoPath returns the GOPATH a session-private spawn gets: the scratch
-// first, because Go writes the checksum database and `go install` output only to
-// the first entry. Where the spawned layer reads anywhere, the ambient GOPATH
+// sessionGoPath returns the GOPATH a session-private spawn gets: the session's
+// own, under cacheDir, first, because Go writes the checksum database and
+// `go install` output only to the first entry. Where the spawned layer reads anywhere, the ambient GOPATH
 // follows, so GOPATH-mode builds still find the packages already there,
 // read-only: the spawn's own GOPATH when it has one, else what its go would
 // resolve: the setting in the go env file it reads, otherwise Go's default for
 // its HOME. The file read is the one the spawn's go would read, not only the
 // probe's: a spawn with a different GOENV or HOME can
 // set a GOPATH there, and GOPATH-mode builds relying on it must still find the
-// packages (#4328). Restricted mode cannot read it, so it gets the scratch
-// alone. Entries inside the scratch are dropped from the ambient value, so
+// packages (#4328). Restricted mode cannot read it, so it gets the session's
+// alone. Entries inside cacheDir are dropped from the ambient value, so
 // flooring an already-floored env does not repeat them.
-func sessionGoPath(env []string, policy ResolvedPolicy, sessionScratch string) string {
-	scratchGoPath := filepath.Join(sessionScratch, goPathDirName)
+func sessionGoPath(env []string, policy ResolvedPolicy, cacheDir string) string {
+	sessionPath := filepath.Join(cacheDir, goPathDirName)
 	if policy.Spawned.Read != ReadAnywhere {
-		return scratchGoPath
+		return sessionPath
 	}
 	var ambient []string
 	vars := map[string]string{}
@@ -575,10 +618,10 @@ func sessionGoPath(env []string, policy ResolvedPolicy, sessionScratch string) s
 		}
 		ambient = goPathEntries(HostFacts{Home: vars[envvars.Home.Name], GoPath: configured})
 	}
-	entries := []string{scratchGoPath}
+	entries := []string{sessionPath}
 	for _, entry := range ambient {
 		// The go command refuses relative entries, as goPathEntries does.
-		if filepath.IsAbs(entry) && !isUnderAnyRoot(entry, []string{sessionScratch}) {
+		if filepath.IsAbs(entry) && !isUnderAnyRoot(entry, []string{cacheDir}) {
 			entries = append(entries, entry)
 		}
 	}
@@ -671,9 +714,9 @@ func insertToolchainDir(path, binDir string) string {
 	return strings.Join(append(slices.Clone(entries), binDir), string(filepath.ListSeparator))
 }
 
-// ApplySessionScratchEnv replaces the two reserved scratch variables together.
-// An empty path removes stale values without installing a replacement.
-func ApplySessionScratchEnv(env []string, scratchDir string) []string {
+// ApplySessionScratchEnv replaces EVENER_SCRATCH_DIR and TMPDIR together. An
+// empty path removes the stale value without installing a replacement.
+func ApplySessionScratchEnv(env []string, dirs SessionDirs) []string {
 	out := make([]string, 0, len(env)+2)
 	for _, kv := range env {
 		name, _, ok := strings.Cut(kv, "=")
@@ -682,11 +725,11 @@ func ApplySessionScratchEnv(env []string, scratchDir string) []string {
 		}
 		out = append(out, kv)
 	}
-	if scratchDir != "" {
-		out = append(out,
-			envvars.TmpDir.Assignment(scratchDir),
-			envvars.EVENERScratchDir.Assignment(scratchDir),
-		)
+	if dirs.Scratch != "" {
+		out = append(out, envvars.EVENERScratchDir.Assignment(dirs.Scratch))
+	}
+	if dirs.Tmp != "" {
+		out = append(out, envvars.TmpDir.Assignment(dirs.Tmp))
 	}
 	return out
 }

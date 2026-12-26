@@ -95,7 +95,7 @@ func runSecurePathEdgeContractProgram(t *testing.T, program []byte) securePathEd
 	if err != nil {
 		t.Fatalf("resolve edge policy: %v", err)
 	}
-	s := newSandboxFS(&policy, "")
+	s := newSandboxFS(&policy)
 	defer s.close()
 	trace := securePathEdgeTrace{}
 
@@ -119,7 +119,7 @@ func runSecurePathEdgeContractProgram(t *testing.T, program []byte) securePathEd
 		{"unknown reason", "", sandbox.DenialUnspecified, ""},
 	}
 	for _, tc := range denialCases {
-		denied := s.deny("edge", tc.path, tc.reason)
+		denied := s.denial("edge", tc.path, tc.reason)
 		if denied.ReasonKind != tc.kind {
 			t.Fatalf("denial %q kind=%v, want %v", tc.reason, denied.ReasonKind, tc.kind)
 		}
@@ -148,9 +148,9 @@ func runSecurePathEdgeContractProgram(t *testing.T, program []byte) securePathEd
 		kind sandbox.DenialReason
 	}{
 		{unix.ELOOP, sandbox.DenialSymlink},
-		{errSymlinkComponent, sandbox.DenialSymlink},
+		{sandbox.ErrSymlinkComponent, sandbox.DenialSymlink},
 		{unix.EXDEV, sandbox.DenialEscape},
-		{errEscapesRoot, sandbox.DenialEscape},
+		{sandbox.ErrEscapesRoot, sandbox.DenialEscape},
 	} {
 		mapped := s.mapOpenErr("edge", filepath.Join(worktree, "candidate"), tc.err)
 		var denied *sandbox.DeniedError
@@ -161,7 +161,7 @@ func runSecurePathEdgeContractProgram(t *testing.T, program []byte) securePathEd
 	if mapped := s.mapOpenErr("edge", "missing", unix.ENOENT); !errors.Is(mapped, unix.ENOENT) {
 		t.Fatalf("mapOpenErr ENOENT = %v, want preserved ENOENT", mapped)
 	}
-	for _, err := range []error{errSymlinkComponent, errEscapesRoot, unix.ELOOP, unix.EXDEV} {
+	for _, err := range []error{sandbox.ErrSymlinkComponent, sandbox.ErrEscapesRoot, unix.ELOOP, unix.EXDEV} {
 		if got := toFsErr(err); !errors.Is(got, fs.ErrNotExist) {
 			t.Fatalf("toFsErr(%v)=%v, want fs.ErrNotExist", err, got)
 		}
@@ -181,8 +181,8 @@ func runSecurePathEdgeContractProgram(t *testing.T, program []byte) securePathEd
 	if _, err := readDirEntries(-1); err == nil {
 		t.Fatal("readDirEntries invalid fd unexpectedly succeeded")
 	}
-	if _, err := openat2Retry(-1, "never", &unix.OpenHow{Flags: unix.O_RDONLY}); err == nil {
-		t.Fatal("openat2Retry invalid fd unexpectedly succeeded")
+	if _, err := openBeneathRoot(-1, "never", unix.O_RDONLY, 0); err == nil {
+		t.Fatal("openBeneathRoot invalid fd unexpectedly succeeded")
 	}
 	if err := s.recheckMaskedFd("edge", "missing", -1); err != nil {
 		t.Fatalf("linux recheck missing fd = %v, want best-effort nil", err)
@@ -253,7 +253,7 @@ func runSecurePathEdgeContractProgram(t *testing.T, program []byte) securePathEd
 
 	missingRootPolicy := policy
 	missingRootPolicy.FileTool.WriteRoots = []string{missingRoot}
-	missingRootFS := newSandboxFS(&missingRootPolicy, "")
+	missingRootFS := newSandboxFS(&missingRootPolicy)
 	if err := missingRootFS.mkdirAll("edge", filepath.Join(missingRoot, "child")); err == nil {
 		missingRootFS.close()
 		t.Fatal("mkdirAll missing root unexpectedly succeeded")
@@ -284,8 +284,8 @@ func runSecurePathEdgeContractProgram(t *testing.T, program []byte) securePathEd
 	if err := s.ensureDirsBeneath("edge", worktree, rootFD, "nested/"+securePathEdgeComponent(program), 0o755, false, false); err != nil {
 		t.Fatalf("ensure in-root dirs: %v", err)
 	}
-	if err := s.ensureDirsBeneath("edge", worktree, rootFD, "../outside", 0o755, false, false); !errors.Is(err, errEscapesRoot) {
-		t.Fatalf("ensureDirsBeneath escape = %v, want errEscapesRoot", err)
+	if err := s.ensureDirsBeneath("edge", worktree, rootFD, "../outside", 0o755, false, false); !errors.Is(err, sandbox.ErrEscapesRoot) {
+		t.Fatalf("ensureDirsBeneath escape = %v, want sandbox.ErrEscapesRoot", err)
 	}
 	if err := s.ensureDirsBeneath("edge", worktree, -1, "child", 0o755, false, false); err == nil {
 		t.Fatal("ensureDirsBeneath invalid fd unexpectedly succeeded")
@@ -400,7 +400,7 @@ func runSecurePathEdgeContractProgram(t *testing.T, program []byte) securePathEd
 	if dir, leaf := splitLeaf("nested/file.txt"); dir != "nested" || leaf != "file.txt" {
 		t.Fatalf("splitLeaf = (%q,%q)", dir, leaf)
 	}
-	if dir, leaf := splitLeaf("."); dir != "" || leaf != "" || dirOrDot("") != "." || len(relComponents(".")) != 0 {
+	if dir, leaf := splitLeaf("."); dir != "" || leaf != "" || dirOrDot("") != "." || len(sandbox.RelComponents(".")) != 0 {
 		t.Fatal("relative-path primitive contract failed")
 	}
 	if _, _, ok := containingRoot([]string{"relative/root"}, filepath.Join(base, "absolute")); ok {

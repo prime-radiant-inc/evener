@@ -58,8 +58,8 @@ type GitLayout struct {
 
 	// WritablePaths are git-metadata paths writable in sandboxed writable modes:
 	// objects, refs, index, logs, packed-refs (the spec's stated writable set) and
-	// rr-cache, rooted at the common dir and, for a linked worktree, the
-	// per-worktree dir.
+	// rr-cache, rooted at the common dir, and this worktree's git dir when it
+	// lies outside the worktree or is not the common dir.
 	WritablePaths []string
 
 	// ProtectedPaths are config + hook surfaces that stay WRITE-denied in every
@@ -73,6 +73,47 @@ type GitLayout struct {
 	// (a linked worktree / submodule reads its common/shared git dir, which lives
 	// outside the worktree). Empty for a main checkout (its .git is inside).
 	ReadGrantPaths []string
+
+	// OutsideRefused reports that the git dir or common dir lies outside the
+	// worktree and did not prove it belongs to it (acceptOutsideGitDir), so the
+	// layout grants nothing outside the worktree.
+	OutsideRefused bool
+
+	// pointerLinked reports that the path in the .git pointer file goes through a
+	// link, which acceptOutsideGitDir refuses for a git dir outside.
+	pointerLinked bool
+
+	// links records a worktree root's .git that is a link to a directory. Each
+	// spawn and derived policy holds the entry to this record (gitLink.intact).
+	// No grant or mount goes through a link.
+	links []gitLink
+}
+
+// gitLink is a .git that is a link to a directory: its place, its target as
+// written, and the canonical git dir it leads to.
+type gitLink struct{ entry, target, gitDir string }
+
+// intact reports whether the link still has the recorded target and leads to
+// the git dir at its recorded place.
+func (g gitLink) intact() bool {
+	target, err := os.Readlink(g.entry)
+	return err == nil && target == g.target && identifier.ResolveClean(g.entry) == g.gitDir && isRealDir(g.gitDir)
+}
+
+// linkAt returns the recorded link at path, or the zero gitLink.
+func (l GitLayout) linkAt(path string) gitLink {
+	for _, g := range l.links {
+		if g.entry == path {
+			return g
+		}
+	}
+	return gitLink{}
+}
+
+// mountedSurfaces returns the protected paths that get a mount of their own: all
+// but the recorded links, which each spawn checks.
+func (l GitLayout) mountedSurfaces() []string {
+	return slices.DeleteFunc(slices.Clone(l.ProtectedPaths), func(p string) bool { return l.linkAt(p) != gitLink{} })
 }
 
 // gitWritableLeaves are the git-metadata entries granted writable in sandboxed
@@ -115,12 +156,16 @@ var gitWritableLeaves = []string{
 }
 
 // gitProtectedLeaves are the per-git-dir config + hook surfaces kept write-denied,
-// plus the two redirect files a linked-worktree git dir carries directly:
-// commondir (points at the shared common dir — repointing it makes git read an
-// attacker-controlled common dir's config, incl. core.hooksPath) and gitdir (the
-// worktree back-pointer). Both are set once at `git worktree add` and never
-// rewritten by a commit, so protecting them cannot regress the commit path.
-var gitProtectedLeaves = []string{"config", "config.worktree", "hooks", "commondir", "gitdir"}
+// plus commondir, the redirect file a linked-worktree git dir carries: it names
+// the shared common dir git reads config from, core.hooksPath included. It is set once
+// at `git worktree add` and never rewritten by a commit, so protecting it cannot
+// regress the commit path. newLayout protects an entry's other redirect file,
+// gitdir (the worktree back-pointer), which git reads nowhere else.
+var gitProtectedLeaves = []string{"config", "config.worktree", "hooks", "commondir"}
+
+// worktreeConfigLeaves are the config files of a linked worktree's entry
+// (<common>/worktrees/<id>) that stay write-denied for every worktree.
+var worktreeConfigLeaves = []string{"config.worktree", "config"}
 
 // ClassifyWorkspace resolves cwd's git layout structurally (reading .git entries
 // directly; it never forks the git binary) into a GitLayout. Optional ceilings
@@ -131,7 +176,7 @@ var gitProtectedLeaves = []string{"config", "config.worktree", "hooks", "commond
 // unrecognized .git pointer shape — a fail-closed signal the resolver turns into a
 // refusal rather than guessing a grant set.
 func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
-	cwd = identifier.ResolveClean(cwd)
+	cwd = resolvedPlace(cwd)
 
 	holder, isDir, ok := findGitEntry(cwd, ceilings)
 	if !ok {
@@ -140,15 +185,25 @@ func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
 	entry := filepath.Join(holder, ".git")
 
 	if isDir {
+		target, err := os.Readlink(entry)
+		linked := err == nil
+		pointer := entry
+		if linked {
+			pointer = filepath.Clean(joinedTo(holder, target))
+		}
 		// Resolve a symlinked .git to its real target so protected surfaces point
 		// at the real config/hooks (not the symlink) — otherwise a subtractive
 		// backend would deny the symlink while the real config sits writable.
 		gitDir := identifier.ResolveClean(entry)
 		layout := newLayout(MainCheckout, holder, gitDir, gitDir)
+		if !acceptOutsideGitDir(layout, pointer) {
+			layout = withoutOutsideGrants(layout)
+		}
 		// A symlinked .git entry is itself a redirection surface: repointing it
 		// swaps in an attacker-controlled git dir. Protect the symlink from writes.
 		// (A real .git DIRECTORY must stay writable — its metadata lives inside.)
-		if isSymlink(entry) {
+		if linked {
+			layout.links = []gitLink{{entry, target, gitDir}}
 			layout.ProtectedPaths = appendUnique(layout.ProtectedPaths, entry)
 		}
 		return withIncludeProtections(layout)
@@ -157,7 +212,7 @@ func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
 	// .git is a pointer file: "gitdir: <path>". The entry is workspace-controlled,
 	// so it is read through the guard that refuses a FIFO, a device, a pseudo
 	// stream, or a file larger than any pointer instead of blocking or over-reading.
-	content, err := identifier.ReadGitPointerFile(entry)
+	content, err := identifier.ReadRegularNoFollow(entry, identifier.GitPointerMaxBytes)
 	if err != nil {
 		return GitLayout{}, fmt.Errorf("reading .git pointer at %s: %w", holder, err)
 	}
@@ -165,31 +220,151 @@ func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
 	if !ok {
 		return GitLayout{}, fmt.Errorf("unrecognized .git pointer at %s", holder)
 	}
-	if !filepath.IsAbs(pointer) {
-		pointer = filepath.Join(holder, pointer)
-	}
-	gitDir := identifier.ResolveClean(pointer)
+	pointer = filepath.Clean(joinedTo(holder, pointer))
+	gitDir := resolvedPlace(pointer)
 
-	var layout GitLayout
-	switch {
-	case filepath.Base(filepath.Dir(gitDir)) == "worktrees":
-		// <main>/.git/worktrees/<id> → common dir is <main>/.git.
-		commonDir := filepath.Dir(filepath.Dir(gitDir))
-		layout = newLayout(LinkedWorktree, holder, gitDir, commonDir)
-	case gitDirUnderModules(gitDir):
-		// <super>/.git/modules/<name> → the submodule's git dir is its own common
-		// dir. The <name> segment is the submodule's path in the superproject and
-		// can itself contain directories (a submodule added at "libs/foo" →
-		// ".git/modules/libs/foo"), so the immediate parent of the git dir is not
-		// necessarily "modules"; detect the ".git/modules" segment anywhere.
-		layout = newLayout(Submodule, holder, gitDir, gitDir)
-	default:
+	// A git dir under a ".git/modules" segment is a submodule's, its own common
+	// dir. The <name> segment is the submodule's path in the superproject and
+	// can itself contain directories, so the ".git/modules" pair is detected
+	// anywhere. A git dir under "worktrees" is a linked worktree's entry,
+	// <main>/.git/worktrees/<id>, whose common dir is <main>/.git. A git dir
+	// matching both is tried as both, the submodule first: its grant is
+	// narrower.
+	var shapes []GitLayout
+	if gitDirUnderModules(gitDir) {
+		shapes = append(shapes, newLayout(Submodule, holder, gitDir, gitDir))
+	}
+	if filepath.Base(filepath.Dir(gitDir)) == "worktrees" {
+		shapes = append(shapes, newLayout(LinkedWorktree, holder, gitDir, filepath.Dir(filepath.Dir(gitDir))))
+	}
+	if len(shapes) == 0 {
 		return GitLayout{}, fmt.Errorf("unrecognized .git pointer shape %q at %s", gitDir, holder)
+	}
+	layout := withoutOutsideGrants(shapes[0])
+	for _, shape := range shapes {
+		if acceptOutsideGitDir(shape, pointer) {
+			layout = shape
+			break
+		}
 	}
 	// The .git pointer file itself lives inside the writable worktree; rewriting
 	// it ("gitdir: ./evil") redirects git to an attacker-planted dir. Protect it.
 	layout.ProtectedPaths = appendUnique(layout.ProtectedPaths, entry)
+	layout.pointerLinked = pointer != gitDir
 	return withIncludeProtections(layout)
+}
+
+// gitConfigMaxBytes caps a git config, include or pointer file classification
+// reads. A real one is a few kilobytes.
+const gitConfigMaxBytes = 1 << 20
+
+// acceptOutsideGitDir reports whether a layout's git dir and common dir may be
+// granted. One inside the worktree always may. One outside must prove it belongs
+// to this worktree:
+//
+//   - the pointer, or the link's target, as written and joined to the worktree
+//     root, reaches the git dir with no symlink on the way;
+//   - the common dir holds HEAD, objects and refs;
+//   - the git dir names this worktree, in whatever letter case the volume takes
+//     for it: a linked worktree's <gitdir>/gitdir is this worktree's .git, and
+//     the core.worktree (config.worktree, else config) of a submodule or a
+//     linked .git's git dir is this worktree.
+func acceptOutsideGitDir(l GitLayout, pointer string) bool {
+	if identifier.PathUnder(l.GitDir, l.WorktreeRoot) && identifier.PathUnder(l.CommonDir, l.WorktreeRoot) {
+		return true
+	}
+	if pointer != l.GitDir {
+		return false
+	}
+	for _, name := range []string{"HEAD", "objects", "refs"} {
+		if _, err := os.Lstat(filepath.Join(l.CommonDir, name)); err != nil {
+			return false
+		}
+	}
+	switch l.Kind {
+	case LinkedWorktree:
+		back, err := identifier.ReadRegularNoFollow(filepath.Join(l.GitDir, "gitdir"), gitConfigMaxBytes)
+		return err == nil && samePlace(resolveAgainst(l.GitDir, strings.TrimSpace(string(back))), filepath.Join(l.WorktreeRoot, ".git"))
+	case Submodule, MainCheckout:
+		for _, name := range []string{"config.worktree", "config"} {
+			data, err := identifier.ReadRegularNoFollow(filepath.Join(l.GitDir, name), gitConfigMaxBytes)
+			if err != nil {
+				continue
+			}
+			if worktree, ok := coreWorktree(string(data)); ok {
+				return samePlace(resolveAgainst(l.GitDir, worktree), l.WorktreeRoot)
+			}
+		}
+	}
+	return false
+}
+
+// joinedTo returns p, joined to dir when relative.
+func joinedTo(dir, p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(dir, p)
+}
+
+// samePlace reports whether canonical paths a and b are one place as the
+// filesystem spells it (onDiskSpelling). A path that now runs through a link is
+// not the place the link leads to.
+func samePlace(a, b string) bool {
+	return a == b || onDiskSpelling(a) == onDiskSpelling(b)
+}
+
+// resolveAgainst resolves p against dir when relative, through its symlinks.
+func resolveAgainst(dir, p string) string {
+	if p == "" {
+		return ""
+	}
+	return resolvedPlace(joinedTo(dir, p))
+}
+
+// resolvedPlace returns p resolved through its symlinks, or for a p that does not
+// exist yet, where creating it would put it.
+func resolvedPlace(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	landing, _ := walkPhysical(p, nil)
+	return landing
+}
+
+// coreWorktree returns the core.worktree value of git config text, the last
+// assignment winning as in git.
+func coreWorktree(text string) (string, bool) {
+	value, found, inCore := "", false, false
+	for raw := range strings.SplitSeq(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "[") {
+			end := strings.Index(line, "]")
+			inCore = end > 0 && strings.EqualFold(strings.TrimSpace(line[1:end]), "core")
+			continue
+		}
+		key, v, ok := strings.Cut(line, "=")
+		if inCore && ok && strings.EqualFold(strings.TrimSpace(key), "worktree") {
+			value, found = strings.Trim(strings.TrimSpace(v), `"`), true
+		}
+	}
+	return value, found
+}
+
+// withoutOutsideGrants drops every grant a layout makes outside its worktree:
+// the read grants and the writable metadata there. Protected surfaces stay
+// listed; outside every writable root they are neither created nor bound.
+func withoutOutsideGrants(l GitLayout) GitLayout {
+	l.OutsideRefused = true
+	l.ReadGrantPaths = nil
+	var writable []string
+	for _, w := range l.WritablePaths {
+		if identifier.PathUnder(w, l.WorktreeRoot) {
+			writable = append(writable, w)
+		}
+	}
+	l.WritablePaths = writable
+	return l
 }
 
 // gitDirUnderModules reports whether gitDir lies under a ".git/modules" segment
@@ -224,7 +399,7 @@ func findGitEntry(cwd string, ceilings []string) (holder string, isDir, ok bool)
 	ceiling := make(map[string]struct{}, len(ceilings))
 	for _, c := range ceilings {
 		if c != "" {
-			ceiling[identifier.ResolveClean(c)] = struct{}{}
+			ceiling[resolvedPlace(c)] = struct{}{}
 		}
 	}
 	for {
@@ -259,7 +434,7 @@ func findGitEntry(cwd string, ceilings []string) (holder string, isDir, ok bool)
 func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLayout {
 	l := GitLayout{
 		Kind:         kind,
-		WorktreeRoot: identifier.ResolveClean(worktreeRoot),
+		WorktreeRoot: resolvedPlace(worktreeRoot),
 		GitDir:       gitDir,
 		CommonDir:    commonDir,
 	}
@@ -271,13 +446,14 @@ func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLa
 	for _, leaf := range gitWritableLeaves {
 		l.WritablePaths = appendUnique(l.WritablePaths, filepath.Join(commonDir, leaf))
 	}
-	// For a linked worktree the per-worktree dir is granted WHOLE: a commit writes
-	// files DIRECTLY in it (index.lock beside index, COMMIT_EDITMSG, ORIG_HEAD,
-	// HEAD, MERGE_MSG) — grants on individual leaves like `index` leave the sibling
+	// The worktree's own git dir is granted WHOLE when it lies outside the
+	// worktree (a linked worktree's, a submodule's, a linked .git's): a commit
+	// writes files DIRECTLY in it (index.lock beside index, COMMIT_EDITMSG,
+	// ORIG_HEAD, HEAD, MERGE_MSG) — grants on individual leaves like `index` leave the sibling
 	// `index.lock` on a read-only parent (the vmm6 failure). Its config.worktree +
 	// config + hooks stay in ProtectedPaths and are re-bound read-only ON TOP of
 	// this grant, mirroring ControlPolicy's writable-registry treatment.
-	if gitDir != commonDir {
+	if gitDir != commonDir || !identifier.PathUnder(gitDir, l.WorktreeRoot) {
 		l.WritablePaths = appendUnique(l.WritablePaths, gitDir)
 	}
 
@@ -292,15 +468,17 @@ func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLa
 		for _, p := range gitDirProtectedSurfaces(gitDir) {
 			l.ProtectedPaths = appendUnique(l.ProtectedPaths, p)
 		}
+		l.ProtectedPaths = appendUnique(l.ProtectedPaths, filepath.Join(gitDir, "gitdir"))
 	}
 	// Submodule config/hook surfaces of nested modules (protect .git/modules/*/config).
 	for _, mp := range moduleConfigProtections(commonDir) {
 		l.ProtectedPaths = appendUnique(l.ProtectedPaths, mp)
 	}
 
-	// A git dir outside the worktree (linked worktree / submodule) must be
-	// read-granted so git can read its common config/objects from the worktree.
-	if kind == LinkedWorktree || kind == Submodule {
+	// A git dir outside the worktree (linked worktree, submodule, linked .git)
+	// must be read-granted so git can read its common config/objects from the
+	// worktree.
+	if kind != MainCheckout || !identifier.PathUnder(commonDir, l.WorktreeRoot) {
 		l.ReadGrantPaths = appendUnique(l.ReadGrantPaths, commonDir)
 	}
 
@@ -314,8 +492,8 @@ func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLa
 
 // pinnedPaths returns the workspace's .git entry, the resolved git directory it
 // leads to, and the parent directories of both, deepest first within each chain.
-// The backends keep them in place; what they contain stays as writable as the
-// rest of the policy makes it. A submodule's git directory belongs to its
+// Seatbelt keeps them in place in every mode; what they contain stays as writable
+// as the rest of the policy makes it. A submodule's git directory belongs to its
 // superproject and is not listed.
 func (l GitLayout) pinnedPaths() []string {
 	if l.Kind == NonGit {
@@ -344,7 +522,7 @@ func gitDirProtectedSurfaces(gitDir string) []string {
 	for _, leaf := range gitProtectedLeaves {
 		out = append(out, filepath.Join(gitDir, leaf))
 	}
-	worktreesRoot := filepath.Join(gitDir, "worktrees")
+	worktreesRoot := worktreeRegistry(gitDir)
 	entries, err := os.ReadDir(worktreesRoot)
 	if err != nil {
 		return out
@@ -352,11 +530,17 @@ func gitDirProtectedSurfaces(gitDir string) []string {
 	for _, e := range entries {
 		if e.IsDir() {
 			wtDir := filepath.Join(worktreesRoot, e.Name())
-			out = append(out, filepath.Join(wtDir, "config.worktree"), filepath.Join(wtDir, "config"))
+			for _, leaf := range worktreeConfigLeaves {
+				out = append(out, filepath.Join(wtDir, leaf))
+			}
 		}
 	}
 	return out
 }
+
+// worktreeRegistry returns where git keeps the entries of the worktrees linked
+// to commonDir.
+func worktreeRegistry(commonDir string) string { return filepath.Join(commonDir, "worktrees") }
 
 // moduleConfigProtections walks <commonDir>/modules (if present) and returns the
 // config + hook surfaces of every nested submodule git dir, so classifying a
@@ -402,13 +586,18 @@ const gitConfigIncludeMaxDepth = 10
 // root the model could write core.hooksPath into it and persist a hook past the
 // sandbox. This reads each protected config surface, resolves its include targets
 // (recursively, bounded), and write-protects any target that lands within a
-// writable region (the worktree content root or the writable git-metadata paths).
+// writable region (the worktree content root, the common dir or the writable
+// git-metadata paths).
 // An include whose target cannot be resolved to a concrete file yet could reach a
 // writable region (a glob path) fails closed with an error the resolver turns into
 // a *RefusalError. Residual: `~`-anchored includes resolve into a home directory,
 // which is never a writable root, so they are not followed.
 func withIncludeProtections(l GitLayout) (GitLayout, error) {
 	writable := append([]string{l.WorktreeRoot}, l.WritablePaths...)
+	if !l.OutsideRefused {
+		// Bubblewrap binds the whole common dir (commonDirWriteGrant).
+		writable = append(writable, l.CommonDir)
+	}
 	seen := map[string]bool{}
 	var extra []string
 	for _, p := range l.ProtectedPaths {
@@ -444,7 +633,10 @@ func scanConfigIncludes(configFile string, writable []string, seen map[string]bo
 	}
 	seen[configFile] = true
 
-	data, err := os.ReadFile(configFile)
+	// Read through the guarded reader: a config or include target is
+	// workspace-controlled, so a link, a FIFO, a device or an oversized file is
+	// not followed and has no includes to follow.
+	data, err := identifier.ReadRegularNoFollow(configFile, gitConfigMaxBytes)
 	if err != nil {
 		return nil, nil //nolint:nilerr // a not-yet-created/unreadable config has no includes to follow
 	}

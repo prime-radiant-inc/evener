@@ -562,12 +562,12 @@ func TestWriteFileReachesSessionScratch(t *testing.T) {
 	for _, mode := range sandboxedModes {
 		t.Run(mode.String(), func(t *testing.T) {
 			t.Parallel()
-			env, _, worktree := sandboxedEnv(t, mode)
-			tmp, err := sandbox.NewSessionScratch("", worktree)
+			env, _, _ := sandboxedEnv(t, mode)
+			tmp, err := sandbox.NewSessionScratch("")
 			if err != nil {
 				t.Fatalf("NewSessionScratch: %v", err)
 			}
-			env.ownedSessionTmp = tmp
+			env.ownedScratch = tmp
 			granted := env.Sandbox.WithSessionScratch(tmp.Dir)
 			env.Sandbox = &granted
 
@@ -1028,6 +1028,52 @@ func TestSandboxGrepSearchesOneNamedFile(t *testing.T) {
 			}
 			_, err := env.Grep(t.Context(), "needle", filepath.Join(worktree, "vault", "secret"), "", false, 100, "files_with_matches")
 			mustDenied(t, err, "grep of a masked file")
+		})
+	}
+}
+
+// Confined file tools write both of the session's directories, and granting them
+// leaves a write-blocked or read-only workspace closed.
+func TestConfinedFileToolsCanWriteTemp(t *testing.T) {
+	requireSessionTmpPlatform(t)
+	for _, tc := range []struct {
+		name   string
+		policy func(t *testing.T, home, worktree string) *sandbox.ResolvedPolicy
+	}{
+		{"write-blocked", func(*testing.T, string, string) *sandbox.ResolvedPolicy {
+			return &sandbox.ResolvedPolicy{Mode: sandbox.ModeOff, WriteBlocked: true}
+		}},
+		{"read-only", func(t *testing.T, home, worktree string) *sandbox.ResolvedPolicy {
+			return resolvedAt(t, home, worktree, sandbox.ModeReadOnly)
+		}},
+		{"restricted", func(t *testing.T, home, worktree string) *sandbox.ResolvedPolicy {
+			return resolvedAt(t, home, worktree, sandbox.ModeRestricted)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			world := canonicalWorldTemp(t)
+			home, worktree := realTempDir(t), realTempDir(t)
+			env := NewLocalExecutionEnvironment(worktree)
+			env.sandboxTmpBase = realTempDir(t)
+			t.Cleanup(func() { _ = env.DisposeSessionScratch() })
+			if err := env.EnableSandbox(tc.policy(t, home, worktree)); err != nil {
+				t.Fatalf("EnableSandbox: %v", err)
+			}
+			tmp := filepath.Join(sandbox.UserTempDir(world), "tmp", "unnamed")
+			for _, dir := range []string{tmp, env.SessionScratchDir()} {
+				path := filepath.Join(dir, "note")
+				if _, err := env.WriteFile(path, "here\n"); err != nil {
+					t.Fatalf("write_file into %s: %v", dir, err)
+				}
+				if got, err := env.ReadFile(path, nil, nil); err != nil || !strings.Contains(got, "here") {
+					t.Errorf("read_file of %s: got %q err %v", path, got, err)
+				}
+			}
+			if tc.name == "restricted" { // restricted confines reads; it writes the workspace
+				return
+			}
+			_, err := env.WriteFile(filepath.Join(worktree, "new"), "x")
+			mustDenied(t, err, "write_file into the workspace")
 		})
 	}
 }

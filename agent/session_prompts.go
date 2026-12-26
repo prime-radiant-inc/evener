@@ -350,7 +350,7 @@ func (s *Session) canPromptDelegation() bool {
 // its mode and network when an OS sandbox enforces it, and which half is enforced
 // when only the file tools do (see sandboxPromptBoundary). When a scratch
 // directory has been provisioned, its path is appended (kata g8q6): a spawned
-// shell command learns the scratch dir through $TMPDIR/$EVENER_SCRATCH_DIR, but
+// shell command learns the scratch dir through $EVENER_SCRATCH_DIR, but
 // the model's own file tools (write_file, read_file, …) never see process
 // environment variables, so without this line a model has no way to discover the
 // one directory its file tools can actually write to outside the worktree — it was
@@ -375,16 +375,18 @@ func sandboxPromptLine(env execenv.ExecutionEnvironment) string {
 		line += ". " + apps
 	}
 	if scratch := le.SessionScratchDir(); scratch != "" {
+		tmpVar := "$" + envvars.TmpDir.Name
 		line += ". Scratch directory (read-write even in this sandbox; also $" +
-			envvars.TmpDir.Name + " / $" + envvars.EVENERScratchDir.Name + " for shell commands): " + scratch
+			envvars.EVENERScratchDir.Name + " for shell commands): " + scratch +
+			". " + tmpVar + " is a separate directory, also writable, removed when the session ends"
 		if le.Sandbox.Mode == sandbox.ModeReadOnly || le.Sandbox.WriteBlocked {
 			if le.Sandbox.Enforced() {
-				line += ". Read-only delegates may write only inside this scratch directory; all other writes are denied"
+				line += ". Read-only delegates may write only inside this scratch directory and " + tmpVar + "; all other writes are denied"
 			} else {
-				line += ". Your file tools may write only inside this scratch directory; all other file-tool writes are denied"
+				line += ". Your file tools may write only inside this scratch directory and " + tmpVar + "; all other file-tool writes are denied"
 			}
 		}
-		line += ". It is deleted when your root session is archived; return what your parent needs in your result."
+		line += ". The scratch directory is deleted when your root session is archived; return what your parent needs in your result."
 	}
 	return line
 }
@@ -400,7 +402,7 @@ func sandboxPromptLine(env execenv.ExecutionEnvironment) string {
 func sandboxPromptBoundary(rp *sandbox.ResolvedPolicy) string {
 	if !rp.Enforced() {
 		boundary, _ := degradedReadOnlyBoundaryFor(rp.Mode, rp.WriteBlocked)
-		return "read-only for your file tools — fixed for this session. This host has no sandbox backend, so the boundary is ENFORCED for your file tools (every file-tool write outside your scratch directory is denied) and ADVISORY for your shell: " + boundary.shellDisclosure("your shell") + ". Do not write outside the scratch directory. Your file tools will not traverse a symlinked directory either; if one is refused, name the real path instead of retrying"
+		return "read-only for your file tools — fixed for this session. This host has no sandbox backend, so the boundary is ENFORCED for your file tools (every file-tool write outside your scratch directory and $TMPDIR is denied) and ADVISORY for your shell: " + boundary.shellDisclosure("your shell") + ". Do not write outside the scratch directory and $TMPDIR. Your file tools will not traverse a symlinked directory either; if one is refused, name the real path instead of retrying"
 	}
 	netStr := "on"
 	if !rp.Network {

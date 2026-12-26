@@ -1,6 +1,7 @@
 package execenv
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -224,6 +225,64 @@ func TestEscape_GitConfigHookWriteDenied(t *testing.T) {
 			}
 			// apply_patch planting a hook is covered in apply_patch_sandbox_test.go.
 		})
+	}
+}
+
+// TestEscape_LinkedGitDirWriteDenied: with a .git that links to a git dir inside
+// the worktree, no file tool changes the link or the git dir's config or hooks,
+// while the git dir's other files stay writable.
+func TestEscape_LinkedGitDirWriteDenied(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	worktree := evalSym(t, gitRepo(t))
+	link, store := filepath.Join(worktree, ".git"), filepath.Join(worktree, "a", "store")
+	if err := os.Mkdir(filepath.Dir(store), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(link, store); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a/store", link); err != nil {
+		t.Fatal(err)
+	}
+	config, err := os.ReadFile(filepath.Join(store, "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(t.TempDir()), worktree)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	env := NewLocalExecutionEnvironment(worktree)
+	env.Sandbox = &rp
+	t.Cleanup(env.Cleanup)
+
+	for _, target := range []string{
+		link, filepath.Join(link, "config"), filepath.Join(link, "hooks", "pre-commit"),
+		filepath.Join(store, "config"), filepath.Join(store, "hooks", "pre-commit"),
+	} {
+		if _, err := env.WriteFile(target, "x"); !isDeniedErr(err) {
+			t.Errorf("write_file(%s): want a denial, got %v", target, err)
+		}
+	}
+	for _, target := range []string{link, store, filepath.Dir(store), filepath.Join(store, "config"), filepath.Join(store, "hooks")} {
+		if err := env.RenameNode(target, filepath.Join(worktree, "moved")); !isDeniedErr(err) {
+			t.Errorf("rename of %s: want a denial, got %v", target, err)
+		}
+		if err := env.RmNode(target, true, true); !isDeniedErr(err) {
+			t.Errorf("removal of %s: want a denial, got %v", target, err)
+		}
+	}
+	if got, err := os.Readlink(link); err != nil || got != "a/store" {
+		t.Errorf("the .git link changed: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(store, "config")); err != nil || !bytes.Equal(got, config) {
+		t.Errorf("the git config changed: %q, %v", got, err)
+	}
+	if _, err := env.WriteFile(filepath.Join(store, "description"), "a repository\n"); err != nil {
+		t.Errorf("an unprotected file in the git dir is not writable: %v", err)
 	}
 }
 

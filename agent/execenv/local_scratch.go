@@ -31,30 +31,42 @@ func (e *LocalExecutionEnvironment) ObserveScratchMoveWindowForTesting(fn func()
 // is FileToolConfined, not Enforced: a write-blocked off policy (a read-only
 // delegate on a host with no sandbox backend) has no OS sandbox but still confines
 // the file tools, which are then the only thing holding its write boundary. The
-// sandboxFS is built lazily and cached, and rebuilt when the session's scratch
-// has moved since (AdoptSessionScratch): it folds in the concrete per-session
-// scratch directory (sessionScratchPath) so the file tools reach the SAME scratch
-// dir a spawned shell command gets via $EVENER_SCRATCH_DIR — regardless of which
-// policy-replacement path built it (EnableSandbox, WithWorkingDirectory's
+// sandboxFS is built lazily and cached, and rebuilt when the session's
+// directories have moved since (AdoptSessionScratch): it folds in the concrete
+// scratch and temp directories (sessionDirPaths) so the file tools reach the SAME
+// directories a spawned shell command gets via $EVENER_SCRATCH_DIR and $TMPDIR —
+// regardless of which policy-replacement path built it (EnableSandbox, WithWorkingDirectory's
 // re-root, UseControlPolicy), since they all funnel through this single lazy
 // builder. The layer returned is acquired for the caller's operation; the caller
 // releases it when the operation completes (sandboxFS.release).
+//
+// An environment whose re-root was refused gets a layer that grants nothing, so
+// its file tools refuse every path instead of falling back to the plain
+// filesystem.
 func (e *LocalExecutionEnvironment) sandbox() *sandboxFS {
+	if e.sandboxReRootErr != nil {
+		grantsNothing := &sandbox.ResolvedPolicy{Mode: sandbox.ModeRestricted, WriteBlocked: true,
+			FileTool: sandbox.AccessScope{Read: sandbox.ReadWorktreeOnly}}
+		layer := newSandboxFS(grantsNothing)
+		layer.refusal = e.sandboxReRootErr
+		layer.acquire()
+		return layer
+	}
 	if e.Sandbox == nil || !e.Sandbox.FileToolConfined() {
 		return nil
 	}
 	e.sbMu.Lock()
 	defer e.sbMu.Unlock()
-	scratch := e.sessionScratchPath()
-	if e.sbfs != nil && e.sbfsScratch != scratch {
+	dirs := e.sessionDirPaths()
+	if e.sbfs != nil && e.sbfsDirs != dirs {
 		e.retireFileToolLayerLocked(e.sbfs)
 		e.sbfs = nil
 	}
 	if e.sbfs == nil {
-		e.sbfs = newSandboxFS(e.Sandbox, scratch)
+		e.sbfs = newSandboxFS(e.Sandbox, dirs.List()...)
 		e.sbfs.apps = e.apps
 		e.sbfs.grant = e.sandboxGrant
-		e.sbfsScratch = scratch
+		e.sbfsDirs = dirs
 	}
 	e.sbfs.acquire()
 	return e.sbfs
@@ -79,26 +91,44 @@ func (e *LocalExecutionEnvironment) retireFileToolLayerLocked(layer *sandboxFS) 
 	}
 }
 
+// sessionDirPaths returns both of this env's session directories, each "" when
+// it has none.
+func (e *LocalExecutionEnvironment) sessionDirPaths() sandbox.SessionDirs {
+	return sandbox.SessionDirs{Scratch: e.sessionScratchPath(), Tmp: e.sessionTmpPath()}
+}
+
 // sessionScratchPath returns the concrete per-session scratch directory this
 // env's kernel wrapper already grants spawned processes via $EVENER_SCRATCH_DIR
-// and $TMPDIR (agent/sandbox.ApplyEnvFloor), or "" when neither layer has
-// one. It reads through Wrapper rather than ownedSessionTmp because a re-rooted
-// clone (WithWorkingDirectory) shares the parent's scratch dir via the Wrapper
-// without necessarily owning it (ownedSessionTmp is nil on a fresh clone — see
-// its doc comment).
+// (agent/sandbox.ApplyEnvFloor), or "" when neither layer has one. It reads
+// through Wrapper rather than ownedScratch because a re-rooted clone
+// (WithWorkingDirectory) shares the parent's scratch dir via the Wrapper without
+// necessarily owning it (ownedScratch is nil on a fresh clone — see its doc
+// comment).
 //
 // A write-blocked policy with no OS sandbox (a read-only delegate on a host with
 // no sandbox backend) never builds a wrapper to read through, so it falls back to
 // the scratch EnableSandbox provisioned for it, which this env OWNS — the same dir
 // overlaySessionEnv exports to its spawned commands, so the model's file tools and
-// its shell agree on one writable place. Without it the file tools of a
-// write-blocked env would have no writable root at all, breaking WriteBlocked's
-// contract that the session scratch stays writable.
+// its shell agree on where they may write.
 func (e *LocalExecutionEnvironment) sessionScratchPath() string {
 	if e.Wrapper != nil {
-		return e.Wrapper.SessionTmp()
+		return e.Wrapper.ScratchDir()
 	}
 	return e.wrapperlessScratchDir()
+}
+
+// sessionTmpPath is sessionScratchPath for the session temp directory, the one
+// spawned processes get as $TMPDIR.
+func (e *LocalExecutionEnvironment) sessionTmpPath() string {
+	if e.Wrapper != nil {
+		return e.Wrapper.TmpDir()
+	}
+	e.scratchMu.Lock()
+	defer e.scratchMu.Unlock()
+	if len(e.tmps) == 0 {
+		return ""
+	}
+	return e.tmps[0].Dir
 }
 
 // wrapperlessScratchDir returns the already-provisioned per-session scratch of an
@@ -110,23 +140,19 @@ func (e *LocalExecutionEnvironment) sessionScratchPath() string {
 func (e *LocalExecutionEnvironment) wrapperlessScratchDir() string {
 	e.scratchMu.Lock()
 	defer e.scratchMu.Unlock()
-	if tmp := e.ownedSessionTmp; tmp != nil {
-		return tmp.Dir
-	}
-	if e.unsandboxedScratch == nil {
-		return ""
-	}
-	return e.unsandboxedScratch.Dir
+	return e.existingScratchLocked()
 }
 
-// allocatedSessionScratchPath returns an already-provisioned scratch root owned
-// by this environment. It deliberately does not provision one: checking an
-// arbitrary write path must never allocate a new grant as a side effect. Enforced
-// environments are handled by sandbox(), whose policy already folds
-// Wrapper.SessionTmp() into the fd-anchored roots; this accessor is for the
-// otherwise-unconfined environment's late-bound scratch grant.
-func (e *LocalExecutionEnvironment) allocatedSessionScratchPath() string {
-	return e.sessionScratchPath()
+// existingScratchLocked returns the scratch this env owns or minted unsandboxed,
+// or "" when it has neither. The caller holds scratchMu.
+func (e *LocalExecutionEnvironment) existingScratchLocked() string {
+	if e.ownedScratch != nil {
+		return e.ownedScratch.Dir
+	}
+	if e.unsandboxedScratch != nil {
+		return e.unsandboxedScratch.Dir
+	}
+	return ""
 }
 
 // scratchSandboxForAfterRootRead is a test-only seam observing the point in
@@ -144,7 +170,7 @@ func (e *LocalExecutionEnvironment) scratchSandboxFor(abs string) *sandboxFS {
 	if runtimeGOOS != "linux" && runtimeGOOS != "darwin" {
 		return nil
 	}
-	root := e.allocatedSessionScratchPath()
+	root := e.sessionScratchPath()
 	if root == "" {
 		return nil
 	}
@@ -161,7 +187,7 @@ func (e *LocalExecutionEnvironment) scratchSandboxFor(abs string) *sandboxFS {
 	// the layer for that root and taking the root away. A layer is installed
 	// only for the root current under the lock — never for the one read
 	// outside it, which nothing would ever retire.
-	if current := e.allocatedSessionScratchPath(); current != root {
+	if current := e.sessionScratchPath(); current != root {
 		root = current
 		if root == "" {
 			return nil
@@ -191,11 +217,10 @@ func (e *LocalExecutionEnvironment) scratchSandboxFor(abs string) *sandboxFS {
 }
 
 // SessionScratchDir reports the per-session scratch directory spawned commands
-// already receive as $EVENER_SCRATCH_DIR — the sandboxed env's wrapper tmp, the
-// write-blocked env's own owned dir, or an unsandboxed env's lazily provisioned
-// one — and "" when none has been provisioned. It is NOT the value of $TMPDIR for
-// an unsandboxed env with unconfined file tools, which receives a world-usable
-// temp container instead (unsandboxedTmpDir). It deliberately never
+// already receive as $EVENER_SCRATCH_DIR — the sandboxed env's wrapper scratch,
+// the write-blocked env's own owned dir, or an unsandboxed env's lazily
+// provisioned one — and "" when none has been provisioned. $TMPDIR is a
+// different directory (sessionTmpPath). It deliberately never
 // provisions one: it is a REPORTING accessor (the session prompt's capability
 // preamble), and reporting a path must not create it, nor turn a prompt render
 // into a filesystem side effect.
@@ -203,12 +228,10 @@ func (e *LocalExecutionEnvironment) SessionScratchDir() string {
 	return e.sessionScratchPath()
 }
 
-// SessionScratchBase reports the scratch base this env's session scratch was
-// actually allocated in — the base allocation chose, which is not always the
-// requested one: a base inside the session's workspace is refused for the user
-// cache dir — or "" when no scratch is provisioned or it is a disposable one,
-// which no other process serves. Like SessionScratchDir it never provisions
-// one: reporting a path must not create it.
+// SessionScratchBase reports the temp base this env's session scratch was
+// actually allocated in, or "" when no scratch is provisioned or it is a
+// disposable one, which no other process serves. Like SessionScratchDir it never
+// provisions one: reporting a path must not create it.
 func (e *LocalExecutionEnvironment) SessionScratchBase() string {
 	return sandbox.SessionScratchBaseOf(e.sessionScratchPath())
 }
@@ -233,7 +256,7 @@ func (e *LocalExecutionEnvironment) SessionScratchTreeRoot() string {
 // symlink refusal still apply). It is discarded after the one re-dispatch, so the
 // grant cannot leak to any later call. On an off / non-enforced env the grant is
 // meaningless and the env is returned unchanged. The clone never owns the session
-// tmp, so it never disposes it.
+// directories, so it never disposes them.
 //
 // The gate stays Enforced() rather than FileToolConfined() on purpose: the only
 // policy that separates the two is the write-blocked off box, which only a DELEGATE
@@ -289,7 +312,7 @@ func (e *LocalExecutionEnvironment) closeFileToolLayersLocked() {
 	if e.sbfs != nil {
 		e.sbfs.retire()
 		e.sbfs = nil
-		e.sbfsScratch = ""
+		e.sbfsDirs = sandbox.SessionDirs{}
 	}
 	if e.scratchFS != nil {
 		e.scratchFS.retire()
@@ -302,57 +325,45 @@ func (e *LocalExecutionEnvironment) closeFileToolLayersLocked() {
 	e.retiredFS = nil
 }
 
-// tmpDirNamesScratch reports whether this env's TMPDIR still names the session
-// scratch. An unsandboxed env whose file tools are confined — the write-blocked
-// off policy, a read-only delegate on a host with no sandbox backend — keeps the
-// scratch, and deliberately: that scratch is the file tools' ONLY writable root
-// (EnableSandbox provisions it eagerly for exactly that reason), so pointing the
-// shell's temp elsewhere would break a mktemp-then-write_file workflow. Only an
-// unsandboxed env with UNCONFINED file tools, the shape a privilege-dropping
-// child actually comes from, gets the world-usable container. A sandboxed spawn
-// never reaches overlaySessionEnv at all — sandbox.ApplyEnvFloor owns its
-// scratch vars — and keeps TMPDIR on the session temp.
-func (e *LocalExecutionEnvironment) tmpDirNamesScratch() bool {
-	if !sandbox.SessionTmpSupported {
-		// Where the POSIX container cannot exist the shape split buys nothing, so
-		// keep the pre-existing session-scratch export instead of handing the child
-		// an unrelated inherited TMPDIR.
-		return true
-	}
-	return e.Sandbox != nil && e.Sandbox.FileToolConfined()
-}
-
-// unsandboxedTmpDir lazily provisions (once) and returns this env's world-usable
-// session temp container leaf — the directory exported as TMPDIR when this env's
-// file tools are unconfined — or "" if provisioning failed. Like the scratch it
-// is a convenience, never a launch or spawn blocker: a failure leaves TMPDIR
-// inherited rather than erroring the command.
-func (e *LocalExecutionEnvironment) unsandboxedTmpDir() string {
-	if tmp := e.unsandboxedTmpContainer(); tmp != nil {
+// ownedTmpDir is ownedTmp's directory, or "" if provisioning failed, which
+// leaves TMPDIR inherited.
+func (e *LocalExecutionEnvironment) ownedTmpDir() string {
+	if tmp := e.ownedTmp(); tmp != nil {
 		return tmp.Dir
 	}
 	return ""
 }
 
-// unsandboxedTmpContainer is unsandboxedTmpDir's container, or nil if
-// provisioning failed.
-func (e *LocalExecutionEnvironment) unsandboxedTmpContainer() *tmpContainer {
+// ownedTmp returns the temp directory this env exports as TMPDIR, making it on
+// first use, or nil if it holds none and provisioning failed. It is a
+// convenience, never a launch or spawn blocker, and the failure is remembered.
+func (e *LocalExecutionEnvironment) ownedTmp() *envTmp {
 	e.scratchMu.Lock()
 	defer e.scratchMu.Unlock()
-	if len(e.unsandboxedTmps) > 0 {
-		return e.unsandboxedTmps[0]
-	}
-	if e.unsandboxedTmpFailed {
+	if e.tmpFailed && len(e.tmps) == 0 {
 		return nil
 	}
-	tmp, err := sandbox.NewSessionTmp()
+	tmp, _, err := e.openTmpLocked(nil)
+	e.tmpFailed = err != nil
+	return tmp
+}
+
+// openTmpLocked returns the temp directory this env exports, making one when it
+// owns none that policy, the sandbox it will be exported to (nil for none), can
+// use; opened reports that this call made it. The caller holds scratchMu.
+func (e *LocalExecutionEnvironment) openTmpLocked(policy *sandbox.ResolvedPolicy) (tmp *envTmp, opened bool, err error) {
+	if len(e.tmps) > 0 && policy.CheckSessionDir(e.tmps[0].Dir) == nil {
+		return e.tmps[0], false, nil
+	}
+	dir, err := sandbox.NewSessionTmp(e.scratchSession, policy)
 	if err != nil {
-		e.unsandboxedTmpFailed = true
-		return nil
+		return nil, false, err
 	}
-	container := &tmpContainer{SessionTmp: tmp}
-	e.unsandboxedTmps = []*tmpContainer{container}
-	return container
+	// No later command gets a directory this one replaces. One that cannot be
+	// removed is left to the crashed-scratch sweep.
+	_ = e.endTmpsLocked()
+	e.tmps = append([]*envTmp{{SessionTmp: dir}}, e.tmps...)
+	return e.tmps[0], true, nil
 }
 
 // unsandboxedScratchDir lazily provisions (once) and returns this env's
@@ -366,59 +377,41 @@ func (e *LocalExecutionEnvironment) unsandboxedTmpContainer() *tmpContainer {
 // directory, and only the owned one is disposed with the env.
 func (e *LocalExecutionEnvironment) unsandboxedScratchDir() string {
 	e.scratchMu.Lock()
-	if tmp := e.ownedSessionTmp; tmp != nil {
-		e.scratchMu.Unlock()
-		return tmp.Dir
-	}
-	if e.unsandboxedScratch != nil {
-		dir := e.unsandboxedScratch.Dir
-		e.scratchMu.Unlock()
+	defer e.scratchMu.Unlock()
+	if dir := e.existingScratchLocked(); dir != "" || e.unsandboxedScratchFailed {
 		return dir
 	}
-	if e.unsandboxedScratchFailed {
-		e.scratchMu.Unlock()
-		return ""
-	}
-	tmp, err := e.newSessionScratch(e.scratchRoot, e.scratchSession)
+	scratch, err := e.newSessionScratch(nil, e.scratchRoot, e.scratchSession)
 	if err != nil {
 		e.unsandboxedScratchFailed = true
-		e.scratchMu.Unlock()
 		return ""
 	}
-	e.unsandboxedScratch = tmp
-	e.scratchMu.Unlock()
-	return tmp.Dir
+	e.unsandboxedScratch = scratch
+	return scratch.Dir
 }
 
-// newSessionScratch creates a fresh per-session scratch directory for this env,
-// anchored at its workspace root so the scratch names the project it belongs to.
-//
-// The anchor is resolved STRUCTURALLY and must stay that way: minting runs
-// inside commandEnvironment's overlay, so spawning anything from here re-enters
-// this function through overlaySessionEnv → unsandboxedScratchDir and wedges the
-// process. GitRootOrEmpty's `git rev-parse --show-toplevel` fallback did exactly
-// that whenever structuralWorktreeRoot missed but a .git ancestor existed — it
-// blocked on the scratch mutex its own caller was already holding, and no lock
-// reordering fixes it, since gitRootCache.lookup holds its own mutex across the
-// same probe. structuralWorktreeRoot answers every intact repo shape (a .git
-// directory, a linked-worktree or submodule "gitdir:" pointer); the shapes it
-// cannot answer are ones git's discovery rejects too — it stops at the same
-// first .git entry — so the probe returned "" there anyway and the anchor fell
-// back to RootDir, exactly as it does now.
+// newSessionScratch creates a fresh per-session scratch directory for this env, in
+// the first temp base that serves policy, nil for no sandbox.
+// Minting runs inside commandEnvironment's overlay, so it must not spawn
+// anything: a spawn re-enters unsandboxedScratchDir and blocks on the scratch
+// mutex its caller holds.
 //
 // root and session are the env's scratch name, read by the caller under
 // scratchMu (ScratchIdentity, or the fields directly while holding it).
-func (e *LocalExecutionEnvironment) newSessionScratch(root, session string) (*sandbox.SessionScratch, error) {
-	workspace := SessionScratchWorkspaceRoot(e.RootDir)
+func (e *LocalExecutionEnvironment) newSessionScratch(policy *sandbox.ResolvedPolicy, root, session string) (*sandbox.SessionScratch, error) {
+	base, err := policy.ScratchBase(e.sandboxTmpBase, root, session)
+	if err != nil {
+		return nil, err
+	}
 	if root != "" && session != "" {
-		if s, err := sandbox.OpenSessionScratch(e.sandboxTmpBase, workspace, root, session); err == nil {
+		if s, err := sandbox.OpenSessionScratch(base, root, session); err == nil {
 			return s, nil
 		}
-		// A named scratch that cannot be opened (another process holds it, or a
-		// planted path refuses) falls back to a disposable one: the session runs,
-		// it just does not get its old directory back.
+		// A named scratch that cannot be opened (another process holds it, or its
+		// path is refused) falls back to a disposable one: the session runs, it
+		// just does not get its old directory back.
 	}
-	return sandbox.NewSessionScratch(e.sandboxTmpBase, workspace)
+	return sandbox.NewSessionScratch(base)
 }
 
 // EnsureSessionScratch provisions this env's per-session scratch directory
@@ -429,7 +422,7 @@ func (e *LocalExecutionEnvironment) newSessionScratch(root, session string) (*sa
 // to a disposable directory for a NAMED session: a session's durable
 // attachment materialization must land in its own scratch tree — the directory
 // the hub serves documents from and the session reopens on resume — so a
-// transient refusal (another process's lease, a planted path) returns the
+// transient refusal (another process's lease, a refused path) returns the
 // error and leaves the env ready to retry once it clears. Only an unnamed
 // environment, which has no tree to land in, mints a disposable directory.
 //
@@ -441,24 +434,25 @@ func (e *LocalExecutionEnvironment) EnsureSessionScratch() (dir string, created 
 		return "", false, errors.New("execenv: nil environment has no session scratch")
 	}
 	if e.Wrapper != nil {
-		if tmp := e.Wrapper.SessionTmp(); tmp != "" {
-			return tmp, false, nil
+		if scratch := e.Wrapper.ScratchDir(); scratch != "" {
+			return scratch, false, nil
 		}
 	}
 	e.scratchMu.Lock()
 	defer e.scratchMu.Unlock()
-	if tmp := e.ownedSessionTmp; tmp != nil {
-		return tmp.Dir, false, nil
+	if dir := e.existingScratchLocked(); dir != "" {
+		return dir, false, nil
 	}
-	if tmp := e.unsandboxedScratch; tmp != nil {
-		return tmp.Dir, false, nil
+	var unsandboxed *sandbox.ResolvedPolicy
+	base, err := unsandboxed.ScratchBase(e.sandboxTmpBase, e.scratchRoot, e.scratchSession)
+	if err != nil {
+		return "", false, err
 	}
-	workspace := SessionScratchWorkspaceRoot(e.RootDir)
 	var scratch *sandbox.SessionScratch
 	if e.scratchRoot != "" && e.scratchSession != "" {
-		scratch, err = sandbox.OpenSessionScratch(e.sandboxTmpBase, workspace, e.scratchRoot, e.scratchSession)
+		scratch, err = sandbox.OpenSessionScratch(base, e.scratchRoot, e.scratchSession)
 	} else {
-		scratch, err = sandbox.NewSessionScratch(e.sandboxTmpBase, workspace)
+		scratch, err = sandbox.NewSessionScratch(base)
 	}
 	if err != nil {
 		return "", false, err
@@ -496,147 +490,134 @@ func (e *LocalExecutionEnvironment) ScratchIdentity() (rootID, sessionID string)
 // the directory the next mint reopens even before any exists.
 func (e *LocalExecutionEnvironment) ScratchOwnerSession() string {
 	if e.Wrapper != nil {
-		return sandbox.SessionScratchOwnerOf(e.Wrapper.SessionTmp())
+		return sandbox.SessionScratchOwnerOf(e.Wrapper.ScratchDir())
 	}
 	e.scratchMu.Lock()
 	defer e.scratchMu.Unlock()
 	return e.scratchSession
 }
 
-// EndSessionScratch settles this env's scratch at a session's end — close, idle
-// retirement, a delegate's teardown or idle release. A named scratch
-// (SetScratchIdentity) is kept with its regenerable caches pruned and its lease
-// released: it goes when the hub archives or deletes the root. A disposable
-// scratch is removed. The TMPDIR container is
-// removed unless a detached command still uses it. Call it only on an env the
-// caller owns.
+// EndSessionScratch settles this env's directories at a session's end — close,
+// idle retirement, a delegate's teardown or idle release. A named scratch
+// (SetScratchIdentity) is kept with its lease released: it goes when the hub
+// archives or deletes the root. A disposable scratch is removed. The temp
+// directory is removed unless a detached command still uses it. Call it only on
+// an env the caller owns.
 func (e *LocalExecutionEnvironment) EndSessionScratch() error {
 	return e.settleSessionScratch((*sandbox.SessionScratch).End)
 }
 
 // settleSessionScratch hands each scratch this env owns to settle, drops its
-// ownership, and ends the TMPDIR container.
+// ownership, and ends the temp directories.
 func (e *LocalExecutionEnvironment) settleSessionScratch(settle func(*sandbox.SessionScratch) error) error {
 	e.invalidateSandboxFS()
 	e.scratchMu.Lock()
 	defer e.scratchMu.Unlock()
 	var errs []error
-	if tmp := e.ownedSessionTmp; tmp != nil {
-		e.ownedSessionTmp = nil
-		errs = append(errs, settle(tmp))
+	if scratch := e.ownedScratch; scratch != nil {
+		e.ownedScratch = nil
+		errs = append(errs, settle(scratch))
 	}
-	if tmp := e.unsandboxedScratch; tmp != nil {
+	if scratch := e.unsandboxedScratch; scratch != nil {
 		e.unsandboxedScratch = nil
-		errs = append(errs, settle(tmp))
+		errs = append(errs, settle(scratch))
 	}
-	errs = append(errs, e.endTmpContainersLocked())
+	errs = append(errs, e.endTmpsLocked())
 	return errors.Join(errs...)
 }
 
-// SessionScratchWorkspaceRoot reports the workspace a session started in dir
-// anchors its scratch to: the structural worktree root when dir sits in one, and
-// dir itself when it does not. Everything that decides whether a scratch base
-// lies inside the workspace has to ask this one function — the allocator above
-// and the startup reclaim in cmd/evener both do — or the two disagree about
-// which tree a directory belongs to and the reclaim sweeps a base allocation
-// refuses to use.
-func SessionScratchWorkspaceRoot(dir string) string {
-	if root, ok := structuralWorktreeRoot(dir); ok {
-		return root
-	}
-	return dir
-}
-
-// retainUnsandboxedScratch releases the leases of the per-session directories
-// this env lazily provisioned for an unsandboxed spawn — the private scratch
-// (unsandboxedScratchDir) and the world-usable temp container
-// (unsandboxedTmpDir) — without removing either directory. It is the
-// counterpart to RetainSessionScratch's sandbox release for the unsandboxed case, so a Cleanup
-// never leaves either lease held for the rest of the daemon's uptime.
-func (e *LocalExecutionEnvironment) retainUnsandboxedScratch() {
-	e.scratchMu.Lock()
-	defer e.scratchMu.Unlock()
-	if e.unsandboxedScratch != nil {
-		_ = e.unsandboxedScratch.Retain()
-	}
-	for _, tmp := range e.unsandboxedTmps {
-		_ = tmp.Retain()
-	}
-}
-
-// RetainSessionScratch releases the lease of every per-session scratch
-// directory this env provisioned — the one it owns from EnableSandbox, the one
-// an unsandboxed env mints lazily on its first command, and the world-usable temp
-// container such an env mints for TMPDIR — without removing the directories.
-// Cleanup calls it once the env's processes are gone; the session's end then
-// settles the directories (EndSessionScratch).
+// RetainSessionScratch releases the lease of every per-session directory this
+// env provisioned — the scratch it owns from EnableSandbox, the one an
+// unsandboxed env mints lazily on its first command, and its temp directories —
+// without removing them. Cleanup calls it once the env's processes are gone; the
+// session's end then settles the directories (EndSessionScratch).
 func (e *LocalExecutionEnvironment) RetainSessionScratch() {
 	e.invalidateSandboxFS()
 	// Releasing a lease mutates it, and two teardowns can retain the same env
 	// at once (a swap rolling back onto the parked restore environment while
 	// close retains it), so the release itself runs under scratchMu.
 	e.scratchMu.Lock()
-	_ = e.ownedSessionTmp.Retain()
-	e.scratchMu.Unlock()
-	e.retainUnsandboxedScratch()
+	defer e.scratchMu.Unlock()
+	_ = e.ownedScratch.Retain()
+	_ = e.unsandboxedScratch.Retain()
+	for _, tmp := range e.tmps {
+		_ = tmp.Retain()
+	}
 }
 
 // EnableSandbox provisions this env for a sandboxed session from an already-
 // resolved policy: it opens the session's scratch directory (the session's named
-// one, or a fresh disposable one) that the env owns, attaches the policy, and — on the bwrap backend —
-// builds the kernel wrapper from the policy, the probed bwrap binary, and that
-// tmp. It is the single "provision at env construction, retain at session end"
-// wiring point the live flag path (M5) and M4's own tests call; the --sandbox flag
-// stays feature-gated, so production does not reach it yet.
+// one, or a fresh disposable one) and its temp directory, both owned by the env
+// and both outside every root the policy lets the session write, attaches the
+// policy, and builds the kernel wrapper from the policy, the probed backend
+// binary, and those two directories. It is the single "provision at env
+// construction, settle at session end" wiring point.
 //
-// A nil or non-enforced (off) policy is a no-op beyond carrying the pointer: no
-// tmp is provisioned and no wrapper is built, so an off env stays byte-identical
-// to today. This live provisioning path builds only the bwrap kernel wrapper; an
-// enforced policy on any other backend (Seatbelt) would attach the file-tool layer
-// with NO kernel confinement — a half-enforced env whose spawned processes run
-// unconfined and whose enforcement line would overstate — so it FAILS CLOSED here
-// (the flag is live on Linux/bwrap; the Seatbelt wrapper + macOS validation are
-// M6's). On any failure the provisioned tmp is disposed and the env is left
-// unsandboxed so a half-wired sandbox never runs.
+// A nil or non-enforced (off) policy builds no wrapper; only a write-blocked one
+// provisions anything, so an off env stays byte-identical to today. On any
+// failure what this call opened is disposed and the env is left unsandboxed so a
+// half-wired sandbox never runs.
+//
+// An environment whose re-root was refused keeps that refusal: no later policy
+// makes it usable.
 func (e *LocalExecutionEnvironment) EnableSandbox(policy *sandbox.ResolvedPolicy) error {
-	// EnableSandbox establishes the COMPLETE sandbox state, so it always resets any
-	// stale re-root error and, on the off path, any policy/wrapper a prior
+	if e.sandboxReRootErr != nil {
+		return e.sandboxReRootErr
+	}
+	// EnableSandbox establishes the COMPLETE sandbox state, so it always resets,
+	// on the off path, any policy/wrapper a prior
 	// WithWorkingDirectory re-rooted onto this env — a delegate's box must be a pure
 	// function of ITS OWN policy, never a parent's leaked one. The policy is being
 	// replaced, so drop the cached fd layer, and release (but retain) any tmp a prior
 	// call owned so a second EnableSandbox never silently deletes handed-off work.
-	e.sandboxReRootErr = nil
 	e.invalidateSandboxFS()
 	e.scratchMu.Lock()
-	prior := e.ownedSessionTmp
-	e.ownedSessionTmp = nil
+	prior := e.ownedScratch
+	e.ownedScratch = nil
 	_ = prior.Retain()
 	e.scratchMu.Unlock()
 	if policy == nil || !policy.Enforced() {
 		e.Sandbox = policy
 		e.Wrapper = nil
 		// A write-blocked off policy has no OS sandbox to provision but still confines
-		// the file tools, whose only writable root is the session scratch. Provision it
-		// here rather than on first use so the scratch path is available to the session
-		// prompt that tells the delegate where it may write — a prompt render must not
-		// create directories, so it can only report one that already exists. The env
-		// OWNS it, exactly as the enforced path below does, so a spawn that fails after
-		// this point disposes it (DisposeSandboxScratch) instead of leaking a directory
-		// AND the flock lease that keeps the crashed-scratch sweeper away from it.
+		// the file tools, whose only writable places are the session's scratch and
+		// temp. Provision both here rather than on first use so the scratch path is
+		// available to the session prompt that tells the delegate where it may write —
+		// a prompt render must not create directories, so it can only report one that
+		// already exists. The env OWNS them, exactly as the enforced path below does,
+		// so a spawn that fails after this point disposes them (DisposeSandboxScratch)
+		// instead of leaking directories AND the flock leases that keep the
+		// crashed-scratch sweeper away from them.
 		//
-		// Best-effort: losing the scratch costs the delegate its one writable place,
-		// which denies writes — the fail-closed direction — and must not block a spawn.
+		// Best-effort, each on its own: losing one costs the delegate that writable
+		// place, which denies writes — the fail-closed direction — and must not block
+		// a spawn.
 		if policy != nil && policy.FileToolConfined() {
-			if tmp, err := e.newSessionScratch(e.ScratchIdentity()); err == nil {
-				e.setOwnedSessionTmp(tmp)
+			root, session := e.ScratchIdentity()
+			if scratch, err := e.newSessionScratch(policy, root, session); err == nil {
+				e.setOwnedScratch(scratch)
 			}
+			e.ownedTmp()
 		}
 		return nil
 	}
-	tmp, err := e.newSessionScratch(e.ScratchIdentity())
+	root, session := e.ScratchIdentity()
+	scratch, err := e.newSessionScratch(policy, root, session)
 	if err != nil {
 		// Leave the env unsandboxed: a half-wired sandbox must never run, and the
 		// prior policy/wrapper (torn down above) must not silently persist.
+		e.Sandbox = nil
+		e.Wrapper = nil
+		return err
+	}
+	var openedTmp bool
+	fail := func(err error) error {
+		_ = scratch.End()
+		if openedTmp {
+			e.scratchMu.Lock()
+			_ = e.endTmpsLocked()
+			e.scratchMu.Unlock()
+		}
 		e.Sandbox = nil
 		e.Wrapper = nil
 		return err
@@ -648,42 +629,42 @@ func (e *LocalExecutionEnvironment) EnableSandbox(policy *sandbox.ResolvedPolicy
 	// than run half-wired.
 	binPath := policy.HostBinaryPath()
 	if binPath == "" {
-		_ = tmp.End()
-		e.Sandbox = nil
-		e.Wrapper = nil
-		return &sandbox.RefusalError{
+		return fail(&sandbox.RefusalError{
 			Mode: policy.Mode, Net: policy.Network, RequiredBackend: policy.Backend.String(),
 			Reason: fmt.Sprintf("--sandbox %s: no %s backend binary is available to provision kernel confinement", policy.Mode, policy.Backend),
-		}
+		})
 	}
-	w, werr := sandbox.NewWrapper(*policy, binPath, tmp.Dir)
-	if werr != nil {
-		_ = tmp.End()
-		e.Sandbox = nil
-		e.Wrapper = nil
-		return werr
+	e.scratchMu.Lock()
+	tmp, openedTmp, err := e.openTmpLocked(policy)
+	e.scratchMu.Unlock()
+	if err != nil {
+		return fail(err)
+	}
+	w, err := sandbox.NewWrapper(*policy, binPath, sandbox.SessionDirs{Scratch: scratch.Dir, Tmp: tmp.Dir})
+	if err != nil {
+		return fail(err)
 	}
 	e.Wrapper = w
 	e.Sandbox = policy
-	e.setOwnedSessionTmp(tmp)
+	e.setOwnedScratch(scratch)
 	return nil
 }
 
-func (e *LocalExecutionEnvironment) setOwnedSessionTmp(tmp *sandbox.SessionScratch) {
+func (e *LocalExecutionEnvironment) setOwnedScratch(scratch *sandbox.SessionScratch) {
 	e.scratchMu.Lock()
-	e.ownedSessionTmp = tmp
+	e.ownedScratch = scratch
 	e.scratchMu.Unlock()
 }
 
-// DisposeSandboxScratch releases the per-session/per-lane scratch dir and cached
-// file-tool fds this env provisioned via EnableSandbox, WITHOUT the process
+// DisposeSandboxScratch removes the scratch and temp directories and releases the
+// cached file-tool fds this env provisioned via EnableSandbox, WITHOUT the process
 // teardown Cleanup performs. A spawn path that EnableSandbox'd a FRESH env (a
 // re-rooted or cloned one) and then failed before a session adopts it calls this so
-// the scratch dir is not leaked — the failed env is never handed to a session that
+// the directories are not leaked — the failed env is never handed to a session that
 // would Cleanup it. It must run only on such a freshly-provisioned env, never on the
-// shared parent env, whose live children's caches point into ITS scratch dir; a
+// shared parent env, whose live children's caches point into ITS directories; a
 // fresh re-rooted clone owns nothing of the parent's (WithWorkingDirectory does
-// not copy it), so disposing a clone's OWN scratch cannot touch the parent's.
+// not copy them), so disposing a clone's own cannot touch the parent's.
 func (e *LocalExecutionEnvironment) DisposeSandboxScratch() {
 	e.invalidateSandboxFS()
 	// Under scratchMu for the same reason RetainSessionScratch releases under
@@ -691,21 +672,22 @@ func (e *LocalExecutionEnvironment) DisposeSandboxScratch() {
 	// inside Cleanup. That holds scratchMu across the RemoveAll, which the
 	// field's "never across a subprocess" invariant permits: no command runs
 	// here, and Dispose's contract is a fresh environment no session adopted,
-	// so nothing else is minting or reading its scratch meanwhile.
+	// so nothing else is minting or reading its directories meanwhile.
 	e.scratchMu.Lock()
 	defer e.scratchMu.Unlock()
-	tmp := e.ownedSessionTmp
-	e.ownedSessionTmp = nil
-	_ = tmp.Cleanup()
+	scratch := e.ownedScratch
+	e.ownedScratch = nil
+	_ = scratch.Cleanup()
+	_ = e.endTmpsLocked()
 }
 
 // DisposeUnsandboxedScratch releases the lazily minted per-session scratch this
 // env provisioned and removes it, WITHOUT the process teardown Cleanup performs.
 // The next spawned command lazily mints a replacement.
 //
-// The session temp container is deliberately NOT touched here: this env keeps
+// The session temp directory is deliberately NOT touched here: this env keeps
 // working, so its TMPDIR must keep naming a live directory for the children it
-// already spawned. The env's own end settles the container.
+// already spawned. The env's own end settles it.
 func (e *LocalExecutionEnvironment) DisposeUnsandboxedScratch() {
 	e.scratchMu.Lock()
 	defer e.scratchMu.Unlock()
@@ -715,24 +697,24 @@ func (e *LocalExecutionEnvironment) DisposeUnsandboxedScratch() {
 	}
 }
 
-// DisposeSessionScratch removes every per-session scratch directory this env
-// owns: the sandbox scratch EnableSandbox provisioned, the scratch an unsandboxed
-// env mints on its first command, and the world-usable TMPDIR containers. A
-// container a detached command was given is kept, lease released, because the
-// command still uses it; the crashed-scratch sweep reclaims it later. Call it
-// only on an environment the caller owns, never on a parent's shared one whose
-// live children point into its scratch. Idempotent.
+// DisposeSessionScratch removes every per-session directory this env owns: the
+// scratch EnableSandbox provisioned, the scratch an unsandboxed env mints on its
+// first command, and the temp directories. A temp directory a detached command
+// was given is kept, lease released, because the command still uses it; the
+// crashed-scratch sweep reclaims it later. Call it only on an environment the
+// caller owns, never on a parent's shared one whose live children point into its
+// directories. Idempotent.
 func (e *LocalExecutionEnvironment) DisposeSessionScratch() error {
 	return e.settleSessionScratch((*sandbox.SessionScratch).Cleanup)
 }
 
-// endTmpContainersLocked removes the world-usable TMPDIR containers. One that a
-// detached command still uses has its lease released and is left for the
-// crashed-scratch sweep. The caller holds scratchMu.
-func (e *LocalExecutionEnvironment) endTmpContainersLocked() error {
+// endTmpsLocked removes the temp directories. One that a detached command still
+// uses has its lease released and is left for the crashed-scratch sweep. The
+// caller holds scratchMu.
+func (e *LocalExecutionEnvironment) endTmpsLocked() error {
 	var errs []error
-	var kept []*tmpContainer
-	for _, tmp := range e.unsandboxedTmps {
+	var kept []*envTmp
+	for _, tmp := range e.tmps {
 		if tmp.usedByDetached.Load() {
 			errs = append(errs, tmp.Retain())
 			kept = append(kept, tmp)
@@ -740,18 +722,18 @@ func (e *LocalExecutionEnvironment) endTmpContainersLocked() error {
 		}
 		errs = append(errs, tmp.Remove())
 	}
-	e.unsandboxedTmps = kept
+	e.tmps = kept
 	return errors.Join(errs...)
 }
 
-// AdoptSessionScratch moves every per-session scratch directory from `from` —
-// the one EnableSandbox provisioned and the one an unsandboxed env minted on
-// its first command — onto this env, leases included, leaving `from` owning
-// none. A session that swaps its environment for a re-rooted clone (a worktree
-// enter, exit, or re-entry on resume) keeps working in the scratch the original
-// provisioned: the clone's re-rooted kernel wrapper carries the same session
-// tmp, and an unsandboxed clone exports whatever it is handed. Exactly one
-// environment owns each scratch, and it must be the one the session's own
+// AdoptSessionScratch moves every per-session directory from `from` — the
+// scratch EnableSandbox provisioned, the one an unsandboxed env minted on its
+// first command, and the temp directory — onto this env, leases included,
+// leaving `from` owning none. A session that swaps its environment for a
+// re-rooted clone (a worktree enter, exit, or re-entry on resume) keeps working
+// in the scratch the original provisioned: the clone's re-rooted kernel wrapper carries the same
+// directories, and an unsandboxed clone exports whatever it is handed. Exactly
+// one environment owns each directory, and it must be the one the session's own
 // teardown reaches, so ownership follows the swap.
 //
 // A kind this env already owns stays put. Live commands on this env may be
@@ -761,13 +743,13 @@ func (e *LocalExecutionEnvironment) endTmpContainersLocked() error {
 // retained instead: its lease released, its directory kept for the handoff,
 // as with any scratch a session hands off. Nothing is ever dropped unreleased.
 //
-// The TMPDIR container moves too, so a session's swaps reuse one temp directory,
-// and whatever build cache its commands put there. If this env already exports a
-// container, it goes on exporting that one, to the session as well, and the
-// incoming one is held behind it, lease and all, and removed when this env ends:
-// a released one would sit on disk until the crashed-scratch sweep. The last container is the one that moves, so an env
-// holding both keeps exporting its own and hands the session's on, and repeated
-// swaps between the same environments never add more.
+// The temp directory moves too, so a session's swaps reuse one, and whatever
+// build cache its commands put there. If this env already exports one, it goes
+// on exporting that one, to the session as well, and the incoming one is held
+// behind it, lease and all, and removed when this env ends: a released one would
+// sit on disk until the crashed-scratch sweep. The last one held is the one that
+// moves, so an env holding two keeps exporting its own and hands the session's
+// on, and repeated swaps between the same environments never add more.
 func (e *LocalExecutionEnvironment) AdoptSessionScratch(from *LocalExecutionEnvironment) {
 	if from == nil || from == e {
 		return
@@ -795,12 +777,12 @@ func (e *LocalExecutionEnvironment) AdoptSessionScratch(from *LocalExecutionEnvi
 	// wait in commandEnvironment's overlay, which every spawn on every
 	// environment goes through.
 	from.scratchMu.Lock()
-	owned, unsandboxed := from.ownedSessionTmp, from.unsandboxedScratch
-	from.ownedSessionTmp, from.unsandboxedScratch = nil, nil
-	var container *tmpContainer
-	if last := len(from.unsandboxedTmps) - 1; last >= 0 {
-		container = from.unsandboxedTmps[last]
-		from.unsandboxedTmps = from.unsandboxedTmps[:last]
+	owned, unsandboxed := from.ownedScratch, from.unsandboxedScratch
+	from.ownedScratch, from.unsandboxedScratch = nil, nil
+	var tmp *envTmp
+	if last := len(from.tmps) - 1; last >= 0 {
+		tmp = from.tmps[last]
+		from.tmps = from.tmps[:last]
 	}
 	window := from.scratchMovedOut
 	root, session := from.scratchRoot, from.scratchSession
@@ -814,14 +796,14 @@ func (e *LocalExecutionEnvironment) AdoptSessionScratch(from *LocalExecutionEnvi
 	if e.scratchRoot == "" {
 		e.scratchRoot, e.scratchSession = root, session
 	}
-	if e.ownedSessionTmp == nil {
-		e.ownedSessionTmp, owned = owned, nil
+	if e.ownedScratch == nil {
+		e.ownedScratch, owned = owned, nil
 	}
 	if e.unsandboxedScratch == nil {
 		e.unsandboxedScratch, unsandboxed = unsandboxed, nil
 	}
-	if container != nil {
-		e.unsandboxedTmps = append(e.unsandboxedTmps, container)
+	if tmp != nil {
+		e.tmps = append(e.tmps, tmp)
 	}
 	e.scratchMu.Unlock()
 	// Safe outside scratchMu: both pointers were taken out of from exclusively
@@ -832,7 +814,7 @@ func (e *LocalExecutionEnvironment) AdoptSessionScratch(from *LocalExecutionEnvi
 	// The file-tool layers each env built around the scratch it held go through
 	// the same drain a rebuild uses. The source's go unconditionally: it no
 	// longer owns the scratch whatever root its layers recorded (a wrapper
-	// reports the same session tmp before and after the move), and it may never
+	// reports the same directories before and after the move), and it may never
 	// be touched again (a clone discarded on exit), so without this its root
 	// descriptors would stay open for the daemon's uptime. The target's go only
 	// if its effective path changed; it is the environment the session now
@@ -841,20 +823,20 @@ func (e *LocalExecutionEnvironment) AdoptSessionScratch(from *LocalExecutionEnvi
 	e.retireStaleFileToolLayers()
 }
 
-// retireStaleFileToolLayers retires every cached file-tool layer whose scratch
-// root no longer matches this env's effective scratch path — the layers a
-// scratch move left behind — so they close once drained instead of waiting
-// for a lookup that may never come.
+// retireStaleFileToolLayers retires every cached file-tool layer whose roots no
+// longer match this env's effective session directories — the layers a scratch
+// move left behind — so they close once drained instead of waiting for a lookup
+// that may never come.
 func (e *LocalExecutionEnvironment) retireStaleFileToolLayers() {
 	e.sbMu.Lock()
 	defer e.sbMu.Unlock()
-	scratch := e.sessionScratchPath()
-	if e.sbfs != nil && e.sbfsScratch != scratch {
+	dirs := e.sessionDirPaths()
+	if e.sbfs != nil && e.sbfsDirs != dirs {
 		e.retireFileToolLayerLocked(e.sbfs)
 		e.sbfs = nil
-		e.sbfsScratch = ""
+		e.sbfsDirs = sandbox.SessionDirs{}
 	}
-	if e.scratchFS != nil && e.scratchFSRoot != scratch {
+	if e.scratchFS != nil && e.scratchFSRoot != dirs.Scratch {
 		e.retireFileToolLayerLocked(e.scratchFS)
 		e.scratchFS = nil
 		e.scratchFSRoot = ""

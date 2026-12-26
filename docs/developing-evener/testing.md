@@ -409,11 +409,11 @@ See [MCP Server E2E](#mcp-server-e2e) and the declarations in
 ### `EVENER_TMPDIR_PRIVDROP_E2E=1` — a host privilege-drop check
 
 Not a provider suite. It proves that a child which becomes another uid can create
-temp files in the session temp container `TMPDIR` names: a private `0700` scratch
-exported as `TMPDIR` is unwritable for such a child. It needs a real
+temp files in the session temp directory `TMPDIR` names, which a private `0700` directory
+could not serve. It needs a real
 world-usable host temp, the external `mktemp`, and a `sudo` that may drop to
 `nobody`, so it is an explicit opt-in and never runs in default CI. Without the
-opt-in the property is still covered deterministically by the container and leaf
+opt-in the property is still covered deterministically by the temp directory
 mode assertions in `agent/sandbox` and `agent/execenv`.
 
 ~~~sh
@@ -771,28 +771,30 @@ the sandbox masks `/run/user`.
 Tests clean up after themselves without the runner, too: a direct `go test` must
 leave nothing in the developer's temp dir or in `/tmp`. Sessions make that harder
 than it looks. A closing session keeps its named scratch
-(`evener-scratch-<root>/<session>`) until its root is archived, a session a test
-kills leaves its disposable scratch for the crashed-scratch sweep's 24h reclaim
-(`sandbox.SweepCrashedSessionScratch`), and a detached command's world-usable temp
-container lives in `/tmp` or `/var/tmp`, which no `TMPDIR` moves. So a package
-whose tests run sessions routes its TestMain through `agent/sandbox/sandboxtest`:
+(`evener-<uid>/scratch/<root>/<session>`) until its root is archived, a session a
+test kills leaves its scratch and temp directory behind (the crashed-scratch
+sweep, `sandbox.SweepCrashedSessionScratch`, reclaims temp directories and
+disposable scratch after 24h, never named scratch), and a session temp directory
+can live in `/tmp` or `/var/tmp`, which no `TMPDIR` moves. So a package whose
+tests run sessions routes its TestMain through `agent/sandbox/sandboxtest`:
 `Run`, or `RedirectHostTemp` and `Discard` in a TestMain that does more, point
-`TMPDIR` and the container bases into one root and remove it when the run ends.
+`TMPDIR` and the temp bases into one root and remove it when the run ends.
 Self-exec helper children inherit that `TMPDIR`, so what they leave when they are
 killed on purpose goes with it.
 
-The container bases travel as `EVENER_HOST_TEMP_BASES`, so every `evener` and
+The temp bases travel as `EVENER_HOST_TEMP_BASES`, so every `evener` and
 `evener serve` a test starts inherits them too. That matters beyond leftovers:
 each of those processes runs the crashed-scratch sweep at startup, so without the
-variable a test reclaims other sessions' abandoned scratch from the developer's
+variable a test reclaims other sessions' abandoned temp directories from the developer's
 real `/tmp` and `/var/tmp`. A TestMain that clears every product `EVENER_*`
 variable after `RedirectHostTemp` keeps that one value
 (`sandboxtest.Redirected`), and a test that builds a child environment from
 scratch must pass it on. A test that sets the bases itself proves they are in
 force before it mints or sweeps anything, so a regression fails the test instead
 of reaching `/tmp`. A test that drives the crashed-scratch sweep itself confines
-it to scratch it owns (its own `TMPDIR` and user cache dir, no container bases),
-because the sweep deletes any aged, unleased scratch it can see, including
+it to directories it owns (its own `TMPDIR` and `EVENER_HOST_TEMP_BASES`),
+because the sweep deletes any aged, unheld disposable scratch and temp
+directory it can see, including
 another process's.
 
 A fixture built once and cached for the whole package run (a `sync.Once` repo, a

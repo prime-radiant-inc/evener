@@ -370,7 +370,7 @@ func stweb_newWrapper(t *testing.T, network bool) *sandbox.Wrapper {
 		Mode:    sandbox.ModeRestricted,
 		Network: network,
 		Backend: sandbox.BackendBwrap,
-	}, "/stweb/bwrap", "/stweb/session-tmp")
+	}, "/stweb/bwrap", sandbox.SessionDirs{Scratch: "/stweb/session-tmp"})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}

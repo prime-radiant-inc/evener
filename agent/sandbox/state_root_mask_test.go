@@ -36,7 +36,7 @@ func TestHubStateRootIsMaskedWhereverItLives(t *testing.T) {
 			t.Errorf("%v: the hub token must be masked for file tools and spawned processes: read=%v masked=%v writeMasked=%v",
 				mode, rp.FileToolCanRead(token), rp.Masks(token), rp.MasksWrite(token))
 		}
-		args := buildBwrapArgv(rp, "", cwd)
+		args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 		if !hasSeq(args, "--ro-bind", "/dev/null", token) {
 			t.Errorf("%v: bwrap must mask the exact hub token path: %v", mode, args)
 		}

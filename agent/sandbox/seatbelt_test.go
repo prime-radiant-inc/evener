@@ -68,7 +68,7 @@ func TestSeatbeltEnvelope(t *testing.T) {
 		Network: false,
 		Spawned: AccessScope{Read: ReadAnywhere, WriteRoots: []string{root}},
 	}
-	text, params := SeatbeltPolicy(rp, "", identityCanon)
+	text, params := SeatbeltPolicy(rp, SessionDirs{}, identityCanon)
 
 	if !strings.HasPrefix(strings.TrimSpace(text), "(version 1)") {
 		t.Errorf("policy must start with the embedded base (version 1):\n%s", text[:min(len(text), 120)])
@@ -99,7 +99,7 @@ func TestParamKeys(t *testing.T) {
 	// without escaping (the injection defense relies on keys never carrying path
 	// text). Exercise the most key-dense mode.
 	rp, _ := seatbeltResolve(t, ModeRestricted, true, MainCheckout)
-	_, params := SeatbeltPolicy(rp, "/session-tmp", identityCanon)
+	_, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/session-tmp"}, identityCanon)
 	if len(params) == 0 {
 		t.Fatal("expected params")
 	}
@@ -173,7 +173,7 @@ func TestSeatbeltGolden(t *testing.T) {
 			rp, _ := seatbeltResolve(t, tc.mode, tc.net, MainCheckout)
 			// Fixed sessionTmp + identity canonicalizer -> host-independent text
 			// (paths ride in params, which are not part of the golden text).
-			text, _ := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+			text, _ := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 			golden := filepath.Join("testdata", "seatbelt", tc.name+".sbpl")
 
 			if *updateSeatbeltGolden {
@@ -214,7 +214,7 @@ func TestSeatbeltPlatformDefaultsGating(t *testing.T) {
 		{ModeRestricted, false, true},
 	} {
 		rp, _ := seatbeltResolve(t, tc.mode, tc.net, MainCheckout)
-		text, _ := SeatbeltPolicy(rp, "/tmp/s", identityCanon)
+		text, _ := SeatbeltPolicy(rp, SessionDirs{Scratch: "/tmp/s"}, identityCanon)
 		if got := strings.Contains(text, marker); got != tc.wantDefaults {
 			t.Errorf("%v net=%v: platform-defaults present=%v, want %v", tc.mode, tc.net, got, tc.wantDefaults)
 		}
@@ -247,7 +247,7 @@ func TestSeatbeltNetworkRestrictedNarrowsOutbound(t *testing.T) {
 	)
 
 	rp, _ := seatbeltResolve(t, ModeRestricted, true, MainCheckout)
-	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 
 	if !strings.Contains(text, narrowed) {
 		t.Errorf("restricted net=on must emit the narrowed outbound block:\nwant:\n%s\ngot:\n%s", narrowed, text)
@@ -295,7 +295,7 @@ func TestSeatbeltNetworkRestrictedNarrowsOutbound(t *testing.T) {
 
 	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite} {
 		rp, _ := seatbeltResolve(t, mode, true, MainCheckout)
-		text, _ := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+		text, _ := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 		if !strings.Contains(text, bare) {
 			t.Errorf("%v net=on must keep the blanket outbound allow:\n%s", mode, text)
 		}
@@ -312,7 +312,7 @@ func TestSeatbeltNetworkRestrictedNarrowsOutbound(t *testing.T) {
 func TestSeatbeltReadOnlyNoPersistentWrite(t *testing.T) {
 	t.Parallel()
 	rp, cwd := seatbeltResolve(t, ModeReadOnly, true, MainCheckout)
-	_, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+	_, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 
 	if k := paramKeyForPath(params, "/evener-session-tmp"); !strings.HasPrefix(k, "WRITABLE_ROOT_") {
 		t.Errorf("read-only must grant the session tmp as the writable root; params: %+v", params)
@@ -330,7 +330,7 @@ func TestSeatbeltReadOnlyNoPersistentWrite(t *testing.T) {
 func TestSeatbeltGitProtection(t *testing.T) {
 	t.Parallel()
 	rp, cwd := seatbeltResolve(t, ModeWorkspaceWrite, true, MainCheckout)
-	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 
 	// The worktree is the first writable root.
 	wt, ok := paramFor(params, "WRITABLE_ROOT_0")
@@ -366,11 +366,7 @@ func TestSeatbeltGitProtection(t *testing.T) {
 		t.Errorf("pin rule reaches beneath the pinned paths: %s", pins)
 	}
 	for _, pinned := range []string{filepath.Join(cwd, ".git"), cwd} {
-		var denied bool
-		for _, p := range params {
-			denied = denied || p.Path == pinned && strings.Contains(pins, `(literal (param "`+p.Key+`"))`)
-		}
-		if !denied {
+		if !unlinkDenied(text, params, pinned) {
 			t.Errorf("%q can be renamed or removed", pinned)
 		}
 	}
@@ -405,7 +401,7 @@ func TestSeatbeltGitProtection(t *testing.T) {
 func TestSeatbeltFirmlinkAliasDenies(t *testing.T) {
 	t.Parallel()
 	rp, _ := seatbeltResolve(t, ModeWorkspaceWrite, true, MainCheckout)
-	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 
 	// A masked secret is denied for read+write under BOTH spellings.
 	secret := filepath.Join(seatbeltHost().Home, ".ssh") // /Users/tester/.ssh
@@ -494,7 +490,7 @@ func TestSeatbeltWorktreeConfigDenyScales(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Resolve(workspace-write, n=%d): %v", n, err)
 		}
-		text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+		text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 		return fixture{hub: hub, rp: rp, text: text, params: params}
 	}
 
@@ -585,10 +581,10 @@ func TestSeatbeltWorktreeConfigDenyScales(t *testing.T) {
 	countScoped := func(f fixture) int {
 		return len(regexp.MustCompile(`\(deny file-write\* \(require-all \(subpath \(param "[^"]*"\)\) \(regex #"[^"]*"\)\)\)`).FindAllString(f.text, -1))
 	}
-	countProtected := func(f fixture) int {
+	countParams := func(f fixture, prefix string) int {
 		n := 0
 		for _, p := range f.params {
-			if strings.HasPrefix(p.Key, "PROTECTED_") {
+			if strings.HasPrefix(p.Key, prefix) {
 				n++
 			}
 		}
@@ -597,8 +593,19 @@ func TestSeatbeltWorktreeConfigDenyScales(t *testing.T) {
 	if got, want := countScoped(large), countScoped(small); got != want {
 		t.Errorf("scoped regex denials scale with worktree count: small=%d large=%d", want, got)
 	}
-	if got, want := countProtected(large), countProtected(small); got != want {
+	if got, want := countParams(large, "PROTECTED_"), countParams(small, "PROTECTED_"); got != want {
 		t.Errorf("PROTECTED_ params scale with worktree count: small=%d large=%d", want, got)
+	}
+	if got, want := countParams(large, "PINNED_"), countParams(small, "PINNED_"); got != want {
+		t.Errorf("PINNED_ params scale with worktree count: small=%d large=%d", want, got)
+	}
+	// The policy text names params, never paths, so it is the same size whatever
+	// the fixtures are called.
+	if got, want := len(large.text), len(small.text); got != want {
+		t.Errorf("policy text scales with worktree count: small=%d large=%d bytes", want, got)
+	}
+	if got, want := len(large.params), len(small.params); got != want {
+		t.Errorf("policy params scale with worktree count: small=%d large=%d", want, got)
 	}
 
 	// Non-worktree protected surfaces keep per-path PROTECTED_ literal denies.
@@ -636,7 +643,7 @@ func TestSeatbeltWorktreeConfigDenyAncestorSegments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve(workspace-write): %v", err)
 	}
-	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 	root := filepath.Join(hub, ".git", "worktrees")
 	entries, err := os.ReadDir(root)
 	if err != nil || len(entries) == 0 {
@@ -717,7 +724,7 @@ func TestSeatbeltWorktreeConfigDenySymlinkEscape(t *testing.T) {
 		}
 		return p
 	}
-	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", canon)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, canon)
 	for _, target := range []string{outsideTarget, insideTarget} {
 		for _, spelling := range []string{target, firmlinkAlias(target)} {
 			key := paramKeyForPath(params, spelling)
@@ -745,7 +752,7 @@ func TestSeatbeltWorktreeConfigDenySeedsFirstWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve(workspace-write): %v", err)
 	}
-	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 	root := filepath.Join(hub, ".git", "worktrees")
 	tail := scopedDenyTail(t, text, params, root)
 	if tail == "" {
@@ -788,7 +795,7 @@ func assertDeniedBothSpellings(t *testing.T, text string, params []DirParam, bas
 func TestSeatbeltLinkedWorktreeReadNotWrite(t *testing.T) {
 	t.Parallel()
 	rp, _ := seatbeltResolve(t, ModeRestricted, true, LinkedWorktree)
-	_, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+	_, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 
 	common := rp.Git.CommonDir
 	if common == "" {
@@ -858,7 +865,7 @@ func TestSeatbeltCanonicalizeRoots(t *testing.T) {
 		Mode:    ModeWorkspaceWrite,
 		Spawned: AccessScope{Read: ReadAnywhere, WriteRoots: []string{"/tmp/work"}},
 	}
-	_, params := SeatbeltPolicy(rp, "", canon)
+	_, params := SeatbeltPolicy(rp, SessionDirs{}, canon)
 	p, ok := paramFor(params, "WRITABLE_ROOT_0")
 	if !ok || p.Path != "/private/tmp/work" {
 		t.Errorf("canonicalizer not applied: WRITABLE_ROOT_0 = %+v, want /private/tmp/work", p)
@@ -882,7 +889,7 @@ func FuzzSeatbeltPolicyNoInterpolation(f *testing.F) {
 			Git:         GitLayout{WorktreeRoot: root, ProtectedPaths: []string{root + "/.git/config"}},
 		}
 		// Must never panic.
-		text, params := SeatbeltPolicy(rp, root+"/session", identityCanon)
+		text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: root + "/session"}, identityCanon)
 
 		// The adversarial path bytes must never reach the policy TEXT — they ride in
 		// -D params only. (A path that happened to be a substring of the static
@@ -946,7 +953,7 @@ func TestSeatbeltReadRootGrantsBothSymlinkSpellings(t *testing.T) {
 			WriteRoots: []string{writeLink},
 		},
 	}
-	text, params := SeatbeltPolicy(rp, "/tmp/session", canon)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/tmp/session"}, canon)
 
 	byKey := map[string]string{}
 	for _, p := range params {
@@ -995,7 +1002,7 @@ func TestSeatbeltRegrantsEvenerContentAfterTheMask(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+			text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 			maskRule := "(deny file-read* file-write* " + literalAndSubpath(paramKeyForPath(params, config)) + ")"
 			maskIdx := strings.Index(text, maskRule)
 			if maskIdx < 0 {
@@ -1053,7 +1060,7 @@ func TestSeatbeltGrantsNothingForARedirectedCarveOut(t *testing.T) {
 		}
 		return p
 	}
-	_, params := SeatbeltPolicy(rp, "/evener-session-tmp", redirect)
+	_, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, redirect)
 	for _, p := range params {
 		if p.Path == "/Users/tester/private" || strings.HasPrefix(p.Path, "/System/Volumes/Data/Users/tester/private") {
 			t.Errorf("a redirected carve-out must get no grant, got param %+v", p)
@@ -1086,7 +1093,7 @@ func TestSeatbeltGrantsTheValidatedCarveOutPath(t *testing.T) {
 		}
 		return p
 	}
-	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", flipping)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, flipping)
 	for _, p := range params {
 		if strings.HasPrefix(p.Key, "UNMASKED_") && (p.Path == ssh || strings.HasSuffix(p.Path, ssh)) {
 			t.Errorf("the grant must go to the validated path, got %+v in\n%s", p, text)
@@ -1130,7 +1137,7 @@ func TestSeatbeltDeniesTheTargetOfASymlinkedGitInsideTheCarveOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 	grant := strings.LastIndex(text, "(allow file-read* "+literalAndSubpath(paramKeyForPath(params, store))+")")
 	if grant < 0 {
 		t.Fatalf("the carve-out must be granted:\n%s", text)
@@ -1150,7 +1157,7 @@ func TestSeatbeltLeavesGitReadableWithoutTheConfigMask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+	text, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, identityCanon)
 	if strings.Contains(text, gitBelowRootRegex("/")) {
 		t.Errorf("no .git denial may remain once the config mask is removed:\n%s", text)
 	}
@@ -1174,12 +1181,32 @@ func TestSeatbeltDeniesOnlyTheGitBelowACarveOutUnderAGitDirectory(t *testing.T) 
 		t.Fatal(err)
 	}
 	canon := func(p string) string { return canonicalizeLongestPrefix(p, filepath.EvalSymlinks) }
-	text, _ := SeatbeltPolicy(rp, "/evener-session-tmp", canon)
+	text, _ := SeatbeltPolicy(rp, SessionDirs{Scratch: "/evener-session-tmp"}, canon)
 	if strings.Contains(text, `(regex #"/\.[Gg][Ii][Tt](/|$)")`) {
 		t.Errorf("a carve-out under a .git directory must not be denied by the plain .git regex:\n%s", text)
 	}
 	if want := `(regex #"/\.[Gg][Ii][Tt](/.*)?/\.[Gg][Ii][Tt](/|$)")`; !strings.Contains(text, want) {
 		t.Errorf("a carve-out under one .git directory must deny a second .git component (want %s):\n%s", want, text)
+	}
+}
+
+// Seatbelt grants a session its own scratch and temp, for reads and writes.
+func TestSeatbeltGrantsBothSessionDirs(t *testing.T) {
+	rp := ResolvedPolicy{Mode: ModeRestricted, Backend: BackendSeatbelt, Spawned: AccessScope{Read: ReadWorktreeOnly}}
+	_, params := SeatbeltPolicy(rp, SessionDirs{Scratch: "/session-scratch", Tmp: "/session-tmp"}, identityCanon)
+	granted := map[string][]string{}
+	for _, p := range params {
+		for _, prefix := range []string{"READABLE_ROOT_", "WRITABLE_ROOT_"} {
+			if strings.HasPrefix(p.Key, prefix) {
+				granted[prefix] = append(granted[prefix], p.Path)
+			}
+		}
+	}
+	want := []string{"/session-scratch", "/session-tmp"}
+	for _, prefix := range []string{"READABLE_ROOT_", "WRITABLE_ROOT_"} {
+		if !slices.Equal(granted[prefix], want) {
+			t.Errorf("%s params = %v, want %v", prefix, granted[prefix], want)
+		}
 	}
 }
 
@@ -1204,7 +1231,7 @@ func TestFirmlinkAliasIsTheOtherSpelling(t *testing.T) {
 func TestSeatbeltEmitsNothingForNoGrants(t *testing.T) {
 	t.Parallel()
 	ps := &paramSet{canon: identityCanon}
-	if keys := readRootKeys(ResolvedPolicy{Spawned: AccessScope{Read: ReadWorktreeOnly}}, "  ", ps); len(keys) != 0 || len(ps.params) != 0 {
+	if keys := readRootKeys(ResolvedPolicy{Spawned: AccessScope{Read: ReadWorktreeOnly}}, SessionDirs{Scratch: "  ", Tmp: " "}, ps); len(keys) != 0 || len(ps.params) != 0 {
 		t.Errorf("no read roots defined keys %v and params %v", keys, ps.params)
 	}
 	if rule := buildAllowRule("file-read*", nil); rule != "" {

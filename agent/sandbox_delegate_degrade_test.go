@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
@@ -173,6 +174,10 @@ func TestDegradedReadOnlyDelegateFileToolsRefuseWrites(t *testing.T) {
 	if _, err := child.WriteFile(filepath.Join(scratch, "findings.md"), "what I found\n"); err != nil {
 		t.Fatalf("the delegate's own scratch dir must stay writable: %v", err)
 	}
+	// The parent is told about the temp directory too, not only the scratch.
+	if advisory := degradedReadOnlyDelegateAdvisory(child); !strings.Contains(advisory, "$"+envvars.TmpDir.Name) {
+		t.Fatalf("the parent advisory must name the other writable directory: %q", advisory)
+	}
 }
 
 // TestDegradedDelegateSpawnFailureReleasesItsScratchLease: the degraded box
@@ -215,7 +220,7 @@ func TestDegradedDelegateSpawnFailureReleasesItsScratchLease(t *testing.T) {
 		t.Fatal("the failed start kept no scratch, so the lease check below would prove nothing")
 	}
 	for _, dir := range kept {
-		if scratchLeaseHeld(t, filepath.Join(isolated, dir)) {
+		if scratchLeaseHeld(t, filepath.Join(sandbox.UserTempDir(isolated), dir)) {
 			t.Errorf("degraded delegate scratch %s still holds its lease after the failed start", dir)
 		}
 	}

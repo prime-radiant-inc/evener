@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -16,7 +17,7 @@ import (
 )
 
 // mintRootScratch runs a command on sess's environment so it mints its
-// scratch, writes a file and a cache dir there, and returns the scratch path.
+// scratch, writes a file there, and returns the scratch path.
 func mintRootScratch(t *testing.T, sess *Session) string {
 	t.Helper()
 	local, ok := sess.currentEnv().(*execenv.LocalExecutionEnvironment)
@@ -33,28 +34,21 @@ func mintRootScratch(t *testing.T, sess *Session) string {
 	if err := os.WriteFile(filepath.Join(scratch, "notes.md"), []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(scratch, "gocache", "ab"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	return scratch
 }
 
-// TestRootCloseKeepsItsScratchAndPrunesCaches: a daemon session's scratch
-// outlives close — it goes when the hub archives or deletes the session — and
-// only its regenerable caches are pruned.
-func TestRootCloseKeepsItsScratchAndPrunesCaches(t *testing.T) {
+// TestRootCloseKeepsItsScratch: a daemon session's scratch
+// outlives close. It goes when the hub archives or deletes the session.
+func TestRootCloseKeepsItsScratch(t *testing.T) {
 	root := newQueuePersistTestSession(t, t.TempDir())
 	scratch := mintRootScratch(t, root)
-	if want := "evener-scratch-" + root.ID(); filepath.Base(filepath.Dir(scratch)) != want {
+	if want := filepath.Join("scratch", root.ID()); !strings.HasSuffix(filepath.Dir(scratch), want) {
 		t.Fatalf("root scratch %s is not in its tree %s", scratch, want)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(scratch)) })
 	root.Close()
 	if _, err := os.Stat(filepath.Join(scratch, "notes.md")); err != nil {
 		t.Fatalf("root close removed its scratch's file: %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(scratch, "gocache")); !os.IsNotExist(err) {
-		t.Fatalf("root close kept the cache: %v", err)
 	}
 }
 
@@ -330,36 +324,23 @@ func TestMetaRecordsARelativeTempDirAsAbsolute(t *testing.T) {
 	}
 }
 
-// TestMetaRecordsTheBaseItsScratchWasAllocatedIn: allocation refuses a temp
-// base inside the session's workspace and lands the scratch in the user cache
-// dir instead, so the meta records the base the scratch was actually
-// allocated in. Recording the refused temp dir would send the hub to a
-// retained old tree there and never to the session's current scratch.
+// TestMetaRecordsTheBaseItsScratchWasAllocatedIn: a hub searches the recorded
+// base for the session's scratch, so the meta records the base the scratch was
+// allocated in, which is the resolved form of a symlinked temp dir.
 func TestMetaRecordsTheBaseItsScratchWasAllocatedIn(t *testing.T) {
-	// Not parallel: the redirects below steer this process's scratch bases —
-	// HOME as well as XDG_CACHE_HOME, because macOS's user cache dir follows
-	// HOME, not XDG — for the duration of the test.
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
-	cache, err := os.UserCacheDir()
+	allocated, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(cache, 0o700); err != nil {
+	link := filepath.Join(t.TempDir(), "tmp")
+	if err := os.Symlink(allocated, link); err != nil {
 		t.Fatal(err)
 	}
-	ws := t.TempDir()
-	inside := filepath.Join(ws, "tmp")
-	if err := os.Mkdir(inside, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TMPDIR", inside)
-	root := newSession(t, withDir(ws))
-	scratch := mintRootScratch(t, root)
-	want := filepath.Dir(filepath.Dir(scratch))
-	if got := root.Meta().ScratchTempDir; got != want {
-		t.Errorf("meta ScratchTempDir = %q, want the allocated scratch base %q", got, want)
+	t.Setenv("TMPDIR", link)
+	root := newSession(t)
+	mintRootScratch(t, root)
+	if got := root.Meta().ScratchTempDir; got != allocated {
+		t.Errorf("meta ScratchTempDir = %q, want the allocated scratch base %q", got, allocated)
 	}
 }
 
@@ -375,7 +356,10 @@ func TestWorktreeDelegateMetaRecordsTheScratchOwner(t *testing.T) {
 	rootID := artifactRestoreMeta(t).ID
 	parent := artifactRestoreMeta(t).ID
 	cwd := t.TempDir()
-	lane := t.TempDir()
+	lane := filepath.Join(cwd, "lane")
+	if err := os.Mkdir(lane, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	net := true
 	rp, err := sandbox.Resolve(
 		sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, Network: &net},

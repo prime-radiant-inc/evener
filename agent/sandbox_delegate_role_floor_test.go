@@ -82,7 +82,7 @@ func assertReadOnlyDelegateBackend(t *testing.T, child *Session, wantMode sandbo
 	if len(local.Sandbox.FileTool.WriteRoots) != 0 || len(local.Sandbox.Spawned.WriteRoots) != 0 {
 		t.Fatalf("delegate retained persistent writes: file=%v spawned=%v", local.Sandbox.FileTool.WriteRoots, local.Sandbox.Spawned.WriteRoots)
 	}
-	if local.Wrapper.SessionTmp() == "" {
+	if local.Wrapper.ScratchDir() == "" {
 		t.Fatal("delegate kernel backend has no private writable scratch")
 	}
 }

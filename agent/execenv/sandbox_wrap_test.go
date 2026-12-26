@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // kernelWrappedEnv resolves mode against bwrap facts anchored at home and attaches a
@@ -24,7 +25,7 @@ func kernelWrappedEnv(t *testing.T, bwrapPath, home, cwd, sessionTmp string, mod
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	w, err := sandbox.NewWrapper(rp, bwrapPath, sessionTmp)
+	w, err := sandbox.NewWrapper(rp, bwrapPath, sandbox.SessionDirs{Scratch: sessionTmp, Tmp: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -71,7 +72,7 @@ func TestWrapForSandboxRewritesArgvAndRaisesEnvFloor(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	cwd := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
-	sessionTmp := t.TempDir()
+	sessionTmp := testfs.CanonicalTempDir(t)
 	env := kernelWrappedEnv(t, "/usr/bin/bwrap", home, cwd, sessionTmp, sandbox.ModeWorkspaceWrite, true)
 
 	cmd := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test seam
@@ -80,7 +81,7 @@ func TestWrapForSandboxRewritesArgvAndRaisesEnvFloor(t *testing.T) {
 	if err := wrapCommandForSandbox(cmd, env.Wrapper, cwd); err != nil {
 		t.Fatalf("wrapCommandForSandbox: %v", err)
 	}
-	t.Cleanup(func() { sandbox.ReleaseChildEnv(cmd) })
+	t.Cleanup(func() { _ = sandbox.Admit(context.Background(), cmd) })
 
 	if cmd.Args[0] != "/usr/bin/bwrap" || cmd.Path != "/usr/bin/bwrap" {
 		t.Errorf("sandboxed spawn must exec bwrap: args[0]=%q path=%q", cmd.Args[0], cmd.Path)
@@ -88,8 +89,8 @@ func TestWrapForSandboxRewritesArgvAndRaisesEnvFloor(t *testing.T) {
 	if !slices.Contains(cmd.Args, "--unshare-pid") {
 		t.Errorf("wrapped argv missing confinement flags: %v", cmd.Args)
 	}
-	// Env floor: ssh-agent + cloud creds dropped, TMPDIR points at the session
-	// tmp, as the confined child observes it.
+	// Env floor: ssh-agent + cloud creds dropped, the two session variables name
+	// the wrapper's directories, as the confined child observes it.
 	child := sandboxtest.ConfinedChildEnv(t, cmd)
 	if _, ok := child["SSH_AUTH_SOCK"]; ok {
 		t.Errorf("env floor must drop SSH_AUTH_SOCK: %v", child)
@@ -97,8 +98,8 @@ func TestWrapForSandboxRewritesArgvAndRaisesEnvFloor(t *testing.T) {
 	if _, ok := child["AWS_SECRET_ACCESS_KEY"]; ok {
 		t.Errorf("env floor must drop AWS_* creds: %v", child)
 	}
-	if child["TMPDIR"] != sessionTmp {
-		t.Errorf("env floor must point TMPDIR at the session tmp: %v", child)
+	if child["EVENER_SCRATCH_DIR"] != sessionTmp || child["TMPDIR"] != env.Wrapper.TmpDir() {
+		t.Errorf("env floor must name the wrapper's scratch and temp: %v", child)
 	}
 }
 
@@ -117,10 +118,11 @@ func TestNoInheritedFDs(t *testing.T) {
 	if err := wrapCommandForSandbox(cmd, env.Wrapper, env.RootDir); err != nil {
 		t.Fatalf("wrapCommandForSandbox: %v", err)
 	}
-	t.Cleanup(func() { sandbox.ReleaseChildEnv(cmd) })
+	t.Cleanup(func() { _ = sandbox.Admit(context.Background(), cmd) })
 
-	// The only extra fd is the sandbox's own private child-env channel.
-	if len(cmd.ExtraFiles) != 1 || cmd.ExtraFiles[0] == f {
+	// The only extra fds are the sandbox's own: its child-env channel and its
+	// admission handshake.
+	if len(cmd.ExtraFiles) == 0 || slices.Contains(cmd.ExtraFiles, f) {
 		t.Errorf("fd hygiene: a sandboxed spawn must inherit no evener fds, got %d extra files", len(cmd.ExtraFiles))
 	}
 }

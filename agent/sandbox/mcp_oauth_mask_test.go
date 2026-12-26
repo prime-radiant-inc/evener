@@ -47,7 +47,7 @@ func TestMCPOAuthStoreIsMasked(t *testing.T) {
 						t.Errorf("%v: MCP OAuth record %q must be masked for reads and writes: masks=%v writeMasked=%v",
 							mode, record, rp.Masks(record), rp.MasksWrite(record))
 					}
-					args := buildBwrapArgv(rp, "", cwd)
+					args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 					if !hasSeq(args, "--tmpfs", store) {
 						t.Errorf("%v: bwrap argv must mask MCP OAuth store %q: %v", mode, store, args)
 					}
@@ -86,7 +86,7 @@ func TestMCPOAuthStoreIsMasked(t *testing.T) {
 						mode, path, rp.Masks(path), rp.MasksWrite(path))
 				}
 			}
-			args := buildBwrapArgv(rp, "", cwd)
+			args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 			for _, store := range []string{carriedRoot, overrideStore} {
 				if !hasSeq(args, "--tmpfs", store) {
 					t.Errorf("%v: bwrap argv must mask MCP OAuth store %q: %v", mode, store, args)
@@ -175,7 +175,7 @@ func TestMCPOAuthStoreMaskMatchesStoreRootWhitespace(t *testing.T) {
 			t.Fatalf("sandbox does not mask the store root StoreRootFromEnv opened (%q): read=%v masks=%v writeMasked=%v masked=%v",
 				opened, rp.FileToolCanRead(record), rp.Masks(record), rp.MasksWrite(record), rp.MaskedPaths)
 		}
-		args := buildBwrapArgv(rp, "", cwd)
+		args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 		if !hasSeq(args, "--tmpfs", opened) {
 			t.Fatalf("bwrap argv does not mask the opened store root %q: %v", opened, args)
 		}
@@ -238,7 +238,7 @@ func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
 					t.Fatalf("sandbox preparation created credential layout entry %q in %q: %v", entry, store, err)
 				}
 			}
-			args := buildBwrapArgv(rp, "", cwd)
+			args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 			if !hasSeq(args, "--tmpfs", store) {
 				t.Fatalf("bwrap argv must mask created OAuth store root %q: %v", store, args)
 			}
@@ -269,7 +269,7 @@ func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
 		if !info.IsDir() || info.Mode().Perm() != 0o700 {
 			t.Fatalf("default fallback %q mode = %v, want directory with mode 0700", fallbackStore, info.Mode())
 		}
-		args := buildBwrapArgv(rp, "", cwd)
+		args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 		for _, store := range []string{customStore, fallbackStore} {
 			if !hasSeq(args, "--tmpfs", store) {
 				t.Fatalf("bwrap argv must mask OAuth store %q: %v", store, args)
@@ -316,7 +316,7 @@ func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
 			t.Fatalf("symlinked MCP OAuth record must be masked: read=%v masks=%v writeMasked=%v",
 				rp.FileToolCanRead(record), rp.Masks(record), rp.MasksWrite(record))
 		}
-		args := buildBwrapArgv(rp, "", cwd)
+		args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 		if !hasSeq(args, "--tmpfs", realStore) {
 			t.Fatalf("bwrap argv must mask resolved symlink target %q: %v", realStore, args)
 		}
@@ -337,7 +337,7 @@ func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
 		host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
 		cwd := mainRepo(t)
 		assertSecret(t, host, cwd, filepath.Join(stateRoot, "mcp-oauth"), filepath.Join(target, "tokens", "credential.json"))
-		args := buildBwrapArgv(mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd), "", cwd)
+		args := buildBwrapArgv(mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd), SessionDirs{}, cwd)
 		if !hasSeq(args, "--tmpfs", target) {
 			t.Fatalf("bwrap argv must mask where the broken link leads: %v", args)
 		}
@@ -378,7 +378,7 @@ func TestUnusedMCPOAuthStoreDoesNotAbortSandboxStartup(t *testing.T) {
 			t.Fatalf("carried store record %q must be masked: read=%v masks=%v writeMasked=%v",
 				carriedRecord, rp.FileToolCanRead(carriedRecord), rp.Masks(carriedRecord), rp.MasksWrite(carriedRecord))
 		}
-		args := buildBwrapArgv(rp, "", cwd)
+		args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 		if !hasSeq(args, "--tmpfs", carriedStore) {
 			t.Fatalf("bwrap argv must mask carried OAuth store %q: %v", carriedStore, args)
 		}
@@ -409,7 +409,7 @@ func TestUnusedMCPOAuthStoreDoesNotAbortSandboxStartup(t *testing.T) {
 			t.Fatalf("existing fallback store record %q must be masked: read=%v masks=%v writeMasked=%v",
 				fallbackRecord, rp.FileToolCanRead(fallbackRecord), rp.Masks(fallbackRecord), rp.MasksWrite(fallbackRecord))
 		}
-		args := buildBwrapArgv(rp, "", cwd)
+		args := buildBwrapArgv(rp, SessionDirs{}, cwd)
 		for _, store := range []string{carriedStore, fallbackStore} {
 			if !hasSeq(args, "--tmpfs", store) {
 				t.Fatalf("bwrap argv must mask OAuth store %q: %v", store, args)

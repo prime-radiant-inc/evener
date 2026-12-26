@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/sandbox"
 )
 
 // currentLocalEnv returns the session's current environment as the local one
@@ -285,7 +286,7 @@ func TestParentCloseWhileEnteredSettlesTheParkedEnvironmentScratch(t *testing.T)
 // is no longer held: the ones some environment retained for a handoff.
 func retainedScratchDirsIn(t *testing.T, base string) []string {
 	t.Helper()
-	found, err := filepath.Glob(filepath.Join(base, "evener-sandbox-*"))
+	found, err := filepath.Glob(filepath.Join(sandbox.UserTempDir(base), "disposable", "*"))
 	if err != nil {
 		t.Fatalf("glob session scratch dirs: %v", err)
 	}
@@ -661,7 +662,7 @@ func TestWorktreeSwap_ScratchMintedOnTheSourceMidMoveStaysAccountedFor(t *testin
 // still held by a live owner.
 func heldScratchDirsIn(t *testing.T, base string) []string {
 	t.Helper()
-	found, err := filepath.Glob(filepath.Join(base, "evener-sandbox-*"))
+	found, err := filepath.Glob(filepath.Join(sandbox.UserTempDir(base), "disposable", "*"))
 	if err != nil {
 		t.Fatalf("glob session scratch dirs: %v", err)
 	}
@@ -1095,7 +1096,7 @@ func TestWorktreeSwap_CloseDuringASharedChildEnterDropsTheRefreshScratch(t *test
 		if beforeSet[dir] {
 			continue
 		}
-		if scratchLeaseHeld(t, dir) {
+		if scratchLeaseHeld(t, filepath.Join(sandbox.UserTempDir(isolated), dir)) {
 			t.Errorf("the refused enter left %s behind with its lease still held", dir)
 		}
 	}

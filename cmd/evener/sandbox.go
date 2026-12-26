@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
@@ -22,36 +21,20 @@ func provisionSandbox(env *execenv.LocalExecutionEnvironment, cfg *agent.Session
 	return cmdutil.ProvisionSandbox(env, cfg, cwd, probeSandboxHost)
 }
 
-// startScratchReclaim runs the reclaim for a command working in workingDir on
-// its own goroutine, falling back to the process working directory when the
-// command did not name one. A working directory that cannot be read skips the
-// reclaim rather than sweeping with no workspace to exclude: the command is
-// about to fail on the same lookup.
-func startScratchReclaim(workingDir string) {
-	if strings.TrimSpace(workingDir) == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return
-		}
-		workingDir = wd
-	}
-	go reclaimCrashedSessionScratch(workingDir, os.Stderr)
+// startScratchReclaim runs the reclaim on its own goroutine.
+func startScratchReclaim() {
+	go reclaimCrashedSessionScratch(os.Stderr)
 }
 
-// reclaimCrashedSessionScratch removes the session scratch directories that
-// sessions retained (lease released, directory kept) and never came back for.
-// workingDir is the directory the command runs in, which the reclaim anchors to
-// the same workspace root a session would (execenv.SessionScratchWorkspaceRoot),
-// so a scratch base inside the workspace is off limits to the reclaim for
-// exactly the reason it is off limits to allocation: nothing Evener owns is ever
-// written there. The reclaim reads every scratch base and probes a lease per
+// reclaimCrashedSessionScratch removes the scratch and temp directories that
+// sessions left behind and never came back for. The reclaim probes a lease per
 // candidate, so startup runs it on its own goroutine and never waits on it; that
-// outliving goroutine is why the callers hand it os.Stderr rather than a writer
+// outliving goroutine is why the caller hands it os.Stderr rather than a writer
 // the caller owns. What it could not remove it names and leaves for the next
 // start: two processes starting together can race on one directory, and the
 // loser's failure is reclaimed the next time either of them starts.
-func reclaimCrashedSessionScratch(workingDir string, warnings io.Writer) {
-	if err := sandbox.SweepCrashedSessionScratch(execenv.SessionScratchWorkspaceRoot(workingDir)); err != nil {
+func reclaimCrashedSessionScratch(warnings io.Writer) {
+	if err := sandbox.SweepCrashedSessionScratch(); err != nil {
 		fmt.Fprintf(warnings, "warning: reclaiming crashed session scratch: %v; retrying at the next start\n", err) //nolint:errcheck
 	}
 }

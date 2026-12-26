@@ -61,12 +61,10 @@ func sessionScratchRoot(ctx context.Context, cfg hubcore.WebConfig, ref string) 
 // the tree through RestoredScratchTreeRoot, the directory's owning session
 // through RestoredScratchDirSession, which resolves the owner a delegate
 // that shares its parent's environment records — and the bases are the ones
-// the allocator chooses between and the removal path reclaims from: the temp
-// dir the session's daemon recorded, this process's own, then the user cache
-// dir. The first directory the session's own user allocated wins — real,
-// symlink-free, and owned, both the tree and the directory, the same
-// validation allocation applies before creating one — so a planted tree under
-// the session's names on a shared base serves nothing.
+// the removal path reclaims from: the temp dir the session's daemon recorded,
+// then this process's own. The first directory the session's own user allocated
+// wins — real, symlink-free and owned, it and every directory above it up to the
+// per-user one, the same validation allocation applies before creating one.
 func scratchDirFromMeta(meta schema.SessionMeta) string {
 	if schema.ValidateSessionID(meta.ID) != nil {
 		return ""

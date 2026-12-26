@@ -1,6 +1,9 @@
 package sandbox
 
-import "fmt"
+import (
+	"fmt"
+	"path/filepath"
+)
 
 // EnforcementLine returns the single startup line that states, loudly, exactly
 // what a sandboxed session enforces on this host: the backend, the mode, the
@@ -21,8 +24,30 @@ func EnforcementLine(rp ResolvedPolicy) string {
 	if rp.Network {
 		net = "on"
 	}
-	return fmt.Sprintf("sandbox: %s enforcing %s (network %s, secrets masked, cache %s)",
+	line := fmt.Sprintf("sandbox: %s enforcing %s (network %s, secrets masked, cache %s)",
 		rp.Backend, rp.Mode, net, cacheDescription(rp.CacheStrategy))
+	if rp.Git.OutsideRefused {
+		line += "; " + rp.Git.outsideRefusal()
+	}
+	return line
+}
+
+// outsideRefusal says why the git dir of an OutsideRefused layout is not granted,
+// and what the user can do to grant it.
+func (l GitLayout) outsideRefusal() string {
+	notGranted := fmt.Sprintf("git metadata at %s is not granted because ", l.GitDir)
+	if l.pointerLinked {
+		return notGranted + fmt.Sprintf("the path in %s goes through a link (to grant it, make that file say: gitdir: %s)",
+			filepath.Join(l.WorktreeRoot, ".git"), l.GitDir)
+	}
+	notGranted += "it does not point back to this workspace"
+	switch l.Kind {
+	case LinkedWorktree:
+		notGranted += " (git worktree repair re-links a moved worktree)"
+	case MainCheckout:
+		notGranted += fmt.Sprintf(" (to grant it, link .git directly to it and run git config core.worktree %s)", l.WorktreeRoot)
+	}
+	return notGranted
 }
 
 // cacheDescription renders the cache strategy for the enforcement line in plain

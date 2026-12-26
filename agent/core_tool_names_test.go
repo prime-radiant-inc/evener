@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"primeradiant.com/evener/agent/sandbox"
 )
 
 func TestCoreToolNamesAreSortedNonEmptyAndKnown(t *testing.T) {
@@ -39,7 +41,7 @@ func TestCoreToolNamesLeavesNoScratchTree(t *testing.T) {
 	if _, err := CoreToolNames(); err != nil {
 		t.Fatalf("CoreToolNames: %v", err)
 	}
-	left, err := filepath.Glob(filepath.Join(tmp, "evener-scratch-*"))
+	left, err := filepath.Glob(filepath.Join(sandbox.UserTempDir(tmp), "scratch", "*"))
 	if err != nil {
 		t.Fatal(err)
 	}

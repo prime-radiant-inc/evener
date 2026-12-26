@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -86,7 +87,7 @@ func TestDelegateIdleRelease_ColdRestoreReopensItsScratch(t *testing.T) {
 	}
 
 	scratchDir := childScratchDir(t, child.sess)
-	if want := filepath.Join("evener-scratch-"+s.ID(), res.ChildSessionID); !filepath.IsAbs(scratchDir) || filepath.Join(filepath.Base(filepath.Dir(scratchDir)), filepath.Base(scratchDir)) != want {
+	if want := filepath.Join("scratch", s.ID(), res.ChildSessionID); !filepath.IsAbs(scratchDir) || !strings.HasSuffix(scratchDir, want) {
 		t.Fatalf("delegate scratch = %q, want it at %s in the root's tree", scratchDir, want)
 	}
 	artifact := filepath.Join(scratchDir, "artifact.txt")

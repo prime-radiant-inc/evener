@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +57,7 @@ func TestFailedResumeKeepsTheSessionsScratch(t *testing.T) {
 		if !errors.Is(err, errRestore) {
 			t.Fatalf("launch error = %v, want the restore failure", err)
 		}
-		if !strings.Contains(scratch, "evener-scratch-"+sessionID) {
+		if !strings.Contains(scratch, filepath.Join("scratch", sessionID, sessionID)) {
 			t.Fatalf("resumed scratch = %q, want it in the session's tree", scratch)
 		}
 		if _, err := os.Stat(scratch); err != nil {

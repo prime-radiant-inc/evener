@@ -157,3 +157,31 @@ func overlayFixtureDir(t *testing.T) string {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
 }
+
+const worldDirMode = 0o777 | os.ModeSticky
+
+// worldDirUnder makes parent/name with mode parentMode and, inside it, a
+// directory with /tmp's own mode, which it returns.
+func worldDirUnder(t *testing.T, parent, name string, parentMode os.FileMode) string {
+	t.Helper()
+	outer := filepath.Join(parent, name)
+	base := filepath.Join(outer, "host-temp")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for dir, mode := range map[string]os.FileMode{outer: parentMode, base: worldDirMode} {
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return base
+}
+
+// worldBase points the world temp bases at a world-usable base this test owns,
+// and returns it.
+func worldBase(t *testing.T) string {
+	t.Helper()
+	base := worldDirUnder(t, canonicalTempDir(t), "base", 0o755)
+	t.Cleanup(SetWorldTempBasesForTesting([]string{base}))
+	return base
+}

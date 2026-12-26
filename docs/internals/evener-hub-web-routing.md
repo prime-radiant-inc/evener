@@ -221,9 +221,9 @@ it as a running subagent, since they sit under its owner's project state
 directory.
 
 An absolute path may also name a file in the session's named scratch
-directory, the tree its recorded meta names (`<base>/evener-scratch-<tree
+directory, the tree its recorded meta names (`<base>/evener-<uid>/scratch/<tree
 root>/<sessionID>`, under the temp base the session's daemon recorded, this
-hub's own, or the user cache dir). Tools write screenshots and other
+hub's own, or a world temp base). Tools write screenshots and other
 session-local output there and name those files by absolute path in messages
 and tool results, so the transcript turns such a path into a document read the
 same way. The `<sessionID>` in that path is the session that owns the

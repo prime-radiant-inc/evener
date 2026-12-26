@@ -227,7 +227,7 @@ func TestSystemCommandHookRuntime_RunOutcomes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	wrapper, err := sandbox.NewWrapper(rp, host.BwrapPath, t.TempDir())
+	wrapper, err := sandbox.NewWrapper(rp, host.BwrapPath, sandbox.SessionDirs{Scratch: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}

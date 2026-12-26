@@ -11,10 +11,10 @@ import (
 // outlive a power cut wherever the scratch base does.
 func TestNewScratchFoldersSyncTheirNames(t *testing.T) {
 	t.Parallel()
-	base, workspace := canonicalTempDir(t), t.TempDir()
-	open := func(sessionID string) {
+	base := canonicalTempDir(t)
+	open := func(rootID, sessionID string) {
 		t.Helper()
-		scratch, err := OpenSessionScratch(base, workspace, "root", sessionID)
+		scratch, err := OpenSessionScratch(base, rootID, sessionID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -23,18 +23,24 @@ func TestNewScratchFoldersSyncTheirNames(t *testing.T) {
 		}
 	}
 	baseOpens := fsatomictest.DirOpens(t, base)
-	open("root")
+	open("root", "root")
 	if baseOpens() == 0 {
-		t.Fatal("the name of the new tree was not synced")
+		t.Fatal("the name of the new per-user directory was not synced")
 	}
-	treeOpens := fsatomictest.DirOpens(t, filepath.Join(base, sessionScratchTreePrefix+"root"))
+	trees := filepath.Join(UserTempDir(base), scratchTreeName)
+	treesOpens := fsatomictest.DirOpens(t, trees)
+	treeOpens := fsatomictest.DirOpens(t, filepath.Join(trees, "root"))
 	for _, wantSync := range []bool{true, false} {
-		open("child")
+		open("root", "child")
 		if n := treeOpens(); (n != 0) != wantSync {
 			t.Fatalf("syncs of the tree = %d, want any: %t", n, wantSync)
 		}
+		open("other", "other")
+		if n := treesOpens(); (n != 0) != wantSync {
+			t.Fatalf("syncs of the directory of trees = %d, want any: %t", n, wantSync)
+		}
 	}
 	if n := baseOpens(); n != 0 {
-		t.Fatalf("the name of the tree that was there was synced %d times", n)
+		t.Fatalf("the name of the per-user directory that was there was synced %d times", n)
 	}
 }

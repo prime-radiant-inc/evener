@@ -26,7 +26,7 @@ func mintEndedScratchTree(t *testing.T, rootID string, childIDs ...string) strin
 	t.Helper()
 	var dir string
 	for _, id := range append([]string{rootID}, childIDs...) {
-		scratch, err := agentsandbox.OpenSessionScratch("", t.TempDir(), rootID, id)
+		scratch, err := agentsandbox.OpenSessionScratch("", rootID, id)
 		if err != nil {
 			t.Fatalf("open scratch %s/%s: %v", rootID, id, err)
 		}

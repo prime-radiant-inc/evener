@@ -196,6 +196,11 @@ func (s *Session) prepareSubagentEnvironmentFor(workingDir string, requested *sa
 			policy := *requested
 			policy.InfraReadRoots = SessionInfraRoots(s.configSnapshot(), local)
 			resolved, err = sandbox.Resolve(policy, s.sandboxHostFacts(), local.WorkingDirectory())
+			if err == nil {
+				// The delegate's own box stays in the repository and workspace
+				// its parent's was chosen for.
+				resolved, err = local.Sandbox.AcceptDerived(resolved)
+			}
 		}
 		if err != nil {
 			local.DisposeSandboxScratch()
@@ -393,7 +398,7 @@ func degradedReadOnlyDelegateAdvisory(env execenv.ExecutionEnvironment) string {
 	if !ok {
 		return ""
 	}
-	return "this delegate's read-only boundary is enforced for its file tools (every file-tool write outside its own scratch dir is denied) but ADVISORY for its shell: no sandbox backend is available on this host, so " + boundary.shellDisclosure("its shell") + ". Its prompt says so too. No sandbox mode can harden this here; isolation=\"worktree\" only gives it a separate checkout, so a stray write lands off your tree rather than being blocked."
+	return "this delegate's read-only boundary is enforced for its file tools (every file-tool write outside its own scratch dir and $TMPDIR is denied) but ADVISORY for its shell: no sandbox backend is available on this host, so " + boundary.shellDisclosure("its shell") + ". Its prompt says so too. No sandbox mode can harden this here; isolation=\"worktree\" only gives it a separate checkout, so a stray write lands off your tree rather than being blocked."
 }
 
 // resolveReadOnlyDelegateSandboxRequest applies the structured read-only role's
@@ -696,6 +701,7 @@ func provisionRestoredSandbox(cfg SessionConfig, env execenv.ExecutionEnvironmen
 		prober = cfg.testOnly.sandboxProber
 	}
 	host := prober.Probe()
+	host.SessionStateDir = cfg.StateDir
 	host.AddSessionCredentialDirs(cfg.MCPOAuthStoreRoot, cfg.RendezvousDir)
 	rp, err := sandbox.ResolveNamed(cfg.Sandbox, cfg.SandboxNet, host, env.WorkingDirectory(), SessionInfraRoots(cfg, env))
 	if err != nil {

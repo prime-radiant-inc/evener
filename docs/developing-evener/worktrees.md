@@ -468,6 +468,14 @@ These are documented trade-offs, not bugs:
   command that `cd`s elsewhere after it launches is invisible to that check — don't
   rely on it as a hard guarantee against removing a worktree a background process is
   still touching.
+- **On Linux, a sandboxed command works on git state only in its session's checkout.**
+  Staging or committing in another worktree, `git worktree add`, `remove`, `move`,
+  `lock` and `unlock` fail in the shell, because bubblewrap shows commands the
+  worktree registry read-only. The file tools refuse to write there too.
+  `manage_worktree` operations and delegate worktrees use the sandbox's control
+  policy, which may write the registry. What each refused command leaves behind, and
+  how to put it right, is in
+  [Other worktrees' entries](../internals/sandbox-internals.md#other-worktrees-entries).
 - **Two processes resuming the same session id can't be told apart.** The occupancy
   lock is keyed by session id; if the same session is somehow resumed by two processes
   at once, both look like the legitimate owner, and either one exiting will release

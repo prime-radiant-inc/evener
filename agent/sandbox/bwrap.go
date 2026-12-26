@@ -19,34 +19,21 @@ import (
 // worktree-only restricted mode), writable `--bind` roots layered on top, git
 // config/hook surfaces re-mounted read-only, the secrets + pseudo-fs denylist
 // masked, a fresh PID-namespace `/proc`, a minimal `/dev`, a non-shared `/tmp`
-// with the session tmp bound writable inside it, and `--unshare-net` when egress
-// is denied.
+// with the session's scratch and temp directories bound writable inside it, and
+// `--unshare-net` when egress is denied.
 //
 // It is NOT the ~2700-line codex synthetic-mount machinery: masks and protections
 // are applied as flat, ordered mounts (later mounts win over earlier ones), with
 // no per-symlink TOCTOU snapshotting or proxy routing. It stats the host to decide
 // dir-vs-file for each mask (a tmpfs hides a directory; a read-only /dev/null bind
 // hides a file), so its output depends on the on-disk shape of the resolved roots.
-func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
+func buildBwrapArgv(rp ResolvedPolicy, dirs SessionDirs, cwd string) []string {
 	var a []string
 	add := func(xs ...string) { a = append(a, xs...) }
-	// bindWritable binds root writable and keeps the workspace's git dir in place
-	// inside it: each pinned path below root is made a mountpoint, which the
-	// kernel refuses to rename or remove, as root is already. Binding root again
-	// on top covers those mounts, so the contents stay writable and a rename in
-	// or out of .git crosses no mount boundary. A symlink cannot be a mountpoint.
-	bindWritable := func(root string) {
-		add("--bind", root, root)
-		pinned := false
-		for _, p := range slices.Backward(rp.Git.pinnedPaths()) {
-			if p != root && identifier.PathUnder(p, root) && pathExists(p) && !isSymlink(p) {
-				add("--ro-bind", p, p)
-				pinned = true
-			}
-		}
-		if pinned {
-			add("--bind", root, root)
-		}
+
+	// The namespace may lack a link the host reaches cwd through.
+	if cwd != "" {
+		cwd = resolveExistingPrefix(cwd)
 	}
 
 	// Hardening base. --unshare-user is requested explicitly rather than relying
@@ -65,6 +52,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 
 	// Filesystem read baseline.
 	sp := rp.Spawned
+	writeRoots := bwrapWriteRoots(rp)
 	if sp.Read == ReadAnywhere {
 		// Reads anywhere minus the masks applied below: bind the whole tree
 		// read-only, then re-open writable roots and re-mask denied subpaths.
@@ -74,8 +62,16 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 		// resolved read roots (worktree + system roots the process needs to run).
 		add("--tmpfs", "/")
 		for _, r := range sp.ReadRoots {
-			if pathExists(r) {
-				add("--ro-bind", r, r)
+			// Each read root is bound from where it resolved when the policy
+			// was built, which the spawn check opens without following links.
+			// One inside a writable root is a protected name, bound from that
+			// location once the writable roots are bound.
+			at := rp.spawnedReadRootAt(r)
+			if isUnderAnyRoot(at, writeRoots) {
+				continue
+			}
+			if pathExists(at) {
+				add("--ro-bind", at, r)
 			}
 		}
 	}
@@ -86,12 +82,35 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	add("--dev", "/dev")
 	add("--proc", "/proc")
 
-	// A non-shared /tmp, with the per-session tmp bound writable inside it. The
-	// tmpfs discards everything else under /tmp; the session dir is a real host
-	// directory (cleaned at session end) reachable at its host path.
+	// A non-shared /tmp, with the session's scratch and temp directories bound
+	// writable inside it. The tmpfs discards everything else under /tmp; those two
+	// are real host directories reachable at their host paths.
 	add("--tmpfs", "/tmp")
-	if sessionTmp != "" {
-		bindWritable(sessionTmp)
+	sessionDirs := dirs.List()
+	// bindWritable binds root writable and keeps the directories inside it that
+	// must not move in place (pinnedDirs, and any writable root): each becomes a
+	// mountpoint, which the kernel refuses to rename or remove, and root is bound
+	// again on top, so what they hold stays writable and moves freely across them.
+	// bwrap applies mounts in argument order, so a protection inside one of them
+	// has to come later.
+	pinned := slices.Concat(writeRoots, pinnedDirs(rp.spawnNames(), slices.Concat(writeRoots, sessionDirs)))
+	slices.Sort(pinned)
+	pinned = slices.Compact(pinned)
+	bindWritable := func(root string) {
+		add("--bind", root, root)
+		covers := false
+		for _, d := range pinned {
+			if d != root && identifier.PathUnder(d, root) && isRealDir(d) {
+				add("--ro-bind", d, d)
+				covers = true
+			}
+		}
+		if covers {
+			add("--bind", root, root)
+		}
+	}
+	for _, dir := range sessionDirs {
+		bindWritable(dir)
 	}
 
 	// A read-granted root that falls under /tmp was just shadowed by the /tmp
@@ -99,8 +118,8 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// a read-only worktree or read grant under /tmp survives — otherwise --chdir
 	// into a /tmp cwd aborts the sandbox. Write roots under /tmp are re-bound
 	// writable below and win (later mounts win), so a root that is both read- and
-	// write-granted ends up writable. The session tmp (already bound writable) and
-	// the /tmp tmpfs root itself are left untouched.
+	// write-granted ends up writable. The session's directories (already bound
+	// writable) and the /tmp tmpfs root itself are left untouched.
 	//
 	// The fresh --dev shadows /dev/shm the same way: a workspace kept there (or a
 	// grant of /dev/shm itself) would otherwise be an empty private directory in
@@ -109,7 +128,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// --dev hides on purpose.
 	//
 	// A read-anywhere mode also re-binds the root session's scratch tree holding
-	// the session tmp. Its file tools read that tree, and delegates are routinely
+	// the session's scratch. Its file tools read that tree, and delegates are routinely
 	// handed files from their parent's scratch, so the shell must see it too. The
 	// rest of the host /tmp stays private for its Unix sockets (docs/internals/sandbox-internals.md
 	// explains the private /tmp in its Modes section).
@@ -117,68 +136,94 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// Accepted residual, documented there too: a read-only bind does not block
 	// connect(), so a socket another session of the same root put in its own
 	// scratch is reachable from this shell. It reaches only what that session's
-	// sandbox already allows, and an unsandboxed root's TMPDIR is not in the tree.
+	// sandbox already allows, and no other session's temp directory is re-bound.
 	// Binding only chosen files would not avoid it (a socket is a file), and
 	// hiding the tree is what #4170 reported as friction.
-	candidates := append([]string{cwd}, sp.ReadRoots...)
+	//
+	// It re-binds the command's directory too, which it could read anywhere else.
+	// Restricted mode reads only the roots its policy names.
+	candidates := slices.Clone(sp.ReadRoots)
 	if sp.Read == ReadAnywhere {
-		candidates = append(candidates, scratchTreeOf(sessionTmp))
+		candidates = append(candidates, cwd, scratchTreeOf(dirs.Scratch))
 	}
-	reboundRO := make(map[string]bool)
+	var reboundRO []string
 	for _, r := range candidates {
 		if r == "" || r == "/tmp" || (r != "/dev/shm" && !identifier.PathUnder(r, "/tmp") && !identifier.PathUnder(r, "/dev/shm")) {
 			continue
 		}
-		if r == sessionTmp || (sessionTmp != "" && identifier.PathUnder(r, sessionTmp)) {
+		// A root inside a writable root is reached through that root's bind.
+		if isUnderAnyRoot(r, sessionDirs) || isUnderAnyRoot(resolveExistingPrefix(r), writeRoots) {
 			continue
 		}
-		if reboundRO[r] || !pathExists(r) {
+		src := rp.spawnedReadRootAt(r)
+		if slices.Contains(reboundRO, r) || !pathExists(src) {
 			continue
 		}
-		reboundRO[r] = true
-		add("--ro-bind", r, r)
+		reboundRO = append(reboundRO, r)
+		add("--ro-bind", src, r)
 	}
-	// A re-bound root can contain the session tmp (the scratch tree, or a
+	// A re-bound root can contain a session directory (the scratch tree, or a
 	// /dev/shm workspace whose session scratch lives beneath it); its read-only
-	// mount would cover the writable session tmp bound above, so bind the
-	// session tmp again on top.
-	if sessionTmp != "" {
-		for r := range reboundRO {
-			if identifier.PathUnder(sessionTmp, r) {
-				bindWritable(sessionTmp)
-				break
-			}
+	// mount would cover the writable bind above, so bind that directory again on
+	// top.
+	for _, dir := range sessionDirs {
+		if isUnderAnyRoot(dir, reboundRO) {
+			bindWritable(dir)
 		}
 	}
 
-	// Writable roots (worktree, git-metadata write subset, extra roots). Bound
-	// after the read baseline so they win; a non-existent root is skipped, because
-	// bwrap requires bind targets to exist. Where a writable PARENT root covers it
-	// (a main checkout's whole worktree, a linked worktree's per-worktree git dir),
-	// a leaf git creates lazily — packed-refs and its packed-refs.lock /
-	// packed-refs.new siblings, index.lock, logs — is still creatable through that
-	// parent, so skipping the leaf costs nothing. An existing leaf is left to that
-	// parent too: git replaces index and packed-refs by rename, which the kernel
-	// refuses on a mountpoint.
-	for _, w := range sp.WriteRoots {
-		if pathExists(w) && !coveredByWriteRoot(w, bwrapWriteRoots(rp)) {
+	// Writable roots: the ones the user chose and, for a linked worktree or
+	// submodule, its common git dir (bwrapWriteRoots). Every path is the
+	// canonical one recorded when the policy was built, and the spawn check
+	// (checkSpawn) refused the command if any of them now holds a link, so
+	// the bind lands on the directory the policy names. A root that does not
+	// exist is skipped, because bwrap requires bind targets to exist. One inside
+	// another is writable through that one's bind, and a mount of its own would
+	// stop moves between the two.
+	//
+	// Git metadata always lies inside one of these, so it needs no bind of
+	// its own: permission to create a name belongs to its parent directory,
+	// and binding the common dir whole lets git create packed-refs.lock,
+	// index.lock and the rest, while the protected surfaces below are bound
+	// read-only on top of it.
+	for _, w := range writeRoots {
+		if pathExists(w) && holdingRoot(w, writeRoots) == "" {
 			bindWritable(w)
 		}
 	}
 
-	// A linked worktree's / submodule's COMMON dir has no writable parent, so its
-	// granted metadata entries would be bound leaf by leaf — and a bind target must
-	// exist, so every entry git had not created yet (packed-refs and its
-	// packed-refs.lock / packed-refs.new siblings, logs, index, rr-cache) was
-	// skipped and git could not create it. Permission to CREATE a name belongs to
-	// the parent directory, and pre-mounting the name would only turn git's
-	// O_CREAT|O_EXCL into EEXIST, so the grant is taken at DIRECTORY level: bind
-	// the common dir writable, and let the ProtectedPaths re-binds below land on
-	// top of it — the same shape a linked worktree's per-worktree git dir already
-	// uses. Seatbelt reaches the same OUTCOME by matching path strings, so it keeps
-	// its narrower named grant; this is parity of outcome, not of mechanism.
-	if cd := commonDirWriteGrant(rp); cd != "" {
-		bindWritable(cd)
+	// A root configured through a link is bound at the path the link leads to.
+	// linkSpelling recreates the link where the namespace lacks the host's, so
+	// the configured spelling reaches that bind with everything mounted on it:
+	// everywhere in restricted mode, whose root starts empty, and under the
+	// private /tmp and the minimal /dev (which hides /dev/shm) in the
+	// read-anywhere modes. A spelling at or under a bound root needs none.
+	bound := slices.Concat(sp.ReadRoots, writeRoots, sessionDirs, reboundRO)
+	linkSpelling := func(spelled, canon string) {
+		hidden := sp.Read != ReadAnywhere || identifier.PathUnder(spelled, "/tmp") || identifier.PathUnder(spelled, "/dev")
+		if spelled != canon && hidden && !isUnderAnyRoot(spelled, bound) {
+			add("--symlink", canon, spelled)
+		}
+	}
+	for _, spelled := range slices.Sorted(maps.Keys(rp.extraRootsAt)) {
+		if canon := rp.extraRootsAt[spelled]; pathExists(canon) {
+			linkSpelling(spelled, canon)
+		}
+	}
+
+	// Bind each read root that lies inside a writable root read-only from its
+	// recorded location, at that location and at its own spelling.
+	if sp.Read != ReadAnywhere {
+		for _, r := range rp.relinkedReadRoots() {
+			at := rp.spawnedReadRootAt(r)
+			if holdingRoot(at, writeRoots) == "" || !pathExists(at) {
+				continue
+			}
+			add("--ro-bind", at, at)
+			if r != at {
+				add("--ro-bind", at, r)
+			}
+		}
 	}
 
 	// Cache roots served read-real / write-private via overlay: warm reads from
@@ -202,7 +247,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 		// the session's private layer) and then reports the root busy.
 		// Mounting its parent instead would overlay unrelated directories.
 		for _, c := range liveCacheRoots(rp) {
-			add(overlayFlags(c)...)
+			add(overlayFlags(rp.cacheRootAt(c), c)...)
 		}
 	}
 
@@ -211,13 +256,21 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// .git/config and .git/hooks writable and a planted hook would fire later,
 	// unsandboxed. Applied after the writable binds — including the common-dir
 	// grant above — so the protection wins.
-	protectionRoots := bwrapWriteRoots(rp)
-	removed := removedWorktreePins(rp.Git)
-	for _, p := range rp.Git.ProtectedPaths {
-		if removed(p) {
-			continue
+	//
+	// A worktree registry comes first: one read-only bind covers the entries of
+	// all other worktrees, then the session's own is bound writable again, and
+	// its protected files follow with the rest.
+	for _, registry := range rp.readOnlyRegistries() {
+		maskReadOnly(&a, registry, true, writeRoots)
+		for _, dir := range rp.writableInRegistry(registry) {
+			if isRealDir(dir) {
+				add("--bind", dir, dir)
+			}
 		}
-		maskReadOnly(&a, p, protectionRoots)
+	}
+	for _, p := range rp.pinnedSurfaces() {
+		_, dir := rp.Git.inertContent(p)
+		maskReadOnly(&a, p, dir, writeRoots)
 	}
 
 	// Mask the secrets + pseudo-fs denylist last so masks win over every bind.
@@ -249,21 +302,15 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// re-granted at all, so it stays masked rather than exposing an unseen
 	// .git.
 	//
-	// The restricted namespace starts empty, so a root named through a symlink
-	// gets that spelling recreated as a link to the real path: skill discovery
-	// advertises the literal spelling, and the link reaches only the bind and
-	// its masks. A read-anywhere namespace already has the host's link,
-	// except under its private /tmp.
+	// Skill discovery advertises a root's literal spelling, so one named through
+	// a symlink gets that link (linkSpelling).
 	granted := make(map[string]bool)
 	var carvedGitDirs []string
 	for _, r := range rp.UnmaskedRoots {
 		// Checked again here: a symlink can appear after resolution. Like
-		// every bind in this argv (see buildBwrapArgv), the source is a path
-		// bwrap opens when it starts, so a swap between this check and that
-		// open is not caught here. Only a writer outside the sandbox can make
-		// one: the carve-out and the config directory above it are read-only
-		// or masked for every sandboxed process, and the next spawn's check
-		// refuses the swapped root.
+		// every bind's source, the resolved path is opened again without
+		// following links before the spawn, and admission confirms bubblewrap
+		// mounted what was opened.
 		resolved, err := filepath.EvalSymlinks(r)
 		if err != nil || !rp.CarveOutResolvesTo(r, resolved) {
 			continue
@@ -287,28 +334,20 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 				add("--ro-bind", resolved, resolved)
 			}
 		}
-		// The host's link is missing where the namespace has no host view:
-		// everywhere in restricted mode, and under the private /tmp and the
-		// minimal /dev (which hides /dev/shm) in the read-anywhere modes.
-		// A spelling already exposed by an earlier bind (a read root, or a
-		// cwd or scratch tree re-bound under /tmp) needs no link.
-		hidden := sp.Read != ReadAnywhere || identifier.PathUnder(r, "/tmp") || identifier.PathUnder(r, "/dev")
-		exposed := isUnderAnyRoot(r, sp.ReadRoots) || isUnderAnyRoot(r, slices.Collect(maps.Keys(reboundRO))) ||
-			(sessionTmp != "" && identifier.PathUnder(r, sessionTmp))
-		if ok && r != resolved && hidden && !exposed {
-			add("--symlink", resolved, r)
+		if ok {
+			linkSpelling(r, resolved)
 		}
 	}
 	for _, g := range carvedGitDirs {
 		maskInvisible(&a, masked, g)
 	}
 
-	// ModeReadOnly and WriteBlocked allow only session scratch writes. Remount
-	// /tmp after all binds and masks have created their mountpoints: doing it
+	// ModeReadOnly and WriteBlocked allow only session scratch and temp writes.
+	// Remount /tmp after all binds and masks have created their mountpoints: doing it
 	// earlier prevents bwrap from creating a shadowed cwd/read-root destination
 	// in the fresh tmpfs. No command runs before this fence. --remount-ro is
-	// non-recursive, so the separate sessionTmp bind remains writable while
-	// writes elsewhere in the /tmp tmpfs fail EROFS.
+	// non-recursive, so the separate session directory binds remain writable
+	// while writes elsewhere in the /tmp tmpfs fail EROFS.
 	if rp.Mode == ModeReadOnly || rp.WriteBlocked {
 		add("--remount-ro", "/tmp")
 	}
@@ -350,49 +389,45 @@ func maskInvisible(a *[]string, seen map[string]bool, path string) {
 }
 
 // maskReadOnly appends the flags that make a git config/hook surface readable but
-// write-denied. An existing path is re-bound read-only (writes fail EROFS, and
-// the mountpoint cannot be unlinked). A missing path is pinned so it cannot be
-// CREATED — but ONLY when it sits under a writable root: a missing surface whose
-// parent is read-only (e.g. a linked worktree's common .git, which is read-granted
-// but never writable) can never be created anyway, and trying to pin it makes
-// bwrap fail to create the mountpoint under the read-only parent (EROFS) and abort
-// the sandbox. A directory surface (hooks) is pinned as a read-only empty tmpfs, a
-// file surface (config, config.worktree, the gitdir pointer) as a read-only
-// /dev/null bind.
-func maskReadOnly(a *[]string, path string, writeRoots []string) {
+// write-denied. Only a surface under a writable root needs them: one outside
+// every writable root (a linked worktree's common .git, or any surface in a
+// read-only session) is already read-only. An existing path is re-bound
+// read-only (writes fail EROFS, and the mountpoint cannot be unlinked). A
+// missing path is pinned so it cannot be CREATED; pinning one under a read-only
+// parent would make bwrap fail to create the mountpoint (EROFS) and abort the
+// sandbox. A directory surface (hooks, a worktree registry) is pinned as a
+// read-only empty tmpfs, a file surface (config, config.worktree, the gitdir
+// pointer) as a read-only /dev/null bind.
+func maskReadOnly(a *[]string, path string, dir bool, writeRoots []string) {
+	if !isUnderAnyRoot(path, writeRoots) {
+		return
+	}
 	if pathExists(path) {
 		*a = append(*a, "--ro-bind", path, path)
 		return
 	}
-	if !isUnderAnyRoot(path, writeRoots) {
-		return
-	}
-	if filepath.Base(path) == "hooks" {
+	if dir {
 		*a = append(*a, "--tmpfs", path, "--remount-ro", path)
 		return
 	}
 	*a = append(*a, "--ro-bind", "/dev/null", path)
 }
 
-// removedWorktreePins reports which protected paths belong to a worktree removed
-// since the policy was resolved. bwrap creates every mountpoint, parents included,
-// so pinning one would bring the worktree's registry entry back. The registry is
-// read once here, for all of them. If it cannot be read, nothing in it counts as
-// removed and every pin stays.
-func removedWorktreePins(git GitLayout) func(path string) bool {
-	registry := filepath.Join(git.CommonDir, "worktrees")
-	entries, err := os.ReadDir(registry)
-	if err != nil && !os.IsNotExist(err) {
-		return func(string) bool { return false }
-	}
-	registered := make(map[string]bool, len(entries))
-	for _, e := range entries {
-		registered[e.Name()] = true
-	}
-	return func(path string) bool {
-		entry := filepath.Dir(path)
-		return filepath.Dir(entry) == registry && !registered[filepath.Base(entry)]
-	}
+// pinnedSurfaces returns the protected git surfaces that bubblewrap mounts one by
+// one: those no read-only registry already holds in place. It leaves out the files
+// of a worktree removed since the policy was resolved. Bubblewrap creates every
+// mountpoint, parents included, so pinning one would bring the worktree's registry
+// entry back.
+func (rp ResolvedPolicy) pinnedSurfaces() []string {
+	registry := worktreeRegistry(rp.Git.CommonDir)
+	return slices.DeleteFunc(rp.outsideReadOnlyRegistries(rp.Git.mountedSurfaces()), func(p string) bool {
+		entry := filepath.Dir(p)
+		if filepath.Dir(entry) != registry {
+			return false
+		}
+		_, err := os.Lstat(entry)
+		return os.IsNotExist(err)
+	})
 }
 
 // commonDirWriteGrant returns the shared common git dir when the bwrap argv must
@@ -402,13 +437,15 @@ func removedWorktreePins(git GitLayout) func(path string) bool {
 // (linked worktree, submodule) in a mode that already grants writes inside that
 // common dir. A main checkout is excluded: its .git already sits under the
 // worktree write root. A read-only mode is excluded for free — it has no write
-// roots under the common dir, so nothing here can widen it.
+// roots under the common dir, so nothing here can widen it. A common dir that
+// did not prove it belongs to the worktree (GitLayout.OutsideRefused) is never
+// granted.
 func commonDirWriteGrant(rp ResolvedPolicy) string {
 	cd := rp.Git.CommonDir
-	if cd == "" || !pathExists(cd) {
+	if cd == "" || rp.Git.OutsideRefused || !pathExists(cd) {
 		return ""
 	}
-	if isUnderAnyRoot(cd, rp.Spawned.WriteRoots) {
+	if isUnderAnyRoot(cd, chosenWriteRoots(rp)) {
 		return "" // already writable through a parent root (main checkout)
 	}
 	for _, w := range rp.Spawned.WriteRoots {
@@ -419,37 +456,94 @@ func commonDirWriteGrant(rp ResolvedPolicy) string {
 	return ""
 }
 
-// coveredByWriteRoot reports whether another of roots already makes path
-// writable. A path that leads out of that root through a symlink is not covered.
-func coveredByWriteRoot(path string, roots []string) bool {
-	return slices.ContainsFunc(roots, func(r string) bool {
-		return r != path && identifier.PathUnder(path, r) &&
-			identifier.PathUnder(identifier.ResolveClean(path), identifier.ResolveClean(r))
-	})
-}
-
 // overlayFlags is the read-real / write-private overlay mount bwrap makes over a
 // cache root: --overlay-src is the root as the lower, --tmp-overlay mounts the
 // per-session upper at the root itself. buildBwrapArgv emits exactly this pair,
 // and the per-root capability probe (bwrapOverlayProbeArgs) runs exactly it, so
 // the probe's verdict is about the mount the spawn will really make (#4220).
-func overlayFlags(root string) []string {
-	return []string{"--overlay-src", root, "--tmp-overlay", root}
+func overlayFlags(lower, root string) []string {
+	return []string{"--overlay-src", lower, "--tmp-overlay", root}
 }
 
-// bwrapWriteRoots returns the roots the bwrap argv actually binds writable: the
-// resolved spawned write roots plus the directory-level common-dir grant. It is
-// what decides whether a MISSING protected surface can be created inside the
-// sandbox, so both the argv's protection pass and the pre-creation step ask it —
-// the common-dir grant is an argv-local widening the resolved policy does not
-// carry, and a protection pass reading rp.Spawned.WriteRoots alone would leave
-// the common dir's own config/hook surfaces creatable.
+// bwrapWriteRoots returns the roots the bwrap argv binds writable: the roots
+// the user chose (chosenWriteRoots) plus the directory-level common-dir grant.
+// It is what decides whether a MISSING protected surface can be created inside
+// the sandbox, so both the argv's protection pass and the pre-creation step ask
+// it.
 func bwrapWriteRoots(rp ResolvedPolicy) []string {
-	cd := commonDirWriteGrant(rp)
-	if cd == "" {
-		return rp.Spawned.WriteRoots
+	roots := chosenWriteRoots(rp)
+	if cd := commonDirWriteGrant(rp); cd != "" {
+		roots = append(roots, cd)
 	}
-	return append(append([]string{}, rp.Spawned.WriteRoots...), cd)
+	return roots
+}
+
+// chosenWriteRoots returns the spawned write roots the user chose, the
+// worktree and any extra writable roots, without the git metadata grants
+// Resolve lists beside them (those lie inside the worktree or the common dir).
+func chosenWriteRoots(rp ResolvedPolicy) []string {
+	var out []string
+	for _, w := range rp.Spawned.WriteRoots {
+		if !slices.Contains(rp.Git.WritablePaths, w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// holdingRoot returns the deepest of roots that holds name strictly beneath
+// it, or "" when none does.
+func holdingRoot(name string, roots []string) string {
+	holder := ""
+	for _, r := range roots {
+		if r != "" && name != r && identifier.PathUnder(name, r) && len(r) > len(holder) {
+			holder = r
+		}
+	}
+	return holder
+}
+
+// pinnedDirs returns the directories that must keep their place under roots so
+// that names keep theirs, parents first: every directory strictly between the
+// outermost root that holds a name and that name. A root on that way is one of
+// them.
+func pinnedDirs(names, roots []string) []string {
+	var dirs []string
+	seen := make(map[string]bool)
+	for _, name := range names {
+		// Names in one directory need the same directories pinned.
+		in := filepath.Dir(name)
+		if seen[in] {
+			continue
+		}
+		seen[in] = true
+		outer := holdingRoot(name, roots)
+		for r := outer; r != ""; r = holdingRoot(r, roots) {
+			outer = r
+		}
+		dirs = append(dirs, dirsBetween(outer, name)...)
+	}
+	slices.Sort(dirs)
+	return slices.Compact(dirs)
+}
+
+// dirsBetween returns the directories strictly between root and name, outermost
+// first. It is empty when root is "".
+func dirsBetween(root, name string) []string {
+	if root == "" {
+		return nil
+	}
+	var dirs []string
+	for d := filepath.Dir(name); d != root && identifier.PathUnder(d, root); d = filepath.Dir(d) {
+		dirs = append([]string{d}, dirs...)
+	}
+	return dirs
+}
+
+// isRealDir reports whether path is a directory and not a link to one.
+func isRealDir(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.IsDir()
 }
 
 // isUnderAnyRoot reports whether path is at or beneath any of roots.

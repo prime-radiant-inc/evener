@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	agentsandbox "primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
@@ -571,6 +572,37 @@ func TestReconcileFindsAnArchivedTreeInTheDaemonsTempDir(t *testing.T) {
 
 	if _, err := os.Lstat(tree); !os.IsNotExist(err) {
 		t.Errorf("the reconcile left the archived tree %s in the daemon's temp dir: %v", tree, err)
+	}
+}
+
+// A sandboxed session can keep its scratch in a world temp base instead of the
+// temp dir. The reconcile looks in every one, whatever the meta recorded.
+func TestReconcileFindsAnArchivedTreeInAFallbackBase(t *testing.T) {
+	hubTmp, fallback := testfs.CanonicalTempDir(t), testfs.CanonicalTempDir(t)
+	if err := os.Chmod(fallback, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	sessionID := hubtest.SessionID(t)
+	projects := t.TempDir()
+	project, err := identifier.ResolveProject(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSessionUpdatedAt(t, filepath.Join(projects, project.ID), sessionID, project.CanonicalPath, time.Now())
+	past := newRebuiltPastIndex(t, filepath.Join(projects, "*"))
+	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db")))
+	if err := archive.Set("", "session", sessionID, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", fallback)
+	tree := mintEndedScratchTree(t, sessionID, "CHILD1")
+	t.Setenv("TMPDIR", hubTmp)
+	t.Cleanup(agentsandbox.SetWorldTempBasesForTesting([]string{fallback}))
+
+	reconcileArchivedScratch(t.Context(), past, archive, nil, time.Now())
+
+	if _, err := os.Lstat(tree); !os.IsNotExist(err) {
+		t.Errorf("the reconcile left the archived tree %s in a fallback base: %v", tree, err)
 	}
 }
 

@@ -18,7 +18,6 @@ import (
 // private /tmp the sandbox mounts, so the sandbox cannot write its lanes.
 func newSandboxedWorktreeRepo(t *testing.T) (r *wtRepo, outside string) {
 	t.Helper()
-	facts := sharedHostProber{}.Probe()
 	outside, err := os.MkdirTemp("/var/tmp", "evener-worktree-sandbox-*")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
@@ -40,19 +39,34 @@ func newSandboxedWorktreeRepo(t *testing.T) (r *wtRepo, outside string) {
 	}
 	r.s.stateDir, r.s.cfg.StateDir, r.s.delegateController.stateDir, r.stateDir = stateDir, stateDir, stateDir, stateDir
 
+	r.setEnv(r.sandboxed(t, sandbox.ModeWorkspaceWrite, r.mainRoot))
+	return r, outside
+}
+
+// sandboxed returns an environment at dir under real bwrap in mode.
+func (r *wtRepo) sandboxed(t *testing.T, mode sandbox.Mode, dir string) *execenv.LocalExecutionEnvironment {
+	t.Helper()
+	facts := sharedHostProber{}.Probe()
+	facts.Home = t.TempDir()
+	facts.SessionStateDir = r.stateDir
+	facts.EvenerStateRoots = []string{filepath.Dir(filepath.Dir(r.stateDir))}
 	network := true
-	policy, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, Network: &network}, facts, r.mainRoot)
+	policy, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode, Network: &network}, facts, dir)
 	if err != nil {
-		t.Skipf("host cannot enforce workspace-write: %v", err)
+		t.Skipf("host cannot enforce %s: %v", mode, err)
 	}
-	env, ok := r.s.currentEnv().(*execenv.LocalExecutionEnvironment)
-	if !ok {
-		t.Fatal("fixture env is not local")
-	}
+	env := execenv.NewLocalExecutionEnvironment(dir)
 	if err := env.EnableSandbox(&policy); err != nil {
 		t.Skipf("host cannot provision the sandbox: %v", err)
 	}
-	return r, outside
+	t.Cleanup(func() { _ = env.DisposeSessionScratch() })
+	return env
+}
+
+func (r *wtRepo) setEnv(env *execenv.LocalExecutionEnvironment) {
+	r.s.mu.Lock()
+	r.s.env = env
+	r.s.mu.Unlock()
 }
 
 // REAL bwrap: the claim is what the kernel lets the lifecycle's git write.

@@ -191,24 +191,24 @@ func TestDetachCommandTmpDirFallback(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("detached execution is unsupported on this platform")
 	}
-	requireContainerPlatform(t)
+	requireSessionTmpPlatform(t)
 	for _, tc := range []struct {
 		name      string
-		container bool
+		temp      bool
 		confined  bool
 		inherited bool
 		callerTmp bool
 	}{
-		{name: "container", container: true, inherited: true},
-		{name: "container_replaces_scratch", container: true, confined: true, inherited: true},
+		{name: "temp", temp: true, inherited: true},
+		{name: "temp_when_confined", temp: true, confined: true, inherited: true},
 		{name: "inherited", inherited: true},
-		{name: "scratch", confined: true, inherited: true},
+		{name: "confined_inherited", confined: true, inherited: true},
 		{name: "absent"},
 		{name: "caller_tmpdir", inherited: true, callerTmp: true},
-		{name: "scratch_shape_caller_tmpdir", confined: true, inherited: true, callerTmp: true},
+		{name: "confined_caller_tmpdir", confined: true, inherited: true, callerTmp: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.container {
+			if tc.temp {
 				worldTempForTest(t)
 			} else {
 				t.Cleanup(sandbox.SetWorldTempBasesForTesting(nil))
@@ -246,21 +246,19 @@ func TestDetachCommandTmpDirFallback(t *testing.T) {
 				t.Fatalf("receipt = %+v, starts = %d", receipt, command.startCalls)
 			}
 			want := map[string]string{"PATH": venvBin + string(os.PathListSeparator) + "/caller/bin", "KEEP": "unchanged", "OVERRIDE": "caller"}
-			if tc.container {
-				if len(env.unsandboxedTmps) == 0 {
-					t.Fatal("temp container was not provisioned")
+			if tc.temp {
+				if len(env.tmps) == 0 {
+					t.Fatal("temp directory was not provisioned")
 				}
-				want["TMPDIR"] = env.unsandboxedTmps[0].Dir
+				want["TMPDIR"] = env.tmps[0].Dir
 			} else {
-				if !env.unsandboxedTmpFailed || len(env.unsandboxedTmps) != 0 {
+				if !env.tmpFailed || len(env.tmps) != 0 {
 					t.Fatal("fixture did not force actual temp provisioning failure")
 				}
-				if !tc.confined {
-					if tc.callerTmp {
-						want["TMPDIR"] = extra["TMPDIR"]
-					} else if tc.inherited {
-						want["TMPDIR"] = inheritedTmp
-					}
+				if tc.callerTmp {
+					want["TMPDIR"] = extra["TMPDIR"]
+				} else if tc.inherited {
+					want["TMPDIR"] = inheritedTmp
 				}
 			}
 			if env.SessionScratchDir() == "" {
@@ -326,6 +324,63 @@ func TestDetachCommandSurvivesCleanup(t *testing.T) {
 	doneData := awaitFileContent(t, donePath)
 	if string(doneData) != "done" {
 		t.Fatalf("completion file = %q, want done", doneData)
+	}
+}
+
+// A detached command keeps its temp directory after its session ends, and the
+// resumed session takes one of its own, so ending that one leaves the first.
+func TestResumeKeepsDetachedTemp(t *testing.T) {
+	requireSessionTmpPlatform(t)
+	world := worldTempForTest(t)
+	base, root := t.TempDir(), t.TempDir()
+	session := func() *LocalExecutionEnvironment {
+		env := NewLocalExecutionEnvironment(root)
+		env.sandboxTmpBase = base
+		env.SetScratchIdentity("ROOT", "ROOT")
+		return env
+	}
+	first := session()
+	if !first.DetachSupported() {
+		t.Skip("detach unsupported here")
+	}
+	// The command writes into its temp directory, then waits to be released.
+	out, release := filepath.Join(t.TempDir(), "tmpdir"), filepath.Join(t.TempDir(), "release")
+	started, err := first.DetachCommand(context.Background(), fmt.Sprintf(
+		`: > "$TMPDIR/kept" && printf %%s "$TMPDIR" > %[1]s.part && mv %[1]s.part %[1]s; n=0; while test ! -e %[2]s && test $n -lt 3000; do sleep 0.01; n=$((n+1)); done`,
+		strconv.Quote(out), strconv.Quote(release)), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0o600)
+		testwait.Receive(t, "the detached command to exit", started.Done)
+	})
+	detached := string(awaitFileContent(t, out))
+	if err := first.EndSessionScratch(); err != nil {
+		t.Fatalf("EndSessionScratch: %v", err)
+	}
+
+	resumed := session()
+	t.Cleanup(func() { _ = resumed.DisposeSessionScratch() })
+	if _, err := resumed.ExecCommand(context.Background(), `: > "$TMPDIR/own"`, 10000, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(world)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(sandbox.UserTempDir(resolved), "tmp", "ROOT-2")
+	if _, err := os.Stat(filepath.Join(own, "own")); err != nil {
+		t.Errorf("the resumed session did not get a temp directory of its own: %v", err)
+	}
+	if err := resumed.EndSessionScratch(); err != nil {
+		t.Fatalf("EndSessionScratch: %v", err)
+	}
+	if _, err := os.Lstat(own); !os.IsNotExist(err) {
+		t.Errorf("the resumed session's temp directory survived its end: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(detached, "kept")); err != nil {
+		t.Errorf("the detached command's temp directory is gone: %v", err)
 	}
 }
 

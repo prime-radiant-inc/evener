@@ -13,12 +13,12 @@ import (
 
 // TestRedirectHostTempContainsEverySessionTempAndIsRemoved proves the property a
 // TestMain relies on: while the redirect is in place, the temp dir and the
-// world-usable host temp a session temp container is minted in both sit under
+// world-usable host temp a session temp directory is minted in both sit under
 // one root, and Discard removes that root and puts TMPDIR and the host temp
 // bases back.
 func TestRedirectHostTempContainsEverySessionTempAndIsRemoved(t *testing.T) {
 	if !sandbox.SessionTmpSupported {
-		t.Skip("session temp containers exist only where the platform supports them")
+		t.Skip("session temp directories exist only where the platform supports them")
 	}
 	t.Setenv("TMPDIR", t.TempDir())
 	t.Setenv(RootVar, "")
@@ -91,12 +91,12 @@ func TestRedirectHostTempContainsEverySessionTempAndIsRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	container, err := sandbox.NewSessionTmp()
+	container, err := sandbox.NewSessionTmp("S1", nil)
 	if err != nil {
 		t.Fatalf("NewSessionTmp under the redirect: %v", err)
 	}
 	if !within(root, container.Dir) {
-		t.Fatalf("session temp container %q escaped the redirect root %q", container.Dir, root)
+		t.Fatalf("session temp directory %q escaped the redirect root %q", container.Dir, root)
 	}
 	// Retained, exactly as a session close leaves it.
 	if err := container.Retain(); err != nil {
@@ -120,13 +120,13 @@ func TestRedirectHostTempContainsEverySessionTempAndIsRemoved(t *testing.T) {
 	if Redirected(envvars.EVENERHostTempBases) {
 		t.Errorf("Redirected(%s) = true after Discard", envvars.EVENERHostTempBases.Name)
 	}
-	after, err := sandbox.NewSessionTmp()
+	after, err := sandbox.NewSessionTmp("S1", nil)
 	if err != nil {
 		t.Fatalf("NewSessionTmp after Discard: %v", err)
 	}
 	t.Cleanup(func() { _ = after.Remove() })
 	if !within(outerHostTemp, after.Dir) {
-		t.Errorf("session temp container after Discard = %q, want it back in the host temp the redirect replaced, %q", after.Dir, outerHostTemp)
+		t.Errorf("session temp directory after Discard = %q, want it back in the host temp the redirect replaced, %q", after.Dir, outerHostTemp)
 	}
 }
 
@@ -209,7 +209,7 @@ func TestRedirectedOwnsOnlyTheValueTheRedirectSet(t *testing.T) {
 }
 
 // within reports whether path lies strictly under root. Both are compared in
-// canonical form where they resolve, because a session temp container reports
+// canonical form where they resolve, because a session temp directory reports
 // its canonical path and the temp dir may sit behind a symlink (macOS's /var);
 // a path that no longer exists is compared as given.
 func within(root, path string) bool {

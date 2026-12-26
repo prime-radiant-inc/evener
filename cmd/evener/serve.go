@@ -242,14 +242,11 @@ type serveDeps struct {
 	prepareAppIdentity func(sourceID, threadID, ref, transcriptPath string) (server.PreparedAppIdentity, error)
 	updateIdentity     func(*rvreg.Registration, string, string) error
 	observeCallbacks   func(serveCallbackObserver)
-	// reclaimScratch removes the session scratch that daemons now gone
-	// retained, for a serve working in the directory it is handed — the one
-	// resolved from --dir, so the reclaim reads the workspace the daemon
-	// allocates against. Only the production entry point sets it, because
-	// reclaiming belongs to a real daemon start: tests drive runServe and
-	// runServeWithDeps, and the nil they leave here is what keeps a test run
-	// off the developer's own scratch bases.
-	reclaimScratch func(workingDir string)
+	// reclaimScratch removes the session scratch that daemons now gone retained.
+	// Only the production entry point sets it, because reclaiming belongs to a
+	// real daemon start: tests drive runServe and runServeWithDeps, and the nil
+	// they leave here is what keeps a test run off the developer's own temp dir.
+	reclaimScratch func()
 	// retirementClock is the retirement controller's sole source of time.
 	// Nil means agent.RealRetirementClock(); tests inject a fake to drive the
 	// idle deadline deterministically.
@@ -484,32 +481,25 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if err != nil {
 		return err
 	}
-	// The caller's directory is only the fallback: a resume that selects a
-	// different workspace must sweep that one alone, once.
-	callerWd := wd
-	reclaimScratch := func(dir string) {
-		if deps.reclaimScratch != nil {
-			deps.reclaimScratch(dir)
-		}
-	}
 	runDir, err := serveRunDirectory(*runDirFlag)
 	if err != nil {
 		return err
 	}
 	stateDirExplicit := *lf.stateDir != "" || envvars.EVENERStateDir.Getenv() != ""
 	resuming := *lf.resume != "" || *lf.resumeLast
+	if deps.reclaimScratch != nil {
+		deps.reclaimScratch()
+	}
 	var resumedMeta schema.SessionMeta
 	if resuming {
 		resolution, metaErr := resolveResumeBucketAndMeta(deps.resolveMeta, sd, *lf.resume, *lf.resumeLast,
 			*lf.resume != "" && !*lf.resumeLast && !stateDirExplicit)
 		if metaErr != nil {
-			reclaimScratch(callerWd)
 			return metaErr
 		}
 		resumedMeta, sd = resolution.meta, resolution.stateDir
 		wd, project, err = adoptResumedWorkingDir(resolution, explicitWorkDir, wd, project)
 		if err != nil {
-			reclaimScratch(callerWd)
 			return err
 		}
 		if *lf.resume == "" && *lf.resumeLast && resumedMeta.IsSubagent {
@@ -518,16 +508,13 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			}
 		}
 		if err := refuseBareDelegateResume(resumedMeta, sd); err != nil {
-			reclaimScratch(callerWd)
 			return err
 		}
 		profile, err := acpbridge.ProfileForSession(sd, resumedMeta)
 		if err != nil {
-			reclaimScratch(callerWd)
 			return err
 		}
 		if *acpHarness != "" && *acpHarness != profile {
-			reclaimScratch(callerWd)
 			return errors.New("cannot change harness when resuming a thread")
 		}
 		*acpHarness = profile
@@ -641,7 +628,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	}
 	defer stopPprof()
 
-	reclaimScratch(wd)
 	seedMarketplaces := deps.seedMarketplaces
 	if seedMarketplaces == nil {
 		seedMarketplaces = func(ctx context.Context) error {

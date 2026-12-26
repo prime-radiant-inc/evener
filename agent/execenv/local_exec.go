@@ -336,6 +336,7 @@ func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, cmd co
 		Stderr:           stderr,
 		Wrapper:          e.Wrapper,
 		TerminationGrace: e.terminationGraceDuration(),
+		Context:          ctx,
 	}
 	if sink != nil {
 		config.Stdout = sink
@@ -351,7 +352,16 @@ func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, cmd co
 			_, _ = io.WriteString(stderr, refusal.Error()+"\n")
 			return ExecResult{ExitCode: refusal.Status, Stderr: stderr.String()}, refusal
 		}
-		return ExecResult{ExitCode: 127}, err
+		// A context that ends before the command runs is reported as one that
+		// ends while it does.
+		result := ExecResult{ExitCode: 127, DurationMS: time.Since(start).Milliseconds()}
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			result.ExitCode, result.TimedOut = 124, true
+		case errors.Is(err, context.Canceled):
+			result.ExitCode = 130
+		}
+		return result, err
 	}
 	pid := cmd.PID()
 	e.runningPIDs.Store(pid, cmd)
@@ -502,6 +512,7 @@ func (e *LocalExecutionEnvironment) startStreamCommand(ctx context.Context, cmd 
 		CombinedOutput:   combinedOutput,
 		Wrapper:          e.Wrapper,
 		TerminationGrace: e.terminationGraceDuration(),
+		Context:          ctx,
 	})
 
 	if err := cmd.Start(); err != nil {
@@ -626,18 +637,15 @@ func (e *LocalExecutionEnvironment) DetachCommand(ctx context.Context, command, 
 	env := e.launchEnv(dir, envVars)
 	// A detached process outlives the session, and the session's scratch is
 	// deleted when the session is archived, so the process must not be told
-	// about the scratch, and its TMPDIR must be the world-usable container the
-	// session's end keeps for it — never the scratch, which a confined env's
-	// TMPDIR names.
-	// With no container, keep the inherited TMPDIR unless this env names scratch.
-	container := e.unsandboxedTmpContainer()
-	dropTmpDir := container != nil || e.tmpDirNamesScratch()
+	// about the scratch. Its TMPDIR is the session temp directory, which the
+	// session's end keeps for it; with none, it keeps the inherited TMPDIR.
+	tmp := e.ownedTmp()
 	env = slices.DeleteFunc(env, func(kv string) bool {
 		return strings.HasPrefix(kv, envvars.EVENERScratchDir.Name+"=") ||
-			(dropTmpDir && strings.HasPrefix(kv, envvars.TmpDir.Name+"="))
+			(tmp != nil && strings.HasPrefix(kv, envvars.TmpDir.Name+"="))
 	})
-	if container != nil {
-		env = append(env, envvars.TmpDir.Assignment(container.Dir))
+	if tmp != nil {
+		env = append(env, envvars.TmpDir.Assignment(tmp.Dir))
 	}
 	config := commandRuntimeConfig{
 		Dir:         dir,
@@ -646,6 +654,7 @@ func (e *LocalExecutionEnvironment) DetachCommand(ctx context.Context, command, 
 		Stdout:      nullDevice,
 		Stderr:      nullDevice,
 		SysProcAttr: sysProcAttr,
+		Context:     ctx,
 	}
 	config.ExecutablePath = launchExecutable(cmd, env)
 	cmd.Configure(config)
@@ -656,8 +665,8 @@ func (e *LocalExecutionEnvironment) DetachCommand(ctx context.Context, command, 
 	}
 	pid := cmd.PID()
 	_ = nullDevice.Close()
-	if container != nil {
-		container.usedByDetached.Store(true)
+	if tmp != nil {
+		tmp.usedByDetached.Store(true)
 	}
 	done := make(chan struct{})
 	go func() {

@@ -178,6 +178,23 @@ type HostFacts struct {
 	// also holds things a session may read.
 	EvenerRunDir string
 
+	// EvenerStateRoots are the state roots this process resolves: its own
+	// ($XDG_STATE_HOME/evener, else ~/.local/state/evener) and the one the hub
+	// passed as EVENER_HUB_STATE_ROOT. They hold evener's own state, so
+	// Resolve refuses a writable root that contains one.
+	EvenerStateRoots []string
+
+	// SessionStateDir is the session's own state dir, which --state-dir or
+	// EVENER_STATE_DIR can place anywhere. The caller that knows it sets it;
+	// Resolve refuses a writable root that contains it.
+	SessionStateDir string
+
+	// TempBases are the canonical temp bases that hold Evener's per-user
+	// directories (SessionScratchTreeBases). Resolve write-protects the
+	// per-user directory of each base that lies inside a writable root, since
+	// it holds every session's scratch and temp.
+	TempBases []string
+
 	// GoPath, GoModCache and GoCache are the go command's settings as configured
 	// on this host, in the environment or with `go env -w` (see goEnvValue),
 	// resolved once at session start. Empty means unset: Go's own default
@@ -501,7 +518,9 @@ func probeHost(system probeSystem) HostFacts {
 	facts.GitSystemConfigPaths = probeGitSystemConfigPaths(system)
 	facts.GitCeilingDirs = parseGitCeilingDirs(system.getenv("GIT_CEILING_DIRECTORIES"))
 	facts.EvenerConfigRoot = probeEvenerConfigRoot(system)
-	facts.EvenerSecretPaths = probeEvenerSecretPaths(system, facts.EvenerConfigRoot)
+	facts.EvenerStateRoots = probeEvenerStateRoots(system)
+	facts.TempBases = SessionScratchTreeBases()
+	facts.EvenerSecretPaths = probeEvenerSecretPaths(system, facts.EvenerStateRoots, facts.EvenerConfigRoot)
 	facts.AddSessionCredentialDirs(system.getenv(envvars.EVENERMCPOAuthStoreRoot.Name), system.getenv(envvars.EVENERRunDir.Name))
 	facts.EvenerContentRoots = evenerContentRoots(facts.EvenerConfigRoot, system.getenv(envvars.EVENERNoUserSkills.Name) == "1")
 	storeRoot := userdirs.PluginStore(facts.EvenerConfigRoot)
@@ -572,13 +591,15 @@ func envValueFold(environ []string, key string) string {
 }
 
 // gitConfigGlobalEnv, gitConfigSystemEnv and gitConfigNoSystemEnv are git's own
-// environment controls over which configuration files git reads
+// environment controls over which configuration files git reads, and
+// gitConfigCountEnv counts the settings the environment itself carries
 // (git-config(1), ENVIRONMENT). They are not Evener variables, so they live
 // here rather than in envvars.
 const (
 	gitConfigGlobalEnv   = "GIT_CONFIG_GLOBAL"
 	gitConfigSystemEnv   = "GIT_CONFIG_SYSTEM"
 	gitConfigNoSystemEnv = "GIT_CONFIG_NOSYSTEM"
+	gitConfigCountEnv    = "GIT_CONFIG_COUNT"
 )
 
 // probeNpmrcCaches returns the absolute `cache=` values npm resolves from the
@@ -1162,21 +1183,28 @@ func probeEvenerConfigRoot(system probeSystem) string {
 	return userdirs.ConfigRoot(system.getenv(envvars.XDGConfigHome.Name), system.userHomeDir)
 }
 
-// probeEvenerSecretPaths lists Evener's credential paths under every root this
-// environment resolves, the way Evener resolves them.
-func probeEvenerSecretPaths(system probeSystem, configRoot string) []userdirs.CredentialPath {
+// probeEvenerStateRoots lists the state roots this environment names: Evener's
+// own as Evener resolves it (userdirs.StateRoot), then the hub's when it passed
+// one.
+func probeEvenerStateRoots(system probeSystem) []string {
 	stateRoot, _ := userdirs.StateRoot(system.getenv(envvars.XDGStateHome.Name), system.userHomeDir)
+	return appendNonEmpty(appendNonEmpty(nil, stateRoot), system.getenv(envvars.EVENERHubStateRoot.Name))
+}
+
+// probeEvenerSecretPaths lists Evener's credential paths under each of
+// stateRoots and configRoot, the way Evener resolves them.
+func probeEvenerSecretPaths(system probeSystem, stateRoots []string, configRoot string) []userdirs.CredentialPath {
 	// An empty variable reads as unset here: either way credentials.toml falls
 	// back to the config root, which is masked whole.
 	lookup := func(name string) (string, bool) {
 		v := system.getenv(name)
 		return v, v != ""
 	}
-	return slices.Concat(
-		userdirs.StateCredentialPaths(stateRoot),
-		userdirs.StateCredentialPaths(system.getenv(envvars.EVENERHubStateRoot.Name)),
-		userdirs.ProviderCredentialPaths(lookup, configRoot),
-	)
+	var out []userdirs.CredentialPath
+	for _, root := range stateRoots {
+		out = append(out, userdirs.StateCredentialPaths(root)...)
+	}
+	return append(out, userdirs.ProviderCredentialPaths(lookup, configRoot)...)
 }
 
 // commandLineToolsRoot is the fixed location the standalone Xcode Command Line
@@ -1374,7 +1402,7 @@ func memoizedOverlayLower(system probeSystem, path string) func(root string) boo
 // overlay flag pair buildBwrapArgv emits, placed immediately before the "--".
 func bwrapOverlayProbeArgs(path, root string) []string {
 	args := bwrapProbeArgs(path)
-	return slices.Insert(args, slices.Index(args, "--"), overlayFlags(root)...)
+	return slices.Insert(args, slices.Index(args, "--"), overlayFlags(root, root)...)
 }
 
 // probeKernelVersion returns `uname -r` best-effort, or "" if unavailable.

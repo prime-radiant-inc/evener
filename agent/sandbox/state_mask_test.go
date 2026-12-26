@@ -61,7 +61,7 @@ func TestEvenerStateRootIsMaskedWhereverItLives(t *testing.T) {
 							t.Errorf("credential path must be write-masked %s: %v", path, rp.MaskedPaths)
 						}
 					}
-					args := buildBwrapArgv(rp, t.TempDir(), repo)
+					args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, repo)
 					for _, file := range []string{token, browsers} {
 						if !hasSeq(args, "--ro-bind", "/dev/null", file) {
 							t.Errorf("bwrap must mask the file %s: %v", file, args)
@@ -109,7 +109,7 @@ func TestStateRootCredentialMaskLeavesManagedWorktreesUsable(t *testing.T) {
 		if !isUnderAnyRoot(file, rp.Spawned.WriteRoots) || rp.MasksWrite(file) {
 			t.Errorf("managed worktree must be writable by spawned processes: writeRoots=%v", rp.Spawned.WriteRoots)
 		}
-		args := buildBwrapArgv(rp, t.TempDir(), cwd)
+		args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
 		if !hasSeq(args, "--bind", root, root) {
 			t.Errorf("bwrap must bind the managed worktree writable: %v", args)
 		}

@@ -85,7 +85,10 @@ func TestBwrapOverlayProbeArgsUseTheEmittedOverlayFlags(t *testing.T) {
 		Mode: ModeWorkspaceWrite, Backend: BackendBwrap, CacheStrategy: CacheOverlay,
 		CacheRoots: []string{cache}, Spawned: AccessScope{Read: ReadAnywhere},
 		resolveHost: HostFacts{OS: "linux", Home: home},
-	}, "", "/work")
+	}, SessionDirs{},
+
+		"/work")
+
 	i := slices.Index(emitted, "--overlay-src")
 	if i < 0 || i+4 > len(emitted) {
 		t.Fatalf("buildBwrapArgv emitted no overlay for %q: %v", cache, emitted)

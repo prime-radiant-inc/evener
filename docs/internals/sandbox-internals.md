@@ -38,7 +38,7 @@ scope contains no workspace-mutation tool (`write_file`, `edit_file`,
 `apply_patch`, or `manage_worktree`) receives a private `read-only` sandbox even
 when its parent session is off. This covers roles such as exploration and review
 whose shell is intended for inspection; the kernel wrapper confines that shell
-and every descendant, while the delegate's own session scratch remains writable.
+and every descendant, while the delegate's own scratch and temp directories remain writable.
 A parent already running `restricted` keeps that narrower read scope and applies
 the same write block without widening reads. A role with an explicit mutation
 tool follows the normal delegate floor.
@@ -47,7 +47,7 @@ On a host where no backend can enforce that box (an ordinary unprivileged Linux
 container without usable bubblewrap), the derived scope **degrades rather than
 refusing the spawn**. The delegate runs with no kernel wrapper; its file tools
 keep the identical write boundary (every `write_file`/`edit_file` outside its own
-scratch dir is denied) and mask the same credential denylist, and its shell is
+scratch and temp directories is denied) and mask the same credential denylist, and its shell is
 unconfined. That keeps the capability instead of deleting it: coupling the scope
 to an OS sandbox made every `explorer` delegate fail outright on such a host, and
 the model usually abandoned delegation rather than retrying.
@@ -89,6 +89,85 @@ correct (a carve-out that moved stops being granted; one restored is granted
 again), not to win a race against another local process. A finding that needs
 an outside process to rearrange those directories at the right moment is out
 of scope.
+
+The policy itself depends only on what the user chose:
+
+- Every root is recorded by its canonical path when the policy is built (a root
+  that does not exist yet by its longest existing prefix resolved), and
+  bubblewrap binds that recorded path. In `restricted`, an extra root configured
+  through a link gets the same link in the sandbox, so its masks and read-only
+  surfaces apply at both spellings. Before each command, Evener opens every
+  chosen writable root and the session's scratch and temp with no symlink
+  anywhere in the path, and refuses the command with a sandbox refusal if one is
+  now a link.
+- The **protected names** of a command are every path that must not change under
+  a writable root: each mask, each protected git surface, the per-user temp
+  directory `<base>/evener-<uid>` of every temp base inside a writable root,
+  and, in `restricted`, each read root reached through a link whose recorded
+  place lies inside a writable root. A read root inside a writable root by its
+  own path stays writable. Before each command Evener walks each protected name
+  down from its writable root without following links, and refuses the command
+  if a link sits anywhere on that walk. The worktree root's own `.git` may be a
+  link to a directory: see the next item.
+- When the worktree root's `.git` is a link to a directory, the policy records
+  the link's target as written and the canonical git dir. The config and hooks
+  in that git dir are protected by canonical path, as for a real `.git`, and so
+  are the directories above them. The file tools, and commands on macOS, cannot
+  change the link. On both systems, before each command, Evener checks that
+  `.git` is still a link with the recorded target and still leads to the
+  recorded git dir with no link on that canonical path. Otherwise the command is
+  refused, with the link and its recorded target in the refusal, and commands
+  run again once the identical link is back. No grant or mount goes through the
+  link. Any other protected name that is a link, such as `.git/hooks`, refuses
+  the command, and so does a config include spelled through the `.git` link.
+- On Linux, each directory strictly between the outermost writable root that
+  holds a protected name and that name is a mountpoint covered by that root's
+  own bind, and so is a writable root inside another. The read-only binds and
+  masks go on top. The kernel refuses to rename or remove a mountpoint
+  (`EBUSY`), so protected names keep their place, while files still move freely
+  across those directories.
+- On Linux, bubblewrap holds each command before it runs until Evener has
+  checked the finished sandbox through the sandbox's own root. Before the spawn,
+  Evener looks up the source of every bind and cache overlay without following
+  links: each writable root, read root and cache root at the path recorded when
+  the policy was built, where bubblewrap mounts it from. A source that is now a
+  link refuses the command. Each bind that no later one covers must then show
+  what Evener found (same device and inode), reached without following a link,
+  as the root of its own mount, and read-only where the bind is read-only. Cache
+  overlays are checked by that look. Every mask must be a mount at its path:
+  `/dev/null` for a file, a tmpfs for a directory. A sandbox that fails the
+  check is stopped, with bubblewrap's whole process group, before the command
+  runs, and the command is refused with a sandbox refusal; the next command gets
+  a new sandbox and a new check. A spawn whose context ends while its sandbox is
+  still being set up is stopped the same way, and a host that does not let
+  Evener inspect a sandbox's processes refuses sandboxed commands. Commands,
+  hooks and stdio MCP servers all start this way. Sandboxes running at the same
+  time together reach no more than the union of their grants.
+- The file tools record the canonical path of each root when the policy is
+  built, and open that recorded path with no symlink anywhere in it, so a root
+  later replaced by a link, or a missing root later created as one, is refused.
+  The plugin and skills carve-outs keep their follow-and-validate check.
+- Only the roots the user chose are bound writable. The worktree registry that
+  `manage_worktree` edits is writable under `ControlPolicy`, the policy Evener's
+  own worktree operations run with, and so is the directory of a worktree being
+  created outside the main checkout. On bubblewrap every other command sees the
+  registry read-only (see [Other worktrees' entries](#other-worktrees-entries)). Lane lock
+  claims, releases, restores and transfers open the lane's registry entry with no
+  symlink at the registry or the entry and edit the lock through that descriptor;
+  under a control policy the entry must belong to the policy's own common dir.
+- A git dir or common dir outside the worktree is granted only when it proves it
+  belongs to this worktree (see [Git config and hooks are
+  read-only](#git-config-and-hooks-are-read-only)). One that does not is never
+  bound writable, has no git surface created in it, and adds no registry to a
+  control policy.
+- A policy derived from an existing session (a worktree switch, a delegate's
+  lane or own box, a restore) stays in the root session's repository and
+  workspace (see [Subagents and worktrees](#subagents-and-worktrees)).
+- A writable root that contains the session's state dir, Evener's state root or
+  the hub state root refuses the session at start. Each is judged by where it
+  lands, existing yet or not, and by the place of every link on the way to it, so
+  Evener's own state stays out of every writable root. Choosing a narrower
+  workspace, or turning the sandbox off for that session, restores operation.
 
 ## Independently confined memory
 
@@ -135,8 +214,8 @@ sandbox: bwrap enforcing workspace-write (network on, secrets masked, cache shar
 This line is read from the *resolved* policy, so it never overstates. The `cache`
 field is plain words for how the language caches (Go, npm, cargo) are served:
 `shared-read/private-write` reads the real host caches but keeps writes in a
-private overlay; `private` redirects the caches into a fully private per-session
-directory (the fallback when the host's bubblewrap lacks overlay support); `none`
+private overlay; `private` redirects the caches into a private cache directory in
+the session's temp directory (the fallback when the host's bubblewrap lacks overlay support); `none`
 when the mode never writes caches (read-only). A degraded resolution (e.g. overlay
 unavailable → `private`) is reflected honestly in the line.
 
@@ -144,9 +223,8 @@ unavailable → `private`) is reflected honestly in the line.
 
 The model gets the same facts in its system prompt's `<workspace>` block: the
 sandbox mode and network decision, the writable roots, the masked-path count, the
-scratch directory behind `$EVENER_SCRATCH_DIR` (and `$TMPDIR`, except for an
-unsandboxed session whose file tools are unconfined, which gets a world-usable
-temp container as `$TMPDIR`), the cache strategy, the resolved `GOCACHE` and
+scratch directory behind `$EVENER_SCRATCH_DIR` and the fact that `$TMPDIR` is a
+separate writable directory, the cache strategy, the resolved `GOCACHE` and
 `GOMODCACHE`, the toolchain residuals on this page that apply to the mode, the
 exit status of `git config --list`, and which of `go`, `node` and `rg` are on
 PATH. An unsandboxed session gets the same block without the sandbox lines.
@@ -157,10 +235,25 @@ No environment variable values that could be credentials are included.
 
 ## Modes
 
-All sandboxed modes share a common floor: a per-session writable temp directory
-(exported as `TMPDIR`), the secrets + pseudo-filesystem denylist (masked in both
-layers), git config/hook protection, the environment floor, and no inherited
-Evener file descriptors or sockets beyond stdio.
+Every session, sandboxed, write-blocked or unsandboxed, gets the same two
+directories: a private scratch directory (`EVENER_SCRATCH_DIR`) and a temp
+directory (`TMPDIR`). [The environment reference](../developing-evener/environment.md)
+says where they are, when each is deleted, and who can read them.
+
+All sandboxed modes share a common floor: those two directories writable,
+the secrets + pseudo-filesystem denylist (masked in both layers), git
+config/hook protection, the environment floor, and no inherited Evener file
+descriptors or sockets beyond stdio.
+
+In a sandboxed session neither directory lies strictly inside a root the session
+can write, judged like Evener's state dirs: by where it lands and by the place
+of every link on the way. Allocation skips a temp base that would place a
+directory there and uses the next; if none serves, the session does not start.
+The kernel wrapper checks again whenever it is built, so moving a session to a
+workspace that contains its directories is refused and the session stays where
+it was. A workspace that is the session's own scratch, or lies inside any
+scratch, is allowed. Removal also refuses to follow a symlink on the way to
+either directory.
 
 Linux bubblewrap also creates a fresh PID namespace with its own `/proc` and a
 minimal `/dev`. macOS uses Seatbelt policies through `sandbox-exec`; it does not
@@ -171,14 +264,14 @@ the table below means anywhere except the rest of the host `/tmp`. The private
 `/tmp` exists because bubblewrap cannot stop a process connecting to a Unix socket
 it can see, and the host `/tmp` holds tmux and ssh-agent sockets that would let a
 sandboxed command act outside the box. Inside it the shell sees the cwd, its grants,
-its own scratch (writable), and, in the read-anywhere modes, the root session's
-whole scratch tree read-only. That tree holds the parent's and sibling delegates'
-scratch, which the file tools of those modes already read, so a delegate handed a
-file from its parent's scratch can open it from the shell too. The tree is also
-every sandboxed session's `TMPDIR`, so a socket a sibling's daemon puts there
-(an ssh-agent started with its default socket path, say) is connectable from the
-shell. That reaches only what that sibling's own sandbox already allows; an
-unsandboxed root's `TMPDIR` is not in the tree.
+its own scratch and temp directories (writable), and, in the read-anywhere modes,
+the root session's whole scratch tree read-only. That tree holds the parent's and
+sibling delegates' scratch, which the file tools of those modes already read, so a
+delegate handed a file from its parent's scratch can open it from the shell too. A
+socket a sibling's daemon puts in its scratch is therefore connectable from the
+shell. That reaches only what that sibling's own sandbox already allows. No other
+session's temp directory is bound in. Outside `/tmp`, the read-anywhere modes see
+the rest of the host read-only.
 
 Named scratch remains across session ends and resumes. The hub reconciles its
 root tree after archive or daemon exit and at startup, removing eligible released
@@ -190,14 +283,14 @@ An individual filesystem call already in progress may still block until it retur
 | Mode | File-tool reads | File-tool writes | Spawned-process reads | Spawned-process writes | Network (`net=on`, macOS) |
 |---|---|---|---|---|---|
 | `off` (default) | anywhere | anywhere | anywhere | anywhere | unrestricted |
-| `read-only` | anywhere minus the denylist | denied (temp only) | anywhere minus the denylist | temp only | all outbound (permissive) |
-| `workspace-write` | anywhere minus the denylist | worktree + temp + contained caches | anywhere minus the denylist | worktree + temp + caches + git metadata (not config/hooks) | all outbound (permissive) |
-| `restricted` | worktree + Evener content (read-only) | worktree + temp | worktree + system read roots + developer toolchain + global git config files + hook/MCP paths + Evener content + temp | worktree + temp + git metadata (not config/hooks) | TCP/UDP + mDNSResponder socket, AF_UNIX only under granted read roots |
+| `read-only` | anywhere minus the denylist | scratch + temp only | anywhere minus the denylist | scratch + temp only | all outbound (permissive) |
+| `workspace-write` | anywhere minus the denylist | worktree + scratch + temp + contained caches | anywhere minus the denylist | worktree + scratch + temp + caches + git metadata (not config/hooks) | all outbound (permissive) |
+| `restricted` | worktree + scratch + temp + Evener content (read-only) | worktree + scratch + temp | worktree + scratch + temp + system read roots + developer toolchain + global git config files + hook/MCP paths + Evener content | worktree + scratch + temp + git metadata (not config/hooks) | TCP/UDP + mDNSResponder socket, AF_UNIX only under granted read roots |
 
 - **`off`** applies no sandbox confinement.
-- **`read-only`** cannot commit or write project files; only the session temp is
-  writable, for scratch. Use it for review, exploration, and analysis.
-- **`workspace-write`** grants writes to the worktree, the session temp, and
+- **`read-only`** cannot commit or write project files; only scratch and temp are
+  writable. Use it for review, exploration, and analysis.
+- **`workspace-write`** grants writes to the worktree, scratch, temp, and
   contained caches. This is the natural mode for coding work that must not touch
   anything outside the project.
 - **`restricted`** is the tightest mode: the model's file tools can only browse and
@@ -516,22 +609,28 @@ and it carries no directive git reads, so granting it costs nothing that config
 and hook protection depends on. The packed-refs grant also covers the two fixed
 sibling names git rewrites it through (`packed-refs.lock` and `packed-refs.new`,
 renamed into place), so `git pack-refs` and the ref packing a commit triggers work
-too. The two backends reach that outcome differently: Seatbelt names the granted
-entries, while bubblewrap (which grants by mounting, and cannot express "may
-create exactly this filename in a read-only directory") binds a linked worktree's
-or submodule's shared common `.git` writable as a whole **directory** and re-binds
-the protected surfaces read-only on top of it. The two backends therefore reach
-the same *outcome* through different breadth: inside that shared common dir Linux
+too. The worktree's own git dir, when it lies outside the worktree (a linked
+worktree's, a submodule's, or the one a `.git` link leads to), is granted whole,
+because git writes `index.lock`, `HEAD.lock` and `COMMIT_EDITMSG` directly in it.
+The two backends reach a linked worktree's shared common dir differently: Seatbelt
+names the granted entries, while bubblewrap (which grants by mounting, and cannot
+express "may create exactly this filename in a read-only directory") binds that
+shared common `.git` writable as a whole **directory** and re-binds the protected
+surfaces read-only on top of it. Inside that shared common dir Linux therefore
 also leaves the metadata nobody named (`HEAD`, `ORIG_HEAD`, `info`) writable,
-where macOS denies them. Everything below stays denied on both.
+where macOS denies it. `git gc` locks `gc.pid` there, so on macOS it works in a
+linked worktree only when the main checkout is writable too. Everything below
+stays denied on both.
 
 But every git **config and hook** surface is read-only:
 
 - `.git/config`, per-worktree config (`config.worktree`), submodule configs
-  (`.git/modules/*/config`), and `.git/hooks`.
-- The two redirect files a git dir carries, `commondir` (which common dir git
-  reads config from) and `gitdir`, are write-denied for the same reason: a
-  repointed `commondir` makes git read an attacker-controlled `core.hooksPath`.
+  (`.git/modules/*/config`), any file one of them includes that a command could
+  write, and `.git/hooks`.
+- The redirect files are write-denied for the same reason: `commondir` in every
+  git dir (it names the common dir git reads config from, `core.hooksPath`
+  included), and `gitdir` in the session's own linked worktree entry, the only
+  kind of place git reads it.
 - In a linked worktree, git's own writes land under
   `<main>/.git/worktrees/<id>/`; the main repo's `.git/config` is read-granted
   (git must read common config even from a linked worktree) but never writable.
@@ -543,26 +642,54 @@ rename or remove them, nor their parent directories. When `.git` is a symlink,
 both backends hold the git directory it resolves to and Seatbelt also holds the
 link itself; bubblewrap cannot mount on one. What is inside stays writable as
 described above, and other project directories and nested repositories move and
-delete normally. So do other linked worktrees, except that under bubblewrap one
-that existed before the command started cannot be removed, because its read-only
-config files are mountpoints. Seatbelt denies the unlink on exactly those paths.
-`manage_worktree` removes such a worktree from outside the sandbox (see
-[Subagents and worktrees](#subagents-and-worktrees)), and bubblewrap mounts nothing
-for an entry that is gone when a command starts, so it stays gone.
-Bubblewrap makes each one a mountpoint covered by the writable
-root's own bind, and gives a writable path no mount of its own when another
-writable root covers it, so git can still rename files within `.git` and
-between `.git` and the worktree.
+delete normally. So do other linked worktrees on macOS; under bubblewrap git
+cannot move or remove them, and `manage_worktree` removes one from outside the
+sandbox (see [Subagents and worktrees](#subagents-and-worktrees)). Seatbelt denies
+the unlink on exactly those paths. Bubblewrap makes each one a mountpoint covered by
+the writable root's own bind, and gives writable git metadata inside a writable root
+no mount of its own, so git can still rename files within `.git` and between `.git`
+and the worktree. The one exception is a linked worktree's own entry (see
+[below](#other-worktrees-entries)).
 
 Denying a surface that does not exist yet is what stops it being *planted*, and on
-bubblewrap that denial is a mount, which materializes the name on the real
-filesystem and leaves it there after the session. So Evener pre-creates an absent
-`commondir` holding `.` before pinning it: an empty `commondir` is fatal to git
-forever after, and `.` is both the only content git accepts and exactly what a git
-dir without the file already means (it is its own common dir). No other protected
-surface is pre-created: none has content that could be more correct than the empty
-file or directory the mount leaves, and an empty `config`, `config.worktree`,
-`gitdir`, or `hooks` carries no directive.
+bubblewrap that denial is a mount, which needs the name to exist. So before each
+command Evener creates every absent protected surface under a writable root with
+inert content, beneath a descriptor opened with no symlink on the way, creating
+missing parents the same way. `hooks` is an empty directory; `config`,
+`config.worktree`, and include targets are empty files, which carry no
+directive. `commondir` holds `.` in a git dir that is its own common dir and
+`../..` in the session's own linked worktree entry (`<common>/worktrees/<id>`): an empty
+`commondir` is fatal to git, and those are exactly what a git dir without the
+file already means. A file surface is written under a temporary name and linked
+into place, so a concurrent creator never sees a partial file.
+
+Classification reads every `.git` pointer, config and include file through a
+capped reader that refuses a link at the leaf, a FIFO, a device and an oversized
+file, so startup reads only regular files of a bounded size.
+
+A git dir outside the worktree, whether a linked worktree's, a submodule's, or
+one that a `.git` link leads to, is granted only when it proves it belongs to this
+worktree:
+
+- the `.git` pointer, or the link's target, taken as written and joined to the
+  worktree root, reaches the git dir with no symlink on the way;
+- the common dir holds `HEAD`, `objects` and `refs`;
+- the git dir names this worktree: a linked worktree's `<gitdir>/gitdir` is this
+  worktree's `.git`, and the `core.worktree` (from `config.worktree`, else
+  `config`) of a submodule or of a linked `.git`'s git dir is this worktree.
+
+A git dir under both a `worktrees/` and a `.git/modules/` segment (a submodule
+at `worktrees/foo`) is tried as both shapes, the narrower submodule first. A git
+dir that fails every shape is not granted: the session still starts, nothing
+outside the worktree is read- or write-granted for it, and the enforcement line
+says so. For a moved linked worktree, `git worktree repair` restores the
+back-pointer and the grant with it. It leaves a `.git` pointer that goes through
+a link alone, since git can follow it; there the user writes `gitdir: <git dir>`
+with the path `git rev-parse --absolute-git-dir` prints. The startup line and
+the refusal to switch to such a worktree give that line. For a `.git` link, the
+user points it directly at the git dir and runs `git config core.worktree
+<worktree>` outside the sandbox. A git dir inside the worktree needs no proof,
+however `.git` reaches it.
 
 Protected Git configuration and default hook directories cannot be modified by
 the sandboxed session, so `git config --local ...` fails. This does not protect
@@ -570,13 +697,81 @@ every custom hook location: an existing `core.hooksPath` pointing into a writabl
 root, such as a repository's `.githooks`, remains writable. Changes there can run
 as hooks in a later unsandboxed Git invocation.
 
+### Other worktrees' entries
+
+Git keeps an entry for every linked worktree in the main repository's registry,
+`<common>/worktrees/<id>`: its `HEAD`, index, lock, and the files that say where
+its checkout and common dir are. In the writable modes on bubblewrap, a command
+sees the whole registry read-only through one mount, with the session's own entry,
+if it has one, bound writable on top, and that entry's config and pointer files
+read-only on top of that. A command therefore changes git state only for the checkout
+its session is in, and starting one costs the same however many worktrees the
+repository has.
+
+The file tools follow the same rule: `write_file`, `edit_file`, `apply_patch` and
+Code Mode's file functions refuse to write, create, move or delete anything in a
+registry that commands see read-only, except inside the session's own entry. The
+refusal is the one for git config, so it raises no approval card.
+
+In the session's own checkout, commits, rebases, branches, `git worktree list` and
+`git gc` work. In another worktree, `git status`, `git log` and, where the folder
+is writable, file edits work. These fail:
+
+- Staging or committing in another worktree, and locking or unlocking it.
+- `git worktree add`. It leaves no checkout and no entry, but the branch it created
+  first stays.
+- `git worktree remove`. Git deletes a writable checkout first, so the entry stays,
+  marked prunable. `manage_worktree prune`, or `git worktree prune` outside the sandbox,
+  clears it.
+- `git worktree move`. Git moves a writable folder first, so the entry still names the
+  old place. `git worktree repair <new path>` outside the sandbox corrects it.
+- `git branch -m` on a branch that another worktree has checked out. Git renames the
+  branch first, so that worktree's `HEAD` still names the old one and `git status`
+  there says there are no commits yet. The commits are safe under the new name.
+  Outside the sandbox, `git branch -m <new> <old>` undoes the rename, or
+  `git symbolic-ref HEAD refs/heads/<new>` in that worktree keeps it.
+- `git reflog expire --all`. It expires every reflog but the `HEAD` ones of other
+  worktrees, which stay as they were.
+- `git submodule absorbgitdirs` in a linked worktree. The session's own entry is a
+  separate mount, and git moves the submodule's git dir by a rename, which cannot
+  cross mounts. The submodule keeps its git dir where it was and keeps working.
+
+Evener's own worktree operations (`manage_worktree`, delegate worktrees, and the
+locks a session takes and releases as it starts, resumes and closes) run their git
+under `ControlPolicy`, where the registry is writable and the config files of each
+entry that exists when a command starts are read-only. Bubblewrap mounts nothing for
+an entry that is gone by then, so a removed worktree stays removed. A command in a
+delegate's worktree commits there, because that entry is its session's own, and the
+parent can merge the branch.
+
+`git gc`, and the cleanup a commit starts by itself, first expires the reflogs of
+every worktree, which needs a lock in every entry, and later prunes the entries of
+worktrees gone for three months. Commands that see the registry read-only run with
+both off (`gc.reflogExpire`, `gc.reflogExpireUnreachable` and
+`gc.worktreePruneExpire` set to `never` through `GIT_CONFIG_COUNT`, after any
+settings already there), so the rest of the cleanup works. Old reflog entries and
+those worktree entries stay until the next `git gc` outside the sandbox.
+
+A submodule costs a command a fixed number of mounts on Linux, one for each of its
+git dir's place, `config`, `config.worktree`, `hooks` and `commondir`, and twice as
+many profile parameters on macOS. Before the command, Evener opens the git dir once
+to check those names and, on Linux, once more to record what the mounts must show.
+
+Evener creates a missing registry, empty, before each command, since git removes
+the directory with the last worktree. The registry is writable when the user names
+it as a writable root, and so is an entry the user names. Each submodule's own
+registry (`.git/modules/<name>/worktrees`) keeps per-entry protection when the
+session is in the superproject: its entries' config files are read-only and the
+rest is writable. On macOS the main registry works that way too.
+
 ## Cache isolation and writable-root exceptions
 
 Evener isolates caches with overlays or session-private redirects, subject to
 writable-root exceptions. Under the overlay strategy, npm and Cargo caches
 already covered by a persistent write grant remain writable. Their changes can
 affect later builds. Go caches receive stricter handling: locations that share
-persistent write roots are redirected into session scratch, as detailed below.
+persistent write roots are redirected into the session cache,
+`$TMPDIR/.evener-cache/`, as detailed below.
 
 - `workspace-write` serves the language cache roots (`~/.cache` alongside a set
   `$XDG_CACHE_HOME`, `~/.npm` and `~/.cargo` alongside a set `$npm_config_cache`,
@@ -595,8 +790,8 @@ persistent write roots are redirected into session scratch, as detailed below.
   your home directory or a temp root, or one that is not a directory, is never
   overlaid, since the discarded upper layer would swallow writes there. Such a
   cache is left as it is: the granted root is writable, and other writes into
-  it fail rather than vanish. The same holds for a cache holding the session
-  scratch. A root that does not exist yet is created empty at session start
+  it fail rather than vanish. The same holds for a cache holding the session's
+  scratch or temp directory. A root that does not exist yet is created empty at session start
   (as the go command itself would) so it can be overlaid. Each spawn judges
   the roots again: one removed since is recreated, one that is not a directory
   (a file, a link to an unmounted drive) is overlaid only once it is, one
@@ -607,9 +802,9 @@ persistent write roots are redirected into session scratch, as detailed below.
   unprivileged overlay lower (one on an overlayfs root, or a network mount; the
   kernel returns EINVAL) is probed once per root and left out of the overlay
   rather than aborting every spawn, and the cache variables naming it
-  (including npm's and cargo's own defaults under it) go to the session scratch.
+  (including npm's and cargo's own defaults under it) go to the session cache.
   More generally, an npm or cargo cache the overlay does not serve and that no
-  persistent write root covers is redirected into the session scratch, so a
+  persistent write root covers is redirected into the session cache, so a
   child that resolves its own default (a clean environment with no `HOME`) is
   covered too.
   A Go cache the overlay does not
@@ -618,22 +813,22 @@ persistent write roots are redirected into session scratch, as detailed below.
   `HOME`), one at, inside or holding a persistent write root, one whose root
   no longer resolves outside the persistent roots, one that cannot be a
   directory, or one whose root has since been removed, is redirected into the
-  session scratch instead. So are all three Go settings when the spawn's go
+  session cache instead. So are all three Go settings when the spawn's go
   env file can't be judged: named by a relative path, or not the file read at
   session start, or hidden from the spawn (under a mask, or behind a link in
   bwrap's private /tmp or /dev, at any step of its link chain; the file is
   judged on the descriptor actually opened). A relative one is still left to
   the spawn, so its other settings (`GOPROXY`, `GOPRIVATE`) keep applying.
   When the spawn's go env file exists but cannot be read at that spawn (a
-  FIFO, a device, an oversized file), the Go settings go to the scratch and
+  FIFO, a device, an oversized file), the Go settings go to the session cache and
   that spawn gets `GOENV=off`, since reading it would block it too; once the
   file is readable again, spawns read it as usual.
 - Where overlay is unavailable (macOS/Seatbelt, or a bubblewrap without overlay
   support, including bubblewrap 0.9.0), the cache **degrades to a session-private
   redirect**: `GOCACHE`, `npm_config_cache`, and `CARGO_HOME` point into the session
-  temp (a cold cache), never to a persistent-writable location. GOMODCACHE is
+  cache (a cold cache), never to a persistent-writable location. GOMODCACHE is
   redirected alongside GOCACHE, because an ambient value can name any directory.
-  `GOPATH` gets the session scratch as its first entry too: Go records the checksum
+  `GOPATH` gets a session cache directory as its first entry too: Go records the checksum
   database's tree heads under the first entry's `pkg/sumdb` whatever `GOMODCACHE`
   says, so a cold module or toolchain download needs it writable. In
   `workspace-write` the ambient GOPATH stays after it, so GOPATH-mode builds still
@@ -644,7 +839,7 @@ persistent write roots are redirected into session scratch, as detailed below.
   rather than running `go env`, which would run whichever go is first on PATH, and
   any toolchain it downloads, before the sandbox exists. A spawn whose environment
   gives go no way to find those settings (no `HOME`, `XDG_CONFIG_HOME` or `GOENV`)
-  gets the scratch alone, as does `restricted`, which cannot read it.
+  gets the session cache directory alone, as does `restricted`, which cannot read it.
 - `restricted` always uses the session-private redirect.
 
 Overlays preserve warm cache reads; session-private redirects start cold. The
@@ -667,10 +862,14 @@ process:
   `GCLOUD_*`, and `VAULT_*`.
 - Drops a `KUBECONFIG` that points outside every granted root (an external cluster
   config the session should not reach).
-- Points `TMPDIR` at the per-session temp and redirects the language cache
+- Points `EVENER_SCRATCH_DIR` at the session's scratch directory and `TMPDIR` at its
+  temp directory, and redirects the language cache
   variables (`GOCACHE`/`GOMODCACHE`/`GOPATH`/`npm_config_cache`/`CARGO_HOME`)
-  there: all of them under the session-private cache strategy, and under the
+  into `$TMPDIR/.evener-cache/`: all of them under the session-private cache strategy, and under the
   overlay the Go ones whose directory it does not serve.
+- Turns off the parts of `git gc` that edit the worktree registry, by adding to
+  `GIT_CONFIG_COUNT`, for a command that sees the registry read-only (see
+  [Other worktrees' entries](#other-worktrees-entries)).
 
 The floored environment belongs to the confined process alone. The sandbox
 launcher (bwrap, or sandbox-exec and its child-env reader) runs with a fixed
@@ -771,7 +970,8 @@ denial in every case, so the denial never tells it what lies outside the roots.
 `manage_worktree` runs its git commands under a control policy anchored at the
 main checkout, with the worktree registry writable. Creating a worktree outside
 the checkout also grants the new worktree's own directory, made empty
-beforehand and refused if it is reached through a symlink or already holds files.
+beforehand and refused if it is reached through a symlink, already holds files or
+would contain Evener's own state.
 Git runs no hooks here, but the repository's checkout filters do run. When the
 create fails or is cancelled, Evener asks git whether it registered the worktree, and
 its own process removes it again with write access to its parent directory. No
@@ -784,9 +984,10 @@ the main repository's `.git/worktrees/` by the `gitdir` that names the worktree,
 runs `git status` and the like with that entry as the git directory. The worktree's
 own `.git` file is workspace content and does not choose it.
 
-`git worktree remove` cannot finish inside the sandbox: it deletes the worktree and
-most of its registry entry, then stops at the entry's read-only config files. So
-Evener's own process removes a sandboxed session's worktrees:
+`git worktree remove` cannot finish inside the sandbox, not even under the control
+policy: there it deletes the worktree and most of its registry entry, then stops at
+the entry's read-only config files. So Evener's own process removes a sandboxed
+session's worktrees:
 
 - It runs only for a worktree a record names, after every check an unsandboxed
   removal makes, and only when the policy lets the session write both the worktree
@@ -814,8 +1015,35 @@ system files, git metadata, and configured infrastructure. See [Modes](#modes)
 for those grants and the separate file-tool and process boundaries.
 
 Delegates cannot relax their parent's policy floor. Resumed delegates re-resolve
-their persisted policy against the current host. See
-[docs/developing-evener/worktrees.md](../developing-evener/worktrees.md) for the worktree model itself.
+their persisted policy against the current host.
+
+A policy derived from an existing session tree (a worktree switch, the control
+policy `manage_worktree` uses, a delegate's lane or own box, a delegate restore)
+is accepted only when, on canonical paths:
+
+- its common dir is the **root session's** common dir, and that git dir was
+  accepted as belonging to its worktree; or
+- its worktree root is at or inside the current environment's worktree root, and
+  its common dir is inside that root too or it grants nothing outside its own
+  worktree root (a repository made during the session, a submodule, a
+  subdirectory).
+
+A derived policy also reuses where its parent recorded each read root and
+extra root: one that now resolves elsewhere refuses the derived policy. At its
+parent's own worktree root, `.git` must be the link its parent recorded, or no link
+when it recorded none. A policy accepted by the second rule alone also keeps its
+parent's protected git surfaces, so work in a directory inside the workspace never
+makes the workspace's git config or hooks writable. A new session and a resumed
+root session record the `.git` they find at start.
+
+Anything else is a sandbox refusal. Comparing against the root session rather
+than the immediate parent keeps every step in the root session's repository and
+workspace. An environment whose re-root was refused keeps that refusal: it runs
+no command, hook, MCP server or code worker, its file tools refuse every path
+with that refusal, and enabling a sandbox on it later does not clear the
+refusal. See
+[docs/developing-evener/worktrees.md](../developing-evener/worktrees.md) for the
+worktree model itself.
 
 ## Hooks and MCP under a sandbox
 
@@ -929,13 +1157,12 @@ Three boundary edges are deliberately documented as open rather than claimed clo
   the file tools write atomically via temp-plus-rename, which replaces the name with
   a fresh inode. This read residual is out of the [threat model](#threat-model).
 - **On Linux, a protected surface pinned into existence stays on disk.** bubblewrap
-  denies a not-yet-created config/hook surface by mounting over it, and the
-  mountpoint is real, so an absent `config.worktree` or `gitdir` under a write root
-  comes back as an empty file and an absent `hooks` as an empty directory, both
-  surviving the session. Every one of those residues is inert to git, and the one
-  that would not be, `commondir`, is pre-created holding `.` instead. The tidy
-  alternative, leaving the surface unpinned, is exactly what the write denial
-  exists to prevent, so the litter is accepted rather than removed.
+  denies a not-yet-created config/hook surface by mounting over it, so Evener
+  creates it first with inert content (an empty file, an empty `hooks`
+  directory, a `commondir` naming the git dir's real common dir), and it survives
+  the session. The tidy alternative, leaving the surface unpinned, is exactly
+  what the write denial exists to prevent, so the litter is accepted rather than
+  removed.
 - **Daemon-socket masking is a targeted list** (docker, podman, containerd, dbus).
   An exotic or custom daemon socket under `/run` that is not on the list could still
   be reached; a broader `/run` mask is deferred because it would also hide
@@ -974,8 +1201,16 @@ is verified against the real kernel. Per-worktree Git config denies
 (`<common-git-dir>/worktrees/<id>/config` and `config.worktree`) use O(1)
 root-scoped Seatbelt rules seeded from the common Git directory's `worktrees/`
 root rather than enumerating every worktree individually; this protects
-worktrees created mid-session from session start, while any symlink-escaped
-config path keeps its own per-path deny.
+worktrees created mid-session from session start. An entry or config file that
+is a symlink gets its own deny on the file it leads to. Each command looks for
+those again, one lookup per config name.
+
+Because those denies match canonical paths, the profile also denies unlinking or
+renaming (`file-write-unlink`) each chosen writable root, the session's scratch
+and temp, every directory between the outermost writable root holding a
+protected name and that name, up to the `worktrees/` root for per-worktree
+config, and the workspace's `.git` with the directories that hold it, so
+protected names keep their place.
 
 ## Related
 

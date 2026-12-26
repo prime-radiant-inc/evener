@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -884,11 +883,11 @@ func TestChildTeardownSettlesAbandonedEnvironmentScratch(t *testing.T) {
 }
 
 // assertScratchSettledAtEnd checks what a session end does to one scratch: a
-// named one (in a root's evener-scratch- tree) is kept for the root's archive
+// named one (in a root's scratch tree) is kept for the root's archive
 // with its lease released, and a disposable one is removed.
 func assertScratchSettledAtEnd(t *testing.T, name, dir string) {
 	t.Helper()
-	if strings.HasPrefix(filepath.Base(filepath.Dir(dir)), "evener-scratch-") {
+	if filepath.Base(filepath.Dir(filepath.Dir(dir))) == "scratch" {
 		if _, err := os.Stat(dir); err != nil {
 			t.Errorf("the end removed the %s named scratch %s, which is kept until its root is archived: %v", name, dir, err)
 		} else if scratchLeaseHeld(t, dir) {

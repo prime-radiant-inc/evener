@@ -159,7 +159,7 @@ func mainWithDeps(deps mainDeps) {
 		return
 	}
 
-	// An inherited TMPDIR can name a session temp container that has already
+	// An inherited TMPDIR can name a session temp directory that has already
 	// been deleted. Nothing below may inherit it. Placed after the version
 	// query, which needs no temp dir.
 	tmpdir := envvars.TmpDir.Getenv()
@@ -168,7 +168,7 @@ func mainWithDeps(deps mainDeps) {
 	}
 
 	// A hub or serve daemon outlives the session that launched it. Its TMPDIR
-	// can name a live session temp container or scratch tree that the
+	// can name a live session temp directory or scratch tree that the
 	// session's teardown reclaims, so the daemon must not keep one even
 	// though it exists right now.
 	if len(deps.args) > 0 && (deps.args[0] == "hub" || deps.args[0] == "serve") &&
