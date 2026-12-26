@@ -14,12 +14,16 @@ frontend Biome scopes are the one static check that lives in the test gate
 instead: `make test-web` runs them through the frontend's own `lint` script, so
 they run once per gate rather than twice.
 
-Before pushing, run `make lint-changed` and leave the full set to CI. It lints
-only the Go packages that differ from the merge base with `origin/main`, runs
-goimports on only the changed files, and adds the quick whole-tree checks. It
-also scans for secrets in everything new since the merge base, each unpushed commit included: this repository is public,
-so CI's scan can only find a secret after it is published. A change can also break a package that
-depends on the changed one; only CI's full sweep sees that.
+For untagged local package edits, `make lint-changed` is a fast mid-branch check:
+it lints only the Go packages that differ from the merge base with `origin/main`
+for the host OS, runs goimports on only the changed files, adds the quick
+whole-tree checks, and scans for secrets in everything new since the merge base
+(each unpushed commit included, since this repository is public). It skips
+`-tags=evenerfuzz`, `-tags=eval`, cross-OS vet/lint, unchanged reverse
+dependencies, `lint-prompt-eval`, `lint-fuzz-registry`,
+`lint-go-module-consumer`, and `lint-generated` — so changes touching shared
+signatures, build tags, prompts, or generated artifacts should run the
+corresponding `make lint` or tagged targets before pushing.
 
 `lint-prompt-eval` is the one lint target that runs a test suite rather than a
 static check. The prompt-eval harness is Python whose tests no Go or npm gate
