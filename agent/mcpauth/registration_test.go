@@ -707,464 +707,507 @@ func TestCIMDDocumentValidation(t *testing.T) {
 func TestResolveClientPriorityAndCache(t *testing.T) {
 	t.Parallel()
 
-	t.Run("config pre-registered client wins over manual cache and is not stored", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handleJSON("/client.json", registrationTestCIMDDoc("/client.json", DefaultRedirectURI)).
-			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
-		meta := registrationTestMeta(server)
-		store := newTestStore(t)
-		manual := registrationTestClientRecord(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
-		manual.ClientSecret = "manual-secret"
-		if err := store.SaveClient(manual); err != nil {
-			t.Fatalf("SaveClient: %v", err)
-		}
-		cfg := Config{ClientID: "config-client", ClientSecret: "config-secret"}
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
-		if err != nil {
-			t.Fatalf("ResolveClient: %v", err)
-		}
-		if got.Source != ClientSourceConfig || got.ClientID != "config-client" ||
-			got.ClientSecret != "config-secret" || got.RedirectURI != DefaultRedirectURI {
-			t.Fatalf("client record = %+v", got)
-		}
-		if paths := server.RequestPaths(); len(paths) != 0 {
-			t.Fatalf("request paths = %v, want none", paths)
-		}
-		if stored, found, err := store.LoadManualClient(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI); err != nil || !found || !reflect.DeepEqual(stored, manual) {
-			t.Fatalf("stored client = (%+v, found=%v, err=%v), want only manual record %+v", stored, found, err, manual)
-		}
-	})
+	const derivedRedirect = "<derived>"
+	const cimdClientID = "<cimd>"
+	cases := []struct {
+		name                  string
+		cfg                   func(*oauthTestServer, string) Config
+		meta                  func(*oauthTestServer) AuthServerMeta
+		unreachableCIMD       bool
+		scriptCIMD            bool
+		scriptBadCIMDPath     string
+		scriptRegister        bool
+		scriptFreshDCR        bool
+		scriptDerivedRedirect bool
+		seedManual            bool
+		manualSecret          string
+		manualExpired         bool
+		cachedDCR             string
+		cachedDCRFull         bool
+		cachedDCRFuture       bool
+		cachedDCRExpired      bool
+		wantKind              string
+		wantClientID          string
+		wantSecret            string
+		wantRedirect          string
+		wantRequests          []string
+		checkManualStored     bool
+		checkNoStoredClient   bool
+		checkCachedDCRStored  bool
+		checkExpiredGone      bool
+		checkDCRStoredNew     bool
+		checkDCRRedirect      bool
+		secondResolve         bool
+	}{
+		{
+			name: "config pre-registered client wins over manual cache and is not stored",
+			cfg: func(*oauthTestServer, string) Config {
+				return Config{ClientID: "config-client", ClientSecret: "config-secret"}
+			},
+			scriptCIMD:        true,
+			scriptRegister:    true,
+			seedManual:        true,
+			manualSecret:      "manual-secret",
+			wantKind:          "config",
+			wantClientID:      "config-client",
+			wantSecret:        "config-secret",
+			wantRedirect:      DefaultRedirectURI,
+			checkManualStored: true,
+		},
+		{
+			name:                "config public client has no stored record",
+			cfg:                 func(*oauthTestServer, string) Config { return Config{ClientID: "public-config-client"} },
+			wantKind:            "config",
+			wantClientID:        "public-config-client",
+			wantSecret:          "",
+			wantRedirect:        DefaultRedirectURI,
+			checkNoStoredClient: true,
+		},
+		{
+			name: "cached manual registration wins over configured client metadata document",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptCIMD:     true,
+			scriptRegister: true,
+			seedManual:     true,
+			manualSecret:   "manual-secret",
+			wantKind:       "manual",
+		},
+		{
+			name: "cached manual registration wins when configured CIMD is invalid",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptBadCIMDPath: "/wrong.json",
+			scriptRegister:    true,
+			seedManual:        true,
+			manualSecret:      "manual-secret",
+			wantKind:          "manual",
+			checkManualStored: true,
+		},
+		{
+			name: "cached manual registration wins when configured CIMD is unreachable",
+			cfg:  func(_ *oauthTestServer, cimdURL string) Config { return Config{ClientMetadataURL: cimdURL} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			unreachableCIMD:   true,
+			scriptBadCIMDPath: "/wrong.json",
+			scriptRegister:    true,
+			seedManual:        true,
+			manualSecret:      "manual-secret",
+			wantKind:          "manual",
+			checkManualStored: true,
+		},
+		{
+			name: "cached manual registration wins when configured CIMD is unsupported",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			scriptBadCIMDPath: "/wrong.json",
+			scriptRegister:    true,
+			seedManual:        true,
+			manualSecret:      "manual-secret",
+			wantKind:          "manual",
+			checkManualStored: true,
+		},
+		{
+			name: "cached manual registration requires issuer identification when CIMD is configured",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.ClientIDMetadataDocumentSupported = true
+				meta.AuthorizationResponseISSParameterSupported = false
+				return meta
+			},
+			scriptCIMD: true,
+			seedManual: true,
+			wantKind:   "errConfiguration",
+		},
+		{
+			name: "client metadata document wins over cached DCR",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptCIMD:           true,
+			scriptRegister:       true,
+			cachedDCR:            "cached-dcr-client",
+			cachedDCRFuture:      true,
+			wantKind:             "config",
+			wantClientID:         cimdClientID,
+			wantRedirect:         DefaultRedirectURI,
+			wantRequests:         []string{"/client.json"},
+			checkCachedDCRStored: true,
+		},
+		{
+			name: "configured CIMD without server advertising fails without DCR fallback",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			scriptCIMD:     true,
+			scriptRegister: true,
+			wantKind:       "errConfiguration",
+		},
+		{
+			name: "rejected CIMD document fails without DCR fallback",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptBadCIMDPath: "/other.json",
+			scriptRegister:    true,
+			wantKind:          "errConfiguration",
+			wantRequests:      []string{"/client.json"},
+		},
+		{
+			name:           "cached DCR registration is reused",
+			cfg:            func(*oauthTestServer, string) Config { return Config{} },
+			scriptRegister: true,
+			cachedDCR:      "cached-dcr-client",
+			cachedDCRFull:  true,
+			wantKind:       "cachedDCR",
+		},
+		{
+			name:              "expired cached DCR secret is evicted and re-registered",
+			cfg:               func(*oauthTestServer, string) Config { return Config{} },
+			scriptFreshDCR:    true,
+			cachedDCR:         "old-client",
+			cachedDCRExpired:  true,
+			wantKind:          "dcr",
+			wantClientID:      "new-client",
+			wantRedirect:      DefaultRedirectURI,
+			wantRequests:      []string{"/register"},
+			checkDCRStoredNew: true,
+		},
+		{
+			name: "expired cached DCR without registration endpoint requires a client",
+			cfg:  func(*oauthTestServer, string) Config { return Config{} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.RegistrationEndpoint = ""
+				return meta
+			},
+			cachedDCR:        "old-client",
+			cachedDCRExpired: true,
+			wantKind:         "errClientRequired",
+			checkExpiredGone: true,
+		},
+		{
+			name:           "cached manual record is not treated as expiring DCR",
+			cfg:            func(*oauthTestServer, string) Config { return Config{} },
+			scriptRegister: true,
+			seedManual:     true,
+			manualSecret:   "manual-secret",
+			manualExpired:  true,
+			wantKind:       "manual",
+		},
+		{
+			name: "DCR derives issuer-specific redirect and caches by it",
+			cfg:  func(*oauthTestServer, string) Config { return Config{} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.AuthorizationResponseISSParameterSupported = false
+				return meta
+			},
+			scriptDerivedRedirect: true,
+			wantKind:              "dcr",
+			wantClientID:          "dcr-derived-client",
+			wantRedirect:          derivedRedirect,
+			wantRequests:          []string{"/register"},
+			checkDCRRedirect:      true,
+			secondResolve:         true,
+		},
+		{
+			name: "no usable registration path returns client required",
+			cfg:  func(*oauthTestServer, string) Config { return Config{} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.RegistrationEndpoint = ""
+				return meta
+			},
+			wantKind: "errClientRequired",
+		},
+		{
+			name: "empty registration endpoint without issuer identification requires a configured client",
+			cfg:  func(*oauthTestServer, string) Config { return Config{} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.RegistrationEndpoint = ""
+				meta.AuthorizationResponseISSParameterSupported = false
+				return meta
+			},
+			wantKind: "errConfiguration",
+		},
+		{
+			name: "issuer identification unavailable refuses config client",
+			cfg:  func(*oauthTestServer, string) Config { return Config{ClientID: "config-client"} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.AuthorizationResponseISSParameterSupported = false
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptCIMD:     true,
+			scriptRegister: true,
+			wantKind:       "errConfiguration",
+		},
+		{
+			name: "issuer identification unavailable refuses manual cached client",
+			cfg:  func(*oauthTestServer, string) Config { return Config{} },
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.AuthorizationResponseISSParameterSupported = false
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptCIMD:     true,
+			scriptRegister: true,
+			seedManual:     true,
+			wantKind:       "errConfiguration",
+		},
+		{
+			name: "issuer identification unavailable refuses client metadata document",
+			cfg: func(server *oauthTestServer, _ string) Config {
+				return Config{ClientMetadataURL: server.URL + "/client.json"}
+			},
+			meta: func(server *oauthTestServer) AuthServerMeta {
+				meta := registrationTestMeta(server)
+				meta.AuthorizationResponseISSParameterSupported = false
+				meta.ClientIDMetadataDocumentSupported = true
+				return meta
+			},
+			scriptCIMD:     true,
+			scriptRegister: true,
+			wantKind:       "errConfiguration",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			script := newOAuthScript()
+			if tc.scriptCIMD {
+				script.handleJSON("/client.json", registrationTestCIMDDoc("/client.json", DefaultRedirectURI))
+			}
+			if tc.scriptBadCIMDPath != "" {
+				script.handleJSON("/client.json", map[string]any{
+					"client_id":     "{{base}}" + tc.scriptBadCIMDPath,
+					"client_name":   "Evener",
+					"redirect_uris": []string{DefaultRedirectURI},
+				})
+			}
+			if tc.scriptRegister {
+				script.handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client"))
+			}
+			if tc.scriptFreshDCR {
+				fresh := registrationTestDCRResponse(DefaultRedirectURI, "new-client")
+				fresh["client_secret_expires_at"] = int64(4102444800)
+				script.handleJSON("/register", fresh)
+			}
+			var derivedURI string
+			server := startTLSOAuthTestServer(t, script)
+			meta := registrationTestMeta(server)
+			if tc.meta != nil {
+				meta = tc.meta(server)
+			}
+			if tc.scriptDerivedRedirect {
+				var err error
+				derivedURI, err = DeriveIssuerRedirectURI(DefaultRedirectURI, meta.Issuer)
+				if err != nil {
+					t.Fatalf("DeriveIssuerRedirectURI: %v", err)
+				}
+				script.handleJSON("/register", registrationTestDCRResponse(derivedURI, "dcr-derived-client"))
+			}
+			unreachableCIMD := ""
+			if tc.unreachableCIMD {
+				closed := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+				unreachableCIMD = closed.URL + "/client.json"
+				closed.Close()
+			}
+			cimdURL := server.URL + "/client.json"
+			if tc.unreachableCIMD {
+				cimdURL = unreachableCIMD
+			}
+			cfg := Config{}
+			if tc.cfg != nil {
+				cfg = tc.cfg(server, cimdURL)
+			}
+			store := newTestStore(t)
+			manual := registrationTestClientRecord(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
+			if tc.manualSecret != "" {
+				manual.ClientSecret = tc.manualSecret
+			}
+			if tc.manualExpired {
+				past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+				manual.ClientSecretExpiresAt = &past
+			}
+			if tc.seedManual {
+				if err := store.SaveClient(manual); err != nil {
+					t.Fatalf("SaveClient(manual): %v", err)
+				}
+			}
+			cached := registrationTestClientRecord(meta.Issuer, "", DefaultRedirectURI, ClientSourceDCR, tc.cachedDCR)
+			if tc.cachedDCRFull {
+				cached.ClientSecret = "cached-secret"
+				cached.RegistrationAccessToken = "cached-registration-token"
+				cached.RegistrationClientURI = meta.Issuer + "/register/cached-dcr-client"
+				expiry := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+				cached.ClientSecretExpiresAt = &expiry
+			}
+			if tc.cachedDCRFuture {
+				expiry := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+				cached.ClientSecretExpiresAt = &expiry
+			}
+			if tc.cachedDCRExpired {
+				past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+				cached.ClientSecretExpiresAt = &past
+			}
+			if tc.cachedDCR != "" {
+				if err := store.SaveClient(cached); err != nil {
+					t.Fatalf("SaveClient(cached): %v", err)
+				}
+			}
 
-	t.Run("config public client has no stored record", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript())
-		meta := registrationTestMeta(server)
-		store := newTestStore(t)
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{ClientID: "public-config-client"}, DefaultRedirectURI)
-		if err != nil {
-			t.Fatalf("ResolveClient: %v", err)
-		}
-		if got.Source != ClientSourceConfig || got.ClientID != "public-config-client" || got.ClientSecret != "" {
-			t.Fatalf("client record = %+v", got)
-		}
-		if stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI); err != nil || found {
-			t.Fatalf("stored client = (%+v, found=%v, err=%v), want none", stored, found, err)
-		}
-	})
-
-	t.Run("cached manual registration wins over configured client metadata document", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handleJSON("/client.json", registrationTestCIMDDoc("/client.json", DefaultRedirectURI)).
-			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "dcr-client")))
-		meta := registrationTestMeta(server)
-		meta.ClientIDMetadataDocumentSupported = true
-		store := newTestStore(t)
-		manual := registrationTestClientRecord(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
-		manual.ClientSecret = "manual-secret"
-		if err := store.SaveClient(manual); err != nil {
-			t.Fatalf("SaveClient: %v", err)
-		}
-		cfg := Config{ClientMetadataURL: server.URL + "/client.json"}
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
-		if err != nil {
-			t.Fatalf("ResolveClient: %v", err)
-		}
-		if !reflect.DeepEqual(got, manual) {
-			t.Fatalf("client record = %+v, want cached manual client %+v", got, manual)
-		}
-		if paths := server.RequestPaths(); len(paths) != 0 {
-			t.Fatalf("request paths = %v, want none when cached manual registration wins", paths)
-		}
-	})
-
-	t.Run("cached manual registration wins when configured CIMD is invalid, unreachable, or unsupported", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handleJSON("/client.json", map[string]any{
-				"client_id":     "{{base}}/wrong.json",
-				"client_name":   "Evener",
-				"redirect_uris": []string{DefaultRedirectURI},
-			}).
-			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "dcr-client")))
-		meta := registrationTestMeta(server)
-		meta.ClientIDMetadataDocumentSupported = true
-		store := newTestStore(t)
-		manual := registrationTestClientRecord(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
-		manual.ClientSecret = "manual-secret"
-		if err := store.SaveClient(manual); err != nil {
-			t.Fatalf("SaveClient: %v", err)
-		}
-
-		closed := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-		unreachableCIMD := closed.URL + "/client.json"
-		closed.Close()
-
-		cases := []struct {
-			name      string
-			supported bool
-			cimdURL   string
-		}{
-			{name: "invalid CIMD document", supported: true, cimdURL: server.URL + "/client.json"},
-			{name: "unreachable CIMD URL", supported: true, cimdURL: unreachableCIMD},
-			{name: "CIMD unsupported by server", supported: false, cimdURL: server.URL + "/client.json"},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				caseMeta := meta
-				caseMeta.ClientIDMetadataDocumentSupported = tc.supported
-				server.ResetRequests()
-				got, err := ResolveClient(context.Background(), server.Client, store, caseMeta, caseMeta.Issuer+"/mcp", Config{ClientMetadataURL: tc.cimdURL}, DefaultRedirectURI)
+			got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
+			switch tc.wantKind {
+			case "config":
+				if err != nil {
+					t.Fatalf("ResolveClient: %v", err)
+				}
+				wantClientID := tc.wantClientID
+				if wantClientID == cimdClientID {
+					wantClientID = cfg.ClientMetadataURL
+				}
+				if got.Source != ClientSourceConfig || got.ClientID != wantClientID ||
+					got.ClientSecret != tc.wantSecret || got.RedirectURI != tc.wantRedirect {
+					t.Fatalf("client record = %+v, want config id=%q secret=%q redirect=%q", got, wantClientID, tc.wantSecret, tc.wantRedirect)
+				}
+			case "manual":
 				if err != nil {
 					t.Fatalf("ResolveClient: %v", err)
 				}
 				if !reflect.DeepEqual(got, manual) {
 					t.Fatalf("client record = %+v, want cached manual client %+v", got, manual)
 				}
-				if paths := server.RequestPaths(); len(paths) != 0 {
-					t.Fatalf("request paths = %v, want none", paths)
+			case "cachedDCR":
+				if err != nil {
+					t.Fatalf("ResolveClient: %v", err)
 				}
-			})
-		}
-	})
-
-	t.Run("cached manual registration requires issuer identification even when CIMD is configured", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handleJSON("/client.json", registrationTestCIMDDoc("/client.json", DefaultRedirectURI)))
-		meta := registrationTestMeta(server)
-		meta.ClientIDMetadataDocumentSupported = true
-		meta.AuthorizationResponseISSParameterSupported = false
-		store := newTestStore(t)
-		manual := registrationTestClientRecord(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
-		if err := store.SaveClient(manual); err != nil {
-			t.Fatalf("SaveClient: %v", err)
-		}
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{ClientMetadataURL: server.URL + "/client.json"}, DefaultRedirectURI)
-		requireAuthErrorKind(t, err, ErrKindConfiguration)
-		if paths := server.RequestPaths(); len(paths) != 0 {
-			t.Fatalf("request paths = %v, want none", paths)
-		}
-	})
-
-	t.Run("client metadata document wins over cached DCR", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handleJSON("/client.json", registrationTestCIMDDoc("/client.json", DefaultRedirectURI)).
-			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
-		meta := registrationTestMeta(server)
-		meta.ClientIDMetadataDocumentSupported = true
-		store := newTestStore(t)
-		cached := registrationTestClientRecord(meta.Issuer, "", DefaultRedirectURI, ClientSourceDCR, "cached-dcr-client")
-		expiry := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
-		cached.ClientSecretExpiresAt = &expiry
-		if err := store.SaveClient(cached); err != nil {
-			t.Fatalf("SaveClient: %v", err)
-		}
-		cfg := Config{ClientMetadataURL: server.URL + "/client.json"}
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
-		if err != nil {
-			t.Fatalf("ResolveClient: %v", err)
-		}
-		if got.Source != ClientSourceConfig || got.ClientID != cfg.ClientMetadataURL || got.RedirectURI != DefaultRedirectURI {
-			t.Fatalf("client record = %+v", got)
-		}
-		if paths := server.RequestPaths(); !slices.Equal(paths, []string{"/client.json"}) {
-			t.Fatalf("request paths = %v, want [/client.json]", paths)
-		}
-		stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI)
-		if err != nil || !found {
-			t.Fatalf("LoadClient cached DCR = %+v, %v, %v", stored, found, err)
-		}
-		if !reflect.DeepEqual(stored, cached) {
-			t.Fatalf("cached DCR record changed: %+v", stored)
-		}
-	})
-
-	t.Run("configured CIMD without server advertising fails without DCR fallback", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handleJSON("/client.json", registrationTestCIMDDoc("/client.json", DefaultRedirectURI)).
-			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
-		meta := registrationTestMeta(server)
-		meta.ClientIDMetadataDocumentSupported = false
-		store := newTestStore(t)
-		cfg := Config{ClientMetadataURL: server.URL + "/client.json"}
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
-		authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
-		if authErr.Issuer != meta.Issuer {
-			t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
-		}
-		if paths := server.RequestPaths(); len(paths) != 0 {
-			t.Fatalf("request paths = %v, want no DCR fallback", paths)
-		}
-	})
-
-	t.Run("rejected CIMD document fails without DCR fallback", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handleJSON("/client.json", map[string]any{
-				"client_id":     "{{base}}/other.json",
-				"client_name":   "Evener",
-				"redirect_uris": []string{DefaultRedirectURI},
-			}).
-			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
-		meta := registrationTestMeta(server)
-		meta.ClientIDMetadataDocumentSupported = true
-		store := newTestStore(t)
-		cfg := Config{ClientMetadataURL: server.URL + "/client.json"}
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
-		authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
-		if authErr.Issuer != meta.Issuer {
-			t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
-		}
-		if paths := server.RequestPaths(); !slices.Equal(paths, []string{"/client.json"}) {
-			t.Fatalf("request paths = %v, want only /client.json", paths)
-		}
-	})
-
-	t.Run("cached DCR registration is reused", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
-		meta := registrationTestMeta(server)
-		store := newTestStore(t)
-		cached := registrationTestClientRecord(meta.Issuer, "", DefaultRedirectURI, ClientSourceDCR, "cached-dcr-client")
-		cached.ClientSecret = "cached-secret"
-		cached.RegistrationAccessToken = "cached-registration-token"
-		cached.RegistrationClientURI = meta.Issuer + "/register/cached-dcr-client"
-		expiry := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
-		cached.ClientSecretExpiresAt = &expiry
-		if err := store.SaveClient(cached); err != nil {
-			t.Fatalf("SaveClient: %v", err)
-		}
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
-		if err != nil {
-			t.Fatalf("ResolveClient: %v", err)
-		}
-		if !reflect.DeepEqual(got, cached) {
-			t.Fatalf("client record = %+v, want cached %+v", got, cached)
-		}
-		if paths := server.RequestPaths(); len(paths) != 0 {
-			t.Fatalf("request paths = %v, want none", paths)
-		}
-	})
-
-	t.Run("expired cached DCR secret is evicted and re-registered", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript())
-		meta := registrationTestMeta(server)
-		fresh := registrationTestDCRResponse(DefaultRedirectURI, "new-client")
-		fresh["client_secret_expires_at"] = int64(4102444800)
-		server.script.handleJSON("/register", fresh)
-		store := newTestStore(t)
-		past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-		expired := registrationTestClientRecord(meta.Issuer, "", DefaultRedirectURI, ClientSourceDCR, "old-client")
-		expired.ClientSecretExpiresAt = &past
-		if err := store.SaveClient(expired); err != nil {
-			t.Fatalf("SaveClient: %v", err)
-		}
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
-		if err != nil {
-			t.Fatalf("ResolveClient: %v", err)
-		}
-		wantExpiry := time.Unix(4102444800, 0).UTC()
-		if got.ClientID != "new-client" || got.Source != ClientSourceDCR || got.RedirectURI != DefaultRedirectURI ||
-			got.ClientSecretExpiresAt == nil || !got.ClientSecretExpiresAt.Equal(wantExpiry) {
-			t.Fatalf("client record = %+v", got)
-		}
-		stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI)
-		if err != nil || !found {
-			t.Fatalf("LoadClient after re-registration = %+v, %v, %v", stored, found, err)
-		}
-		if stored.ClientID != "new-client" {
-			t.Fatalf("stored client id = %q, want new-client", stored.ClientID)
-		}
-		requests := server.Requests()
-		if len(requests) != 1 || requests[0].Method != http.MethodPost || requests[0].Path != "/register" {
-			t.Fatalf("registration requests = %+v, want one POST /register", requests)
-		}
-	})
-
-	t.Run("expired cached DCR without registration endpoint requires a client", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript())
-		meta := registrationTestMeta(server)
-		meta.RegistrationEndpoint = ""
-		store := newTestStore(t)
-		past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-		expired := registrationTestClientRecord(meta.Issuer, "", DefaultRedirectURI, ClientSourceDCR, "old-client")
-		expired.ClientSecretExpiresAt = &past
-		if err := store.SaveClient(expired); err != nil {
-			t.Fatalf("SaveClient: %v", err)
-		}
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
-		authErr := requireAuthErrorKind(t, err, ErrKindClientRequired)
-		if authErr.Issuer != meta.Issuer {
-			t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
-		}
-		if _, found, loadErr := store.LoadClient(meta.Issuer, DefaultRedirectURI); loadErr != nil || found {
-			t.Fatalf("expired cached client still present: found=%v err=%v", found, loadErr)
-		}
-		if paths := server.RequestPaths(); len(paths) != 0 {
-			t.Fatalf("request paths = %v, want none", paths)
-		}
-	})
-
-	t.Run("cached manual record is not treated as expiring DCR", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
-		meta := registrationTestMeta(server)
-		store := newTestStore(t)
-		past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-		manual := registrationTestClientRecord(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
-		manual.ClientSecret = "manual-secret"
-		manual.ClientSecretExpiresAt = &past
-		if err := store.SaveClient(manual); err != nil {
-			t.Fatalf("SaveClient: %v", err)
-		}
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
-		if err != nil {
-			t.Fatalf("ResolveClient: %v", err)
-		}
-		if !reflect.DeepEqual(got, manual) {
-			t.Fatalf("client record = %+v, want manual %+v", got, manual)
-		}
-		if paths := server.RequestPaths(); len(paths) != 0 {
-			t.Fatalf("request paths = %v, want none", paths)
-		}
-	})
-
-	t.Run("DCR derives issuer-specific redirect and caches by it", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript())
-		meta := registrationTestMeta(server)
-		meta.AuthorizationResponseISSParameterSupported = false
-		derived, err := DeriveIssuerRedirectURI(DefaultRedirectURI, meta.Issuer)
-		if err != nil {
-			t.Fatalf("DeriveIssuerRedirectURI: %v", err)
-		}
-		server.script.handleJSON("/register", registrationTestDCRResponse(derived, "dcr-derived-client"))
-		store := newTestStore(t)
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
-		if err != nil {
-			t.Fatalf("ResolveClient: %v", err)
-		}
-		if got.ClientID != "dcr-derived-client" || got.RedirectURI != derived || got.Source != ClientSourceDCR {
-			t.Fatalf("client record = %+v, want derived redirect %q", got, derived)
-		}
-		requests := server.Requests()
-		if len(requests) != 1 || requests[0].Path != "/register" {
-			t.Fatalf("registration requests = %+v, want one POST /register", requests)
-		}
-		body := decodeRegistrationRequest(t, requests[0])
-		if !slices.Equal(body.RedirectURIs, []string{derived}) {
-			t.Fatalf("request redirect_uris = %v, want [%s]", body.RedirectURIs, derived)
-		}
-		again, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
-		if err != nil {
-			t.Fatalf("second ResolveClient: %v", err)
-		}
-		if !reflect.DeepEqual(again, got) {
-			t.Fatalf("second resolve = %+v, want cached %+v", again, got)
-		}
-		if requests := server.Requests(); len(requests) != 1 {
-			t.Fatalf("second resolve made registration requests: %+v", requests)
-		}
-	})
-
-	t.Run("no usable registration path returns client required", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript())
-		meta := registrationTestMeta(server)
-		meta.RegistrationEndpoint = ""
-		store := newTestStore(t)
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
-		authErr := requireAuthErrorKind(t, err, ErrKindClientRequired)
-		if authErr.Issuer != meta.Issuer {
-			t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
-		}
-		if paths := server.RequestPaths(); len(paths) != 0 {
-			t.Fatalf("request paths = %v, want none", paths)
-		}
-	})
-
-	t.Run("empty registration endpoint without issuer identification requires a configured client", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript())
-		meta := registrationTestMeta(server)
-		meta.RegistrationEndpoint = ""
-		meta.AuthorizationResponseISSParameterSupported = false
-		store := newTestStore(t)
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
-		authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
-		if authErr.Issuer != meta.Issuer {
-			t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
-		}
-		if paths := server.RequestPaths(); len(paths) != 0 {
-			t.Fatalf("request paths = %v, want none", paths)
-		}
-	})
-
-	t.Run("issuer identification unavailable refuses config manual and CIMD clients", func(t *testing.T) {
-		t.Parallel()
-		cases := []struct {
-			name string
-			cfg  func(*oauthTestServer) Config
-			seed func(*testing.T, *Store, string)
-		}{
-			{
-				name: "config client",
-				cfg: func(server *oauthTestServer) Config {
-					return Config{ClientID: "config-client"}
-				},
-			},
-			{
-				name: "manual cached client",
-				cfg: func(server *oauthTestServer) Config {
-					return Config{}
-				},
-				seed: func(t *testing.T, store *Store, issuer string) {
-					t.Helper()
-					manual := registrationTestClientRecord(issuer, issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
-					if err := store.SaveClient(manual); err != nil {
-						t.Fatalf("SaveClient: %v", err)
-					}
-				},
-			},
-			{
-				name: "client metadata document",
-				cfg: func(server *oauthTestServer) Config {
-					return Config{ClientMetadataURL: server.URL + "/client.json"}
-				},
-			},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				server := startTLSOAuthTestServer(t, newOAuthScript().
-					handleJSON("/client.json", registrationTestCIMDDoc("/client.json", DefaultRedirectURI)).
-					handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
-				meta := registrationTestMeta(server)
-				meta.AuthorizationResponseISSParameterSupported = false
-				meta.ClientIDMetadataDocumentSupported = true
-				store := newTestStore(t)
-				if tc.seed != nil {
-					tc.seed(t, store, meta.Issuer)
+				if !reflect.DeepEqual(got, cached) {
+					t.Fatalf("client record = %+v, want cached %+v", got, cached)
 				}
-				_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", tc.cfg(server), DefaultRedirectURI)
+			case "dcr":
+				if err != nil {
+					t.Fatalf("ResolveClient: %v", err)
+				}
+				wantRedirect := tc.wantRedirect
+				if wantRedirect == derivedRedirect {
+					wantRedirect = derivedURI
+				}
+				wantExpiry := time.Unix(4102444800, 0).UTC()
+				if got.ClientID != tc.wantClientID || got.Source != ClientSourceDCR || got.RedirectURI != wantRedirect ||
+					(tc.checkDCRStoredNew && (got.ClientSecretExpiresAt == nil || !got.ClientSecretExpiresAt.Equal(wantExpiry))) {
+					t.Fatalf("client record = %+v, want dcr id=%q redirect=%q", got, tc.wantClientID, wantRedirect)
+				}
+			case "errConfiguration":
 				authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
 				if authErr.Issuer != meta.Issuer {
 					t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
 				}
-				if paths := server.RequestPaths(); len(paths) != 0 {
-					t.Fatalf("request paths = %v, want none", paths)
+			case "errClientRequired":
+				authErr := requireAuthErrorKind(t, err, ErrKindClientRequired)
+				if authErr.Issuer != meta.Issuer {
+					t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
 				}
-			})
-		}
-	})
+			default:
+				t.Fatalf("unknown wantKind %q", tc.wantKind)
+			}
+			if paths := server.RequestPaths(); !slices.Equal(paths, tc.wantRequests) {
+				t.Fatalf("request paths = %v, want %v", paths, tc.wantRequests)
+			}
+			if tc.checkManualStored {
+				if stored, found, err := store.LoadManualClient(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI); err != nil || !found || !reflect.DeepEqual(stored, manual) {
+					t.Fatalf("stored client = (%+v, found=%v, err=%v), want only manual record %+v", stored, found, err, manual)
+				}
+			}
+			if tc.checkNoStoredClient {
+				if stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI); err != nil || found {
+					t.Fatalf("stored client = (%+v, found=%v, err=%v), want none", stored, found, err)
+				}
+			}
+			if tc.checkCachedDCRStored {
+				stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI)
+				if err != nil || !found {
+					t.Fatalf("LoadClient cached DCR = %+v, %v, %v", stored, found, err)
+				}
+				if !reflect.DeepEqual(stored, cached) {
+					t.Fatalf("cached DCR record changed: %+v", stored)
+				}
+			}
+			if tc.checkExpiredGone {
+				if _, found, loadErr := store.LoadClient(meta.Issuer, DefaultRedirectURI); loadErr != nil || found {
+					t.Fatalf("expired cached client still present: found=%v err=%v", found, loadErr)
+				}
+			}
+			if tc.checkDCRStoredNew {
+				stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI)
+				if err != nil || !found {
+					t.Fatalf("LoadClient after re-registration = %+v, %v, %v", stored, found, err)
+				}
+				if stored.ClientID != "new-client" {
+					t.Fatalf("stored client id = %q, want new-client", stored.ClientID)
+				}
+				requests := server.Requests()
+				if len(requests) != 1 || requests[0].Method != http.MethodPost || requests[0].Path != "/register" {
+					t.Fatalf("registration requests = %+v, want one POST /register", requests)
+				}
+			}
+			if tc.checkDCRRedirect {
+				requests := server.Requests()
+				if len(requests) != 1 || requests[0].Path != "/register" {
+					t.Fatalf("registration requests = %+v, want one POST /register", requests)
+				}
+				body := decodeRegistrationRequest(t, requests[0])
+				if !slices.Equal(body.RedirectURIs, []string{derivedURI}) {
+					t.Fatalf("request redirect_uris = %v, want [%s]", body.RedirectURIs, derivedURI)
+				}
+			}
+			if tc.secondResolve {
+				again, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
+				if err != nil {
+					t.Fatalf("second ResolveClient: %v", err)
+				}
+				if !reflect.DeepEqual(again, got) {
+					t.Fatalf("second resolve = %+v, want cached %+v", again, got)
+				}
+				if requests := server.Requests(); len(requests) != 1 {
+					t.Fatalf("second resolve made registration requests: %+v", requests)
+				}
+			}
+		})
+	}
 }
 
 func TestDCRRequestAndResponseValidation(t *testing.T) {

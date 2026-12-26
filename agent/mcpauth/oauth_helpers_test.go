@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // oauthScriptResponse describes one scripted response from an oauthTestServer.
@@ -174,12 +176,56 @@ type oauthTestServer struct {
 	mu       sync.Mutex
 	requests []oauthRecordedRequest
 	served   map[string]int
+	hold     *oauthRequestHold
 }
+
+// oauthRequestHold pauses one selected request until Release is called.
+type oauthRequestHold struct {
+	path        string
+	at          int
+	mu          sync.Mutex
+	seen        int
+	held        chan struct{}
+	release     chan struct{}
+	releaseOnce sync.Once
+}
+
+func newOAuthRequestHold(path string, at int) *oauthRequestHold {
+	return &oauthRequestHold{
+		path:    path,
+		at:      at,
+		held:    make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (h *oauthRequestHold) Release() {
+	h.releaseOnce.Do(func() { close(h.release) })
+}
+
+func (h *oauthRequestHold) Held() <-chan struct{} { return h.held }
+
+func (h *oauthRequestHold) claim(path string) bool {
+	if path != h.path {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.seen++
+	if h.seen != h.at {
+		return false
+	}
+	close(h.held)
+	return true
+}
+
+func (h *oauthRequestHold) wait() { <-h.release }
 
 // startTLSOAuthTestServer starts a local TLS server that serves scripted PRM,
 // AS metadata, token, registration, and document responses. Requests are
-// recorded for assertions. The server is closed by t.Cleanup.
-func startTLSOAuthTestServer(t *testing.T, script *oauthScript) *oauthTestServer {
+// recorded for assertions; an optional hold pauses a selected request until
+// Release. The server is closed by t.Cleanup.
+func startTLSOAuthTestServer(t *testing.T, script *oauthScript, holds ...*oauthRequestHold) *oauthTestServer {
 	t.Helper()
 	if script == nil {
 		script = newOAuthScript()
@@ -188,6 +234,9 @@ func startTLSOAuthTestServer(t *testing.T, script *oauthScript) *oauthTestServer
 		script: script,
 		t:      t,
 		served: make(map[string]int),
+	}
+	if len(holds) > 0 {
+		server.hold = holds[0]
 	}
 	httpServer := newQuietTLSServer(t, http.HandlerFunc(server.handle))
 	server.URL = httpServer.URL
@@ -209,6 +258,7 @@ func (s *oauthTestServer) handle(w http.ResponseWriter, r *http.Request) {
 		Header:   r.Header.Clone(),
 		Body:     body,
 	})
+	held := s.hold != nil && s.hold.claim(r.URL.Path)
 	responses := s.script.route(r.URL.Path)
 	var response oauthScriptResponse
 	if len(responses) > 0 {
@@ -219,6 +269,9 @@ func (s *oauthTestServer) handle(w http.ResponseWriter, r *http.Request) {
 		response = responses[index]
 	}
 	s.mu.Unlock()
+	if held {
+		s.hold.wait()
+	}
 
 	if len(responses) == 0 {
 		http.NotFound(w, r)
@@ -288,4 +341,56 @@ func (s *oauthTestServer) ResetRequests() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = nil
+}
+
+func TestScriptedOAuthServerHeldRequestKeepsReservedResponse(t *testing.T) {
+	t.Parallel()
+
+	script := newOAuthScript().handle("/held",
+		oauthScriptResponse{JSON: map[string]int{"slot": 1}},
+		oauthScriptResponse{JSON: map[string]int{"slot": 2}},
+	)
+	held := newOAuthRequestHold("/held", 1)
+	server := startTLSOAuthTestServer(t, script, held)
+	t.Cleanup(held.Release)
+
+	type heldResponse struct {
+		status int
+		slot   int
+		err    error
+	}
+	fetch := func() heldResponse {
+		response, err := server.Client.Get(server.URL + "/held")
+		if err != nil {
+			return heldResponse{err: err}
+		}
+		defer response.Body.Close()
+		var body struct {
+			Slot int `json:"slot"`
+		}
+		err = json.NewDecoder(response.Body).Decode(&body)
+		return heldResponse{status: response.StatusCode, slot: body.Slot, err: err}
+	}
+
+	firstResult := make(chan heldResponse, 1)
+	go func() {
+		firstResult <- fetch()
+	}()
+	testwait.Receive(t, "the first request to reach the held path", held.Held())
+	second := fetch()
+	held.Release()
+	first := testwait.Receive(t, "the held request to return after release", firstResult)
+
+	if first.err != nil || first.status != http.StatusOK {
+		t.Fatalf("held request = %+v, want status %d", first, http.StatusOK)
+	}
+	if first.slot != 1 {
+		t.Fatalf("held request slot = %d, want 1", first.slot)
+	}
+	if second.err != nil || second.status != http.StatusOK {
+		t.Fatalf("concurrent request = %+v, want status %d", second, http.StatusOK)
+	}
+	if second.slot != 2 {
+		t.Fatalf("concurrent request slot = %d, want 2", second.slot)
+	}
 }
