@@ -157,6 +157,88 @@ func TestCheckUpdates_FlagsAGitPluginWhoseRemoteMovedUntilItIsUpgraded(t *testin
 	}
 }
 
+// A check's answer holds while the installed commit, the check itself and the
+// catalog it read stay unchanged: an install change or a marketplace change
+// retires it, a cancelled check keeps the previous answer, and an unreachable
+// remote warns and flags nothing.
+func TestCheckUpdates_AnswerLifecycle(t *testing.T) {
+	cases := []struct {
+		name string
+		act  func(t *testing.T, f urlPluginFixture)
+	}{
+		{
+			name: "install-changes",
+			act: func(t *testing.T, f urlPluginFixture) {
+				advanceRepo(t, f.pluginRepo)
+				// A reinstall (or a CLI upgrade, another Manager) changes the
+				// installed commit without this Manager's Upgrade.
+				if err := f.m.Remove(context.Background(), "widget", "acme"); err != nil {
+					t.Fatalf("Remove: %v", err)
+				}
+				if _, err := f.m.Install(context.Background(), "widget", "acme"); err != nil {
+					t.Fatalf("Install: %v", err)
+				}
+				if listedUpdateAvailable(t, f.m) {
+					t.Fatal("reinstalled plugin listed with the update checked before the reinstall")
+				}
+			},
+		},
+		{
+			name: "cancelled-check",
+			act: func(t *testing.T, f urlPluginFixture) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				if err := f.m.CheckUpdates(ctx); err == nil {
+					t.Fatal("cancelled CheckUpdates reported success")
+				}
+				if !listedUpdateAvailable(t, f.m) {
+					t.Fatal("cancelled check discarded the previous answer")
+				}
+			},
+		},
+		{
+			name: "unreachable-remote",
+			act: func(t *testing.T, f urlPluginFixture) {
+				if err := os.Rename(f.pluginRepo, f.pluginRepo+".gone"); err != nil {
+					t.Fatal(err)
+				}
+				if checkThenList(t, f.m) {
+					t.Fatal("plugin with an unreachable remote listed as having an update")
+				}
+				if w := f.warnings(); !strings.Contains(w, "widget@acme") {
+					t.Fatalf("no warning names the plugin: %q", w)
+				}
+			},
+		},
+		{
+			name: "marketplace-changes",
+			act: func(t *testing.T, f urlPluginFixture) {
+				// A refresh that pulls a change to the catalog can change a
+				// plugin's source, ref or pin, so an answer checked against the
+				// old catalog no longer says what Upgrade would do. (One that
+				// pulls nothing keeps it: TestRefreshMarketplace_ANoOpRefreshReportsNoChange.)
+				advanceRepo(t, f.mktRepo)
+				if err := f.m.RefreshMarketplace(context.Background(), "acme"); err != nil {
+					t.Fatalf("RefreshMarketplace: %v", err)
+				}
+				if listedUpdateAvailable(t, f.m) {
+					t.Fatal("answer checked against the catalog before a refresh still listed")
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := installURLPlugin(t, unpinned)
+			advanceRepo(t, f.pluginRepo)
+			if !checkThenList(t, f.m) {
+				t.Fatal("plugin behind its remote head not listed as having an update")
+			}
+			tc.act(t, f)
+		})
+	}
+}
+
 func TestCheckUpdates_AnswerGoesStaleWhenTheInstallChangesAnyOtherWay(t *testing.T) {
 	f := installURLPlugin(t, unpinned)
 	advanceRepo(t, f.pluginRepo)
@@ -257,6 +339,120 @@ func TestCheckUpdates_UnreachableRemoteWarnsAndFlagsNothing(t *testing.T) {
 	}
 	if w := f.warnings(); !strings.Contains(w, "widget@acme") {
 		t.Fatalf("no warning names the plugin: %q", w)
+	}
+}
+
+func TestCheckUpdates_RelativeSourcePlugin(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(t *testing.T, m *Manager, mktRepo, name string)
+	}{
+		{
+			// A plugin stored in its marketplace's own repo ("./plugins/widget")
+			// is upgradable from the refreshed marketplace clone. A check flags
+			// it when the clone's tree at its folder is not the one installed,
+			// so a commit elsewhere in the marketplace flags nothing, and an
+			// Upgrade copies the folder's new contents and settles the flag.
+			name: "upgrades-from-its-refreshed-marketplace",
+			run: func(t *testing.T, m *Manager, mktRepo, name string) {
+				refresh := func() {
+					t.Helper()
+					if err := m.RefreshMarketplace(context.Background(), name); err != nil {
+						t.Fatalf("RefreshMarketplace: %v", err)
+					}
+				}
+				advanceRepo(t, mktRepo)
+				refresh()
+				if checkThenList(t, m) {
+					t.Fatal("plugin flagged by a marketplace commit that did not touch its folder")
+				}
+
+				if err := os.WriteFile(filepath.Join(mktRepo, "plugins", "widget", "extra.txt"), []byte("v2"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				gittest.Run(t, mktRepo, "add", ".")
+				gittest.Run(t, mktRepo, "commit", "-qm", "change widget")
+				// The check refreshes the marketplace first, so a change pushed since
+				// the last refresh is seen without one.
+				if !checkThenList(t, m) {
+					t.Fatal("plugin whose folder changed in its marketplace not flagged")
+				}
+				entry, err := m.Upgrade(context.Background(), "widget", name)
+				if err != nil {
+					t.Fatalf("Upgrade: %v", err)
+				}
+				if b, err := os.ReadFile(filepath.Join(entry.InstallPath, "extra.txt")); err != nil || string(b) != "v2" {
+					t.Fatalf("upgraded plugin's extra.txt = %q (%v), want the marketplace's new contents", b, err)
+				}
+				if checkThenList(t, m) {
+					t.Fatal("upgraded plugin still flagged")
+				}
+			},
+		},
+		{
+			// A relative plugin is flagged by what its folder holds, not by the
+			// history that touched it: commits that change the folder and change
+			// it back flag nothing, as a reclone that moves a shallow clone's
+			// root does not.
+			name: "folder-unchanged-not-flagged",
+			run: func(t *testing.T, m *Manager, mktRepo, name string) {
+				extra := filepath.Join(mktRepo, "plugins", "widget", "extra.txt")
+				if err := os.WriteFile(extra, []byte("v2"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				gittest.Run(t, mktRepo, "add", ".")
+				gittest.Run(t, mktRepo, "commit", "-qm", "change widget")
+				if err := os.Remove(extra); err != nil {
+					t.Fatal(err)
+				}
+				gittest.Run(t, mktRepo, "add", "-A")
+				gittest.Run(t, mktRepo, "commit", "-qm", "change it back")
+				if err := m.RefreshMarketplace(context.Background(), name); err != nil {
+					t.Fatalf("RefreshMarketplace: %v", err)
+				}
+				if checkThenList(t, m) {
+					t.Fatal("plugin whose folder holds what was installed flagged")
+				}
+			},
+		},
+		{
+			// A relative plugin installed before installs recorded its folder's
+			// tree has none, so the first check flags it: it may be behind its
+			// marketplace, and nothing says otherwise. One Upgrade records the
+			// tree and settles it.
+			name: "installed-with-no-commit-flagged-once",
+			run: func(t *testing.T, m *Manager, _, name string) {
+				reg, err := m.loadRegistry()
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := registryKey("widget", name)
+				reg.Plugins[key][0].GitCommitSha = ""
+				if err := m.saveRegistry(reg); err != nil {
+					t.Fatal(err)
+				}
+				if !checkThenList(t, m) {
+					t.Fatal("relative plugin installed with no commit not flagged")
+				}
+				if _, err := m.Upgrade(context.Background(), "widget", name); err != nil {
+					t.Fatalf("Upgrade: %v", err)
+				}
+				if checkThenList(t, m) {
+					t.Fatal("relative plugin still flagged after its upgrade recorded the commit")
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mktRepo, name := makeInstallableMarketplace(t)
+			m := NewManager(t.TempDir())
+			mustAddMarketplace(context.Background(), t, m, "", Source{Kind: SourceURL, URL: mktRepo})
+			if _, err := m.Install(context.Background(), "widget", name); err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+			tc.run(t, m, mktRepo, name)
+		})
 	}
 }
 
@@ -825,6 +1021,45 @@ func newRefreshCheckManager(t *testing.T, names ...string) (*Manager, *[]string)
 
 // A check whose budget ran out starts its next refresh at the marketplace it
 // left unrefreshed, so the same marketplaces are not starved every time.
+func TestCheckUpdates_RefreshResumes(t *testing.T) {
+	cases := []struct {
+		name               string
+		firstFetchSucceeds bool
+		checks             int
+		want               []string
+	}{
+		{"where-the-last-check-ran-out", false, 3, []string{"first", "second", "first"}},
+		{"at-one-the-budget-cut-off", true, 2, []string{"first", "second", "second"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, fetched := newRefreshCheckManager(t, "first", "second")
+			hang := marketplaceGitFetch
+			marketplaceGitFetch = func(ctx context.Context, dir string) error {
+				if tc.firstFetchSucceeds && dir == filepath.Join(m.Root, "marketplaces", "first") {
+					*fetched = append(*fetched, dir)
+					return nil
+				}
+				return hang(ctx, dir)
+			}
+			for range tc.checks {
+				if err := m.CheckUpdates(context.Background()); err != nil {
+					t.Fatalf("CheckUpdates: %v", err)
+				}
+			}
+			want := make([]string, len(tc.want))
+			for i, name := range tc.want {
+				want[i] = filepath.Join(m.Root, "marketplaces", name)
+			}
+			if !slices.Equal(*fetched, want) {
+				t.Fatalf("fetches across %d checks = %v, want %v", tc.checks, *fetched, want)
+			}
+		})
+	}
+}
+
+// A marketplace refresh cut off by the budget partway through goes first next
+// time, so one that is always the one in flight is not starved.
 func TestCheckUpdates_RefreshResumesWhereTheLastCheckRanOut(t *testing.T) {
 	m, fetched := newRefreshCheckManager(t, "first", "second")
 	for range 3 {
