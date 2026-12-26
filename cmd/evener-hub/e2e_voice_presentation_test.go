@@ -136,9 +136,14 @@ func TestE2E_VoicePresentationReachesManager(t *testing.T) {
 	voicePresentationRetry(t, f, intent)
 	read := f.read(t)
 	inputs := 0
+	var matching []string
 	for _, turn := range read.Thread.Turns {
 		for _, item := range turn.Items {
-			if item.Type == "userMessage" && item.ClientMutationID == intent.MutationID {
+			if item.ClientMutationID != intent.MutationID {
+				continue
+			}
+			matching = append(matching, fmt.Sprintf("%s:%s", item.Type, item.ID))
+			if item.Type == "userMessage" {
 				inputs++
 				if item.Text != reference || item.Actor == nil || item.Actor.Kind != "human" {
 					t.Fatalf("presentation rewrote user text or attribution: %+v", item)
@@ -146,8 +151,11 @@ func TestE2E_VoicePresentationReachesManager(t *testing.T) {
 			}
 		}
 	}
-	if inputs != 1 || voiceCorrectionItem(read, canonical).ID != delivery.CanonicalSourceItemID {
-		t.Fatal("retry duplicated user input or replaced the canonical source")
+	if inputs != 1 {
+		t.Fatalf("retry changed user message count for mutation %s (method %s): got %d, want 1; matching items=%v", intent.MutationID, intent.Method, inputs, matching)
+	}
+	if canonicalItem := voiceCorrectionItem(read, canonical); canonicalItem.ID != delivery.CanonicalSourceItemID {
+		t.Fatalf("retry replaced canonical source: got item %q (%q), want %q", canonicalItem.ID, canonicalItem.Text, delivery.CanonicalSourceItemID)
 	}
 	request.RespondToolCall("communicate", communicateArgs("REFERENCE-SETTLED-191"))
 }
