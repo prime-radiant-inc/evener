@@ -42,6 +42,7 @@ func TestExpandPatterns(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			got, err := Expand(tt.pattern)
 			if tt.wantErr {
 				if err == nil {
@@ -81,6 +82,7 @@ func TestHasTopLevelComma(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			if got := hasTopLevelComma(tt.content); got != tt.want {
 				t.Fatalf("hasTopLevelComma(%q) = %v, want %v", tt.content, got, tt.want)
 			}
@@ -105,6 +107,7 @@ func TestFindExpandableGroup(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			start, end, alternatives, err := findExpandableGroup(tt.pattern)
 			if tt.wantErr {
 				if err == nil {
@@ -135,6 +138,7 @@ func TestSplitAlternatives(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			got := splitAlternatives(tt.content)
 			if len(got) != len(tt.want) {
 				t.Fatalf("splitAlternatives(%q) = %v, want %v", tt.content, got, tt.want)

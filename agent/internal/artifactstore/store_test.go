@@ -270,6 +270,7 @@ func TestNewStore(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s, err := New(tt.base(t))
 			if tt.wantErr {
 				if err == nil {
@@ -298,6 +299,7 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s, err := New(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -339,37 +341,60 @@ func TestStoreRoundTrip(t *testing.T) {
 func TestStoreOpenErrors(t *testing.T) {
 	tests := []struct {
 		name    string
-		ref     string
+		refs    []string
 		wantErr error
 	}{
-		{name: "path traversal ref", ref: "artifact:../../etc/passwd", wantErr: ErrInvalidRef},
-		{name: "malformed ref", ref: "not-a-valid-ref", wantErr: ErrInvalidRef},
-		{name: "unknown valid ref", ref: "artifact:00112233445566778899aabbccddeeff", wantErr: ErrExpired},
-		{name: "valid ref not registered", ref: "artifact:0123456789abcdef0123456789abcdef", wantErr: ErrExpired},
+		{name: "path traversal ref", refs: []string{"artifact:../../etc/passwd"}, wantErr: ErrInvalidRef},
+		{name: "malformed ref", refs: []string{"not-a-valid-ref"}, wantErr: ErrInvalidRef},
+		{name: "valid ref not registered", refs: []string{
+			"artifact:00112233445566778899aabbccddeeff",
+			"artifact:0123456789abcdef0123456789abcdef",
+		}, wantErr: ErrExpired},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s, err := New(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = s.Close() })
-			if _, err := s.Open(tt.ref); !errors.Is(err, tt.wantErr) {
-				t.Fatalf("Open(%q) error = %v, want %v", tt.ref, err, tt.wantErr)
+			for _, ref := range tt.refs {
+				if _, err := s.Open(ref); !errors.Is(err, tt.wantErr) {
+					t.Fatalf("Open(%q) error = %v, want %v", ref, err, tt.wantErr)
+				}
 			}
 		})
 	}
 }
 
 func TestStoreClosedOperations(t *testing.T) {
+	newClosedStore := func(t *testing.T, putBefore bool) (*Store, string) {
+		t.Helper()
+		s, err := New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ref string
+		if putBefore {
+			ref, err = s.Put([]byte("data"))
+			if err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return s, ref
+	}
 	tests := []struct {
-		name       string
-		putBefore  bool
-		afterClose func(t *testing.T, s *Store, ref string)
+		name string
+		run  func(t *testing.T)
 	}{
 		{
 			name: "put after close",
-			afterClose: func(t *testing.T, s *Store, _ string) {
+			run: func(t *testing.T) {
+				s, _ := newClosedStore(t, false)
 				if _, err := s.Put([]byte("must not be written")); !errors.Is(err, ErrExpired) {
 					t.Fatalf("Put after Close: %v", err)
 				}
@@ -379,9 +404,9 @@ func TestStoreClosedOperations(t *testing.T) {
 			},
 		},
 		{
-			name:      "open after close",
-			putBefore: true,
-			afterClose: func(t *testing.T, s *Store, ref string) {
+			name: "open after close",
+			run: func(t *testing.T) {
+				s, ref := newClosedStore(t, true)
 				if _, err := s.Open(ref); !errors.Is(err, ErrExpired) {
 					t.Fatalf("Open after Close: %v", err)
 				}
@@ -390,21 +415,8 @@ func TestStoreClosedOperations(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s, err := New(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			var ref string
-			if tt.putBefore {
-				ref, err = s.Put([]byte("data"))
-				if err != nil {
-					t.Fatalf("Put: %v", err)
-				}
-			}
-			if err := s.Close(); err != nil {
-				t.Fatal(err)
-			}
-			tt.afterClose(t, s, ref)
+			t.Parallel()
+			tt.run(t)
 		})
 	}
 }
