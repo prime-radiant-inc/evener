@@ -934,16 +934,7 @@ base_url = "https://rename-none-row.example.test/v1"
 [providers."rename-none-row".models."house-model"]
 auth = "none"
 `)))
-		instances := r.Instances()
-		var listed *Instance
-		for i := range instances {
-			if instances[i].Name == "rename-none-row" {
-				listed = &instances[i]
-			}
-		}
-		if listed == nil {
-			t.Fatal("rename-none-row: the instance is not listed, so the premise of the rename verdict fails")
-		}
+		listed := listedInstance(t, r, "rename-none-row")
 		if listed.Auth != "none" {
 			t.Fatalf("rename-none-row: listed auth = %q, want the row's none scheme", listed.Auth)
 		}
@@ -1017,98 +1008,49 @@ auth = "none"
 	})
 }
 
-// A credential whose api_key is a command expression resolves like any other
-// inline credential: the command mints the value, the shared evaluator caches
-// it across resolutions, and a failing command behaves like an unset variable
-// — warning plus no credential, retried on the next resolution.
-func TestCredentialFromCommandExpression(t *testing.T) {
-	// Not parallel: swaps valueexpr.RunCommand; valueexpr.ResetForTest resets valueexpr's package-level seams.
-	valueexpr.ResetForTest()
-	t.Cleanup(valueexpr.ResetForTest)
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"bearer\"\n" +
-		"api_key = '''$(get-gateway-token)'''\n" +
-		"[providers.gw.models.\"house-model\"]\n"
+// gwHead is the gateway provider most registry tests load: an OpenAI-chat
+// gateway whose auth, credentials, and rows each test supplies.
+const gwHead = "[providers.gw]\n" +
+	"base = \"openai-compatible\"\n" +
+	"base_url = \"https://gw.internal.example/v1\"\n" +
+	"protocol = \"openai-chat\"\n"
 
-	runs := 0
-	valueexpr.RunCommand = func(string, []string) (string, error) { runs++; return "minted-token", nil }
-	r := fixtureLoad(t, nil, config)
-	res := mustResolve(t, r, "gw/house-model")
-	if res.Credential.Value != "minted-token" || res.Credential.Source != "api_key" {
-		t.Fatalf("credential = %+v; want minted-token from api_key", res.Credential)
-	}
-	// Resolve again: the load-time derivation and every resolution share the
-	// evaluator's cache, so one command run serves them all.
-	if _, err := r.Resolve("gw/house-model"); err != nil {
-		t.Fatal(err)
-	}
-	if runs != 1 {
-		t.Fatalf("executor ran %d times; want 1 (shared cache)", runs)
-	}
+// gwProbeHead is gwHead at a closed loopback port for tests that never
+// contact a gateway.
+const gwProbeHead = "[providers.gw]\n" +
+	"base = \"openai-compatible\"\n" +
+	"base_url = \"http://127.0.0.1:9/v1\"\n" +
+	"protocol = \"openai-chat\"\n"
 
-	valueexpr.ResetForTest()
-	valueexpr.RunCommand = func(string, []string) (string, error) {
-		return "", errors.New("command exited with status 1: session expired")
-	}
-	failing := fixtureLoad(t, nil, config)
-	res, err := failing.Resolve("gw/house-model")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Credential.Source != "none" {
-		t.Fatalf("credential source = %q; want none", res.Credential.Source)
-	}
-	if !strings.Contains(strings.Join(res.Warnings, ";"), "no credential (command expression failed: command exited with status 1: session expired)") {
-		t.Fatalf("warnings = %v; want the command failure wording", res.Warnings)
-	}
+// gwProbeBase is gwProbeHead without a protocol line.
+const gwProbeBase = "[providers.gw]\n" +
+	"base = \"openai-compatible\"\n" +
+	"base_url = \"http://127.0.0.1:9/v1\"\n"
+
+// gwModelConfig appends the standard house-model row to a gwHead config.
+func gwModelConfig(rest string) string {
+	return gwHead + rest + "[providers.gw.models.\"house-model\"]\n"
 }
 
-// The none scheme never fills the auth slot, but the wire still carries
-// credential headers: the resolution path builds the header map under every
-// scheme. So the source names the layer the request really sends, and its
-// command expression runs exactly when the wire map is built — never on the
-// presence judgment, once on the full resolution.
-func TestCredentialSourceUnderNoneAuthNamesEffectiveHeaders(t *testing.T) {
-	// Not parallel: swaps valueexpr.RunCommand; valueexpr.ResetForTest resets valueexpr's package-level seams.
+// stubCommand swaps the package-level valueexpr.RunCommand seam for one
+// test. A test that calls it must not call t.Parallel.
+func stubCommand(t *testing.T, run func(string, []string) (string, error)) {
+	t.Helper()
 	valueexpr.ResetForTest()
 	t.Cleanup(valueexpr.ResetForTest)
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"none\"\n" +
-		"[providers.gw.credential_headers]\n" +
-		"X-Gateway-Key = '''$(get-gateway-token)'''\n" +
-		"[providers.gw.models.\"house-model\"]\n"
+	valueexpr.RunCommand = run
+}
 
-	runs := 0
-	valueexpr.RunCommand = func(string, []string) (string, error) { runs++; return "minted-token", nil }
-	r := fixtureLoad(t, nil, config)
-
-	pres, err := r.ResolveInstancePresence("gw")
-	if err != nil {
-		t.Fatal(err)
+// listedInstance returns the named instance's row from the listing.
+func listedInstance(t *testing.T, r *Registry, name string) Instance {
+	t.Helper()
+	for _, inst := range r.Instances() {
+		if inst.Name == name {
+			return inst
+		}
 	}
-	if pres.Credential.Source != "credential_headers" {
-		t.Fatalf("presence source = %q; want credential_headers", pres.Credential.Source)
-	}
-	if runs != 0 {
-		t.Fatalf("the presence judgment ran the command %d times; want 0", runs)
-	}
-
-	res := mustResolve(t, r, "gw/house-model")
-	if res.Credential.Source != "credential_headers" {
-		t.Fatalf("full source = %q; want credential_headers", res.Credential.Source)
-	}
-	if res.CredentialHeaders["X-Gateway-Key"] != "minted-token" {
-		t.Fatalf("credential headers = %v; want the minted gateway key", res.CredentialHeaders)
-	}
-	if runs != 1 {
-		t.Fatalf("executor ran %d times; want 1 (one run serves the resolution)", runs)
-	}
+	t.Fatalf("the %s instance is missing from the listing", name)
+	return Instance{}
 }
 
 // The fingerprint names the wire's credential material, not the config's:
@@ -1122,10 +1064,7 @@ func TestAuthFingerprintIgnoresInertCredentialMaterial(t *testing.T) {
 	t.Parallel()
 	mk := func(t *testing.T, apiKey, authHeader string) (string, bool) {
 		t.Helper()
-		cfg := "[providers.gw]\n" +
-			"base = \"openai-compatible\"\n" +
-			"base_url = \"http://127.0.0.1:9/v1\"\n" +
-			"protocol = \"openai-chat\"\n" +
+		cfg := gwProbeHead +
 			"auth = \"bearer\"\n" +
 			"api_key = \"" + apiKey + "\"\n"
 		if authHeader != "" {
@@ -1169,24 +1108,14 @@ func TestCredentialEmptyExpansionIsNoCredential(t *testing.T) {
 	}{
 		{
 			name: "api_key",
-			config: "[providers.gw]\n" +
-				"base = \"openai-compatible\"\n" +
-				"base_url = \"https://gw.internal.example/v1\"\n" +
-				"protocol = \"openai-chat\"\n" +
-				"auth = \"bearer\"\n" +
-				"api_key = '''${MISSING:-}'''\n" +
-				"[providers.gw.models.\"house-model\"]\n",
+			config: gwModelConfig("auth = \"bearer\"\n" +
+				"api_key = '''${MISSING:-}'''\n"),
 		},
 		{
 			name: "authorization",
-			config: "[providers.gw]\n" +
-				"base = \"openai-compatible\"\n" +
-				"base_url = \"https://gw.internal.example/v1\"\n" +
-				"protocol = \"openai-chat\"\n" +
-				"auth = \"header\"\n" +
+			config: gwModelConfig("auth = \"header\"\n" +
 				"auth_header = \"Authorization\"\n" +
-				"credential_headers = { \"Authorization\" = '''${MISSING:-}''' }\n" +
-				"[providers.gw.models.\"house-model\"]\n",
+				"credential_headers = { \"Authorization\" = '''${MISSING:-}''' }\n"),
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1202,31 +1131,214 @@ func TestCredentialEmptyExpansionIsNoCredential(t *testing.T) {
 	}
 }
 
-// A command expression in a credential header behaves like an unset
-// reference: the header drops out of the resolution with a warning naming it,
-// so an auth failure has a local explanation.
-func TestCredentialHeaderCommandExpressionWarns(t *testing.T) {
-	// Not parallel: swaps valueexpr.RunCommand; valueexpr.ResetForTest resets valueexpr's package-level seams.
-	valueexpr.ResetForTest()
-	t.Cleanup(valueexpr.ResetForTest)
-	valueexpr.RunCommand = func(string, []string) (string, error) {
-		return "", errors.New("command timed out")
-	}
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"header\"\n" +
-		"auth_header = \"X-Gateway-Key\"\n" +
-		"credential_headers = { \"X-Gateway-Key\" = '''$(get-gateway-token)''' }\n" +
-		"[providers.gw.models.\"house-model\"]\n"
-	r := fixtureLoad(t, nil, config)
-	res := mustResolve(t, r, "gw/house-model")
-	if _, ok := res.CredentialHeaders["X-Gateway-Key"]; ok {
-		t.Fatal("a failed command expression must drop the credential header")
-	}
-	if !strings.Contains(strings.Join(res.Warnings, ";"), `credential header "X-Gateway-Key": command expression failed: command timed out`) {
-		t.Fatalf("warnings = %v; want the header failure wording", res.Warnings)
+// Credential commands in auth headers resolve once per resolution, read
+// header names case-insensitively, and warn or drop on failure. The rows
+// swap the package-level valueexpr.RunCommand seam, so none is parallel.
+func TestCredentialHeaderCommandResolution(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		auth              string
+		authHeader        string
+		headerKey         string
+		command           string
+		apiKey            string
+		token             string
+		stubErr           string
+		wantSource        string
+		wantValue         string
+		wantHeaderValue   string
+		wantHeaderGone    bool
+		wantWarning       string
+		checkRuns         bool
+		wantRuns          int
+		presence          bool
+		resolveAgain      bool
+		wantListingSource string
+	}{
+		{
+			name:           "failing header command drops the header",
+			auth:           "header",
+			authHeader:     "X-Gateway-Key",
+			headerKey:      "X-Gateway-Key",
+			command:        "$(get-gateway-token)",
+			stubErr:        "command timed out",
+			wantHeaderGone: true,
+			wantWarning:    `credential header "X-Gateway-Key": command expression failed: command timed out`,
+		},
+		{
+			name:       "Authorization command runs once per resolution",
+			auth:       "header",
+			authHeader: "Authorization",
+			headerKey:  "Authorization",
+			command:    "$(flaky)",
+			stubErr:    "command timed out",
+			checkRuns:  true,
+			wantRuns:   1,
+		},
+		{
+			name:       "lowercase authorization header carries the minted credential",
+			auth:       "header",
+			authHeader: "Authorization",
+			headerKey:  "authorization",
+			command:    "$(mint-auth)",
+			token:      "minted-token",
+			wantSource: "credential_headers",
+			wantValue:  "minted-token",
+			checkRuns:  true,
+			wantRuns:   1,
+		},
+		{
+			name:              "exact case custom auth header carries the minted credential",
+			auth:              "header",
+			authHeader:        "X-Api-Key",
+			headerKey:         "X-Api-Key",
+			command:           "$(get-key)",
+			token:             "minted-key",
+			wantSource:        "credential_headers",
+			wantValue:         "minted-key",
+			checkRuns:         true,
+			wantRuns:          1,
+			wantListingSource: "credential_headers",
+		},
+		{
+			name:              "case-insensitive custom auth header carries the minted credential",
+			auth:              "header",
+			authHeader:        "x-api-key",
+			headerKey:         "X-Api-Key",
+			command:           "$(get-key)",
+			token:             "minted-key",
+			wantSource:        "credential_headers",
+			wantValue:         "minted-key",
+			checkRuns:         true,
+			wantRuns:          1,
+			wantListingSource: "credential_headers",
+		},
+		{
+			name:       "letters-only minted token is a credential",
+			auth:       "header",
+			authHeader: "Authorization",
+			headerKey:  "Authorization",
+			command:    "$(mint-auth)",
+			token:      "abcdeftoken",
+			wantSource: "credential_headers",
+			wantValue:  "abcdeftoken",
+		},
+		{
+			name:         "api_key command mints and shares the cache",
+			auth:         "bearer",
+			apiKey:       "$(get-gateway-token)",
+			token:        "minted-token",
+			wantSource:   "api_key",
+			wantValue:    "minted-token",
+			checkRuns:    true,
+			wantRuns:     1,
+			resolveAgain: true,
+		},
+		{
+			name:        "failing api_key command warns and resolves none",
+			auth:        "bearer",
+			apiKey:      "$(get-gateway-token)",
+			stubErr:     "command exited with status 1: session expired",
+			wantSource:  "none",
+			wantWarning: "no credential (command expression failed: command exited with status 1: session expired)",
+		},
+		{
+			name:            "none auth carries command credential headers",
+			auth:            "none",
+			headerKey:       "X-Gateway-Key",
+			command:         "$(get-gateway-token)",
+			token:           "minted-token",
+			wantSource:      "credential_headers",
+			wantHeaderValue: "minted-token",
+			checkRuns:       true,
+			wantRuns:        1,
+			presence:        true,
+		},
+		{
+			name:       "none auth never runs an api_key command",
+			auth:       "none",
+			apiKey:     "$(none-mint)",
+			token:      "unexpected-command-output",
+			wantSource: "none",
+			checkRuns:  true,
+			wantRuns:   0,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runs := 0
+			stubCommand(t, func(string, []string) (string, error) {
+				runs++
+				if tt.stubErr != "" {
+					return "", errors.New(tt.stubErr)
+				}
+				return tt.token, nil
+			})
+			var config string
+			switch {
+			case tt.authHeader != "":
+				config = gwModelConfig("auth = \"" + tt.auth + "\"\n" +
+					"auth_header = \"" + tt.authHeader + "\"\n" +
+					"credential_headers = { \"" + tt.headerKey + "\" = '''" + tt.command + "''' }\n")
+			case tt.apiKey != "":
+				config = gwModelConfig("auth = \"" + tt.auth + "\"\n" +
+					"api_key = '''" + tt.apiKey + "'''\n")
+			default:
+				config = gwModelConfig("auth = \"" + tt.auth + "\"\n" +
+					"[providers.gw.credential_headers]\n" +
+					tt.headerKey + " = '''" + tt.command + "'''\n")
+			}
+			r := fixtureLoad(t, nil, config)
+			if tt.presence {
+				pres, err := r.ResolveInstancePresence("gw")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pres.Credential.Source != tt.wantSource {
+					t.Fatalf("presence source = %q; want %s", pres.Credential.Source, tt.wantSource)
+				}
+				if runs != 0 {
+					t.Fatalf("the presence judgment ran the command %d times; want 0", runs)
+				}
+			}
+			res := mustResolve(t, r, "gw/house-model")
+			if tt.resolveAgain {
+				if _, err := r.Resolve("gw/house-model"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.wantHeaderGone {
+				if _, ok := res.CredentialHeaders[tt.headerKey]; ok {
+					t.Fatalf("credential header %q is present after its command failed; want it dropped", tt.headerKey)
+				}
+			}
+			if tt.wantSource != "" && res.Credential.Source != tt.wantSource {
+				t.Fatalf("credential = %+v; want source %s", res.Credential, tt.wantSource)
+			}
+			if tt.wantValue != "" && res.Credential.Value != tt.wantValue {
+				t.Fatalf("credential = %+v; want value %q", res.Credential, tt.wantValue)
+			}
+			if tt.wantWarning != "" && !strings.Contains(strings.Join(res.Warnings, ";"), tt.wantWarning) {
+				t.Fatalf("warnings = %v; want %q", res.Warnings, tt.wantWarning)
+			}
+			wantHeader := tt.wantHeaderValue
+			if wantHeader == "" && tt.wantSource == "credential_headers" {
+				wantHeader = tt.wantValue
+			}
+			if wantHeader != "" {
+				if got := res.CredentialHeaders[tt.headerKey]; got != wantHeader {
+					t.Fatalf("credential header map carries %q; want %q", got, wantHeader)
+				}
+			}
+			if tt.checkRuns && runs != tt.wantRuns {
+				t.Fatalf("executor ran %d time(s); want %d", runs, tt.wantRuns)
+			}
+			if tt.wantListingSource != "" {
+				inst := listedInstance(t, r, "gw")
+				if inst.CredentialSource != tt.wantListingSource {
+					t.Fatalf("listing credential source = %q; want %s", inst.CredentialSource, tt.wantListingSource)
+				}
+			}
+		})
 	}
 }
 
@@ -1235,10 +1347,7 @@ func TestCredentialHeaderCommandExpressionWarns(t *testing.T) {
 // never sent on the wire as an empty-valued header.
 func TestCredentialHeaderEmptyExpansionWarns(t *testing.T) {
 	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
+	const config = gwHead +
 		"auth = \"header\"\n" +
 		"auth_header = \"X-Gateway-Key\"\n" +
 		"credential_headers = { \"X-Gateway-Key\" = '''${MISSING:-}''' }\n" +
@@ -1266,14 +1375,9 @@ func TestResolveAuthHeaderFailureWarnsOnce(t *testing.T) {
 		{"scheme-word default", "${MISSING:-Bearer}", `credential header "Authorization": expands to nothing but an auth scheme word`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			config := "[providers.gw]\n" +
-				"base = \"openai-compatible\"\n" +
-				"base_url = \"https://gw.internal.example/v1\"\n" +
-				"protocol = \"openai-chat\"\n" +
-				"auth = \"header\"\n" +
+			config := gwModelConfig("auth = \"header\"\n" +
 				"auth_header = \"Authorization\"\n" +
-				"credential_headers = { \"Authorization\" = '''" + tt.value + "''' }\n" +
-				"[providers.gw.models.\"house-model\"]\n"
+				"credential_headers = { \"Authorization\" = '''" + tt.value + "''' }\n")
 			r := fixtureLoad(t, nil, config)
 			res := mustResolve(t, r, "gw/house-model")
 			if res.Credential.Source != "none" {
@@ -1293,88 +1397,15 @@ func TestResolveAuthHeaderFailureWarnsOnce(t *testing.T) {
 // warning is the only report of a failing Authorization header.
 func TestListingKeepsAuthHeaderCredentialWarning(t *testing.T) {
 	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
+	const config = gwHead +
 		"auth = \"header\"\n" +
 		"auth_header = \"Authorization\"\n" +
 		"credential_headers = { \"Authorization\" = '''$MISSING''' }\n" +
 		"[providers.gw.models.\"house-model\"]\n"
 	r := fixtureLoad(t, nil, config)
-	for _, inst := range r.Instances() {
-		if inst.Name != "gw" {
-			continue
-		}
-		if len(inst.Warnings) != 1 || inst.Warnings[0] != "no credential (MISSING unset)" {
-			t.Fatalf("listing warnings = %v; want the single credential-form warning", inst.Warnings)
-		}
-		return
-	}
-	t.Fatal("the gw instance is missing from the listing")
-}
-
-// The Authorization header's command expression runs once per resolution:
-// the one expansion feeds both the credential and the credential-header map,
-// so the two can never disagree, and a failing command is not retried (and
-// not raced) within the same resolution.
-func TestAuthorizationCommandRunsOncePerResolution(t *testing.T) {
-	// Not parallel: swaps valueexpr.RunCommand; valueexpr.ResetForTest resets valueexpr's package-level seams.
-	valueexpr.ResetForTest()
-	t.Cleanup(valueexpr.ResetForTest)
-	runs := 0
-	valueexpr.RunCommand = func(string, []string) (string, error) {
-		runs++
-		return "", errors.New("command timed out")
-	}
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"header\"\n" +
-		"auth_header = \"Authorization\"\n" +
-		"credential_headers = { \"Authorization\" = '''$(flaky)''' }\n" +
-		"[providers.gw.models.\"house-model\"]\n"
-	r := fixtureLoad(t, nil, config)
-	if _, err := r.Resolve("gw/house-model"); err != nil {
-		t.Fatal(err)
-	}
-	if runs != 1 {
-		t.Fatalf("the Authorization command ran %d time(s) in one resolution; want 1", runs)
-	}
-}
-
-// Header names are case-insensitive on the wire, so an Authorization header
-// written in any case is still the Authorization: the credential and the
-// header map must read the same entry, and the one shared expansion must
-// reach both.
-func TestAuthorizationHeaderLookupCaseInsensitive(t *testing.T) {
-	// Not parallel: swaps valueexpr.RunCommand; valueexpr.ResetForTest resets valueexpr's package-level seams.
-	valueexpr.ResetForTest()
-	t.Cleanup(valueexpr.ResetForTest)
-	runs := 0
-	valueexpr.RunCommand = func(string, []string) (string, error) {
-		runs++
-		return "minted-token", nil
-	}
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"header\"\n" +
-		"auth_header = \"Authorization\"\n" +
-		"credential_headers = { \"authorization\" = '''$(mint-auth)''' }\n" +
-		"[providers.gw.models.\"house-model\"]\n"
-	r := fixtureLoad(t, nil, config)
-	res := mustResolve(t, r, "gw/house-model")
-	if res.Credential.Source != "credential_headers" || res.Credential.Value != "minted-token" {
-		t.Fatalf("credential = %+v; want the minted value from the lowercase Authorization header", res.Credential)
-	}
-	if got := res.CredentialHeaders["authorization"]; got != "minted-token" {
-		t.Fatalf("credential header map carries %q; want the minted value under the author's case", got)
-	}
-	if runs != 1 {
-		t.Fatalf("executor ran %d times; want 1 (one shared expansion)", runs)
+	inst := listedInstance(t, r, "gw")
+	if len(inst.Warnings) != 1 || inst.Warnings[0] != "no credential (MISSING unset)" {
+		t.Fatalf("listing warnings = %v; want the single credential-form warning", inst.Warnings)
 	}
 }
 
@@ -1387,14 +1418,9 @@ func TestCredentialSchemeWordOnlyExpansionIsNoCredential(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{`${MISSING:-Bearer}`, `Bearer ${MISSING:-Basic}`} {
 		t.Run(value, func(t *testing.T) {
-			config := "[providers.gw]\n" +
-				"base = \"openai-compatible\"\n" +
-				"base_url = \"https://gw.internal.example/v1\"\n" +
-				"protocol = \"openai-chat\"\n" +
-				"auth = \"header\"\n" +
+			config := gwModelConfig("auth = \"header\"\n" +
 				"auth_header = \"Authorization\"\n" +
-				"credential_headers = { \"Authorization\" = '''" + value + "''' }\n" +
-				"[providers.gw.models.\"house-model\"]\n"
+				"credential_headers = { \"Authorization\" = '''" + value + "''' }\n")
 			r := fixtureLoad(t, nil, config)
 			res := mustResolve(t, r, "gw/house-model")
 			if res.Credential.Source != "none" || res.Credential.Value != "" {
@@ -1416,10 +1442,7 @@ func TestCredentialSchemeWordOnlyExpansionIsNoCredential(t *testing.T) {
 // hand-typed text is the author's own material, exactly like any secret.
 func TestAPIKeySchemeWordOnlyExpansionIsNoCredential(t *testing.T) {
 	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
+	const config = gwHead +
 		"auth = \"bearer\"\n" +
 		"api_key = '''${MISSING:-Bearer}'''\n" +
 		"[providers.gw.models.\"house-model\"]\n"
@@ -1434,10 +1457,7 @@ func TestAPIKeySchemeWordOnlyExpansionIsNoCredential(t *testing.T) {
 
 	// A literal scheme word is the author's own material and stays a
 	// credential: the guard judges authored defaults, never hand-typed text.
-	const literal = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
+	const literal = gwHead +
 		"auth = \"bearer\"\n" +
 		"api_key = \"Bearer\"\n" +
 		"[providers.gw.models.\"house-model\"]\n"
@@ -1455,10 +1475,7 @@ func TestAPIKeySchemeWordOnlyExpansionIsNoCredential(t *testing.T) {
 
 	// Multiple scheme words are still no material: a default that assembles
 	// "Bearer Basic" authors words all the way down, never a key.
-	const multiWord = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
+	const multiWord = gwHead +
 		"auth = \"bearer\"\n" +
 		"api_key = \"Bearer ${MISSING:-Basic}\"\n" +
 		"[providers.gw.models.\"house-model\"]\n"
@@ -1475,89 +1492,25 @@ func TestAPIKeySchemeWordOnlyExpansionIsNoCredential(t *testing.T) {
 	}
 }
 
-// The credential follows the scheme's own auth header: a header-auth
-// instance reads its credential from the auth_header entry — case-
-// insensitively, like every header name — and shares one expansion with
-// the header map, so the resolve, the header map, and the listing all see
-// the same source. Before this, only an Authorization entry could carry
-// the credential, so a working custom header resolved as no credential and
-// the probe path skipped the instance.
-func TestCustomAuthHeaderCarriesTheCredential(t *testing.T) {
-	// Not parallel: swaps valueexpr.RunCommand; valueexpr.ResetForTest resets valueexpr's package-level seams.
-	for _, tt := range []struct{ name, authHeader, mapKey string }{
-		{"exact case", "X-Api-Key", "X-Api-Key"},
-		{"case-insensitive authoring", "x-api-key", "X-Api-Key"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			valueexpr.ResetForTest()
-			t.Cleanup(valueexpr.ResetForTest)
-			runs := 0
-			valueexpr.RunCommand = func(string, []string) (string, error) {
-				runs++
-				return "minted-key", nil
-			}
-			config := "[providers.gw]\n" +
-				"base = \"openai-compatible\"\n" +
-				"base_url = \"https://gw.internal.example/v1\"\n" +
-				"protocol = \"openai-chat\"\n" +
-				"auth = \"header\"\n" +
-				"auth_header = \"" + tt.authHeader + "\"\n" +
-				"credential_headers = { \"" + tt.mapKey + "\" = '''$(get-key)''' }\n" +
-				"[providers.gw.models.\"house-model\"]\n"
-			r := fixtureLoad(t, nil, config)
-			res := mustResolve(t, r, "gw/house-model")
-			if res.Credential.Source != "credential_headers" || res.Credential.Value != "minted-key" {
-				t.Fatalf("credential = %+v; want the minted value from the custom auth header", res.Credential)
-			}
-			if got := res.CredentialHeaders[tt.mapKey]; got != "minted-key" {
-				t.Fatalf("credential header map carries %q; want the minted value", got)
-			}
-			if runs != 1 {
-				t.Fatalf("executor ran %d times; want 1 (one shared expansion)", runs)
-			}
-			// The listing reports the same source the resolution does.
-			for _, inst := range r.Instances() {
-				if inst.Name != "gw" {
-					continue
-				}
-				if inst.CredentialSource != "credential_headers" {
-					t.Fatalf("listing credential source = %q; want credential_headers", inst.CredentialSource)
-				}
-				return
-			}
-			t.Fatal("the gw instance is missing from the listing")
-		})
-	}
-}
-
 // A custom auth header's $VAR expression consumed the variable, so the
 // listing must not report that variable as shadowed: consumedEnvVars reads
 // the entry the scheme actually sends, and the config's own header won.
 func TestCustomAuthHeaderConsumedEnvVarNotShadowed(t *testing.T) {
 	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
+	const config = gwHead +
 		"auth = \"header\"\n" +
 		"auth_header = \"X-Api-Key\"\n" +
 		"api_key_env = [\"GW_KEY\"]\n" +
 		"credential_headers = { \"X-Api-Key\" = \"$GW_KEY\" }\n" +
 		"[providers.gw.models.\"house-model\"]\n"
 	r := fixtureLoad(t, map[string]string{"GW_KEY": "k-1"}, config)
-	for _, inst := range r.Instances() {
-		if inst.Name != "gw" {
-			continue
-		}
-		if inst.CredentialSource != "credential_headers" {
-			t.Fatalf("credential source = %q; want credential_headers", inst.CredentialSource)
-		}
-		if inst.ShadowedEnvVar != "" {
-			t.Fatalf("shadowed env var = %q; the header consumed GW_KEY, so nothing was shadowed", inst.ShadowedEnvVar)
-		}
-		return
+	inst := listedInstance(t, r, "gw")
+	if inst.CredentialSource != "credential_headers" {
+		t.Fatalf("credential source = %q; want credential_headers", inst.CredentialSource)
 	}
-	t.Fatal("the gw instance is missing from the listing")
+	if inst.ShadowedEnvVar != "" {
+		t.Fatalf("shadowed env var = %q; the header consumed GW_KEY, so nothing was shadowed", inst.ShadowedEnvVar)
+	}
 }
 
 // The credential follows the row-merged transport: a model row may override
@@ -1568,10 +1521,7 @@ func TestCustomAuthHeaderConsumedEnvVarNotShadowed(t *testing.T) {
 // approximation, pinned here.
 func TestRowAuthHeaderOverrideCarriesTheCredential(t *testing.T) {
 	t.Parallel()
-	const base = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
+	const base = gwHead +
 		"auth = \"header\"\n" +
 		"auth_header = \"X-Provider-Key\"\n" +
 		"credential_headers = { \"Authorization\" = \"$K\" }\n"
@@ -1602,124 +1552,93 @@ func TestRowAuthHeaderOverrideCarriesTheCredential(t *testing.T) {
 					t.Fatalf("credential header map carries %q; want the expanded key", got)
 				}
 			}
-			for _, inst := range r.Instances() {
-				if inst.Name != "gw" {
-					continue
-				}
-				if inst.CredentialSource != tt.wantListing {
-					t.Fatalf("listing credential source = %q; want %s", inst.CredentialSource, tt.wantListing)
-				}
-				return
+			inst := listedInstance(t, r, "gw")
+			if inst.CredentialSource != tt.wantListing {
+				t.Fatalf("listing credential source = %q; want %s", inst.CredentialSource, tt.wantListing)
 			}
-			t.Fatal("the gw instance is missing from the listing")
 		})
 	}
 }
 
-// The row's auth override selects the scheme the credential resolves under:
-// a default row overriding auth to none makes the instance's no-credential
-// quiet — optional schemes warn nothing — where the provider-level header
-// scheme would have warned.
-func TestRowAuthOverrideSelectsTheScheme(t *testing.T) {
+// The listing describes the bare-name launch: a default row's auth scheme
+// or base URL override moves the listing's fields with it, and a glob row
+// shaping the default model does the same.
+func TestListingFollowsTheDefaultRow(t *testing.T) {
 	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"header\"\n" +
-		"auth_header = \"X-K\"\n" +
-		"credential_headers = { \"X-K\" = \"$MISSING\" }\n" +
-		"default_model = \"house-model\"\n" +
-		"[providers.gw.models.\"house-model\"]\n" +
-		"auth = \"none\"\n"
-	r := fixtureLoad(t, nil, config)
-	res := mustResolve(t, r, "gw/house-model")
-	if res.Credential.Source != "none" {
-		t.Fatalf("credential = %+v; want none", res.Credential)
+	const headerAuth = "auth = \"header\"\n" +
+		"auth_header = \"X-K\"\n"
+	for _, tt := range []struct {
+		name            string
+		config          string
+		env             map[string]string
+		wantSource      string
+		wantResolveAuth string
+		wantListingAuth string
+		wantBaseURL     string
+		quietResolve    bool
+		quietListing    bool
+	}{
+		{
+			name: "row auth override selects the scheme",
+			config: gwHead + headerAuth +
+				"credential_headers = { \"X-K\" = \"$MISSING\" }\n" +
+				"default_model = \"house-model\"\n" +
+				"[providers.gw.models.\"house-model\"]\n" +
+				"auth = \"none\"\n",
+			wantSource:      "none",
+			wantListingAuth: "none",
+			quietResolve:    true,
+			quietListing:    true,
+		},
+		{
+			name: "glob row auth override selects the scheme",
+			config: gwHead + headerAuth +
+				"credential_headers = { \"X-K\" = \"$MISSING\" }\n" +
+				"default_model = \"house-model\"\n" +
+				"[providers.gw.models.\"house-*\"]\n" +
+				"auth = \"none\"\n",
+			wantResolveAuth: "none",
+			wantListingAuth: "none",
+			quietListing:    true,
+		},
+		{
+			name: "base URL follows the default row override",
+			config: gwHead + headerAuth +
+				"credential_headers = { \"X-K\" = \"$K\" }\n" +
+				"default_model = \"house-model\"\n" +
+				"[providers.gw.models.\"house-model\"]\n" +
+				"base_url = \"https://row.internal.example/v1\"\n",
+			env:         map[string]string{"K": "k-1"},
+			wantBaseURL: "https://row.internal.example/v1",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := fixtureLoad(t, tt.env, tt.config)
+			if tt.wantSource != "" || tt.wantResolveAuth != "" || tt.quietResolve {
+				res := mustResolve(t, r, "gw/house-model")
+				if tt.wantSource != "" && res.Credential.Source != tt.wantSource {
+					t.Fatalf("credential = %+v; want source %s", res.Credential, tt.wantSource)
+				}
+				if tt.wantResolveAuth != "" && res.Transport.Auth != tt.wantResolveAuth {
+					t.Fatalf("resolve auth = %q; want %s", res.Transport.Auth, tt.wantResolveAuth)
+				}
+				if tt.quietResolve && strings.Contains(strings.Join(res.Warnings, ";"), "no credential") {
+					t.Fatalf("resolve warnings = %v; want no credential warning", res.Warnings)
+				}
+			}
+			inst := listedInstance(t, r, "gw")
+			if tt.wantListingAuth != "" && inst.Auth != tt.wantListingAuth {
+				t.Fatalf("listing auth = %q; want %s", inst.Auth, tt.wantListingAuth)
+			}
+			if tt.quietListing && strings.Contains(strings.Join(inst.Warnings, ";"), "no credential") {
+				t.Fatalf("listing warnings = %v; want no credential warning", inst.Warnings)
+			}
+			if tt.wantBaseURL != "" && inst.BaseURL != tt.wantBaseURL {
+				t.Fatalf("listing base URL = %q; want %s", inst.BaseURL, tt.wantBaseURL)
+			}
+		})
 	}
-	if strings.Contains(strings.Join(res.Warnings, ";"), "no credential") {
-		t.Fatalf("warnings = %v; the row's none scheme needs no credential warning", res.Warnings)
-	}
-	for _, inst := range r.Instances() {
-		if inst.Name != "gw" {
-			continue
-		}
-		if inst.Auth != "none" {
-			t.Fatalf("listing auth = %q; the row's none override is the scheme the bare-name launch signs with", inst.Auth)
-		}
-		if strings.Contains(strings.Join(inst.Warnings, ";"), "no credential") {
-			t.Fatalf("listing warnings = %v; the row's none scheme is quiet about the missing credential", inst.Warnings)
-		}
-		return
-	}
-	t.Fatal("the gw instance is missing from the listing")
-}
-
-// The listing's transport resolves the default model the way the child
-// does: a default matched by a glob row takes the glob row's overrides —
-// auth included — not the provider-level shape the exact-row lookup falls
-// back to. The resume gate judges this listing, so its credential verdict
-// must describe the default model's own resolution.
-func TestListingJudgesTheGlobResolvedDefaultModel(t *testing.T) {
-	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"header\"\n" +
-		"auth_header = \"X-K\"\n" +
-		"credential_headers = { \"X-K\" = \"$MISSING\" }\n" +
-		"default_model = \"house-model\"\n" +
-		"[providers.gw.models.\"house-*\"]\n" +
-		"auth = \"none\"\n"
-	r := fixtureLoad(t, nil, config)
-	res := mustResolve(t, r, "gw/house-model")
-	if res.Transport.Auth != "none" {
-		t.Fatalf("resolve auth = %q; the glob row's none override must apply to the child", res.Transport.Auth)
-	}
-	for _, inst := range r.Instances() {
-		if inst.Name != "gw" {
-			continue
-		}
-		if inst.Auth != "none" {
-			t.Fatalf("listing auth = %q; the listing must judge the same glob-resolved shape the child resolves", inst.Auth)
-		}
-		if strings.Contains(strings.Join(inst.Warnings, ";"), "no credential") {
-			t.Fatalf("listing warnings = %v; the glob row's none scheme is quiet about the missing credential", inst.Warnings)
-		}
-		return
-	}
-	t.Fatal("the gw instance is missing from the listing")
-}
-
-// The listing describes one launch — the bare-name one — so the endpoint
-// it prints is the one that launch contacts: a default row overriding
-// base_url moves the listing's URL with it, the same way the row's auth
-// scheme already moves the listing's Auth. Mixing the provider-level URL
-// with the row's scheme describes a launch nothing makes.
-func TestListingBaseURLFollowsTheRowOverride(t *testing.T) {
-	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"header\"\n" +
-		"auth_header = \"X-K\"\n" +
-		"credential_headers = { \"X-K\" = \"$K\" }\n" +
-		"default_model = \"house-model\"\n" +
-		"[providers.gw.models.\"house-model\"]\n" +
-		"base_url = \"https://row.internal.example/v1\"\n"
-	r := fixtureLoad(t, map[string]string{"K": "k-1"}, config)
-	for _, inst := range r.Instances() {
-		if inst.Name != "gw" {
-			continue
-		}
-		if inst.BaseURL != "https://row.internal.example/v1" {
-			t.Fatalf("listing base URL = %q; want the default row's override, the endpoint the bare-name launch contacts", inst.BaseURL)
-		}
-		return
-	}
-	t.Fatal("the gw instance is missing from the listing")
 }
 
 // The model-less resolve reports the shadowed variable against the same
@@ -1727,10 +1646,7 @@ func TestListingBaseURLFollowsTheRowOverride(t *testing.T) {
 // the default row's merged shape, which may name a different header.
 func TestResolveInstanceShadowedVarFollowsRowlessTransport(t *testing.T) {
 	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
+	const config = gwHead +
 		"auth = \"header\"\n" +
 		"auth_header = \"X-A\"\n" +
 		"api_key_env = [\"V\"]\n" +
@@ -1760,14 +1676,9 @@ func TestCredentialHeaderWarningsSortedByKey(t *testing.T) {
 	for _, k := range []string{"X-C", "X-A", "X-D", "X-B", "X-F", "X-E"} {
 		pairs = append(pairs, fmt.Sprintf("%q = %q", k, "$"+strings.TrimPrefix(k, "X-")))
 	}
-	config := "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"bearer\"\n" +
+	config := gwModelConfig("auth = \"bearer\"\n" +
 		"api_key = \"k\"\n" +
-		"credential_headers = { " + strings.Join(pairs, ", ") + " }\n" +
-		"[providers.gw.models.\"house-model\"]\n"
+		"credential_headers = { " + strings.Join(pairs, ", ") + " }\n")
 	r := fixtureLoad(t, nil, config)
 	res := mustResolve(t, r, "gw/house-model")
 	if res.Credential.Source != "api_key" {
@@ -1793,33 +1704,25 @@ func TestCredentialHeaderWarningsSortedByKey(t *testing.T) {
 // evaluates. The resolution below evaluates only the winner — a one-shot
 // command the wire never carries must not mint or stall anywhere.
 func TestCredentialListingSkipsOverriddenKeyCommands(t *testing.T) {
-	// Not parallel: swaps valueexpr.RunCommand; valueexpr.ResetForTest resets valueexpr's package-level seams.
-	valueexpr.ResetForTest()
-	t.Cleanup(valueexpr.ResetForTest)
 	flakyRuns := 0
 	stableRuns := 0
-	valueexpr.RunCommand = func(cmd string, _ []string) (string, error) {
+	stubCommand(t, func(cmd string, _ []string) (string, error) {
 		if cmd == "flaky" {
 			flakyRuns++
 			return "", errors.New("command timed out")
 		}
 		stableRuns++
 		return "stable-token", nil
-	}
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
+	})
+	const config = gwHead +
 		"auth = \"bearer\"\n" +
 		"api_key = '''$(stable-mint)'''\n" +
 		"credential_headers = { \"Authorization\" = '''$(flaky)''' }\n" +
 		"default_model = \"house-model\"\n" +
 		"[providers.gw.models.\"house-model\"]\n"
 	r := fixtureLoad(t, nil, config)
-	for _, inst := range r.Instances() {
-		if inst.Name == "gw" && inst.CredentialSource != "credential_headers" {
-			t.Fatalf("listing credential source = %q; want credential_headers: the authored header owns the wire slot a derived key would fill", inst.CredentialSource)
-		}
+	if inst := listedInstance(t, r, "gw"); inst.CredentialSource != "credential_headers" {
+		t.Fatalf("listing credential source = %q; want credential_headers: the authored header owns the wire slot a derived key would fill", inst.CredentialSource)
 	}
 	if flakyRuns != 0 {
 		t.Fatalf("the listing ran the winning header's command %d time(s); the pane displays the credential's presence, the child alone executes it", flakyRuns)
@@ -1844,14 +1747,11 @@ func TestCredentialListingSkipsOverriddenKeyCommands(t *testing.T) {
 // alias must not execute a credential the launch it is resolving never
 // sends.
 func TestAliasResolutionSkipsTargetCommandCredentials(t *testing.T) {
-	// Not parallel: swaps valueexpr.RunCommand; valueexpr.ResetForTest resets valueexpr's package-level seams.
-	valueexpr.ResetForTest()
-	t.Cleanup(valueexpr.ResetForTest)
 	runs := 0
-	valueexpr.RunCommand = func(string, []string) (string, error) {
+	stubCommand(t, func(string, []string) (string, error) {
 		runs++
 		return "token", nil
-	}
+	})
 	const config = "[providers.mine]\n" +
 		"base = \"openai-compatible\"\n" +
 		"base_url = \"https://mine.internal.example/v1\"\n" +
@@ -1886,9 +1786,7 @@ func TestAliasResolutionSkipsTargetCommandCredentials(t *testing.T) {
 // identity has to follow.
 func TestAuthFingerprintRotatesEnvValuesWithStoreWired(t *testing.T) {
 	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"http://127.0.0.1:9/v1\"\n" +
+	const config = gwProbeBase +
 		"api_key_env = [\"ROT_KEY\"]\n"
 	mk := func(t *testing.T, key string) *Registry {
 		t.Helper()
@@ -1911,17 +1809,12 @@ func TestAuthFingerprintRotatesEnvValuesWithStoreWired(t *testing.T) {
 // change the fingerprint, or the previous credential's cached live rows
 // survive the rotation.
 func TestAuthFingerprintRotatesMixedValues(t *testing.T) {
-	// Not parallel: swaps valueexpr.RunCommand; valueexpr.ResetForTest resets valueexpr's package-level seams.
-	valueexpr.ResetForTest()
-	t.Cleanup(valueexpr.ResetForTest)
 	runs := 0
-	valueexpr.RunCommand = func(string, []string) (string, error) {
+	stubCommand(t, func(string, []string) (string, error) {
 		runs++
 		return "token", nil
-	}
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"http://127.0.0.1:9/v1\"\n" +
+	})
+	const config = gwProbeBase +
 		"api_key = '''$ROT_KEY-$(gw-mint)'''\n"
 	mk := func(t *testing.T, key string) *Registry {
 		t.Helper()
@@ -1949,9 +1842,7 @@ func TestAuthFingerprintRotatesEmptySetDefaults(t *testing.T) {
 	t.Parallel()
 	mk := func(t *testing.T, env map[string]string, def string) (string, bool) {
 		t.Helper()
-		config := "[providers.gw]\n" +
-			"base = \"openai-compatible\"\n" +
-			"base_url = \"http://127.0.0.1:9/v1\"\n" +
+		config := gwProbeBase +
 			"api_key = '''${ROT_KEY:-" + def + "}'''\n"
 		return fixtureLoad(t, env, config).AuthFingerprint("gw")
 	}
@@ -2033,10 +1924,7 @@ func TestAuthFingerprintRotatesGlobRowHeaders(t *testing.T) {
 // row-aware Auth and BaseURL beside it.
 func TestInstancesProtocolFollowsTheDefaultRow(t *testing.T) {
 	t.Parallel()
-	config := "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"http://127.0.0.1:9/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
+	config := gwProbeHead +
 		"auth = \"none\"\n" +
 		"default_model = \"house-model\"\n" +
 		"[providers.gw.models.\"house-model\"]\n" +
@@ -2089,161 +1977,97 @@ func TestAuthFingerprintCoversProviderHeadersWhenTheDefaultRowCannotResolve(t *t
 	}
 }
 
-// A row can pin its own auth scheme, and the listing resolves every row
-// at full depth through that row's own transport: the mint predicate
-// must see what the rows would execute, not only the provider-level
-// scheme, or an automatic view mints through the override.
-func TestLaunchMintsCoversRowAuthOverride(t *testing.T) {
+// LaunchMintsCredentialCommand reports whether any row a live listing can
+// resolve executes the instance's credential command. A row auth override,
+// a cached live row, and an auth-bearing glob make the command reachable;
+// never-send globs, an api_key an authored header overrides, authless globs,
+// and the Copilot record scheme do not.
+func TestLaunchMintsChecksReachableCredentialRows(t *testing.T) {
 	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"http://127.0.0.1:9/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"none\"\n" +
-		"api_key = '''$(gw-mint)'''\n" +
-		"[providers.gw.models.\"house-model\"]\n" +
-		"auth = \"bearer\"\n"
-	r := fixtureLoad(t, nil, config)
-	if !r.LaunchMintsCredentialCommand("gw") {
-		t.Fatal("the mint predicate missed the row's auth override: the listing's full-depth row resolution executes the api_key command under the row's bearer scheme")
-	}
-}
-
-// A glob that pins a never-send scheme (auth = none, or the codex and
-// adc schemes that read no api_key) cannot make an unseen live id
-// consume the command credential: every row it shapes resolves terminal,
-// so it must not suppress the live discovery the predicate guards.
-func TestLaunchMintsIgnoresNeverSendGlobs(t *testing.T) {
-	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"http://127.0.0.1:9/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"none\"\n" +
-		"api_key = '''$(gw-mint)'''\n" +
-		"[providers.gw.models.\"*house*\"]\n" +
-		"auth = \"none\"\n"
-	r := fixtureLoad(t, nil, config)
-	if r.LaunchMintsCredentialCommand("gw") {
-		t.Fatal("the mint predicate refused a provider whose every row — glob-shaped or unseen — stays terminal: a none-pinning glob consumes no credential")
-	}
-}
-
-// An authored credential header that supplies the transport's auth slot
-// overrides the api_key (spec §10, the credentialWithAuth precedence),
-// so the api_key's command never evaluates at any depth: the mint
-// predicate must not count it. Counting it suppresses the hub's live
-// discovery — the picker omits rows the fetch could have served — for a
-// command no request ever runs.
-func TestLaunchMintsIgnoresOverriddenAPIKey(t *testing.T) {
-	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"http://127.0.0.1:9/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"bearer\"\n" +
-		"api_key = '''$(gw-mint)'''\n" +
-		"[providers.gw.credential_headers]\n" +
-		"Authorization = \"Bearer literal-key\"\n"
-	r := fixtureLoad(t, nil, config)
-	if r.LaunchMintsCredentialCommand("gw") {
-		t.Fatal("the mint predicate counted an overridden api_key: the authored Authorization header owns the wire slot, so no resolution ever evaluates the command")
-	}
-}
-
-// The ids the registry knows are not the only ones a live listing can
-// return: a provider whose every known row stays terminal (auth none)
-// still carries a credential-bearing provider-level transport, and an
-// unseen live id falls back to exactly that transport when the fetch
-// applies it. Client.Models then resolves the new row at full depth, so
-// the predicate must treat the provider's own scheme as reachable — the
-// known-id scan alone cannot vouch for ids that do not exist yet.
-func TestLaunchMintsCoversProviderFallbackForUnseenModels(t *testing.T) {
-	t.Parallel()
-	mk := func(providerAuth string) string {
-		return "[providers.gw]\n" +
-			"base = \"openai-compatible\"\n" +
-			"base_url = \"http://127.0.0.1:9/v1\"\n" +
-			"protocol = \"openai-chat\"\n" +
-			"auth = \"" + providerAuth + "\"\n" +
-			"api_key = '''$(gw-mint)'''\n" +
-			"default_model = \"house-model\"\n" +
-			"[providers.gw.models.\"house-model\"]\n" +
-			"auth = \"none\"\n"
-	}
-	r := fixtureLoad(t, nil, mk("header"))
-	if !r.LaunchMintsCredentialCommand("gw") {
-		t.Fatal("the mint predicate missed the provider-level fallback: an unseen live id resolves through the header scheme and the listing's full-depth row resolution executes the api_key command")
-	}
-	// The same shape with a provider that truly never sends api_key stays
-	// fetchable: every row — known or still unseen — resolves terminal.
-	r = fixtureLoad(t, nil, mk("none"))
-	if r.LaunchMintsCredentialCommand("gw") {
-		t.Fatal("the mint predicate refused a provider whose every row, seen or unseen, stays terminal")
-	}
-}
-
-// A cached live row resolves at full depth like a catalog row: the
-// listing (resolveListing) resolves every id the registry knows — exact
-// rows plus the cached live ids — and a top-level glob can pin a live
-// row's scheme onto one that sends api_key. The predicate's row scan
-// must cover the live ids too, or the hub's next prefetch spends the
-// mint the predicate just called safe.
-func TestLaunchMintsCoversLiveRowAuthOverride(t *testing.T) {
-	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"http://127.0.0.1:9/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"none\"\n" +
-		"api_key = '''$(gw-mint)'''\n" +
-		"[models.\"*house*\"]\n" +
-		"auth = \"bearer\"\n"
-	r := fixtureLoad(t, nil, config)
-	r.ApplyLive("gw", []Model{{ID: "house-live-1"}})
-	if !r.LaunchMintsCredentialCommand("gw") {
-		t.Fatal("the mint predicate missed the cached live row's glob-pinned scheme: the listing's full-depth row resolution executes the api_key command under it")
-	}
-}
-
-// A live listing can return an id the registry has never seen, and a
-// glob — top-level or provider-scoped — can pin that unseen row onto a
-// scheme that sends api_key. The predicate cannot name ids it has not
-// seen, so an auth-bearing glob means it cannot vouch for the listing's
-// rows: the command key must count as mintable.
-func TestLaunchMintsTreatsAuthBearingGlobsAsReachable(t *testing.T) {
-	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"http://127.0.0.1:9/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"none\"\n" +
-		"api_key = '''$(gw-mint)'''\n" +
-		"[models.\"*future*\"]\n" +
-		"auth = \"bearer\"\n"
-	r := fixtureLoad(t, nil, config)
-	if !r.LaunchMintsCredentialCommand("gw") {
-		t.Fatal("the mint predicate vouched for rows it cannot name: a glob can pin an unseen live id onto a scheme that sends the api_key command")
-	}
-}
-
-// The conservative glob rule reads the auth field alone: a glob that
-// pins transport fields but no auth — or only caps — cannot flip a
-// scheme, so the none-scheme command key stays safe to skip.
-func TestLaunchMintsIgnoresAuthlessGlobs(t *testing.T) {
-	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"http://127.0.0.1:9/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"none\"\n" +
-		"api_key = '''$(gw-mint)'''\n" +
-		"[providers.gw.models.\"house-model\"]\n" +
-		"[models.\"*caps*\"]\n" +
-		"base_url = \"http://127.0.0.1:10/v1\"\n"
-	r := fixtureLoad(t, nil, config)
-	if r.LaunchMintsCredentialCommand("gw") {
-		t.Fatal("the mint predicate refused a none-scheme command key over a glob that cannot change any row's scheme")
+	const (
+		mintKey  = "api_key = '''$(gw-mint)'''\n"
+		noneAuth = "auth = \"none\"\n"
+		noneHead = gwProbeHead + noneAuth + mintKey
+	)
+	for _, tt := range []struct {
+		name     string
+		config   string
+		instance string
+		live     bool
+		want     bool
+	}{
+		{
+			name:     "row auth override reaches the command",
+			config:   noneHead + "[providers.gw.models.\"house-model\"]\nauth = \"bearer\"\n",
+			instance: "gw",
+			want:     true,
+		},
+		{
+			name:     "never-send glob consumes no command",
+			config:   noneHead + "[providers.gw.models.\"*house*\"]\nauth = \"none\"\n",
+			instance: "gw",
+			want:     false,
+		},
+		{
+			name:     "overridden api key never evaluates",
+			config:   gwProbeHead + "auth = \"bearer\"\n" + mintKey + "[providers.gw.credential_headers]\nAuthorization = \"Bearer literal-key\"\n",
+			instance: "gw",
+			want:     false,
+		},
+		{
+			name:     "unseen model falls back to a sending provider scheme",
+			config:   gwProbeHead + "auth = \"header\"\n" + mintKey + "default_model = \"house-model\"\n[providers.gw.models.\"house-model\"]\nauth = \"none\"\n",
+			instance: "gw",
+			want:     true,
+		},
+		{
+			name:     "unseen model falls back to a terminal provider scheme",
+			config:   noneHead + "default_model = \"house-model\"\n[providers.gw.models.\"house-model\"]\nauth = \"none\"\n",
+			instance: "gw",
+			want:     false,
+		},
+		{
+			name:     "cached live row glob override reaches the command",
+			config:   noneHead + "[models.\"*house*\"]\nauth = \"bearer\"\n",
+			instance: "gw",
+			live:     true,
+			want:     true,
+		},
+		{
+			name:     "auth-bearing top-level glob reaches the command",
+			config:   noneHead + "[models.\"*future*\"]\nauth = \"bearer\"\n",
+			instance: "gw",
+			want:     true,
+		},
+		{
+			name:     "authless glob consumes no command",
+			config:   noneHead + "[providers.gw.models.\"house-model\"]\n[models.\"*caps*\"]\nbase_url = \"http://127.0.0.1:10/v1\"\n",
+			instance: "gw",
+			want:     false,
+		},
+		{
+			name:     "copilot provider transport reads no api key",
+			config:   "[providers.work]\nbase = \"github-copilot\"\napi_key = \"$(mint)\"\n",
+			instance: "work",
+			want:     false,
+		},
+		{
+			name:     "copilot glob pin reads no api key",
+			config:   "[providers.work]\nbase = \"openai\"\nbase_url = \"https://gw.example.test/v1\"\napi_key = \"$(mint)\"\n[providers.work.models.\"*\"]\nauth = \"oauth-github-copilot\"\n",
+			instance: "work",
+			want:     false,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := fixtureLoad(t, nil, tt.config)
+			if tt.live {
+				r.ApplyLive(tt.instance, []Model{{ID: "house-live-1"}})
+			}
+			if got := r.LaunchMintsCredentialCommand(tt.instance); got != tt.want {
+				t.Fatalf("LaunchMintsCredentialCommand(%q) = %v, want %v", tt.instance, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -2257,15 +2081,11 @@ func TestAuthFingerprintRowHeaderWireValue(t *testing.T) {
 	t.Parallel()
 	mk := func(t *testing.T, org string) string {
 		t.Helper()
-		const config = "[providers.gw]\n" +
-			"base = \"openai-compatible\"\n" +
-			"base_url = \"http://127.0.0.1:9/v1\"\n" +
-			"protocol = \"openai-chat\"\n" +
+		const config = gwProbeHead +
 			"auth = \"none\"\n" +
 			"default_model = \"house-model\"\n" +
 			"[providers.gw.headers]\n" +
-			"X-Org = \"$ORG\"\n" +
-			"[providers.gw.models.\"house-model\"]\n"
+			"X-Org = \"$ORG\"\n"
 		fp, _ := fixtureLoad(t, map[string]string{"ORG": org}, config).AuthFingerprint("gw")
 		return fp
 	}
@@ -2274,92 +2094,27 @@ func TestAuthFingerprintRowHeaderWireValue(t *testing.T) {
 	}
 }
 
-// The none scheme never sends a credential, so its resolution never
-// expands the api_key slot: a command there is authored for a scheme the
-// instance does not use, and running it would spend a mint the wire never
-// carries.
-func TestAuthNoneNeverExpandsAPIKey(t *testing.T) {
-	// Not parallel: swaps valueexpr.RunCommand; valueexpr.ResetForTest resets valueexpr's package-level seams.
-	valueexpr.ResetForTest()
-	t.Cleanup(valueexpr.ResetForTest)
-	runs := 0
-	valueexpr.RunCommand = func(string, []string) (string, error) {
-		runs++
-		return "token", nil
-	}
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"none\"\n" +
-		"api_key = '''$(none-mint)'''\n" +
-		"[providers.gw.models.\"house-model\"]\n"
-	r := fixtureLoad(t, nil, config)
-	res := mustResolve(t, r, "gw/house-model")
-	if res.Credential.Source != "none" {
-		t.Fatalf("credential = %+v; want none", res.Credential)
-	}
-	if runs != 0 {
-		t.Fatalf("the none scheme executed the api_key command %d time(s); it never sends a credential", runs)
-	}
-}
-
-// Credential-header names are case-insensitive on the wire, so two that
-// differ only by case would collide into one header while resolution picks
-// a single entry for the credential: the load refuses the pair.
-func TestCredentialHeaderCaseVariantsRefusedAtLoad(t *testing.T) {
+// Credential-header names are case-insensitive on the wire: the load
+// refuses two names that differ only by case, wherever byte order places
+// them.
+func TestCredentialHeaderCaseVariantsRefused(t *testing.T) {
 	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"header\"\n" +
-		"credential_headers = { \"Authorization\" = '''$A''', \"authorization\" = '''$B''' }\n"
-	if _, err := ParseConfig([]byte(config)); !errors.Is(err, errHeaderNamesDifferOnlyByCase) {
-		t.Fatalf("ParseConfig err = %v; want the case-variant refusal", err)
-	}
-}
-
-// Byte order sorts case variants apart when an unrelated name lands
-// between them, so adjacent-pair comparison alone cannot be the check: the
-// guard keys on the folded name, wherever sorting puts it.
-func TestCredentialHeaderCaseVariantsWithInterveningNameRefusedAtLoad(t *testing.T) {
-	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"header\"\n" +
-		"credential_headers = { \"Authorization\" = '''$A''', \"X-Key\" = '''$B''', \"authorization\" = '''$C''' }\n"
-	if _, err := ParseConfig([]byte(config)); !errors.Is(err, errHeaderNamesDifferOnlyByCase) {
-		t.Fatalf("ParseConfig err = %v; want the case-variant refusal", err)
-	}
-}
-
-// A minted token is data, never judged by its shape: an all-letters command
-// output is a credential, not a scheme word, so the no-material rule reads
-// the authored pieces (literals and reference defaults), never the
-// expanded text.
-func TestMintedLettersOnlyTokenIsACredential(t *testing.T) {
-	// Not parallel: swaps valueexpr.RunCommand; valueexpr.ResetForTest resets valueexpr's package-level seams.
-	valueexpr.ResetForTest()
-	t.Cleanup(valueexpr.ResetForTest)
-	valueexpr.RunCommand = func(string, []string) (string, error) { return "abcdeftoken", nil }
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"header\"\n" +
-		"auth_header = \"Authorization\"\n" +
-		"credential_headers = { \"Authorization\" = '''$(mint-auth)''' }\n" +
-		"[providers.gw.models.\"house-model\"]\n"
-	r := fixtureLoad(t, nil, config)
-	res := mustResolve(t, r, "gw/house-model")
-	if res.Credential.Source != "credential_headers" || res.Credential.Value != "abcdeftoken" {
-		t.Fatalf("credential = %+v; want the minted letters-only token", res.Credential)
-	}
-	if got := res.CredentialHeaders["Authorization"]; got != "abcdeftoken" {
-		t.Fatalf("credential header map carries %q; want the minted token", got)
+	for _, tt := range []struct {
+		name   string
+		header string
+	}{
+		{"adjacent case variants", `{ "Authorization" = '''$A''', "authorization" = '''$B''' }`},
+		{"case variants with an intervening name", `{ "Authorization" = '''$A''', "X-Key" = '''$B''', "authorization" = '''$C''' }`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			config := gwHead +
+				"auth = \"header\"\n" +
+				"credential_headers = " + tt.header + "\n"
+			if _, err := ParseConfig([]byte(config)); !errors.Is(err, errHeaderNamesDifferOnlyByCase) {
+				t.Fatalf("ParseConfig err = %v; want the case-variant refusal", err)
+			}
+		})
 	}
 }
 
@@ -2368,14 +2123,10 @@ func TestMintedLettersOnlyTokenIsACredential(t *testing.T) {
 // scheme word carries no credential and drops with a warning.
 func TestGenericCredentialHeaderSchemeWordDefaultDrops(t *testing.T) {
 	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
+	const config = gwHead +
 		"auth = \"header\"\n" +
 		"auth_header = \"X-Gateway-Key\"\n" +
-		"credential_headers = { \"X-Gateway-Key\" = '''${MISSING:-Bearer}''' }\n" +
-		"[providers.gw.models.\"house-model\"]\n"
+		"credential_headers = { \"X-Gateway-Key\" = '''${MISSING:-Bearer}''' }\n"
 	r := fixtureLoad(t, nil, config)
 	res := mustResolve(t, r, "gw/house-model")
 	if _, ok := res.CredentialHeaders["X-Gateway-Key"]; ok {
@@ -2392,10 +2143,7 @@ func TestGenericCredentialHeaderSchemeWordDefaultDrops(t *testing.T) {
 // all-letters literal key stays on the wire.
 func TestLiteralCredentialHeaderValueStays(t *testing.T) {
 	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
+	const config = gwHead +
 		"auth = \"header\"\n" +
 		"auth_header = \"X-Api-Key\"\n" +
 		"credential_headers = { \"X-Api-Key\" = \"abcdef\" }\n" +
@@ -2412,10 +2160,7 @@ func TestLiteralCredentialHeaderValueStays(t *testing.T) {
 // the gate and the full resolution alike, so no caller parses Warnings.
 func TestCredentialMissingReasonTracksTheSlotState(t *testing.T) {
 	t.Parallel()
-	const head = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"https://gw.internal.example/v1\"\n" +
-		"protocol = \"openai-chat\"\n"
+	const head = gwHead
 	const model = "[providers.gw.models.\"house-model\"]\n"
 	for _, tt := range []struct {
 		name    string
@@ -2576,27 +2321,6 @@ func TestStrayOAuthRecordsCoversBothRecordSchemes(t *testing.T) {
 	if slices.ContainsFunc(got, func(notice string) bool { return strings.Contains(notice, ".lock") }) {
 		t.Fatalf("a record lock file was reported as a stray record: %v", got)
 	}
-}
-
-// Neither a Copilot api_key nor a glob pinning the Copilot scheme makes the
-// hub's mint-free listing path spend a credential command: the scheme reads
-// its own record and never puts api_key on a request.
-func TestLaunchMintsCredentialCommandIgnoresTheCopilotScheme(t *testing.T) {
-	t.Parallel()
-	t.Run("provider transport", func(t *testing.T) {
-		t.Parallel()
-		r := fixtureLoad(t, nil, "[providers.work]\nbase = \"github-copilot\"\napi_key = \"$(mint)\"\n")
-		if r.LaunchMintsCredentialCommand("work") {
-			t.Fatal("the Copilot scheme sent an api_key command; its record alone authenticates the launch")
-		}
-	})
-	t.Run("glob pinned transport", func(t *testing.T) {
-		t.Parallel()
-		r := fixtureLoad(t, nil, "[providers.work]\nbase = \"openai\"\nbase_url = \"https://gw.example.test/v1\"\napi_key = \"$(mint)\"\n[providers.work.models.\"*\"]\nauth = \"oauth-github-copilot\"\n")
-		if r.LaunchMintsCredentialCommand("work") {
-			t.Fatal("a glob pinning the Copilot scheme counted as a row the api_key travels with")
-		}
-	})
 }
 
 // An instance moved to another auth scheme must not hand its Copilot record
