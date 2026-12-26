@@ -424,10 +424,14 @@ type ApprovalDecisionNotice struct {
 	DeniedPath   string `json:"denied_path"`
 }
 
-// SessionActor is transcript persistence metadata, separate from its AppWire projection.
+// SessionActor is transcript persistence metadata, separate from its AppWire
+// projection. An agent actor's AgentRef and AgentSessionID name the session
+// that assigned this session's opening task.
 type SessionActor struct {
-	Kind       string `json:"kind"`
-	ManagerRef string `json:"manager_ref,omitempty"`
+	AgentRef       string `json:"agent_ref,omitempty"`
+	AgentSessionID string `json:"agent_session_id,omitempty"`
+	Kind           string `json:"kind"`
+	ManagerRef     string `json:"manager_ref,omitempty"`
 }
 
 // SkillActivatedNotice mirrors events.SkillActivatedData.
