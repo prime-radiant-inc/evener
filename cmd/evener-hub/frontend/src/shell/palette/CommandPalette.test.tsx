@@ -1809,6 +1809,42 @@ describe("remote search results", () => {
     await waitFor(() => expect(request.result.current).toMatchObject({ query: "search party", itemId: "msg1" }));
   });
 
+  test("the open session keeps the hub's row when its own scan cannot find the words", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const hits: SearchHit[] = [
+      {
+        transcriptKey: "k1",
+        position: { entry: 0, item: 1 },
+        snippet: [
+          { text: "search, ", match: true },
+          { text: "party", match: true },
+        ],
+      },
+    ];
+    scriptSearch({
+      live: [],
+      past: [],
+      inSessions: [
+        { id: "ref_a", ref: "ref_a", title: "Open session", project: "proj", state: "active", age: "now", hits },
+      ],
+    });
+    // The hub matches a quoted phrase across the comma; the palette's own scan
+    // looks for the words as typed, so it has no row for this reply.
+    focusSession("ref_a", { turns: [turn([item("msg1", "the search, party met")])] });
+
+    render(
+      <NeedsYouProvider>
+        <CommandPalette />
+      </NeedsYouProvider>,
+    );
+    act(() => openPalette());
+    await user.type(screen.getByRole("combobox"), '"search party"');
+
+    expect(paletteRowsOfKind("insession")).toHaveLength(0);
+    await waitFor(() => expect(paletteRowsOfKind("message")).toHaveLength(1));
+    expect(within(paletteRowsOfKind("message")[0] as HTMLElement).getByText("party").tagName).toBe("MARK");
+  });
+
   test("opens the first session found by message text on Enter", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const hits: SearchHit[] = [

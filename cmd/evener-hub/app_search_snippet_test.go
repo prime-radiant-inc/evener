@@ -106,7 +106,7 @@ func TestSearchSnippetKeepsALongMatchWhole(t *testing.T) {
 // the person asked for, and must not push the phrase out of the excerpt.
 func TestSearchSnippetAnchorsAQuotedPhraseOnThePhrase(t *testing.T) {
 	query := `"settle race"`
-	text := "settling the ledgers first, " + strings.Repeat("background ", 24) + "and then the settle, race was run."
+	text := "settled the ledgers first, " + strings.Repeat("background ", 24) + "and then the settle, race was run."
 	got := searchSnippet(text, hubcore.SearchTokens(query), hubcore.SearchPhrase(query))
 	var text2 strings.Builder
 	var matched []string

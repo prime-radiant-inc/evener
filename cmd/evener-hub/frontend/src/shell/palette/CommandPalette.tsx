@@ -1500,11 +1500,15 @@ function buildView(args: {
     const grouped = groupSearchResults(searchResp?.live ?? [], searchResp?.past ?? []);
     const snippets = messageSnippets(searchResp);
     const listed = new Set([...grouped.live, ...grouped.past].map((row) => row.result.ref));
-    // The focused session's own message matches are reached through its
-    // In session rows and Find. A message row for it would open the session
-    // it is already in, and would take the default selection from the
-    // transcript row Find can land on.
-    if (ctx.sessionRef !== null) listed.add(ctx.sessionRef);
+    // The focused session's message matches are reached through its In session
+    // rows and Find when it has them: a message row for it would open the
+    // session it is already in and take the default selection from the
+    // transcript row. With neither, the hub's row stands in, since its
+    // snippet is the evidence that the session holds the words (a quoted
+    // phrase may span punctuation the palette's own scan cannot match).
+    if (ctx.sessionRef !== null && (inSessionMatches.length > 0 || findInSessionItemId !== null)) {
+      listed.add(ctx.sessionRef);
+    }
     const messageRows = messageMatchRows(searchResp, listed);
     if (grouped.live.length) {
       entries.push({ type: "header", section: "live", label: "Live" });

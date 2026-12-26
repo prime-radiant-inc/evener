@@ -743,7 +743,7 @@ func TestHubSearchInSessionsAnchorsAQuotedPhrasesSnippetOnThePhrase(t *testing.T
 	now := time.Now()
 	projectsRoot := filepath.Join(t.TempDir(), "projects")
 	seedSearchSession(t, projectsRoot, "alpha", now.Add(-time.Hour), schema.NewTurn(schema.TurnUserInput, llm.User(
-		"settling the ledgers first, "+strings.Repeat("background ", 24)+"and then the settle, race was run.",
+		"settled the ledgers first, "+strings.Repeat("background ", 24)+"and then the settle, race was run.",
 	)))
 	past := newRebuiltPastIndex(t, filepath.Join(projectsRoot, "*"))
 	index, err := hubcore.OpenMessageSearch(filepath.Join(t.TempDir(), "search.db"))
