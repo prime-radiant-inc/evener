@@ -1769,6 +1769,46 @@ describe("remote search results", () => {
     await waitFor(() => expect(window.location.pathname).toBe(`/s/${encodeURIComponent("local:m1")}`));
   });
 
+  test("the focused session's own message match adds no row ahead of its In session rows", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const hits: SearchHit[] = [
+      { transcriptKey: "k1", position: { entry: 0, item: 1 }, snippet: [{ text: "search party", match: true }] },
+    ];
+    const found = (ref: string, title: string): SearchResult => ({
+      id: ref,
+      ref,
+      title,
+      project: "proj",
+      state: "ended",
+      age: "1d",
+      hits,
+    });
+    scriptSearch({ live: [], past: [], inSessions: [found("ref_a", "Open session"), found("local:m1", "Old notes")] });
+    focusSession("ref_a", { turns: [turn([item("msg1", "the search party met")])] });
+    const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+    render(
+      <>
+        <NeedsYouProvider>
+          <CommandPalette />
+        </NeedsYouProvider>
+        <FindProbe />
+      </>,
+    );
+    act(() => openPalette());
+    await user.type(screen.getByRole("combobox"), "search party");
+
+    // A row that opened the session already open would only take the default
+    // selection away from the transcript row Find can land on.
+    await waitFor(() => expect(paletteRowsOfKind("message")).toHaveLength(1));
+    expect(paletteRowsOfKind("message")[0]?.textContent).toContain("Old notes");
+    expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(request.result.current).toMatchObject({ query: "search party", itemId: "msg1" }));
+  });
+
   test("opens the first session found by message text on Enter", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const hits: SearchHit[] = [

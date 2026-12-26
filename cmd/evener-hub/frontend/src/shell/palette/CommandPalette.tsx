@@ -1364,7 +1364,13 @@ function pickDefaultActiveIndex(
   const trimmed = query.trim();
   const q = query.replace(/^\/+/, "").trim().toLowerCase();
   if (trimmed === "" || (mode === "command-filter" && q === "")) return items.length > 0 ? 0 : -1;
-  const firstResult = items.findIndex((item) => item.kind !== "command" && item.kind !== "searchOlder");
+  // Rows a search can open straight away, message rows aside: a session
+  // already open is searched through its In session rows, so those keep the
+  // default selection ahead of another session's message match.
+  const firstResult = items.findIndex(
+    (item) => item.kind !== "command" && item.kind !== "searchOlder" && item.kind !== "message",
+  );
+  const firstMessage = items.findIndex((item) => item.kind === "message");
   const firstFallback = items.findIndex((item) => item.kind === "searchOlder");
   if (mode === "search" && searchFirst) {
     const firstInSession = items.findIndex((item) => item.kind === "insession" || item.kind === "findInSession");
@@ -1389,7 +1395,8 @@ function pickDefaultActiveIndex(
             item.kind === "command" && (item.command.id.toLowerCase() === q || item.command.title.toLowerCase() === q),
         );
   if (exactCommand >= 0) return exactCommand;
-  return firstResult >= 0 ? firstResult : firstFallback;
+  if (firstResult >= 0) return firstResult;
+  return firstMessage >= 0 ? firstMessage : firstFallback;
 }
 
 // buildView computes the ordered rows for the current mode plus the parallel
@@ -1493,6 +1500,11 @@ function buildView(args: {
     const grouped = groupSearchResults(searchResp?.live ?? [], searchResp?.past ?? []);
     const snippets = messageSnippets(searchResp);
     const listed = new Set([...grouped.live, ...grouped.past].map((row) => row.result.ref));
+    // The focused session's own message matches are reached through its
+    // In session rows and Find. A message row for it would open the session
+    // it is already in, and would take the default selection from the
+    // transcript row Find can land on.
+    if (ctx.sessionRef !== null) listed.add(ctx.sessionRef);
     const messageRows = messageMatchRows(searchResp, listed);
     if (grouped.live.length) {
       entries.push({ type: "header", section: "live", label: "Live" });
