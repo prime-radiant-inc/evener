@@ -18,10 +18,11 @@ type methodContract struct {
 	arms   []string
 }
 
-// methodContracts pins the catalog entry of each method a feature test used
-// to pin on its own. The rules every entry follows (a unique name, non-nil
-// types, a summary) are TestMethodCatalogWellFormed's; a row is what a change
-// to that one method's wire contract must not break.
+// methodContracts pins the scope, param and result types of the catalog
+// entries a feature's wire contract depends on. The rules every entry
+// follows (a unique name, non-nil types, a summary) are
+// TestMethodCatalogWellFormed's; a row is what a change to that one method's
+// wire contract must not break.
 var methodContracts = map[string]methodContract{
 	// The handshake and reserved methods stay off the routers.
 	MethodInitialize:          {ScopeConnection, InitializeParams{}, InitializeResponse{}, nil},

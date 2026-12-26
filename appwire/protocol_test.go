@@ -41,8 +41,8 @@ func TestMethodCatalogWellFormed(t *testing.T) {
 	}
 }
 
-// notificationPayloads pins the payload type of each notification a feature
-// test used to pin on its own.
+// notificationPayloads pins the payload type of the notifications a feature's
+// wire contract depends on.
 var notificationPayloads = map[string]any{
 	NotifyEvenerDelegateUpdated:                  EvenerDelegateParams{},
 	NotifyEvenerJobsTreeUpdated:                  JobsTreeUpdatedParams{},
