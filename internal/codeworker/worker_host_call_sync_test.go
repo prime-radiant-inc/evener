@@ -12,40 +12,16 @@ import (
 // the test reply to each host_call in whatever order it chooses.
 func runSyncCell(t *testing.T, h *testHarness, gen uint64, code string, reply func(hcIdx int, hc codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool)) (codemodewire.CellDonePayload, []codemodewire.HostCallPayload) {
 	t.Helper()
-	h.send(codemodewire.FrameEvalCell, gen, "cell-sync", codemodewire.EvalCellPayload{Code: code})
-	var calls []codemodewire.HostCallPayload
-	for {
-		f := h.readFrame()
-		switch f.Type {
-		case codemodewire.FrameHostCall:
-			var hc codemodewire.HostCallPayload
-			if err := codemodewire.DecodePayload(f, &hc); err != nil {
-				t.Fatalf("decode host_call: %v", err)
+	res := h.pumpCell(gen, code, pumpCellOptions{
+		reqID: "cell-sync",
+		reply: func(idx int, _ codemodewire.Frame, hc codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			if reply == nil {
+				return codemodewire.HostResponsePayload{}, false
 			}
-			calls = append(calls, hc)
-			if reply != nil {
-				if resp, ok := reply(len(calls)-1, hc); ok {
-					// Reply as each host_call frame is observed: frame order
-					// is response order, which is how tests control
-					// interleaving.
-					h.send(codemodewire.FrameHostResponse, gen, f.ReqID, resp)
-				}
-			}
-		case codemodewire.FrameCellOutput:
-			// Cell output frames are irrelevant to sync-RPC assertions.
-		case codemodewire.FrameCellDone:
-			if f.CellGen != gen {
-				t.Fatalf("cell_done cell_gen = %d, want %d", f.CellGen, gen)
-			}
-			var done codemodewire.CellDonePayload
-			if err := codemodewire.DecodePayload(f, &done); err != nil {
-				t.Fatalf("decode cell_done: %v", err)
-			}
-			return done, calls
-		default:
-			t.Fatalf("unexpected frame %q during sync cell", f.Type)
-		}
-	}
+			return reply(idx, hc)
+		},
+	})
+	return res.done, res.hostCalls
 }
 
 // TestWorker_HostCallSyncRoundTrip pins the synchronous host-call binding:

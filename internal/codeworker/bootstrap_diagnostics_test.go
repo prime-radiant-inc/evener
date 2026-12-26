@@ -23,29 +23,13 @@ func readEmbeddedBootstrapForWorkerTest(t *testing.T) string {
 
 func evalWithRealBootstrap(t *testing.T, h *testHarness, gen uint64, code string) (codemodewire.CellDonePayload, []codemodewire.HostCallPayload) {
 	t.Helper()
-	h.send(codemodewire.FrameEvalCell, gen, "cell-diag", codemodewire.EvalCellPayload{Code: code})
-	var calls []codemodewire.HostCallPayload
-	for {
-		f := h.readFrame()
-		switch f.Type {
-		case codemodewire.FrameHostCall:
-			var hc codemodewire.HostCallPayload
-			if err := codemodewire.DecodePayload(f, &hc); err != nil {
-				t.Fatalf("decode host_call: %v", err)
-			}
-			calls = append(calls, hc)
-			h.send(codemodewire.FrameHostResponse, gen, f.ReqID, codemodewire.HostResponsePayload{
-				OK:     true,
-				Result: hc.Args,
-			})
-		case codemodewire.FrameCellDone:
-			var done codemodewire.CellDonePayload
-			if err := codemodewire.DecodePayload(f, &done); err != nil {
-				t.Fatalf("decode cell_done: %v", err)
-			}
-			return done, calls
-		}
-	}
+	res := h.pumpCell(gen, code, pumpCellOptions{
+		reqID: "cell-diag",
+		reply: func(_ int, _ codemodewire.Frame, hc codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			return codemodewire.HostResponsePayload{OK: true, Result: hc.Args}, true
+		},
+	})
+	return res.done, res.hostCalls
 }
 
 func TestWorker_BootstrapProxyDiagnosticsAndValidation(t *testing.T) {

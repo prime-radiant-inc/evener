@@ -140,51 +140,8 @@ func (h *testHarness) evalSimple(cellGen uint64, code string) (codemodewire.Cell
 	data []byte
 }) {
 	h.t.Helper()
-	h.send(codemodewire.FrameEvalCell, cellGen, "cell", codemodewire.EvalCellPayload{Code: code})
-	blobs := make(map[string]struct {
-		kind string
-		data []byte
-	})
-	bufs := make(map[string]*bytes.Buffer)
-	kinds := make(map[string]string)
-	for {
-		f := h.readFrame()
-		switch f.Type {
-		case codemodewire.FrameBlobChunk:
-			var ch codemodewire.BlobChunkPayload
-			if err := codemodewire.DecodePayload(f, &ch); err != nil {
-				h.t.Fatalf("decode blob_chunk: %v", err)
-			}
-			raw, err := base64.StdEncoding.DecodeString(ch.DataBase64)
-			if err != nil {
-				h.t.Fatalf("base64 decode blob_chunk: %v", err)
-			}
-			if bufs[ch.BlobID] == nil {
-				bufs[ch.BlobID] = &bytes.Buffer{}
-				kinds[ch.BlobID] = ch.Kind
-			}
-			bufs[ch.BlobID].Write(raw)
-			if ch.EOF {
-				blobs[ch.BlobID] = struct {
-					kind string
-					data []byte
-				}{kind: kinds[ch.BlobID], data: append([]byte(nil), bufs[ch.BlobID].Bytes()...)}
-			}
-		case codemodewire.FrameCellOutput:
-			// ignore output frames in simple helper
-		case codemodewire.FrameCellDone:
-			if f.CellGen != cellGen {
-				h.t.Fatalf("cell_done cell_gen = %d, want %d", f.CellGen, cellGen)
-			}
-			var done codemodewire.CellDonePayload
-			if err := codemodewire.DecodePayload(f, &done); err != nil {
-				h.t.Fatalf("decode cell_done: %v", err)
-			}
-			return done, blobs
-		default:
-			h.t.Fatalf("unexpected frame %q during simple eval", f.Type)
-		}
-	}
+	res := h.pumpCell(cellGen, code, pumpCellOptions{})
+	return res.done, res.blobs
 }
 
 func TestWorker_HandshakeRejectsProtocolOrBuildMismatch(t *testing.T) {

@@ -158,6 +158,154 @@ func mismatchParts(got, want string) []string {
 	return out
 }
 
+// TestBootstrapSnapshotRestorePreservesBuiltinAliases checks that builtin
+// module aliases, Buffer brands, Buffer subarray storage sharing, Buffer blob
+// spill, and dynamic-import module singletons survive a cold snapshot restore.
+func TestBootstrapSnapshotRestorePreservesBuiltinAliases(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name                         string
+		srcBuildID                   string
+		dstBuildID                   string
+		srcCode                      string
+		checkSetupCheckpoint         bool
+		requireSpilledBlob           bool
+		dstCode                      string
+		want                         string
+		requireMissingBuiltinRefusal bool
+	}{
+		{
+			name:       "aliases_and_buffer_brand",
+			srcBuildID: "test-snap-a",
+			dstBuildID: "test-snap-b",
+			srcCode: `
+		const fsAlias = require('fs');
+		const fspAlias = require('fs/promises');
+		const buf = Buffer.from('hi');
+		const bigBuf = Buffer.alloc(8192);
+		bigBuf[0] = 7;
+		bigBuf[8191] = 9;
+		return "saved";
+	`,
+			checkSetupCheckpoint: true,
+			requireSpilledBlob:   true,
+			dstCode: `
+		return [
+			typeof fsAlias.readFileSync,
+			fsAlias === fs,
+			fspAlias === fs.promises,
+			Buffer.isBuffer(buf),
+			buf.toString(),
+			Buffer.isBuffer(bigBuf),
+			bigBuf.length,
+			bigBuf[0],
+			bigBuf[8191],
+		].join("|");
+	`,
+			want: "function|true|true|true|hi|true|8192|7|9",
+		},
+		{
+			name:       "buffer_subarray_aliasing",
+			srcBuildID: "test-alias-a",
+			dstBuildID: "test-alias-b",
+			srcCode: `
+		const buf = Buffer.alloc(64);
+		const sub = buf.subarray(8, 16);
+		const bigBuf = Buffer.alloc(8192);
+		const bigSub = bigBuf.subarray(8100, 8192);
+		return "saved";
+	`,
+			checkSetupCheckpoint: true,
+			requireSpilledBlob:   true,
+			dstCode: `
+		sub[1] = 42;
+		bigSub[91] = 43;
+		return [
+			Buffer.isBuffer(sub),
+			sub.buffer === buf.buffer,
+			sub.byteOffset,
+			sub.length,
+			buf[9],
+			Buffer.isBuffer(bigSub),
+			bigSub.buffer === bigBuf.buffer,
+			bigSub.byteOffset,
+			bigSub.length,
+			bigBuf[8191],
+		].join("|");
+	`,
+			want: "true|true|8|8|42|true|true|8100|92|43",
+		},
+		{
+			name:       "dynamic_import_singleton",
+			srcBuildID: "test-esm-ns-a",
+			dstBuildID: "test-esm-ns-b",
+			srcCode: `
+		const fspF = await import('fs/promises');
+		return "saved";
+	`,
+			dstCode: `
+		return [
+			typeof fspF.readFile,
+			fspF.default === fs.promises,
+			fspF === fs.promises,
+		].join("|");
+	`,
+			want:                         "function|true|true",
+			requireMissingBuiltinRefusal: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			src := startWorker(t, tc.srcBuildID, 1)
+			initBuiltinWorker(t, src, nil, nil)
+			done, blobs := src.evalSimple(1, tc.srcCode)
+			if !done.OK {
+				t.Fatalf("setup cell failed: %s", done.Error)
+			}
+			if tc.checkSetupCheckpoint && done.CheckpointError != "" {
+				t.Fatalf("setup checkpoint failed: %s", done.CheckpointError)
+			}
+			if tc.requireSpilledBlob && len(blobs) == 0 {
+				t.Fatal("expected the 8 KiB Buffer to spill into a blob")
+			}
+			dst := startWorker(t, tc.dstBuildID, 1)
+			initBuiltinWorker(t, dst, done.WorkspaceSnapshot, blobs)
+			after, _ := dst.evalSimple(1, tc.dstCode)
+			if !after.OK {
+				t.Fatalf("cell after restore failed: %s", after.Error)
+			}
+			var got string
+			if err := json.Unmarshal(after.Result, &got); err != nil {
+				t.Fatalf("decode result: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("restored value = %q, want %q\nfailed parts: %s", got, tc.want, strings.Join(mismatchParts(got, tc.want), ", "))
+			}
+			if tc.requireMissingBuiltinRefusal {
+				noMod := startWorker(t, "test-builtin-missing", 1)
+				noMod.send(codemodewire.FrameInit, 0, "init-missing-builtin", codemodewire.InitPayload{
+					ProtocolVersion:   codemodewire.ProtocolVersion,
+					BuildID:           noMod.buildID,
+					BootstrapJS:       `globalThis.__evenerBuiltinModules__ = {};`,
+					WorkspaceSnapshot: done.WorkspaceSnapshot,
+				})
+				frame := noMod.readFrame()
+				if frame.Type != codemodewire.FrameReady {
+					t.Fatalf("expected FrameReady, got %q", frame.Type)
+				}
+				var ready codemodewire.ReadyPayload
+				if err := codemodewire.DecodePayload(frame, &ready); err != nil {
+					t.Fatalf("decode ready payload: %v", err)
+				}
+				if ready.OK {
+					t.Fatal("restore succeeded without fs/promises in __evenerBuiltinModules__, want failure")
+				}
+			}
+		})
+	}
+}
+
 // TestBootstrapSnapshotRestorePreservesBufferSubarrayAliasing pins that a
 // restored Buffer subarray keeps sharing its parent's backing storage: the
 // restore must rebrand the decoded view in place. Copying through
