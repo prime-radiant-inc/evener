@@ -389,6 +389,13 @@ func TestSandboxCanonicalRecheckDeniesCaseFoldedEchoedFdPaths(t *testing.T) {
 			checkLeaf: true,
 		},
 		{
+			name:      "exact mask prefix with uppercase carve-out remains readable",
+			target:    skillFile,
+			echoed:    filepath.Join(wt, "config", "SKILLS", "guide.md"),
+			wantDeny:  false,
+			checkLeaf: true,
+		},
+		{
 			name:      "uppercase git inside carve-out stays masked",
 			target:    carveGit,
 			echoed:    filepath.Join(wt, "CONFIG", "SKILLS", ".GIT", "config"),

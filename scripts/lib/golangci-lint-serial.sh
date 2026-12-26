@@ -16,7 +16,8 @@
 set -euo pipefail
 
 lock_dir="${XDG_CACHE_HOME:-${HOME:?HOME must be set}/.cache}/evener/golangci-lint-lock"
-mkdir -p "$lock_dir"
+bounded_dir="$lock_dir/bounded"
+mkdir -p "$bounded_dir"
 { true >&9; } 2>/dev/null || exec 9>&2
 timeout_sec="${EVENER_GOLANGCI_LINT_LOCK_TIMEOUT_SEC:-900}"
 case "$timeout_sec" in
@@ -26,10 +27,10 @@ case "$timeout_sec" in
 		;;
 esac
 lock="$lock_dir/golangci-lint.lock"
-if [ -e "$lock" ]; then
-	echo "golangci-lint: $lock exists; waiting for the run that made it, if that is still going" >&9
+if [ -e "$lock" ] || [ -e "$bounded_dir/golangci-lint.lock" ]; then
+	echo "golangci-lint: $bounded_dir/golangci-lint.lock exists; waiting for the run that made it, if that is still going" >&9
 else
-	echo "golangci-lint: starting; if another run takes $lock first, this waits for it" >&9
+	echo "golangci-lint: starting; if another run takes $bounded_dir/golangci-lint.lock first, this waits for it" >&9
 fi
 serial_lock="$lock_dir/golangci-lint-serial.lock"
 if command -v flock >/dev/null 2>&1; then
@@ -39,7 +40,7 @@ if command -v flock >/dev/null 2>&1; then
 		exit 1
 	fi
 	export GOTMPDIR="${GOTMPDIR:-${TMPDIR:-/tmp}}"
-	TMPDIR="$lock_dir" exec golangci-lint run --allow-serial-runners "$@" 9>&-
+	TMPDIR="$bounded_dir" exec golangci-lint run --allow-serial-runners "$@" 9>&-
 fi
 
 # Portable fallback where flock(1) is unavailable (e.g. stock macOS).
@@ -71,5 +72,5 @@ cleanup_lock() {
 trap cleanup_lock EXIT INT TERM HUP
 export GOTMPDIR="${GOTMPDIR:-${TMPDIR:-/tmp}}"
 status=0
-TMPDIR="$lock_dir" golangci-lint run --allow-serial-runners "$@" 9>&- || status=$?
+TMPDIR="$bounded_dir" golangci-lint run --allow-serial-runners "$@" 9>&- || status=$?
 exit "$status"

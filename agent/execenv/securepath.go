@@ -442,37 +442,40 @@ func (s *sandboxFS) underMaskedForWrite(abs string) bool {
 // closes case-insensitive mounts whose kernel fd path echoes lookup casing
 // (e.g. "/work/.ENV" or "/home/u/.SSH/id_rsa").
 func (s *sandboxFS) underMaskedFold(abs string, write bool) bool {
+	if !s.canonicalRecheck {
+		if write {
+			return s.policy.MasksWrite(abs)
+		}
+		return s.policy.Masks(abs)
+	}
+	clean := sandbox.StripDataVolumeAlias(filepath.Clean(abs))
 	if write {
 		if s.policy.MasksWrite(abs) {
 			return true
 		}
-	} else {
-		if s.policy.Masks(abs) {
-			return true
+		return slices.ContainsFunc(s.policy.MaskedPaths, func(m string) bool {
+			return equalOrUnderFold(clean, sandbox.StripDataVolumeAlias(filepath.Clean(m)))
+		})
+	}
+	exactMasked := s.policy.Masks(abs)
+	if !exactMasked {
+		matched := slices.ContainsFunc(s.policy.MaskedPaths, func(m string) bool {
+			return equalOrUnderFold(clean, sandbox.StripDataVolumeAlias(filepath.Clean(m)))
+		})
+		if !matched {
+			return false
 		}
-	}
-	if !s.canonicalRecheck {
-		return false
-	}
-	clean := sandbox.StripDataVolumeAlias(filepath.Clean(abs))
-	matched := false
-	for _, m := range s.policy.MaskedPaths {
-		if equalOrUnderFold(clean, sandbox.StripDataVolumeAlias(filepath.Clean(m))) {
-			matched = true
-			break
-		}
-	}
-	if !matched {
-		return false
-	}
-	if write {
-		return true
 	}
 	for _, root := range s.policy.UnmaskedRoots {
 		cr := sandbox.StripDataVolumeAlias(filepath.Clean(root))
-		if equalOrUnderFold(clean, cr) {
-			return hasGitSegmentBelowFold(clean, cr)
+		if !equalOrUnderFold(clean, cr) {
+			continue
 		}
+		if exactMasked && identifier.PathUnder(clean, cr) {
+			// Exact match already evaluated inside Masks (e.g. .git or live overlap).
+			return true
+		}
+		return hasGitSegmentBelowFold(clean, cr)
 	}
 	return true
 }
