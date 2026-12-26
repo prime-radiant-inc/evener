@@ -59,36 +59,6 @@ func TestStatusChangeCarriesTheRunningFailureCount(t *testing.T) {
 	}
 }
 
-func TestStatusChangeOmitsAnUnmeasuredFailureCount(t *testing.T) {
-	// Unmeasured must not ride along as a zero: a client that took it would
-	// then be showing a clean run it was never told about. Absence on this
-	// notification means "no update" and leaves whatever the hydrate said.
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.failedToolCalls = 0; e.failuresMeasured = false })
-
-	startExecution(srv, "th_1", "t_go")
-
-	for _, params := range statusNotifications(t, srv, "th_1") {
-		if params.FailedToolCalls != nil {
-			t.Fatalf("thread/status/changed carried %d for an unmeasured session, want absent", *params.FailedToolCalls)
-		}
-	}
-}
-
-func TestStatusChangeOmitsTheCountOnADaemonThatNeverWiredIt(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-
-	startExecution(srv, "th_1", "t_go")
-
-	for _, params := range statusNotifications(t, srv, "th_1") {
-		if params.FailedToolCalls != nil {
-			t.Fatalf("thread/status/changed carried %d with no callback wired, want absent", *params.FailedToolCalls)
-		}
-	}
-}
-
 // TestStatusChangeFailureCount tables the unmeasured and unwired cases: an
 // unmeasured count stays off the status frame whether the source reports zero
 // or a non-zero figure.

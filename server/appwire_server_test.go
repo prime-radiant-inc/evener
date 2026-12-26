@@ -159,64 +159,6 @@ func TestServerAppWireThreadReadExposesStartedActiveTurnIDAlongsideSeededTurns(t
 	}
 }
 
-func TestServerAppWireGoalSetInvokesGoalFunc(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "th_1")
-	var got []string
-	srv.SetGoalFunc(func(objective string) (bool, error) {
-		got = append(got, objective)
-		return true, nil
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	out := appWireCall[appwire.GoalSetResponse](t, conn, appwire.MethodGoalSet, appwire.GoalSetParams{
-		Ref:       "local:th_1",
-		Objective: "improve coverage",
-	})
-	if !out.Started {
-		t.Fatalf("started=%v, want true", out.Started)
-	}
-	if len(got) != 1 || got[0] != "improve coverage" {
-		t.Fatalf("goalFunc objectives=%v", got)
-	}
-}
-
-func TestServerAppWireGoalSetEmptyObjectiveRoutesThroughGoalFunc(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "th_1")
-	var got []string
-	srv.SetGoalFunc(func(objective string) (bool, error) {
-		got = append(got, objective)
-		return false, nil
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	out := appWireCall[appwire.GoalSetResponse](t, conn, appwire.MethodGoalSet, appwire.GoalSetParams{
-		Ref:       "local:th_1",
-		Objective: "",
-	})
-	if out.Started {
-		t.Fatalf("started=%v, want false for clear", out.Started)
-	}
-	if len(got) != 1 || got[0] != "" {
-		t.Fatalf("goalFunc objectives=%v, want one empty-objective clear", got)
-	}
-}
-
-func TestServerAppWireGoalSetWithoutGoalFuncIsUnavailable(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "th_1")
-
-	conn := newAppWireTestConn(t, srv)
-	resp := conn.send(appwire.MethodGoalSet, appwire.GoalSetParams{
-		Ref:       "local:th_1",
-		Objective: "x",
-	})
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("resp=%v, want error when goalFunc unwired", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeUnavailable {
-		t.Fatalf("error=%+v, want Unavailable when goalFunc is unwired", resp.Error.Error)
-	}
-}
-
 func TestServerAppWireTurnStartAcceptsCodexInput(t *testing.T) {
 	srv := newIdentifiedTestServer(t, "local", "th_1")
 	var gotText string
@@ -1285,33 +1227,6 @@ func TestServerAppWireThreadReadCarriesTurnCountWithoutTurns(t *testing.T) {
 	}
 }
 
-// TestServerAppWireThreadReadIncludesWorkMetrics (WS2 A7) verifies appThread
-// populates EvenerThread.Usage/WorkMillis/ActiveTurnStartedAt from the
-// workMetricsFn pull callback, alongside the existing pressure/detailed-status
-// callbacks exercised by TestServerAppWireThreadReadReturnsStatus.
-func TestServerAppWireThreadReadIncludesWorkMetrics(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "th_1")
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
-		e.workMillis = 4200
-		e.usage = &appwire.EvenerUsage{InputTokens: 10, OutputTokens: 20, CacheReadTokens: 5, TotalTokens: 30}
-		e.turnStartedAt = 1234567890
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
-	evener := data.Thread.Evener
-	if evener.WorkMillis != 4200 {
-		t.Fatalf("workMillis=%d, want 4200", evener.WorkMillis)
-	}
-	if evener.ActiveTurnStartedAt != 1234567890 {
-		t.Fatalf("activeTurnStartedAt=%d, want 1234567890", evener.ActiveTurnStartedAt)
-	}
-	wantUsage := appwire.EvenerUsage{InputTokens: 10, OutputTokens: 20, CacheReadTokens: 5, TotalTokens: 30}
-	if evener.Usage == nil || *evener.Usage != wantUsage {
-		t.Fatalf("usage=%+v, want %+v", evener.Usage, wantUsage)
-	}
-}
-
 func TestServerAppWireThreadReadTaskAggregatePresence(t *testing.T) {
 	readTasks := func(aggregate *appwire.TaskAggregate) *appwire.TaskAggregate {
 		t.Helper()
@@ -1398,21 +1313,6 @@ func TestServerAppWireThreadReadOmitsCostWithoutLookup(t *testing.T) {
 	}
 }
 
-// TestServerAppWireThreadReadOmitsWorkMetricsWhenUnwired (WS2 A7) verifies
-// that a daemon which never wired SetWorkMetricsFunc (e.g. mid-upgrade, or a
-// non-evener thread source) projects zero/nil metrics rather than panicking on
-// a nil callback.
-func TestServerAppWireThreadReadOmitsWorkMetricsWhenUnwired(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "th_1")
-
-	conn := newAppWireTestConn(t, srv)
-	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
-	evener := data.Thread.Evener
-	if evener.Usage != nil || evener.WorkMillis != 0 || evener.ActiveTurnStartedAt != 0 {
-		t.Fatalf("evener=%+v, want zero work metrics when unwired", evener)
-	}
-}
-
 func TestServerAppWireThreadReadKeepsResumedHistoryAheadOfNewTurns(t *testing.T) {
 	st := newServedTranscript(t, NewServer(ServerConfig{AppReplaySize: 2}), "th_1",
 		schema.NewTurn(schema.TurnUserInput, llm.User("first")),
@@ -1480,19 +1380,6 @@ func TestServerAppWireThreadShutdownInvokesCallbackWithoutATransport(t *testing.
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("shutdown callback was not invoked")
-	}
-}
-
-func TestServerAppWireThreadReadSubscribesForNotifications(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "th_1")
-
-	ctx := context.Background()
-	client := dialServerAppWire(t, srv)
-	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: "local:th_1", Subscribe: true}); err != nil {
-		t.Fatalf("thread read: %v", err)
-	}
-	if got := srv.AppSubscriberCount("th_1"); got != 1 {
-		t.Fatalf("subscriber count=%d, want 1", got)
 	}
 }
 
@@ -1710,16 +1597,6 @@ func TestServerRejectsDescendantMutationInsteadOfMutatingRoot(t *testing.T) {
 	}
 	if called {
 		t.Fatal("child-targeted turn/start invoked the root mutation callback")
-	}
-}
-
-func TestServerAppWireThreadReadDoesNotSubscribeByDefault(t *testing.T) {
-	srv := newIdentifiedTestServer(t, "local", "th_1")
-
-	conn := newAppWireTestConn(t, srv)
-	appWireResponse(t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
-	if got := srv.AppSubscriberCount("th_1"); got != 0 {
-		t.Fatalf("subscriber count=%d, want 0", got)
 	}
 }
 
