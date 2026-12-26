@@ -295,15 +295,12 @@ native:llm:.:Fuzz_lcfg_Kind
 native:llm:.:Fuzz_lcfg_PriceFromCost
 native:agent:./internal/sessionlog:FuzzSessionLogPersistence
 native:.:./internal/launchconfig:FuzzLaunchConfigPersistence
-native:agent:./transcript:FuzzTranscriptWriterPersistence
-native:agent:./schema:FuzzSessionMetaPersistence
 native:.:./rendezvous:FuzzRendezvousPersistence
 native:.:./cmd/evener-hub/internal/hubcore:FuzzHubcorePersistFS
 native:agent:./execenv:FuzzEditFile
 native:agent:./execenv:FuzzEditFileDifferential
 native:agent:./execenv:FuzzReadFileWindow
 native:agent:./execenv:FuzzDetectImageFormat
-native:agent:./task:FuzzTaskStorePersistence
 native:llm:.:FuzzClientCapabilities
 native:llm:.:FuzzTokenEstimators
 native:llm:.:FuzzEstimateInputTokens
