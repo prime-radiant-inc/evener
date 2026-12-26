@@ -1387,6 +1387,431 @@ func compileSchema(t *testing.T, schema map[string]any) *jsonschema.Schema {
 	return compiled
 }
 
+// closedSinglePropertySchema wraps argument as the sole required property of a
+// closed, fully-required object: the envelope under which the derived-type
+// tests ask what explicit type the schema code states for one argument.
+func closedSinglePropertySchema(property string, argument any) map[string]any {
+	return map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties":           map[string]any{property: argument},
+		"required":             []string{property},
+	}
+}
+
+// TestSupplyDerivedTypesStatesTypeForEachValueSet folds the derived-type
+// tests that wrap one argument in the same closed object and ask the same
+// question: what explicit JSON type does the emitted node state, or does it
+// decline when no single type names the value set, without changing what the
+// schema accepts.
+func TestSupplyDerivedTypesStatesTypeForEachValueSet(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		check func(t *testing.T)
+	}{
+		{
+			name: "concrete enum shapes",
+			check: func(t *testing.T) {
+				// A closed value set reaches this package in two concrete
+				// shapes for the same JSON: a Go builder writes []string, and
+				// a decoded provider schema yields []any. Both describe the
+				// same enum, so the supplied type has to be the same one.
+				schemas := map[string]map[string]any{
+					"[]any":    {"enum": []any{"fast", "safe"}},
+					"[]string": {"enum": []string{"fast", "safe"}},
+				}
+				for name, argument := range schemas {
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						emitted := SupplyDerivedTypes(closedSinglePropertySchema("mode", argument))
+						mode := emitted["properties"].(map[string]any)["mode"].(map[string]any)
+						if mode["type"] != "string" {
+							t.Fatalf("emitted argument type = %#v, want \"string\": a provider enforcing the strict subset rejects a typeless node, and both shapes describe the same enum", mode["type"])
+						}
+						// Stating the type must leave the accepted set alone.
+						if !schemaAccepts(t, emitted, map[string]any{"mode": "fast"}) {
+							t.Fatal("the emitted schema rejects a member of the advertised set")
+						}
+						if schemaAccepts(t, emitted, map[string]any{"mode": "slow"}) {
+							t.Fatal("the emitted schema accepts a value outside the advertised set")
+						}
+					})
+				}
+			},
+		},
+		{
+			name: "every typed enum slice",
+			check: func(t *testing.T) {
+				// An enum written as a typed Go slice and the same enum
+				// written as a decoded []any serialize identically, so they
+				// must receive the same explicit type.
+				schemas := map[string]map[string]any{
+					"[]any":     {"enum": []any{0, 1}},
+					"[]int":     {"enum": []int{0, 1}},
+					"[]int64":   {"enum": []int64{0, 1}},
+					"[]float64": {"enum": []float64{0, 1}},
+					"strings":   {"enum": []string{"fast", "safe"}},
+					"bools":     {"enum": []bool{true, false}},
+				}
+				for name, argument := range schemas {
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						want := "number"
+						if name == "strings" {
+							want = "string"
+						}
+						if name == "bools" {
+							want = "boolean"
+						}
+						emitted := SupplyDerivedTypes(closedSinglePropertySchema("mode", argument))
+						mode := emitted["properties"].(map[string]any)["mode"].(map[string]any)
+						if mode["type"] != want {
+							t.Fatalf("emitted argument type = %#v, want %q: the same JSON enum must not depend on the Go type it was written with", mode["type"], want)
+						}
+						// The members are untouched.
+						if _, has := mode["enum"]; !has {
+							t.Fatal("the enum members were dropped")
+						}
+					})
+				}
+			},
+		},
+		{
+			name: "typed enum slices decline what they cannot name",
+			check: func(t *testing.T) {
+				// A heterogeneous typed slice is still not nameable by one
+				// type, and a typed slice of containers is not a scalar set.
+				// Both must keep declining.
+				for name, argument := range map[string]map[string]any{
+					"mixed typed": {"enum": []any{"a", 1}},
+					"containers":  {"enum": []any{map[string]any{"a": "b"}}},
+				} {
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						emitted := SupplyDerivedTypes(closedSinglePropertySchema("mode", argument))
+						mode := emitted["properties"].(map[string]any)["mode"].(map[string]any)
+						if _, has := mode["type"]; has {
+							t.Fatalf("type = %#v, want none: this set has no single scalar type", mode["type"])
+						}
+					})
+				}
+				// A set of nothing but null is different: it names one JSON
+				// value, so the type is statable rather than a guess.
+				t.Run("nil members name null", func(t *testing.T) {
+					t.Parallel()
+					emitted := SupplyDerivedTypes(closedSinglePropertySchema("mode", map[string]any{"enum": []any{nil}}))
+					mode := emitted["properties"].(map[string]any)["mode"].(map[string]any)
+					if mode["type"] != "null" {
+						t.Fatalf("type = %#v, want \"null\": the set names exactly that value", mode["type"])
+					}
+					if !schemaAccepts(t, emitted, map[string]any{"mode": nil}) {
+						t.Fatal("the emitted schema rejects the null member the advertised one accepts")
+					}
+					if schemaAccepts(t, emitted, map[string]any{"mode": "fast"}) {
+						t.Fatal("the emitted schema accepts a value the advertised set excludes")
+					}
+				})
+			},
+		},
+		{
+			name: "JSON an enum encodes",
+			check: func(t *testing.T) {
+				// A value the encoder renders as JSON need not be a Go slice
+				// of the members it renders. json.RawMessage is a []byte, so
+				// reading its elements as numbers would state type "number"
+				// beside a JSON array of strings and leave a schema accepting
+				// nothing the advertised one accepted.
+				cases := map[string]struct {
+					enum any
+					want string
+					args string
+				}{
+					"json.RawMessage array of strings": {
+						enum: json.RawMessage(`["fast","safe"]`),
+						want: "string",
+						args: `{"mode":"fast"}`,
+					},
+					"json.RawMessage array of numbers": {
+						enum: json.RawMessage(`[1,2]`),
+						want: "number",
+						args: `{"mode":1}`,
+					},
+				}
+				for name, tc := range cases {
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						emitted := SupplyDerivedTypes(closedSinglePropertySchema("mode", map[string]any{"enum": tc.enum}))
+						mode := emitted["properties"].(map[string]any)["mode"].(map[string]any)
+						if mode["type"] != tc.want {
+							t.Fatalf("emitted argument type = %#v, want %q: the type must describe the JSON the encoder sends, not the Go element type", mode["type"], tc.want)
+						}
+						var args map[string]any
+						if err := json.Unmarshal([]byte(tc.args), &args); err != nil {
+							t.Fatalf("build args: %v", err)
+						}
+						if !schemaAccepts(t, emitted, args) {
+							t.Fatalf("the emitted schema rejects %s, a member the advertised enum lists", tc.args)
+						}
+					})
+				}
+			},
+		},
+		{
+			name: "typed property maps",
+			check: func(t *testing.T) {
+				// properties reaches this package either as the decoded
+				// map[string]any or as a Go builder's
+				// map[string]map[string]any. The walk must reach the
+				// children of both, or the same typeless enum is supplied a
+				// type on one path and left typeless on the other.
+				typed := map[string]map[string]any{
+					"mode": {"enum": []string{"fast", "safe"}},
+				}
+				emitted := SupplyDerivedTypes(map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"properties":           typed,
+					"required":             []string{"mode"},
+				})
+				props, ok := emitted["properties"].(map[string]any)
+				if !ok {
+					t.Fatalf("emitted properties = %T, want a map the walk can carry the supplied type in", emitted["properties"])
+				}
+				mode, ok := props["mode"].(map[string]any)
+				if !ok {
+					t.Fatalf("emitted argument = %T, want a copied schema", props["mode"])
+				}
+				if got := mode["type"]; got != "string" {
+					t.Fatalf("emitted argument type = %#v, want \"string\": a typed properties map must be walked like a decoded one", got)
+				}
+				if _, mutated := typed["mode"]["type"]; mutated {
+					t.Fatal("the supply wrote through the caller's map instead of copying the child first")
+				}
+				if !schemaAccepts(t, emitted, map[string]any{"mode": "fast"}) {
+					t.Fatal("the emitted schema rejects a member of the advertised set")
+				}
+				if schemaAccepts(t, emitted, map[string]any{"mode": "slow"}) {
+					t.Fatal("the emitted schema accepts a value outside the advertised set")
+				}
+			},
+		},
+		{
+			name: "named type through its encoder",
+			check: func(t *testing.T) {
+				// A named integer type that encodes as a string is still a
+				// string on the wire, and the type stated beside an enum or
+				// const has to describe the members the encoder sends.
+				t.Run("enum of a string-encoding named int", func(t *testing.T) {
+					t.Parallel()
+					emitted := SupplyDerivedTypes(closedSinglePropertySchema("mode", map[string]any{"enum": []stringlyInt{stringlyFast, stringlySafe}}))
+					mode := emitted["properties"].(map[string]any)["mode"].(map[string]any)
+					if mode["type"] != "string" {
+						t.Fatalf("emitted type = %#v, want \"string\": the type must describe the JSON the encoder sends, not the Go kind", mode["type"])
+					}
+					if !schemaAccepts(t, emitted, map[string]any{"mode": "fast"}) {
+						t.Fatal("the emitted schema rejects a member the advertised enum lists")
+					}
+					if !schemaAccepts(t, emitted, map[string]any{"mode": "safe"}) {
+						t.Fatal("the emitted schema rejects a member the advertised enum lists")
+					}
+				})
+				t.Run("const of a string-encoding named int", func(t *testing.T) {
+					t.Parallel()
+					emitted := SupplyDerivedTypes(closedSinglePropertySchema("payload", map[string]any{"const": stringlyFast}))
+					payload := emitted["properties"].(map[string]any)["payload"].(map[string]any)
+					if payload["type"] != "string" {
+						t.Fatalf("emitted type = %#v, want \"string\": the same rule decides const and enum", payload["type"])
+					}
+					if !schemaAccepts(t, emitted, map[string]any{"payload": "fast"}) {
+						t.Fatal("the emitted schema rejects the value the advertised const names")
+					}
+				})
+			},
+		},
+		{
+			name: "pointer-receiver encoder per element",
+			check: func(t *testing.T) {
+				// A named integer type with a pointer-receiver encoder is
+				// encoded on the wire through that method when it appears as
+				// a slice element. The control is the same set spelled
+				// []pointerlyInt: if the type is read from the encoder, the
+				// slice of values and the slice of pointers agree.
+				for name, enum := range map[string]any{
+					"slice of values":   []pointerlyInt{pointerlyFast, pointerlySafe},
+					"slice of pointers": []*pointerlyInt{new(pointerlyFast), new(pointerlySafe)},
+				} {
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						emitted := SupplyDerivedTypes(closedSinglePropertySchema("mode", map[string]any{"enum": enum}))
+						mode := emitted["properties"].(map[string]any)["mode"].(map[string]any)
+						if mode["type"] != "string" {
+							t.Fatalf("emitted type = %#v, want \"string\": the encoder sends strings, and it is the encoder that decides", mode["type"])
+						}
+						// The members are the ones the encoder wrote, so both
+						// survive.
+						for _, want := range []string{"fast", "safe"} {
+							if !schemaAccepts(t, emitted, map[string]any{"mode": want}) {
+								t.Fatalf("the emitted schema rejects %q, a member the advertised enum lists", want)
+							}
+						}
+					})
+				}
+			},
+		},
+		{
+			name: "raw JSON subschema like a decoded one",
+			check: func(t *testing.T) {
+				// A caller may write a property schema as raw JSON. The walk
+				// branches on map[string]any, so a raw child used to be
+				// skipped entirely while the decoded spelling of the same
+				// schema got the explicit type a provider requires.
+				decoded := map[string]any{"enum": []any{"fast", "safe"}}
+				for name, child := range map[string]any{
+					"decoded":     decoded,
+					"raw message": json.RawMessage(`{"enum":["fast","safe"]}`),
+				} {
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						emitted := SupplyDerivedTypes(closedSinglePropertySchema("mode", child))
+						mode, ok := emitted["properties"].(map[string]any)["mode"].(map[string]any)
+						if !ok {
+							t.Fatalf("emitted argument = %#v, want a schema: a raw subschema must be read, not passed through", emitted["properties"].(map[string]any)["mode"])
+						}
+						if mode["type"] != "string" {
+							t.Fatalf("emitted type = %#v, want \"string\": the raw and decoded spellings describe the same schema", mode["type"])
+						}
+						if !schemaAccepts(t, emitted, map[string]any{"mode": "fast"}) {
+							t.Fatal("the emitted schema rejects a member the advertised enum lists")
+						}
+					})
+				}
+			},
+		},
+		{
+			name: "const by its encoding",
+			check: func(t *testing.T) {
+				// A const written as a plain string and the same const
+				// written as a non-nil *string are the same value on the
+				// wire, so both spellings state one type and accept the same
+				// value.
+				fast := "fast"
+				cases := map[string]struct {
+					constValue any
+					want       string
+				}{
+					"plain string":        {constValue: "fast", want: "string"},
+					"non-nil pointer":     {constValue: &fast, want: "string"},
+					"boolean":             {constValue: true, want: "boolean"},
+					"integer":             {constValue: 3, want: "number"},
+					"string-encoding int": {constValue: stringlyFast, want: "string"},
+				}
+				for name, tc := range cases {
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						emitted := SupplyDerivedTypes(closedSinglePropertySchema("mode", map[string]any{"const": tc.constValue}))
+						modeSchema := emitted["properties"].(map[string]any)["mode"].(map[string]any)
+						if modeSchema["type"] != tc.want {
+							t.Fatalf("emitted type = %#v, want %q: the type must describe the JSON the encoder sends, not the Go value behind it", modeSchema["type"], tc.want)
+						}
+						// The accepted set is the same for both spellings:
+						// whatever the advertised const names still validates.
+						if tc.want == "string" && !schemaAccepts(t, emitted, map[string]any{"mode": "fast"}) {
+							t.Fatal("the emitted schema rejects the value the advertised const names")
+						}
+					})
+				}
+			},
+		},
+		{
+			name: "const pointer and string",
+			check: func(t *testing.T) {
+				// The const's own accepted set must survive the encoding: a
+				// pointer to a string and the string itself have to admit
+				// exactly the same argument.
+				fast := "fast"
+				for name, constValue := range map[string]any{
+					"plain string":    "fast",
+					"non-nil pointer": &fast,
+				} {
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						emitted := SupplyDerivedTypes(closedSinglePropertySchema("mode", map[string]any{"const": constValue}))
+						if !schemaAccepts(t, emitted, map[string]any{"mode": "fast"}) {
+							t.Fatal("the emitted schema rejects the value the advertised const names")
+						}
+						if schemaAccepts(t, emitted, map[string]any{"mode": "safe"}) {
+							t.Fatal("the emitted schema accepts a value the advertised const excludes")
+						}
+					})
+				}
+			},
+		},
+		{
+			name: "null-only value set",
+			check: func(t *testing.T) {
+				// A closed set of nothing but null names one JSON value, so
+				// the node was typeless only because the check read the
+				// keyword by its value rather than its presence.
+				cases := map[string]map[string]any{
+					"const null":   {"const": nil},
+					"enum of null": {"enum": []any{nil}},
+					"const null beside a nullable object": {
+						"type":       []any{"object", "null"},
+						"properties": map[string]any{},
+					},
+				}
+				for name, argument := range cases {
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						emitted := SupplyDerivedTypes(closedSinglePropertySchema("mode", argument))
+						mode := emitted["properties"].(map[string]any)["mode"].(map[string]any)
+						if _, has := mode["type"]; !has {
+							t.Fatal("the value set left the node typeless: a provider demanding an explicit type rejects the request")
+						}
+						if !schemaAccepts(t, emitted, map[string]any{"mode": nil}) {
+							t.Fatal("the emitted schema rejects the null the advertised set names")
+						}
+					})
+				}
+			},
+		},
+		{
+			name: "mixed null and scalar set",
+			check: func(t *testing.T) {
+				// A set mixing null with a scalar still names no single type,
+				// so it must keep its refusal rather than acquiring one:
+				// stating either would reject a member the advertised schema
+				// accepts.
+				for name, argument := range map[string]map[string]any{
+					"enum":                     {"enum": []any{nil, "fast"}},
+					"const beside a type list": {"const": nil, "type": []any{"string", "null"}},
+				} {
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						emitted := SupplyDerivedTypes(closedSinglePropertySchema("mode", argument))
+						mode := emitted["properties"].(map[string]any)["mode"].(map[string]any)
+						if name == "enum" {
+							if _, has := mode["type"]; has {
+								t.Fatalf("type = %#v, want none: one type cannot name null and a string", mode["type"])
+							}
+						}
+						// Either spelling must keep accepting the null the
+						// caller listed.
+						if !schemaAccepts(t, emitted, map[string]any{"mode": nil}) {
+							t.Fatal("the emitted schema rejects the null the advertised set accepts")
+						}
+					})
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.check(t)
+		})
+	}
+}
+
 // A closed value set reaches this package in two concrete shapes for the same
 // JSON: a Go builder writes []string, and a decoded provider schema yields
 // []any. Both describe the same enum, so the supplied type has to be the same
@@ -1625,6 +2050,23 @@ func schemaWithEnum() map[string]any {
 	return map[string]any{"enum": []any{"a", "b"}}
 }
 
+// schemaPositionArguments pins the accepted set for the positive keywords:
+// stating the type must not narrow the values the keyword admits or widen
+// them past the closed set.
+var schemaPositionArguments = map[string]struct {
+	accepts map[string]any
+	rejects map[string]any
+}{
+	"additionalProperties": {
+		accepts: map[string]any{"inner": map[string]any{"x-a": "a"}},
+		rejects: map[string]any{"inner": map[string]any{"x-a": "c"}},
+	},
+	"patternProperties": {
+		accepts: map[string]any{"inner": map[string]any{"x-a": "a"}},
+		rejects: map[string]any{"inner": map[string]any{"x-a": "c"}},
+	},
+}
+
 // Every keyword that can hold a subschema is reached by the supply walk, in
 // every shape it admits, and every schema inside one gets the type its closed
 // value set implies. Iterating the enumeration directly ensures every listed
@@ -1677,6 +2119,15 @@ func TestSupplyDerivedTypesWalksEverySchemaBearingKeyword(t *testing.T) {
 				if !reflect.DeepEqual(inner[pos.keyword], pos.value) {
 					t.Fatalf("%s = %#v, want the advertised %#v: a value that is not a subschema must reach the provider untouched",
 						pos.keyword, inner[pos.keyword], pos.value)
+				}
+			}
+			if args, checked := schemaPositionArguments[pos.keyword]; checked && pos.shape == shapeSchema {
+				// Stating the type must not change what the keyword accepts.
+				if !schemaAccepts(t, emitted, args.accepts) {
+					t.Fatalf("the emitted schema rejects an argument set the advertised one accepts: %#v", args.accepts)
+				}
+				if schemaAccepts(t, emitted, args.rejects) {
+					t.Fatalf("the emitted schema accepts an argument set the advertised one rejects: %#v", args.rejects)
 				}
 			}
 		})
