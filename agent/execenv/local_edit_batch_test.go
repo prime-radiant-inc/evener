@@ -1162,6 +1162,9 @@ func TestEditFileBatch_UnconfinedAtomicWriteAndPermissions(t *testing.T) {
 		if err := os.WriteFile(realPath, []byte("echo old1\necho old2\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Chmod(realPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
 		linkPath := filepath.Join(dir, "link.sh")
 		if err := os.Symlink(realPath, linkPath); err != nil {
 			t.Fatal(err)
