@@ -2075,9 +2075,10 @@ func (s *Session) runnableClientMutationStartTurnID() (string, bool) {
 }
 
 // queueHeadTurnID reports the active turn ID owned by the queue head when it
-// is reclaimable by claimClientMutationStart.
+// is reclaimable by claimClientMutationStart. Like queueHeadClaimable, it
+// refuses while an interrupt fence is active or a Stop holds the queue.
 func (snapshot *clientMutationSnapshot) queueHeadTurnID() (string, bool) {
-	if len(snapshot.InputQueue) == 0 {
+	if len(snapshot.InputQueue) == 0 || snapshot.InterruptFence != nil || snapshot.QueueHeld {
 		return "", false
 	}
 	record := snapshot.Journal[snapshot.InputQueue[0].ClientMutationID]
