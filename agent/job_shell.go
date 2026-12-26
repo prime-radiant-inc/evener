@@ -216,19 +216,46 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 	}
 
 	startCtx, detachStartCtx := newStartOnlyContext(ctx)
-	handle, err := se.StreamCommand(startCtx, args.Command, args.WorkingDir, nil, shellOutputWriter{jm: jm, jobID: run.rec.JobID, output: run.output})
+	waitCh := make(chan shellWaitResult, 1)
+	started, processDone := make(chan struct{}), make(chan struct{})
+	var handle *execenv.StreamHandle
+	var runtimeTimeoutCh <-chan struct{}
+	var runtimeTimedOut atomic.Bool
+	if args.MaxRuntimeMS > 0 {
+		// The runtime limit covers the start, which waits for the sandbox.
+		timeoutCh := make(chan struct{})
+		runtimeTimeoutCh = timeoutCh
+		timer := jm.clock.NewTimer(time.Duration(args.MaxRuntimeMS) * time.Millisecond)
+		go func() {
+			defer timer.Stop()
+			select {
+			case <-timer.C():
+				runtimeTimedOut.Store(true)
+				startCtx.cancel(context.DeadlineExceeded)
+				select {
+				case <-started:
+					handle.Signal()
+				case <-processDone:
+				}
+				close(timeoutCh)
+			case <-processDone:
+			}
+		}()
+	}
+	handle, err = se.StreamCommand(startCtx, args.Command, args.WorkingDir, nil, shellOutputWriter{jm: jm, jobID: run.rec.JobID, output: run.output})
 	detachStartCtx()
 	if err != nil {
+		close(processDone)
+		if runtimeTimedOut.Load() {
+			return jm.finishForegroundRuntimeTimeout(run, shellWaitResult{exitCode: 124, err: err})
+		}
 		jm.discardDelayedShell(run)
 		return shellNotStarted(err)
 	}
+	close(started)
 
 	jm.setShellSignal(run, handle.Signal)
 	jm.setShellProcessIdentity(run, handle.Pid)
-	waitCh := make(chan shellWaitResult, 1)
-	processDone := make(chan struct{})
-	var runtimeTimeoutCh <-chan struct{}
-	var runtimeTimedOut atomic.Bool
 
 	go func() {
 		code, err := handle.Wait()
@@ -239,22 +266,6 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 		close(processDone)
 		waitCh <- shellWaitResult{exitCode: code, signalName: signalName, err: err}
 	}()
-
-	if args.MaxRuntimeMS > 0 {
-		timeoutCh := make(chan struct{})
-		runtimeTimeoutCh = timeoutCh
-		timer := jm.clock.NewTimer(time.Duration(args.MaxRuntimeMS) * time.Millisecond)
-		go func() {
-			defer timer.Stop()
-			select {
-			case <-timer.C():
-				runtimeTimedOut.Store(true)
-				handle.Signal()
-				close(timeoutCh)
-			case <-processDone:
-			}
-		}()
-	}
 
 	if args.Background {
 		if err := jm.commitDelayedShell(run); err != nil {

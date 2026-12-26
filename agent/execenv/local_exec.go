@@ -327,6 +327,9 @@ func (e *LocalExecutionEnvironment) prepareCommandRun(ctx context.Context, timeo
 // child environment, capturing stdout and stderr (or streaming stdout to sink).
 func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, cmd commandRuntime, timeoutMS int, dir string, env []string, sink io.Writer) (ExecResult, error) {
 	start := time.Now()
+	// The command's time covers its start, which waits for its sandbox.
+	ctx, cancel := context.WithDeadline(ctx, start.Add(time.Duration(timeoutMS)*time.Millisecond))
+	defer cancel()
 	stdout := cappedoutput.New(e.outputCaptureCapBytes())
 	stderr := cappedoutput.New(e.outputCaptureCapBytes())
 	config := commandRuntimeConfig{
@@ -386,10 +389,6 @@ func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, cmd co
 		timedOut = errors.Is(waitErr, context.DeadlineExceeded)
 	case <-done:
 		waitErr = exitErr
-	case <-time.After(time.Duration(timeoutMS) * time.Millisecond):
-		interrupted = true
-		timedOut = true
-		waitErr = context.DeadlineExceeded
 	}
 
 	// waitErr already records why the command was interrupted, so exitErr from

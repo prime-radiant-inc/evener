@@ -63,18 +63,28 @@ func TestAContextThatEndsDuringAdmissionIsReportedAsSuch(t *testing.T) {
 	env := kernelWrappedEnv(t, launcher, t.TempDir(), sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout), t.TempDir(), sandbox.ModeWorkspaceWrite, true)
 	const setup = 500 * time.Millisecond
 	for name, tc := range map[string]struct {
+		timeout  int
 		context  func() (context.Context, context.CancelFunc)
 		err      error
 		exitCode int
 		timedOut bool
 	}{
+		"the command's own timeout": {
+			timeout: int(setup.Milliseconds()),
+			context: func() (context.Context, context.CancelFunc) {
+				return context.WithTimeout(context.Background(), 30*time.Second)
+			},
+			err: context.DeadlineExceeded, exitCode: 124, timedOut: true,
+		},
 		"deadline": {
+			timeout: 30000,
 			context: func() (context.Context, context.CancelFunc) {
 				return context.WithTimeout(context.Background(), setup)
 			},
 			err: context.DeadlineExceeded, exitCode: 124, timedOut: true,
 		},
 		"cancelled": {
+			timeout: 30000,
 			context: func() (context.Context, context.CancelFunc) {
 				ctx, cancel := context.WithCancel(context.Background())
 				time.AfterFunc(setup, cancel)
@@ -86,7 +96,11 @@ func TestAContextThatEndsDuringAdmissionIsReportedAsSuch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := tc.context()
 			defer cancel()
-			got, err := env.ExecCommand(ctx, "echo ran", 30000, "", nil)
+			start := time.Now()
+			got, err := env.ExecCommand(ctx, "echo ran", tc.timeout, "", nil)
+			if took := time.Since(start); took > 15*time.Second {
+				t.Errorf("the command took %v to end", took)
+			}
 			if !errors.Is(err, tc.err) || got.ExitCode != tc.exitCode || got.TimedOut != tc.timedOut || got.Stdout != "" {
 				t.Errorf("ExecCommand = exit %d, timed out %v, stdout %q, %v; want exit %d, timed out %v, %v",
 					got.ExitCode, got.TimedOut, got.Stdout, err, tc.exitCode, tc.timedOut, tc.err)
