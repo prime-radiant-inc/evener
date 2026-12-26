@@ -418,18 +418,34 @@ var sharedTempRoots = []string{"/tmp", "/private/tmp", "/var/folders", "/private
 
 // insideAnotherWorktree reports whether the Go toolchain at dir sits inside a
 // worktree of the session's repository other than the worktree being resolved.
-// The toolchain's own nearest git entry answers that: a toolchain sharing the
-// session's common git directory below another worktree's root lies in a tree
-// the session working there can write. git's worktree registry is not read: an
-// entry naming a directory that is no longer a worktree suppresses nothing.
-// An entry that cannot be read counts as another worktree, so the toolchain is
-// not granted.
+// Such a toolchain lies in a tree the session working there can write. Each
+// directory on the path up from the toolchain answers from its own git entry:
+// one sharing the session's common git directory below another worktree's root
+// means yes. A repository of the toolchain's own does not end the search, since
+// one can sit inside a worktree. Only .git entries are read, never a config
+// file, and an entry that cannot be read counts as another worktree, so the
+// toolchain is not granted.
 func insideAnotherWorktree(dir string, layout GitLayout, worktree string, ceilings []string) bool {
-	around, err := ClassifyWorkspace(dir, ceilings)
-	if err != nil {
-		return true
+	if layout.Kind == NonGit || layout.CommonDir == "" {
+		return false
 	}
-	return around.Kind != NonGit && sameFile(around.CommonDir, layout.CommonDir) && !sameFile(around.WorktreeRoot, worktree)
+	for at := dir; ; {
+		around, err := classifyWorkspaceLayout(at, ceilings)
+		if err != nil {
+			return true
+		}
+		if around.Kind != NonGit && sameFile(around.CommonDir, layout.CommonDir) && !sameFile(around.WorktreeRoot, worktree) {
+			return true
+		}
+		next := filepath.Dir(at)
+		if around.Kind != NonGit && underByIdentity(at, around.WorktreeRoot) {
+			next = filepath.Dir(around.WorktreeRoot) // step over the repository around the toolchain
+		}
+		if next == at {
+			return false
+		}
+		at = next
+	}
 }
 
 // guardedHostRoots filters host-derived grant candidates (the developer-toolchain

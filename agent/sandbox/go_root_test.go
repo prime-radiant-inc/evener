@@ -423,3 +423,38 @@ func TestRestrictedGrantsAToolchainToASessionOutsideAnyRepository(t *testing.T) 
 		t.Errorf("a toolchain was not granted to a session outside any repository: %v", rp.Spawned.ReadRoots)
 	}
 }
+
+// TestRestrictedAdmitsAToolchainInANestedRepositoryOnlyWithItsWorktree: an SDK
+// built from a source checkout of its own, kept inside a worktree of the
+// session's repository, belongs to that worktree as much as any other directory
+// in it. The checkout's own git entry must not hide the worktree around it.
+func TestRestrictedAdmitsAToolchainInANestedRepositoryOnlyWithItsWorktree(t *testing.T) {
+	t.Parallel()
+	_, laneA, laneB := twoLinkedLanes(t)
+	nested := filepath.Join(laneA, "go-src")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, nested, "init", "-q")
+	toolchain := filepath.Join(nested, "go")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	host := darwinSeatbeltHost()
+	host.GoRoot = toolchain
+	inItsWorktree, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, laneA)
+	if err != nil {
+		t.Fatalf("Resolve(restricted) in the worktree holding the checkout: %v", err)
+	}
+	if namesToolchain(inItsWorktree.Spawned.ReadRoots, toolchain) {
+		t.Errorf("a toolchain inside the worktree became a read root of its own: %v", inItsWorktree.Spawned.ReadRoots)
+	}
+	elsewhere, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, laneB)
+	if err != nil {
+		t.Fatalf("Resolve(restricted) in a sibling worktree: %v", err)
+	}
+	if namesToolchain(elsewhere.Spawned.ReadRoots, toolchain) {
+		t.Errorf("a toolchain in a nested repository inside another worktree became a read root here: %v", elsewhere.Spawned.ReadRoots)
+	}
+}
