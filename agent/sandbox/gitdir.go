@@ -99,8 +99,8 @@ type GitLayout struct {
 // Restricted mode gets no git data. It would hide the repository's other files,
 // which git would then record as deleted. Neither does a git dir of another kind.
 // It returns l itself when folder is in the git dir, or holds the git dir, a link
-// on the way to it or a protected file that would lose its protection. Seatbelt
-// leaves other worktrees' records writable in a folder that holds the git dir.
+// on the way to it or a protected file that would lose its protection. The
+// same folders are refused on both systems.
 // It also returns l where the git data would stay granted in a repository at /tmp:
 // bubblewrap's private /tmp hides that repository's other files from git.
 func (l GitLayout) narrowedTo(folder string, mode Mode) GitLayout {
