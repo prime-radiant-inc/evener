@@ -6,12 +6,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/llm"
 )
 
 // firstInPlaceUpdatePair finds the first turn in fx's lines with at least two
@@ -36,6 +34,22 @@ func firstInPlaceUpdatePair(t testing.TB, fx fixture) (firstIdx, secondIdx int) 
 	return 0, 0
 }
 
+// changedTurn finds turnID in x's ChangedSince(0) full read.
+func changedTurn(t testing.TB, x *Index, turnID string) appwire.Turn {
+	t.Helper()
+	changes, err := x.ChangedSince(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range changes.Turns {
+		if turn.ID == turnID {
+			return turn
+		}
+	}
+	t.Fatalf("target turn %q not found", turnID)
+	return appwire.Turn{}
+}
+
 // TestCatchUpToShorterThanAKilledExtensionsReachRedoesTheLeftoverUpdate pins
 // the "CatchUpTo's truncate-first extension can leak in-place updates past
 // the requested length" known gap. Two handles share one sidecar, as a hub
@@ -52,13 +66,10 @@ func firstInPlaceUpdatePair(t testing.TB, fx fixture) (firstIdx, secondIdx int) 
 // the change.
 func TestCatchUpToShorterThanAKilledExtensionsReachRedoesTheLeftoverUpdate(t *testing.T) {
 	fx := everything()
-	header, lines := fx.encode(t)
+	path, lines := writeHeaderOnly(t, fx)
+	header := encodeHeader(t, fx.header)
 	firstIdx, secondIdx := firstInPlaceUpdatePair(t, fx)
 
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, header, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
 
 	// Commit through the turn's first entry: a real, uninterrupted build.
@@ -132,21 +143,7 @@ func TestCatchUpToShorterThanAKilledExtensionsReachRedoesTheLeftoverUpdate(t *te
 	}
 
 	targetTurnID := fx.lines[firstIdx].turn.TurnID
-	findTurn := func(x *Index) appwire.Turn {
-		t.Helper()
-		changes, err := x.ChangedSince(0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, turn := range changes.Turns {
-			if turn.ID == targetTurnID {
-				return turn
-			}
-		}
-		t.Fatalf("target turn %q not found", targetTurnID)
-		return appwire.Turn{}
-	}
-	got, want := findTurn(daemon), findTurn(reference)
+	got, want := changedTurn(t, daemon, targetTurnID), changedTurn(t, reference, targetTurnID)
 	if got.Version != want.Version || got.Status != want.Status {
 		t.Fatalf("daemon's target turn = status %v version %d, want the reference's (never touched by the killed extension's reach past shortOfSecond) status %v version %d",
 			got.Status, got.Version, want.Status, want.Version)
@@ -171,25 +168,19 @@ func TestCatchUpToShorterThanAKilledExtensionsReachRedoesTheLeftoverUpdate(t *te
 // check would separately catch anyway -- masking the exact gap this test
 // isolates.
 func TestCatchUpToInsideTheCausingEntryStillRebuilds(t *testing.T) {
-	header := transcript.Header{SessionID: "kill_turn_mid", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"}
-	opening := schema.Turn{
-		Kind: schema.TurnUserInput, Message: llm.User("question"),
-		Format: schema.TurnFormatIdentity, TurnID: "turn_m1", TurnKind: schema.TurnSpanExecution,
+	fx := fixture{
+		name:   "kill-turn-mid",
+		header: transcript.Header{SessionID: "kill_turn_mid", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"},
+		lines: []fixtureLine{
+			entryLine(opens("turn_m1", schema.TurnSpanExecution, user("question"))),
+			entryLine(completion("turn_m1", schema.TurnCompleted, 100, 100)),
+		},
 	}
-	completing := schema.Turn{
-		Kind: schema.TurnCompletion, Message: llm.Message{Role: llm.RoleUser},
-		Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted, CompletedAt: time.Unix(1700000100, 0).UTC(), DurationMS: 100},
-		Format:     schema.TurnFormatIdentity, TurnID: "turn_m1",
-	}
-	lines := [][]byte{encodeEntry(t, 1, opening), encodeEntry(t, 2, completing)}
+	path, lines := writeHeaderOnly(t, fx)
 	if len(lines[1]) < 2 {
 		t.Fatalf("completing entry's line is too short (%d bytes) to land a length inside it", len(lines[1]))
 	}
 
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, encodeHeader(t, header), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
 
 	appendBytes(t, path, lines[0])
@@ -224,21 +215,7 @@ func TestCatchUpToInsideTheCausingEntryStillRebuilds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	findTurn := func(x *Index) appwire.Turn {
-		t.Helper()
-		changes, err := x.ChangedSince(0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, turn := range changes.Turns {
-			if turn.ID == "turn_m1" {
-				return turn
-			}
-		}
-		t.Fatalf("target turn not found")
-		return appwire.Turn{}
-	}
-	got, want := findTurn(daemon), findTurn(reference)
+	got, want := changedTurn(t, daemon, "turn_m1"), changedTurn(t, reference, "turn_m1")
 	if got.Version != want.Version || got.Status != want.Status {
 		t.Fatalf("daemon's target turn (length requested inside the causing entry) = status %v version %d, want the reference's status %v version %d",
 			got.Status, got.Version, want.Status, want.Version)
@@ -260,16 +237,15 @@ func TestCatchUpToInsideTheCausingEntryStillRebuilds(t *testing.T) {
 // even asks to extend past the call entry reads it exactly as a reference
 // that was never interrupted does.
 func TestAddContributorLogsBeforeOverwritingSoAKillLeavesTheCommittedItemUntouched(t *testing.T) {
-	header := transcript.Header{SessionID: "kill_item", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"}
-	lines := [][]byte{
-		encodeEntry(t, 1, assistant(call("call_1", "shell", `{"cmd":"ls"}`))),
-		encodeEntry(t, 2, results(result("call_1", "shell", "a.txt"))),
+	fx := fixture{
+		name:   "kill-item",
+		header: transcript.Header{SessionID: "kill_item", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"},
+		lines: []fixtureLine{
+			entryLine(assistant(call("call_1", "shell", `{"cmd":"ls"}`))),
+			entryLine(results(result("call_1", "shell", "a.txt"))),
+		},
 	}
-
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, encodeHeader(t, header), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path, lines := writeHeaderOnly(t, fx)
 	dir := t.TempDir()
 
 	appendBytes(t, path, lines[0])
@@ -362,16 +338,15 @@ func TestALeftoverUpdateRowReadErrorMarksTheIndexForRebuild(t *testing.T) {
 // for a length inside the result entry must rebuild on that row, and still
 // answer as a reference that was never interrupted does.
 func TestCatchUpToShortOfALeftoverItemUpdateRebuilds(t *testing.T) {
-	header := transcript.Header{SessionID: "kill_item_short", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"}
-	lines := [][]byte{
-		encodeEntry(t, 1, assistant(call("call_1", "shell", `{"cmd":"ls"}`))),
-		encodeEntry(t, 2, results(result("call_1", "shell", "a.txt"))),
+	fx := fixture{
+		name:   "kill-item-short",
+		header: transcript.Header{SessionID: "kill_item_short", CreatedAt: fixtureClock, ProfileID: "openai", Model: "gpt-test"},
+		lines: []fixtureLine{
+			entryLine(assistant(call("call_1", "shell", `{"cmd":"ls"}`))),
+			entryLine(results(result("call_1", "shell", "a.txt"))),
+		},
 	}
-
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, encodeHeader(t, header), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path, lines := writeHeaderOnly(t, fx)
 	dir := t.TempDir()
 
 	appendBytes(t, path, lines[0])

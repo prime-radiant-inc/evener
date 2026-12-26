@@ -11,7 +11,6 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
-	"primeradiant.com/evener/llm"
 )
 
 // TestDerivedTotalsMemoMatchesAFullRecomputation is the check #6417 asks for: a
@@ -24,12 +23,7 @@ import (
 // this handle has not necessarily folded the appended entries into turn
 // summaries yet, and the scan reads raw transcript lines.
 func TestDerivedTotalsMemoMatchesAFullRecomputation(t *testing.T) {
-	header := transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
-	usageTurn := func(turn schema.Turn, input, output int) schema.Turn {
-		turn.Usage = llm.Usage{InputTokens: input, OutputTokens: output, TotalTokens: input + output}
-		return turn
-	}
-	fx := fixture{name: "derived-memo", header: header, lines: []fixtureLine{
+	fx := fixture{name: "derived-memo", header: derivedTotalsHeader(), lines: []fixtureLine{
 		entryLine(opens("t1", schema.TurnSpanExecution, user("q"))),
 		entryLine(usageTurn(opens("t1", schema.TurnSpanExecution, user("q")), 100, 10)),
 		entryLine(opens("t2", schema.TurnSpanExecution, user("q"))),
@@ -94,29 +88,20 @@ func TestDerivedTotalsMemoMatchesAFullRecomputation(t *testing.T) {
 // so both sides describe the same folded records.
 
 func TestDerivedTotalsMemoAgreesWithTheScan(t *testing.T) {
-	header := transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
-	usageTurn := func(turn schema.Turn, input, output int) schema.Turn {
-		turn.Usage = llm.Usage{InputTokens: input, OutputTokens: output, TotalTokens: input + output}
-		return turn
-	}
-	fx := fixture{name: "derived-memo-scan", header: header, lines: []fixtureLine{
+	fx := fixture{name: "derived-memo-scan", header: derivedTotalsHeader(), lines: []fixtureLine{
 		entryLine(opens("t1", schema.TurnSpanExecution, user("q"))),
 		entryLine(usageTurn(opens("t1", schema.TurnSpanExecution, user("q")), 100, 10)),
 		entryLine(opens("t2", schema.TurnSpanExecution, user("q"))),
 		entryLine(usageTurn(opens("t2", schema.TurnSpanExecution, user("q")), 200, 20)),
 	}}
-	fxHeader, lines := fx.encode(t)
-
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, append(append([]byte(nil), fxHeader...), joinLines(lines)...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path := writeFixture(t, fx)
+	lines := len(fx.lines)
 	dir := t.TempDir()
 
 	x := openIndex(t, path, dir)
 	defer x.Close() //nolint:errcheck // read-only test handle
 
-	for from := 0; from <= len(lines)+1; from++ {
+	for from := 0; from <= lines+1; from++ {
 		gotUsage, gotFailures, gotErr := x.DerivedTotals(from)
 		wantUsage, wantFailures, wantErr := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, transcript.DefaultMaxLineBytes, from)
 		if wantErr != nil {
@@ -151,12 +136,7 @@ func TestDerivedTotalsMemoAgreesWithTheScan(t *testing.T) {
 // walk every turn record again. This drives the real entry point twice and
 // requires the second read to answer without walking.
 func TestDerivedTotalsMemoSurvivesAcrossObservedReads(t *testing.T) {
-	header := transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
-	usageTurn := func(turn schema.Turn, input, output int) schema.Turn {
-		turn.Usage = llm.Usage{InputTokens: input, OutputTokens: output, TotalTokens: input + output}
-		return turn
-	}
-	fx := fixture{name: "derived-memo-observed", header: header, lines: []fixtureLine{
+	fx := fixture{name: "derived-memo-observed", header: derivedTotalsHeader(), lines: []fixtureLine{
 		entryLine(opens("t1", schema.TurnSpanExecution, user("q"))),
 		entryLine(usageTurn(opens("t1", schema.TurnSpanExecution, user("q")), 100, 10)),
 		entryLine(opens("t2", schema.TurnSpanExecution, user("q"))),
@@ -164,11 +144,7 @@ func TestDerivedTotalsMemoSurvivesAcrossObservedReads(t *testing.T) {
 		entryLine(opens("t3", schema.TurnSpanExecution, user("q"))),
 		entryLine(usageTurn(opens("t3", schema.TurnSpanExecution, user("q")), 300, 30)),
 	}}
-	fxHeader, lines := fx.encode(t)
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, append(append([]byte(nil), fxHeader...), joinLines(lines)...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path := writeFixture(t, fx)
 	x := openIndex(t, path, t.TempDir())
 	defer x.Close() //nolint:errcheck // read-only test handle
 

@@ -109,6 +109,15 @@ func withUsage(turn schema.Turn, input, output, cacheRead, total int) schema.Tur
 	return turn
 }
 
+func usageTurn(turn schema.Turn, input, output int) schema.Turn {
+	return withUsage(turn, input, output, 0, input+output)
+}
+
+// derivedTotalsHeader is the transcript header every derived-totals test uses.
+func derivedTotalsHeader() transcript.Header {
+	return transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
+}
+
 func user(s string) schema.Turn { return standalone(schema.TurnUserInput, s) }
 
 func assistant(parts ...llm.ContentPart) schema.Turn {

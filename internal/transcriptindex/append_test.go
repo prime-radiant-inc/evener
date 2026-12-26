@@ -222,11 +222,7 @@ func TestAppendEntryByEntryMatchesTheReference(t *testing.T) {
 
 func TestUnterminatedTailIsPickedUpLater(t *testing.T) {
 	fx := namedResults()
-	header, lines := fx.encode(t)
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, header, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path, lines := writeHeaderOnly(t, fx)
 	for _, line := range lines[:len(lines)-1] {
 		appendBytes(t, path, line)
 	}
@@ -426,13 +422,13 @@ func replayAfterCrash(t *testing.T, tail []fixtureLine, pastCrash int) {
 }
 
 func TestNamelessResultForAnEarlierTurnRebuildsWhenExtending(t *testing.T) {
-	header := everything().header
-	path, _ := writeHeaderOnly(t, fixture{header: header})
-	appendBytes(t, path, joinLines([][]byte{
-		encodeEntry(t, 1, user("go")),
-		encodeEntry(t, 2, assistant(call("e1", "grep", `{}`))),
-		encodeEntry(t, 3, standalone(schema.TurnHookCompleted, "hook")),
-	}))
+	fx := fixture{header: everything().header, lines: []fixtureLine{
+		entryLine(user("go")),
+		entryLine(assistant(call("e1", "grep", `{}`))),
+		entryLine(standalone(schema.TurnHookCompleted, "hook")),
+	}}
+	path, lines := writeHeaderOnly(t, fx)
+	appendBytes(t, path, joinLines(lines))
 	x := openIndex(t, path, t.TempDir())
 	appendBytes(t, path, encodeEntry(t, 4, results(result("e1", "", "nameless, called in an earlier turn"))))
 	catchUp(t, x)
