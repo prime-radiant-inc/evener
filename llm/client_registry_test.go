@@ -585,6 +585,8 @@ func TestLiveListingUsableDecidesFromTheAdvertisedFacts(t *testing.T) {
 
 func TestClientDispatchesByProtocol(t *testing.T) {
 	t.Parallel()
+	srv, seen := responsesServer(t)
+	c := llm.NewClient(llm.WithRegistry(fixtureRegistry(t, srv.URL, nil)))
 	cases := []struct {
 		name     string
 		stream   bool
@@ -599,9 +601,7 @@ func TestClientDispatchesByProtocol(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			srv, seen := responsesServer(t)
-			c := llm.NewClient(llm.WithRegistry(fixtureRegistry(t, srv.URL, nil)))
+			before := len(seen())
 			req := userRequest(tc.provider, tc.model)
 			var text string
 			var provider string
@@ -640,8 +640,8 @@ func TestClientDispatchesByProtocol(t *testing.T) {
 				t.Fatalf("response: provider=%q text=%q", provider, text)
 			}
 			reqs := seen()
-			if len(reqs) != 1 || reqs[0].Path != tc.wantPath || reqs[0].Auth != tc.wantAuth {
-				t.Fatalf("wire: %+v", reqs)
+			if len(reqs) != before+1 || reqs[before].Path != tc.wantPath || reqs[before].Auth != tc.wantAuth {
+				t.Fatalf("wire after %d requests: %+v", before, reqs)
 			}
 		})
 	}
