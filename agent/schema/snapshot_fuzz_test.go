@@ -105,6 +105,9 @@ func FuzzSessionMetaRoundTrip(f *testing.F) {
 			t.Fatalf("session meta save/load round-trip diverged:\n saved=%s\n loaded=%s", baseline, got)
 		}
 
+		// Display-name resolution (name → original prompt → id) must not panic.
+		_ = SessionDisplayName(m1)
+
 		// A second save replaces the first: the new content is what loads back,
 		// the revision counts both saves, and the sessions directory holds the
 		// session's meta file with no temporary file beside it.
@@ -120,9 +123,6 @@ func FuzzSessionMetaRoundTrip(f *testing.F) {
 			t.Fatalf("second save loaded as name %q revision %d, want %q revision 2", m4.Name, m4.Revision, m1.Name)
 		}
 		requireNoTemporaryFile(t, filepath.Join(dir, SessionsSubdir))
-
-		// Display-name resolution (name → original prompt → id) must not panic.
-		_ = SessionDisplayName(m1)
 
 		// Directory listing must scan, sort, and silently skip a corrupt or
 		// non-meta entry without panicking.
