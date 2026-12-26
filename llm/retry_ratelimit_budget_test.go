@@ -46,6 +46,284 @@ func rateLimit429() error {
 	return ErrorFromHTTPStatus("bedrock", 429, "Too many tokens, please wait before trying again.", nil, nil)
 }
 
+// retryBudgetErrors holds the per-arm error values the folded wall-budget
+// scenarios inject. The Retry and RetryStream loops classify different
+// non-rate-limit retryable errors, so each arm supplies its own.
+type retryBudgetErrors struct {
+	rateLimit error
+	retryable error
+}
+
+func newRetryBudgetErrors(stream bool) retryBudgetErrors {
+	retryable := ErrorFromHTTPStatus("bedrock", 503, "unavailable", nil, nil)
+	if stream {
+		retryable = NewStreamError("bedrock", "truncated", nil)
+	}
+	return retryBudgetErrors{
+		rateLimit: rateLimit429(),
+		retryable: retryable,
+	}
+}
+
+// retryBudgetCase is one wall-budget scenario run against both the Retry and
+// RetryStream loops. fail returns the failure for the 1-based attempt, or nil
+// when the attempt succeeds.
+type retryBudgetCase struct {
+	name                     string
+	budget                   time.Duration
+	tweak                    func(*RetryPolicy)
+	deadline                 time.Duration
+	fail                     func(attempt int, errs retryBudgetErrors) error
+	wantSuccess              bool
+	wantResponseText         string
+	wantKind                 ErrorKind
+	wantErrIs                error
+	wantErrIsLast            bool
+	wantCalls                int
+	wantOverAttemptCap       bool
+	wantElapsedBelowBudget   bool
+	wantElapsedAtLeastBudget bool
+	wantElapsed              time.Duration
+	wantSleeps               int
+	wantSleepEach            time.Duration
+	failFastAfter            int
+}
+
+func retryBudgetCases() []retryBudgetCase {
+	ra45 := 45 * time.Second
+	ra2m := 2 * time.Minute
+	return []retryBudgetCase{
+		{
+			name:   "rate limit outlives the attempt cap while the wall budget remains",
+			budget: 30 * time.Minute,
+			fail: func(attempt int, errs retryBudgetErrors) error {
+				if attempt <= 15 {
+					return errs.rateLimit
+				}
+				return nil
+			},
+			wantSuccess:            true,
+			wantResponseText:       "ok",
+			wantCalls:              16,
+			wantElapsedBelowBudget: true,
+			failFastAfter:          4,
+		},
+		{
+			name:   "rate limit settles when the wall budget elapses",
+			budget: 10 * time.Minute,
+			fail: func(_ int, errs retryBudgetErrors) error {
+				return errs.rateLimit
+			},
+			wantKind:                 KindRateLimit,
+			wantOverAttemptCap:       true,
+			wantElapsedAtLeastBudget: true,
+			failFastAfter:            4,
+		},
+		{
+			name:   "wall budget preserves terminal error identity",
+			budget: time.Second,
+			fail: func(_ int, errs retryBudgetErrors) error {
+				return errs.rateLimit
+			},
+			wantErrIsLast: true,
+		},
+		{
+			name:   "non-rate-limit retryable still stops at the attempt cap",
+			budget: 30 * time.Minute,
+			tweak: func(p *RetryPolicy) {
+				p.MaxRetries = 3
+			},
+			fail: func(_ int, errs retryBudgetErrors) error {
+				return errs.retryable
+			},
+			wantCalls: 4,
+		},
+		{
+			name:   "non-rate-limit after a rate-limit storm still stops",
+			budget: 30 * time.Minute,
+			tweak: func(p *RetryPolicy) {
+				p.MaxRetries = 1
+			},
+			fail: func(attempt int, errs retryBudgetErrors) error {
+				if attempt <= 2 {
+					return errs.rateLimit
+				}
+				return errs.retryable
+			},
+			wantErrIsLast: true,
+			wantCalls:     3,
+		},
+		{
+			name:   "rate limit honors retry-after under the wall budget",
+			budget: 30 * time.Minute,
+			fail: func(attempt int, _ retryBudgetErrors) error {
+				if attempt <= 12 {
+					return ErrorFromHTTPStatus("bedrock", 429, "Too many tokens", nil, &ra45)
+				}
+				return nil
+			},
+			wantSuccess:   true,
+			wantSleeps:    12,
+			wantSleepEach: ra45,
+		},
+		{
+			name:   "rate limit honors retry-after above max delay",
+			budget: 5 * time.Minute,
+			tweak: func(p *RetryPolicy) {
+				p.MaxRetries = 0
+				p.MaxDelay = time.Minute
+			},
+			fail: func(attempt int, _ retryBudgetErrors) error {
+				if attempt == 1 {
+					return ErrorFromHTTPStatus("bedrock", 429, "slow down", nil, &ra2m)
+				}
+				return nil
+			},
+			wantSuccess: true,
+			wantCalls:   2,
+			wantElapsed: ra2m,
+		},
+		{
+			name:     "rate limit deadline uses the run budget",
+			budget:   30 * time.Minute,
+			deadline: 2 * time.Minute,
+			fail: func(_ int, errs retryBudgetErrors) error {
+				return errs.rateLimit
+			},
+			wantErrIs: context.DeadlineExceeded,
+			wantCalls: 7,
+		},
+	}
+}
+
+func retryBudgetSetup(tc retryBudgetCase) (*budgetClock, RetryPolicy, context.Context, context.CancelFunc) {
+	clk := newBudgetClock()
+	if tc.deadline > 0 {
+		// ownedRunBudget snapshots time.Until(deadline), so the clock starts at
+		// the real current time for a caller-owned run deadline.
+		clk.now = time.Now()
+	}
+	policy := budgetPolicy(clk, tc.budget)
+	if tc.tweak != nil {
+		tc.tweak(&policy)
+	}
+	if tc.deadline <= 0 {
+		return clk, policy, context.Background(), func() {}
+	}
+	ctx, cancel := context.WithDeadline(WithRunBudget(context.Background()), clk.now.Add(tc.deadline))
+	return clk, policy, ctx, cancel
+}
+
+type retryBudgetOutcome struct {
+	err     error
+	calls   int
+	elapsed time.Duration
+	sleeps  []time.Duration
+	lastErr error
+}
+
+func checkRetryBudgetOutcome(t *testing.T, tc retryBudgetCase, policy RetryPolicy, got retryBudgetOutcome) {
+	t.Helper()
+	if tc.wantSuccess {
+		if got.err != nil {
+			t.Fatalf("unexpected error: %v", got.err)
+		}
+	} else {
+		if got.err == nil {
+			t.Fatal("expected an error")
+		}
+		if tc.wantKind != KindUnknown && Kind(got.err) != tc.wantKind {
+			t.Fatalf("Kind(err) = %s, want %s", Kind(got.err), tc.wantKind)
+		}
+		if tc.wantErrIs != nil && !errors.Is(got.err, tc.wantErrIs) {
+			t.Fatalf("error = %v, want %v", got.err, tc.wantErrIs)
+		}
+		if tc.wantErrIsLast && (got.lastErr == nil || !errors.Is(got.err, got.lastErr)) {
+			t.Fatalf("error = %v, want the original %v", got.err, got.lastErr)
+		}
+	}
+	if tc.wantCalls > 0 && got.calls != tc.wantCalls {
+		t.Fatalf("calls = %d, want %d", got.calls, tc.wantCalls)
+	}
+	if tc.wantOverAttemptCap && got.calls <= policy.MaxRetries+1 {
+		t.Fatalf("calls = %d, want more than the %d-attempt cap", got.calls, policy.MaxRetries+1)
+	}
+	if tc.wantElapsedBelowBudget && got.elapsed >= tc.budget {
+		t.Fatalf("elapsed %s consumed the whole %s budget", got.elapsed, tc.budget)
+	}
+	if tc.wantElapsedAtLeastBudget && got.elapsed < tc.budget {
+		t.Fatalf("elapsed = %s, want >= the %s budget", got.elapsed, tc.budget)
+	}
+	if tc.wantElapsed > 0 && got.elapsed != tc.wantElapsed {
+		t.Fatalf("elapsed = %s, want %s", got.elapsed, tc.wantElapsed)
+	}
+	if tc.wantSleeps > 0 && len(got.sleeps) != tc.wantSleeps {
+		t.Fatalf("sleeps = %d, want %d", len(got.sleeps), tc.wantSleeps)
+	}
+	if tc.wantSleepEach > 0 {
+		for i, d := range got.sleeps {
+			if d != tc.wantSleepEach {
+				t.Fatalf("sleeps[%d] = %s, want %s", i, d, tc.wantSleepEach)
+			}
+		}
+	}
+}
+
+func TestRetry_RateLimitBudget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range retryBudgetCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := newRetryBudgetErrors(false)
+			clk, policy, ctx, cancel := retryBudgetSetup(tc)
+			defer cancel()
+			calls := 0
+			var lastErr error
+			resp, err := Retry(ctx, policy, clk.sleep, nil, func() (Response, error) {
+				calls++
+				if failErr := tc.fail(calls, errs); failErr != nil {
+					lastErr = failErr
+					return Response{}, failErr
+				}
+				return Response{Provider: "bedrock", Model: "m", Message: Assistant("ok")}, nil
+			})
+			checkRetryBudgetOutcome(t, tc, policy, retryBudgetOutcome{
+				err: err, calls: calls, elapsed: clk.elapsed(), sleeps: clk.sleeps, lastErr: lastErr,
+			})
+			if tc.wantResponseText != "" && resp.Text() != tc.wantResponseText {
+				t.Fatalf("response text = %q, want %q", resp.Text(), tc.wantResponseText)
+			}
+		})
+	}
+}
+
+func TestRetryStream_RateLimitBudget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range retryBudgetCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := newRetryBudgetErrors(true)
+			clk, policy, ctx, cancel := retryBudgetSetup(tc)
+			defer cancel()
+			calls := 0
+			var lastErr error
+			err := RetryStream(ctx, RetryStreamOptions{
+				Policy:        policy,
+				Sleep:         clk.sleep,
+				FailFastAfter: tc.failFastAfter,
+			}, func(context.Context) (AttemptReport, error) {
+				calls++
+				if failErr := tc.fail(calls, errs); failErr != nil {
+					lastErr = failErr
+					return AttemptReport{Phase: PhaseOpen}, failErr
+				}
+				return AttemptReport{}, nil
+			})
+			checkRetryBudgetOutcome(t, tc, policy, retryBudgetOutcome{
+				err: err, calls: calls, elapsed: clk.elapsed(), sleeps: clk.sleeps, lastErr: lastErr,
+			})
+		})
+	}
+}
+
 func TestDefaultRetryPolicy_CarriesRateLimitWallBudget(t *testing.T) {
 	t.Parallel()
 	p := DefaultRetryPolicy()
