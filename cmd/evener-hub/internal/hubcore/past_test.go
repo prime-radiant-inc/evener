@@ -44,17 +44,10 @@ func foldNow(t *testing.T, idx *PastIndex, entry PastEntry) {
 // the row it scanned (v1) after a Find's probe already read the newer on-disk
 // meta (v2): foldOne must replace the stale indexed row, not keep it.
 func TestPastIndex_FoldReplacesStalerIndexedRow(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "scanned-v1", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	fired := 0
 	idx.SetOnRootChange(func() { fired++ })
 
@@ -85,7 +78,7 @@ func TestPastIndex_FoldReplacesStalerIndexedRow(t *testing.T) {
 func TestPastIndex_RenameOrdersByEqualRevisionNameUpdatedAt(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	idx.SeedForTest([]schema.SessionMeta{{ID: id, Name: "old", UpdatedAt: base, NameUpdatedAt: base, Revision: 7}})
 
 	foldNow(t, idx, NewPastEntryFromMeta(schema.SessionMeta{
@@ -110,18 +103,11 @@ func TestPastIndex_RenameOrdersByEqualRevisionNameUpdatedAt(t *testing.T) {
 // (app_rename.go), so a probe that read the renamed meta must still replace a
 // stale scanned row.
 func TestPastIndex_FoldReplacesStalerIndexedRowOnRename(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "old-name", NameUpdatedAt: base, UpdatedAt: base})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	fired := 0
 	idx.SetOnRootChange(func() { fired++ })
 
@@ -151,7 +137,7 @@ func TestPastIndex_FoldReplacesStalerIndexedRowOnRename(t *testing.T) {
 func TestPastIndex_StaleUpdateMetaDoesNotClobberNewerRow(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	idx.SeedForTest([]schema.SessionMeta{{ID: id, Name: "newer", UpdatedAt: base, Revision: 5}})
 
 	if changed := idx.UpdateMeta(id, schema.SessionMeta{ID: id, Name: "older", UpdatedAt: base, Revision: 1}); changed {
@@ -173,7 +159,7 @@ func TestPastIndex_StaleUpdateMetaDoesNotClobberNewerRow(t *testing.T) {
 func TestPastIndex_EvictionInvalidatesInFlightProbe(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	idx.SeedForTest([]schema.SessionMeta{{ID: id, Name: "seeded", UpdatedAt: base}})
 
 	idx.mu.RLock()
@@ -191,114 +177,6 @@ func TestPastIndex_EvictionInvalidatesInFlightProbe(t *testing.T) {
 	}
 	if _, ok := idx.findCached(id); ok {
 		t.Fatal("the evicted session was reinserted by the stale probe")
-	}
-}
-
-// TestPastIndex_DeletedSessionEvictedAfterRacedRebuildSwap pins the
-// Rebuild-side half: a Rebuild scans a session that is then deleted and swaps
-// its now-stale scan in during Find's probe. Find's re-probe confirms the disk
-// no longer holds it and evicts the row, so neither this nor a later cached Find
-// returns the deleted session.
-func TestPastIndex_DeletedSessionEvictedAfterRacedRebuildSwap(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	const id = "02wMz5Txv1C3Hut0M8GCeB"
-	writeMeta(t, proj, schema.SessionMeta{ID: id, UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-
-	paused := make(chan struct{})
-	release := make(chan struct{})
-	idx.SetBeforeRebuildSwapForTest(func() {
-		close(paused)
-		<-release
-	})
-	defer idx.SetBeforeRebuildSwapForTest(nil)
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = idx.RebuildContext(context.Background())
-	}()
-	<-paused // the scan saw the session and is paused before its swap
-
-	var once sync.Once
-	idx.afterFindProbe = func() {
-		once.Do(func() {
-			// Delete the session, then publish the Rebuild's (now stale) scan.
-			if err := os.Remove(sessionMetaPath(proj, id)); err != nil {
-				t.Errorf("remove meta: %v", err)
-			}
-			close(release)
-			<-done
-		})
-	}
-	defer func() { idx.afterFindProbe = nil }()
-
-	if got, ok := idx.Find(id); ok {
-		t.Fatalf("Find returned a session deleted before the Rebuild swap: %+v", got)
-	}
-	if _, ok := idx.findCached(id); ok {
-		t.Fatal("the deleted session stayed cached after the raced Rebuild swap")
-	}
-	if got, ok := idx.Find(id); ok {
-		t.Fatalf("a later cached Find returned the evicted session: %+v", got)
-	}
-}
-
-// TestPastIndex_DeletedSessionEvictedWhenRebuildSwapsBeforeProbe pins the
-// window where a Rebuild swap lands between Find's top-level cache miss and its
-// probe: the index then holds a row the disk no longer has, and Find's miss must
-// evict it rather than leave it cached for the next rebuild interval.
-func TestPastIndex_DeletedSessionEvictedWhenRebuildSwapsBeforeProbe(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	const id = "02wMz5Txv1C3Hut0M8GCeB"
-	writeMeta(t, proj, schema.SessionMeta{ID: id, UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-
-	paused := make(chan struct{})
-	release := make(chan struct{})
-	idx.SetBeforeRebuildSwapForTest(func() {
-		close(paused)
-		<-release
-	})
-	defer idx.SetBeforeRebuildSwapForTest(nil)
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = idx.RebuildContext(context.Background())
-	}()
-	<-paused // the scan saw the session and is paused before its swap
-
-	var once sync.Once
-	idx.afterFindCacheMiss = func() {
-		once.Do(func() {
-			// Delete the session, then publish the Rebuild's stale scan so the
-			// index holds it before Find probes.
-			if err := os.Remove(sessionMetaPath(proj, id)); err != nil {
-				t.Errorf("remove meta: %v", err)
-			}
-			close(release)
-			<-done
-		})
-	}
-	defer func() { idx.afterFindCacheMiss = nil }()
-
-	if got, ok := idx.Find(id); ok {
-		t.Fatalf("Find returned a session deleted before the Rebuild swap: %+v", got)
-	}
-	if _, ok := idx.findCached(id); ok {
-		t.Fatal("the deleted session stayed cached after the Rebuild swap")
-	}
-	if got, ok := idx.Find(id); ok {
-		t.Fatalf("a later Find returned the evicted session: %+v", got)
 	}
 }
 
@@ -375,15 +253,11 @@ func TestPastIndex_DeletedSessionEvictedAfterRacedRebuild(t *testing.T) {
 // row the index still holds instead of reporting a false miss.
 func TestPastIndex_IndeterminateProbeMissDoesNotEvict(t *testing.T) {
 	testperm.RequireUnreadablePathEnforced(t)
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
 	writeMeta(t, proj, schema.SessionMeta{ID: id, UpdatedAt: base})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
+	idx := newPastIndex(t, filepath.Join(root, "projects", "*"))
 	sessionsDir := filepath.Join(proj, "sessions")
 	t.Cleanup(func() { _ = os.Chmod(sessionsDir, 0o755) })
 
@@ -435,18 +309,11 @@ func TestPastIndex_IndeterminateProbeMissDoesNotEvict(t *testing.T) {
 // adopts a fork-label re-save (same timestamps) still fires onRootChange, so the Hub
 // bumps/invalidates navigation.
 func TestPastIndex_TimestampNeutralFoldFiresOnChange(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "s", UpdatedAt: base, NameUpdatedAt: base})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	fired := 0
 	idx.SetOnRootChange(func() { fired++ })
 
@@ -469,7 +336,7 @@ func TestPastIndex_TimestampNeutralFoldFiresOnChange(t *testing.T) {
 // miss) cannot pass its guard and reinsert the deleted row.
 func TestPastIndex_EvictingAbsentIDInvalidatesInFlightProbe(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	idx.mu.RLock()
 	before := idx.idGen[id]
 	rebuildGen := idx.rebuildGen
@@ -496,7 +363,7 @@ func TestPastIndex_EvictingAbsentIDInvalidatesInFlightProbe(t *testing.T) {
 // cannot delete a row the probe never saw.
 func TestPastIndex_EvictDeclinesWhenGenerationsChanged(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	idx.SeedForTest([]schema.SessionMeta{{ID: id}})
 	idx.mu.RLock()
 	rebuildGen := idx.rebuildGen
@@ -518,7 +385,7 @@ func TestPastIndex_EvictDeclinesWhenGenerationsChanged(t *testing.T) {
 // rather than delete the freshly folded row.
 func TestPastIndex_EvictDeclinesWhenFoldRacedProbe(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	idx.mu.RLock()
 	rebuildGen := idx.rebuildGen
 	probeIDGen := idx.idGen[id]
@@ -547,7 +414,7 @@ func TestPastIndex_EvictDeclinesWhenFoldRacedProbe(t *testing.T) {
 func TestPastIndex_EvictingUnrelatedIDPreservesInFlightFold(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	const other = "02wMz5Txv8Vo4rqb3QYZuV"
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	idx.mu.RLock()
 	rebuildGen := idx.rebuildGen
 	probeIDGen := idx.idGen[id]
@@ -571,12 +438,9 @@ func TestPastIndex_EvictingUnrelatedIDPreservesInFlightFold(t *testing.T) {
 // half of the per-id fence: a confirmed miss for a nonexistent id must not leave
 // a permanent idGen entry, nor leave a probe pin behind.
 func TestPastIndex_ConfirmedMissPrunesIDGeneration(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "projects"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root := newPastProjectsRoot(t)
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
+	idx := newPastIndex(t, filepath.Join(root, "projects", "*"))
 	if _, ok := idx.Find(id); ok {
 		t.Fatal("Find returned a session that does not exist")
 	}
@@ -596,12 +460,9 @@ func TestPastIndex_ConfirmedMissPrunesIDGeneration(t *testing.T) {
 // idGen bounded by the live index: an id the rescan no longer holds loses its
 // generation fence.
 func TestPastIndex_RebuildPrunesStaleIDGenerations(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "projects"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root := newPastProjectsRoot(t)
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
+	idx := newPastIndex(t, filepath.Join(root, "projects", "*"))
 	idx.SeedForTest([]schema.SessionMeta{{ID: id, Name: "seeded"}})
 	idx.UpdateMeta(id, schema.SessionMeta{ID: id, Name: "renamed", Revision: 2})
 	idx.mu.RLock()
@@ -610,9 +471,7 @@ func TestPastIndex_RebuildPrunesStaleIDGenerations(t *testing.T) {
 	if !hasFence {
 		t.Fatal("UpdateMeta did not advance the id's generation")
 	}
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	rebuildPastIndex(t, idx)
 	idx.mu.RLock()
 	_, still := idx.idGen[id]
 	idx.mu.RUnlock()
@@ -628,7 +487,7 @@ func TestPastIndex_RebuildPrunesStaleIDGenerations(t *testing.T) {
 // Returning a cached row is not eviction, so the "never evict on an
 // indeterminate miss" guarantee is untouched.
 func TestPastIndex_IndeterminateMissReturnsConcurrentlyIndexedRow(t *testing.T) {
-	root := t.TempDir()
+	root := newPastProjectsRoot(t)
 	projects := filepath.Join(root, "projects")
 	// A matched project whose id is invalid makes probeOne indeterminate rather
 	// than an authoritative absence (see ValidateProjectID's 10-char suffix rule).
@@ -636,7 +495,7 @@ func TestPastIndex_IndeterminateMissReturnsConcurrentlyIndexedRow(t *testing.T) 
 		t.Fatal(err)
 	}
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(projects, "*")))
+	idx := newPastIndex(t, filepath.Join(projects, "*"))
 
 	idx.afterFindCacheMiss = func() {
 		// A concurrent writer indexed the session between Find's top-level cache
@@ -662,7 +521,7 @@ func TestPastIndex_MissingGlobBaseIsDeterminate(t *testing.T) {
 	root := t.TempDir()
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	// The projects root does not exist.
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
+	idx := newPastIndex(t, filepath.Join(root, "projects", "*"))
 	idx.afterFindCacheMiss = func() {
 		// A stale Rebuild indexed the id before Find probes.
 		foldNow(t, idx, NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "stale"}, ""))
@@ -682,12 +541,9 @@ func TestPastIndex_MissingGlobBaseIsDeterminate(t *testing.T) {
 // error, which must not read as an authoritative absence.
 func TestPastIndex_UnreadableGlobRootIsIndeterminate(t *testing.T) {
 	testperm.RequireUnreadablePathEnforced(t)
-	root := t.TempDir()
+	root := newPastProjectsRoot(t)
 	projects := filepath.Join(root, "projects")
-	if err := os.MkdirAll(projects, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(projects, "*")))
+	idx := newPastIndex(t, filepath.Join(projects, "*"))
 	if err := os.Chmod(projects, 0o000); err != nil {
 		t.Fatal(err)
 	}
@@ -708,12 +564,8 @@ func TestPastIndex_UnreadableGlobRootIsIndeterminate(t *testing.T) {
 // scan between Find's probe and its fold. Find must re-probe and index the
 // session instead of reporting a miss.
 func TestPastIndex_FindReProbesSessionCreatedDuringRebuild(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
+	root, proj := newPastTestProject(t)
+	idx := newPastIndex(t, filepath.Join(root, "projects", "*"))
 	paused := make(chan struct{})
 	release := make(chan struct{})
 	idx.SetBeforeRebuildSwapForTest(func() {
@@ -760,14 +612,10 @@ func TestPastIndex_FindReProbesSessionCreatedDuringRebuild(t *testing.T) {
 // because it was deleted after the probe read it) suppresses the fold instead of
 // re-inserting the stale probe.
 func TestPastIndex_FindDoesNotResurrectSessionRemovedByRebuild(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	writeMeta(t, proj, schema.SessionMeta{ID: id, UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
+	idx := newPastIndex(t, filepath.Join(root, "projects", "*"))
 
 	idx.afterFindProbe = func() {
 		// The session is deleted after the probe read it, and a Rebuild scans
@@ -796,7 +644,7 @@ func TestPastIndex_FindDoesNotResurrectSessionRemovedByRebuild(t *testing.T) {
 func TestPastIndex_LegacyFirstResaveBeatsItsLegacyRow(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	idx.SeedForTest([]schema.SessionMeta{{ID: id, Name: "legacy", UpdatedAt: base}})
 
 	// The first re-save (an AppendSessionObservedBy) bumps Revision to 1 with the
@@ -825,7 +673,7 @@ func TestPastIndex_LegacyFirstResaveBeatsItsLegacyRow(t *testing.T) {
 func TestPastIndex_LegacyRowOrdersByTimestampAgainstRevisioned(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	idx.SeedForTest([]schema.SessionMeta{{ID: id, Name: "indexed", UpdatedAt: base, Revision: 5}})
 
 	foldNow(t, idx, NewPastEntryFromMeta(schema.SessionMeta{ID: id, Name: "probe", UpdatedAt: base.Add(time.Minute)}, ""))
@@ -844,18 +692,11 @@ func TestPastIndex_LegacyRowOrdersByTimestampAgainstRevisioned(t *testing.T) {
 // newer indexed row. The probe reads v1, an external timestamp-neutral re-save
 // produces v2, and a Rebuild indexes v2; folding the stale v1 probe must keep v2.
 func TestPastIndex_StaleProbeDoesNotClobberNewerIndexedRow(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "s", UpdatedAt: base, NameUpdatedAt: base})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 
 	probe, _, ok, _ := idx.probeOne(id) // reads v1
 	if !ok {
@@ -864,9 +705,7 @@ func TestPastIndex_StaleProbeDoesNotClobberNewerIndexedRow(t *testing.T) {
 
 	// External timestamp-neutral re-save to v2, indexed by a concurrent Rebuild.
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "s", UpdatedAt: base, NameUpdatedAt: base, ForkLabel: "child"})
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	rebuildPastIndex(t, idx)
 	if got, _ := idx.findCached(id); got.Row().ForkLabel != "child" {
 		t.Fatalf("setup: the index did not take the re-save: ForkLabel=%q", got.Row().ForkLabel)
 	}
@@ -916,16 +755,9 @@ func TestPastIndex_FoldReplacesStalerIndexedRowWithoutTimestampChange(t *testing
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			proj := filepath.Join(root, "projects", "project-x-0123456789")
-			if err := os.MkdirAll(proj, 0o755); err != nil {
-				t.Fatal(err)
-			}
+			root, proj := newPastTestProject(t)
 			writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "s", UpdatedAt: base, NameUpdatedAt: base})
-			idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-			if _, err := idx.RebuildContext(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 
 			writeMeta(t, proj, tc.newer)
 			probe, _, ok, _ := idx.probeOne(id)
@@ -949,15 +781,11 @@ func TestPastIndex_FoldReplacesStalerIndexedRowWithoutTimestampChange(t *testing
 // lookup and foldOne; returning the probe's older meta would hand the caller
 // stale state in exactly the probe-vs-scan race this addresses.
 func TestPastIndex_FindReturnsLiveRowAfterFold(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "probed-v1", UpdatedAt: base})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
+	idx := newPastIndex(t, filepath.Join(root, "projects", "*"))
 
 	idx.afterFindProbe = func() {
 		// A concurrent writer indexed a newer row for the same id first.
@@ -976,13 +804,8 @@ func TestPastIndex_FindReturnsLiveRowAfterFold(t *testing.T) {
 
 func TestPastIndex_RebuildLoadsAllMetas(t *testing.T) {
 	root := t.TempDir()
-	projA := filepath.Join(root, "projects", "project-a-0123456789")
-	projB := filepath.Join(root, "projects", "project-b-0123456789")
-	for _, p := range []string{projA, projB} {
-		if err := os.MkdirAll(p, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
+	projA := newPastProjectDir(t, root, "project-a-0123456789")
+	projB := newPastProjectDir(t, root, "project-b-0123456789")
 
 	now := time.Now().UTC()
 	writeMeta(t, projA, schema.SessionMeta{
@@ -1002,10 +825,7 @@ func TestPastIndex_RebuildLoadsAllMetas(t *testing.T) {
 		OriginalPrompt: "refactor auth",
 	})
 
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	got := idx.All()
 	if len(got) != 2 {
 		t.Fatalf("got %d, want 2", len(got))
@@ -1017,11 +837,7 @@ func TestPastIndex_RebuildLoadsAllMetas(t *testing.T) {
 }
 
 func TestPastIndex_RebuildOrdersByUpdatedCreatedTitleAndID(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 
 	updated := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	writeMeta(t, proj, schema.SessionMeta{
@@ -1049,10 +865,7 @@ func TestPastIndex_RebuildOrdersByUpdatedCreatedTitleAndID(t *testing.T) {
 		OriginalPrompt: "alpha task",
 	})
 
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 
 	got := idx.Search("task", 10, 0)
 	gotIDs := make([]string, 0, len(got))
@@ -1066,9 +879,7 @@ func TestPastIndex_RebuildOrdersByUpdatedCreatedTitleAndID(t *testing.T) {
 }
 
 func TestPastIndex_Search(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:             "02wMz5Txv1C3Hut0M8GCeB",
 		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/work/a"},
@@ -1081,10 +892,7 @@ func TestPastIndex_Search(t *testing.T) {
 		UpdatedAt:      time.Now(),
 		OriginalPrompt: "refactor auth flow",
 	})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	got := idx.Search("auth", 50, 0)
 	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv2enqVTitaig6F" {
 		t.Fatalf("Search auth: got %v", got)
@@ -1100,48 +908,6 @@ func TestPastIndex_Search(t *testing.T) {
 	got = idx.Search("xyz", 50, 0)
 	if len(got) != 0 {
 		t.Fatalf("Search xyz: got %v", got)
-	}
-}
-
-func TestPastIndex_SearchMatchesGeneratedName(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
-	writeMeta(t, proj, schema.SessionMeta{
-		ID:             "02wMz5Txv47YP64RR3B9YJ",
-		Name:           "Launch Config Cheap Model",
-		OriginalPrompt: "unrelated original prompt",
-		UpdatedAt:      time.Now(),
-	})
-
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	got := idx.Search("cheap model", 50, 0)
-	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv47YP64RR3B9YJ" {
-		t.Fatalf("Search cheap model: got %v", got)
-	}
-}
-
-func TestPastIndex_SearchSQLiteFTSMatchesGeneratedName(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
-	writeMeta(t, proj, schema.SessionMeta{
-		ID:             "02wMz5Txv47YP64RR3B9YJ",
-		Name:           "Launch Config Cheap Model",
-		OriginalPrompt: "unrelated original prompt",
-		UpdatedAt:      time.Now(),
-	})
-
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, ".evener", "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	got := idx.Search("cheap model", 50, 0)
-	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv47YP64RR3B9YJ" {
-		t.Fatalf("Search cheap model: got %v", got)
 	}
 }
 
@@ -1179,9 +945,7 @@ func TestPastIndex_SearchGeneratedNameAcrossBackends(t *testing.T) {
 }
 
 func TestPastIndex_SearchUsesSQLiteFTSWhenConfigured(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:             "02wMz5Txv5aIxgf9yVdd0N",
 		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/work/auth-service"},
@@ -1196,10 +960,7 @@ func TestPastIndex_SearchUsesSQLiteFTSWhenConfigured(t *testing.T) {
 	})
 
 	dbPath := filepath.Join(root, ".evener", "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 	if _, err := os.Stat(dbPath); err != nil {
 		t.Fatalf("expected sqlite index at %s: %v", dbPath, err)
 	}
@@ -1223,9 +984,7 @@ func TestPastIndex_SearchUsesSQLiteFTSWhenConfigured(t *testing.T) {
 }
 
 func TestPastIndex_SearchWithSQLitePreservesSubstringMatches(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:             "02wMz5TxvKDoXaaLN6ENX1",
 		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/work/prefix"},
@@ -1239,10 +998,7 @@ func TestPastIndex_SearchWithSQLitePreservesSubstringMatches(t *testing.T) {
 		OriginalPrompt: "preauth redirect cleanup",
 	})
 
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, ".evener", "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), filepath.Join(root, ".evener", "index.db"))
 	got := idx.Search("auth", 50, 0)
 	gotIDs := make([]string, 0, len(got))
 	for _, entry := range got {
@@ -1255,9 +1011,7 @@ func TestPastIndex_SearchWithSQLitePreservesSubstringMatches(t *testing.T) {
 }
 
 func TestPastIndex_SearchWithSQLiteMergesFTSAndSubstringMatches(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:             "02wMz5TxvBRJC3228LTWod",
 		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/work/fts"},
@@ -1271,10 +1025,7 @@ func TestPastIndex_SearchWithSQLiteMergesFTSAndSubstringMatches(t *testing.T) {
 		OriginalPrompt: "preauth cleanup",
 	})
 
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, ".evener", "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), filepath.Join(root, ".evener", "index.db"))
 	got := idx.Search("auth cleanup", 50, 0)
 	gotIDs := make([]string, 0, len(got))
 	for _, entry := range got {
@@ -1287,9 +1038,7 @@ func TestPastIndex_SearchWithSQLiteMergesFTSAndSubstringMatches(t *testing.T) {
 }
 
 func TestPastIndex_SQLiteIndexUsesPrivateFilePermissions(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:             "02wMz5TxvLgZ6BB3uYgqz5",
 		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/work/private"},
@@ -1304,10 +1053,7 @@ func TestPastIndex_SQLiteIndexUsesPrivateFilePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	dbPath := filepath.Join(indexDir, "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	_ = newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 	dirInfo, err := os.Stat(indexDir)
 	if err != nil {
 		t.Fatal(err)
@@ -1325,9 +1071,7 @@ func TestPastIndex_SQLiteIndexUsesPrivateFilePermissions(t *testing.T) {
 }
 
 func TestPastIndex_SearchFallsBackWhenSQLiteUnavailable(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:             "02wMz5Txv1C3Hut0M8GCeB",
 		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/work/a"},
@@ -1335,10 +1079,7 @@ func TestPastIndex_SearchFallsBackWhenSQLiteUnavailable(t *testing.T) {
 		OriginalPrompt: "fix auth",
 	})
 
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), root))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), root)
 	got := idx.Search("auth", 50, 0)
 	if len(got) != 1 || got[0].Row().ID != "02wMz5Txv1C3Hut0M8GCeB" {
 		t.Fatalf("fallback search: got %v", got)
@@ -1346,19 +1087,14 @@ func TestPastIndex_SearchFallsBackWhenSQLiteUnavailable(t *testing.T) {
 }
 
 func TestPastIndex_Pagination(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	for i := range 5 {
 		writeMeta(t, proj, schema.SessionMeta{
 			ID:        []string{"02wMz5Txv1C3Hut0M8GCeB", "02wMz5Txv2enqVTitaig6F", "02wMz5Txv47YP64RR3B9YJ", "02wMz5Txv5aIxgf9yVdd0N", "02wMz5Txv733WHFsVy66SR"}[i],
 			UpdatedAt: time.Now().Add(time.Duration(i) * time.Minute),
 		})
 	}
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	page1 := idx.Search("", 2, 0)
 	page2 := idx.Search("", 2, 2)
 	page3 := idx.Search("", 2, 4)
@@ -1368,17 +1104,12 @@ func TestPastIndex_Pagination(t *testing.T) {
 }
 
 func TestPastIndex_Find(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:        "02wMz5Txv1C3Hut0M8GCeB",
 		UpdatedAt: time.Now(),
 	})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	got, ok := idx.Find("02wMz5Txv1C3Hut0M8GCeB")
 	if !ok {
 		t.Fatal("expected found")
@@ -1392,14 +1123,9 @@ func TestPastIndex_Find(t *testing.T) {
 }
 
 func TestPastIndex_FindRefreshesNewSessionOnMiss(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	if _, ok := idx.Find("02wMz5Txv8Vo4rqb3QYZuV"); ok {
 		t.Fatal("session should not be indexed before meta exists")
 	}
@@ -1419,7 +1145,7 @@ func TestPastIndex_FindRefreshesNewSessionOnMiss(t *testing.T) {
 }
 
 func TestPastIndex_FindWithMalformedGlob(t *testing.T) {
-	idx := closeOnCleanup(t, NewPastIndex("[unclosed"))
+	idx := newPastIndex(t, "[unclosed")
 	// Rebuild must propagate the glob compile error rather than swallow it: a
 	// silently-ignored ErrBadPattern leaves the index empty so Find still
 	// reports false, masking the lost error.
@@ -1441,17 +1167,12 @@ func TestPastIndex_FindWithMalformedGlob(t *testing.T) {
 // that a DIFFERENT session's meta, persisted after the index was built, does
 // not enter the index via the miss (a full Rebuild would have indexed it).
 func TestPastIndex_FindMissDoesNotRebuild(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:        "02wMz5Txv1C3Hut0M8GCeB",
 		UpdatedAt: time.Now(),
 	})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	// A second session lands on disk after the index was built.
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:        "02wMz5Txv2enqVTitaig6F",
@@ -1479,13 +1200,8 @@ func TestPastIndex_FindMissDoesNotRebuild(t *testing.T) {
 // agree so a probe-folded entry matches what the next Rebuild would produce.
 func TestPastIndex_FindProbeKeepsLastProject(t *testing.T) {
 	root := t.TempDir()
-	projA := filepath.Join(root, "projects", "project-a-0123456789")
-	projB := filepath.Join(root, "projects", "project-b-0123456789")
-	for _, p := range []string{projA, projB} {
-		if err := os.MkdirAll(p, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
+	projA := newPastProjectDir(t, root, "project-a-0123456789")
+	projB := newPastProjectDir(t, root, "project-b-0123456789")
 	writeMeta(t, projA, schema.SessionMeta{
 		ID:             "02wMz5Txv8Vo4rqb3QYZuV",
 		UpdatedAt:      time.Now(),
@@ -1496,7 +1212,7 @@ func TestPastIndex_FindProbeKeepsLastProject(t *testing.T) {
 		UpdatedAt:      time.Now(),
 		OriginalPrompt: "from project b",
 	})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
+	idx := newPastIndex(t, filepath.Join(root, "projects", "*"))
 	got, ok := idx.Find("02wMz5Txv8Vo4rqb3QYZuV")
 	if !ok {
 		t.Fatal("expected the probe to find the session")
@@ -1508,9 +1224,7 @@ func TestPastIndex_FindProbeKeepsLastProject(t *testing.T) {
 		t.Fatalf("OriginalPrompt = %q, want the last project's meta", got.Row().PromptPrefix)
 	}
 	// The fold must agree with what a full Rebuild produces for the same id.
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	rebuildPastIndex(t, idx)
 	rebuilt, ok := idx.findCached("02wMz5Txv8Vo4rqb3QYZuV")
 	if !ok || rebuilt.StateDir != projB || rebuilt.Row().PromptPrefix != "from project b" {
 		t.Fatalf("probe and rebuild disagree: probe=%+v rebuilt=%+v ok=%v", got, rebuilt, ok)
@@ -1522,17 +1236,12 @@ func TestPastIndex_FindProbeKeepsLastProject(t *testing.T) {
 // fire onRootChange exactly once for the root delta — the same gating a full
 // Rebuild applies.
 func TestPastIndex_FindFoldsProbedEntry(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:        "02wMz5Txv1C3Hut0M8GCeB",
 		UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	fired := 0
 	idx.SetOnRootChange(func() { fired++ })
 
@@ -1571,15 +1280,8 @@ func TestPastIndex_FindFoldsProbedEntry(t *testing.T) {
 // unions FTS with the in-memory scan, which would rescue the assertion even
 // if the fold never wrote FTS.
 func TestPastIndex_FindFoldWritesFTS(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db"))
 
 	// A second session lands on disk after the index was built, then Find
 	// folds it; Search must surface it through the FTS path.
@@ -1609,21 +1311,14 @@ func TestPastIndex_FindFoldWritesFTS(t *testing.T) {
 // indexed id again. Without the repair, staleness persisted until the next
 // full Rebuild (which itself could lose the same race).
 func TestPastIndex_SearchRepairsStaleFTS(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:             sessionID,
 		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
 		OriginalPrompt: "fts-repair-needle",
 	})
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db"))
 
 	// Simulate the lost-update: force the FTS mirror stale while the
 	// in-memory index stays populated.
@@ -1655,21 +1350,14 @@ func TestPastIndex_SearchRepairsStaleFTS(t *testing.T) {
 // stale-but-marked-healthy — or Search's staleness gate cannot see the loss.
 // The gate only detects what failed publishes admit to.
 func TestPastIndex_FailedPublishMarksFTSStale(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:             sessionID,
 		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
 		OriginalPrompt: "fts-failed-publish-needle",
 	})
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db"))
 
 	// Break the db for the next publish, then fold a second session through
 	// Find: the fold's rebuildFTS fails, and publishAndSignal must mark the
@@ -1718,13 +1406,8 @@ func TestPastIndex_FailedPublishMarksFTSStale(t *testing.T) {
 // unchanged disk.
 func TestPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	root := t.TempDir()
-	projA := filepath.Join(root, "projects", "project-a-0123456789")
-	projB := filepath.Join(root, "projects", "project-b-0123456789")
-	for _, p := range []string{projA, projB} {
-		if err := os.MkdirAll(p, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
+	projA := newPastProjectDir(t, root, "project-a-0123456789")
+	projB := newPastProjectDir(t, root, "project-b-0123456789")
 	const dupID = "02wMz5Txv8Vo4rqb3QYZuV"
 	// Different names, identical timestamps: byID and i.all must both keep
 	// the LAST project's row, not just agree on cardinality — a first-row
@@ -1732,10 +1415,7 @@ func TestPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	writeMeta(t, projA, schema.SessionMeta{ID: dupID, Name: "from-a", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
 	writeMeta(t, projB, schema.SessionMeta{ID: dupID, Name: "from-b", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
 
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	if all := idx.All(); len(all) != 1 {
 		t.Fatalf("index holds %d entries for one session id, want 1 (one row per id, last project wins)", len(all))
 	}
@@ -1750,9 +1430,7 @@ func TestPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	decodes := countRebuildDecodes(t)
 	for range 3 {
 		idx.UpdateMeta(dupID, schema.SessionMeta{ID: dupID, Name: "from-b", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
-		if _, err := idx.RebuildContext(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		rebuildPastIndex(t, idx)
 	}
 	if fired != 0 {
 		t.Fatalf("onRootChange fired %d times over steady-state rounds on unchanged disk, want 0", fired)
@@ -1769,9 +1447,7 @@ func TestPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	// A rewrite in the losing project moves its identity but must not take the
 	// win: the next rebuild still serves the last project's row.
 	writeMeta(t, projA, schema.SessionMeta{ID: dupID, Name: "from-a2", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	rebuildPastIndex(t, idx)
 	entry, ok := idx.Lookup(dupID)
 	if !ok || entry.Row().Name != "from-b" || entry.StateDir != projB {
 		t.Fatalf("after a losing-project rewrite the index serves %q (%q), want the last project's %q", entry.Row().Name, entry.StateDir, "from-b")
@@ -1786,8 +1462,7 @@ func TestPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 // and firing onRootChange every 60s cycle on unchanged disk.
 func TestPastIndex_FindSkipsUnlistableSessionsDir(t *testing.T) {
 	testperm.RequireUnreadablePathEnforced(t)
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
+	root, proj := newPastTestProject(t)
 	sessions := filepath.Join(proj, "sessions")
 	if err := os.MkdirAll(sessions, 0o755); err != nil {
 		t.Fatal(err)
@@ -1799,10 +1474,7 @@ func TestPastIndex_FindSkipsUnlistableSessionsDir(t *testing.T) {
 	}
 	defer func() { _ = os.Chmod(sessions, 0o755) }()
 
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 
 	// Find must NOT surface the session Rebuild cannot list: the probe's
 	// gate must fail the same way the rebuild did.
@@ -1815,9 +1487,7 @@ func TestPastIndex_FindSkipsUnlistableSessionsDir(t *testing.T) {
 }
 
 func TestPastIndex_RebuildFTSError(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:             "02wMz5Txv1C3Hut0M8GCeB",
 		UpdatedAt:      time.Now(),
@@ -1828,10 +1498,7 @@ func TestPastIndex_RebuildFTSError(t *testing.T) {
 	if err := os.MkdirAll(dbPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 	// The Rebuild should succeed even though rebuildFTS failed.
 	// FTS flag should be false.
 	got := idx.Search("auth", 50, 0)
@@ -1841,17 +1508,12 @@ func TestPastIndex_RebuildFTSError(t *testing.T) {
 }
 
 func TestPastIndex_Rows(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:        "02wMz5Txv1C3Hut0M8GCeB",
 		UpdatedAt: time.Now(),
 	})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	rows := idx.Rows()
 	if len(rows) != 1 || rows[0].ID != "02wMz5Txv1C3Hut0M8GCeB" {
 		t.Fatalf("Rows: got %v", rows)
@@ -1859,18 +1521,13 @@ func TestPastIndex_Rows(t *testing.T) {
 }
 
 func TestPastIndex_SearchFTSSpecialCharsOnly(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:             "02wMz5Txv1C3Hut0M8GCeB",
 		UpdatedAt:      time.Now(),
 		OriginalPrompt: "fix auth",
 	})
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, ".evener", "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), filepath.Join(root, ".evener", "index.db"))
 	// A special-char-only query yields no FTS tokens, so ftsQuery must return ""
 	// to skip the FTS path entirely rather than emit a malformed MATCH string.
 	// Observing this directly proves the fallback decision; the zero-results
@@ -1887,7 +1544,7 @@ func TestPastIndex_SearchFTSSpecialCharsOnly(t *testing.T) {
 }
 
 func TestPastIndex_FindEmptyStateGlob(t *testing.T) {
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	got, ok := idx.Find("something")
 	if ok {
 		t.Fatal("expected Find to return false when stateGlob is empty")
@@ -1903,14 +1560,12 @@ func TestPastIndex_FindEmptyStateGlob(t *testing.T) {
 // guard would route the empty id through Rebuild, which populates the index as a
 // side effect — observable here as a non-empty All() snapshot.
 func TestPastIndex_FindEmptySessionIDSkipsRebuild(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	_ = os.MkdirAll(proj, 0o755)
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{
 		ID:        "02wMz5Txv1C3Hut0M8GCeB",
 		UpdatedAt: time.Now(),
 	})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
+	idx := newPastIndex(t, filepath.Join(root, "projects", "*"))
 	got, ok := idx.Find("")
 	if ok {
 		t.Fatal("expected Find to return false for an empty session id")
@@ -1924,8 +1579,7 @@ func TestPastIndex_FindEmptySessionIDSkipsRebuild(t *testing.T) {
 }
 
 func TestPastIndexOnChangeFiresOnContentDeltaOnly(t *testing.T) {
-	dir := t.TempDir()
-	proj := filepath.Join(dir, "project-test-0123456789")
+	dir, proj := newPastFlatProject(t, "project-test-0123456789")
 	writeMeta := func(id string) {
 		m := schema.SessionMeta{ID: id, UpdatedAt: time.Unix(1_700_000_000, 0), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}}
 		if err := schema.SaveSessionMeta(proj, m); err != nil {
@@ -1933,7 +1587,7 @@ func TestPastIndexOnChangeFiresOnContentDeltaOnly(t *testing.T) {
 		}
 	}
 	writeMeta("02wMz5Txv1C3Hut0M8GCeB")
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(dir, "*")))
+	idx := newPastIndex(t, filepath.Join(dir, "*"))
 	fired := 0
 	idx.SetOnRootChange(func() { fired++ })
 	_, _ = idx.RebuildContext(context.Background()) // first content load: delta vs empty → fires
@@ -1952,15 +1606,14 @@ func TestPastIndexOnChangeFiresOnContentDeltaOnly(t *testing.T) {
 }
 
 func TestUpdateMetaReordersAndPreservesStateDir(t *testing.T) {
-	dir := t.TempDir()
-	proj := filepath.Join(dir, "project-test-0123456789")
+	dir, proj := newPastFlatProject(t, "project-test-0123456789")
 	for _, id := range []string{"02wMz5Txv1C3Hut0M8GCeB", "02wMz5Txv2enqVTitaig6F"} {
 		m := schema.SessionMeta{ID: id, Name: id, UpdatedAt: time.Unix(1_700_000_000, 0), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}}
 		if err := schema.SaveSessionMeta(proj, m); err != nil {
 			t.Fatal(err)
 		}
 	}
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(dir, "*"), filepath.Join(dir, "index.db")))
+	idx := newPastIndexWithDB(t, filepath.Join(dir, "*"), filepath.Join(dir, "index.db"))
 	_, _ = idx.RebuildContext(context.Background())
 	before, _ := idx.Find("02wMz5Txv1C3Hut0M8GCeB")
 	renamed := before.Row().Meta()
@@ -1989,18 +1642,14 @@ func TestUpdateMetaReordersAndPreservesStateDir(t *testing.T) {
 // releases the lock. The race detector is what catches such a write. Every run
 // also checks that overlapping them fails no rebuild and loses no session.
 func TestUpdateMetaConcurrentWithRebuildIsRaceFree(t *testing.T) {
-	dir := t.TempDir()
-	proj := filepath.Join(dir, "project-test-0123456789")
+	dir, proj := newPastFlatProject(t, "project-test-0123456789")
 	for _, id := range []string{"02wMz5Txv1C3Hut0M8GCeB", "02wMz5Txv2enqVTitaig6F"} {
 		m := schema.SessionMeta{ID: id, Name: id, UpdatedAt: time.Unix(1_700_000_000, 0), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}}
 		if err := schema.SaveSessionMeta(proj, m); err != nil {
 			t.Fatal(err)
 		}
 	}
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(dir, "*"), filepath.Join(dir, "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(dir, "*"), filepath.Join(dir, "index.db"))
 
 	// Enough overlap for the race detector; every iteration rescans the disk.
 	const iterations = 30
@@ -2033,7 +1682,7 @@ func TestUpdateMetaConcurrentWithRebuildIsRaceFree(t *testing.T) {
 }
 
 func TestPastIndex_RecentModels_DedupesGlobalRecencyLastN(t *testing.T) {
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	now := time.Now().UTC()
 	idx.SeedForTest([]schema.SessionMeta{
 		{ID: "02wMz5Txv1C3Hut0M8GCeB", ProfileID: "anthropic", Model: "claude-opus-4-6", UpdatedAt: now.Add(-1 * time.Minute)},
@@ -2064,7 +1713,7 @@ func TestPastIndex_RecentModels_DedupesGlobalRecencyLastN(t *testing.T) {
 // inherited or overridden at spawn, never chosen in the picker, so it is
 // recents noise, not recents signal.
 func TestPastIndex_RecentModels_SkipsSubagentSessions(t *testing.T) {
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	now := time.Now().UTC()
 	idx.SeedForTest([]schema.SessionMeta{
 		{ID: "02wMz5Txv3Kz7RbQ9pXwLd", ProfileID: "lunaroute", Model: "glm-5.3-flash", IsSubagent: true, UpdatedAt: now.Add(-1 * time.Minute)},
@@ -2090,16 +1739,12 @@ func TestPastIndex_RecentModels_SkipsSubagentSessions(t *testing.T) {
 // and feeds it through the existing UpdateMeta reorder path, without waiting
 // for the next full Rebuild.
 func TestPastIndex_RefreshOneRereadsChangedMetaAndReorders(t *testing.T) {
-	dir := t.TempDir()
-	proj := filepath.Join(dir, "project-test-0123456789")
+	dir, proj := newPastFlatProject(t, "project-test-0123456789")
 	base := time.Unix(1_700_000_000, 0)
 	writeMeta(t, proj, schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", Name: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: base, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 	writeMeta(t, proj, schema.SessionMeta{ID: "02wMz5Txv2enqVTitaig6F", Name: "02wMz5Txv2enqVTitaig6F", UpdatedAt: base.Add(time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(dir, "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(dir, "*"))
 	if all := idx.All(); len(all) != 2 || all[0].Row().ID != "02wMz5Txv2enqVTitaig6F" {
 		t.Fatalf("expected 01B first before refresh, got %+v", all)
 	}
@@ -2123,14 +1768,10 @@ func TestPastIndex_RefreshOneRereadsChangedMetaAndReorders(t *testing.T) {
 // still fires the root-delta onRootChange hook (the version-bump path the tree
 // memo depends on), same as a direct UpdateMeta call.
 func TestPastIndex_RefreshOneOnChangeFires(t *testing.T) {
-	dir := t.TempDir()
-	proj := filepath.Join(dir, "project-test-0123456789")
+	dir, proj := newPastFlatProject(t, "project-test-0123456789")
 	writeMeta(t, proj, schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: time.Unix(1_700_000_000, 0), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(dir, "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(dir, "*"))
 	fired := 0
 	idx.SetOnRootChange(func() { fired++ })
 
@@ -2145,7 +1786,7 @@ func TestPastIndex_RefreshOneOnChangeFires(t *testing.T) {
 // untracked-ID no-op: an id RefreshOne has never indexed (e.g. a stale roster
 // entry racing a rename) must not panic or mutate the index.
 func TestPastIndex_RefreshOneNoOpsOnUntrackedID(t *testing.T) {
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(t.TempDir(), "*")))
+	idx := newPastIndex(t, filepath.Join(t.TempDir(), "*"))
 	idx.RefreshOne("nonexistent")
 	if all := idx.All(); len(all) != 0 {
 		t.Fatalf("expected no-op on untracked id, got %+v", all)
@@ -2157,14 +1798,10 @@ func TestPastIndex_RefreshOneNoOpsOnUntrackedID(t *testing.T) {
 // race with cleanup). LoadSessionMeta fails; RefreshOne must log and return,
 // never panic or corrupt the existing entry.
 func TestPastIndex_RefreshOneNoOpsOnMissingMetaFile(t *testing.T) {
-	dir := t.TempDir()
-	proj := filepath.Join(dir, "project-test-0123456789")
+	dir, proj := newPastFlatProject(t, "project-test-0123456789")
 	writeMeta(t, proj, schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: time.Unix(1_700_000_000, 0), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(dir, "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(dir, "*"))
 	before, _ := idx.Find("02wMz5Txv1C3Hut0M8GCeB")
 
 	// Remove the underlying meta file out from under the index.
@@ -2184,14 +1821,14 @@ func TestPastIndex_RefreshOneNoOpsOnMissingMetaFile(t *testing.T) {
 }
 
 func TestPastIndex_RecentModels_EmptyIndexReturnsNil(t *testing.T) {
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	if got := idx.RecentModels(5); got != nil {
 		t.Fatalf("RecentModels on empty index = %+v, want nil", got)
 	}
 }
 
 func TestPastIndex_RecentModels_SkipsBlankProviderOrModel(t *testing.T) {
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	idx := newPastIndex(t, "")
 	idx.SeedForTest([]schema.SessionMeta{
 		{ID: "02wMz5Txv1C3Hut0M8GCeB", ProfileID: "", Model: "gpt-5.2", UpdatedAt: time.Now()},
 		{ID: "02wMz5Txv2enqVTitaig6F", ProfileID: "openai", Model: "", UpdatedAt: time.Now()},
@@ -2270,11 +1907,7 @@ func assertRanksUnchanged(t *testing.T, op string, before, after map[string]ftsM
 // whole-table DELETE-all + re-INSERT this replaces made every publish O(index)
 // — ~275-437ms at a 13.5k-entry index — for a fold that inserts one session.
 func TestPastIndex_IncrementalPublishLeavesUnchangedRows(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	dbPath := filepath.Join(root, "index.db")
 	base := time.Unix(1_700_000_000, 0)
 	const alpha = "02wMz5Txv1C3Hut0M8GCeB"
@@ -2287,10 +1920,7 @@ func TestPastIndex_IncrementalPublishLeavesUnchangedRows(t *testing.T) {
 	writeMeta(t, proj, meta(alpha, "alpha", base, "first needle"))
 	writeMeta(t, proj, meta(bravo, "bravo", base.Add(time.Minute), "second needle"))
 
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 	seed := ftsMirrorRows(t, dbPath)
 	if len(seed) != 2 {
 		t.Fatalf("mirror holds %d rows after Rebuild, want 2", len(seed))
@@ -2337,11 +1967,7 @@ func TestPastIndex_IncrementalPublishLeavesUnchangedRows(t *testing.T) {
 // grow the FTS table without bound, eroding the per-publish cost this change
 // bounds.
 func TestPastIndex_IncrementalPublishRemovesRows(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	dbPath := filepath.Join(root, "index.db")
 	base := time.Unix(1_700_000_000, 0)
 	const alpha = "02wMz5Txv1C3Hut0M8GCeB"
@@ -2349,10 +1975,7 @@ func TestPastIndex_IncrementalPublishRemovesRows(t *testing.T) {
 	writeMeta(t, proj, schema.SessionMeta{ID: alpha, Name: "alpha", UpdatedAt: base, OriginalPrompt: "keep", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 	writeMeta(t, proj, schema.SessionMeta{ID: bravo, Name: "bravo", UpdatedAt: base.Add(time.Minute), OriginalPrompt: "drop", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 	before := ftsMirrorRows(t, dbPath)
 	if _, ok := before[bravo]; !ok {
 		t.Fatal("mirror is missing the session about to be removed; test setup is wrong")
@@ -2363,9 +1986,7 @@ func TestPastIndex_IncrementalPublishRemovesRows(t *testing.T) {
 	if err := os.Remove(filepath.Join(proj, "sessions", bravo+".meta.json")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	rebuildPastIndex(t, idx)
 	after := ftsMirrorRows(t, dbPath)
 	if _, leaked := after[bravo]; leaked {
 		t.Fatal("removed session's row leaked in the FTS mirror; the delta's removal branch did not delete it")
@@ -2385,11 +2006,7 @@ func TestPastIndex_IncrementalPublishRemovesRows(t *testing.T) {
 // insert only the changed row and mark a truncated mirror healthy — the
 // self-healing the old whole-table rewrite provided.
 func TestPastIndex_IncrementalPublishRecoversFromLostDB(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	dbPath := filepath.Join(root, "index.db")
 	base := time.Unix(1_700_000_000, 0)
 	const alpha = "02wMz5Txv1C3Hut0M8GCeB"
@@ -2397,10 +2014,7 @@ func TestPastIndex_IncrementalPublishRecoversFromLostDB(t *testing.T) {
 	writeMeta(t, proj, schema.SessionMeta{ID: alpha, Name: "alpha", UpdatedAt: base, OriginalPrompt: "alpha needle", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 	writeMeta(t, proj, schema.SessionMeta{ID: bravo, Name: "bravo", UpdatedAt: base.Add(time.Minute), OriginalPrompt: "bravo needle", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 
 	// Lose the DB file and its sidecars outside the index's lock.
 	for _, p := range []string{dbPath, dbPath + "-journal", dbPath + "-wal", dbPath + "-shm"} {
@@ -2433,21 +2047,14 @@ func TestPastIndex_IncrementalPublishRecoversFromLostDB(t *testing.T) {
 // pastBeforePublishFTS seam parks the Rebuild at the top of publishFTS so the
 // fold deterministically publishes first.
 func TestPastIndex_SupersededPublishAbandonsStaleRebuild(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	dbPath := filepath.Join(root, "index.db")
 	base := time.Unix(1_700_000_000, 0)
 	const seededID = "02wMz5Txv1C3Hut0M8GCeB"
 	const foldedID = "02wMz5Txv2enqVTitaig6F"
 	writeMeta(t, proj, schema.SessionMeta{ID: seededID, Name: "seeded", UpdatedAt: base, OriginalPrompt: "seeded needle", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 
 	reached := make(chan struct{})
 	release := make(chan struct{})
@@ -2502,11 +2109,7 @@ func TestPastIndex_SupersededPublishAbandonsStaleRebuild(t *testing.T) {
 // the "unchanged" ids, leaves the foreign text in a mirror marked healthy, and
 // searchFTS can match content the session's real name/prompt does not have.
 func TestPastIndex_DeltaRejectsSameCardinalityForeignDB(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	dbPath := filepath.Join(root, "index.db")
 	base := time.Unix(1_700_000_000, 0)
 	const alpha = "02wMz5Txv1C3Hut0M8GCeB"
@@ -2514,10 +2117,7 @@ func TestPastIndex_DeltaRejectsSameCardinalityForeignDB(t *testing.T) {
 	writeMeta(t, proj, schema.SessionMeta{ID: alpha, Name: "alpha", UpdatedAt: base, OriginalPrompt: "alpha needle", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 	writeMeta(t, proj, schema.SessionMeta{ID: bravo, Name: "bravo", UpdatedAt: base.Add(time.Minute), OriginalPrompt: "bravo needle", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 
 	// Replace the index with a same-cardinality foreign snapshot: 2 rows, wrong
 	// ids/content, and a baseline state row from an earlier write of this index
@@ -2582,21 +2182,14 @@ func TestPastIndex_DeltaRejectsSameCardinalityForeignDB(t *testing.T) {
 // SetBeforeRebuildSwapForTest seam parks Rebuild after its scan and before the
 // swap so the fold deterministically lands first.
 func TestPastIndex_RebuildRescanKeepsConcurrentFold(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	dbPath := filepath.Join(root, "index.db")
 	base := time.Unix(1_700_000_000, 0)
 	const seededID = "02wMz5Txv1C3Hut0M8GCeB"
 	const foldedID = "02wMz5Txv2enqVTitaig6F"
 	writeMeta(t, proj, schema.SessionMeta{ID: seededID, Name: "seeded", UpdatedAt: base, OriginalPrompt: "seeded needle", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "projects", "*"), dbPath)
 
 	reached := make(chan struct{})
 	release := make(chan struct{})
@@ -2643,23 +2236,17 @@ func TestPastIndex_RebuildRescanKeepsConcurrentFold(t *testing.T) {
 // sibling store commits in that window. writeFTSTx must open with
 // _txlock=immediate so it takes the write lock before reading.
 func TestPastIndex_FTSWriteUsesImmediateTransaction(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", Name: "alpha", UpdatedAt: time.Unix(1_700_000_000, 0), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
+	idx := newPastIndexWithDB(t, filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db"))
 	orig := idx.openDB
 	var dsns []string
 	idx.openDB = func(driver, dsn string) (*sql.DB, error) {
 		dsns = append(dsns, dsn)
 		return orig(driver, dsn)
 	}
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	rebuildPastIndex(t, idx)
 	if len(dsns) == 0 {
 		t.Fatal("Rebuild opened no FTS write connection")
 	}
@@ -2676,17 +2263,10 @@ func TestPastIndex_FTSWriteUsesImmediateTransaction(t *testing.T) {
 // attempt moves i.skipped and emits a "[hub] past index: skipped ..." line
 // derived from a disk view that was never indexed.
 func TestPastIndex_SupersededRebuildDoesNotReportSkips(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	root, proj := newPastTestProject(t)
 	writeMeta(t, proj, schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", Name: "alpha", UpdatedAt: time.Unix(1_700_000_000, 0), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 
 	// A directory whose name fails the project-id validator becomes a skip.
 	bad := filepath.Join(root, "projects", "bad-name")
@@ -2703,9 +2283,7 @@ func TestPastIndex_SupersededRebuildDoesNotReportSkips(t *testing.T) {
 	})
 	defer idx.SetBeforeRebuildSwapForTest(nil)
 
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	rebuildPastIndex(t, idx)
 
 	idx.mu.RLock()
 	_, reported := idx.skipped[bad]

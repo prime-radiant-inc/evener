@@ -35,6 +35,24 @@ func newPastProjectDir(t *testing.T, root, projectID string) string {
 	return proj
 }
 
+// newPastProjectsRoot creates a temp state root with an empty projects/ dir.
+func newPastProjectsRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// newPastFlatProject creates a temp state root with one project directory
+// directly under it, without pre-creating the project directory.
+func newPastFlatProject(t *testing.T, projectID string) (root, proj string) {
+	t.Helper()
+	root = t.TempDir()
+	return root, filepath.Join(root, projectID)
+}
+
 // newPastHubProject creates a temp state root holding one project directory
 // directly under it, the layout a root/* state glob scans.
 func newPastHubProject(t *testing.T, name string) (root, project string) {
