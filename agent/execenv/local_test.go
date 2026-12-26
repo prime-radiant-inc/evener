@@ -393,6 +393,21 @@ func TestReadFile_PDF_DetectedByMagicBytes(t *testing.T) {
 	}
 }
 
+// A PDF may carry other bytes before its header, so its name is enough.
+func TestReadFile_PDF_DetectedByExtension(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "scan.pdf"), []byte("\r\n%PDF-1.7 content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := NewLocalExecutionEnvironment(dir).ReadFile("scan.pdf", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(result, "[document:") {
+		t.Fatalf("result = %q, want a document", result)
+	}
+}
+
 // TestReadFile_MissingFile_SuggestsSiblingInParentDir pins case (a) of the
 // ENOENT "did you mean" algorithm: when the requested path's parent directory
 // exists but the file itself does not, the error names an existing sibling
@@ -488,6 +503,22 @@ func TestEditFile_FuzzyMatchWhitespace(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(dir, "a.go"))
 	if !strings.Contains(string(b), "baz := 42") {
 		t.Fatalf("edit did not apply fuzzy match: %q", string(b))
+	}
+}
+
+// Whitespace the file doesn't hold is no match for a line of other whitespace.
+func TestEditFileFindsNoFuzzyMatchForBlankText(t *testing.T) {
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	const original = "a\n    \nb\n"
+	if _, err := env.WriteFile("a.txt", original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.EditFile("a.txt", "\t", "c", false); err == nil {
+		t.Error("an edit of blank text the file doesn't hold succeeded")
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(got) != original {
+		t.Errorf("the file holds %q, %v, want it unchanged", got, err)
 	}
 }
 
