@@ -1,7 +1,10 @@
 import {
   type ItemModel,
   makeTranscriptDisplayConfig,
+  type SearchHit,
   type SearchResponse,
+  type SearchResult,
+  type SearchSnippetPart,
   type ThreadModel,
   type TurnModel,
   WarningCodeContextBudget,
@@ -13,7 +16,15 @@ import { findableItemIds } from "../../panes/session/find/findHits";
 import { hydrateThreadModel } from "../../panes/session/transcript/bodyHydration";
 import { BodyHydrator } from "../../stores/bodyHydrator";
 import { ALL_CAPABILITIES } from "../../threadTestUtils";
-import { buildSnippet, fetchSearch, findInSessionMatches, highlightParts } from "./search";
+import {
+  buildSnippet,
+  fetchSearch,
+  findInSessionMatches,
+  highlightParts,
+  messageMatchRows,
+  messageSnippets,
+  withoutQuotes,
+} from "./search";
 
 // --- fetchSearch: typed AppWire request ---
 
@@ -673,4 +684,69 @@ test("a body that never hydrates still matches on the outline text it shows", ()
   const hydrated = hydrateThreadModel(outline, hydratorWith([HYDRATED_CALL]));
   expect(findInSessionMatches(hydrated, "outline preview opening", TOOLS).map((hit) => hit.itemId)).toEqual(["reply"]);
   expect(findableItemIds(hydrated, TOOLS, "outline preview opening")).toEqual(new Set(["reply"]));
+});
+
+// --- message matches: the hub's inSessions group, for sessions that have no
+// live or past row ---
+
+const messageResult = (ref: string): SearchResult => ({
+  id: ref,
+  ref,
+  title: ref,
+  project: "p",
+  state: "ended",
+  age: "1d",
+});
+
+test("messageMatchRows lists message matches that have no live or past row, in hub order", () => {
+  const resp: SearchResponse = {
+    live: [],
+    past: [],
+    inSessions: [messageResult("local:m2"), messageResult("local:p1"), messageResult("local:m1")],
+  };
+  expect(messageMatchRows(resp, new Set(["local:p1"])).map((row) => row.ref)).toEqual(["local:m2", "local:m1"]);
+  expect(messageMatchRows(undefined, new Set())).toEqual([]);
+});
+
+test("messageSnippets takes each session's snippet from its newest hit", () => {
+  const part = (text: string, match = false): SearchSnippetPart => ({ text, match });
+  const newest: SearchHit = {
+    transcriptKey: "k1",
+    position: { entry: 0, item: 1 },
+    snippet: [part("ran "), part("search party", true)],
+  };
+  const older: SearchHit = {
+    transcriptKey: "k0",
+    position: { entry: 0, item: 0 },
+    snippet: [part("older", true)],
+  };
+  const resp: SearchResponse = {
+    live: [],
+    past: [],
+    inSessions: [{ ...messageResult("local:m1"), hits: [newest, older] }, messageResult("local:m2")],
+  };
+
+  const snippets = messageSnippets(resp);
+
+  expect(snippets.get("local:m1")).toEqual([
+    { text: "ran ", mark: false },
+    { text: "search party", mark: true },
+  ]);
+  expect(snippets.has("local:m2")).toBe(false);
+});
+
+// --- quoted queries: the quotes are the hub's phrase syntax. A session scan
+// has no phrases, so it reads a quoted query as the query's words ---
+
+test("a quoted query scans a session as its words", () => {
+  const model = modelWithTurns([turn("t1", [item("i1", "the search party met")])]);
+  expect(withoutQuotes('a "b c" d')).toBe("a b c d");
+  expect(highlightParts("the search party met", '"search party"')).toEqual(
+    highlightParts("the search party met", "search party"),
+  );
+  expect(findInSessionMatches(model, '"search party"', VIEW)).toEqual(
+    findInSessionMatches(model, "search party", VIEW),
+  );
+  // A quote is a word boundary: text glued to it stays a separate word.
+  expect(withoutQuotes('"a b"c')).toBe("a b c");
 });

@@ -444,13 +444,14 @@ func searchInSessions(ctx context.Context, cfg hubcore.WebConfig, query, scope s
 		return nil, err
 	}
 	tokens := hubcore.SearchTokens(query)
+	phrase := hubcore.SearchPhrase(query)
 	next := 0
 	for i := range chosen {
 		for _, hit := range matches[chosen[i].ID].Hits {
 			chosen[i].Hits = append(chosen[i].Hits, appwire.SearchHit{
 				TranscriptKey: hit.TranscriptKey,
 				Position:      hit.Position,
-				Snippet:       searchSnippet(texts[next], tokens),
+				Snippet:       searchSnippet(texts[next], tokens, phrase),
 			})
 			next++
 		}
