@@ -361,138 +361,192 @@ func TestManagedMetadataMigrationPreservesNestedGitNamespace(t *testing.T) {
 	})
 }
 
-func TestManagedMetadataMigrationFinishesInterruptedCrossDeviceArchive(t *testing.T) {
-	m := NewManager(t.TempDir())
-	source := filepath.Join(m.cacheDir(), "acme", "widget", "aaa", ".git")
-	// An interrupted old cross-device archive: the copy is complete, but only a
-	// partial source tree remains where the removal stopped.
-	if err := os.MkdirAll(filepath.Join(source, "objects", "info"), 0o755); err != nil {
-		t.Fatal(err)
+func TestManagedMetadataMigrationArchiveJournal(t *testing.T) {
+	writePartial := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, "objects", "info"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	base := m.managedGitArchiveDir("cache", "acme/widget/aaa/.git")
-	writeGitAdministration(t, base)
-	writeTestFile(t, filepath.Join(base, "marker.txt"), "archived bytes")
-	pending := m.managedGitJournalPath("cache", "acme/widget/aaa/.git")
-	if err := os.MkdirAll(filepath.Dir(pending), 0o700); err != nil {
-		t.Fatal(err)
+	writePending := func(t *testing.T, pending, source string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(pending), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pending, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(pending, []byte(source), 0o600); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name  string
+		rel   string
+		setup func(t *testing.T, source, base, pending string)
+		check func(t *testing.T, m *Manager, source, base, pending string)
+	}{
+		{
+			name: "finishes-interrupted-cross-device-archive",
+			rel:  "acme/widget/aaa/.git",
+			setup: func(t *testing.T, source, base, pending string) {
+				writePartial(t, source)
+				writeGitAdministration(t, base)
+				writeTestFile(t, filepath.Join(base, "marker.txt"), "archived bytes")
+				writePending(t, pending, source)
+			},
+			check: func(t *testing.T, m *Manager, source, base, pending string) {
+				if _, err := os.Stat(source); !os.IsNotExist(err) {
+					t.Fatalf("interrupted source metadata survived: %v", err)
+				}
+				if got, err := os.ReadFile(filepath.Join(base, "marker.txt")); err != nil || string(got) != "archived bytes" {
+					t.Fatalf("archive bytes = %q, %v", got, err)
+				}
+				if _, err := os.Stat(pending); !os.IsNotExist(err) {
+					t.Fatalf("pending marker survived: %v", err)
+				}
+				if !m.managedContentClean() {
+					t.Fatal("recovered store was not reported clean")
+				}
+			},
+		},
+		{
+			name: "does-not-trust-a-partial-archive-copy",
+			rel:  "acme/widget/aaa/.git",
+			setup: func(t *testing.T, source, base, _ string) {
+				writeGitAdministration(t, source)
+				writePartial(t, base)
+			},
+			check: func(t *testing.T, m *Manager, source, base, _ string) {
+				if _, err := os.Stat(source); !os.IsNotExist(err) {
+					t.Fatalf("source metadata survived: %v", err)
+				}
+				numbered := base + "-1"
+				if got, err := os.ReadFile(filepath.Join(numbered, "HEAD")); err != nil || string(got) != "ref: refs/heads/main\n" {
+					t.Fatalf("numbered archive %s HEAD = %q, %v", numbered, got, err)
+				}
+				if got, err := os.ReadFile(filepath.Join(numbered, "config")); err != nil || string(got) != "[core]\n\trepositoryformatversion = 0\n" {
+					t.Fatalf("numbered archive %s config = %q, %v", numbered, got, err)
+				}
+				if info, err := os.Stat(filepath.Join(numbered, "objects", "info")); err != nil || !info.IsDir() {
+					t.Fatalf("numbered archive %s objects/info = %v, %v", numbered, info, err)
+				}
+				if _, err := os.Stat(filepath.Join(base, "objects", "info")); err != nil {
+					t.Fatalf("partial archive destination was disturbed: %v", err)
+				}
+				if !m.managedContentClean() {
+					t.Fatal("store was not reported clean")
+				}
+			},
+		},
+		{
+			name: "keeps-a-partial-source-without-a-pending-marker",
+			rel:  "acme/widget/aaa/.git",
+			setup: func(t *testing.T, source, base, _ string) {
+				writePartial(t, source)
+				writeGitAdministration(t, base)
+			},
+			check: func(t *testing.T, m *Manager, source, _, _ string) {
+				if _, err := os.Stat(source); err != nil {
+					t.Fatalf("partial source was removed without proof of ownership: %v", err)
+				}
+				if m.managedContentClean() {
+					t.Fatal("a preserved partial source was reported clean")
+				}
+			},
+		},
+		{
+			name: "removes-stale-pending-markers",
+			rel:  "acme/widget/gone/.git",
+			setup: func(t *testing.T, source, base, pending string) {
+				writeGitAdministration(t, base)
+				writePending(t, pending, source)
+			},
+			check: func(t *testing.T, m *Manager, _, _, pending string) {
+				if _, err := os.Stat(pending); !os.IsNotExist(err) {
+					t.Fatalf("stale pending marker survived: %v", err)
+				}
+				if !m.managedContentClean() {
+					t.Fatal("store with a reclaimed marker was not reported clean")
+				}
+			},
+		},
+		{
+			name: "finds-a-numbered-archive-marker",
+			rel:  "acme/widget/aaa/.git",
+			setup: func(t *testing.T, source, base, pending string) {
+				writePartial(t, source)
+				writeGitAdministration(t, base+"-1")
+				writePending(t, pending, source)
+			},
+			check: func(t *testing.T, m *Manager, source, _, pending string) {
+				if _, err := os.Stat(source); !os.IsNotExist(err) {
+					t.Fatalf("interrupted source metadata survived: %v", err)
+				}
+				if _, err := os.Stat(pending); !os.IsNotExist(err) {
+					t.Fatalf("numbered archive marker survived: %v", err)
+				}
+				if !m.managedContentClean() {
+					t.Fatal("store with a recovered numbered archive was not reported clean")
+				}
+			},
+		},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewManager(t.TempDir())
+			source := filepath.Join(m.cacheDir(), tc.rel)
+			base := m.managedGitArchiveDir("cache", tc.rel)
+			pending := m.managedGitJournalPath("cache", tc.rel)
+			tc.setup(t, source, base, pending)
 
-	m.ensureManagedContentMigrated(context.Background())
+			m.ensureManagedContentMigrated(context.Background())
 
-	if _, err := os.Stat(source); !os.IsNotExist(err) {
-		t.Fatalf("interrupted source metadata survived: %v", err)
-	}
-	if got, err := os.ReadFile(filepath.Join(base, "marker.txt")); err != nil || string(got) != "archived bytes" {
-		t.Fatalf("archive bytes = %q, %v", got, err)
-	}
-	if _, err := os.Stat(pending); !os.IsNotExist(err) {
-		t.Fatalf("pending marker survived: %v", err)
-	}
-	if !m.managedContentClean() {
-		t.Fatal("recovered store was not reported clean")
+			tc.check(t, m, source, base, pending)
+		})
 	}
 }
 
-func TestManagedMetadataMigrationDoesNotTrustAPartialArchiveCopy(t *testing.T) {
-	m := NewManager(t.TempDir())
-	source := filepath.Join(m.cacheDir(), "acme", "widget", "aaa", ".git")
-	writeGitAdministration(t, source)
-	base := m.managedGitArchiveDir("cache", "acme/widget/aaa/.git")
-	// A partial destination from an interrupted old copy is not proof of a
-	// complete archive, so the move must still archive to a numbered sibling.
-	if err := os.MkdirAll(filepath.Join(base, "objects", "info"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+// An archived ref name ends in the journal marker suffix but records a commit
+// id, so no pass may treat it as a stale marker or descend into it, whether it
+// lives in the archive or a numbered archive payload.
+func TestManagedMetadataMigrationKeepsArchivedRefsInPayloads(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload string
+		store   string
+	}{
+		{"archive", "", "archived refs"},
+		{"numbered payload", "-1", "a numbered archive payload"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewManager(t.TempDir())
+			archive := m.managedGitArchiveDir("cache", "acme/widget/aaa/.git") + tc.payload
+			writeGitAdministration(t, archive)
+			refs, commitID := writeArchivedRefs(t, archive)
 
-	m.ensureManagedContentMigrated(context.Background())
+			stateBytes := func() []byte {
+				t.Helper()
+				data, err := os.ReadFile(filepath.Join(m.Root, storeFormatFileName))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return data
+			}
 
-	if _, err := os.Stat(source); !os.IsNotExist(err) {
-		t.Fatalf("source metadata survived: %v", err)
-	}
-	numbered := base + "-1"
-	if !looksLikeGitAdministration(numbered) {
-		t.Fatalf("numbered archive %s is not administration-shaped", numbered)
-	}
-	if _, err := os.Stat(filepath.Join(base, "objects", "info")); err != nil {
-		t.Fatalf("partial archive destination was disturbed: %v", err)
-	}
-	if !m.managedContentClean() {
-		t.Fatal("store was not reported clean")
-	}
-}
+			m.ensureManagedContentMigrated(context.Background())
+			assertArchivedRefs(t, refs, commitID, "the first pass")
+			if !m.managedContentClean() {
+				t.Fatalf("store with %s was not reported clean", tc.store)
+			}
+			first := stateBytes()
 
-func TestManagedMetadataMigrationKeepsAPartialSourceWithoutAPendingMarker(t *testing.T) {
-	m := NewManager(t.TempDir())
-	source := filepath.Join(m.cacheDir(), "acme", "widget", "aaa", ".git")
-	if err := os.MkdirAll(filepath.Join(source, "objects", "info"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	base := m.managedGitArchiveDir("cache", "acme/widget/aaa/.git")
-	writeGitAdministration(t, base)
-
-	m.ensureManagedContentMigrated(context.Background())
-
-	if _, err := os.Stat(source); err != nil {
-		t.Fatalf("partial source was removed without proof of ownership: %v", err)
-	}
-	if m.managedContentClean() {
-		t.Fatal("a preserved partial source was reported clean")
-	}
-}
-
-func TestManagedMetadataMigrationRemovesStalePendingMarkers(t *testing.T) {
-	m := NewManager(t.TempDir())
-	missingSource := filepath.Join(m.cacheDir(), "acme", "widget", "gone", ".git")
-	base := m.managedGitArchiveDir("cache", "acme/widget/gone/.git")
-	writeGitAdministration(t, base)
-	pending := m.managedGitJournalPath("cache", "acme/widget/gone/.git")
-	if err := os.MkdirAll(filepath.Dir(pending), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(pending, []byte(missingSource), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	m.ensureManagedContentMigrated(context.Background())
-
-	if _, err := os.Stat(pending); !os.IsNotExist(err) {
-		t.Fatalf("stale pending marker survived: %v", err)
-	}
-	if !m.managedContentClean() {
-		t.Fatal("store with a reclaimed marker was not reported clean")
-	}
-}
-
-func TestManagedMetadataMigrationFindsANumberedArchiveMarker(t *testing.T) {
-	m := NewManager(t.TempDir())
-	source := filepath.Join(m.cacheDir(), "acme", "widget", "aaa", ".git")
-	if err := os.MkdirAll(filepath.Join(source, "objects", "info"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	base := m.managedGitArchiveDir("cache", "acme/widget/aaa/.git")
-	numbered := base + "-1"
-	writeGitAdministration(t, numbered)
-	pending := m.managedGitJournalPath("cache", "acme/widget/aaa/.git")
-	if err := os.MkdirAll(filepath.Dir(pending), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(pending, []byte(source), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	m.ensureManagedContentMigrated(context.Background())
-
-	if _, err := os.Stat(source); !os.IsNotExist(err) {
-		t.Fatalf("interrupted source metadata survived: %v", err)
-	}
-	if _, err := os.Stat(pending); !os.IsNotExist(err) {
-		t.Fatalf("numbered archive marker survived: %v", err)
-	}
-	if !m.managedContentClean() {
-		t.Fatal("store with a recovered numbered archive was not reported clean")
+			m.ensureManagedContentMigrated(context.Background())
+			assertArchivedRefs(t, refs, commitID, "the second pass")
+			if !m.managedContentClean() {
+				t.Fatalf("store with %s was not reported clean after the second pass", tc.store)
+			}
+			if second := stateBytes(); !bytes.Equal(first, second) {
+				t.Fatalf("store state changed on the second pass: %q then %q", first, second)
+			}
+		})
 	}
 }
 
@@ -519,72 +573,5 @@ func assertArchivedRefs(t *testing.T, refs []string, commitID, pass string) {
 		if err != nil || string(got) != commitID {
 			t.Fatalf("archived ref %s after %s = %q, %v", filepath.Base(ref), pass, got, err)
 		}
-	}
-}
-
-func TestManagedMetadataMigrationKeepsArchivedRefs(t *testing.T) {
-	m := NewManager(t.TempDir())
-	archive := m.managedGitArchiveDir("cache", "acme/widget/aaa/.git")
-	writeGitAdministration(t, archive)
-	refs, commitID := writeArchivedRefs(t, archive)
-
-	stateBytes := func() []byte {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join(m.Root, storeFormatFileName))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-
-	m.ensureManagedContentMigrated(context.Background())
-	assertArchivedRefs(t, refs, commitID, "the first pass")
-	if !m.managedContentClean() {
-		t.Fatal("store with archived refs was not reported clean")
-	}
-	first := stateBytes()
-
-	m.ensureManagedContentMigrated(context.Background())
-	assertArchivedRefs(t, refs, commitID, "the second pass")
-	if !m.managedContentClean() {
-		t.Fatal("store with archived refs was not reported clean after the second pass")
-	}
-	if second := stateBytes(); !bytes.Equal(first, second) {
-		t.Fatalf("store state changed on the second pass: %q then %q", first, second)
-	}
-}
-
-func TestManagedMetadataMigrationKeepsArchivedRefsInNumberedPayload(t *testing.T) {
-	m := NewManager(t.TempDir())
-	// A numbered archive copy is a payload, not a journal. Its archived ref name
-	// ends in the marker suffix but records a commit id, so no pass may treat it
-	// as a stale marker or descend into it.
-	archive := m.managedGitArchiveDir("cache", "acme/widget/aaa/.git") + "-1"
-	writeGitAdministration(t, archive)
-	refs, commitID := writeArchivedRefs(t, archive)
-
-	stateBytes := func() []byte {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join(m.Root, storeFormatFileName))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-
-	m.ensureManagedContentMigrated(context.Background())
-	assertArchivedRefs(t, refs, commitID, "the first pass")
-	if !m.managedContentClean() {
-		t.Fatal("store with a numbered archive payload was not reported clean")
-	}
-	first := stateBytes()
-
-	m.ensureManagedContentMigrated(context.Background())
-	assertArchivedRefs(t, refs, commitID, "the second pass")
-	if !m.managedContentClean() {
-		t.Fatal("store with a numbered archive payload was not reported clean after the second pass")
-	}
-	if second := stateBytes(); !bytes.Equal(first, second) {
-		t.Fatalf("store state changed on the second pass: %q then %q", first, second)
 	}
 }
