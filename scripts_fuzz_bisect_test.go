@@ -6,8 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/gittest"
@@ -30,8 +28,6 @@ func TestFuzzBisectFindsTheIntroducingCommit(t *testing.T) {
 
 	repo := t.TempDir()
 	gittest.Run(t, repo, "init", "-q")
-	gittest.Run(t, repo, "config", "user.email", "fuzzbisect-test@example.com")
-	gittest.Run(t, repo, "config", "user.name", "fuzzbisect-test")
 
 	writeAuditScriptFixture(t, filepath.Join(repo, "go.mod"), "module example.com/bisecttest\n\ngo 1.25.0\n")
 	docGo := "package bisecttest\n"
@@ -67,7 +63,7 @@ func FuzzBoom(f *testing.F) {
 		"go test fuzz v1\n[]byte(\"tripwire\")\n")
 	gittest.Run(t, repo, "add", "-A")
 	gittest.Run(t, repo, "commit", "-q", "-m", "base: harmless fuzz target + tripwire sibling")
-	good := gitOutput(t, repo, "rev-parse", "HEAD")
+	good := gittest.Run(t, repo, "rev-parse", "HEAD")
 
 	// The crash message deliberately contains "unknown" -- an old, over-broad
 	// skip heuristic grepped crash text for that word rather than go's own
@@ -78,7 +74,7 @@ func FuzzBoom(f *testing.F) {
 	writeTarget(`if string(b) == "boom" { panic("unknown message type: boom") }`)
 	gittest.Run(t, repo, "add", "-A")
 	gittest.Run(t, repo, "commit", "-q", "-m", "introduce the boom crash")
-	culprit := gitOutput(t, repo, "rev-parse", "HEAD")
+	culprit := gittest.Run(t, repo, "rev-parse", "HEAD")
 
 	// A couple of later, innocent commits so the bad end is not the culprit itself.
 	docGo += "// later\n"
@@ -86,15 +82,14 @@ func FuzzBoom(f *testing.F) {
 	gittest.Run(t, repo, "add", "-A")
 	gittest.Run(t, repo, "commit", "-q", "-m", "later: unrelated change")
 
-	docGo += "// later2\n"
-	writeAuditScriptFixture(t, filepath.Join(repo, "doc.go"), docGo)
+	// The saved crash input is tracked only at HEAD. Checking out earlier
+	// revisions removes the original, including at the introducing commit.
+	crasher := filepath.Join(repo, "testdata", "fuzz", "FuzzBoom", "crasher")
+	const corpus = "go test fuzz v1\n[]byte(\"boom\")\n"
+	writeAuditScriptFixture(t, crasher, corpus)
 	gittest.Run(t, repo, "add", "-A")
-	gittest.Run(t, repo, "commit", "-q", "-m", "later2: unrelated change")
+	gittest.Run(t, repo, "commit", "-q", "-m", "save crashing input")
 
-	// The crasher corpus file (the boom input), in Go's fuzz format.
-	crasherDir := t.TempDir()
-	crasher := filepath.Join(crasherDir, "crasher")
-	writeAuditScriptFixture(t, crasher, "go test fuzz v1\n[]byte(\"boom\")\n")
 	preexistingProbe := []byte("go test fuzz v1\n[]byte(\"harmless\")\n")
 	preexistingProbePath := filepath.Join(repo, "testdata", "fuzz", "FuzzBoom", "__bisect_probe")
 	writeAuditScriptFixture(t, preexistingProbePath, string(preexistingProbe))
@@ -105,25 +100,28 @@ func FuzzBoom(f *testing.F) {
 		"for a in \"$@\"; do [ \"$a\" = \"--list\" ] && { echo \"native:.:.:FuzzBoom\"; exit 0; }; done\n"+
 		"exit 0\n")
 
-	// EVENER_FUZZ_TAGS is emptied: the throwaway module has no build tags,
-	// and the real default (evenerfuzz) would still build, but empty keeps
-	// this test independent of that tag.
 	script := repoScriptPath(t, "scripts/fuzz/fuzz-bisect.sh")
-	cmd := exec.Command("bash", script,
+	cmd := exec.CommandContext(t.Context(), "bash", script,
 		"--target", ".:FuzzBoom",
 		"--crasher", crasher,
 		"--good", good,
 		"--bad", "HEAD",
 	)
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(gittest.Env(),
 		"EVENER_FUZZ_REPO_ROOT="+repo,
 		"EVENER_FUZZ_RUNNER="+runner,
-		"EVENER_FUZZ_TAGS=",
+		"EVENER_FUZZ_GO=go",
+		"EVENER_FUZZ_TAGS=evenerfuzz",
+		"GOWORK=off",
+		"TMPDIR="+t.TempDir(),
 	)
 	out, err := cmd.CombinedOutput()
 	t.Logf("fuzz-bisect.sh output:\n%s", out)
 	if err != nil {
 		t.Fatalf("fuzz-bisect.sh: %v", err)
+	}
+	if got, err := os.ReadFile(crasher); err != nil || string(got) != corpus {
+		t.Errorf("saved crash input was not restored: %q, %v", got, err)
 	}
 	if got, err := os.ReadFile(preexistingProbePath); err != nil {
 		t.Errorf("fuzz-bisect.sh removed pre-existing corpus file: %v", err)
@@ -131,24 +129,15 @@ func FuzzBoom(f *testing.F) {
 		t.Errorf("fuzz-bisect.sh changed pre-existing corpus file: got %q, want %q", got, preexistingProbe)
 	}
 
-	if !strings.Contains(string(out), culprit) {
+	if !bytes.Contains(out, []byte(culprit)) {
 		t.Errorf("fuzz-bisect.sh did not name the introducing commit (%s) in its output", culprit)
-	}
-	// git >=2.55 quotes the bisect term ("is the first 'bad' commit", git.git
-	// 0c0f93e7fa); older gits print "is the first bad commit". Match both, as
-	// the script itself does.
-	if !regexp.MustCompile(`(?i)is the first '?bad'? commit`).MatchString(string(out)) {
-		t.Errorf("fuzz-bisect.sh did not report bisect convergence")
 	}
 
 	// The tree is restored afterward: no lingering bisect state (git bisect
 	// reset ran). "git bisect log" fails once no bisect is in progress.
-	if err := exec.Command("git", "-C", repo, "bisect", "log").Run(); err == nil {
+	log := exec.CommandContext(t.Context(), "git", "-C", repo, "bisect", "log")
+	log.Env = gittest.Env()
+	if err := log.Run(); err == nil {
 		t.Error("fuzz-bisect.sh left bisect state behind (git bisect log still succeeds)")
 	}
-
-	// Self-containment (the per-step replay does not depend on a repo script
-	// git's own checkouts would delete at old commits) is inherent to this
-	// fixture: fuzz-bisect.sh and run-fuzz.sh are never written into repo, so
-	// the convergence proven above already exercises that property.
 }

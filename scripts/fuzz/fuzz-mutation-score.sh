@@ -32,7 +32,7 @@
 # legitimately LIVE and are not gaps.
 #
 # Usage:
-#   scripts/fuzz-mutation-score.sh [module:./pkg ...]   # default: the curated set
+#   scripts/fuzz/fuzz-mutation-score.sh [module:./pkg ...]   # default: the curated set
 set -uo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -56,10 +56,10 @@ while [ $# -gt 0 ]; do
 	esac
 done
 if [ ${#targets[@]} -eq 0 ]; then
-	# Curated fuzz-covered parse/logic packages, one per module. Kept small: this
+	# Curated fuzz-covered parse/logic packages. Kept small: this
 	# is a slow nightly pass, not the gate. Pass args to score other packages.
 	targets=(
-		"llm:./providercfg"
+		"llm:./registry"
 		"agent:./internal/frontmatter"
 		"agent:./plugin"
 		"agent:./task"
