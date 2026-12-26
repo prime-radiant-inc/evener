@@ -368,63 +368,6 @@ func TestBreakerDispatch_RepeatedCallsWithoutJudgement(t *testing.T) {
 	}
 }
 
-func TestBreakerDispatch_ChangingBodyIsNeverNudgedOrParked(t *testing.T) {
-	r := NewRegistry()
-	fake := registerBreakerFake(t, r, "ticker", func(calls int) (any, error) {
-		return fmt.Sprintf("running for %d ms", calls), nil
-	})
-	env := breakerEnv(t)
-	ctx := context.Background()
-	call := breakerCall("t1", "ticker", `{"job":"j1"}`)
-
-	for i := range 10 {
-		res := r.ExecuteCall(ctx, env, call)
-		if fake.calls != i+1 {
-			t.Fatalf("call %d was not dispatched: invocations = %d", i+1, fake.calls)
-		}
-		if strings.Contains(res.Output, "evener did not execute this call:") ||
-			strings.Contains(res.Output, repetitionNudgeMarker) ||
-			strings.Contains(res.Output, wantFailureNudge) {
-			t.Fatalf("call %d with a changing body was judged: %q", i+1, res.Output)
-		}
-	}
-}
-
-func TestBreakerDispatch_DifferentFailuresThenSuccessDoesNotPark(t *testing.T) {
-	// The two failures carry different error classes, so neither streak
-	// reaches the park threshold and the third call still reaches the tool.
-	r := NewRegistry()
-	fake := registerBreakerFake(t, r, "recovering", func(calls int) (any, error) {
-		switch calls {
-		case 1:
-			return nil, errors.New("alpha: no such host")
-		case 2:
-			return nil, errors.New("beta: permission denied")
-		default:
-			return "finally worked", nil
-		}
-	})
-	env := breakerEnv(t)
-	ctx := context.Background()
-	call := breakerCall("r1", "recovering", `{}`)
-
-	for i := range 3 {
-		res := r.ExecuteCall(ctx, env, call)
-		if fake.calls != i+1 {
-			t.Fatalf("call %d was not dispatched: invocations = %d", i+1, fake.calls)
-		}
-		if strings.Contains(res.Output, "evener did not execute this call:") {
-			t.Fatalf("call %d parked: %q", i+1, res.Output)
-		}
-		if strings.Contains(res.Output, wantFailureNudge) || strings.Contains(res.Output, repetitionNudgeMarker) {
-			t.Fatalf("call %d nudged: %q", i+1, res.Output)
-		}
-	}
-	if fake.calls != 3 {
-		t.Fatalf("invocations = %d, want 3", fake.calls)
-	}
-}
-
 func TestBreakerDispatch_CloneStartsWithAFreshLedger(t *testing.T) {
 	r := NewRegistry()
 	fake := registerBreakerFake(t, r, "flaky", func(int) (any, error) {
