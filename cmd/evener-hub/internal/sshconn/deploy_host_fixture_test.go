@@ -14,14 +14,11 @@ import (
 // executable resolution and binary install commands, and records the real
 // arguments and bytes production code sent to each.
 type pushDeployHost struct {
-	t   *testing.T
-	fr  *fakeRunner
-	m   *Manager
-	hos hostreg.Host
+	fr *fakeRunner
+	m  *Manager
 
 	pushArgv  []string
 	pushed    []byte
-	pushes    int
 	dirProbe  []string
 	resolve   []string
 	resolves  int
@@ -35,8 +32,6 @@ type pushDeployHost struct {
 func newPushDeployHost(t *testing.T, host hostreg.Host, opts Options) *pushDeployHost {
 	t.Helper()
 	h := &pushDeployHost{
-		t:         t,
-		hos:       host,
 		resolved:  map[string]string{},
 		overrides: map[remoteOp]func([]string) ([]byte, error){},
 	}
@@ -57,7 +52,6 @@ func (h *pushDeployHost) run(_ context.Context, argv []string, stdin io.Reader) 
 		h.resolve = append([]string(nil), argv...)
 		h.resolves++
 	case opBinaryInstall:
-		h.pushes++
 		h.pushArgv = append([]string(nil), argv...)
 		if stdin != nil {
 			b, err := io.ReadAll(stdin)

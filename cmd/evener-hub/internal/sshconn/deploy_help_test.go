@@ -59,27 +59,21 @@ func TestInstallerRefusalRemedies(t *testing.T) {
 		help    string
 		want    string
 	}{
-		{"dirty controller with deploy help", "", "true", help, ""},
-		{"nightly channel with deploy help", "nightly", "", help, ""},
-		{"dev channel with deploy help", "", "", help, ""},
-		{"release without tag with deploy help", "release", "", help, ""},
+		{"dirty controller with deploy help", "", "true", help, help},
+		{"nightly channel with deploy help", "nightly", "", help, help},
+		{"dev channel with deploy help", "", "", help, help},
+		{"release without tag with deploy help", "release", "", help, help},
 		{"dirty controller with library remedy", "", "true", "", "use the atomic push path or Options.BuildBinary"},
 		{"nightly channel with library remedy", "nightly", "", "", "use the atomic push path or Options.BuildBinary"},
 		{"release without tag with library remedy", "release", "", "", "use the atomic push path or Options.BuildBinary"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := installerRefusal(t, host, tc.help, tc.channel, tc.dirty)
-			if tc.help != "" {
-				if !strings.Contains(err.Error(), tc.help) {
-					t.Fatalf("installer refusal does not carry the embedder's help text %q: %v", tc.help, err)
-				}
-				if strings.Contains(err.Error(), "Options.") {
-					t.Fatalf("installer refusal still names a library-internal field: %v", err)
-				}
-				return
-			}
 			if !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("library default remedy changed for channel %q dirty %q, want %q in: %v", tc.channel, tc.dirty, tc.want, err)
+				t.Fatalf("installer refusal does not carry the remedy %q: %v", tc.want, err)
+			}
+			if tc.help != "" && strings.Contains(err.Error(), "Options.") {
+				t.Fatalf("installer refusal still names a library-internal field: %v", err)
 			}
 		})
 	}
@@ -177,31 +171,21 @@ func unstampedRefusal(t *testing.T, opts Options) error {
 func TestUnstampedRefusalRemedies(t *testing.T) {
 	const help = "set -deploy-binary <path> (a pre-built evener for the host's target) or -build-source <path>"
 	for _, tc := range []struct {
-		name       string
-		help       string
-		want       string
-		rejectOpts bool
+		name string
+		help string
+		want string
 	}{
-		{"supplied deploy help", help, "", true},
-		{"library remedy", "", "supply an artifact built from this controller's tree, or a build source", false},
+		{"supplied deploy help", help, help},
+		{"library remedy", "", "supply an artifact built from this controller's tree, or a build source"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts := Options{}
-			if tc.help != "" {
-				opts.DeployHelp = tc.help
-			}
+			opts := Options{DeployHelp: tc.help}
 			err := unstampedRefusal(t, opts)
-			if tc.help != "" {
-				if !strings.Contains(err.Error(), tc.help) {
-					t.Fatalf("unstamped refusal does not carry the embedder's help text %q: %v", tc.help, err)
-				}
-				if tc.rejectOpts && strings.Contains(err.Error(), "Options.") {
-					t.Fatalf("unstamped refusal still names a library-internal field: %v", err)
-				}
-				return
-			}
 			if !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("library default remedy changed, want %q in: %v", tc.want, err)
+				t.Fatalf("unstamped refusal does not carry the remedy %q: %v", tc.want, err)
+			}
+			if tc.help != "" && strings.Contains(err.Error(), "Options.") {
+				t.Fatalf("unstamped refusal still names a library-internal field: %v", err)
 			}
 		})
 	}
