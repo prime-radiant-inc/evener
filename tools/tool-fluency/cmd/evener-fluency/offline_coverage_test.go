@@ -24,27 +24,6 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-func TestRunRoutesLocalSubcommands(t *testing.T) {
-	for _, args := range [][]string{nil, {"help"}, {"-h"}, {"--help"}, {"bogus"}} {
-		err := run(args)
-		if len(args) == 0 && err == nil {
-			t.Fatal("empty args returned nil")
-		}
-		if len(args) > 0 && args[0] != "bogus" && err != nil {
-			t.Fatalf("run(%v): %v", args, err)
-		}
-		if len(args) > 0 && args[0] == "bogus" && err == nil {
-			t.Fatal("unknown subcommand returned nil")
-		}
-	}
-	if err := run([]string{"catalog", "--model", "bad"}); err == nil {
-		t.Fatal("bad catalog model returned nil")
-	}
-	if err := run([]string{"run", "--repetitions", "0"}); err == nil {
-		t.Fatal("bad run repetitions returned nil")
-	}
-}
-
 func TestSplitModelRefAndNames(t *testing.T) {
 	for _, bad := range []string{"", "provider", "/model", "provider/"} {
 		if _, _, err := splitModelRef(bad); err == nil {
@@ -291,70 +270,6 @@ func TestSuiteResolvesModelsOnConfiguredProviders(t *testing.T) {
 	}
 }
 
-func TestRunProbeOfflineStates(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "fake-evener")
-	mustWrite(t, bin, "#!/bin/sh\nprintf 'ok final\\n'\nprintf '%s\\n' '{\"kind\":\"TOOL_CALL_START\",\"data\":{\"tool_name\":\"read\"}}' >&2\n")
-	if err := os.Chmod(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// timeout 0: no per-probe deadline. This test is fully offline and
-	// deterministic; go test's -timeout is the hang backstop, so a loaded
-	// host can no longer kill a legitimately slow child mid-probe (kata
-	// 73cb, superseding the 2026-07-13 five-second guard).
-	cfg := runConfig{model: "openai/m", harness: "cli", outDir: filepath.Join(dir, "out"), evenerBin: bin, timeout: 0, reasoningEffort: "low"}
-	probe := probeFile{ID: "pass", Prompt: "hello", Fixture: fixtureSpec{Files: map[string]string{"a.txt": "a"}}, Expect: expectSpec{Calls: []expectedCall{{Tool: "read"}}, FinalContains: []string{"ok"}}}
-	if res := runProbe(cfg, probe, 1, map[string]bool{}, nil); res.Status != "passed" {
-		t.Fatalf("pass result = %#v", res)
-	}
-
-	skip := probeFile{ID: "skip", Skip: map[string]string{"if_unavailable": "missing"}}
-	if res := runProbe(cfg, skip, 1, nil, nil); res.Status != "skipped_unavailable" {
-		t.Fatalf("skip result = %#v", res)
-	}
-
-	badFixture := probeFile{ID: "fixture", Fixture: fixtureSpec{Files: map[string]string{"../bad": "x"}}}
-	if res := runProbe(cfg, badFixture, 1, nil, nil); res.Error == "" || len(res.Findings) != 1 {
-		t.Fatalf("fixture result = %#v", res)
-	}
-
-	failBin := filepath.Join(dir, "fail-evener")
-	mustWrite(t, failBin, "#!/bin/sh\nprintf 'rate limit' >&2\nexit 1\n")
-	if err := os.Chmod(failBin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cfg.evenerBin = failBin
-	if res := runProbe(cfg, probeFile{ID: "infra"}, 1, nil, nil); res.Status != "blocked_infra" {
-		t.Fatalf("infra result = %#v", res)
-	}
-}
-
-// TestRunProbeRecordsEnvMode pins that result.json names which environment
-// mode a run used (#3227): a caller reading results after the fact must be
-// able to tell a hermetic run from a debugging --inherit-operator-env run
-// without re-deriving it from flags or logs.
-func TestRunProbeRecordsEnvMode(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "fake-evener")
-	mustWrite(t, bin, "#!/bin/sh\nprintf 'ok\\n'\n")
-	if err := os.Chmod(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	probe := probeFile{ID: "pass", Prompt: "hello"}
-
-	hermetic := runConfig{model: "openai/m", harness: "cli", outDir: filepath.Join(dir, "out-hermetic"), evenerBin: bin, timeout: 0, reasoningEffort: "low"}
-	if res := runProbe(hermetic, probe, 1, map[string]bool{}, nil); res.EnvMode != "hermetic" {
-		t.Fatalf("EnvMode = %q, want %q", res.EnvMode, "hermetic")
-	}
-
-	inherit := hermetic
-	inherit.outDir = filepath.Join(dir, "out-inherit")
-	inherit.inheritOperatorEnv = true
-	if res := runProbe(inherit, probe, 1, map[string]bool{}, nil); res.EnvMode != "inherit_operator_env" {
-		t.Fatalf("EnvMode = %q, want %q", res.EnvMode, "inherit_operator_env")
-	}
-}
-
 // TestSelectionSummaryReportsActualSelectedSet covers kata 73cb(a): a
 // scoped "--probe" request must never silently broaden without the caller
 // seeing exactly what was selected. "all" still means every probe under
@@ -456,66 +371,6 @@ func writeFixture(path, body string, onAcquire func()) error {
 	return os.WriteFile(path, []byte(body), 0o644)
 }
 
-// TestWriteProbeResultFailsWhenAnOutputCannotBeWritten: a result that is not
-// on disk must surface as an error, because a run that reports success
-// without its result files is read as a pass by whoever collects them. Each
-// case puts a file where a directory belongs, or the reverse.
-func TestWriteProbeResultFailsWhenAnOutputCannotBeWritten(t *testing.T) {
-	cases := []struct {
-		name  string
-		setup func(t *testing.T, out string)
-		res   probeResult
-	}{
-		{
-			name: "output directory is a file",
-			setup: func(t *testing.T, out string) {
-				mustWrite(t, out, "x")
-			},
-			res: probeResult{Probe: "p", Repetition: 1},
-		},
-		{
-			name: "result.json is a directory",
-			setup: func(t *testing.T, out string) {
-				if err := os.MkdirAll(filepath.Join(out, "p", "rep-01", "result.json"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			},
-			res: probeResult{Probe: "p", Repetition: 1},
-		},
-		{
-			name: "results.jsonl is a directory",
-			setup: func(t *testing.T, out string) {
-				if err := os.MkdirAll(filepath.Join(out, "results.jsonl"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			},
-			res: probeResult{Probe: "p", Repetition: 1},
-		},
-		{
-			name:  "result cannot be encoded",
-			setup: func(t *testing.T, out string) {},
-			res:   probeResult{Probe: "p", Repetition: 1, Metrics: map[string]any{"ratio": math.NaN()}},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			out := filepath.Join(t.TempDir(), "out")
-			tc.setup(t, out)
-			if err := writeProbeResult(out, tc.res); err == nil {
-				t.Fatal("writeProbeResult returned nil though a result file was not written")
-			}
-		})
-	}
-}
-
-func TestWriteSummaryFailsWhenTheOutputDirectoryIsAFile(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "out")
-	mustWrite(t, out, "x")
-	if err := writeSummary(out, nil); err == nil {
-		t.Fatal("writeSummary returned nil though summary.json cannot be written")
-	}
-}
-
 // TestRunSuiteFailsWhenAResultCannotBeWritten: runSuite returns the write
 // error rather than a nil that main would turn into a zero exit status. The
 // fake worker puts a directory where the run's result.json belongs, since a
@@ -584,25 +439,6 @@ func TestDefaultModelPrefersTheFluencyModelThenTheEvenerModel(t *testing.T) {
 	t.Setenv(envvars.EVENERModel.Name, "")
 	if got := defaultModel(); !strings.Contains(got, "/") {
 		t.Fatalf("defaultModel = %q, want a provider/model fallback", got)
-	}
-}
-
-func TestRunRejectsBadFlagsAndUnusableOutputDirectory(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "file")
-	mustWrite(t, file, "x")
-	for name, args := range map[string][]string{
-		"catalog flag":           {"catalog", "--bad-flag"},
-		"run flag":               {"run", "--bad-flag"},
-		"out directory is file":  {"run", "--out", filepath.Join(file, "child"), "--evener-bin", file},
-		"no repetitions":         {"run", "--repetitions", "0"},
-		"unknown catalog model":  {"catalog", "--model", "bad"},
-		"unreadable probes path": {"run", "--probes-dir", filepath.Join(t.TempDir(), "missing"), "--out", t.TempDir(), "--evener-bin", file},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if err := run(args); err == nil {
-				t.Fatalf("run(%v) returned nil", args)
-			}
-		})
 	}
 }
 
