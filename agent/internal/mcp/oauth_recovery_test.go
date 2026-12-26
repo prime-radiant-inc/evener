@@ -684,8 +684,11 @@ func TestManager_ReusedToken401FallbackDoesNotLockOutValidOnDiskToken(t *testing
 						seenToolAuths = append(seenToolAuths, authz)
 						mu.Unlock()
 						mu.Lock()
-						accessToken, _ := strings.CutPrefix(authz, "Bearer ")
-						rotateIdx := slices.Index(tc.rotate, accessToken)
+						accessToken, ok := strings.CutPrefix(authz, "Bearer ")
+						rotateIdx := -1
+						if ok {
+							rotateIdx = slices.Index(tc.rotate, accessToken)
+						}
 						last := len(tc.rotate) - 1
 						switch {
 						case shouldFail && rotateIdx >= 0 && rotateIdx < last && !rotated[accessToken]:
