@@ -154,7 +154,7 @@ func overlayFixtureDir(t *testing.T) string {
 		t.Skipf("needs a writable directory outside /tmp: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	return identifier.ResolveClean(dir)
 }
 
 const worldDirMode = 0o777 | os.ModeSticky
