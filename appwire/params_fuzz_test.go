@@ -1,7 +1,6 @@
 package appwire
 
 import (
-	"bytes"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -59,27 +58,6 @@ func FuzzMethodParams(f *testing.F) {
 		if err := json.Unmarshal(paramsBytes, p); err != nil {
 			return // rejected input
 		}
-
-		// First marshal normalizes (key order, number formatting, UTF-8
-		// replacement); compare the normalized forms, not the raw input.
-		encoded, err := json.Marshal(p)
-		if err != nil {
-			t.Fatalf("method %s: decoded params failed to re-marshal: %v\n input=%q\n value=%#v",
-				spec.Name, err, paramsBytes, p)
-		}
-		p2 := reflect.New(paramsType).Interface()
-		if err := json.Unmarshal(encoded, p2); err != nil {
-			t.Fatalf("method %s: re-marshaled params failed to re-decode: %v\n encoded=%q",
-				spec.Name, err, encoded)
-		}
-		encoded2, err := json.Marshal(p2)
-		if err != nil {
-			t.Fatalf("method %s: re-decoded params failed to re-marshal: %v\n encoded=%q\n value=%#v",
-				spec.Name, err, encoded, p2)
-		}
-		if !bytes.Equal(encoded, encoded2) {
-			t.Fatalf("method %s: encode is not idempotent after normalization:\n input=%q\n once=%q\n twice=%q",
-				spec.Name, paramsBytes, encoded, encoded2)
-		}
+		assertRoundTripStable(t, spec.Name, p)
 	})
 }

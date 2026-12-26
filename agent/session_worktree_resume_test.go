@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1104,18 +1105,40 @@ func TestInitInside_ForeignBareLockUnknownOwnerWarnsDespiteNotARepoSnapshot(t *t
 	assertCoOccupyingUnknownOwnerTracked(t, r, sess, path)
 }
 
+// hangGitWorkTreeProbe puts a git on PATH that never answers the snapshot's
+// `rev-parse --is-inside-work-tree` and passes every other command to the real
+// git. The hung probe ends only when its caller terminates it.
+func hangGitWorkTreeProbe(t *testing.T) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("find git: %v", err)
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"[ \"$*\" = \"rev-parse --is-inside-work-tree\" ] && exec sleep 600\n" +
+		"exec " + execenv.ShellEscapeArgs(realGit) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatalf("write git shim: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // TestInitInside_ForeignBareLockUnknownOwnerWarnsWithStarvedGitProbe reproduces
 // #4132: it drives the REAL session-start git probe past its deadline
 // (gitExecTimeout), so snapshotGit reports the launch cwd as "not a repo" while
 // the cwd really is a foreign-bare-locked managed lane. Before the fix the
 // session silently neither warned nor tracked.
 //
-// Not parallel: it shrinks the package-wide gitExecTimeout for one session's
-// construction, and a test that changes a package-level var stays serial
-// (docs/developing-evener/testing.md). A one-nanosecond deadline fails every
-// probe exec deterministically, so no load is produced.
+// Not parallel: it sets PATH and shrinks the package-wide gitExecTimeout for one
+// session's construction, and a test that changes process-wide state stays serial
+// (docs/developing-evener/testing.md). An expired deadline alone does not fail the
+// probe: the exec starts git anyway and then waits on the deadline and the exit
+// together, so a git that has already exited can still win. The probe's git
+// therefore never exits on its own, which leaves the deadline as the only outcome.
 func TestInitInside_ForeignBareLockUnknownOwnerWarnsWithStarvedGitProbe(t *testing.T) {
 	r, path := newForeignBareLockedLane(t)
+	hangGitWorkTreeProbe(t)
 
 	orig := gitExecTimeout
 	gitExecTimeout = time.Nanosecond
@@ -1128,9 +1151,8 @@ func TestInitInside_ForeignBareLockUnknownOwnerWarnsWithStarvedGitProbe(t *testi
 	// the real deadline; the cleanup above is idempotent.
 	gitExecTimeout = orig
 
-	// The probe really ran and starved: a probe that completed before its
-	// expired deadline was observed, or one that never ran, would let the test
-	// pass without reproducing #4132.
+	// The probe really ran and starved: one that answered, or one that never
+	// ran, would let the test pass without reproducing #4132.
 	if sess.envInfo.IsGitRepo || !sess.envInfo.GitSnapshotFailed {
 		t.Fatalf("session-start git probe: IsGitRepo=%v GitSnapshotFailed=%v, want a probe that ran and failed",
 			sess.envInfo.IsGitRepo, sess.envInfo.GitSnapshotFailed)

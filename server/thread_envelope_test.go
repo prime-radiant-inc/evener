@@ -20,12 +20,9 @@ import (
 // under test is the envelope, because the refresh lives in BridgeEvent:
 // RecordAppEvent alone would prove nothing about freshness.
 func feedBridge(srv *Server, evs ...events.SessionEvent) {
-	ch := make(chan events.SessionEvent, len(evs))
 	for _, ev := range evs {
-		ch <- ev
+		BridgeEvent(srv, ev, nil)
 	}
-	close(ch)
-	bridgeForTest(srv, ch, nil)
 }
 
 // readThreadOverWire performs a thread/read through a real connection and
@@ -43,10 +40,7 @@ func readThreadOverWire(t *testing.T, srv *Server, ref string) appwire.Thread {
 // thread/list, the list-side counterpart of readThreadOverWire.
 func listedRootEvener(t *testing.T, srv *Server) appwire.EvenerThread {
 	t.Helper()
-	list, err := srv.handleAppThreadList(context.Background(), appwire.ThreadListParams{StatusOnly: true})
-	if err != nil {
-		t.Fatalf("thread/list: %v", err)
-	}
+	list := appWireCall[appwire.ThreadListResponse](t, newAppWireTestConn(t, srv), appwire.MethodThreadList, appwire.ThreadListParams{StatusOnly: true})
 	return list.Data[0].Evener
 }
 
@@ -459,8 +453,7 @@ func TestThreadEnvelopeFacetsRefreshOnTheEventsThatMoveThem(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := NewServer(ServerConfig{})
-			setAppIdentity(t, srv, "local", "th_1")
+			srv := newIdentifiedTestServer(t, "local", "th_1")
 			var src *stubThreadEnvelopeSource
 			if tc.source != nil {
 				// Installed without the seed, so every value want reads has
@@ -488,8 +481,7 @@ func TestThreadEnvelopeFacetsRefreshOnTheEventsThatMoveThem(t *testing.T) {
 }
 
 func TestThreadEnvelopeSeedUsesTaskAggregateAndStructuredMetaGoal(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	source := &stubThreadEnvelopeSource{}
 	source.tasks = &appwire.TaskAggregate{
 		Total:   2,
@@ -508,8 +500,7 @@ func TestThreadEnvelopeSeedUsesTaskAggregateAndStructuredMetaGoal(t *testing.T) 
 }
 
 func TestThreadCWDSeedsFromSessionMetaAndCheckpoint(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	srv.SetWorkingDir("/launch/checkout")
 	src := publishEnvelope(srv, &stubThreadEnvelopeSource{meta: schema.SessionMeta{
 		ID: "root", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/restored/worktree"},
@@ -543,28 +534,13 @@ func TestThreadCWDSeedsFromSessionMetaAndCheckpoint(t *testing.T) {
 }
 
 func TestEnvironmentChangedCWDCheckpointCannotOverwriteConcurrentCarrier(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	srv.SetWorkingDir("/launch/A")
 	src := publishEnvelope(srv, &stubThreadEnvelopeSource{meta: schema.SessionMeta{
 		ID: "root", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/worktree/A"},
 	}})
 
-	parked := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	src.parkAfterMeta = func() {
-		once.Do(func() {
-			close(parked)
-			<-release
-		})
-	}
-	checkpointDone := make(chan struct{})
-	go func() {
-		defer close(checkpointDone)
-		BridgeEvent(srv, events.SessionEvent{Kind: events.EventTurnEnded, SessionID: "root", Data: events.TurnEndedData{}}, nil)
-	}()
-	<-parked
+	releaseCheckpoint := parkTurnEndedCheckpoint(t, srv, "root", func(park func()) { src.parkAfterMeta = park })
 
 	cursor := srv.appNotifier.CurrentSequence()
 	BridgeEvent(srv, events.SessionEvent{
@@ -579,8 +555,7 @@ func TestEnvironmentChangedCWDCheckpointCannotOverwriteConcurrentCarrier(t *test
 		t.Fatalf("resync-time cwd = %q, want direct carrier B", got)
 	}
 
-	close(release)
-	<-checkpointDone
+	releaseCheckpoint()
 	if got := readThreadOverWire(t, srv, "local:root").CWD; got != "/worktree/B" {
 		t.Fatalf("cwd after stale checkpoint = %q, want direct carrier B", got)
 	}
@@ -594,8 +569,7 @@ func TestEnvironmentChangedCWDCheckpointCannotOverwriteConcurrentCarrier(t *test
 }
 
 func TestSessionStartSeedTriStatePreservesUnknownAndAppliesExplicitClear(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "legacy-root")
+	srv := newIdentifiedTestServer(t, "local", "legacy-root")
 	source := publishEnvelope(srv, &stubThreadEnvelopeSource{
 		tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "pre-bridge task"}},
 		meta:  schema.SessionMeta{Goal: &schema.GoalSnapshot{Objective: "pre-bridge goal", Status: "active", Iterations: 4}},
@@ -627,8 +601,7 @@ func TestSessionStartSeedTriStatePreservesUnknownAndAppliesExplicitClear(t *test
 }
 
 func TestTaskAndGoalCarrierEventsDoNotRepullEnvelopeStores(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	source := publishEnvelope(srv, &stubThreadEnvelopeSource{
 		tasks: &appwire.TaskAggregate{Total: 1},
 		meta:  schema.SessionMeta{Goal: &schema.GoalSnapshot{Objective: "stale goal", Status: "active"}},
@@ -654,8 +627,7 @@ func TestTaskAndGoalCarrierEventsDoNotRepullEnvelopeStores(t *testing.T) {
 }
 
 func TestTaskAndGoalCarriersReplaceSeededRootState(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	publishEnvelope(srv, &stubThreadEnvelopeSource{
 		tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "old task"}},
 		meta:  schema.SessionMeta{Goal: &schema.GoalSnapshot{Objective: "old goal", Status: "active", Iterations: 1}},
@@ -682,8 +654,7 @@ func TestTaskAndGoalCarriersReplaceSeededRootState(t *testing.T) {
 }
 
 func TestSessionTurnCheckpointRecoversOldTaskAndGoalProducer(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	source := publishEnvelope(srv, &stubThreadEnvelopeSource{})
 	// An old producer changes its stores without emitting structured carriers.
 	source.tasks = &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "checkpoint task"}}
@@ -717,8 +688,7 @@ func (c *contextStatusCallSource) ContextStatus() (ContextMetrics, float64) {
 // ASSISTANT_TEXT_END also samples facetWork and QUEUE_CHANGED samples
 // facetQueue, so that counter moves for reasons unrelated to context.
 func TestThreadEnvelopeContextFacetSamplesOnce(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	src := &contextStatusCallSource{}
 	srv.SetThreadEnvelopeSource(src)
 	srv.RefreshThreadEnvelope()
@@ -761,8 +731,7 @@ func TestThreadEnvelopeContextFacetSamplesOnce(t *testing.T) {
 // The counting source is the production seam, so this measures the real thing
 // rather than a stand-in for it.
 func TestThreadReadUnderTheCutReachesNoSession(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	counter := &countingThreadEnvelopeSource{}
 	srv.SetThreadEnvelopeSource(counter)
 	srv.RefreshThreadEnvelope()
@@ -804,8 +773,7 @@ func TestThreadReadUnderTheCutReachesNoSession(t *testing.T) {
 // nothing afterwards to correct it. Asserted on the wire, over a real
 // connection, because that is where the harm lands.
 func TestReplacingTheIdentityReplacesTheEnvelope(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	failures := 9
 	publishEnvelope(srv, &stubThreadEnvelopeSource{
 		queue:            appwire.QueueState{Depth: 3, Revision: 2},
@@ -853,8 +821,7 @@ func TestReplacingTheIdentityReplacesTheEnvelope(t *testing.T) {
 // The read is parked at the gate, a real bridge pass runs to completion while it
 // waits, and the assertion reads the response. Nothing consults the notifier.
 func TestEnvelopeCommittedBeforeTheCutIsInTheResponse(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	src := publishEnvelope(srv, &stubThreadEnvelopeSource{})
 
 	atGate := make(chan struct{})
@@ -938,8 +905,7 @@ func TestEnvelopeCommittedBeforeTheCutIsInTheResponse(t *testing.T) {
 //
 // One row is enough. The ordering is a property of BridgeEvent, not of a facet.
 func TestEnvelopeLeadsTheCommitThatAnnouncesIt(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	src := publishEnvelope(srv, &stubThreadEnvelopeSource{})
 
 	var atCommit *int
@@ -1045,8 +1011,7 @@ func (c *countingThreadEnvelopeSource) ClientMutationProjectionSnapshot() (appwi
 // carrier as the authority for goal/set. The handler must not perform a second
 // source pull after the callback emits the update.
 func TestClearingTheGoalClearsItOnTheWire(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	src := publishEnvelope(srv, &stubThreadEnvelopeSource{
 		meta: schema.SessionMeta{Goal: &schema.GoalSnapshot{Objective: "old goal", Status: "active", Iterations: 2}},
 	})
@@ -1098,12 +1063,8 @@ func TestClearingTheGoalClearsItOnTheWire(t *testing.T) {
 // afterwards to correct it. The ordering here is a real happens-before: the
 // sample is parked in its last facet while the replacement runs to completion.
 func TestSampleLandingAfterAnIdentityReplacementIsDropped(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 
-	parked := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
 	src := &stubThreadEnvelopeSource{
 		queue:            appwire.QueueState{Depth: 3, Revision: 2},
 		failedToolCalls:  9,
@@ -1112,24 +1073,11 @@ func TestSampleLandingAfterAnIdentityReplacementIsDropped(t *testing.T) {
 		escalations:      []appwire.SandboxEscalationRequested{{EscalationID: "esc_old"}},
 	}
 	srv.SetThreadEnvelopeSource(src)
-	src.parkOnMeta = func() {
-		once.Do(func() {
-			close(parked)
-			<-release
-		})
-	}
-
-	sampled := make(chan struct{})
-	go func() {
-		defer close(sampled)
-		srv.RefreshThreadEnvelope()
-	}()
-	<-parked
+	release := parkEnvelopeSample(t, func(park func()) { src.parkOnMeta = park }, srv.RefreshThreadEnvelope)
 
 	// The daemon's session is replaced while that sample is in flight.
 	setAppIdentity(t, srv, "local", "th_2")
-	close(release)
-	<-sampled
+	release()
 
 	thread := readThreadOverWire(t, srv, "local:th_2")
 	if thread.Name != "" {
@@ -1315,8 +1263,7 @@ func TestEveryMutationHandlerPublishesItsQueueChange(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.method, func(t *testing.T) {
-			srv := NewServer(ServerConfig{})
-			setAppIdentity(t, srv, "local", "th_1")
+			srv := newIdentifiedTestServer(t, "local", "th_1")
 			src := publishEnvelope(srv, &stubThreadEnvelopeSource{})
 			srv.SetRetrySafeTurnFunctions(tc.install(src, tc.mutationID))
 
@@ -1468,8 +1415,7 @@ func (s *pausingSessionQueueEnvelopeSource) ClientMutationProjectionSnapshot() (
 }
 
 func TestEnvelopeSourceReplacementResetsQueueSampleFence(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "thread")
+	srv := newIdentifiedTestServer(t, "local", "thread")
 	old := &staleQueueEnvelopeSource{queueRevision: 100}
 	old.queue = appwire.QueueState{Revision: 100}
 	old.pendingMutations = []appwire.PendingMutation{{
@@ -1491,8 +1437,7 @@ func TestEnvelopeSourceReplacementResetsQueueSampleFence(t *testing.T) {
 }
 
 func TestIdentityReplacementDropsStaleQueueSample(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "thread")
+	srv := newIdentifiedTestServer(t, "local", "thread")
 	src := &staleQueueEnvelopeSource{queueRevision: 1}
 	src.queue = appwire.QueueState{Revision: 1}
 	src.pendingMutations = []appwire.PendingMutation{{

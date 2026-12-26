@@ -190,37 +190,45 @@ func requireSlowMethodDoesNotHoldOrderedRequests[P, R any](t *testing.T, method 
 	}
 }
 
-// TestServeWebSocketSlowActivityReadDoesNotHoldOrderedRequests pins why
-// evener/activity/read dispatches concurrently: the hub's read can wait out
-// its per-host budget on a slow attached host, and a phone polls it every ten
-// seconds on the same connection its sends ride.
-func TestServeWebSocketSlowActivityReadDoesNotHoldOrderedRequests(t *testing.T) {
-	requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerActivityRead, appwire.ActivityReadParams{}, appwire.ActivityReadResponse{Sessions: []appwire.SessionActivity{}})
-}
-
-// TestServeWebSocketSlowJobsListDoesNotHoldOrderedRequests pins why
-// evener/jobs/list dispatches concurrently: for a delegate-heavy session the
-// tree build takes seconds and returns megabytes, and run inline it held
-// every later request on the browser's socket (navigation, unsubscribe, turn
-// lists) behind it.
-func TestServeWebSocketSlowJobsListDoesNotHoldOrderedRequests(t *testing.T) {
-	requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerJobsList, appwire.JobsListParams{Ref: "local:th_1"}, appwire.JobsListResponse{})
-}
-
-func TestServeWebSocketHistoryReadDoesNotHoldOrderedRequests(t *testing.T) {
-	requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodThreadHistoryRead, appwire.ThreadReadParams{Ref: "local:th_1"}, appwire.ThreadHistoryReadResponse{})
-}
-
-func TestServeWebSocketHistoryPageDoesNotHoldOrderedRequests(t *testing.T) {
-	requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodThreadHistoryTurnsList, appwire.ThreadTurnsListParams{Ref: "local:th_1"}, appwire.ThreadHistoryTurnsListResponse{})
-}
-
-// TestServeWebSocketSlowUpgradeDoesNotHoldOrderedRequests pins why
-// evener/upgrade dispatches concurrently: the install downloads, verifies,
-// and writes the binary for up to the upgrade deadline, and the phone runs it
-// on the same connection its session sends ride.
-func TestServeWebSocketSlowUpgradeDoesNotHoldOrderedRequests(t *testing.T) {
-	requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerUpgrade, appwire.UpgradeParams{Requested: "snapshot"}, appwire.UpgradeResponse{})
+// TestServeWebSocketSlowMethodsDoNotHoldOrderedRequests pins the set of
+// slow read methods that dispatch concurrently over a real WebSocket: each
+// one must answer an ordered request issued behind it before it is released.
+func TestServeWebSocketSlowMethodsDoNotHoldOrderedRequests(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"slow activity read", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerActivityRead, appwire.ActivityReadParams{}, appwire.ActivityReadResponse{Sessions: []appwire.SessionActivity{}})
+		}},
+		{"slow jobs list", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerJobsList, appwire.JobsListParams{Ref: "local:th_1"}, appwire.JobsListResponse{})
+		}},
+		{"history read", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodThreadHistoryRead, appwire.ThreadReadParams{Ref: "local:th_1"}, appwire.ThreadHistoryReadResponse{})
+		}},
+		{"history page", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodThreadHistoryTurnsList, appwire.ThreadTurnsListParams{Ref: "local:th_1"}, appwire.ThreadHistoryTurnsListResponse{})
+		}},
+		{"slow upgrade", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerUpgrade, appwire.UpgradeParams{Requested: "snapshot"}, appwire.UpgradeResponse{})
+		}},
+		{"session activity summary", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerThreadActivityRead, appwire.SessionActivityReadParams{Ref: "local:child"}, appwire.SessionActivitySummary{})
+		}},
+		{"session activity delegates", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerThreadDelegatesList, appwire.SessionActivityListParams{Ref: "local:child"}, appwire.SessionDelegatesResponse{})
+		}},
+		{"session activity jobs", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerThreadJobsList, appwire.SessionActivityListParams{Ref: "local:child"}, appwire.SessionJobsResponse{})
+		}},
+		{"session activity watches", func(t *testing.T) {
+			requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerThreadWatchesList, appwire.SessionActivityListParams{Ref: "local:child"}, appwire.SessionWatchesResponse{})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, tc.run)
+	}
 }
 
 // TestServeWebSocketRejectsRequestsBeforeInitialize pins the initialize
@@ -384,11 +392,11 @@ func TestConcurrentDispatchMethodsAreExactlyTheSlowReads(t *testing.T) {
 		appwire.MethodEvenerUpgrade: true,
 		// evener/activity/read waits up to its per-host budget on each
 		// attached host; a phone polls it on the connection its sends ride
-		// (TestServeWebSocketSlowActivityReadDoesNotHoldOrderedRequests).
+		// (TestServeWebSocketSlowMethodsDoNotHoldOrderedRequests).
 		appwire.MethodEvenerActivityRead: true,
 		// evener/jobs/list builds the whole activity tree, seconds and
 		// megabytes for a delegate-heavy session
-		// (TestServeWebSocketSlowJobsListDoesNotHoldOrderedRequests).
+		// (TestServeWebSocketSlowMethodsDoNotHoldOrderedRequests).
 		appwire.MethodEvenerJobsList: true,
 		// evener/plugin/checkUpdates waits on every plugin's git remote,
 		// each under its own timeout; it changes nothing installed, and each
@@ -887,19 +895,4 @@ func TestPanicLogfFallsBackToComponentLoggerWhenNoSinkIsConfigured(t *testing.T)
 	if !strings.HasPrefix(string(raw), "[appserver] ") || !strings.Contains(string(raw), "panic handling thread/list: boom") {
 		t.Fatalf("component logger output = %q, want the panic line tagged appserver", raw)
 	}
-}
-
-func TestSessionActivityReadsDoNotHoldOrderedRequests(t *testing.T) {
-	t.Run("summary", func(t *testing.T) {
-		requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerThreadActivityRead, appwire.SessionActivityReadParams{Ref: "local:child"}, appwire.SessionActivitySummary{})
-	})
-	t.Run("delegates", func(t *testing.T) {
-		requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerThreadDelegatesList, appwire.SessionActivityListParams{Ref: "local:child"}, appwire.SessionDelegatesResponse{})
-	})
-	t.Run("jobs", func(t *testing.T) {
-		requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerThreadJobsList, appwire.SessionActivityListParams{Ref: "local:child"}, appwire.SessionJobsResponse{})
-	})
-	t.Run("watches", func(t *testing.T) {
-		requireSlowMethodDoesNotHoldOrderedRequests(t, appwire.MethodEvenerThreadWatchesList, appwire.SessionActivityListParams{Ref: "local:child"}, appwire.SessionWatchesResponse{})
-	})
 }

@@ -882,7 +882,7 @@ func TestRunShellBackgroundReturnsImmediately(t *testing.T) {
 // "background shell job records env.WorkingDirectory() at launch" (spec §5
 // remove step 4's "New plumbing", §7 liveWorkUnder): shellArgs.WorkingDir
 // (set by the shell tool handler from the executing env, not the model) rides
-// onto the job record, is visible to jm.liveWorkHandles() while the job is
+// onto the job record, is visible to jm.liveShellHandles() while the job is
 // running, and survives a durable store reload.
 func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T) {
 	t.Parallel()
@@ -893,7 +893,7 @@ func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T)
 		t.Fatalf("res = %+v, want background job", res)
 	}
 
-	handles := jm.liveWorkHandles()
+	handles := jm.liveShellHandles()
 	var found *liveWorkHandle
 	for i := range handles {
 		if handles[i].dir == wd {
@@ -901,7 +901,7 @@ func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T)
 		}
 	}
 	if found == nil || !strings.Contains(found.handle, res.JobID) {
-		t.Fatalf("liveWorkHandles() = %+v, want an entry for job %s at %s", handles, res.JobID, wd)
+		t.Fatalf("liveShellHandles() = %+v, want an entry for job %s at %s", handles, res.JobID, wd)
 	}
 
 	_, _ = jm.stop(res.JobID)

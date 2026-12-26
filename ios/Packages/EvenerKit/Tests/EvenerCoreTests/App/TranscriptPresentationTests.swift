@@ -787,12 +787,12 @@ struct TranscriptPresentationTests {
         #expect(scope.failedTurnOffersRetry == (level != .chat))
     }
 
-    private func unreadActionGroups(withGap: Bool = false) async throws -> (HubScope, SessionScope, TranscriptBlock, TranscriptBlock) {
+    private func unreadActionGroups() async throws -> (HubScope, SessionScope, TranscriptBlock, TranscriptBlock) {
         let wire = try BoardHarness()
         let storage = InMemoryPersistence()
         let hubID = wire.session.hub.id.uuidString.lowercased()
         struct Seen: Encodable { var seenTurnId: String }
-        try storage.save(Seen(seenTurnId: "turn-2"), forKey: "reading.\(hubID).\(Kit.ref)")
+        try storage.save(Seen(seenTurnId: "turn-1"), forKey: "reading.\(hubID).\(Kit.ref)")
         let hub = HubScope(
             hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
             settings: AppSettings(persistence: storage),
@@ -811,17 +811,11 @@ struct TranscriptPresentationTests {
                 if ordinal == 11 { $0.output = "far side needle" }
             }
         }
-        var turns = [
+        let turns = [
             Kit.turn("turn-1", 6, Array(calls[0..<6])),
             Kit.turn("turn-2", 11, Array(calls[6..<11])),
             Kit.turn("turn-3", 14, Array(calls[11..<14])),
         ]
-        if withGap {
-            turns[0].startedAt = 3_600_000
-            turns[1].startedAt = 4_200_000
-            turns[2] = Kit.turn("turn-3", 12, [calls[11]])
-            turns[2].startedAt = 4_800_000
-        }
         let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
         let params = try frame.params(as: ThreadReadParams.self)
         wire.reply(frame, Kit.read(turns, requestGeneration: params.requestGeneration))
@@ -832,8 +826,8 @@ struct TranscriptPresentationTests {
         let groups = presentation.blocks.filter { block in
             if case .actionGroup = block.content { true } else { false }
         }
-        // One group to each turn: the first turn's, and the unread turn's.
-        #expect(groups.map(\.turnId) == ["turn-1", "turn-2", "turn-3"])
+        // The divider separates the first turn from the two unread turns.
+        #expect(groups.map(\.turnId) == ["turn-1", "turn-2"])
         return (hub, scope, try #require(groups.first), try #require(groups.last))
     }
 
@@ -852,7 +846,7 @@ struct TranscriptPresentationTests {
         }
         scope.thread.receive(Kit.updated([call], [Kit.turn("turn-3", 15)]))
         try await settled("the last group gains the call") {
-            presentation.blocks.last?.content == .actionGroup(ActionTally(count: 4, failed: 0, isRunning: false), isOpen: false)
+            presentation.blocks.last?.content == .actionGroup(ActionTally(count: 9, failed: 0, isRunning: false), isOpen: false)
         }
         #expect(presentation.blocks.last?.id == far.id)
         #expect(presentation.hasNewBelow)
@@ -872,7 +866,7 @@ struct TranscriptPresentationTests {
             return (tally.count, isOpen)
         }
         #expect(group(near.id)?.count == 6)
-        #expect(group(far.id)?.count == 3)
+        #expect(group(far.id)?.count == 8)
         #expect(presentation.blocks.contains { block in
             if case .seenDivider = block.content { true } else { false }
         })
@@ -889,7 +883,7 @@ struct TranscriptPresentationTests {
     }
 
     @Test func aPlaceOnAGroupStaysThereWhenTheDividerMoves() async throws {
-        let (hub, scope, _, far) = try await unreadActionGroups()
+        let (hub, scope, near, far) = try await unreadActionGroups()
         defer { hub.shutDown() }
         let presentation = scope.presentation
         presentation.leftEnd()
@@ -899,40 +893,124 @@ struct TranscriptPresentationTests {
 
         // The person leaves and comes back to a conversation that stays open,
         // as a background and foreground do. The turns they have now seen move
-        // the unread boundary past the far group, which stays its turn's own.
+        // the unread boundary past the far group, joining the two groups.
         scope.transcript.leftFront()
         scope.transcript.cameToFront(openAtUnread: false)
-        try await settled("the divider is gone and each turn keeps its group") {
-            presentation.isReady && presentation.blocks.count == 3
+        try await settled("the divider is gone and the groups have joined") {
+            presentation.isReady && presentation.blocks.count == 1
         }
-        #expect(presentation.blocks.last?.id == far.id)
-        #expect(presentation.startBlockID == far.id)
+        #expect(presentation.blocks.first?.id == near.id)
+        #expect(presentation.startBlockID == near.id)
+        #expect(!presentation.hasNewBelow)
     }
 
-    @Test(arguments: [TranscriptVerbosity.chat, .intent], [true, false])
-    func aSavedClockOpensAtTheActionThatReplacesIt(verbosity: TranscriptVerbosity, reading: Bool) async throws {
-        let (hub, scope, _, _) = try await unreadActionGroups(withGap: true)
+    @Test func aSavedTimeAnchorOpensAtTheGroupHoldingItsTurn() async throws {
+        let (hub, scope, _, far) = try await unreadActionGroups()
+        defer { hub.shutDown() }
+        scope.transcript.setReadingPlace(row: "time:turn-3", block: "time:turn-3")
+        #expect(scope.presentation.startBlockID == far.id)
+
+        scope.thread.receive(Kit.updated([Kit.item("turn-3", 14)], [Kit.turn("turn-3", 15)]))
+        try await settled("the turn ends in a reply") { scope.presentation.blocks.contains(where: isProse) }
+        #expect(scope.presentation.startBlockID == far.id)
+
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("Tools shows individual actions") { scope.presentation.arrangedVerbosity == .tools }
+        let step = try #require(scope.presentation.blocks.first { $0.turnId == "turn-3" && $0.memberOf == far.id })
+        #expect(scope.presentation.startBlockID == step.id)
+    }
+
+    @Test func aFoldSavedBeforeUnreadWorkDoesNotHideTheStepBeingRead() async throws {
+        let (hub, scope, near, far) = try await unreadActionGroups()
+        defer { hub.shutDown() }
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("Tools shows individual actions") { scope.presentation.arrangedVerbosity == .tools }
+        scope.transcript.folds = .init(phoneLevelChanges: scope.transcript.phoneLevelChanges, opened: [near.id: false])
+        let presentation = TranscriptPresentation(transcript: scope.transcript, thread: scope.thread)
+        #expect(!presentation.blocks.contains { $0.memberOf == near.id })
+        let step = try #require(presentation.blocks.last { $0.memberOf == far.id })
+        presentation.leftEnd()
+        presentation.settled(on: step.id)
+        scope.transcript.leftFront()
+        scope.transcript.cameToFront(openAtUnread: false)
+        try await settled("the groups join") { !presentation.blocks.contains { $0.id == far.id } }
+        #expect(presentation.blocks.contains { $0.id == step.id && $0.memberOf == near.id })
+        #expect(presentation.startBlockID == step.id)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func anOpenActionStaysVisibleWhenTheDividerMoves(openByDefault: Bool, toggleFar: Bool) async throws {
+        try await checkActionAfterDividerMoves(openByDefault: openByDefault, toggleFar: toggleFar, inFind: false)
+    }
+
+    @Test func closingAGroupInFindKeepsTheOtherOpenWhenTheDividerMoves() async throws {
+        try await checkActionAfterDividerMoves(openByDefault: true, toggleFar: false, inFind: true)
+    }
+
+    private func checkActionAfterDividerMoves(openByDefault: Bool, toggleFar: Bool, inFind: Bool) async throws {
+        let (hub, scope, near, far) = try await unreadActionGroups()
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        if openByDefault {
+            hub.transcriptDisplay.setLocal(.tools)
+            try await settled("Tools shows individual actions") { presentation.arrangedVerbosity == .tools }
+        }
+        if inFind { presentation.beginFind() }
+        presentation.toggle(toggleFar ? far.id : near.id)
+        if inFind { presentation.endFind() }
+        let reading = openByDefault == toggleFar ? near : far
+        let action = try #require(presentation.blocks.last { $0.memberOf == reading.id })
+        presentation.leftEnd()
+        presentation.settled(on: action.id)
+
+        scope.transcript.leftFront()
+        scope.transcript.cameToFront(openAtUnread: false)
+        try await settled("the divider is gone") {
+            presentation.isReady && !presentation.blocks.contains { $0.id == far.id }
+        }
+        #expect(presentation.blocks.contains { $0.id == action.id && $0.memberOf == near.id })
+        #expect(presentation.startBlockID == action.id)
+
+        presentation.toggle(near.id)
+        #expect(presentation.blocks.map(\.id) == [near.id])
+        #expect(scope.transcript.folds?.opened[far.id] == false)
+        presentation.toggle(near.id)
+        #expect(scope.transcript.folds?.opened[far.id] == true)
+    }
+
+    @Test func closingAGroupDuringFindDoesNotSaveAnAutomaticReveal() async throws {
+        let (hub, scope, near, far) = try await unreadActionGroups()
         defer { hub.shutDown() }
         let presentation = scope.presentation
         hub.transcriptDisplay.setLocal(.tools)
-        try await settled("Tools shows the gap") { presentation.arrangedVerbosity == .tools }
-        let turn = verbosity == .chat ? "turn-2" : "turn-3"
-        let clock = try #require(presentation.blocks.first { block in
-            if case .row(let row, _) = block.content, case .time = row.content { return row.turnId == turn }
-            return false
-        })
+        try await settled("Tools shows individual actions") { presentation.arrangedVerbosity == .tools }
+        presentation.toggle(far.id)
+        presentation.beginFind()
+        presentation.setFindQuery("far side needle", near: nil)
+        #expect(presentation.blocks.contains { $0.memberOf == far.id })
+        presentation.toggle(near.id)
+        presentation.endFind()
+        #expect(!presentation.blocks.contains { $0.memberOf == far.id })
+    }
+
+    @Test(arguments: [true, false])
+    func aSavedActionOpensAtItsGroupAcrossTurns(reading: Bool) async throws {
+        let (hub, scope, _, far) = try await unreadActionGroups()
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("Tools shows individual actions") { presentation.arrangedVerbosity == .tools }
+        let action = try #require(presentation.blocks.first { $0.turnId == "turn-3" && $0.memberOf == far.id })
         if reading {
             presentation.leftEnd()
-            presentation.settled(on: clock.id)
-            #expect(presentation.startBlockID == clock.id)
+            presentation.settled(on: action.id)
+            #expect(presentation.startBlockID == action.id)
         }
-        hub.transcriptDisplay.setLocal(verbosity)
-        try await settled("the actions replace the gap") { presentation.arrangedVerbosity == verbosity }
-        #expect(!presentation.blocks.contains { $0.id == clock.id })
-        if !reading { scope.transcript.setReadingPlace(row: clock.rowKey, block: clock.id) }
-        // The place moves to the first thing the clock's turn shows: its group.
-        let action = try #require(presentation.blocks.first { $0.turnId == turn && $0.rowKey != nil })
-        #expect(presentation.startBlockID == action.id)
+        hub.transcriptDisplay.setLocal(.chat)
+        try await settled("Chat folds the actions") { presentation.arrangedVerbosity == .chat }
+        #expect(!presentation.blocks.contains { $0.id == action.id })
+        if !reading { scope.transcript.setReadingPlace(row: action.rowKey, block: action.id) }
+        #expect(presentation.startBlockID == far.id)
     }
 
     private func answerIndexedItem(_ item: ThreadItem, on wire: BoardHarness) async throws {

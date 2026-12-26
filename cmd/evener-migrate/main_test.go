@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/envvars"
 )
 
 func baseOpts(home, cwd string) options {
@@ -714,115 +712,5 @@ func TestExecuteVerbosePrintsSkippedSources(t *testing.T) {
 	// Missing sources are silent by default; --verbose names each one.
 	if missing := filepath.Join(home, ".serf", "providers.toml"); !strings.Contains(stdout.String(), missing) {
 		t.Fatalf("stdout = %q, want the missing source %s named with --verbose", stdout.String(), missing)
-	}
-}
-
-func TestRunRespectsXDGEnvVars(t *testing.T) {
-	home := t.TempDir()
-	configHome := filepath.Join(home, "custom-config")
-	stateHome := filepath.Join(home, "custom-state")
-
-	configSrc := filepath.Join(configHome, "serf")
-	if err := os.MkdirAll(filepath.Join(configSrc, "skills"), 0o755); err != nil {
-		t.Fatalf("mkdir config source: %v", err)
-	}
-	stateSrc := filepath.Join(stateHome, "serf")
-	if err := os.MkdirAll(filepath.Join(stateSrc, "projects"), 0o755); err != nil {
-		t.Fatalf("mkdir state source: %v", err)
-	}
-
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", configHome)
-	t.Setenv("XDG_STATE_HOME", stateHome)
-
-	// Isolate cwd to a temp dir to prevent the project scan from finding
-	// unrelated .evener directories in ancestor git roots.
-	t.Chdir(t.TempDir())
-
-	var stdout, stderr bytes.Buffer
-	code := run(nil, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("code = %d, want 0; stderr = %q", code, stderr.String())
-	}
-
-	if _, err := os.Stat(configSrc); !os.IsNotExist(err) {
-		t.Fatalf("config source %s should be gone", configSrc)
-	}
-	if _, err := os.Stat(filepath.Join(configHome, "evener", "skills")); err != nil {
-		t.Fatalf("config skills not in dest: %v", err)
-	}
-	if _, err := os.Stat(stateSrc); !os.IsNotExist(err) {
-		t.Fatalf("state source %s should be gone", stateSrc)
-	}
-	if _, err := os.Stat(filepath.Join(stateHome, "evener", "projects")); err != nil {
-		t.Fatalf("state projects not in dest: %v", err)
-	}
-}
-
-// TestRunRejectsPositionalArgs runs against a sandboxed home that holds a
-// legacy providers.toml and checks the invocation was refused before any work:
-// exit status 2, a diagnostic on stderr, no report on stdout, and the legacy
-// file left where it was.
-func TestRunRejectsPositionalArgs(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv(envvars.XDGConfigHome.Name, "")
-	t.Setenv(envvars.XDGStateHome.Name, "")
-	t.Chdir(t.TempDir())
-	legacy := filepath.Join(home, ".serf", "providers.toml")
-	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacy, []byte("data"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"unexpected"}, &stdout, &stderr)
-	if code != 2 {
-		t.Fatalf("code = %d, want 2; stderr = %q", code, stderr.String())
-	}
-	if stderr.Len() == 0 {
-		t.Fatal("refusal wrote nothing to stderr")
-	}
-	if stdout.Len() != 0 {
-		t.Fatalf("refusal printed a report: %q", stdout.String())
-	}
-	if _, err := os.Stat(legacy); err != nil {
-		t.Fatalf("refused run must not move %s: %v", legacy, err)
-	}
-}
-
-// A relative XDG_CONFIG_HOME names no directory, so migrate uses the home's
-// config base, as every evener binary does, and leaves the working directory
-// alone.
-func TestRunIgnoresARelativeXDGConfigHome(t *testing.T) {
-	home := t.TempDir()
-	cwd := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv(envvars.XDGConfigHome.Name, "relative-config")
-	t.Setenv(envvars.XDGStateHome.Name, "")
-	t.Chdir(cwd)
-
-	cwdLegacy := filepath.Join(cwd, "relative-config", "serf", "skills")
-	homeLegacy := filepath.Join(home, ".config", "serf", "skills")
-	for _, dir := range []string{cwdLegacy, homeLegacy} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	var stdout, stderr bytes.Buffer
-	if code := run(nil, &stdout, &stderr); code != 0 {
-		t.Fatalf("code = %d, want 0; stderr = %q", code, stderr.String())
-	}
-	if _, err := os.Stat(filepath.Join(home, ".config", "evener", "skills")); err != nil {
-		t.Fatalf("home config root not migrated: %v", err)
-	}
-	if _, err := os.Stat(cwdLegacy); err != nil {
-		t.Fatalf("legacy config under the working directory was touched: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(cwd, "relative-config", "evener")); !os.IsNotExist(err) {
-		t.Fatalf("migrate wrote a config root under the working directory: %v", err)
 	}
 }

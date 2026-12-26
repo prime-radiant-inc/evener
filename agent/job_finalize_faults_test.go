@@ -155,11 +155,15 @@ func TestFinalizeForwardFaultRetriesTheSameJobTerminalRecord(t *testing.T) {
 				}
 				return nil
 			})
+			run := runningJobByID(t, f.jm, f.jobID)
 			finalize := func() error {
 				code := 0
-				return f.jm.finalizeWithRunMode(f.jobID, func(*runningJob) (jobstore.Status, string, *int, error) {
+				if !tc.armNotice {
+					return f.jm.finalizeKeptSync(run, jobstore.StatusCompleted, "exit_zero", &code)
+				}
+				return f.jm.finalizeWithRun(f.jobID, func(*runningJob) (jobstore.Status, string, *int, error) {
 					return jobstore.StatusCompleted, "exit_zero", &code, nil
-				}, tc.armNotice)
+				})
 			}
 
 			if err := finalize(); !errors.Is(err, want) {

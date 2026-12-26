@@ -466,9 +466,7 @@ func TestFilesSearchLocalDoesNotHeadOfLineBlockConnection(t *testing.T) {
 		wire := httptest.NewServer(http.HandlerFunc(server.ServeWebSocket))
 		t.Cleanup(wire.Close)
 		t.Cleanup(openGate)
-		client := dialHubRPC(t, wire)
-		t.Cleanup(func() { _ = client.Close() })
-		mustInitializeHubClient(t, client)
+		client := dialHubRPCInitialized(t, wire)
 
 		searchDone := make(chan error, 1)
 		go func() {
@@ -565,9 +563,7 @@ func TestFilesSearchLocalDoesNotHeadOfLineBlockConnection(t *testing.T) {
 		wire := httptest.NewServer(http.HandlerFunc(server.ServeWebSocket))
 		t.Cleanup(wire.Close)
 		t.Cleanup(openGate)
-		client := dialHubRPC(t, wire)
-		t.Cleanup(func() { _ = client.Close() })
-		mustInitializeHubClient(t, client)
+		client := dialHubRPCInitialized(t, wire)
 
 		cwdSearchDone := make(chan error, 1)
 		go func() {

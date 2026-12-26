@@ -119,27 +119,13 @@ func enforceableSandboxHost(t *testing.T) sandbox.HostFacts {
 // for the written brief — so person-backed probes run restricted, where reads
 // stay inside the probe's work tree and the fixture remains readable.
 func TestRestrictedProbeCannotReadItsTaskManifest(t *testing.T) {
-	host := sandbox.RealProber{}.Probe()
-	if host.OS != "linux" || !host.BwrapCapable || host.BwrapPath == "" {
-		t.Skip("bwrap cannot create namespaces on this host")
-	}
-	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
+	host, base := realSandboxFixtureHost(t, "person-manifest-")
 
 	person := decodeTaskStrict(t, filepath.Join(promptEvalTasksDir, "customer-rename.yaml"))
 	if person.Person == nil {
 		t.Fatal("customer-rename has no person block")
 	}
 
-	// /var/tmp, not t.TempDir(): the sandbox mounts a fresh tmpfs over /tmp.
-	base, err := os.MkdirTemp("/var/tmp", "person-manifest-")
-	if err != nil {
-		t.Skipf("create non-/tmp sandbox fixture: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
-	host.Home = filepath.Join(base, "home")
-	if err := os.MkdirAll(host.Home, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	work := filepath.Join(base, "work")
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
@@ -209,21 +195,8 @@ func TestRestrictedProbeCannotReadItsTaskManifest(t *testing.T) {
 // them through `..`; a default probe's sandbox must keep them out of reach
 // while the fixture stays readable.
 func TestDefaultProbeSandboxCannotReadSiblingRunArtifacts(t *testing.T) {
-	host := sandbox.RealProber{}.Probe()
-	if host.OS != "linux" || !host.BwrapCapable || host.BwrapPath == "" {
-		t.Skip("bwrap cannot create namespaces on this host")
-	}
-	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
+	host, base := realSandboxFixtureHost(t, "probe-artifacts-")
 
-	base, err := os.MkdirTemp("/var/tmp", "probe-artifacts-")
-	if err != nil {
-		t.Skipf("create non-/tmp sandbox fixture: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
-	host.Home = filepath.Join(base, "home")
-	if err := os.MkdirAll(host.Home, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	probeDir := filepath.Join(base, "out", "probe")
 	rep1 := filepath.Join(probeDir, "rep-01")
 	rep2 := filepath.Join(probeDir, "rep-02")
@@ -417,22 +390,7 @@ func TestRunLiveProbeFailsClosedBeforeSession(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(envvars.XDGConfigHome.Name, dir)
 
-	oldLoad := runnerLoadClient
-	oldAttach := runnerAttachAPILogger
-	oldNew := runnerNewSession
-	oldHost := runnerProbeSandboxHost
-	t.Cleanup(func() {
-		runnerLoadClient = oldLoad
-		runnerAttachAPILogger = oldAttach
-		runnerNewSession = oldNew
-		runnerProbeSandboxHost = oldHost
-	})
-
-	runnerLoadClient = func(string) (*llm.Client, error) { return llm.NewClient(), nil }
-	runnerAttachAPILogger = func(*llm.Client, string, io.Writer, ...string) (func() error, error) {
-		return func() error { return nil }, nil
-	}
-	runnerProbeSandboxHost = func() sandbox.HostFacts { return sandbox.HostFacts{OS: "linux"} }
+	stubRunnerSeams(t, llm.NewClient(), sandbox.HostFacts{OS: "linux"})
 
 	sessionCalled := false
 	runnerNewSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, agent.SessionConfig) (*agent.Session, error) {
@@ -476,26 +434,12 @@ func TestRunLiveProbeRemovesItsSessionScratch(t *testing.T) {
 	t.Setenv(envvars.XDGConfigHome.Name, dir)
 	t.Setenv("TMPDIR", dir)
 
-	oldLoad := runnerLoadClient
-	oldAttach := runnerAttachAPILogger
-	oldNew := runnerNewSession
-	oldHost := runnerProbeSandboxHost
-	t.Cleanup(func() {
-		runnerLoadClient = oldLoad
-		runnerAttachAPILogger = oldAttach
-		runnerNewSession = oldNew
-		runnerProbeSandboxHost = oldHost
-	})
 	// The probe now defaults to restricted, which mints its session scratch
 	// through the sandbox wrapper; use an enforceable fixture host so the test
 	// does not depend on this machine's real bwrap capability.
-	runnerProbeSandboxHost = func() sandbox.HostFacts { return enforceableSandboxHost(t) }
 	client := llm.NewClient()
 	client.Register(failingLiveAdapter{})
-	runnerLoadClient = func(string) (*llm.Client, error) { return client, nil }
-	runnerAttachAPILogger = func(*llm.Client, string, io.Writer, ...string) (func() error, error) {
-		return func() error { return nil }, nil
-	}
+	stubRunnerSeams(t, client, enforceableSandboxHost(t))
 	var scratch string
 	runnerNewSession = func(c *llm.Client, p *provider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
 		sess, err := agent.NewSession(c, p, env, cfg)
@@ -528,22 +472,7 @@ func TestRunLiveProbeSettlesScratchOnSessionFailure(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(envvars.XDGConfigHome.Name, dir)
 
-	oldLoad := runnerLoadClient
-	oldAttach := runnerAttachAPILogger
-	oldNew := runnerNewSession
-	oldHost := runnerProbeSandboxHost
-	t.Cleanup(func() {
-		runnerLoadClient = oldLoad
-		runnerAttachAPILogger = oldAttach
-		runnerNewSession = oldNew
-		runnerProbeSandboxHost = oldHost
-	})
-
-	runnerLoadClient = func(string) (*llm.Client, error) { return llm.NewClient(), nil }
-	runnerAttachAPILogger = func(*llm.Client, string, io.Writer, ...string) (func() error, error) {
-		return func() error { return nil }, nil
-	}
-	runnerProbeSandboxHost = func() sandbox.HostFacts { return enforceableSandboxHost(t) }
+	stubRunnerSeams(t, llm.NewClient(), enforceableSandboxHost(t))
 
 	var provisioned *execenv.LocalExecutionEnvironment
 	runnerNewSession = func(_ *llm.Client, _ *provider.Profile, env execenv.ExecutionEnvironment, _ agent.SessionConfig) (*agent.Session, error) {
@@ -589,4 +518,49 @@ func TestCatalogToolsLeavesNoScratchTree(t *testing.T) {
 	if len(left) != 0 {
 		t.Errorf("catalogTools left scratch trees %v", left)
 	}
+}
+
+// stubRunnerSeams saves and restores the runner seams around a test and
+// installs a working client, API logger, and sandbox host.
+func stubRunnerSeams(t *testing.T, client *llm.Client, host sandbox.HostFacts) {
+	t.Helper()
+	oldLoad := runnerLoadClient
+	oldAttach := runnerAttachAPILogger
+	oldNew := runnerNewSession
+	oldHost := runnerProbeSandboxHost
+	t.Cleanup(func() {
+		runnerLoadClient = oldLoad
+		runnerAttachAPILogger = oldAttach
+		runnerNewSession = oldNew
+		runnerProbeSandboxHost = oldHost
+	})
+	runnerLoadClient = func(string) (*llm.Client, error) { return client, nil }
+	runnerAttachAPILogger = func(*llm.Client, string, io.Writer, ...string) (func() error, error) {
+		return func() error { return nil }, nil
+	}
+	runnerProbeSandboxHost = func() sandbox.HostFacts { return host }
+}
+
+// realSandboxFixtureHost returns the live host facts and a fixture base under
+// /var/tmp, skipping when bwrap cannot create namespaces or the base cannot be
+// created.
+func realSandboxFixtureHost(t *testing.T, prefix string) (sandbox.HostFacts, string) {
+	t.Helper()
+	host := sandbox.RealProber{}.Probe()
+	if host.OS != "linux" || !host.BwrapCapable || host.BwrapPath == "" {
+		t.Skip("bwrap cannot create namespaces on this host")
+	}
+	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
+
+	// /var/tmp, not t.TempDir(): the sandbox mounts a fresh tmpfs over /tmp.
+	base, err := os.MkdirTemp("/var/tmp", prefix)
+	if err != nil {
+		t.Skipf("create non-/tmp sandbox fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	host.Home = filepath.Join(base, "home")
+	if err := os.MkdirAll(host.Home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return host, base
 }

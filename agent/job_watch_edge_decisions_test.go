@@ -61,11 +61,11 @@ func TestFeedJobOutputIgnoresAnEmptyChunk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	jm.feedJobOutput(rec.JobID, nil, 0)
+	jm.feedJobOutputWithProvenance(rec.JobID, nil, 0, nil)
 	if len(notified) != 0 {
 		t.Fatalf("notifications = %d, want none for an empty chunk", len(notified))
 	}
-	jm.feedJobOutput(rec.JobID, []byte("ready\n"), 6)
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("ready\n"), 6, nil)
 	if len(notified) != 1 {
 		t.Fatalf("notifications = %d, want the watch to still fire on real output", len(notified))
 	}
@@ -159,7 +159,7 @@ func TestJobFinishKeepsAFiredWatchesUndeliveredFramePending(t *testing.T) {
 	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready", Send: &watchSendArgs{To: runtimeMessageAliasCaller}}); err != nil {
 		t.Fatal(err)
 	}
-	jm.feedJobOutput(rec.JobID, []byte("ready\n"), 6)
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("ready\n"), 6, nil)
 	before := jm.pendingWatchSendDeliveries()
 	if len(before) != 1 {
 		t.Fatalf("precondition: pending frames = %d, want the fired frame", len(before))

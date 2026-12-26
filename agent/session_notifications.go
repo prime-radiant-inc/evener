@@ -94,7 +94,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 	// retry) so its reply links back to the paused execution.
 	s.captureExecutionAwaitingAnswerOrigin()
 
-	// Persist before announcing. appendSteeringTurnDurably is this turn's last
+	// Persist before announcing. appendSteeringTurnDurablyForOwner is this turn's last
 	// refusal, and a turn announced before it can still be refused -- which
 	// would leave the projection holding an open, active turn that
 	// finishNotificationNoop's sessionEndEmitted then suppresses the close for.
@@ -151,7 +151,7 @@ func (s *Session) settleDeliveredJobNotifications(ctx context.Context, jobNotifs
 	}
 	s.countJobNotificationsDelivered(len(jobNotifs) - len(deliveredFailures))
 	// Settle caller-targeted watch sends only after the durable reminder turn
-	// persisted (above): the durable pending survives an appendSteeringTurnDurably
+	// persisted (above): the durable pending survives an appendSteeringTurnDurablyForOwner
 	// failure for re-token (at-least-once contract, spec §4.3).
 	for _, d := range jobNotifs {
 		if d.watchJM == nil {

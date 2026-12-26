@@ -1559,16 +1559,6 @@ func (s *Session) activeTurnOwner() string {
 	return s.clientMutations.committed().ActiveTurnID
 }
 
-// appendSteeringTurnDurably records a daemon steering turn through the synced
-// door for the current active-turn owner: job notifications commit their
-// delivery (markJobNotificationsDelivered) on the strength of this record, so
-// it must be durable, not merely recorded, before that commit (spec §4.3). It
-// therefore refuses a pre-attach held turn; its production caller
-// (acceptNotificationInput) always runs after attach.
-func (s *Session) appendSteeringTurnDurably(text, kind string) error {
-	return s.appendSteeringTurnDurablyForOwner(text, kind, s.activeTurnOwner())
-}
-
 // kindedSteeringTurn is a daemon steering turn of one kind (a job
 // notification reminder, a task-inactive reminder), owned by the turn it lands in.
 func kindedSteeringTurn(text, kind, owningTurnID string) schema.Turn {
@@ -1581,7 +1571,9 @@ func kindedSteeringTurn(text, kind, owningTurnID string) schema.Turn {
 // appendSteeringTurnDurablyForOwner durably records a daemon steering turn
 // with the logical turn that owns it. Notification reminders use the caller's
 // supplied turn id because client steering arriving during that notification
-// turn is grouped by the same durable owner.
+// turn is grouped by the same durable owner. Job notifications commit their
+// delivery (markJobNotificationsDelivered) on the strength of this record, so
+// it must be durable, not merely recorded, before that commit.
 func (s *Session) appendSteeringTurnDurablyForOwner(text, kind, owningTurnID string) error {
 	t := kindedSteeringTurn(text, kind, owningTurnID)
 	err := s.appendTurnAfterTranscriptWrite(

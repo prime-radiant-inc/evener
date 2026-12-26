@@ -1265,14 +1265,10 @@ func isNoReportFailure(err error) bool {
 	return errors.Is(err, errBareTextWithoutResultTool) || errors.Is(err, errEmptyResponseExhausted)
 }
 
-// drainJobTree contains the drain loop behind an injectable recheck channel.
+// drainJobTreeWith contains the drain loop behind an injectable recheck channel.
 // Production always passes the session clock's ticker; deterministic tests can
 // explicitly drive rechecks without depending on wall time or advancing every
 // unrelated waiter on a shared fake clock.
-func (s *Session) drainJobTree(ctx context.Context, recheck <-chan time.Time) (string, error) {
-	return s.drainJobTreeWith(ctx, recheck, s.kickDriveTree, s.ProcessInputKind)
-}
-
 func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time, kick func(context.Context) error, process func(context.Context, string, []ImageAttachment, EntryKind) (string, error)) (string, error) {
 	s.clearDrainGraceTree()
 	defer s.clearDrainGraceTree()
@@ -1794,7 +1790,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 // stranded pending is left behind. Like armPendingTerminalNotifications it does
 // NOT skip an already-injected record: an owned pending whose <job-notification>
 // block is already in history but was never marked Delivered (e.g. a crash
-// between appendSteeringTurnDurably and markJobNotificationsDelivered, or an interrupted
+// between appendSteeringTurnDurablyForOwner and markJobNotificationsDelivered, or an interrupted
 // deferred restore) still counts as outstanding, and re-enqueuing it settles it —
 // the delivery path routes an already-injected record to injectedJobNotifs, which
 // marks it Delivered WITHOUT re-appending to history. Unlike arm it appends no

@@ -712,11 +712,7 @@ type parkedUpdate struct {
 
 func startParkedUpdate(t *testing.T, name string) *parkedUpdate {
 	t.Helper()
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	reg, err := hostreg.New(nil)
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)
@@ -1199,11 +1195,7 @@ func TestHostManageUpdateHoldsRetainedStateOutOfAnInFlightMutation(t *testing.T)
 // its cache generation, and the retained list, so an address or path edit never
 // blanks the host's sessions in the tree.
 func TestHostManageUpdateReregistersTheSourceOnlyWhenRootsChange(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	hosts, err := hostreg.New(nil)
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)
@@ -1281,11 +1273,7 @@ func TestHostManageRootsEditCannotResurrectOldRetention(t *testing.T) {
 		{name: "cache_absent", withCache: false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			configPath := filepath.Join(dir, "hub.toml")
-			if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-				t.Fatalf("write hub.toml: %v", err)
-			}
+			configPath := writeTempHubTOML(t, "")
 			hosts, err := hostreg.New(nil)
 			if err != nil {
 				t.Fatalf("hostreg.New: %v", err)
@@ -1456,11 +1444,7 @@ func (r *reapParkingRunner) Start(_ context.Context, _ []string, _ io.Writer) (s
 // lifecycle seam a real attach uses, releases the reap, and asserts the
 // response and status rows still carry that fresh state.
 func TestHostManageUpdateRetiresTheAttachRecordInsideTheSwapHold(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	reg, err := hostreg.New(nil)
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)
@@ -1585,11 +1569,7 @@ func TestHostManageUpdateRetiresTheAttachRecordInsideTheSwapHold(t *testing.T) {
 // asserted too: a row for the NEW generation still records and folds normally,
 // so the mark cannot block the live identity.
 func TestHostManageUpdateStaleRowCannotResurrectRetiredState(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	reg, err := hostreg.New(nil)
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)

@@ -45,7 +45,7 @@ func TestConditionWatchNote_RidesTheFiredNotification(t *testing.T) {
 	if _, err := jm.configureWatch(watchArgs{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: "deploy gate"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	jm.feedJobOutput(rec.JobID, []byte("server ready\n"), 13)
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("server ready\n"), 13, nil)
 	if len(notified) != 1 {
 		t.Fatalf("match must fire once; got %d: %+v", len(notified), notified)
 	}
@@ -75,7 +75,7 @@ func TestConditionWatchNote_LiteralEntityTextSurvivesTheBodyCodec(t *testing.T) 
 	if _, err := jm.configureWatch(watchArgs{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: note}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	jm.feedJobOutput(rec.JobID, []byte("server ready\n"), 13)
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("server ready\n"), 13, nil)
 	if len(notified) != 1 {
 		t.Fatalf("match must fire once; got %d: %+v", len(notified), notified)
 	}

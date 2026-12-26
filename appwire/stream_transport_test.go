@@ -120,49 +120,41 @@ func feedLine(t *testing.T, limit int, raw []byte, closeAfter bool) *StreamTrans
 	return NewStreamTransportWithLimit(b, limit)
 }
 
-// The off-by-one this covers: a payload of exactly the limit plus its trailing
-// newline needs limit+1 bytes on the wire, so a reader capped at exactly limit
-// rejected a frame the writer had accepted, and the stream never recovered.
-func TestStreamTransportAcceptsFrameExactlyAtLimit(t *testing.T) {
-	tr := feedLine(t, 4, []byte("abcd\n"), false)
-
-	line, err := tr.readLine()
-	if err != nil {
-		t.Fatalf("readLine = %v, want the frame at the limit to be accepted", err)
+func TestStreamTransportReadLineFraming(t *testing.T) {
+	cases := []struct {
+		name          string
+		limit         int
+		raw           []byte
+		closeAfter    bool
+		wantLine      string
+		wantErr       error
+		wantPoisonErr error
+	}{
+		{"payload exactly at limit", 4, []byte("abcd\n"), false, "abcd", nil, nil},
+		{"payload over limit", 4, []byte("abcde\n"), true, "", ErrStreamFrameTooLarge, nil},
+		{"torn frame", 64, []byte("abcd"), true, "", io.ErrUnexpectedEOF, io.ErrUnexpectedEOF},
+		{"clean end of stream", 64, nil, true, "", io.EOF, nil},
 	}
-	if string(line) != "abcd" {
-		t.Fatalf("readLine = %q, want %q", line, "abcd")
-	}
-}
-
-func TestStreamTransportRejectsFrameOverLimit(t *testing.T) {
-	tr := feedLine(t, 4, []byte("abcde\n"), true)
-
-	if _, err := tr.readLine(); !errors.Is(err, ErrStreamFrameTooLarge) {
-		t.Fatalf("readLine err = %v, want ErrStreamFrameTooLarge", err)
-	}
-}
-
-// A final line with no trailing newline is a torn write, not a short message:
-// decoding it would hand a truncated frame to the caller as if it were whole.
-func TestStreamTransportRejectsTornFrame(t *testing.T) {
-	tr := feedLine(t, 64, []byte("abcd"), true)
-
-	if _, err := tr.readLine(); !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("readLine err = %v, want io.ErrUnexpectedEOF", err)
-	}
-	// A torn frame is terminal, not a clean end of stream: a later Recv must
-	// report the truncation rather than an orderly io.EOF.
-	if _, err := tr.Recv(context.Background()); !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("Recv after a torn frame = %v, want the poisoning io.ErrUnexpectedEOF", err)
-	}
-}
-
-func TestStreamTransportCleanEOFIsEOF(t *testing.T) {
-	tr := feedLine(t, 64, nil, true)
-
-	if _, err := tr.readLine(); !errors.Is(err, io.EOF) {
-		t.Fatalf("readLine err = %v, want io.EOF", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := feedLine(t, tc.limit, tc.raw, tc.closeAfter)
+			line, err := tr.readLine()
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Fatalf("readLine err = %v, want success", err)
+				}
+			} else if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("readLine err = %v, want %v", err, tc.wantErr)
+			}
+			if string(line) != tc.wantLine {
+				t.Fatalf("readLine = %q, want %q", line, tc.wantLine)
+			}
+			if tc.wantPoisonErr != nil {
+				if _, err := tr.Recv(context.Background()); !errors.Is(err, tc.wantPoisonErr) {
+					t.Fatalf("Recv after a torn frame = %v, want the poisoning %v", err, tc.wantPoisonErr)
+				}
+			}
+		})
 	}
 }
 
@@ -202,61 +194,6 @@ func TestStreamTransportSendRejectsOversizeFrame(t *testing.T) {
 	msg := ResponseMessage(NewIntID(1), json.RawMessage(`{"payload":"far longer than eight bytes"}`))
 	if err := tr.Send(context.Background(), msg); !errors.Is(err, ErrStreamFrameTooLarge) {
 		t.Fatalf("Send err = %v, want ErrStreamFrameTooLarge", err)
-	}
-}
-
-// TestStreamTransportRejectsOversizeFrame proves the read limit is enforced
-// while reading: a newline-free frame past the cap fails without buffering the
-// whole frame.
-func TestStreamTransportRejectsOversizeFrame(t *testing.T) {
-	const limit = 64
-	a, b := net.Pipe()
-	defer a.Close() //nolint:errcheck // test cleanup
-	defer b.Close() //nolint:errcheck // test cleanup
-	tr := NewStreamTransportWithLimit(b, limit)
-
-	go func() {
-		// No newline, so no frame can complete within the cap.
-		_, _ = a.Write(bytes.Repeat([]byte("x"), 4*limit))
-		_ = a.Close()
-	}()
-
-	_, err := tr.Recv(context.Background())
-	if !errors.Is(err, ErrStreamFrameTooLarge) {
-		t.Fatalf("Recv err = %v, want ErrStreamFrameTooLarge", err)
-	}
-}
-
-// The stream has no deadline API, so a canceled ctx closes it to unblock a Recv
-// that is waiting on a peer that will never write.
-func TestStreamTransportRecvUnblocksOnCancel(t *testing.T) {
-	a, b := net.Pipe()
-	defer a.Close() //nolint:errcheck // test cleanup
-	reader := &signalingPipeEnd{Conn: b, entered: make(chan struct{}, 1)}
-	tr := NewStreamTransport(reader)
-	ctx, cancel := context.WithCancel(t.Context())
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := tr.Recv(ctx)
-		done <- err
-	}()
-	// Cancel only once the read is provably inside the stream. Cancelling
-	// straight away would let Recv return from its entry check, which proves
-	// nothing about unblocking a read that is already in flight.
-	select {
-	case <-reader.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Recv never reached the stream")
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Recv err = %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Recv did not return after cancellation")
 	}
 }
 
@@ -376,23 +313,6 @@ func TestStreamTransportNonTerminalRejectionsLeaveStreamUsable(t *testing.T) {
 	}
 }
 
-// An over-limit frame is terminal however it was detected. That matters for the
-// path where the reader's buffer (bufio floors it at 16 bytes, above limit+1 for
-// small limits) held the whole line: terminality must not depend on chunking.
-func TestStreamTransportBufferedOversizeIsTerminal(t *testing.T) {
-	const limit = 8
-	// A payload over the limit whose line still fits bufio's minimum buffer.
-	feed := append(bytes.Repeat([]byte("x"), limit+4), '\n')
-	tr := NewStreamTransportWithLimit(&memoryStream{r: bytes.NewReader(feed)}, limit)
-
-	if _, err := tr.Recv(context.Background()); !errors.Is(err, ErrStreamFrameTooLarge) {
-		t.Fatalf("Recv err = %v, want ErrStreamFrameTooLarge", err)
-	}
-	if _, err := tr.Recv(context.Background()); !errors.Is(err, ErrStreamFrameTooLarge) {
-		t.Fatalf("second Recv = %v, want the poisoning ErrStreamFrameTooLarge", err)
-	}
-}
-
 // cancelOnWriteStream cancels the caller's context from inside Write, the way a
 // cancellation racing a failing write arrives.
 type cancelOnWriteStream struct {
@@ -455,42 +375,6 @@ func TestStreamTransportFullWriteWithErrorPoisons(t *testing.T) {
 	}
 }
 
-// A canceled Recv closes the stream underneath itself, so the cancellation has
-// to latch: otherwise a later Recv reports a clean io.EOF for a local stop.
-func TestStreamTransportCanceledRecvLatches(t *testing.T) {
-	stream := &parkedReadStream{entered: make(chan struct{}, 1), release: make(chan struct{})}
-	tr := NewStreamTransport(stream)
-	ctx, cancel := context.WithCancel(t.Context())
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := tr.Recv(ctx)
-		done <- err
-	}()
-	// Wait until Recv is provably parked inside Read, so the cancellation below
-	// cannot land before the call that has to latch it.
-	select {
-	case <-stream.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Recv never reached the stream")
-	}
-	cancel()
-	close(stream.release)
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Recv err = %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Recv did not return after cancellation")
-	}
-
-	// The stream ends here; a non-latching transport would report a clean EOF.
-	if _, err := tr.Recv(context.Background()); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Recv after a canceled Recv = %v, want the latched context.Canceled", err)
-	}
-}
-
 // parkedReadStream signals when a Read has started and then blocks until
 // released, so a test can cancel provably in the middle of a read.
 type parkedReadStream struct {
@@ -520,45 +404,6 @@ func (s *signalingPipeEnd) Write(p []byte) (int, error) {
 	default:
 	}
 	return s.Conn.Write(p)
-}
-
-// The parked-read test above uses a stream whose Close is a no-op, so it never
-// exercises the cancel-induced close error path. Here the close really
-// interrupts the read, and the cancellation — not the close error it produced —
-// must be what later calls report.
-func TestStreamTransportRealCloseLatchReportsCancellation(t *testing.T) {
-	a, b := net.Pipe()
-	t.Cleanup(func() {
-		_ = a.Close()
-		_ = b.Close()
-	})
-	reader := &signalingPipeEnd{Conn: b, entered: make(chan struct{}, 1)}
-	tr := NewStreamTransport(reader)
-	ctx, cancel := context.WithCancel(t.Context())
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := tr.Recv(ctx)
-		done <- err
-	}()
-	select {
-	case <-reader.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Recv never reached the stream")
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Recv err = %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Recv did not return after cancellation")
-	}
-
-	if _, err := tr.Recv(context.Background()); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Recv after the cancel-induced close = %v, want the latched context.Canceled", err)
-	}
 }
 
 // The production limit is far larger than the reader's 4096-byte buffer, so a
@@ -736,77 +581,6 @@ func TestStreamTransportLimitIsClamped(t *testing.T) {
 	}
 }
 
-// A send queued behind another stalled write must obey its own context rather
-// than wait for a lock it may never get.
-func TestStreamTransportQueuedSendHonorsCancel(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		st := &blockingWriteStream{entered: make(chan struct{}, 1), release: make(chan struct{})}
-		tr := NewStreamTransport(st)
-
-		holder := make(chan error, 1)
-		go func() {
-			holder <- tr.Send(context.Background(), ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`)))
-		}()
-		// Once the first send is inside Write it owns the lock.
-		st.awaitWrite(t)
-
-		queuedCtx, cancelQueued := context.WithCancel(context.Background())
-		queued := make(chan error, 1)
-		go func() { queued <- tr.Send(queuedCtx, ResponseMessage(NewIntID(2), json.RawMessage(`{"ok":true}`))) }()
-		// The send is parked on the lock now, past its entry checks.
-		synctest.Wait()
-		cancelQueued()
-
-		select {
-		case err := <-queued:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("queued Send err = %v, want context.Canceled", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("a Send queued on the write lock did not honor its canceled context")
-		}
-
-		close(st.release)
-		<-holder
-	})
-}
-
-// A send that was already queued on the write lock when the transport got
-// poisoned must observe the poisoning, not write into a stream that is gone.
-func TestStreamTransportQueuedSendSeesPoison(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		st := &blockingWriteStream{entered: make(chan struct{}, 1), release: make(chan struct{})}
-		tr := NewStreamTransport(st)
-
-		holder := make(chan error, 1)
-		go func() {
-			holder <- tr.Send(context.Background(), ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`)))
-		}()
-		st.awaitWrite(t)
-
-		queued := make(chan error, 1)
-		go func() {
-			queued <- tr.Send(context.Background(), ResponseMessage(NewIntID(2), json.RawMessage(`{"ok":true}`)))
-		}()
-
-		// The send is parked on the lock now, past its entry checks. Poison while
-		// the first send still holds the lock, then let it finish.
-		synctest.Wait()
-		tr.poison(io.ErrShortWrite)
-		close(st.release)
-		<-holder
-
-		select {
-		case err := <-queued:
-			if !errors.Is(err, io.ErrShortWrite) {
-				t.Fatalf("queued Send err = %v, want the poisoning io.ErrShortWrite", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("queued Send did not return")
-		}
-	})
-}
-
 // A canceled send that never wrote a byte must not tear the stream down for the
 // callers that are still using it.
 func TestStreamTransportCanceledSendLeavesStreamUsable(t *testing.T) {
@@ -840,32 +614,6 @@ func TestStreamTransportCanceledSendLeavesStreamUsable(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the stream was torn down by a Send that never wrote")
-	}
-}
-
-// An oversize frame leaves its tail on the wire, so the transport poisons
-// itself: a reader that resynchronized would decode the tail as a message.
-func TestStreamTransportOversizeFramePoisons(t *testing.T) {
-	const limit = 64
-	a, b := net.Pipe()
-	t.Cleanup(func() {
-		_ = a.Close()
-		_ = b.Close()
-	})
-	tr := NewStreamTransportWithLimit(b, limit)
-
-	go func() {
-		// An oversize frame with no newline, immediately followed by bytes that
-		// look like a valid frame.
-		_, _ = a.Write(bytes.Repeat([]byte("x"), 4*limit))
-		_, _ = a.Write([]byte("{\"response\":{\"id\":1,\"result\":{}}}\n"))
-	}()
-
-	if _, err := tr.Recv(context.Background()); !errors.Is(err, ErrStreamFrameTooLarge) {
-		t.Fatalf("Recv err = %v, want ErrStreamFrameTooLarge", err)
-	}
-	if _, err := tr.Recv(context.Background()); !errors.Is(err, ErrStreamFrameTooLarge) {
-		t.Fatalf("second Recv err = %v, want the poisoning ErrStreamFrameTooLarge", err)
 	}
 }
 
@@ -1445,4 +1193,191 @@ func TestSharedStreamTransportSlowProgressingLargeFrameCompletes(t *testing.T) {
 			t.Fatalf("decoded result length = %d, want %d", len(gotResult), len(raw))
 		}
 	})
+}
+
+// TestStreamTransportOversizeFrameIsTerminal proves an over-limit frame is
+// terminal whether the whole line was buffered or arrived on the wire followed
+// by bytes that look like a valid frame.
+func TestStreamTransportOversizeFrameIsTerminal(t *testing.T) {
+	cases := []struct {
+		name         string
+		newTransport func(*testing.T) *StreamTransport
+		secondFatal  string
+	}{
+		{
+			name: "buffered over-limit line",
+			newTransport: func(*testing.T) *StreamTransport {
+				const limit = 8
+				feed := append(bytes.Repeat([]byte("x"), limit+4), '\n')
+				return NewStreamTransportWithLimit(&memoryStream{r: bytes.NewReader(feed)}, limit)
+			},
+			secondFatal: "second Recv = %v, want the poisoning ErrStreamFrameTooLarge",
+		},
+		{
+			name: "oversize frame followed by valid frame",
+			newTransport: func(t *testing.T) *StreamTransport {
+				const limit = 64
+				a, b := net.Pipe()
+				t.Cleanup(func() {
+					_ = a.Close()
+					_ = b.Close()
+				})
+				tr := NewStreamTransportWithLimit(b, limit)
+				go func() {
+					_, _ = a.Write(bytes.Repeat([]byte("x"), 4*limit))
+					_, _ = a.Write([]byte("{\"response\":{\"id\":1,\"result\":{}}}\n"))
+				}()
+				return tr
+			},
+			secondFatal: "second Recv err = %v, want the poisoning ErrStreamFrameTooLarge",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := tc.newTransport(t)
+			if _, err := tr.Recv(context.Background()); !errors.Is(err, ErrStreamFrameTooLarge) {
+				t.Fatalf("Recv err = %v, want ErrStreamFrameTooLarge", err)
+			}
+			if _, err := tr.Recv(context.Background()); !errors.Is(err, ErrStreamFrameTooLarge) {
+				t.Fatalf(tc.secondFatal, err)
+			}
+		})
+	}
+}
+
+// TestStreamTransportCanceledRecvReportsCancellation pins that a canceled Recv
+// latches context.Canceled whether the read was parked on a no-op close stream
+// or on a real pipe whose Close interrupted the read.
+func TestStreamTransportCanceledRecvReportsCancellation(t *testing.T) {
+	cases := []struct {
+		name       string
+		setup      func(*testing.T) (*StreamTransport, <-chan struct{}, func())
+		finalFatal string
+	}{
+		{
+			name: "parked read stream",
+			setup: func(*testing.T) (*StreamTransport, <-chan struct{}, func()) {
+				stream := &parkedReadStream{entered: make(chan struct{}, 1), release: make(chan struct{})}
+				return NewStreamTransport(stream), stream.entered, func() { close(stream.release) }
+			},
+			finalFatal: "Recv after a canceled Recv = %v, want the latched context.Canceled",
+		},
+		{
+			name: "real close interrupts read",
+			setup: func(t *testing.T) (*StreamTransport, <-chan struct{}, func()) {
+				a, b := net.Pipe()
+				t.Cleanup(func() {
+					_ = a.Close()
+					_ = b.Close()
+				})
+				reader := &signalingPipeEnd{Conn: b, entered: make(chan struct{}, 1)}
+				return NewStreamTransport(reader), reader.entered, func() {}
+			},
+			finalFatal: "Recv after the cancel-induced close = %v, want the latched context.Canceled",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, entered, release := tc.setup(t)
+			ctx, cancel := context.WithCancel(t.Context())
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := tr.Recv(ctx)
+				done <- err
+			}()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("Recv never reached the stream")
+			}
+			cancel()
+			release()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Recv err = %v, want context.Canceled", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Recv did not return after cancellation")
+			}
+			if _, err := tr.Recv(context.Background()); !errors.Is(err, context.Canceled) {
+				t.Fatalf(tc.finalFatal, err)
+			}
+		})
+	}
+}
+
+// TestStreamTransportQueuedSendHonorsCancelOrSeesPoison pins the two outcomes
+// for a send queued behind a stalled write: its own canceled context, or the
+// poisoning that lands while the holder still owns the lock.
+func TestStreamTransportQueuedSendHonorsCancelOrSeesPoison(t *testing.T) {
+	cases := []struct {
+		name            string
+		queuedContext   func() (context.Context, context.CancelFunc)
+		act             func(context.CancelFunc, *StreamTransport)
+		waitHolderFirst bool
+		wantErr         error
+		errFatal        string
+		timeoutFatal    string
+	}{
+		{
+			name: "honors canceled context",
+			queuedContext: func() (context.Context, context.CancelFunc) {
+				return context.WithCancel(context.Background())
+			},
+			act:          func(cancel context.CancelFunc, _ *StreamTransport) { cancel() },
+			wantErr:      context.Canceled,
+			errFatal:     "queued Send err = %v, want context.Canceled",
+			timeoutFatal: "a Send queued on the write lock did not honor its canceled context",
+		},
+		{
+			name: "sees poisoning",
+			queuedContext: func() (context.Context, context.CancelFunc) {
+				return context.Background(), func() {}
+			},
+			act:             func(_ context.CancelFunc, tr *StreamTransport) { tr.poison(io.ErrShortWrite) },
+			waitHolderFirst: true,
+			wantErr:         io.ErrShortWrite,
+			errFatal:        "queued Send err = %v, want the poisoning io.ErrShortWrite",
+			timeoutFatal:    "queued Send did not return",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := &blockingWriteStream{entered: make(chan struct{}, 1), release: make(chan struct{})}
+				tr := NewStreamTransport(st)
+				holder := make(chan error, 1)
+				go func() {
+					holder <- tr.Send(context.Background(), ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`)))
+				}()
+				st.awaitWrite(t)
+
+				queuedCtx, cancelQueued := tc.queuedContext()
+				queued := make(chan error, 1)
+				go func() {
+					queued <- tr.Send(queuedCtx, ResponseMessage(NewIntID(2), json.RawMessage(`{"ok":true}`)))
+				}()
+				synctest.Wait()
+				tc.act(cancelQueued, tr)
+				if tc.waitHolderFirst {
+					close(st.release)
+					<-holder
+				}
+				select {
+				case err := <-queued:
+					if !errors.Is(err, tc.wantErr) {
+						t.Fatalf(tc.errFatal, err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal(tc.timeoutFatal)
+				}
+				if !tc.waitHolderFirst {
+					close(st.release)
+					<-holder
+				}
+			})
+		})
+	}
 }

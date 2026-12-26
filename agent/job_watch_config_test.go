@@ -292,7 +292,7 @@ func TestConfigureWatchCollapsesDuplicateEventNames(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("configureWatch: %v", err)
 	}
-	rows := jm.liveWatchStatuses()
+	rows := jm.liveWatchStatusesForSession(jm.sessionID)
 	if len(rows) != 1 {
 		t.Fatalf("rows = %+v, want exactly one", rows)
 	}

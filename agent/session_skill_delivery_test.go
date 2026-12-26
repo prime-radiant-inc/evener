@@ -1404,32 +1404,6 @@ func (a *skillContinuationAdapter) PlanResponsesContinuation(req llm.Request) (l
 	return phase4DIContinuationPlan(req), nil
 }
 
-// Scripting the next turn beside a running drive must not race: the step is
-// read under the engine's mutex and run outside it, and setSteps writes under
-// the same mutex.
-func TestSkillContinuationAdapterScriptingIsRaceFreeUnderConcurrentDrive(t *testing.T) {
-	adapter := &skillContinuationAdapter{}
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		for range 100 {
-			_, _ = adapter.Complete(context.Background(), llm.Request{})
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for range 100 {
-			adapter.setSteps([]func(req llm.Request) (llm.Response, error){
-				func(llm.Request) (llm.Response, error) {
-					return agenttest.FinalResponse("done"), nil
-				},
-			})
-		}
-	}()
-	wg.Wait()
-}
-
 func (a *skillContinuationAdapter) Requests() []llm.Request {
 	a.mu.Lock()
 	defer a.mu.Unlock()

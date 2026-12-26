@@ -3,7 +3,6 @@ package agent
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"testing"
 	"time"
 
@@ -69,11 +68,8 @@ func TestReadOutputRefusesASymlinkedOutputFile(t *testing.T) {
 	if content, _, _, err := jm.readOutput(jobID, 1024); err == nil {
 		t.Fatalf("readOutput through a symlink = %q, nil; want an error", content)
 	}
-	if content, _, _, err := jm.readOutputHead(jobID, 1024); err == nil {
-		t.Fatalf("readOutputHead through a symlink = %q, nil; want an error", content)
-	}
-	if matches, err := jm.grepOutput(jobID, regexp.MustCompile(`output`)); err == nil {
-		t.Fatalf("grepOutput through a symlink = %+v, nil; want an error", matches)
+	if content, _, _, err := jm.readOutputFromHead(jobID, 1024); err == nil {
+		t.Fatalf("readOutputFromHead through a symlink = %q, nil; want an error", content)
 	}
 }
 
@@ -98,7 +94,7 @@ func TestReadOutputRefusesAClosedFileThatGrewPastItsRecord(t *testing.T) {
 	if content, _, _, err := jm.readOutput(jobID, 1024); err == nil {
 		t.Fatalf("readOutput of a grown closed file = %q, nil; want an error", content)
 	}
-	if content, _, _, err := jm.readOutputHead(jobID, 1024); err == nil {
-		t.Fatalf("readOutputHead of a grown closed file = %q, nil; want an error", content)
+	if content, _, _, err := jm.readOutputFromHead(jobID, 1024); err == nil {
+		t.Fatalf("readOutputFromHead of a grown closed file = %q, nil; want an error", content)
 	}
 }

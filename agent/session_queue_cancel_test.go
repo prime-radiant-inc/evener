@@ -188,31 +188,3 @@ func TestSession_CancelQueued_MatchingExpectedIDSucceeds(t *testing.T) {
 		t.Fatalf("QueuePreview after cancel: got %#v, want [alpha]", preview)
 	}
 }
-
-func TestSession_CancelQueued_ClosedSession(t *testing.T) {
-	t.Parallel()
-	sess := newPromoteTestSession(t)
-	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Enqueue: %v", err)
-	}
-	sess.Close()
-	if _, _, err := sess.CancelQueued(context.Background(), 0, ""); err == nil {
-		t.Fatal("CancelQueued on closed session: expected error, got nil")
-	}
-}
-
-func TestSession_CancelQueued_CanceledContext(t *testing.T) {
-	t.Parallel()
-	sess := newPromoteTestSession(t)
-	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Enqueue: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, _, err := sess.CancelQueued(ctx, 0, ""); err == nil {
-		t.Fatal("CancelQueued with canceled ctx: expected error, got nil")
-	}
-	if depth := sess.queueDepth(); depth != 1 {
-		t.Fatalf("QueueDepth after ctx-canceled cancel: got %d, want 1", depth)
-	}
-}

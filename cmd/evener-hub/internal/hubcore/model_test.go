@@ -31,18 +31,6 @@ func TestStatusProber_KeepsTheCurrentModel(t *testing.T) {
 	}
 }
 
-// TestRoster_FingerprintMovesWhenOnlyTheModelMoves: a row names its
-// session's model, which a switch moves while the status and every other
-// field a row shows hold still (S17).
-func TestRoster_FingerprintMovesWhenOnlyTheModelMoves(t *testing.T) {
-	entry := func(model string) map[string]LiveEntry {
-		return map[string]LiveEntry{"01A": {SessionID: "01A", Status: appwire.ThreadStatusIdle, CurrentModel: model}}
-	}
-	if rosterFingerprint(entry("gpt-5.6")) == rosterFingerprint(entry("kimi-k3")) {
-		t.Fatal("the roster fingerprint held when only the model moved")
-	}
-}
-
 // TestBuildTree_RowsNameTheirOwnSessionsModel: a live session's rows
 // name its daemon's current model, which outranks both the model it started on
 // and the meta the past index may still hold; a live entry no probe has

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -14,119 +13,6 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 )
-
-// pushableRemote wires a RemoteHubSource to an in-memory StreamTransport like
-// newScriptedRemote, but additionally lets the test push unsolicited
-// notifications to the client from the server side. StreamTransport.Send is
-// mutex-guarded, so a test push and the responder loop can interleave safely.
-type pushableRemote struct {
-	source *RemoteHubSource
-	server *appwire.StreamTransport
-	client *appwire.Client
-	ctx    context.Context
-	calls  func() []remoteCall
-	push   func(method string, params any) error
-}
-
-func newPushableRemote(t *testing.T, id string, handle func(method string, params json.RawMessage) scriptedReply) *pushableRemote {
-	t.Helper()
-	clientConn, serverConn := net.Pipe()
-	server := appwire.NewStreamTransport(serverConn)
-
-	var mu sync.Mutex
-	var calls []remoteCall
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			msg, err := server.Recv(ctx)
-			if err != nil {
-				return
-			}
-			if msg.Request == nil {
-				continue
-			}
-			mu.Lock()
-			calls = append(calls, remoteCall{method: msg.Request.Method, params: msg.Request.Params})
-			mu.Unlock()
-			if msg.Request.Method == appwire.MethodInitialize {
-				data, _ := json.Marshal(appwire.InitializeResponse{
-					ProtocolVersion: appwire.ProtocolVersion,
-					SourceID:        "local",
-					Features:        allForwardedFeatures(),
-				})
-				if err := server.Send(ctx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-					return
-				}
-				continue
-			}
-			// thread/unsubscribe is framework teardown, not a scenario: the
-			// real server answers it with an empty response, and every
-			// subscription emits one when its relay ends. Answer it here so
-			// a scenario's handle never sees it; the call is still recorded
-			// above for tests that assert the teardown unsubscribe.
-			if msg.Request.Method == appwire.MethodThreadUnsubscribe {
-				data, _ := json.Marshal(appwire.EmptyResponse{})
-				if err := server.Send(ctx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-					return
-				}
-				continue
-			}
-			reply := handle(msg.Request.Method, msg.Request.Params)
-			if reply.closeConn {
-				_ = server.Close()
-				return
-			}
-			if reply.wireErr != nil {
-				if err := server.Send(ctx, appwire.ErrorMessage(msg.Request.ID, *reply.wireErr)); err != nil {
-					return
-				}
-				continue
-			}
-			data, err := json.Marshal(reply.result)
-			if err != nil {
-				return
-			}
-			if err := server.Send(ctx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-				return
-			}
-		}
-	}()
-
-	client := appwire.NewClient(appwire.NewStreamTransport(clientConn))
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{}); err != nil {
-		cancel()
-		t.Fatalf("initialize pushable remote: %v", err)
-	}
-	t.Cleanup(func() {
-		cancel()
-		_ = client.Close()
-		<-done
-	})
-
-	source := NewRemoteHubSource(id, nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
-	return &pushableRemote{
-		source: source,
-		server: server,
-		client: client,
-		ctx:    ctx,
-		calls: func() []remoteCall {
-			mu.Lock()
-			defer mu.Unlock()
-			out := make([]remoteCall, len(calls))
-			copy(out, calls)
-			return out
-		},
-		push: func(method string, params any) error {
-			return server.Send(ctx, appwire.NotificationMessage(method, params))
-		},
-	}
-}
 
 func recvNotification(t *testing.T, ch <-chan appwire.Notification) (appwire.Notification, bool) {
 	t.Helper()
@@ -885,68 +771,35 @@ func TestRemoteHubSettleRejectsReplacementInstalledDuringSettlement(t *testing.T
 // so unsubscribing the caller's threadId names a subscription the remote never
 // held and leaks the one it did.
 func TestRemoteHubCanceledSubscribeUnsubscribesCanonicalRef(t *testing.T) {
-	clientConn, serverConn := net.Pipe()
-	server := appwire.NewStreamTransport(serverConn)
-
-	serverCtx, stopServer := context.WithCancel(context.Background())
 	subscribeSeen := make(chan struct{})
 	releaseSubscribe := make(chan struct{})
 	unsubscribed := make(chan string, 4)
 
-	go func() {
-		for {
-			msg, err := server.Recv(serverCtx)
-			if err != nil {
-				return
-			}
-			if msg.Request == nil {
-				continue
-			}
-			switch msg.Request.Method {
-			case appwire.MethodInitialize:
-				data, _ := json.Marshal(appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"})
-				if err := server.Send(serverCtx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-					return
-				}
+	remote := newRemoteHubHarness(t, remoteHubHarnessOptions{
+		id: "host",
+		handleCtx: func(ctx context.Context, method string, params json.RawMessage) scriptedReply {
+			switch method {
 			case appwire.MethodThreadRead:
 				close(subscribeSeen)
 				select {
 				case <-releaseSubscribe:
-				case <-serverCtx.Done():
-					return
+				case <-ctx.Done():
+					return scriptedReply{}
 				}
-				data, _ := json.Marshal(appwire.ThreadReadResponse{Thread: appwire.Thread{
+				return scriptedReply{result: appwire.ThreadReadResponse{Thread: appwire.Thread{
 					ID: "current", Source: "local", Evener: appwire.EvenerThread{Ref: "local:stable"},
-				}})
-				if err := server.Send(serverCtx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-					return
-				}
+				}}}
 			case appwire.MethodThreadUnsubscribe:
-				var params appwire.ThreadUnsubscribeParams
-				_ = json.Unmarshal(msg.Request.Params, &params)
-				unsubscribed <- params.Ref
-				data, _ := json.Marshal(appwire.EmptyResponse{})
-				if err := server.Send(serverCtx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-					return
-				}
+				var p appwire.ThreadUnsubscribeParams
+				_ = json.Unmarshal(params, &p)
+				unsubscribed <- p.Ref
+				return scriptedReply{result: appwire.EmptyResponse{}}
+			default:
+				return scriptedReply{result: appwire.EmptyResponse{}}
 			}
-		}
-	}()
-
-	client := appwire.NewClient(appwire.NewStreamTransport(clientConn))
-	client.Start(serverCtx)
-	if _, err := client.Initialize(serverCtx, appwire.InitializeParams{}); err != nil {
-		stopServer()
-		t.Fatalf("initialize: %v", err)
-	}
-	t.Cleanup(func() {
-		stopServer()
-		_ = client.Close()
+		},
 	})
-
-	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
+	source := remote.source
 
 	// The caller addresses the thread by its stable ref and a current ID: the
 	// provisional target is the current ID, while the remote keys the stable ref.
@@ -1850,68 +1703,36 @@ func TestRemoteHubSubscribeThreadRoutesBySnapshotIdentity(t *testing.T) {
 // subscribe active with no local owner. The withheld reply is what makes the
 // ordering observable: nothing may be unsubscribed until the subscribe answers.
 func TestRemoteHubSubscribeCancelWaitsForSubscribeBeforeUnsubscribe(t *testing.T) {
-	clientConn, serverConn := net.Pipe()
-	server := appwire.NewStreamTransport(serverConn)
-
-	serverCtx, stopServer := context.WithCancel(context.Background())
 	subscribeSeen := make(chan struct{})
 	releaseSubscribe := make(chan struct{})
 	unsubscribed := make(chan string, 4)
 
-	go func() {
-		for {
-			msg, err := server.Recv(serverCtx)
-			if err != nil {
-				return
-			}
-			if msg.Request == nil {
-				continue
-			}
-			switch msg.Request.Method {
-			case appwire.MethodInitialize:
-				data, _ := json.Marshal(appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"})
-				if err := server.Send(serverCtx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-					return
-				}
+	remote := newRemoteHubHarness(t, remoteHubHarnessOptions{
+		id:         "host",
+		concurrent: true,
+		handleCtx: func(ctx context.Context, method string, params json.RawMessage) scriptedReply {
+			switch method {
 			case appwire.MethodThreadRead:
 				close(subscribeSeen)
 				select {
 				case <-releaseSubscribe:
-				case <-serverCtx.Done():
-					return
+				case <-ctx.Done():
+					return scriptedReply{}
 				}
-				data, _ := json.Marshal(appwire.ThreadReadResponse{Thread: appwire.Thread{
+				return scriptedReply{result: appwire.ThreadReadResponse{Thread: appwire.Thread{
 					ID: "S", Source: "local", Evener: appwire.EvenerThread{Ref: "local:S"},
-				}})
-				if err := server.Send(serverCtx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-					return
-				}
+				}}}
 			case appwire.MethodThreadUnsubscribe:
-				var params appwire.ThreadUnsubscribeParams
-				_ = json.Unmarshal(msg.Request.Params, &params)
-				unsubscribed <- params.Ref
-				data, _ := json.Marshal(appwire.EmptyResponse{})
-				if err := server.Send(serverCtx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-					return
-				}
+				var p appwire.ThreadUnsubscribeParams
+				_ = json.Unmarshal(params, &p)
+				unsubscribed <- p.Ref
+				return scriptedReply{result: appwire.EmptyResponse{}}
+			default:
+				return scriptedReply{result: appwire.EmptyResponse{}}
 			}
-		}
-	}()
-
-	client := appwire.NewClient(appwire.NewStreamTransport(clientConn))
-	client.Start(serverCtx)
-	if _, err := client.Initialize(serverCtx, appwire.InitializeParams{}); err != nil {
-		stopServer()
-		t.Fatalf("initialize: %v", err)
-	}
-	t.Cleanup(func() {
-		stopServer()
-		_ = client.Close()
+		},
 	})
-
-	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
+	source := remote.source
 
 	subCtx, cancelSub := context.WithCancel(context.Background())
 	result := make(chan error, 1)
@@ -2474,40 +2295,22 @@ func (t *attachDeadlineTransport) Send(ctx context.Context, msg appwire.Message)
 // therefore issued with no deadline at all — its outcome is delivered by the
 // remote's own answer, or by the connection ending.
 func TestRemoteHubAttachRequestHasNoLocalDeadline(t *testing.T) {
-	clientConn, serverConn := net.Pipe()
-	server := appwire.NewStreamTransport(serverConn)
-
-	ctx := t.Context()
-
-	go func() {
-		for {
-			msg, err := server.Recv(ctx)
-			if err != nil {
-				return
+	seen := make(chan bool, 1)
+	remote := newRemoteHubHarness(t, remoteHubHarnessOptions{
+		id: "host",
+		wrapClientTransport: func(transport appwire.Transport) appwire.Transport {
+			return &attachDeadlineTransport{Transport: transport, seen: seen}
+		},
+		handle: func(method string, _ json.RawMessage) scriptedReply {
+			if method != appwire.MethodThreadRead {
+				return scriptedReply{result: appwire.EmptyResponse{}}
 			}
-			if msg.Request == nil || msg.Request.Method != appwire.MethodThreadRead {
-				continue
-			}
-			data, _ := json.Marshal(appwire.ThreadReadResponse{Thread: appwire.Thread{
+			return scriptedReply{result: appwire.ThreadReadResponse{Thread: appwire.Thread{
 				ID: "S", Source: "local", Evener: appwire.EvenerThread{Ref: "local:S"},
-			}})
-			if err := server.Send(ctx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-				return
-			}
-		}
-	}()
-
-	transport := &attachDeadlineTransport{
-		Transport: appwire.NewStreamTransport(clientConn),
-		seen:      make(chan bool, 1),
-	}
-	client := appwire.NewClient(transport)
-	client.Start(ctx)
-	t.Cleanup(func() { _ = client.Close() })
-
-	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
+			}}}
+		},
 	})
+	source := remote.source
 
 	out, err := source.SubscribeThread(t.Context(), appwire.ThreadReadParams{Ref: "host:S", IncludeTurns: true})
 	if err != nil {
@@ -2516,7 +2319,7 @@ func TestRemoteHubAttachRequestHasNoLocalDeadline(t *testing.T) {
 	expectResync(t, out, "S", "host:S")
 
 	select {
-	case hadDeadline := <-transport.seen:
+	case hadDeadline := <-seen:
 		if hadDeadline {
 			t.Fatal("the attach request carried a local deadline: the remote cannot observe it, so the request can be abandoned while the remote is still installing the subscription")
 		}
@@ -2690,11 +2493,6 @@ func TestRemoteHubDisplacedSettleUnsubscribesCanonicalRef(t *testing.T) {
 // the third subscription's read is answered, which the serial scripted server
 // cannot do, so this test drives its own per-request server loop.
 func TestRemoteHubDiscardSubscriberRetiresUnrestorablePrevious(t *testing.T) {
-	clientConn, serverConn := net.Pipe()
-	server := appwire.NewStreamTransport(serverConn)
-
-	ctx := t.Context()
-
 	replacementSeen := make(chan struct{})
 	releaseReplacement := make(chan struct{})
 	var releaseOnce sync.Once
@@ -2703,59 +2501,46 @@ func TestRemoteHubDiscardSubscriberRetiresUnrestorablePrevious(t *testing.T) {
 
 	var unsubscribedMu sync.Mutex
 	var unsubscribed []string
-	accepts := 0
-
-	go func() {
-		for {
-			msg, err := server.Recv(ctx)
-			if err != nil {
-				return
-			}
-			if msg.Request == nil {
-				continue
-			}
-			req := *msg.Request
-			index := accepts
-			accepts++
-			go func() {
-				switch req.Method {
-				case appwire.MethodThreadRead:
-					if index == 1 {
-						// The failing replacement: parked until the third
-						// subscription has installed itself over it.
-						close(replacementSeen)
-						select {
-						case <-releaseReplacement:
-						case <-ctx.Done():
-							return
-						}
-						_ = server.Send(ctx, appwire.ErrorMessage(req.ID, appwire.InvalidParams("subscribe refused")))
-						return
+	var readsMu sync.Mutex
+	reads := 0
+	remote := newRemoteHubHarness(t, remoteHubHarnessOptions{
+		id:         "host",
+		concurrent: true,
+		handleCtx: func(ctx context.Context, method string, params json.RawMessage) scriptedReply {
+			switch method {
+			case appwire.MethodThreadRead:
+				readsMu.Lock()
+				index := reads
+				reads++
+				readsMu.Unlock()
+				if index == 1 {
+					// The failing replacement: parked until the third
+					// subscription has installed itself over it.
+					close(replacementSeen)
+					select {
+					case <-releaseReplacement:
+					case <-ctx.Done():
+						return scriptedReply{}
 					}
-					data, _ := json.Marshal(appwire.ThreadReadResponse{Thread: appwire.Thread{
-						ID: "S", Source: "local", Evener: appwire.EvenerThread{Ref: "local:S"},
-					}})
-					_ = server.Send(ctx, appwire.ResponseMessage(req.ID, json.RawMessage(data)))
-				case appwire.MethodThreadUnsubscribe:
-					var params appwire.ThreadUnsubscribeParams
-					_ = json.Unmarshal(req.Params, &params)
-					unsubscribedMu.Lock()
-					unsubscribed = append(unsubscribed, params.Ref)
-					unsubscribedMu.Unlock()
-					data, _ := json.Marshal(appwire.EmptyResponse{})
-					_ = server.Send(ctx, appwire.ResponseMessage(req.ID, json.RawMessage(data)))
+					wireErr := appwire.InvalidParams("subscribe refused")
+					return scriptedReply{wireErr: &wireErr}
 				}
-			}()
-		}
-	}()
-
-	client := appwire.NewClient(appwire.NewStreamTransport(clientConn))
-	client.Start(ctx)
-	t.Cleanup(func() { _ = client.Close() })
-
-	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
+				return scriptedReply{result: appwire.ThreadReadResponse{Thread: appwire.Thread{
+					ID: "S", Source: "local", Evener: appwire.EvenerThread{Ref: "local:S"},
+				}}}
+			case appwire.MethodThreadUnsubscribe:
+				var p appwire.ThreadUnsubscribeParams
+				_ = json.Unmarshal(params, &p)
+				unsubscribedMu.Lock()
+				unsubscribed = append(unsubscribed, p.Ref)
+				unsubscribedMu.Unlock()
+				return scriptedReply{result: appwire.EmptyResponse{}}
+			default:
+				return scriptedReply{result: appwire.EmptyResponse{}}
+			}
+		},
 	})
+	source := remote.source
 
 	// The initial subscription is live and installed under "S".
 	out1, err := source.SubscribeThread(t.Context(), appwire.ThreadReadParams{Ref: "host:S"})
@@ -2808,9 +2593,9 @@ func TestRemoteHubDiscardSubscriberRetiresUnrestorablePrevious(t *testing.T) {
 	}
 
 	// The third subscription owns routing and keeps delivering.
-	if err := server.Send(ctx, appwire.NotificationMessage(appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
+	if err := remote.push(appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
 		ThreadID: "S", Ref: "local:S",
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("push status: %v", err)
 	}
 	status := decodeNotificationParams[appwire.ThreadStatusChangedParams](t, recvOrFatal(t, out3))

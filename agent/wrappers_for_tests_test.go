@@ -2,23 +2,14 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-	"regexp"
-	"strings"
 	"time"
 
 	"github.com/spf13/afero"
-	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -26,71 +17,6 @@ func (jm *jobManager) setParentJobID(jobID string) {
 	jm.mu.Lock()
 	jm.parentJobID = jobID
 	jm.mu.Unlock()
-}
-
-func (jm *jobManager) createJobOutputForID(jobID string) (string, *jobstore.OutputStore, error) {
-	ownerSessionID, err := identifier.JobOwnerSessionID(jobID)
-	if err != nil {
-		return "", nil, err
-	}
-	if ownerSessionID != jm.sessionID {
-		return "", nil, fmt.Errorf("job ID owner %q does not match session %q", ownerSessionID, jm.sessionID)
-	}
-	records, err := jm.store.Load()
-	if err != nil {
-		return "", nil, err
-	}
-	if _, exists := records[jobID]; exists {
-		return "", nil, fmt.Errorf("job ID %q already exists: %w", jobID, os.ErrExist)
-	}
-	outputPath := filepath.Join(jm.dir, "jobs", jobID+".log")
-	output, err := jm.createOutput(outputPath, maxJobOutputRetentionBytes)
-	if err != nil {
-		return "", nil, err
-	}
-	return outputPath, output, nil
-}
-
-func (jm *jobManager) grepOutput(jobID string, re *regexp.Regexp) ([]jobstore.Match, error) {
-	jm.mu.Lock()
-	run := jm.running[jobID]
-	jm.mu.Unlock()
-	if run != nil {
-		// Scan the full retained output: maxJobOutputRetentionBytes caps retention, so it
-		// doubles as the scan budget; the result stays bounded by maxJobGrepMatches and maxJobGrepLineBytes.
-		return run.output.GrepLimitLineBytes(re, maxJobOutputRetentionBytes, maxJobGrepMatches, maxJobGrepLineBytes)
-	}
-
-	recs, err := jm.store.Load()
-	if err != nil {
-		return nil, err
-	}
-	rec := recs[jobID]
-	if rec == nil {
-		return nil, errJobNotFound(jobID)
-	}
-	path := jm.outputPathForJob(rec, jobID)
-	// Full retained scan (same budget rationale as above).
-	return grepOutputFile(path, re, maxJobOutputRetentionBytes, rec)
-}
-
-func isRootOnlyJobPresenceTool(name string) bool {
-	return hasString(rootOnlyJobPresenceTools, name)
-}
-
-func localEnvPolicyFromName(name string) (execenv.EnvVarPolicy, bool) {
-	switch strings.TrimSpace(name) {
-	case "all":
-		return execenv.EnvPolicyAll, true
-	case "none":
-		return execenv.EnvPolicyNone, true
-	case "core_only":
-		return execenv.EnvPolicyCoreOnly, true
-	case "default":
-		return execenv.EnvPolicyDefault, true
-	default:
-		return execenv.EnvPolicyDefault, false
-	}
 }
 
 func projectStableLiveActivityTree(clock *jobActivityClock, rootID string, load func() (*activitySessionSnapshot, int, int, error)) (appwire.JobActivityTree, error) {
@@ -180,19 +106,6 @@ func (s *Session) completeClientMutationInterruptedTurn(clientMutationID string)
 	return err
 }
 
-func (c *delegateTreeController) inputPersistFailureBatch(lease delegateLease, inputErr error) (delegatestore.Event, delegatestore.Event) {
-	message := "input persistence failed"
-	if inputErr != nil {
-		message += ": " + inputErr.Error()
-	}
-	if len(message) > 512 {
-		message = message[:512]
-	}
-	raw, _ := json.Marshal(message)
-	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Message: raw}
-	return terminalFinishBatch(lease, delegatestore.OutcomeFailed, "input_persist_failed", c.now(), packet)
-}
-
 func (jm *jobManager) shellTerminal(run *runningJob, exitCode int, timedOut bool, waitErr error) (jobstore.Status, string, *int) {
 	return jm.shellTerminalWithSignal(run, exitCode, "", timedOut, waitErr)
 }
@@ -201,46 +114,6 @@ func (jm *jobManager) watchCount() int {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	return len(jm.watches)
-}
-
-// LoadSessionHistoricalJobRecords reads one local session's durable jobs.jsonl and
-// returns the folded job records needed by cold UI projections. It is read-only:
-// a session with no jobs.jsonl yields an empty map and creates no file.
-func LoadSessionHistoricalJobRecords(stateDir, sessionID string) (map[string]HistoricalJobRecord, error) {
-	if err := schema.ValidateSessionID(sessionID); err != nil {
-		return nil, err
-	}
-	path := filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl")
-	if _, err := historicalJobsStat(path); err != nil {
-		if os.IsNotExist(err) {
-			return map[string]HistoricalJobRecord{}, nil
-		}
-		return nil, err
-	}
-
-	events, err := jobstore.ReadEvents(path)
-	if err != nil {
-		return nil, err
-	}
-	records := jobstore.Fold(events)
-	out := make(map[string]HistoricalJobRecord, len(records))
-	for jobID, rec := range records {
-		if rec == nil {
-			continue
-		}
-		out[jobID] = HistoricalJobRecord{
-			JobID:            rec.JobID,
-			Type:             string(rec.Type),
-			Status:           string(rec.Status),
-			Reason:           rec.Reason,
-			Task:             rec.Task,
-			OriginTurnID:     rec.OriginTurnID,
-			OriginToolCallID: rec.OriginToolCallID,
-			OriginItemID:     rec.OriginItemID,
-			OutputBytes:      rec.OutputBytes,
-		}
-	}
-	return out, nil
 }
 
 // resolveLiveModelProfile fills profile's live model metadata (context window,
@@ -252,24 +125,6 @@ func LoadSessionHistoricalJobRecords(stateDir, sessionID string) (map[string]His
 func resolveLiveModelProfile(ctx context.Context, client *llm.Client, profile *provider.Profile) *provider.Profile {
 	filled, _ := fillLiveModelMetadata(ctx, client, profile)
 	return filled
-}
-
-// HistoricalJobRecord is a flattened, read-only snapshot of one job as it was
-// persisted in a session's durable jobs.jsonl — the origin coordinates, the
-// delegate/task it ran, and its terminal status — for tooling that inspects
-// past sessions without replaying their event streams.
-type HistoricalJobRecord struct {
-	JobID            string
-	Type             string
-	Status           string
-	Reason           string
-	DelegateID       string
-	Task             string
-	TranscriptRef    string
-	OriginTurnID     string
-	OriginToolCallID string
-	OriginItemID     string
-	OutputBytes      int64
 }
 
 // writeTranscript records a turn in the durable transcript, holding it if the

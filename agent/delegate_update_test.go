@@ -152,8 +152,8 @@ func TestDelegateControllerPostUpdateRefusals(t *testing.T) {
 			return delegateActor{lease: &running}
 		}, errDelegateTargetBusy},
 		{"settling", "which table?", func(t *testing.T, c *delegateTreeController) delegateActor {
-			if _, _, err := c.BeginSettlement(running); err != nil {
-				t.Fatalf("BeginSettlement: %v", err)
+			if _, _, err := c.BeginRunFinalization(running, delegateSettlementOrdinary, nil); err != nil {
+				t.Fatalf("BeginRunFinalization: %v", err)
 			}
 			return delegateActor{lease: &running}
 		}, errDelegateTargetBusy},

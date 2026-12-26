@@ -1,9 +1,12 @@
 package server
 
 import (
+	"sync"
 	"sync/atomic"
+	"testing"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -181,5 +184,41 @@ func publishFailureCount(srv *Server, count int) {
 	setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
 		e.failedToolCalls = count
 		e.failuresMeasured = true
+	})
+}
+
+// parkEnvelopeSample arms a sample-park callback, runs run on its own
+// goroutine, and returns once the callback parks. Calling release resumes the
+// sample and waits for run to finish.
+func parkEnvelopeSample(t *testing.T, arm func(func()), run func()) (release func()) {
+	t.Helper()
+	parked := make(chan struct{})
+	resume := make(chan struct{})
+	var once sync.Once
+	arm(func() {
+		once.Do(func() {
+			close(parked)
+			<-resume
+		})
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run()
+	}()
+	<-parked
+	var resumeOnce sync.Once
+	return func() {
+		resumeOnce.Do(func() { close(resume) })
+		<-done
+	}
+}
+
+// parkTurnEndedCheckpoint parks the envelope sample a TURN_ENDED bridge
+// refresh takes for sessionID.
+func parkTurnEndedCheckpoint(t *testing.T, srv *Server, sessionID string, arm func(func())) (release func()) {
+	t.Helper()
+	return parkEnvelopeSample(t, arm, func() {
+		BridgeEvent(srv, events.SessionEvent{Kind: events.EventTurnEnded, SessionID: sessionID}, nil)
 	})
 }

@@ -3,8 +3,6 @@ package agent
 import (
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/agent/internal/tool"
 )
 
 func TestS3Cov_NormalizeNodeOutput(t *testing.T) {
@@ -103,33 +101,6 @@ func TestS3Cov_HasMeaningfulRawOutput(t *testing.T) {
 				t.Fatalf("hasMeaningfulRawOutput(%v) = %v, want %v", tc.raw, got, tc.want)
 			}
 		})
-	}
-}
-
-func TestS3Cov_UsesDefaultCommunicateOutputEnvelope(t *testing.T) {
-	t.Parallel()
-
-	if !usesDefaultCommunicateOutputEnvelope(tool.DefCommunicateNamed("communicate")) {
-		t.Fatal("full default envelope should be recognized")
-	}
-	stricter := tool.DefCommunicateNamed("communicate")
-	params := tool.CloneSchemaMap(stricter.Parameters)
-	params["properties"].(map[string]any)["output"].(map[string]any)["properties"].(map[string]any)["message"] = map[string]any{
-		"type": "string", "enum": []string{"only"},
-	}
-	stricter.Parameters = params
-	if usesDefaultCommunicateOutputEnvelope(stricter) {
-		t.Fatal("same-key stricter output schema is not the default envelope")
-	}
-}
-
-func BenchmarkUsesDefaultCommunicateOutputEnvelope(b *testing.B) {
-	def := tool.DefCommunicateNamed("communicate")
-	b.ReportAllocs()
-	for b.Loop() {
-		if !usesDefaultCommunicateOutputEnvelope(def) {
-			b.Fatal("canonical default envelope was not recognized")
-		}
 	}
 }
 

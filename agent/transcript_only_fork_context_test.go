@@ -34,7 +34,7 @@ func TestDelegateContextKeepsFoldCopyRelation(t *testing.T) {
 	// ordinal (1): carrying the parent index over unchanged cannot pass, and an
 	// ordinal naming the marker instead would show up here too.
 	switchTurn := schema.NewTurn(schema.TurnModelSwitch, llm.System("model-marker"))
-	inherited := delegateContextEntries(entriesOf([]schema.Turn{switchTurn, original, marker, copied}))
+	inherited := delegateConversationEntries(completedDelegateContext(entriesOf([]schema.Turn{switchTurn, original, marker, copied})))
 	if len(inherited) != 3 {
 		t.Fatalf("child inherited %d records, want the original, the marker and its copy", len(inherited))
 	}
@@ -95,8 +95,8 @@ func TestDelegateContextSkipsTranscriptOnlyEntries(t *testing.T) {
 	open := transcriptOnlyFixtureTurns()[:4]     // ... and a call with no result yet
 	for name, plainTurns := range map[string][]schema.Turn{"complete": complete, "open round": open} {
 		t.Run(name, func(t *testing.T) {
-			want := delegateContextEntries(entriesOf(plainTurns))
-			got := delegateContextEntries(entriesOf(schematest.InterleaveTranscriptOnly(plainTurns)))
+			want := delegateConversationEntries(completedDelegateContext(entriesOf(plainTurns)))
+			got := delegateConversationEntries(completedDelegateContext(entriesOf(schematest.InterleaveTranscriptOnly(plainTurns))))
 			if len(got) != len(want) {
 				t.Fatalf("inherited %d entries, want %d", len(got), len(want))
 			}

@@ -394,126 +394,109 @@ func TestResolveInstancePresenceMatchesFullDepth(t *testing.T) {
 	}
 }
 
-// The hub's automatic views describe the launch the bare instance name
-// makes: with a concrete default row, that launch signs through the
-// row's own merged transport (ResolveInstanceListing), top-level globs
-// included. A presence that builds the provider's model-less transport
-// instead shows setup and status a scheme the launch never uses.
-func TestPresenceTransportMatchesLaunchForDefaultRow(t *testing.T) {
+// TestPresenceFollowsLaunchForDefaultRow pins the fields the hub's presence
+// view shares with the bare launch's default row: the row's auth and
+// credential source, its protocol, its transport diagnostics, and its
+// host-rule provenance.
+func TestPresenceFollowsLaunchForDefaultRow(t *testing.T) {
 	t.Parallel()
-	const config = "[providers.gw]\n" +
+	const gwHead = "[providers.gw]\n" +
 		"base = \"openai-compatible\"\n" +
-		"base_url = \"http://127.0.0.1:9/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"header\"\n" +
-		"api_key = \"sk-lit\"\n" +
-		"default_model = \"house-model\"\n" +
-		"[providers.gw.models.\"house-model\"]\n" +
-		"[models.\"*house*\"]\n" +
-		"auth = \"none\"\n"
-	r := fixtureLoad(t, nil, config)
-	launch, err := r.ResolveInstanceListing("gw")
-	if err != nil {
-		t.Fatal(err)
+		"base_url = \"http://127.0.0.1:9/v1\"\n"
+	cases := []struct {
+		name              string
+		env               map[string]string
+		config            string
+		wantProtocol      string
+		wantAuth          string
+		wantCredSource    string
+		wantWarning       string
+		wantWarningsEqual bool
+		wantHostDerived   *bool
+	}{
+		{
+			name: "top glob row auth sets the launch scheme and credential source",
+			config: gwHead +
+				"protocol = \"openai-chat\"\n" +
+				"auth = \"header\"\n" +
+				"api_key = \"sk-lit\"\n" +
+				"default_model = \"house-model\"\n" +
+				"[providers.gw.models.\"house-model\"]\n" +
+				"[models.\"*house*\"]\n" +
+				"auth = \"none\"\n",
+			wantAuth:       "none",
+			wantCredSource: "none",
+		},
+		{
+			name: "default row protocol override",
+			config: gwHead +
+				"protocol = \"openai-chat\"\n" +
+				"auth = \"none\"\n" +
+				"default_model = \"house-model\"\n" +
+				"[providers.gw.models.\"house-model\"]\n" +
+				"protocol = \"openai-responses\"\n",
+			wantProtocol: "openai-responses",
+		},
+		{
+			name: "default row transport warnings",
+			config: gwHead +
+				"protocol = \"openai-chat\"\n" +
+				"auth = \"none\"\n" +
+				"models_endpoint = \"/models/{NEVER_SET}\"\n" +
+				"default_model = \"house-model\"\n" +
+				"[providers.gw.models.\"house-model\"]\n",
+			wantWarning:       "unresolved variable NEVER_SET",
+			wantWarningsEqual: true,
+		},
+		{
+			name: "default row host-rule provenance",
+			env: map[string]string{
+				"GOOGLE_VERTEX_PROJECT":  "p",
+				"GOOGLE_VERTEX_LOCATION": "europe-west1",
+			},
+			config: "[providers.gw]\n" +
+				"base = \"google-vertex-anthropic\"\n" +
+				"base_url = \"{GOOGLE_VERTEX_HOST}/v1/custom\"\n" +
+				"default_model = \"claude-opus-5\"\n",
+			wantHostDerived: new(true),
+		},
 	}
-	pres, err := r.ResolveInstancePresence("gw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pres.Transport.Auth != launch.Transport.Auth {
-		t.Fatalf("presence auth = %q, want the launch's %q: the hub's views must show the scheme the bare launch signs with", pres.Transport.Auth, launch.Transport.Auth)
-	}
-	if pres.Credential.Source != launch.Credential.Source {
-		t.Fatalf("presence source = %q, want the launch's %q: the credential judgment follows the launch's scheme", pres.Credential.Source, launch.Credential.Source)
-	}
-}
-
-// A default row can pin its own protocol, and the launch the bare name
-// makes speaks that protocol (ResolveInstanceListing). Presence must
-// report and gate under the same one, or the hub's views describe a
-// launch that is never made.
-func TestPresenceMatchesLaunchRowProtocol(t *testing.T) {
-	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"http://127.0.0.1:9/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"none\"\n" +
-		"default_model = \"house-model\"\n" +
-		"[providers.gw.models.\"house-model\"]\n" +
-		"protocol = \"openai-responses\"\n"
-	r := fixtureLoad(t, nil, config)
-	launch, err := r.ResolveInstanceListing("gw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if launch.Protocol != "openai-responses" {
-		t.Fatalf("fixture: the default row's launch protocol = %q; want the row's openai-responses", launch.Protocol)
-	}
-	pres, err := r.ResolveInstancePresence("gw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pres.Protocol != launch.Protocol {
-		t.Fatalf("presence protocol = %q, want the launch's %q", pres.Protocol, launch.Protocol)
-	}
-}
-
-// The transport the presence view shows carries its own diagnostics —
-// what the launch's transport says, warnings included.
-func TestPresenceKeepsTransportWarningsForDefaultRow(t *testing.T) {
-	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"openai-compatible\"\n" +
-		"base_url = \"http://127.0.0.1:9/v1\"\n" +
-		"protocol = \"openai-chat\"\n" +
-		"auth = \"none\"\n" +
-		"models_endpoint = \"/models/{NEVER_SET}\"\n" +
-		"default_model = \"house-model\"\n" +
-		"[providers.gw.models.\"house-model\"]\n"
-	r := fixtureLoad(t, nil, config)
-	launch, err := r.ResolveInstanceListing("gw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(strings.Join(launch.Warnings, "\n"), "unresolved variable NEVER_SET") {
-		t.Fatalf("fixture: the launch's warnings = %v; want the unresolved-variable diagnostic", launch.Warnings)
-	}
-	pres, err := r.ResolveInstancePresence("gw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(strings.Join(pres.Warnings, "\n"), "unresolved variable NEVER_SET") {
-		t.Fatalf("presence warnings = %v; want the row transport's unresolved-variable diagnostic", pres.Warnings)
-	}
-	if !slices.Equal(pres.Warnings, launch.Warnings) {
-		t.Fatalf("presence warnings = %v; want exactly the launch's %v: the view describes the row's destination, warnings included", pres.Warnings, launch.Warnings)
-	}
-}
-
-// The default row's transport carries the vertex host-rule provenance,
-// and presence must keep the flag the row's resolution computed rather
-// than the provider shape's default.
-func TestPresenceKeepsHostDerivedFlagForDefaultRow(t *testing.T) {
-	t.Parallel()
-	const config = "[providers.gw]\n" +
-		"base = \"google-vertex-anthropic\"\n" +
-		"base_url = \"{GOOGLE_VERTEX_HOST}/v1/custom\"\n" +
-		"default_model = \"claude-opus-5\"\n"
-	r := fixtureLoad(t, map[string]string{"GOOGLE_VERTEX_PROJECT": "p", "GOOGLE_VERTEX_LOCATION": "europe-west1"}, config)
-	launch, err := r.ResolveInstanceListing("gw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !launch.HostDerivedByRule {
-		t.Fatalf("fixture: the default row's launch transport = %+v; want a rule-derived host", launch.Transport)
-	}
-	pres, err := r.ResolveInstancePresence("gw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !pres.HostDerivedByRule {
-		t.Fatal("presence dropped the row's host-rule provenance at the transport depth")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := fixtureLoad(t, tc.env, tc.config)
+			launch, err := r.ResolveInstanceListing("gw")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pres, err := r.ResolveInstancePresence("gw")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantProtocol != "" && (launch.Protocol != tc.wantProtocol || pres.Protocol != tc.wantProtocol) {
+				t.Fatalf("protocol launch=%q presence=%q, want %q", launch.Protocol, pres.Protocol, tc.wantProtocol)
+			}
+			if tc.wantAuth != "" && (launch.Transport.Auth != tc.wantAuth || pres.Transport.Auth != tc.wantAuth) {
+				t.Fatalf("auth launch=%q presence=%q, want %q", launch.Transport.Auth, pres.Transport.Auth, tc.wantAuth)
+			}
+			if tc.wantCredSource != "" && (launch.Credential.Source != tc.wantCredSource || pres.Credential.Source != tc.wantCredSource) {
+				t.Fatalf("credential source launch=%q presence=%q, want %q", launch.Credential.Source, pres.Credential.Source, tc.wantCredSource)
+			}
+			if tc.wantWarning != "" {
+				if !strings.Contains(strings.Join(launch.Warnings, "\n"), tc.wantWarning) {
+					t.Fatalf("launch warnings = %v, want %q", launch.Warnings, tc.wantWarning)
+				}
+				if !strings.Contains(strings.Join(pres.Warnings, "\n"), tc.wantWarning) {
+					t.Fatalf("presence warnings = %v, want %q", pres.Warnings, tc.wantWarning)
+				}
+			}
+			if tc.wantWarningsEqual && !slices.Equal(pres.Warnings, launch.Warnings) {
+				t.Fatalf("presence warnings = %v, want exactly the launch's %v", pres.Warnings, launch.Warnings)
+			}
+			if tc.wantHostDerived != nil && (launch.HostDerivedByRule != *tc.wantHostDerived || pres.HostDerivedByRule != *tc.wantHostDerived) {
+				t.Fatalf("HostDerivedByRule launch=%v presence=%v, want %v", launch.HostDerivedByRule, pres.HostDerivedByRule, *tc.wantHostDerived)
+			}
+		})
 	}
 }
 

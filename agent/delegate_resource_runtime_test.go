@@ -878,7 +878,7 @@ func TestDelegateResourceRuntime_PendingSteerWinsAtTerminalBoundary(t *testing.T
 	packet := delegateControllerReportedPacket("premature finish")
 	continued, plans, err := c.prepareSettlementForTest(delegateLease{delegateID: "dlg_target", generation: 1}, &packet)
 	if err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	if !continued || len(plans.updates) != 0 || c.durable["dlg_target"].Phase != delegatestore.PhaseRunning {
 		t.Fatalf("pending-steer settlement = continued:%t plans:%#v phase:%s", continued, plans, c.durable["dlg_target"].Phase)
@@ -892,7 +892,7 @@ func TestDelegateResourceRuntime_CommunicateSettlesExactlyOnce(t *testing.T) {
 	packet := delegateControllerReportedPacket("done")
 	continued, _, err := c.prepareSettlementForTest(lease, &packet)
 	if err != nil || continued {
-		t.Fatalf("BeginSettlement = continued:%t err:%v", continued, err)
+		t.Fatalf("BeginRunFinalization = continued:%t err:%v", continued, err)
 	}
 	if _, err := c.FinishGeneration(lease, delegateFinish{outcome: delegatestore.OutcomeCompleted}); err != nil {
 		t.Fatalf("FinishGeneration: %v", err)
@@ -921,7 +921,7 @@ func TestDelegateResourceRuntime_CanonicalPacketReusedAcrossFinishReplayAndDeliv
 	want := cloneDelegateTerminalPacket(*finish.packet)
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	if continued, _, err := c.prepareSettlementForTest(lease, finish.packet); err != nil || continued {
-		t.Fatalf("BeginSettlement = continued:%t err:%v", continued, err)
+		t.Fatalf("BeginRunFinalization = continued:%t err:%v", continued, err)
 	}
 	if err := c.store.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
@@ -1768,7 +1768,7 @@ func runDelegateInlinePacket(t *testing.T, finish delegateFinish) sendMessageRes
 		var continued bool
 		continued, plans, err = root.delegateController.prepareSettlementForTest(lease, finish.packet)
 		if err != nil || continued {
-			t.Fatalf("BeginSettlement inline = continued:%t err:%v", continued, err)
+			t.Fatalf("BeginRunFinalization inline = continued:%t err:%v", continued, err)
 		}
 		if err := root.executeDelegateMutationPlans(plans); err != nil {
 			t.Fatalf("execute settlement plans: %v", err)

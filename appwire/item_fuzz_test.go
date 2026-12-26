@@ -1,7 +1,6 @@
 package appwire
 
 import (
-	"bytes"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -64,25 +63,6 @@ func FuzzCodexItemDecode(f *testing.F) {
 		if err := json.Unmarshal(raw, v); err != nil {
 			return // rejected input
 		}
-
-		encoded, err := json.Marshal(v)
-		if err != nil {
-			t.Fatalf("%s: decoded value failed to re-marshal: %v\n input=%q\n value=%#v",
-				itemType, err, raw, v)
-		}
-		v2 := reflect.New(itemType).Interface()
-		if err := json.Unmarshal(encoded, v2); err != nil {
-			t.Fatalf("%s: re-marshaled value failed to re-decode: %v\n encoded=%q",
-				itemType, err, encoded)
-		}
-		encoded2, err := json.Marshal(v2)
-		if err != nil {
-			t.Fatalf("%s: re-decoded value failed to re-marshal: %v\n encoded=%q\n value=%#v",
-				itemType, err, encoded, v2)
-		}
-		if !bytes.Equal(encoded, encoded2) {
-			t.Fatalf("%s: encode is not idempotent after normalization:\n input=%q\n once=%q\n twice=%q",
-				itemType, raw, encoded, encoded2)
-		}
+		assertRoundTripStable(t, itemType.String(), v)
 	})
 }

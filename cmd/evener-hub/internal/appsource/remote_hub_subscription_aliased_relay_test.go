@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -148,14 +147,9 @@ func TestRemoteHubAliasedSameRelayReattachStillReplaces(t *testing.T) {
 // will ever read. The entry stays in the table only until the detached request
 // answers, which is what releases the remote side it may have installed.
 //
-// The parked request and the failing replacement are answered concurrently, so
-// the test drives its own per-request server loop rather than the serial
-// scripted remote.
+// The parked request and the failing replacement are answered concurrently by
+// the shared scripted harness.
 func TestRemoteHubCanceledPendingSubscriberIsNotRestorable(t *testing.T) {
-	clientConn, serverConn := net.Pipe()
-	server := appwire.NewStreamTransport(serverConn)
-	ctx := t.Context()
-
 	parkedSeen := make(chan struct{})
 	failingSeen := make(chan struct{})
 	releaseFailing := make(chan struct{})
@@ -165,65 +159,46 @@ func TestRemoteHubCanceledPendingSubscriberIsNotRestorable(t *testing.T) {
 
 	var readsMu sync.Mutex
 	reads := 0
-	go func() {
-		for {
-			msg, err := server.Recv(ctx)
-			if err != nil {
-				return
-			}
-			if msg.Request == nil {
-				continue
-			}
-			req := *msg.Request
-			index := -1
-			if req.Method == appwire.MethodThreadRead {
+	remote := newRemoteHubHarness(t, remoteHubHarnessOptions{
+		id:                    "host",
+		concurrent:            true,
+		autoAnswerUnsubscribe: true,
+		handleCtx: func(ctx context.Context, method string, _ json.RawMessage) scriptedReply {
+			switch method {
+			case appwire.MethodThreadRead:
 				readsMu.Lock()
-				index = reads
+				index := reads
 				reads++
 				readsMu.Unlock()
-			}
-			go func() {
-				switch req.Method {
-				case appwire.MethodThreadRead:
-					switch index {
-					case 1:
-						// The abandoned attach: the remote never answers, which is the
-						// wedged state that keeps its local entry in the table.
-						close(parkedSeen)
-						<-ctx.Done()
-						return
-					case 2:
-						// The failing replacement: parked until the delta below has
-						// landed in its buffer.
-						close(failingSeen)
-						select {
-						case <-releaseFailing:
-						case <-ctx.Done():
-							return
-						}
-						_ = server.Send(ctx, appwire.ErrorMessage(req.ID, appwire.InvalidParams("subscribe refused")))
-						return
-					default:
-						data, _ := json.Marshal(appwire.ThreadReadResponse{Thread: appwire.Thread{
-							ID: "S", Source: "local", Evener: appwire.EvenerThread{Ref: "local:S"},
-						}})
-						_ = server.Send(ctx, appwire.ResponseMessage(req.ID, json.RawMessage(data)))
+				switch index {
+				case 1:
+					// The abandoned attach: the remote never answers, which is the
+					// wedged state that keeps its local entry in the table.
+					close(parkedSeen)
+					<-ctx.Done()
+					return scriptedReply{}
+				case 2:
+					// The failing replacement: parked until the delta below has
+					// landed in its buffer.
+					close(failingSeen)
+					select {
+					case <-releaseFailing:
+					case <-ctx.Done():
+						return scriptedReply{}
 					}
-				case appwire.MethodThreadUnsubscribe:
-					data, _ := json.Marshal(appwire.EmptyResponse{})
-					_ = server.Send(ctx, appwire.ResponseMessage(req.ID, json.RawMessage(data)))
+					wireErr := appwire.InvalidParams("subscribe refused")
+					return scriptedReply{wireErr: &wireErr}
+				default:
+					return scriptedReply{result: appwire.ThreadReadResponse{Thread: appwire.Thread{
+						ID: "S", Source: "local", Evener: appwire.EvenerThread{Ref: "local:S"},
+					}}}
 				}
-			}()
-		}
-	}()
-
-	client := appwire.NewClient(appwire.NewStreamTransport(clientConn))
-	client.Start(ctx)
-	t.Cleanup(func() { _ = client.Close() })
-
-	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
+			default:
+				return scriptedReply{result: appwire.EmptyResponse{}}
+			}
+		},
 	})
+	source := remote.source
 
 	// The first attach is live and installed under "S".
 	out1, err := source.SubscribeThread(t.Context(), appwire.ThreadReadParams{Ref: "host:S"})
@@ -268,9 +243,9 @@ func TestRemoteHubCanceledPendingSubscriberIsNotRestorable(t *testing.T) {
 		t.Fatal("the failing replacement never reached the remote")
 	}
 	// A delta arrives while the failing replacement owns routing.
-	if err := server.Send(ctx, appwire.NotificationMessage(appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
+	if err := remote.push(appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
 		ThreadID: "S", Ref: "local:S",
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("push: %v", err)
 	}
 	testwait.Until(t, "the delta to reach the in-flight replacement's buffer", func() bool {

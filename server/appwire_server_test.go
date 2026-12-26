@@ -52,8 +52,7 @@ func dialServerAppWire(t *testing.T, srv *Server) *appwire.Client {
 }
 
 func TestServerAppWireRealWireReadUnsubscribeAliases(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	client := dialServerAppWire(t, srv)
 	ctx := context.Background()
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: "local:th_1", Subscribe: true}); err != nil {
@@ -73,8 +72,7 @@ func TestServerAppWireRealWireReadUnsubscribeAliases(t *testing.T) {
 // SetProcessingTurn publishes the execution's TurnID with the active status in
 // one frame before any entry of it is recorded.
 func TestServerAppWireSetProcessingPublishesActiveTurnID(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	cursor := srv.appNotifier.CurrentSequence()
 
 	srv.SetProcessing(true)
@@ -161,92 +159,107 @@ func TestServerAppWireThreadReadExposesStartedActiveTurnIDAlongsideSeededTurns(t
 	}
 }
 
-func TestServerAppWireGoalSetInvokesGoalFunc(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	var got []string
-	srv.SetGoalFunc(func(objective string) (bool, error) {
-		got = append(got, objective)
-		return true, nil
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	out := appWireCall[appwire.GoalSetResponse](t, conn, appwire.MethodGoalSet, appwire.GoalSetParams{
-		Ref:       "local:th_1",
-		Objective: "improve coverage",
-	})
-	if !out.Started {
-		t.Fatalf("started=%v, want true", out.Started)
-	}
-	if len(got) != 1 || got[0] != "improve coverage" {
-		t.Fatalf("goalFunc objectives=%v", got)
-	}
-}
-
-func TestServerAppWireGoalSetEmptyObjectiveRoutesThroughGoalFunc(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	var got []string
-	srv.SetGoalFunc(func(objective string) (bool, error) {
-		got = append(got, objective)
-		return false, nil
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	out := appWireCall[appwire.GoalSetResponse](t, conn, appwire.MethodGoalSet, appwire.GoalSetParams{
-		Ref:       "local:th_1",
-		Objective: "",
-	})
-	if out.Started {
-		t.Fatalf("started=%v, want false for clear", out.Started)
-	}
-	if len(got) != 1 || got[0] != "" {
-		t.Fatalf("goalFunc objectives=%v, want one empty-objective clear", got)
-	}
-}
-
-func TestServerAppWireGoalSetWithoutGoalFuncIsUnavailable(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-
-	conn := newAppWireTestConn(t, srv)
-	resp := conn.send(appwire.MethodGoalSet, appwire.GoalSetParams{
-		Ref:       "local:th_1",
-		Objective: "x",
-	})
-	if resp.Kind() != appwire.MessageError {
-		t.Fatalf("resp=%v, want error when goalFunc unwired", resp.Kind())
-	}
-	if resp.Error.Error.Code != appwire.CodeUnavailable {
-		t.Fatalf("error=%+v, want Unavailable when goalFunc is unwired", resp.Error.Error)
-	}
-}
-
-func TestServerAppWireTurnStartAcceptsCodexInput(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	var gotText string
-	var gotImages []agent.ImageAttachment
-	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
-		Start: func(params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-			gotText, gotImages = inputFromItems("", params.Input)
-			return appwire.TurnStartResponse{Turn: appwire.Turn{ID: "turn_started_1", Status: appwire.TurnStatusInProgress}}, nil
+// Turn start, steer and drain-as-steer deliver every text and image input
+// item to their configured handler intact.
+func TestServerAppWireTurnInputPreservesTextAndImages(t *testing.T) {
+	cases := []struct {
+		name     string
+		prepare  func(*testing.T, *Server)
+		install  func(*Server, *string, *[]agent.ImageAttachment)
+		call     func(*testing.T, *appWireTestConn)
+		wantText string
+	}{
+		{
+			name: "start",
+			install: func(srv *Server, gotText *string, gotImages *[]agent.ImageAttachment) {
+				srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
+					Start: func(params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+						*gotText, *gotImages = inputFromItems("", params.Input)
+						return appwire.TurnStartResponse{Turn: appwire.Turn{ID: "turn_started_1", Status: appwire.TurnStatusInProgress}}, nil
+					},
+				})
+			},
+			call: func(t *testing.T, conn *appWireTestConn) {
+				t.Helper()
+				appWireResponse(t, conn, appwire.MethodTurnStart, appwire.TurnStartParams{
+					ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ThreadID: "th_1",
+					Input: []appwire.InputItem{
+						{Type: "text", Text: "hello"},
+						{Type: "image", MediaType: "image/png", Data: []byte("png"), Name: "shot.png"},
+					},
+				})
+			},
+			wantText: "hello",
 		},
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	appWireResponse(t, conn, appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
-		ThreadID: "th_1",
-		Input: []appwire.InputItem{
-			{Type: "text", Text: "hello"},
-			{Type: "image", MediaType: "image/png", Data: []byte("png"), Name: "shot.png"},
+		{
+			name: "steer",
+			install: func(srv *Server, gotText *string, gotImages *[]agent.ImageAttachment) {
+				srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
+					Steer: func(params appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
+						*gotText, *gotImages = inputFromItems("", params.Input)
+						return appwire.TurnSteerResponse{}, nil
+					},
+				})
+			},
+			call: func(t *testing.T, conn *appWireTestConn) {
+				t.Helper()
+				appWireResponse(t, conn, appwire.MethodTurnSteer, appwire.TurnSteerParams{
+					ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", Ref: "local:th_1",
+					Input: []appwire.InputItem{
+						{Type: "text", Text: "look at this"},
+						{Type: "image", MediaType: "image/png", Name: "shot.png", Data: []byte("png")},
+					},
+				})
+			},
+			wantText: "look at this",
 		},
-	})
-	if gotText != "hello" {
-		t.Fatalf("text=%q", gotText)
+		{
+			name: "drain as steer",
+			prepare: func(t *testing.T, srv *Server) {
+				t.Helper()
+				srv.SetProcessing(true)
+				seedStatus(srv, StatusInfo{SessionID: "th_1", State: "active"})
+				setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.queue.Depth = 0 })
+			},
+			install: func(srv *Server, gotText *string, gotImages *[]agent.ImageAttachment) {
+				srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
+					Drain: func(params appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
+						*gotText, *gotImages = inputFromItems("", params.Input)
+						return appwire.TurnDrainAsSteerResponse{}, nil
+					},
+				})
+			},
+			call: func(t *testing.T, conn *appWireTestConn) {
+				t.Helper()
+				appWireResponse(t, conn, appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{
+					ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedQueueRevision: 0, Ref: "local:th_1",
+					Input: []appwire.InputItem{
+						{Type: "text", Text: "composer payload"},
+						{Type: "image", MediaType: "image/png", Data: []byte("png"), Name: "shot.png"},
+					},
+				})
+			},
+			wantText: "composer payload",
+		},
 	}
-	if len(gotImages) != 1 || gotImages[0].MediaType != "image/png" || string(gotImages[0].Data) != "png" || gotImages[0].Name != "shot.png" {
-		t.Fatalf("images=%+v", gotImages)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newIdentifiedTestServer(t, "local", "th_1")
+			if tc.prepare != nil {
+				tc.prepare(t, srv)
+			}
+			var gotText string
+			var gotImages []agent.ImageAttachment
+			tc.install(srv, &gotText, &gotImages)
+			conn := newAppWireTestConn(t, srv)
+			tc.call(t, conn)
+			if gotText != tc.wantText {
+				t.Fatalf("text=%q, want %q", gotText, tc.wantText)
+			}
+			if len(gotImages) != 1 || gotImages[0].MediaType != "image/png" || gotImages[0].Name != "shot.png" || !bytes.Equal(gotImages[0].Data, []byte("png")) {
+				t.Fatalf("images=%+v", gotImages)
+			}
+		})
 	}
 }
 
@@ -376,56 +389,44 @@ func TestServerAppWireThreadReadUsesCommunicateAsAssistantMessage(t *testing.T) 
 	}
 }
 
-func TestServerAppWireInitializeReportsBuildVersion(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	conn := newAppWireTestConn(t, srv)
-	data := appWireResult[appwire.InitializeResponse](t, appwire.MethodInitialize, conn.initMsg)
-	if strings.TrimSpace(data.ServerInfo.Version) == "" {
-		t.Fatal("initialize must report a build version so strict AppWire clients can connect")
-	}
-}
-
-func TestServerAppWireInitializeAdvertisesTurnList(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	conn := newAppWireTestConn(t, srv)
-	data := appWireResult[appwire.InitializeResponse](t, appwire.MethodInitialize, conn.initMsg)
-	// thread/turns/list is implemented (lazy transcript loading).
-	if !data.Features.ThreadTurnsList {
-		t.Fatalf("ThreadTurnsList not advertised despite handlers: %+v", data.Features)
-	}
-}
-
-func TestServerAppWireTurnSteerPreservesImages(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	var gotText string
-	var gotImages []agent.ImageAttachment
-	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
-		Steer: func(params appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
-			gotText, gotImages = inputFromItems("", params.Input)
-			return appwire.TurnSteerResponse{}, nil
+// Initialize reports a non-empty build version and advertises the turn list
+// capability implemented by the handlers.
+func TestServerAppWireInitializeReportsVersionAndTurnList(t *testing.T) {
+	cases := []struct {
+		name   string
+		verify func(*testing.T, appwire.InitializeResponse)
+	}{
+		{
+			name: "reports build version",
+			verify: func(t *testing.T, data appwire.InitializeResponse) {
+				t.Helper()
+				if strings.TrimSpace(data.ServerInfo.Version) == "" {
+					t.Fatal("initialize must report a build version so strict AppWire clients can connect")
+				}
+			},
 		},
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	appWireResponse(t, conn, appwire.MethodTurnSteer, appwire.TurnSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1",
-		Ref: "local:th_1",
-		Input: []appwire.InputItem{
-			{Type: "text", Text: "look at this"},
-			{Type: "image", MediaType: "image/png", Name: "shot.png", Data: []byte("png")},
+		{
+			name: "advertises turn list",
+			verify: func(t *testing.T, data appwire.InitializeResponse) {
+				t.Helper()
+				if !data.Features.ThreadTurnsList {
+					t.Fatalf("ThreadTurnsList not advertised despite handlers: %+v", data.Features)
+				}
+			},
 		},
-	})
-	if gotText != "look at this" {
-		t.Fatalf("text=%q, want look at this", gotText)
 	}
-	if len(gotImages) != 1 || gotImages[0].MediaType != "image/png" || gotImages[0].Name != "shot.png" || !bytes.Equal(gotImages[0].Data, []byte("png")) {
-		t.Fatalf("images=%+v", gotImages)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(ServerConfig{})
+			conn := newAppWireTestConn(t, srv)
+			data := appWireResult[appwire.InitializeResponse](t, appwire.MethodInitialize, conn.initMsg)
+			tc.verify(t, data)
+		})
 	}
 }
 
 func TestServerAppWireTurnSteerPreservesAuthorityImageRejection(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	var steered []string
 	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
 		Steer: func(params appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
@@ -452,8 +453,7 @@ func TestServerAppWireTurnSteerPreservesAuthorityImageRejection(t *testing.T) {
 }
 
 func TestServerAppWireThreadModelSetKeepsProviderApart(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	var gotProvider, gotModel string
 	srv.SetModelFunc(func(provider, model string) error {
 		gotProvider, gotModel = provider, model
@@ -531,26 +531,9 @@ func TestServerAppWireErrorEventNotifiesSubscribers(t *testing.T) {
 }
 
 func TestServerAppWireGoalUpdatedFanoutToEverySubscribedClient(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 
-	httpServer := httptest.NewServer(http.HandlerFunc(srv.AppServer().ServeWebSocket))
-	defer httpServer.Close()
 	ctx := context.Background()
-	newClient := func(name string) *appwire.Client {
-		t.Helper()
-		transport, err := appwire.DialWebSocket(ctx, "ws"+httpServer.URL[len("http"):], httpServer.Client())
-		if err != nil {
-			t.Fatalf("%s dial: %v", name, err)
-		}
-		t.Cleanup(func() { _ = transport.Close() })
-		client := appwire.NewClient(transport)
-		client.Start(ctx)
-		if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-			t.Fatalf("%s initialize: %v", name, err)
-		}
-		return client
-	}
 	awaitGoalUpdated := func(name string, client *appwire.Client, want *appwire.GoalState) {
 		t.Helper()
 		deadline := time.NewTimer(time.Second)
@@ -584,8 +567,8 @@ func TestServerAppWireGoalUpdatedFanoutToEverySubscribedClient(t *testing.T) {
 		}
 	}
 
-	first := newClient("first")
-	second := newClient("second")
+	first := dialServerAppWire(t, srv)
+	second := dialServerAppWire(t, srv)
 	for _, subscriber := range []struct {
 		name   string
 		client *appwire.Client
@@ -629,19 +612,8 @@ func TestServerAppWireGoalUpdatedFanoutToEverySubscribedClient(t *testing.T) {
 
 func newTask2SubscribedClient(t *testing.T, srv *Server, name string, refs ...string) *appwire.Client {
 	t.Helper()
-	httpServer := httptest.NewServer(http.HandlerFunc(srv.AppServer().ServeWebSocket))
-	t.Cleanup(httpServer.Close)
+	client := dialServerAppWire(t, srv)
 	ctx := context.Background()
-	transport, err := appwire.DialWebSocket(ctx, "ws"+httpServer.URL[len("http"):], httpServer.Client())
-	if err != nil {
-		t.Fatalf("%s dial: %v", name, err)
-	}
-	t.Cleanup(func() { _ = transport.Close() })
-	client := appwire.NewClient(transport)
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-		t.Fatalf("%s initialize: %v", name, err)
-	}
 	for _, ref := range refs {
 		if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true, ReplaceSubscription: false}); err != nil {
 			t.Fatalf("%s subscribe %s: %v", name, ref, err)
@@ -667,8 +639,7 @@ func awaitTask2Notification(t *testing.T, client *appwire.Client, method string)
 }
 
 func TestServerAppWireTaskAndGoalPatchesAreInSnapshotBeforeNotificationDelivery(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	source := publishEnvelope(srv, &stubThreadEnvelopeSource{
 		tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "stale source task"}},
 		meta:  schema.SessionMeta{Goal: &schema.GoalSnapshot{Objective: "stale source goal", Status: "active"}},
@@ -713,8 +684,7 @@ func TestServerAppWireTaskAndGoalPatchesAreInSnapshotBeforeNotificationDelivery(
 }
 
 func TestServerAppWireCheckpointCannotOverwriteDescendantSharedTaskCarrier(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	src := publishEnvelope(srv, &stubThreadEnvelopeSource{
 		tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "old sampled task"}},
 	})
@@ -728,21 +698,7 @@ func TestServerAppWireCheckpointCannotOverwriteDescendantSharedTaskCarrier(t *te
 	}})
 	src.queue = appwire.QueueState{Depth: 4, Revision: 2}
 
-	parked := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	src.parkOnMeta = func() {
-		once.Do(func() {
-			close(parked)
-			<-release
-		})
-	}
-	checkpointDone := make(chan struct{})
-	go func() {
-		defer close(checkpointDone)
-		BridgeEvent(srv, events.SessionEvent{Kind: events.EventTurnEnded, SessionID: "root"}, nil)
-	}()
-	<-parked
+	release := parkTurnEndedCheckpoint(t, srv, "root", func(park func()) { src.parkOnMeta = park })
 
 	srv.RecordDescendantAppEvent("root", events.SessionEvent{Kind: events.EventTaskUpdated, SessionID: "child", Data: events.TaskUpdatedData{
 		Total: 2, Done: 1, Current: &events.TaskSummaryData{ID: 2, Description: "new shared-owner task"},
@@ -762,8 +718,7 @@ func TestServerAppWireCheckpointCannotOverwriteDescendantSharedTaskCarrier(t *te
 		}
 	}
 	assertCurrentTask("notification cut")
-	close(release)
-	<-checkpointDone
+	release()
 	assertCurrentTask("after checkpoint")
 	if queue := readThreadOverWire(t, srv, "local:root").Evener.Queue; queue.Depth != 4 || queue.Revision != 2 {
 		t.Fatalf("unaffected checkpoint queue = %+v, want updated sample", queue)
@@ -771,27 +726,12 @@ func TestServerAppWireCheckpointCannotOverwriteDescendantSharedTaskCarrier(t *te
 }
 
 func TestServerAppWireCheckpointCannotOverwriteConcurrentGoalCarrier(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	src := publishEnvelope(srv, &stubThreadEnvelopeSource{meta: schema.SessionMeta{Goal: &schema.GoalSnapshot{
 		Objective: "old sampled goal", Status: "active", Iterations: 1,
 	}}})
 
-	parked := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	src.parkAfterMeta = func() {
-		once.Do(func() {
-			close(parked)
-			<-release
-		})
-	}
-	checkpointDone := make(chan struct{})
-	go func() {
-		defer close(checkpointDone)
-		BridgeEvent(srv, events.SessionEvent{Kind: events.EventTurnEnded, SessionID: "root"}, nil)
-	}()
-	<-parked
+	release := parkTurnEndedCheckpoint(t, srv, "root", func(park func()) { src.parkAfterMeta = park })
 
 	BridgeEvent(srv, events.SessionEvent{Kind: events.EventGoalUpdated, SessionID: "root", Data: events.GoalUpdatedData{Goal: &events.GoalStateData{
 		Objective: "new carrier goal", Status: "active", Iterations: 2,
@@ -808,14 +748,12 @@ func TestServerAppWireCheckpointCannotOverwriteConcurrentGoalCarrier(t *testing.
 		}
 	}
 	assertGoal("notification cut")
-	close(release)
-	<-checkpointDone
+	release()
 	assertGoal("after checkpoint")
 }
 
 func TestServerAppWireCheckpointStillRepairsTaskAndGoalWithoutConcurrentCarrier(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	src := publishEnvelope(srv, &stubThreadEnvelopeSource{
 		tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "initial sampled task"}},
 		meta:  schema.SessionMeta{Goal: &schema.GoalSnapshot{Objective: "initial sampled goal", Status: "active", Iterations: 1}},
@@ -851,8 +789,7 @@ func TestServerAppWireCheckpointStillRepairsTaskAndGoalWithoutConcurrentCarrier(
 }
 
 func TestServerAppWireTaskAndGoalUpdatesHaveOneOrderForEveryClient(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	publishEnvelope(srv, &stubThreadEnvelopeSource{})
 	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionStart, SessionID: "root", Data: events.SessionStartData{
 		TaskStoreOwnerSessionID: "root",
@@ -924,8 +861,7 @@ func TestServerAppWireTaskAndGoalUpdatesHaveOneOrderForEveryClient(t *testing.T)
 }
 
 func TestServerAppWireDescendantSessionStartSeedsCurrentTaskAndGoal(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	srv.RecordDescendantAppEvent("root", events.SessionEvent{Kind: events.EventSessionStart, SessionID: "child", Data: events.SessionStartData{
 		TaskStoreOwnerSessionID: "child",
 		CurrentWork: &events.CurrentWorkSeedData{
@@ -943,8 +879,7 @@ func TestServerAppWireDescendantSessionStartSeedsCurrentTaskAndGoal(t *testing.T
 }
 
 func TestServerAppWireDescendantSessionStartExplicitlyClearsGoal(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	seed := events.SessionStartData{TaskStoreOwnerSessionID: "child", CurrentWork: &events.CurrentWorkSeedData{
 		Goal: &events.GoalStateData{Objective: "cached descendant goal", Status: "active", Iterations: 2},
 	}}
@@ -962,8 +897,7 @@ func TestServerAppWireDescendantSessionStartExplicitlyClearsGoal(t *testing.T) {
 }
 
 func TestServerAppWireDescendantCarriersReplaceSeedAndClearGoal(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	publishEnvelope(srv, &stubThreadEnvelopeSource{
 		tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "root task"}},
 		meta:  schema.SessionMeta{Goal: &schema.GoalSnapshot{Objective: "root goal", Status: "active"}},
@@ -990,8 +924,7 @@ func TestServerAppWireDescendantCarriersReplaceSeedAndClearGoal(t *testing.T) {
 }
 
 func TestServerAppWireSharedTaskOwnerFansOutInOneCommit(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	publishEnvelope(srv, &stubThreadEnvelopeSource{tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "root old"}}})
 	for _, start := range []struct {
 		id, owner, task string
@@ -1041,8 +974,7 @@ func TestServerAppWireSharedTaskOwnerFansOutInOneCommit(t *testing.T) {
 }
 
 func TestServerAppWireTaskPublicationRevisionRejectsDelayedRootCarrier(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	publishEnvelope(srv, &stubThreadEnvelopeSource{tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "base task"}}})
 	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionStart, SessionID: "root", Data: events.SessionStartData{
 		TaskStoreOwnerSessionID: "root",
@@ -1106,78 +1038,98 @@ func TestServerAppWireTaskPublicationRevisionRejectsDelayedRootCarrier(t *testin
 	}
 }
 
-func TestServerAppWireZeroMetadataTaskUpdateCannotBypassTheFence(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
-	publishEnvelope(srv, &stubThreadEnvelopeSource{tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "root old"}}})
-	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventTaskUpdated, SessionID: "root", Data: events.TaskUpdatedData{
-		Total: 2, Current: &events.TaskSummaryData{ID: 2, Description: "zero metadata carrier"},
-		TaskStoreOwnerSessionID: "root",
-	}})
-	root := readThreadOverWire(t, srv, "local:root")
-	if root.Evener.Tasks == nil || root.Evener.Tasks.Current == nil || root.Evener.Tasks.Current.Description != "root old" {
-		t.Fatalf("zero-metadata update bypassed the fence: %+v", root.Evener.Tasks)
+// A task update that carries no publication incarnation cannot move a root
+// or descendant task store, even after a valid incarnation has been
+// established, and it notifies nobody.
+func TestServerAppWireZeroMetadataTaskUpdatesAreDropped(t *testing.T) {
+	cases := []struct {
+		name              string
+		seedTask          string
+		start             func(*Server)
+		descendant        bool
+		updateDescription string
+		wantRoot          string
+		wantChild         string
+		quiet             bool
+	}{
+		{
+			name:              "cannot bypass fence without incarnation",
+			seedTask:          "root old",
+			updateDescription: "zero metadata carrier",
+			wantRoot:          "root old",
+		},
+		{
+			name:     "dropped after valid root incarnation",
+			seedTask: "root seeded",
+			start: func(srv *Server) {
+				srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionStart, SessionID: "root", Data: events.SessionStartData{
+					TaskStoreOwnerSessionID: "root",
+					TaskPublicationEpoch:    30,
+					TaskPublicationRevision: 1,
+				}})
+			},
+			updateDescription: "zero metadata",
+			wantRoot:          "root seeded",
+			quiet:             true,
+		},
+		{
+			name:     "descendant dropped before shared fanout",
+			seedTask: "root seeded",
+			start: func(srv *Server) {
+				srv.RecordDescendantAppEvent("root", events.SessionEvent{Kind: events.EventSessionStart, SessionID: "child", Data: events.SessionStartData{
+					TaskStoreOwnerSessionID: "root",
+					TaskPublicationEpoch:    30,
+					TaskPublicationRevision: 5,
+					CurrentWork:             &events.CurrentWorkSeedData{Tasks: &events.TaskStateData{Total: 1, Current: &events.TaskSummaryData{ID: 1, Description: "child seeded"}}},
+				}})
+			},
+			descendant:        true,
+			updateDescription: "zero descendant",
+			wantRoot:          "root seeded",
+			wantChild:         "child seeded",
+			quiet:             true,
+		},
 	}
-}
-
-// A zero-metadata update cannot match an established non-zero incarnation: its
-// epoch does not equal the active one, so it is dropped rather than applied.
-func TestServerAppWireZeroMetadataTaskUpdateIsDroppedAfterAValidIncarnation(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
-	publishEnvelope(srv, &stubThreadEnvelopeSource{tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "root seeded"}}})
-	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionStart, SessionID: "root", Data: events.SessionStartData{
-		TaskStoreOwnerSessionID: "root",
-		TaskPublicationEpoch:    30,
-		TaskPublicationRevision: 1,
-	}})
-	cursor := srv.appNotifier.CurrentSequence()
-	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventTaskUpdated, SessionID: "root", Data: events.TaskUpdatedData{
-		Total: 2, Current: &events.TaskSummaryData{ID: 2, Description: "zero metadata"},
-		TaskStoreOwnerSessionID: "root",
-	}})
-	root := readThreadOverWire(t, srv, "local:root")
-	if root.Evener.Tasks == nil || root.Evener.Tasks.Current == nil || root.Evener.Tasks.Current.Description != "root seeded" {
-		t.Fatalf("zero-metadata update changed the root after a valid incarnation: %+v", root.Evener.Tasks)
-	}
-	if got := srv.AppNotificationsAfter(cursor, "root"); len(got) != 0 {
-		t.Fatalf("zero-metadata update notified root: %+v", got)
-	}
-}
-
-// The descendant path is fenced the same way: a zero-metadata update never
-// reaches the shared owner's fanout, so neither the child nor the root moves.
-func TestServerAppWireZeroMetadataDescendantTaskUpdateIsDropped(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
-	publishEnvelope(srv, &stubThreadEnvelopeSource{tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: "root seeded"}}})
-	srv.RecordDescendantAppEvent("root", events.SessionEvent{Kind: events.EventSessionStart, SessionID: "child", Data: events.SessionStartData{
-		TaskStoreOwnerSessionID: "root",
-		TaskPublicationEpoch:    30,
-		TaskPublicationRevision: 5,
-		CurrentWork:             &events.CurrentWorkSeedData{Tasks: &events.TaskStateData{Total: 1, Current: &events.TaskSummaryData{ID: 1, Description: "child seeded"}}},
-	}})
-	cursor := srv.appNotifier.CurrentSequence()
-	srv.RecordDescendantAppEvent("root", events.SessionEvent{Kind: events.EventTaskUpdated, SessionID: "child", Data: events.TaskUpdatedData{
-		Total: 2, Current: &events.TaskSummaryData{ID: 2, Description: "zero descendant"},
-		TaskStoreOwnerSessionID: "root",
-	}})
-	child := readThreadOverWire(t, srv, "local:child")
-	if child.Evener.Tasks == nil || child.Evener.Tasks.Current == nil || child.Evener.Tasks.Current.Description != "child seeded" {
-		t.Fatalf("zero-metadata descendant update changed the child: %+v", child.Evener.Tasks)
-	}
-	root := readThreadOverWire(t, srv, "local:root")
-	if root.Evener.Tasks == nil || root.Evener.Tasks.Current == nil || root.Evener.Tasks.Current.Description != "root seeded" {
-		t.Fatalf("zero-metadata descendant update changed the root: %+v", root.Evener.Tasks)
-	}
-	if got := srv.AppNotificationsAfter(cursor, "root"); len(got) != 0 {
-		t.Fatalf("zero-metadata descendant update notified root: %+v", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newIdentifiedTestServer(t, "local", "root")
+			publishEnvelope(srv, &stubThreadEnvelopeSource{tasks: &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{ID: 1, Description: tc.seedTask}}})
+			if tc.start != nil {
+				tc.start(srv)
+			}
+			cursor := srv.appNotifier.CurrentSequence()
+			if tc.descendant {
+				srv.RecordDescendantAppEvent("root", events.SessionEvent{Kind: events.EventTaskUpdated, SessionID: "child", Data: events.TaskUpdatedData{
+					Total: 2, Current: &events.TaskSummaryData{ID: 2, Description: tc.updateDescription},
+					TaskStoreOwnerSessionID: "root",
+				}})
+			} else {
+				srv.RecordAppEvent(events.SessionEvent{Kind: events.EventTaskUpdated, SessionID: "root", Data: events.TaskUpdatedData{
+					Total: 2, Current: &events.TaskSummaryData{ID: 2, Description: tc.updateDescription},
+					TaskStoreOwnerSessionID: "root",
+				}})
+			}
+			root := readThreadOverWire(t, srv, "local:root")
+			if root.Evener.Tasks == nil || root.Evener.Tasks.Current == nil || root.Evener.Tasks.Current.Description != tc.wantRoot {
+				t.Fatalf("root tasks = %+v, want %q", root.Evener.Tasks, tc.wantRoot)
+			}
+			if tc.wantChild != "" {
+				child := readThreadOverWire(t, srv, "local:child")
+				if child.Evener.Tasks == nil || child.Evener.Tasks.Current == nil || child.Evener.Tasks.Current.Description != tc.wantChild {
+					t.Fatalf("child tasks = %+v, want %q", child.Evener.Tasks, tc.wantChild)
+				}
+			}
+			if tc.quiet {
+				if got := srv.AppNotificationsAfter(cursor, "root"); len(got) != 0 {
+					t.Fatalf("zero-metadata update notified root: %+v", got)
+				}
+			}
+		})
 	}
 }
 
 func TestServerAppWireTaskPublicationRevisionResetsWithIdentity(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionStart, SessionID: "root", Data: events.SessionStartData{
 		TaskStoreOwnerSessionID: "root",
 		TaskPublicationEpoch:    50,
@@ -1205,8 +1157,7 @@ func TestServerAppWireTaskPublicationRevisionResetsWithIdentity(t *testing.T) {
 }
 
 func TestServerAppWireTaskPublicationEpochAllowsSameIDColdRestore(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	publishEnvelope(srv, &stubThreadEnvelopeSource{})
 	ownerID := "stable-child"
 	nextPublication := func(store *taskpkg.TaskStore) (epoch, revision uint64) {
@@ -1289,8 +1240,7 @@ func TestServerAppWireTaskPublicationEpochAllowsSameIDColdRestore(t *testing.T) 
 
 func TestServerAppWireThreadReadReturnsStatus(t *testing.T) {
 	exitCode := 7
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	seedStatus(srv, StatusInfo{
 		SessionID:  "sess_1",
 		State:      "idle",
@@ -1355,8 +1305,7 @@ func TestServerAppWireThreadReadReturnsStatus(t *testing.T) {
 }
 
 func TestServerAppWireThreadReadCarriesTurnCountWithoutTurns(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "idle", Turns: 37})
 
 	conn := newAppWireTestConn(t, srv)
@@ -1369,39 +1318,10 @@ func TestServerAppWireThreadReadCarriesTurnCountWithoutTurns(t *testing.T) {
 	}
 }
 
-// TestServerAppWireThreadReadIncludesWorkMetrics (WS2 A7) verifies appThread
-// populates EvenerThread.Usage/WorkMillis/ActiveTurnStartedAt from the
-// workMetricsFn pull callback, alongside the existing pressure/detailed-status
-// callbacks exercised by TestServerAppWireThreadReadReturnsStatus.
-func TestServerAppWireThreadReadIncludesWorkMetrics(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
-		e.workMillis = 4200
-		e.usage = &appwire.EvenerUsage{InputTokens: 10, OutputTokens: 20, CacheReadTokens: 5, TotalTokens: 30}
-		e.turnStartedAt = 1234567890
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
-	evener := data.Thread.Evener
-	if evener.WorkMillis != 4200 {
-		t.Fatalf("workMillis=%d, want 4200", evener.WorkMillis)
-	}
-	if evener.ActiveTurnStartedAt != 1234567890 {
-		t.Fatalf("activeTurnStartedAt=%d, want 1234567890", evener.ActiveTurnStartedAt)
-	}
-	wantUsage := appwire.EvenerUsage{InputTokens: 10, OutputTokens: 20, CacheReadTokens: 5, TotalTokens: 30}
-	if evener.Usage == nil || *evener.Usage != wantUsage {
-		t.Fatalf("usage=%+v, want %+v", evener.Usage, wantUsage)
-	}
-}
-
 func TestServerAppWireThreadReadTaskAggregatePresence(t *testing.T) {
 	readTasks := func(aggregate *appwire.TaskAggregate) *appwire.TaskAggregate {
 		t.Helper()
-		srv := NewServer(ServerConfig{})
-		setAppIdentity(t, srv, "local", "th_1")
+		srv := newIdentifiedTestServer(t, "local", "th_1")
 		if aggregate != nil {
 			setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.tasks = aggregate })
 		}
@@ -1472,8 +1392,7 @@ func TestServerAppWireThreadReadIncludesCostTotal(t *testing.T) {
 // (spec §14.1): a daemon with no cost source reports usage and no cost at all
 // rather than falling back to a bundled pricing table.
 func TestServerAppWireThreadReadOmitsCostWithoutLookup(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	seedStatus(srv, StatusInfo{SessionID: "th_1", Model: "claude-opus-4-5", Profile: "anthropic"})
 	setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
 		e.usage = &appwire.EvenerUsage{InputTokens: 100_000, OutputTokens: 20_000, TotalTokens: 120_000}
@@ -1482,22 +1401,6 @@ func TestServerAppWireThreadReadOmitsCostWithoutLookup(t *testing.T) {
 	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
 	if evener := data.Thread.Evener; evener.Usage == nil || evener.Cost != "" {
 		t.Fatalf("evener usage=%+v cost=%q, want usage present and cost absent", evener.Usage, evener.Cost)
-	}
-}
-
-// TestServerAppWireThreadReadOmitsWorkMetricsWhenUnwired (WS2 A7) verifies
-// that a daemon which never wired SetWorkMetricsFunc (e.g. mid-upgrade, or a
-// non-evener thread source) projects zero/nil metrics rather than panicking on
-// a nil callback.
-func TestServerAppWireThreadReadOmitsWorkMetricsWhenUnwired(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-
-	conn := newAppWireTestConn(t, srv)
-	data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
-	evener := data.Thread.Evener
-	if evener.Usage != nil || evener.WorkMillis != 0 || evener.ActiveTurnStartedAt != 0 {
-		t.Fatalf("evener=%+v, want zero work metrics when unwired", evener)
 	}
 }
 
@@ -1536,8 +1439,7 @@ func TestServerAppWireThreadReadKeepsResumedHistoryAheadOfNewTurns(t *testing.T)
 // exit does - cancels it - so a shutdown that starts before the reply frame
 // is written loses the reply the same way the daemon did.
 func TestServerAppWireThreadShutdownRepliesBeforeTheShutdownStarts(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	done := make(chan struct{})
 	srv.SetShutdownFunc(func() {
 		defer close(done)
@@ -1558,8 +1460,7 @@ func TestServerAppWireThreadShutdownRepliesBeforeTheShutdownStarts(t *testing.T)
 // A shutdown request with no transport to wait on (nothing will ever write
 // its reply) still has to shut the daemon down.
 func TestServerAppWireThreadShutdownInvokesCallbackWithoutATransport(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	done := make(chan struct{}, 1)
 	srv.SetShutdownFunc(func() { done <- struct{}{} })
 
@@ -1573,53 +1474,16 @@ func TestServerAppWireThreadShutdownInvokesCallbackWithoutATransport(t *testing.
 	}
 }
 
-func TestServerAppWireThreadReadSubscribesForNotifications(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-
-	httpServer := httptest.NewServer(http.HandlerFunc(srv.AppServer().ServeWebSocket))
-	defer httpServer.Close()
-	ctx := context.Background()
-	transport, err := appwire.DialWebSocket(ctx, "ws"+httpServer.URL[len("http"):], httpServer.Client())
-	if err != nil {
-		t.Fatalf("websocket dial: %v", err)
-	}
-	defer transport.Close() //nolint:errcheck // test cleanup
-	client := appwire.NewClient(transport)
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
-	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: "local:th_1", Subscribe: true}); err != nil {
-		t.Fatalf("thread read: %v", err)
-	}
-	if got := srv.AppSubscriberCount("th_1"); got != 1 {
-		t.Fatalf("subscriber count=%d, want 1", got)
-	}
-}
-
 func TestServerAppWireRootAndDescendantSubscribeOnOneConnection(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	srv.RecordDescendantAppEvent("root", events.SessionEvent{
 		Kind:      events.EventSessionStart,
 		SessionID: "child",
 		Data:      events.SessionStartData{Profile: "openai", Model: "gpt-5.5"},
 	})
 
-	httpServer := httptest.NewServer(http.HandlerFunc(srv.AppServer().ServeWebSocket))
-	defer httpServer.Close()
 	ctx := context.Background()
-	transport, err := appwire.DialWebSocket(ctx, "ws"+httpServer.URL[len("http"):], httpServer.Client())
-	if err != nil {
-		t.Fatalf("websocket dial: %v", err)
-	}
-	defer transport.Close() //nolint:errcheck // test cleanup
-	client := appwire.NewClient(transport)
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
+	client := dialServerAppWire(t, srv)
 	for _, ref := range []string{"local:root", "local:child"} {
 		read, err := client.ThreadRead(ctx, appwire.ThreadReadParams{
 			Ref:                 ref,
@@ -1676,22 +1540,10 @@ func TestServerAppWireRootAndDescendantSubscribeOnOneConnection(t *testing.T) {
 // same registry entry a subscribed thread/read created — and is idempotent.
 // The hub-facing counterpart (relay teardown) rides on this count reaching 0.
 func TestServerAppWireThreadUnsubscribeDropsSubscription(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 
-	httpServer := httptest.NewServer(http.HandlerFunc(srv.AppServer().ServeWebSocket))
-	defer httpServer.Close()
 	ctx := context.Background()
-	transport, err := appwire.DialWebSocket(ctx, "ws"+httpServer.URL[len("http"):], httpServer.Client())
-	if err != nil {
-		t.Fatalf("websocket dial: %v", err)
-	}
-	defer transport.Close() //nolint:errcheck // test cleanup
-	client := appwire.NewClient(transport)
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
+	client := dialServerAppWire(t, srv)
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: "local:th_1", Subscribe: true}); err != nil {
 		t.Fatalf("thread read: %v", err)
 	}
@@ -1728,27 +1580,15 @@ func TestServerAppWireThreadUnsubscribeDropsSubscription(t *testing.T) {
 // swap advanced the session: the resolution path maps the ref to the current
 // session and back to the stable ref — the same key the subscribe used.
 func TestServerAppWireThreadUnsubscribeResolvesStableRefAcrossSwap(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_old")
+	srv := newIdentifiedTestServer(t, "local", "th_old")
 	prepared, err := PrepareAppIdentityForRef("local", "th_new", "local:th_stable", "")
 	if err != nil {
 		t.Fatalf("prepare replacement identity: %v", err)
 	}
 	srv.ReplaceAppIdentity(prepared.WithBootGeneration("1"), nil)
 
-	httpServer := httptest.NewServer(http.HandlerFunc(srv.AppServer().ServeWebSocket))
-	defer httpServer.Close()
 	ctx := context.Background()
-	transport, err := appwire.DialWebSocket(ctx, "ws"+httpServer.URL[len("http"):], httpServer.Client())
-	if err != nil {
-		t.Fatalf("websocket dial: %v", err)
-	}
-	defer transport.Close() //nolint:errcheck // test cleanup
-	client := appwire.NewClient(transport)
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
+	client := dialServerAppWire(t, srv)
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: "local:th_stable", Subscribe: true}); err != nil {
 		t.Fatalf("subscribed read via stable ref: %v", err)
 	}
@@ -1770,22 +1610,10 @@ func TestServerAppWireThreadUnsubscribeResolvesStableRefAcrossSwap(t *testing.T)
 // used — teardown finding nothing is a success, and a lingering key must
 // not outlive the client's interest.
 func TestServerAppWireThreadUnsubscribeUnresolvedRefCleansRawKeys(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_live")
+	srv := newIdentifiedTestServer(t, "local", "th_live")
 
-	httpServer := httptest.NewServer(http.HandlerFunc(srv.AppServer().ServeWebSocket))
-	defer httpServer.Close()
 	ctx := context.Background()
-	transport, err := appwire.DialWebSocket(ctx, "ws"+httpServer.URL[len("http"):], httpServer.Client())
-	if err != nil {
-		t.Fatalf("websocket dial: %v", err)
-	}
-	defer transport.Close() //nolint:errcheck // test cleanup
-	client := appwire.NewClient(transport)
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
+	client := dialServerAppWire(t, srv)
 	// Subscribe to the live thread by its bare id (one raw key form).
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{ThreadID: "th_live", Subscribe: true}); err != nil {
 		t.Fatalf("subscribed read by bare id: %v", err)
@@ -1812,8 +1640,7 @@ func TestServerAppWireThreadUnsubscribeUnresolvedRefCleansRawKeys(t *testing.T) 
 }
 
 func TestServerRejectsLateDescendantEventAfterIdentityReplacement(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old-root")
+	srv := newIdentifiedTestServer(t, "local", "old-root")
 	srv.RecordDescendantAppEvent("old-root", events.SessionEvent{Kind: events.EventSessionStart, SessionID: "old-child"})
 	setAppIdentity(t, srv, "local", "new-root")
 	cursor := srv.appNotifier.CurrentSequence()
@@ -1841,8 +1668,7 @@ func TestServerRejectsLateDescendantEventAfterIdentityReplacement(t *testing.T) 
 }
 
 func TestServerRejectsDescendantMutationInsteadOfMutatingRoot(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	srv.RecordDescendantAppEvent("root", events.SessionEvent{Kind: events.EventSessionStart, SessionID: "child"})
 	called := false
 	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{Start: func(appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
@@ -1865,17 +1691,6 @@ func TestServerRejectsDescendantMutationInsteadOfMutatingRoot(t *testing.T) {
 	}
 }
 
-func TestServerAppWireThreadReadDoesNotSubscribeByDefault(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-
-	conn := newAppWireTestConn(t, srv)
-	appWireResponse(t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
-	if got := srv.AppSubscriberCount("th_1"); got != 0 {
-		t.Fatalf("subscriber count=%d, want 0", got)
-	}
-}
-
 // TestServerAppWireQueueCapabilityAdvertisesHarnessSupport verifies that the
 // appwire Capabilities.queue bit means "this harness can queue work", not "a
 // turn is running to queue behind" (kata 111a folded the status in; #1375
@@ -1883,8 +1698,7 @@ func TestServerAppWireThreadReadDoesNotSubscribeByDefault(t *testing.T) {
 // meaningful only mid-turn -- and the handler keeps its own quiescence
 // precondition, so the bit no longer flips with processing.
 func TestServerAppWireQueueCapabilityAdvertisesHarnessSupport(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	wireRetrySafeCapabilities(srv)
 
 	// Idle: capabilities.queue is true with the queue seam wired, exactly as
@@ -1909,44 +1723,10 @@ func TestServerAppWireQueueCapabilityAdvertisesHarnessSupport(t *testing.T) {
 	}
 
 	// No queue seam registered: Queue stays false.
-	srv2 := NewServer(ServerConfig{})
-	setAppIdentity(t, srv2, "local", "th_2")
+	srv2 := newIdentifiedTestServer(t, "local", "th_2")
 	srv2.SetProcessing(true)
 	if caps2 := srv2.appCapabilities("active", true); caps2.Queue {
 		t.Fatalf("Queue should be false without the queue seam registered")
-	}
-}
-
-func TestServerAppWireTurnDrainAsSteerDispatchesInputAtomically(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	srv.SetProcessing(true)
-	seedStatus(srv, StatusInfo{SessionID: "th_1", State: "active"})
-	var gotText string
-	var gotImages []agent.ImageAttachment
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.queue.Depth = 0 })
-	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
-		Drain: func(params appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
-			gotText, gotImages = inputFromItems("", params.Input)
-			return appwire.TurnDrainAsSteerResponse{}, nil
-		},
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	appWireResponse(t, conn, appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "th_1", ExpectedQueueRevision: 0,
-		Ref: "local:th_1",
-		Input: []appwire.InputItem{{Type: "text", Text: "composer payload"}, {
-			Type:      "image",
-			MediaType: "image/png",
-			Data:      []byte("png"),
-			Name:      "shot.png",
-		}},
-	})
-	if gotText != "composer payload" {
-		t.Fatalf("text=%q, want composer payload", gotText)
-	}
-	if len(gotImages) != 1 || gotImages[0].Name != "shot.png" || !bytes.Equal(gotImages[0].Data, []byte("png")) {
-		t.Fatalf("images=%+v", gotImages)
 	}
 }
 
@@ -1958,8 +1738,7 @@ func TestServerAppWireTurnDrainAsSteerDispatchesInputAtomically(t *testing.T) {
 // IS supplied but doesn't resolve must error instead of silently answering
 // for a different session.
 func TestServerAppWireThreadReadRejectsMalformedOrForeignRef(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_root")
+	srv := newIdentifiedTestServer(t, "local", "th_root")
 	srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionStart, SessionID: "th_root"})
 
 	for _, ref := range []string{"not-a-valid-ref", "remote:th_1"} {
@@ -2026,8 +1805,7 @@ func TestServerAppWireDescendantThreadReadIncludesSeededTranscriptHistory(t *tes
 
 // A cancelled input that never reached the projector has no SessionEnd event.
 func TestServerAppWireUnincorporatedTurnReleasesActiveIdentity(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "root")
+	srv := newIdentifiedTestServer(t, "local", "root")
 	srv.SetProcessingTurn("durable-turn")
 	before := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:root"})
 	if before.Thread.Evener.ActiveTurnID != "durable-turn" {
@@ -2049,8 +1827,7 @@ func TestServerAppWireUnincorporatedTurnReleasesActiveIdentity(t *testing.T) {
 // clear the running one, or a client polling thread/read would see a session
 // reading active with no active turn.
 func TestServerAppWireEnvironmentEventKeepsThePublishedExecution(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	startExecution(srv, "th_1", "t_running")
 
 	srv.RecordAppEvent(events.SessionEvent{
@@ -2061,5 +1838,129 @@ func TestServerAppWireEnvironmentEventKeepsThePublishedExecution(t *testing.T) {
 
 	if got := srv.appThread().Evener.ActiveTurnID; got != "t_running" {
 		t.Fatalf("activeTurnId = %q after the environment event, want the running t_running", got)
+	}
+}
+
+// TestServerAppWireGoalSet tables goalFunc invocation and the unwired refusal.
+func TestServerAppWireGoalSet(t *testing.T) {
+	cases := []struct {
+		name        string
+		install     bool
+		started     bool
+		objective   string
+		wantStarted bool
+		wantErr     int
+	}{
+		{name: "invokes goal func", install: true, started: true, objective: "improve coverage", wantStarted: true},
+		{name: "empty objective clears through goal func", install: true, started: false, objective: "", wantStarted: false},
+		{name: "unavailable without goal func", objective: "x", wantErr: appwire.CodeUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newIdentifiedTestServer(t, "local", "th_1")
+			var got []string
+			if tc.install {
+				srv.SetGoalFunc(func(objective string) (bool, error) {
+					got = append(got, objective)
+					return tc.started, nil
+				})
+			}
+
+			conn := newAppWireTestConn(t, srv)
+			params := appwire.GoalSetParams{Ref: "local:th_1", Objective: tc.objective}
+			if tc.wantErr != 0 {
+				werr := appWireCallError(t, conn, appwire.MethodGoalSet, params)
+				if werr.Code != tc.wantErr {
+					t.Fatalf("error=%+v, want %v when goalFunc is unwired", werr, tc.wantErr)
+				}
+				return
+			}
+			out := appWireCall[appwire.GoalSetResponse](t, conn, appwire.MethodGoalSet, params)
+			if out.Started != tc.wantStarted {
+				t.Fatalf("started=%v, want %v", out.Started, tc.wantStarted)
+			}
+			if len(got) != 1 || got[0] != tc.objective {
+				t.Fatalf("goalFunc objectives=%v, want [%q]", got, tc.objective)
+			}
+		})
+	}
+}
+
+// TestServerAppWireThreadReadWorkMetrics tables wired work metrics and the
+// unwired zero/nil projection.
+func TestServerAppWireThreadReadWorkMetrics(t *testing.T) {
+	wantUsage := appwire.EvenerUsage{InputTokens: 10, OutputTokens: 20, CacheReadTokens: 5, TotalTokens: 30}
+	cases := []struct {
+		name          string
+		setup         func(*stubThreadEnvelopeSource)
+		wantWork      int64
+		wantStartedAt int64
+		wantUsage     *appwire.EvenerUsage
+	}{
+		{
+			name: "includes wired work metrics",
+			setup: func(e *stubThreadEnvelopeSource) {
+				e.workMillis = 4200
+				e.usage = &appwire.EvenerUsage{InputTokens: 10, OutputTokens: 20, CacheReadTokens: 5, TotalTokens: 30}
+				e.turnStartedAt = 1234567890
+			},
+			wantWork:      4200,
+			wantStartedAt: 1234567890,
+			wantUsage:     &wantUsage,
+		},
+		{name: "omits work metrics when unwired"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newIdentifiedTestServer(t, "local", "th_1")
+			if tc.setup != nil {
+				setEnvelope(srv, tc.setup)
+			}
+
+			conn := newAppWireTestConn(t, srv)
+			data := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:th_1"})
+			evener := data.Thread.Evener
+			if evener.WorkMillis != tc.wantWork {
+				t.Fatalf("workMillis=%d, want %d", evener.WorkMillis, tc.wantWork)
+			}
+			if evener.ActiveTurnStartedAt != tc.wantStartedAt {
+				t.Fatalf("activeTurnStartedAt=%d, want %d", evener.ActiveTurnStartedAt, tc.wantStartedAt)
+			}
+			if tc.wantUsage == nil {
+				if evener.Usage != nil {
+					t.Fatalf("usage=%+v, want nil when unwired", evener.Usage)
+				}
+				return
+			}
+			if evener.Usage == nil || *evener.Usage != *tc.wantUsage {
+				t.Fatalf("usage=%+v, want %+v", evener.Usage, *tc.wantUsage)
+			}
+		})
+	}
+}
+
+// TestServerAppWireThreadReadSubscription tables an explicit subscription and
+// the default nonsubscribing read.
+func TestServerAppWireThreadReadSubscription(t *testing.T) {
+	cases := []struct {
+		name      string
+		subscribe bool
+		want      int
+	}{
+		{name: "subscribes for notifications", subscribe: true, want: 1},
+		{name: "does not subscribe by default", want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newIdentifiedTestServer(t, "local", "th_1")
+			ctx := context.Background()
+			client := dialServerAppWire(t, srv)
+			if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: "local:th_1", Subscribe: tc.subscribe}); err != nil {
+				t.Fatalf("thread read: %v", err)
+			}
+			if got := srv.AppSubscriberCount("th_1"); got != tc.want {
+				t.Fatalf("subscriber count=%d, want %d", got, tc.want)
+			}
+		})
 	}
 }

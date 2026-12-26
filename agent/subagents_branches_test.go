@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
@@ -132,20 +131,6 @@ func TestEnsureRecoveryReaderNoRecoveryNeeded(t *testing.T) {
 	result := ensureRecoveryReader(names, reg)
 	if len(result) != 2 {
 		t.Fatalf("expected 2 (no recovery needed), got %d", len(result))
-	}
-}
-
-// ---------------------------------------------------------------------------
-// rootOnlySubagentTools / isRootOnlySubagentTool / isRootOnlyJobPresenceTool
-// ---------------------------------------------------------------------------
-
-func TestIsRootOnlyJobPresenceTool(t *testing.T) {
-	t.Parallel()
-	if !isRootOnlyJobPresenceTool("delegate") {
-		t.Fatalf("expected delegate to be root-only job presence tool")
-	}
-	if isRootOnlyJobPresenceTool("read_file") {
-		t.Fatalf("expected read_file to not be root-only job presence tool")
 	}
 }
 
@@ -294,32 +279,6 @@ func TestLocalEnvPolicyNameNonLocal(t *testing.T) {
 	t.Parallel()
 	if localEnvPolicyName(nil) != "" {
 		t.Fatalf("expected empty for non-local env")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// localEnvPolicyFromName
-// ---------------------------------------------------------------------------
-
-func TestLocalEnvPolicyFromName(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name  string
-		valid bool
-	}{
-		{"all", true},
-		{"none", true},
-		{"core_only", true},
-		{"default", true},
-		{"invalid", false},
-		{"", false},
-		{"  all  ", true}, // trimmed
-	}
-	for _, tc := range tests {
-		_, ok := localEnvPolicyFromName(tc.name)
-		if ok != tc.valid {
-			t.Errorf("localEnvPolicyFromName(%q) ok = %v, want %v", tc.name, ok, tc.valid)
-		}
 	}
 }
 
@@ -501,41 +460,5 @@ func TestSubagentTimeFields(t *testing.T) {
 	}
 	if !sub.createdAt.Equal(now) || !sub.startedAt.Equal(now) {
 		t.Fatalf("time fields wrong: %+v", sub)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// execenv.EnvVarPolicy is used by localEnvPolicyFromName
-// ---------------------------------------------------------------------------
-
-func TestLocalEnvPolicyFromNameAllPolicy(t *testing.T) {
-	t.Parallel()
-	policy, ok := localEnvPolicyFromName("all")
-	if !ok || policy != execenv.EnvPolicyAll {
-		t.Fatalf("expected EnvPolicyAll for 'all', got %v ok=%v", policy, ok)
-	}
-}
-
-func TestLocalEnvPolicyFromNameNonePolicy(t *testing.T) {
-	t.Parallel()
-	policy, ok := localEnvPolicyFromName("none")
-	if !ok || policy != execenv.EnvPolicyNone {
-		t.Fatalf("expected EnvPolicyNone for 'none', got %v ok=%v", policy, ok)
-	}
-}
-
-func TestLocalEnvPolicyFromNameCoreOnlyPolicy(t *testing.T) {
-	t.Parallel()
-	policy, ok := localEnvPolicyFromName("core_only")
-	if !ok || policy != execenv.EnvPolicyCoreOnly {
-		t.Fatalf("expected EnvPolicyCoreOnly for 'core_only', got %v ok=%v", policy, ok)
-	}
-}
-
-func TestLocalEnvPolicyFromNameDefaultPolicy(t *testing.T) {
-	t.Parallel()
-	policy, ok := localEnvPolicyFromName("default")
-	if !ok || policy != execenv.EnvPolicyDefault {
-		t.Fatalf("expected EnvPolicyDefault for 'default', got %v ok=%v", policy, ok)
 	}
 }

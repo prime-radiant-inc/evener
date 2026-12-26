@@ -27,15 +27,17 @@ import (
 func TestDelegateControllerDirectOwnerAuthorization(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 4, 2)
 	seedDelegateControllerIdle(t, c, "dlg_direct", "")
+	seedDelegateControllerRunning(t, c, "dlg_parent", "")
+	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_parent")
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-	if err := c.AuthorizeMutation(rootDelegateActor("root-session"), "dlg_direct"); err != nil {
+	if err := c.authorizeMutationLocked(rootDelegateActor("root-session"), "dlg_direct"); err != nil {
 		t.Fatalf("root direct-owner authorization: %v", err)
 	}
 
-	seedDelegateControllerRunning(t, c, "dlg_parent", "")
-	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_parent")
 	parent := delegateActor{lease: &delegateLease{delegateID: "dlg_parent", generation: 1}}
-	if err := c.AuthorizeMutation(parent, "dlg_child"); err != nil {
+	if err := c.authorizeMutationLocked(parent, "dlg_child"); err != nil {
 		t.Fatalf("delegate direct-owner authorization: %v", err)
 	}
 }
@@ -46,12 +48,14 @@ func TestDelegateControllerRejectsSiblingAndVisibleDescendantMutation(t *testing
 	seedDelegateControllerRunning(t, c, "dlg_right", "")
 	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_left")
 	seedDelegateControllerIdle(t, c, "dlg_grandchild", "dlg_child")
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	left := delegateActor{lease: &delegateLease{delegateID: "dlg_left", generation: 1}}
-	if err := c.AuthorizeMutation(left, "dlg_right"); !errors.Is(err, errDelegateNotControllable) {
+	if err := c.authorizeMutationLocked(left, "dlg_right"); !errors.Is(err, errDelegateNotControllable) {
 		t.Fatalf("sibling authorization error = %v, want not controllable", err)
 	}
-	if err := c.AuthorizeMutation(left, "dlg_grandchild"); !errors.Is(err, errDelegateNotControllable) {
+	if err := c.authorizeMutationLocked(left, "dlg_grandchild"); !errors.Is(err, errDelegateNotControllable) {
 		t.Fatalf("visible descendant authorization error = %v, want not controllable", err)
 	}
 }
@@ -60,9 +64,11 @@ func TestDelegateControllerRejectsStaleActorLease(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 4, 2)
 	seedDelegateControllerRunning(t, c, "dlg_parent", "")
 	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_parent")
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	stale := delegateActor{lease: &delegateLease{delegateID: "dlg_parent", generation: 2}}
-	if err := c.AuthorizeMutation(stale, "dlg_child"); !errors.Is(err, errDelegateStaleLease) {
+	if err := c.authorizeMutationLocked(stale, "dlg_child"); !errors.Is(err, errDelegateStaleLease) {
 		t.Fatalf("stale actor authorization error = %v, want stale lease", err)
 	}
 }
@@ -393,7 +399,6 @@ var delegateControllerLifecycleMethods = map[string]bool{
 	"AbortStart":                          true,
 	"CommitStart":                         true,
 	"AttachRuntime":                       true,
-	"AttachIdleRuntime":                   true,
 	"beginIdleRuntimeInstallation":        true,
 	"BeginStartInput":                     true,
 	"CompleteStartInput":                  true,
@@ -408,8 +413,6 @@ var delegateControllerLifecycleMethods = map[string]bool{
 	"CompleteModelRequest":                true,
 	"AbortModelRequest":                   true,
 	"BeginTool":                           true,
-	"BeginSettlement":                     true,
-	"BeginFinalization":                   true,
 	"BeginRunFinalization":                true,
 	"CompleteSettlement":                  true,
 	"AttentionResolutionsForFinalization": true,
@@ -432,7 +435,6 @@ var delegateControllerLifecycleMethods = map[string]bool{
 	"ReportAttentionResolved":             true,
 	"ReportAttentionConsumed":             true,
 	"ReportAttentionStabilized":           true,
-	"AuthorizeMutation":                   true,
 	"captureDelegateSnapshotLocked":       true,
 	"Snapshot":                            true,
 }
@@ -464,7 +466,6 @@ var delegateControllerDormancyExpectedInventory = map[delegateControllerDormancy
 	{filename: "delegate_attention_drive.go", function: "(*Session).driveDelegateAttention", kind: "lifecycle method", symbol: "CommitStart"}:                                          1,
 	{filename: "delegate_attention_drive.go", function: "(*Session).driveDelegateAttention", kind: "lifecycle method", symbol: "AbortStart"}:                                           1,
 	{filename: "delegate_attention_drive.go", function: "(*Session).reconstructDelegateAttentionRuntime", kind: "lifecycle method", symbol: "beginIdleRuntimeInstallation"}:            1,
-	{filename: "delegate_tree_attention.go", function: "(*delegateTreeController).AttachIdleRuntime", kind: "lifecycle method", symbol: "beginIdleRuntimeInstallation"}:                1,
 	{filename: "delegate_attention_drive.go", function: "(*Session).reconstructDelegateAttentionRuntime", kind: "lifecycle method", symbol: "AttachRuntime"}:                           1,
 	{filename: "delegate_owed_bootstrap.go", function: "(*Session).admitOwedDelegateAttentionStart", kind: "lifecycle method", symbol: "CommitStart"}:                                  1,
 	{filename: "delegate_owed_bootstrap.go", function: "(*Session).failOwedDelegateAttentionStart", kind: "lifecycle method", symbol: "FailCommittedRestart"}:                          1,
@@ -487,7 +488,6 @@ var delegateControllerDormancyExpectedInventory = map[delegateControllerDormancy
 	{filename: "session_tools.go", function: "(*Session).abortQueuedDelegateDeliveryCommitsFor", kind: "delivery commit method", symbol: "Complete"}:                                   1,
 	{filename: "session_tools.go", function: "(*Session).queueDelegateDeliveryCommit", kind: "delivery commit method", symbol: "Complete"}:                                             1,
 	{filename: "session_tools.go", function: "(*Session).admitToolExecution", kind: "lifecycle method", symbol: "BeginTool"}:                                                           1,
-	{filename: "delegate_tree_finish.go", function: "(*delegateTreeController).BeginSettlement", kind: "lifecycle method", symbol: "BeginFinalization"}:                                1,
 	{filename: "subagents.go", function: "(*subagent).run", kind: "lifecycle method", symbol: "BeginRunFinalization"}:                                                                  1,
 	{filename: "subagents.go", function: "(*subagent).run", kind: "lifecycle method", symbol: "CompleteSettlement"}:                                                                    1,
 	{filename: "subagents.go", function: "(*subagent).run", kind: "lifecycle method", symbol: "AttentionResolutionsForFinalization"}:                                                   1,

@@ -99,19 +99,14 @@ func readExistingDelegateAttentionFold(path, expectedSessionID string) (delegate
 	return result.Value.fold, nil
 }
 
-// reconcileDelegateAttentionFromTranscripts is the final bootstrap boundary.
-// It folds every eligible receiver, queues the rows the fold still holds and
-// resolves the rows it no longer carries in one journal batch per delegate,
-// and lowers a rowless legacy boolean through the legacy event.
-func (c *delegateTreeController) reconcileDelegateAttentionFromTranscripts() error {
-	return c.reconcileDelegateAttentionFromTranscriptsPreserving(nil)
-}
-
-// reconcileDelegateAttentionFromTranscriptsPreserving reconciles the journal
-// queue with the transcripts, keeping the rows in preserved. Bootstrap passes
-// the owed starts it just committed: their legacy consumed markers hide them
-// from the transcript's pending set, but the recovered generation still owes
-// them, so resolving them here would lose its wake.
+// reconcileDelegateAttentionFromTranscriptsPreserving is the final bootstrap
+// boundary. It folds every eligible receiver, queues the rows the fold still
+// holds and resolves the rows it no longer carries in one journal batch per
+// delegate, and lowers a rowless legacy boolean through the legacy event. The
+// rows in preserved are kept: bootstrap passes the owed starts it just
+// committed, whose legacy consumed markers hide them from the transcript's
+// pending set, but the recovered generation still owes them, so resolving them
+// here would lose its wake.
 func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreserving(preserved map[string]map[string]struct{}) error {
 	if c == nil {
 		return errors.New("delegate attention controller is nil")
@@ -1206,25 +1201,14 @@ func (c *delegateTreeController) holdDelegateAttention(delegateID, attentionID s
 	return err
 }
 
-// holdAttentionRestore marks delegateID as owned by an attention wake pass:
-// its runtime was restored cold and the pass is between that restore and its
-// reservation decision. Release claims must not reap the runtime inside that
-// span — the reservation would commit against a husk and the wake retry would
-// pay a second cold restore. The pass releases the hold at exit, whichever way
-// it decides. Holds count, so overlapping wake passes each keep their own
-// reference and one pass's exit cannot drop another's hold.
-func (c *delegateTreeController) holdAttentionRestore(delegateID string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.holdAttentionRestoreLocked(delegateID)
-}
-
-// holdAttentionRestoreLocked is the one definition of the hold mutation: the
-// nil-map initialization plus the counted hold. Both hold sites share it — the
-// wake driver's selection, which already holds c.mu, and the standalone hold,
-// which takes the mutex itself — so the mutation semantics cannot diverge
-// between what tests exercise and what the driver takes. Callers must hold
-// c.mu.
+// holdAttentionRestoreLocked marks delegateID as owned by an attention wake
+// pass: its runtime was restored cold and the pass is between that restore and
+// its reservation decision. Release claims must not reap the runtime inside
+// that span, because the reservation would commit against a husk and the wake
+// retry would pay a second cold restore. The pass releases the hold at exit,
+// whichever way it decides. Holds count, so overlapping wake passes each keep
+// their own reference and one pass's exit cannot drop another's hold. Callers
+// must hold c.mu.
 func (c *delegateTreeController) holdAttentionRestoreLocked(delegateID string) {
 	if c.attentionRestoreHolds == nil {
 		c.attentionRestoreHolds = make(map[string]int)
@@ -1362,20 +1346,6 @@ func (c *delegateTreeController) residentDelegateRuntimeLocked(delegateID string
 func (c *delegateTreeController) idleRestorableLocked(delegateID string) bool {
 	aggregate := c.durable[delegateID]
 	return !c.closing && aggregate != nil && aggregate.Phase == delegatestore.PhaseIdle && aggregate.Resumable && aggregate.PendingStopSeq == 0 && !c.reclamationCoversLocked(delegateID)
-}
-
-// AttachIdleRuntime installs only the exact lazily restored runtime identity.
-// It creates no generation and writes no durable controller event.
-func (c *delegateTreeController) AttachIdleRuntime(delegateID string, runtime *Session) error {
-	if c == nil || runtime == nil || delegateID == "" {
-		return errDelegateTargetBusy
-	}
-	installation, err := c.beginIdleRuntimeInstallation(delegateID)
-	if err != nil {
-		return err
-	}
-	defer installation.release()
-	return installation.attach(runtime)
 }
 
 // An installation owns admission across manager bind and publication. Its

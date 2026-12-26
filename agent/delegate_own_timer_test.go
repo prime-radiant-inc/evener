@@ -196,6 +196,21 @@ func (f *ownTimerFixture) passGrace() {
 	f.clock.Drain()
 }
 
+// passLastFire moves the clock past the only fire of d's timer and waits until
+// the delegate it woke is at rest again and the timer no longer holds its
+// runtime: the fire drops its hold behind the wake, so the woken turn can end
+// first.
+func (f *ownTimerFixture) passLastFire(t *testing.T, d delegateResult) {
+	t.Helper()
+	runtime := f.root.delegateController.residentDelegateRuntime(d.DelegateID)
+	settled := f.adapter.requestCount()
+	f.passGrace()
+	f.passGrace()
+	testwait.Until(t, "the timer to wake the delegate", func() bool { return f.adapter.requestCount() > settled })
+	f.awaitRest(t, d)
+	testwait.Until(t, "the fired timer to stop holding the runtime", func() bool { return !runtime.holdsRuntimeForOwnTimer() })
+}
+
 func (f *ownTimerFixture) awaitReleased(t *testing.T, d delegateResult) {
 	t.Helper()
 	testwait.Until(t, "the resting runtime to be released", func() bool { return !f.resident(d) })
@@ -251,11 +266,7 @@ func TestDelegateOwnTimer_LastFireFreesTheRuntime(t *testing.T) {
 	t.Parallel()
 	f := newOwnTimerFixture(t)
 	d := f.rest(t, `{"operation":"create","after_seconds":60}`)
-	settled := f.adapter.requestCount()
-	f.passGrace()
-	f.passGrace()
-	testwait.Until(t, "the timer to wake the delegate", func() bool { return f.adapter.requestCount() > settled })
-	f.awaitRest(t, d)
+	f.passLastFire(t, d)
 
 	f.passGrace()
 
@@ -318,11 +329,7 @@ func TestDelegateOwnTimer_FullOfTimersRefusesAStartUntilOneEnds(t *testing.T) {
 		end  func(*testing.T, *ownTimerFixture, delegateResult)
 	}{
 		{name: "fired", end: func(t *testing.T, f *ownTimerFixture, d delegateResult) {
-			settled := f.adapter.requestCount()
-			f.passGrace()
-			f.passGrace()
-			testwait.Until(t, "the timer to wake the delegate", func() bool { return f.adapter.requestCount() > settled })
-			f.awaitRest(t, d)
+			f.passLastFire(t, d)
 		}},
 		{name: "cleared", end: func(t *testing.T, f *ownTimerFixture, d delegateResult) {
 			runtime := f.root.delegateController.residentDelegateRuntime(d.DelegateID)

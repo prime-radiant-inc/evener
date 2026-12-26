@@ -107,7 +107,7 @@ Add `cmd/evener-hub/internal/hubcore/past_row.go` with `PastRow`, `rowFromMeta(m
 Tests to prove it:
 - New `TestPastRowCarriesEveryShownMetaField`: reflect over `shownMetaFields` and compare `Rows()` to `All()`; a field added to `SessionMeta` still fails `TestShownMetaFieldsCoverSessionMeta` until classified.
 - New `TestPastRowsPreserveOrderAndStateDir`: `Rows()` matches `All()` row-for-row.
-- Existing: `TestRootFingerprintMovesForEveryShownField`, `TestShownMetaFieldsCoverSessionMeta`, `TestPastIndexRootIndexIsCachedPerGeneration`, `TestRootIndexAgreesWithTreeOnForkOriginalWithSeveralChildren`, all `TestPastIndex_RecentProjectDirs_*`, `TestHubSearchBoundsThePastFetch`, `TestHubSearchFindsAScopedMatchPastThePageSize`, `TestHubSearchLivePromptMatchUsesTheFTSRule`, the `TestPastRootSignal_*` set, `TestPastIndexWithoutStateGlobIsEmpty`, `TestPastIndexFindRejectsAnInvalidID`, and the navigation/tree/search suites.
+- Existing: `TestFingerprintMovesWhenAnyShownFieldChanges`, `TestShownMetaFieldsCoverSessionMeta`, `TestPastIndexRootIndexIsCachedPerGeneration`, `TestRootIndexAgreesWithTreeOnForkOriginalWithSeveralChildren`, all `TestPastIndex_RecentProjectDirs_*`, `TestHubSearchBoundsThePastFetch`, `TestHubSearchFindsAScopedMatchPastThePageSize`, `TestHubSearchLivePromptMatchUsesTheFTSRule`, the `TestPastRootSignal_*` set, `TestPastIndexWithoutStateGlobIsEmpty`, `TestPastIndexFindRejectsAnInvalidID`, and the navigation/tree/search suites.
 
 Why safe alone: no field leaves memory and no accessor changes its answer. A missed resident field would be caught by `TestPastRowCarriesEveryShownMetaField`, and a detail reader that keeps using `MetaFor` still gets the same struct it gets today. The phase is reversible by deleting the row view.
 

@@ -1786,9 +1786,7 @@ func TestHubMCPOAuth_RemoteForwarding(t *testing.T) {
 		server := newHubAppServer(testWebConfig(t, cfg), sources)
 		wire := httptest.NewServer(http.HandlerFunc(server.ServeWebSocket))
 		t.Cleanup(wire.Close)
-		client := dialHubRPC(t, wire)
-		t.Cleanup(func() { _ = client.Close() })
-		mustInitializeHubClient(t, client)
+		client := dialHubRPCInitialized(t, wire)
 
 		before := snapshotHubTree(t, storeRoot)
 		methods := []string{

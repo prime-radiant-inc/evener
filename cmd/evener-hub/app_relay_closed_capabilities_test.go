@@ -14,109 +14,109 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/internal/daemonprocess"
 )
 
-// A daemon stamps every status frame with the action set that goes with the
-// status it announces — except its own close, which it cannot describe: what a
-// thread can still be asked to do once its daemon is gone is the hub's answer,
-// not the corpse's (server/appwire_status_stamps.go's stampCapabilitiesOnStatusChange
-// and kata 06t8). This is the hub giving that answer on the way past.
-func TestRelayedCloseFrameCarriesTheHubsCapabilitiesForTheEndedThread(t *testing.T) {
-	thread := appwire.Thread{
-		ID:        "thread-closed",
-		SessionID: "thread-closed",
-		Source:    "local",
-		Evener:    appwire.EvenerThread{Ref: "local:thread-closed"},
-	}
-	deliveries := make(chan appsource.RelayDelivery, 1)
-	acknowledged := make(chan struct{})
-	handoff := &recordingRelayHandoff{
-		committed: make(chan struct{}),
-		aborted:   make(chan struct{}),
-		onCommit: func() {
-			deliveries <- appsource.RelayDelivery{
-				Notification: appwire.Notification{
-					Method: appwire.NotifyThreadStatusChanged,
-					// Verbatim what a closing daemon sends: a status and nothing else.
-					Params: testRawJSON(t, appwire.ThreadStatusChangedParams{
-						ThreadID: thread.ID,
-						Ref:      thread.Evener.Ref,
-						Status:   appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
-					}),
-				},
-				Acknowledge: func() { close(acknowledged) },
-			}
-		},
-	}
-	client := relayedNotificationClient(t, thread, deliveries, handoff)
-
-	notification := <-client.Notifications()
-	<-acknowledged
-
-	if notification.Method != appwire.NotifyThreadStatusChanged {
-		t.Fatalf("notification method = %q, want %q", notification.Method, appwire.NotifyThreadStatusChanged)
-	}
-	var params appwire.ThreadStatusChangedParams
-	if err := json.Unmarshal(notification.Params, &params); err != nil {
-		t.Fatalf("unmarshal relayed close frame: %v", err)
-	}
-	if params.Status.Type != appwire.ThreadStatusClosed {
-		t.Fatalf("relayed status = %q, want %q", params.Status.Type, appwire.ThreadStatusClosed)
-	}
-	if params.Capabilities == nil {
-		t.Fatalf("relayed close frame carried no capabilities; the client keeps the mid-turn set the departing daemon left behind")
-	}
-	want := pastThreadCapabilities()
-	if *params.Capabilities != want {
-		t.Fatalf("relayed close capabilities = %+v, want %+v", *params.Capabilities, want)
-	}
+type relayedCloseFrameCase struct {
+	name     string
+	thread   appwire.Thread
+	params   func(t *testing.T, thread appwire.Thread) json.RawMessage
+	announce bool
+	verify   func(t *testing.T, params json.RawMessage)
 }
 
-func TestRelayedCloseFrameOffersForkForAStoppedPersistedDescendant(t *testing.T) {
-	thread := appwire.Thread{
-		ID:        "subagent-closed",
-		SessionID: "subagent-closed",
-		Source:    "local",
-		Evener: appwire.EvenerThread{
-			Ref:  "local:subagent-closed",
-			Kind: "subagent",
+func TestRelayedCloseFrameCapabilities(t *testing.T) {
+	for _, tc := range []relayedCloseFrameCase{
+		{
+			name: "ended thread",
+			thread: appwire.Thread{
+				ID: "thread-closed", SessionID: "thread-closed", Source: "local",
+				Evener: appwire.EvenerThread{Ref: "local:thread-closed"},
+			},
+			announce: true,
+			params: func(t *testing.T, thread appwire.Thread) json.RawMessage {
+				return testRawJSON(t, appwire.ThreadStatusChangedParams{
+					ThreadID: thread.ID,
+					Ref:      thread.Evener.Ref,
+					Status:   appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
+				})
+			},
+			verify: func(t *testing.T, raw json.RawMessage) {
+				var params appwire.ThreadStatusChangedParams
+				if err := json.Unmarshal(raw, &params); err != nil {
+					t.Fatalf("unmarshal relayed close frame: %v", err)
+				}
+				if params.Status.Type != appwire.ThreadStatusClosed {
+					t.Fatalf("relayed status = %q, want %q", params.Status.Type, appwire.ThreadStatusClosed)
+				}
+				if params.Capabilities == nil {
+					t.Fatalf("relayed close frame carried no capabilities; the client keeps the mid-turn set the departing daemon left behind")
+				}
+				if want := pastThreadCapabilities(); *params.Capabilities != want {
+					t.Fatalf("relayed close capabilities = %+v, want %+v", *params.Capabilities, want)
+				}
+			},
 		},
-	}
-	deliveries := make(chan appsource.RelayDelivery, 1)
-	handoff := &recordingRelayHandoff{
-		committed: make(chan struct{}),
-		aborted:   make(chan struct{}),
-		onCommit: func() {
-			deliveries <- appsource.RelayDelivery{
-				Notification: appwire.Notification{
-					Method: appwire.NotifyThreadStatusChanged,
-					Params: testRawJSON(t, map[string]any{
-						"threadId":        thread.ID,
-						"ref":             thread.Evener.Ref,
-						"status":          appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
-						"descendant_note": "preserve",
-					}),
+		{
+			name: "stopped persisted descendant",
+			thread: appwire.Thread{
+				ID: "subagent-closed", SessionID: "subagent-closed", Source: "local",
+				Evener: appwire.EvenerThread{Ref: "local:subagent-closed", Kind: "subagent"},
+			},
+			params: func(t *testing.T, thread appwire.Thread) json.RawMessage {
+				return testRawJSON(t, map[string]any{
+					"threadId":        thread.ID,
+					"ref":             thread.Evener.Ref,
+					"status":          appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
+					"descendant_note": "preserve",
+				})
+			},
+			verify: func(t *testing.T, raw json.RawMessage) {
+				var params struct {
+					Capabilities   appwire.ThreadCapabilities `json:"capabilities"`
+					DescendantNote string                     `json:"descendant_note"`
+				}
+				if err := json.Unmarshal(raw, &params); err != nil {
+					t.Fatalf("unmarshal relayed descendant close frame: %v", err)
+				}
+				if !params.Capabilities.ForkFromTurn {
+					t.Fatalf("stopped persisted descendant close capabilities omit fork: %+v", params.Capabilities)
+				}
+				if !params.Capabilities.Send || !params.Capabilities.Compact || params.DescendantNote != "preserve" {
+					t.Fatalf("descendant close capabilities or unknown field changed: capabilities=%+v note=%q", params.Capabilities, params.DescendantNote)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deliveries := make(chan appsource.RelayDelivery, 1)
+			acknowledged := make(chan struct{})
+			handoff := &recordingRelayHandoff{
+				committed: make(chan struct{}),
+				aborted:   make(chan struct{}),
+				onCommit: func() {
+					ack := func() {}
+					if tc.announce {
+						ack = func() { close(acknowledged) }
+					}
+					deliveries <- appsource.RelayDelivery{
+						Notification: appwire.Notification{
+							Method: appwire.NotifyThreadStatusChanged,
+							Params: tc.params(t, tc.thread),
+						},
+						Acknowledge: ack,
+					}
 				},
-				Acknowledge: func() {},
 			}
-		},
-	}
-	client := relayedNotificationClient(t, thread, deliveries, handoff)
-	notification := <-client.Notifications()
-
-	var params struct {
-		Capabilities   appwire.ThreadCapabilities `json:"capabilities"`
-		DescendantNote string                     `json:"descendant_note"`
-	}
-	if err := json.Unmarshal(notification.Params, &params); err != nil {
-		t.Fatalf("unmarshal relayed descendant close frame: %v", err)
-	}
-	if !params.Capabilities.ForkFromTurn {
-		t.Fatalf("stopped persisted descendant close capabilities omit fork: %+v", params.Capabilities)
-	}
-	if !params.Capabilities.Send || !params.Capabilities.Compact || params.DescendantNote != "preserve" {
-		t.Fatalf("descendant close capabilities or unknown field changed: capabilities=%+v note=%q", params.Capabilities, params.DescendantNote)
+			client := relayedNotificationClient(t, tc.thread, deliveries, handoff)
+			notification := <-client.Notifications()
+			if tc.announce {
+				<-acknowledged
+				if notification.Method != appwire.NotifyThreadStatusChanged {
+					t.Fatalf("notification method = %q, want %q", notification.Method, appwire.NotifyThreadStatusChanged)
+				}
+			}
+			tc.verify(t, notification.Params)
+		})
 	}
 }
 
@@ -127,11 +127,7 @@ func TestRelayedCloseFrameRechecksRecoveryLocksAfterSubscription(t *testing.T) {
 	locks := hubcore.NewResumeLocks()
 	client := relayedNotificationClient(t, thread, deliveries, handoff, func(cfg *hubcore.WebConfig) { cfg.ResumeLocks = locks })
 	// The subscription has captured an idle snapshot before recovery begins.
-	finish := locks.BeginForceStop([]string{"recovering"})
-	if _, err := locks.PersistForceStop([]string{"recovering"}, "recovering", daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(false)
+	beginForceStopRecoveryForTest(t, locks, []string{"recovering"}, "recovering").Finish(false)
 	deliveries <- appsource.RelayDelivery{Notification: appwire.Notification{
 		Method: appwire.NotifyThreadStatusChanged,
 		Params: testRawJSON(t, appwire.ThreadStatusChangedParams{ThreadID: thread.ID, Ref: thread.Evener.Ref, Status: appwire.ThreadStatus{Type: appwire.ThreadStatusClosed}}),
@@ -418,9 +414,7 @@ func relayedNotificationClient(
 	appServer := newHubAppServer(cfg, sources)
 	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
 	t.Cleanup(hub.Close)
-	client := dialHubRPC(t, hub)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{
 		Ref:       thread.Evener.Ref,
 		Subscribe: true,

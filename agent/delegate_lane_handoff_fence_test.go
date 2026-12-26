@@ -265,7 +265,9 @@ func TestDelegateLaneHandoffRefusesWhileAttentionRestoreHeld(t *testing.T) {
 	seedDelegateControllerIdle(t, c, parentID, "")
 	seedDelegateControllerIdle(t, c, nestedID, parentID)
 
-	c.holdAttentionRestore(nestedID)
+	c.mu.Lock()
+	c.holdAttentionRestoreLocked(nestedID)
+	c.mu.Unlock()
 	if admission := c.beginSubtreeLaneHandoff(parentID); admission != laneHandoffBusy {
 		if admission == laneHandoffAcquired {
 			c.endSubtreeLaneHandoff(parentID)

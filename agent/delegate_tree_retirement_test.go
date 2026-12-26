@@ -352,7 +352,12 @@ func TestRetirementDelegateIdleEntrypointsClaimFirst(t *testing.T) {
 			return err
 		},
 		"idle attach": func(root *Session, tree *delegateTreeController, d delegateResult) error {
-			return tree.AttachIdleRuntime(d.DelegateID, root.subagents.get(d.ChildSessionID).sess)
+			installation, err := tree.beginIdleRuntimeInstallation(d.DelegateID)
+			if err != nil {
+				return err
+			}
+			defer installation.release()
+			return installation.attach(root.subagents.get(d.ChildSessionID).sess)
 		},
 		"shell registration": func(_ *Session, tree *delegateTreeController, d delegateResult) error {
 			tree.mu.Lock()

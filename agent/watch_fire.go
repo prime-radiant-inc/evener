@@ -551,15 +551,12 @@ func isActiveWatchTargetLocked(jm *jobManager, target string) bool {
 	return isWatchableConcreteJobLocked(jm.running[target])
 }
 
-// feedJobOutput level-triggers output_match watches on a freshly produced
-// chunk whose final byte sits just before stream offset endOffset, the job's
-// lifetime output byte count after the append. endOffset is monotone per job
-// (the output pump is single-goroutine); a regression is dropped with a single
-// warning so a caller bug cannot poison the matcher's scan-offset accounting.
-func (jm *jobManager) feedJobOutput(jobID string, chunk []byte, endOffset int64) {
-	jm.feedJobOutputWithProvenance(jobID, chunk, endOffset, nil)
-}
-
+// feedJobOutputWithProvenance level-triggers output_match watches on a freshly
+// produced chunk whose final byte sits just before stream offset endOffset, the
+// job's lifetime output byte count after the append. endOffset is monotone per
+// job (the output pump is single-goroutine); a regression is dropped with a
+// single warning so a caller bug cannot poison the matcher's scan-offset
+// accounting. p is the causal provenance the chunk's matches inherit.
 func (jm *jobManager) feedJobOutputWithProvenance(jobID string, chunk []byte, endOffset int64, p *provenance.Causal) {
 	defer jm.publishWatchActivity()
 	if len(chunk) == 0 {
@@ -655,7 +652,7 @@ func (jm *jobManager) prepareAttachScanLocked(cfg *watchConfig, run *runningJob)
 // releases jm.mu and reports whether it fired. A retained-read failure from
 // prepareAttachScanLocked surfaces as one warning notification (the watch is
 // installed and live regardless — only the level-trigger is lost), mirroring how
-// the live feedJobOutput path surfaces an output problem rather than failing the
+// the live feedJobOutputWithProvenance path surfaces an output problem rather than failing the
 // install. scan=false (non-output_match watch, or a target that finalized in a
 // lock gap) is a quiet no-fire.
 func (jm *jobManager) completeAttachScan(cfg *watchConfig, jobID string, data []byte, scan bool, prepErr error) bool {
@@ -675,7 +672,7 @@ func (jm *jobManager) completeAttachScan(cfg *watchConfig, jobID string, data []
 // output captured at attach and, if any line matches, fires the watch exactly
 // once (a level check — "the output already contains the pattern" — not a replay
 // of N lines, spec §7.1 "Attach-scan fire cardinality"). The single fire carries
-// the LAST matching line and routes through the same rail as a live feedJobOutput
+// the LAST matching line and routes through the same rail as a live feedJobOutputWithProvenance
 // match: recordWatchSendsAndKick for a send watch, enqueueWatchNotifications for a
 // no-send one, and on either rail the same breaker check the live sites make. It
 // runs after jm.mu is released.

@@ -1,7 +1,6 @@
 package hubcore
 
 import (
-	"context"
 	"database/sql"
 	"path/filepath"
 	"testing"
@@ -16,8 +15,7 @@ import (
 // then make the mirror disagree with the retained row.
 func admissionAuthorityIndex(t *testing.T, prompt string) (*PastIndex, string, string) {
 	t.Helper()
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "admission")
+	root, project := newPastHubProject(t, "admission")
 	id := hubtest.SessionID(t)
 	writeMeta(t, project, schema.SessionMeta{
 		ID:             id,
@@ -25,10 +23,7 @@ func admissionAuthorityIndex(t *testing.T, prompt string) (*PastIndex, string, s
 		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
 	})
 	dbPath := filepath.Join(t.TempDir(), "index.db")
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), dbPath)
 	return idx, dbPath, id
 }
 
@@ -115,18 +110,14 @@ func TestShortTermQueriesStillRecheckResidentFields(t *testing.T) {
 // query's length.
 func TestAdmissionFallsBackWithoutAMirror(t *testing.T) {
 	const prompt = "щвострезидент"
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "admission-memory")
+	root, project := newPastHubProject(t, "admission-memory")
 	id := hubtest.SessionID(t)
 	writeMeta(t, project, schema.SessionMeta{
 		ID:             id,
 		OriginalPrompt: prompt,
 		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
 	})
-	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "*")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "*"))
 
 	residentScans := 0
 	idx.SetResidentScanProbeForTest(func() { residentScans++ })
@@ -149,8 +140,7 @@ func TestAdmissionFallsBackWithoutAMirror(t *testing.T) {
 // admit runs over the whole match set before the limit cuts, and the page
 // keeps Search's index order.
 func TestSearchAdmittedAppliesAdmitBeforeTheLimit(t *testing.T) {
-	root := t.TempDir()
-	project := hubtest.ProjectDir(t, root, "admission-limit")
+	root, project := newPastHubProject(t, "admission-limit")
 	base := time.Unix(1_700_000_000, 0).UTC()
 	ids := make([]string, 0, 3)
 	for i := range 3 {
@@ -162,10 +152,7 @@ func TestSearchAdmittedAppliesAdmitBeforeTheLimit(t *testing.T) {
 			UpdatedAt:      base.Add(time.Duration(i) * time.Minute),
 		})
 	}
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
+	idx := newRebuiltPastIndexWithDB(t, filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db"))
 
 	want := idx.Search("quokka", 3, 0)
 	got := idx.SearchAdmitted("quokka", 3, nil)

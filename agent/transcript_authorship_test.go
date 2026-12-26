@@ -96,7 +96,7 @@ func TestTranscriptAuthorshipForkCopies(t *testing.T) {
 	input := schema.NewTurn(schema.TurnUserInput, llm.User("legacy-human-shaped-input"))
 	answer := schema.NewTurn(schema.TurnAssistant, llm.Assistant("legacy-answer"))
 	original := []transcript.Entry{{Turn: input}, {Turn: answer}}
-	copied := delegateContextEntries(original)
+	copied := delegateConversationEntries(completedDelegateContext(original))
 	if len(copied) != 2 {
 		t.Fatalf("copied = %d", len(copied))
 	}
@@ -464,7 +464,7 @@ func TestTranscriptAuthorshipForkCopiesKnown(t *testing.T) {
 		}
 		if opt {
 			assertNotes(data.Entries, 1)
-			nested := delegateContextEntries(data.Entries)
+			nested := delegateConversationEntries(completedDelegateContext(data.Entries))
 			assertNotes(nested, 1)
 			for _, e := range nested {
 				if e.Turn.Message.Text() == "original-answer" {

@@ -20,7 +20,7 @@ import (
 // result (both counted once), a communicate result (excluded), and a span with
 // no usage (nil).
 func TestDerivedTotalsMatchScan(t *testing.T) {
-	header := transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
+	header := derivedTotalsHeader()
 	shellExit := results(llm.ContentPart{
 		Kind: llm.ContentToolResult,
 		ToolResult: &llm.ToolResultData{
@@ -78,7 +78,7 @@ func TestDerivedTotalsMatchScan(t *testing.T) {
 // pins a legacy fold copy, which the builder's format dispatch would otherwise
 // count through stampTurn.
 func TestDerivedTotalsExcludeLegacyFoldCopies(t *testing.T) {
-	header := transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
+	header := derivedTotalsHeader()
 	answer := withUsage(assistant(text("answer")), 2, 2, 0, 4)
 	copyOfAnswer := answer
 	ordinal := uint64(1)
@@ -112,7 +112,7 @@ func TestDerivedTotalsExcludeLegacyFoldCopies(t *testing.T) {
 // A per-turn record cannot express that suffix, so DerivedTotals must refuse it
 // rather than drop the turn's contribution or count the whole thing.
 func TestDerivedTotalsRefusesAMidTurnCut(t *testing.T) {
-	header := transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
+	header := derivedTotalsHeader()
 	answer := withUsage(assistant(text("answer")), 5, 5, 0, 10)
 	callPart := call("c1", "shell", `{}`)
 	failPart := result("c1", "shell", "boom")

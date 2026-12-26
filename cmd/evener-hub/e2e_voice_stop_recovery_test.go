@@ -12,7 +12,17 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/test/e2e/fakellm"
 )
+
+// playReply admits input, answers the model's first request with a
+// send_and_continue reply, and returns the held execution call still active.
+func playReply(t *testing.T, f *voiceCorrectionStack, input, reply string) *fakellm.Call {
+	t.Helper()
+	f.admit(t, input, false)
+	voiceStopContinue(f.next(t), reply)
+	return f.next(t)
+}
 
 func TestE2E_VoiceSessionStopRecoversRelayGap(t *testing.T) {
 	for _, phase := range []string{"playing", "session", "response"} {
@@ -40,9 +50,7 @@ func TestE2E_VoiceSessionStopRenewSurvivesRelayGapWithSavedHistory(t *testing.T)
 	})
 	_ = gap
 	const reply = "STOP-RENEW-LIVE-285"
-	f.admit(t, "STOP-RENEW-LIVE-INPUT-285", false)
-	voiceStopContinue(f.next(t), reply)
-	_ = f.next(t) // The held execution stays active.
+	_ = playReply(t, f, "STOP-RENEW-LIVE-INPUT-285", reply) // The held execution stays active.
 	peer, old := voiceStartSpeech(t, f, reply)
 	voiceCorrectionAudio(peer, old, "renew-saved-response", "renew-saved-item", base64.StdEncoding.EncodeToString(make([]byte, 960)))
 	voiceJourneyEvent(t, f.device, "audio")
@@ -97,9 +105,7 @@ func TestE2E_VoiceSessionStopRenewSurvivesRetryBudgetExpiry(t *testing.T) {
 	})
 	_ = gap
 	const reply = "STOP-RENEW-BUDGET-286"
-	f.admit(t, "STOP-RENEW-BUDGET-INPUT-286", false)
-	voiceStopContinue(f.next(t), reply)
-	_ = f.next(t) // The held execution stays active.
+	_ = playReply(t, f, "STOP-RENEW-BUDGET-INPUT-286", reply) // The held execution stays active.
 	peer, old := voiceStartSpeech(t, f, reply)
 	voiceCorrectionAudio(peer, old, "renew-budget-response", "renew-budget-item", base64.StdEncoding.EncodeToString(make([]byte, 960)))
 	voiceJourneyEvent(t, f.device, "audio")
@@ -159,9 +165,7 @@ func TestE2E_VoiceSessionStopRenewSurvivesReceiptBacklog(t *testing.T) {
 	})
 	_ = gap
 	const reply = "STOP-RENEW-BACKLOG-287"
-	f.admit(t, "STOP-RENEW-BACKLOG-INPUT-287", false)
-	voiceStopContinue(f.next(t), reply)
-	_ = f.next(t) // The held execution stays active.
+	_ = playReply(t, f, "STOP-RENEW-BACKLOG-INPUT-287", reply) // The held execution stays active.
 	peer, old := voiceStartSpeech(t, f, reply)
 	const response, item = "renew-backlog-response", "renew-backlog-item"
 	voiceCorrectionAudio(peer, old, response, item, base64.StdEncoding.EncodeToString(make([]byte, 960)))
@@ -252,9 +256,7 @@ func TestE2E_VoiceSessionStopRenewQueuedReadStaysSingleFlight(t *testing.T) {
 	})
 	_ = gap
 	const reply = "STOP-RENEW-QUEUE-288"
-	f.admit(t, "STOP-RENEW-QUEUE-INPUT-288", false)
-	voiceStopContinue(f.next(t), reply)
-	_ = f.next(t) // The held execution stays active.
+	_ = playReply(t, f, "STOP-RENEW-QUEUE-INPUT-288", reply) // The held execution stays active.
 	peer, old := voiceStartSpeech(t, f, reply)
 	const response, item = "renew-queue-response", "renew-queue-item"
 	voiceCorrectionAudio(peer, old, response, item, base64.StdEncoding.EncodeToString(make([]byte, 960)))
@@ -311,9 +313,7 @@ func voiceStopRelayGapOn(t *testing.T, phase string, savedHistory bool) {
 	f := newVoiceCorrectionStack(t)
 	gap, observer := voiceStopRecoveryHub(t, f, nil, savedHistory, nil)
 	const reply = "STOP-RELAY-OUTPUT-281"
-	f.admit(t, "STOP-RELAY-INPUT-281", false)
-	voiceStopContinue(f.next(t), reply)
-	held := f.next(t)
+	held := playReply(t, f, "STOP-RELAY-INPUT-281", reply)
 	start := voiceJourneyEvent(t, f.device, "speech_start")
 	var peer realtimePeer
 	if phase == "session" {
@@ -389,9 +389,7 @@ func TestE2E_VoiceSessionStopResyncAlonePreservesSpeech(t *testing.T) {
 		}
 	}, false, nil)
 	const reply = "STOP-RESYNC-ONLY-OUTPUT-283"
-	f.admit(t, "STOP-RESYNC-ONLY-INPUT-283", false)
-	voiceStopContinue(f.next(t), reply)
-	_ = f.next(t) // The actual execution stays active throughout recovery.
+	_ = playReply(t, f, "STOP-RESYNC-ONLY-INPUT-283", reply) // The actual execution stays active throughout recovery.
 	start := voiceJourneyEvent(t, f.device, "speech_start")
 	var peer realtimePeer
 	select {

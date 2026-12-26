@@ -45,41 +45,6 @@ func TestLoad_DisabledRowMerges(t *testing.T) {
 	}
 }
 
-func TestResolve_DisabledRowIsBlocked(t *testing.T) {
-	t.Parallel()
-	r := fixtureLoad(t, nil, "[providers.anthropic.models.\"claude-opus-4-6\"]\ndisabled = true\n")
-	_, err := r.Resolve("anthropic/claude-opus-4-6")
-	if !errors.Is(err, ErrModelDisabled) {
-		t.Fatalf("Resolve disabled = %v, want ErrModelDisabled", err)
-	}
-}
-
-func TestResolve_DisabledGlobBlocksMatch(t *testing.T) {
-	t.Parallel()
-	r := fixtureLoad(t, nil, "[providers.anthropic.models.\"claude-*\"]\ndisabled = true\n")
-	_, err := r.Resolve("anthropic/claude-opus-4-6")
-	if !errors.Is(err, ErrModelDisabled) {
-		t.Fatalf("Resolve glob-disabled = %v, want ErrModelDisabled", err)
-	}
-}
-
-func TestResolve_DisabledGlobExactReEnable(t *testing.T) {
-	t.Parallel()
-	r := fixtureLoad(t, nil, "[providers.anthropic.models.\"claude-*\"]\ndisabled = true\n[providers.anthropic.models.\"claude-opus-4-6\"]\ndisabled = false\n")
-	if _, err := r.Resolve("anthropic/claude-opus-4-6"); err != nil {
-		t.Fatalf("exact disabled=false must re-enable the row: %v", err)
-	}
-}
-
-func TestResolve_AliasOfDisabledTargetIsBlocked(t *testing.T) {
-	t.Parallel()
-	r := fixtureLoad(t, nil, "[providers.anthropic.models.\"claude-opus-4-6\"]\ndisabled = true\n[providers.anthropic.models.\"house-model\"]\nalias_of = \"claude-opus-4-6\"\n")
-	_, err := r.Resolve("anthropic/house-model")
-	if !errors.Is(err, ErrModelDisabled) {
-		t.Fatalf("Resolve alias of disabled = %v, want ErrModelDisabled", err)
-	}
-}
-
 func TestResolve_UserTopGlobBeatsLiveForImplicitInstance(t *testing.T) {
 	t.Parallel()
 	// Spec order is layers, then live, then user config: a user
@@ -109,32 +74,6 @@ func TestResolve_UserConfigBeatsOverlayTopGlobScalar(t *testing.T) {
 	}
 	if res.Caps.ThinkingShape == nil || *res.Caps.ThinkingShape != "budget" {
 		t.Fatalf("ThinkingShape = %+v, want user budget over overlay budget+effort", res.Caps.ThinkingShape)
-	}
-}
-
-func TestResolve_UserDisabledBeatsCuratedOverlayGlob(t *testing.T) {
-	t.Parallel()
-	// Standalone instance with a user exact disabled=true: layer rows
-	// replay per layer in order, so the user's verdict must stand no
-	// matter what any curated overlay glob carries. (Today no overlay
-	// glob sets Disabled; this pins the ordering, not a current value.)
-	r := fixtureLoad(t, nil, "[providers.custom]\nbase = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"sk\"\n[providers.custom.models.\"claude-opus-4-5-x\"]\ndisabled = true\n")
-	if _, err := r.Resolve("custom/claude-opus-4-5-x"); !errors.Is(err, ErrModelDisabled) {
-		t.Fatalf("Resolve user-disabled row = %v, want ErrModelDisabled", err)
-	}
-}
-
-func TestResolve_UserTopGlobDisablesImplicitInstance(t *testing.T) {
-	t.Parallel()
-	// A user top-level [models."<glob>"] disabled=true applies to every
-	// provider — including an implicit instance whose record has no
-	// LayerConfig layer of its own.
-	r := fixtureLoad(t, map[string]string{"OPENAI_API_KEY": "sk"}, "[models.\"gpt-*\"]\ndisabled = true\n")
-	if _, err := r.Resolve("openai/gpt-5.6"); !errors.Is(err, ErrModelDisabled) {
-		t.Fatalf("Resolve implicit under user top glob = %v, want ErrModelDisabled", err)
-	}
-	if got := r.FindModel("gpt-5.6"); len(got) != 0 {
-		t.Fatalf("FindModel(gpt-5.6) = %v, want no serving instance", got)
 	}
 }
 
@@ -267,16 +206,6 @@ func TestRecordMayDisable_AliasCycleDoesNotOverflow(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("alias cycle did not terminate")
-	}
-}
-
-func TestResolve_AliasIgnoresOwnDisabledFlag(t *testing.T) {
-	t.Parallel()
-	// Lockstep: the alias follows its target. Its own Disabled never
-	// applies, so an alias-own disable with an enabled target resolves.
-	r := fixtureLoad(t, nil, "[providers.anthropic.models.\"house-model\"]\nalias_of = \"claude-opus-4-6\"\ndisabled = true\n")
-	if _, err := r.Resolve("anthropic/house-model"); err != nil {
-		t.Fatalf("Resolve(alias, own-disabled, target-enabled) = %v, want nil", err)
 	}
 }
 

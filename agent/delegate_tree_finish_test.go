@@ -17,7 +17,7 @@ import (
 )
 
 func (c *delegateTreeController) prepareSettlementForTest(lease delegateLease, packet *delegatestore.TerminalPacket) (bool, delegateMutationPlans, error) {
-	claim, continueRun, err := c.BeginSettlement(lease)
+	claim, continueRun, err := c.BeginRunFinalization(lease, delegateSettlementOrdinary, nil)
 	if err != nil || continueRun {
 		return continueRun, delegateMutationPlans{}, err
 	}
@@ -36,7 +36,7 @@ func TestDelegateControllerNormalSettlementDefersEarlierSteer(t *testing.T) {
 
 	continueRun, plans, err := c.prepareSettlementForTest(lease, nil)
 	if err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	if !continueRun || len(plans.updates) != 0 || c.durable["dlg_target"].Phase != delegatestore.PhaseRunning || c.durable["dlg_target"].PreparedTerminal != nil {
 		t.Fatalf("settlement with earlier steer = continue:%t plans:%#v aggregate:%#v", continueRun, plans, c.durable["dlg_target"])
@@ -55,7 +55,7 @@ func TestDelegateControllerCommunicateSettlementDefersEarlierSteer(t *testing.T)
 
 	continueRun, plans, err := c.prepareSettlementForTest(lease, &packet)
 	if err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	if !continueRun || len(plans.updates) != 0 || c.durable["dlg_target"].PreparedTerminal != nil {
 		t.Fatalf("communicate settlement with earlier steer = continue:%t plans:%#v aggregate:%#v", continueRun, plans, c.durable["dlg_target"])
@@ -68,12 +68,12 @@ func TestDelegateControllerSettlementClaimFencesNewWorkUntilPreparation(t *testi
 	attachDelegateSteerRuntime(t, c, "dlg_target", afero.NewMemMapFs())
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 
-	claim, continueRun, err := c.BeginSettlement(lease)
+	claim, continueRun, err := c.BeginRunFinalization(lease, delegateSettlementOrdinary, nil)
 	if err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	if claim == nil || continueRun {
-		t.Fatalf("BeginSettlement = claim:%#v continue:%t, want claim", claim, continueRun)
+		t.Fatalf("BeginRunFinalization = claim:%#v continue:%t, want claim", claim, continueRun)
 	}
 	aggregate := c.durable[lease.delegateID]
 	if aggregate.Phase != delegatestore.PhaseRunning || aggregate.PreparedTerminal != nil {
@@ -103,7 +103,7 @@ func TestDelegateControllerNormalSettlementPreparesMissingTerminal(t *testing.T)
 
 	continueRun, plans, err := c.prepareSettlementForTest(lease, nil)
 	if err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	aggregate := c.durable["dlg_target"]
 	if continueRun || len(plans.updates) != 1 || aggregate.Phase != delegatestore.PhaseSettling || aggregate.PreparedTerminal == nil || aggregate.PreparedTerminal.Kind != delegatestore.PacketTerminalError {
@@ -119,7 +119,7 @@ func TestDelegateControllerCrashAfterNormalSettlementFinishesPreparedOnce(t *tes
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	if _, _, err := c.prepareSettlementForTest(lease, nil); err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	if err := c.store.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -152,7 +152,7 @@ func TestDelegateControllerCrashAfterReportedSettlementPreservesPacket(t *testin
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	want := delegateControllerReportedPacket("accepted")
 	if _, _, err := c.prepareSettlementForTest(lease, &want); err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	if err := c.store.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -181,7 +181,7 @@ func TestDelegateControllerSettlingReportedPacketOverridesLaterRuntimeError(t *t
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	wantPacket := delegateControllerReportedPacket("accepted before runtime error")
 	if _, _, err := c.prepareSettlementForTest(lease, &wantPacket); err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	endedAt := time.Unix(250, 0).UTC()
 	misleadingPacket := delegateTerminalErrorPacket("late runtime error")
@@ -212,7 +212,7 @@ func TestDelegateControllerSettlingMissingPacketOverridesMisleadingFinish(t *tes
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	if _, _, err := c.prepareSettlementForTest(lease, nil); err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	endedAt := time.Unix(251, 0).UTC()
 	plans, err := c.FinishGeneration(lease, delegateFinish{
@@ -281,7 +281,7 @@ func TestDelegateControllerRestartFinishesEachPreparedPacketShape(t *testing.T) 
 			seedDelegateControllerRunning(t, c, "dlg_target", "")
 			lease := delegateLease{delegateID: "dlg_target", generation: 1}
 			if _, _, err := c.prepareSettlementForTest(lease, test.packet); err != nil {
-				t.Fatalf("BeginSettlement: %v", err)
+				t.Fatalf("BeginRunFinalization: %v", err)
 			}
 			if err := c.store.Close(); err != nil {
 				t.Fatalf("Close: %v", err)
@@ -339,9 +339,9 @@ func TestDelegateControllerTerminalPreparedAppendFailureKeepsRunning(t *testing.
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
 	attachDelegateSteerRuntime(t, c, "dlg_target", afero.NewMemMapFs())
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
-	claim, continueRun, err := c.BeginSettlement(lease)
+	claim, continueRun, err := c.BeginRunFinalization(lease, delegateSettlementOrdinary, nil)
 	if err != nil || continueRun || claim == nil {
-		t.Fatalf("BeginSettlement = claim:%#v continue:%t err:%v", claim, continueRun, err)
+		t.Fatalf("BeginRunFinalization = claim:%#v continue:%t err:%v", claim, continueRun, err)
 	}
 	before := readDelegateControllerFile(t, path)
 	if err := c.store.Close(); err != nil {
@@ -419,7 +419,7 @@ func TestDelegateControllerStopOverridesPreparedNormalPacket(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	packet := delegateControllerReportedPacket("normal")
 	if _, _, err := c.prepareSettlementForTest(lease, &packet); err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	requestSeq := appendDelegateControllerStopRequest(t, c, "dlg_target")
 
@@ -442,7 +442,7 @@ func TestDelegateControllerStoppedFinishRemainsStoppingWithDiagnostic(t *testing
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	packet := delegateControllerReportedPacket("diagnostic")
 	if _, _, err := c.prepareSettlementForTest(lease, &packet); err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	appendDelegateControllerStopRequest(t, c, "dlg_target")
 	if _, err := c.FinishGeneration(lease, delegateFinish{outcome: delegatestore.OutcomeCancelled, reason: "cancelled"}); err != nil {
@@ -460,7 +460,7 @@ func TestDelegateControllerRestartStoppingFinishUsesCanonicalPacket(t *testing.T
 	liveLease := delegateLease{delegateID: "dlg_live", generation: 1}
 	liveDiagnostic := delegateControllerReportedPacket("live diagnostic")
 	if _, _, err := live.prepareSettlementForTest(liveLease, &liveDiagnostic); err != nil {
-		t.Fatalf("live BeginSettlement: %v", err)
+		t.Fatalf("live BeginRunFinalization: %v", err)
 	}
 	appendDelegateControllerStopRequest(t, live, "dlg_live")
 	if _, err := live.FinishGeneration(liveLease, delegateFinish{outcome: delegatestore.OutcomeCompleted}); err != nil {
@@ -476,7 +476,7 @@ func TestDelegateControllerRestartStoppingFinishUsesCanonicalPacket(t *testing.T
 	restartLease := delegateLease{delegateID: "dlg_restart", generation: 1}
 	restartDiagnostic := delegateControllerReportedPacket("restart diagnostic")
 	if _, _, err := restarting.prepareSettlementForTest(restartLease, &restartDiagnostic); err != nil {
-		t.Fatalf("restart BeginSettlement: %v", err)
+		t.Fatalf("restart BeginRunFinalization: %v", err)
 	}
 	appendDelegateControllerStopRequest(t, restarting, "dlg_restart")
 	if err := restarting.store.Close(); err != nil {
@@ -519,7 +519,7 @@ func TestDelegateControllerStopCompletedClearsPreparedDiagnostic(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	packet := delegateControllerReportedPacket("diagnostic")
 	if _, _, err := c.prepareSettlementForTest(lease, &packet); err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	requestSeq := appendDelegateControllerStopRequest(t, c, "dlg_target")
 	if _, err := c.FinishGeneration(lease, delegateFinish{outcome: delegatestore.OutcomeCancelled, reason: "cancelled"}); err != nil {
@@ -632,9 +632,9 @@ func TestDelegateControllerFinishNoActionRejectsReportRequiredTerminalAndPrepare
 	t.Run("report required", func(t *testing.T) {
 		c, _ := newDelegateControllerTestHarness(t, 1, 1)
 		seedDelegateControllerRunning(t, c, "dlg_target", "")
-		claim, continued, err := c.BeginSettlement(delegateLease{delegateID: "dlg_target", generation: 1})
+		claim, continued, err := c.BeginRunFinalization(delegateLease{delegateID: "dlg_target", generation: 1}, delegateSettlementOrdinary, nil)
 		if err != nil || continued {
-			t.Fatalf("BeginSettlement = claim:%#v continued:%t err:%v", claim, continued, err)
+			t.Fatalf("BeginRunFinalization = claim:%#v continued:%t err:%v", claim, continued, err)
 		}
 		if prepared, err := c.prepareNoAction(claim, delegateFinish{}); err != nil || prepared {
 			t.Fatalf("prepareNoAction(report required) = %t, %v, want false/nil", prepared, err)
@@ -648,9 +648,9 @@ func TestDelegateControllerFinishNoActionRejectsReportRequiredTerminalAndPrepare
 		c, _ := newDelegateControllerTestHarness(t, 1, 1)
 		seedDelegateControllerRunning(t, c, "dlg_target", "")
 		lease := delegateLease{delegateID: "dlg_target", generation: 1}
-		claim, continued, err := c.BeginFinalization(lease, delegateSettlementTerminal)
+		claim, continued, err := c.BeginRunFinalization(lease, delegateSettlementTerminal, nil)
 		if err != nil || continued {
-			t.Fatalf("BeginFinalization(terminal) = claim:%#v continued:%t err:%v", claim, continued, err)
+			t.Fatalf("BeginRunFinalization(terminal) = claim:%#v continued:%t err:%v", claim, continued, err)
 		}
 		if prepared, err := c.prepareNoAction(claim, delegateFinish{}); err != nil || prepared {
 			t.Fatalf("prepareNoAction(terminal) = %t, %v, want false/nil", prepared, err)
@@ -843,7 +843,7 @@ func eligibleDelegateNoActionClaimForRun(t *testing.T, c *delegateTreeController
 	}
 	claim, continued, err := c.BeginRunFinalization(lease, delegateSettlementOrdinary, runErr)
 	if err != nil || continued {
-		t.Fatalf("BeginSettlement = claim:%#v continued:%t err:%v", claim, continued, err)
+		t.Fatalf("BeginRunFinalization = claim:%#v continued:%t err:%v", claim, continued, err)
 	}
 	<-claim.ready
 	c.mu.Lock()
@@ -857,7 +857,7 @@ func TestDelegateControllerOwnerInputWithoutCommunicateFailsMissingTerminal(t *t
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	if _, _, err := c.prepareSettlementForTest(lease, nil); err != nil {
-		t.Fatalf("BeginSettlement: %v", err)
+		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	plans, err := c.FinishGeneration(lease, delegateFinish{outcome: delegatestore.OutcomeCompleted})
 	if err != nil {

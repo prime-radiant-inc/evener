@@ -101,12 +101,28 @@ func at(turn schema.Turn, second int) schema.Turn {
 	return turn
 }
 
+// withoutTimestamp clears a turn entry's own timestamp, leaving fields such
+// as Completion.CompletedAt intact.
+func withoutTimestamp(turn schema.Turn) schema.Turn {
+	turn.Timestamp = time.Time{}
+	return turn
+}
+
 func withUsage(turn schema.Turn, input, output, cacheRead, total int) schema.Turn {
 	turn.Usage = llm.Usage{InputTokens: input, OutputTokens: output, TotalTokens: total}
 	if cacheRead != 0 {
 		turn.Usage.CacheReadTokens = &cacheRead
 	}
 	return turn
+}
+
+func usageTurn(turn schema.Turn, input, output int) schema.Turn {
+	return withUsage(turn, input, output, 0, input+output)
+}
+
+// derivedTotalsHeader is the transcript header every derived-totals test uses.
+func derivedTotalsHeader() transcript.Header {
+	return transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
 }
 
 func user(s string) schema.Turn { return standalone(schema.TurnUserInput, s) }

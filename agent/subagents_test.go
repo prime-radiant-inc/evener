@@ -751,15 +751,6 @@ func TestSubagentCannotCallRootOnlyControlTools(t *testing.T) {
 	if len(rootOnlyJobPresenceTools) != 1 || rootOnlyJobPresenceTools[0] != "delegate" {
 		t.Fatalf("rootOnlyJobPresenceTools = %v, want exactly [delegate]", rootOnlyJobPresenceTools)
 	}
-	if !isRootOnlyJobPresenceTool("delegate") {
-		t.Fatal("delegate must be a root-only job-presence tool")
-	}
-	if isRootOnlyJobPresenceTool("job_watch") {
-		t.Fatal("job_watch must NOT be a root-only job-presence tool: a session that can run jobs watches its own jobs")
-	}
-	if isRootOnlyJobPresenceTool("delegate_send") {
-		t.Fatal("delegate_send must not be a root-only job-presence tool")
-	}
 	if !isRootOnlySubagentTool("delegate") {
 		t.Fatal("delegate must be a root-only subagent tool")
 	}

@@ -28,7 +28,8 @@ final class AgentNavigationTests: EvenerUITestCase {
         // agent's alias and not its session's title.
         let alias = readIdentity()[0]
         tap("conversation.find")
-        waitFor(inlineTitle(reading: alias))
+        waitFor("find.field")
+        XCTAssertEqual(waitFor("conversation.agentIdentity").label, alias)
     }
 
     private func readIdentity() -> [String] {
@@ -41,6 +42,7 @@ final class AgentNavigationTests: EvenerUITestCase {
         tap("conversation.identity.close")
         waitUntilGone(element("conversation.identity.close"))
         waitUntil("the compact title shows the agent alias") { title.exists && !title.label.isEmpty && title.label != name }
+        XCTAssertEqual(title.value as? String, parent)
         return [title.label, name, parent]
     }
 

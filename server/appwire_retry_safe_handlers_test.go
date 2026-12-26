@@ -125,27 +125,7 @@ func retrySafeHandlerCases() []retrySafeHandlerCase {
 
 func newRetrySafeTestServer(t testing.TB) *Server {
 	t.Helper()
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	return srv
-}
-
-func wireErrorOf(t *testing.T, err error) appwire.WireError {
-	t.Helper()
-	werr, ok := errors.AsType[appwire.WireError](err)
-	if !ok {
-		t.Fatalf("error %v is not a WireError", err)
-	}
-	return werr
-}
-
-func errorDataOf(t *testing.T, err error) appwire.ErrorData {
-	t.Helper()
-	data, ok := wireErrorOf(t, err).Data.(appwire.ErrorData)
-	if !ok {
-		t.Fatalf("error %v carries no ErrorData", err)
-	}
-	return data
+	return newIdentifiedTestServer(t, "local", "th_1")
 }
 
 func TestRetrySafeHandlersDeliverTrimmedIdentity(t *testing.T) {
@@ -326,20 +306,7 @@ func TestRetrySafeInputGate(t *testing.T) {
 			return err
 		},
 	}
-	wired := RetrySafeTurnFunctions{
-		Start: func(appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-			return appwire.TurnStartResponse{}, nil
-		},
-		Steer: func(appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
-			return appwire.TurnSteerResponse{}, nil
-		},
-		Queue: func(appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
-			return appwire.TurnQueueResponse{}, nil
-		},
-		Drain: func(appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
-			return appwire.TurnDrainAsSteerResponse{}, nil
-		},
-	}
+	wired := retrySafeInputNoops()
 	for name, call := range rejects {
 		t.Run(name, func(t *testing.T) {
 			srv := newRetrySafeTestServer(t)

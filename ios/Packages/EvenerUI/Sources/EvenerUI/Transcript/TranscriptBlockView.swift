@@ -14,11 +14,16 @@ struct TranscriptTime: ViewModifier {
         content.disabled(timeReveal > 0)
             .overlay(alignment: .topTrailing) {
                 if let timestamp {
+                    let format: Date.FormatStyle = Calendar.autoupdatingCurrent.isDateInToday(timestamp)
+                        ? .dateTime.hour().minute()
+                        : .dateTime.month(.twoDigits).day(.twoDigits).hour().minute()
                     // Keep the clock in bounds for VoiceOver even at rest.
-                    Text(timestamp, style: .time)
+                    Text(timestamp, format: format)
                         .textStyle(.caption)
                         .foregroundStyle(timeReveal > 0 ? Theme.inkTertiary : Color.clear)
-                        .fixedSize()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(width: timeGutter, alignment: .trailing)
                         .offset(x: timeReveal > 0 ? timeGutter : 0)
                         .allowsHitTesting(false)
                         .accessibilityIdentifier("transcript.timestamp")
@@ -206,11 +211,8 @@ struct TranscriptBlockView: View, Equatable {
             ImageStrip(
                 images: attachments.images, fromSender: attachments.images.allSatisfy { $0.image.source == nil },
                 shelf: shelf, read: { [scope] in try await scope.imageData(for: $0) }, open: openImage)
-        case .time(let date, _):
-            TimeMarker(date: date)
         case .metrics(let duration, let usage, let cost):
-            // A marker, as a time is: the turn's numbers on one line, or one
-            // under another where the line will not fit.
+            // Keep the turn’s numbers on one line where they fit.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Space.xs) { turnFacts(duration, usage: usage, cost: cost, separated: true) }
                 VStack(alignment: .leading) { turnFacts(duration, usage: usage, cost: cost, separated: false) }
@@ -348,14 +350,9 @@ struct TranscriptBlockView: View, Equatable {
         }
     }
 
-    /// How far the block stands from a different kind of thing above it: a
-    /// turn's gap, and more over the line that divides what is new and over
-    /// a new day's first time.
+    /// The divider between read and unread needs more room than a turn break.
     private var apart: CGFloat {
         if case .seenDivider = block.content { return Space.xxl }
-        if case .row(let row, _) = block.content, case .time(_, let startsDay) = row.content, startsDay {
-            return Space.xxl
-        }
         return Space.xl
     }
 }

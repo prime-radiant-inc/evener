@@ -1755,7 +1755,9 @@ func TestDelegateAttentionRestore_HoldsOffIdleReleaseMidWake(t *testing.T) {
 		restored.mu.Unlock()
 		// A second, overlapping wake pass selects the same delegate: holds
 		// must count, so this pass's exit cannot drop the other pass's hold.
-		tree.holdAttentionRestore(res.DelegateID)
+		tree.mu.Lock()
+		tree.holdAttentionRestoreLocked(res.DelegateID)
+		tree.mu.Unlock()
 	}
 	sess.drivePendingDelegateAttention()
 	if !hookFired {
@@ -1846,7 +1848,9 @@ func TestDelegateAttentionRestoreHold_RefusesSubtreeBeforeLiveEntry(t *testing.T
 	// them to simulate the delivered state.
 	c.deliveryClaims = nil
 	c.mu.Unlock()
-	c.holdAttentionRestore("dlg_child")
+	c.mu.Lock()
+	c.holdAttentionRestoreLocked("dlg_child")
+	c.mu.Unlock()
 	defer c.releaseAttentionRestoreHold("dlg_child")
 	claim, _, err := c.ClaimIdleRuntimeRelease("dlg_parent")
 	if err != nil {
@@ -1870,7 +1874,9 @@ func TestDelegateAttentionRestoreHold_ExcludedFromReclamationCapacity(t *testing
 	c.maxRetainedTerminal = 2
 	held := seedDelegateReclaimRuntime(t, c, "dlg_held", "", time.Unix(5, 0).UTC(), false, false)
 	seedDelegateReclaimRuntime(t, c, "dlg_free", "", time.Unix(10, 0).UTC(), false, false)
-	c.holdAttentionRestore("dlg_held")
+	c.mu.Lock()
+	c.holdAttentionRestoreLocked("dlg_held")
+	c.mu.Unlock()
 	defer c.releaseAttentionRestoreHold("dlg_held")
 
 	// required == maxRetainedTerminal is the boundary: the truthful resident

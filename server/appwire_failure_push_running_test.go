@@ -56,34 +56,6 @@ func TestAnIdleThreadDoesNotPushTheFailureCount(t *testing.T) {
 	}
 }
 
-func TestRunningExecutionOmitsAnUnmeasuredFailureCount(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.failedToolCalls = 0; e.failuresMeasured = false })
-	startExecution(srv, "th_1", "t_go")
-	srv.RecordAppEvent(threadEvent("th_1", events.ToolCallEndData{ToolName: "shell", CallID: "call"}))
-
-	statuses := statusNotifications(t, srv, "th_1")
-	if len(statuses) != 1 {
-		t.Fatalf("statuses = %+v, want only the execution's own", statuses)
-	}
-	if statuses[0].FailedToolCalls != nil {
-		t.Fatalf("status carried %d for an unmeasured session, want absent", *statuses[0].FailedToolCalls)
-	}
-}
-
-func TestRunningExecutionOmitsTheCountOnADaemonThatNeverWiredIt(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	startExecution(srv, "th_1", "t_go")
-	srv.RecordAppEvent(threadEvent("th_1", events.ToolCallEndData{ToolName: "shell", CallID: "call"}))
-
-	statuses := statusNotifications(t, srv, "th_1")
-	if len(statuses) != 1 || statuses[0].FailedToolCalls != nil {
-		t.Fatalf("statuses = %+v, want only the execution's own, with no count", statuses)
-	}
-}
-
 // A new identity starts with no memory of the previous session's last pushed
 // count: its own figure is compared with what its own statuses carried.
 func TestTheLastPushedFailureCountResetsOnNewIdentity(t *testing.T) {
@@ -114,5 +86,39 @@ func TestTheLastPushedFailureCountResetsOnNewIdentity(t *testing.T) {
 	}
 	if statuses[1].FailedToolCalls == nil || *statuses[1].FailedToolCalls != 4 {
 		t.Fatalf("th_2's push FailedToolCalls = %v, want 4", statuses[1].FailedToolCalls)
+	}
+}
+
+// TestRunningExecutionFailureCountOmitted tables the unmeasured and unwired
+// cases: a running execution's status carries no unmeasured count.
+func TestRunningExecutionFailureCountOmitted(t *testing.T) {
+	cases := []struct {
+		name    string
+		install bool
+	}{
+		{name: "omits an unmeasured zero", install: true},
+		{name: "omits the count on a daemon that never wired it"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(ServerConfig{})
+			setAppIdentity(t, srv, "local", "th_1")
+			if tc.install {
+				setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
+					e.failedToolCalls = 0
+					e.failuresMeasured = false
+				})
+			}
+			startExecution(srv, "th_1", "t_go")
+			srv.RecordAppEvent(threadEvent("th_1", events.ToolCallEndData{ToolName: "shell", CallID: "call"}))
+
+			statuses := statusNotifications(t, srv, "th_1")
+			if len(statuses) != 1 {
+				t.Fatalf("statuses = %+v, want only the execution's own", statuses)
+			}
+			if statuses[0].FailedToolCalls != nil {
+				t.Fatalf("status carried %d for an unmeasured session, want absent", *statuses[0].FailedToolCalls)
+			}
+		})
 	}
 }

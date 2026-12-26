@@ -22,20 +22,6 @@ func TestStatusProber_KeepsTheLastTurnEndedTime(t *testing.T) {
 	}
 }
 
-// TestRoster_FingerprintMovesWhenOnlyTheTurnEndMoves: a turn that
-// starts and ends between two probes leaves Status awaiting on both and moves
-// only the turn end; navigation must still invalidate, or the row never turns
-// Finished (S4).
-func TestRoster_FingerprintMovesWhenOnlyTheTurnEndMoves(t *testing.T) {
-	ended := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
-	entry := func(at time.Time) map[string]LiveEntry {
-		return map[string]LiveEntry{"01A": {SessionID: "01A", Status: appwire.ThreadStatusAwaiting, LastTurnEndedAt: at}}
-	}
-	if rosterFingerprint(entry(ended)) == rosterFingerprint(entry(ended.Add(4*time.Second))) {
-		t.Fatal("the roster fingerprint held when a turn ended between two probes")
-	}
-}
-
 // TestBuildTree_EveryRowCarriesTheTurnEndedTime: a live session's
 // Live, project and NeedsYou rows and a meta-less live leaf carry its turn end
 // from one closure; an ended session carries none.

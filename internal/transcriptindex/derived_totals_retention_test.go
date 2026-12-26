@@ -3,8 +3,6 @@ package transcriptindex
 import (
 	"fmt"
 	"testing"
-
-	"primeradiant.com/evener/agent/transcript"
 )
 
 // TestBuilderReleasesFailureNamesAfterABuild pins the bounded-memory rule the
@@ -12,7 +10,7 @@ import (
 // failure counter retains no call names, so a long-lived index does not hold one
 // entry per tool call of the whole session.
 func TestBuilderReleasesFailureNamesAfterABuild(t *testing.T) {
-	header := transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
+	header := derivedTotalsHeader()
 	lines := []fixtureLine{entryLine(user("q"))}
 	for i := range 50 {
 		id := string(rune('a'+i%26)) + string(rune('0'+i/26))
@@ -37,7 +35,7 @@ func TestBuilderReleasesFailureNamesAfterABuild(t *testing.T) {
 // extension releases the names it learned, so a cached daemon index does not
 // grow one entry per tool call for the session's whole life.
 func TestBuilderReleasesFailureNamesAfterExtensions(t *testing.T) {
-	header := transcript.Header{SessionID: "s", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"}
+	header := derivedTotalsHeader()
 	path := writeFixture(t, fixture{name: "ext-retention", header: header, lines: []fixtureLine{entryLine(user("q"))}})
 	x := openIndex(t, path, t.TempDir())
 	defer x.Close() //nolint:errcheck // read-only test handle

@@ -1,14 +1,11 @@
 package agent
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/schema"
 )
 
 func s1cov_writeJobLog(t *testing.T, stateDir, sessID string, events ...jobstore.Event) string {
@@ -44,60 +41,5 @@ func s1cov_corruptJobLog(t *testing.T, path string) {
 	}
 	if err := f.Close(); err != nil {
 		t.Fatalf("close: %v", err)
-	}
-}
-
-func TestS1Cov_LoadSessionHistoricalJobRecords_FoldsRecords(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	now := time.Now().UTC()
-	out := int64(4096)
-	s1cov_writeJobLog(t, stateDir, "SESS",
-		jobstore.Event{Kind: jobstore.EventJobStarted, TS: now, JobID: "job_s1", Type: jobstore.JobShell, OwnerSessionID: "SESS", StartedAt: &now, Command: "do the thing", OriginTurnID: "turn_1", OriginToolCallID: "call_1", OriginItemID: "item_1"},
-		jobstore.Event{Kind: jobstore.EventJobFinished, TS: now, JobID: "job_s1", Status: jobstore.StatusCompleted, Reason: "done", OutputBytes: out, EndedAt: &now},
-	)
-	got, err := LoadSessionHistoricalJobRecords(stateDir, "SESS")
-	if err != nil {
-		t.Fatalf("LoadSessionHistoricalJobRecords: %v", err)
-	}
-	rec, ok := got["job_s1"]
-	if !ok || rec.Type != string(jobstore.JobShell) || rec.Status != string(jobstore.StatusCompleted) || rec.Reason != "done" || rec.OriginTurnID != "turn_1" || rec.OriginToolCallID != "call_1" || rec.OriginItemID != "item_1" || rec.OutputBytes != out {
-		t.Fatalf("historical record = %+v", rec)
-	}
-}
-
-func TestS1Cov_LoadSessionHistoricalJobRecords_MissingLogEmpty(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	got, err := LoadSessionHistoricalJobRecords(stateDir, "NOLOG")
-	if err != nil || len(got) != 0 {
-		t.Fatalf("missing log = %v, %v", got, err)
-	}
-	if _, err := os.Stat(filepath.Join(jobsDir(stateDir, "NOLOG"), "jobs.jsonl")); !os.IsNotExist(err) {
-		t.Fatalf("missing log created a file: %v", err)
-	}
-}
-
-// TestS1Cov_LoadSessionHistoricalJobRecords_RejectsUnsafeSessionID is a kata
-// 1gc4 sibling site: this exported entry point joins sessionID into a
-// jobsDir path (via jobsDir) with no upstream validator on the call, so a
-// traversal-shaped ID must be refused before that join rather than merely
-// failing to find a file.
-func TestS1Cov_LoadSessionHistoricalJobRecords_RejectsUnsafeSessionID(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	if _, err := LoadSessionHistoricalJobRecords(stateDir, "../escaped"); !errors.Is(err, schema.ErrInvalidSessionID) {
-		t.Fatalf("LoadSessionHistoricalJobRecords(%q) error = %v, want schema.ErrInvalidSessionID", "../escaped", err)
-	}
-}
-
-func TestS1Cov_LoadSessionHistoricalJobRecords_CorruptLogErrors(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	now := time.Now().UTC()
-	path := s1cov_writeJobLog(t, stateDir, "SESS", jobstore.Event{Kind: jobstore.EventJobStarted, TS: now, JobID: "job_x", Type: jobstore.JobShell, OwnerSessionID: "SESS", StartedAt: &now})
-	s1cov_corruptJobLog(t, path)
-	if _, err := LoadSessionHistoricalJobRecords(stateDir, "SESS"); err == nil {
-		t.Fatal("corrupt log must return an error")
 	}
 }

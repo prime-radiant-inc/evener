@@ -776,14 +776,6 @@ func unboundDefaultCommunicateEnvelope(def llm.ToolDefinition, bound bool) (map[
 	return envelope, isCanonicalDefaultCommunicateOutputEnvelope(envelope)
 }
 
-// usesDefaultCommunicateOutputEnvelope reports whether def's `output` property
-// equals the complete canonical output schema DefCommunicateNamed builds. A
-// superset, a same-key schema with a stricter enum, or any other variation is a
-// custom envelope whose fields must remain exact.
-func usesDefaultCommunicateOutputEnvelope(def llm.ToolDefinition) bool {
-	return isCanonicalDefaultCommunicateOutputEnvelope(communicateOutputSchema(def))
-}
-
 func communicateOutputSchema(def llm.ToolDefinition) map[string]any {
 	props, _ := def.Parameters["properties"].(map[string]any)
 	output, _ := props["output"].(map[string]any)

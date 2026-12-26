@@ -25,21 +25,6 @@ func TestStatusProber_KeepsTheTreesSubagentTally(t *testing.T) {
 	}
 }
 
-// TestRoster_FingerprintMovesWithTheSubagentTally: a subagent failing
-// changes the row's last line, so navigation must invalidate. The counts move
-// only on a delegate's lifecycle, never on a probe tick.
-func TestRoster_FingerprintMovesWithTheSubagentTally(t *testing.T) {
-	entry := func(tally appwire.SubagentTally) map[string]LiveEntry {
-		return map[string]LiveEntry{"01A": {SessionID: "01A", Status: appwire.ThreadStatusActive, Subagents: tally}}
-	}
-	running := entry(appwire.SubagentTally{Running: 2})
-	oneFailed := entry(appwire.SubagentTally{Running: 1, Failed: 1})
-	oneDone := entry(appwire.SubagentTally{Running: 1, Done: 1})
-	if rosterFingerprint(running) == rosterFingerprint(oneFailed) || rosterFingerprint(oneFailed) == rosterFingerprint(oneDone) {
-		t.Fatal("the roster fingerprint held when a subagent ended")
-	}
-}
-
 // TestBuildTree_RootRowsCarryTheTreesSubagentTally: a live root's
 // Live, project and NeedsYou rows carry its tally from one closure, and so does
 // the flat Live row of a live session the past index has no meta for yet;

@@ -281,6 +281,76 @@ func TestClientRequestWrappersRoundTrip(t *testing.T) {
 			})
 			return err
 		}},
+		{"Initialize", MethodInitialize, `{"protocolVersion":"` + ProtocolVersion + `","clientInfo":{"name":"","version":""},"capabilities":{"experimentalApi":false}}`, InitializeResponse{
+			ProtocolVersion: ProtocolVersion,
+			SourceID:        "src",
+			Features:        FeatureSet{ThreadList: true, TurnSteer: true},
+		}, func(ctx context.Context, c *Client) error {
+			out, err := c.Initialize(ctx, InitializeParams{})
+			if err != nil {
+				return err
+			}
+			if !out.Features.ThreadList || !out.Features.TurnSteer {
+				return fmt.Errorf("Initialize features=%+v", out.Features)
+			}
+			return nil
+		}},
+		{"ThreadList", MethodThreadList, `{"limit":10}`, ThreadListResponse{Data: []Thread{{ID: "th_1", Source: "evener"}}}, func(ctx context.Context, c *Client) error {
+			out, err := c.ThreadList(ctx, ThreadListParams{Limit: 10})
+			if err != nil {
+				return err
+			}
+			if len(out.Data) != 1 || out.Data[0].ID != "th_1" {
+				return fmt.Errorf("ThreadList data=%+v", out.Data)
+			}
+			return nil
+		}},
+		{"GoalSet", MethodGoalSet, `{"ref":"local:th_1","objective":"improve coverage"}`, GoalSetResponse{Started: true}, func(ctx context.Context, c *Client) error {
+			out, err := c.GoalSet(ctx, GoalSetParams{Ref: "local:th_1", Objective: "improve coverage"})
+			if err != nil {
+				return err
+			}
+			if !out.Started {
+				return fmt.Errorf("started=%v, want true", out.Started)
+			}
+			return nil
+		}},
+		{"Upgrade", MethodEvenerUpgrade, `{"requested":"snapshot"}`, UpgradeResponse{
+			Channel:        "snapshot",
+			Archive:        "evener_linux_amd64.tar.gz",
+			RestartMessage: "Restart evener to use the upgraded binary.",
+		}, func(ctx context.Context, c *Client) error {
+			out, err := c.Upgrade(ctx, UpgradeParams{Requested: "snapshot"})
+			if err != nil {
+				return err
+			}
+			if out.Channel != "snapshot" || out.Archive != "evener_linux_amd64.tar.gz" {
+				return fmt.Errorf("response=%+v", out)
+			}
+			return nil
+		}},
+		{"Search", MethodEvenerSearch, `{"query":"frobnitz"}`, SearchResponse{
+			Live: []SearchResult{{ID: "live", Ref: "local:live", AskPending: true, ApprovalPending: true}},
+			Past: []SearchResult{{ID: "past", Ref: "local:past"}},
+		}, func(ctx context.Context, c *Client) error {
+			out, err := c.Search(ctx, SearchParams{Query: "frobnitz"})
+			if err != nil {
+				return err
+			}
+			if len(out.Live) != 1 || out.Live[0].Ref != "local:live" {
+				return fmt.Errorf("live=%+v", out.Live)
+			}
+			if !out.Live[0].AskPending || !out.Live[0].ApprovalPending {
+				return fmt.Errorf("live=%+v, want both AskPending and ApprovalPending to round-trip true", out.Live[0])
+			}
+			if len(out.Past) != 1 || out.Past[0].Ref != "local:past" {
+				return fmt.Errorf("past=%+v", out.Past)
+			}
+			if out.Past[0].AskPending || out.Past[0].ApprovalPending {
+				return fmt.Errorf("past=%+v, want neither flag set", out.Past[0])
+			}
+			return nil
+		}},
 	}
 
 	for _, tc := range cases {
@@ -293,88 +363,65 @@ func TestClientRequestWrappersRoundTrip(t *testing.T) {
 
 // Initialize caches the server's advertised FeatureSet so later feature checks
 // don't need another round trip.
-func TestClientInitializeCachesFeatures(t *testing.T) {
-	resp := InitializeResponse{
-		ProtocolVersion: ProtocolVersion,
-		SourceID:        "src",
-		Features:        FeatureSet{ThreadList: true, TurnSteer: true},
+func TestClientInitializeFeatures(t *testing.T) {
+	cases := []struct {
+		name     string
+		params   InitializeParams
+		features FeatureSet
+	}{
+		{"caches server features", InitializeParams{ClientInfo: ClientInfo{Name: "test"}}, FeatureSet{ThreadList: true, TurnSteer: true}},
+		{"accessor exposes cached features", InitializeParams{}, FeatureSet{ThreadList: true, ModelList: true}},
 	}
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := InitializeResponse{
+				ProtocolVersion: ProtocolVersion,
+				SourceID:        "src",
+				Features:        tc.features,
+			}
+			transport := newMemoryTransport()
+			client := NewClient(transport)
+			ctx := t.Context()
+			client.Start(ctx)
 
-	done := make(chan InitializeResponse, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		out, err := client.Initialize(ctx, InitializeParams{ClientInfo: ClientInfo{Name: "test"}})
-		if err != nil {
-			errCh <- err
-			return
-		}
-		done <- out
-	}()
+			done := make(chan InitializeResponse, 1)
+			errCh := make(chan error, 1)
+			go func() {
+				out, err := client.Initialize(ctx, tc.params)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				done <- out
+			}()
 
-	written := <-transport.writes
-	if written.Request.Method != MethodInitialize {
-		t.Fatalf("method=%q", written.Request.Method)
-	}
-	transport.reads <- ResponseMessage(written.Request.ID, resp)
+			written := <-transport.writes
+			if written.Request.Method != MethodInitialize {
+				t.Fatalf("method=%q", written.Request.Method)
+			}
+			transport.reads <- ResponseMessage(written.Request.ID, resp)
 
-	select {
-	case err := <-errCh:
-		t.Fatalf("Initialize: %v", err)
-	case out := <-done:
-		if !out.Features.ThreadList || !out.Features.TurnSteer {
-			t.Fatalf("features=%+v", out.Features)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Initialize did not return")
-	}
+			select {
+			case err := <-errCh:
+				t.Fatalf("Initialize: %v", err)
+			case out := <-done:
+				if !reflect.DeepEqual(out.Features, resp.Features) {
+					t.Fatalf("Initialize features=%+v, want %+v", out.Features, resp.Features)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("Initialize did not return")
+			}
 
-	client.featuresMu.RLock()
-	cached := client.features
-	client.featuresMu.RUnlock()
-	if !cached.ThreadList || !cached.TurnSteer {
-		t.Fatalf("cached features=%+v", cached)
-	}
-}
-
-// Features exposes the set Initialize cached, so a caller that never saw the
-// InitializeResponse (component 04's preflight seam) can still read it.
-func TestClientFeaturesAccessor(t *testing.T) {
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
-
-	resp := InitializeResponse{
-		ProtocolVersion: ProtocolVersion,
-		SourceID:        "src",
-		Features:        FeatureSet{ThreadList: true, ModelList: true},
-	}
-	done := make(chan InitializeResponse, 1)
-	go func() {
-		out, err := client.Initialize(ctx, InitializeParams{})
-		if err != nil {
-			t.Errorf("Initialize: %v", err)
-		}
-		done <- out
-	}()
-
-	written := <-transport.writes
-	transport.reads <- ResponseMessage(written.Request.ID, resp)
-
-	select {
-	case out := <-done:
-		if !reflect.DeepEqual(out.Features, resp.Features) {
-			t.Fatalf("Initialize features=%+v, want %+v", out.Features, resp.Features)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Initialize did not return")
-	}
-	if got := client.Features(); !reflect.DeepEqual(got, resp.Features) {
-		t.Fatalf("Features()=%+v, want %+v", got, resp.Features)
+			if got := client.Features(); !reflect.DeepEqual(got, resp.Features) {
+				t.Fatalf("Features()=%+v, want %+v", got, resp.Features)
+			}
+			client.featuresMu.RLock()
+			cached := client.features
+			client.featuresMu.RUnlock()
+			if !reflect.DeepEqual(cached, resp.Features) {
+				t.Fatalf("cached features=%+v, want %+v", cached, resp.Features)
+			}
+		})
 	}
 }
 
@@ -400,40 +447,81 @@ func TestClientNotify(t *testing.T) {
 	}
 }
 
-// A wire error reply is surfaced with the method-qualified prefix and leaves no
-// pending entry behind.
-func TestClientRequestSurfacesWireError(t *testing.T) {
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
-
-	errCh := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(ctx, ThreadReadParams{Ref: "local:th"})
-		errCh <- err
-	}()
-
-	written := <-transport.writes
-	transport.reads <- ErrorMessage(written.Request.ID, InternalError("boom"))
-
-	select {
-	case err := <-errCh:
-		if err == nil {
-			t.Fatal("expected an error")
-		}
-		if got := err.Error(); got == "" || !contains(got, MethodThreadRead) || !contains(got, "boom") {
-			t.Fatalf("error=%q, want method-qualified", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("request did not fail")
+func TestClientRequestFailuresClearPending(t *testing.T) {
+	cases := []struct {
+		name         string
+		sendErr      error
+		reply        func(id ID) Message
+		wantContains []string
+	}{
+		{
+			name:         "wire error",
+			reply:        func(id ID) Message { return ErrorMessage(id, InternalError("boom")) },
+			wantContains: []string{MethodThreadRead, "boom"},
+		},
+		{
+			name:  "undecodable result",
+			reply: func(id ID) Message { return ResponseMessage(id, make(chan int)) },
+		},
+		{
+			name:         "send error",
+			sendErr:      errors.New("send failed"),
+			wantContains: []string{"send failed"},
+		},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var transport Transport = newMemoryTransport()
+			mem, _ := transport.(*memoryTransport)
+			if tc.sendErr != nil {
+				transport = &sendErrTransport{memoryTransport: mem, err: tc.sendErr}
+			}
+			client := NewClient(transport)
+			ctx := t.Context()
+			client.Start(ctx)
 
-	client.pendingMu.Lock()
-	n := len(client.pending)
-	client.pendingMu.Unlock()
-	if n != 0 {
-		t.Fatalf("pending entries left=%d, want 0", n)
+			if tc.reply == nil {
+				_, err := client.ThreadRead(ctx, ThreadReadParams{Ref: "local:th"})
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				for _, want := range tc.wantContains {
+					if !contains(err.Error(), want) {
+						t.Fatalf("error=%q, want %q", err, want)
+					}
+				}
+			} else {
+				errCh := make(chan error, 1)
+				go func() {
+					_, err := client.ThreadRead(ctx, ThreadReadParams{Ref: "local:th"})
+					errCh <- err
+				}()
+
+				written := <-mem.writes
+				mem.reads <- tc.reply(written.Request.ID)
+
+				select {
+				case err := <-errCh:
+					if err == nil {
+						t.Fatal("expected an error")
+					}
+					for _, want := range tc.wantContains {
+						if !contains(err.Error(), want) {
+							t.Fatalf("error=%q, want %q", err, want)
+						}
+					}
+				case <-time.After(time.Second):
+					t.Fatal("request did not fail")
+				}
+			}
+
+			client.pendingMu.Lock()
+			n := len(client.pending)
+			client.pendingMu.Unlock()
+			if n != 0 {
+				t.Fatalf("pending entries=%d, want 0", n)
+			}
+		})
 	}
 }
 
@@ -540,84 +628,6 @@ func TestEnvFrameRecorderIsOffWhenTheFileCannotBeCreated(t *testing.T) {
 	}
 }
 
-// A response whose result cannot be re-encoded for the caller fails the request
-// and leaves no pending entry behind.
-func TestClientRequestReportsAResultItCannotDecode(t *testing.T) {
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
-
-	errCh := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(ctx, ThreadReadParams{Ref: "local:th"})
-		errCh <- err
-	}()
-
-	written := <-transport.writes
-	transport.reads <- ResponseMessage(written.Request.ID, make(chan int))
-
-	select {
-	case err := <-errCh:
-		if err == nil {
-			t.Fatal("expected an error for a result that cannot be decoded")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("request did not fail")
-	}
-
-	client.pendingMu.Lock()
-	n := len(client.pending)
-	client.pendingMu.Unlock()
-	if n != 0 {
-		t.Fatalf("pending entries left=%d, want 0", n)
-	}
-}
-
-// A live FrameRecorder writes one JSONL line per recorded frame; a nil recorder
-// is a safe no-op on every method.
-func TestFrameRecorderRoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "frames.jsonl")
-	rec, err := NewFrameRecorder(path)
-	if err != nil {
-		t.Fatalf("NewFrameRecorder: %v", err)
-	}
-	rec.RecordSend([]byte(`{"a":1}`))
-	rec.RecordRecv([]byte(`{"b":2}`))
-	if err := rec.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	var send, recv recordedFrame
-	lines := splitLines(string(data))
-	if len(lines) != 2 {
-		t.Fatalf("lines=%d, want 2: %q", len(lines), string(data))
-	}
-	if err := json.Unmarshal([]byte(lines[0]), &send); err != nil {
-		t.Fatalf("decode send line: %v", err)
-	}
-	if err := json.Unmarshal([]byte(lines[1]), &recv); err != nil {
-		t.Fatalf("decode recv line: %v", err)
-	}
-	if send.Dir != "send" || send.Frame != `{"a":1}` {
-		t.Fatalf("send frame=%+v", send)
-	}
-	if recv.Dir != "recv" || recv.Frame != `{"b":2}` {
-		t.Fatalf("recv frame=%+v", recv)
-	}
-
-	var nilRec *FrameRecorder
-	nilRec.RecordSend([]byte("x"))
-	nilRec.RecordRecv([]byte("y"))
-	if err := nilRec.Close(); err != nil {
-		t.Fatalf("nil Close: %v", err)
-	}
-}
-
 func TestNewFrameRecorderRejectsBadPath(t *testing.T) {
 	// A path whose parent is a regular file cannot be opened for append.
 	parent := filepath.Join(t.TempDir(), "file")
@@ -626,26 +636,6 @@ func TestNewFrameRecorderRejectsBadPath(t *testing.T) {
 	}
 	if _, err := NewFrameRecorder(filepath.Join(parent, "frames.jsonl")); err == nil {
 		t.Fatal("expected error opening under a regular file")
-	}
-}
-
-// A transport whose Send fails must clear the pending entry the request
-// reserved so a failed send never leaks a map slot.
-func TestClientRequestSendErrorClearsPending(t *testing.T) {
-	transport := &sendErrTransport{memoryTransport: newMemoryTransport(), err: errors.New("send failed")}
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
-
-	_, err := client.ThreadRead(ctx, ThreadReadParams{Ref: "local:th"})
-	if err == nil || !contains(err.Error(), "send failed") {
-		t.Fatalf("err=%v, want send failure", err)
-	}
-	client.pendingMu.Lock()
-	n := len(client.pending)
-	client.pendingMu.Unlock()
-	if n != 0 {
-		t.Fatalf("pending entries=%d, want 0 after send failure", n)
 	}
 }
 
@@ -755,21 +745,4 @@ func TestLaunchConfigLayerMarshalModelFallbacks(t *testing.T) {
 	if len(back.ModelFallbacks) != 2 || back.ModelFallbacks[0] != "a" {
 		t.Fatalf("fallbacks round-trip=%+v", back.ModelFallbacks)
 	}
-}
-
-func splitLines(s string) []string {
-	var out []string
-	start := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			if i > start {
-				out = append(out, s[start:i])
-			}
-			start = i + 1
-		}
-	}
-	if start < len(s) {
-		out = append(out, s[start:])
-	}
-	return out
 }

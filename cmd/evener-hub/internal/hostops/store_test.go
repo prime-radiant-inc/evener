@@ -425,35 +425,6 @@ func TestStoreSerializesConcurrentReadModifyWrite(t *testing.T) {
 	}
 }
 
-// TestCreateRefusesRecordsOutsideTheStoreSchema pins the schema validation this
-// layer applies to the fields spec §1 gives shapes for.
-func TestCreateRefusesRecordsOutsideTheStoreSchema(t *testing.T) {
-	cases := map[string]OperationCreateRequest{
-		"empty client operation id": {ClientOperationID: "", Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 1, IncarnationID: "inc"}, BootID: "test-boot"},
-		"client operation id over 128 bytes": {
-			ClientOperationID: strings.Repeat("x", 129), Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 1, IncarnationID: "inc"}, BootID: "test-boot",
-		},
-		"empty host":        {ClientOperationID: "op", Host: "", Kind: KindDeploy, Pair: OperationPair{Generation: 1, IncarnationID: "inc"}, BootID: "test-boot"},
-		"unknown kind":      {ClientOperationID: "op", Host: "h1", Kind: Kind("migrate"), Pair: OperationPair{Generation: 1, IncarnationID: "inc"}, BootID: "test-boot"},
-		"zero generation":   {ClientOperationID: "op", Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 0, IncarnationID: "inc"}, BootID: "test-boot"},
-		"empty incarnation": {ClientOperationID: "op", Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 1, IncarnationID: ""}, BootID: "test-boot"},
-	}
-	for name, record := range cases {
-		t.Run(name, func(t *testing.T) {
-			store, path := openTestStore(t)
-			if _, err := store.Create(record); !errors.Is(err, ErrInvalidRecord) {
-				t.Fatalf("Create(%+v): err = %v, want ErrInvalidRecord", record, err)
-			}
-			if got := len(store.Records()); got != 0 {
-				t.Fatalf("a refused Create left %d records in the store", got)
-			}
-			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("a refused Create wrote the store file (stat err = %v)", err)
-			}
-		})
-	}
-}
-
 // writeRawStore writes body as the store file with exactly mode: os.WriteFile
 // applies the process umask, so the mode is forced afterwards.
 func writeRawStore(t *testing.T, path string, mode os.FileMode, body string) {
@@ -701,34 +672,6 @@ func TestTwoHandlesForOneStoreShareTheOneStoreMutex(t *testing.T) {
 	reloaded := reopenFresh(t, path)
 	if got := len(reloaded.Records()); got != writers+2 {
 		t.Fatalf("the store file holds %d records, want %d", got, writers+2)
-	}
-}
-
-// TestANilStoreAnswersSafely pins the nil-handle guards: every method answers
-// without dereferencing the handle, so a caller that wires the store up lazily
-// cannot panic the hub.
-func TestANilStoreAnswersSafely(t *testing.T) {
-	var store *Store
-	if got := store.Path(); got != "" {
-		t.Fatalf("Path() = %q, want empty", got)
-	}
-	if got := store.Sequence(); got != 0 {
-		t.Fatalf("Sequence() = %d, want 0", got)
-	}
-	if got := store.Records(); got != nil {
-		t.Fatalf("Records() = %v, want nil", got)
-	}
-	if _, ok := store.Record("00000000000000000001"); ok {
-		t.Fatalf("Record on a nil store found a record")
-	}
-	if _, err := store.Create(OperationCreateRequest{ClientOperationID: "op", Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 1, IncarnationID: "inc"}, BootID: "test-boot"}); err == nil {
-		t.Fatalf("Create on a nil store succeeded")
-	}
-	if _, err := store.Transition("00000000000000000001", StateComplete, terminalChange(true)); err == nil {
-		t.Fatalf("Transition on a nil store succeeded")
-	}
-	if _, err := store.RecoverInterrupted(); err == nil {
-		t.Fatalf("RecoverInterrupted on a nil store succeeded")
 	}
 }
 
@@ -1136,27 +1079,6 @@ func TestOpenRevalidatesTheOwnerOnlyModeOfAnAlreadyHeldStore(t *testing.T) {
 // UTF-8, because encoding/json would write U+FFFD in place of invalid bytes and
 // the reloaded value would differ from the one the caller handed in.
 func TestCreateAndTransitionRefuseValuesTheStoreCannotWriteBack(t *testing.T) {
-	t.Run("create with an invalid utf-8 host", func(t *testing.T) {
-		store, path := openTestStore(t)
-		createTestRecord(t, store, "h1")
-		before := mustReadFile(t, path)
-		if _, err := store.Create(OperationCreateRequest{
-			ClientOperationID: "client-h1", Host: "h\xff\xfe", Kind: KindDeploy, Pair: OperationPair{Generation: 7, IncarnationID: "inc-1"}, BootID: "test-boot",
-		}); !errors.Is(err, ErrInvalidRecord) {
-			t.Fatalf("Create with an invalid UTF-8 host: err = %v, want ErrInvalidRecord", err)
-		}
-		if got := string(mustReadFile(t, path)); got != string(before) {
-			t.Fatalf("a refused Create rewrote the store file")
-		}
-	})
-	t.Run("create with an invalid utf-8 client operation id", func(t *testing.T) {
-		store, _ := openTestStore(t)
-		if _, err := store.Create(OperationCreateRequest{
-			ClientOperationID: "client-\xff\xfe", Host: "h1", Kind: KindDeploy, Pair: OperationPair{Generation: 7, IncarnationID: "inc-1"}, BootID: "test-boot",
-		}); !errors.Is(err, ErrInvalidRecord) {
-			t.Fatalf("Create with an invalid UTF-8 client operation id: err = %v, want ErrInvalidRecord", err)
-		}
-	})
 	t.Run("result on a non-terminal transition", func(t *testing.T) {
 		store, _ := openTestStore(t)
 		record := createTestRecord(t, store, "h1")

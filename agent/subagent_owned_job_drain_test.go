@@ -959,7 +959,7 @@ func TestIdleFatalGatedWatchSendDropsAndDoesNotPinDrain(t *testing.T) {
 	}
 	drainDone := make(chan drainResult, 1)
 	go func() {
-		output, err := parent.drainJobTree(drainCtx, recheck)
+		output, err := parent.drainJobTreeWith(drainCtx, recheck, parent.kickDriveTree, parent.ProcessInputKind)
 		drainDone <- drainResult{output: output, err: err}
 	}()
 	select {

@@ -136,7 +136,7 @@ func TestDrainJobTreeReturnsStoreFault(t *testing.T) {
 			return s.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return nil }, neverProcess(t))
 		}},
 		{name: "default_kick", drain: func(_ *testing.T, s *Session) (string, error) {
-			return s.drainJobTree(context.Background(), make(chan time.Time))
+			return s.drainJobTreeWith(context.Background(), make(chan time.Time), s.kickDriveTree, s.ProcessInputKind)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

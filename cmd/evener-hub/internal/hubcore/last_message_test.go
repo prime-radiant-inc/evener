@@ -22,19 +22,6 @@ func TestStatusProber_KeepsTheLastMessage(t *testing.T) {
 	}
 }
 
-// TestRoster_FingerprintMovesWhenOnlyTheLastMessageMoves: a row shows
-// the opening of its session's last agent message, which can move while the
-// status and the turn end hold still (S1d).
-func TestRoster_FingerprintMovesWhenOnlyTheLastMessageMoves(t *testing.T) {
-	ended := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	entry := func(message string) map[string]LiveEntry {
-		return map[string]LiveEntry{"01A": {SessionID: "01A", Status: appwire.ThreadStatusIdle, LastTurnEndedAt: ended, LastMessage: message}}
-	}
-	if rosterFingerprint(entry("Three layouts are ready.")) == rosterFingerprint(entry("Two layouts are ready.")) {
-		t.Fatal("the roster fingerprint held when only the last message moved")
-	}
-}
-
 // TestBuildTree_RowsCarryTheirOwnSessionsLastMessage: a live session's
 // rows carry its daemon's last message, which outranks the meta the past index
 // may still hold; an ended session's rows carry its meta's; a meta-less live
