@@ -744,3 +744,187 @@ func TestRunSuiteFailsOnAnUnknownModelAndDefaultsItsOutputDirectory(t *testing.T
 		t.Fatalf("default output directories = %v, %v, want one", runs, err)
 	}
 }
+
+func TestRunSubcommands(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	mustWrite(t, file, "x")
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		wantErr bool
+	}{
+		{"no arguments", nil, true},
+		{"help subcommand", []string{"help"}, false},
+		{"short help flag", []string{"-h"}, false},
+		{"long help flag", []string{"--help"}, false},
+		{"unknown subcommand", []string{"bogus"}, true},
+		{"bad catalog model", []string{"catalog", "--model", "bad"}, true},
+		{"zero repetitions", []string{"run", "--repetitions", "0"}, true},
+		{"catalog flag", []string{"catalog", "--bad-flag"}, true},
+		{"run flag", []string{"run", "--bad-flag"}, true},
+		{"out directory is file", []string{"run", "--out", filepath.Join(file, "child"), "--evener-bin", file}, true},
+		{"unreadable probes path", []string{"run", "--probes-dir", filepath.Join(t.TempDir(), "missing"), "--out", t.TempDir(), "--evener-bin", file}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := run(tc.args); (err != nil) != tc.wantErr {
+				t.Fatalf("run(%v) error = %v, wantErr %v", tc.args, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestRunProbeStatesAndEnvModes(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-evener")
+	mustWrite(t, bin, "#!/bin/sh\nprintf 'ok final\\n'\nprintf '%s\\n' '{\"kind\":\"TOOL_CALL_START\",\"data\":{\"tool_name\":\"read\"}}' >&2\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	failBin := filepath.Join(dir, "fail-evener")
+	mustWrite(t, failBin, "#!/bin/sh\nprintf 'rate limit' >&2\nexit 1\n")
+	if err := os.Chmod(failBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envBin := filepath.Join(dir, "env-evener")
+	mustWrite(t, envBin, "#!/bin/sh\nprintf 'ok\\n'\n")
+	if err := os.Chmod(envBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := runConfig{model: "openai/m", harness: "cli", outDir: filepath.Join(dir, "out"), evenerBin: bin, timeout: 0, reasoningEffort: "low"}
+	infraCfg := base
+	infraCfg.evenerBin = failBin
+	hermeticCfg := runConfig{model: "openai/m", harness: "cli", outDir: filepath.Join(dir, "out-hermetic"), evenerBin: envBin, timeout: 0, reasoningEffort: "low"}
+	inheritCfg := hermeticCfg
+	inheritCfg.outDir = filepath.Join(dir, "out-inherit")
+	inheritCfg.inheritOperatorEnv = true
+	passProbe := probeFile{ID: "pass", Prompt: "hello", Fixture: fixtureSpec{Files: map[string]string{"a.txt": "a"}}, Expect: expectSpec{Calls: []expectedCall{{Tool: "read"}}, FinalContains: []string{"ok"}}}
+	envProbe := probeFile{ID: "pass", Prompt: "hello"}
+
+	for _, tc := range []struct {
+		name  string
+		cfg   runConfig
+		probe probeFile
+		avail map[string]bool
+		check func(t *testing.T, res probeResult)
+	}{
+		{
+			name: "passing probe", cfg: base, probe: passProbe, avail: map[string]bool{},
+			check: func(t *testing.T, res probeResult) {
+				if res.Status != "passed" {
+					t.Fatalf("pass result = %#v", res)
+				}
+			},
+		},
+		{
+			name: "unavailable probe is skipped", cfg: base, avail: nil,
+			probe: probeFile{ID: "skip", Skip: map[string]string{"if_unavailable": "missing"}},
+			check: func(t *testing.T, res probeResult) {
+				if res.Status != "skipped_unavailable" {
+					t.Fatalf("skip result = %#v", res)
+				}
+			},
+		},
+		{
+			name: "escaping fixture records one finding", cfg: base, avail: nil,
+			probe: probeFile{ID: "fixture", Fixture: fixtureSpec{Files: map[string]string{"../bad": "x"}}},
+			check: func(t *testing.T, res probeResult) {
+				if res.Error == "" || len(res.Findings) != 1 {
+					t.Fatalf("fixture result = %#v", res)
+				}
+			},
+		},
+		{
+			name: "rate limited worker is blocked infra", cfg: infraCfg, probe: probeFile{ID: "infra"}, avail: nil,
+			check: func(t *testing.T, res probeResult) {
+				if res.Status != "blocked_infra" {
+					t.Fatalf("infra result = %#v", res)
+				}
+			},
+		},
+		{
+			name: "hermetic run records its env mode", cfg: hermeticCfg, probe: envProbe, avail: map[string]bool{},
+			check: func(t *testing.T, res probeResult) {
+				if res.EnvMode != "hermetic" {
+					t.Fatalf("EnvMode = %q, want %q", res.EnvMode, "hermetic")
+				}
+			},
+		},
+		{
+			name: "inherit operator env records its env mode", cfg: inheritCfg, probe: envProbe, avail: map[string]bool{},
+			check: func(t *testing.T, res probeResult) {
+				if res.EnvMode != "inherit_operator_env" {
+					t.Fatalf("EnvMode = %q, want %q", res.EnvMode, "inherit_operator_env")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := runProbe(tc.cfg, tc.probe, 1, tc.avail, nil)
+			tc.check(t, res)
+		})
+	}
+}
+
+func TestOutputWritesFailWhenTheyCannotWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, out string)
+		write func(out string) error
+	}{
+		{
+			name: "output directory is a file",
+			setup: func(t *testing.T, out string) {
+				mustWrite(t, out, "x")
+			},
+			write: func(out string) error {
+				return writeProbeResult(out, probeResult{Probe: "p", Repetition: 1})
+			},
+		},
+		{
+			name: "result.json is a directory",
+			setup: func(t *testing.T, out string) {
+				if err := os.MkdirAll(filepath.Join(out, "p", "rep-01", "result.json"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			write: func(out string) error {
+				return writeProbeResult(out, probeResult{Probe: "p", Repetition: 1})
+			},
+		},
+		{
+			name: "results.jsonl is a directory",
+			setup: func(t *testing.T, out string) {
+				if err := os.MkdirAll(filepath.Join(out, "results.jsonl"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			write: func(out string) error {
+				return writeProbeResult(out, probeResult{Probe: "p", Repetition: 1})
+			},
+		},
+		{
+			name:  "result cannot be encoded",
+			setup: func(t *testing.T, out string) {},
+			write: func(out string) error {
+				return writeProbeResult(out, probeResult{Probe: "p", Repetition: 1, Metrics: map[string]any{"ratio": math.NaN()}})
+			},
+		},
+		{
+			name: "summary output directory is a file",
+			setup: func(t *testing.T, out string) {
+				mustWrite(t, out, "x")
+			},
+			write: func(out string) error {
+				return writeSummary(out, nil)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "out")
+			tc.setup(t, out)
+			if err := tc.write(out); err == nil {
+				t.Fatal("output write returned nil though the file was not written")
+			}
+		})
+	}
+}
