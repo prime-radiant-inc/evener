@@ -2,6 +2,7 @@ package apptranscript
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1953,6 +1954,582 @@ func TestProjectTurnCallArguments(t *testing.T) {
 			if items[0].Description != tc.wantDesc {
 				t.Fatalf("Description = %q, want %q", items[0].Description, tc.wantDesc)
 			}
+		})
+	}
+}
+
+func toolResultTurn(result *llm.ToolResultData) schema.Turn {
+	return schema.Turn{
+		Kind: schema.TurnToolResults,
+		Message: llm.Message{Content: []llm.ContentPart{{
+			Kind:       llm.ContentToolResult,
+			ToolResult: result,
+		}}},
+	}
+}
+
+// TestProjectTurnToolResults covers result-side projection: status, error,
+// PrevalOnly, exit code, output images, retained tool state, and the
+// display_html snapshot metadata whitelist.
+func TestProjectTurnToolResults(t *testing.T) {
+	type row struct {
+		name         string
+		turnID       string
+		turnIndex    int
+		result       *llm.ToolResultData
+		registry     *ToolCallRegistry
+		outputImages OutputImageProjector
+		check        func(t *testing.T, done []appwire.ThreadItem)
+	}
+	for _, tc := range []row{
+		{
+			name:      "failed_status_on_errored_result",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_fail",
+				Name:       "shell",
+				Content:    "boom",
+				IsError:    true,
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 {
+					t.Fatalf("items=%+v, want 1", done)
+				}
+				if done[0].Status != appwire.TurnStatusFailed {
+					t.Fatalf("errored tool result Status=%q, want %q", done[0].Status, appwire.TurnStatusFailed)
+				}
+				if done[0].Error != "boom" {
+					t.Fatalf("errored tool result Error=%q, want %q", done[0].Error, "boom")
+				}
+			},
+		},
+		{
+			name:      "completed_status_on_successful_result",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_ok",
+				Name:       "shell",
+				Content:    "ok",
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 {
+					t.Fatalf("items=%+v, want 1", done)
+				}
+				if done[0].Status != appwire.TurnStatusCompleted {
+					t.Fatalf("successful tool result Status=%q, want %q", done[0].Status, appwire.TurnStatusCompleted)
+				}
+			},
+		},
+		{
+			name:      "preval_only_survives_reload",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_bad",
+				Name:       "ask_user",
+				Content:    "missing required field: header",
+				IsError:    true,
+				PrevalOnly: true,
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 {
+					t.Fatalf("items=%+v, want 1", done)
+				}
+				if !done[0].PrevalOnly {
+					t.Fatal("expected PrevalOnly to survive reload")
+				}
+			},
+		},
+		{
+			name:      "preval_only_omitted_on_real_failure",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_fail",
+				Name:       "shell",
+				Content:    "boom",
+				IsError:    true,
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 {
+					t.Fatalf("items=%+v, want 1", done)
+				}
+				if done[0].PrevalOnly {
+					t.Fatal("a real execution failure must not carry PrevalOnly after reload")
+				}
+			},
+		},
+		{
+			name:      "maps_tool_result_exit_code",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_shell",
+				Name:       "shell",
+				Content:    "ok",
+				ToolState:  json.RawMessage(`{"type":"shell","status":"completed","exit_code":1}`),
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 || done[0].ExitCode == nil || *done[0].ExitCode != 1 {
+					t.Fatalf("tool result ExitCode=%v, want *1", done[0].ExitCode)
+				}
+			},
+		},
+		{
+			name:      "maps_tool_result_zero_exit_code",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_shell_zero",
+				Name:       "shell",
+				Content:    "ok",
+				ToolState:  json.RawMessage(`{"type":"shell","status":"completed","exit_code":0}`),
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 || done[0].ExitCode == nil {
+					t.Fatalf("tool result ExitCode=nil, want a non-nil pointer to 0 (present-and-zero, not absent)")
+				}
+				if *done[0].ExitCode != 0 {
+					t.Fatalf("tool result ExitCode=%v, want *0", *done[0].ExitCode)
+				}
+			},
+		},
+		{
+			name:      "omits_exit_code_for_non_shell_tool_state",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_read",
+				Name:       "read_file",
+				Content:    "ok",
+				ToolState:  json.RawMessage(`{"job_id":"job_1"}`),
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 || done[0].ExitCode != nil {
+					t.Fatalf("tool result ExitCode=%v, want nil for a non-shell ToolState", done[0].ExitCode)
+				}
+			},
+		},
+		{
+			name:      "projects_tool_result_output_images",
+			turnID:    "turn_1",
+			turnIndex: 1,
+			result: &llm.ToolResultData{
+				ToolCallID:     "call_img",
+				Name:           "screenshot",
+				Content:        "captured image",
+				ImageData:      []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'},
+				ImageMediaType: "image/png",
+			},
+			outputImages: func(result *llm.ToolResultData) []appwire.OutputImage {
+				if result == nil || len(result.ImageData) == 0 {
+					return nil
+				}
+				return []appwire.OutputImage{{
+					Source:    "tool-result",
+					Name:      result.Name,
+					MediaType: result.ImageMediaType,
+					Size:      int64(len(result.ImageData)),
+					SHA:       "sha-img",
+					URL:       "/s/01IMG/images/sha-img",
+				}}
+			},
+			check: func(t *testing.T, items []appwire.ThreadItem) {
+				if len(items) != 1 || items[0].Type != "commandExecution" {
+					t.Fatalf("items=%+v", items)
+				}
+				if len(items[0].OutputImages) != 1 || items[0].OutputImages[0].SHA != "sha-img" || items[0].OutputImages[0].URL != "/s/01IMG/images/sha-img" {
+					t.Fatalf("OutputImages=%+v", items[0].OutputImages)
+				}
+			},
+		},
+		{
+			name:      "preserves_delegate_tool_state",
+			turnID:    "turn_1",
+			turnIndex: 1,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_delegate",
+				Name:       "delegate",
+				Content:    `{"job_id":"job_A","delegate_id":"dlg_A","status":"running","task":"inspect billing","transcript_ref":"local:child"}`,
+				ToolState:  json.RawMessage(`{"job_id":"job_A","delegate_id":"dlg_A","status":"running","task":"inspect billing","transcript_ref":"local:child"}`),
+			},
+			registry: &ToolCallRegistry{Names: map[string]string{"call_delegate": "delegate"}},
+			check: func(t *testing.T, items []appwire.ThreadItem) {
+				if len(items) != 1 || items[0].Type != "commandExecution" || items[0].CallID != "call_delegate" {
+					t.Fatalf("items=%+v", items)
+				}
+				if !strings.Contains(string(items[0].Raw), `"delegate_id":"dlg_A"`) || !strings.Contains(string(items[0].Raw), `"transcript_ref":"local:child"`) {
+					t.Fatalf("delegate raw = %s", items[0].Raw)
+				}
+			},
+		},
+		{
+			name:      "display_html_projects_only_snapshot_metadata",
+			turnID:    "turn",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call",
+				Name:       "display_html",
+				Content:    "private",
+				ToolState:  json.RawMessage(`{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0,"source":"private"}`),
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 || done[0].Output != "" || string(done[0].Raw) != `{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0}` {
+					t.Fatalf("items = %+v", done)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registry := tc.registry
+			if registry == nil {
+				registry = NewToolCallRegistry()
+			}
+			done, _ := ProjectTurnParts(tc.turnID, tc.turnIndex, toolResultTurn(tc.result), registry, nil, tc.outputImages)
+			tc.check(t, done)
+		})
+	}
+}
+
+// TestProjectTurnToolCalls covers assistant tool-call projection and its
+// result pairing: tool-only rounds, description and output mapping,
+// timestamps, and suppression of intent on oversized valid JSON.
+func TestProjectTurnToolCalls(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0).UTC()
+	end := start.Add(3 * time.Second)
+	type row struct {
+		name  string
+		turns func() []schema.Turn
+		check func(t *testing.T, items [][]appwire.ThreadItem)
+	}
+	for _, tc := range []row{
+		{
+			name: "tool_only_assistant_turn_has_no_agent_message",
+			turns: func() []schema.Turn {
+				return []schema.Turn{{
+					Kind: schema.TurnAssistant,
+					Message: llm.Message{Content: []llm.ContentPart{
+						{Kind: llm.ContentText, Text: ""},
+						{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+							ID:        "call_read",
+							Name:      "read_file",
+							Arguments: []byte(`{"path":"README.md"}`),
+						}},
+					}},
+				}}
+			},
+			check: func(t *testing.T, items [][]appwire.ThreadItem) {
+				got := items[0]
+				if len(got) != 1 || got[0].Type != "commandExecution" {
+					t.Fatalf("items=%+v, want only the tool call", got)
+				}
+			},
+		},
+		{
+			name: "maps_tool_calls_and_results",
+			turns: func() []schema.Turn {
+				return []schema.Turn{
+					{
+						Kind: schema.TurnAssistant,
+						Message: llm.Message{Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "call_read",
+								Name:      "read_file",
+								Arguments: []byte(`{"path":"README.md","intent":"inspect docs"}`),
+							},
+						}}},
+					},
+					toolResultTurn(&llm.ToolResultData{
+						ToolCallID: "call_read",
+						Content:    "ok",
+						ToolState:  json.RawMessage(`{"job_id":"job_1"}`),
+					}),
+				}
+			},
+			check: func(t *testing.T, items [][]appwire.ThreadItem) {
+				start, done := items[0], items[1]
+				if len(start) != 1 || start[0].Type != "commandExecution" || start[0].Description != "inspect docs" {
+					t.Fatalf("tool start=%+v", start)
+				}
+				if len(done) != 1 || done[0].ToolName != "read_file" || done[0].Output != "ok" {
+					t.Fatalf("tool result=%+v", done)
+				}
+				if string(done[0].Raw) != `{"job_id":"job_1"}` {
+					t.Fatalf("tool result Raw = %s, want tool_state", done[0].Raw)
+				}
+			},
+		},
+		{
+			name: "stamps_tool_item_timestamps",
+			turns: func() []schema.Turn {
+				result := toolResultTurn(&llm.ToolResultData{
+					ToolCallID: "call_read",
+					Content:    "ok",
+				})
+				result.Timestamp = end
+				return []schema.Turn{
+					{
+						Kind:      schema.TurnAssistant,
+						Timestamp: start,
+						Message: llm.Message{Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "call_read",
+								Name:      "read_file",
+								Arguments: []byte(`{"path":"README.md"}`),
+							},
+						}}},
+					},
+					result,
+					{
+						Kind: schema.TurnAssistant,
+						Message: llm.Message{Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "call_notime",
+								Name:      "read_file",
+								Arguments: []byte(`{"path":"x"}`),
+							},
+						}}},
+					},
+				}
+			},
+			check: func(t *testing.T, items [][]appwire.ThreadItem) {
+				call, result, noTime := items[0], items[1], items[2]
+				if len(call) != 1 || call[0].Type != "commandExecution" {
+					t.Fatalf("tool start items=%+v", call)
+				}
+				if call[0].StartedAt == nil || *call[0].StartedAt != start.UnixMilli() {
+					t.Fatalf("tool call item StartedAt=%v, want %d (entry timestamp)", call[0].StartedAt, start.UnixMilli())
+				}
+				if len(result) != 1 || result[0].Type != "commandExecution" {
+					t.Fatalf("tool result items=%+v", result)
+				}
+				if result[0].CompletedAt == nil || *result[0].CompletedAt != end.UnixMilli() {
+					t.Fatalf("tool result item CompletedAt=%v, want %d (entry timestamp)", result[0].CompletedAt, end.UnixMilli())
+				}
+				if len(noTime) != 1 || noTime[0].StartedAt != nil {
+					t.Fatalf("zero-timestamp tool call item StartedAt=%v, want nil", noTime[0].StartedAt)
+				}
+			},
+		},
+		{
+			name: "oversized_valid_json_suppresses_intent",
+			turns: func() []schema.Turn {
+				large := strings.Repeat("x", 2*1024*1024+10)
+				oversizedArgs := []byte(`{"intent":"secret","bar":"` + large + `"}`)
+				return []schema.Turn{{
+					Kind: schema.TurnAssistant,
+					Message: llm.Message{Content: []llm.ContentPart{{
+						Kind: llm.ContentToolCall,
+						ToolCall: &llm.ToolCallData{
+							ID:           "call_oversized",
+							Name:         "widget",
+							Arguments:    oversizedArgs,
+							RawArguments: "",
+						},
+					}}},
+				}}
+			},
+			check: func(t *testing.T, items [][]appwire.ThreadItem) {
+				for _, item := range items[0] {
+					if item.Description != "" {
+						t.Errorf("oversized valid JSON must suppress intent (Description=%q), got item: %+v", item.Description, item)
+					}
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			toolNames := NewToolCallRegistry()
+			var items [][]appwire.ThreadItem
+			for i, turn := range tc.turns() {
+				projected, _ := ProjectTurnParts(fmt.Sprintf("turn_%d", i+1), i+1, turn, toolNames, nil, nil)
+				items = append(items, projected)
+			}
+			tc.check(t, items)
+		})
+	}
+}
+
+// TestProjectTurnCommunicate covers reload rendering of communicate results:
+// repaired deliveries, the raw-bytes fallback, rejected and runtime-failed
+// calls, omitted result names, and string-valued output normalization.
+func TestProjectTurnCommunicate(t *testing.T) {
+	type row struct {
+		name    string
+		callID  string
+		rawArgs string
+		result  *llm.ToolResultData
+		check   func(t *testing.T, assistantItems, resultItems []appwire.ThreadItem)
+	}
+	for _, tc := range []row{
+		{
+			name:    "repaired_communicate_renders_delivered_message",
+			callID:  "call_comm_healed",
+			rawArgs: `{message: "hello"}`,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_comm_healed",
+				Name:       "communicate",
+				IsError:    false,
+			},
+			check: func(t *testing.T, assistantItems, resultItems []appwire.ThreadItem) {
+				if len(assistantItems) != 0 {
+					t.Fatalf("want 0 items from assistant turn (raw bytes deferred to result), got %d: %+v", len(assistantItems), assistantItems)
+				}
+				if len(resultItems) != 1 {
+					t.Fatalf("want 1 item (agentMessage with healed message), got %d: %+v", len(resultItems), resultItems)
+				}
+				if resultItems[0].Type != "agentMessage" {
+					t.Fatalf("Type = %q, want agentMessage", resultItems[0].Type)
+				}
+				if resultItems[0].Text != "hello" {
+					t.Errorf("Text = %q, want %q (the healed message, not the raw bytes)", resultItems[0].Text, "hello")
+				}
+				if resultItems[0].CallID != "call_comm_healed" {
+					t.Errorf("CallID = %q, want %q (the originating call)", resultItems[0].CallID, "call_comm_healed")
+				}
+			},
+		},
+		{
+			name:    "healed_communicate_without_recoverable_message_renders_raw_bytes",
+			callID:  "call_comm_unrecoverable",
+			rawArgs: `{foo: "bar"}`,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_comm_unrecoverable",
+				Name:       "communicate",
+				IsError:    false,
+			},
+			check: func(t *testing.T, assistantItems, resultItems []appwire.ThreadItem) {
+				if len(assistantItems) != 0 {
+					t.Fatalf("want 0 items from assistant turn (raw bytes deferred to result), got %d: %+v", len(assistantItems), assistantItems)
+				}
+				if len(resultItems) != 1 {
+					t.Fatalf("want 1 item (agentMessage with the raw-arguments fallback), got %d: %+v", len(resultItems), resultItems)
+				}
+				if resultItems[0].Type != "agentMessage" {
+					t.Fatalf("Type = %q, want agentMessage", resultItems[0].Type)
+				}
+				if resultItems[0].Text != `{foo: "bar"}` {
+					t.Errorf("Text = %q, want the raw bytes %q (mirroring the hub's fallback)", resultItems[0].Text, `{foo: "bar"}`)
+				}
+				if resultItems[0].CallID != "call_comm_unrecoverable" {
+					t.Errorf("CallID = %q, want %q (the originating call)", resultItems[0].CallID, "call_comm_unrecoverable")
+				}
+			},
+		},
+		{
+			name:    "rejected_communicate_renders_as_tool_error",
+			callID:  "call_comm_rej",
+			rawArgs: `{message: "hello"}`,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_comm_rej",
+				Name:       "communicate",
+				IsError:    true,
+				PrevalOnly: true,
+			},
+			check: func(t *testing.T, assistantItems, resultItems []appwire.ThreadItem) {
+				if len(assistantItems) != 0 {
+					t.Fatalf("want 0 items from assistant turn, got %d: %+v", len(assistantItems), assistantItems)
+				}
+				if len(resultItems) != 1 {
+					t.Fatalf("want 1 item (commandExecution tool error), got %d: %+v", len(resultItems), resultItems)
+				}
+				if resultItems[0].Type != "commandExecution" {
+					t.Fatalf("Type = %q, want commandExecution (not agentMessage)", resultItems[0].Type)
+				}
+				if resultItems[0].Status != appwire.TurnStatusFailed {
+					t.Errorf("Status = %q, want %q", resultItems[0].Status, appwire.TurnStatusFailed)
+				}
+				if resultItems[0].ArgumentsJSON != `{message: "hello"}` {
+					t.Errorf("ArgumentsJSON = %q, want %q", resultItems[0].ArgumentsJSON, `{message: "hello"}`)
+				}
+				if resultItems[0].ToolName != "communicate" {
+					t.Errorf("ToolName = %q, want communicate", resultItems[0].ToolName)
+				}
+				if !resultItems[0].PrevalOnly {
+					t.Error("PrevalOnly = false, want true")
+				}
+			},
+		},
+		{
+			name:    "rejected_communicate_name_omitted_still_resolves",
+			callID:  "call_comm_noname",
+			rawArgs: `{message: "hi"}`,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_comm_noname",
+				IsError:    true,
+				PrevalOnly: true,
+			},
+			check: func(t *testing.T, _, resultItems []appwire.ThreadItem) {
+				if len(resultItems) != 1 {
+					t.Fatalf("want 1 item, got %d: %+v", len(resultItems), resultItems)
+				}
+				if resultItems[0].Type != "commandExecution" {
+					t.Fatalf("Type = %q, want commandExecution (communicate branch reached via Names map)", resultItems[0].Type)
+				}
+				if resultItems[0].ToolName != "communicate" {
+					t.Errorf("ToolName = %q, want communicate (not raw bytes from CommRawArgs)", resultItems[0].ToolName)
+				}
+			},
+		},
+		{
+			name:    "runtime_failed_communicate_does_not_show_raw_args",
+			callID:  "call_comm_runtimefail",
+			rawArgs: `{message: "hi"}`,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_comm_runtimefail",
+				Name:       "communicate",
+				IsError:    true,
+				PrevalOnly: false,
+			},
+			check: func(t *testing.T, _, resultItems []appwire.ThreadItem) {
+				if len(resultItems) != 0 {
+					t.Fatalf("want 0 items (runtime failure must not surface raw args), got %d: %+v", len(resultItems), resultItems)
+				}
+			},
+		},
+		{
+			name:    "healed_communicate_string_output_renders_message",
+			callID:  "call_comm_str_out",
+			rawArgs: `{output: "{\"message\":\"hello\"}"}`,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_comm_str_out",
+				Name:       "communicate",
+				IsError:    false,
+			},
+			check: func(t *testing.T, _, resultItems []appwire.ThreadItem) {
+				if len(resultItems) != 1 {
+					t.Fatalf("want 1 item (agentMessage with promoted message), got %d: %+v", len(resultItems), resultItems)
+				}
+				if resultItems[0].Type != "agentMessage" {
+					t.Fatalf("Type = %q, want agentMessage", resultItems[0].Type)
+				}
+				if resultItems[0].Text != "hello" {
+					t.Errorf("Text = %q, want %q (output string promoted and message extracted)", resultItems[0].Text, "hello")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := NewToolCallRegistry()
+			assistantItems, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
+				Kind: schema.TurnAssistant,
+				Message: llm.Message{Content: []llm.ContentPart{{
+					Kind: llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{
+						ID:           tc.callID,
+						Name:         "communicate",
+						Arguments:    []byte(`{}`),
+						RawArguments: tc.rawArgs,
+					},
+				}}},
+			}, reg, nil, nil)
+			resultItems, _ := ProjectTurnParts("turn_2", 2, toolResultTurn(tc.result), reg, nil, nil)
+			tc.check(t, assistantItems, resultItems)
 		})
 	}
 }
