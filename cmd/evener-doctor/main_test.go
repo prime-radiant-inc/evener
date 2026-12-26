@@ -188,13 +188,6 @@ func TestRun_FlagsAfterSelector(t *testing.T) {
 	}
 }
 
-func TestRun_UnknownSubcommand(t *testing.T) {
-	var out, errb bytes.Buffer
-	if code := run([]string{"frobnicate"}, &out, &errb); code != 2 {
-		t.Errorf("unknown subcommand exit = %d, want 2", code)
-	}
-}
-
 func TestRun_Help(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"--help"}, &out, &errb); code != 0 {
@@ -207,14 +200,6 @@ func TestRun_Help(t *testing.T) {
 		if !strings.Contains(got, "\n  "+sub+" ") {
 			t.Errorf("help should list subcommand %q; got:\n%s", sub, got)
 		}
-	}
-}
-
-func TestRun_NoSelectorErrors(t *testing.T) {
-	base, _ := fixture(t)
-	var out, errb bytes.Buffer
-	if code := run([]string{"locate", "--state-dir", base}, &out, &errb); code != 1 {
-		t.Errorf("no selector should exit 1, got %d", code)
 	}
 }
 
@@ -593,14 +578,6 @@ func TestRun_APILogFlags(t *testing.T) {
 			t.Errorf("--summary must still include the aggregate totals line; got:\n%s", out.String())
 		}
 	})
-}
-
-func TestRun_APILogNoSelector(t *testing.T) {
-	base, _ := fixtureWithAPILogData(t)
-	var out, errb bytes.Buffer
-	if code := run([]string{"apilog", "--state-dir", base}, &out, &errb); code != 1 {
-		t.Errorf("no selector should exit 1, got %d", code)
-	}
 }
 
 // fixtureWithCorruptAPILogData writes a session whose API log has one valid
@@ -1055,35 +1032,6 @@ prompt = "default check"
 	}
 }
 
-func TestRun_SchedulesFlagErrors(t *testing.T) {
-	var out, errb bytes.Buffer
-	if code := run([]string{"schedules", "--hub-config", "/a", "--schedules-dir", "/b"}, &out, &errb); code != 1 {
-		t.Errorf("mutually exclusive flags exit = %d, want 1", code)
-	}
-	out.Reset()
-	errb.Reset()
-	if code := run([]string{"schedules", "--hub-config", filepath.Join(t.TempDir(), "missing.toml")}, &out, &errb); code != 1 {
-		t.Errorf("missing explicit --hub-config exit = %d, want 1", code)
-	}
-	badCfg := filepath.Join(t.TempDir(), "hub.toml")
-	mustWrite(t, badCfg, "hub_state_root = [invalid\n")
-	out.Reset()
-	errb.Reset()
-	if code := run([]string{"schedules", "--hub-config", badCfg}, &out, &errb); code != 1 {
-		t.Errorf("invalid --hub-config exit = %d, want 1", code)
-	}
-	out.Reset()
-	errb.Reset()
-	if code := run([]string{"schedules", "local:abc"}, &out, &errb); code != 2 {
-		t.Errorf("stray selector exit = %d, want 2", code)
-	}
-	out.Reset()
-	errb.Reset()
-	if code := run([]string{"schedules", "--definitely-invalid"}, &out, &errb); code != 2 {
-		t.Errorf("invalid flag exit = %d, want 2", code)
-	}
-}
-
 func TestRun_APILogHealthJSON(t *testing.T) {
 	base, sid := fixtureWithAPILogData(t)
 	var out, errb bytes.Buffer
@@ -1134,14 +1082,6 @@ func TestRun_APILogValidateReportsProblemsAndNonzeroExit(t *testing.T) {
 	outStr := out.String()
 	if !strings.Contains(outStr, "offset") {
 		t.Errorf("validate output missing offset column; got:\n%s", outStr)
-	}
-}
-
-func TestRun_APILogValidateNoSelector(t *testing.T) {
-	base, _ := fixtureWithAPILogData(t)
-	var out, errb bytes.Buffer
-	if code := run([]string{"apilog", "--state-dir", base, "--validate"}, &out, &errb); code != 1 {
-		t.Errorf("no selector should exit 1, got %d", code)
 	}
 }
 
@@ -1256,14 +1196,6 @@ func TestRun_JobsJobFilterAfterSelector(t *testing.T) {
 	}
 }
 
-func TestRun_JobsNoSelector(t *testing.T) {
-	base, _ := fixtureWithJobsData(t)
-	var out, errb bytes.Buffer
-	if code := run([]string{"jobs", "--state-dir", base}, &out, &errb); code != 1 {
-		t.Errorf("no selector should exit 1, got %d", code)
-	}
-}
-
 // The watch row must carry its target job's state all the way out to stdout:
 // ended unfired, zero deliveries, target already stopped with no output.
 func TestRun_WatchesShowsTargetJobState(t *testing.T) {
@@ -1373,14 +1305,6 @@ func TestRun_TreeDepthAndObservers(t *testing.T) {
 			t.Errorf("--observers should show observer edge; got:\n%s", out.String())
 		}
 	})
-}
-
-func TestRun_TreeNoSelector(t *testing.T) {
-	base, _ := fixtureWithTreeData(t)
-	var out, errb bytes.Buffer
-	if code := run([]string{"tree", "--state-dir", base}, &out, &errb); code != 1 {
-		t.Errorf("no selector should exit 1, got %d", code)
-	}
 }
 
 // pluginsFixture writes a plugin store (installed_plugins.json only — the
@@ -1817,19 +1741,6 @@ func TestRun_HarnessesPrintsRoot(t *testing.T) {
 	}
 	if report.Root != root {
 		t.Errorf("Root = %q, want %q", report.Root, root)
-	}
-}
-
-func TestRun_HarnessesRejectsStateDir(t *testing.T) {
-	harnessesRoot(t)
-	var out, errb bytes.Buffer
-	if code := run([]string{"harnesses", "--state-dir", "x"}, &out, &errb); code != 2 {
-		t.Errorf("--state-dir exit = %d, want 2", code)
-	}
-	out.Reset()
-	errb.Reset()
-	if code := run([]string{"harnesses", "local:abc"}, &out, &errb); code != 2 {
-		t.Errorf("stray selector exit = %d, want 2", code)
 	}
 }
 

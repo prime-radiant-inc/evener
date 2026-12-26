@@ -270,7 +270,7 @@
   - `TestHarnessesShellDiffers`: a record with a different `PATH` → `ShellDiffers`.
   - `TestRun_HarnessesExitStatus`: a registered connector row whose agent is missing → exit 1; a launchable profile with a recorded failure → exit 0.
   - `TestRun_HarnessesPrintsRoot`: `--json` output's `Root` equals the temp `XDG_STATE_HOME/evener`.
-  - `TestRun_HarnessesRejectsStateDir`: `--state-dir x` → exit 2.
+  - `TestRun_CommandRejections` row `harnesses rejects state dir`: `--state-dir x` → exit 2.
   - `TestRun_HarnessesUnreadableRecord`: a truncated record → exit 0, `RecordError` is non-empty, other profiles still reported.
   - `TestRun_HarnessesMalformedRegistry`: a malformed `acp-harnesses.toml` → exit 1 and the output contains that file's path.
   - `TestDoctorEvenerHarnessesReturnsSummaryOnly`: the tool result for a record with stderr and a peer marker contains neither marker; passing `selector` errors.

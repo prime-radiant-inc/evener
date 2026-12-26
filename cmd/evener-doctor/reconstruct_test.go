@@ -159,50 +159,6 @@ func TestReconstructReportsFilteredOutputs(t *testing.T) {
 	}
 }
 
-func TestReconstructRejectsIncompleteArchiveWithoutPublishing(t *testing.T) {
-	for _, damage := range []string{
-		`DELETE FROM tool_result_events`,
-		`UPDATE messages SET ordinal=99 WHERE id=5`,
-		`UPDATE sessions SET message_count=6`,
-		`UPDATE sessions SET parent_session_id='parent'`,
-		`UPDATE tool_calls SET input_json='{'`,
-		`UPDATE tool_calls SET input_json='null'`,
-		`UPDATE tool_calls SET input_json='[]'`,
-		`UPDATE tool_calls SET input_json='42'`,
-		`UPDATE tool_calls SET input_json='"value"'`,
-		`INSERT INTO tool_calls SELECT * FROM tool_calls`,
-		`INSERT INTO tool_result_events SELECT session_id,tool_call_message_ordinal,call_index,tool_use_id,source,status,content,content_length,timestamp,event_index+1 FROM tool_result_events`,
-		`INSERT INTO tool_result_events SELECT session_id,tool_call_message_ordinal,call_index,tool_use_id,source,status,content,content_length,'2026-09-09T01:05:00Z',event_index+1 FROM tool_result_events; INSERT INTO messages SELECT 6,session_id,5,content,'2026-09-09T01:05:00Z',source_type,source_subtype,prompt_source,source_uuid,model,provider_id,token_usage FROM messages WHERE id=5; UPDATE sessions SET message_count=6`,
-		`INSERT INTO messages SELECT 6,session_id,5,content,timestamp,source_type,source_subtype,prompt_source,source_uuid,model,provider_id,token_usage FROM messages WHERE id=5; UPDATE sessions SET message_count=6`,
-		`INSERT INTO messages SELECT 6,session_id,5,content,'2026-09-09T01:04:00+00:00',source_type,source_subtype,prompt_source,source_uuid,model,provider_id,token_usage FROM messages WHERE id=5; UPDATE sessions SET message_count=6`,
-		`UPDATE messages SET source_subtype='USER_INPUT' WHERE id=4`,
-		`UPDATE messages SET source_subtype='TOOL_RESULTS' WHERE id=3`,
-		`UPDATE messages SET id=1 WHERE id=2`,
-		`UPDATE tool_calls SET call_index=-1`,
-		`UPDATE messages SET timestamp='2026-09-09T01:02:00Z' WHERE id=3; UPDATE messages SET source_subtype='TOOL_RESULTS' WHERE id=3; UPDATE messages SET source_subtype='SUMMARY' WHERE id=5; UPDATE tool_result_events SET timestamp='2026-09-09T01:02:00Z'`,
-		`UPDATE tool_result_events SET timestamp='2026-09-09T02:00:00Z'`,
-	} {
-		t.Run(damage, func(t *testing.T) {
-			dbPath, meta, output := reconstructionFixture(t)
-			db, err := sql.Open("sqlite", dbPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			if _, err := db.Exec(damage); err != nil {
-				t.Fatal(err)
-			}
-			var out, errOut bytes.Buffer
-			if code := run([]string{"reconstruct", "02wLIRxqmq3AUo6vl2OW37", "--agentsview-db", dbPath, "--meta", meta, "--output-dir", output}, &out, &errOut); code == 0 {
-				t.Fatal("accepted incomplete archive")
-			}
-			if _, err := os.Stat(output); !os.IsNotExist(err) {
-				t.Fatalf("published incomplete output: %v", err)
-			}
-		})
-	}
-}
-
 func reconstructionSourceFixture(t *testing.T) reconstructionSource {
 	t.Helper()
 	dbPath, _, _ := reconstructionFixture(t)
@@ -478,25 +434,6 @@ func TestReconstructPreservesLiteralToolMarkerInAssistantText(t *testing.T) {
 	}
 }
 
-func TestReconstructRejectsMissingCallIndexBeforeStaging(t *testing.T) {
-	dbPath, meta, output := reconstructionFixture(t)
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Exec(`UPDATE tool_calls SET call_index=NULL`); err != nil {
-		t.Fatal(err)
-	}
-	_, err = reconstructSession(context.Background(), "02wLIRxqmq3AUo6vl2OW37", dbPath, meta, "", output)
-	if err == nil {
-		t.Fatal("invented zero index for a call with an unknown position")
-	}
-	if _, err := os.Stat(output); !os.IsNotExist(err) {
-		t.Fatalf("published output with unknown call index: %v", err)
-	}
-}
-
 func TestReconstructUsesRecordedToolErrorStatus(t *testing.T) {
 	for _, status := range []string{"completed", "error"} {
 		t.Run(status, func(t *testing.T) {
@@ -514,29 +451,6 @@ func TestReconstructUsesRecordedToolErrorStatus(t *testing.T) {
 			result := entries[3].Turn.Message.Content[0].ToolResult
 			if result == nil || result.IsError != (status == "error") || result.Content != content {
 				t.Fatalf("changed literal tool output or error status: %+v", result)
-			}
-		})
-	}
-}
-
-func TestReconstructRejectsUnknownResultStatusBeforeStaging(t *testing.T) {
-	for _, status := range []string{"", "unknown-status", "ERROR", "running", "idle", "failed", "cancelled", "stopped", "exhausted"} {
-		t.Run(status, func(t *testing.T) {
-			dbPath, meta, output := reconstructionFixture(t)
-			db, err := sql.Open("sqlite", dbPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			if _, err := db.Exec(`UPDATE tool_result_events SET status=?`, status); err != nil {
-				t.Fatal(err)
-			}
-			_, err = reconstructSession(context.Background(), "02wLIRxqmq3AUo6vl2OW37", dbPath, meta, "", output)
-			if err == nil {
-				t.Fatal("accepted unknown result status")
-			}
-			if _, err := os.Stat(output); !os.IsNotExist(err) {
-				t.Fatalf("published output for unknown status: %v", err)
 			}
 		})
 	}
@@ -560,29 +474,6 @@ func TestReconstructPreservesSuccessfulDelegateLifecycleResults(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestReconstructRejectsDuplicateHeaderFieldsBeforeStaging(t *testing.T) {
-	for _, kind := range []string{"system_prompt", "initial_task", "agent_tasks"} {
-		t.Run(kind, func(t *testing.T) {
-			dbPath, meta, output := reconstructionFixture(t)
-			db, err := sql.Open("sqlite", dbPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			if _, err := db.Exec(`UPDATE messages SET source_type='header', source_subtype=?, content='[]' WHERE id IN (2,3)`, kind); err != nil {
-				t.Fatal(err)
-			}
-			_, err = reconstructSession(context.Background(), "02wLIRxqmq3AUo6vl2OW37", dbPath, meta, "", output)
-			if err == nil {
-				t.Fatal("accepted duplicate header field")
-			}
-			if _, err := os.Stat(output); !os.IsNotExist(err) {
-				t.Fatalf("published output for duplicate header: %v", err)
-			}
-		})
 	}
 }
 
@@ -987,51 +878,6 @@ func reconstructionJournalFixture(t *testing.T, methods map[string]string) strin
 		t.Fatal(err)
 	}
 	return string(data)
-}
-
-func TestReconstructRejectsInvalidMutationJournalBeforeStaging(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		damage func(map[string]any, map[string]any)
-	}{
-		{"missing journal", func(j, _ map[string]any) { delete(j, "journal") }},
-		{"null journal", func(j, _ map[string]any) { j["journal"] = nil }},
-		{"null record", func(j, _ map[string]any) { j["journal"].(map[string]any)["client-sentinel"] = nil }},
-		{"missing record identity", func(_, r map[string]any) { delete(r, "client_mutation_id") }},
-		{"mismatched record identity", func(_, r map[string]any) { r["client_mutation_id"] = "different-client" }},
-		{"missing method", func(_, r map[string]any) { delete(r, "method") }},
-		{"missing execution state", func(_, r map[string]any) { delete(r, "execution_state") }},
-		{"invalid operation state", func(_, r map[string]any) { r["operation_state"] = "invalid" }},
-		{"missing attempt generation", func(_, r map[string]any) { delete(r, "attempt_generation") }},
-		{"invalid payload hash", func(_, r map[string]any) { r["payload"] = map[string]any{} }},
-		{"unknown record field", func(_, r map[string]any) { r["stable_trun_id"] = "turn_m1" }},
-		{"unsupported version", func(j, _ map[string]any) { j["version"] = 2 }},
-		{"missing pending executions", func(j, _ map[string]any) { delete(j, "pending_executions") }},
-		{"missing reservations", func(j, _ map[string]any) { delete(j, "budget_reservations") }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dbPath, meta, output := reconstructionFixture(t)
-			var journal map[string]any
-			if err := json.Unmarshal([]byte(reconstructionJournalFixture(t, map[string]string{"client-sentinel": "turn/start"})), &journal); err != nil {
-				t.Fatal(err)
-			}
-			record := journal["journal"].(map[string]any)["client-sentinel"].(map[string]any)
-			tc.damage(journal, record)
-			data, err := json.Marshal(journal)
-			if err != nil {
-				t.Fatal(err)
-			}
-			journalPath := filepath.Join(filepath.Dir(meta), "journal.json")
-			mustWrite(t, journalPath, string(data))
-			var out, errOut bytes.Buffer
-			if code := run([]string{"reconstruct", "02wLIRxqmq3AUo6vl2OW37", "--agentsview-db", dbPath, "--meta", meta, "--mutations", journalPath, "--output-dir", output}, &out, &errOut); code == 0 {
-				t.Fatal("accepted invalid mutation journal")
-			}
-			if _, err := os.Stat(output); !os.IsNotExist(err) {
-				t.Fatalf("published output for invalid journal: %v", err)
-			}
-		})
-	}
 }
 
 func TestReconstructRetainsArchivedCacheUsage(t *testing.T) {

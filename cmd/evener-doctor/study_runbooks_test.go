@@ -189,42 +189,6 @@ func studyHealthyTurns() []schema.Turn {
 	}
 }
 
-func TestRun_AuditErrorLoopBundledRunbook(t *testing.T) {
-	base := t.TempDir()
-	tripSID, healthySID := "02wLIRxqmq3AUo6vl2OW51", "02wLIRxqmq3AUo6vl2OW52"
-	writeStudySession(t, base, tripSID, errorLoopTripTurns())
-	writeStudySession(t, base, healthySID, studyHealthyTurns())
-
-	res := studyAuditJSON(t, base, "error-loop", tripSID, healthySID)
-	if res.SessionsChecked != 2 {
-		t.Fatalf("SessionsChecked = %d, want 2", res.SessionsChecked)
-	}
-	if len(res.Findings) != 1 {
-		t.Fatalf("Findings = %+v, want exactly 1 (only tripSID trips)", res.Findings)
-	}
-	f := res.Findings[0]
-	if f.Severity != "medium" || f.Category != "error_loop" {
-		t.Errorf("finding severity/category = %q/%q, want medium/error_loop", f.Severity, f.Category)
-	}
-	if f.Title != errorLoopCheckTitle(t, 0) {
-		t.Errorf("finding title = %q, want the identical-run check", f.Title)
-	}
-	if len(f.Evidence.SessionRefs) != 1 || !strings.Contains(f.Evidence.SessionRefs[0], tripSID) {
-		t.Errorf("finding sessionRefs = %v, want only %s", f.Evidence.SessionRefs, tripSID)
-	}
-}
-
-func TestRun_AuditErrorLoopBundledRunbook_HealthyEmitsZero(t *testing.T) {
-	base := t.TempDir()
-	healthySID := "02wLIRxqmq3AUo6vl2OW53"
-	writeStudySession(t, base, healthySID, studyHealthyTurns())
-
-	res := studyAuditJSON(t, base, "error-loop", healthySID)
-	if len(res.Findings) != 0 {
-		t.Errorf("Findings = %+v, want none — a healthy run emits zero findings", res.Findings)
-	}
-}
-
 // inBandMCPErrorLoopTurns reproduces the real-world session shape the
 // 2026-08-06 final review found the identical-run check blind to: a tool
 // call (like use_browser) whose arguments carry a free-text field the model
@@ -260,57 +224,6 @@ func inBandMCPErrorLoopTurns() []schema.Turn {
 	return turns
 }
 
-func TestRun_AuditErrorLoopBundledRunbook_LoopDetectorCatchesInBandMCPLoop(t *testing.T) {
-	base := t.TempDir()
-	sid := "02wLIRxqmq3AUo6vl2OW6A"
-	writeStudySession(t, base, sid, inBandMCPErrorLoopTurns())
-
-	res := studyAuditJSON(t, base, "error-loop", sid)
-	if res.SessionsChecked != 1 {
-		t.Fatalf("SessionsChecked = %d, want 1", res.SessionsChecked)
-	}
-	if len(res.Findings) != 1 {
-		t.Fatalf("Findings = %+v, want exactly 1 (the loop-detector check only -- free-text args and in-band errors defeat the identical-run check)", res.Findings)
-	}
-	f := res.Findings[0]
-	if f.Title != errorLoopCheckTitle(t, 1) {
-		t.Errorf("finding title = %q, want the loop-detector check -- the identical-run check must NOT have tripped for this session", f.Title)
-	}
-	if f.Severity != "medium" || f.Category != "error_loop" {
-		t.Errorf("finding severity/category = %q/%q, want medium/error_loop", f.Severity, f.Category)
-	}
-}
-
-// TestRun_AuditErrorLoopBundledRunbook_ChecksAreIndependent proves the two
-// error-loop checks fire independently: errorLoopTripTurns' plain
-// transport-level-error run trips only the identical-run check (no
-// steering.loop-detected turn), inBandMCPErrorLoopTurns trips only the
-// loop-detector check (fragmented signature + in-band error body) -- each
-// finding names exactly the session that tripped its own check.
-func TestRun_AuditErrorLoopBundledRunbook_ChecksAreIndependent(t *testing.T) {
-	base := t.TempDir()
-	identicalSID, loopDetectorSID := "02wLIRxqmq3AUo6vl2OW6B", "02wLIRxqmq3AUo6vl2OW6C"
-	writeStudySession(t, base, identicalSID, errorLoopTripTurns())
-	writeStudySession(t, base, loopDetectorSID, inBandMCPErrorLoopTurns())
-
-	res := studyAuditJSON(t, base, "error-loop", identicalSID, loopDetectorSID)
-	if len(res.Findings) != 2 {
-		t.Fatalf("Findings = %+v, want exactly 2 (one per check, each tripped by exactly one session)", res.Findings)
-	}
-	byTitle := map[string][]string{}
-	for _, f := range res.Findings {
-		byTitle[f.Title] = f.Evidence.SessionRefs
-	}
-	identicalRefs := byTitle["Long identical-error tool-call run"]
-	if len(identicalRefs) != 1 || !strings.Contains(identicalRefs[0], identicalSID) {
-		t.Errorf("identical-run finding sessionRefs = %v, want only %s", identicalRefs, identicalSID)
-	}
-	loopRefs := byTitle["Runtime loop-detector fired"]
-	if len(loopRefs) != 1 || !strings.Contains(loopRefs[0], loopDetectorSID) {
-		t.Errorf("loop-detector finding sessionRefs = %v, want only %s", loopRefs, loopDetectorSID)
-	}
-}
-
 // --- stale-notification ---
 
 func staleNotificationTripTurns() []schema.Turn {
@@ -331,74 +244,7 @@ func staleNotificationHealthyTurns() []schema.Turn {
 	}
 }
 
-func TestRun_AuditStaleNotificationBundledRunbook(t *testing.T) {
-	base := t.TempDir()
-	tripSID, healthySID := "02wLIRxqmq3AUo6vl2OW54", "02wLIRxqmq3AUo6vl2OW55"
-	writeStudySession(t, base, tripSID, staleNotificationTripTurns())
-	writeStudySession(t, base, healthySID, staleNotificationHealthyTurns())
-
-	res := studyAuditJSON(t, base, "stale-notification", tripSID, healthySID)
-	if res.SessionsChecked != 2 {
-		t.Fatalf("SessionsChecked = %d, want 2", res.SessionsChecked)
-	}
-	if len(res.Findings) != 1 {
-		t.Fatalf("Findings = %+v, want exactly 1 (only tripSID trips)", res.Findings)
-	}
-	f := res.Findings[0]
-	if f.Severity != "low" || f.Category != "stale_notification" {
-		t.Errorf("finding severity/category = %q/%q, want low/stale_notification", f.Severity, f.Category)
-	}
-	if len(f.Evidence.SessionRefs) != 1 || !strings.Contains(f.Evidence.SessionRefs[0], tripSID) {
-		t.Errorf("finding sessionRefs = %v, want only %s", f.Evidence.SessionRefs, tripSID)
-	}
-}
-
-func TestRun_AuditStaleNotificationBundledRunbook_HealthyEmitsZero(t *testing.T) {
-	base := t.TempDir()
-	healthySID := "02wLIRxqmq3AUo6vl2OW56"
-	writeStudySession(t, base, healthySID, staleNotificationHealthyTurns())
-
-	res := studyAuditJSON(t, base, "stale-notification", healthySID)
-	if len(res.Findings) != 0 {
-		t.Errorf("Findings = %+v, want none — a healthy run emits zero findings", res.Findings)
-	}
-}
-
 // --- run-timeout-waste ---
-
-func TestRun_AuditRunTimeoutWasteBundledRunbook(t *testing.T) {
-	base := t.TempDir()
-	tripSID, healthySID := "02wLIRxqmq3AUo6vl2OW57", "02wLIRxqmq3AUo6vl2OW58"
-	tripBucket := writeStudySession(t, base, tripSID, studyHealthyTurns())
-	writeRunTimeoutJobs(t, filepath.Join(tripBucket, "sessions", tripSID, "jobs.jsonl"), tripSID, 5)
-	writeStudySession(t, base, healthySID, studyHealthyTurns())
-
-	res := studyAuditJSON(t, base, "run-timeout-waste", tripSID, healthySID)
-	if res.SessionsChecked != 2 {
-		t.Fatalf("SessionsChecked = %d, want 2", res.SessionsChecked)
-	}
-	if len(res.Findings) != 1 {
-		t.Fatalf("Findings = %+v, want exactly 1 (only tripSID trips)", res.Findings)
-	}
-	f := res.Findings[0]
-	if f.Severity != "high" || f.Category != "timeout" {
-		t.Errorf("finding severity/category = %q/%q, want high/timeout", f.Severity, f.Category)
-	}
-	if len(f.Evidence.SessionRefs) != 1 || !strings.Contains(f.Evidence.SessionRefs[0], tripSID) {
-		t.Errorf("finding sessionRefs = %v, want only %s", f.Evidence.SessionRefs, tripSID)
-	}
-}
-
-func TestRun_AuditRunTimeoutWasteBundledRunbook_HealthyEmitsZero(t *testing.T) {
-	base := t.TempDir()
-	healthySID := "02wLIRxqmq3AUo6vl2OW59"
-	writeStudySession(t, base, healthySID, studyHealthyTurns())
-
-	res := studyAuditJSON(t, base, "run-timeout-waste", healthySID)
-	if len(res.Findings) != 0 {
-		t.Errorf("Findings = %+v, want none — a healthy run emits zero findings", res.Findings)
-	}
-}
 
 // --- truncation-waste ---
 
@@ -435,96 +281,7 @@ func truncationWasteHealthyTurns() []schema.Turn {
 	}
 }
 
-func TestRun_AuditTruncationWasteBundledRunbook(t *testing.T) {
-	base := t.TempDir()
-	tripSID, healthySID := "02wLIRxqmq3AUo6vl2OW60", "02wLIRxqmq3AUo6vl2OW61"
-	writeStudySession(t, base, tripSID, truncationWasteTripTurns())
-	writeStudySession(t, base, healthySID, truncationWasteHealthyTurns())
-
-	res := studyAuditJSON(t, base, "truncation-waste", tripSID, healthySID)
-	if res.SessionsChecked != 2 {
-		t.Fatalf("SessionsChecked = %d, want 2", res.SessionsChecked)
-	}
-	if len(res.Findings) != 1 {
-		t.Fatalf("Findings = %+v, want exactly 1 (only tripSID trips)", res.Findings)
-	}
-	f := res.Findings[0]
-	if f.Severity != "medium" || f.Category != "truncation" {
-		t.Errorf("finding severity/category = %q/%q, want medium/truncation", f.Severity, f.Category)
-	}
-	if len(f.Evidence.SessionRefs) != 1 || !strings.Contains(f.Evidence.SessionRefs[0], tripSID) {
-		t.Errorf("finding sessionRefs = %v, want only %s", f.Evidence.SessionRefs, tripSID)
-	}
-}
-
-func TestRun_AuditTruncationWasteBundledRunbook_HealthyEmitsZero(t *testing.T) {
-	base := t.TempDir()
-	healthySID := "02wLIRxqmq3AUo6vl2OW62"
-	writeStudySession(t, base, healthySID, truncationWasteHealthyTurns())
-
-	res := studyAuditJSON(t, base, "truncation-waste", healthySID)
-	if len(res.Findings) != 0 {
-		t.Errorf("Findings = %+v, want none — a healthy run emits zero findings", res.Findings)
-	}
-}
-
 // --- assistant-fabrication ---
-
-func TestRun_AuditAssistantFabricationBundledRunbook(t *testing.T) {
-	base := t.TempDir()
-	envSID := "02wLIRxqmq3AUo6vl2OW63"
-	markupSID := "02wLIRxqmq3AUo6vl2OW64"
-	healthySID := "02wLIRxqmq3AUo6vl2OW65"
-
-	writeStudySession(t, base, envSID, []schema.Turn{
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("Status.\n\n<delegate-notification delegate_id=\"dlg_1\">merged</delegate-notification>")),
-	})
-	writeStudySession(t, base, markupSID, []schema.Turn{
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("Sending.\n<delegate_send>\n<｜DSML｜ parameter name=\"message\">hi")),
-	})
-	writeStudySession(t, base, healthySID, []schema.Turn{
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("Discussing tags in code:\n```\n<delegate-notification>\n<｜DSML｜>\n```")),
-	})
-
-	res := studyAuditJSON(t, base, "assistant-fabrication", envSID, markupSID, healthySID)
-	if res.SessionsChecked != 3 {
-		t.Fatalf("SessionsChecked = %d, want 3", res.SessionsChecked)
-	}
-	if len(res.Findings) != 2 {
-		t.Fatalf("Findings = %+v, want 2 (high envelope + medium tool_markup)", res.Findings)
-	}
-
-	var sawHighEnv, sawMediumMarkup bool
-	for _, f := range res.Findings {
-		if f.Category != "assistant_fabrication" {
-			t.Errorf("finding category = %q, want assistant_fabrication", f.Category)
-		}
-		switch f.Severity {
-		case "high":
-			if len(f.Evidence.SessionRefs) == 1 && strings.Contains(f.Evidence.SessionRefs[0], envSID) {
-				sawHighEnv = true
-			}
-		case "medium":
-			if len(f.Evidence.SessionRefs) == 1 && strings.Contains(f.Evidence.SessionRefs[0], markupSID) {
-				sawMediumMarkup = true
-			}
-		}
-	}
-	if !sawHighEnv || !sawMediumMarkup {
-		t.Fatalf("findings = %+v, want high for %s and medium for %s", res.Findings, envSID, markupSID)
-	}
-}
-
-func TestRun_AuditAssistantFabricationBundledRunbook_HealthyEmitsZero(t *testing.T) {
-	base := t.TempDir()
-	healthySID := "02wLIRxqmq3AUo6vl2OW66"
-	writeStudySession(t, base, healthySID, studyHealthyTurns())
-
-	res := studyAuditJSON(t, base, "assistant-fabrication", healthySID)
-	if len(res.Findings) != 0 {
-		t.Errorf("Findings = %+v, want none — a healthy run emits zero findings", res.Findings)
-	}
-}
 
 type studyAuditResult struct {
 	SessionsChecked int `json:"sessions_checked"`

@@ -3,7 +3,6 @@ package doctor
 import (
 	"bytes"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
@@ -48,26 +47,6 @@ func TestMainAndWriterFailures(t *testing.T) {
 	}
 }
 
-func TestRunDispatchAndFlagFailures(t *testing.T) {
-	var out, errOut bytes.Buffer
-	if got := run(nil, &out, &errOut); got != 2 {
-		t.Fatalf("no args = %d", got)
-	}
-	if got := run([]string{"unknown"}, &out, errorWriter{}); got != 1 {
-		t.Fatalf("unknown write fail = %d", got)
-	}
-	if got := run([]string{"unknown"}, &out, &failAfterWriter{}); got != 1 {
-		t.Fatalf("unknown usage write fail = %d", got)
-	}
-	for _, sub := range []string{"locate", "transcript", "apilog", "jobs", "mutations", "watches", "tree", "plugins"} {
-		out.Reset()
-		errOut.Reset()
-		if got := run([]string{sub, "--definitely-invalid"}, &out, &errOut); got != 2 {
-			t.Errorf("%s invalid flag = %d", sub, got)
-		}
-	}
-}
-
 func TestDoctorRemainingOutputs(t *testing.T) {
 	base, sid := fixture(t)
 	for _, args := range [][]string{
@@ -81,23 +60,6 @@ func TestDoctorRemainingOutputs(t *testing.T) {
 		if got := run(args, &out, &errOut); got != 0 {
 			t.Errorf("%v = %d, %s", args, got, errOut.String())
 		}
-	}
-	for _, sub := range []string{"transcript", "apilog", "jobs", "mutations", "watches", "tree"} {
-		var out, errOut bytes.Buffer
-		if got := run([]string{sub, "--state-dir", t.TempDir(), "missing"}, &out, &errOut); got != 1 || !strings.Contains(errOut.String(), sub) {
-			t.Errorf("%s missing = %d %q", sub, got, errOut.String())
-		}
-	}
-	var out, errOut bytes.Buffer
-	if got := run([]string{"transcript", "--count", "x", "--state-dir", t.TempDir(), "missing"}, &out, &errOut); got != 1 {
-		t.Errorf("count missing = %d", got)
-	}
-	root := t.TempDir() + "/not-a-directory"
-	if err := os.WriteFile(root, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := run([]string{"plugins", "--store-root", root}, &out, &errOut); got != 1 {
-		t.Errorf("plugins broken root = %d", got)
 	}
 }
 
