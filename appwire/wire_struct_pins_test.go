@@ -3,7 +3,6 @@ package appwire
 import (
 	"encoding/json"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -14,18 +13,15 @@ type wireShapeCase struct {
 	exact     string
 	keys      []string
 	fields    map[string]string
-	parts     map[string]any
 	contain   []string
 	absent    []string
 	roundTrip bool
 }
 
 type wireShapeDecode struct {
-	name    string
-	raw     string
-	into    any
-	want    any
-	wantErr bool
+	name string
+	raw  string
+	want any
 }
 
 type wireShapePin struct {
@@ -92,7 +88,7 @@ func checkWireShapeCase(t *testing.T, c wireShapeCase) {
 	if c.exact != "" && string(raw) != c.exact {
 		t.Fatalf("%s: got %s, want %s", c.name, raw, c.exact)
 	}
-	if c.keys != nil || len(c.fields) > 0 || len(c.parts) > 0 {
+	if c.keys != nil || len(c.fields) > 0 {
 		var object map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &object); err != nil {
 			t.Fatalf("%s: marshal produced non-object %s: %v", c.name, raw, err)
@@ -110,20 +106,6 @@ func checkWireShapeCase(t *testing.T, c wireShapeCase) {
 		for key, want := range c.fields {
 			if got := string(object[key]); got != want {
 				t.Fatalf("%s: field %q = %s, want %s in %s", c.name, key, got, want, raw)
-			}
-		}
-		partKeys := make([]string, 0, len(c.parts))
-		for key := range c.parts {
-			partKeys = append(partKeys, key)
-		}
-		slices.Sort(partKeys)
-		for _, key := range partKeys {
-			want, err := json.Marshal(c.parts[key])
-			if err != nil {
-				t.Fatalf("%s: marshal part %q: %v", c.name, key, err)
-			}
-			if got := string(object[key]); got != string(want) {
-				t.Fatalf("%s: part %q = %s, want %s in %s", c.name, key, got, want, raw)
 			}
 		}
 	}
@@ -150,17 +132,8 @@ func checkWireShapeCase(t *testing.T, c wireShapeCase) {
 
 func checkWireShapeDecode(t *testing.T, rowType reflect.Type, d wireShapeDecode) {
 	t.Helper()
-	target := d.into
-	if target == nil {
-		target = reflect.New(rowType).Interface()
-	}
+	target := reflect.New(rowType).Interface()
 	err := json.Unmarshal([]byte(d.raw), target)
-	if d.wantErr {
-		if err == nil {
-			t.Fatalf("%s: Unmarshal(%s) = nil, want error", d.name, d.raw)
-		}
-		return
-	}
 	if err != nil {
 		t.Fatalf("%s: Unmarshal(%s) = %v, want nil", d.name, d.raw, err)
 	}
@@ -231,7 +204,7 @@ var wireStructPins = []wireShapePin{
 		name: "PluginPreviewParams", typ: reflect.TypeFor[PluginPreviewParams](), fields: "cwd launchOverrides,omitempty",
 		cases: []wireShapeCase{{
 			name: "preview params", value: PluginPreviewParams{CWD: "/work", LaunchOverrides: &LaunchConfigLayer{EnabledPlugins: new([]string{})}},
-			keys: []string{"cwd", "launchOverrides"}, contain: []string{`"cwd":"/work"`}, roundTrip: true,
+			keys: []string{"cwd", "launchOverrides"}, contain: []string{`"cwd":"/work"`, `"enabledPlugins":[]`}, roundTrip: true,
 		}},
 	},
 	{
@@ -405,8 +378,8 @@ var wireStructPins = []wireShapePin{
 				fields: map[string]string{
 					"resource": `"project_page"`, "section": `"live"`, "sectionId": `"pin-a"`, "catalog": `"projects"`, "projectKey": `"project-a"`,
 					"tier": `"recent"`, "ref": `"local:session-a"`, "offset": "0", "limit": "0", "representationVersion": "3",
+					"base": `{"generationId":"generation-a","revision":7,"etag":"etag-a"}`,
 				},
-				parts: map[string]any{"base": NavigationReadBase{GenerationID: "generation-a", Revision: 7, ETag: "etag-a"}},
 			},
 			{name: "unpaged params omission", value: NavigationReadParams{Resource: "manifest"}, exact: `{"representationVersion":0,"resource":"manifest"}`},
 		},
@@ -544,7 +517,7 @@ var wireStructPins = []wireShapePin{
 			{
 				name:    "thread metrics roundtrip",
 				value:   EvenerThread{Usage: &EvenerUsage{InputTokens: 1}, WorkMillis: 2, ActiveTurnStartedAt: 3, ContextAssumed: true, CompactionThreshold: 250_000, ContextWindowSource: "live"},
-				contain: []string{`"usage":{`, `"workMillis":2`, `"activeTurnStartedAt":3`, `"contextAssumed":true`, `"compactionThreshold":250000`, `"contextWindowSource":"live"`}, roundTrip: true,
+				contain: []string{`"usage":{"inputTokens":1}`, `"workMillis":2`, `"activeTurnStartedAt":3`, `"contextAssumed":true`, `"compactionThreshold":250000`, `"contextWindowSource":"live"`}, roundTrip: true,
 			},
 			{name: "zero thread omits metrics and cost", value: EvenerThread{}, absent: []string{`"usage"`, `"workMillis"`, `"activeTurnStartedAt"`, `"cost"`, `"contextAssumed"`, `"compactionThreshold"`, `"contextWindowSource"`}},
 			{name: "thread cost roundtrip", value: EvenerThread{Usage: &EvenerUsage{InputTokens: 1}, Cost: "~$0.42"}, contain: []string{`"cost":"~$0.42"`}, roundTrip: true},
@@ -554,7 +527,7 @@ var wireStructPins = []wireShapePin{
 	{
 		name: "ModelListResponse", typ: reflect.TypeFor[ModelListResponse](), fields: "data diagnostics,omitempty recent,omitempty",
 		cases: []wireShapeCase{
-			{name: "recent models roundtrip", value: ModelListResponse{Data: []ModelDescriptor{{Provider: "anthropic", Model: "claude-opus-4-6"}}, Recent: []ModelDescriptor{{Provider: "openai", Model: "gpt-5.2"}}}, keys: []string{"data", "recent"}, contain: []string{`"recent":[`}, roundTrip: true},
+			{name: "recent models roundtrip", value: ModelListResponse{Data: []ModelDescriptor{{Provider: "anthropic", Model: "claude-opus-4-6"}}, Recent: []ModelDescriptor{{Provider: "openai", Model: "gpt-5.2"}}}, keys: []string{"data", "recent"}, contain: []string{`"recent":[{"provider":"openai","model":"gpt-5.2"}]`}, roundTrip: true},
 			{name: "no recent models omits field", value: ModelListResponse{Data: []ModelDescriptor{{Provider: "a", Model: "b"}}}, absent: []string{`"recent"`}},
 		},
 	},
@@ -579,7 +552,7 @@ var wireStructPins = []wireShapePin{
 		name: "Turn", typ: reflect.TypeFor[Turn](),
 		fields: "id items,omitempty itemsView elision,omitempty status error,omitempty version,omitempty hasEarlierItems,omitempty hasLaterItems,omitempty startedAt,omitempty completedAt,omitempty durationMs,omitempty usage,omitempty cost,omitempty",
 		cases: []wireShapeCase{
-			{name: "turn usage and cost", value: Turn{Usage: &EvenerUsage{InputTokens: 1}, Cost: "~$0.01"}, contain: []string{`"usage":{`, `"cost":"~$0.01"`}, roundTrip: true},
+			{name: "turn usage and cost", value: Turn{Usage: &EvenerUsage{InputTokens: 1}, Cost: "~$0.01"}, contain: []string{`"usage":{"inputTokens":1}`, `"cost":"~$0.01"`}, roundTrip: true},
 			{name: "zero turn omits usage and cost", value: Turn{}, absent: []string{`"usage"`, `"cost"`}},
 		},
 	},
@@ -649,7 +622,7 @@ var wireStructPins = []wireShapePin{
 		name: "AuthDevicePollResponse", typ: reflect.TypeFor[AuthDevicePollResponse](), fields: "state status,omitempty",
 		cases: []wireShapeCase{
 			{name: "pending poll omits status", value: AuthDevicePollResponse{State: "pending"}, absent: []string{`"status"`}},
-			{name: "authorized poll carries status", value: AuthDevicePollResponse{State: "authorized", Status: &AuthStatusResponse{Provider: "openai", SignedIn: true}}, keys: []string{"state", "status"}, contain: []string{`"state":"authorized"`, `"status":{`}, roundTrip: true},
+			{name: "authorized poll carries status", value: AuthDevicePollResponse{State: "authorized", Status: &AuthStatusResponse{Provider: "openai", SignedIn: true}}, keys: []string{"state", "status"}, contain: []string{`"state":"authorized"`, `"status":{"provider":"openai"`}, roundTrip: true},
 		},
 	},
 	{
@@ -692,7 +665,7 @@ var wireStructPins = []wireShapePin{
 		cases: []wireShapeCase{{
 			name: "rename response", value: PinSectionRenameResponse{OK: true, Changed: true, Section: PinSection{ID: "section-a", Name: "Research", MemberCount: 2}, Navigation: wireNavigation},
 			keys: []string{"ok", "changed", "section", "navigation"}, contain: []string{`"ok":true`, `"changed":true`},
-			parts: map[string]any{"section": PinSection{ID: "section-a", Name: "Research", MemberCount: 2}, "navigation": wireNavigation},
+			exact: `{"ok":true,"changed":true,"section":{"id":"section-a","name":"Research","memberCount":2},"navigation":{"generation_id":"generation-a","targets":[]}}`,
 		}},
 	},
 	{
@@ -700,7 +673,7 @@ var wireStructPins = []wireShapePin{
 		cases: []wireShapeCase{{
 			name: "delete response", value: PinSectionDeleteResponse{OK: true, Changed: true, MemberCount: 2, Navigation: wireNavigation},
 			keys: []string{"ok", "changed", "memberCount", "navigation"}, contain: []string{`"ok":true`, `"changed":true`, `"memberCount":2`},
-			parts: map[string]any{"navigation": wireNavigation},
+			exact: `{"ok":true,"changed":true,"memberCount":2,"navigation":{"generation_id":"generation-a","targets":[]}}`,
 		}},
 	},
 	{
@@ -712,7 +685,7 @@ var wireStructPins = []wireShapePin{
 		cases: []wireShapeCase{{
 			name: "assign response", value: SessionPinAssignResponse{OK: true, Changed: true, Assignment: SessionPinAssignment{SessionRef: "local:session-a", Section: wireSection}, Navigation: wireNavigation},
 			keys: []string{"ok", "changed", "assignment", "navigation"}, contain: []string{`"ok":true`, `"changed":true`},
-			parts: map[string]any{"assignment": SessionPinAssignment{SessionRef: "local:session-a", Section: wireSection}, "navigation": wireNavigation},
+			exact: `{"ok":true,"changed":true,"assignment":{"sessionRef":"local:session-a","section":{"id":"section-a","name":"Research","memberCount":1}},"navigation":{"generation_id":"generation-a","targets":[]}}`,
 		}},
 	},
 	{
@@ -724,7 +697,7 @@ var wireStructPins = []wireShapePin{
 		cases: []wireShapeCase{{
 			name: "unpin response", value: SessionPinUnpinResponse{OK: true, Assignment: SessionPinUnpinAssignment{SessionRef: "local:session-a"}, Navigation: wireNavigation},
 			keys: []string{"ok", "changed", "assignment", "navigation"}, contain: []string{`"ok":true`, `"changed":false`},
-			parts: map[string]any{"assignment": SessionPinUnpinAssignment{SessionRef: "local:session-a"}, "navigation": wireNavigation},
+			exact: `{"ok":true,"changed":false,"assignment":{"sessionRef":"local:session-a"},"navigation":{"generation_id":"generation-a","targets":[]}}`,
 		}},
 	},
 	{
