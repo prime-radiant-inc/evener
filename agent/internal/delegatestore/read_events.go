@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 
+	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/internal/linecap"
 )
 
@@ -158,6 +159,12 @@ func ScanEventsFrom(ctx context.Context, path string, fromOffset int64, limits S
 			return nil, 0, ReadDiagnostics{}, nil
 		}
 		return nil, 0, ReadDiagnostics{}, fmt.Errorf("delegatestore: read %s: %w", path, err)
+	}
+	if osFile, ok := f.(*os.File); ok {
+		if err := filecheck.Check(ctx, path, osFile); err != nil {
+			_ = f.Close()
+			return nil, 0, ReadDiagnostics{}, err
+		}
 	}
 	defer func() { _ = f.Close() }()
 	if fromOffset > 0 {

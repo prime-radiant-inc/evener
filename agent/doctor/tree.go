@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -75,10 +76,13 @@ func expandNode(ctx context.Context, locate func(string) (Paths, error), node Tr
 
 	failures, err := legacyDelegateFailuresBounded(ctx, paths.JobsPath)
 	if err != nil {
-		// A cancelled read is the operation stopping, not a node that
-		// could not be read.
+		// A cancelled read or sandbox denial stops the walk rather than
+		// recording a node that could not be read.
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return node, ctxErr
+		}
+		if _, denied := sandbox.AsDenied(err); denied {
+			return node, err
 		}
 		node.Note = "jobs unreadable: " + err.Error()
 		return node, nil
@@ -88,6 +92,9 @@ func expandNode(ctx context.Context, locate func(string) (Paths, error), node Tr
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return node, ctxErr
+		}
+		if _, denied := sandbox.AsDenied(err); denied {
+			return node, err
 		}
 		node.Note = "delegates unreadable: " + err.Error()
 		return node, nil
@@ -161,6 +168,9 @@ func stableDepthLimitNote(ctx context.Context, paths Paths, delegates delegateCa
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", ctxErr
+		}
+		if _, denied := sandbox.AsDenied(err); denied {
+			return "", err
 		}
 		return "", nil
 	}
