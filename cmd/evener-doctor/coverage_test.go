@@ -39,6 +39,13 @@ func TestMainAndWriterFailures(t *testing.T) {
 	if fail(errorWriter{}, "x", errors.New("bad")) != 1 {
 		t.Fatal("failure writer code")
 	}
+	out.Reset()
+	if got := run([]string{"unknown"}, &out, errorWriter{}); got != 1 {
+		t.Fatalf("unknown write fail = %d", got)
+	}
+	if got := run([]string{"unknown"}, &out, &failAfterWriter{}); got != 1 {
+		t.Fatalf("unknown usage write fail = %d", got)
+	}
 }
 
 func TestRunDispatchAndFlagFailures(t *testing.T) {

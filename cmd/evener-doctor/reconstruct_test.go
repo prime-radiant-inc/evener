@@ -1110,3 +1110,105 @@ func TestValidArchivedResultStatusCommandOutcomes(t *testing.T) {
 		}
 	}
 }
+
+type reconstructRejectionRow struct {
+	name    string
+	sql     string
+	args    []any
+	journal func(journal, record map[string]any)
+	cli     bool
+}
+
+func TestReconstructRejectsInvalidArchiveBeforeStaging(t *testing.T) {
+	rows := []reconstructRejectionRow{
+		{name: "incomplete archive: missing tool result events", sql: `DELETE FROM tool_result_events`, cli: true},
+		{name: "incomplete archive: message ordinal gap", sql: `UPDATE messages SET ordinal=99 WHERE id=5`, cli: true},
+		{name: "incomplete archive: message count mismatch", sql: `UPDATE sessions SET message_count=6`, cli: true},
+		{name: "incomplete archive: missing parent session", sql: `UPDATE sessions SET parent_session_id='parent'`, cli: true},
+		{name: "incomplete archive: malformed tool input json", sql: `UPDATE tool_calls SET input_json='{'`, cli: true},
+		{name: "incomplete archive: null tool input json", sql: `UPDATE tool_calls SET input_json='null'`, cli: true},
+		{name: "incomplete archive: array tool input json", sql: `UPDATE tool_calls SET input_json='[]'`, cli: true},
+		{name: "incomplete archive: number tool input json", sql: `UPDATE tool_calls SET input_json='42'`, cli: true},
+		{name: "incomplete archive: string tool input json", sql: `UPDATE tool_calls SET input_json='"value"'`, cli: true},
+		{name: "incomplete archive: duplicate tool call", sql: `INSERT INTO tool_calls SELECT * FROM tool_calls`, cli: true},
+		{name: "incomplete archive: duplicate tool result event", sql: `INSERT INTO tool_result_events SELECT session_id,tool_call_message_ordinal,call_index,tool_use_id,source,status,content,content_length,timestamp,event_index+1 FROM tool_result_events`, cli: true},
+		{name: "incomplete archive: result event after session end", sql: `INSERT INTO tool_result_events SELECT session_id,tool_call_message_ordinal,call_index,tool_use_id,source,status,content,content_length,'2026-09-09T01:05:00Z',event_index+1 FROM tool_result_events; INSERT INTO messages SELECT 6,session_id,5,content,'2026-09-09T01:05:00Z',source_type,source_subtype,prompt_source,source_uuid,model,provider_id,token_usage FROM messages WHERE id=5; UPDATE sessions SET message_count=6`, cli: true},
+		{name: "incomplete archive: extra message row with copied timestamp", sql: `INSERT INTO messages SELECT 6,session_id,5,content,timestamp,source_type,source_subtype,prompt_source,source_uuid,model,provider_id,token_usage FROM messages WHERE id=5; UPDATE sessions SET message_count=6`, cli: true},
+		{name: "incomplete archive: extra message row with offset timestamp", sql: `INSERT INTO messages SELECT 6,session_id,5,content,'2026-09-09T01:04:00+00:00',source_type,source_subtype,prompt_source,source_uuid,model,provider_id,token_usage FROM messages WHERE id=5; UPDATE sessions SET message_count=6`, cli: true},
+		{name: "incomplete archive: user input subtype on assistant message", sql: `UPDATE messages SET source_subtype='USER_INPUT' WHERE id=4`, cli: true},
+		{name: "incomplete archive: tool results subtype on summary message", sql: `UPDATE messages SET source_subtype='TOOL_RESULTS' WHERE id=3`, cli: true},
+		{name: "incomplete archive: duplicate message id", sql: `UPDATE messages SET id=1 WHERE id=2`, cli: true},
+		{name: "incomplete archive: negative call index", sql: `UPDATE tool_calls SET call_index=-1`, cli: true},
+		{name: "incomplete archive: tool result round timestamp mismatch", sql: `UPDATE messages SET timestamp='2026-09-09T01:02:00Z' WHERE id=3; UPDATE messages SET source_subtype='TOOL_RESULTS' WHERE id=3; UPDATE messages SET source_subtype='SUMMARY' WHERE id=5; UPDATE tool_result_events SET timestamp='2026-09-09T01:02:00Z'`, cli: true},
+		{name: "incomplete archive: result event timestamp after session end", sql: `UPDATE tool_result_events SET timestamp='2026-09-09T02:00:00Z'`, cli: true},
+		{name: "missing call index", sql: `UPDATE tool_calls SET call_index=NULL`},
+		{name: "unknown result status: empty", sql: `UPDATE tool_result_events SET status=?`, args: []any{""}},
+		{name: "unknown result status: unknown-status", sql: `UPDATE tool_result_events SET status=?`, args: []any{"unknown-status"}},
+		{name: "unknown result status: uppercase ERROR", sql: `UPDATE tool_result_events SET status=?`, args: []any{"ERROR"}},
+		{name: "unknown result status: running", sql: `UPDATE tool_result_events SET status=?`, args: []any{"running"}},
+		{name: "unknown result status: idle", sql: `UPDATE tool_result_events SET status=?`, args: []any{"idle"}},
+		{name: "unknown result status: failed", sql: `UPDATE tool_result_events SET status=?`, args: []any{"failed"}},
+		{name: "unknown result status: cancelled", sql: `UPDATE tool_result_events SET status=?`, args: []any{"cancelled"}},
+		{name: "unknown result status: stopped", sql: `UPDATE tool_result_events SET status=?`, args: []any{"stopped"}},
+		{name: "unknown result status: exhausted", sql: `UPDATE tool_result_events SET status=?`, args: []any{"exhausted"}},
+		{name: "duplicate header field: system_prompt", sql: `UPDATE messages SET source_type='header', source_subtype=?, content='[]' WHERE id IN (2,3)`, args: []any{"system_prompt"}},
+		{name: "duplicate header field: initial_task", sql: `UPDATE messages SET source_type='header', source_subtype=?, content='[]' WHERE id IN (2,3)`, args: []any{"initial_task"}},
+		{name: "duplicate header field: agent_tasks", sql: `UPDATE messages SET source_type='header', source_subtype=?, content='[]' WHERE id IN (2,3)`, args: []any{"agent_tasks"}},
+		{name: "invalid mutation journal: missing journal", journal: func(j, _ map[string]any) { delete(j, "journal") }},
+		{name: "invalid mutation journal: null journal", journal: func(j, _ map[string]any) { j["journal"] = nil }},
+		{name: "invalid mutation journal: null record", journal: func(j, _ map[string]any) { j["journal"].(map[string]any)["client-sentinel"] = nil }},
+		{name: "invalid mutation journal: missing record identity", journal: func(_, r map[string]any) { delete(r, "client_mutation_id") }},
+		{name: "invalid mutation journal: mismatched record identity", journal: func(_, r map[string]any) { r["client_mutation_id"] = "different-client" }},
+		{name: "invalid mutation journal: missing method", journal: func(_, r map[string]any) { delete(r, "method") }},
+		{name: "invalid mutation journal: missing execution state", journal: func(_, r map[string]any) { delete(r, "execution_state") }},
+		{name: "invalid mutation journal: invalid operation state", journal: func(_, r map[string]any) { r["operation_state"] = "invalid" }},
+		{name: "invalid mutation journal: missing attempt generation", journal: func(_, r map[string]any) { delete(r, "attempt_generation") }},
+		{name: "invalid mutation journal: invalid payload hash", journal: func(_, r map[string]any) { r["payload"] = map[string]any{} }},
+		{name: "invalid mutation journal: unknown record field", journal: func(_, r map[string]any) { r["stable_trun_id"] = "turn_m1" }},
+		{name: "invalid mutation journal: unsupported version", journal: func(j, _ map[string]any) { j["version"] = 2 }},
+		{name: "invalid mutation journal: missing pending executions", journal: func(j, _ map[string]any) { delete(j, "pending_executions") }},
+		{name: "invalid mutation journal: missing reservations", journal: func(j, _ map[string]any) { delete(j, "budget_reservations") }},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			dbPath, meta, output := reconstructionFixture(t)
+			if tc.sql != "" {
+				db, err := sql.Open("sqlite", dbPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if _, err := db.Exec(tc.sql, tc.args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args := []string{"reconstruct", "02wLIRxqmq3AUo6vl2OW37", "--agentsview-db", dbPath, "--meta", meta, "--output-dir", output}
+			if tc.journal != nil {
+				var journal map[string]any
+				if err := json.Unmarshal([]byte(reconstructionJournalFixture(t, map[string]string{"client-sentinel": "turn/start"})), &journal); err != nil {
+					t.Fatal(err)
+				}
+				record := journal["journal"].(map[string]any)["client-sentinel"].(map[string]any)
+				tc.journal(journal, record)
+				data, err := json.Marshal(journal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				journalPath := filepath.Join(filepath.Dir(meta), "journal.json")
+				mustWrite(t, journalPath, string(data))
+				args = append(args, "--mutations", journalPath)
+			}
+			if tc.cli || tc.journal != nil {
+				var out, errOut bytes.Buffer
+				if code := run(args, &out, &errOut); code == 0 {
+					t.Fatal("accepted invalid archive")
+				}
+			} else if _, err := reconstructSession(context.Background(), "02wLIRxqmq3AUo6vl2OW37", dbPath, meta, "", output); err == nil {
+				t.Fatal("accepted invalid archive")
+			}
+			if _, err := os.Stat(output); !os.IsNotExist(err) {
+				t.Fatalf("published invalid output: %v", err)
+			}
+		})
+	}
+}

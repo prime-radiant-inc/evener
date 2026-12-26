@@ -214,3 +214,115 @@ func TestTopLevelSkipMatchesGoSkipSemantics(t *testing.T) {
 		}
 	}
 }
+
+func TestRunShardCommandFailures(t *testing.T) {
+	tests := []struct {
+		name     string
+		noSurvey bool
+		pkgDir   func(*testing.T) string
+		check    func(*testing.T, int, *bytes.Buffer, *bytes.Buffer)
+	}{
+		{
+			name:   "build failure prints build log",
+			pkgDir: brokenModuleDir,
+			check: func(t *testing.T, rc int, stdout, stderr *bytes.Buffer) {
+				if rc != 1 {
+					t.Fatalf("build failure rc = %d, want 1\nstdout:\n%s\nstderr:\n%s", rc, stdout, stderr)
+				}
+				if !strings.Contains(stdout.String(), "agent-shards: build failed") {
+					t.Fatalf("build failure stdout missing 'build failed':\n%s", stdout)
+				}
+			},
+		},
+		{
+			name:     "no tests found",
+			noSurvey: true,
+			pkgDir:   emptyModuleDir,
+			check: func(t *testing.T, rc int, stdout, stderr *bytes.Buffer) {
+				if rc != 1 {
+					t.Fatalf("no tests rc = %d, want 1\nstdout:\n%s\nstderr:\n%s", rc, stdout, stderr)
+				}
+				if stderr.Len() == 0 {
+					t.Fatal("refusing to shard nothing left no diagnostic on stderr")
+				}
+				if got := verdictShards(t, stdout.String(), "PASS"); len(got) != 0 {
+					t.Fatalf("an empty test set still ran shards %v:\n%s", got, stdout)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateToolchainEnv(t)
+			t.Setenv("TMPDIR", t.TempDir())
+			t.Setenv("GOWORK", "off")
+			var stdout, stderr bytes.Buffer
+			cfg := shardsConfig{
+				label: "agent", envPrefix: "AGENT", pkgDir: tt.pkgDir(t),
+				count: 2, parallel: 1, noSurvey: tt.noSurvey,
+				cacheDir: filepath.Join(t.TempDir(), "cache"),
+				stdout:   &stdout, stderr: &stderr,
+			}
+			tt.check(t, runShards(cfg), &stdout, &stderr)
+		})
+	}
+}
+
+func brokenModuleDir(t *testing.T) string {
+	t.Helper()
+	brokenDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(brokenDir, "go.mod"), []byte("module broken\n\ngo 1.23\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(brokenDir, "broken_test.go"), []byte("package broken\n\nfunc TestBroken(t *testing.T) {\n\tx := undefinedVar\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return brokenDir
+}
+
+func emptyModuleDir(t *testing.T) string {
+	t.Helper()
+	emptyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(emptyDir, "go.mod"), []byte("module empty\n\ngo 1.23\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(emptyDir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return emptyDir
+}
+
+func TestShardChildErrorCases(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T, cfg *shardsConfig, in *interrupter) error
+	}{
+		{
+			name: "runToLog create error",
+			run: func(t *testing.T, cfg *shardsConfig, in *interrupter) error {
+				// Use a path under a file (not a directory) so Create fails.
+				conflict := filepath.Join(t.TempDir(), "file")
+				if err := os.WriteFile(conflict, []byte("x"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return cfg.runToLog(in, filepath.Join(conflict, "sub", "log"), ".", "true")
+			},
+		},
+		{
+			name: "captureChild start error",
+			run: func(t *testing.T, cfg *shardsConfig, in *interrupter) error {
+				_, err := cfg.captureChild(in, ".", "/nonexistent/binary/that/does/not/exist")
+				return err
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := shardsConfig{}
+			in := &interrupter{}
+			if err := tt.run(t, &cfg, in); err == nil {
+				t.Fatalf("%s should error", tt.name)
+			}
+		})
+	}
+}

@@ -391,3 +391,145 @@ func TestConvertOldConfig_OpenAICompatGatewayGetsNoInjectedKey(t *testing.T) {
 		t.Fatalf("the credential question must surface as a note: %v", notes)
 	}
 }
+
+func TestExecuteProvidersConfigCases(t *testing.T) {
+	tests := []struct {
+		name        string
+		src         string
+		mode        os.FileMode
+		skipWindows bool
+		prepare     func(t *testing.T, home, path string)
+		dryRun      bool
+		check       func(t *testing.T, home, path string, src []byte, stdout string)
+	}{
+		{
+			name: "converts old providers config",
+			src:  "default = \"kimi\"\n\n[instances.kimi]\ntype = \"kimi\"\n",
+			mode: 0o644,
+			check: func(t *testing.T, _, path string, src []byte, stdout string) {
+				converted, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				l, err := registry.ParseConfig(converted)
+				if err != nil {
+					t.Fatalf("providers.toml must be converted in place: %v\n%s", err, converted)
+				}
+				if l.Providers["kimi"].Base != "moonshotai" {
+					t.Fatalf("converted kimi base = %q", l.Providers["kimi"].Base)
+				}
+				backup, err := os.ReadFile(path + ".pre-registry")
+				if err != nil {
+					t.Fatalf("original must be backed up beside the file: %v", err)
+				}
+				if !bytes.Equal(backup, src) {
+					t.Fatalf("backup must hold the original bytes")
+				}
+				if !strings.Contains(stdout, "providers.toml") {
+					t.Fatalf("report must mention the conversion:\n%s", stdout)
+				}
+			},
+		},
+		{
+			name: "does not follow planted symlink",
+			src:  "default = \"kimi\"\n\n[instances.kimi]\ntype = \"kimi\"\n",
+			mode: 0o644,
+			prepare: func(t *testing.T, home, path string) {
+				victim := filepath.Join(home, "victim")
+				if err := os.WriteFile(victim, []byte("untouched"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(victim, path+".tmp"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			check: func(t *testing.T, home, path string, _ []byte, _ string) {
+				if got, _ := os.ReadFile(filepath.Join(home, "victim")); string(got) != "untouched" {
+					t.Fatalf("conversion followed the planted symlink: victim = %q", got)
+				}
+				converted, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := registry.ParseConfig(converted); err != nil {
+					t.Fatalf("providers.toml must still be converted: %v", err)
+				}
+			},
+		},
+		{
+			name:        "keeps providers config mode",
+			src:         "default = \"kimi\"\n\n[instances.kimi]\ntype = \"kimi\"\napi_key = \"literal\"\n",
+			mode:        0o600,
+			skipWindows: true,
+			check: func(t *testing.T, _, path string, _ []byte, _ string) {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode().Perm() != 0o600 {
+					t.Fatalf("converted mode = %v, want the original 0600", info.Mode().Perm())
+				}
+			},
+		},
+		{
+			name:   "dry run leaves old providers config",
+			src:    "[instances.kimi]\ntype = \"kimi\"\n",
+			mode:   0o644,
+			dryRun: true,
+			check: func(t *testing.T, _, path string, src []byte, stdout string) {
+				after, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(after, src) {
+					t.Fatal("dry-run must not touch the file")
+				}
+				if !strings.Contains(stdout, "providers.toml") {
+					t.Fatalf("dry-run must announce the pending conversion:\n%s", stdout)
+				}
+			},
+		},
+		{
+			name: "skips new schema providers config",
+			src:  "schema = 2\n\n[providers.openai]\n",
+			mode: 0o644,
+			check: func(t *testing.T, _, path string, src []byte, _ string) {
+				after, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(after, src) {
+					t.Fatal("a new-schema file is not to be rewritten")
+				}
+				if _, err := os.Stat(path + ".pre-registry"); !os.IsNotExist(err) {
+					t.Fatal("no backup may appear for a new-schema file")
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.skipWindows && runtime.GOOS == "windows" {
+				t.Skip("file modes are not POSIX permission bits on windows")
+			}
+			home := t.TempDir()
+			dir := filepath.Join(home, ".config", "evener")
+			makeTestDir(t, dir)
+			path := filepath.Join(dir, "providers.toml")
+			src := []byte(tt.src)
+			if err := os.WriteFile(path, src, tt.mode); err != nil {
+				t.Fatal(err)
+			}
+			if tt.prepare != nil {
+				tt.prepare(t, home, path)
+			}
+			opts := baseOpts(home, t.TempDir())
+			opts.dryRun = tt.dryRun
+			var stdout, stderr bytes.Buffer
+			if code := execute(opts, &stdout, &stderr); code != 0 {
+				t.Fatalf("code = %d; stderr = %q", code, stderr.String())
+			}
+			tt.check(t, home, path, src, stdout.String())
+		})
+	}
+}

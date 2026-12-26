@@ -525,3 +525,218 @@ func TestRun_AuditAssistantFabricationBundledRunbook_HealthyEmitsZero(t *testing
 		t.Errorf("Findings = %+v, want none — a healthy run emits zero findings", res.Findings)
 	}
 }
+
+type studyAuditResult struct {
+	SessionsChecked int `json:"sessions_checked"`
+	Findings        []struct {
+		Title    string `json:"title"`
+		Severity string `json:"severity"`
+		Category string `json:"category"`
+		Evidence struct {
+			SessionRefs []string `json:"sessionRefs"` //nolint:tagliatelle // doctor Finding wire contract is camelCase (finding-contract.md)
+		} `json:"evidence"`
+	} `json:"findings"`
+}
+
+type studyRunbookSession struct {
+	id    string
+	turns []schema.Turn
+	jobs  int
+}
+
+type studyRunbookCase struct {
+	name     string
+	runbook  string
+	sessions []studyRunbookSession
+	check    func(t *testing.T, res studyAuditResult)
+}
+
+func checkStudyZeroFindings(t *testing.T, res studyAuditResult) {
+	if len(res.Findings) != 0 {
+		t.Errorf("Findings = %+v, want none — a healthy run emits zero findings", res.Findings)
+	}
+}
+
+func studySingleFindingCheck(wantChecked int, severity, category, refSID string, title func(*testing.T) string) func(*testing.T, studyAuditResult) {
+	return func(t *testing.T, res studyAuditResult) {
+		if res.SessionsChecked != wantChecked {
+			t.Fatalf("SessionsChecked = %d, want %d", res.SessionsChecked, wantChecked)
+		}
+		if len(res.Findings) != 1 {
+			t.Fatalf("Findings = %+v, want exactly 1", res.Findings)
+		}
+		f := res.Findings[0]
+		if f.Severity != severity || f.Category != category {
+			t.Errorf("finding severity/category = %q/%q, want %s/%s", f.Severity, f.Category, severity, category)
+		}
+		if title != nil {
+			if want := title(t); f.Title != want {
+				t.Errorf("finding title = %q, want %q", f.Title, want)
+			}
+		}
+		if refSID != "" && (len(f.Evidence.SessionRefs) != 1 || !strings.Contains(f.Evidence.SessionRefs[0], refSID)) {
+			t.Errorf("finding sessionRefs = %v, want only %s", f.Evidence.SessionRefs, refSID)
+		}
+	}
+}
+
+func TestRun_AuditBundledRunbooks(t *testing.T) {
+	tests := []studyRunbookCase{
+		{
+			name:    "error-loop flags identical-error run and ignores healthy session",
+			runbook: "error-loop",
+			sessions: []studyRunbookSession{
+				{id: "02wLIRxqmq3AUo6vl2OW51", turns: errorLoopTripTurns()},
+				{id: "02wLIRxqmq3AUo6vl2OW52", turns: studyHealthyTurns()},
+			},
+			check: studySingleFindingCheck(2, "medium", "error_loop", "02wLIRxqmq3AUo6vl2OW51",
+				func(t *testing.T) string { return errorLoopCheckTitle(t, 0) }),
+		},
+		{
+			name:     "error-loop healthy session emits zero findings",
+			runbook:  "error-loop",
+			sessions: []studyRunbookSession{{id: "02wLIRxqmq3AUo6vl2OW53", turns: studyHealthyTurns()}},
+			check:    checkStudyZeroFindings,
+		},
+		{
+			name:     "error-loop loop detector catches in-band MCP loop",
+			runbook:  "error-loop",
+			sessions: []studyRunbookSession{{id: "02wLIRxqmq3AUo6vl2OW6A", turns: inBandMCPErrorLoopTurns()}},
+			check: studySingleFindingCheck(1, "medium", "error_loop", "", func(t *testing.T) string {
+				return errorLoopCheckTitle(t, 1)
+			}),
+		},
+		{
+			name:    "error-loop checks are independent",
+			runbook: "error-loop",
+			sessions: []studyRunbookSession{
+				{id: "02wLIRxqmq3AUo6vl2OW6B", turns: errorLoopTripTurns()},
+				{id: "02wLIRxqmq3AUo6vl2OW6C", turns: inBandMCPErrorLoopTurns()},
+			},
+			check: func(t *testing.T, res studyAuditResult) {
+				if len(res.Findings) != 2 {
+					t.Fatalf("Findings = %+v, want exactly 2 (one per check, each tripped by exactly one session)", res.Findings)
+				}
+				byTitle := map[string][]string{}
+				for _, f := range res.Findings {
+					byTitle[f.Title] = f.Evidence.SessionRefs
+				}
+				identicalRefs := byTitle["Long identical-error tool-call run"]
+				if len(identicalRefs) != 1 || !strings.Contains(identicalRefs[0], "02wLIRxqmq3AUo6vl2OW6B") {
+					t.Errorf("identical-run finding sessionRefs = %v, want only %s", identicalRefs, "02wLIRxqmq3AUo6vl2OW6B")
+				}
+				loopRefs := byTitle["Runtime loop-detector fired"]
+				if len(loopRefs) != 1 || !strings.Contains(loopRefs[0], "02wLIRxqmq3AUo6vl2OW6C") {
+					t.Errorf("loop-detector finding sessionRefs = %v, want only %s", loopRefs, "02wLIRxqmq3AUo6vl2OW6C")
+				}
+			},
+		},
+		{
+			name:    "stale-notification flags stale steering and ignores healthy session",
+			runbook: "stale-notification",
+			sessions: []studyRunbookSession{
+				{id: "02wLIRxqmq3AUo6vl2OW54", turns: staleNotificationTripTurns()},
+				{id: "02wLIRxqmq3AUo6vl2OW55", turns: staleNotificationHealthyTurns()},
+			},
+			check: studySingleFindingCheck(2, "low", "stale_notification", "02wLIRxqmq3AUo6vl2OW54", nil),
+		},
+		{
+			name:     "stale-notification healthy session emits zero findings",
+			runbook:  "stale-notification",
+			sessions: []studyRunbookSession{{id: "02wLIRxqmq3AUo6vl2OW56", turns: staleNotificationHealthyTurns()}},
+			check:    checkStudyZeroFindings,
+		},
+		{
+			name:    "run-timeout-waste flags five timed out jobs and ignores healthy session",
+			runbook: "run-timeout-waste",
+			sessions: []studyRunbookSession{
+				{id: "02wLIRxqmq3AUo6vl2OW57", turns: studyHealthyTurns(), jobs: 5},
+				{id: "02wLIRxqmq3AUo6vl2OW58", turns: studyHealthyTurns()},
+			},
+			check: studySingleFindingCheck(2, "high", "timeout", "02wLIRxqmq3AUo6vl2OW57", nil),
+		},
+		{
+			name:     "run-timeout-waste healthy session emits zero findings",
+			runbook:  "run-timeout-waste",
+			sessions: []studyRunbookSession{{id: "02wLIRxqmq3AUo6vl2OW59", turns: studyHealthyTurns()}},
+			check:    checkStudyZeroFindings,
+		},
+		{
+			name:    "truncation-waste flags truncated tool output and ignores healthy session",
+			runbook: "truncation-waste",
+			sessions: []studyRunbookSession{
+				{id: "02wLIRxqmq3AUo6vl2OW60", turns: truncationWasteTripTurns()},
+				{id: "02wLIRxqmq3AUo6vl2OW61", turns: truncationWasteHealthyTurns()},
+			},
+			check: studySingleFindingCheck(2, "medium", "truncation", "02wLIRxqmq3AUo6vl2OW60", nil),
+		},
+		{
+			name:     "truncation-waste healthy session emits zero findings",
+			runbook:  "truncation-waste",
+			sessions: []studyRunbookSession{{id: "02wLIRxqmq3AUo6vl2OW62", turns: truncationWasteHealthyTurns()}},
+			check:    checkStudyZeroFindings,
+		},
+		{
+			name:    "assistant-fabrication reports envelope and markup findings",
+			runbook: "assistant-fabrication",
+			sessions: []studyRunbookSession{
+				{id: "02wLIRxqmq3AUo6vl2OW63", turns: []schema.Turn{
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("Status.\n\n<delegate-notification delegate_id=\"dlg_1\">merged</delegate-notification>")),
+				}},
+				{id: "02wLIRxqmq3AUo6vl2OW64", turns: []schema.Turn{
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("Sending.\n<delegate_send>\n<｜DSML｜> parameter name=\"message\">hi")),
+				}},
+				{id: "02wLIRxqmq3AUo6vl2OW65", turns: []schema.Turn{
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("Discussing tags in code:\n```\n<delegate-notification>\n<｜DSML｜>\n```")),
+				}},
+			},
+			check: func(t *testing.T, res studyAuditResult) {
+				if res.SessionsChecked != 3 {
+					t.Fatalf("SessionsChecked = %d, want 3", res.SessionsChecked)
+				}
+				if len(res.Findings) != 2 {
+					t.Fatalf("Findings = %+v, want 2 (high envelope + medium tool_markup)", res.Findings)
+				}
+				var sawHighEnv, sawMediumMarkup bool
+				for _, f := range res.Findings {
+					if f.Category != "assistant_fabrication" {
+						t.Errorf("finding category = %q, want assistant_fabrication", f.Category)
+					}
+					switch f.Severity {
+					case "high":
+						if len(f.Evidence.SessionRefs) == 1 && strings.Contains(f.Evidence.SessionRefs[0], "02wLIRxqmq3AUo6vl2OW63") {
+							sawHighEnv = true
+						}
+					case "medium":
+						if len(f.Evidence.SessionRefs) == 1 && strings.Contains(f.Evidence.SessionRefs[0], "02wLIRxqmq3AUo6vl2OW64") {
+							sawMediumMarkup = true
+						}
+					}
+				}
+				if !sawHighEnv || !sawMediumMarkup {
+					t.Fatalf("findings = %+v, want high for %s and medium for %s", res.Findings, "02wLIRxqmq3AUo6vl2OW63", "02wLIRxqmq3AUo6vl2OW64")
+				}
+			},
+		},
+		{
+			name:     "assistant-fabrication healthy session emits zero findings",
+			runbook:  "assistant-fabrication",
+			sessions: []studyRunbookSession{{id: "02wLIRxqmq3AUo6vl2OW66", turns: studyHealthyTurns()}},
+			check:    checkStudyZeroFindings,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base := t.TempDir()
+			ids := make([]string, 0, len(tt.sessions))
+			for _, session := range tt.sessions {
+				bucket := writeStudySession(t, base, session.id, session.turns)
+				if session.jobs > 0 {
+					writeRunTimeoutJobs(t, filepath.Join(bucket, "sessions", session.id, "jobs.jsonl"), session.id, session.jobs)
+				}
+				ids = append(ids, session.id)
+			}
+			tt.check(t, studyAuditJSON(t, base, tt.runbook, ids...))
+		})
+	}
+}

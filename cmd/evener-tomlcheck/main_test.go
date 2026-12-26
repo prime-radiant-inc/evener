@@ -554,3 +554,173 @@ func TestRunTOMLResultsAndMain(t *testing.T) {
 		t.Fatalf("exit = %d", exit)
 	}
 }
+
+type tomlFileCase struct {
+	name      string
+	file      string
+	body      string
+	mode      os.FileMode
+	missing   bool
+	wantErr   bool
+	wantCount int
+	contains  []string
+	forbidden []string
+}
+
+func TestCheckTOMLFileCases(t *testing.T) {
+	tests := []tomlFileCase{
+		{
+			name:      "naming violations",
+			file:      "x.toml",
+			mode:      0o644,
+			wantCount: -1,
+			body: `# top-level config
+schema = 1
+working_dir = "/tmp"
+working-dir = "/tmp"
+camelCase = true
+
+[good_section]
+inner_key = 1
+
+[bad-section] # trailing comment
+some-key = 2
+bad_section.foo-key = 3
+bad-section.good_key = 4
+
+# evener:naming-ignore: kata.toml legacy
+some-other-key = 3
+`,
+			contains: []string{
+				`toml key "working-dir"`,
+				`toml key "camelCase"`,
+				`toml table key "bad-section"`,
+				`toml key "some-key"`,
+				`toml key "foo-key"`,
+				`toml key "bad-section"`,
+				`suggest "working_dir"`,
+				`suggest "camel_case"`,
+				`suggest "bad_section"`,
+			},
+			forbidden: []string{
+				`toml key "schema"`,
+				`toml key "working_dir"`,
+				`toml table key "good_section"`,
+				`toml key "inner_key"`,
+				`toml key "some-other-key"`,
+			},
+		},
+		{
+			name:      "multiline and quoted keys",
+			file:      "x.toml",
+			mode:      0o644,
+			wantCount: 0,
+			body: "prompt = \"\"\"\n" +
+				"badKey = should-not-be-linted\n" +
+				"\"\"\"\n" +
+				"\n" +
+				"[\"quoted.key.with.dots\"]\n" +
+				"inner_key = 1\n" +
+				"\n" +
+				"real_key = 2\n",
+		},
+		{
+			name:      "quoted dotted table key",
+			file:      "x.toml",
+			mode:      0o644,
+			wantCount: 1,
+			body: `[providers.openai.models."gpt-4.1*"]
+fields = { prompt_cache_retention = true }
+
+[providers."amazon-bedrock".models."anthropic.claude-haiku-4-5"]
+alias_of = "anthropic.claude-haiku-4-5-20251001-v1:0"
+
+[providers.BadKey.models."a.b"]
+alias_of = "x"
+`,
+			contains: []string{`toml table key "BadKey"`},
+		},
+		{
+			name:      "quoted dotted key value",
+			file:      "x.toml",
+			mode:      0o644,
+			wantCount: 1,
+			body: `"reasoning.context" = "all_turns"
+badKey = 1
+good_key = 2
+`,
+			contains: []string{`toml key "badKey"`},
+		},
+		{
+			name:      "bracket in quoted table key",
+			file:      "x.toml",
+			mode:      0o644,
+			wantCount: 1,
+			body: `[providers.anthropic.models."claude-sonnet-4-5[1m]"]
+alias_of = "claude-sonnet-4-5"
+
+[providers.BadKey.models."x[1m]"]
+alias_of = "x"
+
+[[a."b[1]"]]
+inner_key = 1
+`,
+			contains: []string{`toml table key "BadKey"`},
+		},
+		{
+			name:      "blank line resets ignore and non-key line",
+			file:      "x.toml",
+			mode:      0o600,
+			wantCount: -1,
+			body:      "# ignore resets on blank\n\nnot a key\n",
+		},
+		{
+			name:    "missing file",
+			file:    "nope.toml",
+			missing: true,
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), tt.file)
+			if !tt.missing {
+				if err := os.WriteFile(path, []byte(tt.body), tt.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			vs, err := checkTOMLFile(path, tt.file)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("expected error reading a missing toml file")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantCount >= 0 && len(vs) != tt.wantCount {
+				t.Fatalf("got %d violations, want %d: %+v", len(vs), tt.wantCount, vs)
+			}
+			for _, want := range tt.contains {
+				found := false
+				for _, v := range vs {
+					if strings.Contains(v.Message, want) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("missing %q; got: %+v", want, vs)
+				}
+			}
+			for _, unwanted := range tt.forbidden {
+				for _, v := range vs {
+					if strings.Contains(v.Message, unwanted) {
+						t.Errorf("unexpected violation %q", v.Message)
+					}
+				}
+			}
+		})
+	}
+}
