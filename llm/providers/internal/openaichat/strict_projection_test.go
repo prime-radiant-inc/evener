@@ -221,11 +221,10 @@ func closedSinglePropertySchema(property string, argument any) map[string]any {
 	}
 }
 
-// TestSupplyDerivedTypesStatesTypeForEachValueSet folds the derived-type
-// tests that wrap one argument in the same closed object and ask the same
-// question: what explicit JSON type does the emitted node state, or does it
-// decline when no single type names the value set, without changing what the
-// schema accepts.
+// TestSupplyDerivedTypesStatesTypeForEachValueSet states the explicit JSON
+// type each kind of value set implies, or declines when no single type names
+// it, without changing what the schema accepts, for every argument wrapped in
+// the same closed single-property object.
 func TestSupplyDerivedTypesStatesTypeForEachValueSet(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -484,9 +483,9 @@ func TestSupplyDerivedTypesStatesTypeForEachValueSet(t *testing.T) {
 			name: "raw JSON subschema like a decoded one",
 			check: func(t *testing.T) {
 				// A caller may write a property schema as raw JSON. The walk
-				// branches on map[string]any, so a raw child used to be
-				// skipped entirely while the decoded spelling of the same
-				// schema got the explicit type a provider requires.
+				// branches on map[string]any, so a raw child must be read as
+				// the same schema as its decoded spelling and receive the same
+				// explicit type a provider requires.
 				decoded := map[string]any{"enum": []any{"fast", "safe"}}
 				for name, child := range map[string]any{
 					"decoded":     decoded,
@@ -572,8 +571,7 @@ func TestSupplyDerivedTypesStatesTypeForEachValueSet(t *testing.T) {
 			name: "null-only value set",
 			check: func(t *testing.T) {
 				// A closed set of nothing but null names one JSON value, so
-				// the node was typeless only because the check read the
-				// keyword by its value rather than its presence.
+				// the node states an explicit type and accepts only null.
 				cases := map[string]map[string]any{
 					"const null":   {"const": nil},
 					"enum of null": {"enum": []any{nil}},
