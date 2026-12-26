@@ -521,3 +521,63 @@ func TestPersistPendingWatchSendPersistsEachEvictionOnce(t *testing.T) {
 		})
 	}
 }
+
+// TestRecordWatchSendsWakesOwnerWhenStableVerificationFailsAfterGroupLanded
+// pins that recordWatchSendsAndKickErr kicks the owner for a send whose pending
+// event is already journaled even though the stable enqueue verification failed
+// afterwards: the frame owes the owner a wake, and the failure coexists with
+// it instead of dropping the send as "already handled".
+//
+// The verification failure steals the live enqueue receipt at the completion
+// boundary, so CompleteWatchEnqueue reports a stale lease after the group
+// write landed.
+func TestRecordWatchSendsWakesOwnerWhenStableVerificationFailsAfterGroupLanded(t *testing.T) {
+	fixture := newStableWatchRuntimeFixture(t, nil)
+	jm := fixture.sourceJM
+	cfg := fixture.onlyWatchConfig(t)
+	build := func(target string) watchSendDelivery {
+		jm.mu.Lock()
+		defer jm.mu.Unlock()
+		return jm.watchSendSnapshot(cfg, target, "test", events.SessionEvent{SessionID: jm.sessionID})
+	}
+	for i := range defaultWatchSendPendingCap {
+		if _, _, ok, err := jm.recordWatchSend(build(fmt.Sprintf("target_%d", i))); err != nil || !ok {
+			t.Fatalf("fill send %d: ok=%v err=%v", i, ok, err)
+		}
+	}
+
+	// The completion boundary is the second hook call (admission is the first).
+	origBoundary := jm.watchReceiptBoundary
+	var boundaries int
+	jm.watchReceiptBoundary = func() {
+		boundaries++
+		if origBoundary != nil {
+			origBoundary()
+		}
+		if boundaries == 2 {
+			fixture.controller.mu.Lock()
+			for token := range fixture.controller.watchEnqueues {
+				delete(fixture.controller.watchEnqueues, token)
+			}
+			fixture.controller.mu.Unlock()
+		}
+	}
+	t.Cleanup(func() { jm.watchReceiptBoundary = origBoundary })
+
+	var kicks int
+	jm.wake = func() { kicks++ }
+	if err := jm.recordWatchSendsAndKickErr([]watchSendDelivery{build("target_overflow")}); err == nil {
+		t.Fatal("recordWatchSendsAndKickErr after a failed verification returned no error")
+	}
+	if kicks != 1 {
+		t.Fatalf("journaled send with failed verification produced %d kicks, want 1 (recorded with no tokens must wake the owner)", kicks)
+	}
+	// The frame the kick covers is journaled and in the runtime map.
+	folded := loadWatchSendRecord(t, jm).Pending
+	if len(folded) != defaultWatchSendPendingCap {
+		t.Fatalf("durable pending entries = %d, want %d (newcomer journaled, evicted key retired)", len(folded), defaultWatchSendPendingCap)
+	}
+	if len(cfg.pending) != defaultWatchSendPendingCap {
+		t.Fatalf("runtime pending entries = %d, want %d (matches the journal)", len(cfg.pending), defaultWatchSendPendingCap)
+	}
+}
