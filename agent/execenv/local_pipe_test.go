@@ -325,8 +325,11 @@ func TestCleanupLetsAPipedProcessStopItself(t *testing.T) {
 		t.Skip("POSIX sh test")
 	}
 	local := NewLocalExecutionEnvironment(t.TempDir())
+	// The stop request goes to cat too, but the shell can swallow it while it is
+	// still starting cat, which then runs on until the kill. So cat holds no stdout,
+	// whose end tells the test that the shell is done.
 	handle, err := local.SpawnPipeArgv(context.Background(), "/bin/sh",
-		[]string{"-c", "exec 3<&0; trap 'echo STOPPED; exit 7' TERM; cat <&3 & echo READY; wait"},
+		[]string{"-c", "exec 3<&0; trap 'echo STOPPED; exit 7' TERM; cat <&3 >/dev/null & echo READY; wait"},
 		[]string{"PATH=" + os.Getenv("PATH")})
 	if err != nil {
 		t.Fatal(err)
