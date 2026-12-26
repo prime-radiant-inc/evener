@@ -1,0 +1,12 @@
+diff --git a/agent/internal/sessionlog/sessionlog.go b/agent/internal/sessionlog/sessionlog.go
+index 6547266378..2292de847a 100644
+--- a/agent/internal/sessionlog/sessionlog.go
++++ b/agent/internal/sessionlog/sessionlog.go
+@@ -91,7 +91,6 @@ func (l *SessionLog) loadFromDisk() error {
+ 	// bufio rejects a token of exactly the configured maximum, so the ceiling
+ 	// sits one byte above the writer's bound: a record of exactly maxRecordBytes
+ 	// scans back, and the framing newline is not part of the token.
+-	scanner.Buffer(make([]byte, 0, 64*1024), maxRecordBytes+1)
+ 	for scanner.Scan() {
+ 		line := scanner.Text()
+ 		if line == "" {

@@ -1,0 +1,183 @@
+{
+ "name": "2011227",
+ "seed": 4,
+ "yield": 1,
+ "lag": 200,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  },
+  {
+   "id": "web-2",
+   "kind": "web",
+   "profile": "p-web-1"
+  }
+ ],
+ "steps": [
+  {
+   "at": 123,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 124,
+   "do": "open",
+   "on": "web-2",
+   "chat": 1
+  },
+  {
+   "at": 137,
+   "do": "spoil",
+   "on": "daemon",
+   "chat": 1,
+   "text": "index/items",
+   "mode": "torn",
+   "n": 63,
+   "for": 36679
+  },
+  {
+   "at": 10010,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m2 [run 269] [crew 1001 1 0 2880] [say 6 221]"
+  },
+  {
+   "at": 10170,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m3 [crew 1002 4 1 4925] [say 3 84]",
+   "mode": "queue"
+  },
+  {
+   "at": 10800,
+   "do": "send",
+   "on": "web-2",
+   "chat": 1,
+   "text": "m7 [follow 2 5 1145] [say]",
+   "mode": "steer"
+  },
+  {
+   "at": 13737,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m4 [load notes_agent_set] [note 1] [say]"
+  },
+  {
+   "at": 13743,
+   "do": "spoil",
+   "on": "daemon",
+   "chat": 1,
+   "text": "helper index/meta.json",
+   "mode": "garbage",
+   "n": 48,
+   "for": 13584
+  },
+  {
+   "at": 14924,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m6 [load notes_agent_set] [note 2] [say]"
+  },
+  {
+   "at": 15484,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m8 [jobs 2 8565] [say]"
+  },
+  {
+   "at": 19591,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1
+  },
+  {
+   "at": 19611,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m10 [look] [say]"
+  },
+  {
+   "at": 19631,
+   "do": "rot",
+   "on": "daemon",
+   "chat": 1,
+   "text": "jobs",
+   "mode": "read",
+   "n": 94,
+   "for": 21161
+  },
+  {
+   "at": 24091,
+   "do": "send",
+   "on": "web-2",
+   "chat": 1,
+   "text": "m11 [say 6 153]",
+   "mode": "queue"
+  },
+  {
+   "at": 24503,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m12 [crew 1010 4 4 3436] [say 6 125]"
+  },
+  {
+   "at": 24521,
+   "do": "send",
+   "on": "web-2",
+   "chat": 1,
+   "text": "m13 [delegate 14 61] [many 3 227] [say]"
+  },
+  {
+   "at": 24849,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m14 [say 3 139]",
+   "mode": "queue"
+  },
+  {
+   "at": 27706,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m15 [say 7 33]"
+  },
+  {
+   "at": 59096,
+   "do": "send",
+   "on": "web-2",
+   "chat": 1,
+   "text": "m16 [follow 2 4 1004] [wait 774]"
+  },
+  {
+   "at": 59254,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m17 [write] [ask] [look] [say 8 79]",
+   "when": {
+    "on": "daemon",
+    "op": 4,
+    "file": "delegates.jsonl",
+    "for": 715,
+    "locks": 2,
+    "limit": 1500
+   }
+  }
+ ],
+ "uses": [
+  "spoil",
+  "tree"
+ ],
+ "wake": true
+}

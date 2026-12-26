@@ -1,0 +1,7 @@
+//go:build faketime
+
+package syscall
+
+const faketime = false
+
+func faketimeWrite(fd int, p []byte) int { panic("unreachable") }

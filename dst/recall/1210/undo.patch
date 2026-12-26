@@ -1,0 +1,15 @@
+diff --git a/agent/watch_send_rail.go b/agent/watch_send_rail.go
+index 43861cf617..a6050a1be5 100644
+--- a/agent/watch_send_rail.go
++++ b/agent/watch_send_rail.go
+@@ -281,10 +281,6 @@ func jobFinishedEventData(data events.EventData) (events.JobFinishedData, bool)
+ }
+ 
+ func (jm *jobManager) deliverPendingWatchSend(cfg *watchConfig, state jobstore.WatchSendState, ensurePending bool) (bool, error) {
+-	if !jm.claimWatchSendDelivery(state.DeliveryID) {
+-		return false, nil
+-	}
+-	defer jm.releaseWatchSendDeliveryClaim(state.DeliveryID)
+ 	if !jm.isCurrentPendingWatchSend(cfg, state) {
+ 		return false, nil
+ 	}

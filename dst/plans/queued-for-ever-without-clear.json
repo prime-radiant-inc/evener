@@ -1,0 +1,199 @@
+{
+ "seed": 1018519,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-3",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 230,
+   "do": "start",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m1 [cut 5 14] [say 3 122]"
+  },
+  {
+   "at": 3163,
+   "do": "open",
+   "on": "ios-3",
+   "chat": 1
+  },
+  {
+   "at": 3372,
+   "do": "cut",
+   "on": "ios-2",
+   "mode": "silent",
+   "for": 202
+  },
+  {
+   "at": 3374,
+   "do": "start",
+   "on": "ios-2",
+   "chat": 2,
+   "host": "far",
+   "text": "m2 [load notes_agent_set] [note 756] [wait 575]"
+  },
+  {
+   "at": 3374,
+   "do": "cut",
+   "on": "ssh",
+   "chat": 2,
+   "mode": "reset",
+   "for": 495,
+   "when": {
+    "on": "daemon",
+    "op": 3,
+    "for": 542,
+    "locks": 51,
+    "any": true,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 6959,
+   "do": "far-hub",
+   "mode": "kill",
+   "for": 2385
+  },
+  {
+   "at": 10838,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 2
+  },
+  {
+   "at": 11173,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m3 [load job_watch] [timer 73] [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 11343,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m4 [run 615] [say]"
+  },
+  {
+   "at": 11402,
+   "do": "kill",
+   "on": "hub",
+   "for": 18063
+  },
+  {
+   "at": 12193,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m9 [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 21657,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m14 [jobs 2 2593] [run 524] [jobs 1 15706] [say 4 169]"
+  },
+  {
+   "at": 22242,
+   "do": "power",
+   "mode": "lazy",
+   "for": 55028
+  },
+  {
+   "at": 40603,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m18 [limit 2] [say 4 52]"
+  },
+  {
+   "at": 51338,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 3,
+   "text": "m19 [ask] [say]"
+  },
+  {
+   "at": 51478,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 3,
+   "text": "m20 [run 50] [say]"
+  },
+  {
+   "at": 51505,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 3,
+   "text": "m21 [run 50] [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 51677,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 3,
+   "text": "m24 [run 251] [say]"
+  },
+  {
+   "at": 51831,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 3,
+   "text": "m25 [say]"
+  },
+  {
+   "at": 55490,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 3,
+   "text": "m29 [say 2 132]",
+   "mode": "queue"
+  },
+  {
+   "at": 55822,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 3,
+   "text": "m30 [job 31] [say]"
+  },
+  {
+   "at": 55884,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 3,
+   "text": "m31 [say]"
+  },
+  {
+   "at": 61421,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 3,
+   "text": "m32 [wait 670]"
+  }
+ ],
+ "uses": [
+  "background",
+  "copies",
+  "disk",
+  "halt",
+  "machine",
+  "power",
+  "turns"
+ ],
+ "wake": true
+}

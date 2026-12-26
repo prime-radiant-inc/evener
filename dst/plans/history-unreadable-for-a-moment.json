@@ -1,0 +1,31 @@
+{
+ "guards": "^(spin|stuck|disagree|harness)",
+ "undo": "turn-table-is-rebuilt-without-end.patch",
+ "seed": 1005486,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 4670,
+   "do": "badfile",
+   "text": ".jsonl.index-",
+   "mode": "read",
+   "for": 4319
+  },
+  {
+   "at": 4671,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m3 [wait 2583]"
+  }
+ ],
+ "uses": [
+  "disk",
+  "tree"
+ ]
+}

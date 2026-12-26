@@ -1,0 +1,77 @@
+{
+ "seed": 1013750,
+ "think": 20000,
+ "clients": [
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 0,
+   "do": "found",
+   "chat": 1,
+   "text": "m2 [x3 run 10]",
+   "n": 2
+  },
+  {
+   "at": 18,
+   "do": "open",
+   "on": "ios-2",
+   "chat": 1
+  },
+  {
+   "at": 1689,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "host": "far",
+   "text": "m1 [wait 1063]"
+  },
+  {
+   "at": 3744,
+   "do": "crash",
+   "on": "daemon",
+   "chat": 1,
+   "text": "transcript.jsonl$",
+   "mode": "during",
+   "n": 2,
+   "for": 35
+  },
+  {
+   "at": 3754,
+   "do": "compact",
+   "on": "ios-2",
+   "chat": 1
+  }
+ ],
+ "uses": [
+  "background",
+  "big",
+  "choices",
+  "compact",
+  "consent",
+  "copies",
+  "disk",
+  "halt",
+  "long",
+  "machine",
+  "mixed",
+  "past",
+  "pause",
+  "pocket",
+  "power",
+  "quiet",
+  "settings",
+  "spoil",
+  "storage",
+  "tasks",
+  "tidy",
+  "tree",
+  "turns",
+  "watch"
+ ],
+ "settings": "sandbox = \"workspace-write\"\ncontext_strategy = \"ooda\"\n",
+ "wake": true
+}

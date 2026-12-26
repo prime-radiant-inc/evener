@@ -1,0 +1,38 @@
+{
+ "name": "jobs-damaged-in-the-middle",
+ "guards": "^stuck",
+ "seed": 1006620,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 200,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [jobs 2 300] [say]"
+  },
+  {
+   "at": 12000,
+   "do": "spoil",
+   "on": "daemon",
+   "chat": 1,
+   "text": "jobs/jobs.jsonl",
+   "mode": "garbage"
+  },
+  {
+   "at": 14000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [say]"
+  }
+ ],
+ "uses": [
+  "spoil"
+ ]
+}

@@ -1,0 +1,13 @@
+diff --git a/appwire/client.go b/appwire/client.go
+index 53c67d9cb5..f4df535fb4 100644
+--- a/appwire/client.go
++++ b/appwire/client.go
+@@ -477,7 +477,7 @@ func (c *Client) request(ctx context.Context, method string, params any, out any
+ 			rt.expired.Store(true)
+ 		}
+ 		return waitCtx.Err()
+-	case <-c.closed:
++	case <-(chan struct{})(nil):
+ 		// The read loop is gone. A response or failPending error that raced in
+ 		// before the exit still wins; otherwise synthesize the same error frame
+ 		// failPending would have delivered, so callers see one failure shape.

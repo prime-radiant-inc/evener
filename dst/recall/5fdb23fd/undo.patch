@@ -1,0 +1,14 @@
+diff --git a/agent/session_client_mutation_queue.go b/agent/session_client_mutation_queue.go
+index a18163aacb..2a261bd9f8 100644
+--- a/agent/session_client_mutation_queue.go
++++ b/agent/session_client_mutation_queue.go
+@@ -839,6 +839,9 @@ func (s *Session) AcceptClientMutationSteerAs(params appwire.TurnSteerParams, ac
+ // no-ops, repeated kicks coalesce into one parked send, and a wake that cannot
+ // name its turn stands down rather than running unaddressable.
+ func (s *Session) wakeForPendingSteering() {
++	if s.clientMutations.snapshot().ActiveTurnID != "" {
++		return
++	}
+ 	// A Stop parks pending user steering behind the SteeringHeld gate (issue
+ 	// #174). Waking here would restart the session and deliver the steer to the
+ 	// model anyway -- exactly the open steering rail the gate exists to close.

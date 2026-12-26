@@ -1,0 +1,97 @@
+{
+ "seed": 3146025,
+ "yield": 5,
+ "think": 200,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 0,
+   "do": "version",
+   "on": "hub",
+   "text": "skills settings retiring sort recent seen tools files history window consumed stopping boot outline fence locations protocol transfer meters metadata forks before creation"
+  },
+  {
+   "at": 0,
+   "do": "version",
+   "on": "far",
+   "text": "status skills settings retiring sort recent seen tools files history window consumed stopping boot outline fence locations protocol transfer meters metadata forks before creation"
+  },
+  {
+   "at": 101,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [limit 1] [say]"
+  },
+  {
+   "at": 1456,
+   "do": "start",
+   "on": "web-1",
+   "chat": 2,
+   "host": "far",
+   "text": "m2 [wait 867]"
+  },
+  {
+   "at": 2956,
+   "do": "cut",
+   "on": "ssh",
+   "chat": 2,
+   "mode": "reset",
+   "for": 53827
+  },
+  {
+   "at": 7257,
+   "do": "send",
+   "on": "web-1",
+   "chat": 3,
+   "text": "m4 [run 407] [say]"
+  },
+  {
+   "at": 10643,
+   "do": "reload",
+   "on": "web-1",
+   "mode": "close",
+   "for": 687
+  },
+  {
+   "at": 23160,
+   "do": "far-hub",
+   "mode": "before",
+   "n": 1,
+   "for": 697
+  },
+  {
+   "at": 33684,
+   "do": "kill",
+   "on": "hub",
+   "for": 153
+  },
+  {
+   "at": 85766,
+   "do": "upgrade",
+   "on": "hub",
+   "mode": "kill",
+   "for": 2433
+  },
+  {
+   "at": 121628,
+   "do": "reload",
+   "on": "web-1",
+   "mode": "crash",
+   "for": 2892
+  }
+ ],
+ "uses": [
+  "consent",
+  "copies",
+  "machine",
+  "mixed"
+ ],
+ "settings": "sandbox = \"workspace-write\"\n",
+ "wake": true
+}

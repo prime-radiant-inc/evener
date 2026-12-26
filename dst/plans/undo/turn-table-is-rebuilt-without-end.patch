@@ -1,0 +1,13 @@
+diff --git a/internal/transcriptindex/turnslots.go b/internal/transcriptindex/turnslots.go
+index 77f7f065f7..23613b3d5f 100644
+--- a/internal/transcriptindex/turnslots.go
++++ b/internal/transcriptindex/turnslots.go
+@@ -260,7 +260,7 @@ func (x *Index) nameTurns(from uint64) error {
+ 			return err
+ 		}
+ 		if err := x.recordTurnSlot(id, slot); err != nil {
+-			return err
++			return x.buildTurnSlots()
+ 		}
+ 	}
+ 	x.turnSlotsNamed = x.turns.n

@@ -1,0 +1,6 @@
+// The app takes statfs from Darwin; everything else it needs of libc comes
+// through Foundation.
+module Darwin [system] {
+  header "shim.h"
+  export *
+}

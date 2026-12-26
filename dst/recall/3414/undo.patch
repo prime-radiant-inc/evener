@@ -1,0 +1,14 @@
+diff --git a/agent/delegate_attention_escalation.go b/agent/delegate_attention_escalation.go
+index cf3d15627f..5c7f51c296 100644
+--- a/agent/delegate_attention_escalation.go
++++ b/agent/delegate_attention_escalation.go
+@@ -220,8 +220,7 @@ func (s *Session) countDelegateAttentionRestoreFailure(delegateID string, err er
+ 	if err == nil || isTransientStartFailure(err) {
+ 		return
+ 	}
+-	failures := s.delegateController.recordDelegateAttentionRestoreFailure(delegateID)
+-	if removedFromSettings(err) || failures >= s.delegateAttentionGiveUpAfter() {
++	if s.delegateController.recordDelegateAttentionRestoreFailure(delegateID); false {
+ 		s.giveUpDelegateAttention(delegateID, err)
+ 	}
+ }

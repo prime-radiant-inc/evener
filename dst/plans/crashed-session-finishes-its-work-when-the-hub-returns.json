@@ -1,0 +1,49 @@
+{
+ "guards": "^(stuck|lost|repeated|order|unheeded)",
+ "seed": 101,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  },
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 50,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [run 5000] [say]"
+  },
+  {
+   "at": 1300,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 3000,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m2 [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 4500,
+   "do": "kill",
+   "on": "hub",
+   "for": 20000
+  },
+  {
+   "at": 6000,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1
+  }
+ ]
+}

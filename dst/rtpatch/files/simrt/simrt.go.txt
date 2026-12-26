@@ -1,0 +1,173 @@
+// Package simrt is the simulator's door into the patched runtime and standard
+// library. It exists only in overlay builds.
+package simrt
+
+import "unsafe"
+
+//go:linkname enable
+func enable(now int64)
+//go:linkname reseed
+func reseed(sched, user uint64, yield uint32, now int64, node0 int32)
+//go:linkname waitIdle
+func waitIdle(budget uint64) (next int64, busy bool)
+//go:linkname advance
+func advance(t int64)
+//go:linkname kill
+func kill(node int32)
+//go:linkname revive
+func revive(node int32)
+//go:linkname isDead
+func isDead(node int32) bool
+//go:linkname setNode
+func setNode(n int32)
+//go:linkname state
+func state() (steps, hash, dropped uint64)
+//go:linkname draw
+func draw() uint64
+//go:linkname userDraw
+func userDraw() uint64
+//go:linkname setClass
+func setClass(t *[1024]uint8)
+//go:linkname yieldPoint
+func yieldPoint()
+//go:linkname setLag
+func setLag(rate uint32) uint64
+//go:linkname stall
+func stall(gp uintptr, node, in int32, d int64)
+//go:linkname stalled
+func stalled() []uintptr
+//go:linkname nextTrap
+func nextTrap(a *[6]uintptr) (gp uintptr, trap uintptr, node int32)
+//go:linkname fork
+func fork() (pid int, errno uintptr)
+
+// Log makes the runtime record its first len(buf) scheduling decisions.
+//go:linkname Log
+func Log(buf []uint64)
+
+// LogName names the function at pc.
+//go:linkname LogName
+func LogName(pc uintptr) string
+
+// HeldBy takes one lock in shared memory that node holds off the runtime's
+// list. kind is 1 for a Mutex, 2 for an RWMutex and 3 for a read lock.
+//go:linkname HeldBy
+func HeldBy(node int32) (addr unsafe.Pointer, kind uint8)
+
+//go:linkname finish
+func finish(gp, r1, r2, errno uintptr, now bool)
+
+// OnPanic sets what happens when a goroutine of a node panics and nothing
+// recovers. f runs on that goroutine and must not return.
+//go:linkname OnPanic
+func OnPanic(f func(v any))
+
+// RealNow is the machine's monotonic clock in nanoseconds, for measuring the
+// simulator itself.
+//go:linkname RealNow
+func RealNow() int64
+
+// Node is the simulated process image the current goroutine belongs to; 0 is
+// the simulator itself. New goroutines inherit it.
+//go:linkname Node
+func Node() int32
+
+var on bool
+
+// On reports whether the simulation has started.
+func On() bool { return on }
+
+func Enable(now int64)                                        { on = true; enable(now) }
+func Reseed(sched, user uint64, yield uint32, now int64, node0 int32) { reseed(sched, user, yield, now, node0) }
+func WaitIdle(budget uint64) (next int64, busy bool)          { return waitIdle(budget) }
+func Advance(t int64)                                         { advance(t) }
+func Kill(node int32)                                         { kill(node) }
+func Revive(node int32)                                       { revive(node) }
+func IsDead(node int32) bool                                  { return isDead(node) }
+func SetNode(n int32)                                         { setNode(n) }
+func State() (steps, hash, dropped uint64)                    { return state() }
+func Draw() uint64                                            { return draw() }
+func UserDraw() uint64                                        { return userDraw() }
+func SetClass(t *[1024]uint8)                                 { setClass(t) }
+func YieldPoint()                                             { yieldPoint() }
+
+// Lag makes a goroutine fall asleep at a yield point with a probability of
+// rate in 2^32, and returns how often that has happened in this run.
+func Lag(rate uint32) uint64 { return setLag(rate) }
+
+// Stall makes a goroutine sleep for d nanoseconds at its in-th yield point from
+// now on, or whichever goroutine of the node gets to the in-th if gp is 0. A
+// zero in takes that back. Stalled returns where that was once it has happened.
+func Stall(gp uintptr, node, in int32, d int64) { stall(gp, node, in, d) }
+func Stalled() []uintptr                        { return stalled() }
+
+func NextTrap(a *[6]uintptr) (gp, trap uintptr, node int32)   { return nextTrap(a) }
+func Finish(gp, r1, r2, errno uintptr, now bool)              { finish(gp, r1, r2, errno, now) }
+
+// Fork splits the simulator in two; the child gets 0. Every run happens in a
+// child, so every run starts from the same memory, whatever ran before it.
+func Fork() (pid int, errno uintptr) { return fork() }
+
+// GoOn starts f in a goroutine that belongs to node.
+func GoOn(node int32, f func()) {
+	go func() {
+		setNode(node)
+		f()
+	}()
+}
+
+// Hooks the patched standard library calls for goroutines of a node. The
+// types are spelled with any where the owning package cannot be imported.
+var (
+	ForkExec func(argv0 string, argv []string, attr any) (pid int, err error)
+	Exec     func(argv0 string, argv []string, envv []string) error
+	Exit     func(code int)
+	Raise    func(sig int) // the calling process gets a signal
+	Executable func() (string, error)
+	Dial     func(ctx any, network, address string) (conn any, err error)
+	Listen   func(ctx any, network, address string) (listener any, err error)
+)
+
+// Fill writes seeded pseudo-random bytes.
+func Fill(b []byte) {
+	for len(b) > 0 {
+		x := userDraw()
+		for i := 0; i < 8 && len(b) > 0; i++ {
+			b[0] = byte(x)
+			x >>= 8
+			b = b[1:]
+		}
+	}
+}
+
+// Slots hold per-node state for patched packages.
+type slots struct{ v []any }
+
+var nodes = map[int32]*slots{}
+
+// NewSlot allocates one per-node slot number.
+func NewSlot() int { slotCount++; return slotCount - 1 }
+
+var slotCount int
+
+// Slot returns the current node's value for slot, creating it with mk.
+func Slot(slot int, mk func() any) any { return SlotOf(Node(), slot, mk) }
+
+// SlotOf is Slot for a named node.
+func SlotOf(node int32, slot int, mk func() any) any {
+	s := nodes[node]
+	if s == nil {
+		s = &slots{}
+		nodes[node] = s
+	}
+	for len(s.v) <= slot {
+		s.v = append(s.v, nil)
+	}
+	if s.v[slot] == nil && mk != nil {
+		s.v[slot] = mk()
+	}
+	return s.v[slot]
+}
+
+// Drop forgets a dead node's slots.
+func Drop(node int32) { delete(nodes, node) }

@@ -1,0 +1,11 @@
+{
+ "guards": "shows a Stop as failed",
+ "seed": 14,
+ "lag": 3000,
+ "clients": [{"id": "ios-1", "kind": "ios"}],
+ "steps": [
+  {"at": 100, "do": "start", "on": "ios-1", "chat": 1, "text": "m1 [say]"},
+  {"at": 9000, "do": "send", "on": "ios-1", "chat": 1, "text": "m2 [wait 700]"},
+  {"at": 9100, "do": "stop", "on": "ios-1", "chat": 1, "when": {"on": "daemon", "op": 0, "from": "said", "for": 240, "limit": 20000}}
+ ]
+}

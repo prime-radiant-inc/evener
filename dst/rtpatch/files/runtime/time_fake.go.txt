@@ -1,0 +1,46 @@
+//go:build faketime && !windows
+
+package runtime
+
+import "unsafe"
+
+// faketime is the simulated time in nanoseconds since 1970. It starts at a
+// fixed instant and moves only when the simulator moves it.
+var faketime int64 = 1767225600000000000
+
+//go:linkname nanotime
+//go:nosplit
+func nanotime() int64 {
+	return faketime
+}
+
+// Reading the clock takes a microsecond, so two reads never tie, as they
+// do not on a real machine.
+//
+//go:linkname time_now time.now
+func time_now() (sec int64, nsec int32, mono int64) {
+	if sim.on && getg().simnode != 0 {
+		faketime += 1000
+	}
+	return faketime / 1e9, int32(faketime % 1e9), faketime
+}
+
+//go:nowritebarrierrec
+func write(fd uintptr, p unsafe.Pointer, n int32) int32 {
+	return write1(fd, p, n)
+}
+
+//go:nosplit
+func simSelectRand(n uint32) uint32 {
+	if sim.on {
+		return simrandn(n)
+	}
+	return cheaprandn(n)
+}
+
+func simFixedSeed(seed *[32]byte) int {
+	for i := range seed {
+		seed[i] = byte(i*37 + 11)
+	}
+	return len(seed)
+}

@@ -1,0 +1,6 @@
+{"seed":87,"clients":[{"id":"web-1","kind":"web"}],"steps":[
+ {"at":118,"do":"start","on":"web-1","chat":1,"text":"m1 [run 8000]"},
+ {"at":3000,"do":"send","on":"web-1","chat":1,"text":"m2 [say]"},
+ {"at":3500,"do":"look","text":"queued"},
+ {"at":4000,"do":"kill","on":"daemon","chat":1}
+]}

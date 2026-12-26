@@ -34,7 +34,6 @@ and should not be presented as reproduced production incidents.
 | --- | --- | --- | --- |
 | [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped, also after a reload; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
 | [C03](#c03-transcript-repair-rereads) | Medium | A retained transcript can stay failed after its backing condition heals | S02, S03, S10 |
-| [C05](#c05-queued-input-after-a-history-failure) | Medium | One failed history read moves queued messages to the refused list | S03, S10, S11 |
 | [C07](#c07-model-discovery-and-default-launch) | Medium | Model discovery delays default launch and stays failed in an open form | S02, S03, S16 |
 | [C08](#c08-remote-provider-setup-at-launch) | Medium | Remote setup sends the user away from an otherwise usable setup path | S02, S07, S15 |
 | [C10](#c10-quiet-task-panels) | Medium | A quiet Tasks panel remains failed until Try again | S02, S03, S05, S12 |
@@ -166,30 +165,6 @@ condition, and leave the session idle. Content recovers without reopening or
 losing the reader's position. A healthy idle chat emits no recovery reads or
 rebuilds; after a failure recovers, advancing the retry clock produces no further
 recovery requests.
-
-### C05 Queued input after a history failure
-
-**Current behavior.** The iPhone app settles queued and unconfirmed input by
-reading the session, and retries ordinary read failures with backoff and no
-attempt limit. A structured history failure is treated as final instead: unsent
-messages waiting for that read, and accepted ones not yet confirmed, move to the
-refused list, where the person must restore or discard them. The server can
-repair such a failure on a later read ([C03](#c03-transcript-repair-rereads)).
-
-**Evidence.** `terminalReadRecovery` and `recoverTerminalReadFailure` in
-[MutationRuntime](../../ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationRuntime.swift);
-`MutationRuntimeTests.swift` pins the move to the refused list.
-
-**Decision.** Keep reconciling queued and unconfirmed input automatically until
-it is delivered, confirmed already applied, explicitly stopped, or genuinely
-rejected and needs correction. A failed proof read must not abandon the original
-send intent. Reconcile before dispatch and retain the original mutation identity;
-unknown outcomes require reconciliation, not blind replay. Implementation remains
-pending for history failures.
-
-**Acceptance.** Queue input, fail the proof read with a history failure, then let
-reads succeed. The original operation sends or settles exactly once, with its
-text and attachments intact and without the person acting on it.
 
 ### C07 Model discovery and default launch
 

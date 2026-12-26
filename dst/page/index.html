@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Evener crash replays</title>
+<meta name="claude:search" content="A replay viewer for crash tests of Evener. Pick a recorded run, drag along a timeline of the hub, daemons and browser tabs, and see what every client showed and what was saved on disk at that moment. Below it: how far the work is, what was found, and what is needed. Like a flight recorder or a time-travel debugger.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--panel:light-dark(#fff,#1f2124);--ink:light-dark(#101113,#eceded);--soft:light-dark(#5b5f66,#a2a7ae);--line:light-dark(#c9ccd1,#3a3d42);--hot:#ff4f00;--hotink:light-dark(#b83a00,#ff8a52);--bar:light-dark(#101113,#d5d7da);--calm:light-dark(#dfe1e4,#2a2c30)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,3.4vw,52px);padding-inline:max(4vw,16px)}
+.in{max-width:1240px;margin:auto}
+h1{font-size:clamp(30px,4.6vw,46px);line-height:1.05;font-weight:500;margin:0 0 10px;letter-spacing:-.02em}
+h2{font-size:clamp(22px,2.6vw,30px);line-height:1.15;font-weight:500;margin:0 0 14px;letter-spacing:-.01em}
+h3{font-size:16px;font-weight:600;margin:0 0 4px}
+p{margin:0 0 12px;max-width:68ch}
+.soft{color:var(--soft)}
+code,pre{font-family:"Geist Mono",ui-monospace,monospace;font-size:14px}
+button,select{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer}
+button.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:focus-visible,select:focus-visible,[role=slider]:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#pick{flex:1 1 280px;max-width:100%}
+#time{font:500 clamp(24px,3vw,34px)/1 "Geist Mono",monospace;min-width:7.2ch}
+#scale{position:relative;margin:16px 0 6px;user-select:none;touch-action:pan-y;cursor:ew-resize}
+.lane{display:grid;grid-template-columns:104px 1fr;align-items:center;height:26px}
+.lane b{font:500 13px/1 Geist,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:8px}
+.track{position:relative;height:14px;background:var(--calm);border-radius:3px}
+.track i{position:absolute;top:0;bottom:0;background:var(--bar);border-radius:3px;min-width:2px}
+.track u{position:absolute;top:-3px;bottom:-3px;width:3px;background:var(--hot);border-radius:2px;text-decoration:none}
+#hand{position:absolute;top:-6px;bottom:-6px;width:2px;background:var(--hot);pointer-events:none}
+#hand::before{content:"";position:absolute;top:-4px;left:-6px;border:7px solid transparent;border-top-color:var(--hot)}
+#now{min-height:52px;font-size:16px;margin:8px 0 0}
+#now b{font-weight:600}
+.screens{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px;margin-top:14px}
+.screen{background:var(--panel);border-radius:12px;padding:12px 14px;min-height:240px;display:flex;flex-direction:column}
+.screen header{display:flex;justify-content:space-between;gap:8px;font-size:14px;border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:8px}
+.screen.off{opacity:.55}
+.msgs{flex:1;max-height:340px;overflow:auto;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.4}
+.msgs div{overflow-wrap:anywhere;padding:6px 9px;border-radius:9px;max-width:92%}
+.user{align-self:flex-end;background:var(--ink);color:var(--panel)}
+.pend{align-self:flex-end;border:1.5px dashed var(--ink)}
+.assistant{background:var(--calm)}
+.other{color:var(--soft);padding:2px 0!important}
+.draft{border:1px solid var(--line);border-radius:9px;padding:7px 10px;margin-top:8px;font-size:14px;color:var(--soft);overflow-wrap:anywhere}
+.bad{color:var(--hotink);font-weight:500}
+.two{margin-bottom:36px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:clamp(20px,3vw,44px)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:18px;margin:6px 0 22px}
+.figs b{display:block;font-size:clamp(30px,4vw,44px);line-height:1.05;font-weight:500;letter-spacing:-.02em}
+.dark{background:light-dark(#101113,#000);color:#eceded}.dark .soft{color:#a2a7ae}
+.scroll{overflow-x:auto}pre{margin:0;padding:14px;background:var(--calm);border-radius:10px;overflow-x:auto}
+ul{margin:0;padding-left:20px}li{margin-bottom:8px;max-width:68ch}
+.find{border-top:1px solid var(--line);padding:14px 0}
+@media(max-width:600px){.lane{grid-template-columns:74px 1fr}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<section class="band"><div class="in">
+<h1>Evener crash replays</h1>
+<p>Each run is the real hub, session daemons and browser client together in one simulator that decides every crash, delay and lost connection. Drag along the run to see what each screen showed and what was on disk at that moment. In a run, <code>m1</code>, <code>m2</code> are messages a person typed, and <code>&lt;m1.0#1&gt;</code> is the model’s answer to <code>m1</code>.</p>
+<div class="row">
+<select id="pick" aria-label="Recorded run"></select>
+<button id="prev" aria-label="Previous event">Back</button><button id="play" class="main">Play</button><button id="next" aria-label="Next event">Next</button>
+<span id="time">0.000 s</span>
+</div>
+<div id="scale" role="slider" tabindex="0" aria-label="Moment in the run" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0"></div>
+<p id="now" aria-live="off"></p>
+<div class="screens" id="screens"></div>
+</div></section>
+<section class="band dark"><div class="in" id="need"></div></section>
+<section class="band"><div class="in" id="state"></div></section>
+<script>
+{
+const $=i=>document.getElementById(i), el=(t,c,s)=>{const e=document.createElement(t);if(c)e.className=c;if(s!=null)e.textContent=s;return e};
+let film=null, at=0, stops=[], timer=0, xs=[];
+const secs=t=>(t/1e6).toFixed(3)+' s';
+// Idle stretches are shortened so the moments that matter have room.
+const layout=()=>{let x=0,p=0;xs=stops.map(t=>{x+=Math.min(t-p,4e5)+Math.log1p((t-p)/1e3)*2e4;p=t;return x});const m=xs.at(-1)||1;xs=xs.map(v=>v/m)};
+const place=t=>{let lo=0,hi=stops.length-1;if(t<=stops[0])return xs[0];if(t>=stops[hi])return 1;while(hi-lo>1){const m=(lo+hi)>>1;stops[m]<=t?lo=m:hi=m}const f=(t-stops[lo])/(stops[hi]-stops[lo]||1);return xs[lo]+(xs[hi]-xs[lo])*f};
+const say=e=>{try{if(e.kind==='step'){const s=JSON.parse(e.what);const on=s.on||'',c=s.chat?` chat ${s.chat}`:'';const w={start:`${on} starts chat ${s.chat} with “${s.text}”`,send:`${on} sends “${s.text}”${s.mode?' as '+s.mode:''} in${c}`,open:`${on} opens${c}`,stop:`${on} presses Stop in${c}`,answer:`${on} answers the question in${c}`,rename:`${on} renames${c} to “${s.text}”`,leave:`${on} goes back to the list`,archive:`${on} archives${c}`,remove:`${on} removes a waiting message in${c}`,edit:`${on} edits a waiting message in${c}`,kill:`the ${s.on}${c&&s.on==='daemon'?' of'+c:''} is killed`,crash:`the ${s.on}${c&&s.on==='daemon'?' of'+c:''} is set to crash right ${s.mode} its disk write number ${s.n} from now`,term:`the ${s.on} is told to shut down`,restart:'someone runs evener hub restart',cut:`the connection of ${on} is lost${s.mode==='silent'?' without notice':''}`,stall:`the network of ${on} stops passing data`,reload:s.mode==='crash'?`${on} crashes and is reopened`:`${on} reloads`,hide:`${on} is now ${s.mode}`,full:'the disk is full',slowdisk:`saving to disk takes ${s.n} ms`}[s.do];return w||e.what}}catch{}
+return {settle:'all disturbances end; everything may finish its work',PROBLEM:'Problem: '+e.what,ran:`${e.who} runs command ${e.what}`,asked:`the model is asked: ${e.what}`,sent:`${e.who}: message ${e.what}`,act:'',end:`${e.who} ended: ${e.what}`,uncaught:`${e.who} threw: ${e.what}`}[e.kind]??e.what};
+const hot=e=>e.kind==='PROBLEM'||e.kind==='uncaught'||(e.kind==='step'&&/"do":"(kill|crash|fail|term|hold|restart|cut|vanish|stall|reload|hide|full|slowdisk|power|reboot|shutdown|badfile|slowfile|outage|storage|spoil|rot|far-hub|upgrade|account|retire|force)"/.test(e.what));
+const calm=x=>/^</.test(x||'')&&!/^<m\d/.test(x);
+const last=(a,t,ok)=>{let r=null;for(const x of a){if(x.at>t)break;if(!ok||ok(x))r=x}return r};
+const draw=()=>{const s=$('scale');s.replaceChildren();for(const l of film.lanes){const r=el('div','lane');r.append(el('b','',l.name==='provider'?'model':l.name.replace(/^evener\[(\d+)\]$/,'daemon $1')));const k=el('div','track');for(const [a,b] of l.spans){const i=el('i');const x=place(a);i.style.left=x*100+'%';i.style.width=(place(b<0?film.end:b)-x)*100+'%';k.append(i)}
+for(const e of film.events)if(hot(e)&&e.kind!=='PROBLEM'){let on='';try{const p=JSON.parse(e.what);on=p.on==='daemons'?'hub':p.on||'hub';if(p.on==='daemon')on=film.lanes.find(q=>q.kind==='daemon'&&q.spans.some(z=>z[0]<=e.at&&(z[1]<0||z[1]>=e.at)))?.name}catch{on=e.who}if(on===l.name){const u=el('u');u.style.left=place(e.at)*100+'%';u.title=say(e);k.append(u)}}
+r.append(k);s.append(r)}
+const wrap=el('div');wrap.style.cssText='position:absolute;inset:0 0 0 '+(innerWidth<=600?74:104)+'px;pointer-events:none';const h=el('div');h.id='hand';wrap.append(h);s.append(wrap)};
+const screen=(name,v,up)=>{const d=el('div','screen'+(up?'':' off'));const h=el('header');h.append(el('b','',name),el('span',v&&!v.connected?'bad':'soft',!up?'closed':!v?'starting':v.connected?(v.open?.status||'connected'):v.phase));d.append(h);const m=el('div','msgs');
+const o=v?.open;if(o){for(const r of o.rows||[]){if(r.kind==='seenDivider')continue;const u=(r.kind==='user'||r.kind==='steering')&&!calm(r.text);m.append(el('div',u?'user':r.kind==='assistant'?'assistant':'other',(u||r.kind==='assistant'?'':r.kind+(r.tool?' '+r.tool:'')+': ')+(r.text||r.output||r.error||'').slice(0,260)))}
+for(const p of o.pending||[])m.append(el('div','pend',p.text+' ('+(p.caption||p.state)+')'));for(const q of o.questions||[])for(const x of q.questions||[])m.append(el('div','assistant','Question: '+(x.question||'')));if(o.error)m.append(el('div','bad',o.error))}
+else if(v?.sessions){for(const s of v.sessions)m.append(el('div','other',s.title+' · '+s.status));if(!v.sessions.length)m.append(el('div','other','No sessions yet'))}
+d.append(m);const t=o?.draft?.text||v?.starting?.draft?.text;if(t)d.append(el('div','draft','Typing: '+t));setTimeout(()=>m.scrollTop=m.scrollHeight);return d};
+const show=()=>{const t=stops[at]??0;$('time').textContent=secs(t);$('hand').style.left=xs[at]*100+'%';$('scale').setAttribute('aria-valuenow',Math.round(xs[at]*1000));
+const here=film.events.filter(e=>e.at===t).map(e=>[say(e),hot(e)]).filter(e=>e[0]);const n=$('now');n.replaceChildren();if(here.length)for(const [s,h] of here.slice(-4)){n.append(el(h?'b':'span',h?'bad':'',s[0].toUpperCase()+s.slice(1)+'. '))}else{const e=last(film.events,t,e=>say(e));n.append(el('span','soft',e?'After: '+say(e):''))}
+const c=$('screens');c.replaceChildren();for(const l of film.lanes)if(l.kind==='client'){const up=l.spans.some(s=>s[0]<=t&&(s[1]<0||s[1]>t));const f=last(film.frames,t,x=>x.client===l.name);c.append(screen(l.name,up?f?.view:null,up))}
+const d=el('div','screen');const h=el('header');h.append(el('b','','Saved on disk'));d.append(h);const m=el('div','msgs');for(const x of film.disk){if(x.at>t)break;if(x.kind==='ENVIRONMENT'||!x.text)continue;m.append(el('div','other','chat '+x.chat+' · '+x.kind.toLowerCase().replace('_',' ')+': '+x.text.slice(0,200)))}d.append(m);c.append(d);setTimeout(()=>m.scrollTop=m.scrollHeight)};
+const go=i=>{at=Math.max(0,Math.min(stops.length-1,i));show()};
+const stop=()=>{clearTimeout(timer);timer=0;$('play').textContent='Play'};
+const tick=()=>{if(at>=stops.length-1)return stop();const w=Math.min(700,Math.max(60,(stops[at+1]-stops[at])/2e3));timer=setTimeout(()=>{go(at+1);tick()},w)};
+const load=async f=>{stop();$('now').textContent='Loading the run…';film=await(await fetch(f.file)).json();const set=new Set([0,film.end]);for(const e of film.events)if(say(e))set.add(e.at);for(const x of film.frames)set.add(x.at);for(const x of film.disk)set.add(x.at);stops=[...set].sort((a,b)=>a-b);layout();draw();const p=film.events.find(e=>hot(e));go(p?stops.indexOf(p.at):0)};
+const seek=e=>{const r=$('scale').getBoundingClientRect(),o=innerWidth<=600?74:104,x=Math.max(0,Math.min(1,(e.clientX-r.left-o)/(r.width-o)));let b=0;xs.forEach((v,i)=>{if(Math.abs(v-x)<Math.abs(xs[b]-x))b=i});go(b)};
+let drag=false;$('scale').addEventListener('pointerdown',e=>{drag=true;stop();$('scale').setPointerCapture(e.pointerId);seek(e)});$('scale').addEventListener('pointermove',e=>drag&&seek(e));for(const x of['pointerup','pointercancel'])$('scale').addEventListener(x,()=>drag=false);
+$('scale').addEventListener('keydown',e=>{const k={ArrowRight:1,ArrowLeft:-1,PageDown:10,PageUp:-10}[e.key];if(k){e.preventDefault();stop();go(at+k)}});
+$('prev').onclick=()=>{stop();go(at-1)};$('next').onclick=()=>{stop();go(at+1)};$('play').onclick=()=>{if(timer)return stop();if(at>=stops.length-1)go(0);$('play').textContent='Pause';tick()};
+addEventListener('resize',()=>film&&(draw(),show()));
+const text=s=>{const f=document.createDocumentFragment();s.split(/(`[^`]+`|\*[^*]+\*)/).forEach(p=>{f.append(p[0]==='`'?el('code','',p.slice(1,-1)):p[0]==='*'&&p.length>1?el('b','',p.slice(1,-1)):p)});return f};
+(async()=>{const s=await(await fetch('state.json')).json();
+const list=(h,a)=>{const d=el('div');d.append(el('h3','',h));const u=el('ul');for(const x of a){const l=el('li');l.append(text(x));u.append(l)}d.append(u);return d};
+const n=$('need');n.append(el('h2','',s.need.title));for(const x of s.need.items){const p=el('p');p.append(text(x));n.append(p)}
+const t=$('state');t.append(el('h2','',s.title));const g=el('div','figs');for(const [v,l] of s.figures){const d=el('div');d.append(el('b','',v),el('span','soft',l));g.append(d)}t.append(g);
+const w=el('div','two');for(const x of s.lists)w.append(list(x.title,x.items));t.append(w);
+if(s.findings.length){t.append(el('h2','',s.findingsTitle));for(const f of s.findings){const d=el('div','find');d.append(el('h3','',f.title));const p=el('p');p.append(text(f.text));d.append(p);if(f.run){const b=el('button','','Replay it');b.onclick=()=>{$('pick').value=f.run;load(s.runs.find(r=>r.id===f.run));scrollTo({top:0,behavior:'smooth'})};d.append(b)}t.append(d)}}
+if(s.commands.length)t.append(el('h2','','Run it yourself'));for(const c of s.commands){const p=el('p');p.append(text(c.what));t.append(p);const r=el('div','row');const q=el('pre','',c.run);q.style.flex='1 1 300px';const b=el('button','','Copy');b.onclick=async()=>{try{await navigator.clipboard.writeText(c.run);b.textContent='Copied'}catch{b.textContent='Select and copy'}setTimeout(()=>b.textContent='Copy',1500)};r.append(q,b);r.style.marginBottom='16px';t.append(r)}
+const k=$('pick');for(const r of s.runs){const o=el('option','',r.title);o.value=r.id;k.append(o)}k.onchange=()=>load(s.runs.find(r=>r.id===k.value));if(s.runs.length)load(s.runs[0])})().catch(e=>{$('now').textContent='The recorded runs could not be loaded: '+e.message});
+}
+</script>
+</body>
+</html>

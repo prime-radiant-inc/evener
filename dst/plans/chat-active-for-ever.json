@@ -1,0 +1,231 @@
+{
+ "seed": 1021095,
+ "lag": 50,
+ "think": 3000,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-3",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 82,
+   "do": "start",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m1 [load compact_context] [fold 1] [say 2 209]"
+  },
+  {
+   "at": 1008,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m2 [broken 2] [wait 2217]",
+   "mode": "queue",
+   "hasty": true
+  },
+  {
+   "at": 1480,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m3 [say 2 147]"
+  },
+  {
+   "at": 1987,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 2117,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m4 [x37 run 0] [say 2 169]"
+  },
+  {
+   "at": 38225,
+   "do": "open",
+   "on": "ios-3",
+   "chat": 1
+  },
+  {
+   "at": 64406,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m5 [say]"
+  },
+  {
+   "at": 84210,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m6 [ask] [say]"
+  },
+  {
+   "at": 84210,
+   "do": "answer",
+   "on": "ios-1",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 3,
+    "from": "said",
+    "for": 757,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 84735,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m7 [crew 1001 3 11 1619] [say]"
+  },
+  {
+   "at": 84735,
+   "do": "spoil",
+   "on": "daemon",
+   "chat": 2,
+   "text": "waiting meta",
+   "mode": "gone",
+   "n": 98,
+   "for": 24527,
+   "when": {
+    "on": "daemon",
+    "op": 0,
+    "owed": 1,
+    "limit": 12000
+   }
+  },
+  {
+   "at": 86913,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m8 [many 3 153] [x42 run 0] [load compact_context] [fold 2] [say 6 236]"
+  },
+  {
+   "at": 89607,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m9 [load compact_context] [fold 0] [say 4 111]"
+  },
+  {
+   "at": 89624,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m10 [broken 1] [say]"
+  },
+  {
+   "at": 90491,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m11 [say]"
+  },
+  {
+   "at": 90925,
+   "do": "reload",
+   "on": "ios-2",
+   "mode": "close",
+   "for": 1182
+  },
+  {
+   "at": 94623,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m12 [ask] [say]"
+  },
+  {
+   "at": 95213,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 2
+  },
+  {
+   "at": 95231,
+   "do": "archive",
+   "on": "ios-2",
+   "chat": 1
+  },
+  {
+   "at": 95265,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m14 [write] [say]"
+  },
+  {
+   "at": 95265,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m15 [crew 1004 2 7 1044] [say]"
+  },
+  {
+   "at": 95606,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m17 [follow 2 11 1107] [say]"
+  },
+  {
+   "at": 95759,
+   "do": "crash",
+   "on": "daemon",
+   "chat": 2,
+   "mode": "after",
+   "n": 22
+  },
+  {
+   "at": 99196,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m19 [ask] [say]"
+  },
+  {
+   "at": 99196,
+   "do": "answer",
+   "on": "ios-3",
+   "chat": 1,
+   "n": 1,
+   "when": {
+    "on": "daemon",
+    "op": 7,
+    "from": "said",
+    "after": true,
+    "for": 476,
+    "locks": 4,
+    "any": true,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 101269,
+   "do": "open",
+   "on": "ios-2",
+   "chat": 2
+  }
+ ],
+ "uses": [
+  "compact",
+  "long",
+  "spoil"
+ ]
+}

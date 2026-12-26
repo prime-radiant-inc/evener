@@ -1,0 +1,58 @@
+{
+ "seed": 1,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  },
+  {
+   "id": "web-2",
+   "kind": "web",
+   "profile": "p-web-1"
+  }
+ ],
+ "steps": [
+  {
+   "at": 0,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 4000,
+   "do": "open",
+   "on": "web-2",
+   "chat": 1
+  },
+  {
+   "at": 7000,
+   "do": "stall",
+   "on": "web-1",
+   "for": 8000
+  },
+  {
+   "at": 7000,
+   "do": "stall",
+   "on": "web-2",
+   "for": 2000
+  },
+  {
+   "at": 7500,
+   "do": "send",
+   "on": "web-2",
+   "chat": 1,
+   "text": "m2 [say]"
+  },
+  {
+   "at": 18000,
+   "do": "send",
+   "on": "web-2",
+   "chat": 1,
+   "text": "m3 [say]"
+  }
+ ],
+ "uses": [
+  "eyes"
+ ]
+}

@@ -126,7 +126,7 @@ packages and test files do not count.
 | `GOMAXPROCS` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
 | `GOMODCACHE` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/execenv`, `agent/sandbox` |
 | `GOPATH` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox`, `scripts/lib/private-go-home.sh` |
-| `HOME` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox`, `appwire-client/typescript/pathRows.ts` and 20 more |
+| `HOME` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox`, `appwire-client/typescript/pathRows.ts` and 21 more |
 | `LANG` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
 | `NVM_DIR` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
 | `PATH` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox`, `docs-site/scripts/site.browser.mjs` and 3 more |
@@ -149,6 +149,7 @@ Dev tooling and test rigs declare these themselves.
 |---|---|---|
 | `CLAUDE_CODE_EXECUTABLE` | none | `internal/acpprofile` |
 | `CODEX_PATH` | none | `internal/acpprofile` |
+| `DST_MEMORY` | none | `dst/sim` |
 | `EVENER_AGENT_STATIC_BIN` | none | `internal/devtool/shardrun` |
 | `EVENER_FUZZ_PERSIST` | [developing-evener/fuzzing.md](../developing-evener/fuzzing.md) | `fuzz/promoter` |
 | `EVENER_HUB_LIVE_STACK_BIN` | none | `internal/devtool/shardrun` |
@@ -164,6 +165,7 @@ Dev tooling and test rigs declare these themselves.
 | `EVENER_SHARD_JSON_DIR` | none | `cmd/evener-dev` |
 | `EVENER_SHARD_JSON_PACKAGE` | none | `cmd/evener-dev` |
 | `EVENER_SHARD_RUN_FILE` | [developing-evener/testing.md](../developing-evener/testing.md) | `internal/devtool/shardrun` |
+| `EVENER_SRC` | none | `dst/sim` |
 | `EVENER_WEB_VITEST_JSON` | none | `cmd/evener-dev` |
 | `GITHUB_STEP_SUMMARY` | none | `cmd/evener-go-deps` |
 | `HOST_CONFIG_PROBE_CHILD` | none | `internal/loopbackguard` |

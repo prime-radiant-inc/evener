@@ -1,0 +1,42 @@
+package signal
+
+import (
+	"os"
+	"simrt"
+)
+
+var simSlot = simrt.NewSlot()
+
+var simZero handlerTable
+
+func simHandlers() *handlerTable {
+	if simrt.Node() == 0 {
+		return &simZero
+	}
+	return simrt.Slot(simSlot, func() any { return new(handlerTable) }).(*handlerTable)
+}
+
+// SimDeliver hands sig to the current node's handlers and reports whether
+// any wanted it or the node ignores it; if not, the signal's default action applies.
+func SimDeliver(sig os.Signal) bool {
+	n := signum(sig)
+	h := simHandlers()
+	h.Lock()
+	wanted := n >= 0 && h.ref[n] > 0
+	ignored := n >= 0 && h.simIgnored[n]
+	h.Unlock()
+	if wanted {
+		process(sig)
+	}
+	return wanted || ignored
+}
+
+// simIgnore notes the signals that the current node ignores: all if it names none.
+func simIgnore(sigs []os.Signal) {
+	h := simHandlers()
+	h.Lock()
+	defer h.Unlock()
+	for n := range h.simIgnored {
+		h.simIgnored[n] = len(sigs) == 0
+	}
+}

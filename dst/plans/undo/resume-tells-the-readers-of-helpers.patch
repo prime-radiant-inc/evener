@@ -1,0 +1,10 @@
+--- a/cmd/evener-hub/app_rpc.go
++++ b/cmd/evener-hub/app_rpc.go
+@@ -1586,7 +1586,6 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
+ 	}
+ 	if cfg.Roster != nil {
+ 		cfg.Roster.SetOnFenceEnded(relay.resyncUnfencedSession)
+-		cfg.Roster.SetOnSubagentsServed(relay.resyncDelegates)
+ 	}
+ 	if observeHubRelay != nil {
+ 		observeHubRelay(relay)
