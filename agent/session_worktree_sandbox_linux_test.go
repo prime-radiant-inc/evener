@@ -178,13 +178,17 @@ func TestSandboxedSessionCreatesWorktreesOutsideTheCheckout(t *testing.T) {
 }
 
 // REAL bwrap: git worktree remove deletes the registry files it can before it
-// reports the lane it cannot, so no operation may hand it such a lane.
+// reports the lane it cannot, so no operation may hand it a lane outside both
+// the main checkout and Evener's trusted managed worktree directories (for
+// example, a lane left under a previous custom worktree_dir).
 func TestSandboxedSessionKeepsLanesItCannotWrite(t *testing.T) {
 	// Serial: the sandboxed fixture changes the process-wide close pass budget.
 	ctx := context.Background()
-	r, _ := newSandboxedWorktreeRepo(t)
+	r, outside := newSandboxedWorktreeRepo(t)
+	r.s.cfg.WorktreeDir = filepath.Join(outside, "old-worktrees")
 	path := r.createAndLeave(t, "boxed")
 	id, lane, _ := r.seedStableIsolationLane(t)
+	r.s.cfg.WorktreeDir = ""
 
 	intact := func(after, lanePath string) {
 		t.Helper()

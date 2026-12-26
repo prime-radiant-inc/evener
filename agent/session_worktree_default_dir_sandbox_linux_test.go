@@ -1,0 +1,287 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/identifier"
+)
+
+// newSandboxedDefaultDirRepo creates a sandboxed session in mode using the
+// default WorktreeDir ("") whose state root lives outside the main checkout.
+// Callers must be serial top-level tests because newSandboxedWorktreeRepo
+// adjusts the package-wide close pass budget.
+func newSandboxedDefaultDirRepo(t *testing.T, mode sandbox.Mode) (r *wtRepo, outside string) {
+	t.Helper()
+	r, outside = newSandboxedWorktreeRepo(t)
+	if mode != sandbox.ModeWorkspaceWrite {
+		r.setEnv(r.sandboxed(t, mode, r.mainRoot))
+	}
+	return r, outside
+}
+
+// REAL bwrap: default WorktreeDir ("") puts Evener-managed lanes under the
+// state root outside mainRepoRoot. Sandboxed sessions in workspace-write and
+// restricted modes must be able to remove, dispose, prune, and close-retire
+// those lanes via the scoped host-side descriptor-safe removal path.
+func TestSandboxedDefaultDirRetiresManagedLanes(t *testing.T) {
+	// Serial: newSandboxedWorktreeRepo adjusts the process-wide close pass budget.
+	ctx := context.Background()
+	modes := []sandbox.Mode{sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted}
+	for _, mode := range modes {
+		t.Run("mode="+mode.String(), func(t *testing.T) {
+			named := func(t *testing.T, r *wtRepo, name string) (string, string) {
+				return name, r.createAndLeave(t, name)
+			}
+			delegate := func(t *testing.T, r *wtRepo, _ string) (string, string) {
+				id, lane, _ := r.seedStableIsolationLane(t)
+				return id, lane
+			}
+			cases := []struct {
+				name       string
+				seed       func(*testing.T, *wtRepo) (string, string)
+				op         func(*testing.T, *wtRepo, string, string) error
+				branchKept bool
+			}{
+				{
+					name: "remove",
+					seed: func(t *testing.T, r *wtRepo) (string, string) { return named(t, r, "boxed") },
+					op: func(_ *testing.T, r *wtRepo, name, _ string) error {
+						_, err := r.s.worktreeRemove(ctx, name, false, false, false)
+						return err
+					},
+					branchKept: true,
+				},
+				{
+					name: "remove with branch",
+					seed: func(t *testing.T, r *wtRepo) (string, string) { return named(t, r, "boxed") },
+					op: func(_ *testing.T, r *wtRepo, name, _ string) error {
+						_, err := r.s.worktreeRemove(ctx, name, false, false, true)
+						return err
+					},
+				},
+				{
+					name: "remove nested name",
+					seed: func(t *testing.T, r *wtRepo) (string, string) { return named(t, r, "nested/boxed") },
+					op: func(_ *testing.T, r *wtRepo, name, _ string) error {
+						_, err := r.s.worktreeRemove(ctx, name, false, false, true)
+						return err
+					},
+				},
+				{
+					name: "sweep",
+					seed: func(t *testing.T, r *wtRepo) (string, string) { return named(t, r, "boxed") },
+					op: func(_ *testing.T, r *wtRepo, _, _ string) error {
+						res, err := r.s.worktreeSweep(ctx, 0)
+						if err == nil && len(res.Removed) == 0 {
+							return fmt.Errorf("sweep removed nothing; skipped=%+v", res.Skipped)
+						}
+						return err
+					},
+				},
+				{
+					name: "dispose",
+					seed: func(t *testing.T, r *wtRepo) (string, string) { return delegate(t, r, "") },
+					op: func(_ *testing.T, r *wtRepo, name, _ string) error {
+						_, err := r.s.worktreeDispose(ctx, name, disposeOptions{})
+						return err
+					},
+				},
+				{
+					name: "dispose keeping branch",
+					seed: func(t *testing.T, r *wtRepo) (string, string) { return delegate(t, r, "") },
+					op: func(_ *testing.T, r *wtRepo, name, _ string) error {
+						_, err := r.s.worktreeDispose(ctx, name, disposeOptions{keepBranch: true})
+						return err
+					},
+					branchKept: true,
+				},
+				{
+					name: "close",
+					seed: func(t *testing.T, r *wtRepo) (string, string) { return delegate(t, r, "") },
+					op: func(_ *testing.T, r *wtRepo, _, _ string) error {
+						r.s.disposeDelegateLanesAtClose(ctx)
+						return nil
+					},
+				},
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					r, _ := newSandboxedDefaultDirRepo(t, mode)
+					bystander := r.createAndLeave(t, "sibling")
+					if err := os.WriteFile(filepath.Join(bystander, "kept"), nil, 0o644); err != nil {
+						t.Fatalf("write kept: %v", err)
+					}
+					name, path := tc.seed(t, r)
+					if err := tc.op(t, r, name, path); err != nil {
+						t.Fatalf("%s: %v", tc.name, err)
+					}
+					if _, err := os.Lstat(path); !os.IsNotExist(err) {
+						t.Fatalf("lane still exists at %s (lstat err=%v)", path, err)
+					}
+					r.assertOnlyRegistered(t, []string{bystander})
+					if got := r.branchExists(t, name); got != tc.branchKept {
+						t.Fatalf("branch %q exists = %v, want %v", name, got, tc.branchKept)
+					}
+				})
+			}
+		})
+	}
+}
+
+// REAL bwrap: sweep 3 of sweep clears prunable registry entries for managed
+// default-dir lanes whose directory was deleted out of band.
+func TestSandboxedDefaultDirSweepClearsPrunableRegistryEntry(t *testing.T) {
+	// Serial: newSandboxedWorktreeRepo adjusts the process-wide close pass budget.
+	r, _ := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
+	bystander := r.createAndLeave(t, "sibling")
+	if err := os.WriteFile(filepath.Join(bystander, "kept"), nil, 0o644); err != nil {
+		t.Fatalf("write kept: %v", err)
+	}
+	path := r.createAndLeave(t, "vanished")
+	// Remove only the lane folder so the sidecar remains and git marks the
+	// registration prunable.
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	res, err := r.s.worktreeSweep(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("worktreeSweep: %v", err)
+	}
+	if !res.RegistryPruned {
+		t.Fatalf("RegistryPruned = false, skipReason=%q", res.RegistrySkipReason)
+	}
+	r.assertOnlyRegistered(t, []string{bystander})
+}
+
+// REAL bwrap: ModeReadOnly, symlinked lanes, symlinked holder directories, and
+// non-managed / external worktrees outside the trusted project holder must all
+// stay refused.
+func TestSandboxedDefaultDirRefusesReadOnlyExternalAndSymlinkedLanes(t *testing.T) {
+	// Serial: newSandboxedWorktreeRepo adjusts the process-wide close pass budget.
+	ctx := context.Background()
+
+	t.Run("read-only sandbox refuses remove and dispose", func(t *testing.T) {
+		r, _ := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
+		path := r.createAndLeave(t, "boxed")
+		id, lane, _ := r.seedStableIsolationLane(t)
+		r.setEnv(r.sandboxed(t, sandbox.ModeReadOnly, r.mainRoot))
+
+		if _, err := r.s.worktreeRemove(ctx, "boxed", false, false, true); err == nil {
+			t.Fatal("read-only sandbox removed managed lane")
+		}
+		if _, err := r.s.worktreeDispose(ctx, id, disposeOptions{}); err == nil {
+			t.Fatal("read-only sandbox disposed delegate lane")
+		}
+		r.porcelainEntry(t, path)
+		r.porcelainEntry(t, lane)
+	})
+
+	t.Run("external worktree outside managed holder gets no grant", func(t *testing.T) {
+		r, outside := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
+		external := filepath.Join(outside, "external-holder", "ext")
+		if err := os.MkdirAll(filepath.Dir(external), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		r.addUnmanagedWorktreeAt(t, external, "ext-branch")
+		st := r.s.worktreeStateSnapshot()
+		metaDir := metaDirForProject(filepath.Join(st.recordsRoot, st.project.ID))
+		if err := os.MkdirAll(metaDir, 0o755); err != nil {
+			t.Fatalf("mkdir meta: %v", err)
+		}
+		sc := worktree.Sidecar{
+			Name:         "ext",
+			Path:         external,
+			Branch:       "ext-branch",
+			BaseSHA:      strings.TrimSpace(wtGit(t, r.mainRoot, "rev-parse", "HEAD")),
+			OriginalRoot: r.mainRoot,
+		}
+		if err := worktree.WriteSidecarExcl(metaDir, "ext", sc); err != nil {
+			t.Fatalf("WriteSidecarExcl: %v", err)
+		}
+		run, control, done, err := r.s.worktreeControlRun(ctx, r.mainRoot)
+		if err != nil {
+			t.Fatalf("worktreeControlRun: %v", err)
+		}
+		defer done()
+		removalControl, doneRemoval := r.s.worktreeRemovalControl(control, metaDir, external, sc)
+		defer doneRemoval()
+		if removalControl != control {
+			t.Fatal("external worktree outside trusted holder received a control grant")
+		}
+		if err := requireRemovableLane(run, removalControl, external); err == nil {
+			t.Fatal("requireRemovableLane allowed an external worktree outside trusted holder")
+		}
+		r.porcelainEntry(t, external)
+	})
+
+	t.Run("symlink at lane path is refused without touching target", func(t *testing.T) {
+		r, outside := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
+		path := r.createAndLeave(t, "boxed")
+		bystander := filepath.Join(outside, "bystander-dir", "boxed")
+		if err := os.MkdirAll(filepath.Dir(bystander), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		r.addUnmanagedWorktreeAt(t, bystander, "bystander")
+		if err := os.Rename(path, path+"-aside"); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		if err := os.Symlink(bystander, path); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if _, err := r.s.worktreeRemove(ctx, "boxed", true, true, true); err == nil {
+			t.Fatal("remove followed symlink at lane path")
+		}
+		r.porcelainEntry(t, bystander)
+	})
+
+	t.Run("symlink at holder dir gets no grant", func(t *testing.T) {
+		r, outside := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
+		path := r.createAndLeave(t, "boxed")
+		holder := filepath.Dir(path)
+		elsewhere := filepath.Join(outside, "real-holder")
+		if err := os.Rename(holder, elsewhere); err != nil {
+			t.Fatalf("rename holder: %v", err)
+		}
+		if err := os.Symlink(elsewhere, holder); err != nil {
+			t.Fatalf("symlink holder: %v", err)
+		}
+		if _, err := r.s.worktreeRemove(ctx, "boxed", true, true, true); err == nil {
+			t.Fatal("remove followed symlink at holder directory")
+		}
+		if _, err := os.Stat(filepath.Join(elsewhere, "boxed", ".git")); err != nil {
+			t.Fatalf("symlink target lane was disturbed: %v", err)
+		}
+	})
+
+	t.Run("in-checkout lane receives no extra grant", func(t *testing.T) {
+		r, _ := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
+		r.s.cfg.WorktreeDir = filepath.Join(".evener", "worktrees")
+		lane := r.createAndLeave(t, "inside")
+		st := r.s.worktreeStateSnapshot()
+		metaDir := metaDirForProject(filepath.Join(st.recordsRoot, st.project.ID))
+		sc, err := worktree.ReadSidecar(metaDir, "inside")
+		if err != nil {
+			t.Fatalf("ReadSidecar: %v", err)
+		}
+		_, control, done, err := r.s.worktreeControlRun(ctx, r.mainRoot)
+		if err != nil {
+			t.Fatalf("worktreeControlRun: %v", err)
+		}
+		defer done()
+		if !identifier.PathUnder(lane, r.mainRoot) {
+			t.Fatalf("expected %s under %s", lane, r.mainRoot)
+		}
+		removalControl, doneRemoval := r.s.worktreeRemovalControl(control, metaDir, lane, sc)
+		defer doneRemoval()
+		if removalControl != control {
+			t.Fatal("in-checkout lane must not receive an extra control grant")
+		}
+	})
+}

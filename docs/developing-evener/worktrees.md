@@ -83,13 +83,17 @@ depends on where it is:
 
 In a sandboxed session, `create` grants git the new worktree's own directory when
 it lies outside the main checkout, never the directory other worktrees share, and
-a create that fails or is cancelled takes its own worktree back. No later operation
-can write there. Where the sandbox cannot write a worktree, `remove` and `dispose` refuse,
-and `sweep` and close-time disposal keep it: the worktree stays registered and a
-delegate stays resumable. Remove it from an unsandboxed session.
+a create that fails or is cancelled takes its own worktree back. When `remove`,
+`dispose`, `sweep`, or close-time disposal retires a record-backed managed worktree
+outside the main checkout under a trusted project worktree directory (the default
+state-root location, the configured `worktree_dir`, or the legacy records
+directory), evener borrows a scoped control policy over that holder directory
+solely for descriptor-safe host-side removal; no shell or git subprocess runs with
+that grant. `read-only` sandboxes, symlinks at the lane or holder directory, and
+worktrees outside those trusted project directories still refuse.
 
-Where the sandbox can write a worktree, as inside the main checkout, evener
-deletes it itself, because `git worktree remove` cannot finish inside the sandbox
+Evener deletes a sandboxed session's worktrees itself, because `git worktree remove`
+cannot finish inside the sandbox
 (see [sandbox internals](../internals/sandbox-internals.md#subagents-and-worktrees)).
 It refuses what git refuses, follows no symlink, and deletes only the worktree and
 the registry entry that names it. Read-only directories, such as those of a Go module

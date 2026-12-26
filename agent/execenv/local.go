@@ -514,6 +514,25 @@ func (e *LocalExecutionEnvironment) UseControlPolicy(mainRepoRoot string, worktr
 	return nil
 }
 
+// UseControlReadRoots adds dirs to this control env's Spawned.ReadRoots
+// (filtered against Masked) without widening any write root.
+func (e *LocalExecutionEnvironment) UseControlReadRoots(dirs ...string) error {
+	if e.Sandbox == nil || len(dirs) == 0 {
+		return nil
+	}
+	updated := e.Sandbox.WithReadOnlyRoots(dirs...)
+	e.Sandbox = &updated
+	e.invalidateSandboxFS()
+	if e.Wrapper != nil {
+		w, err := e.Wrapper.WithPolicy(updated)
+		if err == nil {
+			e.Wrapper = w
+		}
+		return err
+	}
+	return nil
+}
+
 // WithControlPolicy returns a clone rooted at mainRepoRoot under the control
 // policy, for a git command that edits the worktree registry. A host that cannot
 // satisfy that policy leaves SandboxReRootError set, and the clone refuses every

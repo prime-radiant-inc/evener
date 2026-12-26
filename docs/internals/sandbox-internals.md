@@ -1080,7 +1080,11 @@ session's worktrees:
 
 - It runs only for a worktree a record names, after every check an unsandboxed
   removal makes, and only when the policy lets the session write both the worktree
-  and the registry. `read-only` refuses.
+  and the registry — or, for an Evener-managed worktree outside the main checkout
+  under a trusted project worktree directory, under a temporary scoped control
+  policy over that holder directory used solely for the descriptor-safe host
+  removal (no shell or git subprocess runs with that grant). `read-only` refuses,
+  and paths outside the main checkout and those trusted project directories refuse.
 - It deletes only the one registry entry that names the worktree, and only when the
   worktree's `.git` file names that entry in return.
 - It opens every directory without following links and deletes relative to what it

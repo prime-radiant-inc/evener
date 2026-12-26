@@ -18,6 +18,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
 	_ "primeradiant.com/evener/llm/providers/all"
 )
@@ -71,9 +72,26 @@ func TestWorktreeCleanupLive(t *testing.T) {
 				// every scratch directory of this session tree and nothing else.
 				tempRoot := cleanupEvalDir(t, "tmp")
 				t.Setenv("TMPDIR", tempRoot)
+				stateRoot := cleanupEvalVarTmpDir(t, "state")
+				stateDir := filepath.Join(stateRoot, "evener", "projects", "workspace")
+				if err := os.MkdirAll(stateDir, 0o700); err != nil {
+					t.Fatalf("mkdir state: %v", err)
+				}
 				dir := newCleanupEvalRepo(t)
 				env := execenv.NewLocalExecutionEnvironment(dir)
-				root, err := NewSession(client, prof, env, SessionConfig{StateDir: cleanupEvalDir(t, "state")})
+				facts := sharedHostProber{}.Probe()
+				facts.Home = cleanupEvalDir(t, "home")
+				facts.SessionStateDir = stateDir
+				facts.EvenerStateRoots = []string{filepath.Join(stateRoot, "evener")}
+				policy, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, facts, dir)
+				if err != nil {
+					t.Skipf("host cannot enforce %s: %v", sandbox.ModeWorkspaceWrite, err)
+				}
+				if err := env.EnableSandbox(&policy); err != nil {
+					t.Skipf("host cannot provision the sandbox: %v", err)
+				}
+				defer func() { _ = env.DisposeSessionScratch() }()
+				root, err := NewSession(client, prof, env, SessionConfig{StateDir: stateDir})
 				if err != nil {
 					t.Fatalf("NewSession: %v", err)
 				}
@@ -139,6 +157,23 @@ func TestWorktreeCleanupLive(t *testing.T) {
 			})
 		}
 	}
+}
+
+// cleanupEvalVarTmpDir makes a neutral directory under /var/tmp so default
+// managed worktrees sit outside both the project checkout and the sandbox's
+// private /tmp mount.
+func cleanupEvalVarTmpDir(t *testing.T, name string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/var/tmp", name+"-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
 }
 
 // cleanupEvalDir makes a directory whose path says nothing about the eval. The

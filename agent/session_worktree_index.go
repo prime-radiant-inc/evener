@@ -130,8 +130,8 @@ func (m managedWorktrees) holdsOnlyWorktrees(dir string) (bool, error) {
 // here, empty, because the sandbox can only bind a directory that exists;
 // discard removes it again if the add fails. A directory inside the checkout is
 // already writable, and granting it by path would follow a symlink a sandboxed
-// command put there. No operation but create and its rollback (removeFreshLane) gets
-// a grant, so a session cannot remove an earlier lane outside its checkout.
+// command put there. Later lifecycle operations borrow a scoped holder grant
+// solely for descriptor-safe host-side removal via worktreeRemovalControl.
 func grantWorktreeCreation(control *execenv.LocalExecutionEnvironment, mainRepoRoot string, owned managedWorktrees, name string) (discard func(), err error) {
 	discard = func() {}
 	if control.Sandbox == nil || control.Sandbox.Mode == sandbox.ModeReadOnly || owned.inCheckout {
