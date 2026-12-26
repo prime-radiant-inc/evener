@@ -93,11 +93,11 @@ func TestALaneOutOfReachIsNotDeleted(t *testing.T) {
 		}
 	}
 	prune := func(t *testing.T, o outOfReach) {
-		res, err := o.r.s.worktreePrune(ctx, 0)
+		res, err := o.r.s.worktreeSweep(ctx, 0)
 		if err != nil {
 			t.Fatalf("prune: %v", err)
 		}
-		if len(res.Removed) != 0 || !slices.ContainsFunc(res.Skipped, func(e WorktreePruneEntry) bool { return e.Name == o.name }) {
+		if len(res.Removed) != 0 || !slices.ContainsFunc(res.Skipped, func(e WorktreeSweepEntry) bool { return e.Name == o.name }) {
 			t.Errorf("prune removed %+v and skipped %+v, want %s skipped", res.Removed, res.Skipped, o.name)
 		}
 		if res.RegistryPruned || res.RegistrySkipReason == "" {
@@ -244,7 +244,7 @@ func TestLanesDeletedWithTheirDirectoryInTheCheckoutCanGo(t *testing.T) {
 	}
 	// The first run drops git's entry, the next what is left without one.
 	for range 2 {
-		if res, err := r.s.worktreePrune(ctx, 0); err != nil || !res.RegistryPruned {
+		if res, err := r.s.worktreeSweep(ctx, 0); err != nil || !res.RegistryPruned {
 			t.Errorf("prune = %+v, %v, want its registry step done", res, err)
 		}
 	}

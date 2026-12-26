@@ -85,11 +85,15 @@ export function worktreeWords(item: WorktreeStep): StepWords {
     }
     case "remove":
       return withDetail(onWorktree("Removed", name), dirty);
+    // prune is the sweep's retired name; saved transcripts still carry it.
+    case "sweep":
     case "prune": {
       const removed = countOf(result, "removed");
       const skipped = countOf(result, "skipped");
-      if (removed === undefined && skipped === undefined) return { verb: "Pruned worktrees" };
-      return { verb: "Pruned worktrees", detail: `${removed ?? 0} removed, ${skipped ?? 0} skipped` };
+      const verb = operation === "sweep" ? "Swept worktrees" : "Pruned worktrees";
+      return removed === undefined && skipped === undefined
+        ? { verb }
+        : { verb, detail: `${removed ?? 0} removed, ${skipped ?? 0} skipped` };
     }
     case "adopt": {
       // The result names the managed worktree the adopted path became.
@@ -144,6 +148,9 @@ export function worktreeProgress(item: Pick<WorktreeStep, "argumentsJSON">): str
       return "Leaving the worktree";
     case "remove":
       return `Removing ${target}`;
+    // prune is the sweep's retired name; saved transcripts still carry it.
+    case "sweep":
+      return "Sweeping worktrees";
     case "prune":
       return "Pruning worktrees";
     case "adopt":

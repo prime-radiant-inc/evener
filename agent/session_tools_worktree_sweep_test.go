@@ -245,20 +245,20 @@ func TestWorktreeList_ExecuteCall_NoMaxCharsTruncation(t *testing.T) {
 	}
 }
 
-// pruneOp drives the prune operation through the registered tool surface.
-func (r *wtRepo) pruneOp(t *testing.T) (map[string]any, error) {
-	return r.pruneOpArgs(t, nil)
+// sweepOp drives the prune operation through the registered tool surface.
+func (r *wtRepo) sweepOp(t *testing.T) (map[string]any, error) {
+	return r.sweepOpArgs(t, nil)
 }
 
-// pruneOpArgs drives the prune operation with extra tool arguments beyond the
+// sweepOpArgs drives the prune operation with extra tool arguments beyond the
 // operation name (the orphan arm's orphaned_delegate_days).
-func (r *wtRepo) pruneOpArgs(t *testing.T, extra map[string]any) (map[string]any, error) {
+func (r *wtRepo) sweepOpArgs(t *testing.T, extra map[string]any) (map[string]any, error) {
 	t.Helper()
 	rt := r.s.reg.Get("manage_worktree")
 	if rt == nil {
 		t.Fatal("registry is missing manage_worktree")
 	}
-	args := map[string]any{"operation": "prune"}
+	args := map[string]any{"operation": "sweep"}
 	maps.Copy(args, extra)
 	out, err := rt.Exec(t.Context(), r.s.currentEnv(), args)
 	if err != nil {
@@ -456,36 +456,36 @@ func TestWorktreeList_ListWorktreesErrorsWhenGitUnavailable(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_NotInGitRepo covers worktreePrune's own "not in a git
+// TestWorktreeSweep_NotInGitRepo covers worktreeSweep's own "not in a git
 // repository" guard.
-func TestWorktreePrune_NotInGitRepo(t *testing.T) {
+func TestWorktreeSweep_NotInGitRepo(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir() // not a git repo at all
 	s := newSession(t, withDir(dir))
-	_, err := s.worktreePrune(context.Background(), 0)
+	_, err := s.worktreeSweep(context.Background(), 0)
 	if err == nil || !strings.Contains(err.Error(), "not in a git repository") {
 		t.Fatalf("prune outside a git repo: err = %v, want the not-in-a-git-repository error", err)
 	}
 }
 
-// TestWorktreePrune_Sweep1ErrorPropagatesWhenGitUnavailable covers
-// error-propagation from worktreePrune's own first `worktree list --porcelain`
-// call: with every git call failing, that listing fails and worktreePrune must
+// TestWorktreeSweep_Sweep1ErrorPropagatesWhenGitUnavailable covers
+// error-propagation from worktreeSweep's own first `worktree list --porcelain`
+// call: with every git call failing, that listing fails and worktreeSweep must
 // surface it rather than continuing to sweep 2/3. The name predates this
 // coverage: the listing fails before collectRegisteredLanes, the first sweep,
 // is called, so the sweep-1 error path is not what this test exercises.
-func TestWorktreePrune_Sweep1ErrorPropagatesWhenGitUnavailable(t *testing.T) {
+func TestWorktreeSweep_Sweep1ErrorPropagatesWhenGitUnavailable(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	failAllWorktreeGit(r.s)
 
-	_, err := r.pruneOp(t)
+	_, err := r.sweepOp(t)
 	if !errors.Is(err, errWorktreeGitUnavailable) {
 		t.Fatalf("prune with git unavailable for sweep 1: err = %v, want the git-unavailable error", err)
 	}
 }
 
-func TestWorktreeList_DoesNotPrune(t *testing.T) {
+func TestWorktreeList_DoesNotSweep(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 
@@ -762,19 +762,19 @@ func TestWorktreeList_SymlinkedWorktreeRootCanonicalization(t *testing.T) {
 // prune — sweep 1 (registered managed worktrees)
 // ============================================================
 
-// TestWorktreePrune_Sweep1_RevParseHeadFails covers sweep 1's own
+// TestWorktreeSweep_Sweep1_RevParseHeadFails covers sweep 1's own
 // `git -C <path> rev-parse HEAD` error branch: the candidate is unlocked,
 // has no live work, has a sidecar, and is clean, but the tip lookup itself
 // fails — reported as a skip, never as a hard error (spec §5 sweep 1: a
 // per-entry git-query failure is a soft skip).
-func TestWorktreePrune_Sweep1_RevParseHeadFails(t *testing.T) {
+func TestWorktreeSweep_Sweep1_RevParseHeadFails(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	path := r.addManagedWorktreeFixture(t, "lane")
 
 	gitFailOnArgsRepoShim(t, r.mainRoot, "-C", path, "rev-parse", "HEAD")
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -791,11 +791,11 @@ func TestWorktreePrune_Sweep1_RevParseHeadFails(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_Sweep1_MergeCheckFails covers sweep 1's own
+// TestWorktreeSweep_Sweep1_MergeCheckFails covers sweep 1's own
 // disposableReason error branch: the candidate has commits beyond base (not
 // unchanged), so disposableReason must call worktree.Merged, and the
 // for-each-ref call that makes fails.
-func TestWorktreePrune_Sweep1_MergeCheckFails(t *testing.T) {
+func TestWorktreeSweep_Sweep1_MergeCheckFails(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	path := r.addManagedWorktreeFixture(t, "lane")
@@ -803,7 +803,7 @@ func TestWorktreePrune_Sweep1_MergeCheckFails(t *testing.T) {
 
 	gitFailOnArgsRepoShim(t, r.mainRoot, "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes/*/main")
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -817,18 +817,18 @@ func TestWorktreePrune_Sweep1_MergeCheckFails(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_Sweep1_BranchDeleteFailsDuringCollect covers sweep 1's
+// TestWorktreeSweep_Sweep1_BranchDeleteFailsDuringCollect covers sweep 1's
 // own `git branch -D` failure during collection: the worktree itself
 // removes cleanly, but deleting its now-orphaned branch fails. The lane is
 // reported and its record stays, so a later prune finishes it.
-func TestWorktreePrune_Sweep1_BranchDeleteFailsDuringCollect(t *testing.T) {
+func TestWorktreeSweep_Sweep1_BranchDeleteFailsDuringCollect(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	r.addManagedWorktreeFixture(t, "lane")
 
 	gitFailOnArgsRepoShim(t, r.mainRoot, "branch", "-D", "lane")
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -840,18 +840,18 @@ func TestWorktreePrune_Sweep1_BranchDeleteFailsDuringCollect(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_Sweep1_GoneBranchLaneCollected: a managed lane whose
+// TestWorktreeSweep_Sweep1_GoneBranchLaneCollected: a managed lane whose
 // recorded branch was already deleted must still be collected. Deleting an
 // already-absent branch is that deletion's success state, not a mutation
 // failure.
-func TestWorktreePrune_Sweep1_GoneBranchLaneCollected(t *testing.T) {
+func TestWorktreeSweep_Sweep1_GoneBranchLaneCollected(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	canonicalMain := r.canonicalMain(t)
 	metaDir := r.metaDir(t, canonicalMain)
 	path := r.addOrphanedBranchLaneFixture(t, "gone-branch-lane", "already-deleted-branch")
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune with an already-gone branch: %v", err)
 	}
@@ -870,11 +870,11 @@ func TestWorktreePrune_Sweep1_GoneBranchLaneCollected(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_Sweep1_GoneBranchLaneDoesNotBlockOtherLanes pins the
+// TestWorktreeSweep_Sweep1_GoneBranchLaneDoesNotBlockOtherLanes pins the
 // regression that bit us: one lane whose branch is already gone must not abort
 // the pass and leave every other prunable lane uncollected. The stale lane is
 // named to sort first, so an abort would strand the ordinary lane behind it.
-func TestWorktreePrune_Sweep1_GoneBranchLaneDoesNotBlockOtherLanes(t *testing.T) {
+func TestWorktreeSweep_Sweep1_GoneBranchLaneDoesNotBlockOtherLanes(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	canonicalMain := r.canonicalMain(t)
@@ -882,7 +882,7 @@ func TestWorktreePrune_Sweep1_GoneBranchLaneDoesNotBlockOtherLanes(t *testing.T)
 	stalePath := r.addOrphanedBranchLaneFixture(t, "aaa-gone-branch-lane", "already-deleted-branch")
 	ordinaryPath := r.addManagedWorktreeFixture(t, "zzz-ordinary-lane")
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -903,19 +903,19 @@ func TestWorktreePrune_Sweep1_GoneBranchLaneDoesNotBlockOtherLanes(t *testing.T)
 	}
 }
 
-// TestWorktreePrune_Sweep1_BranchDeleteRealFailureKeepsTheRecord is the negative
+// TestWorktreeSweep_Sweep1_BranchDeleteRealFailureKeepsTheRecord is the negative
 // guard for the gone-branch tolerance: a lane whose branch still exists, and whose
 // branch deletion is genuinely refused, is reported skipped and keeps its sidecar.
 // The sidecar names "main" (checked out at the main root), so `git branch -D main`
 // is really refused while the branch exists.
-func TestWorktreePrune_Sweep1_BranchDeleteRealFailureKeepsTheRecord(t *testing.T) {
+func TestWorktreeSweep_Sweep1_BranchDeleteRealFailureKeepsTheRecord(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	canonicalMain := r.canonicalMain(t)
 	metaDir := r.metaDir(t, canonicalMain)
 	r.addOrphanedBranchLaneFixture(t, "blocked-lane", "main")
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -930,13 +930,13 @@ func TestWorktreePrune_Sweep1_BranchDeleteRealFailureKeepsTheRecord(t *testing.T
 	}
 }
 
-// TestWorktreePrune_Sweep1_GoneBranchPrefixCollisionCollected: git's
+// TestWorktreeSweep_Sweep1_GoneBranchPrefixCollisionCollected: git's
 // for-each-ref matches a literal pattern as a prefix up to a slash, so
 // refs/heads/foo also matches refs/heads/foo/bar. A lane whose branch foo is
 // already gone must still be collected when a sibling branch foo/bar exists;
 // reading the descendant match as "foo present" would keep the lane's record
 // for good.
-func TestWorktreePrune_Sweep1_GoneBranchPrefixCollisionCollected(t *testing.T) {
+func TestWorktreeSweep_Sweep1_GoneBranchPrefixCollisionCollected(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	canonicalMain := r.canonicalMain(t)
@@ -946,7 +946,7 @@ func TestWorktreePrune_Sweep1_GoneBranchPrefixCollisionCollected(t *testing.T) {
 	wtGit(t, r.mainRoot, "branch", "gone-prefix-lane/child", r.head)
 	path := r.addOrphanedBranchLaneFixture(t, "gone-prefix-lane", "gone-prefix-lane")
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune with a gone branch that prefixes an existing branch: %v", err)
 	}
@@ -1033,14 +1033,14 @@ func TestP3CollectLane_BranchProbeFailureIsNotAbsence(t *testing.T) {
 	}
 }
 
-// TestWorktreePruneSweep2_NoMetaDirReturnsCleanly covers reconcileOrphanSidecars's
+// TestWorktreeSweep_Sweep2_NoMetaDirReturnsCleanly covers reconcileOrphanSidecars's
 // own os.IsNotExist tolerance for ListSidecars: a repo with no managed
 // worktree EVER created has no .meta directory at all, and prune must not
 // treat that as an error.
-func TestWorktreePruneSweep2_NoMetaDirReturnsCleanly(t *testing.T) {
+func TestWorktreeSweep_Sweep2_NoMetaDirReturnsCleanly(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune with no .meta dir ever created: %v", err)
 	}
@@ -1049,11 +1049,11 @@ func TestWorktreePruneSweep2_NoMetaDirReturnsCleanly(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_Sweep2_RevParseVerifyFails covers sweep 2's own
+// TestWorktreeSweep_Sweep2_RevParseVerifyFails covers sweep 2's own
 // `git rev-parse --verify refs/heads/<name>` error branch: the sidecar's
 // branch genuinely exists (branchExists passed) per the fixture, but the
 // verify call itself fails.
-func TestWorktreePrune_Sweep2_RevParseVerifyFails(t *testing.T) {
+func TestWorktreeSweep_Sweep2_RevParseVerifyFails(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	path := r.addManagedWorktreeFixture(t, "lane")
@@ -1065,7 +1065,7 @@ func TestWorktreePrune_Sweep2_RevParseVerifyFails(t *testing.T) {
 
 	gitFailOnArgsRepoShim(t, r.mainRoot, "rev-parse", "--verify", "refs/heads/lane")
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -1079,11 +1079,11 @@ func TestWorktreePrune_Sweep2_RevParseVerifyFails(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_Sweep2_DeleteStaleSidecarFailsOnPermissionDenied covers
+// TestWorktreeSweep_Sweep2_DeleteStaleSidecarFailsOnPermissionDenied covers
 // sweep 2's own DeleteSidecar failure branch for the "stale sidecar, no
 // worktree, no branch" arm: the metadata directory is read-only, so
 // removing the sidecar file fails with a genuine permission error.
-func TestWorktreePrune_Sweep2_DeleteStaleSidecarFailsOnPermissionDenied(t *testing.T) {
+func TestWorktreeSweep_Sweep2_DeleteStaleSidecarFailsOnPermissionDenied(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	path := r.addManagedWorktreeFixture(t, "lane")
@@ -1093,13 +1093,13 @@ func TestWorktreePrune_Sweep2_DeleteStaleSidecarFailsOnPermissionDenied(t *testi
 	ageSidecar(t, metaDir, "lane", worktree.ReconcileGrace+time.Minute)
 	chmodReadOnly(t, metaDir)
 
-	_, err := r.pruneOp(t)
+	_, err := r.sweepOp(t)
 	if err == nil || !strings.Contains(err.Error(), "deleting stale sidecar") {
 		t.Fatalf("prune with a read-only metaDir: err = %v, want the deleting-stale-sidecar error", err)
 	}
 }
 
-func TestWorktreePrune_Sweep1_RemovesDisposableMatrix(t *testing.T) {
+func TestWorktreeSweep_Sweep1_RemovesDisposableMatrix(t *testing.T) {
 	cases := []struct {
 		name      string
 		lane      string
@@ -1146,7 +1146,7 @@ func TestWorktreePrune_Sweep1_RemovesDisposableMatrix(t *testing.T) {
 				tc.configure(t, r, path)
 			}
 
-			out, err := r.pruneOp(t)
+			out, err := r.sweepOp(t)
 			if err != nil {
 				t.Fatalf("prune: %v", err)
 			}
@@ -1171,7 +1171,7 @@ func TestWorktreePrune_Sweep1_RemovesDisposableMatrix(t *testing.T) {
 	}
 }
 
-func TestWorktreePrune_Sweep1_SkipsProtectedMatrix(t *testing.T) {
+func TestWorktreeSweep_Sweep1_SkipsProtectedMatrix(t *testing.T) {
 	cases := []struct {
 		name         string
 		lane         string
@@ -1263,7 +1263,7 @@ func TestWorktreePrune_Sweep1_SkipsProtectedMatrix(t *testing.T) {
 				tc.configure(t, r, path)
 			}
 
-			out, err := r.pruneOp(t)
+			out, err := r.sweepOp(t)
 			if err != nil {
 				t.Fatalf("prune: %v", err)
 			}
@@ -1289,7 +1289,7 @@ func TestWorktreePrune_Sweep1_SkipsProtectedMatrix(t *testing.T) {
 
 			if tc.clearLive {
 				r.s.worktreeLiveWorkStub = nil
-				out2, err := r.pruneOp(t)
+				out2, err := r.sweepOp(t)
 				if err != nil {
 					t.Fatalf("prune after clearing live stub: %v", err)
 				}
@@ -1304,7 +1304,7 @@ func TestWorktreePrune_Sweep1_SkipsProtectedMatrix(t *testing.T) {
 	}
 }
 
-func TestWorktreePrune_Sweep1_SkipsMergeTargetUnknown(t *testing.T) {
+func TestWorktreeSweep_Sweep1_SkipsMergeTargetUnknown(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	path := r.addManagedWorktreeFixture(t, "orphan-target-lane")
@@ -1318,7 +1318,7 @@ func TestWorktreePrune_Sweep1_SkipsMergeTargetUnknown(t *testing.T) {
 	// resolves — worktree.Merged's TargetUnknown path (spec §5).
 	wtGit(t, r.mainRoot, "branch", "-m", "main", "main-renamed")
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -1341,7 +1341,7 @@ func TestWorktreePrune_Sweep1_SkipsMergeTargetUnknown(t *testing.T) {
 // prune — sweep 2 (sidecar reconciliation)
 // ============================================================
 
-func TestWorktreePrune_Sweep2_StaleSidecarDeletedPostGrace(t *testing.T) {
+func TestWorktreeSweep_Sweep2_StaleSidecarDeletedPostGrace(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	canonicalMain := r.canonicalMain(t)
@@ -1359,7 +1359,7 @@ func TestWorktreePrune_Sweep2_StaleSidecarDeletedPostGrace(t *testing.T) {
 	}
 	ageSidecar(t, metaDir, "ghost", worktree.ReconcileGrace+time.Minute)
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -1376,13 +1376,13 @@ func TestWorktreePrune_Sweep2_StaleSidecarDeletedPostGrace(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_Sweep2_CorruptReservationSurfaced: a reserved name whose
+// TestWorktreeSweep_Sweep2_CorruptReservationSurfaced: a reserved name whose
 // bytes do not decode (a crash-torn create no error path could clean up) is
 // invisible to ListSidecars, so reconciliation must name it — the name stays
 // uncreatable until a human removes the file, and the prune report is how that
 // repair is discoverable. Prune reports it and leaves it alone: malformed
 // metadata never authorizes a destructive cleanup.
-func TestWorktreePrune_Sweep2_CorruptReservationSurfaced(t *testing.T) {
+func TestWorktreeSweep_Sweep2_CorruptReservationSurfaced(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	canonicalMain := r.canonicalMain(t)
@@ -1396,7 +1396,7 @@ func TestWorktreePrune_Sweep2_CorruptReservationSurfaced(t *testing.T) {
 	}
 	ageSidecar(t, metaDir, "torn-lane", worktree.ReconcileGrace+time.Minute)
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -1413,7 +1413,7 @@ func TestWorktreePrune_Sweep2_CorruptReservationSurfaced(t *testing.T) {
 	}
 }
 
-func TestWorktreePrune_Sweep2_FreshSidecarSurvivesGrace(t *testing.T) {
+func TestWorktreeSweep_Sweep2_FreshSidecarSurvivesGrace(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	canonicalMain := r.canonicalMain(t)
@@ -1432,7 +1432,7 @@ func TestWorktreePrune_Sweep2_FreshSidecarSurvivesGrace(t *testing.T) {
 	// No aging: mtime is fresh (a concurrent create's sidecar, still in
 	// grace — spec §5 sweep 2).
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -1448,7 +1448,7 @@ func TestWorktreePrune_Sweep2_FreshSidecarSurvivesGrace(t *testing.T) {
 	}
 }
 
-func TestWorktreePrune_Sweep2_AdoptedBranchSidecarDroppedBranchKept(t *testing.T) {
+func TestWorktreeSweep_Sweep2_AdoptedBranchSidecarDroppedBranchKept(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	laneTip := r.commitInMainCheckout(t, "adopt-lane", "a.txt", "a\n", "advance adopt-lane")
@@ -1463,7 +1463,7 @@ func TestWorktreePrune_Sweep2_AdoptedBranchSidecarDroppedBranchKept(t *testing.T
 
 	ageSidecar(t, metaDir, "adopt-lane", worktree.ReconcileGrace+time.Minute)
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -1492,7 +1492,7 @@ func TestWorktreePrune_Sweep2_AdoptedBranchSidecarDroppedBranchKept(t *testing.T
 	}
 }
 
-func TestWorktreePrune_Sweep2_ResetToBaseCollected(t *testing.T) {
+func TestWorktreeSweep_Sweep2_ResetToBaseCollected(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	laneTip := r.commitInMainCheckout(t, "reset-lane", "a.txt", "a\n", "advance reset-lane")
@@ -1504,7 +1504,7 @@ func TestWorktreePrune_Sweep2_ResetToBaseCollected(t *testing.T) {
 
 	ageSidecar(t, metaDir, "reset-lane", worktree.ReconcileGrace+time.Minute)
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -1523,7 +1523,7 @@ func TestWorktreePrune_Sweep2_ResetToBaseCollected(t *testing.T) {
 	}
 }
 
-func TestWorktreePrune_Sweep2_CheckedOutBranchSkipped(t *testing.T) {
+func TestWorktreeSweep_Sweep2_CheckedOutBranchSkipped(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	laneTip := r.commitInMainCheckout(t, "checkedout-lane", "a.txt", "a\n", "advance checkedout-lane")
@@ -1535,7 +1535,7 @@ func TestWorktreePrune_Sweep2_CheckedOutBranchSkipped(t *testing.T) {
 
 	ageSidecar(t, metaDir, "checkedout-lane", worktree.ReconcileGrace+time.Minute)
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -1555,7 +1555,7 @@ func TestWorktreePrune_Sweep2_CheckedOutBranchSkipped(t *testing.T) {
 	}
 }
 
-func TestWorktreePrune_Sweep2_UnmergedResidueKept(t *testing.T) {
+func TestWorktreeSweep_Sweep2_UnmergedResidueKept(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	laneTip := r.commitInMainCheckout(t, "residue-lane", "a.txt", "a\n", "advance residue-lane")
@@ -1563,7 +1563,7 @@ func TestWorktreePrune_Sweep2_UnmergedResidueKept(t *testing.T) {
 	// main is NOT advanced/merged.
 	ageSidecar(t, metaDir, "residue-lane", worktree.ReconcileGrace+time.Minute)
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -1586,7 +1586,7 @@ func TestWorktreePrune_Sweep2_UnmergedResidueKept(t *testing.T) {
 // prune — sweep 3 (git registry hygiene)
 // ============================================================
 
-func TestWorktreePrune_Sweep3_GitWorktreePruneCommandFails(t *testing.T) {
+func TestWorktreeSweep_Sweep3_GitWorktreeSweepCommandFails(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	path := r.addManagedWorktreeFixture(t, "vanished-lane")
@@ -1596,13 +1596,13 @@ func TestWorktreePrune_Sweep3_GitWorktreePruneCommandFails(t *testing.T) {
 
 	gitFailOnArgsRepoShim(t, r.mainRoot, "worktree", "prune")
 
-	_, err := r.pruneOp(t)
+	_, err := r.sweepOp(t)
 	if err == nil || !strings.Contains(err.Error(), "git worktree prune") {
 		t.Fatalf("prune with the git worktree prune command failing: err = %v, want the git-worktree-prune error", err)
 	}
 }
 
-func TestWorktreePrune_Sweep3_RunsWhenAllPrunableManaged(t *testing.T) {
+func TestWorktreeSweep_Sweep3_RunsWhenAllPrunableManaged(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	path := r.addManagedWorktreeFixture(t, "vanished-lane")
@@ -1612,7 +1612,7 @@ func TestWorktreePrune_Sweep3_RunsWhenAllPrunableManaged(t *testing.T) {
 		t.Fatalf("remove dir out of band: %v", err)
 	}
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -1628,7 +1628,7 @@ func TestWorktreePrune_Sweep3_RunsWhenAllPrunableManaged(t *testing.T) {
 	}
 }
 
-func TestWorktreePrune_Sweep3_SkippedWhenNonManagedPrunable(t *testing.T) {
+func TestWorktreeSweep_Sweep3_SkippedWhenNonManagedPrunable(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	siblingPath := r.addSiblingWorktree(t, "sibling", "sibling-branch")
@@ -1636,7 +1636,7 @@ func TestWorktreePrune_Sweep3_SkippedWhenNonManagedPrunable(t *testing.T) {
 		t.Fatalf("remove sibling dir: %v", err)
 	}
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -1662,7 +1662,7 @@ func TestWorktreePrune_Sweep3_SkippedWhenNonManagedPrunable(t *testing.T) {
 
 // A prune whose request is cancelled after the worktree listing stops before
 // it collects any lane: the sweeps inherit the request context.
-func TestWorktreePrune_CancelReachesSweeps(t *testing.T) {
+func TestWorktreeSweep_CancelReachesSweeps(t *testing.T) {
 	r := newWorktreeRepo(t)
 	path := r.addManagedWorktreeFixture(t, "unchanged")
 
@@ -1681,7 +1681,7 @@ func TestWorktreePrune_CancelReachesSweeps(t *testing.T) {
 		}
 	}
 
-	if _, err := r.s.worktreePrune(ctx, 0); err != nil {
+	if _, err := r.s.worktreeSweep(ctx, 0); err != nil {
 		t.Fatalf("prune: %v", err)
 	}
 	if _, statErr := os.Stat(path); statErr != nil {
@@ -1734,7 +1734,7 @@ func (h *scriptedWorktreeSession) requireLanesSwept(t *testing.T, out map[string
 // A sweep that carries a lane name is refused before any lane is touched:
 // the operation covers every managed worktree in the project, so passing
 // `name` means the caller wanted one lane and must be sent to `remove`.
-func TestWorktreePrune_NamedLaneIsRefusedBeforeAnySweep(t *testing.T) {
+func TestWorktreeSweep_NamedLaneIsRefusedBeforeAnySweep(t *testing.T) {
 	t.Parallel()
 	h, _ := newWorktreeFaultSession(t)
 	lanes := scriptedLanesAtRoot(t, h, "merged-lane", "neighbor-lane")
@@ -1742,7 +1742,7 @@ func TestWorktreePrune_NamedLaneIsRefusedBeforeAnySweep(t *testing.T) {
 		h.requireLaneIntact(t, path, name)
 	}
 
-	if _, err := h.exec(map[string]any{"operation": "prune", "name": "merged-lane"}); err == nil {
+	if _, err := h.exec(map[string]any{"operation": "sweep", "name": "merged-lane"}); err == nil {
 		t.Fatal("sweep with a name was accepted")
 	}
 	for name, path := range lanes {
@@ -1750,7 +1750,7 @@ func TestWorktreePrune_NamedLaneIsRefusedBeforeAnySweep(t *testing.T) {
 	}
 
 	// Control: both lanes are disposable, so an unnamed sweep removes them.
-	out, err := h.exec(map[string]any{"operation": "prune"})
+	out, err := h.exec(map[string]any{"operation": "sweep"})
 	if err != nil {
 		t.Fatalf("bare sweep: %v", err)
 	}
@@ -1758,14 +1758,29 @@ func TestWorktreePrune_NamedLaneIsRefusedBeforeAnySweep(t *testing.T) {
 }
 
 // A blank name names no lane, so a sweep that carries one still sweeps.
-func TestWorktreePrune_BlankNameSweepsEveryLane(t *testing.T) {
+func TestWorktreeSweep_BlankNameSweepsEveryLane(t *testing.T) {
 	t.Parallel()
 	h, _ := newWorktreeFaultSession(t)
 	lanes := scriptedLanesAtRoot(t, h, "merged-lane", "neighbor-lane")
 
-	out, err := h.exec(map[string]any{"operation": "prune", "name": "  "})
+	out, err := h.exec(map[string]any{"operation": "sweep", "name": "  "})
 	if err != nil {
 		t.Fatalf("sweep with a blank name: %v", err)
 	}
 	h.requireLanesSwept(t, out, lanes)
+}
+
+// `prune` is retired: git's prune reads as lane-scoped, and a call that uses
+// the old name is refused without touching any lane.
+func TestWorktreeSweep_RetiredPruneNameIsRefused(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	lanes := scriptedLanesAtRoot(t, h, "merged-lane", "neighbor-lane")
+
+	if _, err := h.exec(map[string]any{"operation": "prune"}); err == nil {
+		t.Fatal("retired prune operation was accepted")
+	}
+	for name, path := range lanes {
+		h.requireLaneIntact(t, path, name)
+	}
 }

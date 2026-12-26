@@ -237,7 +237,7 @@ func TestDelegateLaneBranchCanary_P3ResidueSweepCollectsNamedBranch(t *testing.T
 // remain) must resolve the orphan's named branch — not the sidecar's Name — or
 // it would misread the lane as branch-less, delete the sidecar, and strand the
 // named branch behind it.
-func TestDelegateLaneBranchCanary_PruneSweep2CollectsNamedBranch(t *testing.T) {
+func TestDelegateLaneBranchCanary_Sweep2CollectsNamedBranch(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	id := r.s.delegateController.newDelegateID()
@@ -248,7 +248,7 @@ func TestDelegateLaneBranchCanary_PruneSweep2CollectsNamedBranch(t *testing.T) {
 	halfRemoveLane(t, r, lanePath)
 	ageSidecar(t, r.metaDir(t, r.canonicalMain(t)), id, worktree.ReconcileGrace+time.Minute)
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}

@@ -377,7 +377,7 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: %s is %w as %q; adopt only takes over unmanaged worktrees", entry.Path, errWorktreeAlreadyManaged, name)
 	case replacing && existing.BranchOrName() != branch:
 		// That record is all that lets prune collect the branch.
-		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: the name %q belongs to a removed worktree whose branch %q was kept; delete that branch and run prune first", name, existing.BranchOrName())
+		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: the name %q belongs to a removed worktree whose branch %q was kept; delete that branch and run sweep first", name, existing.BranchOrName())
 	case !replacing && !os.IsNotExist(scErr):
 		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: reading metadata: %w", scErr)
 	}

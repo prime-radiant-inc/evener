@@ -781,7 +781,7 @@ is writable, file edits work. These fail:
 - `git worktree add`. It leaves no checkout and no entry, but the branch it created
   first stays.
 - `git worktree remove`. Git deletes a writable checkout first, so the entry stays,
-  marked prunable. `manage_worktree prune`, or `git worktree prune` outside the sandbox,
+  marked prunable. `manage_worktree sweep`, or `git worktree prune` outside the sandbox,
   clears it.
 - `git worktree move`. Git moves a writable folder first, so the entry still names the
   old place. `git worktree repair <new path>` outside the sandbox corrects it.
@@ -1062,7 +1062,7 @@ session's worktrees:
   descriptor.
 - It moves the worktree into its registry entry in one rename, deletes it there, and
   deletes the entry last. Git calls an entry left by an interruption prunable, and
-  the next `remove`, `dispose` or `prune` finishes it. A worktree on another
+  the next `remove`, `dispose` or `sweep` finishes it. A worktree on another
   filesystem than `.git` cannot be moved that way; it is deleted in place, and
   finishing after an interruption takes `force_dirty`.
 

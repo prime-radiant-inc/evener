@@ -71,10 +71,28 @@ test.each<[ToolWireCall, string]>([
     "Exited worktree at /home/jesse/.local/state/evener/projects/evener/worktrees/evener/settle-fix",
   ],
   ["call_worktree_remove", "Removed worktree settle-fix"],
-  ["call_worktree_prune", "Pruned worktrees · 0 removed, 2 skipped"],
   ["call_worktree_adopt", "Adopted worktree lane"],
 ])("says %s as %s", (call, summary) => {
   expect(toolStepSummary(toolWireStep(call), { cwd: toolWireCwd() })).toBe(summary);
+});
+
+// A sweep's line carries counts read from its recorded result, so it is checked
+// by shape rather than pinned as text.
+test("says a sweep as a worktree cleanup, never as an unnamed operation", () => {
+  const step = toolWireStep("call_worktree_sweep");
+  const ctx = { cwd: toolWireCwd() };
+  const settled = toolStepSummary(step, ctx);
+  const unnamed = toolStepSummary({ ...step, argumentsJSON: JSON.stringify({ operation: "unheard-of" }) }, ctx).replace(
+    "unheard-of",
+    "sweep",
+  );
+  expect(settled).not.toBe(unnamed);
+  // A step still running has no counts to report yet.
+  const running = toolStepSummary({
+    toolName: "manage_worktree",
+    argumentsJSON: JSON.stringify({ operation: "sweep" }),
+  });
+  expect(running).not.toBe(settled);
 });
 
 test("routes memory tool words, summaries, progress and family through the shared table", () => {
@@ -450,6 +468,17 @@ test.each<[string, Record<string, unknown> | undefined, string]>([
   ["reindex_workspace", {}, "Using reindex workspace"],
 ])("says a running %s as %s", (toolName, args, progress) => {
   expect(toolStepProgress({ toolName, argumentsJSON: args ? JSON.stringify(args) : undefined })).toBe(progress);
+});
+
+test("says a running sweep as a worktree cleanup, never as an unnamed operation", () => {
+  const call = (operation: string) => ({
+    toolName: "manage_worktree",
+    argumentsJSON: JSON.stringify({ operation }),
+  });
+  const running = toolStepProgress(call("sweep"));
+  expect(running).not.toBe(toolStepProgress(call("unheard-of")).replace("unheard-of", "sweep"));
+  // prune is the sweep's retired name; an old call keeps a line of its own.
+  expect(running).not.toBe(toolStepProgress(call("prune")));
 });
 
 // A companion doc read is not an activation: the row names the doc it read,

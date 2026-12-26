@@ -369,7 +369,7 @@ func (s *Session) refreshActivityEvidence(sessionID string) {
 // transitions only — a long foreground shell call reports once before it
 // starts and then stays silent — so per-report refreshes cannot cover a
 // turn's quiet stretches, and the evidence the orphan reclaim reads would go
-// stale under running work, letting a foreign prune release the lane
+// stale under running work, letting a foreign sweep release the lane
 // mid-task. The tick reuses the activity publication floor: no turn keeps
 // the evidence staler than the noisiest legitimate reporter makes it. The
 // returned stop joins the goroutine; a session that is no delegate child, or

@@ -109,8 +109,8 @@ func TestWorktreeList_SurfacesUnmanagedWorktreesInTheirOwnSection(t *testing.T) 
 	// an unmanaged worktree, and remove refuses one only without force (step 5
 	// gates on !force && !hasSidecar). Pinning the claims, not the sentence,
 	// leaves ordinary rewording free but fails if the promise itself changes.
-	if !strings.Contains(msg, "never prunes") {
-		t.Errorf("message = %q, want the never-prunes guarantee", msg)
+	if !strings.Contains(msg, "never sweeps") {
+		t.Errorf("message = %q, want the never-sweeps guarantee", msg)
 	}
 	if !strings.Contains(msg, "never removes without force") {
 		t.Errorf("message = %q, want the removal guarantee stated as force-gated, not absolute", msg)
@@ -313,7 +313,7 @@ func TestWorktreeAdopt_NothingAutoAdopts(t *testing.T) {
 		t.Fatalf("remove took the un-adopted worktree: %v", err)
 	}
 
-	pruneOut, err := r.pruneOp(t)
+	pruneOut, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}

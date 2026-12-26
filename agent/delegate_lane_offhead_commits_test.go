@@ -28,8 +28,8 @@ func TestLaneBranchCommitsSurviveCollectorsWhenHeadIsAtBase(t *testing.T) {
 			r.ageBeyondGrace(t, delegateID)
 			r.s.runLaneResidueSweep(context.Background())
 		}},
-		{name: "prune", foreign: true, collect: func(t *testing.T, r *wtRepo, _, _ string) {
-			if _, err := r.pruneOp(t); err != nil {
+		{name: "sweep", foreign: true, collect: func(t *testing.T, r *wtRepo, _, _ string) {
+			if _, err := r.sweepOp(t); err != nil {
 				t.Fatalf("prune: %v", err)
 			}
 		}},

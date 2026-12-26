@@ -7,7 +7,7 @@ import (
 
 // The registry record is the only trace of a detached HEAD once the lane folder
 // is deleted, so `git worktree prune` must not drop it while it holds commits.
-func TestPrune_RegistrySweepKeepsOnlyRecordOfDetachedCommits(t *testing.T) {
+func TestSweep_RegistrySweepKeepsOnlyRecordOfDetachedCommits(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -28,7 +28,7 @@ func TestPrune_RegistrySweepKeepsOnlyRecordOfDetachedCommits(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			out, err := r.pruneOp(t)
+			out, err := r.sweepOp(t)
 			if err != nil {
 				t.Fatalf("prune: %v", err)
 			}

@@ -53,7 +53,7 @@ func TestWorktreeControlEnv_UnconfinableControlRefusesEveryOperation(t *testing.
 			return err
 		}},
 		{"list", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeList(ctx); return err }},
-		{"prune", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreePrune(ctx, 0); return err }},
+		{"sweep", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeSweep(ctx, 0); return err }},
 		{"exit", func(h *scriptedWorktreeSession) error {
 			active := h.s.currentEnv().(*execenv.LocalExecutionEnvironment)
 			lane := h.managedPath("lane")

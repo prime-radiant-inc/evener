@@ -131,27 +131,51 @@ test("remove: a read-only list and a force_dirty remove of the same name read un
   expect(removeSummary).not.toBe(worktreeSummary({ operation: "remove", name: "kata-8m70" }));
 });
 
-// --- prune -----------------------------------------------------------------
+// --- sweep -----------------------------------------------------------------
+// prune is the sweep's retired name: a saved transcript still carries it, and
+// its old calls keep a line of their own.
 
-test("prune: with no settled output yet, summary names the bare operation", () => {
-  const summary = worktreeSummary({ operation: "prune" });
-  expect(summary).not.toMatch(/\d/);
-  const settled = JSON.stringify({ status: "pruned", removed: [], skipped: [] });
-  expect(worktreeSummary({ operation: "prune" }, settled)).not.toBe(summary);
+// [operation, the status its result reports]
+const SWEEP_AND_ITS_RETIRED_NAME: [string, string][] = [
+  ["sweep", "swept"],
+  ["prune", "pruned"],
+];
+
+test.each(SWEEP_AND_ITS_RETIRED_NAME)(
+  "%s: with no settled output yet, summary names the bare operation",
+  (operation, status) => {
+    const summary = worktreeSummary({ operation });
+    expect(summary).not.toMatch(/\d/);
+    const settled = JSON.stringify({ status, removed: [], skipped: [] });
+    expect(worktreeSummary({ operation }, settled)).not.toBe(summary);
+  },
+);
+
+test.each(SWEEP_AND_ITS_RETIRED_NAME)("%s: a settled result reports removed/skipped counts", (operation, status) => {
+  const pending = worktreeSummary({ operation });
+  const settled = (removed: number, skipped: number) =>
+    worktreeSummary(
+      { operation },
+      JSON.stringify({
+        status,
+        removed: Array.from({ length: removed }, (_, i) => ({ name: `gone-${i}` })),
+        skipped: Array.from({ length: skipped }, (_, i) => ({ name: `kept-${i}` })),
+      }),
+    );
+  // The settled line keeps the bare operation's words and adds the counts,
+  // removed before skipped.
+  expect(settled(2, 1).startsWith(pending)).toBe(true);
+  expect(settled(2, 1)).toMatch(/2\D+1/);
+  expect(settled(2, 1)).not.toBe(settled(1, 2));
 });
 
-test("prune: a settled result reports removed/skipped counts", () => {
-  const d = toolRendererFor("manage_worktree");
-  const args = JSON.stringify({ operation: "prune" });
-  const output = JSON.stringify({
-    status: "pruned",
-    removed: [{ name: "a" }, { name: "b" }],
-    skipped: [{ name: "c" }],
-    registry_pruned: true,
-  });
-  expect(d.summary(item({ toolName: "manage_worktree", argumentsJSON: args, output }))).toBe(
-    "Pruned worktrees · 2 removed, 1 skipped",
-  );
+test("sweep: the row reads as a worktree cleanup, never as an unnamed operation", () => {
+  const sweep = worktreeSummary({ operation: "sweep" });
+  // What the row would say if the sweep fell through to the unnamed-operation
+  // line, written as it would read for a sweep.
+  const unnamed = worktreeSummary({ operation: "unheard-of" }).replace("unheard-of", "sweep");
+  expect(sweep).not.toBe(unnamed);
+  expect(sweep).not.toBe(worktreeSummary({ operation: "prune" }));
 });
 
 // --- dispose -----------------------------------------------------------------

@@ -61,14 +61,14 @@ func seedRendezvousEntry(t *testing.T, dir, sid string, pid int, startedAt time.
 	}
 }
 
-// TestWorktreePruneReportsLiveOwnerViaIndependentlyResumedCoordinator:
+// TestWorktreeSweepReportsLiveOwnerViaIndependentlyResumedCoordinator:
 // the lane's delegate marker names a coordinator whose original
 // root's process is gone — its livelock file is present-but-free — but the
 // coordinator was resumed on its own id and registered a rendezvous entry.
 // The entry must be attributed to the tree by its session identity's root,
 // not by string-matching the walked root, or this live owner's lane reads
 // dead-looking. The lane is still not collected.
-func TestWorktreePruneReportsLiveOwnerViaIndependentlyResumedCoordinator(t *testing.T) {
+func TestWorktreeSweepReportsLiveOwnerViaIndependentlyResumedCoordinator(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	dir := hermeticRendezvous(t, r)
@@ -89,13 +89,13 @@ func TestWorktreePruneReportsLiveOwnerViaIndependentlyResumedCoordinator(t *test
 	requireLaneReportedSkippedAndKept(t, r, "coordinator-lane", path, "locked ("+marker+"); owner-live")
 }
 
-// TestWorktreePruneRefutesReusedPidRendezvousEntry: the entry's
+// TestWorktreeSweepRefutesReusedPidRendezvousEntry: the entry's
 // pid is alive — but it began long after the entry's daemon registered, so
 // the pid was reused by an unrelated process and the entry is a dead daemon's
 // residue. Signal-0 liveness alone would read owner-live and hide this
 // abandoned lane behind the recipe; the identity check refutes it and the
 // free livelock reports the tree dead-looking. Still not collected.
-func TestWorktreePruneRefutesReusedPidRendezvousEntry(t *testing.T) {
+func TestWorktreeSweepRefutesReusedPidRendezvousEntry(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	dir := hermeticRendezvous(t, r)
@@ -113,13 +113,13 @@ func TestWorktreePruneRefutesReusedPidRendezvousEntry(t *testing.T) {
 	requireLaneReportedSkippedAndKept(t, r, "reused-pid-lane", path, "locked ("+marker+"); owner-dead-looking")
 }
 
-// TestWorktreePruneUnverifiableWhenDaemonIdentityCannotBeEstablished:
+// TestWorktreeSweepUnverifiableWhenDaemonIdentityCannotBeEstablished:
 // the entry carries no registration time, so whether its pid
 // still names the daemon that wrote it cannot be established. The verdict is
 // doubt — owner-unverifiable — even though the pid is alive and the root's
 // livelock sits free; an unverifiable entry must never license a
 // dead-looking report. Still not collected.
-func TestWorktreePruneUnverifiableWhenDaemonIdentityCannotBeEstablished(t *testing.T) {
+func TestWorktreeSweepUnverifiableWhenDaemonIdentityCannotBeEstablished(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	dir := hermeticRendezvous(t, r)
@@ -137,11 +137,11 @@ func TestWorktreePruneUnverifiableWhenDaemonIdentityCannotBeEstablished(t *testi
 	requireLaneReportedSkippedAndKept(t, r, "unestablishable-lane", path, "locked ("+marker+"); owner-unverifiable")
 }
 
-// TestWorktreePruneReportsLiveOwnerViaRendezvous: the
+// TestWorktreeSweepReportsLiveOwnerViaRendezvous: the
 // rendezvous arm for a root that carries no livelock at all — a live
 // rendezvous pid is the evidence that still proves it alive, now verified as
 // the daemon that wrote the entry. The lane is still not collected.
-func TestWorktreePruneReportsLiveOwnerViaRendezvous(t *testing.T) {
+func TestWorktreeSweepReportsLiveOwnerViaRendezvous(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	dir := hermeticRendezvous(t, r)
@@ -154,7 +154,7 @@ func TestWorktreePruneReportsLiveOwnerViaRendezvous(t *testing.T) {
 	requireLaneReportedSkippedAndKept(t, r, "rendezvous-owner-lane", path, "locked ("+marker+"); owner-live")
 }
 
-// TestWorktreePrune_OrphanArmWithholdsReleaseForRendezvousLiveOwner: the same
+// TestWorktreeSweep_OrphanArmWithholdsReleaseForRendezvousLiveOwner: the same
 // no-livelock owner under the inactivity arm's own gate. A daemon from before
 // livelock support never writes a livelock, and a resumed process that finds
 // the flock held runs without one — for both, the verified rendezvous entry
@@ -162,7 +162,7 @@ func TestWorktreePruneReportsLiveOwnerViaRendezvous(t *testing.T) {
 // withholds the stale-evidence release, or the arm collects a live tree's
 // clean checkout mid-work: the reporting verdict and the release decision
 // must not disagree.
-func TestWorktreePrune_OrphanArmWithholdsReleaseForRendezvousLiveOwner(t *testing.T) {
+func TestWorktreeSweep_OrphanArmWithholdsReleaseForRendezvousLiveOwner(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	dir := hermeticRendezvous(t, r)
@@ -176,7 +176,7 @@ func TestWorktreePrune_OrphanArmWithholdsReleaseForRendezvousLiveOwner(t *testin
 	// rendezvous entry names, verified by its start time.
 	seedRendezvousEntry(t, dir, parentSID, os.Getpid(), time.Now().UTC())
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune with a rendezvous-live owner: %v", err)
 	}
@@ -191,7 +191,7 @@ func TestWorktreePrune_OrphanArmWithholdsReleaseForRendezvousLiveOwner(t *testin
 	}
 }
 
-// TestWorktreePrune_OrphanArmWithholdsReleaseForRendezvousDoubt: doubt of the
+// TestWorktreeSweep_OrphanArmWithholdsReleaseForRendezvousDoubt: doubt of the
 // live kind withholds too. An attributed rendezvous entry whose pid is alive
 // but whose daemon identity cannot be established — no registration time
 // recorded, or no start-time reader on the platform, darwin among them — is
@@ -199,7 +199,7 @@ func TestWorktreePrune_OrphanArmWithholdsReleaseForRendezvousLiveOwner(t *testin
 // that pid is the tree's live daemon is not permission to reclaim: the
 // inactivity release is withheld until the doubt resolves, and the reporting
 // verdict for the same tree still says owner-unverifiable.
-func TestWorktreePrune_OrphanArmWithholdsReleaseForRendezvousDoubt(t *testing.T) {
+func TestWorktreeSweep_OrphanArmWithholdsReleaseForRendezvousDoubt(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	dir := hermeticRendezvous(t, r)
@@ -214,7 +214,7 @@ func TestWorktreePrune_OrphanArmWithholdsReleaseForRendezvousDoubt(t *testing.T)
 	// established.
 	seedRendezvousEntry(t, dir, parentSID, os.Getpid(), time.Time{})
 
-	out, err := r.pruneOrphanedOp(t, 7)
+	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune with a rendezvous doubt owner: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestWorktreePrune_OrphanArmWithholdsReleaseForRendezvousDoubt(t *testing.T)
 	}
 }
 
-// TestWorktreePruneHeldLivelockOutranksUnestablishableEntry: conclusive live
+// TestWorktreeSweepHeldLivelockOutranksUnestablishableEntry: conclusive live
 // evidence takes precedence over doubt. The
 // tree's root process holds its livelock, and an attributed rendezvous entry
 // whose daemon identity cannot be established (no registration time) is only
@@ -237,7 +237,7 @@ func TestWorktreePrune_OrphanArmWithholdsReleaseForRendezvousDoubt(t *testing.T)
 // is held. This is also the darwin shape (processStartedAt has no reader
 // there): a served owner must never read unverifiable while its livelock is
 // held. The lane is still not collected.
-func TestWorktreePruneHeldLivelockOutranksUnestablishableEntry(t *testing.T) {
+func TestWorktreeSweepHeldLivelockOutranksUnestablishableEntry(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	dir := hermeticRendezvous(t, r)
@@ -257,14 +257,14 @@ func TestWorktreePruneHeldLivelockOutranksUnestablishableEntry(t *testing.T) {
 	requireLaneReportedSkippedAndKept(t, r, "unestablishable-held-lane", path, "locked ("+marker+"); owner-live")
 }
 
-// TestWorktreePruneGonePidEntryDoesNotBlockDeadLooking: a demonstrably gone
+// TestWorktreeSweepGonePidEntryDoesNotBlockDeadLooking: a demonstrably gone
 // pid is residue, not doubt. A stale
 // rendezvous entry whose daemon's process is gone (here a short-lived child
 // that already exited and was reaped) must be discarded, not treated as an
 // unavailable start time that defers the verdict — the free livelock's
 // dead-looking report is exactly what recovery needs here. The lane is still
 // not collected.
-func TestWorktreePruneGonePidEntryDoesNotBlockDeadLooking(t *testing.T) {
+func TestWorktreeSweepGonePidEntryDoesNotBlockDeadLooking(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	dir := hermeticRendezvous(t, r)
@@ -286,14 +286,14 @@ func TestWorktreePruneGonePidEntryDoesNotBlockDeadLooking(t *testing.T) {
 	requireLaneReportedSkippedAndKept(t, r, "gone-pid-lane", path, "locked ("+marker+"); owner-dead-looking")
 }
 
-// TestWorktreePruneHonorsConfiguredRendezvousRunDir: the
+// TestWorktreeSweepHonorsConfiguredRendezvousRunDir: the
 // probe must read the rendezvous directory the hosting daemon actually
 // registers in — serve's effective run dir, carried by the session config —
 // not the platform default. A daemon run with a non-default --run-dir has
 // its verifiable live entry there, and an older daemon's root (one that
 // predates livelocks, so no livelock file exists) is found live through it.
 // The lane is still not collected.
-func TestWorktreePruneHonorsConfiguredRendezvousRunDir(t *testing.T) {
+func TestWorktreeSweepHonorsConfiguredRendezvousRunDir(t *testing.T) {
 	t.Parallel()
 	runDir := t.TempDir()
 	cfg := worktreeTestSessionConfig()

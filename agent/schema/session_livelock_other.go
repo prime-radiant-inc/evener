@@ -7,7 +7,7 @@ package schema
 // (freebsd, openbsd, netbsd, dragonfly, solaris, aix) and the non-Unix,
 // non-Windows ports. Not-applied means the caller runs without a livelock:
 // probes get no livelock evidence, so callers weigh the rendezvous and
-// inactivity evidence they do have, and an explicitly requested orphan prune
+// inactivity evidence they do have, and an explicitly requested orphan sweep
 // can release a lane whose owner is alive but has no remaining live signal.
 // Same shape and caveat as snapshot_flock_other.go.
 //

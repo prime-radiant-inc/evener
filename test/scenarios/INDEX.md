@@ -542,7 +542,7 @@ model to do the right thing, so they are also where model tiers separate.
   comprehension test for the isolation boundary.
 - `worktree-list-and-cleanup.md` — given one untouched lane and one with
   committed work, is `list` legible enough that the agent disposes of
-  only the disposable one (staleness fields, prune vs remove)?
+  only the disposable one (staleness fields, sweep vs remove)?
 - `worktree-resume-reentry.md` — a session killed while occupying a lane
   re-enters and re-locks it on resume; the foreign-lock variant lands at
   the restore root with a legible notice.

@@ -77,7 +77,7 @@ func requireSessionLivelock(t *testing.T) {
 // absent from removed, and its worktree is still on disk.
 func requireLaneReportedSkippedAndKept(t *testing.T, r *wtRepo, lane, path, wantReason string) {
 	t.Helper()
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -97,14 +97,14 @@ func requireLaneReportedSkippedAndKept(t *testing.T, r *wtRepo, lane, path, want
 	}
 }
 
-// TestWorktreePruneReportsDeadLookingDelegateLaneOwner: the issue's shape —
+// TestWorktreeSweepReportsDeadLookingDelegateLaneOwner: the issue's shape —
 // an owner root whose process is long gone. Its livelock file exists but the
 // flock is free (the OS released it at process death), and no rendezvous
 // entry names a live pid, so the skip reason carries owner-dead-looking
 // instead of a bare locked marker the model cannot act on. The lane is NOT
 // collected: the verdict is reporting, and acting on it is the documented
 // manual recipe's job.
-func TestWorktreePruneReportsDeadLookingDelegateLaneOwner(t *testing.T) {
+func TestWorktreeSweepReportsDeadLookingDelegateLaneOwner(t *testing.T) {
 	t.Parallel()
 	requireSessionLivelock(t)
 	r := newWorktreeRepo(t)
@@ -124,10 +124,10 @@ func TestWorktreePruneReportsDeadLookingDelegateLaneOwner(t *testing.T) {
 	requireLaneReportedSkippedAndKept(t, r, "dead-owner-lane", path, "locked ("+marker+"); owner-dead-looking")
 }
 
-// TestWorktreePruneReportsLiveDelegateLaneOwner: the preservation side — a
+// TestWorktreeSweepReportsLiveDelegateLaneOwner: the preservation side — a
 // held livelock is a live owner process, and the verdict says so. The lane is
 // still not collected.
-func TestWorktreePruneReportsLiveDelegateLaneOwner(t *testing.T) {
+func TestWorktreeSweepReportsLiveDelegateLaneOwner(t *testing.T) {
 	t.Parallel()
 	requireSessionLivelock(t)
 	r := newWorktreeRepo(t)
@@ -145,11 +145,11 @@ func TestWorktreePruneReportsLiveDelegateLaneOwner(t *testing.T) {
 	requireLaneReportedSkippedAndKept(t, r, "live-owner-lane", path, "locked ("+marker+"); owner-live")
 }
 
-// TestWorktreePruneReportsUnverifiableDelegateLaneOwner: a marker whose owner
+// TestWorktreeSweepReportsUnverifiableDelegateLaneOwner: a marker whose owner
 // session has no resolvable meta (a tree this state directory never knew, or
 // a record already gone) answers owner-unverifiable — doubt is reported as
 // doubt, never as death. The lane is still not collected.
-func TestWorktreePruneReportsUnverifiableDelegateLaneOwner(t *testing.T) {
+func TestWorktreeSweepReportsUnverifiableDelegateLaneOwner(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	hermeticRendezvous(t, r)
@@ -207,7 +207,7 @@ func TestLaneResidueSweepSkipsOwnerLivenessProbes(t *testing.T) {
 	managed := owned.entries(worktree.ParsePorcelain(out))
 	removed, skipped, _ := r.s.collectRegisteredLanes(t.Context(), run, control, managed, owned.metaDir, r.s.residueSweepPolicy())
 
-	var entry *WorktreePruneEntry
+	var entry *WorktreeSweepEntry
 	for i := range skipped {
 		if skipped[i].Name == "sweep-skipped-lane" {
 			entry = &skipped[i]

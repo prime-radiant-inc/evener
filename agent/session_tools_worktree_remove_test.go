@@ -1231,7 +1231,7 @@ func TestWorktreeOps_DispatchWhileClosingIsRefusedAndRunsNoGit(t *testing.T) {
 		{"operation": "remove", "name": "lane"},
 		{"operation": "exit"},
 		{"operation": "list"},
-		{"operation": "prune"},
+		{"operation": "sweep"},
 	} {
 		name := op["operation"].(string)
 		t.Run(name, func(t *testing.T) {

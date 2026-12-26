@@ -635,12 +635,12 @@ func seedRetainedSharedDelegateAtPath(t *testing.T, s *Session, child *Session, 
 
 // --- real prune plumbing (not the stub) ---
 
-// TestWorktreePrune_Sweep1_SkipsLiveRealBackgroundShellJob mirrors
-// TestWorktreePrune_Sweep1_SkipsLiveViaStub but drives a real background
+// TestWorktreeSweep_Sweep1_SkipsLiveRealBackgroundShellJob mirrors
+// TestWorktreeSweep_Sweep1_SkipsLiveViaStub but drives a real background
 // shell job through the same liveWorkUnder scan remove uses, confirming
 // prune's call site (session_tools_worktree.go's sweep 1) sees the real
 // plumbing too, not just the stub seam.
-func TestWorktreePrune_Sweep1_SkipsLiveRealBackgroundShellJob(t *testing.T) {
+func TestWorktreeSweep_Sweep1_SkipsLiveRealBackgroundShellJob(t *testing.T) {
 	t.Parallel()
 	r := newScriptedLaneRepo(t).wt()
 	res, err := r.create(t, map[string]any{"name": "live-lane"})
@@ -666,7 +666,7 @@ func TestWorktreePrune_Sweep1_SkipsLiveRealBackgroundShellJob(t *testing.T) {
 		t.Fatalf("exit: %v", err)
 	}
 
-	out, err := r.pruneOp(t)
+	out, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -687,7 +687,7 @@ func TestWorktreePrune_Sweep1_SkipsLiveRealBackgroundShellJob(t *testing.T) {
 	}
 	waitForShellDone(t, r.s.jobManager, shellRes.JobID)
 
-	out2, err := r.pruneOp(t)
+	out2, err := r.sweepOp(t)
 	if err != nil {
 		t.Fatalf("prune after the shell job stopped: %v", err)
 	}

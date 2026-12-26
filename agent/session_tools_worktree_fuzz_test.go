@@ -113,7 +113,7 @@ func scriptedWorktreeReplay(t *testing.T, program []byte) {
 	h.requireNoSidecar(t, cleanupName)
 	h.assertInvariants(t)
 
-	if _, err := h.exec(map[string]any{"operation": "prune"}); err != nil {
+	if _, err := h.exec(map[string]any{"operation": "sweep"}); err != nil {
 		t.Fatalf("prune unlocked scripted lanes: %v", err)
 	}
 	h.requireAtRoot(t)
@@ -228,7 +228,7 @@ func scriptedWorktreeStep(t *testing.T, h *scriptedWorktreeSession, step int, ra
 		}
 	case 9:
 		h.exitToRoot(t)
-		if _, err := h.exec(map[string]any{"operation": "prune"}); err != nil {
+		if _, err := h.exec(map[string]any{"operation": "sweep"}); err != nil {
 			t.Fatalf("prune: %v", err)
 		}
 	case 10:

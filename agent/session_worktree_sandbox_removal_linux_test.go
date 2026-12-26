@@ -120,8 +120,8 @@ func TestSandboxedSessionRemovesLanesInsideTheCheckout(t *testing.T) {
 			_, err := r.s.worktreeDispose(ctx, name, disposeOptions{keepBranch: true})
 			return err
 		}, true},
-		{"prune", named, func(_ *testing.T, r *wtRepo, _, _ string) error {
-			_, err := r.s.worktreePrune(ctx, 0)
+		{"sweep", named, func(_ *testing.T, r *wtRepo, _, _ string) error {
+			_, err := r.s.worktreeSweep(ctx, 0)
 			return err
 		}, false},
 		{"close", delegate, func(_ *testing.T, r *wtRepo, _, _ string) error {
@@ -177,7 +177,7 @@ func TestInterruptedSandboxedRemovalIsFinishedByRetrying(t *testing.T) {
 		return err
 	}
 	prune := func(r *wtRepo, _ string) error {
-		_, err := r.s.worktreePrune(ctx, 0)
+		_, err := r.s.worktreeSweep(ctx, 0)
 		return err
 	}
 	for _, tc := range []struct {
@@ -189,7 +189,7 @@ func TestInterruptedSandboxedRemovalIsFinishedByRetrying(t *testing.T) {
 		recordKept bool
 	}{
 		{"remove", false, false, remove, false},
-		{"prune", false, false, prune, true},
+		{"sweep", false, false, prune, true},
 		{"dispose", true, false, dispose, false},
 		// dispose closes the delegate for good before it removes the lane.
 		{"dispose again", true, true, dispose, false},
@@ -367,10 +367,10 @@ func TestRemovalFollowsNoLink(t *testing.T) {
 						intact("rollback")
 						return
 					}
-					if _, err := r.s.worktreePrune(ctx, 0); err != nil {
+					if _, err := r.s.worktreeSweep(ctx, 0); err != nil {
 						t.Fatalf("prune: %v", err)
 					}
-					intact("prune")
+					intact("sweep")
 					if _, err := r.s.worktreeRemove(ctx, name, true, true, true); err == nil {
 						t.Error("remove followed the link")
 					}

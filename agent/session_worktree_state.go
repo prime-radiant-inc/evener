@@ -261,7 +261,7 @@ type managedEntry struct {
 }
 
 // checkoutLocationOf finds which worktree currently has refs/heads/<branch>
-// checked out, for reporting prune sweep 2's "checked out at <path>" skip
+// checked out, for reporting sweep pass 2's "checked out at <path>" skip
 // (spec §5 sweep 2). ok is false when no worktree has the branch checked out.
 func checkoutLocationOf(run worktree.GitRunner, branch string) (path string, ok bool) {
 	out, err := run("worktree", "list", "--porcelain")
@@ -602,7 +602,7 @@ func (s *Session) worktreeStateSnapshot() worktreeState {
 // by `list`, which resolves the project from the live restore root so the lanes
 // that still exist are still enumerated. The fallback is deliberately NOT
 // global: it would otherwise silently re-enable close-time unlocking, the
-// residue sweep, and adopt/remove/prune under a dead anchor.
+// residue sweep, and adopt/remove/sweep under a dead anchor.
 func (s *Session) worktreeStateSnapshotWith(allowAnchorFallback bool) worktreeState {
 	s.mu.Lock()
 	local, _ := s.env.(*execenv.LocalExecutionEnvironment)

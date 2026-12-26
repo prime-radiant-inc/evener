@@ -58,11 +58,11 @@ func TestALaneThatMovedWithItsDirectoryIsStillManaged(t *testing.T) {
 				t.Errorf("remove left %s: %v", lane, err)
 			}
 		},
-		"prune": func(t *testing.T, r *wtRepo, name, lane string) {
+		"sweep": func(t *testing.T, r *wtRepo, name, lane string) {
 			if err := os.Remove(filepath.Join(lane, "untracked")); err != nil {
 				t.Fatalf("remove: %v", err)
 			}
-			if _, err := r.s.worktreePrune(ctx, 0); err != nil {
+			if _, err := r.s.worktreeSweep(ctx, 0); err != nil {
 				t.Fatalf("prune: %v", err)
 			}
 			if _, err := os.Lstat(lane); !os.IsNotExist(err) {
@@ -128,8 +128,8 @@ func TestALaneMovedElsewhereIsKept(t *testing.T) {
 			_, err := r.s.worktreeDispose(ctx, id, disposeOptions{force: true, forceDirty: true})
 			return err
 		}},
-		"prune": {named, func(r *wtRepo, _ string) error {
-			res, err := r.s.worktreePrune(ctx, 0)
+		"sweep": {named, func(r *wtRepo, _ string) error {
+			res, err := r.s.worktreeSweep(ctx, 0)
 			if err == nil && len(res.Skipped) == 1 {
 				err = errors.New(res.Skipped[0].Reason)
 			}
@@ -181,7 +181,7 @@ func TestAWorktreeNamedLikeADeletedLaneIsNotThatLane(t *testing.T) {
 	if err := os.RemoveAll(lane); err != nil {
 		t.Fatalf("RemoveAll: %v", err)
 	}
-	wtGit(t, r.mainRoot, "worktree", "prune")
+	wtGit(t, r.mainRoot, "worktree", "sweep")
 
 	if _, err := r.s.worktreeRemove(context.Background(), "work", false, false, true); err != nil {
 		t.Fatalf("remove: %v", err)

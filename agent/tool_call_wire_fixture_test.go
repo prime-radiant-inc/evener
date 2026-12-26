@@ -660,9 +660,9 @@ func TestToolCallWireFixtures(t *testing.T) {
 			args: map[string]any{"operation": "remove", "name": "settle-fix"},
 		},
 		{
-			id: "call_worktree_prune", tool: "manage_worktree", inRepo: true, normalize: withFixedRepo(repo),
-			note: "A prune with nothing it may remove: the removed worktree is still in its grace period, and the lane has no evener record.",
-			args: map[string]any{"operation": "prune"},
+			id: "call_worktree_sweep", tool: "manage_worktree", inRepo: true, normalize: withFixedRepo(repo),
+			note: "A sweep with nothing it may remove: the removed worktree is still in its grace period, and the lane has no evener record.",
+			args: map[string]any{"operation": "sweep"},
 		},
 		{
 			id: "call_worktree_adopt", tool: "manage_worktree", inRepo: true, normalize: withFixedRepo(repo),
