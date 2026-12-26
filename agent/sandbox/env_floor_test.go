@@ -1611,3 +1611,40 @@ func TestEnvFloorNeverReadsARelativeGoEnvFileFromItsOwnDirectory(t *testing.T) {
 		t.Errorf("a relative go env file must not be read from the floor's own directory, got GOPATH=%q", v)
 	}
 }
+
+// Restricted mode presents the Go toolchain it admits at its real path alone,
+// and only the launcher a link on PATH names. An exported GOROOT that reaches
+// that toolchain through a link would send go looking for its tools where the
+// sandbox has nothing, so the spawn is told the real path instead.
+func TestEnvFloorPointsAnExportedGOROOTAtTheAdmittedToolchain(t *testing.T) {
+	home := t.TempDir()
+	toolchain := filepath.Join(home, "sdk", "go")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "go-current")
+	if err := os.Symlink(toolchain, link); err != nil {
+		t.Fatal(err)
+	}
+	restricted := ResolvedPolicy{Mode: ModeRestricted, resolveHost: HostFacts{OS: "linux", Home: home, GoRoot: toolchain}}
+
+	out := ApplyEnvFloor([]string{"GOROOT=" + link, "PATH=/usr/bin:/bin"}, restricted, "", "")
+	if v, ok := envValue(out, "GOROOT"); !ok || v != toolchain {
+		t.Errorf("an exported GOROOT reaching the admitted toolchain through a link must name the toolchain itself, got %q in %v", v, out)
+	}
+
+	// A GOROOT naming another tree is the user's own choice and stays as given.
+	other := filepath.Join(home, "elsewhere", "go")
+	out = ApplyEnvFloor([]string{"GOROOT=" + other, "PATH=/usr/bin:/bin"}, restricted, "", "")
+	if v, ok := envValue(out, "GOROOT"); !ok || v != other {
+		t.Errorf("an exported GOROOT naming another toolchain must stay as given, got %q in %v", v, out)
+	}
+
+	// Wherever a spawn may read the host's own link, GOROOT through it works
+	// and is left alone.
+	elsewhere := ResolvedPolicy{Mode: ModeWorkspaceWrite, resolveHost: restricted.resolveHost}
+	out = ApplyEnvFloor([]string{"GOROOT=" + link}, elsewhere, "", "")
+	if v, ok := envValue(out, "GOROOT"); !ok || v != link {
+		t.Errorf("outside restricted mode an exported GOROOT must stay as given, got %q in %v", v, out)
+	}
+}

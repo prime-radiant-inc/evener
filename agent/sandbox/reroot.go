@@ -29,11 +29,31 @@ func (rp *ResolvedPolicy) ReRoot(cwd string) (*ResolvedPolicy, error) {
 	if err := rp.reRootableInputs(); err != nil {
 		return nil, err
 	}
-	out, err := Resolve(rp.resolveInputs, rp.resolveHost, cwd)
+	out, err := Resolve(rp.resolveInputs, rp.hostMovedTo(cwd), cwd)
 	if err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// hostMovedTo is the host facts a policy re-rooted to cwd keeps. A Go toolchain
+// probed inside the policy's own worktree is left behind when cwd lies in
+// another worktree: there it would be a read root of its own, inside a tree the
+// source session can write, so a task there could replace it with a link and
+// have the re-rooted sandbox read wherever the link leads. A spawn in the new
+// worktree then has no toolchain, as it had before this grant existed.
+func (rp ResolvedPolicy) hostMovedTo(cwd string) HostFacts {
+	host := rp.resolveHost
+	if host.GoRoot == "" || !underByIdentity(host.GoRoot, rp.Git.WorktreeRoot) {
+		return host
+	}
+	layout, err := ClassifyWorkspace(cwd, host.GitCeilingDirs)
+	if err != nil || underByIdentity(host.GoRoot, layout.WorktreeRoot) {
+		return host // Resolve reports a layout it cannot classify
+	}
+	host.GoRoot = ""
+	host.GoLinkPath = ""
+	return host
 }
 
 // reRootableInputs fails closed when an enforced policy carries no retained
@@ -82,7 +102,7 @@ func (rp *ResolvedPolicy) ControlPolicy(mainRepoRoot string, worktreeDirs ...str
 	if err := rp.reRootableInputs(); err != nil {
 		return nil, err
 	}
-	out, err := Resolve(rp.resolveInputs, rp.resolveHost, mainRepoRoot)
+	out, err := Resolve(rp.resolveInputs, rp.hostMovedTo(mainRepoRoot), mainRepoRoot)
 	if err != nil {
 		return nil, err
 	}

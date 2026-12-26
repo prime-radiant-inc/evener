@@ -49,6 +49,13 @@ func runWrapped(t *testing.T, facts HostFacts, mode Mode, netOn bool, cwd, sessi
 // runWrappedPolicy is runWrapped for a policy the caller already resolved.
 func runWrappedPolicy(t *testing.T, rp ResolvedPolicy, cwd, sessionTmp, script string) (string, error) {
 	t.Helper()
+	return runWrappedWithEnv(t, rp, cwd, sessionTmp, nil, script)
+}
+
+// runWrappedWithEnv is runWrappedPolicy for a spawn whose inherited environment
+// carries extra variables, as a login shell's would.
+func runWrappedWithEnv(t *testing.T, rp ResolvedPolicy, cwd, sessionTmp string, extraEnv []string, script string) (string, error) {
+	t.Helper()
 	w, err := NewWrapper(rp, rp.HostBwrapPath(), sessionTmp)
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
@@ -60,7 +67,7 @@ func runWrappedPolicy(t *testing.T, rp ResolvedPolicy, cwd, sessionTmp, script s
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	// Mirror the real spawn sites: raise the sandbox env floor (TMPDIR + cache
 	// redirect + secret drops) and inherit no extra fds.
-	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
+	cmd.Env = ApplyEnvFloor(append(os.Environ(), extraEnv...), rp, sessionTmp, rp.SessionDir)
 	cmd.ExtraFiles = nil
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -740,5 +747,70 @@ func TestBwrapRestrictedRunsGoThroughItsLink(t *testing.T) {
 	}
 	if want := "root=" + toolchain; !strings.Contains(out, want) {
 		t.Errorf("go did not locate its toolchain through the link; want %q in:\n%s", want, out)
+	}
+}
+
+// GOROOT exported through a link to the toolchain ($HOME/go-current into
+// $HOME/sdk/go) is a layout the sandbox presents only at the launcher: the
+// link on PATH is made from its verified pair, and nothing else of the linked
+// directory exists inside. go must therefore hear the toolchain's real path.
+func TestBwrapRestrictedRunsGoWithAnExportedGOROOTThroughALink(t *testing.T) {
+	facts := requireRealBwrap(t)
+
+	// Outside /tmp, which the sandbox replaces with a tmpfs.
+	base, err := os.MkdirTemp("/var/tmp", "sbxgoenv-")
+	if err != nil {
+		t.Skipf("create non-/tmp sandbox fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+
+	toolchain := filepath.Join(base, "sdk", "go")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(toolchain, "pkg", "tool", "local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolchain, "pkg", "tool", "local", "compile"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A stand-in for go that locates its toolchain as go does: GOROOT when it
+	// is exported, else its own path with links resolved; and needs a tool
+	// under it, as `go vet` needs vet.
+	const goScript = "#!/bin/sh\nself=$(readlink -f \"$0\")\nroot=${GOROOT:-$(dirname \"$(dirname \"$self\")\")}\n" +
+		"if [ -f \"$root/pkg/tool/local/compile\" ]; then echo \"root=$root\"; else echo \"go: no such tool compile at $root\" >&2; exit 2; fi\n"
+	if err := os.WriteFile(filepath.Join(toolchain, "bin", "go"), []byte(goScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(base, "go-current")
+	if err := os.Symlink(toolchain, linked); err != nil {
+		t.Fatal(err)
+	}
+
+	main := filepath.Join(base, "main")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, main, "init", "-q")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	wt := filepath.Join(base, "wt")
+	gittest.Run(t, main, "worktree", "add", "-q", wt)
+	cwd := identifier.ResolveClean(wt)
+
+	facts.Home = t.TempDir()
+	facts.GoRoot = toolchain
+	facts.GoLinkPath = filepath.Join(linked, "bin", "go")
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted, Network: &net}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve(restricted): %v", err)
+	}
+	out, err := runWrappedWithEnv(t, rp, cwd, t.TempDir(), []string{"GOROOT=" + linked},
+		fmt.Sprintf("PATH=%s:/usr/bin:/bin; command -v go && go", filepath.Join(linked, "bin")))
+	if err != nil {
+		t.Fatalf("restricted sandbox failed to run go with GOROOT exported through a link: %v\n%s", err, out)
+	}
+	if want := "root=" + toolchain; !strings.Contains(out, want) {
+		t.Errorf("go did not locate its toolchain through the exported GOROOT; want %q in:\n%s", want, out)
 	}
 }
