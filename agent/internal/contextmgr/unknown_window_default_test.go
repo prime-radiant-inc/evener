@@ -343,15 +343,10 @@ func TestDisclosureClaimRejectsStaleProfile(t *testing.T) {
 	}, nil)
 	cm.SetProfile(modelB)
 
-	var emitted []events.WarningData
-	emit := func(kind events.EventKind, data events.EventData) {
-		if w, ok := data.(events.WarningData); ok {
-			emitted = append(emitted, w)
-		}
-	}
-	discloseAssumedWindow(cm, staleCaller, emit)
-	if len(emitted) != 0 {
-		t.Fatalf("stale caller emitted %d disclosures after the switch, want 0", len(emitted))
+	staleSpy := &emitSpy{}
+	discloseAssumedWindow(cm, staleCaller, staleSpy.fn)
+	if len(staleSpy.warnings) != 0 {
+		t.Fatalf("stale caller emitted %d disclosures after the switch, want 0", len(staleSpy.warnings))
 	}
 
 	// The latch must still be unset for the switched-to model: its own pass
@@ -393,15 +388,10 @@ func TestDisclosureClaimRejectsKnownWindowArrival(t *testing.T) {
 	staleCaller := unknownGatewayProfile()
 	cm.SetProfile(knownWindowArrival())
 
-	var emitted []events.WarningData
-	emit := func(kind events.EventKind, data events.EventData) {
-		if w, ok := data.(events.WarningData); ok {
-			emitted = append(emitted, w)
-		}
-	}
-	discloseAssumedWindow(cm, staleCaller, emit)
-	if len(emitted) != 0 {
-		t.Fatalf("announced an unknown window for a model whose current profile knows it: %d disclosures, want 0", len(emitted))
+	staleSpy := &emitSpy{}
+	discloseAssumedWindow(cm, staleCaller, staleSpy.fn)
+	if len(staleSpy.warnings) != 0 {
+		t.Fatalf("announced an unknown window for a model whose current profile knows it: %d disclosures, want 0", len(staleSpy.warnings))
 	}
 }
 

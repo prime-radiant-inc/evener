@@ -39,17 +39,10 @@ func TestMaybeCompact_NoCompactionBelowTrigger(t *testing.T) {
 		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("recent2")},
 	)
 
-	var evs []events.SessionEvent
-	emitFn := func(kind events.EventKind, data events.EventData) {
-		evs = append(evs, events.SessionEvent{Kind: kind, Data: data})
-	}
-
-	cm.MaybeCompact(context.Background(), &history, 0, emitFn)
-
-	for _, e := range evs {
-		if e.Kind == events.EventContextCompaction {
-			t.Fatalf("no compaction should fire at 70%% pressure, got event: %+v", e.Data)
-		}
+	spy := &emitSpy{}
+	cm.MaybeCompact(context.Background(), &history, 0, spy.fn)
+	if len(spy.compaction) > 0 {
+		t.Fatalf("no compaction should fire at 70%% pressure, got events: %+v", spy.compaction)
 	}
 }
 
@@ -62,17 +55,11 @@ func TestMaybeCompact_BelowThreshold_NoAction(t *testing.T) {
 		{Kind: schema.TurnAssistant, Message: llm.Assistant("ok")},
 	}
 
-	var evs []events.SessionEvent
-	emitFn := func(kind events.EventKind, data events.EventData) {
-		evs = append(evs, events.SessionEvent{Kind: kind, Data: data})
-	}
-
-	cm.MaybeCompact(context.Background(), &history, 100, emitFn)
+	spy := &emitSpy{}
+	cm.MaybeCompact(context.Background(), &history, 100, spy.fn)
 	// No compaction events should have been emitted.
-	for _, e := range evs {
-		if e.Kind == events.EventContextCompaction {
-			t.Fatalf("unexpected CONTEXT_COMPACTION event below threshold")
-		}
+	if len(spy.compaction) > 0 {
+		t.Fatalf("unexpected CONTEXT_COMPACTION event below threshold: %+v", spy.compaction)
 	}
 	// History should be unchanged.
 	if len(history) != 2 {
@@ -97,22 +84,18 @@ func TestMaybeCompact_CheckpointThreshold(t *testing.T) {
 		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("recent2")},
 	)
 
-	var evs []events.SessionEvent
-	emitFn := func(kind events.EventKind, data events.EventData) {
-		evs = append(evs, events.SessionEvent{Kind: kind, Data: data})
-	}
-
-	cm.MaybeCompact(context.Background(), &history, 0, emitFn)
+	spy := &emitSpy{}
+	cm.MaybeCompact(context.Background(), &history, 0, spy.fn)
 
 	// At 85%, checkpoint should trigger (threshold is 80%).
 	foundCheckpoint := false
-	for _, e := range evs {
-		if d, ok := e.Data.(events.ContextCompactionData); ok && d.Layer == "checkpoint" {
+	for _, d := range spy.compaction {
+		if d.Layer == "checkpoint" {
 			foundCheckpoint = true
 		}
 	}
 	if !foundCheckpoint {
-		t.Fatalf("expected checkpoint compaction event; got events: %+v", evs)
+		t.Fatalf("expected checkpoint compaction event; got events: %+v", spy.compaction)
 	}
 
 	// History should have been replaced with checkpoint + recent.
@@ -133,25 +116,19 @@ func TestMaybeCompact_EmitsEvents(t *testing.T) {
 		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("recent2")},
 	)
 
-	var evs []events.SessionEvent
-	emitFn := func(kind events.EventKind, data events.EventData) {
-		evs = append(evs, events.SessionEvent{Kind: kind, Data: data})
-	}
-
-	cm.MaybeCompact(context.Background(), &history, 0, emitFn)
+	spy := &emitSpy{}
+	cm.MaybeCompact(context.Background(), &history, 0, spy.fn)
 
 	// Should have at least one compaction event.
 	compactionCount := 0
-	for _, e := range evs {
-		if d, ok := e.Data.(events.ContextCompactionData); ok {
-			compactionCount++
-			// Each event should carry a layer and token counts.
-			if d.Layer == "" {
-				t.Fatalf("compaction event missing 'layer': %+v", e.Data)
-			}
-			if d.EstTokensBefore == 0 {
-				t.Fatalf("compaction event missing 'est_tokens_before': %+v", e.Data)
-			}
+	for _, d := range spy.compaction {
+		compactionCount++
+		// Each event should carry a layer and token counts.
+		if d.Layer == "" {
+			t.Fatalf("compaction event missing 'layer': %+v", d)
+		}
+		if d.EstTokensBefore == 0 {
+			t.Fatalf("compaction event missing 'est_tokens_before': %+v", d)
 		}
 	}
 	if compactionCount == 0 {
@@ -173,23 +150,19 @@ func TestMaybeCompact_RespectsSysPromptSize(t *testing.T) {
 		{Kind: schema.TurnAssistant, Message: llm.Assistant("recent2")},
 	}
 
-	var evs []events.SessionEvent
-	emitFn := func(kind events.EventKind, data events.EventData) {
-		evs = append(evs, events.SessionEvent{Kind: kind, Data: data})
-	}
-
+	spy := &emitSpy{}
 	// sys prompt is 3200 chars ≈ 800 tokens + history ~100 tokens = 900/1000 = 90%
-	cm.MaybeCompact(context.Background(), &history, 3200, emitFn)
+	cm.MaybeCompact(context.Background(), &history, 3200, spy.fn)
 
 	// With sys prompt, we are at ~90%, should trigger checkpoint.
 	foundCheckpoint := false
-	for _, e := range evs {
-		if d, ok := e.Data.(events.ContextCompactionData); ok && d.Layer == "checkpoint" {
+	for _, d := range spy.compaction {
+		if d.Layer == "checkpoint" {
 			foundCheckpoint = true
 		}
 	}
 	if !foundCheckpoint {
-		t.Fatalf("expected checkpoint compaction event when sys prompt pushes over threshold; got events: %+v", evs)
+		t.Fatalf("expected checkpoint compaction event when sys prompt pushes over threshold; got events: %+v", spy.compaction)
 	}
 }
 
@@ -209,12 +182,8 @@ func TestContextManager_ResetsAfterCompaction(t *testing.T) {
 		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("recent2")},
 	)
 
-	var evs []events.SessionEvent
-	emitFn := func(kind events.EventKind, data events.EventData) {
-		evs = append(evs, events.SessionEvent{Kind: kind, Data: data})
-	}
-
-	cm.MaybeCompact(context.Background(), &history, 0, emitFn)
+	spy := &emitSpy{}
+	cm.MaybeCompact(context.Background(), &history, 0, spy.fn)
 
 	// After compaction, lastInputTokens should be reset.
 	cm.mu.Lock()
@@ -678,13 +647,9 @@ func TestMaybeCompact_CompactionThresholdSmallAndAboveDefault(t *testing.T) {
 	// ApplyThresholdScale scales thresholdsFor(prof) with floor 0.20.
 	scaledCM := NewManager(highProf, nil, newAuxCaller(nil))
 	ApplyThresholdScale(scaledCM, 0.5)
-	if got := scaledCM.CheckpointThresholdFor(highProf); !approxFloat(got, 0.46) {
+	if got := scaledCM.CheckpointThresholdFor(highProf); !approxEqual(got, 0.46) {
 		t.Fatalf("scaled CheckpointThresholdFor = %v, want 0.46", got)
 	}
-}
-
-func approxFloat(a, b float64) bool {
-	return a-b < 1e-9 && b-a < 1e-9
 }
 
 func TestMaybeCompact_CompactionThresholdUnknownWindow(t *testing.T) {

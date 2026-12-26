@@ -73,23 +73,19 @@ func TestCompactStrategyManageContext_Delegation(t *testing.T) {
 		{Kind: schema.TurnAssistant, Message: llm.Assistant("recent2")},
 	}
 
-	// Track emitted events.
-	var emittedEvent events.EventKind
-	emitFn := func(kind events.EventKind, data events.EventData) {
-		emittedEvent = kind
-	}
+	spy := &emitSpy{}
 
 	// ManageContext should delegate to Manager.MaybeCompact, which should
 	// emit a compaction event because pressure exceeds the threshold.
 	ctx := context.Background()
-	err := cs.ManageContext(ctx, &history, 0, emitFn)
+	err := cs.ManageContext(ctx, &history, 0, spy.fn)
 	if err != nil {
 		t.Fatalf("ManageContext returned error: %v", err)
 	}
 
 	// Verify that a compaction event was emitted.
-	if emittedEvent != events.EventContextCompaction {
-		t.Fatalf("expected EventContextCompaction to be emitted, got %v", emittedEvent)
+	if got := spy.lastKind(); got != events.EventContextCompaction {
+		t.Fatalf("expected EventContextCompaction to be emitted, got %v", got)
 	}
 
 	// Verify checkpoint replaced old history.

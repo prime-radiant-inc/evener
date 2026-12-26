@@ -24,8 +24,8 @@ func TestCheckpoint_UsesTurnCheckpointKind(t *testing.T) {
 
 	result := checkpoint(history, 2, nil, "communicate")
 
-	if len(result) < 2 {
-		t.Fatalf("expected at least 2 turns, got %d", len(result))
+	if len(result) < 3 {
+		t.Fatalf("expected at least 3 turns, got %d", len(result))
 	}
 	if result[0].Kind != schema.TurnCheckpoint {
 		t.Fatalf("checkpoint turn kind = %q, want %q", result[0].Kind, schema.TurnCheckpoint)
@@ -34,6 +34,9 @@ func TestCheckpoint_UsesTurnCheckpointKind(t *testing.T) {
 	text := result[0].Message.Text()
 	if !strings.Contains(text, "[CONTEXT CHECKPOINT]") {
 		t.Fatalf("checkpoint missing header: %q", text)
+	}
+	if !strings.Contains(text, "[END CHECKPOINT]") {
+		t.Fatalf("checkpoint missing footer: %q", text)
 	}
 }
 

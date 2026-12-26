@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -39,14 +38,6 @@ func policyHistory() []schema.Turn {
 // input size, with no turns appended since.
 func usageAt(cm *Manager, history []schema.Turn, fraction float64) {
 	cm.RecordInputTokens(int(fraction*float64(millionTokenWindow)), len(history), "")
-}
-
-func compactionLayers(layers *[]string) func(events.EventKind, events.EventData) {
-	return func(kind events.EventKind, data events.EventData) {
-		if cd, ok := data.(events.ContextCompactionData); ok && kind == events.EventContextCompaction {
-			*layers = append(*layers, cd.Layer)
-		}
-	}
 }
 
 func newPolicyManager() *Manager {
@@ -124,12 +115,12 @@ func TestStrategies_LeaveHistoryByteIdenticalBelowTheTrigger(t *testing.T) {
 		want := policyHistory()
 		usageAt(cm, history, usage)
 		sls, _ := newTestSessionLogStrategy(t, cm)
-		var layers []string
-		if err := sls.ManageContext(context.Background(), &history, 0, compactionLayers(&layers)); err != nil {
+		spy := &emitSpy{}
+		if err := sls.ManageContext(context.Background(), &history, 0, spy.fn); err != nil {
 			t.Fatal(err)
 		}
-		if len(layers) != 0 {
-			t.Errorf("usage %.2f: session-log strategy ran layers %v", usage, layers)
+		if len(spy.compaction) != 0 {
+			t.Errorf("usage %.2f: session-log strategy ran layers %v", usage, spy.layers())
 		}
 		if !reflect.DeepEqual(history, want) {
 			t.Errorf("usage %.2f: session-log strategy rewrote history", usage)
