@@ -89,6 +89,7 @@ func TestACPHarnessDiagnosticAnnouncesProjectedStatusMidTurn(t *testing.T) {
 
 // TestACPThreadSharedNotesCapability tables the wiring and failure cases for
 // the SharedNotes advertisement.
+// SharedNotes is withheld only for a closed root; a harness failure leaves it advertised while both verbs are wired.
 func TestACPThreadSharedNotesCapability(t *testing.T) {
 	cases := []struct {
 		name      string

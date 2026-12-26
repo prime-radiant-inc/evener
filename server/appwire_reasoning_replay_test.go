@@ -558,6 +558,7 @@ func TestServerAppWireAbandonedCarrierReplaysDeferredTerminal(t *testing.T) {
 			appIdentity: true,
 			deferTerminal: func(_ *testing.T, srv *Server, threadID string) {
 				srv.SetProcessingTurn("abandoned-closed-turn")
+				// An interrupted SESSION_END defers here; an uninterrupted closed event closes the session in the same commit (sessionEventClosesSession).
 				srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionEnd, SessionID: threadID, Data: events.SessionEndData{Interrupted: true, State: "closed", Reason: "interrupted"}})
 			},
 			wait: func(t *testing.T, client *appwire.Client, threadID string) {
