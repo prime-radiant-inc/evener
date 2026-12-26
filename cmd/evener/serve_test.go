@@ -410,6 +410,53 @@ func serveTestClient(t *testing.T) *llm.Client {
 	return llm.NewClient(llm.WithRegistry(r))
 }
 
+// TestBuildInitialProfile pins how buildInitialProfile resolves a launch model
+// against the configured instances and curated ids, and how it refuses an
+// invalid --output-schema or an unknown instance name.
+func TestBuildInitialProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		ref             cmdutil.ModelRef
+		outputSchema    string
+		wantProfileID   string
+		wantProviderID  string
+		wantErrSyntax   bool
+		wantErrContains string
+	}{
+		{name: "configured instance resolves to its own profile", ref: cmdutil.ModelRef{Provider: "work", Model: "gpt-4o"}, wantProfileID: "work", wantProviderID: "openai"},
+		{name: "invalid output schema is a syntax error", ref: cmdutil.ModelRef{Provider: "work", Model: "gpt-4o"}, outputSchema: "{not json", wantErrSyntax: true},
+		{name: "unknown instance is refused", ref: cmdutil.ModelRef{Provider: "unknown", Model: "gpt-4o"}, wantErrContains: "unknown instance"},
+		{name: "curated implicit instance resolves to its profile", ref: cmdutil.ModelRef{Provider: "openai", Model: "gpt-5"}, wantProfileID: "openai"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile, _, err := buildInitialProfile(context.Background(), serveTestClient(t), tc.ref, tc.outputSchema, profileLaunch{})
+			if tc.wantErrSyntax || tc.wantErrContains != "" {
+				if err == nil {
+					t.Fatalf("buildInitialProfile(%s/%s) succeeded, want an error", tc.ref.Provider, tc.ref.Model)
+				}
+				if tc.wantErrSyntax {
+					if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+						t.Fatalf("error = %v, want the --output-schema JSON syntax error", err)
+					}
+				}
+				if tc.wantErrContains != "" && !strings.Contains(err.Error(), tc.wantErrContains) {
+					t.Fatalf("error=%q, want to contain %q", err.Error(), tc.wantErrContains)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("buildInitialProfile: %v", err)
+			}
+			if profile.ID() != tc.wantProfileID {
+				t.Fatalf("profile.ID() = %q, want %q", profile.ID(), tc.wantProfileID)
+			}
+			if tc.wantProviderID != "" && profile.ProviderID() != tc.wantProviderID {
+				t.Fatalf("profile.ProviderID() = %q, want %q", profile.ProviderID(), tc.wantProviderID)
+			}
+		})
+	}
+}
+
 // TestBuildInitialProfile_ConfigPath verifies that buildInitialProfile resolves
 // a custom instance name (e.g. "work" defined in providers.toml) to a profile
 // whose ID matches the instance name, not the provider id behind it.
@@ -1281,6 +1328,35 @@ func TestAgentToServerDetailedStatus_Exhaustion(t *testing.T) {
 	}
 }
 
+// TestEvenerUsageFromLLM maps llm.Usage onto the status row's
+// *appwire.EvenerUsage: all-zero totals map to nil, every nonzero field maps
+// across (including CacheReadTokens dereferencing its *int pointer), and a
+// nonzero cache-read alone still returns the usage.
+func TestEvenerUsageFromLLM(t *testing.T) {
+	cacheRead5, cacheRead7 := 5, 7
+	for _, tc := range []struct {
+		name  string
+		usage llm.Usage
+		want  *appwire.EvenerUsage
+	}{
+		{name: "zero totals map to nil", usage: llm.Usage{}, want: nil},
+		{name: "maps every total", usage: llm.Usage{
+			InputTokens:     10,
+			OutputTokens:    20,
+			TotalTokens:     30,
+			CacheReadTokens: &cacheRead5,
+		}, want: &appwire.EvenerUsage{InputTokens: 10, OutputTokens: 20, CacheReadTokens: 5, TotalTokens: 30}},
+		{name: "cache read alone still returns usage", usage: llm.Usage{CacheReadTokens: &cacheRead7}, want: &appwire.EvenerUsage{CacheReadTokens: 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := evenerUsageFromLLM(tc.usage)
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Fatalf("evenerUsageFromLLM(%+v) = %+v, want %+v", tc.usage, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestEvenerUsageFromLLM_ZeroReturnsNil pins the WS2 A7 helper: an llm.Usage
 // with every total at zero (a fresh session, an old daemon that never seeded
 // usage, or a Codex thread) maps to a nil *appwire.EvenerUsage, so the status
@@ -1603,6 +1679,75 @@ func provisionServeScratchThatMustBeDisposed(t *testing.T, deps *serveDeps, then
 		}
 		then()
 		return nil
+	}
+}
+
+// TestServeDisposesTheSandboxScratchOnFailedStartup covers the starts that
+// provision the session's sandbox scratch and then fail before a session can
+// own it: the startup that provisioned the scratch owes its disposal.
+func TestServeDisposesTheSandboxScratchOnFailedStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		configure func(t *testing.T, deps *serveDeps) []string
+		wantErr   error
+	}{
+		{
+			name: "no session created",
+			configure: func(t *testing.T, deps *serveDeps) []string {
+				provisionServeScratchThatMustBeDisposed(t, deps, func() {})
+				deps.newSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, agent.SessionConfig) (*agent.Session, error) {
+					return nil, errNoSessionToday
+				}
+				return []string{
+					"--model", "openai/gpt-test", "--dir", t.TempDir(), "--state-dir", t.TempDir(),
+				}
+			},
+			wantErr: errNoSessionToday,
+		},
+		{
+			name: "restore fails after provisioning",
+			configure: func(t *testing.T, deps *serveDeps) []string {
+				stateDir := t.TempDir()
+				const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+				if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+					ID: sessionID, ProfileID: "openai", Model: "gpt-test",
+					CreatedAt: time.Unix(1, 0).UTC(), UpdatedAt: time.Unix(2, 0).UTC(),
+				}); err != nil {
+					t.Fatalf("SaveSessionMeta: %v", err)
+				}
+				deps.restoreSession = func(_ *llm.Client, _ *provider.Profile, env execenv.ExecutionEnvironment, _ schema.SessionMeta, _ agent.RestoreSessionConfig) (*agent.Session, error) {
+					local, ok := env.(*execenv.LocalExecutionEnvironment)
+					if !ok {
+						t.Fatalf("restore got a %T, want the local environment serve built", env)
+					}
+					if err := launchScratchThatMustBeDisposed(t, local); err != nil {
+						return nil, err
+					}
+					return nil, errRestoreFailedAfterProvisioning
+				}
+				return []string{
+					"--resume", sessionID, "--dir", stateDir, "--state-dir", stateDir, "--run-dir", t.TempDir(),
+				}
+			},
+			wantErr: errRestoreFailedAfterProvisioning,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
+			deps := defaultServeDeps()
+			deps.ensureConfigDirs = func() error { return nil }
+			deps.seedMarketplaces = func(context.Context) error { return nil }
+			args := tc.configure(t, &deps)
+			deps.listen = func(context.Context, string, string) (net.Listener, error) {
+				t.Error("bound a listener for a startup that has no session")
+				return nil, errors.New("a listener was bound without a session")
+			}
+
+			err := runServeWithDeps(args, deps)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("serve error = %v, want %v", err, tc.wantErr)
+			}
+		})
 	}
 }
 

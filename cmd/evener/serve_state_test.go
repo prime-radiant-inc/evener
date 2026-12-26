@@ -1051,6 +1051,47 @@ func assertClearKeptOldIdentity(t *testing.T, obs clearObservation) {
 	}
 }
 
+// TestRunServeClearFailureKeepsOldIdentity drives a fallible half of the swap
+// into failure and requires the daemon to abandon the replacement rather than
+// publish half of it: a preparation failure must not move shared state, and a
+// rendezvous failure must undo the earlier steps without telling subscribers
+// the thread ended.
+func TestRunServeClearFailureKeepsOldIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		configure       func(*clearTestState)
+		wantStepsPrefix []string
+		forbidStep      string
+	}{
+		{
+			name:            "preparation failure",
+			configure:       func(state *clearTestState) { state.failPrepareFrom = 2 },
+			wantStepsPrefix: []string{"prepare"},
+			forbidStep:      "rendezvous",
+		},
+		{
+			name:            "rendezvous failure",
+			configure:       func(state *clearTestState) { state.failRendezvous = true },
+			wantStepsPrefix: []string{"prepare", "rendezvous"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps, state, args := newClearServeDeps(t)
+			tc.configure(state)
+			obs := runClearAttempt(t, deps, state, args, nil)
+			assertClearKeptOldIdentity(t, obs)
+			for i, want := range tc.wantStepsPrefix {
+				if len(obs.steps) <= i || obs.steps[i] != want {
+					t.Fatalf("clear steps = %v, want step %d to be %q", obs.steps, i, want)
+				}
+			}
+			if tc.forbidStep != "" && slices.Contains(obs.steps, tc.forbidStep) {
+				t.Fatalf("clear updated %s before the failure: steps = %v", tc.forbidStep, obs.steps)
+			}
+		})
+	}
+}
+
 // TestRunServeClearPreparationFailureKeepsOldIdentity drives the fallible half
 // of the swap -- projecting the new session's transcript -- into failure and
 // requires the daemon to abandon the replacement rather than publish half of it.
