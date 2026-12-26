@@ -169,6 +169,49 @@ func TestCompaction_SummaryKeepsParentSteeringVerbatim(t *testing.T) {
 	}
 }
 
+func TestCompaction_SummaryCarriesSteeringVerbatim(t *testing.T) {
+	const parentHold = "Message from your parent agent:\n\nstop editing the schema"
+	for _, tc := range []struct {
+		name         string
+		source       string
+		hold         string
+		assistantMsg string
+	}{
+		{"partner steering", events.SteeringSourceUser, partnerHold, "holding the release"},
+		{"parent steering", events.SteeringSourceParent, parentHold, "holding the schema"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := partnerTestManager(emptySummaryReply)
+			steer := schema.NewTurn(schema.TurnSteering, llm.User(tc.hold))
+			steer.SteeringSource = tc.source
+			history := []schema.Turn{
+				schema.NewTurn(schema.TurnUserInput, llm.User("write the docs")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("drafting")),
+				steer,
+				schema.NewTurn(schema.TurnSteering, llm.User("DAEMON_NUDGE_SENTINEL")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant(tc.assistantMsg)),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")),
+			}
+			cm.ForceCompact(context.Background(), &history, "", noopEmit)
+			if len(history) == 0 || history[0].Kind != schema.TurnSummary {
+				t.Fatalf("history does not start with a summary: %v", compactionKinds(history))
+			}
+			for _, turn := range history[1:] {
+				if strings.Contains(turn.Message.Text(), tc.hold) {
+					t.Fatalf("the steer is in a preserved recent turn, so this compaction did not fold it")
+				}
+			}
+			if !strings.Contains(history[0].Message.Text(), tc.hold) {
+				t.Fatalf("the steer, with its attribution, is gone from the context after compaction:\n%s", history[0].Message.Text())
+			}
+			if strings.Contains(history[0].Message.Text(), "DAEMON_NUDGE_SENTINEL") {
+				t.Fatalf("daemon steering was carried:\n%s", history[0].Message.Text())
+			}
+		})
+	}
+}
+
 // The checkpoint that runs before the summarizer sheds conversation under its
 // own budget, which an earlier summary shrinks. The partner's messages the
 // summary carries come from the history that checkpoint folded, so a later
@@ -290,6 +333,49 @@ func TestCheckpoint_KeepsAnOlderSummaryWithAProseConversationWhole(t *testing.T)
 	cp := checkpoint(history, 2, nil, "communicate")[0].Message.Text()
 	if got := extractCheckpointEarlierSummaries(cp); len(got) != 1 || got[0] != older {
 		t.Fatalf("checkpoint carried %q, want the older summary whole", got)
+	}
+}
+
+func TestCheckpoint_KeepsOlderSummariesWhole(t *testing.T) {
+	tests := []struct {
+		name                    string
+		older                   string
+		forbiddenInConversation string
+	}{
+		{
+			name:                    "summary without a summary section",
+			older:                   "[CONTEXT SUMMARY]\n## Progress\nshipped the parser\n\n## Conversation\n### User\nOLDER_MODEL_TEXT_SENTINEL decided to keep the v2 format\n[END SUMMARY]",
+			forbiddenInConversation: "OLDER_MODEL_TEXT_SENTINEL",
+		},
+		{
+			name:  "summary with a summary section",
+			older: "[CONTEXT SUMMARY]\n## Summary\n\n```\nexample output\n```\nthen more notes\n\n## Progress\nshipped it\n\n## Conversation\nThe partner said HOLD_IN_PROSE_SENTINEL until review.\n[END SUMMARY]",
+		},
+		{
+			name:  "summary with a prose conversation",
+			older: "[CONTEXT SUMMARY]\n## Summary\n\n```\nexample output\n```\n\n## Conversation\nThe partner said HOLD_IN_PROSE_SENTINEL until review.\n[END SUMMARY]",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			history := []schema.Turn{
+				schema.NewTurn(schema.TurnSummary, llm.User(tc.older)),
+				schema.NewTurn(schema.TurnUserInput, llm.User("next question")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")),
+			}
+			cp := checkpoint(history, 2, nil, "communicate")[0].Message.Text()
+			if got := extractCheckpointEarlierSummaries(cp); len(got) != 1 || got[0] != tc.older {
+				t.Fatalf("checkpoint carried %q, want the older summary whole", got)
+			}
+			if tc.forbiddenInConversation != "" {
+				for _, entry := range extractMarkdownConversation(cp) {
+					if strings.Contains(entry.Text, tc.forbiddenInConversation) {
+						t.Fatalf("the older summary's own text became a partner message: %q", entry.Text)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -469,6 +555,116 @@ func TestFormatCheckpoint_KeepsMessagesWholeWithoutATranscript(t *testing.T) {
 		if len(entries) != 1 || entries[0].Text != log {
 			t.Fatalf("%s: a message was trimmed with no transcript to recover it from", name)
 		}
+	}
+}
+
+func partnerConversationData(entries ...checkpointConversationEntry) checkpointData {
+	return checkpointData{
+		fileWrites:      map[string]checkpointWriteStatus{},
+		activatedSkills: map[string]bool{},
+		toolCounts:      map[string]int{},
+		conversation:    entries,
+	}
+}
+
+func TestFormatCheckpoint_KeepsPartnerMessages(t *testing.T) {
+	log := "LOG_HEAD " + strings.Repeat("log line\n", 6000) + " LOG_TAIL"
+	stop := "stop, don't push until I review STOP_SENTINEL"
+	near := strings.Repeat("n", 2*partnerMessageEdgeChars+50)
+	short := partnerConversationData()
+	for i := range 40 {
+		short.conversation = append(short.conversation, checkpointConversationEntry{Role: "user", Text: fmt.Sprintf("instruction %d %s", i, strings.Repeat("x", 300))})
+	}
+	every := partnerConversationData(
+		checkpointConversationEntry{Role: "user", Text: "please look at this log"},
+		checkpointConversationEntry{Role: "user", Text: log},
+		checkpointConversationEntry{Role: "agent", Text: "reading it " + strings.Repeat("analysis ", 2000)},
+		checkpointConversationEntry{Role: "agent", Text: "found the cause " + strings.Repeat("detail ", 2000)},
+		checkpointConversationEntry{Role: "user", Text: stop},
+	)
+	every.workingNotes = []string{"a note " + strings.Repeat("n", 3000)}
+
+	tests := []struct {
+		name     string
+		data     checkpointData
+		meta     *CompactionMeta
+		maxChars int
+		check    func(t *testing.T, entries []checkpointConversationEntry)
+	}{
+		{
+			name:     "keeps every partner message",
+			data:     every,
+			meta:     persistentMeta,
+			maxChars: 20_000,
+			check: func(t *testing.T, entries []checkpointConversationEntry) {
+				var partner []string
+				for _, entry := range entries {
+					if entry.Role != "user" {
+						t.Fatalf("the agent's own text survived while the partner's messages did not fit: %.60q", entry.Text)
+					}
+					partner = append(partner, entry.Text)
+				}
+				if len(partner) != 3 || partner[0] != "please look at this log" || partner[2] != stop {
+					t.Fatalf("partner messages = %d, want all three with the short ones whole", len(partner))
+				}
+				if !isMiddleTrimOf(partner[1], log) {
+					t.Fatalf("the pasted log was not middle-trimmed with the note:\n%.300s", partner[1])
+				}
+			},
+		},
+		{
+			name:     "keeps short partner messages over budget",
+			data:     short,
+			maxChars: 4000,
+			check: func(t *testing.T, entries []checkpointConversationEntry) {
+				if len(entries) != 40 {
+					t.Fatalf("kept %d of 40 short partner messages", len(entries))
+				}
+				for i, entry := range entries {
+					if entry.Text != short.conversation[i].Text {
+						t.Fatalf("short message %d was changed: %.60q", i, entry.Text)
+					}
+				}
+			},
+		},
+		{
+			name:     "keeps a message trimming would not shorten",
+			data:     partnerConversationData(checkpointConversationEntry{Role: "user", Text: near}),
+			meta:     persistentMeta,
+			maxChars: 1000,
+			check: func(t *testing.T, entries []checkpointConversationEntry) {
+				if len(entries) != 1 || entries[0].Text != near {
+					t.Fatalf("a message trimming would not shorten was changed: %d chars", len(entries[0].Text))
+				}
+			},
+		},
+		{
+			name:     "keeps messages whole without a transcript",
+			data:     partnerConversationData(checkpointConversationEntry{Role: "user", Text: log}),
+			maxChars: 20_000,
+			check: func(t *testing.T, entries []checkpointConversationEntry) {
+				if len(entries) != 1 || entries[0].Text != log {
+					t.Fatalf("non-persistent: a message was trimmed with no transcript to recover it from")
+				}
+			},
+		},
+		{
+			name:     "keeps messages whole when transcript could not be made",
+			data:     partnerConversationData(checkpointConversationEntry{Role: "user", Text: log}),
+			meta:     &CompactionMeta{SessionID: "SESSION_ID_SENTINEL"},
+			maxChars: 20_000,
+			check: func(t *testing.T, entries []checkpointConversationEntry) {
+				if len(entries) != 1 || entries[0].Text != log {
+					t.Fatalf("transcript could not be made: a message was trimmed with no transcript to recover it from")
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := extractCheckpointConversation(formatCheckpoint(tc.data, tc.meta, tc.maxChars))
+			tc.check(t, entries)
+		})
 	}
 }
 
@@ -903,6 +1099,240 @@ func TestForceCompact_HoldAcrossAPartBoundaryReachesTheSummarizer(t *testing.T) 
 	}
 }
 
+func TestForceCompact_LeftOutMessagesReachTheSummarizer(t *testing.T) {
+	deep := strings.Repeat("y", 5500) + " " + partnerHold + " " + strings.Repeat("z", 500)
+	log := "LOG_HEAD " + strings.Repeat("log line\n", 6000) + " LOG_TAIL"
+	long := []byte(strings.Repeat("c", 60_000))
+	for _, at := range []int{13_310, 19_980, 26_640, 39_980} {
+		copy(long[at:], " "+partnerHold+" ")
+	}
+	tests := []struct {
+		name    string
+		window  int
+		meta    CompactionMeta
+		history func() []schema.Turn
+		reply   func(llm.Request) string
+		check   func(t *testing.T, cm *Manager, history []schema.Turn, requests string)
+	}{
+		{
+			name:   "message left out of the carry reaches the summarizer",
+			window: minSummarizingWindow,
+			meta:   *persistentMeta,
+			history: func() []schema.Turn {
+				return partnerFloodHistory(90, 1500, 48)
+			},
+			reply: func(llm.Request) string { return emptySummaryReply },
+			check: func(t *testing.T, cm *Manager, history []schema.Turn, requests string) {
+				if strings.Contains(history[0].Message.Text(), "\n"+partnerHold+"\n") {
+					t.Fatalf("fixture: the hold is in the carry, so this does not test the gap")
+				}
+				if !strings.Contains(requests, partnerHold) {
+					t.Fatalf("a partner message left out of the carry never reached the summarizer (prompt is %d chars)", len(requests))
+				}
+			},
+		},
+		{
+			name:   "long left-out messages reach the summarizer whole",
+			window: 100_000,
+			meta:   CompactionMeta{},
+			history: func() []schema.Turn {
+				history := partnerFloodHistory(50, 6000, -1)
+				history[40] = schema.NewTurn(schema.TurnUserInput, llm.User(deep)) // message 20
+				return history
+			},
+			reply: func(llm.Request) string { return "## Progress\nsummary" },
+			check: func(t *testing.T, cm *Manager, history []schema.Turn, requests string) {
+				if strings.Contains(history[0].Message.Text(), deep) {
+					t.Fatalf("fixture: the message is carried, so this does not test the left-out path")
+				}
+				if !strings.Contains(requests, partnerHold) {
+					t.Fatalf("a hold past byte 5000 of a left-out message never reached a summarizer")
+				}
+			},
+		},
+		{
+			name:   "left-out messages reach the summarizer untrimmed",
+			window: minSummarizingWindow,
+			meta:   *persistentMeta,
+			history: func() []schema.Turn {
+				history := partnerFloodHistory(30, 6000, -1)
+				history[10] = schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("a", 3000)+" "+partnerHold+" "+strings.Repeat("b", 3000)))
+				return history
+			},
+			reply: func(llm.Request) string { return "## Progress\nsummary" },
+			check: func(t *testing.T, cm *Manager, history []schema.Turn, requests string) {
+				if !strings.Contains(requests, partnerHold) {
+					t.Fatalf("a hold in the middle of a left-out long message never reached a summarizer")
+				}
+			},
+		},
+		{
+			name:   "hold across a part boundary reaches the summarizer",
+			window: 100_000,
+			meta:   CompactionMeta{},
+			history: func() []schema.Turn {
+				history := partnerFloodHistory(30, 30_000, -1)
+				history[4] = schema.NewTurn(schema.TurnUserInput, llm.User(string(long)))
+				return history
+			},
+			reply: func(llm.Request) string { return "## Progress\nsummary" },
+			check: func(t *testing.T, cm *Manager, history []schema.Turn, requests string) {
+				if got := strings.Count(requests, partnerHold); got < 4 {
+					t.Fatalf("only %d of 4 holds crossing part boundaries reached a summarizer whole", got)
+				}
+			},
+		},
+		{
+			name:   "oversized newest message without transcript is summarized",
+			window: minSummarizingWindow,
+			meta:   CompactionMeta{},
+			history: func() []schema.Turn {
+				return []schema.Turn{
+					schema.NewTurn(schema.TurnUserInput, llm.User(log)),
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("reading")),
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")),
+				}
+			},
+			reply: func(llm.Request) string { return "## Progress\nsummary" },
+			check: func(t *testing.T, cm *Manager, history []schema.Turn, requests string) {
+				if carry := markdownSection(history[0].Message.Text(), checkpointConversationHeading); len(carry) > partnerCarryCeiling(cm.currentProfile()) {
+					t.Fatalf("the carry is %d chars, over the ceiling", len(carry))
+				}
+				if !strings.Contains(requests, "LOG_TAIL") {
+					t.Fatalf("the oversized newest message never reached a summarizer")
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var all strings.Builder
+			client := llm.NewClient()
+			client.Register(alwaysReplying(func(req llm.Request) string {
+				all.WriteString(req.Messages[0].Text())
+				all.WriteString("\n")
+				return tc.reply(req)
+			}))
+			cm := NewManager(testProfile("openai", "test", tc.window), client, newAuxCaller(client))
+			cm.PreserveRecentTurns = 2
+			cm.Meta = tc.meta
+			history := tc.history()
+			cm.ForceCompact(context.Background(), &history, "", noopEmit)
+			tc.check(t, cm, history, all.String())
+		})
+	}
+}
+
+func TestForceCompact_CarryFitsTheCeiling(t *testing.T) {
+	ceilingLog := "LOG_HEAD " + strings.Repeat("log line\n", 6000) + " LOG_TAIL"
+	capLog := "LOG_HEAD " + strings.Repeat("log line\n", 8100) + " LOG_TAIL"
+	fittingHistory := partnerFloodHistory(30, 6000, -1)
+	fittingNewest := fittingHistory[len(fittingHistory)-4].Message.Text() // the last partner message
+	fakeEmptyClient := func() *llm.Client {
+		answer := func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant(emptySummaryReply)} }
+		adapter := newFakeAdapter("openai", []func(llm.Request) llm.Response{answer})
+		client := llm.NewClient()
+		client.Register(adapter)
+		return client
+	}
+	tests := []struct {
+		name    string
+		window  int
+		client  func() *llm.Client
+		history func() []schema.Turn
+		check   func(t *testing.T, cm *Manager, history []schema.Turn)
+	}{
+		{
+			name:   "oversized newest message fits the ceiling",
+			window: minSummarizingWindow,
+			client: fakeEmptyClient,
+			history: func() []schema.Turn {
+				return []schema.Turn{
+					schema.NewTurn(schema.TurnUserInput, llm.User(ceilingLog)),
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("reading")),
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")),
+				}
+			},
+			check: func(t *testing.T, cm *Manager, history []schema.Turn) {
+				carry := markdownSection(history[0].Message.Text(), checkpointConversationHeading)
+				if len(carry) > partnerCarryCeiling(cm.currentProfile()) {
+					t.Fatalf("the carry is %d chars, over the %d-char ceiling", len(carry), partnerCarryCeiling(cm.currentProfile()))
+				}
+				entries := extractMarkdownConversation(history[0].Message.Text())
+				if len(entries) != 1 || !isMiddleTrimOf(entries[0].Text, ceilingLog) {
+					t.Fatalf("the oversized newest message was not middle-trimmed to the ceiling")
+				}
+			},
+		},
+		{
+			name:   "message over both cap and ceiling is trimmed once",
+			window: 54_000,
+			client: fakeEmptyClient,
+			history: func() []schema.Turn {
+				return []schema.Turn{
+					schema.NewTurn(schema.TurnUserInput, llm.User(capLog)),
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("reading")),
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")),
+				}
+			},
+			check: func(t *testing.T, cm *Manager, history []schema.Turn) {
+				if ceiling := partnerCarryCeiling(cm.currentProfile()); ceiling >= maxCheckpointChars {
+					t.Fatalf("fixture: the ceiling is %d chars, not below the %d-char cap", ceiling, maxCheckpointChars)
+				}
+				if len(capLog) <= maxCheckpointChars {
+					t.Fatalf("fixture: the message is %d chars, not past the %d-char cap", len(capLog), maxCheckpointChars)
+				}
+				carry := markdownSection(history[0].Message.Text(), checkpointConversationHeading)
+				ceiling := partnerCarryCeiling(cm.currentProfile())
+				if len(carry) > ceiling {
+					t.Fatalf("the carry is %d chars, over the %d-char ceiling", len(carry), ceiling)
+				}
+				if ceiling-len(carry) > carryCeilingSlack {
+					t.Fatalf("the carry is %d chars, leaving %d of the %d-char ceiling unused: it was trimmed past the bound",
+						len(carry), ceiling-len(carry), ceiling)
+				}
+				entries := extractMarkdownConversation(history[0].Message.Text())
+				if len(entries) != 1 {
+					t.Fatalf("want one carried partner message, got %d", len(entries))
+				}
+				if !isMiddleTrimOf(entries[0].Text, capLog) {
+					t.Fatalf("want one trim of the message as written, with its note counting what was removed:\n%.300s", entries[0].Text)
+				}
+			},
+		},
+		{
+			name:   "carry keeps a fitting long message whole",
+			window: minSummarizingWindow,
+			client: func() *llm.Client {
+				client := llm.NewClient()
+				client.Register(alwaysReplying(func(llm.Request) string { return emptySummaryReply }))
+				return client
+			},
+			history: func() []schema.Turn { return fittingHistory },
+			check: func(t *testing.T, cm *Manager, history []schema.Turn) {
+				entries := extractMarkdownConversation(history[0].Message.Text())
+				if len(entries) == 0 || entries[len(entries)-1].Text != fittingNewest {
+					t.Fatalf("the newest message, which fits the ceiling, was not carried whole")
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := tc.client()
+			cm := NewManager(testProfile("openai", "test", tc.window), client, newAuxCaller(client))
+			cm.PreserveRecentTurns = 2
+			cm.Meta = *persistentMeta
+			history := tc.history()
+			cm.ForceCompact(context.Background(), &history, "", noopEmit)
+			tc.check(t, cm, history)
+		})
+	}
+}
+
 // A batch summary the model cut off at its output limit may have dropped a
 // hold, so it fails the summary and the checkpoint, which keeps every partner
 // message, stands.
@@ -949,6 +1379,84 @@ func TestForceCompact_OversizedBatchSummariesStayInBatchBounds(t *testing.T) {
 	cm.ForceCompact(context.Background(), &history, "", noopEmit)
 	if largest > 40_000+1_000 {
 		t.Fatalf("a condensing request carried %d characters, over the 40k batch limit", largest)
+	}
+}
+
+func TestForceCompact_SummaryRequestsStayWithinBudget(t *testing.T) {
+	tests := []struct {
+		name    string
+		window  int
+		history func() []schema.Turn
+		setup   func() (func(llm.Request) string, func(*testing.T))
+	}{
+		{
+			name:   "summary request stays in budget with left-out messages",
+			window: minSummarizingWindow,
+			history: func() []schema.Turn {
+				// About 38k characters left out (just under the 40k unbatched limit) and a
+				// checkpoint near its 60k cap.
+				return partnerFloodHistory(71, 1500, -1)
+			},
+			setup: func() (func(llm.Request) string, func(*testing.T)) {
+				var main string
+				reply := func(req llm.Request) string {
+					text := req.Messages[0].Text()
+					if strings.HasPrefix(text, partnerBatchPrompt) {
+						return "summary of a batch"
+					}
+					main = text
+					return emptySummaryReply
+				}
+				check := func(t *testing.T) {
+					historyText := len(main) - len(buildSummaryPrompt("", ""))
+					if historyText > 80_000+5_000 {
+						t.Fatalf("the summary request carries %d characters of history, over the summarizer's 80k budget", historyText)
+					}
+				}
+				return reply, check
+			},
+		},
+		{
+			name:   "oversized batch summaries stay in batch bounds",
+			window: 100_000,
+			history: func() []schema.Turn {
+				return partnerFloodHistory(200, 1500, -1)
+			},
+			setup: func() (func(llm.Request) string, func(*testing.T)) {
+				largest, first := 0, true
+				reply := func(req llm.Request) string {
+					batch, ok := strings.CutPrefix(req.Messages[0].Text(), partnerBatchPrompt)
+					if !ok {
+						return emptySummaryReply
+					}
+					largest = max(largest, len(batch))
+					if first {
+						first = false
+						return strings.Repeat("verbose summary line.\n", 6000) // about 130k characters
+					}
+					return "short summary"
+				}
+				check := func(t *testing.T) {
+					if largest > 40_000+1_000 {
+						t.Fatalf("a condensing request carried %d characters, over the 40k batch limit", largest)
+					}
+				}
+				return reply, check
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			reply, check := tc.setup()
+			client := llm.NewClient()
+			client.Register(alwaysReplying(reply))
+			cm := NewManager(testProfile("openai", "test", tc.window), client, newAuxCaller(client))
+			cm.PreserveRecentTurns = 2
+			cm.Meta = *persistentMeta
+			history := tc.history()
+			cm.ForceCompact(context.Background(), &history, "", noopEmit)
+			check(t)
+		})
 	}
 }
 
@@ -1008,6 +1516,119 @@ func TestForceCompact_TruncatedFinalSummaryIsRejectedOnEveryFold(t *testing.T) {
 	}
 }
 
+func TestForceCompact_SummaryRepliesGateTheFold(t *testing.T) {
+	tests := []struct {
+		name     string
+		adapter  func() *stubSummarizeAdapter
+		meta     *CompactionMeta
+		history  func() []schema.Turn
+		wantKind schema.TurnKind
+		wantHold bool
+	}{
+		{
+			name: "non-shrinking batch summaries keep the checkpoint",
+			adapter: func() *stubSummarizeAdapter {
+				return alwaysReplying(func(req llm.Request) string {
+					text := req.Messages[0].Text()
+					if batch, ok := strings.CutPrefix(text, partnerBatchPrompt); ok {
+						return batch // never shorter
+					}
+					return emptySummaryReply
+				})
+			},
+			meta: persistentMeta,
+			history: func() []schema.Turn {
+				return partnerFloodHistory(200, 1500, 80)
+			},
+			wantKind: schema.TurnCheckpoint,
+			wantHold: true,
+		},
+		{
+			name: "summaries fitting on the last round are used",
+			adapter: func() *stubSummarizeAdapter {
+				return alwaysReplying(func(req llm.Request) string {
+					text := req.Messages[0].Text()
+					if batch, ok := strings.CutPrefix(text, partnerBatchPrompt); ok {
+						return batch[:len(batch)/3] // each round shrinks the text to a third
+					}
+					return emptySummaryReply
+				})
+			},
+			meta: persistentMeta,
+			history: func() []schema.Turn {
+				// About 1.3M characters left out: three rounds leave over 40k, the fourth fits.
+				return partnerFloodHistory(900, 1500, -1)
+			},
+			wantKind: schema.TurnSummary,
+		},
+		{
+			name: "truncated batch summary keeps the checkpoint",
+			adapter: func() *stubSummarizeAdapter {
+				return &stubSummarizeAdapter{name: "openai", respFn: func(req llm.Request) (llm.Response, error) {
+					if strings.HasPrefix(req.Messages[0].Text(), partnerBatchPrompt) {
+						return llm.Response{Message: llm.Assistant("partial summary"), Finish: llm.FinishReason{Reason: llm.FinishReasonLength}}, nil
+					}
+					return llm.Response{Message: llm.Assistant(emptySummaryReply)}, nil
+				}}
+			},
+			meta: persistentMeta,
+			history: func() []schema.Turn {
+				return partnerFloodHistory(200, 1500, 80)
+			},
+			wantKind: schema.TurnCheckpoint,
+			wantHold: true,
+		},
+		{
+			name: "truncated final summary keeps the checkpoint",
+			adapter: func() *stubSummarizeAdapter {
+				return &stubSummarizeAdapter{name: "openai", respFn: func(req llm.Request) (llm.Response, error) {
+					if strings.HasPrefix(req.Messages[0].Text(), partnerBatchPrompt) {
+						return llm.Response{Message: llm.Assistant("summary of a batch")}, nil
+					}
+					return llm.Response{Message: llm.Assistant(emptySummaryReply), Finish: llm.FinishReason{Reason: llm.FinishReasonLength}}, nil
+				}}
+			},
+			meta: persistentMeta,
+			history: func() []schema.Turn {
+				return partnerFloodHistory(200, 1500, 80)
+			},
+			wantKind: schema.TurnCheckpoint,
+			wantHold: true,
+		},
+		{
+			name: "truncated final summary is rejected on every fold",
+			adapter: func() *stubSummarizeAdapter {
+				return &stubSummarizeAdapter{name: "openai", respFn: func(llm.Request) (llm.Response, error) {
+					return llm.Response{Message: llm.Assistant(emptySummaryReply), Finish: llm.FinishReason{Reason: llm.FinishReasonLength}}, nil
+				}}
+			},
+			history: func() []schema.Turn {
+				return partnerHoldHistory()
+			},
+			wantKind: schema.TurnCheckpoint,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := llm.NewClient()
+			client.Register(tc.adapter())
+			cm := NewManager(testProfile("openai", "test", 100_000), client, newAuxCaller(client))
+			cm.PreserveRecentTurns = 2
+			if tc.meta != nil {
+				cm.Meta = *tc.meta
+			}
+			history := tc.history()
+			cm.ForceCompact(context.Background(), &history, "", noopEmit)
+			if history[0].Kind != tc.wantKind {
+				t.Fatalf("history starts with a %s, want %s", history[0].Kind, tc.wantKind)
+			}
+			if tc.wantHold && !strings.Contains(history[0].Message.Text(), partnerHold) {
+				t.Fatalf("the standing checkpoint lost the hold")
+			}
+		})
+	}
+}
+
 // cutOffCheapModel answers the cheap model with replies cut off at the output
 // limit and the session model normally, recording which models it served.
 func cutOffCheapModel(models *[]string) *stubSummarizeAdapter {
@@ -1055,6 +1676,54 @@ func TestForceCompact_CutOffCheapBatchFallsBackToTheSessionModel(t *testing.T) {
 	cm.ForceCompact(context.Background(), &history, "", noopEmit)
 	if history[0].Kind != schema.TurnSummary {
 		t.Fatalf("history starts with a %s, want the summary built from session-model batches", history[0].Kind)
+	}
+}
+
+func TestForceCompact_CutOffCheapRepliesFallBackToTheSessionModel(t *testing.T) {
+	cheapProfile := provider.WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-5-mini")
+	tests := []struct {
+		name       string
+		profile    *provider.Profile
+		meta       *CompactionMeta
+		history    func() []schema.Turn
+		wantModels string
+	}{
+		{
+			name:    "summary request falls back to the session model",
+			profile: cheapProfile,
+			history: func() []schema.Turn {
+				return partnerHoldHistory()
+			},
+			wantModels: "gpt-5-mini gpt-5.2",
+		},
+		{
+			name:    "batch request falls back to the session model",
+			profile: withContextWindow(cheapProfile, 100_000),
+			meta:    persistentMeta,
+			history: func() []schema.Turn {
+				return partnerFloodHistory(200, 1500, 80)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var models []string
+			client := llm.NewClient()
+			client.Register(cutOffCheapModel(&models))
+			cm := NewManager(tc.profile, client, newAuxCaller(client))
+			cm.PreserveRecentTurns = 2
+			if tc.meta != nil {
+				cm.Meta = *tc.meta
+			}
+			history := tc.history()
+			cm.ForceCompact(context.Background(), &history, "", noopEmit)
+			if history[0].Kind != schema.TurnSummary {
+				t.Fatalf("history starts with a %s, want the session model's summary (models %q)", history[0].Kind, models)
+			}
+			if tc.wantModels != "" && strings.Join(models, " ") != tc.wantModels {
+				t.Fatalf("summary models = %q, want the cheap model then the session model", models)
+			}
+		})
 	}
 }
 
@@ -1135,6 +1804,72 @@ func TestForceCompact_SummaryFitsAnInputCap(t *testing.T) {
 	cm.ForceCompact(context.Background(), &history, "", noopEmit)
 	if history[0].Kind != schema.TurnSummary {
 		t.Fatalf("history starts with a %s, want a summary under the input cap", history[0].Kind)
+	}
+}
+
+func TestForceCompact_SummaryFitsItsBudget(t *testing.T) {
+	capWindow, capInput := 200_000, 50_000
+	capProfile := provider.FromResolved(registry.Resolved{Instance: "openai", ModelID: "capped", WireID: "capped",
+		Caps: registry.Caps{ContextWindow: &capWindow, MaxInputTokens: &capInput}}, nil)
+	tests := []struct {
+		name    string
+		profile *provider.Profile
+		adapter func() *stubSummarizeAdapter
+		history func() []schema.Turn
+	}{
+		{
+			name:    "minimum window",
+			profile: testProfile("openai", "test", minSummarizingWindow),
+			adapter: func() *stubSummarizeAdapter {
+				const window = minSummarizingWindow
+				return &stubSummarizeAdapter{name: "openai", respFn: func(req llm.Request) (llm.Response, error) {
+					if len(req.Messages[0].Text())/4+llm.SafetyReserveTokens(window) >= window {
+						return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 400, "context length exceeded", nil, nil)
+					}
+					return llm.Response{Message: llm.Assistant(emptySummaryReply)}, nil
+				}}
+			},
+			history: func() []schema.Turn {
+				// Short partner messages (all carried) and long agent replies, enough to
+				// fill the summarizer's full history budget.
+				history := []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("refactor the parser"))}
+				for i := range 200 {
+					history = append(history, schema.NewTurn(schema.TurnAssistant, llm.Assistant(fmt.Sprintf("progress %d %s", i, strings.Repeat("detail ", 500)))))
+				}
+				history = append(history,
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")))
+				return history
+			},
+		},
+		{
+			name:    "input cap",
+			profile: capProfile,
+			adapter: func() *stubSummarizeAdapter {
+				return &stubSummarizeAdapter{name: "openai", respFn: func(req llm.Request) (llm.Response, error) {
+					if len(req.Messages[0].Text())/4+llm.SafetyReserveTokens(capInput) > capInput {
+						return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 400, "max input exceeded", nil, nil)
+					}
+					return llm.Response{Message: llm.Assistant(emptySummaryReply)}, nil
+				}}
+			},
+			history: func() []schema.Turn {
+				return partnerFloodHistory(80, 1500, -1) // enough to fill the full cap
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := llm.NewClient()
+			client.Register(tc.adapter())
+			cm := NewManager(tc.profile, client, newAuxCaller(client))
+			cm.PreserveRecentTurns = 2
+			history := tc.history()
+			cm.ForceCompact(context.Background(), &history, "", noopEmit)
+			if history[0].Kind != schema.TurnSummary {
+				t.Fatalf("history starts with a %s, want a summary that fits the budget", history[0].Kind)
+			}
+		})
 	}
 }
 
