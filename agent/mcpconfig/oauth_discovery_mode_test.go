@@ -7,22 +7,22 @@ import (
 	"testing"
 )
 
+func writeOAuthDiscoveryConfig(t *testing.T, servers map[string]map[string]any) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	data, err := json.Marshal(map[string]any{"mcpServers": servers})
+	if err != nil {
+		t.Fatalf("marshaling config: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+	return path
+}
+
 func TestLogoutDiscoveryIgnoresInvalidSignInFields(t *testing.T) {
 	const missingPort = "EVENER_TEST_TOLERANT_OAUTH_PORT"
 	t.Setenv(missingPort, "")
-
-	writeConfig := func(t *testing.T, servers map[string]map[string]any) string {
-		t.Helper()
-		path := filepath.Join(t.TempDir(), "mcp.json")
-		data, err := json.Marshal(map[string]any{"mcpServers": servers})
-		if err != nil {
-			t.Fatalf("marshaling config: %v", err)
-		}
-		if err := os.WriteFile(path, data, 0o644); err != nil {
-			t.Fatalf("writing config: %v", err)
-		}
-		return path
-	}
 
 	endpointURL := "https://tolerant-oauth.example.test/mcp"
 	servers := map[string]map[string]any{
@@ -38,7 +38,7 @@ func TestLogoutDiscoveryIgnoresInvalidSignInFields(t *testing.T) {
 			},
 		},
 	}
-	path := writeConfig(t, servers)
+	path := writeOAuthDiscoveryConfig(t, servers)
 
 	if _, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, StrictDiscovery); err == nil {
 		t.Fatal("strict discovery accepted invalid OAuth sign-in fields")
@@ -66,7 +66,7 @@ func TestLogoutDiscoveryIgnoresInvalidSignInFields(t *testing.T) {
 	}
 
 	t.Run("endpoint URL stays unresolved only in logout discovery", func(t *testing.T) {
-		path := writeConfig(t, map[string]map[string]any{
+		path := writeOAuthDiscoveryConfig(t, map[string]map[string]any{
 			"alpha": {
 				"type": "http",
 				"url":  "https://${" + missingPort + "}.example.test/mcp",
@@ -85,7 +85,7 @@ func TestLogoutDiscoveryIgnoresInvalidSignInFields(t *testing.T) {
 	})
 
 	t.Run("client secret omitted with unavailable client id", func(t *testing.T) {
-		path := writeConfig(t, map[string]map[string]any{
+		path := writeOAuthDiscoveryConfig(t, map[string]map[string]any{
 			"alpha": {
 				"type": "http",
 				"url":  endpointURL,
@@ -120,21 +120,8 @@ func TestLogoutDiscoveryRetainsUnresolvedEndpointsAndSkipsUnrelatedFields(t *tes
 		t.Fatalf("Unsetenv(%s): %v", missingURL, err)
 	}
 
-	writeConfig := func(t *testing.T, servers map[string]map[string]any) string {
-		t.Helper()
-		path := filepath.Join(t.TempDir(), "mcp.json")
-		data, err := json.Marshal(map[string]any{"mcpServers": servers})
-		if err != nil {
-			t.Fatalf("marshaling config: %v", err)
-		}
-		if err := os.WriteFile(path, data, 0o644); err != nil {
-			t.Fatalf("writing config: %v", err)
-		}
-		return path
-	}
-
 	t.Run("omits unavailable sign-in fields and skips command fields", func(t *testing.T) {
-		path := writeConfig(t, map[string]map[string]any{
+		path := writeOAuthDiscoveryConfig(t, map[string]map[string]any{
 			"alpha": {
 				"type": "http",
 				"url":  "https://logout-discovery.example.test/mcp",
@@ -155,10 +142,7 @@ func TestLogoutDiscoveryRetainsUnresolvedEndpointsAndSkipsUnrelatedFields(t *tes
 		if err != nil {
 			t.Fatalf("logout discovery: %v", err)
 		}
-		byName := map[string]ServerConfig{}
-		for _, cfg := range configs {
-			byName[cfg.Name] = cfg
-		}
+		byName := serverConfigByName(configs)
 		alpha, ok := byName["alpha"]
 		if !ok {
 			t.Fatalf("configs = %+v, want alpha", configs)
@@ -179,7 +163,7 @@ func TestLogoutDiscoveryRetainsUnresolvedEndpointsAndSkipsUnrelatedFields(t *tes
 	})
 
 	t.Run("retains an unresolved endpoint declaration", func(t *testing.T) {
-		path := writeConfig(t, map[string]map[string]any{
+		path := writeOAuthDiscoveryConfig(t, map[string]map[string]any{
 			"alpha": {
 				"type": "http",
 				"url":  "https://${" + missingURL + "}.example.test/mcp",
@@ -201,7 +185,7 @@ func TestLogoutDiscoveryRetainsUnresolvedEndpointsAndSkipsUnrelatedFields(t *tes
 	})
 
 	t.Run("retains a malformed endpoint declaration", func(t *testing.T) {
-		path := writeConfig(t, map[string]map[string]any{
+		path := writeOAuthDiscoveryConfig(t, map[string]map[string]any{
 			"alpha": {
 				"type": "http",
 				"url":  "https://${EVENER_TEST_UNTERMINATED_ENDPOINT.example.test/mcp",
@@ -217,7 +201,7 @@ func TestLogoutDiscoveryRetainsUnresolvedEndpointsAndSkipsUnrelatedFields(t *tes
 	})
 
 	t.Run("retains declaration with incompatible OAuth shape", func(t *testing.T) {
-		path := writeConfig(t, map[string]map[string]any{
+		path := writeOAuthDiscoveryConfig(t, map[string]map[string]any{
 			"alpha": {
 				"type":    "http",
 				"url":     "https://logout-discovery-incompatible.example.test/mcp",
@@ -236,7 +220,7 @@ func TestLogoutDiscoveryRetainsUnresolvedEndpointsAndSkipsUnrelatedFields(t *tes
 
 	t.Run("valid endpoint stays eligible with malformed optional credential", func(t *testing.T) {
 		const endpointURL = "https://logout-discovery-valid.example.test/mcp"
-		path := writeConfig(t, map[string]map[string]any{
+		path := writeOAuthDiscoveryConfig(t, map[string]map[string]any{
 			"alpha": {
 				"type": "http",
 				"url":  endpointURL,
@@ -305,10 +289,7 @@ func TestLogoutDiscoveryRetainsUndecodableEntryAndValidSibling(t *testing.T) {
 	if len(configs) != 2 {
 		t.Fatalf("configs = %+v, want undecodable alpha and valid beta", configs)
 	}
-	byName := map[string]ServerConfig{}
-	for _, cfg := range configs {
-		byName[cfg.Name] = cfg
-	}
+	byName := serverConfigByName(configs)
 	if alpha, ok := byName["alpha"]; !ok || !alpha.EndpointUnresolved {
 		t.Fatalf("alpha = %+v, ok=%v; want unresolved declaration retained", alpha, ok)
 	}
@@ -322,10 +303,7 @@ func TestLogoutDiscoveryRetainsUndecodableEntryAndValidSibling(t *testing.T) {
 	if len(authorizedConfigs) != 2 || len(warnings) == 0 {
 		t.Fatalf("authorized configs = %+v, warnings = %v; want both entries and a decode warning", authorizedConfigs, warnings)
 	}
-	byName = map[string]ServerConfig{}
-	for _, cfg := range authorizedConfigs {
-		byName[cfg.Name] = cfg
-	}
+	byName = serverConfigByName(authorizedConfigs)
 	if alpha, ok := byName["alpha"]; !ok || !alpha.EndpointUnresolved || authorized["alpha"] {
 		t.Fatalf("alpha = %+v, ok=%v, authorized=%v; want unresolved and not authorized", alpha, ok, authorized["alpha"])
 	}
