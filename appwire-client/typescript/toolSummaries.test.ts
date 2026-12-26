@@ -95,6 +95,38 @@ test("says a sweep as a worktree cleanup, never as an unnamed operation", () => 
   expect(running).not.toBe(settled);
 });
 
+// A refused sweep carries the refusal as error text in place of a result, so
+// its line must not read as a cleanup that ran, under the current name or the
+// retired one a saved transcript still carries.
+test("keeps a refused sweep from reading as a sweep that ran", () => {
+  const ctx = { cwd: toolWireCwd() };
+  const named = JSON.stringify({ operation: "sweep", name: "one-lane" });
+  const call = (extra: { error?: string; output?: string }) => ({
+    toolName: "manage_worktree",
+    argumentsJSON: named,
+    ...extra,
+  });
+  const refused = toolStepSummary(call({ error: "manage_worktree sweep: name is not accepted" }), ctx);
+  // The same call before it settled, and after a sweep that ran.
+  expect(refused).not.toBe(toolStepSummary(call({}), ctx));
+  const swept = { ...toolWireStep("call_worktree_sweep"), argumentsJSON: named };
+  expect(refused).not.toBe(toolStepSummary(swept, ctx));
+
+  const retired = JSON.stringify({ operation: "prune" });
+  const recorded = (extra: { error?: string; output?: string }) => ({
+    toolName: "manage_worktree",
+    argumentsJSON: retired,
+    ...extra,
+  });
+  expect(toolStepSummary(recorded({ error: "manage_worktree prune: name is not accepted" }), ctx)).not.toBe(
+    toolStepSummary(recorded({}), ctx),
+  );
+  // A prune that ran keeps the counts its recorded result carries.
+  expect(toolStepSummary(recorded({ output: toolWireStep("call_worktree_sweep").output }), ctx)).not.toBe(
+    toolStepSummary(recorded({}), ctx),
+  );
+});
+
 test("routes memory tool words, summaries, progress and family through the shared table", () => {
   const cases: [
     string,
