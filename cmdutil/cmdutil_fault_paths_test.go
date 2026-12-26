@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 
 	"primeradiant.com/evener/envvars"
@@ -12,8 +13,6 @@ import (
 )
 
 func TestCmdutilFaultPaths(t *testing.T) {
-	t.Run("api logger close reports its error", checkCmdutilAttachAPILoggerClose)
-	t.Run("reasoning none resolves explicitly", checkCmdutilReasoningNone)
 	t.Run("config home file reports load error", checkCmdutilConfigHomeFileReportsLoadError)
 	t.Run("absent providers config loads", checkCmdutilAbsentProvidersConfigLoads)
 	t.Run("invalid providers config fails load", checkCmdutilInvalidProvidersConfigFailsLoad)
@@ -22,6 +21,9 @@ func TestCmdutilFaultPaths(t *testing.T) {
 	t.Run("credentials config errors", checkCmdutilCredentialsConfigErrors)
 	t.Run("providers config loads", func(t *testing.T) {
 		for _, tc := range cmdutilSeedConfigs {
+			if tc.fuzzSeedOnly {
+				continue
+			}
 			t.Run(tc.name, func(t *testing.T) {
 				checkCmdutilSeedProvidersConfig(t, tc)
 			})
@@ -35,6 +37,7 @@ type cmdutilSeedConfig struct {
 	wantErr       bool
 	wantDefault   string // non-empty asserts the exact default provider
 	wantContains  []string
+	fuzzSeedOnly  bool // seeds FuzzCmdutilCoverage; ordinary invalid TOML check is checkCmdutilInvalidProvidersConfigFailsLoad
 }
 
 var cmdutilSeedConfigs = []cmdutilSeedConfig{
@@ -47,6 +50,7 @@ var cmdutilSeedConfigs = []cmdutilSeedConfig{
 		name:          "invalid toml",
 		providersTOML: []byte("["),
 		wantErr:       true,
+		fuzzSeedOnly:  true,
 	},
 	{
 		name:          "default gateway provider",
@@ -66,33 +70,10 @@ var cmdutilSeedConfigs = []cmdutilSeedConfig{
 func isolateCmdutilFaultEnv(t *testing.T) {
 	t.Helper()
 	unsetForTest(t, envvars.EVENERProvidersConfig.Name, envvars.EVENERCredentialsConfig.Name)
+	t.Setenv(envvars.OllamaBaseURL.Name, "http://127.0.0.1:11434/v1")
 	t.Setenv(envvars.XDGConfigHome.Name, t.TempDir())
 	t.Setenv(envvars.XDGStateHome.Name, t.TempDir())
 	t.Setenv(envvars.Home.Name, t.TempDir())
-}
-
-func checkCmdutilAttachAPILoggerClose(t *testing.T) {
-	t.Helper()
-	isolateCmdutilFaultEnv(t)
-	closeLog, err := AttachAPILogger(llm.NewClient(), t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := closeLog(); err != nil {
-		t.Fatalf("close api logger: %v", err)
-	}
-}
-
-func checkCmdutilReasoningNone(t *testing.T) {
-	t.Helper()
-	isolateCmdutilFaultEnv(t)
-	got, err := ResolveReasoningEffort("none", "")
-	if err != nil {
-		t.Fatalf("ResolveReasoningEffort() error = %v", err)
-	}
-	if !got.Set || got.Value != "none" {
-		t.Fatalf("ResolveReasoningEffort() = %+v, want explicit none", got)
-	}
 }
 
 func checkCmdutilConfigHomeFileReportsLoadError(t *testing.T) {
@@ -187,8 +168,8 @@ func checkCmdutilResolveSessionMetaBadStateDir(t *testing.T) {
 	if err := os.WriteFile(badSessions, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ResolveSessionMeta(badSessions, "", true); err == nil {
-		t.Fatal("ResolveSessionMeta() with a file as state dir error = nil, want error")
+	if _, err := ResolveSessionMeta(badSessions, "", true); !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("ResolveSessionMeta() with a file as state dir error = %v, want ENOTDIR", err)
 	}
 }
 

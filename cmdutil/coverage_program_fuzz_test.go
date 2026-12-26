@@ -2,7 +2,11 @@
 
 package cmdutil
 
-import "testing"
+import (
+	"testing"
+
+	"primeradiant.com/evener/llm"
+)
 
 // FuzzCmdutilCoverage is a deterministic union seed for dependency-bound
 // cmdutil branches, plus a fuzzed providers.toml at EVENER_PROVIDERS_CONFIG:
@@ -21,6 +25,30 @@ func checkCmdutilFuzzedProvidersLoad(t *testing.T, providersTOML []byte) {
 	t.Helper()
 	client, err := loadCmdutilFuzzedProviders(t, providersTOML)
 	assertCmdutilProvidersLoadVerdict(t, client, err)
+}
+
+func checkCmdutilAttachAPILoggerClose(t *testing.T) {
+	t.Helper()
+	isolateCmdutilFaultEnv(t)
+	closeLog, err := AttachAPILogger(llm.NewClient(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closeLog(); err != nil {
+		t.Fatalf("close api logger: %v", err)
+	}
+}
+
+func checkCmdutilReasoningNone(t *testing.T) {
+	t.Helper()
+	isolateCmdutilFaultEnv(t)
+	got, err := ResolveReasoningEffort("none", "")
+	if err != nil {
+		t.Fatalf("ResolveReasoningEffort() error = %v", err)
+	}
+	if !got.Set || got.Value != "none" {
+		t.Fatalf("ResolveReasoningEffort() = %+v, want explicit none", got)
+	}
 }
 
 func exerciseCmdutilPaths(t *testing.T, providersTOML []byte) {
