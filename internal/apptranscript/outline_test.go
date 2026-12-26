@@ -566,7 +566,7 @@ func TestStripToOutlineAskUser(t *testing.T) {
 						"question": "Ship it?",
 						"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
 					},
-					map[string]any{"header": "Notify", "question": "Tell the team?"},
+					{"header": "Notify", "question": "Tell the team?"},
 				},
 				"padding": strings.Repeat("p", 3<<10),
 			},
