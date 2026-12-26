@@ -10,8 +10,6 @@ package hub
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -89,11 +87,7 @@ func TestHostManageRemoveHoldsTheReservationThroughTheTeardown(t *testing.T) {
 // the whole rebind, not merely up to the call — and must succeed once the
 // update has completed and released it last.
 func TestHostManageUpdateHoldsTheReservationThroughTheRebind(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	reg, err := hostreg.New(nil)
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)

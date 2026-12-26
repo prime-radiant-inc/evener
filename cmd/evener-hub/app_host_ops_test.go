@@ -390,10 +390,7 @@ func TestPlanRefusesRestartRequiredDeployWithoutAppWireRestartEvidence(t *testin
 
 	t.Run("restart-required plan refuses with OldRemoteBinary and mints no token", func(t *testing.T) {
 		entry := planTestHost()
-		configPath := filepath.Join(t.TempDir(), "hub.toml")
-		if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{entry})), 0o600); err != nil {
-			t.Fatalf("write hub.toml: %v", err)
-		}
+		configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{entry}))
 		m, store, _ := planTestManager(t, configPath, []hostreg.Host{entry}, planSeams{
 			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
 				return hubcore.HostRuntimeProbe{
@@ -420,10 +417,7 @@ func TestPlanRefusesRestartRequiredDeployWithoutAppWireRestartEvidence(t *testin
 		t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty = origSHA, origDirty })
 		buildinfo.GitSHA, buildinfo.GitDirty = "1234567", ""
 		entry := planTestHost()
-		configPath := filepath.Join(t.TempDir(), "hub.toml")
-		if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{entry})), 0o600); err != nil {
-			t.Fatalf("write hub.toml: %v", err)
-		}
+		configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{entry}))
 		m, _, _ := planTestManager(t, configPath, []hostreg.Host{entry}, planSeams{
 			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
 				return hubcore.HostRuntimeProbe{
@@ -733,10 +727,7 @@ func TestHostPlanCarriesTheProbedProcessStartTimePrecisely(t *testing.T) {
 func TestHostPlanDriftDisabledAndDiagnostics(t *testing.T) {
 	newPlanManager := func(t *testing.T, host hostreg.Host, seams planSeams) (*hubHostManager, *hostops.Store) {
 		t.Helper()
-		configPath := filepath.Join(t.TempDir(), "hub.toml")
-		if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{host})), 0o600); err != nil {
-			t.Fatalf("write hub.toml: %v", err)
-		}
+		configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{host}))
 		m, store, _ := planTestManager(t, configPath, []hostreg.Host{host}, seams)
 		return m, store
 	}
@@ -837,10 +828,7 @@ func TestHostPlanDriftDisabledAndDiagnostics(t *testing.T) {
 func TestHostPlanTargetPathMismatch(t *testing.T) {
 	newPlanManager := func(t *testing.T, host hostreg.Host, probe hubcore.HostRuntimeProbe, factsErr error, resolveFn func(context.Context, hostreg.Host, string) (string, error)) (*hubHostManager, *hostops.Store) {
 		t.Helper()
-		configPath := filepath.Join(t.TempDir(), "hub.toml")
-		if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{host})), 0o600); err != nil {
-			t.Fatalf("write hub.toml: %v", err)
-		}
+		configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{host}))
 		seams := planSeams{
 			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
 				return probe, nil
