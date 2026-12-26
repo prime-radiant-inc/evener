@@ -2,6 +2,10 @@
 
 Built from the 1,734 findings in this directory. Read `SYNTHESIS.md` for why. This file says what to do, in what order, and how to prove each step.
 
+> **2026-12-26 applicability note:** Commit `c3d6dce395` (#9682, 2026-12-25) removed the React Native Android app (`mobile-native/`), its test suite, and its CI lane after this audit was drafted. Original item IDs, lane tables, and line estimates below are preserved unchanged so references from #9699, #9700, and `stage1-log/` stay stable:
+> - **Superseded by #9682:** **Lane 17** (`CL-03`, `CL-04`, `CL-11`, `CL-12`, `CL-13`, `CL-27` through `CL-39`, `CL-46`), **`CL-09`**, **`CV-05`**, and **Decision 8** (`CL-03` and `CL-04a` landed before removal; see `stage1-log/client-fixes.md`). Do not schedule `mobile-native/` work from "Recommended cutoff".
+> - **Recheck mixed items against surviving code:** **`CL-15a`**, **`WB-04a`**, **`XT-02`**, and **`XT-03`** (and any surviving `appwire-client/typescript` or `web/` follow-up in `CL-27`, `CL-35b`, or `CL-36`; `CL-05` and `CL-06` already landed in `stage1-log/client-fixes.md`) cite deleted `mobile-native/` paths alongside surviving `appwire-client/typescript` or `cmd/evener-hub/frontend` files — scope them to the surviving trees and re-verify cases rather than porting from deleted `mobile-native/` suites.
+
 ## Summary
 
 - **Size.** 330 items, at least 701 PRs at review size. Item estimates add up to -218,682 lines. That includes retiring the prompt-arm harness (PE-01, -2,200) and porting the hub deploy harness (PE-02, -100), which the synthesis leaves out of its -218,100 and -210,000. The synthesis also removes about 5,000 lines of double counting, so plan on **about -210,000 as a ceiling**.
@@ -73,7 +77,7 @@ Items name a recipe. The recipe applies in full, so items only list what is spec
 1. Rebase and re-count the findings. Line numbers are from commit `e07fce9ff7`.
 2. Record before: `scripts/ops/test-inventory.sh go <dir>` (it also has TypeScript modes; for Swift, compare sorted test names) and package coverage on the ordinary track.
 3. Do the work. Never change an assertion and its setup in the same commit.
-4. Record after, and run `scripts/ops/test-inventory.sh diff before.txt after.txt`. The PR body lists every name that went away with its survivor.
+4. Record after, and run `scripts/ops/test-inventory.sh diff before.txt after.txt`. The PR body lists every name that went away with its survivor (for Go table folds, `go test -list` reports top-level `Test*` functions only, so map each removed top-level test to its surviving `TestTable/<row>` subtest).
 5. Apply the item's seeded mutations one at a time and paste the failing test names. Restore with file-scoped `git restore`.
 6. If a mutation does not fail the named survivor, the removal stops. Strengthen the survivor first.
 
@@ -82,7 +86,7 @@ Items name a recipe. The recipe applies in full, so items only list what is spec
 | **R** Repair | Weak checks, CI, coverage | Red first: the seeded bug must pass today and fail after. If a stronger check fails on current code, that is a product bug: report it and fix it separately. |
 | **D** Delete | Bulk deletions | Port the named unique checks first, in their own commit. Then delete the files and every registry row in one PR. Compare coverage on both tracks: ordinary tests and seed replay. A drop needs a reason per block. When a fuzz target goes, delete its committed corpus, `testdata/fuzz/<Target>`, in the same PR. |
 | **K** Kit | Shared helpers | No assertion changes and an empty inventory diff. Seed one bug per converted file: the same tests fail before and after. The PR must delete more than it adds, over at least three real callers. |
-| **F** Fold | Tables | Every old case stays as a named row. One mutation per folded branch, and only its row fails. Look-alikes under "Keep separate" stay apart. |
+| **F** Fold | Tables | Every old case stays as a named row. Keep the `test-inventory.sh` diff for top-level names, and in Go (where `go test -list` omits `t.Run` subtests) include an explicit mapping from each removed top-level `Test*` name to its surviving `TestTable/<row>` subtest. One mutation per folded branch, and only its row fails. Look-alikes under "Keep separate" stay apart. |
 | **M** Move | Splits, renames, docs | Whole-test moves only. The union of names is unchanged. `git grep` the old file name and fix the hits. |
 
 Go removals can use `go run ./cmd/evener-dev/bin dev test-redundancy` (`cover`, `mutate`, `proof`). TypeScript, Python and Swift mutations are applied by hand.
@@ -124,7 +128,7 @@ Items in a lane touch the same files, so they merge in the order shown. Differen
 | 14. Shared Go kits | KT-01, KT-09, KT-08, KT-07, KT-02, KT-03, KT-04, KT-10 | -9,020 | 4, 5, 6, 7, 8, 10, 12, 13 |
 | 15. Shared client (TypeScript) | CL-02, CL-05, CL-06, CL-26, CL-09, CL-10, XT-01, CL-15, CL-16, CL-17, CL-18, CL-19, CL-20, CL-21, CL-22, CL-23, CL-24, CL-25, XT-03 | -8,457 | 16, 17 |
 | 16. Web | WB-01, WB-02, WB-03, WB-04, WB-05, WB-06, WB-07, WB-08, WB-09, WB-10, WB-11, WB-12, WB-13, WB-14, WB-15, WB-16, WB-17, XL-04, XL-06, XT-02, WB-18, LY-05, WB-19 | -30,051 | 15 |
-| 17. Native | CL-03, CL-04, CL-11, CL-12, CL-13, CL-27, CL-28, CL-29, CL-30, CL-31, CL-32, CL-33, CL-34, CL-35, CL-36, CL-37, CL-38, CL-39, CL-46 | -10,271 | 15 |
+| 17. Native *(superseded by #9682)* | CL-03, CL-04, CL-11, CL-12, CL-13, CL-27, CL-28, CL-29, CL-30, CL-31, CL-32, CL-33, CL-34, CL-35, CL-36, CL-37, CL-38, CL-39, CL-46 | -10,271 | 15 |
 | 18. iOS | CL-07, CL-08, CL-14, CL-45, CL-40, CL-41, CL-42, CL-43, CL-44 | -643 | none |
 | 19. Docs and scripts | AU-01, GO-H1, PE-01, PE-02, DOC-02, DOC-01 | -3,107 | none |
 | 20. Layout sweep | LY-02, LY-04, LY-01, LY-03 | -3,130 | 4 |
@@ -444,9 +448,9 @@ Lane 3. Net +45 over 1 PR. Risk: low. Gate: none. Depends on: CV-03.
 |---|---|--:|---|
 | CV-04 | `x-coverage-tracking` 10; `ios-swift-1` 4; `ios-swift-2` 17 | +45 | `ios/scripts/`: test-kit.sh, test-ci-simulator.sh; `.github/workflows/`: ios-swift.yml; `ios/`: project.yml |
 
-#### CV-05. Native coverage row
+#### CV-05. Native coverage row *(superseded by #9682)*
 
-Lane 3. Net +35 over 1 PR. Risk: low. Gate: Decision: Native coverage dependency. Depends on: CV-03.
+Lane 3. Net +35 over 1 PR (historical estimate; `mobile-native/` was removed in #9682). Risk: low. Gate: Decision: Native coverage dependency (superseded by #9682). Depends on: CV-03.
 
 - **Steps:** Recipe R. Add `@vitest/coverage-v8` to `mobile-native` as a dev dependency. Report only. Largest pieces: The native app has no coverage number; The native package has no coverage number.
 - **Proof:** Same check as CV-04.
@@ -1480,9 +1484,9 @@ Lane 18. Net +63 over 1 PR. Risk: low. Gate: none. Depends on: nothing.
 
 #### CL-08. Run the iPhone UI tests nightly
 
-Lane 18. Net +43 over 1 PR. Risk: low. Gate: none. Depends on: nothing.
+Lane 18. Net +43 over 1 PR. Risk: low. Gate: none. Depends on: nothing for green non-transcript UI classes; CL-44 before adding `TranscriptTests` split classes to the nightly matrix.
 
-- **Steps:** Recipe R. Run `EvenerUITests` once by hand and record results and time per class, then a nightly matrix of green classes. Separately, split the update check (it calls GitHub's API) out of the live administration test and drop the live filter. Largest pieces: 317 of 344 UI tests run in no CI job; CI builds a disposable hub, then runs two of the eleven live tests.
+- **Steps:** Recipe R. *(Note: the live-suite half of CL-08 already merged in PR #9419 / `9c444848ad`; see `stage1-log/client-fixes.md`.)* For the remaining nightly UI matrix: run `EvenerUITests` once by hand and record results and time per class, then add green non-transcript classes to the nightly matrix independently; hold transcript entries until CL-44 splits `TranscriptTests.swift` into bounded classes. Largest pieces: 317 of 344 UI tests run in no CI job; CI builds a disposable hub, then runs two of the eleven live tests.
 - **Proof:** A deliberately failing test in a newly added class turns the job red.
 - **Docs:** `docs` page on iOS builds, `ios/README.md`.
 
@@ -4205,16 +4209,16 @@ Lane 18. Net -215 over 1 PR. Risk: low. Gate: none. Depends on: nothing.
 |---|---|--:|---|
 | CL-14 | `ios-swift-1` 11, 14, 15, 6, 7, 2, 5, 12 | -215 | `ios/Packages/EvenerKit/Tests/EvenerCoreTests/App/`: AppModelTests.swift, SessionNotificationTests.swift, AppTestSupport.swift, OfflineConversationTests.swift, BackgroundRefreshTests.swift, ConversationRefresherTests.swift; `ios/Packages/EvenerKit/Tests/EvenerCoreTests/Board/`: BoardStoreTests.swift; `ios/Packages/EvenerKit/Tests/EvenerCoreTests/Mutation/`: MutationOutboxStoreTests.swift (+32 more) |
 
-#### CL-45. Delete `TestSupportTests.swift`
+#### CL-45. Prune or delete `TestSupportTests.swift`
 
-Lane 18. Net -189 over 1 PR. Risk: medium. Gate: Decision: Harness self-tests. Depends on: CL-14.
+Lane 18. Net -145 over 1 PR under Decision 13's recommendation (-189 historical total if Decision 13 deletes the whole file). Risk: medium. Gate: Decision: Harness self-tests. Depends on: CL-14.
 
-- **Steps:** Recipe D. Largest pieces: TestSupportTests tests test-only helpers.
-- **Proof:** Remove the backstop report from `eventually`.
+- **Steps:** Recipe D, conditional on Decision 13. Under Decision 13's recommended outcome, keep the two timeout-backstop tests in `TestSupportTests.swift` — `eventuallyGivesUpAtItsBackstopAndReportsTheWaitThatFailed` and `untilGivesUpAtItsBackstopAndReportsAtItsCaller` — and delete the remaining 12 `eventually`, `until`, and `ManualClock` helper tests (-145 lines). Delete the entire file (-189 lines) only if Decision 13 rejects the backstop exception. Largest pieces: TestSupportTests tests test-only helpers.
+- **Proof:** Under the recommended outcome, remove the backstop failure report from `eventually` and then from `until`: `eventuallyGivesUpAtItsBackstopAndReportsTheWaitThatFailed` and `untilGivesUpAtItsBackstopAndReportsAtItsCaller` fail respectively. (If Decision 13 deletes the whole file, record that only test-helper code was covered.)
 
 | PR | Findings | Net | Files |
 |---|---|--:|---|
-| CL-45 | `ios-swift-2` 12 | -189 | `ios/Packages/EvenerKit/Tests/EvenerCoreTests/Support/`: TestSupportTests.swift |
+| CL-45 | `ios-swift-2` 12 | -145 (-189 full delete) | `ios/Packages/EvenerKit/Tests/EvenerCoreTests/Support/`: TestSupportTests.swift |
 
 #### CL-40. Refresher tests on `ManualClock`
 
@@ -4675,7 +4679,7 @@ Most important first. Everything not listed here can start without you.
 5. **Should hub providers become their own package?** Ruling W2-10 said to look again after the host store work, which is done. *Recommend: yes for providers, and write a design record before touching hosts.* Unblocks: MV-07, MV-08.
 6. **Should project naming become its own agent package, with the tool-call and transcript seams narrowed in place?** *Recommend: yes to both. Moving the transcript package still waits, per W2-03.* Unblocks: MV-03, MV-09.
 7. **Should the root script tests move into packages beside the scripts they test?** This adds nine small test-only packages and lets CI skip more. *Recommend: yes, starting with `scripts/gate` (MV-04, no gate).* Unblocks: MV-05, then the MV-06 experiment.
-8. **Can the native app add `@vitest/coverage-v8` as a dev dependency?** There is no native coverage number without it. *Recommend: yes, report only.* Unblocks: CV-05.
+8. *(Superseded by #9682, which removed `mobile-native/`.)* **Can the native app add `@vitest/coverage-v8` as a dev dependency?** There is no native coverage number without it. *Recommend: yes, report only.* Unblocks: CV-05.
 9. **Can the root tooling package leave the race lane?** Its subjects are child processes the race detector cannot see. *Recommend: yes. It still runs without `-race`.* Unblocks: CI-07.
 10. **Can web components carry about ten state attributes?** Tests could then stop reading CSS classes. Two of them change the Meter and Button widgets. *Recommend: yes for real states, no for visual variants.* Unblocks: the attribute part of WB-17.
 11. **May tests keep exact text for pure formatters?** Watch summaries and two liveness tests do today, against the copy rule. *Recommend: yes, as a narrow written exception.* Unblocks: the rest of WB-17 and one paragraph in DOC-01.

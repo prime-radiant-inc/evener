@@ -127,7 +127,7 @@ Every deletion PR names the surviving test and shows a seeded bug failing it. Th
 - **Cause.** Each bug fix added its own scenario beside the old ones. Layers also re-prove each other's rules: shell over controller, web over shared client, server over agent, bash over the Go comparer.
 - **Fix.** Fold tests that differ by one input into a table and keep every row. Keep a rule's full matrix at its owning layer, with one wiring test above.
 - **Largest folds** (estimated): agent topics -35,048 across about 50 PRs, `tool/repair` explanations -2,030, web scenarios and tables about -11,000.
-- **Guardrail.** Each fold shows its row list in the inventory diff. The ownership table in section 4 goes in `testing.md`.
+- **Guardrail.** Keep the `scripts/ops/test-inventory.sh` diff for top-level test names, and for Go folds (where `go test -list` lists top-level functions only) map each removed top-level `Test*` name in the PR description to its surviving `TestTable/<row>` subtest. The ownership table in section 4 goes in `testing.md`.
 
 ### Theme 7. Tests of test code, dead code and other packages (113 findings, 4 high)
 
