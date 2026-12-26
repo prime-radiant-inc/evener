@@ -219,12 +219,11 @@ func (jm *jobManager) recordWatchSends(deliveries []watchSendDelivery) (tokens [
 		if !ok {
 			continue // recordWatchSend already produced diagnostics/drops
 		}
-		// A partial-persist failure still returns ok=true with the persisted
-		// state: the pending frame is already journaled and committed to the
-		// runtime map, so it owes the owner a wake like any recorded send —
-		// otherwise the frame stalls until unrelated activity. The failure
-		// itself is already queued as a diagnostic at the persist site, so it
-		// coexists with the token/kick below.
+		// A stable enqueue whose verification fails still returns ok=true with
+		// the persisted state: the pending frame is already journaled and
+		// committed to the runtime map, so it owes the owner a wake like any
+		// recorded send, or the frame stalls until unrelated activity. The error
+		// is returned beside the token or kick below.
 		recorded = true
 		if state.Key.ResolvedSendTo == runtimeMessageAliasCaller {
 			tokens = append(tokens, watchSendTokenNotification("", state))
