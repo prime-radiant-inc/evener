@@ -249,11 +249,15 @@ shows that start as going with the next turn too, until its turn begins.
 
 ## Messages from other sessions
 
-A top-level session can write to another on its own hub, or on a hub connected
-to it, with `delegate_send` and a session ref. The hub identifies the sender from its live binding, resumes
-an exited receiver, and delivers over `evener/session/message`. The receiver
-journals the message once before answering, so a retry with the same ID cannot
-deliver it twice and a restart cannot lose it.
+With [peer tools](subsystems.md#capabilities-and-configuration), pass the
+recipient's session ref in `delegate_send`'s `to` field. With ACP delegation
+alone, `delegate_send` takes a `child_id` and only follows up with a delegate.
+
+A top-level session, including a Manager, can receive a message without peer
+tools. The hub identifies the sender from its live binding, resumes an exited
+receiver, and delivers over `evener/session/message` once the receiver has a
+live binding. The receiver journals the message once before answering, so a
+retry with the same ID cannot deliver it twice and a restart cannot lose it.
 
 The message is steering with source `peer` and kind `session-message`. The model
 reads it in a `<agent-peer-message>` frame built by the receiver, which names

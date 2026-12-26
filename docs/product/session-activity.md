@@ -187,12 +187,13 @@ needs no ask paging or fence. `needsResponse` can describe a legacy or remote
 `awaiting` frame without either pending fact; it does not make the row
 actionable.
 
-An ordinary session has a narrower read: `job_list` with `peers` lists the
-other top-level sessions running on its hub. It leaves out exited and crashed
-sessions and the caller itself, searches the text its rows show, and pages by
-process start time, newest first. A page holds at most 25 rows and drops whole
-rows to stay inside the tool result limit. Like Manager discovery it opens no
-activity rows and marks nothing seen.
+With [peer tools](session-input.md#messages-from-other-sessions), `job_list`
+with `peers` lists other running top-level sessions. Local sessions come first,
+then directly connected hubs by host name or controller hub ID. Within each hub,
+sessions sort by process start time, newest first, with ties broken by session
+ref. Search matches the text the rows show. A page holds up to 25 whole rows
+within the tool result limit. Pass `nextCursor` as `peers.cursor` to continue.
+Like Manager discovery, this opens no activity rows and marks nothing seen.
 
 Roster question notices carry the bounded excerpt, exact composite identities,
 the boot/revision pair, instance identity, composite total and call-less count.

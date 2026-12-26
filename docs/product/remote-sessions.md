@@ -47,10 +47,9 @@ without the id and makes a session for every request.
 
 ## Messages between hosts
 
-Sessions on a controller and on a host connected to it can list and
-[message](session-input.md#messages-from-other-sessions) each other, in both
-directions. A session asks its own hub, which asks the hub at the other end of
-the bridge.
+A session with [peer tools](session-input.md#messages-from-other-sessions) can
+list and message sessions across a bridge in either direction. It asks its own
+hub, which asks the hub at the other end of the bridge.
 
 The controller opens the bridge and identifies itself, then either hub can send
 requests over it. The controller answers a host's hub for two operations only:
@@ -76,8 +75,9 @@ The receiving hub takes the first part of a sender's ref from the connection and
 never from the message. For a controller, that part rests on the hub ID it
 reports, which is not proof of identity. `peer_messaging` must be on at both
 ends. A listing names the hosts it could not reach and still returns the rest. A
-message to a host that is not connected is refused. When the bridge drops before
-the answer arrives, the sender is told the message may have been delivered.
+message to a host that is not connected is refused. If the bridge drops before
+the answer arrives, `delegate_send` can retry with the same message ID. If the
+outcome remains uncertain, it warns the sender that the message may have arrived.
 
 ## Changing models
 
