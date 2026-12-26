@@ -12,8 +12,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1226,37 +1224,4 @@ func TestNewCacheKeepsOpensCatchUpAndRebuildBehavior(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Release(x)
-}
-
-func TestCacheConcurrentAcquireWithAnInjectedOpenSharesOneOpen(t *testing.T) {
-	path := writeFixture(t, fixture{name: "cache", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}})
-	var opens atomic.Int32
-	c := NewCacheWithOpen(4, func(path, dir string) (*Index, error) {
-		opens.Add(1)
-		return OpenRefusing(path, dir)
-	})
-	defer c.Close() //nolint:errcheck // test cleanup
-
-	var wg sync.WaitGroup
-	handles := make([]*Index, 2)
-	errs := make([]error, 2)
-	for i := range 2 {
-		wg.Go(func() {
-			handles[i], errs[i] = c.Acquire(path)
-		})
-	}
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if handles[0] != handles[1] {
-		t.Fatal("concurrent Acquires of one path returned different handles")
-	}
-	if got := opens.Load(); got != 1 {
-		t.Fatalf("the injected open ran %d times for one path acquired concurrently, want 1", got)
-	}
-	c.Release(handles[0])
-	c.Release(handles[1])
 }

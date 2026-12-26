@@ -262,49 +262,6 @@ func TestCacheAcquireDoesNotBlockOtherPathsDuringOpen(t *testing.T) {
 	}
 }
 
-// TestCacheConcurrentAcquireOfOnePathOpensOnce requires two concurrent
-// Acquires of the same path to share one Open call and both end up with the
-// same handle, refcounted twice.
-func TestCacheConcurrentAcquireOfOnePathOpensOnce(t *testing.T) {
-	paths := openPaths(t, 1)
-	c := NewCache(4)
-	defer c.Close() //nolint:errcheck // test cleanup
-
-	var opens atomic.Int32
-	old := cacheOpenHook
-	cacheOpenHook = func(string) { opens.Add(1) }
-	defer func() { cacheOpenHook = old }()
-
-	var wg sync.WaitGroup
-	handles := make([]*Index, 2)
-	errs := make([]error, 2)
-	for i := range 2 {
-		wg.Go(func() {
-			handles[i], errs[i] = c.Acquire(paths[0])
-		})
-	}
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if handles[0] != handles[1] {
-		t.Fatal("concurrent Acquires of one path returned different handles")
-	}
-	if got := opens.Load(); got != 1 {
-		t.Fatalf("Open called %d times for one path acquired concurrently, want 1", got)
-	}
-	if got := c.refCount(paths[0]); got != 2 {
-		t.Fatalf("refcount = %d after two Acquires, want 2", got)
-	}
-	c.Release(handles[0])
-	if got := c.refCount(paths[0]); got != 1 {
-		t.Fatalf("refcount = %d after one Release of two Acquires, want 1", got)
-	}
-	c.Release(handles[1])
-}
-
 // TestCacheConcurrentAcquireSharesOneOpen checks that two concurrent
 // Acquires of the same path share one Open call and both end up with the
 // same handle, whichever open policy the cache uses.
