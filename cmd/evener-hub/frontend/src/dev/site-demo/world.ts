@@ -9,6 +9,7 @@ import type {
   ThreadItem,
   ThreadReadResponse,
   Turn,
+  TurnCancelQueuedResponse,
 } from "@evener/appwire-client";
 import {
   createFixtureHub,
@@ -465,6 +466,7 @@ export function createDemoClient(): FixtureClient {
   const playing: Playing = new Map();
   const queues: DemoQueues = new Map();
   const appliedQueueMutations = new Map<string, MutationReceipt>();
+  const appliedCancels = new Map<string, TurnCancelQueuedResponse>();
   const threads = new Map(all.map((session) => [session.summary.ref, threadFor(session)]));
   let queueSerial = 0;
 
@@ -599,8 +601,12 @@ export function createDemoClient(): FixtureClient {
     const previous = appliedQueueMutations.get(params.clientMutationId);
     if (previous) return { receipt: { ...previous, disposition: "replayed" } };
     requireThread(params.ref, params.expectedInstanceId);
+    if ((params.input ?? []).some((item) => item.type !== "text")) {
+      throw new Error("Attachments aren't supported in the demo queue.");
+    }
     const text = inputText(params.input);
-    if (!playing.has(params.ref)) {
+    const running = playing.get(params.ref);
+    if (!running) {
       const turnId = deliverQueued(params.ref, [{ clientMutationId: params.clientMutationId, text }]);
       const receipt = makeReceipt(params.ref, params.clientMutationId, { turnId });
       appliedQueueMutations.set(params.clientMutationId, receipt);
@@ -615,12 +621,17 @@ export function createDemoClient(): FixtureClient {
     queue.entries.push(entry);
     queue.revision += 1;
     publishQueue(params.ref);
+    if (running.timers.length === 0) {
+      running.timers.push(setTimeout(() => running.settle("completed"), STEP_MS));
+    }
     const receipt = makeReceipt(params.ref, params.clientMutationId, { queueEntryIds: [entry.id] });
     appliedQueueMutations.set(params.clientMutationId, receipt);
     return { receipt };
   });
 
   hub.client.on("turn/cancelQueued", (params) => {
+    const previous = appliedCancels.get(params.clientMutationId);
+    if (previous) return { ...previous, receipt: { ...previous.receipt, disposition: "replayed" } };
     requireThread(params.ref, params.expectedInstanceId);
     const queue = queueFor(params.ref);
     const entry = queue.entries[params.index];
@@ -630,10 +641,12 @@ export function createDemoClient(): FixtureClient {
     queue.entries.splice(params.index, 1);
     queue.revision += 1;
     publishQueue(params.ref);
-    return {
+    const response: TurnCancelQueuedResponse = {
       removedText: entry.text,
       receipt: makeReceipt(params.ref, params.clientMutationId),
     };
+    appliedCancels.set(params.clientMutationId, response);
+    return response;
   });
 
   hub.client.on("turn/promoteQueuedAsSteer", (params) => {

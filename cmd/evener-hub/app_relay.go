@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -228,11 +229,48 @@ func (r *hubRelay) startRelayForThread(ctx context.Context, thread appwire.Threa
 	return nil
 }
 
+func isTerminalSessionUnavailableError(err error) bool {
+	if !isSessionUnavailableError(err) {
+		return false
+	}
+	data, ok := typedWireErrorData(err)
+	return !ok || data.RetryDisposition != appwire.RetryDispositionAutomatic
+}
+
+func shouldRetryStartRelayError(err error) bool {
+	if err == nil || isTargetDeletedError(err) || errors.Is(err, appsource.ErrSourceNotFound) {
+		return false
+	}
+	return !isTerminalSessionUnavailableError(err)
+}
+
+func (r *hubRelay) startRelayForThreadWithRecovery(ctx context.Context, thread appwire.Thread) error {
+	ref, threadID := relayThreadRef(thread)
+	if threadID == "" {
+		return nil
+	}
+	thread.ID = threadID
+	source, err := sourceForThreadWithDeletionFence(ctx, r.cfg, r.sources, ref, threadID)
+	if err != nil {
+		if shouldRetryStartRelayError(err) {
+			return err
+		}
+		return nil //nolint:nilerr // terminal deletion, missing source, or non-retryable unavailability means nothing to relay
+	}
+	if relayErr := r.attachRelayForThread(ctx, source, ref, thread); relayErr != nil {
+		if !shouldRetryStartRelayError(relayErr) {
+			return nil
+		}
+		return relayErr
+	}
+	return nil
+}
+
 // scheduleStartRelayRecovery retries attaching the hub relay for a session
 // whose initial thread/start attach failed, without binding to the starting
 // client's connection or request lifetime. The loop exits once attached, when
-// the target is deleted or unavailable, when retries are exhausted, or when
-// the server shuts down.
+// the target is deleted or terminally unavailable, when retries are exhausted,
+// or when the server shuts down.
 func (r *hubRelay) scheduleStartRelayRecovery(ctx context.Context, thread appwire.Thread) {
 	ref, threadID := relayThreadRef(thread)
 	if threadID == "" || r.server.Lifetime().Err() != nil {
@@ -267,7 +305,7 @@ func (r *hubRelay) scheduleStartRelayRecovery(ctx context.Context, thread appwir
 			}
 			source, err := sourceForThreadWithDeletionFence(bgCtx, r.cfg, r.sources, ref, threadID)
 			if err != nil {
-				if isTargetDeletedError(err) || r.backgroundFenceError(ref, threadID) != nil {
+				if !shouldRetryStartRelayError(err) || r.backgroundFenceError(ref, threadID) != nil {
 					return
 				}
 				continue
@@ -276,7 +314,7 @@ func (r *hubRelay) scheduleStartRelayRecovery(ctx context.Context, thread appwir
 			if err == nil {
 				return
 			}
-			if isTargetDeletedError(err) || isSessionUnavailableError(err) || r.backgroundFenceError(ref, threadID) != nil {
+			if !shouldRetryStartRelayError(err) || r.backgroundFenceError(ref, threadID) != nil {
 				return
 			}
 			r.log.Debug("Retrying live-update attach for started session", "ref", ref, "attempt", attempt+1, "error", err)

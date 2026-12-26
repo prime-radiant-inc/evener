@@ -1985,6 +1985,63 @@ func TestHubStartRelayRecovery(t *testing.T) {
 		}
 	})
 
+	t.Run("recovers when canceled before source lookup and retries RetryableSessionUnavailable", func(t *testing.T) {
+		thread := appwire.Thread{
+			ID:     "thread-start-precanceled",
+			Source: "local",
+			Evener: appwire.EvenerThread{Ref: "local:thread-start-precanceled"},
+		}
+		handoff := &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true}
+		lease := &scriptedRelaySessionLease{
+			readResult: appsource.RelayReadResult{
+				Response: appwire.ThreadReadResponse{Thread: thread},
+				Handoff:  handoff,
+			},
+			deliveries: make(chan appsource.RelayDelivery),
+		}
+		var attempts atomic.Int32
+		source := &relaySessionTestSource{
+			thread: thread,
+			lease:  lease,
+			acquireRelay: func(_ appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
+				if attempts.Add(1) == 1 {
+					return nil, appwire.RetryableSessionUnavailable("relay connection ended before route publication")
+				}
+				return routeAwareTestLease(lease), nil
+			},
+		}
+		sources := appsource.NewRegistry()
+		sources.Add(source)
+		server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
+		t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+
+		cfg := hubcore.WebConfig{
+			RelayHooks: hubcore.RelayLifecycleHooks{
+				RetryWait: func(ctx context.Context, _ time.Duration) error {
+					return ctx.Err()
+				},
+			},
+		}
+		relays := newHubRelay(server, cfg, sources)
+
+		callerCtx, cancelCaller := context.WithCancel(context.Background())
+		cancelCaller()
+		err := relays.startRelayForThreadWithRecovery(callerCtx, thread)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("startRelayForThreadWithRecovery(canceled) = %v, want context.Canceled", err)
+		}
+		relays.scheduleStartRelayRecovery(callerCtx, thread)
+
+		testwait.Until(t, "start relay recovery to retry past RetryableSessionUnavailable", func() bool {
+			return lease.listenCallCount() == 1
+		})
+		testwait.Until(t, "start relay recovery goroutine to clear", func() bool {
+			relays.mu.Lock()
+			defer relays.mu.Unlock()
+			return len(relays.startRecovering) == 0
+		})
+	})
+
 	t.Run("cancels cleanly on server shutdown", func(t *testing.T) {
 		thread := appwire.Thread{
 			ID:     "thread-start-shutdown",

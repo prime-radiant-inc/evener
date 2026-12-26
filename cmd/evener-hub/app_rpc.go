@@ -1971,7 +1971,7 @@ func registerThreadHandlers(
 		if err != nil {
 			return appwire.ThreadStartResponse{}, err
 		}
-		if err := relays.startRelayForThread(ctx, resp.Thread); err != nil {
+		if err := relays.startRelayForThreadWithRecovery(ctx, resp.Thread); err != nil {
 			// The start stands. Schedule hub-owned recovery so a caller that
 			// disconnected or never follows with thread/read still gets a relay.
 			log.Warn("Could not attach live updates to the started session", "ref", resp.Thread.Evener.Ref, "error", err)

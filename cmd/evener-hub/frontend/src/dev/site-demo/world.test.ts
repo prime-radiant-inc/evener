@@ -1,3 +1,4 @@
+import type { ThreadQueueChangedParams } from "@evener/appwire-client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CACHING, createDemoClient, WAITING } from "./world";
 
@@ -103,6 +104,12 @@ test("Steer joins the running turn, and the work still finishes", async () => {
 
 test("queue advertises support, holds mid-turn input, and drains it when the turn completes", async () => {
   const client = createDemoClient();
+  const queueEvents: ThreadQueueChangedParams[] = [];
+  client.onNotification((notification) => {
+    if (notification.method === "thread/queueChanged") {
+      queueEvents.push(notification.params);
+    }
+  });
   const initial = await read(client);
   expect(initial.evener.capabilities.queue).toBe(true);
 
@@ -133,24 +140,71 @@ test("queue advertises support, holds mid-turn input, and drains it when the tur
     ids: queueResp.receipt.queueEntryIds,
     clientMutationIds: ["queued-1"],
   });
+  expect(queueEvents).toHaveLength(1);
+  expect(queueEvents[0]).toMatchObject({
+    ref: WAITING,
+    queue: { depth: 1, revision: 1, ids: queueResp.receipt.queueEntryIds, clientMutationIds: ["queued-1"] },
+  });
   expect(queued.turns).toHaveLength(2);
 
   await vi.runAllTimersAsync();
   const done = await read(client);
   expect(done.status.type).toBe("idle");
   expect(done.evener.queue).toMatchObject({ depth: 0, revision: 2 });
+  expect(queueEvents).toHaveLength(2);
+  expect(queueEvents[1]).toMatchObject({
+    ref: WAITING,
+    queue: { depth: 0, revision: 2 },
+    consumedClientMutationIds: ["queued-1"],
+  });
   expect(done.turns).toHaveLength(3);
   expect(done.turns?.at(-1)?.status).toBe("completed");
   expect(done.turns?.at(-1)?.items?.some((item) => item.clientMutationId === "queued-1")).toBe(true);
   expect(client.rejectedRequests).toEqual([]);
 });
 
-test("queued input supports cancel, promote, drainAsSteer, and survives Stop", async () => {
+test("queueing behind the preloaded working session schedules completion and drains", async () => {
+  const client = createDemoClient();
+  const queueEvents: ThreadQueueChangedParams[] = [];
+  client.onNotification((notification) => {
+    if (notification.method === "thread/queueChanged") {
+      queueEvents.push(notification.params);
+    }
+  });
+  const active = await read(client, CACHING);
+  const queued = await client.request("turn/queue", {
+    ref: CACHING,
+    clientMutationId: "caching-q1",
+    expectedInstanceId: active.evener.instanceId ?? "",
+    input: [{ type: "text", text: "caching-sentinel" }],
+  });
+  expect(queued.receipt.disposition).toBe("applied");
+
+  await vi.runAllTimersAsync();
+  const done = await read(client, CACHING);
+  expect(done.status.type).toBe("idle");
+  expect(done.evener.queue).toMatchObject({ depth: 0, revision: 2 });
+  expect(queueEvents.map((event) => event.queue.revision)).toEqual([1, 2]);
+  expect(queueEvents[1]?.consumedClientMutationIds).toEqual(["caching-q1"]);
+  expect(done.turns?.at(-1)?.items?.some((item) => item.clientMutationId === "caching-q1")).toBe(true);
+});
+
+test("queued input supports cancel replay, promote, drainAsSteer, refuses non-text, and survives Stop", async () => {
   const client = createDemoClient();
   await answer(client, 0);
   await vi.advanceTimersByTimeAsync(1_000);
   const active = await read(client);
   const expectedInstanceId = active.evener.instanceId ?? "";
+
+  await expect(
+    client.request("turn/queue", {
+      ref: WAITING,
+      clientMutationId: "q-image",
+      expectedInstanceId,
+      input: [{ type: "localImage", path: "/tmp/example.png" }],
+    }),
+  ).rejects.toBeInstanceOf(Error);
+  expect((await read(client)).evener.queue?.depth).toBe(0);
 
   const first = await client.request("turn/queue", {
     ref: WAITING,
@@ -180,6 +234,17 @@ test("queued input supports cancel, promote, drainAsSteer, and survives Stop", a
   });
   expect(cancelled.removedText).toBe("sentinel-cancel");
   expect(cancelled.receipt.disposition).toBe("applied");
+
+  const cancelReplay = await client.request("turn/cancelQueued", {
+    ref: WAITING,
+    index: 0,
+    clientMutationId: "cancel-op",
+    expectedInstanceId,
+    expectedEntryId: first.receipt.queueEntryIds?.[0] ?? "",
+  });
+  expect(cancelReplay.removedText).toBe("sentinel-cancel");
+  expect(cancelReplay.receipt.disposition).toBe("replayed");
+  expect((await read(client)).evener.queue?.depth).toBe(2);
 
   const promoted = await client.request("turn/promoteQueuedAsSteer", {
     ref: WAITING,
@@ -217,7 +282,6 @@ test("queued input supports cancel, promote, drainAsSteer, and survives Stop", a
   const stopped = await read(client);
   expect(stopped.turns?.at(-1)?.status).toBe("interrupted");
   expect(stopped.evener.queue).toMatchObject({ depth: 1, clientMutationIds: ["q-stop"] });
-  expect(client.rejectedRequests).toEqual([]);
 });
 
 test("a surface outside the demo refuses without naming the missing method", async () => {
