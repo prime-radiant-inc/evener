@@ -31,10 +31,7 @@ func registerStubServer(ctx context.Context, t *testing.T, result *mcpsdk.CallTo
 		requests.Add(1)
 		return result, nil
 	})
-	st, ct := mcpsdk.NewInMemoryTransports()
-	if _, err := server.Connect(ctx, st, nil); err != nil {
-		t.Fatal(err)
-	}
+	_, ct := connectManagerInMemoryServer(t, server)
 	mgr, err := NewManager(ctx, []mcpconfig.ServerConfig{{Name: "s", Type: "stdio"}}, []func(context.Context) (mcpsdk.Transport, error){staticDial(ct)})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
