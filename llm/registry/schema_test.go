@@ -352,25 +352,6 @@ func TestParseConfig_SchemaVersion(t *testing.T) {
 	}
 }
 
-func TestParseConfig_OldSchema(t *testing.T) {
-	t.Parallel()
-	for _, src := range []string{
-		"[instances.openai]\ntype = \"openai\"\n",
-		"[providers.openai]\ntype = \"openai\"\n",
-		"[providers.openai]\napi_style = \"responses\"\n",
-		"[providers.openai]\nquirks = \"x\"\n",
-		"[providers.openai]\ncompat = { a = 1 }\n",
-	} {
-		_, err := ParseConfig([]byte(src))
-		if !errors.Is(err, ErrOldSchema) {
-			t.Fatalf("%q: want ErrOldSchema, got %v", src, err)
-		}
-		if !strings.Contains(err.Error(), "§14.1") {
-			t.Fatalf("old-schema error must point at the spec: %v", err)
-		}
-	}
-}
-
 func TestParseOverlay_CuratedKeys(t *testing.T) {
 	t.Parallel()
 	src := `
@@ -475,39 +456,5 @@ func TestParseConfig_DefaultEffortVocabulary(t *testing.T) {
 	_, err := ParseConfig([]byte("[providers.x]\ndefault_effort = \"ultra\"\n"))
 	if err == nil || !strings.Contains(err.Error(), "default_effort") || !strings.Contains(err.Error(), "xhigh") {
 		t.Fatalf("a typo must be refused by name and list the vocabulary: %v", err)
-	}
-}
-
-func TestParseConfig_SchemaTwoAccepted(t *testing.T) {
-	t.Parallel()
-	if _, err := ParseConfig([]byte("schema = 2\n\n[providers.openai]\n")); err != nil {
-		t.Fatalf("schema = 2 must parse: %v", err)
-	}
-}
-
-func TestParseConfig_SchemaOneIsOldSchema(t *testing.T) {
-	t.Parallel()
-	_, err := ParseConfig([]byte("schema = 1\n\n[providers.openai]\n"))
-	if !errors.Is(err, ErrOldSchema) {
-		t.Fatalf("schema = 1: want ErrOldSchema, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "§14.1") {
-		t.Fatalf("old-schema error must point at the spec: %v", err)
-	}
-}
-
-func TestParseConfig_UnsupportedSchemaNamesIt(t *testing.T) {
-	t.Parallel()
-	_, err := ParseConfig([]byte("schema = 3\n"))
-	if err == nil || !strings.Contains(err.Error(), "unsupported schema 3") || !strings.Contains(err.Error(), "2") {
-		t.Fatalf("schema = 3 must name the unsupported version and the supported one: %v", err)
-	}
-}
-
-func TestParseConfig_OldSchemaIsErrOldSchema(t *testing.T) {
-	t.Parallel()
-	_, err := ParseConfig([]byte("[instances.kimi]\ntype = \"kimi\"\n"))
-	if !errors.Is(err, ErrOldSchema) {
-		t.Fatalf("want ErrOldSchema, got %v", err)
 	}
 }

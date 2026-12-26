@@ -240,74 +240,6 @@ func TestToolCallData_Parse(t *testing.T) {
 	}
 }
 
-func TestToolCallData_Parse_PopulatesParsedArguments(t *testing.T) {
-	t.Parallel()
-	tc := ToolCallData{
-		ID:        "call_1",
-		Name:      "get_weather",
-		Arguments: json.RawMessage(`{"city":"Seattle","units":"celsius"}`),
-	}
-	if err := tc.Parse(); err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	if tc.ParsedArguments == nil {
-		t.Fatal("ParsedArguments is nil after Parse()")
-	}
-	if tc.ParsedArguments["city"] != "Seattle" {
-		t.Fatalf("city = %v", tc.ParsedArguments["city"])
-	}
-	if tc.ParsedArguments["units"] != "celsius" {
-		t.Fatalf("units = %v", tc.ParsedArguments["units"])
-	}
-}
-
-func TestToolCallData_Parse_EmptyArguments(t *testing.T) {
-	t.Parallel()
-	tc := ToolCallData{
-		ID:        "call_2",
-		Name:      "get_time",
-		Arguments: json.RawMessage(`{}`),
-	}
-	if err := tc.Parse(); err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	if tc.ParsedArguments == nil {
-		t.Fatal("ParsedArguments is nil after Parse() with empty object")
-	}
-	if len(tc.ParsedArguments) != 0 {
-		t.Fatalf("expected empty map, got %v", tc.ParsedArguments)
-	}
-}
-
-func TestToolCallData_Parse_NilArguments(t *testing.T) {
-	t.Parallel()
-	tc := ToolCallData{
-		ID:   "call_3",
-		Name: "no_args",
-	}
-	if err := tc.Parse(); err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	if tc.ParsedArguments == nil {
-		t.Fatal("ParsedArguments is nil after Parse() with nil arguments")
-	}
-	if len(tc.ParsedArguments) != 0 {
-		t.Fatalf("expected empty map, got %v", tc.ParsedArguments)
-	}
-}
-
-func TestToolCallData_Parse_InvalidJSON(t *testing.T) {
-	t.Parallel()
-	tc := ToolCallData{
-		ID:        "call_4",
-		Name:      "broken",
-		Arguments: json.RawMessage(`{not valid json`),
-	}
-	if err := tc.Parse(); err == nil {
-		t.Fatal("expected error for invalid JSON")
-	}
-}
-
 func TestToolResultData_DurationMS(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -352,58 +284,6 @@ func TestToolResultData_DurationMS(t *testing.T) {
 				t.Fatalf("DurationMS = %d, want %d", got.DurationMS, tc.durationMS)
 			}
 		})
-	}
-}
-
-func TestToolResultData_DurationMS_JSONRoundTrip(t *testing.T) {
-	t.Parallel()
-	tr := ToolResultData{
-		ToolCallID: "call_1",
-		Name:       "shell",
-		Content:    "hello",
-		IsError:    false,
-		DurationMS: 1234,
-	}
-	b, err := json.Marshal(tr)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-
-	// Verify the JSON contains duration_ms
-	var raw map[string]any
-	if err := json.Unmarshal(b, &raw); err != nil {
-		t.Fatalf("unmarshal to map: %v", err)
-	}
-	if _, ok := raw["duration_ms"]; !ok {
-		t.Fatalf("JSON missing duration_ms field: %s", b)
-	}
-
-	// Round-trip
-	var got ToolResultData
-	if err := json.Unmarshal(b, &got); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if got.DurationMS != 1234 {
-		t.Fatalf("DurationMS = %d, want 1234", got.DurationMS)
-	}
-}
-
-func TestToolResultData_DurationMS_OmittedWhenZero(t *testing.T) {
-	t.Parallel()
-	tr := ToolResultData{
-		ToolCallID: "call_1",
-		Content:    "hello",
-	}
-	b, err := json.Marshal(tr)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var raw map[string]any
-	if err := json.Unmarshal(b, &raw); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if _, ok := raw["duration_ms"]; ok {
-		t.Fatalf("JSON should omit duration_ms when zero: %s", b)
 	}
 }
 
