@@ -1177,7 +1177,7 @@ The grant is tightly bounded:
   roots: a project-declared MCP server hands itself no roots either way, and
   whether it connects at all is the [connection policy](#hooks-and-mcp-under-a-sandbox)
   above, which withholds the network exception from entries the launch did not
-  authorize. A file in the project that an approved launch file names in
+  authorize. A file that only an approved project launch file names in
   `mcp_configs` contributes roots only while its content is approved, so an edit
   withdraws them.
 - **Adds read and exec access, not write access.** Existing write permissions

@@ -109,12 +109,13 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	// userMCP those the user's own settings and flags name.
 	var namedMCP []string
 	userMCP := slices.Concat(global.MCPConfigs, overrides.MCPConfigs)
-	inProject := func(path string) (string, error) { return projectFilePath(cwd, path) }
+	inRepo := func(path string) (string, error) { return repoFilePath(fs, cwd, path) }
+	inProject := func(path string) (string, error) { return projectFilePath(fs, cwd, path) }
 
 	repoStatus, repo, repoDiags := loadRepoFileFS(fs, paths)
 	diags = append(diags, repoDiags...)
 	if repoStatus.Trust == TrustTrusted {
-		repo, repoDiags = resolvePaths(LayerRepo, repo, inProject)
+		repo, repoDiags = resolvePaths(LayerRepo, repo, inRepo)
 		diags = append(diags, repoDiags...)
 		layers[LayerRepo] = repo
 		namedMCP = append(namedMCP, repo.MCPConfigs...)
@@ -146,9 +147,12 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	resolved.Project = paths.Project
 	resolved.Repo = repoStatus
 	resolved.Local = localStatus
-	// A file the user also named is theirs.
+	// A file the user also named is theirs; every other file named by a project
+	// launch file requires project MCP content approval regardless of location.
 	namedMCP = slices.DeleteFunc(namedMCP, func(path string) bool { return slices.Contains(userMCP, path) })
-	resolved.ProjectMCPConfigs = identifier.PathsInProject(project, namedMCP)
+	if len(namedMCP) > 0 {
+		resolved.ProjectMCPConfigs = namedMCP
+	}
 	resolved.Diagnostics = append(resolved.Diagnostics, diags...)
 	return resolved, unusable
 }
@@ -294,20 +298,124 @@ func absolutePath(path string) (string, error) {
 	return path, ValidateAbsolutePath(path)
 }
 
-// projectFilePath resolves a path named by a launch config file in dir's .evener
-// folder. An absolute path is used unchanged. A relative one is anchored on dir,
-// and refused if it climbs out. A home-relative one is neither, and refused.
-func projectFilePath(dir, path string) (string, error) {
-	if filepath.IsAbs(path) {
-		return path, nil
-	}
+// repoFilePath resolves a path named by <dir>/.evener/launch.toml. Every path
+// in the shared repository file must be relative to dir and stay inside dir
+// both lexically and after following any symlinks along existing components.
+func repoFilePath(fs afero.Fs, dir, path string) (string, error) {
 	if path == "~" || strings.HasPrefix(path, "~/") {
 		return "", fmt.Errorf("home-relative path not supported: %q", path)
 	}
 	if err := ValidateRepoRelativePath(dir, path); err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, path), nil
+	joined := filepath.Clean(filepath.Join(dir, path))
+	if err := validateNoRepoSymlinkEscape(fs, dir, joined, path); err != nil {
+		return "", err
+	}
+	return joined, nil
+}
+
+// validateNoRepoSymlinkEscape walks each component from dir to joined on the OS
+// filesystem and rejects any symlink (including a dangling link or an
+// intermediate hop outside dir) whose resolution leaves canonical dir.
+func validateNoRepoSymlinkEscape(fs afero.Fs, dir, joined, rawPath string) error {
+	if _, ok := fs.(*afero.OsFs); !ok {
+		return nil
+	}
+	canonDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("path resolution: %w", err)
+	}
+	rel, err := filepath.Rel(dir, joined)
+	if err != nil {
+		return fmt.Errorf("path resolution: %w", err)
+	}
+	if rel == "." {
+		return nil
+	}
+	if _, err := resolveContainedInRepo(canonDir, canonDir, rel, 0); err != nil {
+		return fmt.Errorf("path escapes repo: %q", rawPath)
+	}
+	return nil
+}
+
+const maxRepoSymlinkHops = 64
+
+func resolveContainedInRepo(canonDir, cur, rel string, depth int) (string, error) {
+	if depth > maxRepoSymlinkHops {
+		return "", errors.New("too many symlinks")
+	}
+	for comp := range strings.SplitSeq(filepath.ToSlash(rel), "/") {
+		switch comp {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			if !withinCanonicalDir(canonDir, cur) {
+				return "", errors.New("escapes repo")
+			}
+			continue
+		}
+		next := filepath.Join(cur, comp)
+		if !withinCanonicalDir(canonDir, next) {
+			return "", errors.New("escapes repo")
+		}
+		info, err := os.Lstat(next)
+		if errors.Is(err, os.ErrNotExist) {
+			if depth > 0 {
+				return "", errors.New("dangling symlink")
+			}
+			return next, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(next)
+			if err != nil {
+				return "", err
+			}
+			base := filepath.Dir(next)
+			if filepath.IsAbs(target) {
+				cleanTarget := filepath.Clean(target)
+				if !withinCanonicalDir(canonDir, cleanTarget) {
+					return "", errors.New("escapes repo")
+				}
+				relTarget, err := filepath.Rel(canonDir, cleanTarget)
+				if err != nil {
+					return "", err
+				}
+				base, target = canonDir, relTarget
+			}
+			resolved, err := resolveContainedInRepo(canonDir, base, target, depth+1)
+			if err != nil {
+				return "", err
+			}
+			cur = resolved
+			continue
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+func withinCanonicalDir(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	slash := filepath.ToSlash(rel)
+	return slash != ".." && !strings.HasPrefix(slash, "../")
+}
+
+// projectFilePath resolves a path named by <dir>/.evener/launch.local.toml. An
+// absolute path (such as one saved from Project settings) is used unchanged; a
+// relative one follows the same repository containment rules as launch.toml.
+func projectFilePath(fs afero.Fs, dir, path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	return repoFilePath(fs, dir, path)
 }
 
 // resolvePaths passes every path in the layer through resolve, dropping each

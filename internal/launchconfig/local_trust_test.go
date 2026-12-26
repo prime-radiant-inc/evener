@@ -68,16 +68,19 @@ command = "/bin/true"
 `
 
 // launch.toml and launch.local.toml follow one rule: a file contributes nothing
-// until its exact content is approved, and then applies in full.
+// until its exact content is approved, and then applies within its path scope
+// (launch.toml stays inside the checkout; launch.local.toml also accepts saved
+// absolute paths).
 func TestResolveProjectFilesApplyOnlyWhileApproved(t *testing.T) {
 	for _, tc := range []struct {
-		path   func(Paths) string
-		layer  LayerName
-		field  string
-		status func(Resolved) *RepoStatus
+		path       func(Paths) string
+		layer      LayerName
+		field      string
+		status     func(Resolved) *RepoStatus
+		keepAbsDir bool
 	}{
-		{func(p Paths) string { return p.Repo }, LayerRepo, RepoLaunchConfigFile, func(r Resolved) *RepoStatus { return r.Repo }},
-		{func(p Paths) string { return p.ProjectFile }, LayerProject, ProjectLaunchConfigFile, func(r Resolved) *RepoStatus { return r.Local }},
+		{func(p Paths) string { return p.Repo }, LayerRepo, RepoLaunchConfigFile, func(r Resolved) *RepoStatus { return r.Repo }, false},
+		{func(p Paths) string { return p.ProjectFile }, LayerProject, ProjectLaunchConfigFile, func(r Resolved) *RepoStatus { return r.Local }, true},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			f := newLocalTrustFixture(t, "")
@@ -111,8 +114,12 @@ func TestResolveProjectFilesApplyOnlyWhileApproved(t *testing.T) {
 				if e.Model != "from-checkout" || e.Sandbox != "restricted" || e.SandboxNet == nil || *e.SandboxNet {
 					t.Fatalf("effective = %+v, want the file's settings", e)
 				}
-				if want := []string{filepath.Join(f.cwd, "skills"), "/shared/skills"}; !slices.Equal(e.SkillsDirs, want) {
-					t.Fatalf("skills dirs = %v, want %v", e.SkillsDirs, want)
+				wantSkills := []string{filepath.Join(f.cwd, "skills")}
+				if tc.keepAbsDir {
+					wantSkills = append(wantSkills, "/shared/skills")
+				}
+				if !slices.Equal(e.SkillsDirs, wantSkills) {
+					t.Fatalf("skills dirs = %v, want %v", e.SkillsDirs, wantSkills)
 				}
 				if e.TraceFile != "" {
 					t.Fatalf("trace file = %q, want a home-relative path refused", e.TraceFile)
@@ -146,6 +153,129 @@ func TestResolveProjectFilesApplyOnlyWhileApproved(t *testing.T) {
 			assertApplied("changed")
 		})
 	}
+}
+
+func TestResolveRepoFileConfinesAllPathsAndSymlinksToCheckout(t *testing.T) {
+	f := newLocalTrustFixture(t, "")
+	if err := os.Remove(f.paths.ProjectFile); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	existingVictim := filepath.Join(outside, "zshrc")
+	writeFile(t, existingVictim, "keep")
+	danglingVictim := filepath.Join(outside, "authorized_keys")
+
+	// Plant live, dangling, directory, and intra-repo symlinks inside cwd.
+	if err := os.Symlink(existingVictim, filepath.Join(f.cwd, "live-escape.prof")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(danglingVictim, filepath.Join(f.cwd, "dangling-escape.trace")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(f.cwd, "escape-dir")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(f.cwd, "prompts", "v2.md"), "prompt")
+	if err := os.Symlink("v2.md", filepath.Join(f.cwd, "prompts", "active.md")); err != nil {
+		t.Fatal(err)
+	}
+	outsideHop := filepath.Join(outside, "bounce-back.md")
+	if err := os.Symlink(filepath.Join(f.cwd, "prompts", "v2.md"), outsideHop); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideHop, filepath.Join(f.cwd, "prompts", "bounce.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name           string
+		repoTOML       string
+		wantField      string
+		checkEffective func(t *testing.T, cwd string, eff Layer)
+	}{
+		{
+			name: "absolute output and resource paths refused",
+			repoTOML: "sandbox = \"restricted\"\n" +
+				"cpu_profile = " + strconvQuote(existingVictim) + "\n" +
+				"trace_file = " + strconvQuote(filepath.Join(outside, "trace.out")) + "\n" +
+				"export_atif_path = " + strconvQuote(filepath.Join(outside, "atif.json")) + "\n" +
+				"plugin_dirs = [" + strconvQuote(outside) + "]\n",
+			wantField: "cpu_profile",
+			checkEffective: func(t *testing.T, _ string, eff Layer) {
+				if eff.CPUProfile != "" || eff.TraceFile != "" || eff.ExportATIFPath != "" || len(eff.PluginDirs) != 0 {
+					t.Fatalf("effective leaked outside paths: %+v", eff)
+				}
+			},
+		},
+		{
+			name:      "live symlink output path refused",
+			repoTOML:  "cpu_profile = \"live-escape.prof\"\n",
+			wantField: "cpu_profile",
+			checkEffective: func(t *testing.T, _ string, eff Layer) {
+				if eff.CPUProfile != "" {
+					t.Fatalf("CPUProfile = %q, want live symlink escape refused", eff.CPUProfile)
+				}
+			},
+		},
+		{
+			name:      "dangling symlink output path refused",
+			repoTOML:  "trace_file = \"dangling-escape.trace\"\n",
+			wantField: "trace_file",
+			checkEffective: func(t *testing.T, _ string, eff Layer) {
+				if eff.TraceFile != "" {
+					t.Fatalf("TraceFile = %q, want dangling symlink escape refused", eff.TraceFile)
+				}
+			},
+		},
+		{
+			name:      "symlinked parent directory escaping checkout refused",
+			repoTOML:  "export_atif_path = \"escape-dir/sub/atif.json\"\n",
+			wantField: "export_atif_path",
+			checkEffective: func(t *testing.T, _ string, eff Layer) {
+				if eff.ExportATIFPath != "" {
+					t.Fatalf("ExportATIFPath = %q, want symlinked parent escape refused", eff.ExportATIFPath)
+				}
+			},
+		},
+		{
+			name:      "multi-hop symlink bouncing outside checkout and back in refused",
+			repoTOML:  "system_prompt_mode = \"file\"\nsystem_prompt_file = \"prompts/bounce.md\"\n",
+			wantField: "system_prompt_file",
+			checkEffective: func(t *testing.T, _ string, eff Layer) {
+				if eff.SystemPromptFile != "" {
+					t.Fatalf("SystemPromptFile = %q, want outside-hop symlink refused", eff.SystemPromptFile)
+				}
+			},
+		},
+		{
+			name: "intra-repo symlink and non-existent output subdirectory allowed",
+			repoTOML: "system_prompt_mode = \"file\"\n" +
+				"system_prompt_file = \"prompts/active.md\"\n" +
+				"trace_file = \"out/trace.json\"\n",
+			checkEffective: func(t *testing.T, cwd string, eff Layer) {
+				if want := filepath.Join(cwd, "prompts", "active.md"); eff.SystemPromptFile != want {
+					t.Fatalf("SystemPromptFile = %q, want %q", eff.SystemPromptFile, want)
+				}
+				if want := filepath.Join(cwd, "out", "trace.json"); eff.TraceFile != want {
+					t.Fatalf("TraceFile = %q, want %q", eff.TraceFile, want)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFile(t, f.paths.Repo, tc.repoTOML)
+			f.approve(t)
+			got := f.resolve(t, Layer{})
+			tc.checkEffective(t, f.cwd, got.Effective)
+			if tc.wantField != "" && !hasDiagnostic(got.Diagnostics, LayerRepo, tc.wantField) {
+				t.Fatalf("diagnostics = %#v, want LayerRepo diagnostic on %s", got.Diagnostics, tc.wantField)
+			}
+		})
+	}
+}
+
+func strconvQuote(s string) string {
+	return `"` + filepath.ToSlash(s) + `"`
 }
 
 // Paths saved from the project's settings are absolute, inside the project or not.
