@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/internal/e2ecap"
 	"primeradiant.com/evener/internal/testwait"
@@ -279,6 +280,39 @@ func TestSpawnPipeArgv_KillTerminatesProcessGroup(t *testing.T) {
 
 	handle.Kill()
 	assertGrandchildReaped(t, handle, reader, childPID, "Kill")
+}
+
+func TestCleanupStopsAPipedProcess(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh test")
+	}
+	local := NewLocalExecutionEnvironment(t.TempDir())
+	grace := time.Duration(0)
+	local.terminationGrace = &grace
+	handle, err := local.SpawnPipeArgv(context.Background(), "/bin/sh", []string{"-c", "trap '' TERM; echo READY; read line"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		handle.Kill()
+		_, _ = handle.Wait()
+		_ = handle.Stdin.Close()
+		_ = handle.Stdout.Close()
+		_ = handle.Stderr.Close()
+	})
+	if _, err := bufio.NewReader(handle.Stdout).ReadString('\n'); err != nil {
+		t.Fatalf("read the ready line: %v", err)
+	}
+
+	local.Cleanup()
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_, _ = handle.Wait()
+	}()
+	testwait.Receive(t, "the piped process to stop", stopped)
 }
 
 func TestSpawnPipeArgv_CancelledContext(t *testing.T) {

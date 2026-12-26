@@ -77,3 +77,27 @@ func TestLaunchersResolveBareNamesThroughTheProjectVenv(t *testing.T) {
 		ran(t, marker)
 	})
 }
+
+// A nested project's virtualenv applies to a command run in that project, ahead
+// of the root's.
+func TestLauncherUsesTheWorkingDirectorysVenv(t *testing.T) {
+	root := realTempDir(t)
+	nested := filepath.Join(root, "nested")
+	for dir, name := range map[string]string{root: "root", nested: "nested"} {
+		bin := filepath.Join(dir, ".venv", "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bin, "venvtool"), []byte("#!/bin/sh\nprintf "+name+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := NewLocalExecutionEnvironment(root)
+	t.Cleanup(env.Cleanup)
+	for dir, want := range map[string]string{"": "root", "nested": "nested"} {
+		result, err := env.ExecArgv(context.Background(), "venvtool", nil, 0, dir, nil)
+		if err != nil || result.Stdout != want {
+			t.Errorf("in %q venvtool printed %q, %v, want %q", dir, result.Stdout, err, want)
+		}
+	}
+}
