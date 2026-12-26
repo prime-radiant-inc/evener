@@ -1020,9 +1020,7 @@ func TestForceCompact_SummaryRepliesGateTheFold(t *testing.T) {
 					return llm.Response{Message: llm.Assistant(emptySummaryReply), Finish: llm.FinishReason{Reason: llm.FinishReasonLength}}, nil
 				}}
 			},
-			history: func() []schema.Turn {
-				return partnerHoldHistory()
-			},
+			history:  partnerHoldHistory,
 			wantKind: schema.TurnCheckpoint,
 		},
 	}
@@ -1073,11 +1071,9 @@ func TestForceCompact_CutOffCheapRepliesFallBackToTheSessionModel(t *testing.T) 
 		wantModels string
 	}{
 		{
-			name:    "summary request falls back to the session model",
-			profile: cheapProfile,
-			history: func() []schema.Turn {
-				return partnerHoldHistory()
-			},
+			name:       "summary request falls back to the session model",
+			profile:    cheapProfile,
+			history:    partnerHoldHistory,
 			wantModels: "gpt-5-mini gpt-5.2",
 		},
 		{

@@ -23,7 +23,7 @@ import (
 // substring of "USER_12_"), so the survival check cannot have a token's loss
 // masked by a later token that contains it.
 func nextModelID(ctr *int, prefix string) string {
-	*ctr = *ctr + 1
+	*ctr++
 	return prefix + "_" + strconv.Itoa(*ctr) + "_"
 }
 
