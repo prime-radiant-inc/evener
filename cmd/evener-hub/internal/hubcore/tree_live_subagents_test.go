@@ -10,6 +10,8 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+// Subagents never get a navigation row; each row pins one kind of live or
+// persisted subagent against every tier and the project shape.
 func TestBuildTreeSubagentNavigationTable(t *testing.T) {
 	dir := schema.EnvironmentInfo{WorkingDir: "/projects/evener"}
 	for _, tc := range []struct {
@@ -393,51 +395,6 @@ func TestBuildTreeLiveForkOriginalsTable(t *testing.T) {
 	}
 }
 
-// Live rows are roots. A live subagent is never a Live row, and its parent's
-// row carries no child for it.
-func TestBuildTreeLiveHasNoRowForSubagent(t *testing.T) {
-	now := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{
-		{ID: "parent", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		{ID: "child", CreatedAt: now, UpdatedAt: now, ParentSessionID: "parent", IsSubagent: true, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-	}
-	live := []LiveEntry{
-		{PID: 1, SessionID: "parent", Status: appwire.ThreadStatusIdle, RunningSubagentIDs: []string{"child"}},
-		{PID: 2, SessionID: "child", Status: appwire.ThreadStatusActive},
-	}
-
-	tree := buildTreeAtResolved(metas, live, nil, now)
-
-	if len(tree.Live) != 1 || tree.Live[0].ID != "parent" || len(tree.Live[0].Children) != 0 {
-		t.Fatalf("Live = %+v, want the parent alone with no children", tree.Live)
-	}
-}
-
-func TestBuildTreeCarriesSessionJobsForNavigation(t *testing.T) {
-	now := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{{ID: "parent", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}}}
-	live := []LiveEntry{{
-		PID: 1, SessionID: "parent", Status: appwire.ThreadStatusIdle,
-		RunningJobs:   []appwire.EvenerJobInfo{{JobID: "job-running", JobType: "shell", Status: "running"}},
-		CompletedJobs: []appwire.EvenerJobInfo{{JobID: "job-completed", JobType: "shell", Status: "completed"}},
-	}}
-
-	tree := buildTreeAtResolved(metas, live, nil, now)
-	if len(tree.Live) != 1 {
-		t.Fatalf("Live tier has %d rows, want one parent", len(tree.Live))
-	}
-	parent := tree.Live[0]
-	if len(parent.RunningJobs) != 1 || parent.RunningJobs[0].JobID != "job-running" {
-		t.Fatalf("running jobs = %+v", parent.RunningJobs)
-	}
-	if len(parent.CompletedJobs) != 1 || parent.CompletedJobs[0].JobID != "job-completed" {
-		t.Fatalf("completed jobs = %+v", parent.CompletedJobs)
-	}
-	if len(tree.Projects) != 1 || !tree.Projects[0].Expanded || tree.Projects[0].RollupLive != 1 {
-		t.Fatalf("project job rollup = %+v, want expanded with one live task", tree.Projects)
-	}
-}
-
 // The daemon's watch inventory rides the live entry onto the tree node, per
 // session. Each session's row carries only its own daemon's rows, so a
 // receiver watch that both sessions can see is never copied across and a
@@ -495,124 +452,6 @@ func TestDiagnosticsWatchesAbsentYieldsEmptyList(t *testing.T) {
 	}
 	if got := diagnosticsWatches(&appwire.EvenerDiagnostics{}); len(got) != 0 {
 		t.Fatalf("diagnosticsWatches(without Watches) = %+v, want empty", got)
-	}
-}
-
-func TestBuildTreeNeedsYouCarriesSessionJobs(t *testing.T) {
-	now := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{{ID: "parent", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}}}
-	tree := buildTreeAtResolved(metas, []LiveEntry{{
-		PID: 1, SessionID: "parent", Status: appwire.ThreadStatusAwaiting, PendingAsk: true,
-		RunningJobs: []appwire.EvenerJobInfo{{JobID: "job-running", JobType: "shell", Status: "running"}},
-	}}, nil, now)
-	if len(tree.NeedsYou) != 1 || len(tree.NeedsYou[0].RunningJobs) != 1 || tree.NeedsYou[0].RunningJobs[0].JobID != "job-running" {
-		t.Fatalf("needs-you job projection = %+v, want active job", tree.NeedsYou)
-	}
-}
-
-func TestBuildTreeLiveExcludesSubagentWhoseParentIsLive(t *testing.T) {
-	now := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{
-		{ID: "parent", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-		{ID: "child", CreatedAt: now, UpdatedAt: now, ParentSessionID: "parent", IsSubagent: true, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
-	}
-	live := []LiveEntry{
-		{PID: 1, SessionID: "parent", Status: appwire.ThreadStatusActive, RunningSubagentIDs: []string{"child"}},
-		{PID: 2, SessionID: "child", Status: appwire.ThreadStatusActive},
-	}
-
-	tree := buildTreeAtResolved(metas, live, nil, now)
-
-	// The subagent must NOT appear as a separate top-level Live row — it
-	// nests under its live parent. Only the parent is top-level.
-	ids := make(map[string]bool, len(tree.Live))
-	for _, node := range tree.Live {
-		ids[node.ID] = true
-	}
-	if ids["child"] {
-		t.Error("live subagent child appeared as a top-level Live row; it must nest under its parent")
-	}
-	if !ids["parent"] {
-		t.Error("live parent missing from the Live tier")
-	}
-}
-
-func TestBuildTreeLivePrunesNonLiveForkOriginals(t *testing.T) {
-	now := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
-	dir := schema.EnvironmentInfo{WorkingDir: "/projects/evener"}
-	metas := []schema.SessionMeta{
-		{ID: "liveorig", ForkLabel: "before edit", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
-		{ID: "livecont", ParentSessionID: "liveorig", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
-		{ID: "deadorig", ForkLabel: "before edit", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
-		{ID: "deadcont", ParentSessionID: "deadorig", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
-	}
-	// Only livecont and its original are live, so the original stays under the
-	// Live row. deadcont is live with a non-live original, which the Live tier
-	// prunes; the project row keeps it.
-	live := []LiveEntry{
-		{PID: 1, SessionID: "livecont", Status: appwire.ThreadStatusIdle},
-		{PID: 2, SessionID: "liveorig", Status: appwire.ThreadStatusIdle},
-		{PID: 3, SessionID: "deadcont", Status: appwire.ThreadStatusIdle},
-	}
-
-	tree := buildTreeAtResolved(metas, live, nil, now)
-
-	rows := map[string]TreeNode{}
-	for _, row := range tree.Live {
-		rows[row.ID] = row
-	}
-	if len(rows) != 2 {
-		t.Fatalf("Live rows = %v, want the two continuations", rows)
-	}
-	if children := rows["livecont"].Children; len(children) != 1 || children[0].ID != "liveorig" {
-		t.Fatalf("livecont children = %+v, want its live original", children)
-	}
-	if children := rows["deadcont"].Children; len(children) != 0 {
-		t.Fatalf("deadcont children = %+v, want the non-live original pruned", children)
-	}
-}
-
-func TestBuildTreeLiveKeepsUnlabeledForkOriginalAsItsOwnRow(t *testing.T) {
-	now := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
-	dir := schema.EnvironmentInfo{WorkingDir: "/projects/evener"}
-	metas := []schema.SessionMeta{
-		{ID: "orig", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
-		{ID: "cont", ParentSessionID: "orig", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
-	}
-	// The original records no ForkLabel, the way a worktree-lane fork leaves
-	// it: the fork is two independent sessions running side by side, and the
-	// live continuation must not take the original's own Live row away. The
-	// original carries a pending question, so the needs-you tier must also
-	// still list it: the labeled-fork exclusion never reaches it.
-	live := []LiveEntry{
-		{PID: 1, SessionID: "orig", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
-		{PID: 2, SessionID: "cont", Status: appwire.ThreadStatusActive},
-	}
-
-	tree := buildTreeAtResolved(metas, live, nil, now)
-
-	ids := make(map[string]bool, len(tree.Live))
-	for _, node := range tree.Live {
-		ids[node.ID] = true
-		if node.ID == "cont" && len(node.Children) != 0 {
-			t.Errorf("continuation row nested the unlabeled original: %+v", node.Children)
-		}
-	}
-	if !ids["orig"] {
-		t.Error("live unlabeled fork original missing its own top-level Live row while its continuation runs")
-	}
-	if !ids["cont"] {
-		t.Error("live fork continuation missing from the Live tier")
-	}
-	needsYou := make(map[string]bool, len(tree.NeedsYou))
-	for _, node := range tree.NeedsYou {
-		needsYou[node.ID] = true
-	}
-	if !needsYou["orig"] {
-		t.Error("unlabeled fork original with a pending question missing from the needs-you tier while its continuation runs")
-	}
-	if needsYou["cont"] {
-		t.Error("working fork continuation appeared in the needs-you tier")
 	}
 }
 

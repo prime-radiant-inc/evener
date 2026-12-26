@@ -157,6 +157,9 @@ func TestKeeperHandleSwapDoesNotCloseAHandleInUse(t *testing.T) {
 	}
 }
 
+// A replacement landing during the first open must not be cached as the
+// pool's file identity, whether the path already existed or the open created
+// it before the replacement.
 func TestKeeperHandleReplacementDuringOpenTable(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string
@@ -247,150 +250,6 @@ func TestKeeperHandleReplacementDuringOpenTable(t *testing.T) {
 				t.Fatalf("the retired pool was closed while a caller may hold it: %v", err)
 			}
 		})
-	}
-}
-
-// TestKeeperHandleDoesNotCacheAFileReplacedDuringOpen pins the ordering hazard:
-// if the identity is taken only after the connect, a replacement landing in
-// between is recorded as the identity of a pool still connected to the
-// predecessor. Every later check then passes, and the handle keeps reading a
-// file nothing writes any more until something closes the store.
-func TestKeeperHandleDoesNotCacheAFileReplacedDuringOpen(t *testing.T) {
-	root := t.TempDir()
-	dbPath := filepath.Join(root, "index.db")
-	seed := closeOnCleanup(t, NewArchiveStore(dbPath))
-	now := time.Unix(1_700_000_000, 0)
-	if err := seed.Set("", "session", "in-predecessor", true, now); err != nil {
-		t.Fatal(err)
-	}
-	if err := seed.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	var handle keeperHandle
-	t.Cleanup(func() { _ = handle.close() })
-	fsys := afero.NewOsFs()
-	opens := 0
-	open := func() (*sql.DB, error) {
-		opens++
-		db, err := sql.Open("sqlite", sqliteDSN(dbPath))
-		if err != nil {
-			return nil, err
-		}
-		// Force the connect now, then replace the file, so the pool below is
-		// on the predecessor while the path names the successor.
-		if err := db.Ping(); err != nil {
-			_ = db.Close()
-			return nil, err
-		}
-		if opens == 1 {
-			// Replace the file with a different inode while the pool above is
-			// connected to the predecessor. Deleting alone would leave the path
-			// unstatable, which the handle already declines to cache.
-			if err := os.Remove(dbPath); err != nil {
-				_ = db.Close()
-				return nil, err
-			}
-			replacement, err := sql.Open("sqlite", sqliteDSN(dbPath))
-			if err != nil {
-				_ = db.Close()
-				return nil, err
-			}
-			if _, err := replacement.Exec(createArchiveTable); err != nil {
-				_ = replacement.Close()
-				_ = db.Close()
-				return nil, err
-			}
-			if err := replacement.Close(); err != nil {
-				_ = db.Close()
-				return nil, err
-			}
-		}
-		return db, nil
-	}
-
-	first, err := handle.get(dbPath, fsys, open)
-	if err != nil {
-		t.Fatalf("first get = %v", err)
-	}
-	second, err := handle.get(dbPath, fsys, open)
-	if err != nil {
-		t.Fatalf("second get = %v", err)
-	}
-	if first == second {
-		t.Fatal("the second get reused the pool opened across the replacement: its identity was cached against a file it is not connected to")
-	}
-	if _, err := first.Exec(`SELECT 1`); err != nil {
-		t.Fatalf("the retired pool was closed while a caller may hold it: %v", err)
-	}
-}
-
-// TestKeeperHandleDoesNotCacheAFileCreatedThenReplacedInOpen pins the same
-// hazard reached through the absent-file branch: when the path names no file
-// before the open, the open creates the one its pool connects to, so there is
-// no before-identity to hold that pool to the path. A replacement landing in
-// that window must not be recorded as its identity either — caching it would
-// make every later check pass over a pool on a file the path no longer names.
-func TestKeeperHandleDoesNotCacheAFileCreatedThenReplacedInOpen(t *testing.T) {
-	root := t.TempDir()
-	dbPath := filepath.Join(root, "index.db")
-	var handle keeperHandle
-	t.Cleanup(func() { _ = handle.close() })
-	fsys := afero.NewOsFs()
-	opens := 0
-	open := func() (*sql.DB, error) {
-		opens++
-		db, err := sql.Open("sqlite", sqliteDSN(dbPath))
-		if err != nil {
-			return nil, err
-		}
-		if err := db.Ping(); err != nil {
-			_ = db.Close()
-			return nil, err
-		}
-		if opens == 1 {
-			if _, err := db.Exec(createArchiveTable); err != nil {
-				_ = db.Close()
-				return nil, err
-			}
-			// The path was absent before this open, so this pool created the
-			// file. Replace it so the path names a different inode before the
-			// trailing Stat runs.
-			if err := os.Remove(dbPath); err != nil {
-				_ = db.Close()
-				return nil, err
-			}
-			replacement, err := sql.Open("sqlite", sqliteDSN(dbPath))
-			if err != nil {
-				_ = db.Close()
-				return nil, err
-			}
-			if _, err := replacement.Exec(createArchiveTable); err != nil {
-				_ = replacement.Close()
-				_ = db.Close()
-				return nil, err
-			}
-			if err := replacement.Close(); err != nil {
-				_ = db.Close()
-				return nil, err
-			}
-		}
-		return db, nil
-	}
-
-	first, err := handle.get(dbPath, fsys, open)
-	if err != nil {
-		t.Fatalf("first get = %v", err)
-	}
-	second, err := handle.get(dbPath, fsys, open)
-	if err != nil {
-		t.Fatalf("second get = %v", err)
-	}
-	if first == second {
-		t.Fatal("the second get reused the pool created across the replacement: its identity was cached against a file it is not connected to")
-	}
-	if _, err := first.Exec(`SELECT 1`); err != nil {
-		t.Fatalf("the retired pool was closed while a caller may hold it: %v", err)
 	}
 }
 

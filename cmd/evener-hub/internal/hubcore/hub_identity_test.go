@@ -98,6 +98,8 @@ func chargeOpens(t *testing.T, store *HubIdentityStore, clock *openWaitClock, d 
 	}
 }
 
+// Opening index.db retries fast SQLITE_BUSY conflicts within one retry budget
+// but reports a waited-out expiry or a non-lock error without further opens.
 func TestHubIdentityOpenLockRetryTable(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -198,113 +200,6 @@ func TestHubIdentityOpenLockRetryTable(t *testing.T) {
 				tc.check(t, clock, err)
 			}
 		})
-	}
-}
-
-// A lock conflict on open must be retried, not surfaced: the concurrent first
-// open the store documents hits it whenever two connections race the WAL
-// transition on a brand-new index.db, and the losing attempt comes back in
-// milliseconds without waiting out busy_timeout.
-func TestHubIdentityRetriesLockConflictOnOpen(t *testing.T) {
-	store := hubIdentityStoreWithFailingOpen(t, filepath.Join(t.TempDir(), "index.db"), 2, realBusyError(t))
-	id, err := store.HubID()
-	if err != nil {
-		t.Fatalf("HubID with two busy opens = %q, %v", id, err)
-	}
-	if id == "" {
-		t.Fatal("HubID returned an empty identity")
-	}
-	if left := openLockFailures.Load(); left != 0 {
-		t.Fatalf("injected busy opens remaining = %d, want 0 (the retry did not reach a real open)", left)
-	}
-}
-
-// A lock conflict that clears in milliseconds keeps every attempt: the WAL
-// transition race the retry covers fails faster than busy_timeout, so it must
-// not be mistaken for a waited-out one. Cutting the retry short at the first
-// conflict would bring back the concurrent-first-open flake.
-func TestHubIdentityFastLockConflictKeepsFullRetryBudget(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "index.db")
-	store := hubIdentityStoreWithFailingOpen(t, path, hubIdentityOpenAttempts-1, realBusyError(t))
-	clock := newOpenWaitClock()
-	chargeOpens(t, store, clock, 0)
-	id, err := store.HubID()
-	if err != nil || id == "" {
-		t.Fatalf("HubID after %d fast busy opens = %q, %v", hubIdentityOpenAttempts-1, id, err)
-	}
-	if waited := clock.waited(); waited != 0 {
-		t.Fatalf("virtual wait on fast lock conflicts = %v, want 0", waited)
-	}
-	if left := openLockFailures.Load(); left != 0 {
-		t.Fatalf("injected busy opens remaining = %d, want 0: attempt %d was not reached", left, hubIdentityOpenAttempts)
-	}
-}
-
-// A lock conflict that already waited busy_timeout out is reported, not
-// retried. Retrying it spends the whole timeout again on every attempt, which
-// is what turned a ~5s startup failure under an abnormal exclusive holder into
-// a ~40s one: 8 attempts x busy_timeout(5000). A deadline on the ping cannot
-// catch this, because the wait happens inside SQLite's busy handler.
-func TestHubIdentityWaitedOutLockConflictIsNotRetried(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "index.db")
-	store := hubIdentityStoreWithFailingOpen(t, path, hubIdentityOpenAttempts, realBusyError(t))
-	clock := newOpenWaitClock()
-	chargeOpens(t, store, clock, hubIdentityOpenBudget)
-	if _, err := store.HubID(); err == nil {
-		t.Fatal("HubID succeeded while every open returned SQLITE_BUSY")
-	}
-	if waited := clock.waited(); waited > hubIdentityOpenBudget {
-		t.Fatalf("total wait on lock conflicts = %v, want at most one busy_timeout window (%v)", waited, hubIdentityOpenBudget)
-	}
-	if left := openLockFailures.Load(); left != hubIdentityOpenAttempts-1 {
-		t.Fatalf("injected busy opens remaining = %d, want %d: a waited-out conflict must end the retry on its own attempt", left, hubIdentityOpenAttempts-1)
-	}
-}
-
-// A conflict that waited more than half the window out is a busy_timeout
-// expiry even when it returns a little early: SQLite stops the wait once the
-// remaining share of the timeout cannot pay for another sleep, so a real
-// expiry measures 4.2-5.1s against a 5s setting. Charging 4.2s — what an
-// actual held-EXCLUSIVE lock produced — must stop the retry, because the
-// WAL-transition race returns in milliseconds and retrying an expiry is the
-// whole of #6650's 40s.
-func TestHubIdentityExpiryJustUnderTheWindowIsNotRetried(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "index.db")
-	store := hubIdentityStoreWithFailingOpen(t, path, hubIdentityOpenAttempts, realBusyError(t))
-	clock := newOpenWaitClock()
-	chargeOpens(t, store, clock, 4200*time.Millisecond)
-	if _, err := store.HubID(); err == nil {
-		t.Fatal("HubID succeeded while every open returned SQLITE_BUSY")
-	}
-	if left := openLockFailures.Load(); left != hubIdentityOpenAttempts-1 {
-		t.Fatalf("injected busy opens remaining = %d, want %d: 4.2s is an expiry, not the race", left, hubIdentityOpenAttempts-1)
-	}
-}
-
-// A lock conflict is retried, but not forever.
-func TestHubIdentityOpenLockConflictIsBounded(t *testing.T) {
-	store := hubIdentityStoreWithFailingOpen(t, filepath.Join(t.TempDir(), "index.db"), hubIdentityOpenAttempts+5, realBusyError(t))
-	if _, err := store.HubID(); err == nil {
-		t.Fatal("HubID succeeded while every open returned SQLITE_BUSY")
-	}
-	if left := openLockFailures.Load(); left != 5 {
-		t.Fatalf("busy opens remaining = %d, want 5: want exactly %d attempts", left, hubIdentityOpenAttempts)
-	}
-}
-
-// An open error that is not a lock conflict is not retried: another attempt
-// cannot clear it, so it is returned after exactly one open. The injected
-// error is a real driver error that retrying cannot fix and whose text
-// contains "busy", so text matching on the message would misclassify it.
-func TestHubIdentityDoesNotRetryNonLockOpenError(t *testing.T) {
-	injectErr := realNonLockError(t)
-	store := hubIdentityStoreWithFailingOpen(t, filepath.Join(t.TempDir(), "index.db"), 1, injectErr)
-	_, err := store.HubID()
-	if !errors.Is(err, injectErr) {
-		t.Fatalf("HubID error = %v, want %v", err, injectErr)
-	}
-	if left := openLockFailures.Load(); left != 0 {
-		t.Fatalf("failing opens remaining = %d, want 0: want exactly one open attempt", left)
 	}
 }
 

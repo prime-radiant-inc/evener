@@ -66,6 +66,8 @@ func (f *faultRenameFs) Rename(oldname, newname string) error {
 	return f.Fs.Rename(oldname, newname)
 }
 
+// Saving a deletion snapshot surfaces the first failing writer stage with the
+// stage's error label.
 func TestSaveDeletionSnapshotFaultTable(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -120,77 +122,6 @@ func TestSaveDeletionSnapshotFaultTable(t *testing.T) {
 	}
 }
 
-// TestSaveDeletionSnapshotWriteError covers the temp.Write error path.
-func TestSaveDeletionSnapshotWriteError(t *testing.T) {
-	fs := &faultCreateFs{
-		Fs:       afero.NewMemMapFs(),
-		writeErr: errors.New("disk full"),
-	}
-	state := deletionSnapshot{Version: deletionSnapshotVersion, Records: []DeletionRecord{
-		{ProjectID: "project-delete-0123456789", Generation: 1, State: DeletionStateDeleting, Targets: []DeletionTarget{{Ref: "local:" + deletionStoreTestThreadID, ThreadID: deletionStoreTestThreadID}}},
-	}}
-	_, err := saveDeletionSnapshotFS(fs, "/state", state, deletionStoreFaults{})
-	if err == nil || !errContains(err, "write temp deletion state") {
-		t.Fatalf("saveDeletionSnapshotFS write error = %v, want write temp deletion state", err)
-	}
-}
-
-// TestSaveDeletionSnapshotSyncError covers the temp.Sync error path.
-func TestSaveDeletionSnapshotSyncError(t *testing.T) {
-	fs := &faultCreateFs{
-		Fs:      afero.NewMemMapFs(),
-		syncErr: errors.New("sync failed"),
-	}
-	state := deletionSnapshot{Version: deletionSnapshotVersion, Records: []DeletionRecord{
-		{ProjectID: "project-delete-0123456789", Generation: 1, State: DeletionStateDeleting, Targets: []DeletionTarget{{Ref: "local:" + deletionStoreTestThreadID, ThreadID: deletionStoreTestThreadID}}},
-	}}
-	_, err := saveDeletionSnapshotFS(fs, "/state", state, deletionStoreFaults{})
-	if err == nil || !errContains(err, "sync temp deletion state") {
-		t.Fatalf("saveDeletionSnapshotFS sync error = %v, want sync temp deletion state", err)
-	}
-}
-
-// TestSaveDeletionSnapshotCloseError covers the temp.Close error path.
-func TestSaveDeletionSnapshotCloseError(t *testing.T) {
-	fs := &faultCreateFs{
-		Fs:       afero.NewMemMapFs(),
-		closeErr: errors.New("close failed"),
-	}
-	state := deletionSnapshot{Version: deletionSnapshotVersion, Records: []DeletionRecord{
-		{ProjectID: "project-delete-0123456789", Generation: 1, State: DeletionStateDeleting, Targets: []DeletionTarget{{Ref: "local:" + deletionStoreTestThreadID, ThreadID: deletionStoreTestThreadID}}},
-	}}
-	_, err := saveDeletionSnapshotFS(fs, "/state", state, deletionStoreFaults{})
-	if err == nil || !errContains(err, "close temp deletion state") {
-		t.Fatalf("saveDeletionSnapshotFS close error = %v, want close temp deletion state", err)
-	}
-}
-
-// TestSaveDeletionSnapshotRenameError covers the Rename error path.
-func TestSaveDeletionSnapshotRenameError(t *testing.T) {
-	fs := &faultRenameFs{Fs: afero.NewMemMapFs(), renameErr: errors.New("cross-device link")}
-	state := deletionSnapshot{Version: deletionSnapshotVersion, Records: []DeletionRecord{
-		{ProjectID: "project-delete-0123456789", Generation: 1, State: DeletionStateDeleting, Targets: []DeletionTarget{{Ref: "local:" + deletionStoreTestThreadID, ThreadID: deletionStoreTestThreadID}}},
-	}}
-	_, err := saveDeletionSnapshotFS(fs, "/state", state, deletionStoreFaults{})
-	if err == nil || !errContains(err, "rename deletion state") {
-		t.Fatalf("saveDeletionSnapshotFS rename error = %v, want rename deletion state", err)
-	}
-}
-
-// TestSaveDeletionSnapshotBeforeRenameError covers the BeforeRename fault path.
-func TestSaveDeletionSnapshotBeforeRenameError(t *testing.T) {
-	fs := afero.NewMemMapFs()
-	state := deletionSnapshot{Version: deletionSnapshotVersion, Records: []DeletionRecord{
-		{ProjectID: "project-delete-0123456789", Generation: 1, State: DeletionStateDeleting, Targets: []DeletionTarget{{Ref: "local:" + deletionStoreTestThreadID, ThreadID: deletionStoreTestThreadID}}},
-	}}
-	_, err := saveDeletionSnapshotFS(fs, "/state", state, deletionStoreFaults{
-		BeforeRename: func() error { return errors.New("before rename fault") },
-	})
-	if err == nil || !errContains(err, "before rename fault") {
-		t.Fatalf("saveDeletionSnapshotFS BeforeRename error = %v", err)
-	}
-}
-
 // TestCloneDeletionSnapshot covers the cloneDeletionSnapshot function.
 func TestCloneDeletionSnapshot(t *testing.T) {
 	original := deletionSnapshot{
@@ -211,18 +142,6 @@ func TestCloneDeletionSnapshot(t *testing.T) {
 		t.Fatalf("clone is not a deep copy")
 	}
 }
-
-// TestValidateDeletionSnapshotInvalidTarget covers the normalizeDeletionTargets
-// error path in validateDeletionSnapshot.
-func TestValidateDeletionSnapshotInvalidTarget(t *testing.T) {
-	badTarget := deletionSnapshot{Version: deletionSnapshotVersion, Records: []DeletionRecord{
-		{ProjectID: "project-delete-0123456789", Generation: 1, State: DeletionStateDeleting, Targets: []DeletionTarget{{Ref: "", ThreadID: ""}}},
-	}}
-	if err := validateDeletionSnapshot(badTarget); err == nil {
-		t.Fatalf("validateDeletionSnapshot with empty target should error")
-	}
-}
-
 func errContains(err error, sub string) bool {
 	if err == nil {
 		return false
