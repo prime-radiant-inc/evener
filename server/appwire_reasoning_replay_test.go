@@ -62,18 +62,23 @@ func TestServerAppWireCarrierSettlesToIdle(t *testing.T) {
 	cases := []struct {
 		name     string
 		threadID string
-		setup    func(*testing.T, *Server)
+		setup    func(*testing.T, *Server) uint64
+		trigger  func(*testing.T, *Server)
 		notify   func(*testing.T, *Server, uint64)
 	}{
 		{
 			name:     "execution started consumes pending identity",
 			threadID: "th_execution_carrier",
-			setup: func(t *testing.T, srv *Server) {
+			setup: func(t *testing.T, srv *Server) uint64 {
 				t.Helper()
 				setAppIdentity(t, srv, "local", "th_execution_carrier")
 				srv.SetProcessingTurn("turn_steer")
 				srv.RecordAppEvent(threadEvent("th_execution_carrier", events.ExecutionStartedData{TurnID: "turn_steer"}))
 				srv.RecordAppEvent(threadEvent("th_execution_carrier", events.ExecutionEndedData{TurnID: "turn_steer", Status: "completed"}))
+				return srv.appNotifier.CurrentSequence()
+			},
+			trigger: func(t *testing.T, srv *Server) {
+				t.Helper()
 				BridgeEvent(srv, events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_execution_carrier", Data: events.SessionEndData{Reason: "input_complete", State: "idle"}}, nil)
 			},
 			notify: func(t *testing.T, srv *Server, cursor uint64) {
@@ -93,11 +98,15 @@ func TestServerAppWireCarrierSettlesToIdle(t *testing.T) {
 		{
 			name:     "cleanup before session end leaves no late carrier",
 			threadID: "th_late_cleanup",
-			setup: func(t *testing.T, srv *Server) {
+			setup: func(t *testing.T, srv *Server) uint64 {
 				t.Helper()
 				setAppIdentity(t, srv, "local", "th_late_cleanup")
 				srv.SetProcessingTurn("turn_abandoned")
 				srv.SetProcessing(false)
+				return srv.appNotifier.CurrentSequence()
+			},
+			trigger: func(t *testing.T, srv *Server) {
+				t.Helper()
 				srv.RecordAppEvent(events.SessionEvent{Kind: events.EventSessionEnd, SessionID: "th_late_cleanup", Data: events.SessionEndData{State: "idle"}})
 			},
 			notify: func(t *testing.T, srv *Server, cursor uint64) {
@@ -120,10 +129,8 @@ func TestServerAppWireCarrierSettlesToIdle(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := NewServer(ServerConfig{})
-			// The cursor is taken before the row's events so the check observes
-			// the notifications they produce.
-			cursor := srv.appNotifier.CurrentSequence()
-			tc.setup(t, srv)
+			cursor := tc.setup(t, srv)
+			tc.trigger(t, srv)
 			tc.notify(t, srv, cursor)
 			read := srv.appThreadReadSnapshot(appwire.ThreadReadParams{Ref: "local:" + tc.threadID}).Thread
 			if read.Status.Type != appwire.ThreadStatusIdle || read.Evener.ActiveTurnID != "" {
