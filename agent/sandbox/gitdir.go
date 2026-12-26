@@ -708,23 +708,30 @@ const gitConfigIncludeMaxDepth = 10
 // writable region (a glob path) fails closed with an error the resolver turns into
 // a *RefusalError.
 func withIncludeProtections(l GitLayout, extraWritable ...string) (GitLayout, error) {
-	writable := slices.Concat([]string{l.WorktreeRoot}, l.WritablePaths, extraWritable)
+	writable := append([]string{l.WorktreeRoot}, l.WritablePaths...)
 	if !l.OutsideRefused {
 		// Bubblewrap binds the whole common dir (commonDirWriteGrant).
 		writable = append(writable, l.CommonDir)
 	}
-	seen := map[string]bool{}
+	ownWritable := slices.Concat(writable, extraWritable)
+	ownSeen, othersSeen := map[string]bool{}, map[string]bool{}
 	inWritable := func(p string) bool { return isUnderAnyRoot(p, writable) }
 	var own, others []string
 	for _, p := range l.ProtectedPaths {
 		if base := filepath.Base(p); base != "config" && base != "config.worktree" {
 			continue // only config files carry include directives (skip hooks dir, .git pointer)
 		}
-		found, err := scanConfigIncludes(p, writable, seen, 0)
+		_, ofWorktree := worktreeConfigSurface(p)
+		isOwn := !ofWorktree || filepath.Dir(p) == l.GitDir
+		scanRoots, scanSeen := writable, othersSeen
+		if isOwn {
+			scanRoots, scanSeen = ownWritable, ownSeen
+		}
+		found, err := scanConfigIncludes(p, scanRoots, scanSeen, 0)
 		if err != nil {
 			return GitLayout{}, err
 		}
-		if _, ofWorktree := worktreeConfigSurface(p); !ofWorktree || filepath.Dir(p) == l.GitDir {
+		if isOwn {
 			own = append(own, found...)
 			continue
 		}
@@ -757,7 +764,9 @@ func scanConfigIncludes(configFile string, writable []string, seen map[string]bo
 	// Every link on the way decides which file git reads, so each place counts.
 	var out []string
 	places, spelled := physicalPlaces(configFile), filepath.Clean(configFile)
-	inWritable := func(p string) bool { return isUnderAnyRoot(p, writable) }
+	inWritable := func(p string) bool {
+		return isUnderAnyRoot(p, writable) || isUnderAnyRoot(onDiskSpelling(p), writable)
+	}
 	if slices.ContainsFunc(places, inWritable) {
 		landing := places[len(places)-1]
 		for _, p := range places {

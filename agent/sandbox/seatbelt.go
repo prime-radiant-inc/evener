@@ -149,7 +149,8 @@ func SeatbeltPolicy(rp ResolvedPolicy, dirs SessionDirs, canon Canonicalizer) (s
 	}}
 
 	readKeys := readRootKeys(rp, dirs, ps)
-	read := buildAllowRule("file-read*", readKeys)
+	gitReadKeys := linkedGitReadKeys(rp, ps)
+	read := buildAllowRule("file-read*", slices.Concat(readKeys, gitReadKeys))
 	write := buildAllowRule("file-write*", writeRootKeys(rp, dirs, ps))
 	network := networkSection(rp, readKeys)
 	denials := denySection(rp, ps)
@@ -257,10 +258,24 @@ func readRootKeys(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) []string {
 	if rp.Spawned.Read == ReadAnywhere {
 		return []string{ps.define("READABLE_ROOT_0", "/")}
 	}
-	roots := dedupeRoots(slices.Concat(rp.Spawned.ReadRoots, rp.linkedGitWriteTargets(), dirs.List()))
+	roots := dedupeRoots(slices.Concat(rp.Spawned.ReadRoots, dirs.List()))
 	keys := make([]string, 0, len(roots))
 	for i, root := range roots {
 		keys = append(keys, ps.defineRead(fmt.Sprintf("READABLE_ROOT_%d", i), root)...)
+	}
+	return keys
+}
+
+// linkedGitReadKeys allocates file-read params for guarded linked git data
+// targets in worktree-only modes without feeding them to networkSection.
+func linkedGitReadKeys(rp ResolvedPolicy, ps *paramSet) []string {
+	if rp.Spawned.Read == ReadAnywhere {
+		return nil
+	}
+	targets := rp.guardedLinkedGitReadTargets()
+	keys := make([]string, 0, len(targets))
+	for i, target := range targets {
+		keys = append(keys, ps.define(fmt.Sprintf("GIT_READABLE_ROOT_%d", i), target))
 	}
 	return keys
 }

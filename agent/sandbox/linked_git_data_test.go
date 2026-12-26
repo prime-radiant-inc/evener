@@ -23,7 +23,8 @@ func writeGranted(params []DirParam, path string) bool {
 // readGranted reports whether a readable root of the profile holds path.
 func readGranted(params []DirParam, path string) bool {
 	return slices.ContainsFunc(params, func(p DirParam) bool {
-		return strings.HasPrefix(p.Key, "READABLE_ROOT_") && identifier.PathUnder(path, p.Path)
+		return (strings.HasPrefix(p.Key, "READABLE_ROOT_") || strings.HasPrefix(p.Key, "GIT_READABLE_ROOT_")) &&
+			identifier.PathUnder(path, p.Path)
 	})
 }
 
@@ -63,12 +64,15 @@ func TestSeatbeltGrantsLinkedGitDataAtItsRecordedPlace(t *testing.T) {
 					other := varTmpDir(t)
 					check := func(when string, rp ResolvedPolicy) {
 						t.Helper()
-						_, params := SeatbeltPolicy(rp, w.SessionDirs(), identifier.ResolveClean)
+						text, params := SeatbeltPolicy(rp, w.SessionDirs(), identifier.ResolveClean)
 						if !writeGranted(params, filepath.Join(store, "file")) {
 							t.Errorf("%s: %s is not writable", when, store)
 						}
 						if !readGranted(params, filepath.Join(store, "file")) {
 							t.Errorf("%s: %s is not readable", when, store)
+						}
+						if mode == ModeRestricted && strings.Contains(text, `(remote unix-socket (subpath (param "GIT_READABLE_ROOT_`) {
+							t.Errorf("%s: linked git data target granted unix-socket access", when)
 						}
 						if writeGranted(params, filepath.Join(other, "file")) {
 							t.Errorf("%s: %s is writable", when, other)
@@ -88,6 +92,25 @@ func TestSeatbeltGrantsLinkedGitDataAtItsRecordedPlace(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A repository-controlled git metadata symlink pointing at a broad shared root
+// (such as /) must not expand Seatbelt's restricted read or unix-socket scope.
+func TestSeatbeltRefusesBroadLinkedGitDataReadGrant(t *testing.T) {
+	requireGit(t)
+	cwd := materializeWorkspace(t, MainCheckout)
+	link := filepath.Join(classify(t, cwd).CommonDir, "rr-cache")
+	symlink(t, "/", link)
+	w := grantWrapper(t, hostWithHome(t, "darwin"), SandboxPolicy{Mode: ModeRestricted}, cwd)
+	text, params := SeatbeltPolicy(w.policy, w.SessionDirs(), identifier.ResolveClean)
+	for _, p := range params {
+		if strings.HasPrefix(p.Key, "GIT_READABLE_ROOT_") && p.Path == "/" {
+			t.Errorf("broad symlink target granted file-read*: %+v", p)
+		}
+	}
+	if strings.Contains(text, `(remote unix-socket (subpath (param "GIT_READABLE_ROOT_`) {
+		t.Errorf("linked git data target granted unix-socket access:\n%s", text)
 	}
 }
 

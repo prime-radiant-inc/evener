@@ -851,6 +851,13 @@ func (rp ResolvedPolicy) linkedGitWriteTargets() []string {
 	return dedupeRoots(out)
 }
 
+// guardedLinkedGitReadTargets returns linked git metadata targets that pass
+// the shared-tree guard, so a repository-controlled symlink cannot expand
+// Seatbelt's restricted read scope to /, $HOME, the worktree, or a temp root.
+func (rp ResolvedPolicy) guardedLinkedGitReadTargets() []string {
+	return guardedHostRoots(rp.linkedGitWriteTargets(), rp.resolveHost.Home, rp.Git.WorktreeRoot)
+}
+
 // protectedNames returns every path that must not change under a writable root
 // while a command runs: each mask, each protected git surface (the temp trees
 // included), and the recorded location of each relinked read root of a
