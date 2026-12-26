@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // oauthScriptResponse describes one scripted response from an oauthTestServer.
@@ -203,19 +205,21 @@ func (h *oauthRequestHold) Release() {
 
 func (h *oauthRequestHold) Held() <-chan struct{} { return h.held }
 
-func (h *oauthRequestHold) wait(r *http.Request) {
-	if r.URL.Path != h.path {
-		return
+func (h *oauthRequestHold) claim(path string) bool {
+	if path != h.path {
+		return false
 	}
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.seen++
-	seen := h.seen
-	h.mu.Unlock()
-	if seen == h.at {
-		close(h.held)
-		<-h.release
+	if h.seen != h.at {
+		return false
 	}
+	close(h.held)
+	return true
 }
+
+func (h *oauthRequestHold) wait() { <-h.release }
 
 // startTLSOAuthTestServer starts a local TLS server that serves scripted PRM,
 // AS metadata, token, registration, and document responses. Requests are
@@ -254,11 +258,7 @@ func (s *oauthTestServer) handle(w http.ResponseWriter, r *http.Request) {
 		Header:   r.Header.Clone(),
 		Body:     body,
 	})
-	s.mu.Unlock()
-	if s.hold != nil {
-		s.hold.wait(r)
-	}
-	s.mu.Lock()
+	held := s.hold != nil && s.hold.claim(r.URL.Path)
 	responses := s.script.route(r.URL.Path)
 	var response oauthScriptResponse
 	if len(responses) > 0 {
@@ -269,6 +269,9 @@ func (s *oauthTestServer) handle(w http.ResponseWriter, r *http.Request) {
 		response = responses[index]
 	}
 	s.mu.Unlock()
+	if held {
+		s.hold.wait()
+	}
 
 	if len(responses) == 0 {
 		http.NotFound(w, r)
@@ -338,4 +341,56 @@ func (s *oauthTestServer) ResetRequests() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = nil
+}
+
+func TestScriptedOAuthServerHeldRequestKeepsReservedResponse(t *testing.T) {
+	t.Parallel()
+
+	script := newOAuthScript().handle("/held",
+		oauthScriptResponse{JSON: map[string]int{"slot": 1}},
+		oauthScriptResponse{JSON: map[string]int{"slot": 2}},
+	)
+	held := newOAuthRequestHold("/held", 1)
+	server := startTLSOAuthTestServer(t, script, held)
+	t.Cleanup(held.Release)
+
+	type heldResponse struct {
+		status int
+		slot   int
+		err    error
+	}
+	fetch := func() heldResponse {
+		response, err := server.Client.Get(server.URL + "/held")
+		if err != nil {
+			return heldResponse{err: err}
+		}
+		defer response.Body.Close()
+		var body struct {
+			Slot int `json:"slot"`
+		}
+		err = json.NewDecoder(response.Body).Decode(&body)
+		return heldResponse{status: response.StatusCode, slot: body.Slot, err: err}
+	}
+
+	firstResult := make(chan heldResponse, 1)
+	go func() {
+		firstResult <- fetch()
+	}()
+	testwait.Receive(t, "the first request to reach the held path", held.Held())
+	second := fetch()
+	held.Release()
+	first := testwait.Receive(t, "the held request to return after release", firstResult)
+
+	if first.err != nil || first.status != http.StatusOK {
+		t.Fatalf("held request = %+v, want status %d", first, http.StatusOK)
+	}
+	if first.slot != 1 {
+		t.Fatalf("held request slot = %d, want 1", first.slot)
+	}
+	if second.err != nil || second.status != http.StatusOK {
+		t.Fatalf("concurrent request = %+v, want status %d", second, http.StatusOK)
+	}
+	if second.slot != 2 {
+		t.Fatalf("concurrent request slot = %d, want 2", second.slot)
+	}
 }

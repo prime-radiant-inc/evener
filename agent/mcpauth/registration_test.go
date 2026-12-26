@@ -794,6 +794,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 			seedManual:        true,
 			manualSecret:      "manual-secret",
 			wantKind:          "manual",
+			checkManualStored: true,
 		},
 		{
 			name: "cached manual registration wins when configured CIMD is unreachable",
@@ -809,6 +810,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 			seedManual:        true,
 			manualSecret:      "manual-secret",
 			wantKind:          "manual",
+			checkManualStored: true,
 		},
 		{
 			name: "cached manual registration wins when configured CIMD is unsupported",
@@ -820,6 +822,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 			seedManual:        true,
 			manualSecret:      "manual-secret",
 			wantKind:          "manual",
+			checkManualStored: true,
 		},
 		{
 			name: "cached manual registration requires issuer identification when CIMD is configured",
