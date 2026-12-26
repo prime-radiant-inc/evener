@@ -94,8 +94,8 @@ func shrinkDrainStallTimeout(t *testing.T, d time.Duration) {
 
 // shrinkCloseBudget shortens the close cascade's shared budget. Close's joins
 // are bounded by it, and a wedged tool call makes them run to expiry every time,
-// so at the shipped 30s each of these scenarios would cost half a minute of
-// pure waiting. What they assert is that the budget is HONOURED, not its size.
+// so at the shipped budget each of these scenarios would spend minutes purely
+// waiting. What they assert is that the budget is HONOURED, not its size.
 func shrinkCloseBudget(t *testing.T, d time.Duration) {
 	t.Helper()
 	restore := agent.SetLaneClosePassBudget(d)
