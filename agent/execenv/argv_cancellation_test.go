@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/e2ecap"
 )
 
 // TestExecArgvCancellationTerminatesEntireProcessGroupNotJustLeader is the
@@ -35,6 +37,7 @@ func TestExecArgvCancellationTerminatesEntireProcessGroupNotJustLeader(t *testin
 	if _, err := execLookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
+	e2ecap.RequireProcessInspect(t)
 	dir := t.TempDir()
 	heartbeat := filepath.Join(dir, "heartbeat")
 	pidPath := filepath.Join(dir, "heartbeat.pid")

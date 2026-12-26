@@ -237,13 +237,27 @@ func spawnGrandchildSleep(ctx context.Context, t *testing.T, executor PipeArgvEx
 // pipeChildRunning reports whether pid is still running. A killed grandchild
 // reparented to an unreaping container PID 1 may remain a zombie, for which
 // `kill -0` still succeeds; treat missing processes and zombies as terminated.
-func pipeChildRunning(pid int) bool {
+// pipeChildState reports whether ps can see the pid as a live non-zombie
+// process. ps exits nonzero when its pid filter matches nothing, so that is
+// a confirmed absence; any other failure (ps missing, a sandbox refusing
+// inspection) is an inspection error the caller must not read as absence.
+func pipeChildState(pid int) (bool, error) {
 	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
-		return false
+		if _, ok := errors.AsType[*exec.ExitError](err); ok {
+			return false, nil
+		}
+		return false, err
 	}
 	stat := strings.TrimSpace(string(out))
-	return stat != "" && !strings.HasPrefix(stat, "Z")
+	return stat != "" && !strings.HasPrefix(stat, "Z"), nil
+}
+
+// pipeChildRunning reports whether the pid looks live; an inspection failure
+// reads as not running.
+func pipeChildRunning(pid int) bool {
+	running, err := pipeChildState(pid)
+	return err == nil && running
 }
 
 // waitForBackgroundChildGone polls the pid file a fixture's background
@@ -265,7 +279,11 @@ func waitForBackgroundChildGone(t *testing.T, pidPath string) {
 			}
 			pid = parsed
 		}
-		if pipeChildRunning(pid) {
+		running, inspectErr := pipeChildState(pid)
+		if inspectErr != nil {
+			return false, "ps inspection: " + inspectErr.Error()
+		}
+		if running {
 			return false, "pid " + strconv.Itoa(pid) + " still running"
 		}
 		return true, ""

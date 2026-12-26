@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/internal/e2ecap"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -58,6 +59,7 @@ func TestStreamCommandStopReapsRedirectingBackgroundChild(t *testing.T) {
 	if _, err := execLookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
+	e2ecap.RequireProcessInspect(t)
 	dir := t.TempDir()
 	heartbeat := filepath.Join(dir, "heartbeat")
 	script := redirectingHeartbeatScript(heartbeat) + " sleep 30"
@@ -97,6 +99,7 @@ func TestStreamCommandWaitReapsRedirectingBackgroundChildAfterLeaderExit(t *test
 	if _, err := execLookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
+	e2ecap.RequireProcessInspect(t)
 	dir := t.TempDir()
 	heartbeat := filepath.Join(dir, "heartbeat")
 	script := redirectingHeartbeatScript(heartbeat) +
