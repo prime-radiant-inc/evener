@@ -1427,7 +1427,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	if err := deletionFenceError(cfg, params.Ref, params.ThreadID, ""); err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
-	ctx = renewSessionConnection(ctx, cfg)
+	ctx = renewSessionConnection(ctx, cfg, params.Ref, params.ThreadID)
 	if cfg.Roster != nil {
 		if _, required, ownershipErr := threadReadOwner(ctx, cfg, params.Ref, params.ThreadID); required || ownershipErr != nil {
 			if err := refreshReadRoster(ctx, cfg.Roster, "resolve"); err != nil {
