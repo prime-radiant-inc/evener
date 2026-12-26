@@ -393,6 +393,21 @@ func TestReadFile_PDF_DetectedByMagicBytes(t *testing.T) {
 	}
 }
 
+// A PDF may carry other bytes before its header, so its name is enough.
+func TestReadFile_PDF_DetectedByExtension(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "scan.pdf"), []byte("\r\n%PDF-1.7 content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := NewLocalExecutionEnvironment(dir).ReadFile("scan.pdf", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(result, "[document:") {
+		t.Fatalf("result = %q, want a document", result)
+	}
+}
+
 // TestReadFile_MissingFile_SuggestsSiblingInParentDir pins case (a) of the
 // ENOENT "did you mean" algorithm: when the requested path's parent directory
 // exists but the file itself does not, the error names an existing sibling
