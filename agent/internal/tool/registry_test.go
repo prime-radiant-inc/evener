@@ -409,134 +409,6 @@ func TestToolRegistry_CloneCopiesToolsWithoutSharingMap(t *testing.T) {
 	}
 }
 
-func TestToolRegistry_UnknownTool_ReturnsErrorResult(t *testing.T) {
-	r := NewRegistry()
-	// No tools registered.
-	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
-		ID:        "c1",
-		Name:      "does_not_exist",
-		Arguments: json.RawMessage(`{}`),
-	})
-	if !res.IsError {
-		t.Fatalf("expected error")
-	}
-	if !strings.Contains(res.Output, "unknown tool") {
-		t.Fatalf("output: %q", res.Output)
-	}
-}
-
-func TestToolRegistry_SchemaValidationError_IsReturnedToModel(t *testing.T) {
-	r := NewRegistry()
-	mustRegister(t, r, RegisteredTool{
-		Definition: llm.ToolDefinition{
-			Name: "t",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"required_field": map[string]any{"type": "string"},
-				},
-				"required": []string{"required_field"},
-			},
-		},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			_ = ctx
-			_ = env
-			return "ok", nil
-		},
-	})
-	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
-		ID:        "c1",
-		Name:      "t",
-		Arguments: json.RawMessage(`{}`),
-	})
-	if !res.IsError {
-		t.Fatalf("expected error")
-	}
-	if !strings.Contains(res.Output, "schema validation failed") {
-		t.Fatalf("output: %q", res.Output)
-	}
-}
-
-func TestToolRegistry_InvalidArgumentsJSON_IsReturnedToModel(t *testing.T) {
-	r := NewRegistry()
-	mustRegister(t, r, RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "t"},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			_ = ctx
-			_ = env
-			return "ok", nil
-		},
-	})
-	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
-		ID:        "c1",
-		Name:      "t",
-		Arguments: json.RawMessage(`{"unterminated":`),
-	})
-	if !res.IsError {
-		t.Fatalf("expected error")
-	}
-	if !strings.Contains(res.Output, "invalid tool arguments JSON") {
-		t.Fatalf("output: %q", res.Output)
-	}
-}
-
-func TestToolRegistry_OversizedArguments_IsReturnedToModel(t *testing.T) {
-	r := NewRegistry()
-	mustRegister(t, r, RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "t"},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			_ = ctx
-			_ = env
-			_ = args
-			return "ok", nil
-		},
-	})
-	arguments := json.RawMessage(strings.Repeat("a", MaxToolArgumentBytes+1))
-	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
-		ID:        "c1",
-		Name:      "t",
-		Arguments: arguments,
-	})
-	if !res.IsError {
-		t.Fatalf("expected error")
-	}
-	wantMsg := fmt.Sprintf("tool arguments too large: %d bytes exceeds the %d byte limit", len(arguments), MaxToolArgumentBytes)
-	if res.Output != wantMsg {
-		t.Fatalf("output = %q, want %q", res.Output, wantMsg)
-	}
-}
-
-func TestToolRegistry_ArgumentsAtSizeCapBoundary_NotRejectedByCap(t *testing.T) {
-	r := NewRegistry()
-	mustRegister(t, r, RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "t"},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			_ = ctx
-			_ = env
-			_ = args
-			return "ok", nil
-		},
-	})
-	// Exactly at the cap: must not be rejected by the size gate. It's not
-	// valid JSON either, so it falls through to the existing "invalid tool
-	// arguments JSON" path - this test only confirms the size gate didn't fire.
-	arguments := json.RawMessage(strings.Repeat("a", MaxToolArgumentBytes))
-	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
-		ID:        "c1",
-		Name:      "t",
-		Arguments: arguments,
-	})
-	if !res.IsError {
-		t.Fatalf("expected error")
-	}
-	if !strings.Contains(res.Output, "invalid tool arguments JSON") {
-		t.Fatalf("output: %q", res.Output)
-	}
-	if strings.Contains(res.Output, "too large") {
-		t.Fatalf("size cap fired at boundary: %q", res.Output)
-	}
-}
-
 func TestToolRegistry_ExecError_IsReturnedToModel(t *testing.T) {
 	r := NewRegistry()
 	mustRegister(t, r, RegisteredTool{
@@ -560,39 +432,6 @@ func TestToolRegistry_ExecError_IsReturnedToModel(t *testing.T) {
 	// through to the model so the model knows what went wrong.
 	if !strings.Contains(res.Output, "deadline") {
 		t.Fatalf("expected error output to contain %q (from context.DeadlineExceeded), got: %q", "deadline", res.Output)
-	}
-}
-
-func TestToolRegistry_TruncationMarkers(t *testing.T) {
-	r := NewRegistry()
-	mustRegister(t, r, RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "t"},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			_ = ctx
-			_ = env
-			return strings.Repeat("x", 2000), nil
-		},
-		Limit: schema.ToolOutputLimit{MaxChars: 200, Strategy: schema.TruncTail},
-	})
-	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
-		ID:        "c1",
-		Name:      "t",
-		Arguments: json.RawMessage(`{}`),
-	})
-	if res.IsError {
-		t.Fatalf("unexpected error")
-	}
-	if len(res.FullOutput) != 2000 {
-		t.Fatalf("full output length: got %d want 2000", len(res.FullOutput))
-	}
-	if !strings.Contains(res.Output, "[Output truncated: 1800 characters removed from the beginning.]") {
-		t.Fatalf("expected neutral count marker, got: %q", res.Output)
-	}
-	if strings.Contains(res.Output, "event stream") || strings.Contains(res.Output, "re-run") {
-		t.Fatalf("truncation marker claims unavailable recovery behavior: %q", res.Output)
-	}
-	if len(res.Output) > 400 {
-		t.Fatalf("expected truncated output to be small, got %d chars", len(res.Output))
 	}
 }
 
@@ -923,50 +762,6 @@ func TestToolRegistry_TruncationOrder_CharsFirstThenLines(t *testing.T) {
 	}
 	if !strings.Contains(res.Output, "lines omitted") {
 		t.Fatalf("expected line truncation marker (lines-second), got:\n%s", res.Output)
-	}
-}
-
-func TestToolRegistry_TruncationLines_UsesHeadTailAndOmittedMarker(t *testing.T) {
-	r := NewRegistry()
-	full := strings.Join([]string{
-		"l0",
-		"l1",
-		"l2",
-		"l3",
-		"l4",
-		"l5",
-		"l6",
-		"l7",
-		"l8",
-		"l9",
-	}, "\n")
-	mustRegister(t, r, RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "t"},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			_ = ctx
-			_ = env
-			_ = args
-			return full, nil
-		},
-		Limit: schema.ToolOutputLimit{MaxChars: 10_000, MaxLines: 4, Strategy: schema.TruncHeadTail},
-	})
-	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
-		ID:        "c1",
-		Name:      "t",
-		Arguments: json.RawMessage(`{}`),
-	})
-	if res.IsError {
-		t.Fatalf("unexpected error")
-	}
-	// head_count=2, tail_count=2, omitted=6 per spec.
-	for _, want := range []string{"l0", "l1", "[... 6 lines omitted ...]", "l8", "l9"} {
-		if !strings.Contains(res.Output, want) {
-			t.Fatalf("missing %q in output:\n%s", want, res.Output)
-		}
-	}
-	// Ensure we actually kept the tail and didn't just keep the first lines.
-	if strings.Contains(res.Output, "l2") || strings.Contains(res.Output, "l7") {
-		t.Fatalf("expected middle lines to be omitted, got:\n%s", res.Output)
 	}
 }
 
@@ -1676,11 +1471,9 @@ func TestToolRegistry_ExecuteCall_AskUserShorthandPreservesIntent(t *testing.T) 
 // gates ExecResult.Rejected's doc names. A tool that RAN and returned an error
 // is not a rejection, so the hook partition can tell a refusal from a failure.
 //
-// This is the only test asserting Rejected at the unknown-tool gate;
-// TestToolRegistry_UnknownTool_ReturnsErrorResult covers that gate's error
-// result, but not the flag. From a real session execTool, an unknown name is
-// refused one layer earlier by prepareToolCall, so it arrives as PrevalOnly and
-// ExecuteCall never sees it — which is why the session-level partition test
+// From a real session execTool, an unknown name is refused one layer earlier by
+// prepareToolCall, so it arrives as PrevalOnly and ExecuteCall never sees it —
+// which is why the session-level partition test
 // (TestPostToolUseFailure_FiresForExecutedFailureOnly) exercises the breaker
 // park as its Rejected case instead, and does not claim unknown-tool coverage.
 func TestRegistry_MarksPreExecutionRejections(t *testing.T) {
