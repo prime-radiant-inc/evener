@@ -506,6 +506,22 @@ func TestEditFile_FuzzyMatchWhitespace(t *testing.T) {
 	}
 }
 
+// Whitespace the file doesn't hold is no match for a line of other whitespace.
+func TestEditFileFindsNoFuzzyMatchForBlankText(t *testing.T) {
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	const original = "a\n    \nb\n"
+	if _, err := env.WriteFile("a.txt", original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.EditFile("a.txt", "\t", "c", false); err == nil {
+		t.Error("an edit of blank text the file doesn't hold succeeded")
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(got) != original {
+		t.Errorf("the file holds %q, %v, want it unchanged", got, err)
+	}
+}
+
 func TestEditFile_FuzzyMatch_CompletelyWrongString_StillFails(t *testing.T) {
 	dir := t.TempDir()
 	env := NewLocalExecutionEnvironment(dir)
