@@ -38,7 +38,7 @@ func newTestManager(t *testing.T, reg *hostreg.Registry, fr *fakeRunner, opts Op
 func newSleeplessTestManager(t *testing.T, host hostreg.Host, fr *fakeRunner) *Manager {
 	t.Helper()
 	return newTestManager(t, testRegistry(t, host), fr, Options{
-		sleep: func(context.Context, time.Duration) error { return nil },
+		sleep: newStartupSleepRecorder(false).sleep,
 	})
 }
 
@@ -727,7 +727,6 @@ func TestReconnectAttemptIsBounded(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 	var mu sync.Mutex
 	hang := false
-	sleeps := 0
 	canned := cannedRun(nil)
 	fr := &fakeRunner{
 		runFn: func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
@@ -742,17 +741,13 @@ func TestReconnectAttemptIsBounded(t *testing.T) {
 		},
 		startFn: goodStartFn(t),
 	}
+	sleep := newStartupSleepRecorder(false)
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		BackoffBase:    time.Millisecond,
 		BackoffMax:     time.Millisecond,
 		attemptTimeout: 20 * time.Millisecond,
-		sleep: func(context.Context, time.Duration) error {
-			mu.Lock()
-			sleeps++
-			mu.Unlock()
-			return nil
-		},
-		jitter: func(d time.Duration) time.Duration { return d },
+		sleep:          sleep.sleep,
+		jitter:         startupIdentityJitter,
 	})
 	ch, err := m.Ensure(context.Background(), "alpha")
 	if err != nil {
@@ -767,10 +762,7 @@ func TestReconnectAttemptIsBounded(t *testing.T) {
 	// to another attempt.
 	deadline := time.After(5 * time.Second)
 	for {
-		mu.Lock()
-		got := sleeps
-		mu.Unlock()
-		if got >= 2 {
+		if len(sleep.recorded()) >= 2 {
 			return
 		}
 		select {
@@ -815,7 +807,7 @@ func TestFailedEnsureDuringLinkDropStillRecovers(t *testing.T) {
 					return newFakeBridge(appwire.ProtocolVersion).stdio, nil
 				},
 			}
-			events := make(chan Event, 128)
+			log := &startupEventLog{}
 			supGate := newGateHook()
 			ensureGate := newGateHook()
 			// beforeHostGate runs at the top of every Ensure, the initial attach
@@ -823,11 +815,11 @@ func TestFailedEnsureDuringLinkDropStillRecovers(t *testing.T) {
 			// attach has to run free, and gateHook.hook panics on a pre-arm call.
 			var attached atomic.Bool
 			opts := Options{
-				OnEvent:     func(ev Event) { events <- ev },
+				OnEvent:     log.record,
 				BackoffBase: time.Millisecond,
 				BackoffMax:  time.Millisecond,
-				sleep:       func(context.Context, time.Duration) error { return nil },
-				jitter:      func(d time.Duration) time.Duration { return d },
+				sleep:       newStartupSleepRecorder(false).sleep,
+				jitter:      startupIdentityJitter,
 			}
 			if tc.parkEnsure {
 				opts.beforeHostGate = func(string) {
@@ -843,7 +835,7 @@ func TestFailedEnsureDuringLinkDropStillRecovers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
-			waitForEvent(t, events, EventAttached) // drain the initial attach
+			log.waitFor(t, "the initial attach", startupKind(EventAttached))
 
 			// Park the chosen contender at the host gate, then let the other one
 			// run to completion, so which goroutine consumes the failure is exact.
@@ -872,7 +864,7 @@ func TestFailedEnsureDuringLinkDropStillRecovers(t *testing.T) {
 			if tc.parkEnsure {
 				// The supervisor runs freely and eats the injected failure; its
 				// recovery Attached is the proof, so Ensure is released only after it.
-				waitForEvent(t, events, EventAttached)
+				waitForEventCount(t, log, 2, "the supervisor's recovery attach", startupKind(EventAttached))
 				gate.open()
 				select {
 				case err := <-done:
@@ -895,7 +887,7 @@ func TestFailedEnsureDuringLinkDropStillRecovers(t *testing.T) {
 				t.Fatal("Ensure never returned")
 			}
 			gate.open()
-			waitForEvent(t, events, EventAttached)
+			waitForEventCount(t, log, 2, "the supervisor's recovery attach", startupKind(EventAttached))
 		})
 	}
 }
@@ -932,13 +924,11 @@ func TestReconnectSleepDoesNotHoldHostLock(t *testing.T) {
 	// stays waiting on its link), so its exit is the observation that replaces the
 	// sleep which used to stand in for "it had time to clobber the host by now".
 	exited := newExitSignal(1)
-	events := make(chan Event, 128)
 	m := newTestManager(t, reg, fr, Options{
-		OnEvent:         func(ev Event) { events <- ev },
 		BackoffBase:     time.Millisecond,
 		BackoffMax:      time.Second,
 		sleep:           sleepFn,
-		jitter:          func(d time.Duration) time.Duration { return d },
+		jitter:          startupIdentityJitter,
 		superviseExited: exited.hook,
 	})
 	ch1, err := m.Ensure(context.Background(), "alpha")
@@ -1040,13 +1030,13 @@ func TestEnsureAnnouncesDetachForRetiredChannel(t *testing.T) {
 	fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
 	supGate := newGateHook()
 	exited := newExitSignal(1)
-	events := make(chan Event, 256)
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent:             func(ev Event) { events <- ev },
+		OnEvent:             log.record,
 		BackoffBase:         time.Millisecond,
 		BackoffMax:          time.Millisecond,
-		sleep:               func(context.Context, time.Duration) error { return nil },
-		jitter:              func(d time.Duration) time.Duration { return d },
+		sleep:               newStartupSleepRecorder(false).sleep,
+		jitter:              startupIdentityJitter,
 		beforeSuperviseGate: func(string, *Channel) { supGate.hook() },
 		superviseExited:     exited.hook,
 	})
@@ -1069,15 +1059,10 @@ func TestEnsureAnnouncesDetachForRetiredChannel(t *testing.T) {
 	supGate.open()
 	exited.wait(t)
 
-	var kinds []EventKind
-	for {
-		select {
-		case ev := <-events:
-			kinds = append(kinds, ev.Kind)
-			continue
-		default:
-		}
-		break
+	events := log.snapshot()
+	kinds := make([]EventKind, 0, len(events))
+	for _, ev := range events {
+		kinds = append(kinds, ev.Kind)
 	}
 	detaches, firstDetach, lastAttach := 0, -1, -1
 	for i, k := range kinds {
@@ -1204,25 +1189,17 @@ func TestEnsureRetiresReplacedChannelWhenCloseRaces(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 	reg := testRegistry(t, host)
 
-	var mu sync.Mutex
-	attaches := 0
-	var kinds []EventKind
+	log := &startupEventLog{}
 	var m *Manager
 	closed := make(chan error, 1)
 	fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
 	m = newTestManager(t, reg, fr, Options{
 		OnEvent: func(ev Event) {
-			mu.Lock()
-			kinds = append(kinds, ev.Kind)
-			mu.Unlock()
+			log.record(ev)
 			if ev.Kind != EventAttached {
 				return
 			}
-			mu.Lock()
-			attaches++
-			second := attaches == 2
-			mu.Unlock()
-			if second {
+			if log.count(startupKind(EventAttached)) == 2 {
 				// Close publishes its closed flag before it takes any host lock, so
 				// this lands while Ensure still holds the lock and before Ensure
 				// validates the channel it just published. Waiting for the flag
@@ -1259,9 +1236,11 @@ func TestEnsureRetiresReplacedChannelWhenCloseRaces(t *testing.T) {
 
 	// Consumers installed a source on the Attached; the Detached that follows is
 	// what lets them drop it, so the pair has to be announced even on this path.
-	mu.Lock()
-	got := append([]EventKind(nil), kinds...)
-	mu.Unlock()
+	events := log.snapshot()
+	got := make([]EventKind, 0, len(events))
+	for _, ev := range events {
+		got = append(got, ev.Kind)
+	}
 	if len(got) < 2 || got[len(got)-2] != EventAttached || got[len(got)-1] != EventDetached {
 		t.Fatalf("Close racing the announce did not pair Attached with Detached: %v", got)
 	}
@@ -1276,8 +1255,7 @@ func TestCloseCancelsInFlightInitialEnsure(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 	entered := make(chan struct{})
 	var once sync.Once
-	var mu sync.Mutex
-	var kinds []EventKind
+	log := &startupEventLog{}
 	fr := &fakeRunner{
 		runFn: func(ctx context.Context, _ []string, _ io.Reader) ([]byte, error) {
 			once.Do(func() { close(entered) })
@@ -1290,11 +1268,7 @@ func TestCloseCancelsInFlightInitialEnsure(t *testing.T) {
 	// assertion below is about Close rather than about attemptLimit.
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		attemptTimeout: 30 * time.Second,
-		OnEvent: func(ev Event) {
-			mu.Lock()
-			kinds = append(kinds, ev.Kind)
-			mu.Unlock()
-		},
+		OnEvent:        log.record,
 	})
 
 	done := make(chan error, 1)
@@ -1310,9 +1284,7 @@ func TestCloseCancelsInFlightInitialEnsure(t *testing.T) {
 	if err := m.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	mu.Lock()
-	atClose := len(kinds)
-	mu.Unlock()
+	atClose := len(log.snapshot())
 	select {
 	case err := <-done:
 		// Close canceling the preflight is the manager being finished, not a
@@ -1327,10 +1299,13 @@ func TestCloseCancelsInFlightInitialEnsure(t *testing.T) {
 	// be followed by one of its terminal/error events. The wait above is the
 	// observation that replaces the sleep: it returns only once that Ensure
 	// goroutine — the only emitter left — has run to completion.
-	mu.Lock()
-	defer mu.Unlock()
-	if len(kinds) != atClose {
-		t.Fatalf("events after Close returned: at Close %d, grew to %d (%v)", atClose, len(kinds), kinds)
+	events := log.snapshot()
+	kinds := make([]EventKind, 0, len(events))
+	for _, ev := range events {
+		kinds = append(kinds, ev.Kind)
+	}
+	if len(events) != atClose {
+		t.Fatalf("events after Close returned: at Close %d, grew to %d (%v)", atClose, len(events), kinds)
 	}
 	for _, k := range kinds {
 		if k == EventFailed {
@@ -1357,10 +1332,10 @@ func TestCloseSuppressesInFlightEnsureTerminalEmissions(t *testing.T) {
 			return nil, fmt.Errorf("%w: refused", ErrProtocolIncompatible)
 		},
 	}
-	events := make(chan Event, 64)
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		attemptTimeout: 30 * time.Second,
-		OnEvent:        func(ev Event) { events <- ev },
+		OnEvent:        log.record,
 	})
 	done := make(chan error, 1)
 	go func() {
@@ -1383,19 +1358,13 @@ func TestCloseSuppressesInFlightEnsureTerminalEmissions(t *testing.T) {
 	case <-time.After(6 * time.Second):
 		t.Fatal("Close did not cancel the in-flight initial attach")
 	}
-	for {
-		select {
-		case ev := <-events:
-			if ev.Kind == EventFailed {
-				t.Fatalf("shutdown surfaced an EventFailed for a cancelled attach: %+v", ev)
-			}
-			if ev.Kind == EventState && ev.State == StateDisconnected {
-				t.Fatalf("shutdown surfaced a Disconnected for an attach that never completed: %+v", ev)
-			}
-			continue
-		default:
+	for _, ev := range log.snapshot() {
+		if ev.Kind == EventFailed {
+			t.Fatalf("shutdown surfaced an EventFailed for a cancelled attach: %+v", ev)
 		}
-		break
+		if ev.Kind == EventState && ev.State == StateDisconnected {
+			t.Fatalf("shutdown surfaced a Disconnected for an attach that never completed: %+v", ev)
+		}
 	}
 }
 
@@ -1429,8 +1398,8 @@ func TestLostPublishedReplacementPreservesSupervision(t *testing.T) {
 		},
 		BackoffBase:         time.Millisecond,
 		BackoffMax:          time.Millisecond,
-		sleep:               func(context.Context, time.Duration) error { return nil },
-		jitter:              func(d time.Duration) time.Duration { return d },
+		sleep:               newStartupSleepRecorder(false).sleep,
+		jitter:              startupIdentityJitter,
 		beforeSuperviseGate: func(string, *Channel) { supGate.hook() },
 		superviseExited:     exited.hook,
 	})
@@ -1498,8 +1467,8 @@ func TestReconnectLostPublishedChannelIsNotAnnounced(t *testing.T) {
 		},
 		BackoffBase: time.Millisecond,
 		BackoffMax:  time.Millisecond,
-		sleep:       func(context.Context, time.Duration) error { return nil },
-		jitter:      func(d time.Duration) time.Duration { return d },
+		sleep:       newStartupSleepRecorder(false).sleep,
+		jitter:      startupIdentityJitter,
 	})
 
 	ch, err := m.Ensure(context.Background(), "alpha")
@@ -1533,13 +1502,13 @@ func TestCodecErrorMarksTheLinkLost(t *testing.T) {
 		runFn:   cannedRun(nil),
 		startFn: func(context.Context, []string, io.Writer) (Stdio, error) { return bridge.stdio, nil },
 	}
-	events := make(chan Event, 128)
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent:     func(ev Event) { events <- ev },
+		OnEvent:     log.record,
 		BackoffBase: time.Millisecond,
 		BackoffMax:  time.Millisecond,
-		sleep:       func(context.Context, time.Duration) error { return nil },
-		jitter:      func(d time.Duration) time.Duration { return d },
+		sleep:       newStartupSleepRecorder(false).sleep,
+		jitter:      startupIdentityJitter,
 	})
 	ch, err := m.Ensure(context.Background(), "alpha")
 	if err != nil {
@@ -1551,7 +1520,7 @@ func TestCodecErrorMarksTheLinkLost(t *testing.T) {
 	if _, err := bridge.stdio.outW.Write([]byte("not-a-frame\n")); err != nil {
 		t.Fatalf("write malformed frame: %v", err)
 	}
-	waitForEvent(t, events, EventDetached)
+	log.waitFor(t, "the codec-error Detached", startupKind(EventDetached))
 	if !ch.isLost() {
 		t.Fatal("a codec-level receive error did not mark the link lost")
 	}
@@ -1564,49 +1533,16 @@ func TestEnsureTerminalFailureReleasesHostOwnership(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 	reg := testRegistry(t, host)
 
-	var mu sync.Mutex
-	mismatch := false
-	starts := 0
-	failures := 0
-	var kinds []EventKind
-	canned := cannedRun(nil)
-	fr := &fakeRunner{
-		runFn: func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			mu.Lock()
-			refuse := mismatch
-			mu.Unlock()
-			if refuse && classifyRemote(argv) == opLaunchCheck {
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"dev","launch_flags":["api-log"]}`), nil
-			}
-			return canned(ctx, argv, stdin)
-		},
-		startFn: func(context.Context, []string, io.Writer) (Stdio, error) {
-			mu.Lock()
-			starts++
-			refuse := mismatch
-			mu.Unlock()
-			return protocolMismatchBridge(refuse), nil
-		},
-	}
-	events := make(chan Event, 128)
+	mr := newProtocolMismatchRunner()
+	log := &startupEventLog{}
 	supGate := newGateHook()
 	exited := newExitSignal(1)
-	m := newTestManager(t, reg, fr, Options{
-		OnEvent: func(ev Event) {
-			events <- ev
-			mu.Lock()
-			kinds = append(kinds, ev.Kind)
-			mu.Unlock()
-			if ev.Kind == EventFailed {
-				mu.Lock()
-				failures++
-				mu.Unlock()
-			}
-		},
+	m := newTestManager(t, reg, mr.runner, Options{
+		OnEvent:             log.record,
 		BackoffBase:         time.Millisecond,
 		BackoffMax:          time.Millisecond,
-		sleep:               func(context.Context, time.Duration) error { return nil },
-		jitter:              func(d time.Duration) time.Duration { return d },
+		sleep:               newStartupSleepRecorder(false).sleep,
+		jitter:              startupIdentityJitter,
 		beforeSuperviseGate: func(string, *Channel) { supGate.hook() },
 		superviseExited:     exited.hook,
 	})
@@ -1619,9 +1555,7 @@ func TestEnsureTerminalFailureReleasesHostOwnership(t *testing.T) {
 	// failure is this Ensure call's exactly rather than by a margin.
 	supGate.arm()
 	defer supGate.open()
-	mu.Lock()
-	mismatch = true
-	mu.Unlock()
+	mr.setMismatch(true)
 	ch1.markLost()
 	supGate.wait(t, "the dropped channel's supervisor")
 	if _, err := m.Ensure(context.Background(), "alpha"); !errors.Is(err, ErrProtocolIncompatible) {
@@ -1631,10 +1565,12 @@ func TestEnsureTerminalFailureReleasesHostOwnership(t *testing.T) {
 	// The failure has to be announced by the call that found it: a consumer that
 	// only learns about it from the supervisor has already been told the host is
 	// merely reconnecting.
-	mu.Lock()
-	atReturn := failures
-	seq := append([]EventKind(nil), kinds...)
-	mu.Unlock()
+	atReturn := log.count(startupKind(EventFailed))
+	seqEvents := log.snapshot()
+	seq := make([]EventKind, 0, len(seqEvents))
+	for _, ev := range seqEvents {
+		seq = append(seq, ev.Kind)
+	}
 	if atReturn < 1 {
 		t.Fatalf("terminal failures announced by the time Ensure returned = %d, want at least 1", atReturn)
 	}
@@ -1659,9 +1595,7 @@ func TestEnsureTerminalFailureReleasesHostOwnership(t *testing.T) {
 	// observed exit, so the count below is ordered without a sleep.
 	supGate.open()
 	exited.wait(t)
-	mu.Lock()
-	got := starts
-	mu.Unlock()
+	got := mr.startCount()
 	if got != 2 {
 		t.Fatalf("Start calls = %d, want 2 (attach and terminal probe): a terminal failure must not be retried", got)
 	}
@@ -1742,14 +1676,14 @@ func TestEnsureBoundsSelectedEndpoint(t *testing.T) {
 func TestCloseDetachesAnnouncedChannels(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 	fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
-	events := make(chan Event, 64)
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent: func(ev Event) { events <- ev },
+		OnEvent: log.record,
 	})
 	if _, err := m.Ensure(context.Background(), "alpha"); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	waitForEvent(t, events, EventAttached)
+	log.waitFor(t, "the initial attach", startupKind(EventAttached))
 
 	if err := m.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -1758,17 +1692,11 @@ func TestCloseDetachesAnnouncedChannels(t *testing.T) {
 	// Close is synchronous: every event it emitted is buffered by the time it
 	// returns, and a supervisor on a canceled manager emits nothing more.
 	var kinds []EventKind
-	for {
-		select {
-		case ev := <-events:
-			if ev.Host != "alpha" {
-				t.Fatalf("event for the wrong host: %+v", ev)
-			}
-			kinds = append(kinds, ev.Kind)
-			continue
-		default:
+	for _, ev := range log.snapshot() {
+		if ev.Host != "alpha" {
+			t.Fatalf("event for the wrong host: %+v", ev)
 		}
-		break
+		kinds = append(kinds, ev.Kind)
 	}
 	detaches := 0
 	for _, k := range kinds {
@@ -1792,43 +1720,16 @@ func TestTerminalFailureStopsTheReconnectLoop(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 	reg := testRegistry(t, host)
 
-	var mu sync.Mutex
-	mismatch := false
-	failures := 0
-	canned := cannedRun(nil)
-	fr := &fakeRunner{
-		runFn: func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			mu.Lock()
-			refuse := mismatch
-			mu.Unlock()
-			if refuse && classifyRemote(argv) == opLaunchCheck {
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"dev","launch_flags":["api-log"]}`), nil
-			}
-			return canned(ctx, argv, stdin)
-		},
-		startFn: func(context.Context, []string, io.Writer) (Stdio, error) {
-			mu.Lock()
-			refuse := mismatch
-			mu.Unlock()
-			return protocolMismatchBridge(refuse), nil
-		},
-	}
-	events := make(chan Event, 256)
+	mr := newProtocolMismatchRunner()
+	log := &startupEventLog{}
 	// Park the supervisor inside its backoff sleep, so it has already retired the
 	// dropped channel and released the host lock when Ensure runs.
 	sleepEntered := make(chan struct{})
 	release := make(chan struct{})
 	var enterOnce, releaseOnce sync.Once
 	exited := newExitSignal(1)
-	m := newTestManager(t, reg, fr, Options{
-		OnEvent: func(ev Event) {
-			events <- ev
-			if ev.Kind == EventFailed {
-				mu.Lock()
-				failures++
-				mu.Unlock()
-			}
-		},
+	m := newTestManager(t, reg, mr.runner, Options{
+		OnEvent:         log.record,
 		BackoffBase:     time.Millisecond,
 		BackoffMax:      time.Millisecond,
 		superviseExited: exited.hook,
@@ -1837,19 +1738,17 @@ func TestTerminalFailureStopsTheReconnectLoop(t *testing.T) {
 			<-release
 			return nil
 		},
-		jitter: func(d time.Duration) time.Duration { return d },
+		jitter: startupIdentityJitter,
 	})
 	ch1, err := m.Ensure(context.Background(), "alpha")
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	waitForEvent(t, events, EventAttached)
+	log.waitFor(t, "the initial attach", startupKind(EventAttached))
 
 	defer releaseOnce.Do(func() { close(release) })
 
-	mu.Lock()
-	mismatch = true
-	mu.Unlock()
+	mr.setMismatch(true)
 	ch1.markLost()
 	select {
 	case <-sleepEntered:
@@ -1867,9 +1766,7 @@ func TestTerminalFailureStopsTheReconnectLoop(t *testing.T) {
 	// The stopped supervisor's exit is the observation: waiting on it replaces the
 	// sleep that used to hope it had stopped by now.
 	exited.wait(t)
-	mu.Lock()
-	got := failures
-	mu.Unlock()
+	got := log.count(startupKind(EventFailed))
 	if got != 1 {
 		t.Fatalf("EventFailed announcements = %d, want exactly 1: the terminal failure did not stop the supervisor", got)
 	}
@@ -1884,29 +1781,10 @@ func TestReplacementAttachDoesNotLeakTheOlderSupervisor(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 	reg := testRegistry(t, host)
 
+	mr := newProtocolMismatchRunner()
 	var mu sync.Mutex
-	mismatch := false
-	failures := 0
 	sleeps := 0
-	canned := cannedRun(nil)
-	fr := &fakeRunner{
-		runFn: func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			mu.Lock()
-			refuse := mismatch
-			mu.Unlock()
-			if refuse && classifyRemote(argv) == opLaunchCheck {
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"dev","launch_flags":["api-log"]}`), nil
-			}
-			return canned(ctx, argv, stdin)
-		},
-		startFn: func(context.Context, []string, io.Writer) (Stdio, error) {
-			mu.Lock()
-			refuse := mismatch
-			mu.Unlock()
-			return protocolMismatchBridge(refuse), nil
-		},
-	}
-	events := make(chan Event, 256)
+	log := &startupEventLog{}
 	// Only the first backoff sleep blocks: that parks the original supervisor
 	// while a replacement attaches. Every later loop — the replacement's and the
 	// older one once released — runs straight through.
@@ -1917,15 +1795,8 @@ func TestReplacementAttachDoesNotLeakTheOlderSupervisor(t *testing.T) {
 	// one when the release lets it observe the cancellation. Waiting for both makes
 	// "the older supervisor stood down" an observation rather than a sleep.
 	exited := newExitSignal(2)
-	m := newTestManager(t, reg, fr, Options{
-		OnEvent: func(ev Event) {
-			events <- ev
-			if ev.Kind == EventFailed {
-				mu.Lock()
-				failures++
-				mu.Unlock()
-			}
-		},
+	m := newTestManager(t, reg, mr.runner, Options{
+		OnEvent:         log.record,
 		BackoffBase:     time.Millisecond,
 		BackoffMax:      time.Millisecond,
 		superviseExited: exited.hook,
@@ -1940,7 +1811,7 @@ func TestReplacementAttachDoesNotLeakTheOlderSupervisor(t *testing.T) {
 			}
 			return nil
 		},
-		jitter: func(d time.Duration) time.Duration { return d },
+		jitter: startupIdentityJitter,
 	})
 	defer releaseOnce.Do(func() { close(release) })
 
@@ -1948,7 +1819,7 @@ func TestReplacementAttachDoesNotLeakTheOlderSupervisor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	waitForEvent(t, events, EventAttached)
+	log.waitFor(t, "the initial attach", startupKind(EventAttached))
 
 	// Drop the first channel: its supervisor clears the slot, releases the host
 	// lock, and parks in the blocking backoff sleep.
@@ -1968,18 +1839,14 @@ func TestReplacementAttachDoesNotLeakTheOlderSupervisor(t *testing.T) {
 	if ch2 == ch1 {
 		t.Fatal("Ensure handed back the dropped channel")
 	}
-	waitForEvent(t, events, EventAttached)
+	waitForEventCount(t, log, 2, "the replacement attach", startupKind(EventAttached))
 
 	// The replacement now fails terminally: its own supervisor retires the
 	// dropped replacement and finds the protocol mismatch on the next attempt.
-	mu.Lock()
-	mismatch = true
-	mu.Unlock()
+	mr.setMismatch(true)
 	ch2.markLost()
 	testwait.Until(t, "the replacement's terminal failure", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return failures == 1
+		return log.count(startupKind(EventFailed)) == 1
 	})
 
 	// Let the parked older supervisor wake. Cancelled by the replacement's
@@ -1987,9 +1854,7 @@ func TestReplacementAttachDoesNotLeakTheOlderSupervisor(t *testing.T) {
 	// and announces a second EventFailed.
 	releaseOnce.Do(func() { close(release) })
 	exited.wait(t)
-	mu.Lock()
-	got := failures
-	mu.Unlock()
+	got := log.count(startupKind(EventFailed))
 	if got != 1 {
 		t.Fatalf("EventFailed announcements = %d, want exactly 1: a replaced supervisor outlived its replacement", got)
 	}
@@ -2021,39 +1886,15 @@ func TestSupersededSupervisorDoesNotEmitDisconnectedAfterReplacement(t *testing.
 			host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 			reg := testRegistry(t, host)
 
-			var mu sync.Mutex
-			mismatch := false
-			canned := cannedRun(nil)
-			fr := &fakeRunner{
-				runFn: func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-					mu.Lock()
-					refuse := mismatch
-					mu.Unlock()
-					if refuse && classifyRemote(argv) == opLaunchCheck {
-						return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"dev","launch_flags":["api-log"]}`), nil
-					}
-					return canned(ctx, argv, stdin)
-				},
-				startFn: func(context.Context, []string, io.Writer) (Stdio, error) {
-					mu.Lock()
-					refuse := mismatch
-					mu.Unlock()
-					return protocolMismatchBridge(refuse), nil
-				},
-			}
+			mr := newProtocolMismatchRunner()
 
-			var evMu sync.Mutex
-			var events []Event
+			log := &startupEventLog{}
 			sleepEntered := make(chan struct{})
 			release := make(chan struct{})
 			var enterOnce, releaseOnce sync.Once
 			exited := newExitSignal(1)
-			m := newTestManager(t, reg, fr, Options{
-				OnEvent: func(ev Event) {
-					evMu.Lock()
-					events = append(events, ev)
-					evMu.Unlock()
-				},
+			m := newTestManager(t, reg, mr.runner, Options{
+				OnEvent:         log.record,
 				BackoffBase:     time.Millisecond,
 				BackoffMax:      time.Millisecond,
 				superviseExited: exited.hook,
@@ -2067,7 +1908,7 @@ func TestSupersededSupervisorDoesNotEmitDisconnectedAfterReplacement(t *testing.
 					}
 					return nil
 				},
-				jitter: func(d time.Duration) time.Duration { return d },
+				jitter: startupIdentityJitter,
 			})
 			defer releaseOnce.Do(func() { close(release) })
 
@@ -2087,18 +1928,14 @@ func TestSupersededSupervisorDoesNotEmitDisconnectedAfterReplacement(t *testing.
 
 			// Terminal Ensure: no channel is mapped, so it fails terminally and
 			// cancels the parked supervisor through stopSupervisor.
-			mu.Lock()
-			mismatch = true
-			mu.Unlock()
+			mr.setMismatch(true)
 			if _, err := m.Ensure(context.Background(), "alpha"); !errors.Is(err, ErrProtocolIncompatible) {
 				t.Fatalf("terminal Ensure = %v, want ErrProtocolIncompatible", err)
 			}
 
 			// Replacement Ensure: mismatches are off, so it attaches a fresh channel
 			// and announces Attached while the stale supervisor is still parked.
-			mu.Lock()
-			mismatch = false
-			mu.Unlock()
+			mr.setMismatch(false)
 			ch2, err := m.Ensure(context.Background(), "alpha")
 			if err != nil {
 				t.Fatalf("replacement Ensure: %v", err)
@@ -2109,18 +1946,14 @@ func TestSupersededSupervisorDoesNotEmitDisconnectedAfterReplacement(t *testing.
 
 			// Everything up to here is the established interleaving; the stale
 			// loop's events must all land after this boundary.
-			evMu.Lock()
-			boundary := len(events)
-			evMu.Unlock()
+			boundary := len(log.snapshot())
 
 			// Release the parked stale supervisor and wait for its own exit, so the
 			// assertion is ordered against the loop standing down.
 			releaseOnce.Do(func() { close(release) })
 			exited.wait(t)
 
-			evMu.Lock()
-			after := append([]Event(nil), events[boundary:]...)
-			evMu.Unlock()
+			after := log.snapshot()[boundary:]
 			for _, ev := range after {
 				if ev.Kind == EventState && ev.State == StateDisconnected {
 					t.Fatalf("a superseded supervisor announced Disconnected after the replacement attached: %+v", ev)
@@ -2141,17 +1974,12 @@ func TestCloseCanceledBackoffSupervisorEmitsNoDisconnected(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 	fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
 
-	var evMu sync.Mutex
-	var events []Event
+	log := &startupEventLog{}
 	sleepEntered := make(chan struct{})
 	release := make(chan struct{})
 	var enterOnce, releaseOnce sync.Once
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent: func(ev Event) {
-			evMu.Lock()
-			events = append(events, ev)
-			evMu.Unlock()
-		},
+		OnEvent:     log.record,
 		BackoffBase: time.Millisecond,
 		BackoffMax:  time.Millisecond,
 		sleep: func(ctx context.Context, _ time.Duration) error {
@@ -2159,7 +1987,7 @@ func TestCloseCanceledBackoffSupervisorEmitsNoDisconnected(t *testing.T) {
 			<-release
 			return ctx.Err()
 		},
-		jitter: func(d time.Duration) time.Duration { return d },
+		jitter: startupIdentityJitter,
 	})
 	defer releaseOnce.Do(func() { close(release) })
 
@@ -2193,10 +2021,7 @@ func TestCloseCanceledBackoffSupervisorEmitsNoDisconnected(t *testing.T) {
 		t.Fatal("Close never returned after the supervisor stood down")
 	}
 
-	evMu.Lock()
-	got := append([]Event(nil), events...)
-	evMu.Unlock()
-	for _, ev := range got {
+	for _, ev := range log.snapshot() {
 		if ev.Kind == EventState && ev.State == StateDisconnected {
 			t.Fatalf("a Close-canceled supervisor announced Disconnected: %+v", ev)
 		}
@@ -2287,7 +2112,6 @@ func TestInitialReconnectDelayIsClampedToBackoffMax(t *testing.T) {
 	)
 	var mu sync.Mutex
 	var bridges []*fakeBridge
-	var sleeps []time.Duration
 	fr := &fakeRunner{
 		runFn: cannedRun(nil),
 		startFn: func(_ context.Context, _ []string, _ io.Writer) (Stdio, error) {
@@ -2298,18 +2122,14 @@ func TestInitialReconnectDelayIsClampedToBackoffMax(t *testing.T) {
 			return b.stdio, nil
 		},
 	}
-	events := make(chan Event, 128)
+	log := &startupEventLog{}
+	sleep := newStartupSleepRecorder(false)
 	m := newTestManager(t, reg, fr, Options{
-		OnEvent:     func(ev Event) { events <- ev },
+		OnEvent:     log.record,
 		BackoffBase: baseDelay,
 		BackoffMax:  maxDelay,
-		sleep: func(_ context.Context, d time.Duration) error {
-			mu.Lock()
-			sleeps = append(sleeps, d)
-			mu.Unlock()
-			return nil
-		},
-		jitter: func(d time.Duration) time.Duration { return d },
+		sleep:       sleep.sleep,
+		jitter:      startupIdentityJitter,
 	})
 	if _, err := m.Ensure(context.Background(), "alpha"); err != nil {
 		t.Fatalf("Ensure: %v", err)
@@ -2325,12 +2145,10 @@ func TestInitialReconnectDelayIsClampedToBackoffMax(t *testing.T) {
 	// Drop the link so the supervisor takes its first backoff sleep, the delay the
 	// clamp governs.
 	first.stdio.drop()
-	waitForEvent(t, events, EventDetached)
-	waitForEvent(t, events, EventAttached)
+	log.waitFor(t, "the dropped link to detach", startupKind(EventDetached))
+	waitForEventCount(t, log, 2, "the reconnect to attach", startupKind(EventAttached))
 
-	mu.Lock()
-	gotSleeps := append([]time.Duration(nil), sleeps...)
-	mu.Unlock()
+	gotSleeps := sleep.recorded()
 	if len(gotSleeps) == 0 {
 		t.Fatal("the supervisor never backed off")
 	}
@@ -2345,7 +2163,6 @@ func TestReconnectBackoffAndFreshStartWithoutHubStart(t *testing.T) {
 
 	var mu sync.Mutex
 	var bridges []*fakeBridge
-	var sleeps []time.Duration
 	startCalls := 0
 
 	fr := &fakeRunner{
@@ -2369,20 +2186,15 @@ func TestReconnectBackoffAndFreshStartWithoutHubStart(t *testing.T) {
 		},
 	}
 
-	events := make(chan Event, 128)
+	log := &startupEventLog{}
 	base := 10 * time.Millisecond
-	recordSleep := func(_ context.Context, d time.Duration) error {
-		mu.Lock()
-		sleeps = append(sleeps, d)
-		mu.Unlock()
-		return nil
-	}
+	sleep := newStartupSleepRecorder(false)
 	m := newTestManager(t, reg, fr, Options{
-		OnEvent:     func(ev Event) { events <- ev },
+		OnEvent:     log.record,
 		BackoffBase: base,
 		BackoffMax:  1 * time.Second,
-		sleep:       recordSleep,
-		jitter:      func(d time.Duration) time.Duration { return d },
+		sleep:       sleep.sleep,
+		jitter:      startupIdentityJitter,
 	})
 
 	if _, err := m.Ensure(context.Background(), "alpha"); err != nil {
@@ -2399,13 +2211,13 @@ func TestReconnectBackoffAndFreshStartWithoutHubStart(t *testing.T) {
 	// Drop the link: the server side stops writing, the controller reads EOF.
 	first.stdio.drop()
 
-	waitForEvent(t, events, EventDetached)
-	waitForEvent(t, events, EventAttached)
+	log.waitFor(t, "the dropped link to detach", startupKind(EventDetached))
+	waitForEventCount(t, log, 2, "the reconnect to attach", startupKind(EventAttached))
 
 	mu.Lock()
-	gotSleeps := append([]time.Duration(nil), sleeps...)
 	gotStarts := startCalls
 	mu.Unlock()
+	gotSleeps := sleep.recorded()
 
 	wantSleeps := []time.Duration{base, 2 * base}
 	if len(gotSleeps) != len(wantSleeps) {
@@ -2614,9 +2426,9 @@ func TestSecondCloseWaitsForTheFirst(t *testing.T) {
 	release := make(chan struct{})
 	var enterOnce, releaseOnce sync.Once
 	exited := newExitSignal(1)
-	var events atomic.Int32
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent:         func(Event) { events.Add(1) },
+		OnEvent:         log.record,
 		BackoffBase:     time.Millisecond,
 		BackoffMax:      time.Millisecond,
 		superviseExited: exited.hook,
@@ -2627,7 +2439,7 @@ func TestSecondCloseWaitsForTheFirst(t *testing.T) {
 			<-release
 			return nil
 		},
-		jitter: func(d time.Duration) time.Duration { return d },
+		jitter: startupIdentityJitter,
 	})
 	ch, err := m.Ensure(context.Background(), "alpha")
 	if err != nil {
@@ -2673,9 +2485,9 @@ func TestSecondCloseWaitsForTheFirst(t *testing.T) {
 	// exit bounds the window with a real event instead of a sleep, and a Close
 	// that returned ahead of its supervisor would let the late emission show up in
 	// this count.
-	before := events.Load()
+	before := len(log.snapshot())
 	exited.wait(t)
-	if after := events.Load(); after != before {
+	if after := len(log.snapshot()); after != before {
 		t.Fatalf("lifecycle events (%d -> %d) were emitted after Close returned", before, after)
 	}
 }
@@ -2694,9 +2506,9 @@ func TestCloseDuringHandshakeEmitsNoFailedEvent(t *testing.T) {
 			return newSilentBridge().stdio, nil
 		},
 	}
-	events := make(chan Event, 64)
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent:           func(ev Event) { events <- ev },
+		OnEvent:           log.record,
 		initializeTimeout: 30 * time.Second,
 		attemptTimeout:    30 * time.Second,
 	})
@@ -2721,7 +2533,7 @@ func TestCloseDuringHandshakeEmitsNoFailedEvent(t *testing.T) {
 	case <-time.After(6 * time.Second):
 		t.Fatal("Close did not end the in-flight handshake")
 	}
-	assertNoFailedEvent(t, events)
+	log.requireNone(t, "shutdown surfaced an EventFailed for a cancelled handshake", startupKind(EventFailed))
 }
 
 // Same for the supervisor's own reconnect attempt: Close canceling its handshake
@@ -2747,13 +2559,13 @@ func TestCloseDuringReconnectHandshakeEmitsNoFailedEvent(t *testing.T) {
 			return newSilentBridge().stdio, nil
 		},
 	}
-	events := make(chan Event, 128)
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent:           func(ev Event) { events <- ev },
+		OnEvent:           log.record,
 		BackoffBase:       time.Millisecond,
 		BackoffMax:        time.Millisecond,
-		sleep:             func(context.Context, time.Duration) error { return nil },
-		jitter:            func(d time.Duration) time.Duration { return d },
+		sleep:             newStartupSleepRecorder(false).sleep,
+		jitter:            startupIdentityJitter,
 		initializeTimeout: 30 * time.Second,
 		attemptTimeout:    30 * time.Second,
 	})
@@ -2773,20 +2585,12 @@ func TestCloseDuringReconnectHandshakeEmitsNoFailedEvent(t *testing.T) {
 	// The supervisor announces its terminal Disconnected after the failed attach,
 	// so read up to that event: whether or not Close waited for it, a spurious
 	// EventFailed would necessarily precede it and be caught here.
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case ev := <-events:
-			if ev.Kind == EventFailed {
-				t.Fatalf("shutdown surfaced a spurious EventFailed: %+v", ev)
-			}
-			if ev.Kind == EventState && ev.State == StateDisconnected {
-				deadline = nil
-			}
-		case <-deadline:
-			t.Fatal("the supervisor never announced its terminal state")
+	log.waitFor(t, "the supervisor's terminal state", startupState(StateDisconnected))
+	for _, ev := range log.snapshot() {
+		if ev.Kind == EventFailed {
+			t.Fatalf("shutdown surfaced a spurious EventFailed: %+v", ev)
 		}
-		if deadline == nil {
+		if ev.Kind == EventState && ev.State == StateDisconnected {
 			break
 		}
 	}
@@ -2822,19 +2626,13 @@ func TestCloseDuringReconnectPreflightEmitsNoExtraReconnecting(t *testing.T) {
 		},
 		startFn: goodStartFn(t),
 	}
-	events := make(chan Event, 128)
-	var reconnectings atomic.Int32
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent: func(ev Event) {
-			if ev.Kind == EventState && ev.State == StateReconnecting {
-				reconnectings.Add(1)
-			}
-			events <- ev
-		},
+		OnEvent:        log.record,
 		BackoffBase:    time.Millisecond,
 		BackoffMax:     time.Millisecond,
-		sleep:          func(context.Context, time.Duration) error { return nil },
-		jitter:         func(d time.Duration) time.Duration { return d },
+		sleep:          newStartupSleepRecorder(false).sleep,
+		jitter:         startupIdentityJitter,
 		attemptTimeout: 30 * time.Second,
 	})
 	ch, err := m.Ensure(context.Background(), "alpha")
@@ -2857,10 +2655,10 @@ func TestCloseDuringReconnectPreflightEmitsNoExtraReconnecting(t *testing.T) {
 	// Close waited for the supervisor, so every event it produced is in hand.
 	// Exactly one StateReconnecting is correct: the link-drop transition in
 	// supervise. The canceled attempt must not add a second.
-	if got := reconnectings.Load(); got != 1 {
+	if got := log.count(startupState(StateReconnecting)); got != 1 {
 		t.Fatalf("StateReconnecting events = %d, want 1 (the canceled attempt must not retry)", got)
 	}
-	assertNoFailedEvent(t, events)
+	log.requireNone(t, "shutdown surfaced an EventFailed for a canceled reconnect", startupKind(EventFailed))
 	if cur := m.currentChannel("alpha"); cur != nil {
 		t.Fatalf("closed manager kept a channel: %v", cur)
 	}
@@ -2912,13 +2710,13 @@ func TestCloseRaceWithTerminalReconnectEmitsNoFailedEvent(t *testing.T) {
 			return goodStart(ctx, argv, stderr)
 		},
 	}
-	events := make(chan Event, 128)
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent:     func(ev Event) { events <- ev },
+		OnEvent:     log.record,
 		BackoffBase: time.Millisecond,
 		BackoffMax:  time.Millisecond,
-		sleep:       func(context.Context, time.Duration) error { return nil },
-		jitter:      func(d time.Duration) time.Duration { return d },
+		sleep:       newStartupSleepRecorder(false).sleep,
+		jitter:      startupIdentityJitter,
 	})
 	defer releaseOnce.Do(func() { close(releaseBridge) })
 
@@ -2964,22 +2762,7 @@ func TestCloseRaceWithTerminalReconnectEmitsNoFailedEvent(t *testing.T) {
 	default:
 		t.Fatal("reconnect never classified the terminal error")
 	}
-	assertNoFailedEvent(t, events)
-}
-
-func assertNoFailedEvent(t *testing.T, events <-chan Event) {
-	t.Helper()
-	for {
-		select {
-		case ev := <-events:
-			if ev.Kind == EventFailed {
-				t.Fatalf("shutdown surfaced a spurious EventFailed: %+v", ev)
-			}
-			continue
-		default:
-		}
-		return
-	}
+	log.requireNone(t, "shutdown surfaced a spurious EventFailed", startupKind(EventFailed))
 }
 
 // exitGatedStdio is a bridge Stdio whose child exit the test releases directly,
@@ -3088,9 +2871,9 @@ func TestCallerCancellationReturnsItsOwnErrorWithoutStateEvent(t *testing.T) {
 		},
 		startFn: goodStartFn(t),
 	}
-	events := make(chan Event, 64)
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent: func(ev Event) { events <- ev },
+		OnEvent: log.record,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -3117,15 +2900,9 @@ func TestCallerCancellationReturnsItsOwnErrorWithoutStateEvent(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Ensure did not return after its context was canceled")
 	}
-	drained := false
-	for !drained {
-		select {
-		case ev := <-events:
-			if ev.Kind == EventState && ev.State == StateDisconnected {
-				t.Fatalf("a canceled caller announced %+v; the host never made that transition", ev)
-			}
-		default:
-			drained = true
+	for _, ev := range log.snapshot() {
+		if ev.Kind == EventState && ev.State == StateDisconnected {
+			t.Fatalf("a canceled caller announced %+v; the host never made that transition", ev)
 		}
 	}
 }
@@ -3292,14 +3069,9 @@ func TestAttachDiagnosticsShareOneSerializedWriter(t *testing.T) {
 func TestLostAfterPublishDetachesThePredecessorOnClose(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 	fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
-	var mu sync.Mutex
-	var kinds []EventKind
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent: func(ev Event) {
-			mu.Lock()
-			kinds = append(kinds, ev.Kind)
-			mu.Unlock()
-		},
+		OnEvent: log.record,
 	})
 	// A real predecessor, announced through the real Ensure path.
 	predecessor, err := m.Ensure(context.Background(), "alpha")
@@ -3321,17 +3093,9 @@ func TestLostAfterPublishDetachesThePredecessorOnClose(t *testing.T) {
 	if err := m.lostAfterPublish("alpha", predecessor); !errors.Is(err, ErrManagerClosed) {
 		t.Fatalf("lostAfterPublish after Close = %v, want ErrManagerClosed", err)
 	}
-	mu.Lock()
-	got := append([]EventKind(nil), kinds...)
-	mu.Unlock()
-	detaches := 0
-	for _, k := range got {
-		if k == EventDetached {
-			detaches++
-		}
-	}
+	detaches := log.count(startupKind(EventDetached))
 	if detaches != 1 {
-		t.Fatalf("lostAfterPublish after Close emitted %d Detached, want exactly 1: the predecessor's Attached leaked (%v)", detaches, got)
+		t.Fatalf("lostAfterPublish after Close emitted %d Detached, want exactly 1: the predecessor's Attached leaked (%+v)", detaches, log.snapshot())
 	}
 	// The Detached is a claim: the predecessor must not stay announced, or a later
 	// pairing emits a second one for the same Attached.
@@ -3397,25 +3161,25 @@ func TestNotificationOverflowMarksTheLinkLost(t *testing.T) {
 		runFn:   cannedRun(nil),
 		startFn: func(context.Context, []string, io.Writer) (Stdio, error) { return bridge.stdio, nil },
 	}
-	events := make(chan Event, 64)
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		OnEvent: func(ev Event) { events <- ev },
+		OnEvent: log.record,
 		// The supervisor emits its Reconnecting and Detached, then parks well past
 		// the test; the reconnect itself is not what this pins.
 		BackoffBase: time.Hour,
 		BackoffMax:  time.Hour,
-		jitter:      func(d time.Duration) time.Duration { return d },
+		jitter:      startupIdentityJitter,
 	})
 	ch, err := m.Ensure(context.Background(), "alpha")
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	waitForEvent(t, events, EventAttached)
+	log.waitFor(t, "the initial attach", startupKind(EventAttached))
 
 	// One frame past the buffer cap with no consumer draining overflows it.
 	_ = bridge.floodNotifications(appwire.NotificationBufferCap + 1)
 
-	waitForEvent(t, events, EventDetached)
+	log.waitFor(t, "the link-lost Detached", startupKind(EventDetached))
 	if !ch.isLost() {
 		t.Fatal("the overflow-triggered transport close did not mark the link lost")
 	}
