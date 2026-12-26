@@ -61,7 +61,7 @@ func openDelegationActivityRoot(t *testing.T, mode string) (*appwire.Client, ren
 	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
 		f.delegationChildHarness("child-alpha", recordDir, mode) +
 		"\n[mcp.fixture]\nchildren = [\"child-alpha\"]\n")
-	client, entry, session, closeRoot := bootDelegationRoot(t, f)
+	client, entry, session, closeRoot := bootDelegationRootCancelFirst(t, f)
 	return client, entry, session, closeRoot
 }
 

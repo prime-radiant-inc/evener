@@ -29,8 +29,9 @@ func loadMCPBlockProfile(t *testing.T, block string) Profile {
 
 // TestMCPChildrenFailIsolation pins that a children allowlist and a tools
 // opt-in in one block fail independently: a malformed key leaves the other in
-// force, a non-string element fails the whole children key, and a block with
-// children alone opts tools out.
+// force, a non-string element fails the whole children key, a block with
+// children alone opts tools out, and a well-formed children list keeps a tools
+// opt-in in force.
 func TestMCPChildrenFailIsolation(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

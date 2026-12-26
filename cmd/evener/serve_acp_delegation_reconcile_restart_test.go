@@ -50,7 +50,7 @@ func TestServeACPDelegationRestartMaterializesChildArchive(t *testing.T) {
 			fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID)
 	}
 	f.writeHarnesses(rootRow() + children())
-	_, entry, session, closeRoot := bootDelegationRoot(t, f)
+	_, entry, session, closeRoot := bootDelegationRootWithoutCancel(t, f)
 
 	child := startDelegation(t, session, 10, map[string]any{
 		"harness": harnessID, "name": "reconcile",
@@ -709,7 +709,7 @@ func TestServeACPDelegationRestartReseedsIdleChild(t *testing.T) {
 		f.delegationChildHarness(harnessID, recordDir, "resume-capable") +
 		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
 
-	_, entry, session, closeRoot := bootDelegationRoot(t, f)
+	_, entry, session, closeRoot := bootDelegationRootCancelFirst(t, f)
 
 	child := startDelegation(t, session, 10, map[string]any{
 		"harness":    harnessID,
