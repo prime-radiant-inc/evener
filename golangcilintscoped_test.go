@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"primeradiant.com/evener/gittest"
@@ -317,6 +318,35 @@ func TestGolangciLintRunsShareOneLockDirectory(t *testing.T) {
 	}
 	if starting == "" || waiting == "" || starting == waiting {
 		t.Errorf("a waiting run cannot be told from a starting one: %q and %q", waiting, starting)
+	}
+}
+
+func TestGolangciLintSerialLockTimeout(t *testing.T) {
+	t.Parallel()
+	repo := newScopedLintRepo(t)
+	lockDir := filepath.Join(repo, "cache", "evener", "golangci-lint-lock")
+	if err := os.MkdirAll(lockDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(lockDir, "golangci-lint-serial.lock")
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lockFile.Close() }()
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("flock: %v", err)
+	}
+	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
+
+	cmd := lintScript(repo, "scripts/lib/golangci-lint-serial.sh", "./...")
+	cmd.Env = append(cmd.Env, "EVENER_GOLANGCI_LINT_LOCK_TIMEOUT_SEC=1")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected non-zero exit when lock wait times out, got output:\n%s", out)
+	}
+	if _, statErr := os.Stat(lockPath); statErr != nil {
+		t.Fatalf("active holder lock file must remain intact after waiter timeout: %v", statErr)
 	}
 }
 

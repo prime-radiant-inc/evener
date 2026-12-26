@@ -158,7 +158,11 @@ func newSandboxFS(p *sandbox.ResolvedPolicy, sessionDirs ...string) *sandboxFS {
 		granted := policy.WithSessionScratch(dir)
 		policy = &granted
 	}
-	return &sandboxFS{policy: policy, canonicalRecheck: canonicalRecheckRequired, rootFds: map[string]int{}}
+	return &sandboxFS{
+		policy:           policy,
+		canonicalRecheck: canonicalRecheckRequired || policyNeedsCaseRecheck(policy),
+		rootFds:          map[string]int{},
+	}
 }
 
 // newScratchSandboxFS builds the narrow fd-anchored layer used by an
@@ -222,7 +226,7 @@ func (s *sandboxFS) isGranted(abs string) bool {
 // underMasked reports whether the resolved policy masks abs (a secrets/pseudo-fs
 // path not inside a root carved out of the mask; see ResolvedPolicy.Masks).
 func (s *sandboxFS) underMasked(abs string) bool {
-	return s.policy.Masks(abs)
+	return s.underMaskedFold(abs, false)
 }
 
 // denyOutsideRoots builds a containment denial for abs. It names, as
@@ -429,7 +433,80 @@ func denialReasonKind(reason string) sandbox.DenialReason {
 // underMaskedForWrite is underMasked for a write: the carve-outs are read-only,
 // so a write into one is denied like a write into the rest of the mask.
 func (s *sandboxFS) underMaskedForWrite(abs string) bool {
-	return s.policy.MasksWrite(abs)
+	return s.underMaskedFold(abs, true)
+}
+
+// underMaskedFold checks exact policy masking and, when canonicalRecheck is
+// active, also matches masked paths under Unicode case folding while preserving
+// unmasked read-only carve-outs (and keeping .git masked inside them). This
+// closes case-insensitive mounts whose kernel fd path echoes lookup casing
+// (e.g. "/work/.ENV" or "/home/u/.SSH/id_rsa").
+func (s *sandboxFS) underMaskedFold(abs string, write bool) bool {
+	if write {
+		if s.policy.MasksWrite(abs) {
+			return true
+		}
+	} else {
+		if s.policy.Masks(abs) {
+			return true
+		}
+	}
+	if !s.canonicalRecheck {
+		return false
+	}
+	clean := sandbox.StripDataVolumeAlias(filepath.Clean(abs))
+	matched := false
+	for _, m := range s.policy.MaskedPaths {
+		if equalOrUnderFold(clean, sandbox.StripDataVolumeAlias(filepath.Clean(m))) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return false
+	}
+	if write {
+		return true
+	}
+	for _, root := range s.policy.UnmaskedRoots {
+		cr := sandbox.StripDataVolumeAlias(filepath.Clean(root))
+		if equalOrUnderFold(clean, cr) {
+			return hasGitSegmentBelowFold(clean, cr)
+		}
+	}
+	return true
+}
+
+// hasGitSegmentBelowFold reports whether p contains a .git component (in any
+// letter case) strictly beneath root, given equalOrUnderFold(p, root) is true.
+func hasGitSegmentBelowFold(p, root string) bool {
+	const sep = string(filepath.Separator)
+	p, root = filepath.Clean(p), filepath.Clean(root)
+	if strings.EqualFold(p, root) {
+		return false
+	}
+	if root != sep {
+		for {
+			_, pRest, pMore := strings.Cut(p, sep)
+			_, rRest, rMore := strings.Cut(root, sep)
+			if !rMore {
+				p = pRest
+				break
+			}
+			if !pMore {
+				return false
+			}
+			p, root = pRest, rRest
+		}
+	} else {
+		p = strings.TrimPrefix(p, sep)
+	}
+	for seg := range strings.SplitSeq(p, sep) {
+		if strings.EqualFold(seg, ".git") {
+			return true
+		}
+	}
+	return false
 }
 
 // underProtected reports whether abs is at or beneath any git config/hook surface
