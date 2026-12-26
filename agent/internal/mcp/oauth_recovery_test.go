@@ -1709,6 +1709,7 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 					t.Fatalf("NewManager outcomes = %+v", outcomes)
 				}
 				defer mgr.Close()
+				defer dial2Hold.releaseHold()
 				reg := tool.NewRegistry()
 				if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
 					t.Fatalf("RegisterTools = %+v", regOutcomes)
@@ -2007,6 +2008,7 @@ func TestManager_RetryFailedDoesNotRecoverClosedConnection(t *testing.T) {
 		t.Fatalf("NewManager outcomes = %+v, want 1", outcomes)
 	}
 	defer mgr.Close()
+	defer dialHold.releaseHold()
 
 	reg := tool.NewRegistry()
 	type retryResult struct {
@@ -2337,6 +2339,7 @@ func TestManager_RetryFailedSkipsCommittedConnClosedBeforeRegister(t *testing.T)
 		t.Fatalf("NewManager outcomes = %+v, want 2", outcomes)
 	}
 	defer mgr.Close()
+	defer dialBHold.releaseHold()
 
 	reg := tool.NewRegistry()
 	if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
@@ -2441,6 +2444,7 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 		}
 
 		teardown := newManagerHold(t)
+		defer teardown.releaseHold()
 		mgr.conns[0].mu.Lock()
 		mgr.conns[0].authObserver = &authRefusalObserver{
 			onFence: teardown.hold,
@@ -2526,6 +2530,7 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 		}
 
 		teardown := newManagerHold(t)
+		defer teardown.releaseHold()
 		mgr.conns[0].mu.Lock()
 		mgr.conns[0].authObserver = &authRefusalObserver{
 			onFence: teardown.hold,
