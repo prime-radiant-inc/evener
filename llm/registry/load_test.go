@@ -592,32 +592,43 @@ inherit_models_matching = ["alpha-*"]
 
 func TestLoad_InheritModelsMatchingValidation(t *testing.T) {
 	t.Parallel()
-	cases := map[string]string{
-		"no base": "[providers.x]\n" +
-			"inherit_models_matching = [\"alpha-*\"]\n",
-		"conflicts with inherit_models = false": "[providers.x]\n" +
-			"base = \"openai\"\n" +
-			"inherit_models = false\n" +
-			"inherit_models_matching = [\"alpha-*\"]\n",
-		"empty pattern": "[providers.x]\n" +
-			"base = \"openai\"\n" +
-			"inherit_models_matching = [\"\"]\n",
-	}
-	wantSubstr := map[string]string{
-		"no base":                               "inherit_models_matching needs base",
-		"conflicts with inherit_models = false": "conflicts with inherit_models = false",
-		"empty pattern":                         "empty pattern",
+	cases := []struct {
+		name       string
+		cfg        string
+		wantSubstr string
+	}{
+		{
+			name: "no base",
+			cfg: "[providers.x]\n" +
+				"inherit_models_matching = [\"alpha-*\"]\n",
+			wantSubstr: "inherit_models_matching needs base",
+		},
+		{
+			name: "conflicts with inherit_models = false",
+			cfg: "[providers.x]\n" +
+				"base = \"openai\"\n" +
+				"inherit_models = false\n" +
+				"inherit_models_matching = [\"alpha-*\"]\n",
+			wantSubstr: "conflicts with inherit_models = false",
+		},
+		{
+			name: "empty pattern",
+			cfg: "[providers.x]\n" +
+				"base = \"openai\"\n" +
+				"inherit_models_matching = [\"\"]\n",
+			wantSubstr: "empty pattern",
+		},
 	}
 	data, err := os.ReadFile("testdata/models.dev.sample.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, cfg := range cases {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			_, err := Load(WithSnapshot(data), WithEnv(mapEnv(nil)), WithNoUserLayer(), WithStateRoot(t.TempDir()),
-				WithOverlay(overlayWith(cfg)))
-			if err == nil || !strings.Contains(err.Error(), wantSubstr[name]) {
-				t.Fatalf("%s: err = %v, want it to contain %q", name, err, wantSubstr[name])
+				WithOverlay(overlayWith(tc.cfg)))
+			if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantSubstr)
 			}
 		})
 	}
@@ -1046,24 +1057,41 @@ func TestLoad_UnresolvedUserVarWarnsAndStops(t *testing.T) {
 
 func TestLoad_OllamaHostRule(t *testing.T) {
 	t.Parallel()
-	r := fixtureLoad(t, map[string]string{"OLLAMA_HOST": "::1"}, "")
-	url, _, _ := r.resolveBaseURL(r.curated["ollama"], r.curated["ollama"].head.Transport)
-	if url != "http://[::1]:11434/v1" {
-		t.Fatalf("OLLAMA_HOST: %q", url)
+	cases := []struct {
+		name     string
+		env      map[string]string
+		config   string
+		explicit bool
+		wantURL  string
+		wantWarn bool
+	}{
+		{name: "IPv6 loopback host", env: map[string]string{"OLLAMA_HOST": "::1"}, wantURL: "http://[::1]:11434/v1"},
+		{name: "OLLAMA_BASE_URL wins", env: map[string]string{"OLLAMA_HOST": "::1", "OLLAMA_BASE_URL": "http://proxy/ollama/v1"}, wantURL: "http://proxy/ollama/v1"},
+		{name: "literal base_url bypasses the host rule", config: "[providers.ollama]\nbase_url = \"http://gpu:11434/v1\"\n", explicit: true, wantURL: "http://gpu:11434/v1"},
+		{name: "invalid OLLAMA_HOST warns", env: map[string]string{"OLLAMA_HOST": "ftp://bad"}, wantWarn: true},
 	}
-	r = fixtureLoad(t, map[string]string{"OLLAMA_HOST": "::1", "OLLAMA_BASE_URL": "http://proxy/ollama/v1"}, "")
-	url, _, _ = r.resolveBaseURL(r.curated["ollama"], r.curated["ollama"].head.Transport)
-	if url != "http://proxy/ollama/v1" {
-		t.Fatalf("OLLAMA_BASE_URL must win: %q", url)
-	}
-	r = fixtureLoad(t, nil, "[providers.ollama]\nbase_url = \"http://gpu:11434/v1\"\n")
-	url, _, _ = r.resolveBaseURL(r.explicit["ollama"], r.explicit["ollama"].head.Transport)
-	if url != "http://gpu:11434/v1" {
-		t.Fatalf("a literal base_url bypasses the host rule: %q", url)
-	}
-	r = fixtureLoad(t, map[string]string{"OLLAMA_HOST": "ftp://bad"}, "")
-	if _, _, warns := r.resolveBaseURL(r.curated["ollama"], r.curated["ollama"].head.Transport); len(warns) == 0 {
-		t.Fatal("an invalid OLLAMA_HOST must warn")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := fixtureLoad(t, tc.env, tc.config)
+			rec := r.curated["ollama"]
+			if tc.explicit {
+				rec = r.explicit["ollama"]
+			}
+			url, _, warns := r.resolveBaseURL(rec, rec.head.Transport)
+			if tc.wantWarn {
+				if len(warns) == 0 {
+					t.Fatal("an invalid OLLAMA_HOST must warn")
+				}
+				return
+			}
+			if len(warns) != 0 {
+				t.Fatalf("warnings = %v", warns)
+			}
+			if url != tc.wantURL {
+				t.Fatalf("base URL = %q, want %q", url, tc.wantURL)
+			}
+		})
 	}
 }
 
@@ -1098,30 +1126,36 @@ func TestLoad_BedrockProfileRowsHiddenButResolvable(t *testing.T) {
 	t.Parallel()
 	r := fixtureLoad(t, map[string]string{"AWS_REGION": "us-east-1", "AWS_BEARER_TOKEN_BEDROCK": "bt"}, "")
 
-	for _, id := range []string{"global.anthropic.claude-sonnet-5", "us.anthropic.claude-fable-5", "eu.anthropic.claude-opus-5", "jp.anthropic.claude-sonnet-5", "au.anthropic.claude-sonnet-5"} {
-		res, err := r.Resolve("amazon-bedrock/" + id)
+	cases := []struct {
+		id         string
+		wantHidden bool
+	}{
+		{id: "global.anthropic.claude-sonnet-5", wantHidden: true},
+		{id: "us.anthropic.claude-fable-5", wantHidden: true},
+		{id: "eu.anthropic.claude-opus-5", wantHidden: true},
+		{id: "jp.anthropic.claude-sonnet-5", wantHidden: true},
+		{id: "au.anthropic.claude-sonnet-5", wantHidden: true},
+		// The ids Mantle actually serves stay visible.
+		{id: "anthropic.claude-sonnet-5"},
+		{id: "anthropic.claude-opus-5"},
+		{id: "anthropic.claude-fable-5"},
+	}
+	for _, tc := range cases {
+		res, err := r.Resolve("amazon-bedrock/" + tc.id)
 		if err != nil {
-			t.Fatalf("%s: a hidden row must still resolve when named: %v", id, err)
+			t.Fatalf("%s: a hidden row must still resolve when named: %v", tc.id, err)
 		}
-		if !res.Model.Hidden {
-			t.Fatalf("%s: profile rows must be hidden from listings", id)
+		if res.Model.Hidden != tc.wantHidden {
+			t.Fatalf("%s: Hidden = %v, want %v", tc.id, res.Model.Hidden, tc.wantHidden)
 		}
-		if res.WireID != id {
-			t.Fatalf("%s: wire id %q, want the id verbatim", id, res.WireID)
+		if !tc.wantHidden {
+			continue
+		}
+		if res.WireID != tc.id {
+			t.Fatalf("%s: wire id %q, want the id verbatim", tc.id, res.WireID)
 		}
 		if res.Transport.BaseURL != "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1" {
-			t.Fatalf("%s: base URL %q", id, res.Transport.BaseURL)
-		}
-	}
-
-	// The ids Mantle actually serves stay visible.
-	for _, id := range []string{"anthropic.claude-sonnet-5", "anthropic.claude-opus-5", "anthropic.claude-fable-5"} {
-		res, err := r.Resolve("amazon-bedrock/" + id)
-		if err != nil {
-			t.Fatalf("%s: %v", id, err)
-		}
-		if res.Model.Hidden {
-			t.Fatalf("%s: the unprefixed ids Mantle serves must stay listed", id)
+			t.Fatalf("%s: base URL %q", tc.id, res.Transport.BaseURL)
 		}
 	}
 
