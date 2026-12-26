@@ -70,7 +70,7 @@ func appendCreated(t *testing.T, store *Store, state State, delegateID string) S
 func requireLog(t *testing.T, path string, want ...string) {
 	t.Helper()
 	raw := mustReadFile(t, path)
-	events, err := decodeLog(raw, false)
+	events, err := decodeLog(raw)
 	if err != nil {
 		t.Fatalf("decode the log: %v", err)
 	}

@@ -506,37 +506,20 @@ func TestStoreAppendFaults(t *testing.T) {
 }
 
 func TestDecodeLog(t *testing.T) {
-	batchBytes, err := json.Marshal(batchRecord{Events: sequence(
-		createdEvent("dlg_alpha", ""),
-		startedEvent("dlg_alpha", 1, TriggerInitial),
-	)})
-	if err != nil {
-		t.Fatalf("marshal batch: %v", err)
-	}
-	unterminatedBatch := append([]byte(journalHeader), batchBytes...)
-
 	for _, tc := range []struct {
 		name            string
 		raw             []byte
-		tolerate        bool
 		wantErrContains string
 		wantAnyErr      bool
-		wantEvents      int
 	}{
 		{
 			name:            "empty input",
 			wantErrContains: "missing version header",
 		},
 		{
-			name:            "unterminated tail without tolerance",
+			name:            "unterminated trailing batch",
 			raw:             []byte("{\"version\":1}\n{\"events\":["),
 			wantErrContains: "unterminated trailing batch",
-		},
-		{
-			name:            "unterminated version header",
-			raw:             []byte(`{"version":1}`),
-			tolerate:        true,
-			wantErrContains: "unterminated version header",
 		},
 		{
 			name:       "only newlines",
@@ -548,21 +531,9 @@ func TestDecodeLog(t *testing.T) {
 			raw:             []byte("{\"version\":1}\n{\"events\":[]}\n"),
 			wantErrContains: "no events",
 		},
-		{
-			name:       "tolerate partial trailing batch",
-			raw:        []byte("{\"version\":1}\n{\"events\":[{\"kind"),
-			tolerate:   true,
-			wantEvents: 0,
-		},
-		{
-			name:       "tolerate complete unterminated batch",
-			raw:        unterminatedBatch,
-			tolerate:   true,
-			wantEvents: 0,
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			events, err := decodeLog(tc.raw, tc.tolerate)
+			events, err := decodeLog(tc.raw)
 			if tc.wantErrContains != "" || tc.wantAnyErr {
 				if err == nil {
 					t.Fatalf("decodeLog error = nil, want failure")
@@ -572,12 +543,7 @@ func TestDecodeLog(t *testing.T) {
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("decodeLog: %v", err)
-			}
-			if len(events) != tc.wantEvents {
-				t.Fatalf("decodeLog returned %d events, want %d", len(events), tc.wantEvents)
-			}
+			t.Fatalf("decodeLog returned %d events and no error, want failure", len(events))
 		})
 	}
 }
