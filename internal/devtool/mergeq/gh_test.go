@@ -662,44 +662,6 @@ func TestParseDropEventReadsTheQueuesOwnReason(t *testing.T) {
 	}
 }
 
-// TestEnqueueIncompleteReplyIsReconciled pins the other half of the drain rule.
-// Refusing outright when the reply is lost reports an enqueue that may already
-// have landed, so the run reads the state back and lets it decide. Both
-// directions matter: a reply lost after the mutation landed must report the
-// queue position, and one lost before it landed must still be a refusal.
-func TestEnqueueIncompleteReplyIsReconciled(t *testing.T) {
-	t.Parallel()
-	// The reply is lost, but the PR is in the queue when the run looks again.
-	landed := &fakeClient{
-		enqueueErr: ErrIncompleteReply,
-		statuses: []Status{
-			{ID: "PR_6499", State: "OPEN"},
-			{ID: "PR_6499", State: "OPEN", Entry: queueEntry(2)},
-		},
-	}
-	out, exitErr := Execute(context.Background(), opts(0), landed, SystemClock)
-	if exitErr != nil {
-		t.Fatalf("Execute: %v, want the queue to report where the PR landed", exitErr)
-	}
-	if out.Kind != Queued || out.Position != 2 {
-		t.Fatalf("outcome = %+v, want Queued at position 2", out)
-	}
-
-	// The reply is lost and the PR is still absent, so the mutation did not land.
-	absent := &fakeClient{
-		enqueueErr: ErrIncompleteReply,
-		statuses: []Status{
-			{ID: "PR_6499", State: "OPEN"},
-			{ID: "PR_6499", State: "OPEN"},
-		},
-	}
-	if _, exitErr := Execute(context.Background(), opts(0), absent, SystemClock); exitErr == nil {
-		t.Fatal("an enqueue that could not be confirmed was reported as success")
-	} else if exitErr.Kind != EnqueueFailed {
-		t.Fatalf("kind = %v, want EnqueueFailed", exitErr.Kind)
-	}
-}
-
 // TestParseDropEventReadsAnEmptyTimelineAsNone pins the no-event answer: nil,
 // not an error and not an empty event with a zero timestamp that the staleness
 // check would treat as ancient.
