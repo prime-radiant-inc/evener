@@ -920,7 +920,8 @@ struct TranscriptPresentationTests {
         #expect(scope.presentation.startBlockID == step.id)
     }
 
-    @Test func loadingOlderActionsKeepsTheGroupFolded() async throws {
+    @Test(arguments: ["older", "latest"])
+    func loadingOlderActionsKeepsTheGroupFolded(olderTurnID: String) async throws {
         func actionTurn(_ id: String, _ ordinal: UInt) -> Turn {
             let call = Kit.item(id, ordinal) {
                 $0.type = "commandExecution"
@@ -943,14 +944,18 @@ struct TranscriptPresentationTests {
         defer { leave() }
         pages.request("reader")
         let page = try #require(await wire.next(WireMethod.evenerThreadHistoryTurnsList.name))
-        wire.reply(page, Kit.page([actionTurn("older", 15)]))
-        try await settled("the older action leads the group") { presentation.blocks.first?.turnId == "older" }
+        wire.reply(page, Kit.page([actionTurn(olderTurnID, 15)]))
+        try await settled("the older action leads the group") { presentation.blocks.first?.position?.entry == 16 }
         let joined = try #require(presentation.blocks.first)
         #expect(joined.content == .actionGroup(ActionTally(count: 2, failed: 0, isRunning: false), isOpen: false))
         #expect(presentation.blocks.map(\.id) == [joined.id])
 
         presentation.toggle(joined.id)
-        #expect(presentation.blocks.filter { $0.memberOf == joined.id }.map(\.turnId) == ["older", "latest"])
+        let actions = presentation.blocks.filter { $0.memberOf == joined.id }
+        #expect(actions.map(\.turnId) == [olderTurnID, "latest"])
+        #expect(actions.map(\.position?.entry) == [16, 31])
+        presentation.toggle(joined.id)
+        #expect(presentation.blocks.map(\.id) == [joined.id])
     }
 
     @Test func aFoldSavedBeforeUnreadWorkDoesNotHideTheStepBeingRead() async throws {

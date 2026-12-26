@@ -369,7 +369,7 @@ extension TranscriptBlock {
             if blocks.count > first { lastBlock[row.transcriptKey ?? row.id] = blocks.count - 1 }
         }
 
-        for arranged in arrangedRows(rows, dividerTurnId: dividerTurnId, warnings: warnings) {
+        for arranged in arrangedRows(rows, dividerTurnId: dividerTurnId, warnings: warnings, opened: opened) {
             let head = arranged.firstRow
             if !dividerPlaced, head.turnId == dividerTurnId {
                 dividerPlaced = true
@@ -599,7 +599,9 @@ func actionGroupID(_ key: String) -> String {
 /// A row only Find reveals that would end a stretch ends none: it is listed
 /// in place, uncounted, when the stretch goes on after it, and otherwise
 /// stands after the stretch on its own.
-func arrangedRows(_ rows: [TranscriptRow], dividerTurnId: String?, warnings: [UnplacedWarning]) -> [ArrangedRow] {
+func arrangedRows(
+    _ rows: [TranscriptRow], dividerTurnId: String?, warnings: [UnplacedWarning], opened: [String: Bool] = [:]
+) -> [ArrangedRow] {
     var arranged: [ArrangedRow] = []
     var groupIDs: [String] = []
     var members: [TranscriptRow] = []
@@ -607,8 +609,16 @@ func arrangedRows(_ rows: [TranscriptRow], dividerTurnId: String?, warnings: [Un
     // Rows only Find reveals after the stretch so far, until it goes on.
     var held: [ArrangedRow] = []
     func close(joinNext: Bool = false) {
-        if let action = stretch.first(where: \.countsAsAction) {
-            groupIDs.append(actionGroupID(action.key))
+        if let first = stretch.firstIndex(where: \.countsAsAction) {
+            groupIDs.append(actionGroupID(stretch[first].key))
+            // A page can start partway through a turn. Keep former headers with
+            // saved folds so a tap updates them without saving every action.
+            if !opened.isEmpty {
+                for action in stretch[(first + 1)...] where action.countsAsAction {
+                    let id = actionGroupID(action.key)
+                    if opened[id] != nil { groupIDs.append(id) }
+                }
+            }
             members += stretch
             stretch = []
             if joinNext { return }
