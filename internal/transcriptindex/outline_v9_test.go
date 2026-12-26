@@ -178,6 +178,7 @@ func TestOutlineMatchesStripToOutlineAcrossTurnFormats(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := writeOutlineFixture(t, outlineHeader(), tc.lines)
 			x := openIndex(t, path, DirFor(path))
 			window, err := x.Outline(10, 1<<20)
@@ -875,6 +876,7 @@ func TestOutlineSinceRefusesDeltasBeyondLimitOrBudget(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := writeOutlineFixture(t, header, initial)
 			x := openIndex(t, path, DirFor(path))
 			held := x.meta.Length

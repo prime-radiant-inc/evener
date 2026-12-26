@@ -69,6 +69,7 @@ func TestAFlushWritesFromTheLowestUnflushedRecord(t *testing.T) {
 		{"ascending in-place writes", false, []uint64{1, 3}, 4 * itemRecordSize},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			tbl, w := openCountingTable(t, itemRecordSize, 4)
 
 			appendAndReset(t, tbl, w)

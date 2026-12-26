@@ -60,31 +60,61 @@ func TestStaleProjectionSidecarsRebuild(t *testing.T) {
 	}
 	for _, tc := range []staleProjectionCase{
 		{
+			// A memory-context message recorded with removal lines projects
+			// as one fallback item now, not one item per section, so a
+			// sidecar built before that must rebuild.
 			name:          "projection before memory removals were dropped",
 			oldProjection: `"transcript-read-model-v6"`,
-			check:         checkAll,
 		},
 		{
+			// A settled tool result's nonzero exit stopped counting as a failure
+			// (Jesse, 2026-10-16), so a v7 sidecar's per-turn FailedToolCalls
+			// carries counts from the OLD rule. The JSON field shapes did not
+			// change, so only the projection name can tell the two apart - a
+			// v7 sidecar that were accepted as current would serve the stale
+			// count. The suffix is the current schemaID (the shape really is
+			// unchanged), so this pins exactly the name change, nothing else.
 			name:          "projection before the nonzero-exit rule changed",
 			oldProjection: strconv.Quote("transcript-read-model-v7" + ":" + schemaID),
-			check:         checkAll,
 		},
 		{
+			// A stripped run_code row's outline gained its nested counts and
+			// latest phase; a v20 sidecar would keep serving outlines that
+			// lose them. The suffix is the current schemaID (the stored shapes
+			// did not change), so this pins exactly the projection name.
 			name:          "projection before run_code outlines carried counts and phase",
 			oldProjection: strconv.Quote("transcript-read-model-v20" + ":" + schemaID),
-			check:         checkAll,
 		},
 		{
+			// A stored task_list outline carries resolved card visibility and
+			// folded summary now; a v21 sidecar would keep the old
+			// request-shape bit and no detail, so it must rebuild. Keep the
+			// current schema and layout suffixes so only the projection name
+			// distinguishes this from the current build.
 			name: "projection before task outlines resolved card visibility and summary",
 			oldProjection: strconv.Quote(
 				"transcript-read-model-v21:" + schemaID + ":format" + strconv.Itoa(formatVersion),
 			),
-			check: checkAll,
 		},
 		{
+			// A sidecar built by a binary whose schema.Turn/llm.Message shape
+			// differs must not be adopted: window.go's readEntry re-decodes
+			// raw transcript bytes with the lenient DecodeValidatedEntry,
+			// which would silently drop a field this binary's schema doesn't
+			// declare instead of failing loudly (see the "Known gap" spec
+			// section, cross-version schema skew). currentProjection folds
+			// schemaID into the same "projection" field this case rewrites.
+			// The rewritten value is the bare projectionID with no schemaID
+			// suffix at all — what a pre-schema-fold build would have
+			// written and what the old bare "Projection != projectionID"
+			// check alone would have accepted — so this pins that the
+			// schema fold is actually load-bearing here, not merely that
+			// some mismatched string rebuilds. Quoting the constant, not a
+			// literal copy of today's value, so a future projectionID bump
+			// keeps this pinned to "the bare projection, no schema suffix"
+			// rather than silently going stale.
 			name:          "other schema identity",
 			oldProjection: strconv.Quote(projectionID),
-			check:         checkAll,
 		},
 		{
 			name:          "old failure rule count is never served",
@@ -465,6 +495,7 @@ func TestStaleProjectionSidecarsRebuild(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			build := tc.build
 			if build == nil {
 				build = func(t *testing.T) string { return writeFixture(t, everything()) }

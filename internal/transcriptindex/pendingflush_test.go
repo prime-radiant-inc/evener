@@ -27,6 +27,7 @@ func TestAdoptedHandleReadsAndCatchesUpPendingCommunicate(t *testing.T) {
 		{name: "adopts on catch-up", callID: "m1", catchUp: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			fx := fixture{header: commTestHeader(), lines: []fixtureLine{
 				entryLine(user("talk")),
 				entryLine(call1(tc.callID)),

@@ -32,6 +32,7 @@ func TestAlternatingHandlesDoNotRebuildOverCoveredTail(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			fx := fixture{header: commTestHeader(), lines: tc.lines}
 			path, lines := writeHeaderOnly(t, fx)
 			dir := t.TempDir()
