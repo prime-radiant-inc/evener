@@ -153,6 +153,9 @@ The policy itself depends only on what the user chose:
   path below the root's recorded location, and the path the kernel reports for
   the opened file. Where the kernel reports none, macOS refuses and Linux goes by
   the first two.
+  An entry of a folder being listed, searched or statted is judged against the
+  folder's path as the kernel reports it, or below the root's recorded location
+  where the kernel reports none.
   The plugin and skills carve-outs keep their follow-and-validate check.
 - Only the roots the user chose are bound writable. The worktree registry that
   `manage_worktree` edits is writable under `ControlPolicy`, the policy Evener's
