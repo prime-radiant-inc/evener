@@ -512,6 +512,11 @@ func (r *Runner) Do(s Step) {
 	w := r.W
 	w.K.Trace.Note("plan", "step", s.String())
 	x, outer := &due{step: s, missed: "it found nobody, or was turned down", whole: true}, r.step
+	for _, d := range r.dues {
+		if d.of == nil && !d.whole {
+			d.of = x // Play awaited the moment of this step before the step began
+		}
+	}
 	if !r.settling { // what brings everything back is no step of the plan
 		r.dues = append(r.dues, x)
 	}

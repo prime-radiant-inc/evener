@@ -353,6 +353,18 @@ func TestAHeldConnectionIsNotCut(t *testing.T) {
 	}
 }
 
+// The write that the pause waits for never comes. The pause begins all the same
+// when its time is over, but not at the moment that the plan is for.
+func TestAStepWithoutItsMomentIsNotCarriedOut(t *testing.T) {
+	const steps = `,{"at":3100,"do":"pause","when":{"on":"hub","op":%d,"limit":1000}},{"at":5000,"do":"send","on":"web-1","chat":1,"text":"m3 [say]"}`
+	for op, want := range map[int]int{1: 1, 1000000: 0} {
+		runs, out := replay(t, fmt.Sprintf(twoMessages, fmt.Sprintf(steps, op)))
+		if did := runs[0].Did; did["pause"] != want {
+			t.Errorf("with write %d the plan carried out %v, want %d pauses\n%s", op, did, want, out)
+		}
+	}
+}
+
 // The network of dst/real as well tells what a link broke and refused from what
 // it held back: a step hears only of the effect that it is there for.
 func TestARealLinkTellsItsEffectsApart(t *testing.T) {
