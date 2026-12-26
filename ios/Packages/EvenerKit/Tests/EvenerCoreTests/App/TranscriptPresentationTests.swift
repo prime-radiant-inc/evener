@@ -910,6 +910,10 @@ struct TranscriptPresentationTests {
         scope.transcript.setReadingPlace(row: "time:turn-3", block: "time:turn-3")
         #expect(scope.presentation.startBlockID == far.id)
 
+        scope.thread.receive(Kit.updated([Kit.item("turn-3", 14)], [Kit.turn("turn-3", 15)]))
+        try await settled("the turn ends in a reply") { scope.presentation.blocks.contains(where: isProse) }
+        #expect(scope.presentation.startBlockID == far.id)
+
         hub.transcriptDisplay.setLocal(.tools)
         try await settled("Tools shows individual actions") { scope.presentation.arrangedVerbosity == .tools }
         let step = try #require(scope.presentation.blocks.first { $0.turnId == "turn-3" && $0.memberOf == far.id })

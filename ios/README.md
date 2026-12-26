@@ -37,7 +37,8 @@ level. The count line stays in its place from
 the first action, carries that action's time, and says how many of its actions failed, open or folded,
 with the failed mark ahead of its words, or the working ring while any of
 its work runs. At Tools, Activity, Full and Custom each later action keeps
-its own time; at Chat and Intent the count line's time stands for them all.
+its own time. In an expanded Chat or Intent group, pulling sideways also
+shows the time of the first action in each later turn.
 A running call carries the ring in place of its glyph.
 
 What you open or close in the recorded transcript stays that way, kept

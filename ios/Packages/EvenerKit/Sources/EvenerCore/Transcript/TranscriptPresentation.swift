@@ -266,13 +266,17 @@ public final class TranscriptPresentation {
     private func blockHolding(_ key: String, in blocks: [TranscriptBlock]) -> String? {
         // A saved place can name the turn's time marker rather than a message.
         let turn = key.hasPrefix("time:") ? String(key.dropFirst("time:".count)) : nil
-        if let turn, let visible = blocks.first(where: { $0.rowKey != nil && $0.turnId == turn }) {
-            return visible.id
-        }
         func matches(_ row: TranscriptRow) -> Bool { row.key == key || (turn != nil && row.turnId == turn) }
         for item in arrangedRows(rowsForDisplay(), dividerTurnId: dividerTurnId, warnings: warnings) {
-            if case .group(let ids, let members) = item, members.contains(where: matches) { return ids[0] }
-            if matches(item.firstRow) { return blocks.first { $0.rowKey == item.firstRow.key }?.id }
+            if case .group(let ids, let members) = item, members.contains(where: matches) {
+                // A shared count can hide the start of a turn whose reply is visible.
+                let id = ids[0]
+                guard let turn else { return id }
+                return blocks.first { $0.turnId == turn && ($0.id == id || $0.memberOf == id) }?.id ?? id
+            }
+            if matches(item.firstRow), let visible = blocks.first(where: { $0.rowKey == item.firstRow.key }) {
+                return visible.id
+            }
         }
         return nil
     }

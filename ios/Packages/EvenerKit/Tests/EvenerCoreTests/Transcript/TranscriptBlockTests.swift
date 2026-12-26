@@ -1119,6 +1119,9 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         func timedTurn(_ id: String, _ calls: ClosedRange<Int>, start: TimeInterval, end: TimeInterval) -> TurnModel {
             var turn = makeTurn(calls.map { tool("t\($0)", turnId: id) }, id: id)
             turn.startedAt = Date(timeIntervalSince1970: start)
+            for index in turn.items.indices {
+                turn.items[index].startedAt = Date(timeIntervalSince1970: start + TimeInterval(index + 1))
+            }
             turn.completedAt = Date(timeIntervalSince1970: end)
             return turn
         }
@@ -1135,6 +1138,10 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let first = try #require(actionGroup(whole)?.block)
         let opened = await arrange(turns, opened: [first.id: true], verbosity: .chat)
         #expect(stepBlocks(opened).map(\.row.id) == (1...8).map { "t\($0)" })
+        for blocks in [opened, await arrange(turns, verbosity: .intent)] {
+            #expect(blocks.compactMap(\.timestamp) == turns.compactMap { $0.items.first?.startedAt })
+            #expect(blocks.dropFirst().allSatisfy { $0.lead == .continues })
+        }
 
         // The unread divider stands between two turns' stretches.
         let split = await arrange(turns, verbosity: .chat, dividerTurnId: "turn-3")

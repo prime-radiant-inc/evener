@@ -404,17 +404,20 @@ extension TranscriptBlock {
                     }
                     continue
                 }
+                // The count line carries the first action's time. In Chat and
+                // Intent each later turn keeps its first counted action's time.
+                var clockTurn = call.turnId
                 for member in members {
+                    let showsClock = verbosity.oneClockPerActionTurn
+                        ? member.countsAsAction && member.turnId != clockTurn
+                        : member.key != call.key
+                    if showsClock { clockTurn = member.turnId }
                     let first = blocks.count
                     if member.isOrdinaryAction { appendStep(member) } else { appendRow(member) }
                     for index in first..<blocks.count {
                         blocks[index].memberOf = id
-                        // The count line carries its first action's clock,
-                        // which that action never repeats. Where members
-                        // share it, none has a clock of its own.
-                        if verbosity.membersShareTheCountLinesClock || blocks[index].rowKey == call.key {
-                            blocks[index].timestamp = nil
-                        }
+                        if blocks[index].startsTurn { blocks[index].lead = .continues }
+                        if !showsClock { blocks[index].timestamp = nil }
                     }
                 }
                 if blocks.count - 1 > header { blocks[blocks.count - 1].isLastMember = true }
