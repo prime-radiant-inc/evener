@@ -470,18 +470,37 @@ func TestConcurrentAppendsProjectInOrdinalOrderAcrossUpdatesAndReads(t *testing.
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			hx := newHistoryHarness(t)
+			var firstRecorded chan transcript.Record
+			var firstPublished chan struct{}
+			if tc.checkUpdates {
+				firstRecorded = make(chan transcript.Record, 1)
+				firstPublished = make(chan struct{})
+			}
 			var wg sync.WaitGroup
 			for g := range 2 {
 				wg.Go(func() {
+					if tc.checkUpdates && g == 1 {
+						<-firstPublished
+					}
 					for i := range tc.perGoroutine {
-						hx.record(t, tc.message(g, i))
+						rec := hx.record(t, tc.message(g, i))
+						if tc.checkUpdates && g == 0 && i == 0 {
+							firstRecorded <- rec
+							<-firstPublished
+						}
 					}
 				})
+			}
+			var initial []appwire.HistoryUpdatedParams
+			if tc.checkUpdates {
+				first := <-firstRecorded
+				initial = hx.updatesThrough(t, first.Offset+first.Length)
+				close(firstPublished)
 			}
 			wg.Wait()
 
 			if tc.checkUpdates {
-				updates := hx.updatesThrough(t, hx.writer.RecordedLength())
+				updates := append(initial, hx.updatesThrough(t, hx.writer.RecordedLength())...)
 				seen := map[string]bool{}
 				var versions, turnVersions []uint64
 				for _, params := range updates {
