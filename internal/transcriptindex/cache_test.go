@@ -305,6 +305,82 @@ func TestCacheConcurrentAcquireOfOnePathOpensOnce(t *testing.T) {
 	c.Release(handles[1])
 }
 
+// TestCacheConcurrentAcquireSharesOneOpen checks that two concurrent
+// Acquires of the same path share one Open call and both end up with the
+// same handle, whichever open policy the cache uses.
+func TestCacheConcurrentAcquireSharesOneOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		newCache       func(t *testing.T, opens *atomic.Int32) (*Cache, string)
+		checkRefCounts bool
+	}{
+		{
+			name: "ordinary open",
+			newCache: func(t *testing.T, opens *atomic.Int32) (*Cache, string) {
+				path := openPaths(t, 1)[0]
+				old := cacheOpenHook
+				cacheOpenHook = func(string) { opens.Add(1) }
+				t.Cleanup(func() { cacheOpenHook = old })
+				c := NewCache(4)
+				t.Cleanup(func() { _ = c.Close() })
+				return c, path
+			},
+			checkRefCounts: true,
+		},
+		{
+			name: "injected open",
+			newCache: func(t *testing.T, opens *atomic.Int32) (*Cache, string) {
+				path := writeFixture(t, fixture{name: "cache", header: everything().header, lines: []fixtureLine{entryLine(user("hello"))}})
+				c := NewCacheWithOpen(4, func(path, dir string) (*Index, error) {
+					opens.Add(1)
+					return OpenRefusing(path, dir)
+				})
+				t.Cleanup(func() { _ = c.Close() })
+				return c, path
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opens atomic.Int32
+			c, path := tc.newCache(t, &opens)
+
+			var wg sync.WaitGroup
+			handles := make([]*Index, 2)
+			errs := make([]error, 2)
+			for i := range 2 {
+				wg.Go(func() {
+					handles[i], errs[i] = c.Acquire(path)
+				})
+			}
+			wg.Wait()
+			for _, err := range errs {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if handles[0] != handles[1] {
+				t.Fatal("concurrent Acquires of one path returned different handles")
+			}
+			if got := opens.Load(); got != 1 {
+				t.Fatalf("Open called %d times for one path acquired concurrently, want 1", got)
+			}
+			if tc.checkRefCounts {
+				if got := c.refCount(path); got != 2 {
+					t.Fatalf("refcount = %d after two Acquires, want 2", got)
+				}
+				c.Release(handles[0])
+				if got := c.refCount(path); got != 1 {
+					t.Fatalf("refcount = %d after one Release of two Acquires, want 1", got)
+				}
+				c.Release(handles[1])
+				return
+			}
+			c.Release(handles[0])
+			c.Release(handles[1])
+		})
+	}
+}
+
 // TestCacheCloseBetweenOpenAndPublishLeavesNoEntryAndErrorsWaiters forces
 // Close to run in the window between a miss's Open call returning and open()
 // re-taking the lock to publish it, using the cacheOpenedHook seam. The

@@ -1,6 +1,7 @@
 package transcriptindex
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -539,6 +540,302 @@ func TestALegacyCallRunsUntilTheSessionMovesOn(t *testing.T) {
 				if !reflect.DeepEqual(got, tc.want) {
 					t.Errorf("%s read call statuses = %v, want %v", name, got, tc.want)
 				}
+			}
+		})
+	}
+}
+
+// fullReadTurnWant is the turn shape a full-read row checks on every
+// fragment of the turn and on the index's matching turn.
+type fullReadTurnWant struct {
+	status          string
+	wantErrorNil    bool
+	wantErrorNonNil bool
+	wantError       *appwire.TurnError
+	durationNil     bool
+	checkDuration   bool
+	duration        int64
+	completedNil    bool
+	checkCompleted  bool
+	completedAt     int64
+}
+
+func (w fullReadTurnWant) check(t *testing.T, label string, turn appwire.Turn) {
+	t.Helper()
+	if turn.Status != w.status {
+		t.Fatalf("%s = %s, want %s", label, dump(turn), w.status)
+	}
+	if w.wantErrorNil && turn.Error != nil {
+		t.Fatalf("%s = %s, want no error", label, dump(turn))
+	}
+	if w.wantErrorNonNil && turn.Error == nil {
+		t.Fatalf("%s = %s, want the file's diagnostic", label, dump(turn))
+	}
+	if w.wantError != nil && !reflect.DeepEqual(turn.Error, w.wantError) {
+		t.Fatalf("%s = %s, want diagnostic %+v", label, dump(turn), w.wantError)
+	}
+	if w.durationNil && turn.DurationMS != nil {
+		t.Fatalf("%s = %s, want no duration", label, dump(turn))
+	}
+	if w.checkDuration && (turn.DurationMS == nil || *turn.DurationMS != w.duration) {
+		t.Fatalf("%s = %s, want duration %d ms", label, dump(turn), w.duration)
+	}
+	if w.completedNil && turn.CompletedAt != nil {
+		t.Fatalf("%s = %s, want no completion time", label, dump(turn))
+	}
+	if w.checkCompleted && (turn.CompletedAt == nil || *turn.CompletedAt != w.completedAt) {
+		t.Fatalf("%s = %s, want completion time %d", label, dump(turn), w.completedAt)
+	}
+}
+
+func fullReadCallRows(turns []appwire.Turn, turnID string) []string {
+	var rows []string
+	for _, turn := range turns {
+		if turn.ID != turnID {
+			continue
+		}
+		for _, item := range turn.Items {
+			if item.Type == "commandExecution" {
+				rows = append(rows, item.CallID+"|"+item.Status)
+			}
+		}
+	}
+	return rows
+}
+
+func indexedCallRows(items []appwire.ThreadItem) []string {
+	var rows []string
+	for _, item := range items {
+		if item.Type == "commandExecution" {
+			rows = append(rows, item.CallID+"|"+item.Status)
+		}
+	}
+	return rows
+}
+
+// TestFullReadTurns checks the full read against the index across the turn
+// shapes a saved session can contain: completion and reopen folds, stamped
+// figures, diagnostics, open executions, gap openers and unanswered calls.
+func TestFullReadTurns(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		fixture      string
+		entries      int // prefix length of the fixture lines; negative for all
+		lines        []fixtureLine
+		turnID       string
+		minFragments int
+		want         fullReadTurnWant
+		checkCalls   func(t *testing.T, turns []appwire.Turn, indexed []appitempaging.TranscriptItemCandidate)
+	}{
+		{
+			name: "interrupted completion folds into status", fixture: "interrupted call", entries: -1,
+			turnID: "turn_m22", want: fullReadTurnWant{status: appwire.TurnStatusInterrupted},
+		},
+		{
+			name: "reopen and completion fold in order", fixture: "open and reclaimed", entries: -1,
+			turnID: "turn_m16", minFragments: 2,
+			want: fullReadTurnWant{status: appwire.TurnStatusCompleted, wantErrorNil: true},
+		},
+		{
+			name: "stamped completion figures on turn_m15", fixture: "open and reclaimed", entries: -1,
+			turnID: "turn_m15",
+			want: fullReadTurnWant{
+				status: appwire.TurnStatusCompleted, wantErrorNil: true,
+				checkDuration: true, duration: 5000,
+				checkCompleted: true, completedAt: fixtureClock.Add(45e9).UnixMilli(),
+			},
+		},
+		{
+			name: "stamped completion figures on turn_m16", fixture: "open and reclaimed", entries: -1,
+			turnID: "turn_m16",
+			want: fullReadTurnWant{
+				status: appwire.TurnStatusCompleted, wantErrorNil: true,
+				checkDuration: true, duration: 2500,
+				checkCompleted: true, completedAt: fixtureClock.Add(48e9).UnixMilli(),
+			},
+		},
+		{
+			name: "reopen clears completion figures", fixture: "open and reclaimed", entries: 10,
+			turnID: "turn_m16",
+			want:   fullReadTurnWant{status: appwire.TurnStatusInProgress, durationNil: true, completedNil: true},
+		},
+		{
+			name: "zero duration is kept", fixture: "open and reclaimed",
+			lines: []fixtureLine{
+				entryLine(opens("turn_z1", schema.TurnSpanExecution, user("instant"))),
+				entryLine(inTurn("turn_z1", assistant(text("done")))),
+				entryLine(completion("turn_z1", schema.TurnCompleted, 5, 0)),
+			},
+			turnID: "turn_z1",
+			want:   fullReadTurnWant{status: appwire.TurnStatusCompleted, checkDuration: true, duration: 0},
+		},
+		{
+			name: "stamped failure diagnostic on every fragment", fixture: "delivery inside an execution",
+			lines: []fixtureLine{
+				entryLine(opens("turn_d1", schema.TurnSpanExecution, user("start"))),
+				entryLine(inTurn("turn_d1", assistant(text("working")))),
+				entryLine(opens("t_delivery_d1", schema.TurnSpanDelivery, steering("a note"))),
+				entryLine(inTurn("turn_d1", standalone(schema.TurnFailure, "run failed"))),
+				entryLine(completion("turn_d1", schema.TurnFailed, 20, 700)),
+			},
+			turnID: "turn_d1",
+			want:   fullReadTurnWant{status: appwire.TurnStatusFailed, wantErrorNonNil: true},
+		},
+		{
+			name: "reopened turn reports in progress", fixture: "open and reclaimed",
+			lines: []fixtureLine{
+				entryLine(opens("turn_r1", schema.TurnSpanExecution, user("start"))),
+				entryLine(inTurn("turn_r1", assistant(text("working")))),
+				entryLine(completion("turn_r1", schema.TurnFailed, 20, 700)),
+				entryLine(reopen("turn_r1")),
+			},
+			turnID: "turn_r1", want: fullReadTurnWant{status: appwire.TurnStatusInProgress},
+		},
+		{
+			name: "replayed failure copy is ignored", fixture: "open and reclaimed",
+			lines: func() []fixtureLine {
+				older := inTurn("turn_c1", standalone(schema.TurnFailure, "older failure"))
+				return []fixtureLine{
+					entryLine(opens("turn_c1", schema.TurnSpanExecution, user("start"))),
+					entryLine(inTurn("turn_c1", assistant(text("working")))),
+					entryLine(older),
+					entryLine(inTurn("turn_c1", standalone(schema.TurnFailure, "latest failure"))),
+					entryLine(completion("turn_c1", schema.TurnFailed, 20, 700)),
+					entryLine(foldCopy(older, 2)),
+				}
+			}(),
+			turnID: "turn_c1",
+			want:   fullReadTurnWant{status: appwire.TurnStatusFailed, wantError: &appwire.TurnError{Message: "latest failure"}},
+		},
+		{
+			name: "open execution stays in progress", fixture: "open and reclaimed", entries: 2,
+			turnID: "turn_m15",
+			want:   fullReadTurnWant{status: appwire.TurnStatusInProgress, durationNil: true, completedNil: true},
+		},
+		{
+			name: "open execution ignores failure diagnostic", fixture: "open and reclaimed",
+			lines: []fixtureLine{
+				entryLine(opens("turn_f1", schema.TurnSpanExecution, user("start"))),
+				entryLine(inTurn("turn_f1", assistant(text("working")))),
+				entryLine(inTurn("turn_f1", standalone(schema.TurnFailure, "run failed"))),
+			},
+			turnID: "turn_f1",
+			want:   fullReadTurnWant{status: appwire.TurnStatusInProgress, wantErrorNil: true},
+		},
+		{
+			name: "gap opened by notice stays completed", fixture: "notices",
+			lines: []fixtureLine{
+				entryLine(opens("t_gap_n1", schema.TurnSpanGap, noticed(schema.NoticeInfo{Kind: schema.NoticeGoalEnded, GoalEnded: &schema.GoalEndedNotice{Status: "complete", Iterations: 2}}))),
+				entryLine(inTurn("t_gap_n1", withModel(standalone(schema.TurnModelSwitch, "switched to gpt-next"), "gpt-next"))),
+			},
+			turnID: "t_gap_n1", want: fullReadTurnWant{status: appwire.TurnStatusCompleted},
+		},
+		{
+			name: "unanswered calls interrupted at completion", fixture: "interrupted call", entries: -1,
+			turnID: "turn_m22", want: fullReadTurnWant{status: appwire.TurnStatusInterrupted},
+			checkCalls: func(t *testing.T, turns []appwire.Turn, indexed []appitempaging.TranscriptItemCandidate) {
+				want := map[string]string{
+					"ic1": appwire.TurnStatusInterrupted,
+					"ic2": appwire.TurnStatusCompleted,
+				}
+				full := map[string]string{}
+				for _, turn := range turns {
+					for _, item := range turn.Items {
+						if item.CallID != "" {
+							full[item.CallID] = item.Status
+						}
+					}
+				}
+				if !reflect.DeepEqual(full, want) {
+					t.Fatalf("full read call statuses = %v, want %v", full, want)
+				}
+				idx := map[string]string{}
+				for _, item := range itemsOf(indexed, "turn_m22") {
+					if item.CallID != "" {
+						idx[item.CallID] = item.Status
+					}
+				}
+				if !reflect.DeepEqual(idx, want) {
+					t.Fatalf("indexed call statuses = %v, want %v", idx, want)
+				}
+			},
+		},
+		{
+			name: "interrupted steering gap stays completed", fixture: "gap turns",
+			lines: func() []fixtureLine {
+				canceled := steering("cancelled before it began")
+				canceled.SteeringKind = events.SteeringKindInterrupted
+				return []fixtureLine{
+					entryLine(opens("t_gap_c1", schema.TurnSpanGap, canceled)),
+				}
+			}(),
+			turnID: "t_gap_c1", want: fullReadTurnWant{status: appwire.TurnStatusCompleted},
+		},
+		{
+			name: "duplicated call id unanswered", fixture: "interrupted call",
+			lines: []fixtureLine{
+				entryLine(opens("turn_dup1", schema.TurnSpanExecution, user("start"))),
+				entryLine(inTurn("turn_dup1", inRound(assistant(text("calling"), call("dup1", "read_file", `{}`), call("dup1", "read_file", `{}`)), "r_dup"))),
+				entryLine(completion("turn_dup1", schema.TurnInterrupted, 90, 10)),
+			},
+			turnID: "turn_dup1", want: fullReadTurnWant{status: appwire.TurnStatusInterrupted},
+			checkCalls: func(t *testing.T, turns []appwire.Turn, indexed []appitempaging.TranscriptItemCandidate) {
+				want := []string{"dup1|" + appwire.TurnStatusInterrupted, "dup1|" + appwire.TurnStatusInterrupted}
+				if got := fullReadCallRows(turns, "turn_dup1"); !reflect.DeepEqual(got, want) {
+					t.Fatalf("full read call rows = %v, want %v", got, want)
+				}
+				if got := indexedCallRows(itemsOf(indexed, "turn_dup1")); !reflect.DeepEqual(got, want) {
+					t.Fatalf("indexed call rows = %v, want %v", got, want)
+				}
+			},
+		},
+		{
+			name: "duplicated call id answered", fixture: "interrupted call",
+			lines: []fixtureLine{
+				entryLine(opens("turn_dup1", schema.TurnSpanExecution, user("start"))),
+				entryLine(inTurn("turn_dup1", inRound(assistant(text("calling"), call("dup1", "read_file", `{}`), call("dup1", "read_file", `{}`)), "r_dup"))),
+				entryLine(inTurn("turn_dup1", results(result("dup1", "read_file", "ok")))),
+				entryLine(completion("turn_dup1", schema.TurnCompleted, 91, 10)),
+			},
+			turnID: "turn_dup1", want: fullReadTurnWant{status: appwire.TurnStatusCompleted},
+			checkCalls: func(t *testing.T, turns []appwire.Turn, indexed []appitempaging.TranscriptItemCandidate) {
+				want := []string{"dup1|" + appwire.TurnStatusCompleted, "dup1|" + appwire.TurnStatusInterrupted}
+				if got := fullReadCallRows(turns, "turn_dup1"); !reflect.DeepEqual(got, want) {
+					t.Fatalf("full read call rows = %v, want %v", got, want)
+				}
+				if got := indexedCallRows(itemsOf(indexed, "turn_dup1")); !reflect.DeepEqual(got, want) {
+					t.Fatalf("indexed call rows = %v, want %v", got, want)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newFormatFixture(t, tc.fixture)
+			if tc.lines != nil {
+				fx.lines = tc.lines
+			} else if tc.entries >= 0 {
+				fx.lines = fx.lines[:tc.entries]
+			}
+			turns := fullReadTurns(t, fx)
+			minFragments := tc.minFragments
+			if minFragments == 0 {
+				minFragments = 1
+			}
+			fragments := 0
+			for i := range turns {
+				if turns[i].ID != tc.turnID {
+					continue
+				}
+				fragments++
+				tc.want.check(t, fmt.Sprintf("full read %s fragment %d", tc.turnID, i), turns[i])
+			}
+			if fragments < minFragments {
+				t.Fatalf("full read %s fragments = %d, want at least %d: %s", tc.turnID, fragments, minFragments, dump(turns))
+			}
+			indexed := indexedCandidates(t, fx, -1)
+			tc.want.check(t, "indexed "+tc.turnID, turnOf(t, indexed, tc.turnID))
+			if tc.checkCalls != nil {
+				tc.checkCalls(t, turns, indexed)
 			}
 		})
 	}
