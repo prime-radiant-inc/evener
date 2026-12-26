@@ -371,7 +371,7 @@ func TestServeACPDelegationReadCursorCases(t *testing.T) {
 		name           string
 		id             int
 		arguments      map[string]any
-		argumentsAfter func() map[string]any
+		argumentsAfter func(t *testing.T) map[string]any
 		wantManifest   int
 		wantCode       string
 	}{
@@ -383,7 +383,7 @@ func TestServeACPDelegationReadCursorCases(t *testing.T) {
 		{
 			name: "another run's cursor refuses",
 			id:   36,
-			argumentsAfter: func() map[string]any {
+			argumentsAfter: func(t *testing.T) map[string]any {
 				page := delegationReadReportFrom(t, delegationReadAnswerRaw(t, session, 35, map[string]any{
 					"run": big.Run, "wait_ms": 5000,
 				}))
@@ -407,7 +407,7 @@ func TestServeACPDelegationReadCursorCases(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			arguments := tc.arguments
 			if tc.argumentsAfter != nil {
-				arguments = tc.argumentsAfter()
+				arguments = tc.argumentsAfter(t)
 			}
 			if tc.wantManifest > 0 {
 				manifest := delegationReadManifestFrom(t, delegationReadAnswerRaw(t, session, tc.id, arguments))
@@ -504,7 +504,7 @@ func TestServeACPDelegationSendRefusesNarrowedAllowlist(t *testing.T) {
 			}
 			// A resumed root replays the first boot's admitted mutation, so the held
 			// turn needs an id the previous worker never used to reach the vendor.
-			_, entry, session, closeRoot = bootDelegationResumedRoot(t, f, entry.SessionID, "mcp-hold-resumed")
+			_, _, session, closeRoot = bootDelegationResumedRoot(t, f, entry.SessionID, "mcp-hold-resumed")
 			defer closeRoot()
 
 			if code := delegationToolErrorCode(t, session, 30, "delegate_send", map[string]any{
@@ -1806,7 +1806,7 @@ func TestServeACPDelegationSupportsResumeBranches(t *testing.T) {
 		client.Close()
 		waitDelegationPeerExit(t, recordDir)
 
-		_, entry, session, closeResumed := resumeDelegationServe(t, f, entry.SessionID, held.Turn, "mcp-hold-branch-resumable")
+		_, _, session, closeResumed := resumeDelegationServe(t, f, entry.SessionID, held.Turn, "mcp-hold-branch-resumable")
 		defer closeResumed()
 
 		follow := sendDelegation(t, session, 30, map[string]any{
