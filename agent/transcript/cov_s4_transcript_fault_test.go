@@ -508,8 +508,17 @@ func TestAppend_SyncFailureSpendsTheSequenceOfTheLineItLeft(t *testing.T) {
 	if _, err := w.Record(retained, RecordOptions{Door: DoorBuffered}); err != nil {
 		t.Fatalf("buffered append error = %v, want nil: the whole line is a record", err)
 	}
-	if len(w.DrainWarnings()) != 1 {
+	warnings := w.DrainWarnings()
+	if len(warnings) != 1 {
 		t.Fatal("the buffered sync failure surfaced no warning")
+	}
+	if msg := warnings[0].Error(); !strings.HasPrefix(msg, "sync transcript entry") {
+		t.Fatalf("warning %q does not name the entry sync", msg)
+	} else if strings.Contains(msg, "rollback") {
+		t.Fatalf("buffered append warning %q names rollback; a buffered whole line must not roll back", msg)
+	}
+	if w.Poisoned() {
+		t.Fatal("a buffered sync failure poisoned the writer; its whole line is a record and it stays usable")
 	}
 	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("after")), RecordOptions{Door: DoorBuffered}); err != nil {
 		t.Fatalf("append after the faulted sync: %v", err)
@@ -533,6 +542,151 @@ func TestAppend_SyncFailureSpendsTheSequenceOfTheLineItLeft(t *testing.T) {
 	count, ok := w.FailedToolCalls()
 	if !ok || count != reader.Count() {
 		t.Fatalf("writer failure count = %d (counted=%v), want the %d a reader of the transcript counts", count, ok, reader.Count())
+	}
+}
+
+// --- 4. Durable append fault outcomes -----------------------------------------
+
+// TestAppendDurable_Faults drives every durable append failure path through one
+// fault-index table: a clean rollback surfaces the wrapped failure, a rollback
+// that cannot truncate leaves a retained whole line, and the seek and sync
+// rollback failures report their own detail.
+func TestAppendDurable_Faults(t *testing.T) {
+	cases := []struct {
+		name             string
+		faultOps         []int
+		wantRetained     bool
+		wantErrPrefix    string
+		wantErrContains  []string
+		wantErrAbsent    []string
+		wantInjected     bool
+		wantRollbackFail bool
+		wantWarningHas   []string
+		checkAccounting  bool
+	}{
+		{
+			name:            "write fails, rollback succeeds",
+			faultOps:        []int{1},
+			wantErrPrefix:   "write transcript entry",
+			wantErrAbsent:   []string{"rollback failed"},
+			wantInjected:    true,
+			checkAccounting: true,
+		},
+		{
+			name:          "sync fails, rollback succeeds",
+			faultOps:      []int{2},
+			wantErrPrefix: "sync transcript entry",
+			wantErrAbsent: []string{"rollback failed"},
+			wantInjected:  true,
+		},
+		{
+			name:          "seek start fails",
+			faultOps:      []int{0},
+			wantErrPrefix: "seek transcript append start",
+			wantInjected:  true,
+		},
+		{
+			name:             "write fails, rollback truncate fails",
+			faultOps:         []int{1, 2},
+			wantErrPrefix:    "write transcript entry",
+			wantErrContains:  []string{"rollback failed"},
+			wantRollbackFail: true,
+		},
+		{
+			name:             "sync fails, rollback truncate fails",
+			faultOps:         []int{2, 3},
+			wantRetained:     true,
+			wantRollbackFail: true,
+			wantWarningHas:   []string{"rollback failed", "truncate to"},
+		},
+		{
+			name:             "sync fails, rollback seek fails",
+			faultOps:         []int{2, 4},
+			wantErrPrefix:    "sync transcript entry",
+			wantErrContains:  []string{"rollback failed", "seek eof"},
+			wantRollbackFail: true,
+		},
+		{
+			name:             "sync fails, rollback truncate and seek fail",
+			faultOps:         []int{2, 3, 4},
+			wantRetained:     true,
+			wantRollbackFail: true,
+			wantWarningHas:   []string{"rollback failed", "seek eof"},
+		},
+		{
+			name:             "sync fails, rollback sync fails",
+			faultOps:         []int{2, 5},
+			wantErrPrefix:    "sync transcript entry",
+			wantErrContains:  []string{"rollback failed", "sync rollback truncate"},
+			wantRollbackFail: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := bytes.Repeat([]byte{0x01}, 128)
+			for _, op := range tc.faultOps {
+				plan[created+op] = 0x00
+			}
+			fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(plan))
+			w, err := newWriterFS(fs, faultTranscriptPath, faultTestHeader(), true)
+			if err != nil {
+				t.Fatalf("newWriterFS: %v", err)
+			}
+			_, recordErr := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("x")), RecordOptions{Door: DoorDurable})
+			if tc.wantRetained {
+				if recordErr != nil {
+					t.Fatalf("Record(DoorDurable) error = %v, want nil: the truncate failed, so the whole line is a record", recordErr)
+				}
+				warnings := w.DrainWarnings()
+				if len(warnings) != 1 {
+					t.Fatalf("warnings = %d, want the one retained entry", len(warnings))
+				}
+				msg := warnings[0].Error()
+				for _, want := range tc.wantWarningHas {
+					if !strings.Contains(msg, want) {
+						t.Fatalf("warning = %q, want a rollback-failed %q detail", msg, want)
+					}
+				}
+				if tc.wantRollbackFail && !errors.Is(warnings[0], ErrRollbackFailed) {
+					t.Fatalf("warning = %v, want it to wrap ErrRollbackFailed", warnings[0])
+				}
+				if w.Poisoned() {
+					t.Fatal("a retained whole line poisoned the writer; retained is debt the next fsync settles, not poison")
+				}
+				return
+			}
+			if recordErr == nil {
+				t.Fatal("expected an error from the faulted durable append")
+			}
+			msg := recordErr.Error()
+			if !strings.HasPrefix(msg, tc.wantErrPrefix) {
+				t.Fatalf("error = %q, want prefix %q", msg, tc.wantErrPrefix)
+			}
+			for _, want := range tc.wantErrContains {
+				if !strings.Contains(msg, want) {
+					t.Fatalf("error = %q, want substring %q", msg, want)
+				}
+			}
+			for _, absent := range tc.wantErrAbsent {
+				if strings.Contains(msg, absent) {
+					t.Fatalf("error = %q, want no %q suffix", msg, absent)
+				}
+			}
+			if tc.wantInjected && !errors.Is(recordErr, fault.ErrInjected) {
+				t.Fatalf("error = %v, want wrapped fault.ErrInjected", recordErr)
+			}
+			if tc.wantRollbackFail && !errors.Is(recordErr, ErrRollbackFailed) {
+				t.Fatalf("error = %v, want an indeterminate-append outcome callers can reconcile on", recordErr)
+			}
+			if tc.checkAccounting {
+				if seq := tailNextSeq(w); seq != 1 {
+					t.Fatalf("seq = %d after failed durable append, want 1", seq)
+				}
+				if w.tail.nextOrdinal != 0 {
+					t.Fatalf("ordinal = %d after failed durable append, want 0", w.tail.nextOrdinal)
+				}
+			}
+		})
 	}
 }
 
@@ -745,5 +899,44 @@ func TestOpenWriterFS_SeekToEndFails(t *testing.T) {
 	}
 	if !errors.Is(err, fault.ErrInjected) {
 		t.Fatalf("error = %v, want wrapped fault.ErrInjected", err)
+	}
+}
+
+// TestOpenWriterFS_ErrorArms drives every reopen failure path through one fault
+// table: open, read, partial-tail truncate and seek-to-end each surface their
+// own wrapped error and leak no writer.
+func TestOpenWriterFS_ErrorArms(t *testing.T) {
+	cases := []struct {
+		name        string
+		partialTail bool
+		faultOp     int
+		wantPrefix  string
+	}{
+		{"open file fails", false, 0, "open transcript for resume"},
+		{"read fails", false, 1, "read transcript for resume"},
+		{"partial tail truncate fails", true, 5, "truncate partial line"},
+		{"seek to end fails", false, 3, "seek to end of transcript"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, data := makeValidTranscript(t)
+			if tc.partialTail {
+				data = append(append([]byte{}, data...), []byte("partial-junk-no-nl")...)
+			}
+			fs := fault.FS(memWithFile(t, data), fault.FromBytes(faultPlan(tc.faultOp)))
+			w, err := openWriterFS(fs, faultTranscriptPath)
+			if err == nil {
+				t.Fatal("expected error from faulted open")
+			}
+			if w != nil {
+				t.Fatalf("writer leaked on error path: %+v", w)
+			}
+			if !strings.HasPrefix(err.Error(), tc.wantPrefix) {
+				t.Fatalf("error = %q, want prefix %q", err.Error(), tc.wantPrefix)
+			}
+			if !errors.Is(err, fault.ErrInjected) {
+				t.Fatalf("error = %v, want wrapped fault.ErrInjected", err)
+			}
+		})
 	}
 }

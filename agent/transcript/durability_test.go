@@ -240,6 +240,12 @@ func TestAppendSyncedReportsRetainedUnsyncedForAdoptionWithoutDuplication(t *tes
 	if !errors.As(err, &retained) || retained.Seq != 0 {
 		t.Fatalf("AppendSynced error = %v, want a RetainedUnsyncedError carrying seq 0", err)
 	}
+	if !errors.Is(err, fault.ErrInjected) {
+		t.Fatalf("Record(DoorSynced) error = %v, want the injected barrier failure", err)
+	}
+	if w.Poisoned() {
+		t.Fatal("an unsynced whole line poisoned the writer; only a partial line does")
+	}
 	// An owner that heeds this does not re-append; the file holds one line.
 	if entries := faultTestEntries(t, base); len(entries) != 1 {
 		t.Fatalf("entries = %d, want the one retained record (an owner that re-appended here would duplicate it)", len(entries))
