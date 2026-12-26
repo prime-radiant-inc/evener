@@ -149,7 +149,7 @@ const twoMessages = `{"seed":1,"clients":[{"id":"web-1","kind":"web"}],"steps":[
 // The most that -lag takes has goroutines wait: the trace says how often.
 func TestTheMostLagIsNotNone(t *testing.T) {
 	_, out := play(t, fmt.Sprintf(twoMessages, ""), "-lag", "1000000", "-v")
-	if m := regexp.MustCompile(`(?m) lag +(\d+)`).FindSubmatch(out); m == nil || string(m[1]) == "0" {
+	if m := regexp.MustCompile(`(?m) lag +(\d+)`).FindSubmatch(out); len(m) < 2 || string(m[1]) == "0" {
 		t.Errorf("goroutines waited %q times", m)
 	}
 }
