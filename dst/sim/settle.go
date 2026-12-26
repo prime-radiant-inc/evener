@@ -60,6 +60,10 @@ func (r *Runner) answerAll() bool {
 	return found
 }
 
+// hubEnds is how long a service manager waits for a hub that it has asked to
+// end, before it kills it.
+const hubEnds = 90 * time.Second
+
 // Settle ends the disturbances, brings everything back and lets the
 // installation finish its work, as it must without further help.
 func (r *Runner) Settle() {
@@ -72,8 +76,11 @@ func (r *Runner) Settle() {
 		p.CrashNever()
 		p.FailAt(nil)
 	}
-	for w.Hub.Ending || w.Hub == r.leaving && !w.Hub.Exited {
-		w.Run(100*time.Millisecond, nil)
+	for from := w.Now(); !w.stopped() && (w.Hub.Ending || w.Hub == r.leaving && !w.Hub.Exited); w.Run(100*time.Millisecond, nil) {
+		if alive(w.Hub) && w.Now()-from > hubEnds {
+			w.fault("stuck", fmt.Sprintf("the hub was asked to end, and runs on after %v", hubEnds))
+			w.K.Kill(w.Hub, "did not end in time")
+		}
 	}
 	if w.Hub.Exited {
 		r.Restarts++

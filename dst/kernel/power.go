@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"simrt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,12 +20,23 @@ import (
 // names survive in the order in which they were made, and reach the disk by
 // themselves within commitTime. Data takes flushTime, so a new file can survive
 // without its contents, but a rename over an existing file brings them along.
+//
+// A lazy disk does none of these favours. It keeps what fsync(2) promises:
+// "Calling fsync() does not necessarily ensure that the entry in the directory
+// containing the file has also reached disk. For that an explicit fsync() on a
+// file descriptor for the directory is also needed." So a rename, a removal or
+// a link stays in doubt until its directory is synced, or commitTime has passed.
+// One thing it does beyond the manual: a file that is synced keeps the name that
+// it was created with, because every file system with a log, such as XFS or
+// Btrfs, writes the creation along with the file. A program that relies on it
+// loses nothing on any of them.
 type volatile struct {
-	names []name                   // creations, removals and renames, oldest first
-	saved int                      // how many came before names[0]
+	names []name                   // creations, removals and renames that some disk may lose, oldest first
+	made  int                      // how many there were in all
+	saved int                      // the last of them that is on an ext4 disk
 	data  map[[2]uint64]*unwritten // by device and inode
 	order [][2]uint64
-	kept  int // files kept alive in dir, because a removal may be taken back
+	kept  int // files kept alive in dir so far, because a removal may be taken back
 	dir   string
 }
 
@@ -36,8 +48,12 @@ const (
 
 // name is a change of names and how to take it back.
 type name struct {
-	at   time.Time
-	undo func()
+	n     int // counted from 1
+	at    time.Time
+	undo  func()
+	paths []string  // what it created, removed or renamed
+	file  [2]uint64 // that it created
+	spare string    // the file that it removed
 }
 
 // unwritten holds the writes to one file since its last fsync.
@@ -112,7 +128,10 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 		}
 		r, e := k.do(p, nr, a)
 		if e == 0 && !existed && strings.HasPrefix(path, k.Root) {
-			v.renamed(func() { _ = os.Remove(path) })
+			v.renamed("", func() { _ = os.Remove(path) }, path)
+			if unix.Lstat(path, &st) == nil {
+				v.names[len(v.names)-1].file = [2]uint64{st.Dev, st.Ino}
+			}
 		}
 		return r, e
 	case unix.SYS_UNLINKAT:
@@ -123,13 +142,13 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 			v.drop(spare)
 			return r, e
 		}
-		v.renamed(func() {
+		v.renamed(spare, func() {
 			if a[2]&unix.AT_REMOVEDIR != 0 {
 				_ = os.Mkdir(path, 0o700)
 			} else if spare != "" {
 				_ = os.Rename(spare, path)
 			}
-		})
+		}, path)
 		return r, e
 	case unix.SYS_RENAMEAT, unix.SYS_RENAMEAT2, unix.SYS_LINKAT:
 		from, to := k.full(p, a[0], a[1]), k.full(p, a[2], a[3])
@@ -144,7 +163,11 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 			v.drop(spare)
 			return r, e
 		}
-		v.renamed(func() {
+		paths := []string{to, from}
+		if link {
+			paths = paths[:1]
+		}
+		v.renamed(spare, func() {
 			if link {
 				_ = os.Remove(to)
 				return
@@ -153,11 +176,11 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 			if spare != "" {
 				_ = os.Rename(spare, to)
 			}
-		})
+		}, paths...)
 		if u != nil {
 			for i := range u.writes {
 				if u.writes[i].with == 0 {
-					u.writes[i].with = v.saved + len(v.names)
+					u.writes[i].with = v.made
 				}
 			}
 		}
@@ -166,15 +189,38 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 		path := k.full(p, a[1], a[2])
 		r, e := k.do(p, nr, a)
 		if e == 0 {
-			v.renamed(func() { _ = os.Remove(path) })
+			v.renamed("", func() { _ = os.Remove(path) }, path)
 		}
 		return r, e
 	}
 	return k.do(p, nr, a)
 }
 
-func (v *volatile) renamed(undo func()) {
-	v.names = append(v.names, name{time.Now(), undo})
+func (v *volatile) renamed(spare string, undo func(), paths ...string) {
+	v.made++
+	for i, path := range paths {
+		paths[i] = filepath.Clean(path)
+	}
+	v.names = append(v.names, name{n: v.made, at: time.Now(), undo: undo, paths: paths, spare: spare})
+}
+
+// settle makes those changes final that sure picks, and every earlier one of the
+// same names or of a directory above them, without which they could not be.
+func (v *volatile) settle(sure func(x name) bool) {
+	var on []string // what is on the disk
+	related := func(x name) bool {
+		return slices.ContainsFunc(x.paths, func(path string) bool {
+			return slices.ContainsFunc(on, func(other string) bool { return under(path, other) || under(other, path) })
+		})
+	}
+	for i, x := range slices.Backward(v.names) {
+		if sure(x) || related(x) {
+			on = append(on, x.paths...)
+			v.drop(x.spare)
+			v.names[i].undo = nil
+		}
+	}
+	v.names = slices.DeleteFunc(v.names, func(x name) bool { return x.undo == nil })
 }
 
 // at returns the record of the file at path, or nil if all of it is on the disk.
@@ -280,14 +326,24 @@ func (v *volatile) drop(spare string) {
 	}
 }
 
+// all makes every change of names final.
+func (v *volatile) all() {
+	v.saved = v.made
+	v.settle(func(name) bool { return true })
+}
+
 func (v *volatile) sync(fd int) {
-	v.saved += len(v.names)
-	v.names = nil
-	for i := range v.kept {
-		_ = os.Remove(filepath.Join(v.dir, strconv.Itoa(i+1)))
+	v.saved = v.made
+	id, _, ok := fileID(fd)
+	dir := ""
+	if !ok {
+		dir, _ = os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
 	}
-	v.kept = 0
-	if id, _, ok := fileID(fd); ok {
+	v.settle(func(x name) bool {
+		return time.Since(x.at) > commitTime || ok && x.file == id ||
+			slices.ContainsFunc(x.paths, func(path string) bool { return filepath.Dir(path) == dir })
+	})
+	if ok {
 		if u := v.data[id]; u != nil {
 			_ = unix.Close(u.fd)
 			delete(v.data, id)
@@ -295,9 +351,7 @@ func (v *volatile) sync(fd int) {
 	}
 }
 
-// lose takes back a part of what need not be on the disk. lazy is a file
-// system without the two favours that ext4 does to programs that forget to
-// sync, such as XFS.
+// lose takes back a part of what need not be on the disk, lazy or like ext4.
 func (v *volatile) lose(lazy bool) (names, writes int) {
 	between := func(from, to int) int { // how many survive: sure ones, and any number of the others
 		switch simrt.Draw() % 3 {
@@ -308,16 +362,22 @@ func (v *volatile) lose(lazy bool) (names, writes int) {
 		}
 		return from + int(simrt.Draw()%uint64(to-from+1))
 	}
+	open := v.names
+	if !lazy {
+		open = slices.DeleteFunc(slices.Clone(open), func(x name) bool { return x.n <= v.saved })
+	}
 	sure := 0
-	for sure < len(v.names) && time.Since(v.names[sure].at) > commitTime {
+	for sure < len(open) && time.Since(open[sure].at) > commitTime {
 		sure++
 	}
-	stay := between(sure, len(v.names))
-	for i := len(v.names) - 1; i >= stay; i-- {
-		v.names[i].undo()
+	stay := between(sure, len(open))
+	for _, x := range slices.Backward(open[stay:]) {
+		x.undo()
 		names++
 	}
-	v.saved += stay
+	if stay > 0 {
+		v.saved = open[stay-1].n
+	}
 	for _, id := range v.order {
 		u := v.data[id]
 		if u == nil {
@@ -349,7 +409,7 @@ func (v *volatile) lose(lazy bool) (names, writes int) {
 		}
 		_ = unix.Close(u.fd)
 	}
-	v.order, v.names, v.kept = nil, nil, 0
+	v.order, v.names, v.kept, v.saved = nil, nil, 0, v.made
 	_ = os.RemoveAll(v.dir)
 	_ = os.MkdirAll(v.dir, 0o700)
 	return names, writes

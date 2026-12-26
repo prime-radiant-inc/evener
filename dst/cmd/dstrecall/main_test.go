@@ -52,6 +52,25 @@ func TestALoopIsTheReportOfThePlanThatGuardsAgainstIt(t *testing.T) {
 	}
 }
 
+// A defect that shows in a run without one of its steps is not known to be the
+// one that the plan is kept for.
+func TestAReportWithoutAStepOfThePlanIsNone(t *testing.T) {
+	for problems, want := range map[string]string{
+		`{"kind":"lost"}`:                   reports,
+		`{"kind":"lost"},{"kind":"missed"}`: notDone,
+		`{"kind":"missed"},{"kind":"lost"}`: notDone,
+		`{"kind":"lost"},{"kind":"spin"}`:   notDone,
+	} {
+		f, err := readFinding([]byte(`{"plan":{"seed":1},"hits":{"0":1},"problems":[` + problems + `]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if became := f.became(regexp.MustCompile("^lost"), true); became != want {
+			t.Errorf("%s: %s", problems, became)
+		}
+	}
+}
+
 // What the simulator itself broke off shows nothing, whatever it had reported
 // until then: its lack may have brought that about.
 func TestARunThatTheSimulatorCutOffIsNoReport(t *testing.T) {

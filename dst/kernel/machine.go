@@ -124,8 +124,14 @@ func (p *Proc) label() string {
 // is up to the caller.
 func (m *Machine) PowerOff(lazy bool, spare func(p *Proc) bool) {
 	m.Off = spare == nil
+	for _, p := range m.procs {
+		p.dark = spare == nil || !spare(p)
+	}
+	for _, l := range m.k.Net.links { // nobody sends again what a process had sent last
+		l.late = slices.DeleteFunc(l.late, func(s straggler) bool { return s.of.p.dark })
+	}
 	for _, p := range m.Procs() {
-		if spare != nil && spare(p) {
+		if !p.dark {
 			continue
 		}
 		if !p.Ending {
@@ -149,7 +155,7 @@ func (m *Machine) Sync() {
 			delete(v.data, id)
 		}
 		v.order = nil
-		v.sync(-1)
+		v.all()
 	}
 }
 
@@ -159,6 +165,9 @@ func (m *Machine) PowerOn() {
 	m.Off = false
 	m.boots++
 	m.bootAt = time.Now().UnixNano()
+	for _, p := range m.procs {
+		p.dark = false
+	}
 	maps.DeleteFunc(m.procs, func(_ int, p *Proc) bool { return p.Exited })
 	m.nextPid, m.nextPort = firstPid, firstPort
 	for _, l := range m.k.Net.links {

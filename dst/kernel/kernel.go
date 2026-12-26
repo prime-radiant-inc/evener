@@ -49,6 +49,7 @@ type Proc struct {
 	Why        string // how it ended
 	Ending     bool   // it runs no more, but the kernel is still taking it down
 	Exited     bool
+	dark       bool      // its machine lost power and is not back yet
 	Crashed    bool      // by CrashAt
 	LastWord   string    // the last line that it wrote to standard error, if it gave up by itself
 	Told       bool      // it was sent a signal that ends a program
@@ -585,10 +586,11 @@ func (k *Kernel) gone(p *Proc) {
 		k.closeFD(p, f.fd)
 	}
 	for _, c := range sortedConns(p.conns) {
-		if p.On.Off {
+		if p.dark {
 			c.lose()
+		} else {
+			c.vanish()
 		}
-		c.vanish()
 	}
 	for _, l := range sortedListeners(p.lists) {
 		l.drop()

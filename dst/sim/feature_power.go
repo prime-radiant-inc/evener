@@ -6,7 +6,7 @@ import "slices"
 
 // power: the machine loses its power and starts again. Every process ends at
 // once, nobody is told, and the disk holds only what was synced and a part of
-// the rest. With mode "lazy" the file system is one like XFS. See Kernel.Volatile.
+// the rest. With mode "lazy" the disk keeps only what fsync promises. See Machine.Volatile.
 var _ = Register(&Feature{
 	Name: "power",
 	Fault: []Move{

@@ -580,7 +580,7 @@ func (r *Runner) Do(s Step) {
 		}
 		// The question may still be on its way, and be there before the client
 		// lets anybody answer it.
-		for end := w.Now() + ms2(int(s.When.For)) + time.Second; w.Now() < end; w.Run(50*time.Millisecond, nil) {
+		for end := w.Now() + ms2(int(s.When.For)) + time.Second; w.Now() < end && !w.stopped(); w.Run(50*time.Millisecond, nil) {
 			if r.asks(c, end-w.Now()); r.answer(c, s.N) {
 				break
 			}

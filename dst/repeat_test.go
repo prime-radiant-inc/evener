@@ -902,6 +902,45 @@ func TestAFaultMeetsWhatARealOneWould(t *testing.T) {
 	}
 }
 
+// A power cut tells nobody: the program on the other machine that served the
+// first one goes on for a while, as if it were only quiet there.
+func TestAPowerCutIsNotHeardElsewhere(t *testing.T) {
+	_, out := replay(t, `{"seed":11,"uses":["machine","power"],"clients":[{"id":"web-1","kind":"web"}],"steps":[
+		{"at":0,"do":"start","on":"web-1","chat":1,"host":"far","text":"m1 [say]"},{"at":6000,"do":"power","for":30000},{"at":20000,"do":"leave","on":"web-1"}]}`, "-v")
+	cut := regexp.MustCompile(`(?m)^ *([\d.]+)ms ssh\[\d+\] +end +power off`).FindSubmatch(out)
+	if cut == nil {
+		t.Fatalf("no ssh was cut off:\n%s", out)
+	}
+	off, _ := strconv.ParseFloat(string(cut[1]), 64)
+	for _, end := range regexp.MustCompile(`(?m)^ *([\d.]+)ms far:\S+ +end `).FindAllSubmatch(out, -1) {
+		if at, err := strconv.ParseFloat(string(end[1]), 64); err != nil || at >= off && at < off+10000 {
+			t.Errorf("the power went at %v ms, and a program of the other machine ended at %s ms", off, end[1])
+		}
+	}
+}
+
+// Where the sync of a file does not bring other changes of names to the disk,
+// a power cut takes back many more of them.
+func TestALazyDiskForgetsNamesThatOnlyAFileSyncFollowed(t *testing.T) {
+	most := map[string]int{}
+	for _, mode := range []string{"", "lazy"} {
+		for _, seed := range []int{3, 6} {
+			_, out := replay(t, fmt.Sprintf(`{"seed":%d,"uses":["power"],"clients":[{"id":"web-1","kind":"web"}],"steps":[
+				{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [write] [say]"},{"at":4500,"do":"send","on":"web-1","chat":1,"text":"m2 [write] [say]"},
+				{"at":5000,"do":"power","mode":%q,"for":3000}]}`, seed, mode), "-v")
+			lost := regexp.MustCompile(`(\d+) changes of names`).FindSubmatch(out)
+			if lost == nil {
+				t.Fatalf("no power cut:\n%s", out)
+			}
+			n, _ := strconv.Atoi(string(lost[1]))
+			most[mode] = max(most[mode], n)
+		}
+	}
+	if most["lazy"] < 3*max(most[""], 1) {
+		t.Errorf("at most %d names are lost, and %d on a lazy disk", most[""], most["lazy"])
+	}
+}
+
 // Nothing answers for a machine that has no power: whoever is connected to it
 // waits until his own patience ends.
 func TestAMachineWithoutPowerIsSilent(t *testing.T) {

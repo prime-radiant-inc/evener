@@ -333,7 +333,11 @@ func (l *Listener) drop() {
 	}
 	delete(l.p.lists, l)
 	for _, c := range l.queue {
-		c.vanish()
+		if l.p.dark {
+			c.lose()
+		} else {
+			c.vanish()
+		}
 	}
 	l.queue = nil
 	ring(&l.wait)
@@ -439,7 +443,7 @@ func (c *Conn) send(arrive func()) {
 		if c.gone {
 			return
 		}
-		if c.link.Down || c.peer.p.On.Off || len(c.held) > 0 {
+		if c.link.Down || c.peer.p.off() || len(c.held) > 0 {
 			if c.link.Down {
 				c.link.Held++
 			}
@@ -464,11 +468,14 @@ type straggler struct {
 	arrive func()
 }
 
+// off reports whether nothing that is sent to p arrives, for want of power.
+func (p *Proc) off() bool { return p.On.Off || p.dark }
+
 // arrive lets the held segments reach the other end. A machine without power
 // takes none: they are sent again until it is back.
 func (l *Link) arrive() {
 	for _, c := range sortedConns(l.conns) {
-		if c.peer.p.On.Off {
+		if c.peer.p.off() {
 			continue
 		}
 		held := c.held
@@ -480,7 +487,7 @@ func (l *Link) arrive() {
 	late := l.late
 	l.late = nil
 	for _, s := range late {
-		if s.of.peer.p.On.Off {
+		if s.of.peer.p.off() {
 			l.late = append(l.late, s)
 		} else {
 			s.arrive()
@@ -491,6 +498,9 @@ func (l *Link) arrive() {
 // hold keeps a segment until the link is back. That includes what a process
 // sent last, and the end of its connection, if it is gone by then.
 func (c *Conn) hold(arrive func()) {
+	if c.p.dark { // nobody sends it again
+		return
+	}
 	if c.closed || c.dead {
 		for _, f := range append(c.held, arrive) {
 			c.link.late = append(c.link.late, straggler{c, f})

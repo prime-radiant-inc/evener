@@ -310,7 +310,8 @@ has come of it. Such a request must not make another copy.
   start-up take time.
 - The disk keeps every write that was made before a crash of a process. Writes
   that were never synced are lost only by the `power` fault, which follows ext4 or,
-  with mode `lazy`, a file system like XFS.
+  with mode `lazy`, one that keeps only what `fsync(2)` promises: a rename or a removal
+  is in doubt until its directory is synced or 5 s have passed.
 - `ssh` speaks a protocol of its own. It has OpenSSH's exit codes, messages and
   time limits, but no keys, host keys, configuration files or shared connections.
 - One processor: goroutines interleave but never run at the same instant.

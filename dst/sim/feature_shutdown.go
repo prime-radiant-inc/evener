@@ -129,6 +129,7 @@ func (r *Runner) switchOn() {
 	w := r.W
 	w.Off = false
 	w.K.First().PowerOn()
+	r.vanished = w.Now()
 	for _, c := range w.Clients {
 		if r.going["down "+c.ID]--; r.going["down "+c.ID] == 0 {
 			r.links[c.ID].Heal()

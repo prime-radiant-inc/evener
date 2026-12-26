@@ -153,19 +153,24 @@ func (f finding) became(guards *regexp.Regexp, marked bool) string {
 	if why := f.cut(); why != "" {
 		return cutOff + ": " + why
 	}
-	undone := false
+	undone, matched := false, false
 	for _, x := range f.Problems {
-		if x.Kind == "spin" && guards.String() != "" && guards.MatchString("spin: "+x.What) { // it ended the run, and is the defect
+		matches := guards.MatchString(x.Kind + ": " + x.What)
+		if x.Kind == "spin" && guards.String() != "" && matches { // it ended the run, and is the defect
 			return reports
-		} else if slices.Contains([]string{"missed", "start", "spin"}, x.Kind) { // the run did not come to its checks
+		}
+		// Without one of its steps, or without its checks, the run was another one than the plan is kept for.
+		if slices.Contains([]string{"missed", "start", "spin"}, x.Kind) {
 			undone = true
-		} else if guards.MatchString(x.Kind + ": " + x.What) {
-			return reports
+		} else if matches {
+			matched = true
 		}
 	}
 	switch {
 	case undone:
 		return notDone
+	case matched:
+		return reports
 	case len(f.Hits) > 0:
 		return notNoticed
 	case marked:
