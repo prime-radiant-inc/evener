@@ -18,6 +18,10 @@ type testSQLHooks struct {
 	commitBefore   func() error
 	rollbackBefore func()
 	rowsAffected   func(result driver.Result) (int64, error)
+	prepare        func(query string) error
+	stmtExec       func() error
+	lastInsertID   func(result driver.Result) (int64, error)
+	closeBefore    func() error
 }
 
 // testSQLDriver wraps the real sqlite driver with testSQLHooks.
@@ -38,6 +42,11 @@ type testSQLTx struct {
 
 type testSQLResult struct {
 	real  driver.Result
+	hooks testSQLHooks
+}
+
+type testSQLStmt struct {
+	real  driver.Stmt
 	hooks testSQLHooks
 }
 
@@ -86,10 +95,30 @@ func (d *testSQLDriver) Open(name string) (driver.Conn, error) {
 }
 
 func (c *testSQLConn) Prepare(query string) (driver.Stmt, error) {
-	return c.real.Prepare(query)
+	if c.hooks.prepare != nil {
+		if err := c.hooks.prepare(query); err != nil {
+			return nil, err
+		}
+	}
+	stmt, err := c.real.Prepare(query)
+	if err != nil {
+		return nil, err
+	}
+	if c.hooks.stmtExec != nil || c.hooks.lastInsertID != nil {
+		return &testSQLStmt{real: stmt, hooks: c.hooks}, nil
+	}
+	return stmt, nil
 }
 
-func (c *testSQLConn) Close() error { return c.real.Close() }
+func (c *testSQLConn) Close() error {
+	if c.hooks.closeBefore != nil {
+		if err := c.hooks.closeBefore(); err != nil {
+			_ = c.real.Close()
+			return err
+		}
+	}
+	return c.real.Close()
+}
 
 func (c *testSQLConn) Begin() (driver.Tx, error) {
 	if c.hooks.beginBefore != nil {
@@ -172,6 +201,9 @@ func (t *testSQLTx) Rollback() error {
 }
 
 func (r *testSQLResult) LastInsertId() (int64, error) {
+	if r.hooks.lastInsertID != nil {
+		return r.hooks.lastInsertID(r.real)
+	}
 	return r.real.LastInsertId()
 }
 
@@ -180,6 +212,34 @@ func (r *testSQLResult) RowsAffected() (int64, error) {
 		return r.hooks.rowsAffected(r.real)
 	}
 	return r.real.RowsAffected()
+}
+
+func (s *testSQLStmt) Close() error  { return s.real.Close() }
+func (s *testSQLStmt) NumInput() int { return s.real.NumInput() }
+
+func (s *testSQLStmt) Exec(args []driver.Value) (driver.Result, error) {
+	return s.real.Exec(args) //nolint:staticcheck // deprecated driver.Stmt.Exec used for test coverage
+}
+
+func (s *testSQLStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	if s.hooks.stmtExec != nil {
+		if err := s.hooks.stmtExec(); err != nil {
+			return nil, err
+		}
+	}
+	execer, ok := s.real.(driver.StmtExecContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	result, err := execer.ExecContext(ctx, args)
+	if err != nil || result == nil || s.hooks.lastInsertID == nil {
+		return result, err
+	}
+	return &testSQLResult{real: result, hooks: s.hooks}, nil
+}
+
+func (s *testSQLStmt) Query(args []driver.Value) (driver.Rows, error) {
+	return s.real.Query(args) //nolint:staticcheck // deprecated driver.Stmt.Query used for test coverage
 }
 
 func testSQLExecContext(ctx context.Context, conn driver.Conn, query string, args []driver.NamedValue) (driver.Result, error) {
