@@ -496,6 +496,7 @@ type Result struct {
 	Phases    []Phase        `json:"phases,omitempty"` // and where it and that of the client hosts went
 	Problems  []Problem      `json:"problems,omitempty"`
 	Known     []Problem      `json:"known,omitempty"`
+	Asides    []Problem      `json:"asides,omitempty"`
 	Full      bool           `json:"full,omitempty"` // it took too much memory; where that ends a run depends on the machine
 	Died      string         `json:"died,omitempty"` // the simulator itself failed
 	Refusals  []Refusal      `json:"refusals,omitempty"`
@@ -539,6 +540,12 @@ func (r *Result) print() {
 	}
 	for _, x := range r.Known {
 		fmt.Printf("  %.3fs known %s: %.1500s\n", float64(x.At)/1e6, x.Kind, x.Detail)
+	}
+	if len(r.Asides) > 0 {
+		fmt.Printf("  beside that, %d steps or clicks of this drawn plan came to nothing:\n", len(r.Asides))
+	}
+	for _, x := range r.Asides {
+		fmt.Printf("    %.3fs %.1500s\n", float64(x.At)/1e6, x.Detail)
 	}
 }
 
@@ -602,7 +609,9 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}
 	steps, hash, _ := simrt.State()
 	out = &Result{Plan: p, Events: uint64(w.K.Trace.Count), Trace: fmt.Sprintf("%016x", w.K.Trace.Hash), Sched: fmt.Sprintf("%016x", hash),
-		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Swept: r.swept(), Did: r.Did, Hits: hits.All(), Phases: r.Phases, Full: w.full}
+		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Asides: w.Asides, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Swept: r.swept(), Did: r.Did, Hits: hits.All(), Phases: r.Phases, Full: w.full}
+	// What the run was after comes first, and then the steps that came to nothing.
+	slices.SortStableFunc(out.Problems, func(a, b Problem) int { return btoi(a.Kind == "missed") - btoi(b.Kind == "missed") })
 	for _, c := range w.Provider.Calls {
 		out.Answered += btoi(c.Done && !c.Side)
 	}

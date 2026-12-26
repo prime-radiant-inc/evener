@@ -96,8 +96,8 @@ func (r *Runner) turnedDown(x turndown) {
 	if r.retries {
 		return
 	}
-	if r.Plan.Name != "" && x.why != "pending" {
-		r.W.fault("missed", fmt.Sprintf("a step of this plan was not carried out: %s: %s", x.what, x.why))
+	if x.why != "pending" {
+		r.missed(fmt.Sprintf("a step of this plan was not carried out: %s: %s", x.what, x.why))
 	}
 	c := x.client
 	if c == nil || !c.Running() || !c.joined {

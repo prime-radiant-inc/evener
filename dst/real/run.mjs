@@ -246,7 +246,7 @@ function unsupported() {
   return "";
 }
 const NAME = /^[\w-]+$/;
-const PLAN = ["name", "seed", "yield", "slow", "think", "clients", "steps", "uses", "settings", "guards", "undo"];
+const PLAN = ["name", "seed", "yield", "slow", "think", "clients", "steps", "uses", "settings", "guards", "undo", "drawn"];
 const STEP = ["at", "do", "on", "chat", "host", "text", "mode", "n", "for", "when", "once"];
 const MODES = { send: ["queue", "steer"], crash: ["after"], cut: ["reset", "silent"], reload: ["close", "crash"], hide: ["hidden", "offline"] }; // Chromium does not freeze a page on demand
 // The features that bring nothing but steps and brackets, each of which is looked at by itself. The others change the
@@ -322,7 +322,10 @@ const DO = {
     awaited.set(s, "nobody missed the room");
     later("full disk", s.for, await machine.fill(s.n ?? 0, () => awaited.delete(s)));
   },
-  slowdisk: async (_, s) => later("slow disk", s.for, await machine.slowDisk(s.n)),
+  async slowdisk(_, s) {
+    awaited.set(s, "nobody waited for the disk");
+    later("slow disk", s.for, await machine.slowDisk(s.n, () => awaited.delete(s)));
+  },
   look: (_, s) => look(s.text),
   settle: async (_, s) => (await quiet(calm, false)) || missed(s, "the installation did not come to rest"),
 };
@@ -479,6 +482,7 @@ async function main() {
   const uncaught = Object.fromEntries([...clients.values()].map((c) => [c.id, c.uncaught]));
   const { problems: found, records } = check({ chats, sent, shown, looks: Object.entries(looks).filter(([name]) => name === "end" || /^form\d+$/.test(name)).flatMap(([, seen]) => Object.values(seen).map((x) => x.view)), provider, ran: machine.ran(), ends, uncaught, stateDir: machine.state });
   problems.push(...found);
+  problems.sort((a, b) => (a.kind === "missed") - (b.kind === "missed"));
   save(problems, records);
   for (const p of problems) console.log(`  ${p.kind}: ${p.detail}`);
   console.log(`${problems.length} problems in ${[...chats.values()].filter((c) => c.id).length} of ${chats.size} conversations; ${path.join(out, "result.json")}`);

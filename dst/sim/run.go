@@ -199,12 +199,25 @@ func (x *due) heard() func(outcome string, _ json.RawMessage) {
 	return func(outcome string, _ json.RawMessage) { x.did(outcome != refused) }
 }
 
+// missed reports a step that came to nothing. That fails a plan which somebody
+// wrote or kept. With a plan that a seed has drawn it is said beside the
+// problems, if at all.
+func (r *Runner) missed(what string) {
+	switch p := r.Plan; {
+	case p.Name == "":
+	case p.Drawn:
+		r.W.Asides = append(r.W.Asides, Problem{"missed", what, r.W.Now().Microseconds()})
+	default:
+		r.W.fault("missed", what)
+	}
+}
+
 // checkDues has a plan that somebody wrote or kept fail when one of its steps
 // came to nothing: it goes past what it is for, and shows nothing.
 func (r *Runner) checkDues() {
 	for _, x := range r.dues {
-		if r.Plan.Name != "" && !x.came {
-			r.W.fault("missed", fmt.Sprintf("a step of this plan came to nothing: %s: %s", x.missed, x.step))
+		if !x.came {
+			r.missed(fmt.Sprintf("a step of this plan came to nothing: %s: %s", x.missed, x.step))
 		}
 	}
 }

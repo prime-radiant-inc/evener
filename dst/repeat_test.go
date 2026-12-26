@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -113,6 +114,7 @@ func TestRefusals(t *testing.T) {
 type played struct {
 	Trace    string
 	Problems []struct{ Kind, Detail string }
+	Asides   []struct{ Detail string }
 }
 
 // play runs a plan with some options and returns the traces of the runs, and
@@ -287,5 +289,44 @@ func TestNoStepIsSilent(t *testing.T) {
 				t.Errorf("the step is silent: %+v", r.Problems)
 			}
 		})
+	}
+}
+
+// TestADrawnPlanSaysTheSameFromItsFile plays plans of seeds that somebody has
+// saved. Steps that find nobody are no news there: whoever replays what a search
+// has found must see that, as the search did.
+func TestADrawnPlanSaysTheSameFromItsFile(t *testing.T) {
+	bin := os.Getenv("DST_BIN")
+	if bin == "" {
+		t.Skip("DST_BIN names no simulator")
+	}
+	asides := 0
+	for seed := 1; seed <= 6; seed++ {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "results.jsonl")
+		cmd := exec.Command(bin, "-seed", strconv.Itoa(seed), "-root", dir, "-results", file)
+		cmd.Dir = ".."
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var searched struct {
+			played
+			Plan json.RawMessage
+		}
+		if err := json.Unmarshal(b, &searched); err != nil {
+			t.Fatal(err)
+		}
+		runs, _ := replay(t, string(searched.Plan))
+		if len(runs) != 1 || runs[0].Trace != searched.Trace || len(runs[0].Problems) > 0 {
+			t.Errorf("seed %d gave %s, and its file %+v", seed, searched.Trace, runs)
+		}
+		asides += len(runs[0].Asides)
+	}
+	if asides == 0 {
+		t.Error("no step of these seeds finds nobody, so this shows nothing")
 	}
 }

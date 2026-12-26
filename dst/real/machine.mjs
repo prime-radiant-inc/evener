@@ -108,7 +108,7 @@ export class Machine {
 
   // ---- crashes at a write ----
 
-  // Kills `pid` right after its `n`-th write from now, or as soon as a file that matches the glob of `when` contains
+  // Kills `pid` right after its own `n`-th write from now, or as soon as a file that matches the glob of `when` contains
   // its text. strace holds every thread for a few ms after each file operation, so that nothing the same thread does
   // next slips through before the kill. `missed` says why the crash has not happened as asked, as long as it has not.
   async crash(pid, { n, when }) {
@@ -116,10 +116,13 @@ export class Machine {
     const t = { missed: when ? `no file held ${when}` : `the program did not write ${n} times`, done: false, stop: () => {} };
     this.tracers.add(t);
     let by; // the thread whose write it was
+    const threads = new Set();
+    const own = (tid) => threads.has(tid) || (existsSync(`/proc/${pid}/task/${tid}`) && !!threads.add(tid)); // strace also follows what the program starts
     const kill = (why, tid) => {
+      const mine = tid !== undefined && own(tid);
       if (t.done || !this.alive(pid) || !signal(pid, "SIGKILL")) return;
       Object.assign(t, { done: true, missed: "" });
-      by = tid;
+      if (mine) by = tid;
       this.note("machine", "crash", `pid ${pid} ${why}`);
       setTimeout(() => t.stop(), 1000).unref(); // it would follow what the program had started for ever
     };
@@ -130,7 +133,7 @@ export class Machine {
       if (t.done) {
         if (tid === by) t.missed ||= `the program went on to ${line} before it was killed`;
       } else if (when) found(files.find((f) => matches.test(f) && holds(f)), tid);
-      else if (--n <= 0) kill(`right after ${line.replaceAll(`${this.root}/`, "")}`, tid);
+      else if (own(tid) && --n <= 0) kill(`right after ${line.replaceAll(`${this.root}/`, "")}`, tid);
     });
     t.stop = () => tracer.kill("SIGINT");
     if (!when) return;
@@ -140,9 +143,9 @@ export class Machine {
     t.stop = () => (clearInterval(timer), tracer.kill("SIGINT"));
     scan();
   }
-  // Holds every fsync of the installation for `ms`.
-  slowDisk(ms) {
-    return this.watchAll((pid) => this.trace(pid, `delay_enter=${ms * 1000}`, () => {}, "fsync,fdatasync"));
+  // Holds every fsync of the installation for `ms`, whatever process makes it. `waited` is called at each.
+  slowDisk(ms, waited) {
+    return this.watchAll((pid) => this.trace(pid, `delay_enter=${ms * 1000}`, waited, "fsync,fdatasync"));
   }
   // Traces every evener that runs, and a hub that starts meanwhile, until the function that it returns is called.
   async watchAll(trace) {
@@ -189,13 +192,13 @@ export class Machine {
 
   // ---- disk ----
 
-  // Leaves room for `spare` more bytes. `short` is called when a program did not get the room that it wanted.
+  // Leaves room for `spare` more bytes. `short` is called when any process of the installation did not get the room that it wanted.
   async fill(spare, short) {
     const file = path.join(this.state, ".ballast");
     spawnSync("dd", ["if=/dev/zero", `of=${file}`, "bs=64k"], { stdio: "ignore" });
     spawnSync("dd", ["if=/dev/zero", `of=${file}`, "bs=4k", "oflag=append", "conv=notrunc"], { stdio: "ignore" });
     if (spare >= 4096) execFileSync("truncate", ["-s", `-${spare - (spare % 4096)}`, file]);
-    const stop = await this.watchAll((pid) => this.trace(pid, "", (line) => / = -1 ENOSPC/.test(line) && short(), `${FILE_CALLS},fallocate`, ["-e", "status=failed"]));
+    const stop = await this.watchAll((pid) => this.trace(pid, "", (line, files) => / = -1 ENOSPC/.test(line) && files.some((f) => f.startsWith(`${this.state}/`)) && short(), `${FILE_CALLS},fallocate`, ["-e", "status=failed"]));
     return () => (stop(), rmSync(file, { force: true }));
   }
   files() {

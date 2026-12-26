@@ -96,6 +96,7 @@ type World struct {
 	full     bool // it was ended because it took too much memory
 	large    bool // it has waited until it is the only large run
 	Problems []Problem
+	Asides   []Problem // steps of a drawn plan that came to nothing
 	Known    []Problem // happened as an open case of docs/product/friction.md says
 }
 

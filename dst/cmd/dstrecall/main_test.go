@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"regexp"
 	"testing"
 )
@@ -58,6 +61,25 @@ func TestAPatchOfAnEmbeddedFileNeedsItsOwnProgram(t *testing.T) {
 		var got [3]bool
 		if got[0], got[1], got[2] = touches([]byte(patch)); got != want {
 			t.Errorf("%s: program, iPhone, other clients: %v, want %v", name, got, want)
+		}
+	}
+}
+
+// A step that finds nobody fails a plan that is kept. In one that a seed has
+// drawn it is only mentioned, so that mark must not come along into dst/plans.
+func TestNoKeptPlanIsStillDrawn(t *testing.T) {
+	files, err := filepath.Glob("../../plans/*.json")
+	if err != nil || len(files) == 0 {
+		t.Fatal(files, err)
+	}
+	for _, file := range files {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p struct{ Drawn bool }
+		if err := json.Unmarshal(b, &p); err != nil || p.Drawn {
+			t.Errorf("%s: drawn %v, %v", file, p.Drawn, err)
 		}
 	}
 }

@@ -27,6 +27,7 @@ type Plan struct {
 	Settings string       `json:"settings,omitempty"` // how the owner has set up sessions, as a launch.toml
 	Guards   string       `json:"guards,omitempty"`   // the problems that the plan is kept for, as a regular expression; other ones do not make it fail
 	Undo     string       `json:"undo,omitempty"`     // what takes the repair out again that the plan guards: a patch in undo/ beside the plan, or a case of dst/recall; dstrecall -plans uses it
+	Drawn    bool         `json:"drawn,omitempty"`    // from a seed, by chance: some of its steps may find nobody, which is no failure of the plan; to keep it, take this and those steps out
 	Wake     bool         `json:"wake,omitempty"`     // at the end, the person goes on in every conversation whose daemon died
 }
 
@@ -162,7 +163,7 @@ var with []string
 // Generate makes the plan of a seed.
 func Generate(seed uint64, kinds Kinds) Plan {
 	r := rng(mix(seed ^ 0x9e11))
-	p := Plan{Seed: seed}
+	p := Plan{Seed: seed, Drawn: true}
 	var uses []*Feature
 	// One or two features find the most in the same computing time: every
 	// further one makes a run dearer and seldom matters to the same failure.

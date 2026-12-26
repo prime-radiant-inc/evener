@@ -581,7 +581,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		}
 	}
 	r.checkStale(offered)
-	if r.Plan.Name != "" && !slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Taken }) {
+	if r.Plan.Name != "" && !r.Plan.Drawn && !slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Taken }) {
 		w.fault("harness", "no message of this plan was taken, so it shows nothing")
 	}
 	type lane struct {

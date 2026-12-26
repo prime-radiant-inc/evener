@@ -143,7 +143,9 @@ them, and CI does so on pull requests; every one must end without a problem. Whe
 defect is fixed, add its plan here, with times or named moments (`when` with a `file`),
 or with the kind of `line` that a write holds, instead of counted disk writes, so that it
 still means the same after the code has changed. A plan also fails when one of its steps came to nothing: a fault
-that struck nobody, a click on what was not there, a moment that never came (see below). For the runner every
+that struck nobody, a click on what was not there, a moment that never came (see below). Only a plan that a seed has drawn (`"drawn": true`, as
+in the results and after `-shrink`) may have such steps: a run lists them beside its problems. Take them and that mark out
+of a plan that you keep here. For the runner every
 step has come to nothing until its code says otherwise, with `r.step.did`, `r.perform` or `r.due`. `dst/plans/open` holds plans of
 findings that somebody still works on; neither `make` nor CI runs them. `make crash-sim` searches with new
 seeds. CI does that only when somebody starts the workflow `Crash simulator` by hand.

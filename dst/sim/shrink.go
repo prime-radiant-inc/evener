@@ -74,6 +74,9 @@ func (s *supervisor) shrink(r *Result, want *regexp.Regexp, say func(string, ...
 // differs from run to run. It is the first one, or the first that matches want.
 func (r *Result) signature(want *regexp.Regexp) string {
 	for _, p := range r.Problems {
+		if p.Kind == "missed" && want == nil {
+			continue // a plan is not cut down to a step that finds nobody
+		}
 		if what := template(p.Detail); want == nil {
 			return p.Kind + ": " + what[:min(len(what), 60)]
 		} else if m := want.FindString(p.Kind + ": " + p.Detail); m != "" {
