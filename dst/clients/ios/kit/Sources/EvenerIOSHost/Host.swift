@@ -125,7 +125,9 @@ final class Host {
             guard let fault = StorageFault(rawValue: request["fault"]?.string ?? "none") else {
                 throw BadRequest("unknown fault")
             }
-            profile(name).fault = fault
+            let profile = profile(name)
+            profile.fault = fault
+            profile.writesBeforeFault = request["after"]?.int ?? 0
             return nil
         case "boot": return try boot(request)
         case let op:

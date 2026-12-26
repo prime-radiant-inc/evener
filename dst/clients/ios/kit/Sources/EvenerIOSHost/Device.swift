@@ -17,6 +17,8 @@ final class Profile {
     var keychain: [SavedHub] = []
     var defaults: [String: String] = [:]
     var fault = StorageFault.none
+    /// How many writes still succeed before the fault applies.
+    var writesBeforeFault = 0
     /// The app instance that has this storage open.
     var owner: Device?
 
@@ -27,7 +29,7 @@ final class Profile {
 
 enum StorageFault: String {
     case none
-    /// Every write fails until the fault is cleared.
+    /// Every write and removal fails until the fault is cleared.
     case quota
     /// The next write fails, and only that one.
     case abortNext = "abort-next-tx"
@@ -154,6 +156,7 @@ final class Device: @unchecked Sendable {
         guard alive else { return false }
         switch profile.fault {
         case .none: break
+        case _ where profile.writesBeforeFault > 0: profile.writesBeforeFault -= 1
         case .quota: throw CocoaError(.fileWriteOutOfSpace)
         case .abortNext:
             profile.fault = .none

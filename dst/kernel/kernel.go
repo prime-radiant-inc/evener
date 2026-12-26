@@ -159,15 +159,15 @@ type BadFiles struct {
 	Begin func()        // called whenever it strikes
 }
 
-// AddBad makes files fail until gone is called. Programs read so often that this
-// is only looked at while some reads are to fail or to be slow.
-func (k *Kernel) AddBad(b *BadFiles) (gone func()) {
-	d := &k.Disk
+// AddBad makes files of a machine fail until gone is called. Programs read so
+// often that this is only looked at while some reads are to fail or to be slow.
+func (m *Machine) AddBad(b *BadFiles) (gone func()) {
+	d := m.Disk
 	d.Bad = append(d.Bad, b)
-	k.watchReads()
+	m.k.watchReads()
 	return func() {
 		d.Bad = slices.DeleteFunc(d.Bad, func(x *BadFiles) bool { return x == b })
-		k.watchReads()
+		m.k.watchReads()
 	}
 }
 
@@ -176,7 +176,9 @@ var reads = []int{unix.SYS_READ, unix.SYS_READV, unix.SYS_PREAD64}
 
 func (k *Kernel) watchReads() {
 	t := *k.classes
-	if slices.ContainsFunc(k.Disk.Bad, func(b *BadFiles) bool { return b.Op == "read" }) {
+	if slices.ContainsFunc(k.machines, func(m *Machine) bool {
+		return slices.ContainsFunc(m.Disk.Bad, func(b *BadFiles) bool { return b.Op == "read" })
+	}) {
 		for _, nr := range reads {
 			t[nr] = always
 		}

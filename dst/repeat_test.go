@@ -551,6 +551,43 @@ func TestShrinkWantsNoStepThatCameToNothing(t *testing.T) {
 	}
 }
 
+// What a step does to a file of a session on the second machine happens to the
+// disk of that machine.
+func TestAFileFailsWhereItIs(t *testing.T) {
+	const later = `,{"at":9500,"do":"send","on":"web-1","chat":1,"text":"m2 [say]"}`
+	for do, step := range map[string]string{
+		"spoil":   `{"at":9000,"do":"spoil","on":"daemon","chat":1,"text":"meta","mode":"read","for":3000}` + later,
+		"rot":     `{"at":9000,"do":"rot","on":"daemon","chat":1,"text":"record","mode":"read","for":3000},{"at":9100,"do":"kill","on":"daemon","chat":1}` + later,
+		"badfile": `{"at":9000,"do":"badfile","chat":1,"text":"transcript.jsonl$","mode":"write","for":3000}` + later,
+	} {
+		for where, host := range map[string]string{"first": "", "second": `"host":"far",`} {
+			t.Run(do+" on the "+where, func(t *testing.T) {
+				runs, out := replay(t, `{"seed":1,"clients":[{"id":"web-1","kind":"web"}],"steps":[
+					{"at":0,"do":"start","on":"web-1","chat":1,`+host+`"text":"m1 [say]"},`+step+`]}`)
+				for _, x := range runs[0].Problems {
+					if x.Kind == "missed" {
+						t.Errorf("nobody came upon the file: %+v\n%s", x, out)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The writes before the one that is to fail succeed, on a phone as on a page.
+func TestAFailureOfStorageWaitsForItsWrite(t *testing.T) {
+	const plan = `{"seed":1,"clients":[{"id":"ios-1","kind":"ios"}],"steps":[
+		{"at":0,"do":"start","on":"ios-1","chat":1,"text":"m1 [say]"},
+		{"at":9000,"do":"storage","on":"ios-1","mode":"quota","n":%d,"for":3000},
+		{"at":9100,"do":"send","on":"ios-1","chat":1,"text":"m2 [say]"}]}`
+	for writes, sent := range map[int]int{0: 0, 100: 1} {
+		runs, out := replay(t, fmt.Sprintf(plan, writes))
+		if did := runs[0].Did; did["send ios"] != sent {
+			t.Errorf("after %d writes the plan carried out %v\n%s", writes, did, out)
+		}
+	}
+}
+
 // A program that dies after the disk took only a part of its write has met the
 // full disk.
 func TestAShortWriteIsAFullDisk(t *testing.T) {

@@ -112,8 +112,13 @@ var _ = Register(&Feature{
 	},
 })
 
-// badFiles has files fail or be slow for a while.
+// badFiles has files fail or be slow for a while, on the machine of the
+// conversation that the step names, or else on the first.
 func (r *Runner) badFiles(what string, s Step, b *kernel.BadFiles) {
 	b.Begin = r.due(s, "nobody used such a file")
-	r.later(what, s.For, r.W.K.AddBad(b))
+	m := r.W.K.First()
+	if c := r.Chats[s.Chat]; c != nil && c.Host == farHost {
+		m = r.W.Far.Machine
+	}
+	r.later(what, s.For, m.AddBad(b))
 }

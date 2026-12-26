@@ -339,6 +339,29 @@ def test_full_disk(host, hub):
     equal((result["taken"], [t["text"] for t in hub.turns]), (True, ["hello"]))
 
 
+def test_full_disk_after_some_writes(host, hub):
+    """The disk fills up after so many writes, and stays full."""
+    taken = []
+    while True not in taken:
+        assert len(taken) < 50
+        phone = Phone(host, hub, name=f"full-{len(taken)}")
+        phone.boot()
+        phone.open()
+        host.call(op="storage", profile=phone.name, fault="quota", after=len(taken))
+        taken.append(phone.act("send", text="hello")["taken"])
+    assert len(taken) > 1, "the first write did not fail"
+    phone.run(60)
+    equal([phone.act("send", text=text)["taken"] for text in ("one", "two")], [False, False])
+
+
+def test_one_write_fails_after_another(host, hub):
+    phone = Phone(host, hub)
+    phone.boot()
+    phone.open()
+    host.call(op="storage", profile="a", fault="abort-next-tx", after=1)
+    equal([phone.act("draft", text=text)["taken"] for text in ("one", "two", "three")], [True, False, True])
+
+
 def test_frozen_and_offline(host, hub):
     phone = Phone(host, hub)
     phone.boot()
@@ -599,6 +622,12 @@ def test_lost_removal(host, hub):
     phone.run(60)
     equal(waiting(phone), [("two", "queued"), ("three", "queued")])
     equal(len({p["clientMutationId"] for _, p in hub.mutations("turn/cancelQueued")}), 1)
+
+
+def test_stop_of_another_session(host, hub):
+    phone = busy(host, hub)
+    phone.run(1)
+    equal([phone.act("stop", session=ref)["taken"] for ref in ("local:another", REF)], [False, True])
 
 
 def test_stop_holds(host, hub):

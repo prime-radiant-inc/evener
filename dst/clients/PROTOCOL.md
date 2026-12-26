@@ -21,12 +21,12 @@ runs backwards for a client. Fields marked * are optional.
 | `boot` | `client`, `profile`, `now`, `url`, `token`*, `options`* | start a fresh client instance (new page load / new app launch). `profile` names durable storage (IndexedDB, localStorage, SQLite, files, keychain) that survives kills. Several clients may share one profile (browser tabs); a phone profile runs one app at a time. |
 | `kill` | `client`, `mode` | `crash`: the instance vanishes; only committed storage survives, an open transaction does not. `close`: orderly page close / app termination (pagehide etc. fire first). Its sockets get no `ws.close` effect: the simulator drops them. |
 | `hits` | | web only: how often each place ran that `dstbuild -marks` marked, since the last `reset` |
-| `arm` | `client`, `crashAfterTasks`* or `crashAfterSteps`* | the next request to `client` crashes it after that many tasks (0 = before the first), or right after that many steps (from 1). A step is one thing that leaves the client: a network effect, a storage write, a committed transaction. Steps reach states inside one task, such as a message committed to the outbox whose draft is not yet cleared. Without a count, disarms. |
+| `arm` | `client`, `crashAfterTasks`* or `crashAfterSteps`* | the next request to `client` crashes it after that many tasks (0 = before the first), or right after that many steps (from 1). A step is one thing that leaves the client: a network effect, a storage write, a committed transaction. Steps reach states inside one task, such as a message committed to the outbox whose draft is not yet cleared. Without a count, disarms. A phone counts tasks, or its changes to the disk with `crashAfterWrites`, over all requests until it crashes. |
 | `advance` | `client`, `now` | set the clock to `now` and run every timer due |
 | `visibility` | `client`, `state` | `hidden`, `visible`, `frozen` (a frozen client runs nothing until visible), `offline`, `online`. A phone app in the background keeps its sockets but no timers or frames, and `offline`/`online` tell it nothing: it learns from its socket. |
 | `ws` | `client`, `conn`, `event`, `data`*, `code`*, `reason`* | WebSocket event for connection `conn`: `open`, `message` (text frame), `close`, `error` |
 | `http` | `client`, `req`, `status`, `headers`, `body` (base64), `error`* | completes a fetch |
-| `storage` | `profile`, `fault`, `ms`*, `after`* | arm a storage fault: `quota` (writes fail; a browser still removes rows), `abort-next-tx`, `open` (opening the database fails), `slow` (commits take up to `ms`), `none`. A phone's database is in the app and has only `quota` and `abort-next-tx`. The first `after` writes still succeed; for `open`, the first `after` opens. |
+| `storage` | `profile`, `fault`, `ms`*, `after`* | arm a storage fault: `quota` (writes fail; a browser still removes rows), `abort-next-tx`, `open` (opening the database fails), `slow` (commits take up to `ms`), `none`. A phone's database is in the app and has only `quota` and `abort-next-tx`. The first `after` writes still succeed, on a phone also counting removals, which its faults refuse too; for `open`, the first `after` opens. |
 | `act` | `client`, `action` | one user-level action, below. `result` says whether the UI offered and took it. |
 | `view` | `client`, `only`* | what the user can see now, below. With `only` `listed` a host may leave out everything but `listed`. |
 | `screen` | `client` | what the last `survey` action read everywhere on the page, below |
@@ -80,7 +80,7 @@ earlier message"
 Send control, which queues while a turn runs; `steer` presses Steer.
 `{"do":"latest"}` (web) go back to the end of the open session, with the button the page offers to a reader further up
 `{"do":"draft","text","images"}` compose without sending
-`{"do":"stop","session"?}` press Stop, or for a session that is not open choose it in its menu in the list
+`{"do":"stop","session"?}` press Stop, or for a session that is not open choose it in its menu in the list; the phone has none there and refuses
 `{"do":"answer","answers":[label | [labels] | {"text"}]}` answer the pending questions in order (or an object by
 question key) and submit
 `{"do":"edit-pending","key","text"}`, `{"do":"remove-pending","key"}`, `{"do":"retry-pending","key"}`,

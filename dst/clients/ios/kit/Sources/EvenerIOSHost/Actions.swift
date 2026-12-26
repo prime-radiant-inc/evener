@@ -25,7 +25,7 @@ extension Phone {
             case "leave": return leave()
             case "send": return try await send(action)
             case "draft": return try draft(action)
-            case "stop": return try stop()
+            case "stop": return try stop(action["session"]?.string)
             case "answer": return try answer(action["answers"] ?? .null)
             case "edit-pending": return try await waiting(action, [.edit])
             case "remove-pending": return try await waiting(action, [.remove, .discard])
@@ -187,8 +187,10 @@ extension Phone {
         ]
     }
 
-    private func stop() throws -> JSON {
+    private func stop(_ ref: String?) throws -> JSON {
         let scope = try onScreen()
+        // The Board has no Stop.
+        guard ref == nil || ref == scope.ref else { throw Refused("the session is not open") }
         guard Dock(scope).showsStop else { throw Refused("Stop is not on screen") }
         guard screen.stopIsArmed else { throw Refused("Stop has just appeared or was pressed") }
         do {

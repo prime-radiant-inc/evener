@@ -151,7 +151,7 @@ func (r *Runner) hide(files map[string][]string, s Step) {
 		return
 	}
 	r.W.K.Trace.Note("plan", "spoil", kind+" "+r.W.K.Short(path))
-	r.badFiles("bad file", s, &kernel.BadFiles{Match: strings.TrimPrefix(path, r.W.path("home")), Op: "read", Errno: syscall.EIO})
+	r.badFiles("bad file", s, &kernel.BadFiles{Match: r.W.K.Short(path), Op: "read", Errno: syscall.EIO})
 }
 
 // spoil damages a file the way a failing disk or a careless hand does.
