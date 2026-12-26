@@ -185,7 +185,7 @@ it("lists sessions found by message text once each, with a snippet", async () =>
 	const hits: SearchHit[] = [{ transcriptKey: "k1", position, snippet: [part("ran "), part("search party", true)] }];
 	scriptSearch({
 		live: [],
-		past: [result("local:p1", "Planner one", hits)],
+		past: [result("local:p1", "Planner one")],
 		inSessions: [result("local:m2", "Quiet helper"), result("local:p1", "Planner one", hits), result("local:m1", "Old notes", hits)],
 	});
 	// ...open and type "frobnitz"...
@@ -256,7 +256,7 @@ git commit -m "feat(web): list sessions found by message text in the palette"
 
 **Interfaces:**
 - Consumes: `findNeedle` from `@evener/appwire-client`, which keeps quote characters.
-- Produces in `search.ts`: `export function withoutQuotes(query: string): string` (every `"` removed).
+- Produces in `search.ts`: `export function withoutQuotes(query: string): string` (each quote and the whitespace beside it become one space, so a quote is a word boundary).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -268,6 +268,7 @@ describe("quoted queries", () => {
 		expect(withoutQuotes('a "b c" d')).toBe("a b c d");
 		expect(highlightParts("the search party met", '"search party"')).toEqual(highlightParts("the search party met", "search party"));
 		expect(findInSessionMatches(model, '"search party"', config)).toEqual(findInSessionMatches(model, "search party", config));
+		expect(withoutQuotes('"a b"c')).toBe("a b c");
 	});
 });
 ```
@@ -279,7 +280,7 @@ Expected: FAIL; `withoutQuotes` is missing and the quoted scan finds nothing.
 
 - [ ] **Step 3: Strip the quotes**
 
-In `search.ts`, `findInSessionMatches` and `highlightParts` build their needle from `findNeedle(withoutQuotes(query))`. In `CommandPalette.tsx`, both `findInSession` pushes use `query: withoutQuotes(trimmed)`, so a quoted search hands the session's Find box its words.
+In `search.ts`, `findInSessionMatches` and `highlightParts` build their needle from `findNeedle(withoutQuotes(query))`. `withoutQuotes` makes each quote and the whitespace beside it one space, so text glued to a quote stays its own word. In `CommandPalette.tsx`, the Find eligibility check, the in-session row's activation, both `findInSession` pushes and the Find in session header action use `withoutQuotes(...)`, so a quoted search hands the session's Find box its words, lands on its rows and finds the rows Find can land on.
 
 - [ ] **Step 4: Run to verify it passes**
 
