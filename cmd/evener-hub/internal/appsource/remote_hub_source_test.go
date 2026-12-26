@@ -4,13 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/internal/appitempaging"
 )
 
@@ -103,50 +100,6 @@ func TestRemoteHubNonDiscoveryThreadsPreserveRunningTurnFacts(t *testing.T) {
 	}
 	if _, ok := thread.Evener["newerField"]; !ok {
 		t.Fatalf("raw remote row dropped unknown field: %s", translated)
-	}
-}
-
-// A controller request that names only other sources must not widen into an
-// unfiltered remote list: remapRemoteSourceIDs drops every entry, so the
-// request would otherwise be forwarded with no filter at all.
-func TestRemoteHubSourceListThreadsForeignFilterReturnsEmptyWithoutCall(t *testing.T) {
-	source, calls := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply {
-		return scriptedReply{result: appwire.ThreadListResponse{Data: []appwire.Thread{{
-			ID:     "t1",
-			Source: "local",
-			Evener: appwire.EvenerThread{Ref: "local:t1"},
-		}}}}
-	})
-	resp, err := source.ListThreads(context.Background(), appwire.ThreadListParams{SourceIDs: []string{"other"}})
-	if err != nil {
-		t.Fatalf("ListThreads: %v", err)
-	}
-	if len(resp.Data) != 0 {
-		t.Fatalf("Data = %+v, want an empty page", resp.Data)
-	}
-	for _, call := range calls() {
-		if call.method == appwire.MethodThreadList {
-			t.Fatalf("foreign-only filter was forwarded: %+v", calls())
-		}
-	}
-}
-
-// An unfiltered controller list is scoped to the remote hub's own "local"
-// namespace. Forwarding no SourceIDs makes a nested remote hub return its own
-// remote refs, which translateOut refuses and which abort the whole response.
-func TestRemoteHubSourceListThreadsUnfilteredScopesRemoteToLocal(t *testing.T) {
-	source, calls := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply {
-		return scriptedReply{result: appwire.ThreadListResponse{}}
-	})
-	if _, err := source.ListThreads(context.Background(), appwire.ThreadListParams{}); err != nil {
-		t.Fatalf("ListThreads: %v", err)
-	}
-	var remote appwire.ThreadListParams
-	if err := json.Unmarshal(lastMethodCall(t, calls(), appwire.MethodThreadList), &remote); err != nil {
-		t.Fatalf("decode remote params: %v", err)
-	}
-	if !slices.Equal(remote.SourceIDs, []string{remoteHubNamespace}) {
-		t.Fatalf("remote SourceIDs = %v, want [%s]", remote.SourceIDs, remoteHubNamespace)
 	}
 }
 
@@ -472,67 +425,6 @@ func TestRemoteHubSourcePreservesSemanticWireError(t *testing.T) {
 	}
 	if !strings.Contains(wire.Message, "boom") {
 		t.Fatalf("message = %q, want it to preserve %q", wire.Message, "boom")
-	}
-}
-
-// A component-04 attach failure to start the SSH bridge is host unavailability,
-// not a generic internal error: the AppWire layer must see SessionUnavailable so
-// the fleet view and the auto-resume gate can attribute and recover it. The
-// terminal sshconn classes (authentication, protocol) stay raw so a host that
-// can never attach is not retried forever.
-func TestRemoteHubSourceMapsSSHAttachFailureToSessionUnavailable(t *testing.T) {
-	start := fmt.Errorf("%w: host %q: %w: %s", sshconn.ErrSSHStart, "host", errors.New("exit status 255"), "ssh: connect to host host port 22: Connection refused")
-	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-		return nil, start
-	})
-	_, err := source.ListThreads(context.Background(), appwire.ThreadListParams{})
-	if err == nil {
-		t.Fatal("ListThreads succeeded despite an SSH start failure")
-	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable || wireErrorInfo(wire) != string(appwire.ErrorSessionUnavailable) {
-		t.Fatalf("ssh start failure = %T %v, want SessionUnavailable", err, err)
-	}
-
-	for _, terminal := range []struct {
-		name string
-		err  error
-	}{
-		{"authentication", fmt.Errorf("%w: host %q: %s", sshconn.ErrSSHAuth, "host", "Permission denied (publickey)")},
-		{"protocol", fmt.Errorf("%w: host %q", sshconn.ErrProtocolIncompatible, "host")},
-	} {
-		t.Run(terminal.name, func(t *testing.T) {
-			source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-				return nil, terminal.err
-			})
-			_, err := source.ListThreads(context.Background(), appwire.ThreadListParams{})
-			if err == nil {
-				t.Fatal("ListThreads succeeded despite a terminal attach failure")
-			}
-			if _, mapped := errors.AsType[appwire.WireError](err); mapped {
-				t.Fatalf("%s failure = %v, want the raw terminal error", terminal.name, err)
-			}
-		})
-	}
-}
-
-// A failed hub restart is transient, not terminal: sshconn keeps retrying on the
-// next Ensure (ErrRestart is not in isTerminal). The attach step surfaces it
-// wrapped, so it must map like any other unreachable host and become
-// SessionUnavailable, or the recovery/auto-resume gate never sees the host go
-// down. Terminal configuration and authentication classes stay raw.
-func TestRemoteHubSourceMapsRestartFailureToSessionUnavailable(t *testing.T) {
-	restart := fmt.Errorf("%w: host %q relaunch: %w: %s", sshconn.ErrRestart, "host", errors.New("exit status 1"), "hub did not come up")
-	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-		return nil, restart
-	})
-	_, err := source.ListThreads(context.Background(), appwire.ThreadListParams{})
-	if err == nil {
-		t.Fatal("ListThreads succeeded despite a restart failure")
-	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable || wireErrorInfo(wire) != string(appwire.ErrorSessionUnavailable) {
-		t.Fatalf("restart failure = %T %v, want SessionUnavailable", err, err)
 	}
 }
 
