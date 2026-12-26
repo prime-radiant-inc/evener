@@ -1804,3 +1804,592 @@ func TestPatternDescriptionsNameTheirRegexDialect(t *testing.T) {
 		t.Errorf("grep and memory_search pattern descriptions are identical (%q), want each to name its own backend dialect", grep)
 	}
 }
+
+type definitionSchemaCase struct {
+	name                      string
+	def                       llm.ToolDefinition
+	strictFalse               bool
+	additionalPropertiesFalse bool
+	requiredExactly           []string
+	requiredContains          []string
+	exactProperties           []string
+	presentProperties         []string
+	bannedProperties          []string
+	propertyTypes             map[string]string
+	nullableProperties        []string
+	strictZeroProperties      []string
+	descriptionContains       []string
+	descriptionBanned         []string
+	check                     func(t *testing.T, def llm.ToolDefinition)
+}
+
+// TestDefinitionSchemaShapes checks the shared shape contract for built-in
+// definitions in one table and keeps each tool's specialized assertions in its
+// row.
+func TestDefinitionSchemaShapes(t *testing.T) {
+	agentTypes := []string{"explorer", "implementer"}
+	cases := []definitionSchemaCase{
+		{
+			name:                      "shell",
+			def:                       DefShell(),
+			additionalPropertiesFalse: true,
+			presentProperties:         []string{"command", "description", "mode"},
+			bannedProperties:          []string{"max_runtime_ms", "timeout_ms", "max_wait_ms", "block_timeout_ms", "background"},
+			propertyTypes:             map[string]string{"mode": "string"},
+			descriptionBanned:         []string{"max_runtime", "runtime cap", "timeout"},
+			check: func(t *testing.T, def llm.ToolDefinition) {
+				t.Helper()
+				props := def.Parameters["properties"].(map[string]any)
+				mode := props["mode"].(map[string]any)
+				want := []any{"foreground", "background", "detached"}
+				if got := mode["enum"]; !reflect.DeepEqual(got, want) {
+					t.Fatalf("mode enum = %#v, want %#v", got, want)
+				}
+				if got := mode["default"]; got != "foreground" {
+					t.Fatalf("mode default = %v, want foreground", got)
+				}
+
+				noDetachDef := DefShellWithDetach(false, true)
+				noDetachProps := noDetachDef.Parameters["properties"].(map[string]any)
+				noDetachMode, ok := noDetachProps["mode"].(map[string]any)
+				if !ok {
+					t.Fatal("DefShellWithDetach(false) missing mode property")
+				}
+				wantNoDetach := []any{"foreground", "background"}
+				if got := noDetachMode["enum"]; !reflect.DeepEqual(got, wantNoDetach) {
+					t.Fatalf("DefShellWithDetach(false) mode enum = %#v, want %#v", got, wantNoDetach)
+				}
+				if got := noDetachMode["default"]; got != "foreground" {
+					t.Fatalf("DefShellWithDetach(false) mode default = %v, want foreground", got)
+				}
+				noDetachDesc, _ := noDetachMode["description"].(string)
+				if strings.TrimSpace(noDetachDesc) == "" {
+					t.Fatal("DefShellWithDetach(false) mode description is empty")
+				}
+				if strings.Contains(noDetachDef.Description, "detached") || strings.Contains(noDetachDesc, "detached") {
+					t.Fatalf("DefShellWithDetach(false) must omit unavailable detached mode from prose: desc=%q mode=%q", noDetachDef.Description, noDetachDesc)
+				}
+			},
+		},
+		{
+			name:                      "delegate",
+			def:                       DefDelegateWithSandbox(agentTypes, DelegateSandboxSchema{Available: true, Modes: []string{"off", "read-only", "workspace-write", "restricted"}}),
+			strictFalse:               true,
+			additionalPropertiesFalse: true,
+			requiredExactly:           []string{"prompt"},
+			presentProperties:         []string{"prompt", "task_list", "agent_type", "model", "reasoning_effort", "result_schema", "delegation_allowance", "watch_parent", "sandbox"},
+			bannedProperties:          []string{"task", "background", "block_timeout_ms", "max_wait_ms", "sandbox_net"},
+			propertyTypes:             map[string]string{"prompt": "string", "task_list": "array", "watch_parent": "boolean", "sandbox": "string"},
+			strictZeroProperties:      []string{"delegation_allowance"},
+			descriptionContains:       []string{"delegate_id", "delegate_send(to=<delegate_id>)", "watch_parent=true"},
+			descriptionBanned:         []string{"job_id", "started job", "send_and_end_turn", "log_quietly_and_end_turn"},
+			check: func(t *testing.T, def llm.ToolDefinition) {
+				t.Helper()
+				props := def.Parameters["properties"].(map[string]any)
+				at := props["agent_type"].(map[string]any)
+				enum := at["enum"].([]string)
+				if len(enum) != 2 || enum[0] != "explorer" || enum[1] != "implementer" {
+					t.Errorf("agent_type enum = %v, want [explorer implementer]", enum)
+				}
+				agentTypes[0] = "mutated"
+				if enum[0] != "explorer" {
+					t.Errorf("agent_type enum was not copied: %v", enum)
+				}
+				effortEnum := props["reasoning_effort"].(map[string]any)["enum"].([]string)
+				wantEffortEnum := []string{"minimal", "low", "medium", "high", "xhigh", "max", "none"}
+				if !reflect.DeepEqual(effortEnum, wantEffortEnum) {
+					t.Errorf("reasoning_effort enum = %v, want %v", effortEnum, wantEffortEnum)
+				}
+				resultDesc := props["result_schema"].(map[string]any)["description"].(string)
+				for _, want := range []string{"resumed", "structured_result", "structured_result_reason"} {
+					if !strings.Contains(resultDesc, want) {
+						t.Fatalf("result_schema description = %q, want %q", resultDesc, want)
+					}
+				}
+				watchParent := props["watch_parent"].(map[string]any)
+				if desc, _ := watchParent["description"].(string); strings.TrimSpace(desc) == "" {
+					t.Fatal("watch_parent description is empty")
+				}
+				sb := props["sandbox"].(map[string]any)
+				enumSandbox, ok := sb["enum"].([]string)
+				if !ok {
+					t.Fatalf("sandbox enum = %T, want []string", sb["enum"])
+				}
+				wantSandbox := []string{
+					"off",
+					"read-only", "read-only+nonet",
+					"workspace-write", "workspace-write+nonet",
+					"restricted", "restricted+nonet",
+					"nonet",
+				}
+				if !reflect.DeepEqual(enumSandbox, wantSandbox) {
+					t.Errorf("sandbox enum = %v, want %v", enumSandbox, wantSandbox)
+				}
+				sbDesc, _ := sb["description"].(string)
+				if !strings.Contains(sbDesc, "at least as confining") {
+					t.Errorf("sandbox description must explain the no-escalation floor, got %q", sbDesc)
+				}
+				for _, want := range []string{"read-only", "workspace-write", "restricted", "no writes", "working tree", "+nonet"} {
+					if !strings.Contains(sbDesc, want) {
+						t.Errorf("sandbox description must define the modes (missing %q), got %q", want, sbDesc)
+					}
+				}
+				if _, hasOneOf := def.Parameters["oneOf"]; hasOneOf {
+					t.Fatal("DefDelegate must not carry a oneOf constraint")
+				}
+				if _, has := DefDelegate().Parameters["properties"].(map[string]any)["agent_type"].(map[string]any)["enum"]; has {
+					t.Errorf("agent_type must have no enum when no types are available")
+				}
+				noSandbox := DefDelegateWithSandbox(nil, DelegateSandboxSchema{Available: false})
+				if _, has := noSandbox.Parameters["properties"].(map[string]any)["sandbox"]; has {
+					t.Fatal("delegate schema must omit sandbox property when unavailable")
+				}
+				if strings.Contains(strings.ToLower(noSandbox.Description), "sandbox") {
+					t.Fatalf("delegate description must not announce unavailable sandboxing: %q", noSandbox.Description)
+				}
+				withModel := DefDelegateWithSandbox(nil, DelegateSandboxSchema{
+					Available:        true,
+					Modes:            []string{"off"},
+					ModelDescription: "Verified at startup (snapshot v1): openai/gpt-5, vertex/gemini-2.5.",
+				})
+				if got := withModel.Parameters["properties"].(map[string]any)["model"].(map[string]any)["description"].(string); !strings.Contains(got, "openai/gpt-5") {
+					t.Fatalf("model description = %q", got)
+				}
+				withoutModel := DefDelegateWithSandbox(nil, DelegateSandboxSchema{
+					ModelDescription: "Verified at startup (snapshot v1): openai/gpt-5.",
+				})
+				if got := withoutModel.Parameters["properties"].(map[string]any)["model"].(map[string]any)["description"].(string); !strings.Contains(got, "openai/gpt-5") {
+					t.Fatalf("model description = %q", got)
+				}
+				prompt := props["prompt"].(map[string]any)
+				if desc, _ := prompt["description"].(string); desc == "" {
+					t.Error("prompt must carry a description; it is the only input the delegate sees")
+				}
+				tl := props["task_list"].(map[string]any)
+				if desc, _ := tl["description"].(string); desc == "" {
+					t.Error("task_list must carry a description")
+				}
+				items := tl["items"].(map[string]any)
+				if items["type"] != "object" {
+					t.Errorf("task_list items type = %v, want object", items["type"])
+				}
+				itemProps := items["properties"].(map[string]any)
+				for _, p := range []string{"title", "prompt", "reasoning_effort", "type"} {
+					if _, ok := itemProps[p]; !ok {
+						t.Errorf("task_list item missing property %q", p)
+					}
+				}
+				req := items["required"].([]string)
+				if len(req) != 2 || req[0] != "title" || req[1] != "prompt" {
+					t.Errorf("task_list item required = %v, want [title prompt]", req)
+				}
+				if items["additionalProperties"] != false {
+					t.Errorf("task_list items additionalProperties = %v, want false", items["additionalProperties"])
+				}
+			},
+		},
+		{
+			name:                      "delegate_send",
+			def:                       DefDelegateSend(),
+			additionalPropertiesFalse: true,
+			requiredContains:          []string{"to", "content"},
+			exactProperties:           []string{"content", "max_wait_ms", "to"},
+			bannedProperties:          []string{"target", "on_finished", "on_idle"},
+			descriptionContains:       []string{"dlg_..."},
+			check: func(t *testing.T, def llm.ToolDefinition) {
+				t.Helper()
+				renamed := DefDelegateSendNamed("submit_report")
+				if !strings.Contains(renamed.Description, "submit_report") || strings.Contains(renamed.Description, DefaultResultToolName) {
+					t.Fatalf("DefDelegateSendNamed did not propagate result tool name: %q", renamed.Description)
+				}
+				props := def.Parameters["properties"].(map[string]any)
+				combined := def.Description + "\n" + props["to"].(map[string]any)["description"].(string)
+				for _, banned := range []string{"job_send_message", "watched", "main"} {
+					if strings.Contains(combined, banned) {
+						t.Fatalf("delegate_send description must not contain %q: %q", banned, combined)
+					}
+				}
+			},
+		},
+		{
+			name:            "update_goal",
+			def:             DefUpdateGoal(),
+			requiredExactly: []string{"status"},
+			propertyTypes:   map[string]string{"status": "string"},
+			check: func(t *testing.T, def llm.ToolDefinition) {
+				t.Helper()
+				enum, ok := def.Parameters["properties"].(map[string]any)["status"].(map[string]any)["enum"].([]string)
+				if !ok {
+					t.Fatalf("status enum = %T, want []string", def.Parameters["properties"].(map[string]any)["status"].(map[string]any)["enum"])
+				}
+				if !slices.Contains(enum, "complete") || !slices.Contains(enum, "blocked") {
+					t.Fatalf("status enum = %v, want complete and blocked", enum)
+				}
+			},
+		},
+		{
+			name:                      "job_watch",
+			def:                       DefJobWatch([]string{"communicate", "job.notification"}),
+			strictFalse:               true,
+			additionalPropertiesFalse: true,
+			requiredExactly:           []string{"operation"},
+			presentProperties:         []string{"operation", "watch_id", "source", "output_match", "progress_interval_ms", "events", "event_filter", "every", "after_seconds", "repeat_seconds", "note"},
+			bannedProperties:          []string{"target", "send", "clear"},
+			nullableProperties:        []string{"output_match", "events", "event_filter", "source", "after_seconds", "repeat_seconds", "note"},
+			descriptionContains: []string{
+				"communicate", "job.notification", "source you can observe", "Delivery is implicit",
+				`next="send_and_end_turn"`, `next="log_quietly_and_end_turn"`,
+			},
+			descriptionBanned: []string{"send.to", "target=", "`*`", "watched"},
+			check: func(t *testing.T, def llm.ToolDefinition) {
+				t.Helper()
+				none := DefJobWatch(nil)
+				if none.Name != "job_watch" {
+					t.Fatalf("Name = %q, want job_watch", none.Name)
+				}
+				if !strings.Contains(none.Description, "none available this session") {
+					t.Fatalf("nil kinds should read 'none available this session':\n%s", none.Description)
+				}
+				some := DefJobWatch([]string{"a", "b"})
+				if !strings.Contains(some.Description, "available: a, b") {
+					t.Fatalf("kinds should interpolate 'a, b':\n%s", some.Description)
+				}
+				if strings.Contains(some.Description, "none available this session") {
+					t.Fatal("non-empty kinds should not say 'none available this session'")
+				}
+				props := def.Parameters["properties"].(map[string]any)
+				source := props["source"].(map[string]any)
+				if _, has := source["default"]; has {
+					t.Fatalf("source must not declare schema default (timer-only default), got %v", source["default"])
+				}
+				sourceDesc := source["description"].(string)
+				for _, want := range []string{"self", "parent", "job_id", "dlg_..."} {
+					if !strings.Contains(sourceDesc, want) {
+						t.Fatalf("source description = %q, want %q", sourceDesc, want)
+					}
+				}
+				if _, has := props["every"].(map[string]any)["default"]; has {
+					t.Fatalf("every must not declare schema default, got %v", props["every"].(map[string]any)["default"])
+				}
+			},
+		},
+		{
+			name:                      "manage_worktree",
+			def:                       DefManageWorktree(),
+			additionalPropertiesFalse: true,
+			requiredExactly:           []string{"operation"},
+			presentProperties:         []string{"operation", "name", "base_ref", "path", "force", "force_dirty", "delete_branch", "id", "limit", "offset"},
+			propertyTypes:             map[string]string{"force": "boolean", "delete_branch": "boolean", "limit": "integer", "offset": "integer"},
+			check: func(t *testing.T, def llm.ToolDefinition) {
+				t.Helper()
+				props := def.Parameters["properties"].(map[string]any)
+				opEnum, ok := props["operation"].(map[string]any)["enum"].([]string)
+				if !ok {
+					t.Fatalf("operation enum = %T, want []string", props["operation"].(map[string]any)["enum"])
+				}
+				wantEnum := map[string]bool{"create": true, "list": true, "switch": true, "adopt": true, "exit": true, "remove": true, "prune": true, "unlock": true, "dispose": true}
+				if len(opEnum) != len(wantEnum) {
+					t.Errorf("operation enum = %v, want exactly %v", opEnum, wantEnum)
+				}
+				for _, v := range opEnum {
+					if !wantEnum[v] {
+						t.Errorf("unexpected operation enum value %q", v)
+					}
+				}
+				limitProp := props["limit"].(map[string]any)
+				if limitProp["maximum"] != 15 || limitProp["minimum"] != 1 {
+					t.Errorf("limit property = %v, want integer type with min 1, max 15", props["limit"])
+				}
+				offsetProp := props["offset"].(map[string]any)
+				if offsetProp["minimum"] != 0 {
+					t.Errorf("offset property = %v, want integer type with min 0", props["offset"])
+				}
+				desc := strings.ToLower(def.Description)
+				for _, phrase := range []string{"isolated", "parallel", "risky"} {
+					if !strings.Contains(desc, phrase) {
+						t.Errorf("description missing usage-policy phrase %q; got: %s", phrase, def.Description)
+					}
+				}
+			},
+		},
+		{
+			name:                      "ask_user",
+			def:                       DefAskUser(),
+			strictFalse:               true,
+			additionalPropertiesFalse: true,
+			requiredExactly:           []string{"questions"},
+			descriptionContains:       []string{"`communicate`", "[answers]"},
+			check: func(t *testing.T, def llm.ToolDefinition) {
+				t.Helper()
+				params := def.Parameters
+				qs := params["properties"].(map[string]any)["questions"].(map[string]any)
+				if qs["minItems"] != 1 || qs["maxItems"] != 4 {
+					t.Fatalf("questions bounds = %v/%v", qs["minItems"], qs["maxItems"])
+				}
+				item := qs["items"].(map[string]any)
+				props := item["properties"].(map[string]any)
+				for _, k := range []string{"header", "question", "options", "multi_select", "why", "if_unanswered"} {
+					if _, ok := props[k]; !ok {
+						t.Fatalf("missing question property %q", k)
+					}
+				}
+				if props["header"].(map[string]any)["type"] != "string" {
+					t.Fatal("header is not a string")
+				}
+				if _, ok := props["header"].(map[string]any)["maxLength"]; ok {
+					t.Fatal("header must not have a hard maxLength")
+				}
+				opts := props["options"].(map[string]any)
+				if opts["minItems"] != 2 || opts["maxItems"] != 5 {
+					t.Fatalf("options bounds = %v/%v", opts["minItems"], opts["maxItems"])
+				}
+				optItems := opts["items"].(map[string]any)
+				optProps := optItems["properties"].(map[string]any)
+				for _, k := range []string{"label", "description", "recommended"} {
+					if _, ok := optProps[k]; !ok {
+						t.Fatalf("missing option property %q", k)
+					}
+				}
+				if _, ok := optProps["detail"]; ok {
+					t.Fatal("option detail text is the description property; detail is the pre-2026-12-04 key")
+				}
+				if req := optItems["required"].([]string); !reflect.DeepEqual(req, []string{"label", "description"}) {
+					t.Fatalf("option required = %v", req)
+				}
+				req := item["required"].([]string)
+				want := []string{"question", "options"}
+				if !reflect.DeepEqual(req, want) {
+					t.Fatalf("required = %v, want %v", req, want)
+				}
+				renamed := DefAskUserNamed("submit_report")
+				if !strings.Contains(renamed.Description, "`submit_report`") || strings.Contains(renamed.Description, DefaultResultToolName) {
+					t.Fatalf("DefAskUserNamed did not propagate result tool name: %q", renamed.Description)
+				}
+			},
+		},
+		{
+			name:                      "model_list",
+			def:                       DefModelList(),
+			additionalPropertiesFalse: true,
+			check: func(t *testing.T, def llm.ToolDefinition) {
+				t.Helper()
+				props := def.Parameters["properties"].(map[string]any)
+				for _, tc := range []struct {
+					param string
+					deflt int
+				}{
+					{"max_count", modelavailability.DefaultInlineMaxCount},
+					{"max_bytes", modelavailability.DefaultInlineMaxBytes},
+				} {
+					prop, ok := props[tc.param].(map[string]any)
+					if !ok {
+						t.Fatalf("model_list missing %s property; got properties: %v", tc.param, props)
+					}
+					if bound, ok := prop["maximum"].(int); !ok || bound != tc.deflt {
+						t.Errorf("model_list %s maximum = %v (%T), want the enforced bound %d", tc.param, prop["maximum"], prop["maximum"], tc.deflt)
+					}
+					if _, has := prop["default"]; has {
+						t.Errorf("model_list %s must not declare schema default (rejected on hub reads), got %v", tc.param, prop["default"])
+					}
+					desc, _ := prop["description"].(string)
+					if !descriptionMentions(desc, tc.deflt) {
+						t.Errorf("model_list %s description should document the default of %d, got: %q", tc.param, tc.deflt, desc)
+					}
+				}
+				maxBytesProp, ok := props["max_bytes"].(map[string]any)
+				if !ok {
+					t.Fatalf("missing max_bytes prop")
+				}
+				if minBytes, ok := maxBytesProp["minimum"].(int); !ok || minBytes != 512 {
+					t.Errorf("model_list max_bytes minimum = %v, want 512", maxBytesProp["minimum"])
+				}
+			},
+		},
+		{
+			name: "grep",
+			def:  DefGrep(),
+			check: func(t *testing.T, def llm.ToolDefinition) {
+				t.Helper()
+				props := def.Parameters["properties"].(map[string]any)
+				cl, ok := props["context_lines"].(map[string]any)
+				if !ok {
+					t.Fatalf("grep missing context_lines property; got properties: %v", props)
+				}
+				if cl["type"] != "integer" {
+					t.Errorf("context_lines type = %v, want integer", cl["type"])
+				}
+				if cl["default"] != 0 {
+					t.Errorf("context_lines default = %v, want 0", cl["default"])
+				}
+				desc, _ := cl["description"].(string)
+				if !strings.Contains(desc, "0-10") {
+					t.Errorf("context_lines description should document the 0-10 range, got: %q", desc)
+				}
+				if !strings.Contains(strings.ToLower(desc), "context") {
+					t.Errorf("context_lines description should mention context lines, got: %q", desc)
+				}
+				mr, ok := props["max_results"].(map[string]any)
+				if !ok {
+					t.Fatalf("grep missing max_results property; got properties: %v", props)
+				}
+				if mr["type"] != "integer" {
+					t.Errorf("max_results type = %v, want integer", mr["type"])
+				}
+				if mr["default"] != execenv.DefaultGrepMaxResults {
+					t.Errorf("max_results default = %v, want %d", mr["default"], execenv.DefaultGrepMaxResults)
+				}
+			},
+		},
+		{
+			name: "read_file",
+			def:  DefReadFile(),
+			check: func(t *testing.T, def llm.ToolDefinition) {
+				t.Helper()
+				props := def.Parameters["properties"].(map[string]any)
+				offset, ok := props["offset"].(map[string]any)
+				if !ok {
+					t.Fatalf("read_file missing offset property; got properties: %v", props)
+				}
+				limit, ok := props["limit"].(map[string]any)
+				if !ok {
+					t.Fatalf("read_file missing limit property; got properties: %v", props)
+				}
+				offsetDesc, _ := offset["description"].(string)
+				limitDesc, _ := limit["description"].(string)
+				if _, has := offset["default"]; has {
+					t.Errorf("offset must not declare schema default, got %v", offset["default"])
+				}
+				if !strings.Contains(offsetDesc, "1-based") || !strings.Contains(offsetDesc, "negative") {
+					t.Errorf("offset description should document a 1-based start line and negative tail reads, got: %q", offsetDesc)
+				}
+				if _, has := limit["default"]; has {
+					t.Errorf("limit must not declare schema default, got %v", limit["default"])
+				}
+				if !descriptionMentions(limitDesc, 2000) || !descriptionMentions(limitDesc, execenv.DefaultReadLines) || !strings.Contains(limitDesc, "48 KB") || !strings.Contains(limitDesc, "uncut") {
+					t.Errorf("limit description should document the default of %d (~48 KB cap) and the limit=1 uncut escape, got: %q", execenv.DefaultReadLines, limitDesc)
+				}
+				vp, ok := props["vision_prompt"].(map[string]any)
+				if !ok {
+					t.Fatalf("read_file missing vision_prompt property; got properties: %v", props)
+				}
+				if vp["type"] != "string" {
+					t.Errorf("vision_prompt type = %v, want string", vp["type"])
+				}
+				if desc, _ := vp["description"].(string); !strings.Contains(desc, "Image/PDF") {
+					t.Errorf("vision_prompt description should scope itself to image/PDF reads, got: %q", desc)
+				}
+				if _, has := props["intent"]; has {
+					t.Errorf("DefReadFile must not define its own intent property (vision prose moved to vision_prompt); got: %v", props["intent"])
+				}
+				if !strings.Contains(def.Description, "vision_prompt") {
+					t.Errorf("read_file description should direct image/PDF asks to vision_prompt, got: %q", def.Description)
+				}
+				regProps, ok := WithIntentParameter(def).Parameters["properties"].(map[string]any)
+				if !ok {
+					t.Fatalf("registered read_file properties = %T, want map[string]any", WithIntentParameter(def).Parameters["properties"])
+				}
+				intent, ok := regProps["intent"].(map[string]any)
+				if !ok {
+					t.Fatalf("registered read_file missing injected intent; got properties: %v", regProps)
+				}
+				if desc, _ := intent["description"].(string); desc != toolIntentDescription {
+					t.Errorf("read_file intent should carry the generic tool-intent description, got: %q", desc)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			def := tc.def
+			if def.Name != tc.name {
+				t.Fatalf("name = %q, want %q", def.Name, tc.name)
+			}
+			if tc.strictFalse && (def.Strict == nil || *def.Strict) {
+				t.Fatalf("Strict = %v, want false", def.Strict)
+			}
+			if tc.additionalPropertiesFalse && def.Parameters["additionalProperties"] != false {
+				t.Errorf("additionalProperties = %v, want false", def.Parameters["additionalProperties"])
+			}
+			props, ok := def.Parameters["properties"].(map[string]any)
+			if !ok {
+				t.Fatalf("properties = %T, want map[string]any", def.Parameters["properties"])
+			}
+			if tc.requiredExactly != nil {
+				raw, ok := def.Parameters["required"].([]string)
+				if !ok || !reflect.DeepEqual(raw, tc.requiredExactly) {
+					t.Errorf("required = %v (%T), want %v", def.Parameters["required"], def.Parameters["required"], tc.requiredExactly)
+				}
+			}
+			if tc.requiredContains != nil {
+				required(t, def, tc.name, tc.requiredContains)
+			}
+			if tc.exactProperties != nil {
+				if got := slices.Sorted(maps.Keys(props)); !slices.Equal(got, tc.exactProperties) {
+					t.Errorf("properties = %v, want exactly %v", got, tc.exactProperties)
+				}
+			}
+			for _, name := range tc.presentProperties {
+				if _, ok := props[name]; !ok {
+					t.Errorf("%s missing param %q", tc.name, name)
+				}
+			}
+			for _, name := range tc.bannedProperties {
+				if _, ok := props[name]; ok {
+					t.Errorf("%s must not expose param %q", tc.name, name)
+				}
+			}
+			for name, want := range tc.propertyTypes {
+				prop, ok := props[name].(map[string]any)
+				if !ok {
+					t.Errorf("%s property %q = %T, want map[string]any", tc.name, name, props[name])
+					continue
+				}
+				if got, _ := prop["type"].(string); got != want {
+					t.Errorf("%s %s type = %q, want %q", tc.name, name, got, want)
+				}
+			}
+			for _, name := range tc.nullableProperties {
+				prop, ok := props[name].(map[string]any)
+				if !ok {
+					t.Errorf("%s property %q = %T, want map[string]any", tc.name, name, props[name])
+					continue
+				}
+				types, _ := prop["type"].([]string)
+				if len(types) != 2 || types[1] != "null" {
+					t.Errorf("%s %s type = %v, want nullable", tc.name, name, prop["type"])
+				}
+			}
+			for _, name := range tc.strictZeroProperties {
+				prop, ok := props[name].(map[string]any)
+				if !ok {
+					t.Errorf("%s missing param %q", tc.name, name)
+					continue
+				}
+				if typ, _ := prop["type"].(string); typ != "integer" {
+					t.Errorf("%s %s type = %q, want integer", tc.name, name, typ)
+				}
+				for _, banned := range []string{"minimum", "maximum", "default"} {
+					if _, ok := prop[banned]; ok {
+						t.Errorf("%s %s must not have keyword %q", tc.name, name, banned)
+					}
+				}
+				if desc, _ := prop["description"].(string); strings.TrimSpace(desc) == "" {
+					t.Errorf("%s %s must document its rule in description", tc.name, name)
+				}
+			}
+			for _, want := range tc.descriptionContains {
+				if !strings.Contains(def.Description, want) {
+					t.Errorf("%s description missing %q: %q", tc.name, want, def.Description)
+				}
+			}
+			for _, banned := range tc.descriptionBanned {
+				if strings.Contains(def.Description, banned) {
+					t.Errorf("%s description must not contain %q: %q", tc.name, banned, def.Description)
+				}
+			}
+			if tc.check != nil {
+				tc.check(t, def)
+			}
+		})
+	}
+}

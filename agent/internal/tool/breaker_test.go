@@ -427,3 +427,29 @@ func TestFailureLedger_ConcurrentRecord_BothCountersRaceClean(t *testing.T) {
 		t.Fatalf("summed bodyCounts = %d, want 50", total)
 	}
 }
+
+func TestFailureLedgerNilGuards(t *testing.T) {
+	var l *failureLedger
+
+	failStreak, repeatStreak, snippets := l.check(dispatchKeyFor("tool", []byte("{}"), nil))
+	if failStreak != 0 || repeatStreak != 0 || snippets != nil {
+		t.Errorf("nil check = (%d, %d, %v), want (0, 0, nil)", failStreak, repeatStreak, snippets)
+	}
+	failStreak, repeatStreak = l.record(dispatchKeyFor("tool", []byte("{}"), nil), true, "error")
+	if failStreak != 0 || repeatStreak != 0 {
+		t.Errorf("nil record = (%d, %d), want (0, 0)", failStreak, repeatStreak)
+	}
+	l.clearFailures(dispatchKeyFor("tool", []byte("{}"), nil))
+}
+
+func TestFirstNonBlankLineAllBlank(t *testing.T) {
+	if got := firstNonBlankLine("\n  \n\t\n"); got != "" {
+		t.Errorf("firstNonBlankLine(all blank) = %q, want empty", got)
+	}
+}
+
+func TestErrorClassBlankOutput(t *testing.T) {
+	if got := errorClass("\n\n  \n"); got == "" {
+		t.Error("errorClass(blank) returned empty, want a hash")
+	}
+}
