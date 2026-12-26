@@ -61,11 +61,11 @@ func TestSnapshotGitDoesNotCountStatusOutputFromANonZeroExit(t *testing.T) {
 		t.Fatalf("fixture: a non-zero exit = %v, want an *exec.ExitError", exitErr)
 	}
 	env := failedStatusEnv{
-		truncationGitEnv: truncationGitEnv{results: map[string]execenv.ExecResult{
+		results: map[string]execenv.ExecResult{
 			"rev-parse --is-inside-work-tree":   {Stdout: "true\n"},
 			"rev-parse --abbrev-ref HEAD":       {Stdout: "main\n"},
 			"log -n 5 --pretty=format:%h%x20%s": {Stdout: "abc first\n"},
-		}},
+		},
 		status:  execenv.ExecResult{Stdout: " M a\n?? b\n", ExitCode: 128},
 		exitErr: exitErr,
 	}
