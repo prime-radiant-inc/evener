@@ -55,9 +55,9 @@ func runMCPTrust(args []string, stdout, stderr io.Writer) error {
 		printMCPFlagUsage(stderr, fs,
 			"evener mcp trust [--dir directory] [--approve hash]",
 			"Show this project's MCP config files that need approval: .evener/mcp.json, and any\n"+
-				"file in the project that its launch settings name. With --approve, let sessions\n"+
-				"start that file's servers. Each server is a command that runs with your access. If\n"+
-				"the file changes, it needs approving again.")
+				"file that only its launch settings name. With --approve, let sessions start that\n"+
+				"file's servers. Each server is a command that runs with your access. If the file\n"+
+				"changes, it needs approving again.")
 	}
 	if err := fs.Parse(args); err != nil {
 		return err

@@ -83,8 +83,11 @@ func SaveLayer(path string, layer Layer) error {
 }
 
 // SaveLocalLayer writes the project's launch.local.toml and records its content
-// as approved: a layer the user saved through Evener is the user's own. Saving
-// approves the whole file, so it refuses to replace one the user has not reviewed.
+// as approved: a layer the user saved through Evener is the user's own. Because
+// LoadProjectLayer omits an unapproved launch.local.toml from the editor,
+// replacing the file without review would clobber unreviewed hand-edits on disk
+// while merging into it would bless unreviewed checkout settings, so saving
+// refuses with ErrUnreviewed until the file is approved or deleted.
 func SaveLocalLayer(paths Paths, cwd string, layer Layer, now time.Time) error {
 	if paths.Meta == "" {
 		return errNoApprovalRecord
