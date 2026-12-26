@@ -56,17 +56,10 @@ func (e *LocalExecutionEnvironment) OSVersion() string {
 // ctx-triggered kill, which would race execPreparedCommand's process-group
 // termination — see systemCommandRuntimeFactory.Argv's doc comment.
 var (
-	execLookPath       = exec.LookPath
-	execCommandContext = exec.CommandContext
-	execCommand        = exec.Command
-	runtimeGOOS        = runtime.GOOS
-	osVersionOutput    = func(ctx context.Context, name string, args ...string) (probeCapture, error) {
-		cmd := execCommandContext(ctx, name, args...)
-		out := cappedoutput.New(probeOutputCaptureCap)
-		cmd.Stdout = out
-		err := cmd.Run()
-		return newProbeCapture(out), err
-	}
+	execLookPath          = exec.LookPath
+	execCommandContext    = exec.CommandContext
+	execCommand           = exec.Command
+	runtimeGOOS           = runtime.GOOS
 	shellStat             = os.Stat
 	grepWalk              = fs.WalkDir
 	listReadDir           = os.ReadDir
@@ -104,6 +97,14 @@ var (
 		return newProbeCapture(out), childErr
 	}
 )
+
+func osVersionOutput(ctx context.Context, name string, args ...string) (probeCapture, error) {
+	cmd := execCommandContext(ctx, name, args...)
+	out := cappedoutput.New(probeOutputCaptureCap)
+	cmd.Stdout = out
+	err := cmd.Run()
+	return newProbeCapture(out), err
+}
 
 var (
 	// loginShellPATHAfterFunc is the probe's deadline seam. Tests replace it to
