@@ -432,18 +432,19 @@ func lineSegments(segs []string) []string {
 	return out
 }
 
+// outlineMarkerReserve is the width reserved for the elision marker, whose exact
+// elided count is known only after the head and tail are chosen.
+const outlineMarkerReserve = 80
+
 // boundOutline joins outline lines into a single text block bounded by
 // convBudgetChars. When the joined lines fit, it returns them whole. Otherwise it
 // keeps a head and a tail of lines and drops the middle, splicing an honest
 // "… N turns elided — read a range to see them …" marker where the drop occurred,
 // and returns truncated=true with the dropped-line count. The kept head/tail are
 // sized so the final content (including the marker) stays within the budget.
-var outlineBudgetChars = convBudgetChars
-var outlineMarkerReserve = 80
-
 func boundOutline(lines []string) (content string, truncated bool, elidedTurns int) {
 	full := strings.Join(lines, "\n")
-	if len([]rune(full)) <= outlineBudgetChars {
+	if len([]rune(full)) <= convBudgetChars {
 		return full, false, 0
 	}
 
@@ -454,7 +455,7 @@ func boundOutline(lines []string) (content string, truncated bool, elidedTurns i
 	used := 0
 	// Reserve room for the marker; its exact elided count is known only at the end,
 	// so reserve a generous fixed width that bounds the marker length.
-	budget := max(outlineBudgetChars-outlineMarkerReserve, 0)
+	budget := convBudgetChars - outlineMarkerReserve
 
 	for head+tail < n {
 		// Prefer growing the head, then the tail, alternately, so both ends survive.
