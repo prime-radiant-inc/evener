@@ -889,6 +889,78 @@ func TestRemoteHubJobsListPreservesUndecodableTreePayloads(t *testing.T) {
 	}
 }
 
+// TestRemoteHubJobsListPreservesUntranslatablePayloads pins the pass-through
+// half of the jobs/list activity-ref translation through the real stream
+// client: a Data payload that fails activityTreeRecognized, or that passes the
+// discriminator gate but fails to decode as a complete appwire.JobActivityTree,
+// reaches the controller as the value it arrived as, with no nested ref
+// rewritten.
+//
+// Each payload is served as raw JSON (JobsListResponse.Data is `any`, so the
+// client decodes it into generic maps) and compared against a decode of the
+// same bytes that never went through the source; deep equality on that value is
+// the byte-for-byte pin, and assertNoRewrittenRefs makes a rewrite that slipped
+// past it explicit instead of a whole-payload diff. recognized marks the rows
+// that pass activityTreeRecognized, which is asserted so a row cannot pass
+// through for the wrong reason: failing the decode gate is the case under test.
+func TestRemoteHubJobsListPreservesUntranslatablePayloads(t *testing.T) {
+	cases := []struct {
+		name       string
+		payload    string
+		recognized bool
+	}{
+		{"empty object", `{}`, false},
+		{"root without required fields", `{"root":{}}`, false},
+		{"root without revision", `{"root":{"sessionId":"S","ref":"local:S"}}`, false},
+		{"root missing its own ref", `{"revision":3,"root":{"sessionId":"S"}}`, false},
+		{"tree-shaped root without revision", `{"root":{"sessionId":"S","ref":"local:S","entries":[{"kind":"delegate","delegate":{"childRef":"local:S"}}]}}`, false},
+		{"revision is a string", `{"revision":"3","root":{"sessionId":"S","ref":"local:S"}}`, false},
+		{"revision is an object", `{"revision":{"value":3},"root":{"sessionId":"S","ref":"local:S"}}`, false},
+		{"revision is negative", `{"revision":-1,"root":{"sessionId":"S","ref":"local:S"}}`, false},
+		{"revision is fractional", `{"revision":1.5,"root":{"sessionId":"S","ref":"local:S"}}`, false},
+		{"sessionId is not a string", `{"revision":3,"root":{"sessionId":3,"ref":"local:S"}}`, false},
+		{"ref is not a string", `{"revision":3,"root":{"sessionId":"S","ref":["local:S"]}}`, false},
+		{"root is not an object", `{"revision":3,"root":"local:S"}`, false},
+		{"unrelated object", `{"unrelated":{"ref":"local:main","transcriptRef":"local:main","childRef":"local:main"}}`, false},
+		{"declared containers outside root", `{"entries":[{"delegate":{"childRef":"local:main"}}]}`, false},
+		{"entries is an object", `{"revision":1,"root":{"sessionId":"S","ref":"local:th_1","entries":{}}}`, true},
+		{"entry node carries a non-string kind", `{"revision":1,"root":{"sessionId":"S","ref":"local:th_1","entries":[{"kind":5,"job":{"jobId":"job_a","ownerRef":"local:th_1","transcriptRef":"local:th_1"}}]}}`, true},
+		{"counts is not an object", `{"revision":1,"root":{"sessionId":"S","ref":"local:th_1","counts":"x"}}`, true},
+		{"branch is not an object", `{"revision":1,"root":{"sessionId":"S","ref":"local:th_1","branch":"x"}}`, true},
+		{"revision overflows uint64", `{"revision":1e300,"root":{"sessionId":"S","ref":"local:th_1","entries":[]}}`, true},
+		{"delegate child is not an object", `{"revision":1,"root":{"sessionId":"S","ref":"local:th_1","entries":[{"kind":"delegate","delegate":{"delegateId":"dlg_1","childRef":"local:th_1","child":"local:th_1"}}]}}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var want any
+			if err := json.Unmarshal([]byte(tc.payload), &want); err != nil {
+				t.Fatalf("decode the expected payload %s: %v", tc.payload, err)
+			}
+			if tc.recognized {
+				object, ok := want.(map[string]any)
+				if !ok || !activityTreeRecognized(object) {
+					t.Fatalf("payload %s is not recognized as a tree, so it does not exercise the decode gate", tc.payload)
+				}
+			}
+			source, _ := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
+				if method != appwire.MethodEvenerJobsList {
+					return scriptedReply{result: map[string]any{}}
+				}
+				return scriptedReply{result: appwire.JobsListResponse{Data: json.RawMessage(tc.payload)}}
+			})
+
+			resp, err := source.ListJobs(t.Context(), appwire.JobsListParams{Ref: testControllerRef})
+			if err != nil {
+				t.Fatalf("ListJobs: %v", err)
+			}
+			if !reflect.DeepEqual(resp.Data, want) {
+				t.Fatalf("Data = %#v, want the payload preserved as %#v", resp.Data, want)
+			}
+			assertNoRewrittenRefs(t, resp.Data)
+		})
+	}
+}
+
 // assertNoRewrittenRefs walks a decoded JSON value and fails on any string that
 // names the controller namespace. It is a failure-mode aid for the pass-through
 // cases, whose authoritative pin is the deep-equality assertion against an
@@ -1011,6 +1083,261 @@ func TestRemoteHubJobsListTranslatesRefsOfRecognizedTrees(t *testing.T) {
 			t.Errorf("job refs = %#v, want both translated to host:S: an empty required string still recognizes a tree", job)
 		}
 	})
+}
+
+// TestRemoteHubJobsListTranslatesRecognizedTreePayloads pins the other half of
+// the recognition boundary as a table: every payload that satisfies
+// activityTreeRecognized and decodes as a complete tree is walked, and every
+// ref field the JobActivity* nodes declare is rewritten into the controller
+// namespace. Undeclared keys, opaque model-produced JSON (message,
+// structuredResult), and retired undeclared containers (turns) survive
+// untouched while the structural refs around them still translate.
+func TestRemoteHubJobsListTranslatesRecognizedTreePayloads(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+		check   func(*testing.T, map[string]any)
+	}{
+		{
+			name: "every declared ref field",
+			payload: `{
+				"revision": 0,
+				"forwardCompatible": {"ref": "local:future", "transcriptRef": "local:future"},
+				"root": {
+					"sessionId": "root",
+					"ref": "local:root",
+					"label": "root session",
+					"futureField": "kept",
+					"entries": [
+						{"kind": "shell", "job": {"jobId": "job_a", "ownerRef": "local:root", "transcriptRef": "job:job_a"}},
+						{"kind": "delegate", "delegate": {
+							"delegateId": "dlg_1",
+							"childRef": "local:child",
+							"child": {"sessionId": "child", "ref": "local:child", "entries": [
+								{"kind": "shell", "job": {"jobId": "job_b", "ownerRef": "local:child", "transcriptRef": "job:job_b"}}
+							]}
+						}}
+					]
+				}
+			}`,
+			check: func(t *testing.T, tree map[string]any) {
+				root := activityMap(t, tree["root"], "root")
+				if root["ref"] != "host:root" {
+					t.Errorf("root.ref = %v, want %q", root["ref"], "host:root")
+				}
+				if root["sessionId"] != "root" {
+					t.Errorf("root.sessionId = %v, want the bare id %q (ids are not refs)", root["sessionId"], "root")
+				}
+				if root["futureField"] != "kept" {
+					t.Errorf("root.futureField = %v, want the forward-compatible field preserved", root["futureField"])
+				}
+				entries, ok := root["entries"].([]any)
+				if !ok || len(entries) != 2 {
+					t.Fatalf("root.entries = %#v, want two entries", root["entries"])
+				}
+				shellJob := activityMap(t, activityMap(t, entries[0], "entry 0")["job"], "job_a")
+				if shellJob["ownerRef"] != "host:root" {
+					t.Errorf("shell job ownerRef = %v, want %q", shellJob["ownerRef"], "host:root")
+				}
+				if shellJob["transcriptRef"] != "job:job_a" {
+					t.Errorf("shell job transcriptRef = %v, want the opaque %q", shellJob["transcriptRef"], "job:job_a")
+				}
+				delegate := activityMap(t, activityMap(t, entries[1], "entry 1")["delegate"], "delegate")
+				if delegate["childRef"] != "host:child" {
+					t.Errorf("delegate childRef = %v, want %q", delegate["childRef"], "host:child")
+				}
+				child := activityMap(t, delegate["child"], "child session")
+				if child["ref"] != "host:child" {
+					t.Errorf("child.ref = %v, want %q", child["ref"], "host:child")
+				}
+				childEntries, ok := child["entries"].([]any)
+				if !ok || len(childEntries) != 1 {
+					t.Fatalf("child.entries = %#v, want one entry", child["entries"])
+				}
+				childJob := activityMap(t, activityMap(t, childEntries[0], "child entry")["job"], "job_b")
+				if childJob["ownerRef"] != "host:child" {
+					t.Errorf("child job ownerRef = %v, want %q", childJob["ownerRef"], "host:child")
+				}
+				if childJob["transcriptRef"] != "job:job_b" {
+					t.Errorf("child job transcriptRef = %v, want the opaque %q", childJob["transcriptRef"], "job:job_b")
+				}
+				// An undeclared top-level key is not walked: its contents are data, not
+				// addresses this source knows how to re-point.
+				forward := activityMap(t, tree["forwardCompatible"], "forwardCompatible")
+				if forward["ref"] != "local:future" || forward["transcriptRef"] != "local:future" {
+					t.Errorf("undeclared top-level key was rewritten: %#v", forward)
+				}
+			},
+		},
+		{
+			name:    "empty required strings",
+			payload: `{"revision":0,"root":{"sessionId":"","ref":"","entries":[{"kind":"shell","job":{"jobId":"job_a","ownerRef":"local:S","transcriptRef":"local:S"}}]}}`,
+			check: func(t *testing.T, tree map[string]any) {
+				root := activityMap(t, tree["root"], "root")
+				entries, ok := root["entries"].([]any)
+				if !ok || len(entries) != 1 {
+					t.Fatalf("root.entries = %#v, want one entry", root["entries"])
+				}
+				job := activityMap(t, activityMap(t, entries[0], "entry 0")["job"], "job_a")
+				if job["ownerRef"] != "host:S" || job["transcriptRef"] != "host:S" {
+					t.Errorf("job refs = %#v, want both translated to host:S: an empty required string still recognizes a tree", job)
+				}
+			},
+		},
+		{
+			name: "activity tree session refs",
+			payload: `{
+				"revision": 3,
+				"root": {
+					"sessionId": "root",
+					"ref": "local:root",
+					"entries": [
+						{"kind": "shell", "job": {
+							"jobId": "job_a", "ownerSessionId": "root", "ownerRef": "local:root",
+							"transcriptRef": "job:job_a", "type": "shell"
+						}},
+						{"kind": "delegate", "delegate": {
+							"delegateId": "dlg_1", "ownerSessionId": "root", "childSessionId": "child",
+							"childRef": "local:child", "transcriptRef": "local:child",
+							"child": {
+								"sessionId": "child",
+								"ref": "local:child",
+								"entries": [
+									{"kind": "shell", "job": {
+										"jobId": "job_b", "ownerSessionId": "child", "ownerRef": "local:child",
+										"transcriptRef": "job:job_b", "type": "shell"
+									}}
+								]
+							}
+						}}
+					]
+				}
+			}`,
+			check: func(t *testing.T, tree map[string]any) {
+				root := activityMap(t, tree["root"], "root")
+				if root["ref"] != "host:root" {
+					t.Errorf("root.ref = %v, want %q", root["ref"], "host:root")
+				}
+				if root["sessionId"] != "root" {
+					t.Errorf("root.sessionId = %v, want bare id %q", root["sessionId"], "root")
+				}
+				entries, ok := root["entries"].([]any)
+				if !ok || len(entries) != 2 {
+					t.Fatalf("root.entries = %#v, want two entries", root["entries"])
+				}
+				shellJob := activityMap(t, activityMap(t, entries[0], "entry 0")["job"], "job_a")
+				if shellJob["ownerRef"] != "host:root" {
+					t.Errorf("shell job ownerRef = %v, want %q", shellJob["ownerRef"], "host:root")
+				}
+				if shellJob["transcriptRef"] != "job:job_a" {
+					t.Errorf("shell job transcriptRef = %v, want opaque %q", shellJob["transcriptRef"], "job:job_a")
+				}
+				delegate := activityMap(t, activityMap(t, entries[1], "entry 1")["delegate"], "delegate")
+				if delegate["childRef"] != "host:child" {
+					t.Errorf("delegate childRef = %v, want %q", delegate["childRef"], "host:child")
+				}
+				// JobActivityDelegate declares no transcriptRef; only childRef is a
+				// declared ref field, so this key is not a routed address and must
+				// reach the controller byte-for-byte like any other undeclared key.
+				if delegate["transcriptRef"] != "local:child" {
+					t.Errorf("delegate transcriptRef = %v, want untouched %q (undeclared key)", delegate["transcriptRef"], "local:child")
+				}
+				child := activityMap(t, delegate["child"], "child session")
+				if child["ref"] != "host:child" {
+					t.Errorf("child.ref = %v, want %q", child["ref"], "host:child")
+				}
+				childEntries, ok := child["entries"].([]any)
+				if !ok || len(childEntries) != 1 {
+					t.Fatalf("child.entries = %#v, want one entry", child["entries"])
+				}
+				childJob := activityMap(t, activityMap(t, childEntries[0], "child entry")["job"], "job_b")
+				if childJob["ownerRef"] != "host:child" {
+					t.Errorf("child job ownerRef = %v, want %q", childJob["ownerRef"], "host:child")
+				}
+				if childJob["transcriptRef"] != "job:job_b" {
+					t.Errorf("child job transcriptRef = %v, want opaque %q", childJob["transcriptRef"], "job:job_b")
+				}
+			},
+		},
+		{
+			name: "opaque payload fields untouched",
+			payload: `{
+				"revision": 1,
+				"root": {
+					"sessionId": "root",
+					"ref": "local:root",
+					"entries": [
+						{"kind": "shell", "job": {
+							"jobId": "job_a", "ownerSessionId": "root", "ownerRef": "local:root",
+							"transcriptRef": "job:job_a"
+						}},
+						{"kind": "delegate", "delegate": {
+							"delegateId": "dlg_1", "ownerSessionId": "root", "childSessionId": "child",
+							"childRef": "local:child", "transcriptRef": "local:child",
+							"message": {"ref": "local:main", "transcriptRef": "local:main"},
+							"structuredResult": {"ref": "local:main", "nested": [{"ownerRef": "local:main", "childRef": "local:main"}]},
+							"turns": [{"jobId": "turn_1", "ownerRef": "local:child", "transcriptRef": "local:child"}],
+							"child": {
+								"sessionId": "child",
+								"ref": "local:child",
+								"entries": []
+							}
+						}}
+					]
+				}
+			}`,
+			check: func(t *testing.T, tree map[string]any) {
+				root := activityMap(t, tree["root"], "root")
+				if root["ref"] != "host:root" {
+					t.Errorf("root.ref = %v, want %q", root["ref"], "host:root")
+				}
+				entries, ok := root["entries"].([]any)
+				if !ok || len(entries) != 2 {
+					t.Fatalf("root.entries = %#v, want two entries", root["entries"])
+				}
+				delegate := activityMap(t, activityMap(t, entries[1], "entry 1")["delegate"], "delegate")
+				if delegate["childRef"] != "host:child" {
+					t.Errorf("delegate childRef = %v, want %q", delegate["childRef"], "host:child")
+				}
+				// A delegate-level transcriptRef is not declared by JobActivityDelegate (its
+				// only ref field is childRef), so it is opaque data: untouched.
+				if delegate["transcriptRef"] != "local:child" {
+					t.Errorf("delegate transcriptRef = %v, want untouched %q (undeclared key)", delegate["transcriptRef"], "local:child")
+				}
+				turns, ok := delegate["turns"].([]any)
+				if !ok || len(turns) != 1 {
+					t.Fatalf("delegate.turns = %#v, want the undeclared payload preserved", delegate["turns"])
+				}
+				turn := activityMap(t, turns[0], "turn 0")
+				if turn["ownerRef"] != "local:child" || turn["transcriptRef"] != "local:child" {
+					t.Errorf("undeclared turns payload was rewritten: %#v", turn)
+				}
+
+				message := activityMap(t, delegate["message"], "message")
+				if message["ref"] != "local:main" || message["transcriptRef"] != "local:main" {
+					t.Errorf("opaque message was rewritten: %#v", message)
+				}
+				structured := activityMap(t, delegate["structuredResult"], "structuredResult")
+				if structured["ref"] != "local:main" {
+					t.Errorf("opaque structuredResult.ref was rewritten: %#v", structured)
+				}
+				nested, ok := structured["nested"].([]any)
+				if !ok || len(nested) != 1 {
+					t.Fatalf("structuredResult.nested = %#v, want one element", structured["nested"])
+				}
+				nestedNode := activityMap(t, nested[0], "structuredResult.nested[0]")
+				if nestedNode["ownerRef"] != "local:main" || nestedNode["childRef"] != "local:main" {
+					t.Errorf("opaque nested payload was rewritten: %#v", nestedNode)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := listJobsData(t, tc.payload)
+			tc.check(t, tree)
+		})
+	}
 }
 
 // listJobsData serves one raw jobs/list payload through the real stream client

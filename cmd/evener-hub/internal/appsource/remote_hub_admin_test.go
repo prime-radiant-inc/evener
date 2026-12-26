@@ -1167,6 +1167,108 @@ func TestRemoteHubSourceClosedFileWriteIsTransportLoss(t *testing.T) {
 	}
 }
 
+// opaqueClosedPipeError reports a write failure whose message carries no
+// transport-loss token, so only the errors.Is sentinel classifies it.
+type opaqueClosedPipeError struct{}
+
+func (opaqueClosedPipeError) Error() string { return "stream write rejected" }
+
+func (opaqueClosedPipeError) Unwrap() error { return io.ErrClosedPipe }
+
+func remoteHubSourceWithTransport(transport appwire.Transport) *RemoteHubSource {
+	return NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
+		return appwire.NewClient(transport), nil
+	})
+}
+
+// TestRemoteHubSourceAdminTransportLossOutcomes keeps every lost forwarded-admin
+// response shape as one table. The closed-file write rows (direct, wrapped, and
+// detected only through errors.Is) assert both halves: a mutation whose reply can
+// never arrive reports an unknown outcome with retries blocked, while the
+// idempotent read path reports SessionUnavailable. The dropped-response row runs
+// on a live scripted remote and asserts only the mutation outcome that its old
+// response-loss test covered; the read path's dropped-response behavior stays
+// covered by TestRemoteHubSourceAdminCallTransportFailureBecomesSessionUnavailable.
+func TestRemoteHubSourceAdminTransportLossOutcomes(t *testing.T) {
+	cases := []struct {
+		name         string
+		newSource    func(*testing.T) *RemoteHubSource
+		mutationOnly bool
+	}{
+		{
+			name: "os.ErrClosed",
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: os.ErrClosed})
+			},
+		},
+		{
+			name: "wrapped os.ErrClosed",
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: fmt.Errorf("appwire send: %w", os.ErrClosed)})
+			},
+		},
+		{
+			name: "net.ErrClosed",
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: net.ErrClosed})
+			},
+		},
+		{
+			name: "wrapped net.ErrClosed",
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: fmt.Errorf("appwire send: %w", net.ErrClosed)})
+			},
+		},
+		{
+			name: "ssh stdio write end closed",
+			newSource: func(t *testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedStdioTransport(t))
+			},
+		},
+		{
+			name: "io.ErrClosedPipe",
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: io.ErrClosedPipe})
+			},
+		},
+		{
+			name: "wrapped io.ErrClosedPipe",
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: fmt.Errorf("appwire send: %w", io.ErrClosedPipe)})
+			},
+		},
+		{
+			name: "opaque io.ErrClosedPipe",
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: opaqueClosedPipeError{}})
+			},
+		},
+		{
+			name:         "dropped response",
+			mutationOnly: true,
+			newSource: func(t *testing.T) *RemoteHubSource {
+				source, _ := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply {
+					return scriptedReply{closeConn: true}
+				})
+				return source
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.newSource(t)
+			var out json.RawMessage
+			mutationErr := source.AdminMutationCall(t.Context(), appwire.MethodEvenerPluginInstall, nil, &out)
+			assertMutationOutcomeBlocked(t, mutationErr, "forwarded mutation")
+			if tc.mutationOnly {
+				return
+			}
+			readErr := source.AdminCall(t.Context(), appwire.MethodEvenerInstanceList, nil, &out)
+			assertSessionUnavailable(t, readErr, "forwarded read")
+		})
+	}
+}
+
 // closedStdioTransport is the transport the SSH stdio path really has: an
 // appwire.StreamTransport writing frames into a pipe whose write end was
 // closed, which is what the SSH manager does when it tears a host's channel

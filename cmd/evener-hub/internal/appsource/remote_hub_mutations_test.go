@@ -1037,6 +1037,168 @@ func TestRemoteHubAcquisitionErrSSHStartIsSessionUnavailable(t *testing.T) {
 	}
 }
 
+// TestRemoteHubAttachErrorClassification keeps the attach-failure mapping across
+// every entry point as one table: transient sshconn classes become
+// SessionUnavailable so the auto-resume gate can fire, while terminal
+// authentication, host-not-found and protocol-incompatible classes stay raw.
+// The handshake-timeout fixture satisfies both ErrSSHStart and
+// context.DeadlineExceeded, so the acquisition mapping is pinned against the
+// deadline short-circuit that would otherwise leave a timed-out attach raw.
+func TestRemoteHubAttachErrorClassification(t *testing.T) {
+	start := fmt.Errorf("%w: host %q: %w: %s",
+		sshconn.ErrSSHStart, "host", errors.New("exit status 255"), "ssh: connect to host host port 22: Connection refused")
+	startErr := fmt.Errorf("%w: host %q: %w: ssh: connect to host host port 22: Connection refused",
+		sshconn.ErrSSHStart, "host", errors.New("exit status 255"))
+	attachTimeout := fmt.Errorf("%w: host %q initialize: %w: %s",
+		sshconn.ErrSSHStart, "host", context.DeadlineExceeded, "")
+	restart := fmt.Errorf("%w: host %q relaunch: %w: %s",
+		sshconn.ErrRestart, "host", errors.New("exit status 1"), "hub did not come up")
+	if !errors.Is(attachTimeout, sshconn.ErrSSHStart) || !errors.Is(attachTimeout, context.DeadlineExceeded) {
+		t.Fatal("handshake-timeout fixture must carry both ErrSSHStart and context.DeadlineExceeded")
+	}
+
+	cases := []struct {
+		name        string
+		err         error
+		invoke      func(context.Context, *RemoteHubSource) error
+		unavailable bool
+	}{
+		{
+			name: "ssh start on thread list",
+			err:  start,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.ListThreads(ctx, appwire.ThreadListParams{})
+				return err
+			},
+			unavailable: true,
+		},
+		{
+			name: "restart on thread list",
+			err:  restart,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.ListThreads(ctx, appwire.ThreadListParams{})
+				return err
+			},
+			unavailable: true,
+		},
+		{
+			name: "handshake timeout on model list",
+			err:  attachTimeout,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.ListModels(ctx, appwire.ModelListParams{})
+				return err
+			},
+			unavailable: true,
+		},
+		{
+			name: "handshake timeout on start turn",
+			err:  attachTimeout,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.StartTurn(ctx, appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-attach-timeout"})
+				return err
+			},
+			unavailable: true,
+		},
+		{
+			name: "handshake timeout on admin call",
+			err:  attachTimeout,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				var out json.RawMessage
+				return s.AdminCall(ctx, appwire.MethodEvenerInstanceList, nil, &out)
+			},
+			unavailable: true,
+		},
+		{
+			name: "handshake timeout on admin mutation",
+			err:  attachTimeout,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				var out json.RawMessage
+				return s.AdminMutationCall(ctx, appwire.MethodEvenerPluginInstall, nil, &out)
+			},
+			unavailable: true,
+		},
+		{
+			name: "ssh start on model list",
+			err:  startErr,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.ListModels(ctx, appwire.ModelListParams{})
+				return err
+			},
+			unavailable: true,
+		},
+		{
+			name: "ssh start on start turn",
+			err:  startErr,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.StartTurn(ctx, appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-sshstart"})
+				return err
+			},
+			unavailable: true,
+		},
+		{
+			name: "ssh authentication on thread list",
+			err:  fmt.Errorf("%w: host %q: %s", sshconn.ErrSSHAuth, "host", "Permission denied (publickey)"),
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.ListThreads(ctx, appwire.ThreadListParams{})
+				return err
+			},
+		},
+		{
+			name: "protocol incompatible on thread list",
+			err:  fmt.Errorf("%w: host %q", sshconn.ErrProtocolIncompatible, "host"),
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.ListThreads(ctx, appwire.ThreadListParams{})
+				return err
+			},
+		},
+		{
+			name: "ssh auth on start turn",
+			err:  fmt.Errorf("%w: host %q: permission denied", sshconn.ErrSSHAuth, "host"),
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.StartTurn(ctx, appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-terminal"})
+				return err
+			},
+		},
+		{
+			name: "host not found on start turn",
+			err:  fmt.Errorf("%w: %q", sshconn.ErrHostNotFound, "host"),
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.StartTurn(ctx, appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-terminal"})
+				return err
+			},
+		},
+		{
+			name: "protocol incompatible on start turn",
+			err:  fmt.Errorf("%w: host %q: peer speaks -1", sshconn.ErrProtocolIncompatible, "host"),
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.StartTurn(ctx, appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-terminal"})
+				return err
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
+				return nil, tc.err
+			})
+			err := tc.invoke(t.Context(), source)
+			if tc.unavailable {
+				assertSessionUnavailable(t, err, tc.name)
+				return
+			}
+			if err == nil {
+				t.Fatal("call succeeded despite a terminal acquisition failure")
+			}
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("error = %v, want the terminal class preserved", err)
+			}
+			if wire, ok := errors.AsType[appwire.WireError](err); ok {
+				t.Fatalf("terminal acquisition error was remapped to a wire error: %#v", wire)
+			}
+		})
+	}
+}
+
 // TestRemoteHubPreservesWireErrorRegardlessOfDataShape keeps the delivered
 // refusal shapes for both forwarded admin mutations and forwarded thread
 // mutations as one table. A delivered refusal stays the same error regardless
