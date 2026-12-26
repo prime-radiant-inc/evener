@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -2564,6 +2565,7 @@ func transportForConfigWithEnvAuth(cfg mcpconfig.ServerConfig, environ func() []
 		// deterministic construction seam, this makes an empty configured map
 		// mean "inherit this supplied environment", never the caller's ambient one.
 		cmd.Env = mergeEnvInto(environ(), cfg.Env)
+		resolveStdioCommandInEnv(cmd, cfg.Command)
 		return &mcpsdk.CommandTransport{Command: cmd, TerminateDuration: commandTerminateDuration}, nil
 
 	case "sse", "http":
@@ -2583,6 +2585,33 @@ func transportForConfigWithEnvAuth(cfg mcpconfig.ServerConfig, environ func() []
 
 	default:
 		return nil, fmt.Errorf("unknown MCP transport type %q", cfg.Type)
+	}
+}
+
+// resolveStdioCommandInEnv resolves a bare stdio server command against the
+// absolute PATH entries of cmd.Env instead of leaving exec.Command's lookup on
+// this process's own PATH in place. When a sandbox later confines cmd,
+// Wrapper.Confine rewrites cmd.Path to the sandbox launcher and filters the
+// confined PATH directly.
+func resolveStdioCommandInEnv(cmd *exec.Cmd, name string) {
+	if name == "" || strings.ContainsAny(name, `/\`) {
+		return
+	}
+	pathValue := ""
+	for _, kv := range slices.Backward(cmd.Env) {
+		if rest, ok := strings.CutPrefix(kv, "PATH="); ok {
+			pathValue = rest
+			break
+		}
+	}
+	if resolved, ok := execenv.LookPathInPathValue(name, pathValue); ok {
+		cmd.Path = resolved
+		cmd.Err = nil
+		return
+	}
+	if cmd.Err == nil {
+		cmd.Path = name
+		cmd.Err = &exec.Error{Name: name, Err: exec.ErrNotFound}
 	}
 }
 

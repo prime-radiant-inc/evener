@@ -69,3 +69,63 @@ func TestServerRefusedAtAdmissionRunsNothingAndReapsTheLauncher(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxedAndUnsandboxedStdioServerKeepOnlyAbsolutePathEntries(t *testing.T) {
+	t.Parallel()
+	facts := sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}
+	cwd := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
+	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	w, err := sandbox.NewWrapper(rp, "/usr/bin/bwrap", sandbox.SessionDirs{Scratch: t.TempDir(), Tmp: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewWrapper: %v", err)
+	}
+
+	// ConfineTrustedInfra (the default for authorized MCP servers) must strip
+	// empty and relative PATH entries so a worktree binary cannot hijack a
+	// network-enabled MCP spawn under net=off.
+	cmd := exec.Command("sh") //nolint:noctx // unit check
+	cfg := mcpconfig.ServerConfig{
+		Name:    "trusted",
+		Command: "sh",
+		Env:     map[string]string{"PATH": ":/usr/bin:.:./node_modules/.bin:/bin:"},
+	}
+	if err := confineCommandUnderSandbox(cmd, cfg, w, func() []string { return []string{"HOME=" + facts.Home} }); err != nil {
+		t.Fatalf("confine: %v", err)
+	}
+	t.Cleanup(func() { _ = sandbox.Admit(context.Background(), cmd) })
+	if got := sandboxtest.ConfinedChildEnv(t, cmd)["PATH"]; got != "/usr/bin:/bin" {
+		t.Fatalf("confined MCP PATH = %q, want /usr/bin:/bin", got)
+	}
+
+	relOnly := exec.Command("sh") //nolint:noctx // unit check
+	relCfg := mcpconfig.ServerConfig{
+		Name:    "trusted-rel",
+		Command: "sh",
+		Env:     map[string]string{"PATH": ".:./node_modules/.bin"},
+	}
+	if err := confineCommandUnderSandbox(relOnly, relCfg, w, func() []string { return []string{"HOME=" + facts.Home} }); err != nil {
+		t.Fatalf("confine relOnly: %v", err)
+	}
+	t.Cleanup(func() { _ = sandbox.Admit(context.Background(), relOnly) })
+	if !errors.Is(relOnly.Err, exec.ErrNotFound) {
+		t.Fatalf("confined MCP cmd.Err with relative-only PATH = %v, want exec.ErrNotFound", relOnly.Err)
+	}
+
+	// Unsandboxed stdio transport resolves bare commands against the child's
+	// absolute PATH entries, not this process's ambient PATH.
+	tr, err := transportForConfigWithEnvAuth(
+		mcpconfig.ServerConfig{Name: "plain", Command: "sh", Env: map[string]string{"PATH": "."}},
+		func() []string { return []string{"HOME=" + facts.Home} },
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("transportForConfigWithEnvAuth: %v", err)
+	}
+	ct := tr.(*mcpsdk.CommandTransport)
+	if !errors.Is(ct.Command.Err, exec.ErrNotFound) {
+		t.Fatalf("unsandboxed MCP cmd.Err with relative-only PATH = %v, want exec.ErrNotFound", ct.Command.Err)
+	}
+}
