@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -255,7 +257,7 @@ func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
 	// .git is a pointer file: "gitdir: <path>". The entry is workspace-controlled,
 	// so it is read through the guard that refuses a FIFO, a device, a pseudo
 	// stream, or a file larger than any pointer instead of blocking or over-reading.
-	content, err := identifier.ReadRegularNoFollow(entry, identifier.GitPointerMaxBytes)
+	content, err := identifier.ReadGitPointerFile(entry)
 	if err != nil {
 		return GitLayout{}, fmt.Errorf("reading .git pointer at %s: %w", holder, err)
 	}
@@ -292,7 +294,8 @@ func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
 	}
 	// The .git pointer file itself lives inside the writable worktree; rewriting
 	// it ("gitdir: ./evil") redirects git to an attacker-planted dir. Protect it.
-	layout.ProtectedPaths = appendUnique(layout.ProtectedPaths, entry)
+	// So is the file a link in its place leads to.
+	layout.ProtectedPaths = appendUnique(appendUnique(layout.ProtectedPaths, entry), physicalLanding(entry))
 	layout.pointer = pointer
 	return withIncludeProtections(layout)
 }
@@ -633,8 +636,7 @@ const gitConfigIncludeMaxDepth = 10
 // git-metadata paths).
 // An include whose target cannot be resolved to a concrete file yet could reach a
 // writable region (a glob path) fails closed with an error the resolver turns into
-// a *RefusalError. Residual: `~`-anchored includes resolve into a home directory,
-// which is never a writable root, so they are not followed.
+// a *RefusalError.
 func withIncludeProtections(l GitLayout) (GitLayout, error) {
 	writable := append([]string{l.WorktreeRoot}, l.WritablePaths...)
 	if !l.OutsideRefused {
@@ -662,34 +664,45 @@ func withIncludeProtections(l GitLayout) (GitLayout, error) {
 	return l, nil
 }
 
-// scanConfigIncludes reads one git config file, resolves its include targets,
-// returns those that land within a writable region, and recurses into every
-// resolvable target (a non-writable include can itself include a writable file).
-// A missing/unreadable file has no includes to follow. A glob include path that
-// could reach a writable region is unresolvable → error (fail closed).
+// scanConfigIncludes reads one git config file, following links to it as git
+// does, and recurses into every include target it names. It returns the files
+// that lie within a writable region: by their spelling, by where they lead, and
+// any link between.
+// configFile is as git spells it, not cleaned: a ".." after a link is the parent
+// of where the link leads. A missing/unreadable file has no includes to follow. A
+// glob include path that could reach a writable region is unresolvable → error
+// (fail closed).
 func scanConfigIncludes(configFile string, writable []string, seen map[string]bool, depth int) ([]string, error) {
 	if depth > gitConfigIncludeMaxDepth {
 		return nil, fmt.Errorf("git config include chain exceeds depth %d at %s", gitConfigIncludeMaxDepth, configFile)
 	}
-	if seen[configFile] {
-		return nil, nil
+	// Every link on the way decides which file git reads, so each place counts.
+	var out []string
+	places := physicalPlaces(configFile)
+	for _, p := range append(places, filepath.Clean(configFile)) {
+		if isUnderAnyRoot(p, writable) {
+			out = append(out, p)
+		}
 	}
-	seen[configFile] = true
+	// Relative includes start from the folder that holds the config, or the link
+	// to it.
+	folder, name := filepath.Split(configFile)
+	configDir := physicalLanding(folder)
+	place := filepath.Join(configDir, name)
+	if seen[place] {
+		return out, nil
+	}
+	seen[place] = true
 
 	// Read through the guarded reader: a config or include target is
-	// workspace-controlled, so a link, a FIFO, a device or an oversized file is
-	// not followed and has no includes to follow.
-	data, err := identifier.ReadRegularNoFollow(configFile, gitConfigMaxBytes)
+	// workspace-controlled, so a FIFO, a device or an oversized file is not read
+	// and has no includes to follow.
+	data, err := identifier.ReadRegularNoFollow(places[len(places)-1], gitConfigMaxBytes)
 	if err != nil {
-		return nil, nil //nolint:nilerr // a not-yet-created/unreadable config has no includes to follow
+		return out, nil //nolint:nilerr // a not-yet-created/unreadable config has no includes to follow
 	}
-	configDir := filepath.Dir(configFile)
-
-	var out []string
 	for _, v := range parseIncludePaths(string(data)) {
-		if strings.HasPrefix(v, "~") {
-			continue // home-relative; a home directory is never a writable root
-		}
+		v = expandHome(v)
 		if strings.ContainsAny(v, "*?[") {
 			if globCouldReachWritable(v, configDir, writable) {
 				return nil, fmt.Errorf("git config %s has include path %q that could resolve into a writable root and cannot be evaluated safely", configFile, v)
@@ -698,11 +711,7 @@ func scanConfigIncludes(configFile string, writable []string, seen map[string]bo
 		}
 		target := v
 		if !filepath.IsAbs(target) {
-			target = filepath.Join(configDir, target)
-		}
-		target = filepath.Clean(target)
-		if isUnderAnyRoot(target, writable) {
-			out = append(out, target)
+			target = configDir + "/" + target
 		}
 		sub, err := scanConfigIncludes(target, writable, seen, depth+1)
 		if err != nil {
@@ -818,6 +827,26 @@ func quotedIncludePathValue(value string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// expandHome replaces a leading "~/" or "~user/" with that home directory, as
+// git does in an include path. A home it cannot tell leaves the path as it is.
+func expandHome(v string) string {
+	name, rest, ok := strings.Cut(v, "/")
+	if !ok || !strings.HasPrefix(name, "~") {
+		return v
+	}
+	home, err := userdirs.HomeDir()
+	if name != "~" {
+		var u *user.User
+		if u, err = user.Lookup(name[1:]); err == nil {
+			home = u.HomeDir
+		}
+	}
+	if err != nil {
+		return v
+	}
+	return home + "/" + rest
 }
 
 // globCouldReachWritable reports whether a glob include path might match a file

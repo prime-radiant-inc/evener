@@ -686,8 +686,11 @@ file already means. A file surface is written under a temporary name and linked
 into place, so a concurrent creator never sees a partial file.
 
 Classification reads every `.git` pointer, config and include file through a
-capped reader that refuses a link at the leaf, a FIFO, a device and an oversized
-file, so startup reads only regular files of a bounded size.
+capped reader that refuses a FIFO, a device and an oversized file, so startup reads
+only regular files of a bounded size. A link to one is followed, as git follows it:
+a relative include starts from the folder that holds the link, and `~/` is the home
+directory. A file read inside a writable root is protected by its spelling, where it
+leads, and, for a config, any link between.
 
 A git dir outside the worktree, whether a linked worktree's, a submodule's, or
 one that a `.git` link leads to, is granted only when it proves it belongs to this

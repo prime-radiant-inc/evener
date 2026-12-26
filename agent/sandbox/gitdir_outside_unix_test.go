@@ -20,13 +20,16 @@ func TestClassifyDoesNotReadAnIncludeThatIsAFIFOOrDevice(t *testing.T) {
 	if err := unix.Mkfifo(fifo, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	fifoLink, deviceLink := filepath.Join(cwd, "fifo-link"), filepath.Join(cwd, "device-link")
+	symlink(t, fifo, fifoLink)
+	symlink(t, "/dev/zero", deviceLink)
 	// Written directly: git itself would block reading the FIFO include.
 	config := filepath.Join(cwd, ".git", "config")
 	f, err := os.OpenFile(config, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.WriteString("[include]\n\tpath = " + fifo + "\n\tpath = /dev/zero\n"); err != nil {
+	if _, err := f.WriteString("[include]\n\tpath = " + fifo + "\n\tpath = /dev/zero\n\tpath = " + fifoLink + "\n\tpath = " + deviceLink + "\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {

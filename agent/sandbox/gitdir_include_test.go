@@ -1,0 +1,144 @@
+//go:build linux || darwin
+
+package sandbox
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Every file git reads configuration from through a config that is a link, or
+// through an include below the home directory, is protected where a write root
+// holds it: at its spelling and where it leads.
+func TestConfigIncludesAreProtectedThroughLinks(t *testing.T) {
+	requireGit(t)
+	for name, tc := range map[string]struct {
+		setup func(t *testing.T, cwd, outside string)
+		want  []string // relative to the workspace
+	}{
+		"a linked config": {func(t *testing.T, cwd, outside string) {
+			linkConfig(t, cwd, filepath.Join(outside, "shared.cfg"), filepath.Join(cwd, "included.cfg"))
+		}, []string{"included.cfg"}},
+		"a linked config's relative include": {func(t *testing.T, cwd, outside string) {
+			linkConfig(t, cwd, filepath.Join(outside, "shared.cfg"), "../included.cfg")
+		}, []string{"included.cfg"}},
+		"a linked config inside the workspace": {func(t *testing.T, cwd, _ string) {
+			linkConfig(t, cwd, filepath.Join(cwd, "shared.cfg"), "../included.cfg")
+		}, []string{"shared.cfg", "included.cfg"}},
+		"a linked include outside": {func(t *testing.T, cwd, outside string) {
+			writeInclude(t, filepath.Join(outside, "real.cfg"), filepath.Join(cwd, "included.cfg"))
+			symlink(t, filepath.Join(outside, "real.cfg"), filepath.Join(outside, "link.cfg"))
+			writeInclude(t, filepath.Join(cwd, ".git", "config"), filepath.Join(outside, "link.cfg"))
+		}, []string{"included.cfg"}},
+		"an include outside that leads inside": {func(t *testing.T, cwd, outside string) {
+			symlink(t, filepath.Join(cwd, "included.cfg"), filepath.Join(outside, "link.cfg"))
+			writeInclude(t, filepath.Join(cwd, ".git", "config"), filepath.Join(outside, "link.cfg"))
+		}, []string{"included.cfg"}},
+		"a link between an include and its file": {func(t *testing.T, cwd, outside string) {
+			symlink(t, filepath.Join(outside, "real.cfg"), filepath.Join(cwd, "between.cfg"))
+			symlink(t, filepath.Join(cwd, "between.cfg"), filepath.Join(outside, "link.cfg"))
+			writeInclude(t, filepath.Join(cwd, ".git", "config"), filepath.Join(outside, "link.cfg"))
+		}, []string{"between.cfg"}},
+		"an include linked within the workspace": {func(t *testing.T, cwd, _ string) {
+			symlink(t, "real.cfg", filepath.Join(cwd, "link.cfg"))
+			writeInclude(t, filepath.Join(cwd, ".git", "config"), "../link.cfg")
+		}, []string{"link.cfg", "real.cfg"}},
+		"an include above a linked folder": {func(t *testing.T, cwd, outside string) {
+			if err := os.Mkdir(filepath.Join(cwd, "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, filepath.Join(cwd, "sub"), filepath.Join(outside, "to-sub"))
+			writeInclude(t, filepath.Join(cwd, ".git", "config"), outside+"/to-sub/../included.cfg")
+		}, []string{"included.cfg"}},
+		"a home include": {func(t *testing.T, cwd, _ string) {
+			t.Setenv("HOME", filepath.Dir(cwd))
+			writeInclude(t, filepath.Join(cwd, ".git", "config"), "~/"+filepath.Base(cwd)+"/included.cfg")
+		}, []string{"included.cfg"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cwd, outside := materializeWorkspace(t, MainCheckout), realTempDir(t)
+			tc.setup(t, cwd, outside)
+			forEachSystem(t, HostFacts{Home: realTempDir(t)}, func(t *testing.T, facts HostFacts) {
+				for _, mode := range []Mode{ModeRestricted, ModeWorkspaceWrite} {
+					rp, err := Resolve(SandboxPolicy{Mode: mode}, facts, cwd)
+					if err != nil {
+						t.Fatalf("Resolve %v: %v", mode, err)
+					}
+					for _, rel := range tc.want {
+						if p := filepath.Join(cwd, rel); !slices.Contains(rp.Git.ProtectedPaths, p) {
+							t.Errorf("%v: %s is not protected: %v", mode, p, rp.Git.ProtectedPaths)
+						}
+					}
+				}
+			})
+		})
+	}
+}
+
+// A linked config larger than the reader's bound is not read.
+func TestALinkedConfigIsReadWithinItsBound(t *testing.T) {
+	requireGit(t)
+	cwd, outside := materializeWorkspace(t, MainCheckout), realTempDir(t)
+	shared := filepath.Join(outside, "shared.cfg")
+	linkConfig(t, cwd, shared, "../included.cfg")
+	appendFile(t, shared, strings.Repeat("# pad\n", gitConfigMaxBytes/6+1))
+	if l := classify(t, cwd); slices.Contains(l.ProtectedPaths, filepath.Join(cwd, "included.cfg")) {
+		t.Errorf("a config over %d bytes was read: %v", gitConfigMaxBytes, l.ProtectedPaths)
+	}
+}
+
+// linkConfig moves the workspace's git config to shared, including include, and
+// leaves a link to it.
+func linkConfig(t *testing.T, cwd, shared, include string) {
+	t.Helper()
+	config := filepath.Join(cwd, ".git", "config")
+	writeInclude(t, config, include)
+	if err := os.Rename(config, shared); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, shared, config)
+}
+
+// writeInclude adds an include of path to the git config file.
+func writeInclude(t *testing.T, file, path string) {
+	t.Helper()
+	appendFile(t, file, "[include]\n\tpath = "+path+"\n")
+}
+
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// A .git that is a link to a pointer file is read as git reads it, without
+// grants outside the worktree, and the pointer file is protected in its place.
+func TestALinkedGitPointerFileIsFollowed(t *testing.T) {
+	requireGit(t)
+	cwd := materializeWorkspace(t, LinkedWorktree)
+	pointer := filepath.Join(cwd, "pointer")
+	if err := os.Rename(filepath.Join(cwd, ".git"), pointer); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, "pointer", filepath.Join(cwd, ".git"))
+	l := classify(t, cwd)
+	if l.Kind != LinkedWorktree || !l.OutsideRefused {
+		t.Errorf("classified as %v with outside grants refused %v, want %v and true", l.Kind, l.OutsideRefused, LinkedWorktree)
+	}
+	for _, p := range []string{filepath.Join(cwd, ".git"), pointer} {
+		if !slices.Contains(l.ProtectedPaths, p) {
+			t.Errorf("%s is not protected: %v", p, l.ProtectedPaths)
+		}
+	}
+	forEachSystem(t, HostFacts{Home: realTempDir(t)}, func(t *testing.T, facts HostFacts) {
+		if _, err := Resolve(SandboxPolicy{Mode: ModeReadOnly}, facts, cwd); err != nil {
+			t.Errorf("read-only: %v", err)
+		}
+	})
+}

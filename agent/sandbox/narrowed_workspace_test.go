@@ -215,6 +215,16 @@ func TestAFolderHoldingGitDataIsNotNarrowedTo(t *testing.T) {
 			gittest.Run(t, home, "config", "include.path", "../proj/included")
 			return home, facts
 		}, []Mode{ModeRestricted}},
+		"a config include of a linked config": {func(t *testing.T, base string, facts HostFacts) (string, HostFacts) {
+			home, facts := homeRepository(t, base, facts)
+			config, shared := filepath.Join(home, ".git", "config"), filepath.Join(base, "shared.cfg")
+			gittest.Run(t, home, "config", "include.path", "../proj/included")
+			if err := os.Rename(config, shared); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, shared, config)
+			return home, facts
+		}, []Mode{ModeRestricted}},
 		"a link on the way to the git dir": {func(t *testing.T, base string, facts HostFacts) (string, HostFacts) {
 			home, facts := homeRepository(t, base, facts)
 			gitDir := filepath.Join(home, "home.git")
