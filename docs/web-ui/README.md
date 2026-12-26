@@ -113,6 +113,9 @@ tokens, marketplace and plugin directory. Results open the owning page.
 Session defaults and the New session form include a **Commit provenance**
 control for recording the Evener version, model, host and session ID in commit
 messages the model writes.
+Both also include a **Session spawning** control. Session defaults leave session
+spawning off; **New session** can inherit that default, turn it on, or turn it off.
+See [Configuration](../configuration.md#session-spawning).
 Phone density opens Appearance; desktop or mobile layout opens Conversation
 display; desktop notifications or quiet opens Notifications. Pairing still opens Clients.
 Clients shows a sign-in link for this hub, copies it for another browser, offers the
