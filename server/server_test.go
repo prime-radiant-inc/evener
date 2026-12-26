@@ -183,7 +183,7 @@ func TestHandleAppJobsList(t *testing.T) {
 // A jobs source that cannot read its store answers the wire with a failure,
 // not with the empty list a job-less session answers: "no jobs ran" and "I
 // can't tell you what ran" must not arrive as the same response.
-func TestHandleAppJobsListSourceError(t *testing.T) {
+func TestServerAppWireJobsListSourceError(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 	srv.SetJobsFunc(func(context.Context, appwire.JobsListParams) (any, error) {

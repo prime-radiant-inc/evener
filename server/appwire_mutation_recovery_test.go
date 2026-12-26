@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent"
@@ -466,6 +467,7 @@ func newMutationReplaySession(t *testing.T) *agent.Session {
 	t.Helper()
 	sess, script, _, _ := newScriptedSession(t)
 	release := make(chan struct{})
+	var releaseOnce sync.Once
 	var block func(llm.Request) (llm.Response, error)
 	block = func(llm.Request) (llm.Response, error) {
 		script.script(block)
@@ -474,7 +476,7 @@ func newMutationReplaySession(t *testing.T) *agent.Session {
 	}
 	script.script(block)
 	t.Cleanup(func() {
-		close(release)
+		releaseOnce.Do(func() { close(release) })
 		sess.Close()
 	})
 	return sess

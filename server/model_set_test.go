@@ -122,7 +122,7 @@ func TestServerAppWireThreadModelSet(t *testing.T) {
 		processing   bool
 		provider     string
 		model        string
-		hook         func(gotProvider, gotModel *string, called *bool) error
+		hook         func(provider, model string) error
 		wantErr      bool
 		wantMessage  string
 		checkEmpty   bool
@@ -135,40 +135,31 @@ func TestServerAppWireThreadModelSet(t *testing.T) {
 			name:       "while processing reaches the hook",
 			processing: true,
 			model:      "claude-x",
-			hook: func(_, gotModel *string, called *bool) error {
-				*called = true
-				return nil
-			},
+			hook:       func(_, _ string) error { return nil },
 			wantCalled: true,
 		},
 		{
 			name:        "hook error surfaces as wire error",
 			model:       "claude-x",
-			hook:        func(_, _ *string, _ *bool) error { return hookErr },
+			hook:        func(_, _ string) error { return hookErr },
 			wantErr:     true,
 			wantMessage: hookErr.Error(),
 		},
 		{
-			name:  "success returns empty response",
-			model: "claude-x",
-			hook: func(gotProvider, gotModel *string, called *bool) error {
-				*called = true
-				*gotProvider, *gotModel = "", "claude-x"
-				return nil
-			},
+			name:       "success returns empty response",
+			model:      "claude-x",
+			hook:       func(_, _ string) error { return nil },
 			checkEmpty: true,
 			wantCalled: true,
 			checkModel: true,
 			wantModel:  "claude-x",
 		},
 		{
-			name:     "provider and slashed model stay apart",
-			provider: "openrouter",
-			model:    "anthropic/claude-x",
-			hook: func(gotProvider, gotModel *string, _ *bool) error {
-				*gotProvider, *gotModel = "openrouter", "anthropic/claude-x"
-				return nil
-			},
+			name:         "provider and slashed model stay apart",
+			provider:     "openrouter",
+			model:        "anthropic/claude-x",
+			hook:         func(_, _ string) error { return nil },
+			wantCalled:   true,
 			checkModel:   true,
 			wantProvider: "openrouter",
 			wantModel:    "anthropic/claude-x",
@@ -179,7 +170,9 @@ func TestServerAppWireThreadModelSet(t *testing.T) {
 			var gotProvider, gotModel string
 			called := false
 			s.SetModelFunc(func(provider, model string) error {
-				return tc.hook(&gotProvider, &gotModel, &called)
+				called = true
+				gotProvider, gotModel = provider, model
+				return tc.hook(provider, model)
 			})
 			s.SetProcessing(tc.processing)
 			conn := newAppWireTestConn(t, s)
@@ -210,7 +203,7 @@ func TestServerAppWireThreadVisionModelSet(t *testing.T) {
 		name       string
 		processing bool
 		setting    string
-		hook       func(got *string, called *bool) error
+		hook       func(setting string) error
 		wantErr    bool
 		wantCalled bool
 		wantGot    string
@@ -219,29 +212,20 @@ func TestServerAppWireThreadVisionModelSet(t *testing.T) {
 			name:       "rejects while processing",
 			processing: true,
 			setting:    "off",
-			hook: func(_ *string, called *bool) error {
-				*called = true
-				return nil
-			},
-			wantErr: true,
+			hook:       func(string) error { return nil },
+			wantErr:    true,
 		},
 		{
-			name:    "hook receives the setting",
-			setting: "anthropic/claude-x",
-			hook: func(got *string, called *bool) error {
-				*called = true
-				*got = "anthropic/claude-x"
-				return nil
-			},
+			name:       "hook receives the setting",
+			setting:    "anthropic/claude-x",
+			hook:       func(string) error { return nil },
 			wantCalled: true,
 			wantGot:    "anthropic/claude-x",
 		},
 		{
 			name:    "hook error surfaces as wire error",
 			setting: "nope/m",
-			hook: func(_ *string, _ *bool) error {
-				return errors.New("vision model provider \"nope\" is not configured")
-			},
+			hook:    func(string) error { return errors.New("vision model provider \"nope\" is not configured") },
 			wantErr: true,
 		},
 	} {
@@ -250,14 +234,16 @@ func TestServerAppWireThreadVisionModelSet(t *testing.T) {
 			var got string
 			called := false
 			s.SetVisionModelFunc(func(setting string) error {
-				return tc.hook(&got, &called)
+				called = true
+				got = setting
+				return tc.hook(setting)
 			})
 			s.SetProcessing(tc.processing)
 			conn := newAppWireTestConn(t, s)
 			params := appwire.ThreadVisionModelSetParams{VisionModel: tc.setting}
 			if tc.wantErr {
 				appWireCallError(t, conn, appwire.MethodThreadVisionModelSet, params)
-				if called {
+				if tc.processing && called {
 					t.Fatal("vision-model hook must not run on a rejected request")
 				}
 				return
