@@ -546,9 +546,9 @@ func TestExplainSchemaError_ExampleObjectTableRows(t *testing.T) {
 			params: optsOneOfParams(
 				fields("properties", fields("a", fields("type", "integer"))),
 				fields("required", []any{"a"}, "allOf", []any{fields("required", []any{"z"})})),
-			args:   map[string]any{"opts": map[string]any{"a": 1}},
+			args:   map[string]any{"opts": map[string]any{"z": 1}},
 			field:  "opts",
-			loc:    "/properties/opts/oneOf/0/allOf/0/required",
+			loc:    "/properties/opts/oneOf/0/required",
 			reject: []string{"Example:"},
 		},
 		{
