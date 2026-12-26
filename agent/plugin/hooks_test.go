@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -582,5 +583,349 @@ func TestParsePluginHooks_WrongShapeReturnsNothing(t *testing.T) {
 func TestCaptureUnknownFields_MalformedHandlerKeepsNone(t *testing.T) {
 	if unknown := captureUnknownFields(json.RawMessage(`{`)); unknown != nil {
 		t.Fatalf("captureUnknownFields(malformed) = %v, want nil", unknown)
+	}
+}
+
+func TestParsePluginHooks(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		data                string
+		pluginDir           string
+		pluginName          string
+		ignoreUnknownFields bool
+		want                map[HookEvent][]RegisteredHook
+	}{
+		{
+			name:       "wrapper_format",
+			pluginDir:  "/plugins/test",
+			pluginName: "test-plugin",
+			data: `{
+		"description": "My hooks",
+		"hooks": {
+			"PreToolUse": [
+				{
+					"matcher": "Write|Edit",
+					"hooks": [
+						{"type": "command", "command": "echo check", "timeout": 30}
+					]
+				}
+			]
+		}
+	}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {{Matcher: "Write|Edit", Type: "command", Command: "echo check", Timeout: 30,
+					PluginName: "test-plugin", PluginDir: "/plugins/test", Event: HookPreToolUse,
+				}},
+			},
+		},
+		{
+			name:       "direct_format",
+			pluginDir:  "/plugins/test",
+			pluginName: "test-plugin",
+			data: `{
+		"PreToolUse": [
+			{
+				"matcher": "*",
+				"hooks": [
+					{"type": "command", "command": "echo direct"}
+				]
+			}
+		]
+	}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {{Matcher: "*", Type: "command", Command: "echo direct", Timeout: 60,
+					PluginName: "test-plugin", PluginDir: "/plugins/test", Event: HookPreToolUse,
+				}},
+			},
+		},
+		{
+			name:       "expands_plugin_root",
+			pluginDir:  "/my/plugin",
+			pluginName: "test-plugin",
+			data: `{
+		"PreToolUse": [
+			{
+				"matcher": "*",
+				"hooks": [
+					{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/check"}
+				]
+			}
+		]
+	}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {{Matcher: "*", Type: "command", Command: "/my/plugin/bin/check", Timeout: 60,
+					PluginName: "test-plugin", PluginDir: "/my/plugin", Event: HookPreToolUse,
+				}},
+			},
+		},
+		{
+			name:       "prompt_type",
+			pluginDir:  "/plugins/test",
+			pluginName: "test-plugin",
+			data: `{
+		"PostToolUse": [
+			{
+				"matcher": "*",
+				"hooks": [
+					{"type": "prompt", "prompt": "Review $TOOL_RESULT for issues"}
+				]
+			}
+		]
+	}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPostToolUse: {{Matcher: "*", Type: "prompt", Prompt: "Review $TOOL_RESULT for issues", Timeout: 30,
+					PluginName: "test-plugin", PluginDir: "/plugins/test", Event: HookPostToolUse,
+				}},
+			},
+		},
+		{
+			name:       "default_timeouts",
+			pluginDir:  "/plugins/test",
+			pluginName: "test-plugin",
+			data: `{
+		"PreToolUse": [
+			{
+				"matcher": "*",
+				"hooks": [
+					{"type": "command", "command": "echo cmd"},
+					{"type": "prompt", "prompt": "check this"}
+				]
+			}
+		]
+	}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {
+					{Matcher: "*", Type: "command", Command: "echo cmd", Timeout: 60,
+						PluginName: "test-plugin", PluginDir: "/plugins/test", Event: HookPreToolUse,
+					},
+					{Matcher: "*", Type: "prompt", Prompt: "check this", Timeout: 30,
+						PluginName: "test-plugin", PluginDir: "/plugins/test", Event: HookPreToolUse,
+						HandlerIndex: 1,
+					},
+				},
+			},
+		},
+		{
+			name:       "args_and_shell",
+			pluginDir:  "/p",
+			pluginName: "n",
+			data:       `{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"echo x","args":["a"],"shell":"bash"}]}]}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {{Matcher: "*", Type: "command", Command: "echo x", Timeout: 60,
+					Args: []string{"a"}, Shell: "bash",
+					PluginName: "n", PluginDir: "/p", Event: HookPreToolUse,
+				}},
+			},
+		},
+		{
+			name:                "metadata_fields",
+			pluginDir:           "/p",
+			pluginName:          "n",
+			ignoreUnknownFields: true,
+			data: `{"PreToolUse":[{"matcher":"Bash","hooks":[
+		{"type":"command","command":"x","args":["-c","y"],"shell":"bash","if":"Bash(rm *)","statusMessage":"checking","async":true,"asyncRewake":true}
+	]}]}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {{Matcher: "Bash", Type: "command", Command: "x", Timeout: 60,
+					Args: []string{"-c", "y"}, Shell: "bash", If: "Bash(rm *)",
+					Async: true, AsyncRewake: true, StatusMessage: "checking",
+					PluginName: "n", PluginDir: "/p", Event: HookPreToolUse,
+				}},
+			},
+		},
+		{
+			name:       "unknown_fields_from_raw",
+			pluginDir:  "/p",
+			pluginName: "n",
+			data: `{"PreToolUse":[{"matcher":"*","hooks":[
+		{"type":"command","command":"x","futureField":1,"url":"http://example","headers":{"k":"v"}}
+	]}]}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {{Matcher: "*", Type: "command", Command: "x", Timeout: 60,
+					PluginName: "n", PluginDir: "/p", Event: HookPreToolUse,
+					UnknownFields: map[string]json.RawMessage{
+						"futureField": json.RawMessage("1"),
+						"url":         json.RawMessage(`"http://example"`),
+						"headers":     json.RawMessage(`{"k":"v"}`),
+					},
+				}},
+			},
+		},
+		{
+			name:       "no_unknown_fields_when_clean",
+			pluginDir:  "/p",
+			pluginName: "n",
+			data: `{"PreToolUse":[{"matcher":"*","hooks":[
+		{"type":"command","command":"x","args":["-c","y"],"shell":"bash","timeout":10}
+	]}]}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {{Matcher: "*", Type: "command", Command: "x", Timeout: 10,
+					Args: []string{"-c", "y"}, Shell: "bash",
+					PluginName: "n", PluginDir: "/p", Event: HookPreToolUse,
+				}},
+			},
+		},
+		{
+			name:       "unknown_fields_case_insensitive_known_keys",
+			pluginDir:  "/p",
+			pluginName: "n",
+			data: `{"PreToolUse":[{"matcher":"*","hooks":[
+		{"TYPE":"command","Command":"ls","futureField":1}
+	]}]}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {{Matcher: "*", Type: "command", Command: "ls", Timeout: 60,
+					PluginName: "n", PluginDir: "/p", Event: HookPreToolUse,
+					UnknownFields: map[string]json.RawMessage{
+						"futureField": json.RawMessage("1"),
+					},
+				}},
+			},
+		},
+		{
+			name:       "unknown_fields_wrapper_format",
+			pluginDir:  "/p",
+			pluginName: "n",
+			data: `{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[
+		{"type":"command","command":"x","futureField":1}
+	]}]}}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {{Matcher: "*", Type: "command", Command: "x", Timeout: 60,
+					PluginName: "n", PluginDir: "/p", Event: HookPreToolUse,
+					UnknownFields: map[string]json.RawMessage{
+						"futureField": json.RawMessage("1"),
+					},
+				}},
+			},
+		},
+		{
+			name:       "expands_plugin_root_in_args",
+			pluginDir:  "/p",
+			pluginName: "n",
+			data: `{"PreToolUse":[{"matcher":"*","hooks":[
+		{"type":"command","command":"check","args":["--data","${CLAUDE_PLUGIN_ROOT}/d","--alt","${PLUGIN_ROOT}/e"]}
+	]}]}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {{Matcher: "*", Type: "command", Command: "check", Timeout: 60,
+					Args:       []string{"--data", "/p/d", "--alt", "/p/e"},
+					PluginName: "n", PluginDir: "/p", Event: HookPreToolUse,
+				}},
+			},
+		},
+		{
+			name:       "direct_format_ignores_schema_meta",
+			pluginDir:  "/p",
+			pluginName: "n",
+			data: `{
+		"$schema": "https://example.com/hooks.schema.json",
+		"$comment": "ignore me",
+		"description": "my hooks",
+		"PreToolUse": [{"matcher":"*","hooks":[{"type":"command","command":"x"}]}]
+	}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {{Matcher: "*", Type: "command", Command: "x", Timeout: 60,
+					PluginName: "n", PluginDir: "/p", Event: HookPreToolUse,
+				}},
+			},
+		},
+		{
+			name:       "wrapper_format_ignores_schema_meta",
+			pluginDir:  "/p",
+			pluginName: "n",
+			data: `{
+		"hooks": {
+			"$schema": "https://example.com/hooks.schema.json",
+			"$comment": "ignore me",
+			"description": "my hooks",
+			"PreToolUse": [{"matcher":"*","hooks":[{"type":"command","command":"x"}]}]
+		}
+	}`,
+			want: map[HookEvent][]RegisteredHook{
+				HookPreToolUse: {{Matcher: "*", Type: "command", Command: "x", Timeout: 60,
+					PluginName: "n", PluginDir: "/p", Event: HookPreToolUse,
+				}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hooks, unsupported, unknown, err := parsePluginHooksDiag([]byte(tc.data), tc.pluginDir, tc.pluginName)
+			if err != nil {
+				t.Fatalf("parsePluginHooksDiag error: %v", err)
+			}
+			if tc.ignoreUnknownFields {
+				for _, hs := range hooks {
+					for i := range hs {
+						hs[i].UnknownFields = nil
+					}
+				}
+			}
+			if !reflect.DeepEqual(hooks, tc.want) {
+				t.Errorf("hooks = %#v, want %#v", hooks, tc.want)
+			}
+			if len(unsupported) != 0 || len(unknown) != 0 {
+				t.Errorf("unsupported = %v, unknown = %v, want both empty", unsupported, unknown)
+			}
+		})
+	}
+}
+
+func TestParsePluginHooksRejects(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{name: "event_groups_wrong_shape", data: `{"PreToolUse":{}}`},
+		{name: "handler_wrong_shape", data: `{"PreToolUse":[{"hooks":[1]}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hooks, unsupported, unknown, err := parsePluginHooksDiag([]byte(tc.data), "/p", "n")
+			if err == nil || hooks != nil || unsupported != nil || unknown != nil {
+				t.Fatalf("parsePluginHooksDiag(%s) = hooks:%v unsupported:%v unknown:%v err:%v, want only an error", tc.data, hooks, unsupported, unknown, err)
+			}
+		})
+	}
+}
+
+func TestParsePluginHooksEventClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		data            string
+		pluginDir       string
+		pluginName      string
+		wantUnsupported map[HookEvent]bool
+		wantUnknown     map[string]bool
+	}{
+		{
+			name:       "recognized_unsupported_and_unknown_events",
+			pluginDir:  "/p",
+			pluginName: "n",
+			data: `{"WorktreeCreate":[{"matcher":"*","hooks":[{"type":"command","command":"x"}]}],
+		"TotallyBogusEvent":[{"hooks":[{"type":"command","command":"y"}]}]}`,
+			wantUnsupported: map[HookEvent]bool{"WorktreeCreate": true},
+			wantUnknown:     map[string]bool{"TotallyBogusEvent": true},
+		},
+		{
+			name:            "DirectoryAdded_is_reserved_not_unknown",
+			pluginDir:       "/p",
+			pluginName:      "p",
+			data:            `{"hooks":{"DirectoryAdded":[{"hooks":[{"type":"command","command":"true"}]}]}}`,
+			wantUnsupported: map[HookEvent]bool{"DirectoryAdded": true},
+			wantUnknown:     map[string]bool{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hooks, unsupported, unknown, err := parsePluginHooksDiag([]byte(tc.data), tc.pluginDir, tc.pluginName)
+			if err != nil {
+				t.Fatalf("parsePluginHooksDiag error: %v", err)
+			}
+			if len(hooks) != 0 {
+				t.Errorf("hooks = %v, want none", hooks)
+			}
+			if !reflect.DeepEqual(unsupported, tc.wantUnsupported) {
+				t.Errorf("unsupported = %v, want %v", unsupported, tc.wantUnsupported)
+			}
+			if !reflect.DeepEqual(unknown, tc.wantUnknown) {
+				t.Errorf("unknown = %v, want %v", unknown, tc.wantUnknown)
+			}
+		})
 	}
 }
