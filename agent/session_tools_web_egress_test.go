@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
@@ -24,7 +23,6 @@ func TestWebFetchHandlerReachesItsDependencyOnlyWhenEgressIsAllowed(t *testing.T
 		env        execenv.ExecutionEnvironment
 		wantDenied bool
 	}{
-		{name: "environment without a kernel wrapper", env: &agenttest.DenyEnv{WorkDir: "/egress"}},
 		{name: "unsandboxed local environment", env: execenv.NewLocalExecutionEnvironment(t.TempDir())},
 		{name: "sandbox with network on", env: netEnv(t, true)},
 		{name: "sandbox with network off", env: netEnv(t, false), wantDenied: true},

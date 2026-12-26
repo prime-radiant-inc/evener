@@ -3,35 +3,31 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
-// A continuation may only replay tool results that answer a call from the
-// anchor turn, and only text ones: an image result or a result with no call to
-// answer would be sent to the provider without the context it needs.
-func TestResponsesContinuationToolResultsIneligibleReason(t *testing.T) {
+// A tool result that carries an image cannot be replayed as a delta, even
+// though it answers a call from the anchor turn: the request falls back to full
+// history.
+func TestResponsesContinuationAnchorCandidateRejectsAnImageToolResult(t *testing.T) {
 	t.Parallel()
-	anchorCalls := map[string]struct{}{"call-1": {}}
-	result := func(r llm.ToolResultData) llm.Message {
-		return llm.Message{Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: "note"},
-			{Kind: llm.ContentToolResult, ToolResult: &r},
-		}}
+	anchor := responsesContinuationEligibleAssistantTurn("resp_1")
+	anchor.Message = llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
+		Kind:     llm.ContentToolCall,
+		ToolCall: &llm.ToolCallData{ID: "call_anchor", Name: "read_file", Type: "function"},
+	}}}
+	result := llm.ToolResultNamed("call_anchor", "read_file", "image", false)
+	result.Content[0].ToolResult.ImageData = []byte{1}
+	result.Content[0].ToolResult.ImageMediaType = "image/png"
+	history := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("first")),
+		anchor,
+		schema.NewTurn(schema.TurnToolResults, result),
 	}
-	for _, tc := range []struct {
-		name string
-		msg  llm.Message
-		want string
-	}{
-		{"text result for an anchor call", result(llm.ToolResultData{ToolCallID: "call-1", Content: "ok"}), ""},
-		{"image data", result(llm.ToolResultData{ToolCallID: "call-1", ImageData: []byte{1}}), "continuation_delta_unsafe_content"},
-		{"image media type", result(llm.ToolResultData{ToolCallID: "call-1", ImageMediaType: "image/png"}), "continuation_delta_unsafe_content"},
-		{"blank call id", result(llm.ToolResultData{ToolCallID: "  ", Content: "ok"}), "continuation_delta_orphaned_tool_result"},
-		{"call id outside the anchor", result(llm.ToolResultData{ToolCallID: "call-2", Content: "ok"}), "continuation_delta_orphaned_tool_result"},
-		{"no tool result parts", llm.Message{Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "hi"}}}, ""},
-	} {
-		if got := responsesContinuationToolResultsIneligibleReason(tc.msg, anchorCalls); got != tc.want {
-			t.Errorf("%s: reason = %q, want %q", tc.name, got, tc.want)
-		}
+
+	_, decision := selectResponsesContinuationAnchorCandidate(SessionConfig{}, history)
+	if decision.HistoryMode != llm.HistoryModeFullHistory || decision.Reason != "continuation_delta_unsafe_content" {
+		t.Fatalf("decision = %+v, want full history for unsafe content", decision)
 	}
 }

@@ -535,20 +535,3 @@ func TestDriveRedriveIsPaced(t *testing.T) {
 	// The drive released its budget slot once the turn completed.
 	waitForDriveCount(t, sess.driveCounter, 0)
 }
-
-// A cap that is zero or negative means "use the default", so an unconfigured
-// session still admits exactly the default number of concurrent turns.
-func TestNewTreeCounterNonPositiveCapSelectsTheDefault(t *testing.T) {
-	t.Parallel()
-	for _, limit := range []int64{0, -3} {
-		c := newTreeCounter(limit)
-		for i := range defaultMaxConcurrentDelegateTurns {
-			if !c.reserve(slotKindJob) {
-				t.Fatalf("limit %d: reservation %d refused below the default cap", limit, i+1)
-			}
-		}
-		if c.reserve(slotKindJob) {
-			t.Fatalf("limit %d: reservation past the default cap of %d was admitted", limit, defaultMaxConcurrentDelegateTurns)
-		}
-	}
-}

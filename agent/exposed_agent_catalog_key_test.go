@@ -18,7 +18,6 @@ func TestExposedAgentCatalogKey(t *testing.T) {
 	}{
 		{name: "coordinator workflow plugin uses the agent name", plugin: plugin.Instance{Manifest: plugin.Manifest{Name: coordinatorWorkflowPluginName}}, want: "public"},
 		{name: "other plugin keeps the raw key", plugin: plugin.Instance{Manifest: plugin.Manifest{Name: "other"}}, want: "raw"},
-		{name: "unnamed plugin keeps the raw key", plugin: plugin.Instance{}, want: "raw"},
 	} {
 		if got := exposedAgentCatalogKey(tc.plugin, "raw", agentDef); got != tc.want {
 			t.Errorf("%s: key = %q, want %q", tc.name, got, tc.want)

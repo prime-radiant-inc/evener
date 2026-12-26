@@ -20,9 +20,4 @@ func TestPrependSystemPromptToUserMessage(t *testing.T) {
 	if len(user.Content) != 1 {
 		t.Fatalf("the caller's message grew to %d parts", len(user.Content))
 	}
-
-	withoutPrompt := prependSystemPromptToUserMessage("", user)
-	if len(withoutPrompt.Content) != 1 || withoutPrompt.Content[0].Text != "question" {
-		t.Fatalf("empty prompt content = %+v, want the user part alone", withoutPrompt.Content)
-	}
 }

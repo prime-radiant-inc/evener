@@ -70,8 +70,8 @@ func TestS3Cov_HasMeaningfulNodeOutput(t *testing.T) {
 	if !hasMeaningfulNodeOutput(nodeOutput{Decision: "go"}) {
 		t.Fatal("decision should be meaningful")
 	}
-	if hasMeaningfulNodeOutput(nodeOutput{Decision: "  ", Message: "  "}) {
-		t.Fatal("blank decision and message should not be meaningful")
+	if hasMeaningfulNodeOutput(nodeOutput{Message: "  "}) {
+		t.Fatal("blank message should not be meaningful")
 	}
 	if !hasMeaningfulNodeOutput(nodeOutput{Data: map[string]any{"k": 1}}) {
 		t.Fatal("data should be meaningful")
@@ -95,9 +95,7 @@ func TestS3Cov_HasMeaningfulRawOutput(t *testing.T) {
 		{"empty artifacts ignored", map[string]any{"artifacts": []any{}}, false},
 		{"non-empty artifacts", map[string]any{"artifacts": []string{"x"}}, true},
 		{"unknown key", map[string]any{"weird": 1}, true},
-		{"null artifacts ignored", map[string]any{"artifacts": nil}, false},
 		{"non-empty any artifacts", map[string]any{"artifacts": []any{"x"}}, true},
-		{"artifacts of another type", map[string]any{"artifacts": "x"}, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

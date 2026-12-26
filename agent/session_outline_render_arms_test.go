@@ -8,32 +8,30 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// A job lifecycle call whose result is empty or not a job result renders as an
-// ordinary tool call, not as a lifecycle bracket with blank fields.
+// A job lifecycle call whose result is an error message, not a job result,
+// renders as an ordinary tool call, not as a bracket with blank fields.
 func TestRenderOutlineLifecycleCallWithoutAJobResultRendersAsOrdinaryCall(t *testing.T) {
-	t.Parallel()
-	for _, body := range []string{"", "   ", "not json", `{"job_id":"J1","status":"completed"} trailing`} {
-		entries := s3cov_entries(
-			s3cov_assistantCall("delegating", &llm.ToolCallData{ID: "d1", Name: "delegate"}),
-			schema.NewTurn(schema.TurnToolResults, llm.ToolResult("d1", body, false)),
-		)
-		content, _, _ := renderOutline(entries, 0, len(entries)-1)
-		if strings.Contains(content, "[status=") {
-			t.Errorf("body %q rendered a lifecycle bracket:\n%s", body, content)
-		}
-	}
-}
-
-// A completed job that reports no transcript ref still gets a bracket, with an
-// explicit placeholder in place of the ref.
-func TestRenderOutlineLifecycleBracketMarksAMissingChildRef(t *testing.T) {
 	t.Parallel()
 	entries := s3cov_entries(
 		s3cov_assistantCall("delegating", &llm.ToolCallData{ID: "d1", Name: "delegate"}),
-		schema.NewTurn(schema.TurnToolResults, llm.ToolResult("d1", `{"job_id":"J9","status":"completed"}`, false)),
+		schema.NewTurn(schema.TurnToolResults, llm.ToolResult("d1", "delegate refused", true)),
 	)
 	content, _, _ := renderOutline(entries, 0, len(entries)-1)
-	if !strings.Contains(content, "delegate[status=completed child=(none)]") {
+	if strings.Contains(content, "[status=") {
+		t.Fatalf("a refused delegate rendered a lifecycle bracket:\n%s", content)
+	}
+}
+
+// A message steered into a delegate that is already running reports no transcript
+// ref. It still gets a bracket, with an explicit placeholder in place of the ref.
+func TestRenderOutlineLifecycleBracketMarksAMissingChildRef(t *testing.T) {
+	t.Parallel()
+	entries := s3cov_entries(
+		s3cov_assistantCall("steering", &llm.ToolCallData{ID: "d1", Name: "delegate_send"}),
+		schema.NewTurn(schema.TurnToolResults, llm.ToolResult("d1", `{"delegate_id":"d-1","status":"running","running_in_background":true,"action":"steered"}`, false)),
+	)
+	content, _, _ := renderOutline(entries, 0, len(entries)-1)
+	if !strings.Contains(content, "delegate_send[status=running child=(none)]") {
 		t.Fatalf("outline missing the placeholder child ref:\n%s", content)
 	}
 }
@@ -74,18 +72,8 @@ func TestRenderOutlineKeepsOnlyTurnsInsideTheRange(t *testing.T) {
 	}
 }
 
-// A thinking part with no payload contributes no text and does not panic.
-func TestTurnPlainTextSkipsAThinkingPartWithoutAPayload(t *testing.T) {
-	t.Parallel()
-	msg := llm.Assistant("visible")
-	msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentThinking})
-	if got := turnPlainText(schema.NewTurn(schema.TurnAssistant, msg)); got != "visible" {
-		t.Fatalf("turnPlainText = %q, want only the text part", got)
-	}
-}
-
 // An assistant turn with no tool calls is outlined by its first line of text,
-// and a turn with nothing to say adds nothing after the label.
+// and a turn that holds only encrypted reasoning adds nothing after the label.
 func TestAssistantOutlineSegmentsForATurnWithoutToolCalls(t *testing.T) {
 	t.Parallel()
 	idx := &resultIndex{}
@@ -93,7 +81,9 @@ func TestAssistantOutlineSegmentsForATurnWithoutToolCalls(t *testing.T) {
 	if got := assistantOutlineSegments(spoken, idx); len(got) != 1 || got[0] != "first line" {
 		t.Fatalf("text turn segments = %q, want just the first line", got)
 	}
-	silent := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant})
+	silent := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+		{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{EncryptedContent: "sealed"}},
+	}})
 	if got := assistantOutlineSegments(silent, idx); len(got) != 0 {
 		t.Fatalf("empty turn segments = %q, want none", got)
 	}

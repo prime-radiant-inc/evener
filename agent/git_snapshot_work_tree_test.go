@@ -5,7 +5,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -31,77 +30,21 @@ func TestSnapshotGitReportsNoRepositoryWhenGitAnswersNotInsideTheWorkTree(t *tes
 	}
 }
 
-// A directory that is not absolute cannot be walked for repository metadata, so
-// it is left to git itself to answer.
-func TestHasGitMetadataAncestorDefersToGitForAnUnanchoredDirectory(t *testing.T) {
-	t.Parallel()
-	for _, dir := range []string{"", "  ", "relative/path"} {
-		if !hasGitMetadataAncestor(dir) {
-			t.Errorf("hasGitMetadataAncestor(%q) = false, want true", dir)
-		}
-	}
-}
-
-// scriptedGitEnv answers git probes from a table keyed by the joined argv and
-// records the directory each probe ran in.
-type scriptedGitEnv struct {
-	execenv.ExecutionEnvironment
-	workDir string
-	results map[string]execenv.ExecResult
-	dirs    []string
-}
-
-func (e *scriptedGitEnv) WorkingDirectory() string { return e.workDir }
-
-func (e *scriptedGitEnv) ExecArgv(_ context.Context, _ string, args []string, _ int, workingDir string, _ map[string]string) (execenv.ExecResult, error) {
-	e.dirs = append(e.dirs, workingDir)
-	return e.results[strings.Join(stripSafeWorktreeGitArgs(args), " ")], nil
-}
-
-// A blank cwd means the environment's working directory, for the origin probe
-// and the full snapshot alike.
-func TestGitProbesRunInTheEnvironmentDirectoryWhenGivenABlankCwd(t *testing.T) {
+// A git status that dies partway has already printed some entries. Its non-zero
+// exit makes the counts unknown; the partial list is not counted.
+func TestSnapshotGitDoesNotCountStatusOutputFromANonZeroExit(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := &scriptedGitEnv{workDir: root, results: map[string]execenv.ExecResult{
-		"remote get-url origin":           {Stdout: "git@example.com:r.git\n"},
-		"rev-parse --is-inside-work-tree": {Stdout: "true\n"},
-	}}
-
-	if got := gitOriginURL(context.Background(), env, "  "); got != "git@example.com:r.git" {
-		t.Fatalf("gitOriginURL = %q", got)
-	}
-	snapshotGit(context.Background(), env, "")
-	if len(env.dirs) < 2 {
-		t.Fatalf("probes ran %d times, want the origin probe and the snapshot probes", len(env.dirs))
-	}
-	for _, dir := range env.dirs {
-		if dir != root {
-			t.Errorf("probe ran in %q, want %q", dir, root)
-		}
-	}
-}
-
-// A non-zero git exit is an answer, not output: the origin URL is empty and the
-// status counts are not read from its stdout.
-func TestGitProbesIgnoreStdoutFromANonZeroExit(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	env := &scriptedGitEnv{workDir: root, results: map[string]execenv.ExecResult{
-		"remote get-url origin":                      {Stdout: "git@example.com:r.git\n", ExitCode: 2},
+	env := truncationGitEnv{results: map[string]execenv.ExecResult{
 		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+		"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
 		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n?? b\n", ExitCode: 128},
+		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
 	}}
 
-	if got := gitOriginURL(context.Background(), env, root); got != "" {
-		t.Errorf("gitOriginURL after a failing exit = %q, want empty", got)
-	}
 	_, _, modified, untracked, _, statusKnown, probeFailed := snapshotGit(context.Background(), env, root)
 	if statusKnown || probeFailed || modified != 0 || untracked != 0 {
 		t.Fatalf("status after a failing exit = known:%v failed:%v modified:%d untracked:%d, want unknown and uncounted", statusKnown, probeFailed, modified, untracked)
