@@ -17,8 +17,7 @@ import (
 // turn: it prevents an old-generation intent from following a stable ref onto a
 // replacement session. Drain and promote also retain their object preconditions.
 func TestServerAppWireControlNeedsNoTurnID(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 
 	var steers, queues, drains, promotes int
 	var interrupts []appwire.TurnInterruptParams
@@ -45,45 +44,35 @@ func TestServerAppWireControlNeedsNoTurnID(t *testing.T) {
 		},
 	})
 
-	conn := srv.AppServer().NewConnection("test")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(
-		appwire.NewIntID(1), appwire.MethodInitialize,
-		appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion},
-	))
+	conn := newAppWireTestConn(t, srv)
 
 	input := []appwire.InputItem{{Type: "text", Text: "apply this now"}}
 	revision := uint64(7)
 	for _, tc := range []struct {
 		name   string
-		id     int64
 		method string
 		params any
 		landed func() int
 	}{
-		{"steer", 2, appwire.MethodTurnSteer, appwire.TurnSteerParams{
+		{"steer", appwire.MethodTurnSteer, appwire.TurnSteerParams{
 			ClientMutationID: "cm-steer", ExpectedInstanceID: "th_1", Ref: "local:th_1", Input: input,
 		}, func() int { return steers }},
-		{"queue", 3, appwire.MethodTurnQueue, appwire.TurnQueueParams{
+		{"queue", appwire.MethodTurnQueue, appwire.TurnQueueParams{
 			ClientMutationID: "cm-queue", ExpectedInstanceID: "th_1", Ref: "local:th_1", Input: input,
 		}, func() int { return queues }},
-		{"interrupt", 4, appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{
+		{"interrupt", appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{
 			ClientMutationID: "cm-interrupt", ExpectedInstanceID: "th_1", Ref: "local:th_1",
 		}, func() int { return len(interrupts) }},
-		{"drainAsSteer", 5, appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{
+		{"drainAsSteer", appwire.MethodTurnDrainAsSteer, appwire.TurnDrainAsSteerParams{
 			ClientMutationID: "cm-drain", ExpectedInstanceID: "th_1", Ref: "local:th_1", Input: input,
 			ExpectedQueueRevision: revision,
 		}, func() int { return drains }},
-		{"promoteQueuedAsSteer", 6, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{
+		{"promoteQueuedAsSteer", appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{
 			ClientMutationID: "cm-promote", ExpectedInstanceID: "th_1", Ref: "local:th_1", ExpectedEntryID: "entry_1",
 		}, func() int { return promotes }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			response := conn.HandleMessage(context.Background(), appwire.RequestMessage(
-				appwire.NewIntID(tc.id), tc.method, tc.params,
-			))
-			if response.Kind() != appwire.MessageResponse {
-				t.Fatalf("%s with no expectedTurnId = %+v, want a response", tc.method, response.Error.Error)
-			}
+			appWireResponse(t, conn, tc.method, tc.params)
 			if tc.landed() != 1 {
 				t.Fatalf("%s with no expectedTurnId reached the session %d times, want 1", tc.method, tc.landed())
 			}
@@ -100,10 +89,8 @@ func TestServerAppWireControlNeedsNoTurnID(t *testing.T) {
 	// TestValidateMutationParams in appwire/mutation_params_test.go covers that
 	// half.
 	t.Run("handlers refuse the preconditions that still name a real object", func(t *testing.T) {
-		if _, err := srv.handleAppTurnPromoteQueuedAsSteer(context.Background(), appwire.TurnPromoteQueuedAsSteerParams{
+		appWireCallError(t, conn, appwire.MethodTurnPromoteQueuedAsSteer, appwire.TurnPromoteQueuedAsSteerParams{
 			ClientMutationID: "cm-promote-direct", ExpectedInstanceID: "th_1", Ref: "local:th_1",
-		}); err == nil {
-			t.Fatal("promoteQueuedAsSteer with no expectedEntryId was accepted; the entry is what it promotes")
-		}
+		})
 	})
 }

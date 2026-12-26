@@ -1,8 +1,6 @@
 package server
 
 import (
-	"context"
-	"errors"
 	"reflect"
 	"testing"
 
@@ -10,8 +8,8 @@ import (
 )
 
 func TestCommandInputWiringAndCapability(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_318")
+	srv := newIdentifiedTestServer(t, "local", "th_318")
+	conn := newAppWireTestConn(t, srv)
 	input := []appwire.InputItem{{Type: "command", Name: "probe"}, {Type: "skill", Name: "probe"}}
 	var received []appwire.InputItem
 	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
@@ -23,31 +21,15 @@ func TestCommandInputWiringAndCapability(t *testing.T) {
 	if srv.appCapabilities("idle", false).CommandInput {
 		t.Fatal("partial wiring advertises command consumption on all routes")
 	}
-	if _, err := srv.handleAppTurnQueue(context.Background(), appwire.TurnQueueParams{Ref: "local:th_318", ClientMutationID: "queue-318", ExpectedInstanceID: "th_318", Input: input}); err != nil {
-		t.Fatal(err)
-	}
+	appWireCall[appwire.TurnQueueResponse](t, conn, appwire.MethodTurnQueue, appwire.TurnQueueParams{Ref: "local:th_318", ClientMutationID: "queue-318", ExpectedInstanceID: "th_318", Input: input})
 	if !reflect.DeepEqual(received, input) {
 		t.Fatalf("command/skill identities changed at seam: %+v", received)
 	}
-	_, err := srv.handleAppTurnSteer(context.Background(), appwire.TurnSteerParams{Ref: "local:th_318", ClientMutationID: "steer-318", ExpectedInstanceID: "th_318", Input: input[:1]})
-	var wire appwire.WireError
-	if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
-		t.Fatalf("unwired command seam accepted selection: %v", err)
+	werr := appWireCallError(t, conn, appwire.MethodTurnSteer, appwire.TurnSteerParams{Ref: "local:th_318", ClientMutationID: "steer-318", ExpectedInstanceID: "th_318", Input: input[:1]})
+	if werr.Code != appwire.CodeInvalidParams {
+		t.Fatalf("unwired command seam accepted selection: %+v", werr)
 	}
-	srv.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{
-		Start: func(appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-			return appwire.TurnStartResponse{}, nil
-		},
-		Steer: func(appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
-			return appwire.TurnSteerResponse{}, nil
-		},
-		Queue: func(appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
-			return appwire.TurnQueueResponse{}, nil
-		},
-		Drain: func(appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
-			return appwire.TurnDrainAsSteerResponse{}, nil
-		},
-	})
+	srv.SetRetrySafeTurnFunctions(retrySafeInputNoops())
 	if !srv.appCapabilities("idle", false).CommandInput {
 		t.Fatal("fully wired runtime does not advertise command input")
 	}
