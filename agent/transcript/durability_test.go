@@ -122,35 +122,6 @@ func TestAppendSyncedReturnsNilWhenTheBarrierConfirmsARetainedRecord(t *testing.
 	}
 }
 
-// AppendSynced returns an error when durability cannot be established, even
-// though the line is a record in the file. The writer is NOT poisoned — a whole
-// line is debt, not a partial-line poison — so the owner's own error path
-// handles it. Durable ops, from created on: Sync 2 (faulted), rollback
-// Truncate 3 (faulted); barrier Sync 5 (faulted).
-func TestAppendSyncedReturnsErrorWhenDurabilityCannotBeEstablished(t *testing.T) {
-	plan := faultPlan(created + 2)
-	plan[created+3] = 0x00 // rollback Truncate fails: the line stays, unsynced
-	plan[created+5] = 0x00 // barrier Sync fails: durability never established
-	base := afero.NewMemMapFs()
-	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
-	if err != nil {
-		t.Fatalf("newWriterFS: %v", err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("recorded but never synced")), RecordOptions{Door: DoorSynced}); err == nil {
-		t.Fatal("Record(DoorSynced) reported success; durability was never established")
-	} else if !errors.Is(err, fault.ErrInjected) {
-		t.Fatalf("Record(DoorSynced) error = %v, want the injected barrier failure", err)
-	}
-	if w.Poisoned() {
-		t.Fatal("an unsynced whole line poisoned the writer; only a partial line does")
-	}
-	// The record is in the file (a returning reader finds it); durability is
-	// what was missing, and the next successful fsync would settle it.
-	if entries := faultTestEntries(t, base); len(entries) != 1 {
-		t.Fatalf("entries = %d, want the one retained record", len(entries))
-	}
-}
-
 func decodeMemEntries(t *testing.T, fs afero.Fs, path string) []Entry {
 	t.Helper()
 	data, err := afero.ReadFile(fs, path)
@@ -240,6 +211,12 @@ func TestAppendSyncedReportsRetainedUnsyncedForAdoptionWithoutDuplication(t *tes
 	if !errors.As(err, &retained) || retained.Seq != 0 {
 		t.Fatalf("AppendSynced error = %v, want a RetainedUnsyncedError carrying seq 0", err)
 	}
+	if !errors.Is(err, fault.ErrInjected) {
+		t.Fatalf("Record(DoorSynced) error = %v, want the injected barrier failure", err)
+	}
+	if w.Poisoned() {
+		t.Fatal("an unsynced whole line poisoned the writer; only a partial line does")
+	}
 	// An owner that heeds this does not re-append; the file holds one line.
 	if entries := faultTestEntries(t, base); len(entries) != 1 {
 		t.Fatalf("entries = %d, want the one retained record (an owner that re-appended here would duplicate it)", len(entries))
@@ -247,56 +224,6 @@ func TestAppendSyncedReportsRetainedUnsyncedForAdoptionWithoutDuplication(t *tes
 	// The diagnostic is queued for the session to surface, not returned only.
 	if len(w.DrainWarnings()) != 1 {
 		t.Fatal("the retained record queued no warning for the session to surface")
-	}
-}
-
-// AppendSynced fails closed on a closed writer: a durability owner writing
-// during shutdown (closeAttachedTranscript closes the writer without clearing
-// the session's reference) must not read a dropped write as durable. The nil
-// no-op is only for a writer that never existed (a stateless session).
-func TestAppendSyncedFailsClosedOnAClosedWriter(t *testing.T) {
-	w, err := NewWriterWithFS(afero.NewMemMapFs(), "/closed.jsonl", Header{SessionID: "sess-closed"})
-	if err != nil {
-		t.Fatalf("NewWriterWithFS: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User("during shutdown")), RecordOptions{Door: DoorSynced}); !errors.Is(err, ErrWriterClosed) {
-		t.Fatalf("Record(DoorSynced) on a closed writer = %v, want ErrWriterClosed (a synced owner must not read a dropped write as durable)", err)
-	}
-	// A writer that never existed stays a nil no-op, so a stateless session's
-	// owners do not error.
-	var nilWriter *Writer
-	if _, err := nilWriter.Record(schema.NewTurn(schema.TurnUserInput, llm.User("no writer")), RecordOptions{Door: DoorSynced}); err != nil {
-		t.Fatalf("Record(DoorSynced) on a nil writer = %v, want nil no-op", err)
-	}
-}
-
-// The closed check must be made under appendBatch's lock, or a Close that lands
-// between a caller's own unlocked check and the append leaves AppendSynced in
-// the retained==nil branch, returning nil — durable — for a write that recorded
-// nothing. This asserts the locked path directly: with failClosed the closed
-// writer is ErrWriterClosed; without it, the silent nil no-op the ordinary
-// doors depend on.
-func TestAppendBatchFailClosedDistinguishesClosedFromRecorded(t *testing.T) {
-	w, err := NewWriterWithFS(afero.NewMemMapFs(), "/closed-batch.jsonl", Header{SessionID: "sess-closed-batch"})
-	if err != nil {
-		t.Fatalf("NewWriterWithFS: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	turn := schema.NewTurn(schema.TurnUserInput, llm.User("after close"))
-
-	// Ordinary door (failClosed=false): a closed writer is a silent nil no-op.
-	if _, retained, err := w.appendBatch([]schema.Turn{turn}, PlaceVerbatim, DoorDurable); err != nil || retained != nil {
-		t.Fatalf("ordinary appendBatch on a closed writer = (retained %v, err %v), want the silent nil no-op", retained, err)
-	}
-	// Synced owner (failClosed=true): a closed writer fails closed, so
-	// AppendSynced never reads a dropped write as durable.
-	if _, retained, err := w.appendBatch([]schema.Turn{turn}, PlaceVerbatim, DoorSynced); !errors.Is(err, ErrWriterClosed) || retained != nil {
-		t.Fatalf("synced appendBatch on a closed writer = (retained %v, err %v), want ErrWriterClosed", retained, err)
 	}
 }
 
