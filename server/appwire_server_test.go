@@ -689,21 +689,7 @@ func TestServerAppWireCheckpointCannotOverwriteDescendantSharedTaskCarrier(t *te
 	}})
 	src.queue = appwire.QueueState{Depth: 4, Revision: 2}
 
-	parked := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	src.parkOnMeta = func() {
-		once.Do(func() {
-			close(parked)
-			<-release
-		})
-	}
-	checkpointDone := make(chan struct{})
-	go func() {
-		defer close(checkpointDone)
-		BridgeEvent(srv, events.SessionEvent{Kind: events.EventTurnEnded, SessionID: "root"}, nil)
-	}()
-	<-parked
+	release := parkTurnEndedCheckpoint(t, srv, "root", func(park func()) { src.parkOnMeta = park })
 
 	srv.RecordDescendantAppEvent("root", events.SessionEvent{Kind: events.EventTaskUpdated, SessionID: "child", Data: events.TaskUpdatedData{
 		Total: 2, Done: 1, Current: &events.TaskSummaryData{ID: 2, Description: "new shared-owner task"},
@@ -723,8 +709,7 @@ func TestServerAppWireCheckpointCannotOverwriteDescendantSharedTaskCarrier(t *te
 		}
 	}
 	assertCurrentTask("notification cut")
-	close(release)
-	<-checkpointDone
+	release()
 	assertCurrentTask("after checkpoint")
 	if queue := readThreadOverWire(t, srv, "local:root").Evener.Queue; queue.Depth != 4 || queue.Revision != 2 {
 		t.Fatalf("unaffected checkpoint queue = %+v, want updated sample", queue)
@@ -737,21 +722,7 @@ func TestServerAppWireCheckpointCannotOverwriteConcurrentGoalCarrier(t *testing.
 		Objective: "old sampled goal", Status: "active", Iterations: 1,
 	}}})
 
-	parked := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	src.parkAfterMeta = func() {
-		once.Do(func() {
-			close(parked)
-			<-release
-		})
-	}
-	checkpointDone := make(chan struct{})
-	go func() {
-		defer close(checkpointDone)
-		BridgeEvent(srv, events.SessionEvent{Kind: events.EventTurnEnded, SessionID: "root"}, nil)
-	}()
-	<-parked
+	release := parkTurnEndedCheckpoint(t, srv, "root", func(park func()) { src.parkAfterMeta = park })
 
 	BridgeEvent(srv, events.SessionEvent{Kind: events.EventGoalUpdated, SessionID: "root", Data: events.GoalUpdatedData{Goal: &events.GoalStateData{
 		Objective: "new carrier goal", Status: "active", Iterations: 2,
@@ -768,8 +739,7 @@ func TestServerAppWireCheckpointCannotOverwriteConcurrentGoalCarrier(t *testing.
 		}
 	}
 	assertGoal("notification cut")
-	close(release)
-	<-checkpointDone
+	release()
 	assertGoal("after checkpoint")
 }
 

@@ -35,13 +35,9 @@ func requireMutationErrorData(t *testing.T, err error, wantID string, wantOutcom
 	if err == nil {
 		t.Fatalf("mutation %q succeeded, want a %s error", wantID, wantOutcome)
 	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("mutation error = %T %v, want WireError", err, err)
-	}
-	data, ok := wire.Data.(appwire.ErrorData)
-	if !ok || data.ClientMutationID != wantID || data.MutationOutcome != wantOutcome {
-		t.Fatalf("mutation error data = %#v, want clientMutationID %q outcome %q", wire.Data, wantID, wantOutcome)
+	data := errorDataOf(t, err)
+	if data.ClientMutationID != wantID || data.MutationOutcome != wantOutcome {
+		t.Fatalf("mutation error data = %#v, want clientMutationID %q outcome %q", data, wantID, wantOutcome)
 	}
 }
 
@@ -395,13 +391,9 @@ func TestServerAppWireThreadClearFencesTurnMutationWhileReplacing(t *testing.T) 
 	if err == nil {
 		t.Fatal("turn mutation succeeded while clear was replacing the instance")
 	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("turn mutation error = %T %v, want WireError", err, err)
-	}
-	data, ok := wire.Data.(appwire.ErrorData)
-	if !ok || data.ClientMutationID != "interrupt-1" || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
-		t.Fatalf("turn mutation error data = %#v, want named notAccepted mutation", wire.Data)
+	data := errorDataOf(t, err)
+	if data.ClientMutationID != "interrupt-1" || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+		t.Fatalf("turn mutation error data = %#v, want named notAccepted mutation", data)
 	}
 	if interruptCalls != 0 {
 		t.Fatalf("interrupt callback calls = %d, want 0", interruptCalls)
@@ -432,13 +424,9 @@ func TestServerAppWireThreadClearRejectsStaleInstanceAndUnresolvedWork(t *testin
 	if err == nil {
 		t.Fatal("clear succeeded with a stale instance")
 	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("stale clear error = %T %v, want WireError", err, err)
-	}
-	data, ok := wire.Data.(appwire.ErrorData)
-	if !ok || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
-		t.Fatalf("stale clear error data = %#v, want notAccepted", wire.Data)
+	data := errorDataOf(t, err)
+	if data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+		t.Fatalf("stale clear error data = %#v, want notAccepted", data)
 	}
 }
 

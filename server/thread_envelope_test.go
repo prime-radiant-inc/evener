@@ -40,10 +40,7 @@ func readThreadOverWire(t *testing.T, srv *Server, ref string) appwire.Thread {
 // thread/list, the list-side counterpart of readThreadOverWire.
 func listedRootEvener(t *testing.T, srv *Server) appwire.EvenerThread {
 	t.Helper()
-	list, err := srv.handleAppThreadList(context.Background(), appwire.ThreadListParams{StatusOnly: true})
-	if err != nil {
-		t.Fatalf("thread/list: %v", err)
-	}
+	list := appWireCall[appwire.ThreadListResponse](t, newAppWireTestConn(t, srv), appwire.MethodThreadList, appwire.ThreadListParams{StatusOnly: true})
 	return list.Data[0].Evener
 }
 
@@ -543,21 +540,7 @@ func TestEnvironmentChangedCWDCheckpointCannotOverwriteConcurrentCarrier(t *test
 		ID: "root", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/worktree/A"},
 	}})
 
-	parked := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	src.parkAfterMeta = func() {
-		once.Do(func() {
-			close(parked)
-			<-release
-		})
-	}
-	checkpointDone := make(chan struct{})
-	go func() {
-		defer close(checkpointDone)
-		BridgeEvent(srv, events.SessionEvent{Kind: events.EventTurnEnded, SessionID: "root", Data: events.TurnEndedData{}}, nil)
-	}()
-	<-parked
+	releaseCheckpoint := parkTurnEndedCheckpoint(t, srv, "root", func(park func()) { src.parkAfterMeta = park })
 
 	cursor := srv.appNotifier.CurrentSequence()
 	BridgeEvent(srv, events.SessionEvent{
@@ -572,8 +555,7 @@ func TestEnvironmentChangedCWDCheckpointCannotOverwriteConcurrentCarrier(t *test
 		t.Fatalf("resync-time cwd = %q, want direct carrier B", got)
 	}
 
-	close(release)
-	<-checkpointDone
+	releaseCheckpoint()
 	if got := readThreadOverWire(t, srv, "local:root").CWD; got != "/worktree/B" {
 		t.Fatalf("cwd after stale checkpoint = %q, want direct carrier B", got)
 	}
@@ -1083,9 +1065,6 @@ func TestClearingTheGoalClearsItOnTheWire(t *testing.T) {
 func TestSampleLandingAfterAnIdentityReplacementIsDropped(t *testing.T) {
 	srv := newIdentifiedTestServer(t, "local", "th_1")
 
-	parked := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
 	src := &stubThreadEnvelopeSource{
 		queue:            appwire.QueueState{Depth: 3, Revision: 2},
 		failedToolCalls:  9,
@@ -1094,24 +1073,11 @@ func TestSampleLandingAfterAnIdentityReplacementIsDropped(t *testing.T) {
 		escalations:      []appwire.SandboxEscalationRequested{{EscalationID: "esc_old"}},
 	}
 	srv.SetThreadEnvelopeSource(src)
-	src.parkOnMeta = func() {
-		once.Do(func() {
-			close(parked)
-			<-release
-		})
-	}
-
-	sampled := make(chan struct{})
-	go func() {
-		defer close(sampled)
-		srv.RefreshThreadEnvelope()
-	}()
-	<-parked
+	release := parkEnvelopeSample(t, func(park func()) { src.parkOnMeta = park }, srv.RefreshThreadEnvelope)
 
 	// The daemon's session is replaced while that sample is in flight.
 	setAppIdentity(t, srv, "local", "th_2")
-	close(release)
-	<-sampled
+	release()
 
 	thread := readThreadOverWire(t, srv, "local:th_2")
 	if thread.Name != "" {
