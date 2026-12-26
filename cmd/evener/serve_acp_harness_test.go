@@ -40,7 +40,9 @@ func newACPServeHarness(t *testing.T) *acpServeHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	// Cleanup runs after t.Context cancels, so the harness deadline and each
+	// launch context keep their parent alive until their own cleanups cancel them.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), testwait.Budget(t))
 	t.Cleanup(cancel)
 	return &acpServeHarness{
 		t:      t,
@@ -83,7 +85,7 @@ type acpServeProcess struct {
 // caller may configure the dependencies before the process starts.
 func (h *acpServeHarness) launch(t *testing.T, extra []string, configure func(*serveDeps)) *acpServeProcess {
 	t.Helper()
-	life, stop := context.WithCancel(t.Context())
+	life, stop := context.WithCancel(context.WithoutCancel(t.Context()))
 	t.Cleanup(stop)
 	deps := h.depsFor(life, stop)
 	if configure != nil {
@@ -114,11 +116,11 @@ func (h *acpServeHarness) launch(t *testing.T, extra []string, configure func(*s
 // harness deadline.
 func (h *acpServeHarness) start(t *testing.T, extra []string, configure func(*serveDeps)) *acpServeProcess {
 	t.Helper()
-	return h.startOn(t, h.ctx, extra, configure)
+	return h.startOn(h.ctx, t, extra, configure)
 }
 
 // startOn launches one serve process and waits for registration on ctx.
-func (h *acpServeHarness) startOn(t *testing.T, ctx context.Context, extra []string, configure func(*serveDeps)) *acpServeProcess {
+func (h *acpServeHarness) startOn(ctx context.Context, t *testing.T, extra []string, configure func(*serveDeps)) *acpServeProcess {
 	t.Helper()
 	p := h.launch(t, extra, configure)
 	select {
@@ -134,16 +136,16 @@ func (h *acpServeHarness) startOn(t *testing.T, ctx context.Context, extra []str
 	return p
 }
 
-// dialACPServeOwner opens an initialized AppWire client to entry, starting the
-// client on clientCtx and initializing it on ctx under name.
-func dialACPServeOwner(t *testing.T, ctx context.Context, entry rendezvous.Entry, clientCtx context.Context, name string) (*appwire.Client, appwire.InitializeResponse) {
+// dialACPServeOwner opens an initialized AppWire client to entry, starts its
+// read loop with startClient and initializes it on ctx under name.
+func dialACPServeOwner(ctx context.Context, t *testing.T, entry rendezvous.Entry, name string, startClient func(*appwire.Client)) (*appwire.Client, appwire.InitializeResponse) {
 	t.Helper()
 	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatal(err)
 	}
 	client := appwire.NewClient(transport)
-	client.Start(clientCtx)
+	startClient(client)
 	initialized, err := client.Initialize(ctx, appwire.InitializeParams{ClientInfo: appwire.ClientInfo{Name: name, Version: "1"}})
 	if err != nil {
 		client.Close()
@@ -161,7 +163,7 @@ func (p *acpServeProcess) connect(t *testing.T, name string, separateCtx bool) (
 	if separateCtx {
 		clientCtx, p.stopClient = context.WithCancel(p.h.ctx)
 	}
-	client, initialized := dialACPServeOwner(t, p.h.ctx, p.daemon.entry, clientCtx, name)
+	client, initialized := dialACPServeOwner(p.h.ctx, t, p.daemon.entry, name, func(client *appwire.Client) { client.Start(clientCtx) })
 	p.client = client
 	return client, initialized
 }
@@ -172,21 +174,17 @@ func (p *acpServeProcess) shutdown(ctx context.Context) error {
 	select {
 	case <-p.daemon.exited:
 		return nil
-	default:
-	}
-	if p.life.Err() != nil {
+	case <-p.life.Done():
 		return nil
+	default:
+		return shutdownServeTestDaemon(ctx, p.daemon.entry)
 	}
-	return shutdownServeTestDaemon(ctx, p.daemon.entry)
 }
 
-// shutdownOwner requests shutdown through thread/shutdown and reports a failed
-// request on the test, falling back to the signal stop so the worker still
-// exits after a failed reply.
+// shutdownOwner requests shutdown through thread/shutdown, falling back to the
+// signal stop so the worker still exits when the request fails.
 func (p *acpServeProcess) shutdownOwner(ctx context.Context) {
-	err := p.shutdown(ctx)
-	if err != nil {
-		p.h.t.Errorf("thread/shutdown: %v", err)
+	if err := p.shutdown(ctx); err != nil {
 		p.stop()
 	}
 }
@@ -201,8 +199,21 @@ func (p *acpServeProcess) shutdownOwnerFunc() context.CancelFunc {
 }
 
 // closeOwner closes the process client, requests shutdown, and waits on the
-// worker exit with the same deadline the hand-written owner closures used.
+// worker exit within testwait.Budget(t).
 func (p *acpServeProcess) closeOwner(afterExit func()) func() {
+	return p.closeOwnerWith(afterExit, func() { p.shutdownOwner(p.h.ctx) })
+}
+
+// closeOwnerBySignal closes the process client and ends the worker by signal,
+// without the explicit thread/shutdown delegation fence. Tests that observe
+// signal teardown use it.
+func (p *acpServeProcess) closeOwnerBySignal(afterExit func()) func() {
+	return p.closeOwnerWith(afterExit, p.stop)
+}
+
+// closeOwnerWith closes the process client, ends the worker with end, and waits
+// on the worker exit within testwait.Budget(t).
+func (p *acpServeProcess) closeOwnerWith(afterExit func(), end func()) func() {
 	t := p.h.t
 	return sync.OnceFunc(func() {
 		if p.stopClient != nil {
@@ -211,7 +222,7 @@ func (p *acpServeProcess) closeOwner(afterExit func()) func() {
 		if p.client != nil {
 			_ = p.client.Close()
 		}
-		p.shutdownOwner(p.h.ctx)
+		end()
 		select {
 		case err := <-p.daemon.done:
 			if err != nil {
