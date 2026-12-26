@@ -183,30 +183,21 @@ func TestWorker_HostCallSyncInterruptedByCancel(t *testing.T) {
 	h := startWorker(t, "build-sync", 3)
 	h.initOK(nil, nil)
 
-	h.send(codemodewire.FrameEvalCell, 1, "cell-sync", codemodewire.EvalCellPayload{
-		Code: `return JSON.parse(__hostCallSync("stall", "{}")).ok;`,
+	res := h.pumpCell(1, `return JSON.parse(__hostCallSync("stall", "{}")).ok;`, pumpCellOptions{
+		reqID: "cell-sync",
+		reply: func(idx int, _ codemodewire.Frame, _ codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			if idx == 0 {
+				h.send(codemodewire.FrameCancelCell, 1, "", codemodewire.CancelCellPayload{})
+			}
+			return codemodewire.HostResponsePayload{}, false
+		},
 	})
-	hc := h.readFrame()
-	if hc.Type != codemodewire.FrameHostCall {
-		t.Fatalf("expected host_call, got %q", hc.Type)
+	if len(res.hostCalls) == 0 {
+		t.Fatal("expected host_call before cancel")
 	}
-	h.send(codemodewire.FrameCancelCell, 1, "", codemodewire.CancelCellPayload{})
-	for {
-		f := h.readFrame()
-		if f.Type == codemodewire.FrameCellOutput {
-			continue
-		}
-		if f.Type != codemodewire.FrameCellDone {
-			t.Fatalf("expected cell_done, got %q", f.Type)
-		}
-		var done codemodewire.CellDonePayload
-		if err := codemodewire.DecodePayload(f, &done); err != nil {
-			t.Fatalf("decode cell_done: %v", err)
-		}
-		if done.OK || done.ErrorCode != codemodewire.ErrCodeInterrupted {
-			t.Fatalf("cell_done = ok:%v code:%q, want interrupted", done.OK, done.ErrorCode)
-		}
-		break
+	done := res.done
+	if done.OK || done.ErrorCode != codemodewire.ErrCodeInterrupted {
+		t.Fatalf("cell_done = ok:%v code:%q, want interrupted", done.OK, done.ErrorCode)
 	}
 }
 
@@ -263,49 +254,38 @@ func TestWorker_HostCallSyncDropsStaleEpochParkedResponses(t *testing.T) {
 	h := startWorker(t, "build-sync", 3)
 	h.initOK(nil, nil)
 
-	h.send(codemodewire.FrameEvalCell, 1, "cell-sync", codemodewire.EvalCellPayload{
-		Code: `
+	var alphaID string
+	res := h.pumpCell(1, `
 			const a = __hostCall("alpha", "{}");
 			const env = JSON.parse(__hostCallSync("beta", "{}"));
 			return [env.ok ? 1 : 0, (await a).v];
-		`,
+		`, pumpCellOptions{
+		reqID: "cell-sync",
+		reply: func(idx int, f codemodewire.Frame, _ codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			if idx == 0 {
+				alphaID = f.ReqID
+				stale, err := codemodewire.NewFrame(codemodewire.FrameHostResponse, h.epoch+1, 1, alphaID,
+					codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`{"v":"stale"}`)})
+				if err != nil {
+					t.Fatalf("NewFrame: %v", err)
+				}
+				if err := codemodewire.WriteFrame(h.inW, stale); err != nil {
+					t.Fatalf("WriteFrame: %v", err)
+				}
+				return codemodewire.HostResponsePayload{}, false
+			}
+			if idx == 1 {
+				h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
+					OK: true, Result: json.RawMessage(`{"v":42}`),
+				})
+				h.send(codemodewire.FrameHostResponse, 1, alphaID, codemodewire.HostResponsePayload{
+					OK: true, Result: json.RawMessage(`{"v":"fresh"}`),
+				})
+			}
+			return codemodewire.HostResponsePayload{}, false
+		},
 	})
-	hcAlpha := h.readFrame()
-	if hcAlpha.Type != codemodewire.FrameHostCall {
-		t.Fatalf("expected host_call, got %q", hcAlpha.Type)
-	}
-	stale, err := codemodewire.NewFrame(codemodewire.FrameHostResponse, h.epoch+1, 1, hcAlpha.ReqID,
-		codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`{"v":"stale"}`)})
-	if err != nil {
-		t.Fatalf("NewFrame: %v", err)
-	}
-	if err := codemodewire.WriteFrame(h.inW, stale); err != nil {
-		t.Fatalf("WriteFrame: %v", err)
-	}
-	hcBeta := h.readFrame()
-	if hcBeta.Type != codemodewire.FrameHostCall {
-		t.Fatalf("expected host_call, got %q", hcBeta.Type)
-	}
-	h.send(codemodewire.FrameHostResponse, 1, hcBeta.ReqID, codemodewire.HostResponsePayload{
-		OK: true, Result: json.RawMessage(`{"v":42}`),
-	})
-	h.send(codemodewire.FrameHostResponse, 1, hcAlpha.ReqID, codemodewire.HostResponsePayload{
-		OK: true, Result: json.RawMessage(`{"v":"fresh"}`),
-	})
-	var done codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		if f.Type == codemodewire.FrameCellOutput {
-			continue
-		}
-		if f.Type != codemodewire.FrameCellDone {
-			t.Fatalf("expected cell_done, got %q", f.Type)
-		}
-		if err := codemodewire.DecodePayload(f, &done); err != nil {
-			t.Fatalf("decode cell_done: %v", err)
-		}
-		break
-	}
+	done := res.done
 	if !done.OK {
 		t.Fatalf("cell failed: code=%q error=%q", done.ErrorCode, done.Error)
 	}
@@ -331,17 +311,22 @@ func TestWorker_HostCallSyncDuringShutdown(t *testing.T) {
 	h := startWorker(t, "build-sync", 3)
 	h.initOK(nil, nil)
 
-	h.send(codemodewire.FrameEvalCell, 1, "cell-sync", codemodewire.EvalCellPayload{
-		Code: `
+	res := h.pumpCell(1, `
 			const env = JSON.parse(__hostCallSync("stall", "{}"));
 			return env.ok ? "ok" : "code:" + env.error.code;
-		`,
+		`, pumpCellOptions{
+		reqID:              "cell-sync",
+		stopAfterHostCalls: 1,
+		reply: func(idx int, _ codemodewire.Frame, _ codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			if idx == 0 {
+				h.send(codemodewire.FrameShutdown, 1, "", codemodewire.ShutdownPayload{})
+			}
+			return codemodewire.HostResponsePayload{}, false
+		},
 	})
-	hc := h.readFrame()
-	if hc.Type != codemodewire.FrameHostCall {
-		t.Fatalf("expected host_call, got %q", hc.Type)
+	if len(res.hostCalls) == 0 {
+		t.Fatal("expected host_call, got cell completion before shutdown")
 	}
-	h.send(codemodewire.FrameShutdown, 1, "", codemodewire.ShutdownPayload{})
 	select {
 	case <-h.doneCh:
 	case <-time.After(5 * time.Second):
@@ -362,47 +347,43 @@ func TestWorker_HostCallSyncDeliversOneParkedReplyPerDrainSoSecondRejectsOnSettl
 	// return `await r1`. Delivering one parked reply per loop iteration lets `r1`
 	// settle the cell before `r2` is delivered, so `r2` rejects at settlement
 	// rather than running its success handler.
-	h.send(codemodewire.FrameEvalCell, 1, "cell-two-parked", codemodewire.EvalCellPayload{
-		Code: `
+	captured := map[string]string{}
+	res := h.pumpCell(1, `
 			secondState = "pending";
 			const r1 = __hostCall("read1", "{}");
 			const r2 = __hostCall("read2", "{}");
 			r2.then(() => { secondState = "resolved"; }, () => { secondState = "rejected"; });
 			JSON.parse(__hostCallSync("syncGate", "{}"));
 			return await r1;
-		`,
+		`, pumpCellOptions{
+		reqID: "cell-two-parked",
+		reply: func(_ int, f codemodewire.Frame, hc codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			if len(captured) >= 3 {
+				t.Fatalf("expected cell_done, got %q", codemodewire.FrameHostCall)
+			}
+			switch hc.Method {
+			case "read1":
+				captured["read1"] = f.ReqID
+			case "read2":
+				captured["read2"] = f.ReqID
+			case "syncGate":
+				captured["syncGate"] = f.ReqID
+			}
+			if len(captured) == 3 {
+				// Both async replies arrive BEFORE syncGate, so both park in deferredFrames.
+				h.send(codemodewire.FrameHostResponse, 1, captured["read1"], codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`"first"`)})
+				h.send(codemodewire.FrameHostResponse, 1, captured["read2"], codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`"second"`)})
+				h.send(codemodewire.FrameHostResponse, 1, captured["syncGate"], codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`"gate"`)})
+			}
+			return codemodewire.HostResponsePayload{}, false
+		},
 	})
-	var read1ID, read2ID, syncID string
-	for range 3 {
-		f := h.readFrame()
-		if f.Type != codemodewire.FrameHostCall {
-			t.Fatalf("expected host_call, got %q", f.Type)
-		}
-		var hc codemodewire.HostCallPayload
-		if err := codemodewire.DecodePayload(f, &hc); err != nil {
-			t.Fatalf("decode host_call: %v", err)
-		}
-		switch hc.Method {
-		case "read1":
-			read1ID = f.ReqID
-		case "read2":
-			read2ID = f.ReqID
-		case "syncGate":
-			syncID = f.ReqID
-		}
+	if len(captured) != 3 {
+		t.Fatalf("expected 3 host_call frames, got %d", len(captured))
 	}
-	// Both async replies arrive BEFORE syncGate, so both park in deferredFrames.
-	h.send(codemodewire.FrameHostResponse, 1, read1ID, codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`"first"`)})
-	h.send(codemodewire.FrameHostResponse, 1, read2ID, codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`"second"`)})
-	h.send(codemodewire.FrameHostResponse, 1, syncID, codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`"gate"`)})
-
-	doneFrame := h.readFrame()
-	if doneFrame.Type != codemodewire.FrameCellDone {
-		t.Fatalf("expected cell_done, got %q", doneFrame.Type)
-	}
-	var done codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(doneFrame, &done); err != nil || !done.OK {
-		t.Fatalf("cell 1 failed: err=%v done=%+v", err, done)
+	done := res.done
+	if !done.OK {
+		t.Fatalf("cell 1 failed: %+v", done)
 	}
 
 	check, _ := h.evalSimple(2, `return secondState;`)
@@ -420,8 +401,8 @@ func TestWorker_HostCallSyncEnforcesMaxOutstandingHostCalls(t *testing.T) {
 	h := startWorker(t, "build-sync", 3)
 	h.initOK(nil, nil)
 
-	h.send(codemodewire.FrameEvalCell, 1, "cell-sync-limit", codemodewire.EvalCellPayload{
-		Code: `
+	var reqIDs []string
+	res := h.pumpCell(1, `
 			const ps = [];
 			for (let i = 0; i < 32; i++) {
 				ps.push(__hostCall("asyncOp", "{}"));
@@ -429,33 +410,27 @@ func TestWorker_HostCallSyncEnforcesMaxOutstandingHostCalls(t *testing.T) {
 			const syncEnv = JSON.parse(__hostCallSync("sync33", "{}"));
 			const settled = await Promise.all(ps);
 			return [syncEnv.ok, syncEnv.error ? syncEnv.error.code : "", settled.length];
-		`,
+		`, pumpCellOptions{
+		reqID: "cell-sync-limit",
+		reply: func(_ int, f codemodewire.Frame, hc codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			if len(reqIDs) >= codemodewire.MaxOutstandingHostCalls {
+				t.Fatalf("sync33 emitted a 33rd frame %q (req_id=%q) instead of returning a limit envelope", f.Type, f.ReqID)
+			}
+			if hc.Method != "asyncOp" {
+				t.Fatalf("unexpected method %q within first 32 calls", hc.Method)
+			}
+			reqIDs = append(reqIDs, f.ReqID)
+			if len(reqIDs) == codemodewire.MaxOutstandingHostCalls {
+				for _, id := range reqIDs {
+					h.send(codemodewire.FrameHostResponse, 1, id, codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`1`)})
+				}
+			}
+			return codemodewire.HostResponsePayload{}, false
+		},
 	})
-	var reqIDs []string
-	for range codemodewire.MaxOutstandingHostCalls {
-		f := h.readFrame()
-		if f.Type != codemodewire.FrameHostCall {
-			t.Fatalf("expected async host_call, got %q", f.Type)
-		}
-		var hc codemodewire.HostCallPayload
-		if err := codemodewire.DecodePayload(f, &hc); err != nil {
-			t.Fatalf("decode host_call: %v", err)
-		}
-		if hc.Method != "asyncOp" {
-			t.Fatalf("unexpected method %q within first 32 calls", hc.Method)
-		}
-		reqIDs = append(reqIDs, f.ReqID)
-	}
-	for _, id := range reqIDs {
-		h.send(codemodewire.FrameHostResponse, 1, id, codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`1`)})
-	}
-	f := h.readFrame()
-	if f.Type != codemodewire.FrameCellDone {
-		t.Fatalf("sync33 emitted a 33rd frame %q (req_id=%q) instead of returning a limit envelope", f.Type, f.ReqID)
-	}
-	var done codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(f, &done); err != nil || !done.OK {
-		t.Fatalf("cell failed: err=%v done=%+v", err, done)
+	done := res.done
+	if !done.OK {
+		t.Fatalf("cell failed: %+v", done)
 	}
 	var got []any
 	if err := json.Unmarshal(done.Result, &got); err != nil || len(got) != 3 {

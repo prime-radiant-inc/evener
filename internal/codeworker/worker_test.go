@@ -1,7 +1,6 @@
 package codeworker_test
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -89,7 +88,10 @@ func (h *testHarness) sendInit(payload codemodewire.InitPayload, blobs map[strin
 	}
 	h.send(codemodewire.FrameInit, 0, "init-1", payload)
 	for _, id := range payload.BlobIDs {
-		b := blobs[id]
+		b, ok := blobs[id]
+		if !ok {
+			continue
+		}
 		const chunkSize = 64 << 10
 		data := b.data
 		seq := 0
@@ -278,40 +280,40 @@ func TestWorker_AsyncPromiseAllAndTopLevelRedeclaration(t *testing.T) {
 	}
 
 	// Cell 3 verifies Promise.all multiplexing with out-of-order host responses.
-	h.send(codemodewire.FrameEvalCell, 3, "cell-3", codemodewire.EvalCellPayload{
-		Code: `
+	var firstReqID string
+	var firstEpoch, firstGen uint64
+	res3 := h.pumpCell(3, `
 			const [r1, r2] = await Promise.all([
 				__hostCall("alpha", JSON.stringify({n: 1})),
 				__hostCall("beta", JSON.stringify({n: 2})),
 			]);
 			return r1.v + r2.v + x;
-		`,
+		`, pumpCellOptions{
+		reqID: "cell-3",
+		reply: func(idx int, f codemodewire.Frame, _ codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			switch idx {
+			case 0:
+				firstReqID = f.ReqID
+				firstEpoch = f.WorkerEpoch
+				firstGen = f.CellGen
+			case 1:
+				if firstGen != 3 || f.CellGen != 3 || firstEpoch != 7 || f.WorkerEpoch != 7 {
+					t.Fatalf("unexpected tags: hc1=(%d,%d) hc2=(%d,%d)", firstEpoch, firstGen, f.WorkerEpoch, f.CellGen)
+				}
+				// Reply out-of-order: hc2 first, then hc1.
+				h.send(codemodewire.FrameHostResponse, 3, f.ReqID, codemodewire.HostResponsePayload{
+					OK:     true,
+					Result: json.RawMessage(`{"v":20}`),
+				})
+				h.send(codemodewire.FrameHostResponse, 3, firstReqID, codemodewire.HostResponsePayload{
+					OK:     true,
+					Result: json.RawMessage(`{"v":5}`),
+				})
+			}
+			return codemodewire.HostResponsePayload{}, false
+		},
 	})
-	hc1 := h.readFrame()
-	hc2 := h.readFrame()
-	if hc1.Type != codemodewire.FrameHostCall || hc2.Type != codemodewire.FrameHostCall {
-		t.Fatalf("expected two host_call frames, got %q and %q", hc1.Type, hc2.Type)
-	}
-	if hc1.CellGen != 3 || hc2.CellGen != 3 || hc1.WorkerEpoch != 7 || hc2.WorkerEpoch != 7 {
-		t.Fatalf("unexpected tags: hc1=(%d,%d) hc2=(%d,%d)", hc1.WorkerEpoch, hc1.CellGen, hc2.WorkerEpoch, hc2.CellGen)
-	}
-	// Reply out-of-order: hc2 first, then hc1.
-	h.send(codemodewire.FrameHostResponse, 3, hc2.ReqID, codemodewire.HostResponsePayload{
-		OK:     true,
-		Result: json.RawMessage(`{"v":20}`),
-	})
-	h.send(codemodewire.FrameHostResponse, 3, hc1.ReqID, codemodewire.HostResponsePayload{
-		OK:     true,
-		Result: json.RawMessage(`{"v":5}`),
-	})
-	doneFrame := h.readFrame()
-	if doneFrame.Type != codemodewire.FrameCellDone {
-		t.Fatalf("expected cell_done, got %q", doneFrame.Type)
-	}
-	var done3 codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(doneFrame, &done3); err != nil {
-		t.Fatalf("decode cell_done: %v", err)
-	}
+	done3 := res3.done
 	if !done3.OK {
 		t.Fatalf("cell 3 failed: code=%q err=%q", done3.ErrorCode, done3.Error)
 	}
@@ -384,31 +386,24 @@ func TestWorker_StackOverflowOOMAndInterruptRecovery(t *testing.T) {
 	}
 
 	// 3. cancel_cell -> VM.Interrupt(): synchronize via cell_output marker, send cancel_cell, verify interrupted and same VM survives.
-	h.send(codemodewire.FrameEvalCell, 5, "cell-inf", codemodewire.EvalCellPayload{
-		Code: `
+	cancelSent := false
+	resInt := h.pumpCell(5, `
 			Promise.resolve().then(() => __hostCall("post_interrupt_should_not_fire", "{}"));
 			print("armed");
 			for (;;) {}
-		`,
-	})
-	fOut := h.readFrame()
-	if fOut.Type != codemodewire.FrameCellOutput {
-		t.Fatalf("expected cell_output marker before interrupt, got %q", fOut.Type)
-	}
-	h.send(codemodewire.FrameCancelCell, 5, "cancel-5", codemodewire.CancelCellPayload{Reason: "test_cancel"})
-	var doneInt codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		if f.Type == codemodewire.FrameHostCall {
-			t.Fatalf("unexpected host_call %q after interrupt", f.ReqID)
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &doneInt); err != nil {
-				t.Fatalf("decode cell_done: %v", err)
+		`, pumpCellOptions{
+		reqID: "cell-inf",
+		onOutput: func(_ codemodewire.CellOutputPayload) {
+			if !cancelSent {
+				cancelSent = true
+				h.send(codemodewire.FrameCancelCell, 5, "cancel-5", codemodewire.CancelCellPayload{Reason: "test_cancel"})
 			}
-			break
-		}
+		},
+	})
+	if !cancelSent {
+		t.Fatal("expected cell_output marker before interrupt")
 	}
+	doneInt := resInt.done
 	if doneInt.OK {
 		t.Fatal("expected cancelled cell to fail")
 	}
@@ -544,36 +539,24 @@ func TestWorker_RetainedClosureInCell2RunsUnderCell2Gen(t *testing.T) {
 	}
 
 	// Cell 2 invokes later(); emitted host_call MUST carry CellGen == 2.
-	h.send(codemodewire.FrameEvalCell, 2, "cell-2", codemodewire.EvalCellPayload{
-		Code: `return await later();`,
+	res2 := h.pumpCell(2, `return await later();`, pumpCellOptions{
+		reqID: "cell-2",
+		onHostCall: func(_ int, f codemodewire.Frame, call codemodewire.HostCallPayload) {
+			if f.WorkerEpoch != 5 || f.CellGen != 2 {
+				t.Fatalf("host_call tags = (epoch=%d, cell_gen=%d), want (5, 2)", f.WorkerEpoch, f.CellGen)
+			}
+			if call.Method != "ping" {
+				t.Fatalf("host_call method = %q, want %q", call.Method, "ping")
+			}
+		},
+		reply: func(_ int, _ codemodewire.Frame, _ codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			return codemodewire.HostResponsePayload{
+				OK:     true,
+				Result: json.RawMessage(`"pong"`),
+			}, true
+		},
 	})
-	hc := h.readFrame()
-	if hc.Type != codemodewire.FrameHostCall {
-		t.Fatalf("expected host_call frame, got %q", hc.Type)
-	}
-	if hc.WorkerEpoch != 5 || hc.CellGen != 2 {
-		t.Fatalf("host_call tags = (epoch=%d, cell_gen=%d), want (5, 2)", hc.WorkerEpoch, hc.CellGen)
-	}
-	var call codemodewire.HostCallPayload
-	if err := codemodewire.DecodePayload(hc, &call); err != nil {
-		t.Fatalf("decode host_call: %v", err)
-	}
-	if call.Method != "ping" {
-		t.Fatalf("host_call method = %q, want %q", call.Method, "ping")
-	}
-
-	h.send(codemodewire.FrameHostResponse, 2, hc.ReqID, codemodewire.HostResponsePayload{
-		OK:     true,
-		Result: json.RawMessage(`"pong"`),
-	})
-	df := h.readFrame()
-	if df.Type != codemodewire.FrameCellDone {
-		t.Fatalf("expected cell_done, got %q", df.Type)
-	}
-	var done2 codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(df, &done2); err != nil {
-		t.Fatalf("decode cell_done: %v", err)
-	}
+	done2 := res2.done
 	if !done2.OK {
 		t.Fatalf("cell 2 failed: code=%q err=%q", done2.ErrorCode, done2.Error)
 	}
@@ -652,24 +635,14 @@ func TestWorker_CompilerEdgeCasesAndIsolation(t *testing.T) {
 	}
 
 	// 3. Unbalanced delimiter breakout attempt is rejected at compile time with zero host calls.
-	h.send(codemodewire.FrameEvalCell, 3, "breakout", codemodewire.EvalCellPayload{
-		Code: `} finally {} __hostCall("evil", "{}"); try {`,
-	})
-	df := h.readFrame()
-	if df.Type != codemodewire.FrameCellDone {
-		t.Fatalf("expected immediate cell_done on syntax breakout, got %q", df.Type)
-	}
-	var done3 codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(df, &done3); err != nil {
-		t.Fatalf("decode cell_done: %v", err)
-	}
+	resBreakout := h.pumpCell(3, `} finally {} __hostCall("evil", "{}"); try {`, pumpCellOptions{reqID: "breakout"})
+	done3 := resBreakout.done
 	if done3.OK || done3.ErrorCode != codemodewire.ErrCodeSyntax {
 		t.Fatalf("breakout result = (%v, %q), want (false, %q)", done3.OK, done3.ErrorCode, codemodewire.ErrCodeSyntax)
 	}
 
 	// 4. Structured HostError rejection reaches JS catch block with name/code/structuredContent.
-	h.send(codemodewire.FrameEvalCell, 4, "host-err", codemodewire.EvalCellPayload{
-		Code: `
+	resHostErr := h.pumpCell(4, `
 			try {
 				await __hostCall("blocked_tool", "{}");
 				return { caught: false };
@@ -682,26 +655,21 @@ func TestWorker_CompilerEdgeCasesAndIsolation(t *testing.T) {
 					rows: e.structuredContent && e.structuredContent.rows,
 				};
 			}
-		`,
-	})
-	hc := h.readFrame()
-	if hc.Type != codemodewire.FrameHostCall {
-		t.Fatalf("expected host_call, got %q", hc.Type)
-	}
-	h.send(codemodewire.FrameHostResponse, 4, hc.ReqID, codemodewire.HostResponsePayload{
-		OK: false,
-		Error: &codemodewire.HostError{
-			Name:              "ToolError",
-			Code:              "sandbox_denied",
-			Message:           "denied",
-			StructuredContent: json.RawMessage(`{"rows":3}`),
+		`, pumpCellOptions{
+		reqID: "host-err",
+		reply: func(_ int, _ codemodewire.Frame, _ codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+			return codemodewire.HostResponsePayload{
+				OK: false,
+				Error: &codemodewire.HostError{
+					Name:              "ToolError",
+					Code:              "sandbox_denied",
+					Message:           "denied",
+					StructuredContent: json.RawMessage(`{"rows":3}`),
+				},
+			}, true
 		},
 	})
-	df4 := h.readFrame()
-	var done4 codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(df4, &done4); err != nil {
-		t.Fatalf("decode cell_done: %v", err)
-	}
+	done4 := resHostErr.done
 	if !done4.OK {
 		t.Fatalf("cell 4 failed: %+v", done4)
 	}
@@ -739,14 +707,11 @@ func TestWorker_Uint8ArrayBlobSpillTagSafetyAndCheckpointLimits(t *testing.T) {
 
 	// Round-trip a spilled Uint8Array (> spill threshold) + literal "$t" key object across worker restart.
 	h1 := startWorker(t, "build-u8", 1)
-	h1.send(codemodewire.FrameInit, 0, "init-u8", codemodewire.InitPayload{
+	h1.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:         codemodewire.ProtocolVersion,
 		BuildID:                 "build-u8",
 		BlobSpillThresholdBytes: 4096,
-	})
-	if rf := h1.readFrame(); rf.Type != codemodewire.FrameReady {
-		t.Fatalf("expected ready, got %q", rf.Type)
-	}
+	}, nil)
 	done1, blobs := h1.evalSimple(1, `
 		const bigBuf = new Uint8Array(10 * 1024);
 		bigBuf[0] = 0xaa;
@@ -791,15 +756,11 @@ func TestWorker_Uint8ArrayBlobSpillTagSafetyAndCheckpointLimits(t *testing.T) {
 
 	// Verify checkpoint node limit enforcement reports CheckpointError without crashing VM.
 	h3 := startWorker(t, "build-limits", 3)
-	h3.send(codemodewire.FrameInit, 0, "init-lim", codemodewire.InitPayload{
+	h3.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:     codemodewire.ProtocolVersion,
 		BuildID:             "build-limits",
 		CheckpointNodeLimit: 50,
-	})
-	rf := h3.readFrame()
-	if rf.Type != codemodewire.FrameReady {
-		t.Fatalf("expected ready, got %q", rf.Type)
-	}
+	}, nil)
 	doneLim, _ := h3.evalSimple(1, `
 		const many = [];
 		for (let i = 0; i < 100; i++) many.push({ idx: i });
@@ -859,8 +820,7 @@ func TestWorker_StringBlobSpillChunkedSurrogatesAndTotalCap(t *testing.T) {
 		// Place a 4-byte UTF-8 surrogate pair ("😀", 2 UTF-16 code units)
 		// straddling both MaxBlobChunkBytes/3 (87381) and 65536 boundaries,
 		// and exceed 256 KiB total UTF-8 bytes so multiple blob_chunk frames stream.
-		h1.send(codemodewire.FrameEvalCell, 1, "cell-surr", codemodewire.EvalCellPayload{
-			Code: `
+		res1 := h1.pumpCell(1, `
 				const boundary = Math.floor((256 * 1024) / 3);
 				const prefix = "a".repeat(boundary - 1);
 				const emoji = "\uD83D\uDE00";
@@ -868,57 +828,20 @@ func TestWorker_StringBlobSpillChunkedSurrogatesAndTotalCap(t *testing.T) {
 				const tail = "b".repeat(80000) + emoji + "Z";
 				const hugeUnicode = prefix + emoji + mid + tail;
 				return { len: hugeUnicode.length, boundary };
-			`,
-		})
-
-		chunkCount := 0
-		blobs := make(map[string]struct {
-			kind string
-			data []byte
-		})
-		bufs := make(map[string]*bytes.Buffer)
-		kinds := make(map[string]string)
-		var done1 codemodewire.CellDonePayload
-		for {
-			f := h1.readFrame()
-			switch f.Type {
-			case codemodewire.FrameBlobChunk:
-				chunkCount++
-				var ch codemodewire.BlobChunkPayload
-				if err := codemodewire.DecodePayload(f, &ch); err != nil {
-					t.Fatalf("decode blob_chunk: %v", err)
-				}
-				raw, err := base64.StdEncoding.DecodeString(ch.DataBase64)
-				if err != nil {
-					t.Fatalf("base64 decode: %v", err)
-				}
+			`, pumpCellOptions{
+			reqID: "cell-surr",
+			onBlobChunk: func(ch codemodewire.BlobChunkPayload, raw []byte) {
 				if len(raw) > codemodewire.MaxBlobChunkBytes {
 					t.Fatalf("blob chunk %d len = %d, exceeds MaxBlobChunkBytes (%d)", ch.Seq, len(raw), codemodewire.MaxBlobChunkBytes)
 				}
 				if !utf8.Valid(raw) {
 					t.Fatalf("blob chunk %d contains invalid UTF-8 (split multi-byte sequence or surrogate)", ch.Seq)
 				}
-				if bufs[ch.BlobID] == nil {
-					bufs[ch.BlobID] = &bytes.Buffer{}
-					kinds[ch.BlobID] = ch.Kind
-				}
-				bufs[ch.BlobID].Write(raw)
-				if ch.EOF {
-					blobs[ch.BlobID] = struct {
-						kind string
-						data []byte
-					}{kind: kinds[ch.BlobID], data: append([]byte(nil), bufs[ch.BlobID].Bytes()...)}
-				}
-			case codemodewire.FrameCellDone:
-				if err := codemodewire.DecodePayload(f, &done1); err != nil {
-					t.Fatalf("decode cell_done: %v", err)
-				}
-				goto saved
-			default:
-				t.Fatalf("unexpected frame %q", f.Type)
-			}
-		}
-	saved:
+			},
+		})
+		done1 := res1.done
+		blobs := res1.blobs
+		chunkCount := len(res1.blobChunks)
 		if !done1.OK {
 			t.Fatalf("cell 1 failed: %+v", done1)
 		}
@@ -955,15 +878,12 @@ func TestWorker_StringBlobSpillChunkedSurrogatesAndTotalCap(t *testing.T) {
 	t.Run("save_enforces_max_total_blob_bytes_without_partial_chunks", func(t *testing.T) {
 		t.Parallel()
 		h := startWorker(t, "build-blob-cap", 1)
-		h.send(codemodewire.FrameInit, 0, "init-cap", codemodewire.InitPayload{
+		h.sendInit(codemodewire.InitPayload{
 			ProtocolVersion:         codemodewire.ProtocolVersion,
 			BuildID:                 "build-blob-cap",
 			BlobSpillThresholdBytes: 4096,
 			MaxTotalBlobBytes:       16384,
-		})
-		if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
-			t.Fatalf("expected ready, got %q", rf.Type)
-		}
+		}, nil)
 
 		done, blobs := h.evalSimple(1, `
 			const s1 = "X".repeat(12000);
@@ -1053,12 +973,7 @@ func TestWorker_RemapsStackLineNumbersToOriginalCellLines(t *testing.T) {
 			"const z = notDefinedVar + x + y;",
 			"return z;",
 		}, "\n")
-		h.send(codemodewire.FrameEvalCell, 1, "cell-line-1", codemodewire.EvalCellPayload{Code: code})
-		f := h.readFrame()
-		var done codemodewire.CellDonePayload
-		if err := codemodewire.DecodePayload(f, &done); err != nil {
-			t.Fatalf("decode done: %v", err)
-		}
+		done := h.pumpCell(1, code, pumpCellOptions{reqID: "cell-line-1"}).done
 		if done.OK {
 			t.Fatal("expected ReferenceError cell failure")
 		}
@@ -1076,12 +991,7 @@ func TestWorker_RemapsStackLineNumbersToOriginalCellLines(t *testing.T) {
 			"}",
 			"return boom();",
 		}, "\n")
-		h.send(codemodewire.FrameEvalCell, 2, "cell-line-2", codemodewire.EvalCellPayload{Code: code})
-		f := h.readFrame()
-		var done codemodewire.CellDonePayload
-		if err := codemodewire.DecodePayload(f, &done); err != nil {
-			t.Fatalf("decode done: %v", err)
-		}
+		done := h.pumpCell(2, code, pumpCellOptions{reqID: "cell-line-2"}).done
 		if done.OK {
 			t.Fatal("expected ReferenceError inside hoisted function")
 		}
@@ -1096,46 +1006,24 @@ func TestWorker_SparseArrayCheckpointRoundTripPreservesHolesAndNodeBudget(t *tes
 	h1 := startWorker(t, "sparse-v1", 1)
 	h1.initOK(nil, nil)
 
-	h1.send(codemodewire.FrameEvalCell, 1, "c1", codemodewire.EvalCellPayload{
-		Code: `
+	done1 := h1.pumpCell(1, `
 const tbl = new Array(100000);
 tbl[42] = "hit";
 tbl[99999] = "end";
 return { len: tbl.length, has0: 0 in tbl, at42: tbl[42] };
-`,
-	})
-	f1 := h1.readFrame()
-	var done1 codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(f1, &done1); err != nil {
-		t.Fatalf("decode done1: %v", err)
-	}
+`, pumpCellOptions{reqID: "c1"}).done
 	if !done1.OK || done1.CheckpointError != "" || len(done1.WorkspaceSnapshot) == 0 {
 		t.Fatalf("cell 1 done = ok:%v cpErr:%q snapLen:%d", done1.OK, done1.CheckpointError, len(done1.WorkspaceSnapshot))
 	}
 
 	h2 := startWorker(t, "sparse-v1", 2)
-	h2.send(codemodewire.FrameInit, 0, "", codemodewire.InitPayload{
+	h2.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:   codemodewire.ProtocolVersion,
 		BuildID:           "sparse-v1",
 		WorkspaceSnapshot: done1.WorkspaceSnapshot,
-	})
-	readyFrame := h2.readFrame()
-	var ready codemodewire.ReadyPayload
-	if err := codemodewire.DecodePayload(readyFrame, &ready); err != nil {
-		t.Fatalf("decode ready: %v", err)
-	}
-	if !ready.OK {
-		t.Fatalf("cold restore failed on saved 100k sparse array: code=%q err=%q", ready.ErrorCode, ready.Error)
-	}
+	}, nil)
 
-	h2.send(codemodewire.FrameEvalCell, 1, "c2", codemodewire.EvalCellPayload{
-		Code: `return { len: tbl.length, has0: 0 in tbl, has42: 42 in tbl, at42: tbl[42], atEnd: tbl[99999] };`,
-	})
-	f2 := h2.readFrame()
-	var done2 codemodewire.CellDonePayload
-	if err := codemodewire.DecodePayload(f2, &done2); err != nil {
-		t.Fatalf("decode done2: %v", err)
-	}
+	done2 := h2.pumpCell(1, `return { len: tbl.length, has0: 0 in tbl, has42: 42 in tbl, at42: tbl[42], atEnd: tbl[99999] };`, pumpCellOptions{reqID: "c2"}).done
 	if !done2.OK || !strings.Contains(string(done2.Result), `"len":100000`) || !strings.Contains(string(done2.Result), `"has0":false`) || !strings.Contains(string(done2.Result), `"at42":"hit"`) || !strings.Contains(string(done2.Result), `"atEnd":"end"`) {
 		t.Fatalf("restored sparse array result = %s (ok=%v err=%q)", string(done2.Result), done2.OK, done2.Error)
 	}
@@ -1144,18 +1032,13 @@ return { len: tbl.length, has0: 0 in tbl, at42: tbl[42] };
 func TestWorker_DeduplicatedBlobsKeepIndependentU8CopiesAndSeparateStringKind(t *testing.T) {
 	t.Parallel()
 	h1 := startWorker(t, "dedup-v1", 1)
-	h1.send(codemodewire.FrameInit, 0, "init-1", codemodewire.InitPayload{
+	h1.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:         codemodewire.ProtocolVersion,
 		BuildID:                 "dedup-v1",
 		BlobSpillThresholdBytes: 1024,
-	})
-	var ready1 codemodewire.ReadyPayload
-	if err := codemodewire.DecodePayload(h1.readFrame(), &ready1); err != nil || !ready1.OK {
-		t.Fatalf("init1: %+v err=%v", ready1, err)
-	}
+	}, nil)
 
-	h1.send(codemodewire.FrameEvalCell, 1, "c1", codemodewire.EvalCellPayload{
-		Code: `
+	res1 := h1.pumpCell(1, `
 const s = "A".repeat(2048);
 const a = new Uint8Array(2048);
 const b = new Uint8Array(2048);
@@ -1163,74 +1046,32 @@ a.fill(65);
 b.fill(65);
 const alias = a;
 return { sameBytes: a[0] === 65 && b[0] === 65 };
-`,
-	})
+`, pumpCellOptions{reqID: "c1"})
+	done1 := res1.done
 	// Collect streamed blobs and cell_done, simulating host content-hash deduplication
 	// where all three >1 KiB values collapse to a single content hash "hash_aaaa".
-	blobBufs := map[string]*bytes.Buffer{}
-	var done1 codemodewire.CellDonePayload
-	for {
-		f := h1.readFrame()
-		if f.Type == codemodewire.FrameBlobChunk {
-			var ch codemodewire.BlobChunkPayload
-			if err := codemodewire.DecodePayload(f, &ch); err != nil {
-				t.Fatalf("decode blob chunk: %v", err)
-			}
-			raw, err := base64.StdEncoding.DecodeString(ch.DataBase64)
-			if err != nil {
-				t.Fatalf("decode b64: %v", err)
-			}
-			if blobBufs[ch.BlobID] == nil {
-				blobBufs[ch.BlobID] = &bytes.Buffer{}
-			}
-			blobBufs[ch.BlobID].Write(raw)
-			continue
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &done1); err != nil {
-				t.Fatalf("decode done1: %v", err)
-			}
-			break
-		}
-	}
-	if !done1.OK || len(blobBufs) == 0 {
-		t.Fatalf("cell 1 done = ok:%v err:%q blobs:%d", done1.OK, done1.Error, len(blobBufs))
+	blobs := res1.blobs
+	if !done1.OK || len(blobs) == 0 {
+		t.Fatalf("cell 1 done = ok:%v err:%q blobs:%d", done1.OK, done1.Error, len(blobs))
 	}
 	// Rewrite every worker-local blob id in snapshot to one shared content hash.
 	const sharedHash = "shared_content_hash_aaaa"
 	rewritten := string(done1.WorkspaceSnapshot)
 	var sharedBytes []byte
-	for oldID, buf := range blobBufs {
+	for oldID, blob := range blobs {
 		rewritten = strings.ReplaceAll(rewritten, `"`+oldID+`"`, `"`+sharedHash+`"`)
-		sharedBytes = buf.Bytes()
+		sharedBytes = blob.data
 	}
 
 	h2 := startWorker(t, "dedup-v1", 2)
-	h2.send(codemodewire.FrameInit, 0, "", codemodewire.InitPayload{
+	h2.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:         codemodewire.ProtocolVersion,
 		BuildID:                 "dedup-v1",
 		BlobSpillThresholdBytes: 1024,
 		WorkspaceSnapshot:       json.RawMessage(rewritten),
-		BlobIDs:                 []string{sharedHash},
-	})
-	h2.send(codemodewire.FrameBlobChunk, 0, "", codemodewire.BlobChunkPayload{
-		BlobID:     sharedHash,
-		Kind:       "string",
-		Seq:        0,
-		DataBase64: base64.StdEncoding.EncodeToString(sharedBytes),
-		TotalBytes: len(sharedBytes),
-		EOF:        true,
-	})
-	var ready codemodewire.ReadyPayload
-	if err := codemodewire.DecodePayload(h2.readFrame(), &ready); err != nil {
-		t.Fatalf("decode ready: %v", err)
-	}
-	if !ready.OK {
-		t.Fatalf("cold restore with shared content hash failed: code=%q err=%q", ready.ErrorCode, ready.Error)
-	}
+	}, map[string]testBlob{sharedHash: {kind: "string", data: sharedBytes}})
 
-	h2.send(codemodewire.FrameEvalCell, 1, "c2", codemodewire.EvalCellPayload{
-		Code: `
+	done2 := h2.pumpCell(1, `
 a[0] = 99;
 return {
   strType: typeof s,
@@ -1241,21 +1082,7 @@ return {
   b0: b[0],
   aliasSame: alias === a && alias[0] === 99,
 };
-`,
-	})
-	var done2 codemodewire.CellDonePayload
-	for {
-		f := h2.readFrame()
-		if f.Type == codemodewire.FrameBlobChunk {
-			continue
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &done2); err != nil {
-				t.Fatalf("decode done2: %v", err)
-			}
-			break
-		}
-	}
+`, pumpCellOptions{reqID: "c2"}).done
 	got := string(done2.Result)
 	if !done2.OK ||
 		!strings.Contains(got, `"strType":"string"`) ||
@@ -1274,61 +1101,31 @@ func TestWorker_ChunksLargeConsoleOutputAndLargeReturnOver4MiB(t *testing.T) {
 	h.initOK(nil, nil)
 
 	// 1. console.log > 4 MiB must stream in bounded FrameCellOutput chunks, never drop silently.
-	h.send(codemodewire.FrameEvalCell, 1, "c-print", codemodewire.EvalCellPayload{
-		Code: `console.log("P".repeat(4_500_000)); return "printed";`,
-	})
+	resPrint := h.pumpCell(1, `console.log("P".repeat(4_500_000)); return "printed";`, pumpCellOptions{reqID: "c-print"})
 	var printedBytes int
-	var done1 codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		if f.Type == codemodewire.FrameCellOutput {
-			var out codemodewire.CellOutputPayload
-			if err := codemodewire.DecodePayload(f, &out); err != nil {
-				t.Fatalf("decode cell_output: %v", err)
-			}
-			printedBytes += len(out.Data)
-			continue
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &done1); err != nil {
-				t.Fatalf("decode done1: %v", err)
-			}
-			break
-		}
+	for _, out := range resPrint.outputs {
+		printedBytes += len(out.Data)
 	}
+	done1 := resPrint.done
 	if !done1.OK || printedBytes < 4_500_000 {
 		t.Fatalf("large console.log: ok=%v printedBytes=%d, want >= 4500000", done1.OK, printedBytes)
 	}
 
 	// 2. Returning a > 4 MiB string must stream in bounded chunks and keep cell_done valid (worker stays alive).
-	h.send(codemodewire.FrameEvalCell, 2, "c-ret", codemodewire.EvalCellPayload{
-		Code: `return "R".repeat(4_500_000);`,
-	})
 	var retBuf strings.Builder
 	var retChunks int
-	var done2 codemodewire.CellDonePayload
-	for {
-		f := h.readFrame()
-		if f.Type == codemodewire.FrameCellOutput {
-			var out codemodewire.CellOutputPayload
-			if err := codemodewire.DecodePayload(f, &out); err != nil {
-				t.Fatalf("decode ret cell_output: %v", err)
-			}
+	resRet := h.pumpCell(2, `return "R".repeat(4_500_000);`, pumpCellOptions{
+		reqID: "c-ret",
+		onOutput: func(out codemodewire.CellOutputPayload) {
 			wantCont := retChunks > 0
 			if out.Continuation != wantCont {
 				t.Fatalf("ret chunk %d Continuation = %v, want %v", retChunks, out.Continuation, wantCont)
 			}
 			retChunks++
 			retBuf.WriteString(out.Data)
-			continue
-		}
-		if f.Type == codemodewire.FrameCellDone {
-			if err := codemodewire.DecodePayload(f, &done2); err != nil {
-				t.Fatalf("decode done2: %v", err)
-			}
-			break
-		}
-	}
+		},
+	})
+	done2 := resRet.done
 	totalRet := retBuf.Len() + len(done2.Result) + len(done2.ResultText)
 	if !done2.OK || totalRet < 4_500_000 {
 		t.Fatalf("large return: ok=%v totalRet=%d err=%q, want >= 4500000", done2.OK, totalRet, done2.Error)
@@ -1342,13 +1139,7 @@ func TestWorker_SameLineBlockReturnCompilesAndSettles(t *testing.T) {
 	t.Parallel()
 
 	h := startWorker(t, "build-promise-ret", 1)
-	h.send(codemodewire.FrameInit, 0, "init-pr", codemodewire.InitPayload{
-		ProtocolVersion: codemodewire.ProtocolVersion,
-		BuildID:         "build-promise-ret",
-	})
-	if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
-		t.Fatalf("expected ready, got %q", rf.Type)
-	}
+	h.initOK(nil, nil)
 
 	// Same-line block return without semicolon or newline before '}' must compile cleanly.
 	done3, _ := h.evalSimple(3, `const done = true; const result = { ok: 42 }; if (done) { return result }`)

@@ -36,14 +36,11 @@ func TestWorker_BootstrapProxyDiagnosticsAndValidation(t *testing.T) {
 	t.Parallel()
 	bootstrapJS := readEmbeddedBootstrapForWorkerTest(t)
 	h := startWorker(t, "test-proxy-diag", 1)
-	h.send(codemodewire.FrameInit, 0, "init-proxy", codemodewire.InitPayload{
+	h.sendInit(codemodewire.InitPayload{
 		ProtocolVersion: codemodewire.ProtocolVersion,
 		BuildID:         "test-proxy-diag",
 		BootstrapJS:     bootstrapJS,
-	})
-	if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
-		t.Fatalf("expected ready, got %q", rf.Type)
-	}
+	}, nil)
 
 	var gen uint64
 	nextGen := func() uint64 {
@@ -867,18 +864,14 @@ func TestWorker_BootstrapToolResultGettersAndConcurrencyQueue(t *testing.T) {
 
 	bootstrapJS := readEmbeddedBootstrapForWorkerTest(t)
 	h := startWorker(t, "test-getters-queue", 1)
-	h.send(codemodewire.FrameInit, 0, "init-gq", codemodewire.InitPayload{
+	h.sendInit(codemodewire.InitPayload{
 		ProtocolVersion: codemodewire.ProtocolVersion,
 		BuildID:         "test-getters-queue",
 		BootstrapJS:     bootstrapJS,
-	})
-	if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
-		t.Fatalf("expected ready, got %q", rf.Type)
-	}
+	}, nil)
 
 	t.Run("shell .text and read_file .raw are non-enumerable getters", func(t *testing.T) {
-		h.send(codemodewire.FrameEvalCell, 1, "cell-getters", codemodewire.EvalCellPayload{
-			Code: `
+		res := h.pumpCell(1, `
 const sh = await tools.shell({ command: "echo hi", intent: "test" });
 const ec = await tools.exec_command({ command: "echo hi2", intent: "test" });
 const rf = await tools.read_file({ file_path: "a.txt", intent: "test" });
@@ -890,17 +883,9 @@ return {
   rfRaw: rf.raw,
   rfHasEnumRaw: Object.keys(rf).includes("raw"),
 };
-`,
-		})
-		var done codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			switch f.Type {
-			case codemodewire.FrameHostCall:
-				var hc codemodewire.HostCallPayload
-				if err := codemodewire.DecodePayload(f, &hc); err != nil {
-					t.Fatalf("decode host_call: %v", err)
-				}
+`, pumpCellOptions{
+			reqID: "cell-getters",
+			reply: func(_ int, _ codemodewire.Frame, hc codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
 				var args struct {
 					Name string `json:"name"`
 				}
@@ -914,18 +899,10 @@ return {
 				case "read_file":
 					raw = json.RawMessage(`{"content":"1\talpha\n2:\tbeta\n3\tgamma"}`)
 				}
-				h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
-					OK:     true,
-					Result: raw,
-				})
-			case codemodewire.FrameCellDone:
-				if err := codemodewire.DecodePayload(f, &done); err != nil {
-					t.Fatalf("decode cell_done: %v", err)
-				}
-				goto gotGetters
-			}
-		}
-	gotGetters:
+				return codemodewire.HostResponsePayload{OK: true, Result: raw}, true
+			},
+		})
+		done := res.done
 		if !done.OK {
 			t.Fatalf("getters cell failed: %+v", done)
 		}
@@ -953,8 +930,7 @@ return {
 	})
 
 	t.Run("read_file .raw excludes window EOF, unnumbered tail header, and truncation footers while keeping them in .content", func(t *testing.T) {
-		h.send(codemodewire.FrameEvalCell, 2, "cell-raw-window", codemodewire.EvalCellPayload{
-			Code: `
+		res := h.pumpCell(2, `
 const rfJson = await tools.read_file({ file_path: "pkg.json", offset: 1, limit: 100, intent: "read json" });
 const rfPaged = await tools.read_file({ file_path: "paged.txt", offset: 10, limit: 2, intent: "read paged" });
 const rfTail = await tools.read_file({ file_path: "huge.jsonl", offset: -12, limit: 2, intent: "read tail" });
@@ -973,17 +949,9 @@ return {
   tailContentHasHeader: rfTail.content.includes("[tail huge.jsonl:"),
   tailContentHasMore: rfTail.content.includes("[10 more tail lines; offset=-10]"),
 };
-`,
-		})
-		var done codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			switch f.Type {
-			case codemodewire.FrameHostCall:
-				var hc codemodewire.HostCallPayload
-				if err := codemodewire.DecodePayload(f, &hc); err != nil {
-					t.Fatalf("decode host_call: %v", err)
-				}
+`, pumpCellOptions{
+			reqID: "cell-raw-window",
+			reply: func(_ int, _ codemodewire.Frame, hc codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
 				var callArgs struct {
 					Args struct {
 						FilePath string `json:"file_path"`
@@ -999,18 +967,10 @@ return {
 				case "huge.jsonl":
 					raw = json.RawMessage(`{"content":"[tail huge.jsonl: 2 lines from -12 (>2 MiB, unnumbered)]\n{\"id\":1,\"msg\":\"1:keep\\tliteral\"}\n{\"id\":2,\"msg\":\"second\"}\n[10 more tail lines; offset=-10]","numbered":false,"header_lines":1,"shown_lines":2,"truncated":true}`)
 				}
-				h.send(codemodewire.FrameHostResponse, 2, f.ReqID, codemodewire.HostResponsePayload{
-					OK:     true,
-					Result: raw,
-				})
-			case codemodewire.FrameCellDone:
-				if err := codemodewire.DecodePayload(f, &done); err != nil {
-					t.Fatalf("decode cell_done: %v", err)
-				}
-				goto gotRawWindow
-			}
-		}
-	gotRawWindow:
+				return codemodewire.HostResponsePayload{OK: true, Result: raw}, true
+			},
+		})
+		done := res.done
 		if !done.OK {
 			t.Fatalf("raw-window cell failed: %+v", done)
 		}
@@ -1169,8 +1129,7 @@ return { savedRef: image.mediaRef, savedChunk: chunks[0] };
 			t.Fatalf("cell 1 failed: %+v", done1)
 		}
 
-		h.send(codemodewire.FrameEvalCell, 8, "cell-shadow-helpers", codemodewire.EvalCellPayload{
-			Code: `
+		res2 := h.pumpCell(8, `
 const forwarded = await globalThis.image(image);
 const split = globalThis.chunks("abcdef", 2, 0);
 return {
@@ -1179,34 +1138,18 @@ return {
   forwardedMediaRef: forwarded.mediaRef,
   split,
 };
-`,
-		})
-		var done2 codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			switch f.Type {
-			case codemodewire.FrameHostCall:
-				var hc codemodewire.HostCallPayload
-				if err := codemodewire.DecodePayload(f, &hc); err != nil {
-					t.Fatalf("decode host_call: %v", err)
-				}
+`, pumpCellOptions{
+			reqID: "cell-shadow-helpers",
+			reply: func(_ int, _ codemodewire.Frame, hc codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
 				var args struct {
 					MediaRef string `json:"mediaRef"` //nolint:tagliatelle // JS image() wire payload is camelCase
 				}
 				_ = json.Unmarshal(hc.Args, &args)
 				reply, _ := json.Marshal(map[string]any{"attached": true, "mediaRef": args.MediaRef})
-				h.send(codemodewire.FrameHostResponse, 8, f.ReqID, codemodewire.HostResponsePayload{
-					OK:     true,
-					Result: reply,
-				})
-			case codemodewire.FrameCellDone:
-				if err := codemodewire.DecodePayload(f, &done2); err != nil {
-					t.Fatalf("decode cell_done: %v", err)
-				}
-				goto gotShadow
-			}
-		}
-	gotShadow:
+				return codemodewire.HostResponsePayload{OK: true, Result: reply}, true
+			},
+		})
+		done2 := res2.done
 		if !done2.OK {
 			t.Fatalf("shadowed-helpers cell failed: %+v", done2)
 		}
@@ -1252,8 +1195,7 @@ return {
 	})
 
 	t.Run("shell .stdout/.data aliases stay snapshot-safe and artifacts.last decorates .stdout", func(t *testing.T) {
-		h.send(codemodewire.FrameEvalCell, 10, "cell-shell-shape", codemodewire.EvalCellPayload{
-			Code: `
+		res := h.pumpCell(10, `
 const shellRes = await tools.shell({ command: "echo ok", intent: "probe shell shape" });
 const bufShell = await tools.shell({ command: "echo buf", intent: "probe buffered shell" });
 const shellSet = await tools.shell({ command: "echo set", intent: "probe .data setter" });
@@ -1291,17 +1233,9 @@ return {
   lastReadHasEnumStdout: Object.keys(lastRead).includes("stdout"),
   lastReadJSONHasStdout: JSON.stringify(lastRead).includes('"stdout"'),
 };
-`,
-		})
-		var done1 codemodewire.CellDonePayload
-		for {
-			f := h.readFrame()
-			switch f.Type {
-			case codemodewire.FrameHostCall:
-				var hc codemodewire.HostCallPayload
-				if err := codemodewire.DecodePayload(f, &hc); err != nil {
-					t.Fatalf("decode host_call: %v", err)
-				}
+`, pumpCellOptions{
+			reqID: "cell-shell-shape",
+			reply: func(_ int, _ codemodewire.Frame, hc codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
 				var raw json.RawMessage
 				switch hc.Method {
 				case "tool":
@@ -1334,18 +1268,10 @@ return {
 						raw = json.RawMessage(`{"tool":"read_file","callId":"c-2","data":"1\tfile line","bytes":12,"ref":"call:c-2"}`)
 					}
 				}
-				h.send(codemodewire.FrameHostResponse, 10, f.ReqID, codemodewire.HostResponsePayload{
-					OK:     true,
-					Result: raw,
-				})
-			case codemodewire.FrameCellDone:
-				if err := codemodewire.DecodePayload(f, &done1); err != nil {
-					t.Fatalf("decode cell_done: %v", err)
-				}
-				goto gotShellShape
-			}
-		}
-	gotShellShape:
+				return codemodewire.HostResponsePayload{OK: true, Result: raw}, true
+			},
+		})
+		done1 := res.done
 		if !done1.OK {
 			t.Fatalf("shell shape cell failed: %+v", done1)
 		}
@@ -1406,15 +1332,12 @@ return {
 
 		// Restore the snapshot in a fresh worker to prove non-enumerable .data never causes circularity.
 		h2 := startWorker(t, "test-getters-restore", 1)
-		h2.send(codemodewire.FrameInit, 0, "init-restore", codemodewire.InitPayload{
+		h2.sendInit(codemodewire.InitPayload{
 			ProtocolVersion:   codemodewire.ProtocolVersion,
 			BuildID:           "test-getters-restore",
 			BootstrapJS:       bootstrapJS,
 			WorkspaceSnapshot: done1.WorkspaceSnapshot,
-		})
-		if rf := h2.readFrame(); rf.Type != codemodewire.FrameReady {
-			t.Fatalf("expected ready on restored worker, got %q", rf.Type)
-		}
+		}, nil)
 		done2, _ := evalWithRealBootstrap(t, h2, 1, `return { output: shellRes.output, bufStdout: bufShell.stdout, bufStderr: bufShell.stderr };`)
 		if !done2.OK {
 			t.Fatalf("restored worker cell failed: %+v", done2)
@@ -1455,14 +1378,11 @@ try {
 func TestWorker_BootstrapTextTimerAndProgressHelpers(t *testing.T) {
 	t.Parallel()
 	h := startWorker(t, "test-helpers", 1)
-	h.send(codemodewire.FrameInit, 0, "init-helpers", codemodewire.InitPayload{
+	h.sendInit(codemodewire.InitPayload{
 		ProtocolVersion: codemodewire.ProtocolVersion,
 		BuildID:         "test-helpers",
 		BootstrapJS:     readEmbeddedBootstrapForWorkerTest(t),
-	})
-	if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
-		t.Fatalf("expected ready, got %q", rf.Type)
-	}
+	}, nil)
 
 	for i, tc := range []struct {
 		name  string
