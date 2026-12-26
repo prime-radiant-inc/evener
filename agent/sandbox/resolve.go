@@ -1453,11 +1453,12 @@ func resolveExistingPrefix(p string) string {
 // /var/run -> /run) are listed already.
 func withResolvedMasks(masked []string) []string {
 	out := slices.Clone(masked)
+	eval := evalSymlinksSharingParents(os.Lstat)
 	for _, m := range masked {
 		if slices.Contains(defaultPseudoFSPaths, m) {
 			continue
 		}
-		resolved := resolveExistingPrefix(m)
+		resolved := StripDataVolumeAlias(canonicalizeLongestPrefix(m, eval))
 		// The filesystem's own spelling too (another letter case or Unicode
 		// normalization than the configured path), which the kernel reports
 		// for an opened file and the carve-outs are pinned to.
