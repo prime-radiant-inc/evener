@@ -12,6 +12,93 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
+func TestSubmitPushesEntry(t *testing.T) {
+	cases := []struct {
+		name   string
+		submit func(*Server)
+		verify func(*testing.T, InputMessage)
+	}{
+		{
+			name:   "notification",
+			submit: func(srv *Server) { srv.SubmitNotification() },
+			verify: func(t *testing.T, msg InputMessage) {
+				if msg.Kind != agent.EntryNotification || msg.Text != "" {
+					t.Fatalf("got %v %q, want an empty notification entry", msg.Kind, msg.Text)
+				}
+			},
+		},
+		{
+			name:   "continuation",
+			submit: func(srv *Server) { srv.SubmitContinuation("session-1", "continue") },
+			verify: func(t *testing.T, msg InputMessage) {
+				if msg.Kind != agent.EntryGoalContinuation || msg.Text != "continue" || msg.SessionID != "session-1" {
+					t.Fatalf("got %v %q %q, want continuation for session-1", msg.Kind, msg.Text, msg.SessionID)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(ServerConfig{})
+			tc.submit(srv)
+			select {
+			case msg := <-srv.InputCh():
+				tc.verify(t, msg)
+			case <-time.After(time.Second):
+				t.Fatal("submit did not push an input message")
+			}
+		})
+	}
+}
+
+func TestSubmitDoesNotBlockOnAFullChannel(t *testing.T) {
+	cases := []struct {
+		name    string
+		fill    func(*Server)
+		submit  func(*Server)
+		timeout time.Duration
+		fatal   string
+	}{
+		{
+			name:    "notification",
+			fill:    func(srv *Server) { srv.SubmitNotification() },
+			submit:  func(srv *Server) { srv.SubmitNotification() },
+			timeout: time.Second,
+			fatal:   "SubmitNotification blocked on full channel",
+		},
+		{
+			name:    "continuation",
+			fill:    func(srv *Server) { srv.SubmitContinuation("session-1", "first") },
+			submit:  func(srv *Server) { srv.SubmitContinuation("session-1", "second") },
+			timeout: time.Second,
+			fatal:   "SubmitContinuation blocked on full channel",
+		},
+		{
+			name:    "queued input",
+			fill:    func(srv *Server) { srv.SubmitContinuation("session-1", "keep the slot busy") },
+			submit:  func(srv *Server) { srv.SubmitPendingUserInput("session-under-full-slot") },
+			timeout: 10 * time.Second,
+			fatal:   "SubmitPendingUserInput blocked on a full channel; it runs on the AppWire request handler goroutine and must not",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(ServerConfig{})
+			tc.fill(srv)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				tc.submit(srv)
+			}()
+			select {
+			case <-done:
+			case <-time.After(tc.timeout):
+				t.Fatal(tc.fatal)
+			}
+		})
+	}
+}
+
 func TestSubmitNotification_PushesEntryNotification(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	srv.SubmitNotification()
@@ -197,38 +284,81 @@ func TestServerAppWireJobsListSourceError(t *testing.T) {
 	}
 }
 
-func TestHandleAppJobsOutputNilFunc(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-
-	conn := newAppWireTestConn(t, srv)
-	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsOutput, appwire.JobsOutputParams{JobID: "job_1"})
-	if werr.Code != appwire.CodeUnavailable {
-		t.Errorf("error code: got %d, want %d", werr.Code, appwire.CodeUnavailable)
+// Both jobs verbs report the same structured error when the backend cannot
+// serve them: missing functions are unavailable, missing jobs are invalid
+// params naming the job.
+func TestHandleAppJobsErrorResponses(t *testing.T) {
+	cases := []struct {
+		name       string
+		method     string
+		params     any
+		install    func(*Server)
+		wantCode   int
+		wantAction appwire.ErrorInfo
+		wantID     string
+	}{
+		{
+			name:       "output unavailable",
+			method:     appwire.MethodEvenerJobsOutput,
+			params:     appwire.JobsOutputParams{JobID: "job_1"},
+			wantCode:   appwire.CodeUnavailable,
+			wantAction: appwire.ErrorActionUnavailable,
+		},
+		{
+			name:       "get unavailable",
+			method:     appwire.MethodEvenerJobsGet,
+			params:     appwire.JobsGetParams{JobID: "job_1"},
+			wantCode:   appwire.CodeUnavailable,
+			wantAction: appwire.ErrorActionUnavailable,
+		},
+		{
+			name:   "output not found",
+			method: appwire.MethodEvenerJobsOutput,
+			params: appwire.JobsOutputParams{JobID: "job_missing"},
+			install: func(srv *Server) {
+				srv.SetJobOutputFunc(func(string, *int64, int64) (appwire.JobOutputPage, bool, error) {
+					return appwire.JobOutputPage{}, false, nil
+				})
+			},
+			wantCode: appwire.CodeInvalidParams,
+			wantID:   "job_missing",
+		},
+		{
+			name:   "get not found",
+			method: appwire.MethodEvenerJobsGet,
+			params: appwire.JobsGetParams{JobID: "job_missing"},
+			install: func(srv *Server) {
+				srv.SetJobGetFunc(func(string) (appwire.JobActivityJob, bool, error) { return appwire.JobActivityJob{}, false, nil })
+			},
+			wantCode: appwire.CodeInvalidParams,
+			wantID:   "job_missing",
+		},
 	}
-	data, ok := werr.Data.(appwire.ErrorData)
-	if !ok {
-		t.Fatalf("error data type=%T, want appwire.ErrorData", werr.Data)
-	}
-	if data.EvenerErrorInfo != appwire.ErrorActionUnavailable {
-		t.Errorf("evenerErrorInfo: got %q, want actionUnavailable", data.EvenerErrorInfo)
-	}
-}
-
-func TestHandleAppJobsOutputNotFound(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
-	srv.SetJobOutputFunc(func(string, *int64, int64) (appwire.JobOutputPage, bool, error) {
-		return appwire.JobOutputPage{}, false, nil
-	})
-
-	conn := newAppWireTestConn(t, srv)
-	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsOutput, appwire.JobsOutputParams{JobID: "job_missing"})
-	if werr.Code != appwire.CodeInvalidParams {
-		t.Errorf("error code: got %d, want %d", werr.Code, appwire.CodeInvalidParams)
-	}
-	if !strings.Contains(werr.Message, "job_missing") {
-		t.Errorf("error message %q does not carry the job id", werr.Message)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(ServerConfig{})
+			setAppIdentity(t, srv, "local", "th_1")
+			if tc.install != nil {
+				tc.install(srv)
+			}
+			conn := newAppWireTestConn(t, srv)
+			werr := appWireCallError(t, conn, tc.method, tc.params)
+			if werr.Code != tc.wantCode {
+				t.Errorf("error code: got %d, want %d", werr.Code, tc.wantCode)
+			}
+			if tc.wantAction != "" {
+				data, ok := werr.Data.(appwire.ErrorData)
+				if !ok {
+					t.Fatalf("error data type=%T, want appwire.ErrorData", werr.Data)
+				}
+				if data.EvenerErrorInfo != tc.wantAction {
+					t.Errorf("evenerErrorInfo: got %q, want %q", data.EvenerErrorInfo, tc.wantAction)
+				}
+			}
+			if tc.wantID != "" && !strings.Contains(werr.Message, tc.wantID) {
+				t.Errorf("error message %q does not carry the job id", werr.Message)
+			}
+		})
 	}
 }
 
@@ -354,5 +484,39 @@ func TestHandleAppJobsListPassesRequestContext(t *testing.T) {
 	appWireCall[appwire.JobsListResponse](t, conn, appwire.MethodEvenerJobsList, appwire.JobsListParams{})
 	if !sawMarker {
 		t.Fatal("jobs source did not receive the request context")
+	}
+}
+func TestHandleAppJobsOutputNilFunc(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "th_1")
+
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsOutput, appwire.JobsOutputParams{JobID: "job_1"})
+	if werr.Code != appwire.CodeUnavailable {
+		t.Errorf("error code: got %d, want %d", werr.Code, appwire.CodeUnavailable)
+	}
+	data, ok := werr.Data.(appwire.ErrorData)
+	if !ok {
+		t.Fatalf("error data type=%T, want appwire.ErrorData", werr.Data)
+	}
+	if data.EvenerErrorInfo != appwire.ErrorActionUnavailable {
+		t.Errorf("evenerErrorInfo: got %q, want actionUnavailable", data.EvenerErrorInfo)
+	}
+}
+
+func TestHandleAppJobsOutputNotFound(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "th_1")
+	srv.SetJobOutputFunc(func(string, *int64, int64) (appwire.JobOutputPage, bool, error) {
+		return appwire.JobOutputPage{}, false, nil
+	})
+
+	conn := newAppWireTestConn(t, srv)
+	werr := appWireCallError(t, conn, appwire.MethodEvenerJobsOutput, appwire.JobsOutputParams{JobID: "job_missing"})
+	if werr.Code != appwire.CodeInvalidParams {
+		t.Errorf("error code: got %d, want %d", werr.Code, appwire.CodeInvalidParams)
+	}
+	if !strings.Contains(werr.Message, "job_missing") {
+		t.Errorf("error message %q does not carry the job id", werr.Message)
 	}
 }

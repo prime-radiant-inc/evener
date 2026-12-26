@@ -389,6 +389,105 @@ func TestThreadHistoryPublishesConcurrentAppendsInOrdinalOrder(t *testing.T) {
 // A publish that fails bumps the epoch, pushes a resync carrying it and
 // rebuilds; the next entry publishes under the new epoch and a new
 // incarnation, with only its own item.
+func TestFailedHistoryPublishResyncs(t *testing.T) {
+	cases := []struct {
+		name                 string
+		first, second, third string
+		healHook             bool
+		verify               func(t *testing.T, hx *historyHarness, third transcript.Record, epoch uint64, calls *[]string)
+	}{
+		{
+			name:  "failed publish rebuilds before next entry",
+			first: "first", second: "second", third: "third",
+			verify: func(t *testing.T, hx *historyHarness, third transcript.Record, epoch uint64, calls *[]string) {
+				t.Helper()
+				updates := hx.updatesThrough(t, third.Offset+third.Length)
+				if len(updates) != 1 || updates[0].Epoch != epoch {
+					t.Fatalf("after the resync got %+v, want one update at epoch %d", updates, epoch)
+				}
+				if len(updates[0].Items) != 1 || updates[0].Items[0].Version != third.Ordinal+1 {
+					t.Fatalf("update items %+v, want only the third entry's (%d); the rebuild covered the second (%d)", updates[0].Items, third.Ordinal+1, third.Ordinal)
+				}
+				if hx.history.Epoch() != epoch {
+					t.Fatalf("Epoch() = %d, want %d", hx.history.Epoch(), epoch)
+				}
+				if len(*calls) != 3 || (*calls)[0] != "th_history" {
+					t.Fatalf("publish hook calls = %q", *calls)
+				}
+				hx.expectQuiet(t)
+			},
+		},
+		{
+			name:  "re-read after failed publish holds every entry",
+			first: "one", second: "two", third: "three",
+			healHook: true,
+			verify: func(t *testing.T, hx *historyHarness, third transcript.Record, _ uint64, _ *[]string) {
+				t.Helper()
+				hx.awaitPublished(t, third.Offset+third.Length)
+				turns, older, _, _, _, err := hx.history.latest(hx.history.capture(), "local:th_history", 10, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if older != "" {
+					t.Fatalf("older cursor %q, want the whole history in one page", older)
+				}
+				texts := map[string]bool{}
+				for _, turn := range turns {
+					for _, item := range turn.Items {
+						texts[item.Text] = true
+					}
+				}
+				for _, want := range []string{"one", "two", "three"} {
+					if !texts[want] {
+						t.Fatalf("re-read after the resync = %v, missing %q", texts, want)
+					}
+				}
+			},
+		},
+		{
+			name:  "epoch after resync is the reconnect epoch",
+			first: "one", second: "two", third: "three",
+			healHook: true,
+			verify: func(t *testing.T, hx *historyHarness, third transcript.Record, epoch uint64, _ *[]string) {
+				t.Helper()
+				hx.awaitPublished(t, third.Offset+third.Length)
+				if got := hx.history.Epoch(); got != epoch {
+					t.Fatalf("history epoch = %d, want the resync's epoch %d for the reconnect read to carry", got, epoch)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			threadHistoryPublishHook = func(threadID string) error {
+				calls = append(calls, threadID)
+				if len(calls) == 2 {
+					return errors.New("injected publish failure")
+				}
+				return nil
+			}
+			threadHistoryRebuildHook = nil
+			t.Cleanup(func() { threadHistoryPublishHook = nil })
+			hx := newHistoryHarness(t)
+			first := hx.record(t, tc.first)
+			hx.updatesThrough(t, first.Offset+first.Length)
+			second := hx.record(t, tc.second)
+			epoch := hx.nextResync(t)
+			if epoch != 1 {
+				t.Fatalf("resync epoch = %d, want 1", epoch)
+			}
+			if tc.healHook {
+				threadHistoryPublishHook = nil
+			} else {
+				hx.awaitPublished(t, second.Offset+second.Length)
+			}
+			third := hx.record(t, tc.third)
+			tc.verify(t, hx, third, epoch, &calls)
+		})
+	}
+}
+
 func TestThreadHistoryFailedPublishResyncsAndRebuilds(t *testing.T) {
 	var calls []string
 	threadHistoryPublishHook = func(threadID string) error {
@@ -459,6 +558,75 @@ func TestThreadHistoryRotatedIncarnationResyncs(t *testing.T) {
 // rebuild the thread's history is failed, naming the last entry, a last
 // resync goes out, and projection stops (nothing is queued)
 // while the writer keeps recording.
+// A rebuild that fails threadHistoryMaxRebuilds times in a row enters the
+// failed state and stops projecting, naming the last entry it attempted as
+// the cause; recording continues and no entries queue for the dead thread.
+func TestThreadHistoryFailedRebuildState(t *testing.T) {
+	cases := []struct {
+		name    string
+		breakIt func(t *testing.T, hx *historyHarness) func(t *testing.T, hx *historyHarness, bad transcript.Record)
+	}{
+		{
+			name: "repeated rebuild failures stop projection",
+			breakIt: func(t *testing.T, hx *historyHarness) func(t *testing.T, hx *historyHarness, bad transcript.Record) {
+				t.Helper()
+				var rebuilds int
+				breakProjection(t, func() { rebuilds++ })
+				return func(t *testing.T, hx *historyHarness, bad transcript.Record) {
+					t.Helper()
+					if hx.history.Epoch() != 2 {
+						t.Fatalf("Epoch() = %d, want 2", hx.history.Epoch())
+					}
+					if rebuilds != threadHistoryMaxRebuilds {
+						t.Fatalf("rebuild attempts = %d, want %d", rebuilds, threadHistoryMaxRebuilds)
+					}
+					later := hx.record(t, "third")
+					if later.Ordinal != bad.Ordinal+1 || hx.writer.RecordedLength() != later.Offset+later.Length {
+						t.Fatalf("writer stopped recording: %+v, recorded length %d", later, hx.writer.RecordedLength())
+					}
+					hx.history.mu.Lock()
+					queued := len(hx.history.queue)
+					hx.history.mu.Unlock()
+					if queued != 0 {
+						t.Fatalf("the failed thread queued %d entries", queued)
+					}
+					hx.expectQuiet(t)
+				}
+			},
+		},
+		{
+			name: "non-entry rebuild failure names its cause",
+			breakIt: func(t *testing.T, hx *historyHarness) func(t *testing.T, hx *historyHarness, bad transcript.Record) {
+				t.Helper()
+				if err := hx.cache.Close(); err != nil {
+					t.Fatal(err)
+				}
+				return func(*testing.T, *historyHarness, transcript.Record) {}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hx := newHistoryHarness(t)
+			first := hx.record(t, "first")
+			hx.updatesThrough(t, first.Offset+first.Length)
+			after := tc.breakIt(t, hx)
+			bad := hx.record(t, "second")
+			if epoch := hx.nextResync(t); epoch != 1 {
+				t.Fatalf("first resync epoch = %d, want 1", epoch)
+			}
+			if epoch := hx.nextResync(t); epoch != 2 {
+				t.Fatalf("failed-state resync epoch = %d, want 2", epoch)
+			}
+			var entryErr *transcriptindex.EntryError
+			if err := hx.history.Failed(); !errors.As(err, &entryErr) || entryErr.Ordinal != bad.Ordinal || entryErr.Err == nil {
+				t.Fatalf("Failed() = %v, want an entry error naming ordinal %d with its cause", err, bad.Ordinal)
+			}
+			after(t, hx, bad)
+		})
+	}
+}
+
 func TestThreadHistoryThirdFailedRebuildFailsTheThread(t *testing.T) {
 	hx := newHistoryHarness(t)
 	first := hx.record(t, "first")

@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -39,6 +41,105 @@ import (
 // ASSISTANT items and the preview; once COMMUNICATE is written and
 // published, the reduced client holds the message exactly once (not also as
 // a leftover preview).
+// A live read between an assistant entry's durable record and COMMUNICATE
+// sees only durable items plus the active stream, and folding later updates
+// into that snapshot leaves one final answer with no duplicate.
+func TestReadBeforeAssistantEntryPublishes(t *testing.T) {
+	cases := []struct {
+		name     string
+		live     func(t *testing.T, hx *historyHarness) []appwire.Turn
+		finish   func(t *testing.T, hx *historyHarness) []appwire.HistoryUpdatedParams
+		wantText string
+	}{
+		{
+			name: "assistant entry then communicate",
+			live: func(t *testing.T, hx *historyHarness) []appwire.Turn {
+				t.Helper()
+				assistant := hx.recordAssistantEntry(t, "r_1", "", "reasoning, then text")
+				hx.awaitPublished(t, assistant.Offset+assistant.Length)
+
+				hx.overlay.Event(events.New(events.RoundStartedData{RoundID: "r_2"}))
+				hx.overlay.Event(events.New(events.AssistantTextDeltaData{Delta: "drafting the reply"}))
+				turns, _, _, _, overlay, err := hx.history.latest(hx.history.capture(), "local:th_history", 10, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(turns) != 1 || len(turns[0].Items) != 2 || turns[0].Items[1].Text != "reasoning, then text" {
+					t.Fatalf("read before COMMUNICATE = %+v, want the question and the ASSISTANT entry", turns)
+				}
+				if len(overlay) != 1 || overlay[0].Kind != appwire.OverlayStream {
+					t.Fatalf("overlay = %+v, want round 2's streaming preview", overlay)
+				}
+				return turns
+			},
+			finish: func(t *testing.T, hx *historyHarness) []appwire.HistoryUpdatedParams {
+				t.Helper()
+				comm := hx.recordTurn(t, schema.Turn{
+					Kind: schema.TurnCommunicate, Format: schema.TurnFormatIdentity, TurnID: "turn_comm_1",
+					Communicate: &schema.CommunicateInfo{Message: "the whole answer", EndTurn: true},
+				})
+				return hx.updatesThrough(t, comm.Offset+comm.Length)
+			},
+			wantText: "the whole answer",
+		},
+		{
+			name: "overlapping retry reset and next attempt",
+			live: func(t *testing.T, hx *historyHarness) []appwire.Turn {
+				t.Helper()
+				hx.overlay.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
+				hx.overlay.Event(events.New(events.AssistantTextDeltaData{Delta: "attempt one, cut short"}))
+				hx.overlay.Event(events.New(events.AssistantTextResetData{}))
+				hx.overlay.Event(events.New(events.AssistantTextDeltaData{Delta: "attempt two, "}))
+
+				captured := hx.history.capture()
+				if len(captured.overlay) != 1 || captured.overlay[0].Kind != appwire.OverlayStream || captured.overlay[0].Item.Text != "attempt two, " {
+					t.Fatalf("captured overlay = %+v, want only attempt two's stream", captured.overlay)
+				}
+				turns, _, _, _, overlay, err := hx.history.latest(captured, "local:th_history", 10, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(overlay) != 1 || overlay[0].Item.Text != "attempt two, " {
+					t.Fatalf("read overlay = %+v, want only attempt two's stream", overlay)
+				}
+				return turns
+			},
+			finish: func(t *testing.T, hx *historyHarness) []appwire.HistoryUpdatedParams {
+				t.Helper()
+				hx.overlay.Event(events.New(events.AssistantTextDeltaData{Delta: "the rest"}))
+				entry := hx.recordAssistantEntry(t, "r_1", "", "attempt two, the rest")
+				return hx.updatesThrough(t, entry.Offset+entry.Length)
+			},
+			wantText: "attempt two, the rest",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hx := newHistoryHarness(t)
+			question := hx.record(t, "a question")
+			hx.updatesThrough(t, question.Offset+question.Length)
+
+			turns := tc.live(t, hx)
+			client := newHistoryClient(appwire.ThreadReadResponse{Thread: appwire.Thread{Turns: turns}})
+			for _, update := range tc.finish(t, hx) {
+				client.apply(t, update)
+			}
+			final := client.turnsInOrder()
+			count := 0
+			for _, turn := range final {
+				for _, item := range turn.Items {
+					if item.Text == tc.wantText {
+						count++
+					}
+				}
+			}
+			if count != 1 {
+				t.Fatalf("the reduced client holds %d copies of %q, want 1: %+v", count, tc.wantText, final)
+			}
+		})
+	}
+}
+
 func TestReadBetweenAssistantAndCommunicate(t *testing.T) {
 	hx := newHistoryHarness(t)
 	question := hx.record(t, "a question")
@@ -531,36 +632,136 @@ func hxReadWhole(t *testing.T, hx *historyHarness) []appwire.Turn {
 	return turns
 }
 
-func TestConcurrentAppendsProjectInOrdinalOrder(t *testing.T) {
-	hx := newHistoryHarness(t)
-	// Every goroutine appends through hx.writer, the one open handle on the
-	// file: the append lock inside transcript.Writer.Record, not the caller,
-	// is what serializes the hook's view, exactly as
-	// TestThreadHistoryPublishesConcurrentAppendsInOrdinalOrder (Task 7)
-	// establishes at the history level; this test pins the same finding
-	// through a served read.
-	const n = 40
-	var wg sync.WaitGroup
-	for g := range 2 {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			for range n {
-				hx.record(t, "concurrent")
+// Concurrent appends through the writer's single open handle publish each
+// entry exactly once in ordinal order, both in history updates and in a
+// served read of the whole thread.
+func TestConcurrentAppendsProjectInOrdinalOrderAcrossUpdatesAndReads(t *testing.T) {
+	cases := []struct {
+		name         string
+		perGoroutine int
+		message      func(goroutine, index int) string
+		wantItems    int
+	}{
+		{
+			name:         "published update order",
+			perGoroutine: 10,
+			message:      func(g, i int) string { return fmt.Sprintf("goroutine %d message %d", g, i) },
+			wantItems:    20,
+		},
+		{
+			name:         "served read count",
+			perGoroutine: 40,
+			message:      func(_, _ int) string { return "concurrent" },
+			wantItems:    80,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hx := newHistoryHarness(t)
+			var wg sync.WaitGroup
+			for g := range 2 {
+				wg.Go(func() {
+					for i := range tc.perGoroutine {
+						hx.record(t, tc.message(g, i))
+					}
+				})
 			}
-		}(g)
-	}
-	wg.Wait()
-	last := hx.writer.RecordedLength()
-	hx.awaitPublished(t, last)
+			wg.Wait()
 
-	turns := hxReadWhole(t, hx)
-	count := 0
-	for _, turn := range turns {
-		count += len(turn.Items)
-	}
-	if count != 2*n {
-		t.Fatalf("projected %d items from %d concurrent appends, want %d, none lost or duplicated", count, 2*n, 2*n)
+			if tc.name == "published update order" {
+				updates := hx.updatesThrough(t, hx.writer.RecordedLength())
+				seen := map[string]bool{}
+				var versions, turnVersions []uint64
+				for _, params := range updates {
+					if params.ThreadID != "th_history" || params.Ref != "local:th_history" || params.Epoch != 0 {
+						t.Fatalf("envelope = %q %q epoch %d", params.ThreadID, params.Ref, params.Epoch)
+					}
+					if params.Snapshot.Incarnation == "" {
+						t.Fatal("history/updated carries no incarnation")
+					}
+					for _, item := range params.Items {
+						if item.TurnID == "" || item.Position == nil || item.TranscriptKey == "" {
+							t.Fatalf("item %+v lacks its turn, position or key", item)
+						}
+						if seen[item.TranscriptKey] {
+							t.Fatalf("item %s published twice", item.TranscriptKey)
+						}
+						seen[item.TranscriptKey] = true
+					}
+					versions = append(versions, itemVersions(params)...)
+					for _, turn := range params.Turns {
+						if len(turn.Items) != 0 {
+							t.Fatalf("turn %s carries %d items", turn.ID, len(turn.Items))
+						}
+						turnVersions = append(turnVersions, turn.Version)
+					}
+				}
+				if len(versions) != tc.wantItems {
+					t.Fatalf("published item versions %v, want one per entry", versions)
+				}
+				for i, version := range versions {
+					if version != uint64(i+1) {
+						t.Fatalf("published item versions %v, want ordinals 0..%d in order", versions, tc.wantItems-1)
+					}
+				}
+				for i := 1; i < len(turnVersions); i++ {
+					if turnVersions[i] <= turnVersions[i-1] {
+						t.Fatalf("published turn versions %v go backwards", turnVersions)
+					}
+				}
+				if len(turnVersions) == 0 || turnVersions[len(turnVersions)-1] != uint64(tc.wantItems) {
+					t.Fatalf("published turn versions %v do not end at the last entry", turnVersions)
+				}
+
+				call := llm.ToolCallData{ID: "call_read", Name: "read_file", Arguments: json.RawMessage(`{"path":"a.txt"}`)}
+				assistant := hx.recordTurn(t, schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}})
+				updates = append(updates, hx.updatesThrough(t, assistant.Offset+assistant.Length)...)
+				results := hx.recordTurn(t, schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("call_read", "read_file", "line 1", false)))
+				updates = append(updates, hx.updatesThrough(t, results.Offset+results.Length)...)
+				reduced := map[string]appwire.ThreadItem{}
+				publications := 0
+				for _, params := range updates {
+					for _, item := range params.Items {
+						if item.CallID == "call_read" {
+							publications++
+						}
+						if held, ok := reduced[item.TranscriptKey]; !ok || item.Version > held.Version {
+							reduced[item.TranscriptKey] = item
+						}
+					}
+				}
+				var tool []appwire.ThreadItem
+				for _, item := range reduced {
+					if item.CallID == "call_read" {
+						tool = append(tool, item)
+					}
+				}
+				if len(tool) != 1 || tool[0].Version != results.Ordinal+1 || tool[0].Output != "line 1" {
+					t.Fatalf("reduced tool items %+v, want one at version %d with its output", tool, results.Ordinal+1)
+				}
+				if publications != 2 {
+					t.Fatalf("tool item published %d times, want at the call and again at its result", publications)
+				}
+				if len(reduced) != tc.wantItems+1 {
+					t.Fatalf("reduced state holds %d items, want %d", len(reduced), tc.wantItems+1)
+				}
+				if err := hx.history.Failed(); err != nil {
+					t.Fatalf("Failed() = %v", err)
+				}
+				hx.expectQuiet(t)
+				return
+			}
+
+			hx.awaitPublished(t, hx.writer.RecordedLength())
+			turns := hxReadWhole(t, hx)
+			count := 0
+			for _, turn := range turns {
+				count += len(turn.Items)
+			}
+			if count != tc.wantItems {
+				t.Fatalf("projected %d items from %d concurrent appends, want %d, none lost or duplicated", count, 2*tc.perGoroutine, tc.wantItems)
+			}
+		})
 	}
 }
 
@@ -1053,5 +1254,37 @@ func TestProjectionQueueOverflowResyncs(t *testing.T) {
 	}
 	if count != len(recorded) {
 		t.Fatalf("projected %d of %d entries after the overflow, want all of them", count, len(recorded))
+	}
+}
+func TestConcurrentAppendsProjectInOrdinalOrder(t *testing.T) {
+	hx := newHistoryHarness(t)
+	// Every goroutine appends through hx.writer, the one open handle on the
+	// file: the append lock inside transcript.Writer.Record, not the caller,
+	// is what serializes the hook's view, exactly as
+	// TestThreadHistoryPublishesConcurrentAppendsInOrdinalOrder (Task 7)
+	// establishes at the history level; this test pins the same finding
+	// through a served read.
+	const n = 40
+	var wg sync.WaitGroup
+	for g := range 2 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for range n {
+				hx.record(t, "concurrent")
+			}
+		}(g)
+	}
+	wg.Wait()
+	last := hx.writer.RecordedLength()
+	hx.awaitPublished(t, last)
+
+	turns := hxReadWhole(t, hx)
+	count := 0
+	for _, turn := range turns {
+		count += len(turn.Items)
+	}
+	if count != 2*n {
+		t.Fatalf("projected %d items from %d concurrent appends, want %d, none lost or duplicated", count, 2*n, 2*n)
 	}
 }
