@@ -257,7 +257,7 @@ func (r *Runner) settled() {
 func (r *Runner) scrollUp(c *Client, chat *Chat) *ViewState {
 	v := c.Look()
 	barren := 0
-	for range 30 {
+	for range 300 {
 		if v == nil || v.Open == nil || !v.Open.HasOlder {
 			return v
 		}
@@ -279,6 +279,7 @@ func (r *Runner) scrollUp(c *Client, chat *Chat) *ViewState {
 			return v
 		}
 	}
+	r.W.fault("harness", fmt.Sprintf("%s shows chat %d, which is too long to be loaded to its beginning", c.ID, chat.Slot))
 	return v
 }
 

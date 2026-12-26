@@ -115,7 +115,7 @@ func (r *Runner) recite(chat *Chat, lines []string) {
 		more = l.said != nil || more && l.verb != "stop"
 	}
 	if more && r.peer != nil {
-		r.peer.wrote = append(r.peer.wrote, w.Now())
+		r.peer.wrote = append(r.peer.wrote, utterance{w.Now(), r.refOf(chat)})
 	}
 }
 

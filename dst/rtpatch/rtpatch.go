@@ -121,9 +121,11 @@ var edits = []edit{
 	{"runtime/panic.go", "\tpreprintpanics(&p)\n\n\tfatalpanic(&p)", "\tif simPanic != nil && getg().simnode != 0 {\n\t\tsimPanic(e)\n\t}\n\tpreprintpanics(&p)\n\n\tfatalpanic(&p)", 0},
 
 	// Signal handlers.
-	{"os/signal/signal.go", "var handlers struct {\n", "type handlerTable struct {\n", 0},
-	{"os/signal/signal.go", "\taction(n)\n", "\tif simrt.Node() == 0 {\n\t\t\taction(n)\n\t\t}\n", 0},
-	{"os/signal/signal.go", "return sn >= 0 && signalIgnored(sn)", "return simrt.Node() == 0 && sn >= 0 && signalIgnored(sn)", 0},
+	{"os/signal/signal.go", "var handlers struct {\n", "type handlerTable struct {\n\tsimIgnored [numSig]bool\n", 0},
+	{"os/signal/signal.go", "\taction(n)\n", "\thandlers.simIgnored[n] = false\n\t\tif simrt.Node() == 0 {\n\t\t\taction(n)\n\t\t}\n", 0},
+	{"os/signal/signal.go", "return sn >= 0 && signalIgnored(sn)", "return sn >= 0 && (simrt.Node() != 0 && handlers.simIgnored[sn] || simrt.Node() == 0 && signalIgnored(sn))", 0},
+	{"os/signal/signal.go", "\tcancel(sig, ignoreSignal)\n", "\tcancel(sig, ignoreSignal)\n\tsimIgnore(sig)\n", 0},
+	{"os/signal/signal.go", "\t\th := getHandler()\n", "\t\thandlers.simIgnored[n] = false\n\t\th := getHandler()\n", 0},
 	{"os/signal/signal.go", "if handlers.ref[n] == 0 {\n\t\t\t\tenableSignal(n)", "if handlers.ref[n] == 0 && simrt.Node() == 0 {\n\t\t\t\tenableSignal(n)", 0},
 	{"os/signal/signal.go", "if handlers.ref[n] == 0 {\n\t\t\t\tdisableSignal(n)", "if handlers.ref[n] == 0 && simrt.Node() == 0 {\n\t\t\t\tdisableSignal(n)", 0},
 	{"os/signal/signal.go", "\tsignalWaitUntilIdle()\n\n\thandlers.Lock()", "\tif simrt.Node() == 0 {\n\t\tsignalWaitUntilIdle()\n\t}\n\n\thandlers.Lock()", 0},

@@ -47,7 +47,7 @@ finished an answer. Such a run has tried next to nothing: many of them mean that
 do not get as far as they should.
 
 Useful flags: `-twice` (run each plan again at other memory addresses and report a
-difference), `-plan DIR` (every plan in a directory; with `-clients web`, those that need no
+difference; not with `-shrink`, which looks at one run), `-plan DIR` (every plan in a directory; with `-clients web`, those that need no
 other client, and it says how many it left out), `-features a,b` (exactly these
 features), `-want REGEX` (with `-shrink`: the problem to keep), `-keep` (copy the disk to
 `ROOT/kept`; client wire logs are in `kept/log/<client>.jsonl`, what each client showed at the
@@ -238,10 +238,11 @@ connection opens, which methods and parameters it refuses, and which fields it l
 Everything between two programs passes through it.
 
 - `{"do":"version","on":"hub","text":"outline seen"}` says what a program lacks from the start.
-  `on` is `hub` (with the daemons it starts), `far` (the second machine), `app` (every client)
-  or one client.
+  `on` is `hub` (with the daemons it starts), `far` (the second machine), `app` (every iPhone)
+  or one iPhone. A web client is as old as the hub that it comes from.
 - `{"do":"upgrade","on":"hub","text":"outline"}` installs another program, which lacks what `text`
-  names. Daemons that run go on as they were. `mode` says how the old hub ends, `for` how long it takes.
+  names, and that must be things that the one before it lacked too. Daemons that run go on as they
+  were. `mode` says how the old hub ends, `for` how long it takes.
 - The novelty `protocol` changes the number of the protocol, so both ends must have it or neither.
   A second machine that is too old for the hub is refused, until somebody updates it and presses Connect.
 

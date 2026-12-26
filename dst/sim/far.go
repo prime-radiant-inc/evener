@@ -117,11 +117,16 @@ func (f *Far) StartHub() error {
 // Hub is the process that serves the machine's sessions, or nil.
 func (f *Far) Hub() *kernel.Proc {
 	for _, p := range f.Procs() {
-		if !p.Ending && len(p.Argv) > 1 && base(p.Exe) == "evener" && p.Argv[1] == "hub" && (len(p.Argv) == 2 || strings.HasPrefix(p.Argv[2], "-")) {
+		if !p.Ending && isHub(p) {
 			return p
 		}
 	}
 	return nil
+}
+
+// isHub reports whether a process is a hub and not one of its subcommands.
+func isHub(p *kernel.Proc) bool {
+	return len(p.Argv) > 1 && base(p.Exe) == "evener" && p.Argv[1] == "hub" && (len(p.Argv) == 2 || strings.HasPrefix(p.Argv[2], "-"))
 }
 
 // attached reports whether the first machine's hub counts this one as attached

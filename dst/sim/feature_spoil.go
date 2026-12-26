@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -13,6 +14,9 @@ import (
 
 	"primeradiant.com/evener/dst/kernel"
 )
+
+// kinds are the files that a conversation or a helper has.
+var kinds = []string{"meta", "record", "attention", "log", "jobs", "helpers", "tasks", "requests", "queue", "index"}
 
 // savedBy lists what is saved about a conversation and its helpers, by kind of
 // file. Only files that exist count. The files of a helper that is still to be
@@ -70,9 +74,10 @@ func plainKind(kind string) string {
 	return kind
 }
 
-// pickSaved picks one of the files of a kind, or of any kind if there is none.
-// A name after a slash asks for that very file of the kind.
-func pickSaved(files map[string][]string, kind string, n int) (string, string) {
+// pickSaved picks one of the files of a kind. A name after a slash asks for that
+// very file of the kind. With any, or without a kind, one of another kind will
+// do if there is none.
+func pickSaved(files map[string][]string, kind string, n int, any bool) (string, string) {
 	if of, name, named := strings.Cut(kind, "/"); named {
 		for _, path := range files[of] {
 			if filepath.Base(path) == name {
@@ -81,10 +86,13 @@ func pickSaved(files map[string][]string, kind string, n int) (string, string) {
 		}
 		return "", ""
 	}
-	if len(files[kind]) == 0 {
+	if any && len(files[kind]) == 0 {
 		kind = plainKind(kind)
 	}
 	if len(files[kind]) == 0 {
+		if !any && kind != "" {
+			return "", ""
+		}
 		kinds := slices.Sorted(maps.Keys(files))
 		if len(kinds) == 0 {
 			return "", ""
@@ -137,7 +145,7 @@ var reopened = map[string]bool{"helper meta": true, "helper attention": false, "
 
 // hide makes a file unreadable for a while.
 func (r *Runner) hide(files map[string][]string, s Step) {
-	kind, path := pickSaved(files, s.Text, s.N)
+	kind, path := pickSaved(files, s.Text, s.N, r.Plan.Drawn)
 	if path == "" {
 		r.due(s, "there was no such file to damage")
 		return
@@ -159,7 +167,7 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 			delete(files, kind)
 		}
 	}
-	kind, path := pickSaved(files, s.Text, s.N)
+	kind, path := pickSaved(files, s.Text, s.N, r.Plan.Drawn)
 	if path == "" {
 		r.due(s, "there was no such file to damage")
 		return
@@ -167,11 +175,11 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 	if kind == "helper record" {
 		how = "torn" // anything worse closes the whole conversation (docs/product/friction.md, R04)
 	}
-	text, _ := os.ReadFile(path)
+	text, err := os.ReadFile(path)
 	before := text
 	switch how {
 	case "gone":
-		_ = os.Remove(path)
+		err = errors.Join(err, os.Remove(path))
 		text = nil
 	case "empty":
 		text = []byte{}
@@ -184,7 +192,11 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 		}
 	}
 	if how != "gone" {
-		_ = os.WriteFile(path, text, 0o600)
+		err = errors.Join(err, os.WriteFile(path, text, 0o600))
+	}
+	if err != nil {
+		r.W.fault("harness", err.Error())
+		return
 	}
 	r.W.K.Trace.Note("plan", "spoil", kind+" "+how+" "+r.W.K.Short(path))
 	r.step.did(true)

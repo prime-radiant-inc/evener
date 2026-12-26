@@ -11,6 +11,7 @@
 package kernel
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/signal"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"simrt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -48,6 +50,8 @@ type Proc struct {
 	Ending     bool   // it runs no more, but the kernel is still taking it down
 	Exited     bool
 	Crashed    bool      // by CrashAt
+	LastWord   string    // the last line that it wrote to standard error, if it gave up by itself
+	Told       bool      // it was sent a signal that ends a program
 	Fell       time.Time // when it ran for the last time, once it has ended
 	WaitStatus uint32
 	reaped     bool
@@ -124,6 +128,7 @@ type Kernel struct {
 	OnLife   func(p *Proc, what Life) // hears of the turning points of processes
 	// SharedLocks counts locks in shared memory that dead processes held.
 	SharedLocks int
+	classes     *[1024]uint8 // which system calls are looked at
 	OnPanic     func(p *Proc, text string)
 	OnGap       func(p *Proc, what string) // see gap
 	stopping    bool
@@ -152,6 +157,31 @@ type BadFiles struct {
 	Errno syscall.Errno // 0 for files that are only slow
 	After time.Duration // how long the disk takes, or tries before it gives up
 	Begin func()        // called whenever it strikes
+}
+
+// AddBad makes files fail until gone is called. Programs read so often that this
+// is only looked at while some reads are to fail or to be slow.
+func (k *Kernel) AddBad(b *BadFiles) (gone func()) {
+	d := &k.Disk
+	d.Bad = append(d.Bad, b)
+	k.watchReads()
+	return func() {
+		d.Bad = slices.DeleteFunc(d.Bad, func(x *BadFiles) bool { return x == b })
+		k.watchReads()
+	}
+}
+
+// reads are the calls that read a file which is open.
+var reads = []int{unix.SYS_READ, unix.SYS_READV, unix.SYS_PREAD64}
+
+func (k *Kernel) watchReads() {
+	t := *k.classes
+	if slices.ContainsFunc(k.Disk.Bad, func(b *BadFiles) bool { return b.Op == "read" }) {
+		for _, nr := range reads {
+			t[nr] = always
+		}
+	}
+	simrt.SetClass(&t)
 }
 
 func (d *Disk) bad(op, path string) *BadFiles {
@@ -190,6 +220,8 @@ func New(root string) *Kernel {
 	k.newMachine(root, &k.Disk)
 	k.Net = newNetwork(k)
 	k.Trace = &Trace{k: k}
+	k.classes = classes()
+	k.watchReads()
 	current = k
 	return k
 }
@@ -509,6 +541,9 @@ func (k *Kernel) end(p *Proc, status uint32, why string) {
 	p.Why = fmt.Sprintf("%s (%s)", why, statusText(status))
 	p.WaitStatus = status
 	p.Fell = time.Now()
+	if status>>8 != 0 {
+		p.LastWord = lastLine(p.stdio[2])
+	}
 	k.stopImage(p)
 	var takes time.Duration
 	if k.Teardown != nil {
@@ -525,6 +560,18 @@ func (k *Kernel) end(p *Proc, status uint32, why string) {
 	simrt.SetNode(0)
 	time.AfterFunc(takes, func() { k.gone(p) })
 	simrt.SetNode(image)
+}
+
+// lastLine is the last line of the file behind a descriptor, which may have
+// another name by now, or none.
+func lastLine(fd int) string {
+	name := fmt.Sprintf("/proc/self/fd/%d", fd)
+	if is, err := os.Stat(name); err != nil || !is.Mode().IsRegular() {
+		return "" // a pipe would have us wait
+	}
+	b, _ := os.ReadFile(name)
+	b = bytes.TrimSpace(b)
+	return string(b[bytes.LastIndexByte(b, '\n')+1:])
 }
 
 func (k *Kernel) gone(p *Proc) {
@@ -614,6 +661,7 @@ func (k *Kernel) Signal(p *Proc, sig syscall.Signal) {
 		return
 	}
 	k.Trace.add(p, "signal", sig.String())
+	p.Told = p.Told || slices.Contains([]syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT}, sig)
 	if sig == syscall.SIGKILL {
 		k.end(p, uint32(sig), "killed")
 		return

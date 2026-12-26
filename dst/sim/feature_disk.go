@@ -105,20 +105,15 @@ var _ = Register(&Feature{
 			r.badFiles("slow file", s, &kernel.BadFiles{Match: s.Text, Op: s.Mode, After: ms2(s.N)})
 		},
 		"outage": func(r *Runner, _ *Client, s Step) {
-			r.W.Provider.Down, r.W.Provider.Missed = true, r.due(s, "nobody asked the model")
-			r.later("outage", s.For, func() { r.W.Provider.Down = false })
+			p := r.W.Provider
+			p.Down = true
+			r.lasts("outage", "outage", s.For, strikes(&p.Missed, r.due(s, "nobody asked the model")), func() { p.Down = false })
 		},
 	},
 })
 
 // badFiles has files fail or be slow for a while.
 func (r *Runner) badFiles(what string, s Step, b *kernel.BadFiles) {
-	d := &r.W.K.Disk
 	b.Begin = r.due(s, "nobody used such a file")
-	d.Bad = append(d.Bad, b)
-	r.later(what, s.For, func() {
-		if i := slices.Index(d.Bad, b); i >= 0 {
-			d.Bad = slices.Delete(d.Bad, i, i+1)
-		}
-	})
+	r.later(what, s.For, r.W.K.AddBad(b))
 }

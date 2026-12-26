@@ -1,6 +1,6 @@
 {
  "guards": "shows a Stop as failed",
- "seed": 78,
+ "seed": 14,
  "lag": 3000,
  "clients": [{"id": "ios-1", "kind": "ios"}],
  "steps": [

@@ -4,9 +4,12 @@ package sim
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
+
+	"primeradiant.com/evener/dst/kernel"
 )
 
 // checkCutTurns checks that a turn which a person's message began is finished
@@ -42,14 +45,43 @@ func (r *Runner) checkCutTurns(records map[int]*Record) {
 
 // stoppedAt reports whether a Stop, or an end that a person chose, can have cut
 // off a turn that began at a time. A Stop may be carried out long after it was
-// pressed, and a daemon may have saved one before it could answer.
+// pressed, and a daemon may have saved one before it could answer. One that was
+// pressed long after the turn was lost comes too late.
 func (r *Runner) stoppedAt(c *Chat, began int64) bool {
-	return r.stoppedSince(c, began) || slices.ContainsFunc(r.asked, func(e End) bool {
-		return e.Session == c.ID && e.At >= began
-	}) || slices.ContainsFunc(r.W.heeded, func(h heeded) bool {
-		_, id, _ := strings.Cut(h.thread, ":")
-		return id == c.ID && h.at >= began
-	})
+	return slices.ContainsFunc(r.stops(c), func(s heeded) bool { return s.at >= began && !r.lostBefore(c, began, s.asked) })
+}
+
+// stops lists when somebody stopped or ended a conversation, and when that was
+// carried out as far as anybody knows.
+func (r *Runner) stops(c *Chat) (all []heeded) {
+	for _, e := range slices.Concat(r.Ends, r.asked) {
+		if e.Session == c.ID && slices.Contains(stopping, e.Why) {
+			all = append(all, heeded{asked: e.At, at: e.At})
+		}
+	}
+	for _, h := range r.W.heeded {
+		if _, id, _ := strings.Cut(h.thread, ":"); id == c.ID {
+			all = append(all, h)
+		}
+	}
+	return all
+}
+
+// lostBefore reports whether a turn that began at a time had been cut off by a
+// crash, and nothing had gone on in the last minute before a Stop, though the
+// next daemon was there and all was well.
+func (r *Runner) lostBefore(c *Chat, began, stop int64) bool {
+	since := stop - time.Minute.Microseconds()
+	during := func(from, to int64) bool { return from < stop && (to == 0 || to >= since) }
+	died := func(e End) bool { return e.Session == c.ID && e.Why == "died" && e.At >= began && e.At < since }
+	back := func(p *kernel.Proc) bool {
+		start := time.Unix(0, p.Start).Sub(r.W.Start).Microseconds()
+		return start > began && start < since && (p.Fell.IsZero() || p.Fell.Sub(r.W.Start).Microseconds() > stop)
+	}
+	return slices.ContainsFunc(r.Ends, died) && slices.ContainsFunc(c.daemons, back) && r.calm(time.Duration(stop)*time.Microsecond, time.Minute, 0) &&
+		!slices.ContainsFunc(r.W.Provider.Calls, func(x *Call) bool { return during(x.At, x.Ended) }) &&
+		!slices.ContainsFunc(r.W.Ran, func(x *Execution) bool { return during(x.At, x.Until) }) &&
+		!slices.ContainsFunc(slices.Collect(maps.Values(r.W.Requests)), func(q request) bool { return q.Ref == r.refOf(c) })
 }
 
 // stoppedUnsaved reports whether the first of the entries began a turn that a

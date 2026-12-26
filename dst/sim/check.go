@@ -88,7 +88,9 @@ func (r *Runner) Check() {
 		if len(w.Provider.Calls) == asked && w.Provider.active == 0 || w.stopped() {
 			break
 		}
-		w.Problems = w.Problems[:found]
+		// What only looking showed may have been too early. What happened has happened.
+		early := slices.Clone(w.Problems[found:])
+		w.Problems = append(w.Problems[:found], slices.DeleteFunc(early, func(p Problem) bool { return !p.heard })...)
 		r.settled()
 		found, asked = len(w.Problems), len(w.Provider.Calls)
 		shown, views = r.look()
@@ -648,8 +650,6 @@ func (r *Runner) answerEnded(c *Chat, client, text string, whys ...string) bool 
 // stopping is how a person ends what a session does.
 var stopping = []string{"stopped", "closed", "ended"}
 
-func (r *Runner) stoppedSince(c *Chat, from int64) bool { return r.endedBy(c, from, stopping...) }
-
 func (r *Runner) endedBy(c *Chat, from int64, whys ...string) bool {
 	return slices.ContainsFunc(r.Ends, func(e End) bool {
 		return e.Session == c.ID && slices.Contains(whys, e.Why) && e.At >= from
@@ -1146,7 +1146,7 @@ func (r *Runner) checkRequests(records map[int]*Record) {
 				if (idle || folded) && r.past(m) { // the history goes to the model with the next message
 					continue
 				}
-				if !asked[m] && !r.stoppedChat(c) {
+				if !asked[m] && !r.interrupted(c, e.At.Sub(Epoch)) {
 					what := fmt.Sprintf("message %s in chat %d never reached the model", m, c.Slot)
 					if at := e.At.Sub(Epoch); r.diedUnsaved(c.ID, at, at+time.Second) {
 						w.known("a daemon died while its disk took nothing", what)
@@ -1159,13 +1159,11 @@ func (r *Runner) checkRequests(records map[int]*Record) {
 	}
 }
 
-func (r *Runner) stoppedChat(c *Chat) bool {
-	for _, d := range r.Ends {
-		if d.Session == c.ID {
-			return true
-		}
-	}
-	return false
+// interrupted reports whether a conversation was stopped or lost its daemon at
+// a time or later.
+func (r *Runner) interrupted(c *Chat, from time.Duration) bool {
+	at := from.Microseconds()
+	return r.endedBy(c, at, "died", "unsynced") || slices.ContainsFunc(r.stops(c), func(s heeded) bool { return s.at >= at })
 }
 
 // checkFiles looks for leftovers that later runs would trip over.
@@ -1189,7 +1187,8 @@ func (r *Runner) watchProcesses() {
 		if prev != nil {
 			prev(p)
 		}
-		if p.WaitStatus != 0 && (p.Label == "hub" || strings.HasPrefix(p.Label, "daemon")) {
+		r.checkEnd(p)
+		if p.WaitStatus != 0 && p.Label == "hub" {
 			r.disturb("death")
 			if p == r.W.Hub && p != r.stopping {
 				r.later("start hub", restartPause, r.startHub)
@@ -1201,4 +1200,17 @@ func (r *Runner) watchProcesses() {
 			}
 		}
 	}
+}
+
+// checkEnd reports a hub or daemon that gave up by itself, or a hub that ended
+// though nobody had told it to. What it could not read excuses it.
+func (r *Runner) checkEnd(p *kernel.Proc) {
+	hub := isHub(p)
+	if !hub && !serves(p) || p.Crashed || p.Told || p.WaitStatus&0x7f != 0 || p.WaitStatus == 0 && !hub {
+		return
+	}
+	if r.W.hadBadDisk(max(time.Unix(0, p.Start).Sub(r.W.Start), r.W.Now()-10*time.Second), r.W.Now()) || slices.ContainsFunc(r.spoils, func(s spoiled) bool { return slices.Contains(p.Argv, s.chat.ID) }) {
+		return
+	}
+	r.W.fault("broken", fmt.Sprintf("%s ended by itself with status %d: %s", p.Label, p.WaitStatus>>8, p.LastWord))
 }

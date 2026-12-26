@@ -57,9 +57,9 @@ func (r *Runner) checkStops(records map[int]*Record) {
 				// new to the daemon: it cannot tell that it is the older of the two.
 				said = append(slices.Clone(said), c.spoke...)
 			}
-			for _, at := range said {
-				if at >= stop {
-					next = min(next, at)
+			for _, x := range said {
+				if x.at >= stop && !r.elsewhere(x, e.chat) {
+					next = min(next, x.at)
 				}
 			}
 		}
@@ -77,6 +77,13 @@ func (r *Runner) checkStops(records map[int]*Record) {
 			}
 		}
 	}
+}
+
+// elsewhere reports whether what somebody wrote went to another conversation
+// for certain.
+func (r *Runner) elsewhere(x utterance, chat *Chat) bool {
+	to := r.chatOf(x.ref)
+	return x.ref == "new" || to != nil && to != chat && to.Of != chat.Slot && chat.Of != to.Slot
 }
 
 // nextStart reports whether p is a turn that a program asked for with a start,

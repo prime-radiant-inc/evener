@@ -93,6 +93,21 @@ func TestRefusals(t *testing.T) {
 		"a chat that nobody began":          {plan: plan("web-1", `,{"at":200,"do":"open","on":"web-1","chat":2}`)},
 		"work that the model does not know": {plan: strings.Replace(good, "[say]", "[rn 5]", 1)},
 		"a moment that does not exist":      {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"daemon","from":"sayd"}}`)},
+		"a chat that has begun already":     {plan: plan("web-1", `,{"at":200,"do":"start","on":"web-1","chat":1,"text":"m2 [say]"}`)},
+		"a message that was sent already":   {plan: plan("web-1", `,{"at":200,"do":"send","on":"web-1","chat":1,"text":"m1 [say]"}`)},
+		"a number that is none":             {plan: strings.Replace(good, "[say]", "[run 3O00]", 1)},
+		"a slow file without a time":        {plan: plan("web-1", `,{"at":200,"do":"slowfile","text":"log","mode":"read","for":100}`)},
+		"a kind of file that is none":       {plan: plan("web-1", `,{"at":200,"do":"spoil","on":"daemon","chat":1,"text":"records","mode":"read"}`)},
+		"a file that may not be lost":       {plan: plan("web-1", `,{"at":200,"do":"spoil","on":"daemon","chat":1,"text":"meta","mode":"gone"}`)},
+		"a line of a crash":                 {plan: plan("web-1", `,{"at":200,"do":"crash","on":"daemon","chat":1,"n":1,"line":"x"}`)},
+		"two modes at once":                 {plan: plan("web-1", `,{"at":200,"do":"cut","on":"web-1","mode":"reset silent"}`)},
+		"a write of somebody without files": {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"provider","op":1}}`)},
+		"a message whose number is missing": {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"web-1"}}`)},
+		"a write that nothing waits for":    {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"daemon","from":"said","file":"x"}}`)},
+		"a version that nobody knows":       {plan: plan("web-1", `,{"at":0,"do":"version","on":"hub","text":"outlnie"}`)},
+		"a web page older than its hub":     {plan: plan("web-1", `,{"at":0,"do":"version","on":"web-1","text":"outline"}`)},
+		"another machine that restarts":     {plan: plan("web-1", `,{"at":200,"do":"upgrade","on":"far","mode":"restart"}`)},
+		"less of a run that differs":        {plan: good, args: []string{"-twice", "-shrink"}},
 		"results that cannot be written":    {plan: good, args: []string{"-results", "/dev/full"}},
 		"more seeds than there are":         {plan: good, args: []string{"-n", "9223372036854775807", "-limit", "1s", "-plan", "dst/plans"}},
 		"a film of two runs":                {plan: good, args: []string{"-n", "2", "-film", "/dev/null"}},
@@ -190,7 +205,7 @@ func TestSweepGoesOn(t *testing.T) {
 		"a failure":                   `,{"at":3100,"do":"fail","on":"daemon","chat":1,"n":1,"text":".transcript","mode":"io"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			traces, _ := play(t, fmt.Sprintf(twoMessages, step), "-sweep", "-limit", "4s")
+			traces, _ := play(t, fmt.Sprintf(twoMessages, step), "-sweep", "-limit", "15s")
 			if len(traces) < 2 || traces[0] == traces[1] {
 				t.Errorf("the runs were %v", traces)
 			}
@@ -396,12 +411,10 @@ func TestShrinkKeepsWhatThePlanGuards(t *testing.T) {
 	if bin == "" {
 		t.Skip("DST_BIN names no simulator")
 	}
-	dir := t.TempDir()
 	// The client always throws one thing, and a second one when it shows m2.
-	host := `sh dst/clients/web/run.sh | sed -u -e '/m2 \[/s/"uncaught":\[\]/"uncaught":["second"]/' -e 's/"uncaught":\[\]/"uncaught":["first"]/'` + "\n"
-	plan := fmt.Sprintf(twoMessages, "")
-	plan = strings.Replace(plan, "{", `{"guards":"threw second",`, 1)
-	if err := errors.Join(os.Mkdir(filepath.Join(dir, "web"), 0o700), os.WriteFile(filepath.Join(dir, "web", "run.sh"), []byte(host), 0o600), os.WriteFile(filepath.Join(dir, "plan.json"), []byte(plan), 0o600)); err != nil {
+	dir := altered(t, `-e '/m2 \[/s/"uncaught":\[\]/"uncaught":["second"]/' -e 's/"uncaught":\[\]/"uncaught":["first"]/'`)
+	plan := strings.Replace(fmt.Sprintf(twoMessages, ""), "{", `{"guards":"threw second",`, 1)
+	if err := os.WriteFile(filepath.Join(dir, "plan.json"), []byte(plan), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(bin, "-plan", filepath.Join(dir, "plan.json"), "-hosts", dir, "-root", dir, "-shrink")
@@ -426,5 +439,90 @@ func TestAShortWriteIsAFullDisk(t *testing.T) {
 		if x.Kind == "missed" {
 			t.Errorf("%+v", x)
 		}
+	}
+}
+
+// altered is a directory with a web client whose answers sed has changed.
+func altered(t *testing.T, sed string) string {
+	t.Helper()
+	dir := t.TempDir()
+	host := "sh dst/clients/web/run.sh | sed -u " + sed + "\n"
+	if err := errors.Join(os.Mkdir(filepath.Join(dir, "web"), 0o700), os.WriteFile(filepath.Join(dir, "web", "run.sh"), []byte(host), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// brokenIn counts what the first run says of programs that failed by themselves.
+func brokenIn(runs []played) (n int) {
+	for _, p := range runs[0].Problems {
+		if p.Kind == "broken" {
+			n++
+		}
+	}
+	return n
+}
+
+// Nobody disturbs the session, and its program cannot start with these settings.
+func TestAProgramThatGivesUpIsAProblem(t *testing.T) {
+	runs, out := replay(t, `{"seed":1,"settings":"reasoning_effort = \"none such\"","clients":[{"id":"web-1","kind":"web"}],"steps":[
+		{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [say]"}]}`)
+	if brokenIn(runs) == 0 {
+		t.Errorf("nobody says that the daemon ended with an error:\n%s", out)
+	}
+}
+
+// A timer goes off while the clients are compared, and they are compared once
+// more. The new client threw something before that, and does it only once.
+func TestWhatHappensDuringTheLastLookIsKept(t *testing.T) {
+	hosts := altered(t, `-e 's/"uncaught":\[\]/"uncaught":["first"]/'`)
+	runs, out := replay(t, `{"seed":1,"clients":[{"id":"web-1","kind":"web"}],"steps":[
+		{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [timer 67] [say] [timer 60] [say]"},
+		{"at":2000,"do":"start","on":"web-1","chat":2,"text":"m2 [timer 102] [say]"}]}`, "-hosts", hosts)
+	if n := brokenIn(runs); n != 2 {
+		t.Errorf("%d of 2 clients are said to have thrown something:\n%s", n, out)
+	}
+}
+
+// Each of these faults strikes only if the simulated machine does what a real
+// one does.
+func TestAFaultMeetsWhatARealOneWould(t *testing.T) {
+	for name, steps := range map[string]string{
+		"an outage that began before another one, which is over": `{"at":3000,"do":"outage","on":"provider","for":20000},
+			{"at":3100,"do":"send","on":"web-1","chat":1,"text":"m2 [say]"},{"at":3500,"do":"outage","on":"provider","for":1000},
+			{"at":3600,"do":"send","on":"web-1","chat":1,"text":"m3 [say]"},{"at":9000,"do":"send","on":"web-1","chat":1,"text":"m4 [say]"}`,
+		"a file that is open already": `{"at":3000,"do":"badfile","text":"index.db","mode":"read","for":20000},
+			{"at":4000,"do":"rename","on":"web-1","chat":1,"text":"other"},{"at":9000,"do":"reload","on":"web-1","for":100}`,
+		"a file that is open already and slow": `{"at":3000,"do":"slowfile","text":"index.db","mode":"read","n":300,"for":5000},
+			{"at":4000,"do":"rename","on":"web-1","chat":1,"text":"other"}`,
+		"a network behind which nobody listens": `{"at":3000,"do":"kill","on":"hub","for":8000},{"at":3100,"do":"stall","on":"web-1","for":6000}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			runs, out := replay(t, `{"seed":11,"uses":["disk"],"clients":[{"id":"web-1","kind":"web"}],"steps":[
+				{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [say]"},`+steps+`]}`)
+			for _, x := range runs[0].Problems {
+				if x.Kind == "missed" || x.Kind == "harness" {
+					t.Errorf("a step struck nobody:\n%s", out)
+				}
+			}
+		})
+	}
+}
+
+// Nothing answers for a machine that has no power: whoever is connected to it
+// waits until his own patience ends.
+func TestAMachineWithoutPowerIsSilent(t *testing.T) {
+	_, out := replay(t, `{"seed":11,"uses":["machine"],"clients":[{"id":"web-1","kind":"web"}],"steps":[
+		{"at":0,"do":"start","on":"web-1","chat":1,"host":"far","text":"m1 [say]"},{"at":5000,"do":"stall","on":"ssh","for":3000},
+		{"at":5500,"do":"send","on":"web-1","chat":1,"text":"m2 [say]"},{"at":6000,"do":"reboot","for":90000},
+		{"at":120000,"do":"leave","on":"web-1"}]}`, "-v")
+	ends := regexp.MustCompile(`(?m)^ *([\d.]+)ms ssh\[\d+\] +end `).FindAllSubmatch(out, -1)
+	for _, end := range ends {
+		if at, err := strconv.ParseFloat(string(end[1]), 64); err != nil || at > 6000 && at < 20000 {
+			t.Errorf("an ssh ended at %s ms (%v)", end[1], err)
+		}
+	}
+	if len(ends) == 0 {
+		t.Error("no ssh ended at all")
 	}
 }

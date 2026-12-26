@@ -146,7 +146,9 @@ func (o *options) replay(p program, plans []string) (map[string]string, error) {
 func (f finding) became(guards *regexp.Regexp, marked bool) string {
 	undone := false
 	for _, x := range f.Problems {
-		if slices.Contains([]string{"missed", "harness", "start", "spin"}, x.Kind) { // the run did not come to its checks
+		if x.Kind == "spin" && guards.String() != "" && guards.MatchString("spin: "+x.What) { // it ended the run, and is the defect
+			return reports
+		} else if slices.Contains([]string{"missed", "harness", "start", "spin"}, x.Kind) { // the run did not come to its checks
 			undone = true
 		} else if guards.MatchString(x.Kind + ": " + x.What) {
 			return reports

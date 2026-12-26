@@ -1,7 +1,7 @@
 {
  "name": "helper-at-work-for-ever-after-a-full-disk",
  "guards": "^(stuck|lost|repeated|disagree|harness)",
- "seed": 1009517,
+ "seed": 1,
  "yield": 5,
  "lag": 800,
  "clients": [

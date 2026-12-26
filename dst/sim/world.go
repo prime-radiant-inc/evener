@@ -88,6 +88,7 @@ type World struct {
 	replies  []ask     // replies to questions that the hub took
 	wakes    []ask     // requests that have a conversation go on
 	at       []alarm
+	going    int // how deep the programs or a client are being let go on
 	burst    struct {
 		until time.Duration
 		from  int
@@ -105,6 +106,7 @@ type Problem struct {
 	Kind   string `json:"kind"`
 	Detail string `json:"detail"`
 	At     int64  `json:"at"` // simulated microseconds
+	heard  bool   // it was noticed as it happened, not found by looking
 }
 
 func (w *World) fault(kind, detail string) { w.faultAt(w.Now(), kind, detail) }
@@ -114,12 +116,12 @@ func (w *World) faultAt(at time.Duration, kind, detail string) {
 	if len(detail) > 3000 {
 		detail = detail[:2000] + " ... " + detail[len(detail)-500:]
 	}
-	w.Problems = append(w.Problems, Problem{kind, detail, at.Microseconds()})
+	w.Problems = append(w.Problems, Problem{Kind: kind, Detail: detail, At: at.Microseconds(), heard: w.going > 0})
 	w.K.Trace.Note("checker", "PROBLEM", kind+": "+detail)
 }
 
 func (w *World) known(id, detail string) {
-	w.Known = append(w.Known, Problem{id, detail, w.Now().Microseconds()})
+	w.Known = append(w.Known, Problem{Kind: id, Detail: detail, At: w.Now().Microseconds()})
 	w.K.Trace.Note("checker", "known", id+": "+detail)
 }
 
@@ -286,6 +288,8 @@ const (
 // Run lets the installation live until stop returns true or the time limit
 // passes. It reports whether stop was satisfied.
 func (w *World) Run(limit time.Duration, stop func() bool) bool {
+	w.going++
+	defer func() { w.going-- }()
 	end, spent := time.Now().Add(limit), 0
 	for {
 		if w.stopped() || w.runaway(spent > 0) {

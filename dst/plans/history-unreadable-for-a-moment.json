@@ -1,5 +1,6 @@
 {
- "guards": "^(stuck|disagree|harness)",
+ "guards": "^(spin|stuck|disagree|harness)",
+ "undo": "turn-table-is-rebuilt-without-end.patch",
  "seed": 1005486,
  "clients": [
   {

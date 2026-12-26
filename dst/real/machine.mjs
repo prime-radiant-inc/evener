@@ -17,6 +17,7 @@ const read = (file) => {
     return "";
   }
 };
+const lastLine = (file) => read(file).trimEnd().split("\n").at(-1);
 const signal = (pid, name) => {
   try {
     return process.kill(pid, name);
@@ -26,8 +27,9 @@ const signal = (pid, name) => {
 };
 
 export class Machine {
-  constructor({ root, bin, note }) {
-    Object.assign(this, { root, bin, note, hub: null, tracers: new Set(), joiners: new Set() });
+  // `failed` is told of a hub or daemon that ended by itself, though it should not have.
+  constructor({ root, bin, note, failed }) {
+    Object.assign(this, { root, bin, note, failed, hub: null, tracers: new Set(), joiners: new Set(), told: new Set() });
     this.state = path.join(root, "home/.local/state/evener");
   }
   path(name) {
@@ -66,6 +68,7 @@ export class Machine {
     child.once("exit", (code, by) => {
       this.note("hub", "exit", `${by ?? code}`);
       if (this.hub === child) this.hub = null;
+      if (!this.told.has(child.pid)) this.failed(`the hub ended by itself (${by ?? `status ${code}`}): ${lastLine(this.path("log/hub.log"))}`);
     });
     for (let i = 0; i < 150 && this.hub === child; i++) {
       if (await fetch(`http://127.0.0.1:${this.hubPort}/`).then(() => true, () => false)) return this.note("hub", "up", `pid ${child.pid}`);
@@ -94,6 +97,25 @@ export class Machine {
   alive(pid) {
     return existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test(read(`/proc/${pid}/status`));
   }
+  // Looks out for daemons that crash by themselves. One that shuts down takes its announcement back.
+  watchDaemons() {
+    const seen = new Set();
+    this.watcher = setInterval(() => {
+      for (const file of globSync(`${this.state}/run/*.json`)) {
+        let e;
+        try {
+          e = JSON.parse(readFileSync(file, "utf8"));
+        } catch {
+          continue;
+        }
+        if (seen.has(e.pid) || this.alive(e.pid)) continue;
+        if (!read(file).includes(`${e.pid}`)) continue; // it has taken it back since
+        seen.add(e.pid);
+        const id = e.session_id || e.thread_id;
+        if (!this.told.has(e.pid)) this.failed(`the daemon of session ${id} crashed: ${lastLine(`${this.state}/run/logs/daemon-${id}.log`)}`);
+      }
+    }, 100);
+  }
   // Every process of this installation, recognised by its private home.
   processes() {
     const mine = `HOME=${this.path("home")}`;
@@ -103,6 +125,7 @@ export class Machine {
   }
   kill(pid, name = "SIGKILL") {
     this.note("machine", name, `pid ${pid} (${read(`/proc/${pid}/comm`).trim()})`);
+    this.told.add(pid);
     return signal(pid, name);
   }
 
@@ -120,7 +143,9 @@ export class Machine {
     const own = (tid) => threads.has(tid) || (existsSync(`/proc/${pid}/task/${tid}`) && !!threads.add(tid)); // strace also follows what the program starts
     const kill = (why, tid) => {
       const mine = tid !== undefined && own(tid);
-      if (t.done || !this.alive(pid) || !signal(pid, "SIGKILL")) return;
+      if (t.done || !this.alive(pid)) return;
+      this.told.add(pid);
+      if (!signal(pid, "SIGKILL")) return;
       Object.assign(t, { done: true, missed: "" });
       if (mine) by = tid;
       this.note("machine", "crash", `pid ${pid} ${why}`);
@@ -219,6 +244,8 @@ export class Machine {
   }
 
   async close(keep) {
+    clearInterval(this.watcher);
+    this.failed = () => {};
     for (const t of this.tracers) t.stop();
     for (let i = 0; i < 20; i++) {
       const left = this.processes();

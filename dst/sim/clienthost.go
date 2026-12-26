@@ -184,17 +184,24 @@ type Client struct {
 	timer    time.Time                // zero when the client waits for nothing
 	hc       *http.Client
 	Uncaught []string
-	joined   bool            // the hub has answered it since it was started
-	since    time.Duration   // when it last connected
-	changed  bool            // something was done to it since it was last filmed
-	did      int             // how often something was done to it
-	acts     int             // how often its user did something that may change what a list of it shows
-	lines    int             // messages that reached it since a step waits for them
-	line     []byte          // what stands in those
-	wrote    []time.Duration // when its user wrote or answered something
-	spoke    []time.Duration // when a message of its user first went out to the hub
-	missed   map[string]any  // the last change of its storage while it was closed
-	taken    []*taking       // steers that took waiting messages, until the hub names them
+	joined   bool           // the hub has answered it since it was started
+	since    time.Duration  // when it last connected
+	changed  bool           // something was done to it since it was last filmed
+	did      int            // how often something was done to it
+	acts     int            // how often its user did something that may change what a list of it shows
+	lines    int            // messages that reached it since a step waits for them
+	line     []byte         // what stands in those
+	wrote    []utterance    // what its user wrote or answered
+	spoke    []utterance    // messages of its user, as they first went out to the hub
+	missed   map[string]any // the last change of its storage while it was closed
+	taken    []*taking      // steers that took waiting messages, until the hub names them
+}
+
+// utterance is a moment when a person wrote something, and the address of the
+// conversation: "new" for one that began with it, "" if nobody knows.
+type utterance struct {
+	at  time.Duration
+	ref string
 }
 
 type socket struct {
@@ -287,6 +294,8 @@ func (c *Client) do(req map[string]any) json.RawMessage {
 	}
 	req["client"] = c.ID
 	req["now"] = ms(time.Now())
+	c.w.going++
+	defer func() { c.w.going-- }()
 	r, err := c.Host.call(req)
 	if c.w.Keep && r != nil && req["op"] != "view" {
 		if f, err := os.OpenFile(c.w.path("log/"+c.ID+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
@@ -559,7 +568,15 @@ var unsaid = []any{"open", "leave", "load-older", "latest", "visit", "survey", "
 // ends in a later OnAct.
 func (c *Client) Act(action map[string]any) (taken bool, reason, pending string) {
 	if !slices.Contains(unsaid, action["do"]) {
-		c.wrote = append(c.wrote, c.w.Now())
+		ref := "new"
+		if action["do"] != "start" {
+			if ref = ""; c.Running() {
+				if v := c.Look(); v != nil && v.Open != nil {
+					ref = v.Open.Ref
+				}
+			}
+		}
+		c.wrote = append(c.wrote, utterance{c.w.Now(), ref})
 	}
 	if !slices.Contains([]any{"send", "draft", "rename", "stop", "answer"}, action["do"]) {
 		c.acts++

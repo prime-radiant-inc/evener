@@ -19,8 +19,12 @@ export class Link {
   delay() {
     return this.slow > 0 ? this.slow / 2 + (Math.random() * this.slow) / 2 : 0;
   }
+  // Strikes if the link holds something back by now.
+  due() {
+    if (this.down && [...this.pipes].some((p) => p.due())) this.strike();
+  }
   heal() {
-    if ([...this.pipes].some((p) => p.due())) this.strike();
+    this.due();
     this.down = false;
     for (const p of this.pipes) p.pump();
   }

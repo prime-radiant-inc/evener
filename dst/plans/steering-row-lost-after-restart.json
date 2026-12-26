@@ -1,6 +1,6 @@
 {
  "name": "2011227",
- "seed": 2011227,
+ "seed": 4,
  "yield": 1,
  "lag": 200,
  "clients": [
@@ -33,7 +33,7 @@
    "do": "spoil",
    "on": "daemon",
    "chat": 1,
-   "text": "requests",
+   "text": "index/items",
    "mode": "torn",
    "n": 63,
    "for": 36679
@@ -73,7 +73,7 @@
    "do": "spoil",
    "on": "daemon",
    "chat": 1,
-   "text": "meta",
+   "text": "helper index/meta.json",
    "mode": "garbage",
    "n": 48,
    "for": 13584

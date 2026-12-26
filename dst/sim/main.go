@@ -240,6 +240,9 @@ func Main(evener func()) {
 	if left == 0 && sum == nil && *shard == "" {
 		fatal(errors.New("there is nothing to run"))
 	}
+	if *twice && *shrink {
+		fatal(errors.New("-shrink looks at one run of a plan, which shows nothing of what -twice finds"))
+	}
 	if one := oneRun(o); one != "" && (left > 1 || *twice || *sweep || *shrink) {
 		fatal(fmt.Errorf("%s keeps what one run leaves, and there are more", one))
 	}
@@ -272,6 +275,7 @@ func Main(evener func()) {
 	first := map[int]*Result{} // with -twice: runs whose other half is still to come
 	var again, swept *Plan
 	reached := true // the last run of a sweep came to its fault
+	var cut string  // the sweep that -limit ended
 	err = s.run(func() (Plan, bool) {
 		if again != nil {
 			p := *again
@@ -279,6 +283,9 @@ func Main(evener func()) {
 			return p, true
 		}
 		if *limit > 0 && simrt.RealNow()-began > int64(*limit) {
+			if swept != nil && reached {
+				cut = fmt.Sprintf("the sweep of %s went no further than write %d when the time was over", swept.title(), swept.write())
+			}
 			return Plan{}, false
 		}
 		if swept != nil && reached {
@@ -374,6 +381,9 @@ func Main(evener func()) {
 		fmt.Printf(", %d not begun when the time was over", left-ran)
 	}
 	fmt.Println()
+	if cut != "" {
+		fmt.Println(cut)
+	}
 	for _, name := range late {
 		fmt.Printf("%s%s missed its moment, so this run says nothing about its defect. It needs a new seed: see \"A plan that missed its moment\" in dst/README.md\n", *missed, name)
 	}

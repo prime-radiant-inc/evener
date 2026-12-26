@@ -45,7 +45,7 @@ on:
         description: The first seed. Leave it out for seeds that no run has used.
         required: false
       minutes:
-        description: How long to search.
+        description: How long to search, 60 at most.
         required: false
         default: "60"
 
@@ -104,6 +104,7 @@ jobs:
         run: |
           case "$SEED$MINUTES" in *[!0-9]*) echo "seed and minutes are numbers"; exit 2;; esac
           [ "$MINUTES" -gt 0 ] || { echo "a search without a limit would end with the job"; exit 2; }
+          [ "$MINUTES" -le 60 ] || { echo "the job has no time for more than 60 minutes"; exit 2; }
           sudo env "PATH=$PATH" "HOME=$HOME" "SWIFT_ROOT=$GITHUB_WORKSPACE/.build/swift" make crash-sim \
             CRASH_SIM_SEED="$SEED" CRASH_SIM_RUNS=1000000 CRASH_SIM_JOBS=4 CRASH_SIM_LIMIT="${MINUTES}m"
 

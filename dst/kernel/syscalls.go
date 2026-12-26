@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"simrt"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -135,6 +136,11 @@ func (k *Kernel) trap(p *Proc, gp, nr uintptr, a [6]uintptr) {
 			}
 			return
 		}
+	}
+	if a[0] > 2 && slices.Contains(reads, int(nr)) { // looked at only for the sake of bad files
+		r, e := raw(nr, a)
+		simrt.Finish(gp, r, 0, e, true)
+		return
 	}
 	switch int(nr) {
 	case unix.SYS_READ:
@@ -411,7 +417,7 @@ func (k *Kernel) do(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 			}
 		}
 		return r, e
-	case unix.SYS_READ, unix.SYS_READV, unix.SYS_FSTAT, unix.SYS_LSEEK, unix.SYS_IOCTL:
+	case unix.SYS_READ, unix.SYS_READV, unix.SYS_PREAD64, unix.SYS_FSTAT, unix.SYS_LSEEK, unix.SYS_IOCTL:
 		fd := p.realFD(int(int32(a[0])))
 		if fd < 0 {
 			if int(nr) == unix.SYS_READ {

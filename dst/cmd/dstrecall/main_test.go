@@ -35,6 +35,20 @@ func TestARunWithoutItsChecksIsNotSilence(t *testing.T) {
 	}
 }
 
+// A loop that never rests ends the run at once. For the plan that is kept for
+// it that is the report.
+func TestALoopIsTheReportOfThePlanThatGuardsAgainstIt(t *testing.T) {
+	f, err := readFinding([]byte(`{"plan":{"seed":1},"problems":[{"kind":"spin"},{"kind":"missed"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for guards, want := range map[string]string{"^(spin|stuck)": reports, "^stuck": notDone, "": notDone} {
+		if became := f.became(regexp.MustCompile(guards), true); became != want {
+			t.Errorf("%q: %s", guards, became)
+		}
+	}
+}
+
 func TestOnlyNamesWhatIsThere(t *testing.T) {
 	o := options{only: "b,c"}
 	if names, err := o.chosen([]string{"a", "b"}); err == nil {

@@ -280,14 +280,15 @@ func (b *book) glued(line []byte) bool {
 // checkState reads every JSON file that the product keeps. They are replaced
 // as a whole, so no crash and no full disk may leave one unreadable.
 func (r *Runner) checkState() {
-	home := r.W.path("home")
-	_ = filepath.WalkDir(home, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".json") || r.isSpoiled(path) {
+	for _, root := range r.W.roots() {
+		_ = filepath.WalkDir(filepath.Join(root, "home"), func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".json") || r.isSpoiled(path) {
+				return nil
+			}
+			if text, err := os.ReadFile(path); err == nil && !json.Valid(text) {
+				r.W.fault("rewritten", fmt.Sprintf("%s is not readable any more: %d bytes, %.100q", r.W.K.Short(path), len(text), text))
+			}
 			return nil
-		}
-		if text, err := os.ReadFile(path); err == nil && !json.Valid(text) {
-			r.W.fault("rewritten", fmt.Sprintf("%s is not readable any more: %d bytes, %.100q", r.W.K.Short(path), len(text), text))
-		}
-		return nil
-	})
+		})
+	}
 }

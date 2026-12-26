@@ -30,7 +30,7 @@ type Link struct {
 	Window   int           // bytes in flight before a writer waits
 	Forgets  time.Duration // how long an accepting half waits for a peer that vanished
 	conns    map[*Conn]bool
-	late     []func() // held arrivals of connections that are closed, see Conn.hold
+	late     []straggler // held arrivals of connections that are closed, see Conn.hold
 }
 
 // Network carries TCP between simulated processes.
@@ -40,11 +40,9 @@ type Network struct {
 	// LinkOf picks the link for a new connection.
 	LinkOf func(from *Proc, to *Proc) *Link
 	// Pass sees what a process sends to another, and returns what arrives.
-	Pass func(c *Conn, data []byte) []byte
-	// Between is the link from one machine to another, whoever answers there.
-	Between *Link
-	links   []*Link
-	nconn   int
+	Pass  func(c *Conn, data []byte) []byte
+	links []*Link
+	nconn int
 }
 
 func newNetwork(k *Kernel) *Network {
@@ -234,12 +232,11 @@ func (n *Network) connect(ctx context.Context, m *Machine, port string) (*Conn, 
 		from, to = p.On.IP, m.IP
 	}
 	l := m.ports[port]
-	link := n.Loopback
+	other := &Proc{On: m} // if nobody listens, the way there is the same
 	if l != nil {
-		link = n.linkOf(p, l.p)
-	} else if p.On != m && n.Between != nil {
-		link = n.Between
+		other = l.p
 	}
+	link := n.linkOf(p, other)
 	// On a socket file the operating system connects at once, even to a program
 	// that answers nothing. Elsewhere the handshake is sent again, as TCP does.
 	file := filepath.IsAbs(port)
@@ -457,18 +454,20 @@ func (c *Conn) send(arrive func()) {
 // retransmission would deliver it.
 func (l *Link) Heal() {
 	l.Down = false
-	l.arrive(func(*Conn) bool { return true })
-	late := l.late
-	l.late = nil
-	for _, f := range late {
-		f()
-	}
+	l.arrive()
 }
 
-// arrive lets the held segments of some connections reach the other end.
-func (l *Link) arrive(of func(c *Conn) bool) {
+// straggler is a segment that a connection sent before it was closed.
+type straggler struct {
+	of     *Conn
+	arrive func()
+}
+
+// arrive lets the held segments reach the other end. A machine without power
+// takes none: they are sent again until it is back.
+func (l *Link) arrive() {
 	for _, c := range sortedConns(l.conns) {
-		if !of(c) {
+		if c.peer.p.On.Off {
 			continue
 		}
 		held := c.held
@@ -477,13 +476,24 @@ func (l *Link) arrive(of func(c *Conn) bool) {
 			f()
 		}
 	}
+	late := l.late
+	l.late = nil
+	for _, s := range late {
+		if s.of.peer.p.On.Off {
+			l.late = append(l.late, s)
+		} else {
+			s.arrive()
+		}
+	}
 }
 
 // hold keeps a segment until the link is back. That includes what a process
 // sent last, and the end of its connection, if it is gone by then.
 func (c *Conn) hold(arrive func()) {
 	if c.closed || c.dead {
-		c.link.late = append(append(c.link.late, c.held...), arrive)
+		for _, f := range append(c.held, arrive) {
+			c.link.late = append(c.link.late, straggler{c, f})
+		}
 		c.held = nil
 		return
 	}

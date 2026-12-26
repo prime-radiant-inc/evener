@@ -88,10 +88,9 @@ var _ = Register(&Feature{
 			}
 			c.storage(s.Mode, ms, after)
 			step := r.step
-			r.later("storage "+s.On, s.For, func() {
+			r.lasts("storage "+s.On, "storage "+s.On, s.For, func() {
 				step.did(c.missed == nil) // else nobody has opened it since
-				c.storage("none", 0, 0)
-			})
+			}, func() { c.storage("none", 0, 0) })
 		},
 	},
 })

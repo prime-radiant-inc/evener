@@ -113,6 +113,9 @@ func upgrade(r *Runner, c *Client, s Step) {
 		return
 	}
 	had, refused := r.versions.installed[s.On], r.versions.farOlder()
+	if _, own := r.versions.installed[s.On]; c != nil && !own {
+		had = r.versions.installed["app"]
+	}
 	r.versions.installed[s.On] = slices.DeleteFunc(strings.Fields(s.Text), func(n string) bool { return !slices.Contains(had, n) })
 	r.disturb("upgrade")
 	step := r.step

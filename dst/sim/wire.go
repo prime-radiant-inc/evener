@@ -227,7 +227,11 @@ func (c *Client) asked(s *socket, data string) {
 		if m.Params.Mutation != "" {
 			c.w.first[m.Params.Mutation] = first
 			if !again && len(m.Params.Input) > 0 {
-				c.spoke = append(c.spoke, c.w.Now())
+				ref := m.Params.Ref
+				if m.Method == "thread/start" {
+					ref = "new"
+				}
+				c.spoke = append(c.spoke, utterance{c.w.Now(), ref})
 			}
 		}
 		a := ask{client: c.ID, method: m.Method, thread: m.Params.Ref, params: string(m.Raw), at: now, first: first, set: c.w.decision(m.Method, c.ID, m.Raw)}

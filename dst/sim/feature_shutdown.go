@@ -117,6 +117,7 @@ func (r *Runner) switchOff(lazy bool) {
 	w := r.W
 	for _, c := range w.Clients {
 		r.links[c.ID].Down = true
+		r.going["down "+c.ID]++
 	}
 	w.Off = true
 	r.cuts = append(r.cuts, cut{"", w.Now().Microseconds()})
@@ -129,7 +130,9 @@ func (r *Runner) switchOn() {
 	w.Off = false
 	w.K.First().PowerOn()
 	for _, c := range w.Clients {
-		r.links[c.ID].Heal()
+		if r.going["down "+c.ID]--; r.going["down "+c.ID] == 0 {
+			r.links[c.ID].Heal()
+		}
 	}
 	r.startHub()
 }

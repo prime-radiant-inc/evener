@@ -5,11 +5,9 @@ package sim
 import (
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"primeradiant.com/evener/dst/kernel"
@@ -24,7 +22,8 @@ type Execution struct {
 }
 
 // shell is the machine's sh and bash. It knows the few commands the scripted
-// model uses and refuses everything else like a real shell would.
+// model uses, and what the product asks of a machine that has neither git nor a
+// compiler. A command it lacks is a fault of the simulator, not an answer.
 func (w *World) shell(p *kernel.Proc) int {
 	text := ""
 	for i := 1; i < len(p.Argv); i++ {
@@ -33,12 +32,12 @@ func (w *World) shell(p *kernel.Proc) int {
 			break
 		}
 	}
-	signal.Ignore(syscall.SIGPIPE)
 	status := 0
 	var ran *Execution
+	skip := false // an if whose condition failed
 	for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == ';' || r == '\n' }) {
 		f := strings.Fields(line)
-		if len(f) == 0 {
+		if len(f) == 0 || skip && f[0] != "fi" {
 			continue
 		}
 		status = 0
@@ -67,7 +66,18 @@ func (w *World) shell(p *kernel.Proc) int {
 		case "exit":
 			status, _ = strconv.Atoi(f[1])
 			return status
+		case "command", "git": // the machine has no git and no tools for programmers
+			status = 127
+			if _, otherwise, ok := strings.Cut(line, " || echo "); ok {
+				fmt.Println(otherwise)
+				status = 0
+			}
+		case "if": // whether there is a command, and none is asked for that there is
+			skip = true
+		case "fi":
+			skip = false
 		default:
+			w.fault("harness", fmt.Sprintf("%s needs the command %s, which this machine lacks", p.Label, f[0]))
 			fmt.Fprintf(os.Stderr, "%s: %s: command not found\n", filepath.Base(p.Exe), f[0])
 			status = 127
 		}

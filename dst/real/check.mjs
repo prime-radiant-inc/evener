@@ -32,7 +32,7 @@ export function readRecord(file) {
       }
       if (c.tool_result) x.calls.push({ id: c.tool_result.tool_call_id, result: true });
     }
-    entries.push({ ...x, text: x.text.join("\n") });
+    entries.push({ ...x, text: x.text.join("\n"), at: Date.parse(e.turn.timestamp) });
   }
   return entries;
 }
@@ -44,7 +44,8 @@ const marksOf = (e) => {
 };
 
 // `shown` is {chat: {client: view}} once every client has opened every conversation; `at` is that moment.
-export function check({ chats, sent, shown, looks, provider, ran, ends, uncaught, stateDir }) {
+// `began` is the time of day from which all others count.
+export function check({ chats, sent, shown, looks, provider, ran, ends, uncaught, stateDir, began }) {
   const problems = [];
   const fault = (kind, detail) => problems.push({ kind, detail });
   const chat = [...chats.values()].filter((c) => c.id !== "").sort((a, b) => a.slot - b.slot);
@@ -165,17 +166,18 @@ export function check({ chats, sent, shown, looks, provider, ran, ends, uncaught
     }
   }
   for (const c of chat) {
-    if (ends.some((d) => d.session === c.id)) continue;
-    for (const e of (records.get(c.slot) ?? []).filter(isInput)) for (const m of markersIn(e.text)) if (!asked.has(m)) fault("unanswered", `message ${m} in chat ${c.slot} never reached the model`);
+    for (const e of (records.get(c.slot) ?? []).filter((e) => isInput(e) && !ends.some((d) => d.session === c.id && d.at >= e.at - began))) for (const m of markersIn(e.text)) if (!asked.has(m)) fault("unanswered", `message ${m} in chat ${c.slot} never reached the model`);
   }
   return { problems, records };
 }
 
 // A client shows the messages and answers of the saved record, in the record's order.
 function compareRecord(fault, c, entries, p) {
-  if (entries === undefined || p.hasOlder) return;
+  if (entries === undefined) return;
   const onDisk = entries.flatMap((e) => (isInput(e) ? markersIn(e.text) : e.kind === "ASSISTANT" ? answersIn(e.text) : []));
   const seen = p.rows.flatMap((x) => (x.kind === "user" || x.kind === "steering" ? markersIn(x.text ?? "") : x.kind === "assistant" ? answersIn(x.text ?? "") : []));
+  // A page shows the end of a long conversation, and the rest when somebody asks for it.
+  if (p.hasOlder) onDisk.splice(0, onDisk.length - seen.length);
   const d = diff(onDisk, seen);
   if (d !== "") fault("disagree", `chat ${c.slot} on disk and in a fresh client: ${d}\n disk [${onDisk.join(" ")}]\n shown [${seen.join(" ")}]`);
 }

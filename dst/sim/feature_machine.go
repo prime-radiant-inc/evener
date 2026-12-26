@@ -115,7 +115,7 @@ func setupFar(r *Runner) error {
 	n, slow := w.K.Net, ms2(r.Plan.Slow)
 	ssh := n.NewLink("ssh", 200*time.Microsecond+slow/2, 3*time.Millisecond+slow)
 	ssh.Forgets = 15 * time.Minute // sshd asks for no sign of life
-	r.links["ssh"], n.Between = ssh, ssh
+	r.links["ssh"] = ssh
 	r.links["far-daemons"] = n.NewLink("far-daemons", 20*time.Microsecond, 400*time.Microsecond)
 	near := n.LinkOf
 	n.LinkOf = func(from, to *kernel.Proc) *kernel.Link {

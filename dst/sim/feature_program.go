@@ -131,7 +131,7 @@ func (r *Runner) program(s Step) {
 		done(outcome)
 	})
 	if s.Do != "stop" && r.peer != nil {
-		r.peer.wrote = append(r.peer.wrote, w.Now())
+		r.peer.wrote = append(r.peer.wrote, utterance{w.Now(), r.refOf(chat)})
 	}
 	if s.N > 0 {
 		w.After(ms2(int(s.For)), func() { r.insist(method, params, func(string) {}) })

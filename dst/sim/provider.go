@@ -147,7 +147,8 @@ type directive struct {
 	verb string
 	word string // the first argument as written
 	n, m int
-	more []int // the arguments behind the second
+	more []int  // the arguments behind the second
+	odd  string // the first argument that is no number
 }
 
 // arg returns an argument behind the second, or 0.
@@ -183,6 +184,11 @@ func parseScript(s string) []directive {
 		for i := 3; i < len(f); i++ {
 			n, _ := strconv.Atoi(f[i])
 			d.more = append(d.more, n)
+		}
+		for _, arg := range f[1:] {
+			if d.odd == "" && !digits.MatchString(arg) {
+				d.odd = arg
+			}
 		}
 		for range times {
 			out = append(out, d)

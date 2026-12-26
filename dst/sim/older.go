@@ -119,7 +119,7 @@ func (v *versions) started(p *kernel.Proc) {
 		if where == farHost { // nobody updates the second machine alone
 			lacks = union(lacks, v.hub())
 		}
-		if v.isHub(p) {
+		if isHub(p) {
 			v.meet(p, where, lacks)
 		} else if h := v.hubAt(where); h != nil {
 			lacks = v.running[h]
@@ -177,10 +177,6 @@ func (v *versions) between(c *Chat) []string {
 		}
 	}
 	return hubs
-}
-
-func (v *versions) isHub(p *kernel.Proc) bool {
-	return len(p.Argv) > 1 && base(p.Exe) == "evener" && p.Argv[1] == "hub" && (len(p.Argv) == 2 || strings.HasPrefix(p.Argv[2], "-"))
 }
 
 func (v *versions) hubAt(where string) *kernel.Proc {

@@ -76,7 +76,7 @@ const note = (who, what, detail = "") => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
-machine = new Machine({ root: mkdtempSync(path.join(os.tmpdir(), "real-")), bin: opt.bin, note });
+machine = new Machine({ root: mkdtempSync(path.join(os.tmpdir(), "real-")), bin: opt.bin, note, failed: (detail) => problems.push({ kind: "broken", detail }) });
 const provider = new Provider({ seed: plan.seed?.rawJSON, think: plan.think, workDir: machine.path("work"), now });
 const clients = new Map();
 const profiles = new Map();
@@ -193,6 +193,16 @@ function later(name, ms, f) {
   undo.push(x);
   setTimeout(() => x.f().catch(harness), ms ?? 0).unref();
 }
+// The same for a fault that several steps may bring about at a time: `off` ends it when the last of them is over.
+const going = new Map();
+function lasts(fault, name, ms, over, off) {
+  going.set(fault, (going.get(fault) ?? 0) + 1);
+  later(name, ms, async () => {
+    over();
+    going.set(fault, going.get(fault) - 1);
+    if (going.get(fault) === 0) await off();
+  });
+}
 // A step that found nobody, or was refused, leaves nothing known about what the plan is kept for.
 const missed = (step, why) => problems.push({ kind: "missed", detail: `a step of this plan was not carried out: ${step.do} ${step.on ?? ""}: ${why}` });
 async function stopHub(step, stop) {
@@ -231,6 +241,8 @@ function unsupported() {
   if (plan.wake) return 'the plan has somebody go on in every conversation at the end ("wake"), which nobody does here';
   const lacks = plan.uses?.find((name) => !ONLY_STEPS.includes(name));
   if (lacks) return `the plan needs "${lacks}", which cannot be set up or checked here`;
+  const crashes = plan.steps.filter((s) => s.do === "crash");
+  if (opt["crash-when"] && crashes.length > 0 && crashes.every((s) => s.once)) return 'the crash of this plan says "once", so --crash-when would change nothing';
   const begun = new Set();
   for (const [i, s] of plan.steps.entries()) {
     const strange = Object.keys(s).find((k) => !STEP.includes(k));
@@ -308,18 +320,12 @@ const DO = {
     const over = strikes(s, c.link, "there was no connection to break, and none was refused");
     c.link.refuse = true;
     c.link.reset(s.mode === "silent");
-    later(`cut ${s.on}`, s.for, () => {
-      c.link.refuse = false;
-      over();
-    });
+    lasts(`refuse ${s.on}`, `cut ${s.on}`, s.for, over, () => (c.link.refuse = false));
   },
   stall(c, s) {
     const over = strikes(s, c.link, "nothing was to be held back");
     c.link.down = true;
-    later(`stall ${s.on}`, s.for, () => {
-      c.link.heal();
-      over();
-    });
+    lasts(`down ${s.on}`, `stall ${s.on}`, s.for, () => (c.link.due(), over()), () => c.link.heal());
   },
   async reload(c, s) {
     if (!c.running) return missed(s, "the page was closed");
@@ -332,11 +338,10 @@ const DO = {
     if (s.mode === "offline") {
       c.link.refuse = true;
       c.link.reset(true);
+      lasts(`refuse ${s.on}`, `hide ${s.on}`, s.for, () => {}, () => (c.link.refuse = false));
     }
-    later(`hide ${s.on}`, s.for, async () => {
-      c.link.refuse = false;
-      if (c.running) await c.show({ hidden: "visible", offline: "online" }[s.mode]);
-    });
+    const back = { hidden: "visible", offline: "online" }[s.mode];
+    lasts(`${back} ${s.on}`, `hide ${s.on}`, s.for, () => {}, () => c.running && c.show(back));
   },
   async full(_, s) {
     awaited.set(s, "nobody missed the room");
@@ -381,7 +386,9 @@ async function play() {
   let base = now();
   let last = 0;
   if (opt["crash-when"] && !plan.steps.some((s) => s.do === "crash")) {
-    until(60000, () => (identify(), chats.get(1)?.daemon)).then((up) => (up ? machine.crash(chats.get(1).daemon, crashAt({})) : missed({ do: "crash", on: "daemon" }, "chat 1 had none")));
+    const step = { do: "crash", on: "daemon" };
+    awaited.set(step, "chat 1 had none in time");
+    until(60000, () => (identify(), chats.get(1)?.daemon)).then((up) => up && awaited.delete(step) && machine.crash(chats.get(1).daemon, crashAt({})));
   }
   for (const s of plan.steps) {
     const at = s.at ?? last;
@@ -432,6 +439,7 @@ async function settle() {
     t.stop();
   }
   for (const [s, why] of awaited) missed(s, why);
+  awaited.clear();
   if (machine.hub === null) await machine.startHub();
   for (const c of clients.values()) if (!c.running) await c.start();
   await sleep(5000);
@@ -439,8 +447,9 @@ async function settle() {
 }
 
 async function harness(e) {
+  for (const p of problems) console.error(`  ${p.kind}: ${p.detail}`);
   console.error(`harness: ${e.stack}`);
-  writeFileSync(path.join(out, "result.json"), `${JSON.stringify({ plan, error: e.message, sent, looks, log }, null, 1)}\n`);
+  writeFileSync(path.join(out, "result.json"), `${JSON.stringify({ plan, error: e.message, problems, sent, looks, log }, null, 1)}\n`);
   await close();
   process.exit(2);
 }
@@ -463,6 +472,7 @@ async function main() {
   note("machine", "root", machine.root);
   await provider.listen(machine.providerPort);
   await machine.startHub();
+  machine.watchDaemons();
   const { chromium } = createRequire(new URL("../../cmd/evener-hub/frontend/package.json", import.meta.url))("playwright");
   browser = await chromium.launch({ headless: !opt.headed, executablePath: process.env.EVENER_CHROMIUM_PATH || undefined });
   for (const c of plan.clients) {
@@ -500,7 +510,7 @@ async function main() {
     for (const id of ["fresh", ...clients.keys()]) shown[chat.slot][id] ??= await clients.get(id).view();
   }
   const uncaught = Object.fromEntries([...clients.values()].map((c) => [c.id, c.uncaught]));
-  const { problems: found, records } = check({ chats, sent, shown, looks: Object.entries(looks).filter(([name]) => name === "end" || /^form\d+$/.test(name)).flatMap(([, seen]) => Object.values(seen).map((x) => x.view)), provider, ran: machine.ran(), ends, uncaught, stateDir: machine.state });
+  const { problems: found, records } = check({ chats, sent, shown, looks: Object.entries(looks).filter(([name]) => name === "end" || /^form\d+$/.test(name)).flatMap(([, seen]) => Object.values(seen).map((x) => x.view)), provider, ran: machine.ran(), ends, uncaught, stateDir: machine.state, began: Date.now() - now() });
   problems.push(...found);
   problems.sort((a, b) => (a.kind === "missed") - (b.kind === "missed"));
   save(problems, records);

@@ -49,7 +49,7 @@
    "do": "spoil",
    "on": "daemon",
    "chat": 1,
-   "text": "record",
+   "text": "log",
    "mode": "empty",
    "n": 71,
    "for": 12656

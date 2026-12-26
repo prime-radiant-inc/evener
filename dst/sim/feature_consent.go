@@ -186,13 +186,16 @@ func (r *Runner) checkConsent(e *Evidence) {
 		}
 	}
 	type answers struct{ yes, no, unsure bool }
-	heard := map[string]answers{} // by path
+	allowed := map[string]time.Duration{} // by request: when somebody last allowed it
+	heard := map[string]answers{}         // by path
 	for _, id := range slices.Sorted(maps.Keys(w.Requests)) {
 		a := heard[w.Requests[id].Path]
 		yes, no := false, false
 		for _, d := range w.Decided {
 			if d.What == "consent" && d.Of == id {
-				yes = yes || d.At > 0 && d.Value == "true"
+				if d.At > 0 && d.Value == "true" {
+					yes, allowed[id] = true, max(allowed[id], d.Asked)
+				}
 				no = no || d.At > 0 && d.Value != "true"
 				a.unsure = a.unsure || d.At == 0 && !d.No
 			}
@@ -202,7 +205,7 @@ func (r *Runner) checkConsent(e *Evidence) {
 		}
 		a.yes, a.no = a.yes || yes, a.no || no
 		heard[w.Requests[id].Path] = a
-		if c := r.chatOf(w.Requests[id].Ref); yes && !a.unsure && c != nil && !r.stoppedChat(c) {
+		if c := r.chatOf(w.Requests[id].Ref); yes && !a.unsure && c != nil && !r.interrupted(c, allowed[id]) {
 			if _, err := os.Stat(w.Requests[id].Path); err != nil && !w.hadBadDisk(0, w.Now()) {
 				w.fault("lost", fmt.Sprintf("a person allowed to write %s in chat %d, but it was not written", base(w.Requests[id].Path), c.Slot))
 			}

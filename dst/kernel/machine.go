@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net"
 	"path/filepath"
-	"simrt"
 	"slices"
 	"strings"
 	"syscall"
@@ -81,7 +80,8 @@ func (k *Kernel) AddMachine(name, root string) *Machine {
 			t[i] = always
 		}
 	}
-	simrt.SetClass(t)
+	k.classes = t
+	k.watchReads()
 	return m
 }
 
@@ -129,7 +129,7 @@ func (m *Machine) PowerOff(lazy bool, spare func(p *Proc) bool) {
 			continue
 		}
 		if !p.Ending {
-			p.Why, p.WaitStatus = "power off", uint32(syscall.SIGKILL)
+			p.Why, p.WaitStatus, p.Fell = "power off", uint32(syscall.SIGKILL), time.Now()
 			m.k.stopImage(p)
 		}
 		m.k.gone(p)
@@ -163,7 +163,7 @@ func (m *Machine) PowerOn() {
 	m.nextPid, m.nextPort = firstPid, firstPort
 	for _, l := range m.k.Net.links {
 		if !l.Down {
-			l.arrive(func(c *Conn) bool { return c.peer.p.On == m })
+			l.arrive()
 		}
 	}
 }

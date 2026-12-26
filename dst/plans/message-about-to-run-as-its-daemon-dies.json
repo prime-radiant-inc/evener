@@ -52,7 +52,7 @@
    "do": "spoil",
    "on": "daemon",
    "chat": 2,
-   "text": "tasks",
+   "text": "requests",
    "mode": "read",
    "n": 25,
    "for": 23821

@@ -88,6 +88,8 @@ func (p Plan) check() error {
 	there := slices.Clone(others)
 	var ids []string
 	var chats []int
+	said := map[string]bool{}
+	lacks := map[string][]string{} // by machine or client: what its version does not know
 	for _, c := range p.Clients {
 		if !single.MatchString(c.ID) || strings.HasPrefix(c.ID, "fresh") || c.Profile != "" && !single.MatchString(c.Profile) {
 			return fmt.Errorf("a client cannot be named %q, with the profile %q", c.ID, c.Profile)
@@ -100,6 +102,9 @@ func (p Plan) check() error {
 		}
 		there, ids = append(there, c.ID), append(ids, c.ID)
 	}
+	pages := func(id string) bool {
+		return slices.ContainsFunc(p.Clients, func(c ClientPlan) bool { return c.ID == id && c.Kind == "web" })
+	}
 	for i, s := range p.Steps {
 		if err := s.check(there, ids); err != nil {
 			return fmt.Errorf("step %d, %s: %w", i+1, s.Do, err)
@@ -111,15 +116,51 @@ func (p Plan) check() error {
 		if can := whom[s.Do]; !slices.Contains(can, on) && (can != nil || on != client) {
 			return fmt.Errorf("step %d, %s: it cannot be on %q", i+1, s.Do, s.On)
 		}
+		begins := 0
 		switch s.Do {
 		case "start", "found":
-			chats = append(chats, s.Chat)
+			begins = s.Chat
 		case "fork":
-			chats = append(chats, s.N)
+			begins = s.N
 		case "open", "rename", "archive": // others go to what is on the screen
 			if !slices.Contains(chats, s.Chat) {
 				return fmt.Errorf("step %d, %s: no step before it begins chat %d", i+1, s.Do, s.Chat)
 			}
+		}
+		if begins > 0 {
+			if slices.Contains(chats, begins) {
+				return fmt.Errorf("step %d, %s: there is a chat %d already", i+1, s.Do, begins)
+			}
+			chats = append(chats, begins)
+		}
+		for _, m := range s.markers() {
+			if said[m] {
+				return fmt.Errorf("step %d, %s: there is a message %s already", i+1, s.Do, m)
+			}
+			said[m] = true
+		}
+		if (s.Do == "spoil" || s.Do == "rot") && !p.Drawn {
+			if err := s.checkDamage(); err != nil {
+				return fmt.Errorf("step %d, %s: %w", i+1, s.Do, err)
+			}
+		}
+		if s.Do == "version" || s.Do == "upgrade" {
+			if pages(s.On) {
+				return fmt.Errorf("step %d, %s: a web client is as old as the hub that it comes from", i+1, s.Do)
+			}
+			had, own := lacks[s.On]
+			if !own && on == client {
+				had = lacks["app"]
+			}
+			for _, name := range strings.Fields(s.Text) {
+				if _, ok := novelties[name]; !ok {
+					return fmt.Errorf("step %d, %s: no version is known by %q", i+1, s.Do, name)
+				}
+				if s.Do == "upgrade" && !p.Drawn && !slices.Contains(had, name) {
+					return fmt.Errorf("step %d, %s: the version before it knew %q", i+1, s.Do, name)
+				}
+			}
+			lacks[s.On] = strings.Fields(s.Text)
 		}
 		if (s.On == "daemon" && s.Do != "power" || s.Do == "start" || s.Do == "found") && s.Chat == 0 {
 			return fmt.Errorf("step %d, %s: it names no chat", i+1, s.Do)
@@ -147,6 +188,21 @@ func (s Step) check(there, ids []string) error {
 				return fmt.Errorf("it has no mode %q", mode)
 			}
 		}
+		if s.Do != "fork" && s.Do != "found" && len(strings.Fields(s.Mode)) > 1 {
+			return errors.New("it has one mode")
+		}
+	}
+	switch {
+	case s.Line != "" && s.Do != "fail":
+		return errors.New("only a write that fails is found by its line")
+	case s.N == 0 && (s.Do == "slowfile" || s.Do == "storage" && s.Mode == "slow"):
+		return errors.New("it says in n how many ms it takes")
+	case s.Do == "upgrade" && s.On == farHost && s.Mode != "kill" && s.Mode != "term":
+		return errors.New("the hub of the other machine ends with the mode kill or term")
+	case s.Do == "spoil" || s.Do == "rot":
+		if kind, name, named := strings.Cut(s.Text, "/"); s.Text != "" && (!slices.Contains(kinds, strings.TrimPrefix(plainKind(kind), "helper ")) || named && name == "") {
+			return fmt.Errorf("there is no kind of file %q", s.Text)
+		}
 	}
 	if s.Do == "hide" && s.Mode == "" {
 		return errors.New("it says in mode how the client is hidden")
@@ -154,6 +210,9 @@ func (s Step) check(there, ids []string) error {
 	for _, d := range s.script() {
 		if !slices.Contains(verbs, d.verb) && modelVerb(d.verb) == nil {
 			return fmt.Errorf("the model does not know [%s]", d.verb)
+		}
+		if d.odd != "" && d.verb != "load" { // that one takes a name
+			return fmt.Errorf("[%s] takes numbers, not %q", d.verb, d.odd)
 		}
 	}
 	w := s.When
@@ -169,10 +228,49 @@ func (s Step) check(there, ids []string) error {
 		return errors.New("when: ask waits for the question of a client, without op")
 	case slices.Contains(ids, w.On) && (When{On: w.On, Op: w.Op, Line: w.Line, Ask: w.Ask, Limit: w.Limit}) != *w:
 		return errors.New("when: of a client there are only op, line, ask and limit")
+	case slices.Contains(ids, w.On) && !w.Ask && w.Op == 0:
+		return errors.New("when: of a client it waits for messages, whose number is op, or with ask for a question")
+	case w.Ask && w.Line != "":
+		return errors.New("when: line is not a part of ask")
+	case w.At != "" && !slices.Contains([]string{"hub", farHost, "daemon", "ssh", "provider"}, w.On):
+		return fmt.Errorf("when: %q is no process", w.On)
+	case w.At == "" && !slices.Contains(ids, w.On) && !slices.Contains([]string{"hub", farHost, "daemon"}, w.On):
+		return fmt.Errorf("when: nothing can wait for a write of %q", w.On)
+	case w.At != "" && (When{On: w.On, Op: w.Op, At: w.At, Skip: w.Skip, For: w.For, Limit: w.Limit}) != *w:
+		return errors.New("when: with at there are only on, op, skip, for and limit")
+	case w.Op == 0 && (w.From != "" || w.Owed > 0) && (When{On: w.On, From: w.From, Owed: w.Owed, Skip: w.Skip, For: w.For, Limit: w.Limit}) != *w:
+		return errors.New("when: without op nothing waits for a write, so there is no file, line, quiet, after, locks or any")
+	case w.Op == 0 && w.From != "" && w.Owed > 0:
+		return errors.New("when: without op it waits for from or for owed")
 	case w.Op < 0 || w.Quiet < 0 || w.Owed < 0 || w.Skip < 0 || w.For < 0 || w.Locks < 0 || w.Limit < 0:
 		return errors.New("when: a number is below 0")
 	}
 	return nil
+}
+
+// checkDamage says why a step cannot damage its file in this way. In a plan that
+// a seed has drawn it damages another one, or tears it.
+func (s Step) checkDamage() error {
+	kind, _, named := strings.Cut(s.Text, "/")
+	may := map[string]map[string]bool{"spoil": losable, "rot": reopened}[s.Do]
+	if _, ok := may[plainKind(kind)]; !ok && !named && s.Mode != "read" && s.Text != "" {
+		return fmt.Errorf("the product need not do without %q; it can only be unreadable for a while", s.Text)
+	}
+	if plainKind(kind) == "helper record" && s.Mode != "read" && s.Mode != "torn" {
+		return errors.New("the record of a helper can only be torn or unreadable")
+	}
+	return nil
+}
+
+// markers are the names of the messages that a step brings into the plan.
+func (s Step) markers() (all []string) {
+	switch s.Do {
+	case "start", "send", "edit", "fork", "found", "script", "draft":
+		for _, m := range message.FindAllStringSubmatch(s.Text, -1) {
+			all = append(all, m[1])
+		}
+	}
+	return all
 }
 
 var digits = regexp.MustCompile(`^\d+$`)

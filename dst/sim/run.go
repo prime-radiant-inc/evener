@@ -81,6 +81,7 @@ type Runner struct {
 	Chats    map[int]*Chat
 	links    map[string]*kernel.Link
 	restores []*restore
+	going    map[string]int // by fault: how many steps have it go on
 	dues     []*due
 	step     *due // the step that is being carried out
 	Restarts int
@@ -165,6 +166,35 @@ func (r *Runner) later(name string, d int64, f func()) {
 	})
 }
 
+// lasts has a fault that other steps may bring about as well go on for d. off
+// ends it when the last of them is over, and over is told of each.
+func (r *Runner) lasts(fault, name string, d int64, over, off func()) {
+	r.going[fault]++
+	r.later(name, d, func() {
+		if over != nil {
+			over()
+		}
+		if r.going[fault]--; r.going[fault] == 0 {
+			off()
+		}
+	})
+}
+
+// strikes adds a step to those that hear of it when a fault strikes somebody,
+// until gone is called.
+func strikes(heard *func(), came func()) (gone func()) {
+	others, over := *heard, false
+	*heard = func() {
+		if others != nil {
+			others()
+		}
+		if !over {
+			came()
+		}
+	}
+	return func() { over = true }
+}
+
 // due is something that a step counts on: that its fault strikes somebody, that
 // the moment it waits for comes.
 type due struct {
@@ -204,7 +234,7 @@ func (x *due) heard() func(outcome string, _ json.RawMessage) {
 // problems.
 func (r *Runner) missed(what string) {
 	if r.Plan.Drawn {
-		r.W.Asides = append(r.W.Asides, Problem{"missed", what, r.W.Now().Microseconds()})
+		r.W.Asides = append(r.W.Asides, Problem{Kind: "missed", Detail: what, At: r.W.Now().Microseconds()})
 	} else {
 		r.W.fault("missed", what)
 	}
@@ -255,6 +285,7 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	w := r.W
 	r.Chats = map[int]*Chat{}
 	r.links = map[string]*kernel.Link{}
+	r.going = map[string]int{}
 	r.setupNetwork()
 	if r.Plan.Settings != "" {
 		if err := w.file("home/.config/evener/launch.toml", r.Plan.Settings, 0o600); err != nil {
@@ -585,7 +616,7 @@ func (r *Runner) Do(s Step) {
 		met := l.Met
 		l.Refuse = true
 		x.did(l.Reset(map[string]kernel.Told{"silent": kernel.Dialler, "deaf": kernel.Accepter}[s.Mode]) > 0)
-		r.later("cut "+s.On, s.For, func() { l.Refuse = false; x.did(l.Met > met) })
+		r.lasts("refuse "+s.On, "cut "+s.On, s.For, func() { x.did(l.Met > met) }, func() { l.Refuse = false })
 	case "vanish":
 		x.did(r.links[s.On].Vanish() > 0)
 		r.vanished = w.Now()
@@ -593,7 +624,7 @@ func (r *Runner) Do(s Step) {
 		l := r.links[s.On]
 		met := l.Met
 		l.Down = true
-		r.later("stall "+s.On, s.For, func() { x.did(l.Met > met); l.Heal() })
+		r.lasts("down "+s.On, "stall "+s.On, s.For, func() { x.did(l.Met > met) }, l.Heal)
 	case "reload":
 		if c.Running() {
 			x.did(true)
@@ -605,24 +636,28 @@ func (r *Runner) Do(s Step) {
 			x.did(true)
 			c.do(map[string]any{"op": "visibility", "state": s.Mode})
 			back := "visible"
-			if s.Mode == "offline" {
+			if l := r.links[s.On]; s.Mode == "offline" {
 				back = "online"
-				r.links[s.On].Refuse = true
-				r.links[s.On].Reset(kernel.Dialler)
+				l.Refuse = true
+				l.Reset(kernel.Dialler)
+				r.lasts("refuse "+s.On, "hide "+s.On, s.For, nil, func() { l.Refuse = false })
 			}
-			r.later("hide "+s.On, s.For, func() {
-				r.links[s.On].Refuse = false
+			r.lasts(back+" "+s.On, "hide "+s.On, s.For, nil, func() {
 				if c.Running() {
 					c.do(map[string]any{"op": "visibility", "state": back})
 				}
 			})
 		}
 	case "full":
-		w.K.Disk.FullAfter, w.K.Disk.Short = int64(s.N), r.due(s, "nobody missed the room")
-		r.later("full disk", s.For, func() { w.K.Disk.Full, w.K.Disk.FullAfter = false, -1 })
+		d := &w.K.Disk
+		if !d.Full && (d.FullAfter < 0 || int64(s.N) < d.FullAfter) {
+			d.FullAfter = int64(s.N)
+		}
+		r.lasts("full", "full disk", s.For, strikes(&d.Short, r.due(s, "nobody missed the room")), func() { d.Full, d.FullAfter = false, -1 })
 	case "slowdisk":
-		w.K.Disk.SyncDelay, w.K.Disk.Slowed = ms2(s.N), r.due(s, "nobody waited for the disk")
-		r.later("slow disk", s.For, func() { w.K.Disk.SyncDelay = 0 })
+		d := &w.K.Disk
+		d.SyncDelay = max(d.SyncDelay, ms2(s.N))
+		r.lasts("slow", "slow disk", s.For, strikes(&d.Slowed, r.due(s, "nobody waited for the disk")), func() { d.SyncDelay = 0 })
 	default:
 		if do := stepVerb(s.Do); do != nil {
 			do(r, c, s)
