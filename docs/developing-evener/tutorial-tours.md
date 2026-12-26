@@ -105,7 +105,9 @@ Web setup failures also retain the full Playwright error in a protected
 action phase and private file path, not the locator details. Apply the same
 local-inspection and deletion rule to this file.
 
-The Documentation workflow's `build` job, when the tours step fails, runs
+The Documentation workflow runs tours serially in its own checkout while
+the site builds from approved assets in another. The `build` check requires
+both jobs to pass before deployment. When the tours step fails, the `tours` job runs
 `docs-site/scripts/tours/diagnostics.mjs collect`. It reads each `failure.json`,
 keeps only the phase and the allowlisted scalar fields of the path-validation
 RPC trace and the directory-picker probe (never the message, stack, paths or
