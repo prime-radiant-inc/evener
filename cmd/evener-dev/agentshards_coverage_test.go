@@ -3,175 +3,13 @@ package dev
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
 )
-
-// TestEnvPositiveIntDefault covers the default-value path.
-func TestEnvPositiveIntDefault(t *testing.T) {
-	t.Setenv("TEST_POS_INT", "")
-	n, err := envPositiveInt("TEST_POS_INT", 7)
-	if err != nil || n != 7 {
-		t.Fatalf("envPositiveInt default = %d, %v, want 7, nil", n, err)
-	}
-}
-
-// TestEnvPositiveIntValid covers the valid-value path.
-func TestEnvPositiveIntValid(t *testing.T) {
-	t.Setenv("TEST_POS_INT", "42")
-	n, err := envPositiveInt("TEST_POS_INT", 7)
-	if err != nil || n != 42 {
-		t.Fatalf("envPositiveInt valid = %d, %v, want 42, nil", n, err)
-	}
-}
-
-// TestEnvPositiveIntInvalid covers the non-integer error path.
-func TestEnvPositiveIntInvalid(t *testing.T) {
-	t.Setenv("TEST_POS_INT", "not-a-number")
-	_, err := envPositiveInt("TEST_POS_INT", 7)
-	if err == nil {
-		t.Fatalf("envPositiveInt with non-integer should error")
-	}
-}
-
-// TestEnvPositiveIntZero covers the zero error path.
-func TestEnvPositiveIntZero(t *testing.T) {
-	t.Setenv("TEST_POS_INT", "0")
-	_, err := envPositiveInt("TEST_POS_INT", 7)
-	if err == nil {
-		t.Fatalf("envPositiveInt with 0 should error")
-	}
-}
-
-// TestEnvPositiveIntNegative covers the negative error path.
-func TestEnvPositiveIntNegative(t *testing.T) {
-	t.Setenv("TEST_POS_INT", "-3")
-	_, err := envPositiveInt("TEST_POS_INT", 7)
-	if err == nil {
-		t.Fatalf("envPositiveInt with -3 should error")
-	}
-}
-
-// TestEnvFlag covers the envFlag function.
-func TestEnvFlag(t *testing.T) {
-	t.Setenv("TEST_FLAG", "")
-	if envFlag("TEST_FLAG") {
-		t.Fatalf("envFlag empty should be false")
-	}
-	t.Setenv("TEST_FLAG", "0")
-	if envFlag("TEST_FLAG") {
-		t.Fatalf("envFlag 0 should be false")
-	}
-	t.Setenv("TEST_FLAG", "1")
-	if !envFlag("TEST_FLAG") {
-		t.Fatalf("envFlag 1 should be true")
-	}
-	t.Setenv("TEST_FLAG", "anything")
-	if !envFlag("TEST_FLAG") {
-		t.Fatalf("envFlag anything should be true")
-	}
-}
-
-// TestInterrupterExitCodeNoSignal covers the zero-signal path.
-func TestInterrupterExitCodeNoSignal(t *testing.T) {
-	in := &interrupter{}
-	if code := in.exitCode(); code != 0 {
-		t.Fatalf("exitCode = %d, want 0", code)
-	}
-}
-
-// TestInterrupterExitCodeWithSignal covers the 128+signal path.
-func TestInterrupterExitCodeWithSignal(t *testing.T) {
-	in := &interrupter{}
-	in.interrupt(syscall.SIGTERM)
-	if code := in.exitCode(); code != 143 {
-		t.Fatalf("exitCode = %d, want 143", code)
-	}
-}
-
-// TestInterrupterDoubleInterrupt covers the idempotent interrupt path.
-func TestInterrupterDoubleInterrupt(t *testing.T) {
-	in := &interrupter{}
-	in.interrupt(syscall.SIGINT)
-	in.interrupt(syscall.SIGTERM) // should be a no-op
-	if code := in.exitCode(); code != 130 {
-		t.Fatalf("exitCode = %d, want 130 (SIGINT)", code)
-	}
-}
-
-// TestFileHasContentEmptyPath covers the empty-path path.
-func TestFileHasContentEmptyPath(t *testing.T) {
-	if fileHasContent("") {
-		t.Fatalf("fileHasContent(\"\") should be false")
-	}
-}
-
-// TestFileHasContentMissingFile covers the missing-file path.
-func TestFileHasContentMissingFile(t *testing.T) {
-	if fileHasContent(filepath.Join(t.TempDir(), "nonexistent")) {
-		t.Fatalf("fileHasContent on missing file should be false")
-	}
-}
-
-// TestFileHasContentEmptyFile covers the zero-size path.
-func TestFileHasContentEmptyFile(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "empty")
-	if err := os.WriteFile(p, []byte{}, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if fileHasContent(p) {
-		t.Fatalf("fileHasContent on empty file should be false")
-	}
-}
-
-// TestFileHasContentNonEmpty covers the positive path.
-func TestFileHasContentNonEmpty(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "data")
-	if err := os.WriteFile(p, []byte("hello"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if !fileHasContent(p) {
-		t.Fatalf("fileHasContent on non-empty file should be true")
-	}
-}
-
-// TestCopyFileToMissing covers the missing-file path.
-func TestCopyFileToMissing(t *testing.T) {
-	var sb strings.Builder
-	if copyFileTo(&sb, filepath.Join(t.TempDir(), "nonexistent")) {
-		t.Fatalf("copyFileTo on missing file should return false")
-	}
-}
-
-// TestCopyFileToEmpty covers the empty-file path.
-func TestCopyFileToEmpty(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "empty")
-	if err := os.WriteFile(p, []byte{}, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var sb strings.Builder
-	if copyFileTo(&sb, p) {
-		t.Fatalf("copyFileTo on empty file should return false")
-	}
-}
-
-// TestCopyFileToNonEmpty covers the positive path.
-func TestCopyFileToNonEmpty(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "data")
-	if err := os.WriteFile(p, []byte("content"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var sb strings.Builder
-	if !copyFileTo(&sb, p) {
-		t.Fatalf("copyFileTo on non-empty file should return true")
-	}
-	if sb.String() != "content" {
-		t.Fatalf("copyFileTo wrote %q, want %q", sb.String(), "content")
-	}
-}
 
 // writeSurveyLog writes content to a fresh file and returns its path.
 func writeSurveyLog(t *testing.T, content string) string {
@@ -1327,31 +1165,200 @@ func TestReplaySurveyFailuresBoundsOutput(t *testing.T) {
 	}
 }
 
-// TestCachedSurveyPathExplicit covers the explicit cacheDir path.
-func TestCachedSurveyPathExplicit(t *testing.T) {
-	cfg := shardsConfig{cacheDir: t.TempDir()}
-	got := cfg.cachedSurveyPath("TestA\nTestB\n", parsedFlags{}, "")
-	if got == "" {
-		t.Fatalf("cachedSurveyPath should not be empty with explicit cacheDir")
+func TestEnvPositiveIntTable(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		want    int
+		wantErr bool
+	}{
+		{"empty uses default", "", 7, false},
+		{"valid value parsed", "42", 42, false},
+		{"non-integer errors", "not-a-number", 0, true},
+		{"zero errors", "0", 0, true},
+		{"negative errors", "-3", 0, true},
 	}
-	if !strings.HasSuffix(got, ".log") {
-		t.Fatalf("cachedSurveyPath should end with .log: %q", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TEST_POS_INT", tt.value)
+			n, err := envPositiveInt("TEST_POS_INT", 7)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("envPositiveInt with %s should error", tt.value)
+				}
+				return
+			}
+			if err != nil || n != tt.want {
+				t.Fatalf("envPositiveInt(%q) = %d, %v, want %d, nil", tt.value, n, err, tt.want)
+			}
+		})
 	}
 }
 
-// TestCachedSurveyPathEmptyGOCACHE covers the path where go env GOCACHE fails.
-func TestCachedSurveyPathEmptyGOCACHE(t *testing.T) {
-	cfg := shardsConfig{label: "agent", envPrefix: "AGENT", cacheDir: ""}
-	// We can't easily make `go env GOCACHE` fail, but we can test with
-	// a cacheDir that cannot be created (a path under a file).
-	tmp := t.TempDir()
-	conflict := filepath.Join(tmp, "file")
-	if err := os.WriteFile(conflict, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
+func TestEnvFlagTable(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{"empty is false", "", false},
+		{"zero is false", "0", false},
+		{"one is true", "1", true},
+		{"anything is true", "anything", true},
 	}
-	cfg.cacheDir = filepath.Join(conflict, "sub", "cache")
-	got := cfg.cachedSurveyPath("TestA\n", parsedFlags{}, "")
-	if got != "" {
-		t.Fatalf("cachedSurveyPath with unwritable cacheDir should return empty, got %q", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TEST_FLAG", tt.value)
+			if got := envFlag("TEST_FLAG"); got != tt.want {
+				t.Fatalf("envFlag(%q) = %v, want %v", tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestInterrupterExitCodeTable(t *testing.T) {
+	tests := []struct {
+		name    string
+		signals []syscall.Signal
+		want    int
+	}{
+		{"no signal", nil, 0},
+		{"SIGTERM exit code", []syscall.Signal{syscall.SIGTERM}, 143},
+		{"SIGINT wins over later SIGTERM", []syscall.Signal{syscall.SIGINT, syscall.SIGTERM}, 130},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := &interrupter{}
+			for _, sig := range tt.signals {
+				in.interrupt(sig)
+			}
+			if code := in.exitCode(); code != tt.want {
+				t.Fatalf("exitCode = %d, want %d", code, tt.want)
+			}
+		})
+	}
+}
+
+func TestFileHasContentTable(t *testing.T) {
+	tests := []struct {
+		name      string
+		emptyPath bool
+		missing   bool
+		content   string
+		want      bool
+	}{
+		{"empty path", true, false, "", false},
+		{"missing file", false, true, "", false},
+		{"empty file", false, false, "", false},
+		{"non-empty file", false, false, "hello", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := ""
+			switch {
+			case tt.emptyPath:
+			case tt.missing:
+				p = filepath.Join(t.TempDir(), "nonexistent")
+			default:
+				p = filepath.Join(t.TempDir(), "data")
+				if err := os.WriteFile(p, []byte(tt.content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := fileHasContent(p); got != tt.want {
+				t.Fatalf("fileHasContent(%q) = %v, want %v", p, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCopyFileToTable(t *testing.T) {
+	tests := []struct {
+		name        string
+		missing     bool
+		content     string
+		want        bool
+		wantContent string
+	}{
+		{"missing file", true, "", false, ""},
+		{"empty file", false, "", false, ""},
+		{"non-empty file", false, "content", true, "content"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "data")
+			if tt.missing {
+				p = filepath.Join(t.TempDir(), "nonexistent")
+			} else if err := os.WriteFile(p, []byte(tt.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var sb strings.Builder
+			if got := copyFileTo(&sb, p); got != tt.want {
+				t.Fatalf("copyFileTo(%q) = %v, want %v", p, got, tt.want)
+			}
+			if tt.wantContent != "" && sb.String() != tt.wantContent {
+				t.Fatalf("copyFileTo wrote %q, want %q", sb.String(), tt.wantContent)
+			}
+		})
+	}
+}
+
+func TestCachedSurveyPathTable(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "explicit cache dir",
+			run: func(t *testing.T) {
+				cfg := shardsConfig{cacheDir: t.TempDir()}
+				got := cfg.cachedSurveyPath("TestA\nTestB\n", parsedFlags{}, "")
+				if got == "" {
+					t.Fatalf("cachedSurveyPath should not be empty with explicit cacheDir")
+				}
+				if !strings.HasSuffix(got, ".log") {
+					t.Fatalf("cachedSurveyPath should end with .log: %q", got)
+				}
+			},
+		},
+		{
+			name: "unwritable cache dir falls back to empty",
+			run: func(t *testing.T) {
+				cfg := shardsConfig{label: "agent", envPrefix: "AGENT", cacheDir: ""}
+				tmp := t.TempDir()
+				conflict := filepath.Join(tmp, "file")
+				if err := os.WriteFile(conflict, []byte("x"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				cfg.cacheDir = filepath.Join(conflict, "sub", "cache")
+				got := cfg.cachedSurveyPath("TestA\n", parsedFlags{}, "")
+				if got != "" {
+					t.Fatalf("cachedSurveyPath with unwritable cacheDir should return empty, got %q", got)
+				}
+			},
+		},
+		{
+			name: "default GOCACHE",
+			run: func(t *testing.T) {
+				cfg := shardsConfig{label: "agent", envPrefix: "AGENT", cacheDir: ""}
+				gocache, err := exec.Command("go", "env", "GOCACHE").Output()
+				if err != nil {
+					t.Skipf("go env GOCACHE failed: %v", err)
+				}
+				if len(strings.TrimSpace(string(gocache))) == 0 {
+					t.Skip("GOCACHE is empty")
+				}
+				got := cfg.cachedSurveyPath("TestA\nTestB\n", parsedFlags{}, "")
+				if got == "" {
+					t.Fatalf("cachedSurveyPath with default GOCACHE should not be empty")
+				}
+				if !strings.Contains(got, "evener-agent-shards") {
+					t.Fatalf("cachedSurveyPath should contain evener-agent-shards: %q", got)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
 	}
 }
