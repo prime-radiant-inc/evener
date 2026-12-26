@@ -10,6 +10,389 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+func TestBuildTreeSubagentNavigationTable(t *testing.T) {
+	dir := schema.EnvironmentInfo{WorkingDir: "/projects/evener"}
+	for _, tc := range []struct {
+		name  string
+		now   time.Time
+		metas []schema.SessionMeta
+		live  []LiveEntry
+		check func(*testing.T, time.Time, []schema.SessionMeta, []LiveEntry, Tree)
+	}{
+		{
+			name: "idle live parent hides its running subagent",
+			now:  time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC),
+			metas: []schema.SessionMeta{
+				{ID: "parent", CreatedAt: time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+				{ID: "child", CreatedAt: time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC), ParentSessionID: "parent", IsSubagent: true, EnvInfo: dir},
+			},
+			live: []LiveEntry{
+				{PID: 1, SessionID: "parent", Status: appwire.ThreadStatusIdle, RunningSubagentIDs: []string{"child"}},
+				{PID: 2, SessionID: "child", Status: appwire.ThreadStatusActive},
+			},
+			check: func(t *testing.T, _ time.Time, _ []schema.SessionMeta, _ []LiveEntry, tree Tree) {
+				if len(tree.Live) != 1 || tree.Live[0].ID != "parent" || len(tree.Live[0].Children) != 0 {
+					t.Fatalf("Live = %+v, want the parent alone with no children", tree.Live)
+				}
+			},
+		},
+		{
+			name: "active live parent excludes its running subagent",
+			now:  time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC),
+			metas: []schema.SessionMeta{
+				{ID: "parent", CreatedAt: time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+				{ID: "child", CreatedAt: time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC), ParentSessionID: "parent", IsSubagent: true, EnvInfo: dir},
+			},
+			live: []LiveEntry{
+				{PID: 1, SessionID: "parent", Status: appwire.ThreadStatusActive, RunningSubagentIDs: []string{"child"}},
+				{PID: 2, SessionID: "child", Status: appwire.ThreadStatusActive},
+			},
+			check: func(t *testing.T, _ time.Time, _ []schema.SessionMeta, _ []LiveEntry, tree Tree) {
+				ids := make(map[string]bool, len(tree.Live))
+				for _, node := range tree.Live {
+					ids[node.ID] = true
+				}
+				if ids["child"] {
+					t.Error("live subagent child appeared as a top-level Live row")
+				}
+				if !ids["parent"] {
+					t.Error("live parent missing from the Live tier")
+				}
+			},
+		},
+		{
+			name: "all subagent kinds stay out of navigation",
+			now:  time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC),
+			metas: []schema.SessionMeta{
+				{ID: "root", CreatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+				{ID: "child", ParentSessionID: "root", IsSubagent: true, CreatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+				{ID: "grandchild", ParentSessionID: "child", IsSubagent: true, CreatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+				{ID: "orphan", ParentSessionID: "gone", IsSubagent: true, CreatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+				{ID: "parentless", IsSubagent: true, CreatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+			},
+			live: []LiveEntry{
+				{PID: 1, SessionID: "root", Status: appwire.ThreadStatusIdle, RunningSubagentIDs: []string{"child", "unindexed"}},
+				{PID: 2, SessionID: "child", Status: appwire.ThreadStatusAwaiting, RunningSubagentIDs: []string{"grandchild"}},
+				{PID: 3, SessionID: "orphan", Status: appwire.ThreadStatusAwaiting},
+				{PID: 4, SessionID: "parentless", Status: appwire.ThreadStatusSystemError},
+				{PID: 5, SessionID: "unindexed", Status: appwire.ThreadStatusAwaiting, WorkingDir: "/projects/evener"},
+			},
+			check: func(t *testing.T, _ time.Time, _ []schema.SessionMeta, _ []LiveEntry, tree Tree) {
+				subagents := []string{"child", "grandchild", "orphan", "parentless", "unindexed"}
+				var ids []string
+				var walk func([]TreeNode)
+				walk = func(rows []TreeNode) {
+					for _, row := range rows {
+						ids = append(ids, row.ID)
+						if row.Kind == "subagent" {
+							t.Errorf("row %s has Kind subagent", row.ID)
+						}
+						walk(row.Children)
+					}
+				}
+				walk(tree.NeedsYou)
+				walk(tree.Live)
+				for _, project := range slices.Concat(tree.Projects, tree.ArchivedProjects) {
+					walk(project.Current)
+					walk(project.Recent)
+					walk(project.Archived)
+				}
+				for _, id := range subagents {
+					if slices.Contains(ids, id) {
+						t.Errorf("subagent %s has a navigation row", id)
+					}
+				}
+				if !slices.Contains(ids, "root") {
+					t.Fatalf("root has no row; rows = %v", ids)
+				}
+				if len(tree.NeedsYou) != 0 {
+					t.Errorf("needs-you = %+v, want none", tree.NeedsYou)
+				}
+				if len(tree.Live) != 1 || tree.Live[0].ID != "root" {
+					t.Errorf("live = %+v, want only root", tree.Live)
+				}
+				for _, project := range tree.Projects {
+					for _, row := range project.Current {
+						if len(row.Children) != 0 {
+							t.Errorf("row %s has children %+v, want fork originals only", row.ID, row.Children)
+						}
+					}
+				}
+			},
+		},
+		{
+			name: "orphan subagent vanishes",
+			now:  time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC),
+			metas: []schema.SessionMeta{
+				{ID: "orphan", ParentSessionID: "gone", IsSubagent: true, CreatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+			},
+			live: []LiveEntry{{PID: 1, SessionID: "orphan", Status: appwire.ThreadStatusActive}},
+			check: func(t *testing.T, _ time.Time, _ []schema.SessionMeta, _ []LiveEntry, tree Tree) {
+				if len(tree.Live) != 0 || len(tree.NeedsYou) != 0 || len(tree.Projects) != 0 || len(tree.ArchivedProjects) != 0 {
+					t.Fatalf("orphan left rows behind: live=%+v needs=%+v projects=%+v archived=%+v", tree.Live, tree.NeedsYou, tree.Projects, tree.ArchivedProjects)
+				}
+			},
+		},
+		{
+			name: "fork originals stay the only children",
+			now:  time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC),
+			metas: []schema.SessionMeta{
+				{ID: "orig", ForkLabel: "before edit", CreatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+				{ID: "cont", ParentSessionID: "orig", CreatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+				{ID: "child", ParentSessionID: "orig", IsSubagent: true, CreatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+			},
+			check: func(t *testing.T, _ time.Time, _ []schema.SessionMeta, _ []LiveEntry, tree Tree) {
+				if len(tree.Projects) != 1 || len(tree.Projects[0].Current) != 1 {
+					t.Fatalf("tree = %+v, want one current row", tree.Projects)
+				}
+				cont := tree.Projects[0].Current[0]
+				if cont.ID != "cont" || len(cont.Children) != 1 || cont.Children[0].ID != "orig" || cont.Children[0].Kind != "fork" {
+					t.Fatalf("continuation = %+v, want the fork original as its only child", cont)
+				}
+				if len(cont.Children[0].Children) != 0 {
+					t.Fatalf("fork original children = %+v, want none", cont.Children[0].Children)
+				}
+			},
+		},
+		{
+			name: "live subagent attention stays out of needs-you",
+			now:  time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC),
+			metas: []schema.SessionMeta{
+				{ID: "root", CreatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+			},
+			live: []LiveEntry{
+				{PID: 1, SessionID: "root", Status: appwire.ThreadStatusIdle, RunningSubagentIDs: []string{"child"}},
+				{PID: 2, SessionID: "child", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
+			},
+			check: func(t *testing.T, _ time.Time, metas []schema.SessionMeta, live []LiveEntry, tree Tree) {
+				if len(tree.NeedsYou) != 0 {
+					t.Fatalf("needs-you = %+v, want none", tree.NeedsYou)
+				}
+				if _, summary := DeriveAttention(metas, live, nil); summary.NeedsYou != 0 {
+					t.Fatalf("attention summary = %+v, want no needs-you", summary)
+				}
+			},
+		},
+		{
+			name: "cross-directory subagent has no row or project",
+			now:  time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC),
+			metas: []schema.SessionMeta{
+				{ID: "parent", UpdatedAt: time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+				{ID: "isolated-child", ParentSessionID: "parent", IsSubagent: true, UpdatedAt: time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC),
+					EnvInfo: schema.EnvironmentInfo{WorkingDir: "/worktrees/isolated-child"}},
+				{ID: "nested-isolated-child", ParentSessionID: "isolated-child", IsSubagent: true, UpdatedAt: time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC),
+					EnvInfo: schema.EnvironmentInfo{WorkingDir: "/worktrees/nested-isolated-child"}},
+			},
+			live: []LiveEntry{{PID: 1, SessionID: "parent", Status: appwire.ThreadStatusIdle}},
+			check: func(t *testing.T, _ time.Time, _ []schema.SessionMeta, _ []LiveEntry, tree Tree) {
+				if len(tree.Projects) != 1 || len(tree.Projects[0].Current) != 1 {
+					t.Fatalf("projects = %#v, want one parent project with one current session", tree.Projects)
+				}
+				if children := tree.Projects[0].Current[0].Children; len(children) != 0 {
+					t.Fatalf("parent children = %#v, want none: subagents have no rows", children)
+				}
+				if len(tree.ArchivedProjects) != 0 {
+					t.Fatalf("archived projects = %#v: a subagent's directory is not a project", tree.ArchivedProjects)
+				}
+			},
+		},
+		{
+			name: "recursive subagent activity rolls up with an idle parent row",
+			now:  time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC),
+			metas: []schema.SessionMeta{
+				{ID: "parent", UpdatedAt: time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+				{ID: "child", ParentSessionID: "parent", IsSubagent: true, UpdatedAt: time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+				{ID: "grandchild", ParentSessionID: "child", IsSubagent: true, UpdatedAt: time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
+			},
+			live: []LiveEntry{
+				{PID: 1, SessionID: "parent", Status: appwire.ThreadStatusIdle, RunningSubagentIDs: []string{"child"}},
+				{PID: 2, SessionID: "child", Status: appwire.ThreadStatusActive},
+				{PID: 3, SessionID: "child", Status: appwire.ThreadStatusActive, RunningSubagentIDs: []string{"grandchild"}},
+			},
+			check: func(t *testing.T, _ time.Time, _ []schema.SessionMeta, _ []LiveEntry, tree Tree) {
+				if len(tree.Projects) != 1 || len(tree.Projects[0].Current) != 1 {
+					t.Fatalf("tree = %#v, want one current parent", tree)
+				}
+				if parent := tree.Projects[0].Current[0]; parent.State != "idle" || len(parent.Children) != 0 {
+					t.Fatalf("parent = %#v, want an idle row with no subagent rows", parent)
+				}
+				if tree.Projects[0].RollupState != "active" || !tree.Projects[0].Expanded {
+					t.Fatalf("project rollup = %q expanded=%v, want active/true", tree.Projects[0].RollupState, tree.Projects[0].Expanded)
+				}
+			},
+		},
+		{
+			name: "running subagent without carried state leaves parent idle",
+			now:  time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC),
+			metas: []schema.SessionMeta{
+				{ID: "01PARENT", CreatedAt: time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC), EnvInfo: dir},
+				{ID: "01CHILD", CreatedAt: time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC), ParentSessionID: "01PARENT", IsSubagent: true, EnvInfo: dir},
+			},
+			live: []LiveEntry{{
+				PID: 1, SessionID: "01PARENT", Status: appwire.ThreadStatusIdle,
+				RunningSubagentIDs: []string{"01CHILD"},
+			}},
+			check: func(t *testing.T, now time.Time, metas []schema.SessionMeta, _ []LiveEntry, tree Tree) {
+				if len(tree.Projects) != 1 {
+					t.Fatalf("projects = %d, want 1", len(tree.Projects))
+				}
+				project := tree.Projects[0]
+				sessions := allSessions(project)
+				if len(sessions) != 1 || len(sessions[0].Children) != 0 {
+					t.Fatalf("sessions = %+v, want one parent with no children", sessions)
+				}
+				if sessions[0].State != "idle" {
+					t.Fatalf("parent state = %q, want idle", sessions[0].State)
+				}
+				if project.RollupState != "idle" || project.RollupLive != 0 || project.Expanded {
+					t.Fatalf("project rollup = state %q live %d expanded %v, want idle/0/false", project.RollupState, project.RollupLive, project.Expanded)
+				}
+				tree = buildTreeAtResolved(metas, []LiveEntry{{PID: 1, SessionID: "01PARENT", Status: appwire.ThreadStatusIdle}}, nil, now)
+				project = tree.Projects[0]
+				if project.RollupState != "idle" || project.RollupLive != 0 || project.Expanded {
+					t.Fatalf("stopped child projection = rollup %q/%d expanded %v", project.RollupState, project.RollupLive, project.Expanded)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := buildTreeAtResolved(tc.metas, tc.live, nil, tc.now)
+			tc.check(t, tc.now, tc.metas, tc.live, tree)
+		})
+	}
+}
+
+func TestBuildTreeSessionJobsTable(t *testing.T) {
+	now := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
+	metas := []schema.SessionMeta{{ID: "parent", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}}}
+	for _, tc := range []struct {
+		name  string
+		live  []LiveEntry
+		check func(*testing.T, Tree)
+	}{
+		{
+			name: "navigation build carries running and completed jobs",
+			live: []LiveEntry{{
+				PID: 1, SessionID: "parent", Status: appwire.ThreadStatusIdle,
+				RunningJobs:   []appwire.EvenerJobInfo{{JobID: "job-running", JobType: "shell", Status: "running"}},
+				CompletedJobs: []appwire.EvenerJobInfo{{JobID: "job-completed", JobType: "shell", Status: "completed"}},
+			}},
+			check: func(t *testing.T, tree Tree) {
+				if len(tree.Live) != 1 {
+					t.Fatalf("Live tier has %d rows, want one parent", len(tree.Live))
+				}
+				parent := tree.Live[0]
+				if len(parent.RunningJobs) != 1 || parent.RunningJobs[0].JobID != "job-running" {
+					t.Fatalf("running jobs = %+v", parent.RunningJobs)
+				}
+				if len(parent.CompletedJobs) != 1 || parent.CompletedJobs[0].JobID != "job-completed" {
+					t.Fatalf("completed jobs = %+v", parent.CompletedJobs)
+				}
+				if len(tree.Projects) != 1 || !tree.Projects[0].Expanded || tree.Projects[0].RollupLive != 1 {
+					t.Fatalf("project job rollup = %+v, want expanded with one live task", tree.Projects)
+				}
+			},
+		},
+		{
+			name: "needs-you row carries running jobs",
+			live: []LiveEntry{{
+				PID: 1, SessionID: "parent", Status: appwire.ThreadStatusAwaiting, PendingAsk: true,
+				RunningJobs: []appwire.EvenerJobInfo{{JobID: "job-running", JobType: "shell", Status: "running"}},
+			}},
+			check: func(t *testing.T, tree Tree) {
+				if len(tree.NeedsYou) != 1 || len(tree.NeedsYou[0].RunningJobs) != 1 || tree.NeedsYou[0].RunningJobs[0].JobID != "job-running" {
+					t.Fatalf("needs-you job projection = %+v, want active job", tree.NeedsYou)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t, buildTreeAtResolved(metas, tc.live, nil, now))
+		})
+	}
+}
+
+func TestBuildTreeLiveForkOriginalsTable(t *testing.T) {
+	now := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
+	dir := schema.EnvironmentInfo{WorkingDir: "/projects/evener"}
+	for _, tc := range []struct {
+		name  string
+		metas []schema.SessionMeta
+		live  []LiveEntry
+		check func(*testing.T, Tree)
+	}{
+		{
+			name: "non-live fork originals are pruned from live rows",
+			metas: []schema.SessionMeta{
+				{ID: "liveorig", ForkLabel: "before edit", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
+				{ID: "livecont", ParentSessionID: "liveorig", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
+				{ID: "deadorig", ForkLabel: "before edit", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
+				{ID: "deadcont", ParentSessionID: "deadorig", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
+			},
+			live: []LiveEntry{
+				{PID: 1, SessionID: "livecont", Status: appwire.ThreadStatusIdle},
+				{PID: 2, SessionID: "liveorig", Status: appwire.ThreadStatusIdle},
+				{PID: 3, SessionID: "deadcont", Status: appwire.ThreadStatusIdle},
+			},
+			check: func(t *testing.T, tree Tree) {
+				rows := map[string]TreeNode{}
+				for _, row := range tree.Live {
+					rows[row.ID] = row
+				}
+				if len(rows) != 2 {
+					t.Fatalf("Live rows = %v, want the two continuations", rows)
+				}
+				if children := rows["livecont"].Children; len(children) != 1 || children[0].ID != "liveorig" {
+					t.Fatalf("livecont children = %+v, want its live original", children)
+				}
+				if children := rows["deadcont"].Children; len(children) != 0 {
+					t.Fatalf("deadcont children = %+v, want the non-live original pruned", children)
+				}
+			},
+		},
+		{
+			name: "unlabeled fork original keeps its own row and needs-you entry",
+			metas: []schema.SessionMeta{
+				{ID: "orig", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
+				{ID: "cont", ParentSessionID: "orig", CreatedAt: now, UpdatedAt: now, EnvInfo: dir},
+			},
+			live: []LiveEntry{
+				{PID: 1, SessionID: "orig", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
+				{PID: 2, SessionID: "cont", Status: appwire.ThreadStatusActive},
+			},
+			check: func(t *testing.T, tree Tree) {
+				ids := make(map[string]bool, len(tree.Live))
+				for _, node := range tree.Live {
+					ids[node.ID] = true
+					if node.ID == "cont" && len(node.Children) != 0 {
+						t.Errorf("continuation row nested the unlabeled original: %+v", node.Children)
+					}
+				}
+				if !ids["orig"] {
+					t.Error("live unlabeled fork original missing its own top-level Live row")
+				}
+				if !ids["cont"] {
+					t.Error("live fork continuation missing from the Live tier")
+				}
+				needsYou := make(map[string]bool, len(tree.NeedsYou))
+				for _, node := range tree.NeedsYou {
+					needsYou[node.ID] = true
+				}
+				if !needsYou["orig"] {
+					t.Error("unlabeled fork original missing from the needs-you tier")
+				}
+				if needsYou["cont"] {
+					t.Error("working fork continuation appeared in the needs-you tier")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t, buildTreeAtResolved(tc.metas, tc.live, nil, now))
+		})
+	}
+}
+
 // Live rows are roots. A live subagent is never a Live row, and its parent's
 // row carries no child for it.
 func TestBuildTreeLiveHasNoRowForSubagent(t *testing.T) {

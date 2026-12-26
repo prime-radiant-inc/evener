@@ -66,6 +66,60 @@ func (f *faultRenameFs) Rename(oldname, newname string) error {
 	return f.Fs.Rename(oldname, newname)
 }
 
+func TestSaveDeletionSnapshotFaultTable(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fs     func() afero.Fs
+		faults func() deletionStoreFaults
+		want   string
+	}{
+		{
+			name:   "write error",
+			fs:     func() afero.Fs { return &faultCreateFs{Fs: afero.NewMemMapFs(), writeErr: errors.New("disk full")} },
+			faults: func() deletionStoreFaults { return deletionStoreFaults{} },
+			want:   "write temp deletion state",
+		},
+		{
+			name:   "sync error",
+			fs:     func() afero.Fs { return &faultCreateFs{Fs: afero.NewMemMapFs(), syncErr: errors.New("sync failed")} },
+			faults: func() deletionStoreFaults { return deletionStoreFaults{} },
+			want:   "sync temp deletion state",
+		},
+		{
+			name:   "close error",
+			fs:     func() afero.Fs { return &faultCreateFs{Fs: afero.NewMemMapFs(), closeErr: errors.New("close failed")} },
+			faults: func() deletionStoreFaults { return deletionStoreFaults{} },
+			want:   "close temp deletion state",
+		},
+		{
+			name: "rename error",
+			fs: func() afero.Fs {
+				return &faultRenameFs{Fs: afero.NewMemMapFs(), renameErr: errors.New("cross-device link")}
+			},
+			faults: func() deletionStoreFaults { return deletionStoreFaults{} },
+			want:   "rename deletion state",
+		},
+		{
+			name: "before rename error",
+			fs:   afero.NewMemMapFs,
+			faults: func() deletionStoreFaults {
+				return deletionStoreFaults{BeforeRename: func() error { return errors.New("before rename fault") }}
+			},
+			want: "before rename fault",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := deletionSnapshot{Version: deletionSnapshotVersion, Records: []DeletionRecord{
+				{ProjectID: "project-delete-0123456789", Generation: 1, State: DeletionStateDeleting, Targets: []DeletionTarget{{Ref: "local:" + deletionStoreTestThreadID, ThreadID: deletionStoreTestThreadID}}},
+			}}
+			_, err := saveDeletionSnapshotFS(tc.fs(), "/state", state, tc.faults())
+			if err == nil || !errContains(err, tc.want) {
+				t.Fatalf("saveDeletionSnapshotFS error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // TestSaveDeletionSnapshotWriteError covers the temp.Write error path.
 func TestSaveDeletionSnapshotWriteError(t *testing.T) {
 	fs := &faultCreateFs{

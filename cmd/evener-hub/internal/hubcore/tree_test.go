@@ -1527,6 +1527,8 @@ func TestNormalizeState(t *testing.T) {
 		{"closed", "ended"},
 		{"notLoaded", "notLoaded"},
 		{"ended", "ended"},
+		{"errored", "errored"},
+		{"future-live-status", "notLoaded"},
 		{"unknown", "notLoaded"},
 	}
 	for _, c := range cases {

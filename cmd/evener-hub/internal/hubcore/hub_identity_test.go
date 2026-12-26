@@ -2,7 +2,6 @@ package hubcore
 
 import (
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"os"
 	"path/filepath"
@@ -21,7 +20,6 @@ import (
 const openLockDriverName = "sqlite-hub-identity-open-lock-test"
 
 var (
-	openLockDriverOnce  sync.Once
 	openLockFailures    atomic.Int64
 	errOpenLockInjected error
 	// openLockMu serializes the tests that configure the shared driver. Its
@@ -30,30 +28,20 @@ var (
 	openLockMu sync.Mutex
 )
 
-type openLockDriver struct{ real driver.Driver }
-
-func (d *openLockDriver) Open(name string) (driver.Conn, error) {
-	if n := openLockFailures.Add(-1); n >= 0 {
-		return nil, errOpenLockInjected
-	}
-	openLockFailures.Add(1)
-	return d.real.Open(name)
-}
-
 // hubIdentityStoreWithFailingOpen returns a store whose connections are opened
 // through a driver that fails the next n opens with injectErr.
 func hubIdentityStoreWithFailingOpen(t *testing.T, dbPath string, n int, injectErr error) *HubIdentityStore {
 	t.Helper()
 	openLockMu.Lock()
 	t.Cleanup(openLockMu.Unlock)
-	openLockDriverOnce.Do(func() {
-		db, err := sql.Open("sqlite", ":memory:")
-		if err != nil {
-			panic("openLockDriver: cannot open sqlite: " + err.Error())
-		}
-		realDriver := db.Driver()
-		_ = db.Close()
-		sql.Register(openLockDriverName, &openLockDriver{real: realDriver})
+	registerTestSQLDriver(openLockDriverName, testSQLHooks{
+		openBefore: func(string) error {
+			if n := openLockFailures.Add(-1); n >= 0 {
+				return errOpenLockInjected
+			}
+			openLockFailures.Add(1)
+			return nil
+		},
 	})
 	errOpenLockInjected = injectErr
 	openLockFailures.Store(int64(n))
@@ -107,6 +95,109 @@ func chargeOpens(t *testing.T, store *HubIdentityStore, clock *openWaitClock, d 
 	store.openDB = func(driverName, dataSourceName string) (*sql.DB, error) {
 		clock.advance(d)
 		return inner(driverName, dataSourceName)
+	}
+}
+
+func TestHubIdentityOpenLockRetryTable(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		failures      int
+		nonLock       bool
+		charge        *time.Duration
+		wantErr       bool
+		wantRemaining int64
+		check         func(*testing.T, *openWaitClock, error)
+	}{
+		{
+			name:          "retries lock conflict on open",
+			failures:      2,
+			wantRemaining: 0,
+			check: func(t *testing.T, _ *openWaitClock, err error) {
+				if err != nil {
+					t.Fatalf("HubID with two busy opens = %v", err)
+				}
+			},
+		},
+		{
+			name:          "fast lock conflict keeps full retry budget",
+			failures:      hubIdentityOpenAttempts - 1,
+			charge:        new(time.Duration(0)),
+			wantRemaining: 0,
+			check: func(t *testing.T, clock *openWaitClock, err error) {
+				if err != nil {
+					t.Fatalf("HubID after %d fast busy opens = %v", hubIdentityOpenAttempts-1, err)
+				}
+				if waited := clock.waited(); waited != 0 {
+					t.Fatalf("virtual wait on fast lock conflicts = %v, want 0", waited)
+				}
+			},
+		},
+		{
+			name:          "waited-out lock conflict is not retried",
+			failures:      hubIdentityOpenAttempts,
+			charge:        new(hubIdentityOpenBudget),
+			wantErr:       true,
+			wantRemaining: hubIdentityOpenAttempts - 1,
+			check: func(t *testing.T, clock *openWaitClock, err error) {
+				if waited := clock.waited(); waited > hubIdentityOpenBudget {
+					t.Fatalf("total wait on lock conflicts = %v, want at most one busy_timeout window (%v)", waited, hubIdentityOpenBudget)
+				}
+			},
+		},
+		{
+			name:          "expiry just under the window is not retried",
+			failures:      hubIdentityOpenAttempts,
+			charge:        new(4200 * time.Millisecond),
+			wantErr:       true,
+			wantRemaining: hubIdentityOpenAttempts - 1,
+		},
+		{
+			name:          "open lock conflict is bounded",
+			failures:      hubIdentityOpenAttempts + 5,
+			wantErr:       true,
+			wantRemaining: 5,
+		},
+		{
+			name:          "non-lock open error is not retried",
+			failures:      1,
+			nonLock:       true,
+			wantErr:       true,
+			wantRemaining: 0,
+			check: func(t *testing.T, _ *openWaitClock, err error) {
+				if !errors.Is(err, errOpenLockInjected) {
+					t.Fatalf("HubID error = %v, want injected non-lock error", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "index.db")
+			injectErr := realBusyError(t)
+			if tc.nonLock {
+				injectErr = realNonLockError(t)
+			}
+			store := hubIdentityStoreWithFailingOpen(t, path, tc.failures, injectErr)
+			clock := newOpenWaitClock()
+			if tc.charge != nil {
+				chargeOpens(t, store, clock, *tc.charge)
+			}
+			id, err := store.HubID()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("HubID succeeded while every open returned an error")
+				}
+			} else {
+				if err != nil || id == "" {
+					t.Fatalf("HubID = %q, %v", id, err)
+				}
+			}
+			if left := openLockFailures.Load(); left != tc.wantRemaining {
+				t.Fatalf("injected opens remaining = %d, want %d", left, tc.wantRemaining)
+			}
+			if tc.check != nil {
+				tc.check(t, clock, err)
+			}
+		})
 	}
 }
 
