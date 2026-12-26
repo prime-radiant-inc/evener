@@ -36,7 +36,14 @@ func simIgnore(sigs []os.Signal) {
 	h := simHandlers()
 	h.Lock()
 	defer h.Unlock()
-	for n := range h.simIgnored {
-		h.simIgnored[n] = len(sigs) == 0
+	if len(sigs) == 0 {
+		for n := range h.simIgnored {
+			h.simIgnored[n] = true
+		}
+	}
+	for _, sig := range sigs {
+		if n := signum(sig); n >= 0 {
+			h.simIgnored[n] = true
+		}
 	}
 }

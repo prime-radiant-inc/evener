@@ -214,6 +214,7 @@ func (k *Kernel) trap(p *Proc, gp, nr uintptr, a [6]uintptr) {
 
 func (k *Kernel) badFile(p *Proc, nr uintptr, a [6]uintptr) *BadFiles {
 	op, path := "", ""
+	counts := true
 	switch int(nr) {
 	case unix.SYS_READ, unix.SYS_PREAD64, unix.SYS_READV:
 		if f := p.fds[p.realFD(int(a[0]))]; f != nil {
@@ -234,6 +235,7 @@ func (k *Kernel) badFile(p *Proc, nr uintptr, a [6]uintptr) *BadFiles {
 		op, path = "replace", cstr(a[1])
 	case unix.SYS_UNLINKAT, unix.SYS_UNLINK:
 		op, path = "replace", k.target(p, nr, a)
+		counts = !strings.Contains(filepath.Base(path), ".tmp") // what was to replace the file goes, and the file stays
 	default:
 		return nil
 	}
@@ -244,7 +246,9 @@ func (k *Kernel) badFile(p *Proc, nr uintptr, a [6]uintptr) *BadFiles {
 			how = " is slow for "
 		}
 		k.Trace.add(p, "disk", op+how+k.short(path))
-		b.Begin()
+		if counts {
+			b.Begin()
+		}
 	}
 	return b
 }

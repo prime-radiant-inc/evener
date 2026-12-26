@@ -157,7 +157,7 @@ type BadFiles struct {
 	Op    string        // read, write, sync or replace (rename and unlink)
 	Errno syscall.Errno // 0 for files that are only slow
 	After time.Duration // how long the disk takes, or tries before it gives up
-	Begin func()        // called whenever it strikes
+	Begin func()        // called whenever it strikes, but not when only a temporary file cannot be removed
 }
 
 // AddBad makes files of a machine fail until gone is called. Programs read so

@@ -25,6 +25,12 @@ func f(a, b bool) int {
 	if a && !b {
 		return 3
 	}
+	if a == b {
+		x++
+	}
+	if a != b {
+		x--
+	}
 	x := g(
 		1,
 		2)
@@ -39,8 +45,10 @@ func f(a, b bool) int {
 		"a condition":            {"if a && !b {", "if a {", []string{"dsthits.At(0); if a {", "{dsthits.At(1);"}},
 		"an else branch":         {"else if b {", "else if !b {", []string{"else if dsthits.Yes(0) && (!b) {dsthits.At(1);"}},
 		"inside a statement":     {"\t\t2)", "\t\t3)", []string{"dsthits.At(0); x := g("}},
-		"something that is gone": {"\tif a && !b {\n\t\treturn 3\n\t}\n", "", []string{"dsthits.At(0); if a && !b { dsthits.At(1) }; x := g("}},
-		"only a comment":         {"\treturn x\n", "\t// Why.\n\treturn x\n", nil},
+		"something that is gone": {"\tif a && !b {\n\t\treturn 3\n\t}\n", "", []string{"dsthits.At(0); if a && !b { dsthits.At(1) }; if a == b {"}},
+		"what was asked only if the first did not hold": {"\tif a && !b {\n\t\treturn 3\n\t}\n\tif a == b {\n\t\tx++\n\t}\n", "", []string{"dsthits.At(0); if a && !b { dsthits.At(1) }; if a != b {"}},
+		"what was asked in any case":                    {"\tif a == b {\n\t\tx++\n\t}\n\tif a != b {\n\t\tx--\n\t}\n", "", []string{"if a == b { dsthits.At(1) }; if a != b { dsthits.At(2) }; x := g("}},
+		"only a comment":                                {"\treturn x\n", "\t// Why.\n\treturn x\n", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()

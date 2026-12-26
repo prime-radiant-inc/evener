@@ -296,6 +296,23 @@ func (g *goMarker) mark(c change) {
 	}
 }
 
+// leaves reports whether a statement may keep those after it from running.
+func leaves(s ast.Stmt) (found bool) {
+	ast.Inspect(s, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt, *ast.BranchStmt:
+			found = true
+		case *ast.CallExpr:
+			f, ok := n.Fun.(*ast.Ident)
+			found = found || ok && f.Name == "panic"
+		}
+		return !found
+	})
+	return found
+}
+
 // conditions returns the conditions of the if statements that a removed piece
 // consists of, if asking them again has no effect.
 func conditions(removed string) []string {
@@ -324,6 +341,9 @@ func conditions(removed string) []string {
 		if pure {
 			from, to := fset.Position(s.Cond.Pos()).Offset, fset.Position(s.Cond.End()).Offset
 			out = append(out, strings.Join(strings.Fields((head + removed)[from:to]), " "))
+		}
+		if leaves(s) {
+			return out // the next one was only asked if this one did not hold, and may rely on that
 		}
 	}
 	return out

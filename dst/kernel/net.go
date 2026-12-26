@@ -502,10 +502,7 @@ func (c *Conn) hold(arrive func()) {
 		return
 	}
 	if c.closed || c.dead {
-		for _, f := range append(c.held, arrive) {
-			c.link.late = append(c.link.late, straggler{c, f})
-		}
-		c.held = nil
+		c.link.late = append(c.link.late, straggler{c, arrive})
 		return
 	}
 	c.held = append(c.held, arrive)
@@ -589,7 +586,15 @@ func (c *Conn) vanish() {
 	if c.closed {
 		return
 	}
+	if c.dead { // after a reset nothing more is sent
+		c.lose()
+		return
+	}
 	reset := len(c.in) > 0
+	for _, f := range c.held { // from here on only the link knows of it
+		c.link.late = append(c.link.late, straggler{c, f})
+	}
+	c.held = nil
 	c.closed = true
 	c.release()
 	q := c.peer
@@ -612,8 +617,8 @@ func (c *Conn) vanish() {
 	})
 }
 
-// lose ends a connection whose machine lost power. The other end hears of it
-// when it next sends something.
+// lose ends a connection whose machine lost power, or that is broken at this
+// end. The other end hears of it when it next sends something.
 func (c *Conn) lose() {
 	if !c.closed {
 		c.closed = true

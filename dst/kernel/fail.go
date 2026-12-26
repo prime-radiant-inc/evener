@@ -18,7 +18,7 @@ type Failure struct {
 	File  string // count only calls on files whose path contains this
 	Line  string // and only writes that contain this
 	Errno syscall.Errno
-	For   time.Duration // how long further calls on the same file fail as well
+	For   time.Duration // how long further calls on the same file fail as well; 0: none does
 	Begin func()
 
 	path string // the file, once it has begun
@@ -50,7 +50,7 @@ func (k *Kernel) failDue(p *Proc, nr uintptr, a [6]uintptr) (syscall.Errno, bool
 		}
 		f.path, f.end = path, time.Now().Add(f.For)
 		f.Begin()
-	} else if path != f.path || time.Now().After(f.end) {
+	} else if path != f.path || !time.Now().Before(f.end) {
 		return 0, false
 	}
 	k.Trace.add(p, "disk", unixName(nr)+" fails for "+k.short(path))
