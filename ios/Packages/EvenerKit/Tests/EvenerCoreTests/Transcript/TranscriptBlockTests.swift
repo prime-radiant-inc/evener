@@ -4,12 +4,6 @@ import Foundation
 import Testing
 @testable import EvenerCore
 
-private var utc: Calendar {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(identifier: "UTC")!
-    return calendar
-}
-
 private func tool(
     _ id: String, _ name: String = "read_file", failed: Bool = false, exitCode: Int? = nil,
     turnId: String = "turn-1"
@@ -38,7 +32,7 @@ private func reply(_ id: String, _ text: String, turnId: String = "turn-1") -> I
 /// The rows a conversation shows for `turns`.
 private func sessionRows(_ turns: [TurnModel], verbosity: TranscriptVerbosity = .tools) -> [TranscriptRow] {
     let timeline = TranscriptTimelineCache().timeline(turns: turns, verbosity: verbosity)
-    return TranscriptRows.session(timeline, turns: turns, calendar: utc, verbosity: verbosity)
+    return TranscriptRows.session(timeline, verbosity: verbosity)
 }
 
 /// The parsed Markdown of every reply among `rows`, by row key.
@@ -112,7 +106,6 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         case .row(let row, _):
             switch row.content {
             case .user: "user"
-            case .time: "time"
             case .activity(let activity): activity.family == .reasoning ? "thought:\(row.id)" : "activity"
             case .failure(let failure):
                 if case .thought = failure.kind { "thought:\(row.id)" } else { "failure" }
@@ -526,19 +519,16 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
     @Test func whatComesUnderMachinerySaysSo() async {
         // A machinery line brings its own space, so what follows one stands
         // closer than what follows prose.
-        var first = makeTurn([user("u1"), tool("a"), reply("r", "Done.")], id: "turn-1")
-        first.startedAt = Date(timeIntervalSince1970: 1_000_000)
-        first.completedAt = Date(timeIntervalSince1970: 1_000_060)
-        var second = makeTurn([user("u2", turnId: "turn-2"), tool("b", turnId: "turn-2")], id: "turn-2")
-        second.startedAt = Date(timeIntervalSince1970: 1_000_120)
+        let first = makeTurn([user("u1"), tool("a"), reply("r", "Done.")], id: "turn-1")
+        let second = makeTurn([user("u2", turnId: "turn-2"), tool("b", turnId: "turn-2")], id: "turn-2")
 
         let blocks = await arrange([first, second])
 
         #expect(shape(blocks) == [
-            "time", "user", "actions:1:open", "step:a:closed", "prose0", "user", "actions:1:open", "step:b:closed",
+            "user", "actions:1:open", "step:a:closed", "prose0", "user", "actions:1:open", "step:b:closed",
         ])
         #expect(blocks.map(\.lead) == [
-            .first, .follows, .follows, .continues, .followsRow, .follows, .follows, .continues,
+            .first, .follows, .continues, .followsRow, .follows, .follows, .continues,
         ])
     }
 
@@ -640,30 +630,23 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             notice,
             small("note", .note(text: "Ship it"), turnId: "turn-1"),
             small("metrics", .metrics(durationMs: 1_000, usage: nil, cost: nil), turnId: "turn-1"),
-            small("time-2", .time(Date(timeIntervalSince1970: 1_000_000)), turnId: "turn-2"),
             later,
-        ] + second + [small("time-3", .time(Date(timeIntervalSince1970: 2_000_000)), turnId: "turn-3")] + third
+        ] + second + third
         let replies = await parsed(rows)
 
         let blocks = TranscriptBlock.arrange(rows: rows, verbosity: .intent, reply: { replies[$0] })
 
         #expect(shape(blocks) == [
             "user", "prose0", "actions:2:open", "thought:t", "step:a:closed", "step:b:closed",
-            "row", "row", "row", "time", "row", "actions:2:open", "step:c:closed", "step:d:closed",
-            "time", "user", "prose0",
+            "row", "row", "row", "row", "actions:2:open", "step:c:closed", "step:d:closed",
+            "user", "prose0",
         ])
         #expect(blocks.map(\.lead) == [
             .first, .follows, .follows, .continues, .continues, .continues,
-            // A notice, a note, a turn's metrics, a time marker over the
-            // agent's own next turn, and a group sit close under each other;
-            // beside a row, whose slot brings the space itself, closer
-            // still.
-            .besideRow, .besideRow, .followsAside, .followsAside, .besideRow, .besideRow,
+            // The second notice starts a turn after the metrics.
+            .besideRow, .besideRow, .followsAside, .follows, .besideRow,
             .continues, .continues,
-            // A time marker over the person's next message starts a new
-            // stretch, though an aside stands above it. That aside is a
-            // row, whose slot is part of the space between them.
-            .followsRow, .follows, .follows,
+            .followsRow, .follows,
         ])
 
         // A warning is a row like any notice, and so is a warning the thread
@@ -792,16 +775,12 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
     }
 
     @Test func theSeenDividerStandsBeforeEverythingOfItsTurn() async {
-        var first = makeTurn([user("u1"), reply("r1", "Done.")], id: "turn-1")
-        first.startedAt = Date(timeIntervalSince1970: 1_000_000)
-        first.completedAt = Date(timeIntervalSince1970: 1_000_060)
-        var second = makeTurn([user("u2", turnId: "turn-2"), reply("r2", "Again.", turnId: "turn-2")], id: "turn-2")
-        // Late enough for a time marker of its own.
-        second.startedAt = Date(timeIntervalSince1970: 1_003_600)
+        let first = makeTurn([user("u1"), reply("r1", "Done.")], id: "turn-1")
+        let second = makeTurn([user("u2", turnId: "turn-2"), reply("r2", "Again.", turnId: "turn-2")], id: "turn-2")
 
         let blocks = await arrange([first, second], dividerTurnId: "turn-2")
 
-        #expect(shape(blocks) == ["time", "user", "prose0", "seen", "time", "user", "prose0"])
+        #expect(shape(blocks) == ["user", "prose0", "seen", "user", "prose0"])
     }
 
     @Test func whatWaitsToBeSentClosesTheTranscript() async {
@@ -1065,14 +1044,28 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(stepBlocks(closed).isEmpty)
     }
 
-    @Test func groupsBreakAtProseTurnsAndDecisions() async throws {
+    @Test func leadingMessagesPausesAndDayChangesKeepTheirOwnTimesWithoutExtraRows() async {
+        let times = [1_000_000, 1_001_500, 1_086_400].map { Date(timeIntervalSince1970: $0) }
+        let turns = times.enumerated().map { index, time in
+            let id = "turn-\(index)"
+            var turn = makeTurn([user("u\(index)", turnId: id)], id: id)
+            turn.startedAt = time
+            turn.items[0].startedAt = time
+            return turn
+        }
+        let messages = await arrange(turns)
+        #expect(shape(messages) == ["user", "user", "user"])
+        #expect(messages.map(\.timestamp) == times)
+    }
+
+    @Test func groupsBreakAtProseAndDecisions() async throws {
         let first = makeTurn([tool("a"), tool("b"), reply("r", "Between."), tool("c")], id: "turn-1")
         let second = makeTurn([tool("d", turnId: "turn-2")], id: "turn-2")
 
         let chat = await arrange([first, second], verbosity: .chat)
 
         #expect(shape(chat) == [
-            "actions:2:closed", "prose0", "actions:1:closed", "actions:1:closed",
+            "actions:2:closed", "prose0", "actions:2:closed",
         ])
 
         let decision = makeItem("decision", "systemMessage") { $0.eventKind = .approvalDecision }
@@ -1082,27 +1075,26 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(shape(intent) == ["actions:1:open", "step:e:closed", "row", "actions:1:open", "step:f:closed"])
     }
 
-    @Test func aStretchBelongsToOneTurn() async throws {
+    @Test func adjacentActionsShareOneDisclosureAcrossTurnsUntilTheUnreadDivider() async throws {
         func timedTurn(_ id: String, _ calls: ClosedRange<Int>, start: TimeInterval, end: TimeInterval) -> TurnModel {
             var turn = makeTurn(calls.map { tool("t\($0)", turnId: id) }, id: id)
             turn.startedAt = Date(timeIntervalSince1970: start)
             turn.completedAt = Date(timeIntervalSince1970: end)
             return turn
         }
-        var third = timedTurn("turn-3", 12...14, start: 1_003_000, end: 1_003_300)
+        var third = timedTurn("turn-3", 6...8, start: 1_003_000, end: 1_003_300)
         third.items[0].output = "far side needle"
         let turns = [
-            timedTurn("turn-1", 1...6, start: 1_000_000, end: 1_000_300),
-            timedTurn("turn-2", 7...11, start: 1_001_500, end: 1_001_800),
+            timedTurn("turn-1", 1...3, start: 1_000_000, end: 1_000_300),
+            timedTurn("turn-2", 4...5, start: 1_001_500, end: 1_001_800),
             third,
         ]
 
-        // The agent's next turn starts a stretch of its own, however close
-        // its calls stand to the last turn's.
         let whole = await arrange(turns, verbosity: .chat)
-        #expect(groupedActions(whole).map(\.count) == [6, 5, 3])
-        #expect(Set(whole.filter { if case .actionGroup = $0.content { true } else { false } }.map(\.turnId))
-            == ["turn-1", "turn-2", "turn-3"])
+        #expect(shape(whole) == ["actions:8:closed"])
+        let first = try #require(actionGroup(whole)?.block)
+        let opened = await arrange(turns, opened: [first.id: true], verbosity: .chat)
+        #expect(stepBlocks(opened).map(\.row.id) == (1...8).map { "t\($0)" })
 
         // The unread divider stands between two turns' stretches.
         let split = await arrange(turns, verbosity: .chat, dividerTurnId: "turn-3")
@@ -1110,25 +1102,19 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             guard let tally = block.actionTally else { return nil }
             return (block.id, tally.count)
         }
-        try #require(groups.map(\.count) == [6, 5, 3])
-        #expect(Set(groups.map(\.id)).count == 3)
-        let divider = try #require(split.firstIndex { block in
-            if case .seenDivider = block.content { true } else { false }
-        })
-        let firstGroup = try #require(split.firstIndex { $0.id == groups[1].id })
-        let secondGroup = try #require(split.firstIndex { $0.id == groups[2].id })
-        #expect(firstGroup < divider && divider < secondGroup)
+        try #require(shape(split) == ["actions:5:closed", "seen", "actions:3:closed"])
+        #expect(groups[0].id == first.id)
 
         // Find opens the far group, which hides the matching call, and only it.
-        let farGroupID = groups[2].id
-        #expect(farGroupID == actionGroupID("step:call-t12"))
+        let farGroupID = groups[1].id
+        #expect(farGroupID == actionGroupID("step:call-t6"))
         let found = await arrange(turns, findDisclosures: [farGroupID: true], verbosity: .chat, dividerTurnId: "turn-3")
         #expect(found.first { $0.id == farGroupID }?.content
             == .actionGroup(ActionTally(count: 3, failed: 0, isRunning: false), isOpen: true))
         let farMembers = found.filter { $0.memberOf == farGroupID }
-        #expect(stepBlocks(farMembers).map { $0.row.id } == ["t12", "t13", "t14"])
+        #expect(stepBlocks(farMembers).map { $0.row.id } == ["t6", "t7", "t8"])
         #expect(farMembers.contains { $0.searchText.contains("far side needle") })
-        #expect(!found.contains { $0.memberOf == groups[0].id || $0.memberOf == groups[1].id })
+        #expect(!found.contains { $0.memberOf == groups[0].id })
     }
 
     @Test func recordedTimesArriveOnceOnTheMessageTheSplitReplyAndTheGroup() async throws {
@@ -1474,13 +1460,15 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             "actions:1:open", "thought:t1", "step:a:closed", "prose0",
             "actions:3:open", "thought:t2", "step:b:closed", "activity", "thought:t3", "step:c:closed", "activity",
             "actions:1:open", "thought:t4", "step:e:closed", "step:future:closed",
-            "actions:1:open", "thought:t5", "step:g:closed", "thought:t6",
-            // The next turn starts a stretch of its own.
-            "actions:1:open", "thought:t7", "step:h:closed",
-            // Thoughts with no call between them make no group.
+            "actions:2:open", "thought:t5", "step:g:closed", "thought:t6", "thought:t7", "step:h:closed",
             "thought:t8", "prose0",
         ])
         #expect(Set(blocks.map(\.id)).count == blocks.count)
+
+        // The next turn's thought has no action and stays visible on its own.
+        let group = try #require(blocks.last { $0.actionTally != nil })
+        let closed = await arrange([first, second, third], opened: [group.id: false], verbosity: .intent)
+        #expect(Array(shape(closed).suffix(3)) == ["actions:2:closed", "thought:t8", "prose0"])
     }
 
     @Test func aRedactedThoughtOfAFailedTurnJoinsItsGroup() async throws {
@@ -1548,6 +1536,26 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             }
         }
         #expect(groupID != nil)
+    }
+
+    @Test func warningsBetweenActionGroupsStayAheadOfLaterTurns() async throws {
+        let turns = [
+            makeTurn([tool("a")]),
+            makeTurn([tool("b", turnId: "turn-2")], id: "turn-2"),
+            makeTurn([tool("c", turnId: "turn-3")], id: "turn-3"),
+        ]
+        let warnings = [
+            UnplacedWarning(id: 1, text: "First", warning: ItemWarning(), afterItem: "a"),
+            UnplacedWarning(id: 2, text: "Second", warning: ItemWarning(), afterItem: "a"),
+        ]
+        let closed = await arrange(turns, verbosity: .chat, warnings: warnings)
+        #expect(shape(closed) == ["actions:1:closed", "warning", "warning", "actions:2:closed"])
+        #expect(closed.dropFirst().prefix(2).map(\.id) == warnings.map(\.blockID))
+
+        let open = await arrange(turns, verbosity: .intent, warnings: warnings)
+        #expect(shape(open) == [
+            "actions:1:open", "step:a:closed", "warning", "warning", "actions:2:open", "step:b:closed", "step:c:closed",
+        ])
     }
 
     @Test func aWarningAfterAThoughtFollowsItOrTheGroupThatHidesIt() async throws {

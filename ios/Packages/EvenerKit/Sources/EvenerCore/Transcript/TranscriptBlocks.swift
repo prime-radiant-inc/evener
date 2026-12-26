@@ -14,8 +14,7 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     ///
     /// Small things in a row sit close: an aside under an aside
     /// `followsAside`, close unless it `startsTurn`. Anything else that begins stands a full gap apart: a
-    /// reply, a person's message, and the time marker over a person's
-    /// message, which starts a new stretch of the conversation. A row's slot
+    /// reply or a person's message. A row's slot
     /// brings space of its own, so beside one an aside is `besideRow` and
     /// anything else `followsRow`.
     public enum Lead: Hashable, Sendable {
@@ -42,10 +41,10 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         /// One row of an agent reply's Markdown.
         case prose(ReplyRow)
         /// A transcript row shown whole: a message, a thought, a notice, a
-        /// failure, images, a time marker. `isOpen` is whether the person
+        /// failure or images. `isOpen` is whether the person
         /// opened what it folds.
         case row(TranscriptRow, isOpen: Bool)
-        /// The count line of a stretch of one turn's work, with what it
+        /// The count line of a stretch of work, with what it
         /// reports. While it is open, its members follow in order: each call
         /// as a `.step` block, or a `.row` once it failed; each hook result,
         /// handed-over notes, nudge, reminder and thought as a `.row`.
@@ -173,14 +172,14 @@ extension TranscriptBlock.Content {
 
     /// Whether the block is a small thing beside the conversation: a
     /// thought, a call or an action group, a notice or notification, a
-    /// warning, an older failed turn, the person's note, a turn's metrics, a
-    /// time marker. A quiet note stands apart as a reply does.
+    /// warning, an older failed turn, the person's note or a turn's metrics.
+    /// A quiet note stands apart as a reply does.
     var isAside: Bool {
         if isMachinery || isWarning || isOlderFailedTurn { return true }
         guard case .row(let row, _) = self else { return false }
         switch row.content {
         case .notice(let notice): return !notice.isQuietNote
-        case .note, .metrics, .time: return true
+        case .note, .metrics: return true
         case .user, .assistant, .activity, .failure, .attachments, .run, .question: return false
         }
     }
@@ -276,28 +275,24 @@ extension TranscriptBlock {
         }
 
         /// How a block of `joins` showing `content` stands to the block
-        /// above it. One that `startsStretch` stands apart whatever is above.
-        func lead(_ joins: Group?, _ content: Content, startsStretch: Bool = false, startsTurn: Bool = false) -> Lead {
+        /// above it.
+        func lead(_ joins: Group?, _ content: Content, startsTurn: Bool = false) -> Lead {
             guard let above = blocks.last?.content else { return .first }
             if let joins, joins.continues(group) { return .continues }
-            if startsStretch { return Self.apart(under: above) }
             return Self.lead(of: content, under: above, startsTurn: startsTurn)
         }
 
-        func append(_ id: String, _ content: Content, row: TranscriptRow?, joins: Group, startsStretch: Bool = false) {
+        func append(_ id: String, _ content: Content, row: TranscriptRow?, joins: Group) {
             var startsTurn = false
             if let turn = row?.turnId, let above = blocks.last?.turnId { startsTurn = turn != above }
             var block = TranscriptBlock(
                 id: id, rowKey: row?.key, turnId: row?.turnId, position: row?.position, content: content,
                 timestamp: blocks.last?.rowKey == row?.key ? nil : row?.timestamp,
-                lead: lead(joins, content, startsStretch: startsStretch, startsTurn: startsTurn))
+                lead: lead(joins, content, startsTurn: startsTurn))
             block.startsTurn = startsTurn
             blocks.append(block)
             group = joins
         }
-
-        // The first row of what comes after the row being arranged.
-        var upcoming: TranscriptRow?
 
         func held(_ row: TranscriptRow) -> TranscriptRow {
             var held = row
@@ -356,14 +351,6 @@ extension TranscriptBlock {
                 // and a row without one by its id, which their own id holds.
                 let source = attachments.sourceTranscriptKey ?? String(row.id.dropLast(attachmentsSuffix.count))
                 append(row.key, .row(row, isOpen: false), row: row, joins: .images(of: source))
-            case .time:
-                // Over the person's next message a time marker starts a new
-                // stretch of the conversation; over the agent's own next
-                // turn it is one more aside.
-                let overMessage = if case .user = upcoming?.content { true } else { false }
-                append(
-                    row.key, .row(row, isOpen: isOpen(row.key)), row: row,
-                    joins: .message(row.transcriptKey ?? row.id), startsStretch: overMessage)
             case .user, .note, .notice, .metrics:
                 append(
                     row.key, .row(row, isOpen: isOpen(row.key)), row: row,
@@ -378,10 +365,8 @@ extension TranscriptBlock {
             if blocks.count > first { lastBlock[row.transcriptKey ?? row.id] = blocks.count - 1 }
         }
 
-        let arrangement = arrangedRows(rows)
-        for (index, arranged) in arrangement.enumerated() {
+        for arranged in arrangedRows(rows, dividerTurnId: dividerTurnId, warnings: warnings) {
             let head = arranged.firstRow
-            upcoming = arrangement.indices.contains(index + 1) ? arrangement[index + 1].firstRow : nil
             if !dividerPlaced, head.turnId == dividerTurnId {
                 dividerPlaced = true
                 blocks.append(
@@ -572,7 +557,7 @@ enum ArrangedRow {
     case row(TranscriptRow)
     /// A call of a run, on a line of its own.
     case step(TranscriptRow)
-    /// An action group: a stretch of one turn's work, in order, with what
+    /// An action group: a stretch of work, in order, with what
     /// its count line reports.
     case group(id: String, members: [TranscriptRow])
 
@@ -592,40 +577,42 @@ func actionGroupID(_ key: String) -> String {
     "action-group:\(key)"
 }
 
-/// `rows` as an action group lays them out, at every level: each unbroken
-/// stretch of ordinary calls, hook results, handed-over notes, nudges,
-/// reminders and thoughts that holds an action is one group. Anything else
-/// ends a stretch: a reply, a message, any other notice, a non-ordinary
-/// call, a call that is a row of its own, the end of its turn. A stretch
-/// with no action leaves its rows as they are. A lone action is a group
-/// too, so a second one changes only its count.
+/// Within a turn, each unbroken stretch of ordinary calls, hook results,
+/// handed-over notes, nudges, reminders and thoughts that holds an action
+/// makes a group. A stretch with no action leaves its rows as they are.
+/// Across turns, adjacent groups share one count line unless a warning or
+/// the unread divider stands between them.
 ///
 /// A row only Find reveals that would end a stretch ends none: it is listed
 /// in place, uncounted, when the stretch goes on after it, and otherwise
 /// stands after the stretch on its own.
-func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
+func arrangedRows(_ rows: [TranscriptRow], dividerTurnId: String?, warnings: [UnplacedWarning]) -> [ArrangedRow] {
     var arranged: [ArrangedRow] = []
-    // The stretch so far, and its id once a call has joined it.
+    // A group's first counted action gives it its id across all its turns.
+    var groupID: String?
+    var members: [TranscriptRow] = []
     var stretch: [TranscriptRow] = []
-    var id: String?
     // Rows only Find reveals after the stretch so far, until it goes on.
     var held: [ArrangedRow] = []
-    func close() {
-        if let id {
-            arranged.append(.group(id: id, members: stretch))
-        } else {
-            // No counted member: a call only Find reveals stays a call.
-            arranged += stretch.map { $0.isOrdinaryAction ? ArrangedRow.step($0) : ArrangedRow.row($0) }
+    func close(joinNext: Bool = false) {
+        if let action = stretch.first(where: \.countsAsAction) {
+            if groupID == nil { groupID = actionGroupID(action.key) }
+            members += stretch
+            stretch = []
+            if joinNext, held.isEmpty { return }
         }
+        if let groupID { arranged.append(.group(id: groupID, members: members)) }
+        groupID = nil
+        members = []
+        // No counted member: a call only Find reveals stays a call.
+        arranged += stretch.map { $0.isOrdinaryAction ? ArrangedRow.step($0) : ArrangedRow.row($0) }
         arranged += held
         stretch = []
         held = []
-        id = nil
     }
     func join(_ row: TranscriptRow) {
         stretch += held.map(\.firstRow)
         held = []
-        if id == nil, row.countsAsAction { id = actionGroupID(row.key) }
         stretch.append(row)
     }
     // A row that would end the stretch: held while only Find reveals it.
@@ -637,10 +624,18 @@ func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
             arranged.append(row)
         }
     }
+    let warningAnchors = Set(warnings.compactMap(\.afterItem))
+    var divider = dividerTurnId
     for row in rows {
-        // A stretch belongs to one turn, so the unread divider, which
-        // stands between turns, never splits one.
-        if let last = stretch.last, row.turnId != last.turnId { close() }
+        // A turn may appear more than once. Only its first row carries the divider.
+        if divider != nil, row.turnId == divider {
+            close()
+            divider = nil
+        } else if let last = stretch.last, row.turnId != last.turnId {
+            // A closed group carries any warning placed after a member.
+            let followedByWarning = !warningAnchors.isEmpty && stretch.contains { warningAnchors.contains($0.transcriptKey ?? $0.id) }
+            close(joinNext: !followedByWarning)
+        }
         // An ordinary call is always a step of a run, below.
         if row.joinsActionStretch {
             join(row)
@@ -847,7 +842,7 @@ extension TranscriptRow {
             }
         case .attachments(let attachments):
             return attachments.images.compactMap(\.image.name).joined(separator: "\n")
-        case .run, .question, .time, .metrics:
+        case .run, .question, .metrics:
             return ""
         }
     }

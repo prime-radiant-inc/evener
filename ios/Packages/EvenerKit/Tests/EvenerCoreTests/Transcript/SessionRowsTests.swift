@@ -7,16 +7,6 @@ import Testing
 // ghosts.test.ts, the web's useSeenDivider.test.ts, and
 // appwire-client/typescript/retryEligibility.test.ts.
 
-private var utc: Calendar {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(identifier: "UTC")!
-    return calendar
-}
-
-private func at(_ hour: Int, _ minute: Int, day: Int = 26) -> Date {
-    utc.date(from: DateComponents(year: 2026, month: 9, day: day, hour: hour, minute: minute))!
-}
-
 private func tool(_ id: String, _ name: String, turnId: String = "turn_1", status: String = "completed",
     configure: (inout ItemModel) -> Void = { _ in }
 ) -> ItemModel {
@@ -31,18 +21,10 @@ private func user(_ id: String, turnId: String = "turn_1") -> ItemModel {
     makeItem(id, "userMessage", turnId: turnId, text: id)
 }
 
-private func timedTurn(_ id: String, _ start: Date? = nil, _ end: Date? = nil) -> TurnModel {
-    var turn = makeTurn([], id: id)
-    turn.startedAt = start
-    turn.completedAt = end
-    return turn
-}
-
 /// The items' rows, in one turn each by their turn id, through the session
 /// pipeline.
 private func session(
-    _ items: [ItemModel], turns: [TurnModel] = [timedTurn("turn_1")], status: String = "completed",
-    olderToLoad: Bool = false, openAsks: Set<PendingAskCall> = [], verbosity: TranscriptVerbosity = .tools
+    _ items: [ItemModel], status: String = "completed", openAsks: Set<PendingAskCall> = []
 ) -> [TranscriptRow] {
     var grouped: [TurnModel] = []
     for item in items {
@@ -53,15 +35,13 @@ private func session(
         }
     }
     let rows = TranscriptRows.timeline(turns: grouped, openAskCalls: openAsks)
-    return TranscriptRows.session(
-        rows, turns: turns, olderToLoad: olderToLoad, calendar: utc, verbosity: verbosity)
+    return TranscriptRows.session(rows)
 }
 
 private func shape(_ rows: [TranscriptRow]) -> [String] {
     rows.map { row in
         switch row.content {
         case .run(let run): "run:" + run.steps.map(\.id).joined(separator: ",")
-        case .time: "time:\(row.turnId ?? "")"
         default: row.id
         }
     }
@@ -143,105 +123,9 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(rows.last?.key == "step:call_b")
     }
 
-}
-
-@Suite struct SessionTimeMarkerTests {
-    let turns = [
-        timedTurn("turn_1", at(12, 0), at(12, 5)),
-        timedTurn("turn_2", at(12, 10), at(12, 12)),
-        timedTurn("turn_3", at(12, 30), at(12, 31)),
-        timedTurn("turn_4", at(9, 0, day: 27), at(9, 1, day: 27)),
-    ]
-
-    @Test func marksTheFirstTurnATurnAfterTenQuietMinutesAndANewDay() {
-        let rows = session(
-            [user("u1", turnId: "turn_1"), user("u2", turnId: "turn_2"), user("u3", turnId: "turn_3"), user("u4", turnId: "turn_4")],
-            turns: turns)
-        #expect(shape(rows) == ["time:turn_1", "u1", "u2", "time:turn_3", "u3", "time:turn_4", "u4"])
-        guard case .time(let date, _) = rows[0].content else {
-            Issue.record("no marker")
-            return
-        }
-        #expect(date == at(12, 0))
-        // Only the marker on a new day says it starts one.
-        let startsDay = rows.compactMap { row in
-            if case .time(_, let startsDay) = row.content { startsDay } else { nil }
-        }
-        #expect(startsDay == [false, false, true])
-    }
-
-    @Test func aGapBetweenActionOnlyTurnsLeavesOutTheClockButKeepsTheRunBoundary() {
-        let rows = session(
-            [tool("a", "read_file", turnId: "turn_2"), tool("b", "grep", turnId: "turn_3")], turns: turns,
-            verbosity: .chat)
-        #expect(shape(rows) == ["time:turn_2", "run:a", "run:b"])
-    }
-
-    @Test func aGapBetweenActionOnlyTurnsKeepsItsClockWithoutActionGroups() {
-        let rows = session(
-            [tool("a", "read_file", turnId: "turn_2"), tool("b", "grep", turnId: "turn_3")], turns: turns)
-        #expect(shape(rows) == ["time:turn_2", "run:a", "time:turn_3", "run:b"])
-    }
-
-    @Test func aFailedCallAtTheEndOfARunStaysInTheActionStretch() {
-        let rows = session(
-            [
-                tool("a", "read_file", turnId: "turn_2"),
-                tool("b", "shell", turnId: "turn_2", status: "failed"),
-                tool("c", "grep", turnId: "turn_3"),
-            ], turns: turns, verbosity: .chat)
-        #expect(shape(rows) == ["time:turn_2", "run:a,b", "run:c"])
-    }
-
-    @Test func aFailedHookAtTheEndOfATurnStaysInTheActionStretch() {
-        let failedHook = makeItem("h", "systemMessage", turnId: "turn_2", text: "hook output") {
-            $0.eventKind = .hookCompleted
-            $0.exitCode = 127
-        }
-        let endsWithCall = session(
-            [tool("a", "read_file", turnId: "turn_2"), tool("b", "grep", turnId: "turn_3")], turns: turns,
-            verbosity: .chat)
-        let endsWithHook = session(
-            [tool("a", "read_file", turnId: "turn_2"), failedHook, tool("b", "grep", turnId: "turn_3")], turns: turns,
-            verbosity: .chat)
-        #expect(endsWithHook.contains { $0.key == "h" })
-        #expect(endsWithHook.contains { $0.key == timeMarkerKey("turn_3") }
-            == endsWithCall.contains { $0.key == timeMarkerKey("turn_3") })
-    }
-
-    @Test(arguments: [(at(23, 59), 1), (at(0, 5, day: 27), 20)])
-    func aNewDayBetweenActionOnlyTurnsKeepsItsClock(previousEnd: Date, minute: Int) {
-        let turns = [
-            timedTurn("turn_1", at(23, 58), previousEnd),
-            timedTurn("turn_2", at(0, minute, day: 27), at(0, minute + 1, day: 27)),
-        ]
-        let rows = session(
-            [tool("a", "read_file", turnId: "turn_1"), tool("b", "grep", turnId: "turn_2")],
-            turns: turns, verbosity: .chat)
-        #expect(shape(rows) == ["time:turn_1", "run:a", "time:turn_2", "run:b"])
-    }
-
-    @Test func theFirstLoadedTurnIsUnmarkedWhileOlderHistoryWaits() {
-        let rows = session([user("u2", turnId: "turn_2"), user("u3", turnId: "turn_3")], turns: turns, olderToLoad: true)
-        #expect(shape(rows) == ["u2", "time:turn_3", "u3"])
-    }
-
-    @Test func aTurnIsMarkedOnceWhenAnotherTurnsRowSitsInsideIt() {
-        let rows = TranscriptRows.session(
-            TranscriptRows.timeline(turns: [
-                makeTurn([user("u", turnId: "turn_1")], id: "turn_1"),
-                makeTurn([makeItem("n", "systemMessage", turnId: "turn_2", text: "x") { $0.eventKind = .approvalDecision }], id: "turn_2"),
-                makeTurn([makeItem("r", "agentMessage", turnId: "turn_1", text: "r")], id: "turn_1"),
-            ]),
-            turns: [timedTurn("turn_1", at(12, 0), at(12, 5)), timedTurn("turn_2")], calendar: utc)
-        #expect(shape(rows) == ["time:turn_1", "u", "n", "r"])
-    }
-
-    @Test func aRunEndsAtATurnChangeEvenWithoutAMarker() {
-        let rows = session(
-            [tool("a", "read_file", turnId: "turn_1"), tool("b", "grep", turnId: "turn_2")],
-            turns: [timedTurn("turn_1", at(12, 0), at(12, 5)), timedTurn("turn_2", at(12, 8))])
-        #expect(shape(rows) == ["time:turn_1", "run:a", "run:b"])
+    @Test func aRunEndsAtATurnChange() {
+        let rows = session([tool("a", "read_file", turnId: "turn_1"), tool("b", "grep", turnId: "turn_2")])
+        #expect(shape(rows) == ["run:a", "run:b"])
     }
 }
 
@@ -258,8 +142,7 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
                     $0.completedAt = end
                 },
                 user("undated"),
-            ],
-            turns: [timedTurn("turn_1")])
+            ])
         let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
 
         #expect(byID["sent"]?.timestamp == end)

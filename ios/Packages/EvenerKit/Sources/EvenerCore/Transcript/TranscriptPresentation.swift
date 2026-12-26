@@ -261,12 +261,12 @@ public final class TranscriptPresentation {
     }
 
     private var dividerTurnId: String? { showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId }
+    private var warnings: [UnplacedWarning] { showingLocatedHistory ? [] : thread.unplacedWarnings }
 
     private func blockHolding(_ key: String, in blocks: [TranscriptBlock]) -> String? {
-        func matches(_ row: TranscriptRow) -> Bool { row.key == key || row.turnId.map(timeMarkerKey) == key }
-        for item in arrangedRows(rowsForDisplay()) {
-            if case .group(let id, let members) = item, members.contains(where: matches) { return id }
-            if matches(item.firstRow) { return blocks.first { $0.rowKey == item.firstRow.key }?.id }
+        for item in arrangedRows(rowsForDisplay(), dividerTurnId: dividerTurnId, warnings: warnings) {
+            if case .group(let id, let members) = item, members.contains(where: { $0.key == key }) { return id }
+            if item.firstRow.key == key { return blocks.first { $0.rowKey == key }?.id }
         }
         return nil
     }
@@ -592,8 +592,7 @@ public final class TranscriptPresentation {
 
     public func locatedHistoryRow(forKey key: String) -> TranscriptRow? {
         guard let locatedHistory else { return nil }
-        return TranscriptRows.unrolled(transcript.rows(inLocatedHistory: locatedHistory.turns,
-                                                       hasEarlier: locatedHistoryHasEarlier))
+        return TranscriptRows.unrolled(transcript.rows(inLocatedHistory: locatedHistory.turns))
             .first { $0.key == key }
     }
 
@@ -1011,7 +1010,7 @@ public final class TranscriptPresentation {
             dividerTurnId: dividerTurnId,
             pending: showingLocatedHistory
                 ? nil : transcript.pending.inTranscript(dockShowsWaiting: transcript.dockShowsWaiting),
-            warnings: showingLocatedHistory ? [] : thread.unplacedWarnings,
+            warnings: warnings,
             // The live tail's failure, wherever it shows: a located window
             // that reaches the end holds the same turn.
             retryableFailureTurnId: retryableFailureTurnId,
@@ -1065,7 +1064,7 @@ public final class TranscriptPresentation {
     /// matching thought, notice or tool that the preset otherwise leaves out.
     private func rowsForDisplay() -> [TranscriptRow] {
         if let locatedHistory {
-            return transcript.rows(inLocatedHistory: locatedHistory.turns, hasEarlier: locatedHistoryHasEarlier)
+            return transcript.rows(inLocatedHistory: locatedHistory.turns)
         }
         guard let all = transcript.searchRows, let query = find?.query.trimmingCharacters(in: .whitespacesAndNewlines),
               !query.isEmpty else { return transcript.rows }
@@ -1122,7 +1121,7 @@ public final class TranscriptPresentation {
                 result[row.key] = true
             }
         }
-        for arranged in arrangedRows(rows) {
+        for arranged in arrangedRows(rows, dividerTurnId: dividerTurnId, warnings: warnings) {
             switch arranged {
             case .row(let row):
                 switch row.content {
@@ -1140,7 +1139,7 @@ public final class TranscriptPresentation {
         }
         // A warning with no place in a turn folds what it says under its
         // line, and Find opens it as it opens a notice.
-        for warning in showingLocatedHistory ? [] : thread.unplacedWarnings
+        for warning in warnings
         where warning.facts?.opens == true && TranscriptMatch.exists(for: query, in: warning.searchText) {
             result[warning.blockID] = true
         }
