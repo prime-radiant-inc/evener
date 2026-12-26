@@ -417,15 +417,6 @@ func TestAsyncAttentionWriteAfterCompletion(t *testing.T) {
 	}
 }
 
-// TestConcurrentAppendsProjectInOrdinalOrder appends through the same
-// session writer from two goroutines at once (transcript.Writer.NewWriterNoSync
-// takes an exclusive lock on the file, so a genuinely independent "cold"
-// writer on the same path cannot be opened from this process; two goroutines
-// sharing the one open writer still exercise the writer's append lock as the
-// serialization point the hook depends on, which is the finding this test
-// pins). The published history/updated stream still covers every ordinal
-// exactly once, in order.
-
 // hxReadWhole is the latest window of hx.history with every older page
 // prepended, item counting only (turn grouping does not matter here).
 func hxReadWhole(t *testing.T, hx *historyHarness) []appwire.Turn {
@@ -445,21 +436,29 @@ func hxReadWhole(t *testing.T, hx *historyHarness) []appwire.Turn {
 	return turns
 }
 
-// Concurrent appends through the writer's single open handle publish each
-// entry exactly once in ordinal order, both in history updates and in a
-// served read of the whole thread.
+// TestConcurrentAppendsProjectInOrdinalOrderAcrossUpdatesAndReads appends
+// through the same session writer from two goroutines at once
+// (transcript.Writer.NewWriterNoSync takes an exclusive lock on the file, so a
+// genuinely independent "cold" writer on the same path cannot be opened from
+// this process; two goroutines sharing the one open writer still exercise the
+// writer's append lock as the serialization point the hook depends on). Its
+// rows cover published update ordering and served read counting: the
+// history/updated stream covers every ordinal exactly once in order, and a
+// served read of the whole thread returns every entry.
 func TestConcurrentAppendsProjectInOrdinalOrderAcrossUpdatesAndReads(t *testing.T) {
 	cases := []struct {
 		name         string
 		perGoroutine int
 		message      func(goroutine, index int) string
 		wantItems    int
+		checkUpdates bool
 	}{
 		{
 			name:         "published update order",
 			perGoroutine: 10,
 			message:      func(g, i int) string { return fmt.Sprintf("goroutine %d message %d", g, i) },
 			wantItems:    20,
+			checkUpdates: true,
 		},
 		{
 			name:         "served read count",
@@ -481,7 +480,7 @@ func TestConcurrentAppendsProjectInOrdinalOrderAcrossUpdatesAndReads(t *testing.
 			}
 			wg.Wait()
 
-			if tc.name == "published update order" {
+			if tc.checkUpdates {
 				updates := hx.updatesThrough(t, hx.writer.RecordedLength())
 				seen := map[string]bool{}
 				var versions, turnVersions []uint64
