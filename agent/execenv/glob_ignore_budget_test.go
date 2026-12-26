@@ -196,33 +196,6 @@ func TestGlobIgnoreDiscoveryStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	requireBudgetRefusal(t, err, "glob", budgetEntries)
 }
 
-// This test reaches the same native arm the same way,
-// without needing to defeat ripgrep detection. The error must name "grep" as
-// the operation that spent the budget: the budget is shared code with glob's,
-// so nothing about the failure itself distinguishes the two callers unless
-// the operation name does.
-func TestGrepIgnoreDiscoveryIsChargedToTheBudget(t *testing.T) {
-	const dirCount = 40
-	const budget = 8
-	root := globBudgetFixture(t, dirCount)
-	stubMaxGlobDirListings(t, budget)
-
-	_, err := NewLocalExecutionEnvironment(root).grepNative(t.Context(), "needle", root, "", false, 100, "")
-	if err == nil {
-		t.Fatalf("grepNative over a %d-directory tree with a listing budget of %d returned no error; ignore discovery is not charged to the budget", dirCount, budget)
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("budget refusal reported %v, which the walk skips silently; it must fail the grep visibly instead", err)
-	}
-	var budgetErr *globBudgetError
-	if !errors.As(err, &budgetErr) {
-		t.Fatalf("grepNative error = %v (%T), want a *globBudgetError", err, err)
-	}
-	if budgetErr.op != "grep" {
-		t.Fatalf("globBudgetError.op = %q, want %q (grepNative's ignore discovery, not glob's)", budgetErr.op, "grep")
-	}
-}
-
 // TestGrepWalkIsChargedToTheBudget proves grepNative's directory walk
 // charges every directory it descends into to the shared budget — the walk
 // and rule discovery share one pass — so a huge tree still refuses instead
