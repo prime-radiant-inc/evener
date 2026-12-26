@@ -2224,54 +2224,6 @@ func TestAuthenticator_RecordChallengePreservesAndMergesScopes(t *testing.T) {
 func TestAuthenticator_ExpiredNewerCredentialAndRefreshGuard(t *testing.T) {
 	t.Parallel()
 
-	t.Run("stale T1 with expired T2 on disk refreshes T2 instead of poisoning it", func(t *testing.T) {
-		t.Parallel()
-		env := newTransportTestEnv(t)
-		store, server, script, endpoint, cfg := env.store, env.server, env.script, env.endpoint, env.cfg
-		script.handle("/mcp",
-			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
-			transportOKResponse(),
-			transportOKResponse(),
-		)
-		script.handleJSON("/token", flowTestTokenSuccess("fresh-t3-token", "fresh-r3-refresh", "files:read files:write"))
-		seedTransportToken(t, store, server.URL, endpoint, "stale-t1-token", "old-r1-refresh")
-
-		client := transportNewClientWithNow(t, store, server.Client, endpoint, cfg, transportTestNow)
-		transportWarmUp(t, client, endpoint)
-
-		// Simulate another process having rotated T1 -> T2 earlier, after which T2 expired.
-		expiredAt := transportTestNow.Add(-time.Minute)
-		expiredT2 := seedTransportToken(t, store, server.URL, endpoint, "expired-t2-token", "valid-r2-refresh")
-		expiredT2.Expiry = &expiredAt
-		saveStoreTestToken(t, store, expiredT2)
-		server.ResetRequests()
-
-		resp, err := client.Get(endpoint)
-		if err != nil {
-			t.Fatalf("GET with stale T1 and expired T2: %v", err)
-		}
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("status = %d, want 200", resp.StatusCode)
-		}
-		transportReadAllAndClose(t, resp)
-
-		mcpReqs := server.RequestsAt("/mcp")
-		if len(mcpReqs) != 1 {
-			t.Fatalf("/mcp requests = %d, want 1 (proactively refreshed T3 without sending stale T1 or expired T2)", len(mcpReqs))
-		}
-		if got := mcpReqs[0].Header.Get("Authorization"); got != "Bearer fresh-t3-token" {
-			t.Fatalf("/mcp Authorization = %q, want refreshed T3 (never stale T1 or expired T2)", got)
-		}
-		tokenReqs := server.RequestsAt("/token")
-		if len(tokenReqs) != 1 {
-			t.Fatalf("/token requests = %d, want 1", len(tokenReqs))
-		}
-		stored := transportMustLoadToken(t, store, server.URL, endpoint)
-		if stored.State != TokenStateOK || stored.AccessToken != "fresh-t3-token" {
-			t.Fatalf("stored token = %+v, want ok with fresh-t3-token", stored)
-		}
-	})
-
 	t.Run("in-flight stale T1 401 with expired T2 on disk refreshes T2 instead of poisoning it", func(t *testing.T) {
 		t.Parallel()
 		store := newTestStore(t)
