@@ -176,6 +176,7 @@ func TestReleaseTagWorkflowIsSecretlessAndCheckoutFree(t *testing.T) {
 	}
 	var wf struct {
 		Name        string                      `yaml:"name"`
+		RunName     string                      `yaml:"run-name"`
 		On          githubActionsTriggers       `yaml:"on"`
 		Permissions yaml.Node                   `yaml:"permissions"`
 		Jobs        map[string]githubActionsJob `yaml:"jobs"`
@@ -185,6 +186,9 @@ func TestReleaseTagWorkflowIsSecretlessAndCheckoutFree(t *testing.T) {
 	}
 	if wf.Name != releaseTagWorkflowName {
 		t.Errorf("release-tag workflow name = %q, want %q", wf.Name, releaseTagWorkflowName)
+	}
+	if wf.RunName != "${{ github.ref_name }}" {
+		t.Errorf("release-tag run-name = %q, want \"${{ github.ref_name }}\" so workflow_run.display_title carries the tag when head_branch is null", wf.RunName)
 	}
 	if !reflect.DeepEqual(wf.On.Push.Tags, []string{"v*"}) || len(wf.On.Push.Branches) != 0 {
 		t.Errorf("release-tag push trigger = %+v, want tags [\"v*\"] and no branches", wf.On.Push)
@@ -219,6 +223,7 @@ func TestVerifyCommitOnMain(t *testing.T) {
 		name     string
 		checkout string
 		args     []string
+		wantOut  string
 		wantErr  bool
 	}{
 		{name: "commit at main head", checkout: "v1.0.0", args: []string{onMain[2]}},
@@ -227,6 +232,10 @@ func TestVerifyCommitOnMain(t *testing.T) {
 		{name: "lightweight v tag on main", checkout: "v1.0.0", args: []string{"--tag", "v1.0.0", onMain[2]}},
 		{name: "annotated v tag at main head", checkout: "v1.0.0", args: []string{"--tag", "v1.1.0", onMain[2]}},
 		{name: "annotated v tag beyond shallow checkout of main", checkout: "v1.0.0", args: []string{"--tag", "v0.9.0", onMain[0]}},
+		{name: "resolve lightweight v tag on main", checkout: "v1.0.0", args: []string{"--resolve-tag", "v1.0.0"}, wantOut: onMain[2]},
+		{name: "resolve annotated v tag beyond shallow checkout of main", checkout: "v1.0.0", args: []string{"--resolve-tag", "v0.9.0"}, wantOut: onMain[0]},
+		{name: "resolve annotated v tag off main despite shadow refs/tags/main", checkout: "v1.0.0", args: []string{"--resolve-tag", "v9.0.0-ann"}, wantErr: true},
+		{name: "resolve branch under refs/heads/refs/tags is not a tag ref", checkout: "v1.0.0", args: []string{"--resolve-tag", "v1.3.0-shadow"}, wantErr: true},
 		{name: "annotated tag object sha instead of commit sha", checkout: "v1.0.0", args: []string{"--tag", "v1.1.0", annotatedHeadTagSHA}, wantErr: true},
 		{name: "lightweight v tag off main despite shadow refs/tags/main", checkout: "v1.0.0", args: []string{"--tag", "v9.0.0-light", offMain}, wantErr: true},
 		{name: "annotated v tag off main despite shadow refs/tags/main", checkout: "v1.0.0", args: []string{"--tag", "v9.0.0-ann", offMain}, wantErr: true},
@@ -252,6 +261,9 @@ func TestVerifyCommitOnMain(t *testing.T) {
 			}
 			if !tc.wantErr && err != nil {
 				t.Fatalf("rejected %q: %v\n%s", tc.args, err, out)
+			}
+			if tc.wantOut != "" && strings.TrimSpace(string(out)) != tc.wantOut {
+				t.Fatalf("output for %q = %q, want %q", tc.args, strings.TrimSpace(string(out)), tc.wantOut)
 			}
 		})
 	}

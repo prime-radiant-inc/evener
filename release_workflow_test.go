@@ -93,6 +93,9 @@ func TestBinariesWorkflowSignsDarwinBeforePublishing(t *testing.T) {
 	if !reflect.DeepEqual(workflow.On.WorkflowRun.Workflows, []string{releaseTagWorkflowName}) || !reflect.DeepEqual(workflow.On.WorkflowRun.Types, []string{"completed"}) {
 		t.Errorf("binaries workflow_run trigger = %+v, want workflows [%q] types [\"completed\"]", workflow.On.WorkflowRun, releaseTagWorkflowName)
 	}
+	if _, ok := workflow.On.WorkflowDispatch.Inputs["release_tag"]; !ok {
+		t.Error("binaries workflow_dispatch is missing release_tag input for commits predating release-tag.yml")
+	}
 
 	prepare, ok := workflow.Jobs["prepare"]
 	if !ok {
@@ -100,6 +103,12 @@ func TestBinariesWorkflowSignsDarwinBeforePublishing(t *testing.T) {
 	}
 	if !workflowRuns(prepare.Steps, verifyCommitOnMain+" --tag") {
 		t.Error("prepare job does not verify release tags against origin/main")
+	}
+	if !workflowRuns(prepare.Steps, verifyCommitOnMain+" --resolve-tag") {
+		t.Error("prepare job does not resolve and verify manual release_tag dispatches against origin/main")
+	}
+	if !workflowStepHasEnv(prepare.Steps, "WORKFLOW_RUN_TITLE", "${{ github.event.workflow_run.display_title }}") {
+		t.Error("prepare job does not fall back to workflow_run.display_title when head_branch is null")
 	}
 	if workflowRuns(prepare.Steps, "checkout_ref=$GITHUB_REF") {
 		t.Error("prepare job sets checkout_ref=$GITHUB_REF, which makes actions/checkout fetch the live branch tip instead of pinning GITHUB_SHA")
@@ -185,7 +194,11 @@ type githubActionsTriggers struct {
 	Push             githubActionsPushTrigger        `yaml:"push"`
 	PullRequest      githubActionsPushTrigger        `yaml:"pull_request"`
 	WorkflowRun      githubActionsWorkflowRunTrigger `yaml:"workflow_run"`
-	WorkflowDispatch yaml.Node                       `yaml:"workflow_dispatch"`
+	WorkflowDispatch githubActionsDispatchTrigger    `yaml:"workflow_dispatch"`
+}
+
+type githubActionsDispatchTrigger struct {
+	Inputs map[string]yaml.Node `yaml:"inputs"`
 }
 
 type githubActionsPushTrigger struct {
@@ -283,6 +296,15 @@ func workflowUsesPrefix(steps []githubActionStep, prefix string) bool {
 func workflowRuns(steps []githubActionStep, want string) bool {
 	for _, step := range steps {
 		if strings.Contains(step.Run, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowStepHasEnv(steps []githubActionStep, key, want string) bool {
+	for _, step := range steps {
+		if step.Env[key] == want {
 			return true
 		}
 	}

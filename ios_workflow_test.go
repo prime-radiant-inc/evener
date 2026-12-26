@@ -46,12 +46,21 @@ func TestIOSWorkflowTriggersOnlyViaMainReleaseTagOrDispatch(t *testing.T) {
 	if !reflect.DeepEqual(workflow.On.WorkflowRun.Workflows, []string{releaseTagWorkflowName}) || !reflect.DeepEqual(workflow.On.WorkflowRun.Types, []string{"completed"}) {
 		t.Errorf("ios-testflight workflow_run = %+v, want workflows [%q] types [\"completed\"]", workflow.On.WorkflowRun, releaseTagWorkflowName)
 	}
+	if _, ok := workflow.On.WorkflowDispatch.Inputs["release_tag"]; !ok {
+		t.Error("ios-testflight workflow_dispatch is missing release_tag input for commits predating release-tag.yml")
+	}
 	verifyJob, ok := workflow.Jobs["verify-release"]
 	if !ok {
 		t.Fatal("ios-testflight workflow is missing the verify-release job")
 	}
 	if !workflowRuns(verifyJob.Steps, `^v[0-9]`) {
 		t.Error("verify-release does not filter workflow_run tags to v[0-9]*")
+	}
+	if !workflowRuns(verifyJob.Steps, verifyCommitOnMain+" --resolve-tag") {
+		t.Error("verify-release does not resolve and verify manual release_tag dispatches against origin/main")
+	}
+	if !workflowStepHasEnv(verifyJob.Steps, "WORKFLOW_RUN_TITLE", "${{ github.event.workflow_run.display_title }}") {
+		t.Error("verify-release does not fall back to workflow_run.display_title when head_branch is null")
 	}
 }
 
@@ -81,6 +90,18 @@ func TestIOSWorkflowJobGuards(t *testing.T) {
 	}
 	if workflowRuns(archive.Steps, "GITHUB_REF_NAME") {
 		t.Error("archive-and-upload reads GITHUB_REF_NAME, which is 'main' under workflow_run rather than the release tag")
+	}
+	verifyIdx, targetCheckoutIdx := -1, -1
+	for i, step := range archive.Steps {
+		if verifyIdx < 0 && strings.Contains(step.Run, verifyCommitOnMain) {
+			verifyIdx = i
+		}
+		if strings.HasPrefix(step.Uses, "actions/checkout@") && step.With["ref"] != nil {
+			targetCheckoutIdx = i
+		}
+	}
+	if verifyIdx < 0 || targetCheckoutIdx < 0 || verifyIdx >= targetCheckoutIdx {
+		t.Errorf("archive-and-upload must run main's %s (step %d) before checking out checkout_sha (step %d) so commits predating %s can archive", verifyCommitOnMain, verifyIdx, targetCheckoutIdx, releaseTagWorkflowPath)
 	}
 }
 

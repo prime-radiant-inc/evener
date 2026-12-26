@@ -70,13 +70,18 @@ tests. To run the Board suite locally, use
 
 The [TestFlight workflow](../../../.github/workflows/ios-testflight.yml)
 accepts a numeric release tag on main, or a manual dispatch from main.
-The tag sets the marketing version. On a manual dispatch, specify
-`marketing_version` or use the value in `ios/Config/Base.xcconfig`. Leave
-`build_number` blank to query App Store Connect for the next build in that
-version train. Update [What to Test](../../../ios/TestFlight.txt) for the
-release. The Swift client starts with an empty device profile. Before updating,
-testers should finish or copy any drafts and pending shares they wish to keep,
-then pair their hubs again after the update.
+The tag sets the marketing version. On a manual dispatch, pass `release_tag`
+to archive an existing `v[0-9]*` tag on `main` (for example, a tag pushed on
+an older `main` commit that lacks
+[`release-tag.yml`](../../../.github/workflows/release-tag.yml); the
+[binaries workflow](../../../.github/workflows/binaries.yml) accepts the same
+`release_tag` dispatch input on `main`), or specify `marketing_version` or use
+the value in `ios/Config/Base.xcconfig`. Leave `build_number` blank to query
+App Store Connect for the next build in that version train. Update
+[What to Test](../../../ios/TestFlight.txt) for the release. The Swift client
+starts with an empty device profile. Before updating, testers should finish or
+copy any drafts and pending shares they wish to keep, then pair their hubs
+again after the update.
 
 The workflow uses the Fastlane bundle in `ios/` with Ruby 3.3.6 and Bundler
 2.7.2. It uses the existing signing team, distribution certificate, separate

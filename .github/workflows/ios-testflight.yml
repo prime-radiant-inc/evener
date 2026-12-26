@@ -22,6 +22,12 @@ on:
         required: false
         type: string
 
+      release_tag:
+        description: "Existing v[0-9]* tag on main to archive and upload (including commits predating release-tag.yml); leave recovery_run_id blank"
+        required: false
+        default: ""
+        type: string
+
       recovery_run_id:
         description: "Verify an uploaded build from this workflow run; leave blank to archive and upload"
         required: false
@@ -61,20 +67,39 @@ jobs:
         id: verify
         env:
           WORKFLOW_RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_RUN_TITLE: ${{ github.event.workflow_run.display_title }}
           WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          IOS_MARKETING_VERSION_INPUT: ${{ inputs.marketing_version }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == "workflow_run" ]]; then
-            if [[ ! "$WORKFLOW_RUN_BRANCH" =~ ^v[0-9] ]]; then
-              echo "Tag $WORKFLOW_RUN_BRANCH does not match v[0-9]*; skipping TestFlight archive"
+            tag_name="${WORKFLOW_RUN_BRANCH:-$WORKFLOW_RUN_TITLE}"
+            if [[ ! "$tag_name" =~ ^v[0-9] ]]; then
+              echo "Tag $tag_name does not match v[0-9]*; skipping TestFlight archive"
               echo "should_archive=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            scripts/ops/verify-commit-on-main.sh --tag "$WORKFLOW_RUN_BRANCH" "$WORKFLOW_RUN_SHA"
+            scripts/ops/verify-commit-on-main.sh --tag "$tag_name" "$WORKFLOW_RUN_SHA"
             {
               echo "should_archive=true"
               echo "checkout_sha=$WORKFLOW_RUN_SHA"
-              echo "release_tag=$WORKFLOW_RUN_BRANCH"
+              echo "release_tag=$tag_name"
+            } >> "$GITHUB_OUTPUT"
+          elif [[ -n "$INPUT_RELEASE_TAG" ]]; then
+            if [[ ! "$INPUT_RELEASE_TAG" =~ ^v[0-9] ]]; then
+              echo "release_tag must match v[0-9]*: $INPUT_RELEASE_TAG" >&2
+              exit 1
+            fi
+            if [[ -n "$IOS_MARKETING_VERSION_INPUT" && "$IOS_MARKETING_VERSION_INPUT" != "${INPUT_RELEASE_TAG#v}" ]]; then
+              echo "marketing_version ($IOS_MARKETING_VERSION_INPUT) conflicts with release_tag ($INPUT_RELEASE_TAG)" >&2
+              exit 1
+            fi
+            resolved_sha="$(scripts/ops/verify-commit-on-main.sh --resolve-tag "$INPUT_RELEASE_TAG")"
+            {
+              echo "should_archive=true"
+              echo "checkout_sha=$resolved_sha"
+              echo "release_tag=$INPUT_RELEASE_TAG"
             } >> "$GITHUB_OUTPUT"
           else
             scripts/ops/verify-commit-on-main.sh "$GITHUB_SHA"
@@ -92,26 +117,32 @@ jobs:
     environment: apple-release
     timeout-minutes: 90
     steps:
-      - name: Check out verified source commit
+      - name: Check out main verification script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.verify-release.outputs.checkout_sha }}
       - name: Verify this commit is on main
         env:
           RELEASE_TAG: ${{ needs.verify-release.outputs.release_tag }}
           TARGET_SHA: ${{ needs.verify-release.outputs.checkout_sha }}
         run: |
           set -euo pipefail
-          actual="$(git rev-parse HEAD)"
-          test "$actual" = "$TARGET_SHA" || {
-            echo "Checked-out HEAD ($actual) does not match verified commit ($TARGET_SHA)" >&2
-            exit 1
-          }
           if [[ -n "$RELEASE_TAG" ]]; then
             scripts/ops/verify-commit-on-main.sh --tag "$RELEASE_TAG" "$TARGET_SHA"
           else
             scripts/ops/verify-commit-on-main.sh "$TARGET_SHA"
           fi
+      - name: Check out verified source commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify-release.outputs.checkout_sha }}
+      - name: Verify checked-out source matches verified commit
+        env:
+          TARGET_SHA: ${{ needs.verify-release.outputs.checkout_sha }}
+        run: |
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$TARGET_SHA" || {
+            echo "Checked-out HEAD ($actual) does not match verified commit ($TARGET_SHA)" >&2
+            exit 1
+          }
       - name: Select and verify Xcode
         run: |
           sudo xcode-select --switch "/Applications/Xcode_${XCODE_VERSION}.app"
@@ -370,9 +401,11 @@ jobs:
       - name: Validate recovery run
         env:
           RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          [[ -z "$INPUT_RELEASE_TAG" ]] || { echo "release_tag and recovery_run_id cannot be used together" >&2; exit 1; }
           [[ "$RECOVERY_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "Recovery run ID must be numeric" >&2; exit 1; }
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RECOVERY_RUN_ID" > "$RUNNER_TEMP/recovery-run.json"
       - name: Download the original signed archive
@@ -400,7 +433,7 @@ jobs:
             abort "Recovery requires a manual dispatch from main or a release-tag run" unless dispatch || tag_workflow_run || tag_push
             source = File.read("build/source-revision.txt").strip
             abort "Artifact source revision is not a commit sha" unless source.match?(/\A[0-9a-f]{40}\z/)
-            if dispatch || tag_push
+            if tag_push
               abort "Artifact source does not match the original run" unless source == run.fetch("head_sha")
             end
             puts source

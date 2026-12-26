@@ -7,6 +7,12 @@ on:
     workflows: ["Release Tag"]
     types: [completed]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing v* tag on main to build, sign, and publish (including commits predating release-tag.yml); leave blank for a snapshot build"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -38,16 +44,31 @@ jobs:
         id: target
         env:
           WORKFLOW_RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_RUN_TITLE: ${{ github.event.workflow_run.display_title }}
           WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
-            scripts/ops/verify-commit-on-main.sh --tag "$WORKFLOW_RUN_BRANCH" "$WORKFLOW_RUN_SHA"
+            tag_name="${WORKFLOW_RUN_BRANCH:-$WORKFLOW_RUN_TITLE}"
+            scripts/ops/verify-commit-on-main.sh --tag "$tag_name" "$WORKFLOW_RUN_SHA"
             {
               echo "mode=release"
-              echo "release_tag=$WORKFLOW_RUN_BRANCH"
-              echo "checkout_ref=refs/tags/$WORKFLOW_RUN_BRANCH"
+              echo "release_tag=$tag_name"
+              echo "checkout_ref=refs/tags/$tag_name"
               echo "checkout_sha=$WORKFLOW_RUN_SHA"
+            } >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_RELEASE_TAG" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "release_tag dispatch requires refs/heads/main, got $GITHUB_REF" >&2
+              exit 1
+            fi
+            resolved_sha="$(scripts/ops/verify-commit-on-main.sh --resolve-tag "$INPUT_RELEASE_TAG")"
+            {
+              echo "mode=release"
+              echo "release_tag=$INPUT_RELEASE_TAG"
+              echo "checkout_ref=refs/tags/$INPUT_RELEASE_TAG"
+              echo "checkout_sha=$resolved_sha"
             } >> "$GITHUB_OUTPUT"
           elif [ "$GITHUB_REF" = "refs/heads/main" ]; then
             scripts/ops/verify-commit-on-main.sh "$GITHUB_SHA"

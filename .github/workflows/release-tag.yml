@@ -1,4 +1,5 @@
 name: Release Tag
+run-name: ${{ github.ref_name }}
 
 # Pushing a v* tag runs workflow YAML from the tagged commit rather than main,
 # so this workflow stays secretless and never checks out the repository. Its
