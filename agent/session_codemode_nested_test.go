@@ -856,7 +856,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		if len(writeOut.Record.ArgsPreview) > schema.MaxCodeCallArgsPreviewBytes {
 			t.Fatalf("CodeToolCallRecord.ArgsPreview len=%d, want <= %d", len(writeOut.Record.ArgsPreview), schema.MaxCodeCallArgsPreviewBytes)
 		}
-		pendingSends := sess.jobManager.pendingWatchSendDeliveries(nil)
+		pendingSends := sess.jobManager.pendingWatchSendDeliveries()
 		var renderedFrame string
 		for _, p := range pendingSends {
 			if p.cfg.eventFilter != nil && p.cfg.eventFilter.ToolName == "write_file" {

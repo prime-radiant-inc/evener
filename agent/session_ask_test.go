@@ -4398,7 +4398,7 @@ func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 	if got := sess.State(); got != SessionAwaiting {
 		t.Fatalf("live state after observer yield = %q, want %q", got, SessionAwaiting)
 	}
-	if pending := fixture.sourceJM.pendingWatchSendDeliveries(nil); len(pending) != 0 {
+	if pending := fixture.sourceJM.pendingWatchSendDeliveries(); len(pending) != 0 {
 		t.Fatalf("observer watch remained pending after lifecycle yield: %#v", pending)
 	}
 	attentionIDs, err := fixture.root.pendingDelegateAttentionIDs()

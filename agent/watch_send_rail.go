@@ -219,12 +219,11 @@ func (jm *jobManager) recordWatchSends(deliveries []watchSendDelivery) (tokens [
 		if !ok {
 			continue // recordWatchSend already produced diagnostics/drops
 		}
-		// A partial-persist failure still returns ok=true with the persisted
-		// state: the pending frame is already journaled and committed to the
-		// runtime map, so it owes the owner a wake like any recorded send —
-		// otherwise the frame stalls until unrelated activity. The failure
-		// itself is already queued as a diagnostic at the persist site, so it
-		// coexists with the token/kick below.
+		// A stable enqueue whose verification fails still returns ok=true with
+		// the persisted state: the pending frame is already journaled and
+		// committed to the runtime map, so it owes the owner a wake like any
+		// recorded send, or the frame stalls until unrelated activity. The error
+		// is returned beside the token or kick below.
 		recorded = true
 		if state.Key.ResolvedSendTo == runtimeMessageAliasCaller {
 			tokens = append(tokens, watchSendTokenNotification("", state))
@@ -672,42 +671,6 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 	// as one group: AppendBatch writes them with a single fsync and rolls the
 	// whole group back on failure (all-or-nothing). A lone pending event stays
 	// on the appendEvent seam inside appendWatchSendEvents.
-	// Without the batch seam (jm.appendEvents == nil) a multi-event group has
-	// no atomic write: keep the pre-batch sequential protocol instead, so a
-	// later eviction write can fail while the pending event is already
-	// durable — persisted=true with each durable prefix committed to the
-	// runtime map — instead of leaving a durable prefix behind an ok=false
-	// return that never commits it.
-	if len(record.evictions) != 0 && jm.appendEvents == nil && len(teardownEvents) == 0 {
-		if err := jm.appendWatchSendEvents(record.pendingEvents); err != nil {
-			jm.enqueueWatchNotifications([]jobNotification{
-				watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send pending state failed: "+limitWatchText(err.Error(), watchReadErrorMaxChars)),
-			})
-			return state, false, err
-		}
-		// Promote the receipt before the runtime map publishes the frame to
-		// drains, so a drain that delivers it at once reuses that receipt.
-		completed, verr := jm.verifyStableWatchEnqueue(enqueueReceipt, record.persisted)
-		enqueueCompleted = completed
-		jm.commitWatchSendPendingRecord(record, d.allowAfterTerminalExpiry)
-		var evictionDiagnostics []jobNotification
-		for _, eviction := range record.evictions {
-			applied, err := jm.appendWatchSendTerminalSnapshots([]watchSendTerminalSnapshot{eviction.terminal})
-			if err != nil {
-				jm.removeWatchSendTerminalSnapshots(applied)
-				jm.enqueueWatchNotifications([]jobNotification{
-					watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send pending state failed: "+limitWatchText(err.Error(), watchReadErrorMaxChars)),
-				})
-				return record.persisted, true, err
-			}
-			jm.removeWatchSendTerminalSnapshots(applied)
-			evictionDiagnostics = append(evictionDiagnostics, eviction.diagnostic)
-		}
-		for _, diagnostic := range evictionDiagnostics {
-			jm.enqueueWatchNotifications([]jobNotification{diagnostic})
-		}
-		return record.persisted, true, verr
-	}
 	group := append([]jobstore.Event(nil), record.pendingEvents...)
 	group = append(group, teardownEvents...)
 	var evictionSnapshots []watchSendTerminalSnapshot
@@ -745,9 +708,7 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 // verifyStableWatchEnqueue completes an admitted stable enqueue and checks the
 // persisted pending frame survives a durable refold. Callers run it before
 // committing the frame to the runtime map, so no drain sees the frame before
-// its receipt is promoted and remembered. Both persist branches
-// (the nil-seam sequential protocol and the batch group write) share it so
-// their verification cannot diverge. completed reports whether
+// its receipt is promoted and remembered. completed reports whether
 // CompleteWatchEnqueue consumed the receipt: the caller must still skip the
 // deferred abort when a later refold check fails. A nil receipt is a
 // non-stable send: nothing to verify.
@@ -1470,19 +1431,17 @@ func (jm *jobManager) appendWatchSendEvents(events []jobstore.Event) error {
 	// Single-event appends stay on the appendEvent seam — one fsync either way,
 	// and fault-injection harnesses stubbing only appendEvent keep intercepting
 	// settle/drop/pending writes (same shape as appendJobEvents).
-	if len(events) > 1 && jm.appendEvents != nil {
+	if len(events) > 1 {
 		if err := jm.appendEvents(events); err != nil {
 			return err
 		}
 		jm.noteAcceptedWatchEvents(events)
 		return nil
 	}
-	for _, e := range events {
-		if err := jm.appendEvent(e); err != nil {
-			return err
-		}
-		jm.noteAcceptedWatchEvents([]jobstore.Event{e})
+	if err := jm.appendEvent(events[0]); err != nil {
+		return err
 	}
+	jm.noteAcceptedWatchEvents(events)
 	return nil
 }
 
@@ -1519,7 +1478,7 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 	if !retrySettled {
 		return result, nil
 	}
-	for _, delivery := range jm.pendingWatchSendDeliveries(nil) {
+	for _, delivery := range jm.pendingWatchSendDeliveries() {
 		target := delivery.state.Key.ResolvedSendTo
 		if target == runtimeMessageAliasCaller {
 			// Caller sends render on the OWNING session's own rail. Tokens are
@@ -1547,7 +1506,7 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 	return result, errors.Join(errs...)
 }
 
-func (jm *jobManager) pendingWatchSendDeliveries(include func(*jobstore.WatchSendState) bool) []pendingWatchSendDelivery {
+func (jm *jobManager) pendingWatchSendDeliveries() []pendingWatchSendDelivery {
 	jm.mu.Lock()
 
 	var all []pendingWatchSendDelivery
@@ -1574,13 +1533,7 @@ func (jm *jobManager) pendingWatchSendDeliveries(include func(*jobstore.WatchSen
 	}
 	jm.mu.Unlock()
 
-	deliveries := all[:0]
-	for _, delivery := range all {
-		if include == nil || include(&delivery.state) {
-			deliveries = append(deliveries, delivery)
-		}
-	}
-	return deliveries
+	return all
 }
 
 func (jm *jobManager) kick() {
