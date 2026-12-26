@@ -60,26 +60,26 @@ func failNthPorcelainRead(n int, stderr string) func(args []string) (string, err
 // the runner memoizes the listing otherwise — so this seeds a collectible lane
 // for sweep 1 to remove. That removal invalidates the memo, sweep 3 re-reads,
 // and this fails that read.
-func TestWorktreePrune_Sweep3_ListingFails(t *testing.T) {
+func TestWorktreeSweep_Sweep3_ListingFails(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	r.addManagedWorktreeFixture(t, "collectible-lane")
 	scriptedGitRunner(r.s, failNthPorcelainRead(2, "forced sweep-3 listing failure"))
 
-	_, err := r.pruneOp(t)
-	if err == nil || !strings.Contains(err.Error(), "sweep 3 listing worktrees") {
+	_, err := r.sweepOp(t)
+	if err == nil || !strings.Contains(err.Error(), "registry pass: listing worktrees") {
 		t.Fatalf("prune with sweep 3's listing failing: err = %v, want the sweep-3 listing error", err)
 	}
 }
 
 // The paired case, so the two prune listings stay distinguishable: sweep 1's
 // initial scan failing reports the plain listing error, not sweep 3's.
-func TestWorktreePrune_InitialListingFails(t *testing.T) {
+func TestWorktreeSweep_InitialListingFails(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	scriptedGitRunner(r.s, failNthPorcelainRead(1, "forced initial listing failure"))
 
-	_, err := r.pruneOp(t)
+	_, err := r.sweepOp(t)
 	if err == nil || !strings.Contains(err.Error(), "listing worktrees") {
 		t.Fatalf("prune with the initial listing failing: err = %v, want the listing error", err)
 	}

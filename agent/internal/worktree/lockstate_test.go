@@ -139,10 +139,10 @@ func TestDecideEveryCell(t *testing.T) {
 		// Row "prune candidate": unlocked → eligible (other conditions apply);
 		// any locked → skip. Owner-independent (§5 prune sweep 1); the prune
 		// sweep adds its own-marker residue exception.
-		{EvPruneCandidate, Unlocked, ActNone, "prune/unlocked: eligible, other conditions apply"},
-		{EvPruneCandidate, OwnSession, ActSkip, "prune/own-session: locked → skip"},
-		{EvPruneCandidate, OwnDelegate, ActSkip, "prune/own-dlg: locked → skip"},
-		{EvPruneCandidate, Foreign, ActSkip, "prune/foreign: locked → skip"},
+		{EvSweepCandidate, Unlocked, ActNone, "sweep/unlocked: eligible, other conditions apply"},
+		{EvSweepCandidate, OwnSession, ActSkip, "sweep/own-session: locked → skip"},
+		{EvSweepCandidate, OwnDelegate, ActSkip, "sweep/own-dlg: locked → skip"},
+		{EvSweepCandidate, Foreign, ActSkip, "sweep/foreign: locked → skip"},
 	}
 
 	if len(cases) != 15*4 {
@@ -184,7 +184,7 @@ func TestDecideTotalOutOfRange(t *testing.T) {
 		{EvDelegateRevive, LockState(999)},
 		{EvDisposeUnchanged, LockState(999)},
 		{EvDisposeChanged, LockState(999)},
-		{EvPruneCandidate, LockState(42)},
+		{EvSweepCandidate, LockState(42)},
 		{LockEvent(-7), LockState(-7)},
 	}
 	for _, c := range cases {
@@ -235,7 +235,7 @@ func TestLockEventString(t *testing.T) {
 		{EvDisposeUnchanged, "EvDisposeUnchanged"},
 		{EvDisposeChanged, "EvDisposeChanged"},
 		{EvUnlockDelegate, "EvUnlockDelegate"},
-		{EvPruneCandidate, "EvPruneCandidate"},
+		{EvSweepCandidate, "EvSweepCandidate"},
 		{LockEvent(999), "LockEvent(?)"},
 	}
 	for _, c := range cases {

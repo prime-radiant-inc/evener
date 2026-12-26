@@ -216,7 +216,7 @@ func (s *Session) worktreeCleanupRun(mainRepoRoot string) (worktree.GitRunner, *
 // that does not exist yet canonicalizes to itself, under which nothing can
 // resolve, so this correctly reports ok=false rather than panicking or
 // guessing. Shared by isUnderManagedDir (spec §4 switch by-path step 2) and
-// the list/prune managed-entry enumeration (spec §5 list step 2's "not bare
+// the list/sweep managed-entry enumeration (spec §5 list step 2's "not bare
 // HasPrefix" rule — a bare string-prefix compare collides when one Project.ID
 // string prefixes another).
 func relPathUnderManagedDir(canonicalPath, projectDir string) (rel string, ok bool) {
@@ -261,7 +261,7 @@ type managedEntry struct {
 }
 
 // checkoutLocationOf finds which worktree currently has refs/heads/<branch>
-// checked out, for reporting prune sweep 2's "checked out at <path>" skip
+// checked out, for reporting sweep pass 2's "checked out at <path>" skip
 // (spec §5 sweep 2). ok is false when no worktree has the branch checked out.
 func checkoutLocationOf(run worktree.GitRunner, branch string) (path string, ok bool) {
 	out, err := run("worktree", "list", "--porcelain")
@@ -602,7 +602,7 @@ func (s *Session) worktreeStateSnapshot() worktreeState {
 // by `list`, which resolves the project from the live restore root so the lanes
 // that still exist are still enumerated. The fallback is deliberately NOT
 // global: it would otherwise silently re-enable close-time unlocking, the
-// residue sweep, and adopt/remove/prune under a dead anchor.
+// residue sweep, and adopt/remove/sweep under a dead anchor.
 func (s *Session) worktreeStateSnapshotWith(allowAnchorFallback bool) worktreeState {
 	s.mu.Lock()
 	local, _ := s.env.(*execenv.LocalExecutionEnvironment)
@@ -930,7 +930,7 @@ func (s *Session) exitWorktree() (string, bool, error) {
 
 // liveWorkUnder implements worktreeGuard.liveWorkUnder() (spec §7): live
 // child/delegate/shell working directories at or under path, for the remove
-// and prune guards (spec §5 remove step 4). Shell launch directories come from
+// and sweep guards (spec §5 remove step 4). Shell launch directories come from
 // shell JobRecords. Delegate lanes, lifecycle, and child identities come from
 // stable controller descriptors; a resident child's current env additionally
 // covers a delegate that switched worktrees after launch. It is best-effort

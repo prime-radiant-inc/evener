@@ -519,7 +519,7 @@ type Session struct {
 	// worktreeGitVersionOK memoizes the once-per-session `git version` preflight
 	// (spec §3 step 6) so the floor check forks git at most once.
 	//
-	// worktreeLiveWorkStub is a test-only seam for the remove/prune live-work
+	// worktreeLiveWorkStub is a test-only seam for the remove/sweep live-work
 	// guard (spec §5 remove step 4): when set, liveWorkUnder calls it instead
 	// of its production job-manager/subagent scan (session_tools_worktree.go).
 	// Nothing in production code ever sets this field.
@@ -531,7 +531,7 @@ type Session struct {
 	// Nothing in production code ever sets this field.
 	//
 	// worktreeBeforeStrandedMarkerRelease is a test-only seam called with the lane
-	// path immediately before prune releases a stranded own marker, so a test can
+	// path immediately before sweep releases a stranded own marker, so a test can
 	// change who holds the lane at the one moment between deciding to release
 	// and releasing. Nil in production.
 	worktreeRestoreEnv                  *execenv.LocalExecutionEnvironment

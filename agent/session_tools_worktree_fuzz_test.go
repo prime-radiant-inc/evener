@@ -10,7 +10,7 @@ import (
 
 // FuzzWorktreeSessionProgram replays bounded worktree lifecycle programs
 // through a real Session and registered manage_worktree tool. The harness
-// supplies a scripted Git runner, so every create/switch/exit/list/remove/prune
+// supplies a scripted Git runner, so every create/switch/exit/list/remove/sweep
 // command stays offline while the production orchestration, sidecars, lock
 // rules, and environment restore behavior remain real.
 func FuzzWorktreeSessionProgram(f *testing.F) {
@@ -87,7 +87,7 @@ func scriptedWorktreeReplay(t *testing.T, program []byte) {
 	}
 
 	// Exercise remove's full clean, merge-gated, branch-delete path on an
-	// inactive lane, then prune every remaining unlocked lane. Both operations
+	// inactive lane, then sweep every remaining unlocked lane. Both operations
 	// execute against the same real sidecar and Session state as normal tools.
 	h.exitToRoot(t)
 	cleanupName := scriptedFreshName(h, "cleanup")
@@ -113,8 +113,8 @@ func scriptedWorktreeReplay(t *testing.T, program []byte) {
 	h.requireNoSidecar(t, cleanupName)
 	h.assertInvariants(t)
 
-	if _, err := h.exec(map[string]any{"operation": "prune"}); err != nil {
-		t.Fatalf("prune unlocked scripted lanes: %v", err)
+	if _, err := h.exec(map[string]any{"operation": "sweep"}); err != nil {
+		t.Fatalf("sweep unlocked scripted lanes: %v", err)
 	}
 	h.requireAtRoot(t)
 	h.assertInvariants(t)
@@ -228,8 +228,8 @@ func scriptedWorktreeStep(t *testing.T, h *scriptedWorktreeSession, step int, ra
 		}
 	case 9:
 		h.exitToRoot(t)
-		if _, err := h.exec(map[string]any{"operation": "prune"}); err != nil {
-			t.Fatalf("prune: %v", err)
+		if _, err := h.exec(map[string]any{"operation": "sweep"}); err != nil {
+			t.Fatalf("sweep: %v", err)
 		}
 	case 10:
 		path, managed := h.currentState()

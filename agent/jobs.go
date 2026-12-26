@@ -640,7 +640,7 @@ func (jm *jobManager) stampLastActivityLocked(jobID string) {
 }
 
 // liveWorkHandle pairs a live job's launch-time working directory with a
-// human-readable handle identifying it, for the manage_worktree remove/prune
+// human-readable handle identifying it, for the manage_worktree remove/sweep
 // live-work guard (spec §5 remove step 4, §7 liveWorkUnder).
 type liveWorkHandle struct {
 	dir    string

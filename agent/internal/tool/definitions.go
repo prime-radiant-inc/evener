@@ -1218,7 +1218,7 @@ func DefDoctorEvener() llm.ToolDefinition {
 // description and enforced by the handler, not the schema. Each arg's own
 // description names the operations that read it.
 func DefManageWorktree() llm.ToolDefinition {
-	desc := "Manage git worktrees for isolated, parallel, or risky work. `prune` removes lanes without unmerged work. `dispose` permanently ends a delegate."
+	desc := "Manage git worktrees for isolated, parallel, or risky work. `sweep` removes every managed worktree in this project that has no unmerged work; `remove` with `name` and `delete_branch=true` clears one lane. `dispose` permanently ends a delegate."
 	return llm.ToolDefinition{
 		Name:        "manage_worktree",
 		Description: desc,
@@ -1229,7 +1229,7 @@ func DefManageWorktree() llm.ToolDefinition {
 				"operation": map[string]any{
 					"type":        "string",
 					"description": "Worktree operation.",
-					"enum":        []string{"create", "list", "switch", "adopt", "exit", "remove", "prune", "unlock", "dispose"},
+					"enum":        []string{"create", "list", "switch", "adopt", "exit", "remove", "sweep", "unlock", "dispose"},
 				},
 				"name": map[string]any{
 					"type":        "string",
@@ -1265,7 +1265,7 @@ func DefManageWorktree() llm.ToolDefinition {
 				},
 				"orphaned_delegate_days": map[string]any{
 					"type":        "number",
-					"description": "Prune locks for parents inactive this many days (default 0; positive min ~0.00072).",
+					"description": "Sweep only: also release locked delegate lanes whose parent session is gone or inactive this many days (default 0; positive min ~0.00072).",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
@@ -1290,7 +1290,7 @@ func DefManageWorktree() llm.ToolDefinition {
 // (delegate-lane disposal spec §P1 "Availability"). It is served — under the
 // same tool name — to a worktree-isolated coordinator: a delegate spawned with
 // isolation:"worktree" that itself carries a delegation allowance. Such a
-// session lives inside its own lane; letting it create/switch/remove/prune
+// session lives inside its own lane; letting it create/switch/remove/sweep
 // worktrees would let it disturb the sibling lanes its parent created (see
 // rootOnlyWorktreeTools), so the schema exposes only the dispose operation —
 // retiring its OWN sub-delegates' lanes. The registry can add or remove only

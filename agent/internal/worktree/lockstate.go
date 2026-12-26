@@ -95,9 +95,9 @@ const (
 	// caller (the parent-only rule), a check ClassifyReason deliberately does
 	// not make for the other delegate lifecycle events.
 	EvUnlockDelegate
-	// EvPruneCandidate: `prune` evaluating a candidate managed worktree
-	// (§5 prune sweep 1, table row "prune candidate").
-	EvPruneCandidate
+	// EvSweepCandidate: `sweep` evaluating a candidate managed worktree
+	// (§5 sweep pass 1, table row "prune candidate").
+	EvSweepCandidate
 )
 
 // LockAction is the single lock manipulation Decide prescribes. The caller
@@ -108,7 +108,7 @@ const (
 	// ActNone: take no lock action. Covers the table's "no-op" (leave an
 	// unlocked tree on leave), "leave untouched" (foreign tree on leave),
 	// "proceed" (remove an unlocked target), "keep" (disposal of a changed
-	// unlocked lane), and "eligible" (prune of an unlocked candidate — other
+	// unlocked lane), and "eligible" (sweep of an unlocked candidate — other
 	// conditions still apply). The caller proceeds with whatever the event
 	// otherwise entails; only the *lock* is left alone.
 	ActNone LockAction = iota
@@ -139,8 +139,8 @@ const (
 	// is the one restore that *can* refuse, because the restore root is a safe
 	// alternative.
 	ActRefuseToRestoreRoot
-	// ActSkip: `prune` skips this candidate because it is locked, regardless of
-	// owner (§5 prune sweep 1: the occupancy rule protects the current session,
+	// ActSkip: `sweep` skips this candidate because it is locked, regardless of
+	// owner (§5 sweep pass 1: the occupancy rule protects the current session,
 	// other sessions, and live delegates with no creator comparison).
 	ActSkip
 	// ActAtomicAddLock: create the worktree and take the lock in one atomic
@@ -202,8 +202,8 @@ func (e LockEvent) String() string {
 		return "EvDisposeChanged"
 	case EvUnlockDelegate:
 		return "EvUnlockDelegate"
-	case EvPruneCandidate:
-		return "EvPruneCandidate"
+	case EvSweepCandidate:
+		return "EvSweepCandidate"
 	default:
 		return "LockEvent(?)"
 	}
@@ -260,7 +260,7 @@ func (a LockAction) String() string {
 //     own → treated as Foreign.
 //   - Create events (EvCreate, EvDelegateCreate): the tree does not exist yet,
 //     so every locked state is unreachable ("—") and refuses.
-//   - EvPruneCandidate: owner-independent — any lock skips.
+//   - EvSweepCandidate: owner-independent — any lock skips.
 func Decide(ev LockEvent, st LockState) LockAction {
 	switch ev {
 
@@ -448,7 +448,7 @@ func Decide(ev LockEvent, st LockState) LockAction {
 		// own marker → unlock → remove; foreign → "—" (the dlg lock is the
 		// disposer's). Owner is the evener:dlg: marker (OwnDelegate). The
 		// unlocked cell is crash residue (§9 step 4: "a crash after unlock but
-		// before remove leaves an unlocked unchanged lane → prune collects
+		// before remove leaves an unlocked unchanged lane → sweep collects
 		// it"); there is no lock to release, so the *lock action* is ActNone
 		// and the caller proceeds straight to remove. (Returning ActUnlock
 		// here would drive `git worktree unlock` on an already-unlocked tree,
@@ -501,12 +501,12 @@ func Decide(ev LockEvent, st LockState) LockAction {
 			return ActRefuse
 		}
 
-	case EvPruneCandidate:
+	case EvSweepCandidate:
 		// Row "prune candidate": unlocked → eligible (other conditions apply);
-		// any locked state → skip. Owner-independent (§5 prune sweep 1: "not
+		// any locked state → skip. Owner-independent (§5 sweep pass 1: "not
 		// locked" protects the current session, other sessions, and live
 		// delegates with no creator comparison). The exceptions live in the
-		// prune sweep, not here: a lane carrying the pruning session's own
+		// sweep pass, not here: a lane carrying the sweeping session's own
 		// marker while the session does not occupy it is crash residue, and —
 		// when the caller arms the orphan reclaim (#5471) — so is a foreign
 		// delegate marker whose parent provably cannot act as its disposer;
@@ -514,7 +514,7 @@ func Decide(ev LockEvent, st LockState) LockAction {
 		// not consult this row for them.
 		switch st {
 		case Unlocked:
-			return ActNone // eligible — other prune conditions still apply
+			return ActNone // eligible — other sweep conditions still apply
 		case OwnSession, OwnDelegate, Foreign:
 			return ActSkip
 		default:

@@ -306,17 +306,17 @@ func TestWorktreeListSummaryUnknownState(t *testing.T) {
 	}
 }
 
-// TestPruneDescriptionConveysBulkCleanup covers the F2 ergonomics fix: prune's
+// TestSweepDescriptionConveysBulkCleanup covers the F2 ergonomics fix: prune's
 // description must convey that it removes lanes with no unmerged work
 // (including from finished sessions), not read as a narrow "stale
 // registrations" chore — no live run reached for prune under the old wording.
-func TestPruneDescriptionConveysBulkCleanup(t *testing.T) {
+func TestSweepDescriptionConveysBulkCleanup(t *testing.T) {
 	t.Parallel()
 	desc := tool.DefManageWorktree().Description
 	if strings.Contains(desc, "stale worktree registrations") {
-		t.Fatal("prune still described as 'stale worktree registrations' — undersells it")
+		t.Fatal("sweep still described as 'stale worktree registrations' — undersells it")
 	}
 	if !strings.Contains(desc, "unmerged") {
-		t.Fatalf("prune description should mention it removes lanes with no unmerged work; got: %s", desc)
+		t.Fatalf("sweep description should mention it removes lanes with no unmerged work; got: %s", desc)
 	}
 }

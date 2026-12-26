@@ -15,7 +15,7 @@ import (
 // D0-auto-collectible delegate lanes so their original commits become gc-able
 // with nobody in the loop. It runs per top-level session on a local exec env,
 // once at open+laneSweepDelay and once at close after P0 disposal, over the same
-// extracted sweeps `prune` uses — but scoped to delegate sidecars past a grace
+// extracted sweeps `sweep` uses — but scoped to delegate sidecars past a grace
 // window, judged by the local-refs-only D0-auto predicate, marking only its own
 // store's records, and treating every per-lane failure as a lost race.
 
@@ -105,7 +105,7 @@ func (s *Session) disposeLaneResidueAtClose(ctx context.Context) {
 }
 
 // runLaneResidueSweep performs one residue-collection pass over this repo's
-// worktree root using the extracted prune sweeps under the P3 policy. It returns
+// worktree root using the the sweeps extracted from `sweep` under the P3 policy. It returns
 // true when ctx was cancelled during the pass (the close budget expired), so the
 // close caller can warn. A pass that cannot resolve a local git control env is a
 // silent no-op (nothing to collect).

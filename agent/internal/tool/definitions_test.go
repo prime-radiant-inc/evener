@@ -1084,7 +1084,7 @@ func TestDefinitionSchemaShapes(t *testing.T) {
 				if !ok {
 					t.Fatalf("operation enum = %T, want []string", props["operation"].(map[string]any)["enum"])
 				}
-				wantEnum := map[string]bool{"create": true, "list": true, "switch": true, "adopt": true, "exit": true, "remove": true, "prune": true, "unlock": true, "dispose": true}
+				wantEnum := map[string]bool{"create": true, "list": true, "switch": true, "adopt": true, "exit": true, "remove": true, "sweep": true, "unlock": true, "dispose": true}
 				if len(opEnum) != len(wantEnum) {
 					t.Errorf("operation enum = %v, want exactly %v", opEnum, wantEnum)
 				}
