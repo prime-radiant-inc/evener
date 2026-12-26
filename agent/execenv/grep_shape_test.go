@@ -18,8 +18,8 @@ import (
 // match "hit" (never "foo", but for ctx/deep, which pins that a directory's
 // files come before a sibling file extending its name) to pin how context windows join: overlapping,
 // touching, or apart, and at the end of a file that ends in a newline.
-// Directories named for a mode-specific fixture hold its old test tree so its
-// rows can search it without colliding with another row's pattern.
+// Each mode-specific fixture gets its own directory so a row's pattern cannot
+// match another row's tree.
 func writeGrepShapeTree(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
