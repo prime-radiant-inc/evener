@@ -182,9 +182,9 @@ The policy itself depends only on what the user chose:
   deleted. The startup line names the writable folder. `manage_worktree` cannot
   create worktrees there, since that needs the main checkout writable. The session
   is refused as before when the folder is in the repository's git dir, or holds that
-  git dir or a link on the way to it. A `workspace-write` session is also refused when
-  the repository's root is `/tmp` itself, whose other files Linux commands cannot see. So is one in a folder treated as non-Git that
-  holds a file the repository's config includes.
+  git dir or a link on the way to it. So is one in a folder treated as non-Git that
+  holds a file the repository's config includes, and a `workspace-write` one when the
+  repository's root is `/tmp` itself, whose other files Linux commands cannot see.
 
 ## Independently confined memory
 
