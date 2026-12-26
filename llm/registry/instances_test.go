@@ -1223,21 +1223,27 @@ func TestCredentialEmptyExpansionIsNoCredential(t *testing.T) {
 func TestCredentialHeaderCommandResolution(t *testing.T) {
 	for _, tt := range []struct {
 		name              string
+		auth              string
 		authHeader        string
 		headerKey         string
 		command           string
+		apiKey            string
 		token             string
 		stubErr           string
 		wantSource        string
 		wantValue         string
+		wantHeaderValue   string
 		wantHeaderGone    bool
 		wantWarning       string
 		checkRuns         bool
 		wantRuns          int
+		presence          bool
+		resolveAgain      bool
 		wantListingSource string
 	}{
 		{
 			name:           "failing header command drops the header",
+			auth:           "header",
 			authHeader:     "X-Gateway-Key",
 			headerKey:      "X-Gateway-Key",
 			command:        "$(get-gateway-token)",
@@ -1247,6 +1253,7 @@ func TestCredentialHeaderCommandResolution(t *testing.T) {
 		},
 		{
 			name:       "Authorization command runs once per resolution",
+			auth:       "header",
 			authHeader: "Authorization",
 			headerKey:  "Authorization",
 			command:    "$(flaky)",
@@ -1256,6 +1263,7 @@ func TestCredentialHeaderCommandResolution(t *testing.T) {
 		},
 		{
 			name:       "lowercase authorization header carries the minted credential",
+			auth:       "header",
 			authHeader: "Authorization",
 			headerKey:  "authorization",
 			command:    "$(mint-auth)",
@@ -1267,6 +1275,7 @@ func TestCredentialHeaderCommandResolution(t *testing.T) {
 		},
 		{
 			name:              "exact case custom auth header carries the minted credential",
+			auth:              "header",
 			authHeader:        "X-Api-Key",
 			headerKey:         "X-Api-Key",
 			command:           "$(get-key)",
@@ -1279,6 +1288,7 @@ func TestCredentialHeaderCommandResolution(t *testing.T) {
 		},
 		{
 			name:              "case-insensitive custom auth header carries the minted credential",
+			auth:              "header",
 			authHeader:        "x-api-key",
 			headerKey:         "X-Api-Key",
 			command:           "$(get-key)",
@@ -1291,12 +1301,53 @@ func TestCredentialHeaderCommandResolution(t *testing.T) {
 		},
 		{
 			name:       "letters-only minted token is a credential",
+			auth:       "header",
 			authHeader: "Authorization",
 			headerKey:  "Authorization",
 			command:    "$(mint-auth)",
 			token:      "abcdeftoken",
 			wantSource: "credential_headers",
 			wantValue:  "abcdeftoken",
+		},
+		{
+			name:         "api_key command mints and shares the cache",
+			auth:         "bearer",
+			apiKey:       "$(get-gateway-token)",
+			token:        "minted-token",
+			wantSource:   "api_key",
+			wantValue:    "minted-token",
+			checkRuns:    true,
+			wantRuns:     1,
+			resolveAgain: true,
+		},
+		{
+			name:        "failing api_key command warns and resolves none",
+			auth:        "bearer",
+			apiKey:      "$(get-gateway-token)",
+			stubErr:     "command exited with status 1: session expired",
+			wantSource:  "none",
+			wantWarning: "no credential (command expression failed: command exited with status 1: session expired)",
+		},
+		{
+			name:            "none auth carries command credential headers",
+			auth:            "none",
+			headerKey:       "X-Gateway-Key",
+			command:         "$(get-gateway-token)",
+			token:           "minted-token",
+			wantSource:      "credential_headers",
+			wantHeaderValue: "minted-token",
+			checkRuns:       true,
+			wantRuns:        1,
+			presence:        true,
+		},
+		{
+			name:       "none auth never runs an api_key command",
+			auth:       "none",
+			apiKey:     "$(none-mint)",
+			token:      "token",
+			wantSource: "none",
+			checkRuns:  true,
+			wantRuns:   0,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1308,11 +1359,39 @@ func TestCredentialHeaderCommandResolution(t *testing.T) {
 				}
 				return tt.token, nil
 			})
-			config := gwModelConfig("auth = \"header\"\n" +
-				"auth_header = \"" + tt.authHeader + "\"\n" +
-				"credential_headers = { \"" + tt.headerKey + "\" = '''" + tt.command + "''' }\n")
+			var config string
+			switch {
+			case tt.authHeader != "":
+				config = gwModelConfig("auth = \"" + tt.auth + "\"\n" +
+					"auth_header = \"" + tt.authHeader + "\"\n" +
+					"credential_headers = { \"" + tt.headerKey + "\" = '''" + tt.command + "''' }\n")
+			case tt.apiKey != "":
+				config = gwModelConfig("auth = \"" + tt.auth + "\"\n" +
+					"api_key = '''" + tt.apiKey + "'''\n")
+			default:
+				config = gwModelConfig("auth = \"" + tt.auth + "\"\n" +
+					"[providers.gw.credential_headers]\n" +
+					tt.headerKey + " = '''" + tt.command + "'''\n")
+			}
 			r := fixtureLoad(t, nil, config)
+			if tt.presence {
+				pres, err := r.ResolveInstancePresence("gw")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pres.Credential.Source != tt.wantSource {
+					t.Fatalf("presence source = %q; want %s", pres.Credential.Source, tt.wantSource)
+				}
+				if runs != 0 {
+					t.Fatalf("the presence judgment ran the command %d times; want 0", runs)
+				}
+			}
 			res := mustResolve(t, r, "gw/house-model")
+			if tt.resolveAgain {
+				if _, err := r.Resolve("gw/house-model"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tt.wantHeaderGone {
 				if _, ok := res.CredentialHeaders[tt.headerKey]; ok {
 					t.Fatalf("credential header %q is present after its command failed; want it dropped", tt.headerKey)
@@ -1327,9 +1406,13 @@ func TestCredentialHeaderCommandResolution(t *testing.T) {
 			if tt.wantWarning != "" && !strings.Contains(strings.Join(res.Warnings, ";"), tt.wantWarning) {
 				t.Fatalf("warnings = %v; want %q", res.Warnings, tt.wantWarning)
 			}
-			if tt.wantSource == "credential_headers" && tt.wantValue != "" {
-				if got := res.CredentialHeaders[tt.headerKey]; got != tt.wantValue {
-					t.Fatalf("credential header map carries %q; want %q", got, tt.wantValue)
+			wantHeader := tt.wantHeaderValue
+			if wantHeader == "" && tt.wantSource == "credential_headers" {
+				wantHeader = tt.wantValue
+			}
+			if wantHeader != "" {
+				if got := res.CredentialHeaders[tt.headerKey]; got != wantHeader {
+					t.Fatalf("credential header map carries %q; want %q", got, wantHeader)
 				}
 			}
 			if tt.checkRuns && runs != tt.wantRuns {
