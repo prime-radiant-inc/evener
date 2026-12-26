@@ -824,3 +824,95 @@ func TestActionsWriteStaysOnSavingJobs(t *testing.T) {
 		t.Fatal("no checkout under an actions write grant was checked")
 	}
 }
+
+// A golangci-lint prefix hit whose archive lacks the binary (or carries a stale
+// binary) must trigger make tools-golangci instead of leaving the lane with no
+// linter, and actions/cache/save must run only when the install step confirmed
+// the binary is executable so a failed install never poisons the cache prefix.
+func TestGolangciCacheVerifiesBinaryAndNeverSavesFailedInstall(t *testing.T) {
+	pinned := ""
+	versions, err := os.ReadFile(".tool-versions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(versions)) {
+		if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "golangci-lint" {
+			pinned = fields[1]
+		}
+	}
+	if pinned == "" {
+		t.Fatal("no golangci-lint version in .tool-versions")
+	}
+
+	jobs := readCacheWorkflow(t, ".github/workflows/ci.yml")
+	for _, jobName := range []string{"lint-golangci", "lint-tagged"} {
+		job := jobs[jobName]
+		installIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return s.ID == "golangci-install" })
+		saveIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return strings.HasPrefix(s.Uses, "actions/cache/save@") })
+		if installIdx < 0 || saveIdx < 0 {
+			t.Fatalf("%s: install step = %d, save step = %d", jobName, installIdx, saveIdx)
+		}
+		if !strings.Contains(job.Steps[saveIdx].If, "steps.golangci-install.outputs.ready == 'true'") {
+			t.Errorf("%s: cache save if = %q lacks steps.golangci-install.outputs.ready == 'true'", jobName, job.Steps[saveIdx].If)
+		}
+
+		for _, tc := range []struct {
+			name        string
+			preVer      string
+			installFail bool
+			wantMake    bool
+			wantOK      bool
+		}{
+			{"poisoned cache missing binary triggers install", "", false, true, true},
+			{"stale binary version triggers install", "0.0.1", false, true, true},
+			{"matching cached binary skips install", pinned, false, false, true},
+			{"failed install leaves ready unset", "", true, true, false},
+		} {
+			t.Run(jobName+"/"+tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				gopath := filepath.Join(dir, "gopath")
+				shim := filepath.Join(dir, "shim")
+				if err := os.MkdirAll(filepath.Join(gopath, "bin"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(shim, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				binPath := filepath.Join(gopath, "bin", "golangci-lint")
+				if tc.preVer != "" {
+					writeTestFile(t, binPath, []byte(fmt.Sprintf("#!/bin/sh\necho 'golangci-lint has version %s built with go'\n", tc.preVer)), 0o755)
+				}
+				makeCalls := filepath.Join(dir, "make-calls")
+				makeScript := fmt.Sprintf("#!/bin/sh\necho \"$*\" >>%q\n", makeCalls)
+				if tc.installFail {
+					makeScript += "exit 1\n"
+				} else {
+					makeScript += fmt.Sprintf("printf '#!/bin/sh\\necho \"golangci-lint has version %s built with go\"\\n' >%q\nchmod 0755 %q\n", pinned, binPath, binPath)
+				}
+				writeTestFile(t, filepath.Join(shim, "make"), []byte(makeScript), 0o755)
+
+				ghPath := filepath.Join(dir, "github-path")
+				ghOut := filepath.Join(dir, "github-output")
+				cmd := exec.Command("bash", "-e", "-c", job.Steps[installIdx].Run)
+				cmd.Env = append(os.Environ(),
+					"GOPATH="+gopath,
+					"PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"),
+					"GITHUB_PATH="+ghPath,
+					"GITHUB_OUTPUT="+ghOut,
+				)
+				out, runErr := cmd.CombinedOutput()
+				if (runErr == nil) != tc.wantOK {
+					t.Fatalf("install exit = %v, wantOK = %t\n%s", runErr, tc.wantOK, out)
+				}
+				calledRaw, _ := os.ReadFile(makeCalls)
+				if gotMake := strings.Contains(string(calledRaw), "tools-golangci"); gotMake != tc.wantMake {
+					t.Errorf("make tools-golangci called = %t (%q), want %t", gotMake, string(calledRaw), tc.wantMake)
+				}
+				outRaw, _ := os.ReadFile(ghOut)
+				if gotReady := strings.Contains(string(outRaw), "ready=true"); gotReady != tc.wantOK {
+					t.Errorf("ready=true output = %t (%q), want %t", gotReady, string(outRaw), tc.wantOK)
+				}
+			})
+		}
+	}
+}

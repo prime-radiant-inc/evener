@@ -459,8 +459,8 @@ func TestCILintLanesRunTheWholeLintOnce(t *testing.T) {
 }
 
 // runTimingBudgetStep runs the timing-budget job's check over the rows files in
-// dir, given the results of the lanes that measure.
-func runTimingBudgetStep(t *testing.T, dir, webResult string) (string, error) {
+// dir, given the policy flag and the results of the lanes that measure.
+func runTimingBudgetStep(t *testing.T, dir, webResult, policy string) (string, error) {
 	t.Helper()
 	job := readCacheWorkflow(t, ".github/workflows/ci.yml")["timing-budget"]
 	index := slices.IndexFunc(job.Steps, func(step cacheWorkflowStep) bool { return step.Env["ROWS_DIR"] != "" })
@@ -468,7 +468,7 @@ func runTimingBudgetStep(t *testing.T, dir, webResult string) (string, error) {
 		t.Fatal("timing-budget has no step reading ROWS_DIR")
 	}
 	cmd := exec.Command("bash", "-e", "-c", job.Steps[index].Run)
-	cmd.Env = timingScriptEnv(t, t.TempDir(), "ROWS_DIR="+dir, "WEB_RESULT="+webResult)
+	cmd.Env = timingScriptEnv(t, t.TempDir(), "CI=true", "BUDGET_POLICY="+policy, "ROWS_DIR="+dir, "WEB_RESULT="+webResult)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -536,7 +536,7 @@ func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 			for name, content := range tc.files {
 				writeTestFile(t, filepath.Join(dir, name), []byte(content), 0o644)
 			}
-			out, err := runTimingBudgetStep(t, dir, tc.webResult)
+			out, err := runTimingBudgetStep(t, dir, tc.webResult, "--strict")
 			if (err == nil) != tc.wantOK {
 				t.Errorf("timing budget: %v, want success = %v\n%s", err, tc.wantOK, out)
 			}
@@ -544,70 +544,119 @@ func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 	}
 }
 
-// A merge group runs no timing-budget, so the required checks that need it
-// accept that one skip there. Any other event's skip, and any other lane's,
-// fails them. No job that needs it may be skipped along with it.
-func TestOnlyAMergeGroupSkipsTheTimingBudget(t *testing.T) {
+// Only pull requests run the changes classifier; merge_group, push, and
+// workflow_dispatch run every lane fresh, and every required aggregate rejects
+// any unnamed lane skip (including timing-budget). In merge_group,
+// timing-budget runs in --local mode: ratio breaches warn and pass, while
+// missing or broken measurements still fail the job.
+func TestMergeGroupRunsEveryLaneAndChecksTimingMeasurementsWarnOnly(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skipf("jq not installed: %v", err)
 	}
 	workflow := readWorkflow(t, ".github/workflows/ci.yml")
-	if got, want := workflow.Jobs["timing-budget"].If, "${{ !cancelled() && github.event_name != 'merge_group' }}"; got != want {
+	if got, want := workflow.Jobs["changes"].If, "github.event_name == 'pull_request'"; got != want {
+		t.Errorf("changes if = %q, want %q", got, want)
+	}
+	if got, want := workflow.Jobs["timing-budget"].If, "${{ !cancelled() }}"; got != want {
 		t.Errorf("timing-budget if = %q, want %q", got, want)
 	}
+	tbJob := readCacheWorkflow(t, ".github/workflows/ci.yml")["timing-budget"]
+	tbIdx := slices.IndexFunc(tbJob.Steps, func(step cacheWorkflowStep) bool { return step.Env["ROWS_DIR"] != "" })
+	if tbIdx < 0 {
+		t.Fatal("timing-budget has no step reading ROWS_DIR")
+	}
+	if got, want := tbJob.Steps[tbIdx].Env["BUDGET_POLICY"], "${{ github.event_name == 'merge_group' && '--local' || '--strict' }}"; got != want {
+		t.Errorf("timing-budget BUDGET_POLICY = %q, want %q", got, want)
+	}
+
+	// Verify merge_group (--local) warns on an over-budget ratio without
+	// failing, while still failing when measurement rows are missing or broken.
+	data, err := os.ReadFile("testing-budget.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var budget struct {
+		Packages map[string]float64
+	}
+	if err := json.Unmarshal(data, &budget); err != nil {
+		t.Fatal(err)
+	}
+	hubPkg := "primeradiant.com/evener/cmd/evener-hub"
+	overBudget := fmt.Sprintf("SUM\t%s\t1.0\nCPU\t%s\t%f\n", hubPkg, hubPkg, 2.0*budget.Packages[hubPkg])
+	brokenMeasurement := fmt.Sprintf("SUM\t%s\t1.0\nTEST\t%s\tTestX\t0.2\n", hubPkg, hubPkg)
+	for _, tc := range []struct {
+		name      string
+		files     map[string]string
+		webResult string
+		wantOK    bool
+	}{
+		{"over-budget ratio warns without failing in merge_group", map[string]string{"hub.tsv": overBudget}, "skipped", true},
+		{"missing Go measurement fails in merge_group", nil, "skipped", false},
+		{"missing web report fails in merge_group", map[string]string{"hub.tsv": overBudget}, "success", false},
+		{"missing CPU row fails in merge_group", map[string]string{"hub.tsv": brokenMeasurement}, "skipped", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tc.files {
+				writeTestFile(t, filepath.Join(dir, name), []byte(content), 0o644)
+			}
+			out, err := runTimingBudgetStep(t, dir, tc.webResult, "--local")
+			if (err == nil) != tc.wantOK {
+				t.Errorf("merge_group timing-budget: %v, want success = %v\n%s", err, tc.wantOK, out)
+			}
+		})
+	}
+
+	// Every required aggregate rejects any skipped lane unless changes
+	// succeeded and named that lane in outputs.skip.
 	needing := map[string][]string{}
 	for name, job := range workflow.Jobs {
+		if len(job.Steps) == 0 || !strings.Contains(job.Steps[0].Run, "REQUIRE_LANES") {
+			continue
+		}
 		var needs []string
 		list, _ := job.Needs.([]any)
 		for _, need := range list {
 			lane, _ := need.(string)
 			needs = append(needs, lane)
 		}
-		if !slices.Contains(needs, "timing-budget") {
-			continue
-		}
-		if !strings.Contains(job.If, "always()") && !strings.Contains(job.If, "!cancelled()") {
-			t.Errorf("%s if = %q: a merge group would skip it with timing-budget", name, job.If)
-		}
-		if strings.Contains(job.Steps[0].Run, "REQUIRE_LANES") {
-			needing[name] = needs
-		}
+		needing[name] = needs
 	}
-	if got := slices.Sorted(maps.Keys(needing)); !slices.Equal(got, []string{"tests", "web"}) {
-		t.Fatalf("required checks %v need timing-budget, want tests and web", got)
+	if got := slices.Sorted(maps.Keys(needing)); !slices.Equal(got, []string{"fuzz", "race-modules", "race-root", "static", "tests", "web"}) {
+		t.Fatalf("required aggregate checks = %v", got)
 	}
 	for name, needs := range needing {
-		passes := func(event string, results map[string]string) bool {
+		lane := needs[slices.IndexFunc(needs, func(need string) bool { return need != "changes" })]
+		passes := func(event string, results map[string]string, skip string) bool {
 			lanes := map[string]any{}
 			for _, need := range needs {
-				lanes[need] = map[string]any{"result": cmp.Or(results[need], "success"), "outputs": map[string]string{}}
+				outputs := map[string]string{}
+				if need == "changes" && skip != "" {
+					outputs["skip"] = skip
+				}
+				lanes[need] = map[string]any{"result": cmp.Or(results[need], "success"), "outputs": outputs}
 			}
-			data, err := json.Marshal(lanes)
+			raw, err := json.Marshal(lanes)
 			if err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.Command("bash", "-e", "-c", workflow.Jobs[name].Steps[0].Run)
-			cmd.Env = append(os.Environ(), "RESULTS="+string(data), "REQUIRE_LANES="+workflow.Env["REQUIRE_LANES"], "GITHUB_EVENT_NAME="+event)
+			cmd.Env = append(os.Environ(), "RESULTS="+string(raw), "REQUIRE_LANES="+workflow.Env["REQUIRE_LANES"], "GITHUB_EVENT_NAME="+event)
 			return cmd.Run() == nil
 		}
-		other := needs[slices.IndexFunc(needs, func(need string) bool { return need != "changes" && need != "timing-budget" })]
 		for _, event := range []string{"merge_group", "pull_request", "push", "workflow_dispatch"} {
-			group := event == "merge_group"
-			for _, c := range []struct {
-				results map[string]string
-				want    bool
-			}{
-				{nil, true},
-				{map[string]string{"timing-budget": "skipped"}, group},
-				{map[string]string{"timing-budget": "skipped", "changes": "skipped"}, group},
-				{map[string]string{"timing-budget": "failure"}, false},
-				{map[string]string{"timing-budget": "cancelled"}, false},
-				{map[string]string{"timing-budget": "skipped", other: "skipped"}, false},
-			} {
-				if got := passes(event, c.results); got != c.want {
-					t.Errorf("%s on %s with %v passes = %t, want %t", name, event, c.results, got, c.want)
-				}
+			if !passes(event, map[string]string{"changes": "skipped"}, "") {
+				t.Errorf("%s on %s failed when every lane succeeded", name, event)
 			}
+			if passes(event, map[string]string{"changes": "skipped", lane: "skipped"}, "") {
+				t.Errorf("%s on %s passed when %s was skipped without changes naming it", name, event, lane)
+			}
+			if passes(event, map[string]string{lane: "failure"}, "") {
+				t.Errorf("%s on %s passed when %s failed", name, event, lane)
+			}
+		}
+		if !passes("pull_request", map[string]string{lane: "skipped"}, fmt.Sprintf("[%q]", lane)) {
+			t.Errorf("%s on pull_request rejected a lane named in changes.outputs.skip", name)
 		}
 	}
 }
