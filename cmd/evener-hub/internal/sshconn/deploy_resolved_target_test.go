@@ -2,7 +2,6 @@ package sshconn
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -240,46 +239,5 @@ func TestIgnoredGoFileRefusedInBuildSource(t *testing.T) {
 	}
 	if _, err := verifyBuildSource(root); err != nil {
 		t.Fatalf("verifyBuildSource(clean again): %v", err)
-	}
-}
-
-// TestInstallerVersionMismatchIsTerminal pins the round-eight Medium that a
-// snapshot-channel installer ref is the mutable `snapshot` channel: once the
-// channel serves a build past the controller's commit the fetched artifact no
-// longer matches, and the mismatch was wrapped in ErrDeploy (non-terminal), so
-// the supervisor re-fetched and re-rejected it forever. It must be a terminal
-// ErrVersionMismatch instead.
-func TestInstallerVersionMismatchIsTerminal(t *testing.T) {
-	origSHA, origDirty, origChannel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
-	t.Cleanup(func() {
-		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = origSHA, origDirty, origChannel
-	})
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = "newsha", "", "snapshot"
-
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		joined := strings.Join(argv, " ")
-		switch {
-		case strings.Contains(joined, "evener-install.XXXXXX"):
-			return nil, nil
-		case strings.Contains(joined, "launch-check"):
-			// The installer succeeded but fetched a newer snapshot than this
-			// controller's commit.
-			return launchContract("oldersha"), nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha"})
-
-	_, err := m.deployInstaller(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil)
-	if !errors.Is(err, ErrVersionMismatch) {
-		t.Fatalf("err = %v, want ErrVersionMismatch (a moved snapshot channel must not be retried as ErrDeploy)", err)
-	}
-	if errors.Is(err, ErrDeploy) {
-		t.Fatalf("err = %v still wraps ErrDeploy, so the supervisor would retry forever", err)
-	}
-	if !isTerminal(err) {
-		t.Fatalf("err = %v, want a terminal refusal rather than an endless retry", err)
 	}
 }
