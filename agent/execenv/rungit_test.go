@@ -324,8 +324,12 @@ func TestRunGitPassesOverEntriesThatHoldNoProgram(t *testing.T) {
 	writeExecFixture(t, filepath.Join(tools, "git"), "#!/bin/sh\nprintf tools\n")
 	for name, first := range map[string]string{"directory": directory, "file that isn't executable": plain} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("PATH", first+string(os.PathListSeparator)+tools)
-			res, err := RunGit(t.Context(), NewLocalExecutionEnvironment(tools), tools, 5000, "version")
+			// Only the login shell's PATH holds git, so os/exec's own search
+			// of this process's PATH can't stand in for a missed one.
+			t.Setenv("PATH", t.TempDir())
+			env := NewLocalExecutionEnvironment(tools)
+			env.LoginPATH = first + string(os.PathListSeparator) + tools
+			res, err := RunGit(t.Context(), env, tools, 5000, "version")
 			if err != nil || res.Stdout != "tools" {
 				t.Fatalf("RunGit = %q, %v, want the executable git", res.Stdout, err)
 			}
