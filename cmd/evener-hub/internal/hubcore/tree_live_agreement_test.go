@@ -125,53 +125,6 @@ func TestBuildTree_LiveAndProjectRowsAgreeOnAPendingAsk(t *testing.T) {
 	}
 }
 
-// TestBuildTree_EveryRowCarriesApprovalPending: an escalation-promoted
-// session reports the approval on its NeedsYou, Live and project rows alike,
-// and keeps its real state on all of them: promotion changes membership, not
-// state.
-func TestBuildTree_EveryRowCarriesApprovalPending(t *testing.T) {
-	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{{ID: "01APPROVAL", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}}}
-	live := []LiveEntry{{PID: 1, SessionID: "01APPROVAL", Status: appwire.ThreadStatusActive, PendingEscalation: true}}
-	tree := buildTreeAtResolved(metas, live, map[ArchiveKey]bool{}, now)
-	if len(tree.NeedsYou) != 1 || !tree.NeedsYou[0].ApprovalPending || tree.NeedsYou[0].State != "active" {
-		t.Fatalf("NeedsYou = %+v, want one active row carrying ApprovalPending", tree.NeedsYou)
-	}
-	liveRow, inLive, projectRow, inProject := liveAndProjectRowsFor(tree, "01APPROVAL")
-	if !inLive || !inProject {
-		t.Fatalf("session missing: live=%v project=%v", inLive, inProject)
-	}
-	if !liveRow.ApprovalPending || !projectRow.ApprovalPending {
-		t.Fatalf("Live row %v, project row %v: both must carry the approval", liveRow.ApprovalPending, projectRow.ApprovalPending)
-	}
-	if liveRow.State != "active" || projectRow.State != "active" {
-		t.Fatalf("Live row state %q, project row state %q: both must keep the real state active", liveRow.State, projectRow.State)
-	}
-}
-
-// TestBuildTree_EveryRowCarriesTheFirstApproval: a session blocked on
-// two escalations names the oldest one, the first card in raise order, on its
-// NeedsYou, Live and project rows alike: the tool that asked and the full path
-// it was denied.
-func TestBuildTree_EveryRowCarriesTheFirstApproval(t *testing.T) {
-	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
-	metas := []schema.SessionMeta{{ID: "01APPROVAL", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}}}
-	live := []LiveEntry{{PID: 1, SessionID: "01APPROVAL", Status: appwire.ThreadStatusActive, PendingEscalation: true, PendingEscalations: []appwire.SandboxEscalationRequested{
-		{EscalationID: "esc_1", Tool: "write_file", Kind: "file_tool", DeniedPath: "/home/me/sites/docs/index.md"},
-		{EscalationID: "esc_2", Tool: "edit_file", Kind: "file_tool", DeniedPath: "/etc/hosts"},
-	}}}
-	tree := buildTreeAtResolved(metas, live, map[ArchiveKey]bool{}, now)
-	liveRow, inLive, projectRow, inProject := liveAndProjectRowsFor(tree, "01APPROVAL")
-	if len(tree.NeedsYou) != 1 || !inLive || !inProject {
-		t.Fatalf("session missing: needs-you rows=%d live=%v project=%v", len(tree.NeedsYou), inLive, inProject)
-	}
-	for name, row := range map[string]TreeNode{"NeedsYou": tree.NeedsYou[0], "Live": liveRow, "project": projectRow} {
-		if row.ApprovalTool != "write_file" || row.ApprovalTarget != "/home/me/sites/docs/index.md" {
-			t.Fatalf("%s row approval = %q %q, want the first card's write_file and its full path", name, row.ApprovalTool, row.ApprovalTarget)
-		}
-	}
-}
-
 // TestBuildTree_NoApprovalDetailWithoutTheFlag: a row's approval
 // detail describes the approval the row says is pending, so an entry that
 // carries a card while its approval flag is clear names no tool and no target
@@ -406,5 +359,57 @@ func TestBuildTree_AHostOutOfReachRaisesNoProjectRollup(t *testing.T) {
 		if project.RollupAttn != wantAttention || len(tree.NeedsYou) != wantAttention || project.Expanded == offline || (project.RollupState == "awaiting") == offline {
 			t.Fatalf("host offline %v: rollup %q attn %d expanded %v, needs you %d", offline, project.RollupState, project.RollupAttn, project.Expanded, len(tree.NeedsYou))
 		}
+	}
+}
+
+func TestBuildTree_ApprovalRows(t *testing.T) {
+	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
+	metas := []schema.SessionMeta{{ID: "01APPROVAL", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}}}
+	for _, tc := range []struct {
+		name  string
+		cards []appwire.SandboxEscalationRequested
+		check func(t *testing.T, tree Tree)
+	}{
+		{
+			name: "approval pending reaches needs you live and project rows",
+			check: func(t *testing.T, tree Tree) {
+				if len(tree.NeedsYou) != 1 || !tree.NeedsYou[0].ApprovalPending || tree.NeedsYou[0].State != "active" {
+					t.Fatalf("NeedsYou = %+v, want one active row carrying ApprovalPending", tree.NeedsYou)
+				}
+				liveRow, inLive, projectRow, inProject := liveAndProjectRowsFor(tree, "01APPROVAL")
+				if !inLive || !inProject {
+					t.Fatalf("session missing: live=%v project=%v", inLive, inProject)
+				}
+				if !liveRow.ApprovalPending || !projectRow.ApprovalPending {
+					t.Fatalf("Live row %v, project row %v: both must carry the approval", liveRow.ApprovalPending, projectRow.ApprovalPending)
+				}
+				if liveRow.State != "active" || projectRow.State != "active" {
+					t.Fatalf("Live row state %q, project row state %q: both must keep the real state active", liveRow.State, projectRow.State)
+				}
+			},
+		},
+		{
+			name: "first approval card names tool and target on every row",
+			cards: []appwire.SandboxEscalationRequested{
+				{EscalationID: "esc_1", Tool: "write_file", Kind: "file_tool", DeniedPath: "/home/me/sites/docs/index.md"},
+				{EscalationID: "esc_2", Tool: "edit_file", Kind: "file_tool", DeniedPath: "/etc/hosts"},
+			},
+			check: func(t *testing.T, tree Tree) {
+				liveRow, inLive, projectRow, inProject := liveAndProjectRowsFor(tree, "01APPROVAL")
+				if len(tree.NeedsYou) != 1 || !inLive || !inProject {
+					t.Fatalf("session missing: needs-you rows=%d live=%v project=%v", len(tree.NeedsYou), inLive, inProject)
+				}
+				for name, row := range map[string]TreeNode{"NeedsYou": tree.NeedsYou[0], "Live": liveRow, "project": projectRow} {
+					if row.ApprovalTool != "write_file" || row.ApprovalTarget != "/home/me/sites/docs/index.md" {
+						t.Fatalf("%s row approval = %q %q, want the first card's write_file and its full path", name, row.ApprovalTool, row.ApprovalTarget)
+					}
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := []LiveEntry{{PID: 1, SessionID: "01APPROVAL", Status: appwire.ThreadStatusActive, PendingEscalation: true, PendingEscalations: tc.cards}}
+			tc.check(t, buildTreeAtResolved(metas, live, map[ArchiveKey]bool{}, now))
+		})
 	}
 }

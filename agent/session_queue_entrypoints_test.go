@@ -7,7 +7,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -53,38 +52,17 @@ func (s *Session) SteerFromUserWithImages(msg string, images []ImageAttachment) 
 }
 
 // Enqueue appends a text-only user message to the per-session input queue
-// (kata 111a). See EnqueueWithImages for the variant that carries image
-// attachments alongside the text.
+// through AcceptClientMutationQueue. See EnqueueWithImages for the variant that
+// carries image attachments alongside the text. The context is unused: the
+// handler takes none.
 func (s *Session) Enqueue(ctx context.Context, text string) error {
 	return s.EnqueueWithImages(ctx, text, nil)
 }
 
 // EnqueueWithImages appends a user message (text + optional images) to the
-// per-session input queue (kata t5j6 extension of kata 111a). Queued
-// messages are processed as fresh user turns once the in-flight
-// ProcessInput finishes its current turn. Enqueueing on an idle session is
-// valid and behaves as a FIFO buffer that will be drained on the next call
-// to ProcessInput's outer loop; callers that want immediate processing on
-// an idle session should call ProcessInput directly. Returns an error if
-// the session is closed or both text and images are empty.
-func (s *Session) EnqueueWithImages(ctx context.Context, text string, images []ImageAttachment) error {
-	release, admissionErr := s.beginRetirementMutation("input")
-	if admissionErr != nil {
-		return admissionErr
-	}
-	defer release()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if strings.TrimSpace(text) == "" && len(images) == 0 {
-		return errors.New("queue: text or images required")
-	}
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		return errors.New("queue: session is closed")
-	}
-	s.mu.Unlock()
+// per-session input queue through AcceptClientMutationQueue, so every refusal
+// is the handler's own.
+func (s *Session) EnqueueWithImages(_ context.Context, text string, images []ImageAttachment) error {
 	_, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
 		Ref:              s.ID(),
 		ClientMutationID: "legacy_" + newQueueEntryID(),
@@ -93,88 +71,30 @@ func (s *Session) EnqueueWithImages(ctx context.Context, text string, images []I
 	return err
 }
 
-// DrainAsSteer pops every queued message, joins them with a blank line, and
-// injects the combined text as a single STEERING message to the in-flight
-// turn (kata 0bq1 force-steer combined action). Returns an error if the
-// queue is empty or the session is closed. Image attachments on any queued
-// entry are forwarded as additional ContentImage parts on the steering
-// message (kata t5j6).
+// DrainAsSteer drains the whole queue into one steering message through
+// AcceptClientMutationDrainAsSteer, naming the queue revision it read.
 func (s *Session) DrainAsSteer(ctx context.Context) error {
 	return s.DrainAsSteerWithInput(ctx, "", nil)
 }
 
-// DrainAsSteerWithInput appends the supplied text/images to the queue and
-// drains the full queue as one steering injection while holding the queue
-// event lock. This is the atomic force-steer path used by clients that submit
-// a composer payload together with the drain request.
-func (s *Session) DrainAsSteerWithInput(ctx context.Context, text string, images []ImageAttachment) error {
-	release, admissionErr := s.beginRetirementMutation("input")
-	if admissionErr != nil {
-		return admissionErr
-	}
-	defer release()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		return errors.New("drain: session is closed")
-	}
-	if s.state != SessionProcessing {
-		s.mu.Unlock()
-		return errors.New("drain: no active turn to steer")
-	}
-	s.mu.Unlock()
+// DrainAsSteerWithInput is DrainAsSteer with a composer payload the handler
+// appends to the queue before draining it.
+func (s *Session) DrainAsSteerWithInput(_ context.Context, text string, images []ImageAttachment) error {
 	if err := s.ensureClientMutationStore(); err != nil {
 		return err
-	}
-	snapshot := s.clientMutations.snapshot()
-	if len(snapshot.InputQueue) == 0 && strings.TrimSpace(text) == "" && len(images) == 0 {
-		return errors.New("drain: queue is empty")
 	}
 	_, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		Ref:                   s.ID(),
 		ClientMutationID:      "legacy_" + newQueueEntryID(),
-		ExpectedQueueRevision: snapshot.QueueRevision,
+		ExpectedQueueRevision: s.clientMutations.snapshot().QueueRevision,
 		Input:                 clientMutationInput(text, images, nil),
 	})
-	if err != nil {
-		return err
-	}
-	return nil
+	return err
 }
 
-// PromoteQueuedAsSteer removes the single queued message at index and
-// injects it as a user-sourced STEERING message into the in-flight turn
-// (issue #22 per-message promote; the single-message counterpart of
-// DrainAsSteer). Other queued messages stay queued in FIFO order. The
-// steering entry keeps the queued message's images and causal provenance,
-// and is marked Source "user" so UIs render it as user speech rather than a
-// system steering divider (issue #24). When expectedID is non-empty it must
-// match the id of the entry currently at index — the queue head can be
-// consumed mid-turn, so a bare index captured from an earlier snapshot may
-// otherwise resolve to the wrong message (review F1). Returns an error —
-// leaving the queue untouched — when the session is closed, index is out of
-// range, or the id mismatches, so a failed promote never silently loses or
-// swaps the follow-up. Unlike steer, no turn in flight is required: a queue
-// a Stop parked still offers the queue strip's "run this now", and the
-// promoted message becomes pending steering for the next turn.
-func (s *Session) PromoteQueuedAsSteer(ctx context.Context, index int, expectedID string) error {
-	release, admissionErr := s.beginRetirementMutation("input")
-	if admissionErr != nil {
-		return admissionErr
-	}
-	defer release()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		return errors.New("promote: session is closed")
-	}
-	s.mu.Unlock()
+// PromoteQueuedAsSteer promotes the queued message at index, or the one named
+// by a non-empty expectedID, through AcceptClientMutationPromoteQueuedAsSteer.
+func (s *Session) PromoteQueuedAsSteer(_ context.Context, index int, expectedID string) error {
 	_, err := s.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
 		Ref:              s.ID(),
 		Index:            index,
@@ -184,33 +104,10 @@ func (s *Session) PromoteQueuedAsSteer(ctx context.Context, index int, expectedI
 	return err
 }
 
-// CancelQueued removes the single queued message at index so it is never
-// consumed (issue #23 per-message cancel; also the removal half of the web
-// UI's edit-as-cancel-and-recompose action). Other queued messages stay
-// queued in FIFO order. Unlike PromoteQueuedAsSteer, cancel does NOT
-// require an in-flight turn: a queued entry is cancellable whenever it is
-// still queued, including entries buffered on an idle session. A non-empty
-// expectedID names the message wherever it stands in the queue, and index is
-// then not used. On success it returns the removed entry's full untruncated
-// text and image count so the caller can restore the text into a composer
-// (edit) and warn about dropped attachments. It returns an error — leaving
-// the queue untouched — when the session is closed or the queue holds no such
-// message.
-func (s *Session) CancelQueued(ctx context.Context, index int, expectedID string) (string, int, error) {
-	release, admissionErr := s.beginRetirementMutation("input")
-	if admissionErr != nil {
-		return "", 0, admissionErr
-	}
-	defer release()
-	if err := ctx.Err(); err != nil {
-		return "", 0, err
-	}
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		return "", 0, errors.New("cancel: session is closed")
-	}
-	s.mu.Unlock()
+// CancelQueued removes the queued message at index, or the one named by a
+// non-empty expectedID, through AcceptClientMutationCancelQueued. On success it
+// returns the removed text and image count.
+func (s *Session) CancelQueued(_ context.Context, index int, expectedID string) (string, int, error) {
 	response, err := s.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{
 		Ref:              s.ID(),
 		Index:            index,

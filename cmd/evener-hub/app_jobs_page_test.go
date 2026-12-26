@@ -166,9 +166,7 @@ func TestJobsOutputPageProtocolV6OwnerPreserved(t *testing.T) {
 	hub := newHubAppServer(cfg, sources)
 	wire := httptest.NewServer(http.HandlerFunc(hub.ServeWebSocket))
 	t.Cleanup(wire.Close)
-	client := dialHubRPC(t, wire)
-	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, wire)
 	_, err = client.JobOutput(t.Context(), appwire.JobsOutputParams{Ref: "local:" + oldID, JobID: "job_page"})
 	if err == nil || oldRequests.Load() != 0 {
 		t.Fatalf("old owner output = %v, requests %d, want refused before dispatch", err, oldRequests.Load())

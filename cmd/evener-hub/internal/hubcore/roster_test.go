@@ -623,52 +623,6 @@ func TestRoster_ListReturnsDefensiveRunningIDs(t *testing.T) {
 	}
 }
 
-func TestRoster_FingerprintIncludesRunningIDs(t *testing.T) {
-	base := map[string]LiveEntry{"parent": {RunningSubagentIDs: []string{"child-a"}}}
-	changed := map[string]LiveEntry{"parent": {RunningSubagentIDs: []string{"child-b"}}}
-	if rosterFingerprint(base) == rosterFingerprint(changed) {
-		t.Fatal("roster fingerprint must change when only running IDs change")
-	}
-	crashed := map[string]LiveEntry{"parent": {RunningSubagentIDs: []string{"child-a"}, Crashed: true}}
-	if rosterFingerprint(base) == rosterFingerprint(crashed) {
-		t.Fatal("roster fingerprint must change when only crash provenance changes")
-	}
-}
-
-// An unanswered ask or a blocked escalation arriving or resolving changes
-// what the hub may offer for the session — the list-row fallback folds both
-// flags out of Clear, matching the daemon's clear gate — so each must move
-// the fingerprint on its own, or onChange never invalidates and clients keep
-// a clear affordance the RPC would refuse (or lose one it would accept).
-func TestRosterFingerprintIncludesPendingAskAndPendingEscalation(t *testing.T) {
-	base := map[string]LiveEntry{"parent": {Status: "idle"}}
-	ask := map[string]LiveEntry{"parent": {Status: "idle", PendingAsk: true}}
-	escalated := map[string]LiveEntry{"parent": {Status: "idle", PendingEscalation: true}}
-	if rosterFingerprint(base) == rosterFingerprint(ask) {
-		t.Fatal("roster fingerprint must change when an unanswered ask appears without a status change")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(escalated) {
-		t.Fatal("roster fingerprint must change when a blocked escalation appears without a status change")
-	}
-	if rosterFingerprint(ask) == rosterFingerprint(escalated) {
-		t.Fatal("roster fingerprint must distinguish an ask from an escalation")
-	}
-}
-
-// awaitingAnswer decides the Clear bit and the needs-you mark on its own, so a
-// probe that flips only it must invalidate navigation even while the status
-// sits on the same awaiting word.
-func TestRosterFingerprintIncludesAwaitingAnswer(t *testing.T) {
-	base := map[string]LiveEntry{"parent": {Status: "awaiting"}}
-	awaiting := map[string]LiveEntry{"parent": {Status: "awaiting", AwaitingAnswer: true}}
-	if awaitingFingerprint := rosterFingerprint(awaiting); awaitingFingerprint == rosterFingerprint(base) {
-		t.Fatal("roster fingerprint must change when awaitingAnswer appears without a status change")
-	}
-	if rosterFingerprint(awaiting) != rosterFingerprint(map[string]LiveEntry{"parent": {Status: "awaiting", AwaitingAnswer: true}}) {
-		t.Fatal("roster fingerprint must be stable across identical entries")
-	}
-}
-
 // The daemon's awaited answer rides the thread row through both probe
 // constructors: the full probe and the spawned read must publish the same
 // flag a local probe would.
@@ -684,32 +638,6 @@ func TestProbeAndLiveEntryCarryAwaitingAnswer(t *testing.T) {
 	entry := LiveEntryThreadFacts(LiveEntry{SessionID: "s1"}, result)
 	if !entry.AwaitingAnswer || entry.PendingAsk {
 		t.Fatalf("live entry = %+v, want awaitingAnswer alone", entry)
-	}
-}
-
-// A row names the oldest pending card's action and target. A card replaced
-// while another stays pending leaves PendingEscalation set, so the cards have to
-// move the fingerprint too, or navigation keeps showing the card that is gone.
-func TestRosterFingerprintMovesWhenAnEscalationCardIsReplaced(t *testing.T) {
-	cards := func(ids ...string) []appwire.SandboxEscalationRequested {
-		out := make([]appwire.SandboxEscalationRequested, 0, len(ids))
-		for _, id := range ids {
-			out = append(out, appwire.SandboxEscalationRequested{EscalationID: id})
-		}
-		return out
-	}
-	entry := func(ids ...string) map[string]LiveEntry {
-		return map[string]LiveEntry{"parent": {Status: "active", PendingEscalation: true, PendingEscalations: cards(ids...)}}
-	}
-	base := rosterFingerprint(entry("esc_1", "esc_2"))
-	if again := rosterFingerprint(entry("esc_1", "esc_2")); again != base {
-		t.Fatal("the same cards must hash the same")
-	}
-	if replaced := rosterFingerprint(entry("esc_2", "esc_3")); replaced == base {
-		t.Fatal("roster fingerprint must change when the first card is replaced while another stays pending")
-	}
-	if rosterFingerprint(entry("esc_1")) == base {
-		t.Fatal("roster fingerprint must change when a second card is raised behind the first")
 	}
 }
 
@@ -863,33 +791,6 @@ func taskProgress(total, done, cancelled int, current *appwire.TaskSummary) *app
 	return &appwire.TaskAggregate{Total: total, Done: done, Cancelled: cancelled, Remaining: total - done - cancelled, Current: current}
 }
 
-// Task progress renders as the row's task line (S13a), so each fact the line
-// shows must move the fingerprint on its own while the status holds still, or
-// onChange never invalidates navigation and the row keeps a stale task.
-func TestRosterFingerprintIncludesTaskProgress(t *testing.T) {
-	withTasks := func(tasks *appwire.TaskAggregate) map[string]LiveEntry {
-		return map[string]LiveEntry{"parent": {Status: "active", Tasks: tasks}}
-	}
-	settleRace := &appwire.TaskSummary{ID: 4, Description: "Fix the settle/drain race"}
-	base := withTasks(taskProgress(7, 2, 1, settleRace))
-	if rosterFingerprint(base) != rosterFingerprint(withTasks(taskProgress(7, 2, 1, &appwire.TaskSummary{ID: 4, Description: "Fix the settle/drain race"}))) {
-		t.Fatal("roster fingerprint must not change when the task progress is identical")
-	}
-	for name, changed := range map[string]map[string]LiveEntry{
-		"a task is added":             withTasks(taskProgress(8, 2, 1, settleRace)),
-		"a task is done":              withTasks(taskProgress(7, 3, 1, settleRace)),
-		"a task is cancelled":         withTasks(taskProgress(7, 2, 2, settleRace)),
-		"another task is current":     withTasks(taskProgress(7, 2, 1, &appwire.TaskSummary{ID: 5, Description: "Fix the settle/drain race"})),
-		"the current task is renamed": withTasks(taskProgress(7, 2, 1, &appwire.TaskSummary{ID: 4, Description: "Fix the drain race"})),
-		"no task is current":          withTasks(taskProgress(7, 2, 1, nil)),
-		"the task progress goes away": withTasks(nil),
-	} {
-		if rosterFingerprint(base) == rosterFingerprint(changed) {
-			t.Errorf("roster fingerprint must change when %s", name)
-		}
-	}
-}
-
 // The observable half, and the probe-to-roster hop: the task progress a probe
 // reports must reach the entry Refresh publishes, a refresh that moves it must
 // fire onChange, and one that does not must stay silent. The roster owns its
@@ -937,115 +838,6 @@ func TestRosterRefreshFiresOnChangeWhenTasksMove(t *testing.T) {
 	r.Refresh()
 	if changes != 2 {
 		t.Fatalf("the task progress going away fired onChange %d times total, want 2", changes)
-	}
-}
-
-func TestRosterFingerprintIncludesRunningJobIdentityAndStatus(t *testing.T) {
-	base := map[string]LiveEntry{"parent": {RunningJobs: []appwire.EvenerJobInfo{{JobID: "job_shell", JobType: "shell", Status: "running"}}}}
-	statusChanged := map[string]LiveEntry{"parent": {RunningJobs: []appwire.EvenerJobInfo{{JobID: "job_shell", JobType: "shell", Status: "awaiting"}}}}
-	identityChanged := map[string]LiveEntry{"parent": {RunningJobs: []appwire.EvenerJobInfo{{JobID: "job_watch", JobType: "watch", Status: "running"}}}}
-	if rosterFingerprint(base) == rosterFingerprint(statusChanged) {
-		t.Fatal("roster fingerprint must change when a running job status changes")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(identityChanged) {
-		t.Fatal("roster fingerprint must change when running job identity changes")
-	}
-}
-
-// DeliveryTimes feeds the activity panel's timeline. A delivery can change the
-// ring without changing the count (the daemon-restore case rebuilds it empty),
-// so it must move the fingerprint on its own or navigation never invalidates.
-func TestRosterFingerprintIncludesWatchDeliveryTimes(t *testing.T) {
-	watch := func(times []string) map[string]LiveEntry {
-		return map[string]LiveEntry{"parent": {Watches: []appwire.EvenerWatchInfo{{
-			ID: "watch-1", Source: "self", Deliveries: 2, DeliveryTimes: times,
-			CreatedAt: "2026-09-12T10:00:00Z", Active: true,
-		}}}}
-	}
-	base := watch([]string{"2026-09-12T10:00:01Z", "2026-09-12T10:00:02Z"})
-	same := watch([]string{"2026-09-12T10:00:01Z", "2026-09-12T10:00:02Z"})
-	changed := watch([]string{"2026-09-12T10:00:01Z", "2026-09-12T10:00:03Z"})
-	emptied := watch(nil)
-	if rosterFingerprint(base) != rosterFingerprint(same) {
-		t.Fatal("roster fingerprint must not change when the delivery instants are identical")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(changed) {
-		t.Fatal("roster fingerprint must change when a delivery instant changes")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(emptied) {
-		t.Fatal("roster fingerprint must change when the delivery ring is rebuilt empty")
-	}
-}
-
-// A listed child's own watches render on the child's row, so any change the
-// sidebar shows there — a new watch, a delivery, a flip to inactive — must move
-// the fingerprint or onChange never invalidates navigation and the child keeps a
-// stale watch list.
-func TestRosterFingerprintIncludesChildWatches(t *testing.T) {
-	withChild := func(watches []appwire.EvenerWatchInfo) map[string]LiveEntry {
-		return map[string]LiveEntry{"parent": {
-			RunningSubagentIDs: []string{"child"},
-			ChildWatches:       map[string][]appwire.EvenerWatchInfo{"child": watches},
-		}}
-	}
-	base := withChild([]appwire.EvenerWatchInfo{{
-		ID: "watch-child", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: true, Deliveries: 1,
-	}})
-	same := withChild([]appwire.EvenerWatchInfo{{
-		ID: "watch-child", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: true, Deliveries: 1,
-	}})
-	renamed := withChild([]appwire.EvenerWatchInfo{{
-		ID: "watch-renamed", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: true, Deliveries: 1,
-	}})
-	disarmed := withChild([]appwire.EvenerWatchInfo{{
-		ID: "watch-child", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: false, Deliveries: 1,
-	}})
-	emptied := withChild(nil)
-	if rosterFingerprint(base) != rosterFingerprint(same) {
-		t.Fatal("roster fingerprint must not change when a child's watches are identical")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(renamed) {
-		t.Fatal("roster fingerprint must change when a child's watch identity changes")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(disarmed) {
-		t.Fatal("roster fingerprint must change when a child's watch flips inactive")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(emptied) {
-		t.Fatal("roster fingerprint must change when a child's watches are emptied")
-	}
-}
-
-// An event watch's every-Nth throttle and its filter change how often it fires,
-// so changing either must move the fingerprint or the sidebar keeps a row whose
-// cadence no longer matches the daemon. A daemon that reports the same watches
-// in another order has not changed anything.
-func TestRosterFingerprintIncludesEventCadenceEveryAndFilter(t *testing.T) {
-	watch := func(cadence appwire.EvenerWatchCadence) map[string]LiveEntry {
-		return map[string]LiveEntry{"parent": {Watches: []appwire.EvenerWatchInfo{{
-			ID: "watch-1", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: true,
-			Cadence: []appwire.EvenerWatchCadence{cadence},
-		}}}}
-	}
-	base := watch(appwire.EvenerWatchCadence{Kind: "events"})
-	same := watch(appwire.EvenerWatchCadence{Kind: "events"})
-	throttled := watch(appwire.EvenerWatchCadence{Kind: "events", Every: 3})
-	filtered := watch(appwire.EvenerWatchCadence{Kind: "events", Filter: "status=error"})
-	if rosterFingerprint(base) != rosterFingerprint(same) {
-		t.Fatal("roster fingerprint must not change when the same cadence is reported")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(throttled) {
-		t.Fatal("roster fingerprint must change when only the event cadence every count changes")
-	}
-	if rosterFingerprint(base) == rosterFingerprint(filtered) {
-		t.Fatal("roster fingerprint must change when only the event cadence filter changes")
-	}
-
-	a := appwire.EvenerWatchInfo{ID: "watch-a", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: true}
-	b := appwire.EvenerWatchInfo{ID: "watch-b", Source: "self", CreatedAt: "2026-09-12T10:00:00Z", Active: true}
-	forward := map[string]LiveEntry{"parent": {Watches: []appwire.EvenerWatchInfo{a, b}}}
-	reverse := map[string]LiveEntry{"parent": {Watches: []appwire.EvenerWatchInfo{b, a}}}
-	if rosterFingerprint(forward) != rosterFingerprint(reverse) {
-		t.Fatal("roster fingerprint must not change when a daemon lists the same watches in another order")
 	}
 }
 

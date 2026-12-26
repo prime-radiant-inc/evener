@@ -28,25 +28,6 @@ func TestStatusProber_KeepsTheRestingFailure(t *testing.T) {
 	}
 }
 
-// TestRoster_FingerprintMovesWhenOnlyTheFailureMoves: a retried turn
-// that fails again between two probes leaves Status systemError on both and
-// moves only the failure the row names (S1c).
-func TestRoster_FingerprintMovesWhenOnlyTheFailureMoves(t *testing.T) {
-	entry := func(failure *appwire.ThreadFailure) map[string]LiveEntry {
-		return map[string]LiveEntry{"01A": {SessionID: "01A", Status: appwire.ThreadStatusSystemError, Failure: failure}}
-	}
-	title, kind, provider, status := testRestingFailure(), testRestingFailure(), testRestingFailure(), testRestingFailure()
-	title.Title = "Usage limit reached"
-	kind.Cause.Kind = "transcript_failed_closed"
-	provider.Cause.Provider = "lunaroute"
-	status.Cause.Status = 429
-	for name, moved := range map[string]*appwire.ThreadFailure{"title": title, "cause kind": kind, "provider": provider, "status": status, "absence": nil} {
-		if rosterFingerprint(entry(testRestingFailure())) == rosterFingerprint(entry(moved)) {
-			t.Errorf("the roster fingerprint held when only the failure's %s moved", name)
-		}
-	}
-}
-
 // TestRoster_EntriesOwnTheirFailure: an entry never aliases the probe's failure.
 func TestRoster_EntriesOwnTheirFailure(t *testing.T) {
 	failure := testRestingFailure()

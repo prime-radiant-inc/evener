@@ -234,7 +234,7 @@ type JobRecord struct {
 	// parent-observable activity (output append or start). It is a supervision
 	// signal for RUNNING jobs and is intentionally NOT folded from a durable
 	// event: a record reloaded from the store has it nil, and the projection
-	// falls back to EndedAt (then StartedAt). See projectJobRecord.
+	// falls back to EndedAt (then StartedAt). See projectJobRecordForViewer.
 	LastActivity           *time.Time         `json:"-"`
 	EndedAt                *time.Time         `json:"ended_at,omitempty"`
 	ExitCode               *int               `json:"exit_code,omitempty"`

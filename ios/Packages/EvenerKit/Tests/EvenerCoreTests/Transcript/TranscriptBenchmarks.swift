@@ -24,7 +24,6 @@ struct TranscriptBenchmarks {
     /// Times each frame's rows (`timeline` then `session`) and the check a
     /// view makes of whether they changed since the last frame.
     private func measure(_ name: String, _ corpus: BenchmarkCorpus, timeline: ([TurnModel]) -> [TranscriptRow]) {
-        let calendar = Calendar(identifier: .gregorian)
         let clock = ContinuousClock()
         var project: [Duration] = []
         var compare: [Duration] = []
@@ -33,7 +32,7 @@ struct TranscriptBenchmarks {
             let turns = corpus.turns(streamed: frame)
             var rows: [TranscriptRow] = []
             project.append(clock.measure {
-                rows = TranscriptRows.session(timeline(turns), turns: turns, calendar: calendar)
+                rows = TranscriptRows.session(timeline(turns))
             })
             compare.append(clock.measure { _ = rows == previous })
             previous = rows

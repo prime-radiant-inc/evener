@@ -548,3 +548,61 @@ func TestWrapperReRootAndWithPolicyKeepBinaryAndSessionDirs(t *testing.T) {
 		t.Errorf("nil Wrapper.WithPolicy = (%v, %v), want (nil, nil)", got, err)
 	}
 }
+
+// A Go toolchain kept inside the session's own worktree is admitted with that
+// worktree. A policy re-rooted elsewhere must not carry it as a root of its
+// own: it would sit in a tree the source session can write, so a task there
+// could replace it with a link and have the re-rooted sandbox read wherever
+// the link leads.
+func TestReRootLeavesAToolchainInsideTheSourceWorktreeBehind(t *testing.T) {
+	main, laneA, laneB := twoLinkedLanes(t)
+	facts := bwrapFacts(t.TempDir())
+	isGranted := func(rp *ResolvedPolicy, dir string) bool {
+		return slices.ContainsFunc(rp.Spawned.ReadRoots, func(root string) bool { return sameFile(root, dir) })
+	}
+
+	inside := filepath.Join(laneA, "vendor", "go")
+	if err := os.MkdirAll(filepath.Join(inside, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	facts.GoRoot = inside
+	source, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, facts, laneA)
+	if err != nil {
+		t.Fatalf("resolve at the source worktree: %v", err)
+	}
+	for _, target := range []string{laneB, main} {
+		moved, err := source.ReRoot(target)
+		if err != nil {
+			t.Fatalf("re-root to %s: %v", target, err)
+		}
+		if isGranted(moved, inside) {
+			t.Errorf("a toolchain inside the source worktree became a read root when re-rooted to %s: %v", target, moved.Spawned.ReadRoots)
+		}
+		control, err := source.ControlPolicy(target)
+		if err != nil {
+			t.Fatalf("control policy at %s: %v", target, err)
+		}
+		if isGranted(control, inside) {
+			t.Errorf("a toolchain inside the source worktree became a read root of the control policy at %s: %v", target, control.Spawned.ReadRoots)
+		}
+	}
+
+	// A toolchain outside every worktree is admitted wherever the policy is
+	// rooted.
+	outside := filepath.Join(facts.Home, "sdk", "go")
+	if err := os.MkdirAll(filepath.Join(outside, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	facts.GoRoot = outside
+	source, err = Resolve(SandboxPolicy{Mode: ModeRestricted}, facts, laneA)
+	if err != nil {
+		t.Fatalf("resolve at the source worktree: %v", err)
+	}
+	moved, err := source.ReRoot(laneB)
+	if err != nil {
+		t.Fatalf("re-root to the sibling worktree: %v", err)
+	}
+	if !isGranted(moved, outside) {
+		t.Errorf("a toolchain outside the source worktree was not granted when re-rooted: %v", moved.Spawned.ReadRoots)
+	}
+}

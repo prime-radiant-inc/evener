@@ -279,6 +279,43 @@ func TestOutputPageDescriptorFencesRejectedSelectorGeneration(t *testing.T) {
 	}
 }
 
+// An append that lands after the first observation changes the file the
+// snapshot described, even though the descriptor is still the path's current
+// file. The trailing observation must refuse it.
+func TestOutputPageDescriptorFencesAppendBetweenObservations(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "job.log")
+	mustWriteSnapshotFixture(t, afero.NewOsFs(), path, []byte("BBBB"), 8, 4)
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	gate := newPageMetadataGate(t, path)
+	done := make(chan pageReadResult, 1)
+	go func() {
+		snapshot, err := readOutputPageSnapshotFromFileOnce(gate, path, f, nil, 4)
+		done <- pageReadResult{snapshot, err}
+	}()
+	awaitPageReadGate(t, gate.entered)
+	appendFile, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appendFile.WriteString("CCCC"); err != nil {
+		_ = appendFile.Close()
+		t.Fatal(err)
+	}
+	if err := appendFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gate.unblock()
+	got := awaitPageReadResult(t, done)
+	if !errors.Is(got.err, errOutputChanged) || len(got.snapshot.Content) != 0 {
+		t.Fatalf("appended descriptor = %+v, error %v, want change without bytes", got.snapshot, got.err)
+	}
+}
+
 type pageReadResult struct {
 	snapshot OutputWindowSnapshot
 	err      error

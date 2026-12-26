@@ -258,9 +258,6 @@ func TestDelegateReadOnly_MissingFilesRemainMissing(t *testing.T) {
 	if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, sessionID, appwire.JobsListParams{}); err != nil {
 		t.Fatalf("LoadSessionJobActivityTree missing state: %v", err)
 	}
-	if _, err := LoadSessionHistoricalJobRecords(stateDir, sessionID); err != nil {
-		t.Fatalf("LoadSessionHistoricalJobRecords missing state: %v", err)
-	}
 	if _, err := os.Stat(sessionDir); !os.IsNotExist(err) {
 		t.Fatalf("read-only cold projection created %s: %v", sessionDir, err)
 	}

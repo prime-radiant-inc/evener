@@ -588,29 +588,6 @@ func TestCovRunningJobIDs(t *testing.T) {
 	}
 }
 
-// TestCovLiveWorkHandles covers liveWorkHandles.
-func TestCovLiveWorkHandles(t *testing.T) {
-	t.Parallel()
-	jm := &jobManager{running: map[string]*runningJob{}}
-	// No running jobs.
-	if got := jm.liveWorkHandles(); len(got) != 0 {
-		t.Fatalf("empty = %v", got)
-	}
-
-	// With a shell job that has a working dir.
-	jm.running["job_1"] = &runningJob{
-		rec: &jobstore.JobRecord{Type: jobstore.JobShell, WorkingDir: "/work"},
-	}
-	jm.running["job_2"] = &runningJob{
-		rec: &jobstore.JobRecord{Type: jobstore.JobType(delegateResourceType)},
-	}
-	jm.running["job_3"] = &runningJob{}
-	got := jm.liveWorkHandles()
-	if len(got) != 1 || got[0].dir != "/work" {
-		t.Fatalf("shell only = %v", got)
-	}
-}
-
 // TestCovLiveShellHandles covers liveShellHandles.
 func TestCovLiveShellHandles(t *testing.T) {
 	t.Parallel()

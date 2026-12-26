@@ -571,18 +571,28 @@ func TestReplaceSubscriptionsScopesConnectionToLatestThread(t *testing.T) {
 	}
 }
 
-func TestAtomicRejoinDuringSnapshotCloneDeliversDeltaOnce(t *testing.T) {
+// newCaptureTestServer registers an initialized connection and its notifier,
+// optionally subscribing the connection to th_1 for capture handoff tests.
+func newCaptureTestServer(t *testing.T, connID string, subscribe bool) (*Server, *Connection, *Notifier) {
+	t.Helper()
 	server := NewServer(ServerConfig{ServerName: "test", SourceID: "local"})
-	conn := server.NewConnection("conn-snapshot")
+	conn := server.NewConnection(connID)
 	server.registerConnection(conn)
 	conn.setInitialized()
+	if subscribe {
+		conn.Subscribe("th_1")
+	}
+	return server, conn, NewNotifier(10)
+}
+
+func TestAtomicRejoinDuringSnapshotCloneDeliversDeltaOnce(t *testing.T) {
+	server, conn, notifier := newCaptureTestServer(t, "conn-snapshot", false)
 
 	type snapshotResponse struct {
 		Text string `json:"text"`
 	}
 	var projectedMu sync.Mutex
 	projectedText := ""
-	notifier := NewNotifier(10)
 	snapshotCloneEntered := make(chan struct{})
 	releaseSnapshotClone := make(chan struct{})
 	HandleTyped(server.Router(), "test/snapshot", func(ctx context.Context, _ struct{}) (snapshotResponse, error) {
@@ -666,12 +676,7 @@ func TestAtomicRejoinDuringSnapshotCloneDeliversDeltaOnce(t *testing.T) {
 }
 
 func TestAtomicRejoinWaitsForMatchingResponseEnqueue(t *testing.T) {
-	server := NewServer(ServerConfig{ServerName: "test", SourceID: "local"})
-	conn := server.NewConnection("conn-matching-response")
-	server.registerConnection(conn)
-	conn.setInitialized()
-
-	notifier := NewNotifier(10)
+	server, conn, notifier := newCaptureTestServer(t, "conn-matching-response", false)
 	HandleTyped(server.Router(), "test/matching-response", func(ctx context.Context, _ struct{}) (struct{}, error) {
 		if !CaptureSubscription(
 			ctx,
@@ -720,13 +725,7 @@ func TestAtomicRejoinWaitsForMatchingResponseEnqueue(t *testing.T) {
 }
 
 func TestAtomicRejoinResponseEnqueueCancellationRestoresSubscription(t *testing.T) {
-	server := NewServer(ServerConfig{ServerName: "test", SourceID: "local"})
-	conn := server.NewConnection("conn-canceled-response")
-	server.registerConnection(conn)
-	conn.setInitialized()
-	conn.Subscribe("th_1")
-
-	notifier := NewNotifier(10)
+	server, conn, notifier := newCaptureTestServer(t, "conn-canceled-response", true)
 	var commits atomic.Int32
 	var aborts atomic.Int32
 	HandleTyped(server.Router(), "test/canceled-response", func(ctx context.Context, _ struct{}) (struct{}, error) {
@@ -1018,13 +1017,7 @@ func TestCaptureSubscriptionPreservesLegacyReleaseAfterMatchingErrorResponse(t *
 }
 
 func TestCaptureSubscriptionHandoffAbortsMatchingErrorResponse(t *testing.T) {
-	server := NewServer(ServerConfig{ServerName: "test", SourceID: "local"})
-	conn := server.NewConnection("conn-handoff-error")
-	server.registerConnection(conn)
-	conn.setInitialized()
-	conn.Subscribe("th_1")
-
-	notifier := NewNotifier(10)
+	server, conn, notifier := newCaptureTestServer(t, "conn-handoff-error", true)
 	var commits atomic.Int32
 	var aborts atomic.Int32
 	HandleTyped(server.Router(), "test/handoff-error", func(ctx context.Context, _ struct{}) (struct{}, error) {

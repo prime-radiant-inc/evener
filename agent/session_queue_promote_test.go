@@ -8,7 +8,6 @@ package agent
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -236,18 +235,5 @@ func TestSession_PromoteQueuedAsSteer_QueueChangedCarriesIDs(t *testing.T) {
 	// The enqueue-time event carried the minted id.
 	if len(last.IDs) != 0 {
 		t.Fatalf("final QueueChanged IDs=%#v, want empty after promote", last.IDs)
-	}
-}
-
-func TestSession_PromoteQueuedAsSteer_ClosedSession(t *testing.T) {
-	t.Parallel()
-	sess := newPromoteTestSession(t)
-	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Enqueue: %v", err)
-	}
-	sess.Close()
-	err := sess.PromoteQueuedAsSteer(context.Background(), 0, "")
-	if err == nil || !strings.Contains(err.Error(), "closed") {
-		t.Fatalf("PromoteQueuedAsSteer closed err=%v, want closed", err)
 	}
 }

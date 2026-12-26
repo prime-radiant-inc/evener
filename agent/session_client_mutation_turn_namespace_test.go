@@ -58,13 +58,9 @@ func TestClientMutation_ReservedTurnIDsCannotNameATranscriptEntry(t *testing.T) 
 func TestClientMutation_StartReceiptTurnIDIsOutsideTheEntryIndexNamespace(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	lifecycle, ok := any(sess).(clientMutationStartLifecycle)
-	if !ok {
-		t.Fatal("session has no durable start lifecycle")
-	}
-	lifecycle.SetClientMutationStartWakeFunc(func() {})
+	sess.SetClientMutationStartWakeFunc(func() {})
 
-	response, err := lifecycle.AcceptClientMutationStart(appwire.TurnStartParams{
+	response, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "namespace-check",
 		Input:            []appwire.InputItem{{Type: "text", Text: "answer"}},
 	})

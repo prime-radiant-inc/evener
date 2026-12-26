@@ -181,10 +181,18 @@ public final class TranscriptPresentation {
     /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
         rowsWillChange()
-        if find != nil, blocks.first(where: { $0.id == blockID })?.isCall == true {
+        let block = blocks.first { $0.id == blockID }
+        if find != nil, block?.isCall == true {
             find?.manuallyToggledCalls.insert(blockID)
         }
-        opened[blockID] = !(isShownOpen(blockID) ?? opened[blockID] ?? false)
+        switch block?.content {
+        case .actionGroup(_, let open):
+            for id in block?.actionFoldIDs ?? [] { opened[id] = !open }
+        case .row(_, let open), .step(_, let open), .warning(_, let open):
+            opened[blockID] = !open
+        default:
+            opened[blockID] = !(notificationIsOpen(blockID) ?? opened[blockID] ?? false)
+        }
         saveFolds()
         arrange()
         // Opening this disclosure requests its evidence. An automatic Find match does not.
@@ -193,16 +201,8 @@ public final class TranscriptPresentation {
         }
     }
 
-    /// Whether the disclosure `id` is open as the blocks show it; nil when
-    /// no block shows it.
-    private func isShownOpen(_ id: String) -> Bool? {
+    private func notificationIsOpen(_ id: String) -> Bool? {
         for block in blocks {
-            if block.id == id {
-                switch block.content {
-                case .row(_, let open), .actionGroup(_, let open), .step(_, let open), .warning(_, let open): return open
-                default: return nil
-                }
-            }
             guard case .row(let row, _) = block.content, case .notice(let notice) = row.content,
                   let fragments = notice.notifications,
                   let index = fragments.indices.first(where: { block.notificationFoldID($0) == id }) else { continue }
@@ -261,12 +261,22 @@ public final class TranscriptPresentation {
     }
 
     private var dividerTurnId: String? { showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId }
+    private var warnings: [UnplacedWarning] { showingLocatedHistory ? [] : thread.unplacedWarnings }
 
     private func blockHolding(_ key: String, in blocks: [TranscriptBlock]) -> String? {
-        func matches(_ row: TranscriptRow) -> Bool { row.key == key || row.turnId.map(timeMarkerKey) == key }
-        for item in arrangedRows(rowsForDisplay()) {
-            if case .group(let id, let members) = item, members.contains(where: matches) { return id }
-            if matches(item.firstRow) { return blocks.first { $0.rowKey == item.firstRow.key }?.id }
+        // A saved place can name the turn's time marker rather than a message.
+        let turn = key.hasPrefix("time:") ? String(key.dropFirst("time:".count)) : nil
+        func matches(_ row: TranscriptRow) -> Bool { row.key == key || (turn != nil && row.turnId == turn) }
+        for item in arrangedRows(rowsForDisplay(), dividerTurnId: dividerTurnId, warnings: warnings) {
+            if case .group(let ids, let members) = item, members.contains(where: matches) {
+                // A shared count can hide the start of a turn whose reply is visible.
+                let id = ids[0]
+                guard let turn else { return id }
+                return blocks.first { $0.turnId == turn && ($0.id == id || $0.memberOf == id) }?.id ?? id
+            }
+            if matches(item.firstRow), let visible = blocks.first(where: { $0.rowKey == item.firstRow.key }) {
+                return visible.id
+            }
         }
         return nil
     }
@@ -292,8 +302,7 @@ public final class TranscriptPresentation {
             }
         }
         guard let block = blocks.last(where: { !waits($0) }) else { return nil }
-        if case .actionGroup(let tally, _) = block.content { return "\(block.id):\(tally.count)" }
-        return block.id
+        return block.lastActionKey ?? block.id
     }
 
     /// The person scrolled away from the live end.
@@ -592,8 +601,7 @@ public final class TranscriptPresentation {
 
     public func locatedHistoryRow(forKey key: String) -> TranscriptRow? {
         guard let locatedHistory else { return nil }
-        return TranscriptRows.unrolled(transcript.rows(inLocatedHistory: locatedHistory.turns,
-                                                       hasEarlier: locatedHistoryHasEarlier))
+        return TranscriptRows.unrolled(transcript.rows(inLocatedHistory: locatedHistory.turns))
             .first { $0.key == key }
     }
 
@@ -1011,11 +1019,21 @@ public final class TranscriptPresentation {
             dividerTurnId: dividerTurnId,
             pending: showingLocatedHistory
                 ? nil : transcript.pending.inTranscript(dockShowsWaiting: transcript.dockShowsWaiting),
-            warnings: showingLocatedHistory ? [] : thread.unplacedWarnings,
+            warnings: warnings,
             // The live tail's failure, wherever it shows: a located window
             // that reaches the end holds the same turn.
             retryableFailureTurnId: retryableFailureTurnId,
             reply: { [replies] in replies[$0]?.content })
+        // When the divider moves, a closed group above it must not swallow
+        // an independently open group below it. Find's temporary reveals don't count.
+        if transcript.verbosity.actionGroupOpensByDefault, dividerTurnId != nil, !opened.isEmpty,
+            let divider = arranged.firstIndex(where: { if case .seenDivider = $0.content { true } else { false } }),
+            divider > 0, divider + 1 < arranged.count,
+            case .actionGroup(_, false) = arranged[divider - 1].content,
+            case .actionGroup(_, true) = arranged[divider + 1].content, opened[arranged[divider + 1].id] == nil {
+            opened[arranged[divider + 1].id] = true
+            saveFolds()
+        }
         // If the preset hides the passage itself, keep the nearest surviving
         // passage. This work is only needed when the person changes presets.
         var nextPlace: String?
@@ -1065,7 +1083,7 @@ public final class TranscriptPresentation {
     /// matching thought, notice or tool that the preset otherwise leaves out.
     private func rowsForDisplay() -> [TranscriptRow] {
         if let locatedHistory {
-            return transcript.rows(inLocatedHistory: locatedHistory.turns, hasEarlier: locatedHistoryHasEarlier)
+            return transcript.rows(inLocatedHistory: locatedHistory.turns)
         }
         guard let all = transcript.searchRows, let query = find?.query.trimmingCharacters(in: .whitespacesAndNewlines),
               !query.isEmpty else { return transcript.rows }
@@ -1122,7 +1140,7 @@ public final class TranscriptPresentation {
                 result[row.key] = true
             }
         }
-        for arranged in arrangedRows(rows) {
+        for arranged in arrangedRows(rows, dividerTurnId: dividerTurnId, warnings: warnings) {
             switch arranged {
             case .row(let row):
                 switch row.content {
@@ -1134,13 +1152,13 @@ public final class TranscriptPresentation {
                 }
             case .step(let step):
                 reveal(step)
-            case .group(let id, let members):
-                for member in members { reveal(member, group: id) }
+            case .group(let ids, let members):
+                for member in members { reveal(member, group: ids[0]) }
             }
         }
         // A warning with no place in a turn folds what it says under its
         // line, and Find opens it as it opens a notice.
-        for warning in showingLocatedHistory ? [] : thread.unplacedWarnings
+        for warning in warnings
         where warning.facts?.opens == true && TranscriptMatch.exists(for: query, in: warning.searchText) {
             result[warning.blockID] = true
         }

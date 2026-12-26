@@ -1424,3 +1424,30 @@ func TestBwrapKeepsTempWritableUnderAReadRoot(t *testing.T) {
 		t.Errorf("temp's writable bind at %d must follow the read root's read-only bind at %d: %v", writable, readOnly, argv)
 	}
 }
+
+// TestBuildBwrapArgvBindsALinkedDirectoryRoot: a read root that is a link to a
+// DIRECTORY keeps the bind it always had. On a merged-usr host /bin, /sbin and
+// /lib are links into /usr, and recreating those as links changed every
+// restricted sandbox on such a host. Only a link to a single file is recreated.
+func TestBuildBwrapArgvBindsALinkedDirectoryRoot(t *testing.T) {
+	base := t.TempDir()
+	usr := filepath.Join(base, "usr")
+	if err := os.MkdirAll(usr, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(base, "bin")
+	if err := os.Symlink(usr, bin); err != nil {
+		t.Fatal(err)
+	}
+
+	rp, cwd, _ := resolveFixture(t, ModeRestricted, true)
+	rp.Spawned.ReadRoots = append(rp.Spawned.ReadRoots, usr, bin)
+	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
+
+	if !hasSeq(args, "--ro-bind", bin, bin) {
+		t.Errorf("a read root that links to a directory must be bound at its path: %v", args)
+	}
+	if hasSeq(args, "--symlink", usr, bin) {
+		t.Errorf("a read root that links to a directory must not be recreated as a link: %v", args)
+	}
+}

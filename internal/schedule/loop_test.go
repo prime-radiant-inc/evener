@@ -180,6 +180,17 @@ func (h *harness) state(t *testing.T) *JobState {
 	return st.Jobs[h.id]
 }
 
+func (h *harness) rewriteDefinition(t *testing.T, def Definition, editTime time.Time) {
+	t.Helper()
+	defPath := filepath.Join(h.dir, def.ID+".toml")
+	if err := writeDefinitionFile(defPath, def); err != nil {
+		t.Fatalf("rewrite definition: %v", err)
+	}
+	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
+		t.Fatalf("set definition mtime: %v", err)
+	}
+}
+
 func hasNoticeForTest(notices []Notice, kind, reason string) bool {
 	for _, notice := range notices {
 		if notice.Kind == kind && (reason == "" || notice.Reason == reason) {
@@ -559,84 +570,78 @@ func TestTickExpiredPendingEvaluatesNewDueSlotThroughDispatch(t *testing.T) {
 	}
 }
 
-func TestTickPendingAttemptSupersededByDefinitionEdit(t *testing.T) {
-	def := testDef("job")
-	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
-	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
-	lookups := 0
-	h.ad.lookupFn = func(string, []string) (TurnResult, bool, error) {
-		lookups++
-		return TurnResult{}, false, nil
+func TestTickPendingAttemptCancelledByDefinitionEdit(t *testing.T) {
+	tests := []struct {
+		name                string
+		edit                func(Definition) Definition
+		countLookups        bool
+		idleTargetAfterEdit bool
+		reason              string
+	}{
+		{
+			name: "definition edit supersedes pending attempt",
+			edit: func(def Definition) Definition {
+				def.Session = SessionFresh
+				def.Prompt = "updated prompt"
+				return def
+			},
+			countLookups:        true,
+			idleTargetAfterEdit: true,
+			reason:              ReasonSuperseded,
+		},
+		{
+			name: "disabling definition cancels pending attempt",
+			edit: func(def Definition) Definition {
+				def.Enabled = false
+				return def
+			},
+			reason: ReasonDisabled,
+		},
 	}
-	mustTick(t, h)
-	if js := h.state(t); js.Pending == nil || !js.Pending.Slot.Equal(baseNow) {
-		t.Fatalf("pending = %+v, want slot %v", js.Pending, baseNow)
-	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			def := testDef("job")
+			h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+			h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
+			lookups := 0
+			if test.countLookups {
+				h.ad.lookupFn = func(string, []string) (TurnResult, bool, error) {
+					lookups++
+					return TurnResult{}, false, nil
+				}
+			}
+			mustTick(t, h)
+			if js := h.state(t); js.Pending == nil || !js.Pending.Slot.Equal(baseNow) {
+				t.Fatalf("pending = %+v, want slot %v", js.Pending, baseNow)
+			}
 
-	edited := def
-	edited.Session = SessionFresh
-	edited.Prompt = "updated prompt"
-	defPath := filepath.Join(h.dir, def.ID+".toml")
-	if err := writeDefinitionFile(defPath, edited); err != nil {
-		t.Fatalf("rewrite definition: %v", err)
-	}
-	editTime := baseNow.Add(5 * time.Minute)
-	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
-		t.Fatalf("set definition mtime: %v", err)
-	}
-	h.ad.setNow(baseNow.Add(10 * time.Minute))
-	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
-	mustTick(t, h)
+			h.rewriteDefinition(t, test.edit(def), baseNow.Add(5*time.Minute))
+			h.ad.setNow(baseNow.Add(10 * time.Minute))
+			if test.idleTargetAfterEdit {
+				h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+			}
+			mustTick(t, h)
 
-	js := h.state(t)
-	if js.Pending != nil {
-		t.Fatalf("pending after definition edit = %+v, want nil", js.Pending)
-	}
-	if len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled || js.Runs[0].Reason != ReasonSuperseded {
-		t.Fatalf("runs = %+v, want one cancelled superseded outcome", js.Runs)
-	}
-	if !js.LastSlot.Equal(baseNow) {
-		t.Fatalf("last slot = %v, want superseded slot %v", js.LastSlot, baseNow)
-	}
-	if !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonSuperseded) {
-		t.Fatalf("notices = %+v, want blocked superseded", js.Notices)
-	}
-	if len(h.ad.creates) != 0 || len(h.ad.starts) != 0 {
-		t.Fatalf("superseded pending slot dispatched: creates=%d starts=%d", len(h.ad.creates), len(h.ad.starts))
-	}
-	if lookups != 0 {
-		t.Fatalf("superseded never-dispatched pending looked up a start receipt %d times", lookups)
-	}
-}
-
-func TestTickPendingAttemptCancelledByDisabledDefinition(t *testing.T) {
-	def := testDef("job")
-	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
-	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
-	mustTick(t, h)
-
-	disabled := def
-	disabled.Enabled = false
-	defPath := filepath.Join(h.dir, def.ID+".toml")
-	if err := writeDefinitionFile(defPath, disabled); err != nil {
-		t.Fatalf("rewrite definition: %v", err)
-	}
-	editTime := baseNow.Add(5 * time.Minute)
-	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
-		t.Fatalf("set definition mtime: %v", err)
-	}
-	h.ad.setNow(baseNow.Add(10 * time.Minute))
-	mustTick(t, h)
-
-	js := h.state(t)
-	if js.Pending != nil {
-		t.Fatalf("pending after disabling TOML = %+v, want nil", js.Pending)
-	}
-	if len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled || js.Runs[0].Reason != ReasonDisabled {
-		t.Fatalf("runs = %+v, want one cancelled disabled outcome", js.Runs)
-	}
-	if !js.LastSlot.Equal(baseNow) || !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonDisabled) {
-		t.Fatalf("state = %+v, want advanced slot and blocked disabled notice", js)
+			js := h.state(t)
+			if js.Pending != nil {
+				t.Fatalf("pending after %s = %+v, want nil", test.name, js.Pending)
+			}
+			if len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled || js.Runs[0].Reason != test.reason {
+				t.Fatalf("runs = %+v, want one cancelled %s outcome", js.Runs, test.reason)
+			}
+			if !js.LastSlot.Equal(baseNow) {
+				t.Fatalf("last slot = %v, want pending slot %v", js.LastSlot, baseNow)
+			}
+			if !hasNoticeForTest(js.Notices, NoticeKindBlocked, test.reason) {
+				t.Fatalf("notices = %+v, want blocked %s", js.Notices, test.reason)
+			}
+			if len(h.ad.creates) != 0 || len(h.ad.starts) != 0 {
+				t.Fatalf("pending slot dispatched: creates=%d starts=%d", len(h.ad.creates), len(h.ad.starts))
+			}
+			if test.countLookups && lookups != 0 {
+				t.Fatalf("superseded never-dispatched pending looked up a start receipt %d times", lookups)
+			}
+		})
 	}
 }
 
@@ -914,14 +919,7 @@ func TestTickSupersededPendingAdoptsAcceptedStartAfterDefinitionEdit(t *testing.
 	edited := def
 	edited.Session = "local:s2"
 	edited.Prompt = "updated prompt"
-	defPath := filepath.Join(h.dir, def.ID+".toml")
-	if err := writeDefinitionFile(defPath, edited); err != nil {
-		t.Fatal(err)
-	}
-	editTime := baseNow.Add(5 * time.Second)
-	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
-		t.Fatal(err)
-	}
+	h.rewriteDefinition(t, edited, baseNow.Add(5*time.Second))
 	h.ad.targets["local:s2"] = Target{Exists: true, InstanceID: "i2"}
 	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t-accepted"}
 	var lookedUpRefs []string
@@ -974,14 +972,7 @@ func TestTickSupersededPendingReceiptUnavailableExpiresIntoEditedSlot(t *testing
 
 	edited := def
 	edited.Session = "local:healthy"
-	defPath := filepath.Join(h.dir, def.ID+".toml")
-	if err := writeDefinitionFile(defPath, edited); err != nil {
-		t.Fatal(err)
-	}
-	editTime := baseNow.Add(5 * time.Second)
-	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
-		t.Fatal(err)
-	}
+	h.rewriteDefinition(t, edited, baseNow.Add(5*time.Second))
 	h.ad.targets["remote:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true}
 	h.ad.targets["local:healthy"] = Target{Exists: true, InstanceID: "i2"}
 	var lookedUpRefs []string
@@ -1058,14 +1049,7 @@ func TestTickSupersededPendingStickyEditPreservesBinding(t *testing.T) {
 	edited.Session = SessionSticky
 	edited.Model = "new-model"
 	edited.Prompt = "new prompt"
-	defPath := filepath.Join(h.dir, def.ID+".toml")
-	if err := writeDefinitionFile(defPath, edited); err != nil {
-		t.Fatal(err)
-	}
-	editTime := baseNow.Add(5 * time.Second)
-	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
-		t.Fatal(err)
-	}
+	h.rewriteDefinition(t, edited, baseNow.Add(5*time.Second))
 	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t-accepted"}
 	h.ad.lookupFn = func(ref string, ids []string) (TurnResult, bool, error) {
 		if ref == "local:s1" && slices.Contains(ids, dispatchedID) {
@@ -1672,6 +1656,7 @@ func TestLoopRunLogsTickErrorsAndSuppressesShutdownCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.loop.Start(context.Background())
+	t.Cleanup(h.loop.Stop)
 
 	deadline := time.Now().Add(2 * time.Second)
 	for handler.count() == 0 && time.Now().Before(deadline) {

@@ -106,7 +106,6 @@ func FuzzResponsesContinuationEligibility(f *testing.F) {
 }
 
 func FuzzSessionMetadataHelpers(f *testing.F) {
-	emptyStateDir := f.TempDir()
 	f.Add("  Fix flaky tests!!!  ", "gpt-5", "GPT-5", byte(0))
 	f.Add("\"quoted title\"", " claude ", "CLAUDE", byte(1))
 	f.Add(strings.Repeat("界", 100), "", "other", byte(2))
@@ -159,10 +158,6 @@ func FuzzSessionMetadataHelpers(f *testing.F) {
 		}
 		if resolveLiveModelProfile(context.Background(), nil, nil) != nil {
 			t.Fatal("nil live-model profile must remain nil")
-		}
-
-		if got, err := LoadSessionHistoricalJobRecords(emptyStateDir, "absent"); err != nil || len(got) != 0 {
-			t.Fatalf("absent historical jobs=(%v,%v), want empty", got, err)
 		}
 
 		recs := make([]*jobstore.JobRecord, 0, detailedStatusTerminalJobsLimit+4)

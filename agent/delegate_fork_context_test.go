@@ -371,7 +371,7 @@ func TestDelegateContextPreservesQuietCompanionAndQuietYield(t *testing.T) {
 		{Format: schema.TurnFormatIdentity, TurnID: "turn_park", RoundID: "r1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnAssistant, Authorship: author.Clone(), QuietYield: true, Timestamp: ts.Add(4 * time.Second), Message: llm.Assistant(bareProse)},
 	}
 
-	inherited := delegateContextEntries(entriesOf(parent))
+	inherited := delegateConversationEntries(completedDelegateContext(entriesOf(parent)))
 	if len(inherited) != len(parent) {
 		t.Fatalf("inherited %d entries, want %d completed rounds", len(inherited), len(parent))
 	}

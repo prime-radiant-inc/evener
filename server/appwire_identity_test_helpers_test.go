@@ -20,3 +20,12 @@ func setAppIdentity(t testing.TB, srv *Server, sourceID, threadID string) {
 	}
 	srv.ReplaceAppIdentity(prepared, nil)
 }
+
+// newIdentifiedTestServer builds an empty server with its AppWire identity
+// installed.
+func newIdentifiedTestServer(t testing.TB, sourceID, threadID string) *Server {
+	t.Helper()
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, sourceID, threadID)
+	return srv
+}

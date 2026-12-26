@@ -211,15 +211,28 @@ var gitProtectedLeaves = []string{"config", "config.worktree", "hooks", "commond
 // (<common>/worktrees/<id>) that stay write-denied for every worktree.
 var worktreeConfigLeaves = []string{"config.worktree", "config"}
 
-// ClassifyWorkspace resolves cwd's git layout structurally (reading .git entries
-// directly; it never forks the git binary) into a GitLayout. Optional ceilings
-// apply git's GIT_CEILING_DIRECTORIES boundary: the upward search stops before a
-// ceiling directory, so a workspace nested inside another repository is classified
-// as its own non-Git root; a .git entry at cwd itself is still found before any
-// ceiling is consulted. It returns an error only on an unreadable or
-// unrecognized .git pointer shape — a fail-closed signal the resolver turns into a
-// refusal rather than guessing a grant set.
+// ClassifyWorkspace is classifyWorkspaceLayout plus the protections git's
+// include.path directives add, which read the repository's config files. A caller
+// that needs only a directory's worktree identity uses classifyWorkspaceLayout.
 func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
+	layout, err := classifyWorkspaceLayout(cwd, ceilings)
+	if err != nil || layout.Kind == NonGit {
+		return layout, err
+	}
+	return withIncludeProtections(layout)
+}
+
+// classifyWorkspaceLayout resolves cwd's git layout structurally from its .git
+// entry alone (reading .git entries directly; it never forks the git binary and
+// opens a config file only to read core.worktree, through a reader that refuses
+// a FIFO or a device) into a GitLayout. Optional ceilings apply git's
+// GIT_CEILING_DIRECTORIES boundary: the upward search stops before a ceiling
+// directory, so a workspace nested inside another repository is classified as
+// its own non-Git root; a .git entry at cwd itself is still found before any
+// ceiling is consulted. It returns an error only on an unreadable or
+// unrecognized .git pointer shape — a fail-closed signal the resolver turns
+// into a refusal rather than guessing a grant set.
+func classifyWorkspaceLayout(cwd string, ceilings []string) (GitLayout, error) {
 	cwd = resolvedPlace(cwd)
 
 	holder, isDir, ok := findGitEntry(cwd, ceilings)
@@ -251,7 +264,7 @@ func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
 			layout.links = []gitLink{{entry, target, gitDir}}
 			layout.ProtectedPaths = appendUnique(layout.ProtectedPaths, entry)
 		}
-		return withIncludeProtections(layout)
+		return layout, nil
 	}
 
 	// .git is a pointer file: "gitdir: <path>". The entry is workspace-controlled,
@@ -297,7 +310,7 @@ func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
 	// So is the file a link in its place leads to.
 	layout.ProtectedPaths = appendUnique(appendUnique(layout.ProtectedPaths, entry), physicalLanding(entry))
 	layout.pointer = pointer
-	return withIncludeProtections(layout)
+	return layout, nil
 }
 
 // gitConfigMaxBytes caps a git config, include or pointer file classification

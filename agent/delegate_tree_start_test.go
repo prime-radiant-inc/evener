@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -27,14 +26,7 @@ func (c *delegateTreeController) AdmitStartInput(lease delegateLease, admitInput
 	if inputErr == nil {
 		return c.CompleteStartInput(claim, true, delegateFinish{})
 	}
-	terminal, finish := c.inputPersistFailureBatch(lease, inputErr)
-	plans, finishErr := c.CompleteStartInput(claim, false, delegateFinish{
-		outcome:     finish.RunFinished.Outcome.Status,
-		disposition: finish.RunFinished.Disposition,
-		reason:      finish.RunFinished.Outcome.Reason,
-		packet:      &terminal.TerminalPrepared.Packet,
-		endedAt:     finish.RunFinished.Outcome.EndedAt,
-	})
+	plans, finishErr := c.CompleteStartInput(claim, false, delegatePermanentStartFailure(inputErr, delegatestore.ReasonInputPersistFailed))
 	return plans, errors.Join(inputErr, finishErr)
 }
 
@@ -441,8 +433,12 @@ func TestDelegateControllerInputPersistFailureClaimsWaiterAndReturnsDelivery(t *
 		t.Fatalf("deliverDelegatePacket: %v", err)
 	}
 	resolution := <-waiter.resolution
-	if resolution.fallback || resolution.packet == nil || resolution.packet.Kind != delegatestore.PacketTerminalError || !strings.Contains(string(resolution.packet.Message), "input persistence failed") || resolution.commit == nil {
+	if resolution.fallback || resolution.packet == nil || resolution.packet.Kind != delegatestore.PacketTerminalError || resolution.commit == nil {
 		t.Fatalf("input-failure waiter resolution = %#v", resolution)
+	}
+	var packetMessage string
+	if err := json.Unmarshal(resolution.packet.Message, &packetMessage); err != nil || packetMessage != inputErr.Error() {
+		t.Fatalf("input-failure packet message = %q (decode err %v), want the input error text %q", packetMessage, err, inputErr.Error())
 	}
 	if _, err := resolution.commit.Complete(false); err != nil {
 		t.Fatalf("Complete(false): %v", err)

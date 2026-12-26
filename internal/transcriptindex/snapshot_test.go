@@ -383,203 +383,142 @@ func TestCloseBuildDropsTheCachedCutView(t *testing.T) {
 	}
 }
 
-// A deferred communicate call pending at the cut that the tail re-announces is
-// not separable from a genuinely new call: the re-announcement overwrote the
-// committed pending state, so the cut read replays the prefix and still serves
-// the message the cut held pending.
-func TestReadAtCutFallsBackOnAReAnnouncedDeferredCall(t *testing.T) {
-	path, lines := writeHeaderOnly(t, fixture{lines: []fixtureLine{
-		entryLine(user("base")),
-		entryLine(assistant(callRaw("kA", "communicate", `{"content":"pending at cut"}`))),
-		entryLine(user("after")),
-	}})
-	for _, line := range lines {
-		appendBytes(t, path, line)
+func TestReadAtCutPreservesCommittedSnapshot(t *testing.T) {
+	tests := []struct {
+		name    string
+		lines   []fixtureLine
+		corrupt func(t *testing.T, x *Index)
+		tail    func(t *testing.T, path string)
+	}{
+		{
+			// A deferred communicate call pending at the cut that the tail
+			// re-announces is not separable from a genuinely new call: the
+			// re-announcement overwrote the committed pending state, so the
+			// cut read replays the prefix and still serves the message the
+			// cut held pending.
+			name: "re-announced deferred call",
+			lines: []fixtureLine{
+				entryLine(user("base")),
+				entryLine(assistant(callRaw("kA", "communicate", `{"content":"pending at cut"}`))),
+				entryLine(user("after")),
+			},
+			tail: func(t *testing.T, path string) {
+				appendBytes(t, path, encodeEntry(t, 4, assistant(callRaw("kA", "communicate", `{"content":"re-announced"}`))))
+				appendBytes(t, path, encodeEntry(t, 5, results(result("kA", "communicate", "delivered"))))
+			},
+		},
+		{
+			// A compaction fold copy re-appends an entry the file already
+			// holds, and the builder indexes nothing of it: the cut's builder
+			// state must not take the copy's announce as the tail's own, or
+			// the original call's result would seem to consume a call the cut
+			// still held pending. The copy is ignored and the result's
+			// consume falls back to the replay.
+			name: "compaction copy in tail",
+			lines: []fixtureLine{
+				entryLine(user("base")),
+				entryLine(assistant(callRaw("kB", "communicate", `{"content":"pending at cut"}`))),
+				entryLine(user("after")),
+			},
+			tail: func(t *testing.T, path string) {
+				appendBytes(t, path, encodeEntry(t, 4, foldCopy(assistant(callRaw("kB", "communicate", `{"content":"pending at cut"}`)), 2)))
+				appendBytes(t, path, encodeEntry(t, 5, results(result("kB", "communicate", "delivered"))))
+			},
+		},
+		{
+			// A corrupted item record naming a turn slot outside the summary
+			// table must fall back to the authoritative transcript, not panic
+			// the read.
+			name: "item naming a missing turn",
+			lines: []fixtureLine{
+				entryLine(user("base")),
+				entryLine(assistant(text("work"))),
+				entryLine(user("after")),
+			},
+			corrupt: func(t *testing.T, x *Index) {
+				// The first entry's item: its version the tail cannot have
+				// stamped, so the copy path walks straight into the corrupt
+				// turn slot. The record is corrupted in the committed file,
+				// where the adopting refresh reloads it, not in the handle's
+				// buffer alone.
+				slot := uint64(0)
+				buf, err := x.items.read(slot, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				record := decodeItem(buf)
+				record.Turn = uint32(x.turns.n + 5)
+				itemsPath := filepath.Join(liveBuild(t, x.dir), itemsFile)
+				f, err := os.OpenFile(itemsPath, os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.WriteAt(encodeItemInto(make([]byte, itemRecordSize), record), int64(slot)*int64(itemRecordSize)); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+			},
+			tail: func(t *testing.T, path string) {
+				appendBytes(t, path, encodeEntry(t, 4, user("unpublished-tail")))
+			},
+		},
 	}
-	x, err := Open(path, DirFor(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer x.Close()
-	if err := x.CatchUp(); err != nil {
-		t.Fatal(err)
-	}
-	expected, err := x.Latest(3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	changes, err := x.ChangedSince(0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	appendBytes(t, path, encodeEntry(t, 4, assistant(callRaw("kA", "communicate", `{"content":"re-announced"}`))))
-	appendBytes(t, path, encodeEntry(t, 5, results(result("kA", "communicate", "delivered"))))
-	other, err := Open(path, DirFor(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
-	if err := other.CatchUp(); err != nil {
-		t.Fatal(err)
-	}
-	if err := x.ReadAt(expected.Length, func(s *Snapshot) error {
-		latest, err := s.Latest(3)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(latest, expected) {
-			t.Fatalf("cut latest mismatch:\ngot  %+v\nwant %+v", latest, expected)
-		}
-		changed, err := s.ChangedSince(0)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(changed, changes) {
-			t.Fatalf("cut changes mismatch:\ngot  %+v\nwant %+v", changed, changes)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A compaction fold copy re-appends an entry the file already holds, and the
-// builder indexes nothing of it: the cut's builder state must not take the
-// copy's announce as the tail's own, or the original call's result would seem
-// to consume a call the cut still held pending. The copy is ignored and the
-// result's consume falls back to the replay.
-func TestReadAtCutIgnoresCompactionCopiesInTheTail(t *testing.T) {
-	path, lines := writeHeaderOnly(t, fixture{lines: []fixtureLine{
-		entryLine(user("base")),
-		entryLine(assistant(callRaw("kB", "communicate", `{"content":"pending at cut"}`))),
-		entryLine(user("after")),
-	}})
-	for _, line := range lines {
-		appendBytes(t, path, line)
-	}
-	x, err := Open(path, DirFor(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer x.Close()
-	if err := x.CatchUp(); err != nil {
-		t.Fatal(err)
-	}
-	expected, err := x.Latest(3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	changes, err := x.ChangedSince(0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	appendBytes(t, path, encodeEntry(t, 4, foldCopy(assistant(callRaw("kB", "communicate", `{"content":"pending at cut"}`)), 2)))
-	appendBytes(t, path, encodeEntry(t, 5, results(result("kB", "communicate", "delivered"))))
-	other, err := Open(path, DirFor(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
-	if err := other.CatchUp(); err != nil {
-		t.Fatal(err)
-	}
-	if err := x.ReadAt(expected.Length, func(s *Snapshot) error {
-		latest, err := s.Latest(3)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(latest, expected) {
-			t.Fatalf("cut latest mismatch:\ngot  %+v\nwant %+v", latest, expected)
-		}
-		changed, err := s.ChangedSince(0)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(changed, changes) {
-			t.Fatalf("cut changes mismatch:\ngot  %+v\nwant %+v", changed, changes)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A corrupted item record naming a turn slot outside the summary table must
-// fall back to the authoritative transcript, not panic the read.
-func TestReadAtRecoversFromAnItemNamingAMissingTurn(t *testing.T) {
-	path, lines := writeHeaderOnly(t, fixture{lines: []fixtureLine{
-		entryLine(user("base")),
-		entryLine(assistant(text("work"))),
-		entryLine(user("after")),
-	}})
-	for _, line := range lines {
-		appendBytes(t, path, line)
-	}
-	x, err := Open(path, DirFor(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer x.Close()
-	if err := x.CatchUp(); err != nil {
-		t.Fatal(err)
-	}
-	expected, err := x.Latest(3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	changes, err := x.ChangedSince(0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The first entry's item: its version the tail cannot have stamped, so
-	// the copy path walks straight into the corrupt turn slot. The record is
-	// corrupted in the committed file, where the adopting refresh reloads it,
-	// not in the handle's buffer alone.
-	slot := uint64(0)
-	buf, err := x.items.read(slot, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record := decodeItem(buf)
-	record.Turn = uint32(x.turns.n + 5)
-	itemsPath := filepath.Join(liveBuild(t, x.dir), itemsFile)
-	f, err := os.OpenFile(itemsPath, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteAt(encodeItemInto(make([]byte, itemRecordSize), record), int64(slot)*int64(itemRecordSize)); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	appendBytes(t, path, encodeEntry(t, 4, user("unpublished-tail")))
-	other, err := Open(path, DirFor(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
-	if err := other.CatchUp(); err != nil {
-		t.Fatal(err)
-	}
-	if err := x.ReadAt(expected.Length, func(s *Snapshot) error {
-		latest, err := s.Latest(3)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(latest, expected) {
-			t.Fatalf("cut latest mismatch:\ngot  %+v\nwant %+v", latest, expected)
-		}
-		changed, err := s.ChangedSince(0)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(changed, changes) {
-			t.Fatalf("cut changes mismatch:\ngot  %+v\nwant %+v", changed, changes)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path, lines := writeHeaderOnly(t, fixture{lines: tc.lines})
+			for _, line := range lines {
+				appendBytes(t, path, line)
+			}
+			x, err := Open(path, DirFor(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer x.Close()
+			if err := x.CatchUp(); err != nil {
+				t.Fatal(err)
+			}
+			expected, err := x.Latest(3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changes, err := x.ChangedSince(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.corrupt != nil {
+				tc.corrupt(t, x)
+			}
+			tc.tail(t, path)
+			other, err := Open(path, DirFor(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			if err := other.CatchUp(); err != nil {
+				t.Fatal(err)
+			}
+			if err := x.ReadAt(expected.Length, func(s *Snapshot) error {
+				latest, err := s.Latest(3)
+				if err != nil {
+					return err
+				}
+				if !reflect.DeepEqual(latest, expected) {
+					t.Fatalf("cut latest mismatch:\ngot  %+v\nwant %+v", latest, expected)
+				}
+				changed, err := s.ChangedSince(0)
+				if err != nil {
+					return err
+				}
+				if !reflect.DeepEqual(changed, changes) {
+					t.Fatalf("cut changes mismatch:\ngot  %+v\nwant %+v", changed, changes)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

@@ -1420,39 +1420,6 @@ func TestSession_DrainAsSteer_JoinsWithDoubleNewline(t *testing.T) {
 	}
 }
 
-func TestSession_DrainAsSteer_RejectsIdleWithoutMutatingQueue(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
-
-	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Enqueue alpha: %v", err)
-	}
-	err := sess.DrainAsSteerWithInput(context.Background(), "bravo", nil)
-	if err == nil || !strings.Contains(err.Error(), "no active turn") {
-		t.Fatalf("DrainAsSteerWithInput idle err=%v, want no active turn", err)
-	}
-	if depth := sess.queueDepth(); depth != 1 {
-		t.Fatalf("QueueDepth after rejected drain: got %d, want 1", depth)
-	}
-	sess.mu.Lock()
-	steeringDepth := len(sess.steeringQueue)
-	queuedText := ""
-	if len(sess.inputQueue) == 1 {
-		queuedText = sess.inputQueue[0].Text
-	}
-	sess.mu.Unlock()
-	if steeringDepth != 0 {
-		t.Fatalf("steeringQueue after rejected drain: got %d, want 0", steeringDepth)
-	}
-	if queuedText != "alpha" {
-		t.Fatalf("queue after rejected drain: got %q, want original alpha only", queuedText)
-	}
-}
-
 // TestSession_Enqueue_OnEmptyText_ReturnsError verifies that the queue
 // rejects blank input rather than silently dropping it.
 func TestSession_Enqueue_OnEmptyText_ReturnsError(t *testing.T) {
@@ -1463,8 +1430,10 @@ func TestSession_Enqueue_OnEmptyText_ReturnsError(t *testing.T) {
 	c.Register(f)
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
-	if err := sess.Enqueue(context.Background(), "   "); err == nil {
-		t.Fatalf("Enqueue blank text: want error, got nil")
+	err := sess.Enqueue(context.Background(), "   ")
+	var wireErr appwire.WireError
+	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
+		t.Fatalf("Enqueue blank text error = %v, want an invalid-params refusal", err)
 	}
 	if depth := sess.queueDepth(); depth != 0 {
 		t.Fatalf("QueueDepth after blank: got %d, want 0", depth)
@@ -1480,12 +1449,7 @@ func TestSession_DrainAsSteer_Empty_ReturnsError(t *testing.T) {
 	c.Register(f)
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
-	sess.mu.Lock()
-	sess.state = SessionProcessing
-	sess.mu.Unlock()
-	if err := sess.DrainAsSteer(context.Background()); err == nil {
-		t.Fatalf("DrainAsSteer empty queue: want error, got nil")
-	}
+	assertClientMutationConflict(t, sess.DrainAsSteer(context.Background()))
 }
 
 // TestSession_QueuePreview_ReturnsCopy verifies preview is a defensive copy.

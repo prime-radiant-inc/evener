@@ -88,6 +88,40 @@ func hasWarning(res Resolved, substr string) bool {
 	return strings.Contains(strings.Join(res.Warnings, "\n"), substr)
 }
 
+// shapeLabel is a thinking shape's comparable label: "nil" when the
+// protocol left the shape unset, otherwise the shape value.
+func shapeLabel(shape *string) string {
+	if shape == nil {
+		return "nil"
+	}
+	return *shape
+}
+
+// webSearchGateCase is one reference and the WebSearch verdict the
+// first-party gate must produce for it: want is bp()'s string form
+// ("true", "false", "nil"), and wantWarn says whether the strip warned.
+type webSearchGateCase struct {
+	ref      string
+	want     string
+	wantWarn bool
+	desc     string
+}
+
+// runWebSearchGateCases resolves each case and checks the shared WebSearch
+// and warning contract.
+func runWebSearchGateCases(t *testing.T, r *Registry, cases []webSearchGateCase) {
+	t.Helper()
+	for _, c := range cases {
+		res := mustResolve(t, r, c.ref)
+		if got := bp(res.Caps.WebSearch); got != c.want {
+			t.Errorf("%s: web_search = %s, want %s (%s)", c.ref, got, c.want, c.desc)
+		}
+		if got := hasWarning(res, "web_search disabled"); got != c.wantWarn {
+			t.Errorf("%s: web_search-disabled warning present = %v, want %v (%s): %v", c.ref, got, c.wantWarn, c.desc, res.Warnings)
+		}
+	}
+}
+
 func TestParseRef(t *testing.T) {
 	t.Parallel()
 	if ParseRef("groq/openai/gpt-oss-120b") != (Ref{Instance: "groq", Model: "openai/gpt-oss-120b"}) || ParseRef("gpt-5.5") != (Ref{Model: "gpt-5.5"}) {
@@ -278,185 +312,189 @@ func TestResolve_AliasKeepsTargetConfigProvenance(t *testing.T) {
 	}
 }
 
-// An alias of a row whose effort control was derived — not catalog-recorded —
-// must not inherit that control as if it were evidence: the alias derives no
-// google thinking shape, exactly like its target (roborev round 3).
-func TestResolve_AliasOfDerivedEffortRow(t *testing.T) {
+// TestResolve_AliasShapes pins the ThinkingShape each alias inherits or
+// derives for the protocol it resolves under, including its target's
+// provenance when that evidence decides the outcome.
+func TestResolve_AliasShapes(t *testing.T) {
 	t.Parallel()
-	r := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k"}, "[providers.google.models.cu-alias]\nalias_of = \"gemini-2.5-computer-use-preview-10-2025\"\n")
-	target := mustResolve(t, r, "google/gemini-2.5-computer-use-preview-10-2025")
-	if target.Caps.ThinkingShape != nil {
-		t.Fatalf("target row must derive no shape, got %v", *target.Caps.ThinkingShape)
+	const (
+		geminiKey  = "GEMINI_API_KEY"
+		openRouter = "OPENROUTER_API_KEY"
+	)
+	cases := []struct {
+		name             string
+		env              map[string]string
+		config           string
+		ref              string
+		wantProtocol     string
+		wantShape        string
+		targetRef        string
+		wantTargetProto  string
+		wantTargetShape  string
+		wantTargetCtrls  string
+		targetNotDerived bool
+	}{
+		{
+			name: "same-provider alias of a derived-effort target keeps no shape",
+			env:  map[string]string{geminiKey: "k"},
+			config: "[providers.google.models.cu-alias]\n" +
+				"alias_of = \"gemini-2.5-computer-use-preview-10-2025\"\n",
+			ref:             "google/cu-alias",
+			wantShape:       "nil",
+			targetRef:       "google/gemini-2.5-computer-use-preview-10-2025",
+			wantTargetShape: "nil",
+		},
+		{
+			name: "same-provider alias of a budget-shaped target inherits level",
+			env:  map[string]string{geminiKey: "k"},
+			config: "[providers.google.models.flash-alias]\n" +
+				"alias_of = \"gemini-2.5-flash\"\n",
+			ref:       "google/flash-alias",
+			wantShape: "level",
+		},
+		{
+			name: "cross-protocol openai-chat target with budget only yields no shape",
+			env:  map[string]string{geminiKey: "k", openRouter: "k"},
+			config: "[providers.google.models.or-pro]\n" +
+				"alias_of = \"openrouter/google/gemini-2.5-pro\"\n",
+			ref:             "google/or-pro",
+			wantProtocol:    ProtocolGoogle,
+			wantShape:       "nil",
+			targetRef:       "openrouter/google/gemini-2.5-pro",
+			wantTargetProto: ProtocolOpenAIChat,
+			wantTargetShape: "nil",
+		},
+		{
+			name: "cross-protocol target with derived effort controls yields no shape",
+			env:  map[string]string{geminiKey: "k", openRouter: "k"},
+			config: "[providers.google.models.img-alias]\n" +
+				"alias_of = \"openrouter/google/gemini-3-pro-image\"\n",
+			ref:             "google/img-alias",
+			wantShape:       "nil",
+			targetRef:       "openrouter/google/gemini-3-pro-image",
+			wantTargetCtrls: "derived",
+		},
+		{
+			name: "same-protocol alias overriding controls to budget yields no shape",
+			env:  map[string]string{geminiKey: "k"},
+			config: "[providers.google.models.level-to-budget]\n" +
+				"alias_of = \"gemini-3.1-pro-preview\"\n" +
+				"reasoning_controls = [\"budget_tokens\"]\n",
+			ref:       "google/level-to-budget",
+			wantShape: "nil",
+		},
+		{
+			name: "explicit thinking_shape on the alias wins",
+			env:  map[string]string{geminiKey: "k"},
+			config: "[providers.google.models.explicit-budget]\n" +
+				"alias_of = \"gemini-3.1-pro-preview\"\n" +
+				"thinking_shape = \"budget\"\n",
+			ref:       "google/explicit-budget",
+			wantShape: "budget",
+		},
+		{
+			name: "cross-protocol alias of recorded-controls target yields no shape",
+			env:  map[string]string{geminiKey: "k", openRouter: "k"},
+			config: "[providers.google.models.or-31pro]\n" +
+				"alias_of = \"openrouter/google/gemini-3.1-pro-preview\"\n",
+			ref:             "google/or-31pro",
+			wantShape:       "nil",
+			targetRef:       "openrouter/google/gemini-3.1-pro-preview",
+			wantTargetCtrls: "snapshot/row",
+		},
+		{
+			name: "alias with own effort controls derives level",
+			env:  map[string]string{geminiKey: "k", openRouter: "k"},
+			config: "[providers.google.models.img-explicit]\n" +
+				"alias_of = \"openrouter/google/gemini-3-pro-image\"\n" +
+				"reasoning_controls = [\"effort\"]\n" +
+				"effort_values = [\"low\", \"high\"]\n",
+			ref:       "google/img-explicit",
+			wantShape: "level",
+		},
+		{
+			name: "same-protocol alias with transport override inherits level",
+			env:  map[string]string{geminiKey: "k"},
+			config: "[providers.google.models.gemini-transport-alias]\n" +
+				"alias_of = \"gemini-3.1-pro-preview\"\n" +
+				"transport = \"vertex-gemini\"\n",
+			ref:          "google/gemini-transport-alias",
+			wantProtocol: ProtocolGoogle,
+			wantShape:    "level",
+		},
+		{
+			name: "alias with own config effort controls derives level",
+			env:  map[string]string{geminiKey: "k", openRouter: "k"},
+			config: "[providers.google.models.img-glob-alias]\n" +
+				"alias_of = \"openrouter/google/gemini-3-pro-image\"\n" +
+				"reasoning_controls = [\"effort\"]\n",
+			ref:       "google/img-glob-alias",
+			wantShape: "level",
+		},
+		{
+			name: "cross-protocol alias of toggle-only target with ladder yields no shape",
+			env:  map[string]string{geminiKey: "k", openRouter: "k"},
+			config: "[providers.google.models.or-25flash]\n" +
+				"alias_of = \"openrouter/google/gemini-2.5-flash\"\n",
+			ref:              "google/or-25flash",
+			wantShape:        "nil",
+			targetRef:        "openrouter/google/gemini-2.5-flash",
+			targetNotDerived: true,
+		},
+		{
+			name: "google alias never inherits an anthropic adaptive shape",
+			env:  map[string]string{geminiKey: "k", "ANTHROPIC_API_KEY": "k"},
+			config: "[providers.google.models.an-alias]\n" +
+				"alias_of = \"anthropic/claude-opus-4-7\"\n",
+			ref:             "google/an-alias",
+			wantProtocol:    ProtocolGoogle,
+			wantShape:       "nil",
+			targetRef:       "anthropic/claude-opus-4-7",
+			wantTargetProto: ProtocolAnthropic,
+			wantTargetShape: "adaptive",
+		},
+		{
+			name: "same-provider alias inherits a target row's protocol shape",
+			env:  map[string]string{openRouter: "k"},
+			config: "[providers.openrouter.models.\"google/gemini-3.1-pro-preview\"]\n" +
+				"protocol = \"google\"\n" +
+				"[providers.openrouter.models.gemini-via-google]\n" +
+				"alias_of = \"google/gemini-3.1-pro-preview\"\n",
+			ref:             "openrouter/gemini-via-google",
+			wantProtocol:    ProtocolGoogle,
+			wantShape:       "level",
+			targetRef:       "openrouter/google/gemini-3.1-pro-preview",
+			wantTargetProto: ProtocolGoogle,
+			wantTargetShape: "level",
+		},
 	}
-	alias := mustResolve(t, r, "google/cu-alias")
-	if alias.Caps.ThinkingShape != nil {
-		t.Fatalf("alias must not derive a shape from the target's derived effort control, got %v", *alias.Caps.ThinkingShape)
-	}
-	// A budget-shaped target's alias carries the budget shape through.
-	r2 := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k"}, "[providers.google.models.flash-alias]\nalias_of = \"gemini-2.5-flash\"\n")
-	alias = mustResolve(t, r2, "google/flash-alias")
-	if alias.Caps.ThinkingShape == nil || *alias.Caps.ThinkingShape != "level" {
-		t.Fatalf("curated level alias must inherit the shape: %+v", alias.Caps.ThinkingShape)
-	}
-}
-
-// A cross-protocol alias carries no shape verdict — its target resolved under
-// a protocol that has none — so it derives from the catalog controls it
-// inherited, exactly like a directly named row (roborev round 4).
-func TestResolve_CrossProtocolAliasDerivesShape(t *testing.T) {
-	t.Parallel()
-	// The openai-chat target carries no shape of its own, and its catalog
-	// row records only budget_tokens — under Interactions (which has no budget
-	// shape), the alias derives no shape without effort evidence.
-	r := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k", "OPENROUTER_API_KEY": "k"}, "[providers.google.models.or-pro]\nalias_of = \"openrouter/google/gemini-2.5-pro\"\n")
-	target := mustResolve(t, r, "openrouter/google/gemini-2.5-pro")
-	if target.Protocol != ProtocolOpenAIChat || target.Caps.ThinkingShape != nil {
-		t.Fatalf("the openai-chat target carries no shape: %+v", target.Caps.ThinkingShape)
-	}
-	alias := mustResolve(t, r, "google/or-pro")
-	if alias.Protocol != ProtocolGoogle {
-		t.Fatalf("alias protocol = %s", alias.Protocol)
-	}
-	if alias.Caps.ThinkingShape != nil {
-		t.Fatalf("cross-protocol alias with budget_tokens only must derive no shape on Interactions: %+v", *alias.Caps.ThinkingShape)
-	}
-
-	// A cross-protocol target whose effort control its own derivation
-	// invented — empty catalog reasoning_options — is not evidence either:
-	// the alias must not derive a level from it (roborev round 5).
-	r2 := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k", "OPENROUTER_API_KEY": "k"}, "[providers.google.models.img-alias]\nalias_of = \"openrouter/google/gemini-3-pro-image\"\n")
-	target = mustResolve(t, r2, "openrouter/google/gemini-3-pro-image")
-	if target.Provenance["ReasoningControls"] != "derived" {
-		t.Fatalf("the target's effort control must be derived, not recorded: %v", target.Provenance)
-	}
-	alias = mustResolve(t, r2, "google/img-alias")
-	if alias.Caps.ThinkingShape != nil {
-		t.Fatalf("alias of a derived-controls target must derive no shape, got %v", *alias.Caps.ThinkingShape)
-	}
-
-	// A same-protocol alias whose own config changes the controls also
-	// invalidates the target's inherited shape: overriding a level-shaped
-	// target with budget-only controls drops level (no budget shape on Interactions)
-	// (roborev round 11).
-	r8 := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k"}, "[providers.google.models.level-to-budget]\nalias_of = \"gemini-3.1-pro-preview\"\nreasoning_controls = [\"budget_tokens\"]\n")
-	alias = mustResolve(t, r8, "google/level-to-budget")
-	if alias.Caps.ThinkingShape != nil {
-		t.Fatalf("alias overriding level to budget_tokens must derive no shape on Interactions: %+v", *alias.Caps.ThinkingShape)
-	}
-
-	// An explicit thinking_shape on the alias always wins over both
-	// inheritance and derivation.
-	r9 := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k"}, "[providers.google.models.explicit-budget]\nalias_of = \"gemini-3.1-pro-preview\"\nthinking_shape = \"budget\"\n")
-	alias = mustResolve(t, r9, "google/explicit-budget")
-	if alias.Caps.ThinkingShape == nil || *alias.Caps.ThinkingShape != "budget" {
-		t.Fatalf("explicit thinking_shape must win: %+v", alias.Caps.ThinkingShape)
-	}
-
-	// A cross-protocol alias of a target whose catalog recorded the effort
-	// control still derives no shape: the evidence belongs to the target's
-	// protocol, and a third-party gateway may record effort for a
-	// budget-shaped model (roborev round 9).
-	r3 := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k", "OPENROUTER_API_KEY": "k"}, "[providers.google.models.or-31pro]\nalias_of = \"openrouter/google/gemini-3.1-pro-preview\"\n")
-	target = mustResolve(t, r3, "openrouter/google/gemini-3.1-pro-preview")
-	if target.Provenance["ReasoningControls"] != "snapshot/row" {
-		t.Fatalf("the target's effort control must be catalog-recorded: %v", target.Provenance)
-	}
-	alias = mustResolve(t, r3, "google/or-31pro")
-	if alias.Caps.ThinkingShape != nil {
-		t.Fatalf("cross-protocol alias must not derive a shape from inherited controls, got %v", *alias.Caps.ThinkingShape)
-	}
-
-	// An alias whose own config supplies the effort control and a ladder
-	// re-establishes evidence: the inherited derived-controls fact must not
-	// suppress the level the alias's own layers vouch for.
-	r4 := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k", "OPENROUTER_API_KEY": "k"}, "[providers.google.models.img-explicit]\nalias_of = \"openrouter/google/gemini-3-pro-image\"\nreasoning_controls = [\"effort\"]\neffort_values = [\"low\", \"high\"]\n")
-	alias = mustResolve(t, r4, "google/img-explicit")
-	if alias.Caps.ThinkingShape == nil || *alias.Caps.ThinkingShape != "level" {
-		t.Fatalf("an alias with its own recorded controls must derive level: %+v", alias.Caps.ThinkingShape)
-	}
-
-	// A transport override on a same-protocol alias does not change the
-	// protocol, so the shape inherits normally. The reviewer's stated
-	// scenario (transport override blocking protocol inheritance) requires
-	// a cross-protocol pair; that case is covered above.
-	r5 := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k"}, "[providers.google.models.gemini-transport-alias]\nalias_of = \"gemini-3.1-pro-preview\"\ntransport = \"vertex-gemini\"\n")
-	alias = mustResolve(t, r5, "google/gemini-transport-alias")
-	if alias.Protocol != ProtocolGoogle {
-		t.Fatalf("alias protocol = %s", alias.Protocol)
-	}
-	if alias.Caps.ThinkingShape == nil || *alias.Caps.ThinkingShape != "level" {
-		t.Fatalf("a same-protocol alias with a transport override still inherits the shape: %+v", alias.Caps.ThinkingShape)
-	}
-
-	// Controls supplied through a config glob on the alias's own row count as
-	// evidence: the alias's own layer restated them (roborev round 8).
-	r6 := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k", "OPENROUTER_API_KEY": "k"}, "[providers.google.models.img-glob-alias]\nalias_of = \"openrouter/google/gemini-3-pro-image\"\nreasoning_controls = [\"effort\"]\n")
-	alias = mustResolve(t, r6, "google/img-glob-alias")
-	if alias.Caps.ThinkingShape == nil || *alias.Caps.ThinkingShape != "level" {
-		t.Fatalf("alias with its own config controls must derive level: %+v", alias.Caps.ThinkingShape)
-	}
-
-	// A cross-protocol alias whose target records toggle-only controls but
-	// carries an effort ladder must not derive a level: the pass-through
-	// appends effort for the ladder, but that invented control is not
-	// evidence (roborev round 12). The target is openrouter's
-	// gemini-2.5-flash: toggle-only controls with a budget-shaped model.
-	r10 := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k", "OPENROUTER_API_KEY": "k"}, "[providers.google.models.or-25flash]\nalias_of = \"openrouter/google/gemini-2.5-flash\"\n")
-	target = mustResolve(t, r10, "openrouter/google/gemini-2.5-flash")
-	if target.Provenance["ReasoningControls"] == "derived" {
-		t.Fatalf("the target's toggle control must be recorded: %v", target.Provenance)
-	}
-	alias = mustResolve(t, r10, "google/or-25flash")
-	if alias.Caps.ThinkingShape != nil {
-		t.Fatalf("alias of a toggle-only target with an inherited ladder must derive no shape, got %v", *alias.Caps.ThinkingShape)
-	}
-}
-
-// A shape verdict is protocol-specific: a cross-protocol target's shape is
-// never inherited, because the alias's protocol reads it differently — a
-// google row handed anthropic's derived "budget" would emit a thinkingBudget
-// no catalog evidence vouches for (roborev round 6).
-func TestResolve_CrossProtocolAliasNeverInheritsShape(t *testing.T) {
-	t.Parallel()
-	// The anthropic target derives "budget" from its cataloged
-	// budget_tokens control; a google alias of it must not inherit that
-	// verdict — the shape belongs to the target's protocol.
-	// The anthropic provider's own row derives "adaptive" from its cataloged
-	// effort control; a google alias of it must not inherit that verdict —
-	// the shape belongs to the target's protocol.
-	r := fixtureLoad(t, map[string]string{"GEMINI_API_KEY": "k", "ANTHROPIC_API_KEY": "k"}, "[providers.google.models.an-alias]\nalias_of = \"anthropic/claude-opus-4-7\"\n")
-	target := mustResolve(t, r, "anthropic/claude-opus-4-7")
-	if target.Protocol != ProtocolAnthropic || target.Caps.ThinkingShape == nil || *target.Caps.ThinkingShape != "adaptive" {
-		t.Fatalf("the anthropic target must derive adaptive: %+v", target.Caps.ThinkingShape)
-	}
-	alias := mustResolve(t, r, "google/an-alias")
-	if alias.Protocol != ProtocolGoogle {
-		t.Fatalf("alias protocol = %s", alias.Protocol)
-	}
-	if alias.Caps.ThinkingShape != nil {
-		t.Fatalf("a google alias must not inherit an anthropic shape, got %v", *alias.Caps.ThinkingShape)
-	}
-}
-
-// A same-provider alias whose target row overrides the provider's protocol
-// inherits the target's shape: the alias resolves as the target's protocol,
-// so the verdict is already settled for it (roborev round 7).
-func TestResolve_AliasInheritsTargetProtocolShape(t *testing.T) {
-	t.Parallel()
-	// openrouter defaults to openai-chat; the target row overrides to
-	// google. The alias must inherit the target's derived google shape, not
-	// discard it by comparing against the provider default.
-	r := fixtureLoad(t, map[string]string{"OPENROUTER_API_KEY": "k"}, "[providers.openrouter.models.\"google/gemini-3.1-pro-preview\"]\nprotocol = \"google\"\n[providers.openrouter.models.gemini-via-google]\nalias_of = \"google/gemini-3.1-pro-preview\"\n")
-	target := mustResolve(t, r, "openrouter/google/gemini-3.1-pro-preview")
-	if target.Protocol != ProtocolGoogle || target.Caps.ThinkingShape == nil || *target.Caps.ThinkingShape != "level" {
-		t.Fatalf("the google-protocol target must derive level: %+v", target.Caps.ThinkingShape)
-	}
-	alias := mustResolve(t, r, "openrouter/gemini-via-google")
-	if alias.Protocol != ProtocolGoogle {
-		t.Fatalf("alias protocol = %s", alias.Protocol)
-	}
-	if alias.Caps.ThinkingShape == nil || *alias.Caps.ThinkingShape != "level" {
-		t.Fatalf("alias must inherit the target's google shape: %+v", alias.Caps.ThinkingShape)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := fixtureLoad(t, tc.env, tc.config)
+			if tc.targetRef != "" {
+				target := mustResolve(t, r, tc.targetRef)
+				if tc.wantTargetProto != "" && target.Protocol != tc.wantTargetProto {
+					t.Fatalf("target protocol = %s, want %s", target.Protocol, tc.wantTargetProto)
+				}
+				if tc.wantTargetShape != "" && shapeLabel(target.Caps.ThinkingShape) != tc.wantTargetShape {
+					t.Fatalf("target shape = %s, want %s", shapeLabel(target.Caps.ThinkingShape), tc.wantTargetShape)
+				}
+				if tc.wantTargetCtrls != "" && target.Provenance["ReasoningControls"] != tc.wantTargetCtrls {
+					t.Fatalf("target reasoning controls provenance = %q, want %q", target.Provenance["ReasoningControls"], tc.wantTargetCtrls)
+				}
+				if tc.targetNotDerived && target.Provenance["ReasoningControls"] == "derived" {
+					t.Fatalf("target reasoning controls = %q, want recorded", target.Provenance["ReasoningControls"])
+				}
+			}
+			alias := mustResolve(t, r, tc.ref)
+			if tc.wantProtocol != "" && alias.Protocol != tc.wantProtocol {
+				t.Fatalf("alias protocol = %s, want %s", alias.Protocol, tc.wantProtocol)
+			}
+			if got := shapeLabel(alias.Caps.ThinkingShape); got != tc.wantShape {
+				t.Fatalf("alias shape = %s, want %s", got, tc.wantShape)
+			}
+		})
 	}
 }
 
@@ -617,56 +655,87 @@ func TestResolve_TransportAssembly(t *testing.T) {
 	}
 }
 
-// A base URL with a literal host reaches that host even when its path reads
-// the location: the vertex-location rule produced nothing here, so the
-// location is not the endpoint's problem and must not be warned about. The
-// rule only owns the authority it derives from the location.
-func TestResolve_LiteralHostWithLocationPathDoesNotWarn(t *testing.T) {
+// TestResolve_VertexLocationDerivedHost pins the boundary of the vertex
+// location host rule: only a base URL whose authority is the
+// {GOOGLE_VERTEX_HOST} the rule derives from a valid location counts as
+// derived. A literal host, a supplied host (even naming the derived host),
+// a placeholder outside the authority, and a refused location derive
+// nothing and produce no regional warning.
+func TestResolve_VertexLocationDerivedHost(t *testing.T) {
 	t.Parallel()
-	r := fixtureLoad(t, map[string]string{"GOOGLE_VERTEX_PROJECT": "p", "GOOGLE_VERTEX_LOCATION": "europe-west1"},
-		"[providers.gwpath]\nbase = \"google-vertex-anthropic\"\nbase_url = \"https://gw.example.test/v1/projects/{GOOGLE_VERTEX_PROJECT}/locations/{GOOGLE_VERTEX_LOCATION}\"\n")
-	res := mustResolve(t, r, "gwpath/claude-opus-5")
-	if res.Transport.BaseURL != "https://gw.example.test/v1/projects/p/locations/europe-west1" {
-		t.Fatalf("base URL = %q", res.Transport.BaseURL)
+	validEnv := map[string]string{"GOOGLE_VERTEX_PROJECT": "p", "GOOGLE_VERTEX_LOCATION": "europe-west1"}
+	cases := []struct {
+		name             string
+		env              map[string]string
+		config           string
+		ref              string
+		wantBaseURL      string
+		wantRegionalWarn bool
+		wantInvalidWarn  bool
+		wantHostDerived  bool
+	}{
+		{
+			name: "literal host with location path derives nothing",
+			env:  validEnv,
+			config: "[providers.gwpath]\n" +
+				"base = \"google-vertex-anthropic\"\n" +
+				"base_url = \"https://gw.example.test/v1/projects/{GOOGLE_VERTEX_PROJECT}/locations/{GOOGLE_VERTEX_LOCATION}\"\n",
+			ref:         "gwpath/claude-opus-5",
+			wantBaseURL: "https://gw.example.test/v1/projects/p/locations/europe-west1",
+		},
+		{
+			name: "directly supplied host naming the derived host derives nothing",
+			env:  validEnv,
+			config: "[providers.gwproxy]\n" +
+				"base = \"google-vertex-anthropic\"\n" +
+				"base_url = \"{GOOGLE_VERTEX_HOST}/v1/projects/{GOOGLE_VERTEX_PROJECT}/locations/{GOOGLE_VERTEX_LOCATION}\"\n" +
+				"[providers.gwproxy.vars]\n" +
+				"GOOGLE_VERTEX_HOST = \"https://europe-west1-aiplatform.googleapis.com/proxy\"\n",
+			ref:         "gwproxy/claude-opus-5",
+			wantBaseURL: "https://europe-west1-aiplatform.googleapis.com/proxy/v1/projects/p/locations/europe-west1",
+		},
+		{
+			name: "literal canonical host with path prefix derives nothing",
+			env:  validEnv,
+			config: "[providers.literalcanon]\n" +
+				"base = \"google-vertex-anthropic\"\n" +
+				"base_url = \"https://europe-west1-aiplatform.googleapis.com/proxy/v1/projects/{GOOGLE_VERTEX_PROJECT}/locations/{GOOGLE_VERTEX_LOCATION}\"\n",
+			ref:         "literalcanon/claude-opus-5",
+			wantBaseURL: "https://europe-west1-aiplatform.googleapis.com/proxy/v1/projects/p/locations/europe-west1",
+		},
+		{
+			name: "host placeholder outside the authority derives nothing",
+			env:  validEnv,
+			config: "[providers.pathhost]\n" +
+				"base = \"google-vertex-anthropic\"\n" +
+				"base_url = \"https://gateway.example/{GOOGLE_VERTEX_HOST}/v1\"\n",
+			ref: "pathhost/claude-opus-5",
+		},
+		{
+			name:            "invalid location derives nothing and warns",
+			env:             map[string]string{"GOOGLE_VERTEX_PROJECT": "p", "GOOGLE_VERTEX_LOCATION": "europe_west1"},
+			ref:             "google-vertex-anthropic/claude-opus-5",
+			wantInvalidWarn: true,
+		},
 	}
-	if hasWarning(res, "regional") {
-		t.Fatalf("a literal host must not be warned about a location it only reads into its path: %+v", res.Warnings)
-	}
-}
-
-// A GOOGLE_VERTEX_HOST supplied directly is the authority the user chose, even
-// when it names the location's own host: a path prefix puts something else in
-// front of the regional endpoint, so the rule's route is not the one taken and
-// the location is not what the request reaches.
-func TestResolve_DirectHostWithPathPrefixDoesNotWarn(t *testing.T) {
-	t.Parallel()
-	r := fixtureLoad(t, map[string]string{"GOOGLE_VERTEX_PROJECT": "p", "GOOGLE_VERTEX_LOCATION": "europe-west1"},
-		"[providers.gwproxy]\nbase = \"google-vertex-anthropic\"\nbase_url = \"{GOOGLE_VERTEX_HOST}/v1/projects/{GOOGLE_VERTEX_PROJECT}/locations/{GOOGLE_VERTEX_LOCATION}\"\n[providers.gwproxy.vars]\nGOOGLE_VERTEX_HOST = \"https://europe-west1-aiplatform.googleapis.com/proxy\"\n")
-	res := mustResolve(t, r, "gwproxy/claude-opus-5")
-	if res.Transport.BaseURL != "https://europe-west1-aiplatform.googleapis.com/proxy/v1/projects/p/locations/europe-west1" {
-		t.Fatalf("base URL = %q", res.Transport.BaseURL)
-	}
-	if hasWarning(res, "regional") {
-		t.Fatalf("a supplied host is not the rule's route even when it names the derived host: %+v", res.Warnings)
-	}
-	if res.HostDerivedByRule {
-		t.Fatal("a supplied host is not a derived authority")
-	}
-}
-
-// The derivation owns the authority it produces, not every URL that names the
-// host it would produce: a literal base URL on the location's own host, with a
-// path the rule did not build, is still the config's route.
-func TestResolve_LiteralCanonicalHostWithPathPrefixDoesNotWarn(t *testing.T) {
-	t.Parallel()
-	r := fixtureLoad(t, map[string]string{"GOOGLE_VERTEX_PROJECT": "p", "GOOGLE_VERTEX_LOCATION": "europe-west1"},
-		"[providers.literalcanon]\nbase = \"google-vertex-anthropic\"\nbase_url = \"https://europe-west1-aiplatform.googleapis.com/proxy/v1/projects/{GOOGLE_VERTEX_PROJECT}/locations/{GOOGLE_VERTEX_LOCATION}\"\n")
-	res := mustResolve(t, r, "literalcanon/claude-opus-5")
-	if res.Transport.BaseURL != "https://europe-west1-aiplatform.googleapis.com/proxy/v1/projects/p/locations/europe-west1" {
-		t.Fatalf("base URL = %q", res.Transport.BaseURL)
-	}
-	if hasWarning(res, "regional") || res.HostDerivedByRule {
-		t.Fatalf("a literal base URL derives nothing, whatever host it names: %+v", res)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := fixtureLoad(t, tc.env, tc.config)
+			res := mustResolve(t, r, tc.ref)
+			if tc.wantBaseURL != "" && res.Transport.BaseURL != tc.wantBaseURL {
+				t.Fatalf("base URL = %q, want %q", res.Transport.BaseURL, tc.wantBaseURL)
+			}
+			if got := hasWarning(res, "regional"); got != tc.wantRegionalWarn {
+				t.Fatalf("regional warning = %v, want %v: %v", got, tc.wantRegionalWarn, res.Warnings)
+			}
+			if got := hasWarning(res, "invalid GOOGLE_VERTEX_LOCATION"); got != tc.wantInvalidWarn {
+				t.Fatalf("invalid-location warning = %v, want %v: %v", got, tc.wantInvalidWarn, res.Warnings)
+			}
+			if res.HostDerivedByRule != tc.wantHostDerived {
+				t.Fatalf("HostDerivedByRule = %v, want %v", res.HostDerivedByRule, tc.wantHostDerived)
+			}
+		})
 	}
 }
 
@@ -684,33 +753,6 @@ func TestVertexGlobalOnlyMatchesAtAnIDBoundary(t *testing.T) {
 		if IsVertexGlobalOnly(id) {
 			t.Errorf("%q is not global-only", id)
 		}
-	}
-}
-
-// The rule makes the authority, so a {GOOGLE_VERTEX_HOST} the template reads
-// anywhere else — a path or query segment — derives nothing: the request goes
-// where the template's own authority sends it.
-func TestResolve_HostPlaceholderOutsideTheAuthorityDoesNotWarn(t *testing.T) {
-	t.Parallel()
-	r := fixtureLoad(t, map[string]string{"GOOGLE_VERTEX_PROJECT": "p", "GOOGLE_VERTEX_LOCATION": "europe-west1"},
-		"[providers.pathhost]\nbase = \"google-vertex-anthropic\"\nbase_url = \"https://gateway.example/{GOOGLE_VERTEX_HOST}/v1\"\n")
-	res := mustResolve(t, r, "pathhost/claude-opus-5")
-	if hasWarning(res, "regional") || res.HostDerivedByRule {
-		t.Fatalf("a host placeholder in the path is not a derived authority: %+v", res)
-	}
-}
-
-// A location the rule refuses derives nothing: the resolver says what is wrong
-// with the location instead of claiming a regional endpoint was reached.
-func TestResolve_InvalidLocationDoesNotWarnRegionally(t *testing.T) {
-	t.Parallel()
-	r := fixtureLoad(t, map[string]string{"GOOGLE_VERTEX_PROJECT": "p", "GOOGLE_VERTEX_LOCATION": "europe_west1"}, "")
-	res := mustResolve(t, r, "google-vertex-anthropic/claude-opus-5")
-	if !hasWarning(res, "invalid GOOGLE_VERTEX_LOCATION") {
-		t.Fatalf("an invalid location must be reported as such: %+v", res.Warnings)
-	}
-	if hasWarning(res, "regional") || res.HostDerivedByRule {
-		t.Fatalf("a refused location derives no endpoint: %+v", res)
 	}
 }
 
@@ -1008,12 +1050,7 @@ base = "google-vertex-anthropic"
 base = "google-vertex"
 web_search = true
 `)))
-	cases := []struct {
-		ref      string
-		want     string
-		wantWarn bool
-		desc     string
-	}{
+	cases := []webSearchGateCase{
 		{"bedrock/us.openai.gpt-5.6-luna", "false", true, "a literal base_url naming a different endpoint must not inherit web_search, and must land as an explicit false, not nil"},
 		{"openai/gpt-5.5", "true", false, "openai itself, unmodified, must keep web_search"},
 		{"same/gpt-5.5", "true", false, "copying the default base_url verbatim is not different (spec §10)"},
@@ -1040,15 +1077,7 @@ web_search = true
 		{"vertexhostport/claude-opus-5", "false", true, "a GOOGLE_VERTEX_HOST carrying a port must not match the canonical host"},
 		{"vertexhostuserinfo/claude-opus-5", "false", true, "a GOOGLE_VERTEX_HOST carrying userinfo must not match the canonical host"},
 	}
-	for _, c := range cases {
-		res := mustResolve(t, r, c.ref)
-		if got := bp(res.Caps.WebSearch); got != c.want {
-			t.Errorf("%s: web_search = %s, want %s (%s)", c.ref, got, c.want, c.desc)
-		}
-		if got := hasWarning(res, "web_search disabled"); got != c.wantWarn {
-			t.Errorf("%s: web_search-disabled warning present = %v, want %v (%s): %v", c.ref, got, c.wantWarn, c.desc, res.Warnings)
-		}
-	}
+	runWebSearchGateCases(t, r, cases)
 
 	// bedrockgw is diverged (a literal base_url, so not first-party) but
 	// resolves an *anthropic.* row: amazon-bedrock's own curated glob
@@ -1150,12 +1179,7 @@ base = "google-vertex-anthropic"
 "GOOGLE_VERTEX_LOCATION" = "global"
 `
 	r := fixtureLoad(t, nil, cfg)
-	cases := []struct {
-		ref      string
-		want     string
-		wantWarn bool
-		desc     string
-	}{
+	cases := []webSearchGateCase{
 		{"vertexhostnoloc/claude-opus-5", "false", true, "a GOOGLE_VERTEX_HOST with no GOOGLE_VERTEX_LOCATION has no canonical derivation to check against, so the gate must fail closed, not open"},
 		{"vertexrowrule/claude-opus-5", "false", true, "a model row swapping host_rule redirects the resolved URL; divergence is judged on the final transport, not the provider-level rule"},
 		{"vertexglobgw/claude-opus-5", "false", true, "a user glob row's base_url redirects a vars-only provider even though no exact config row exists"},
@@ -1163,15 +1187,7 @@ base = "google-vertex-anthropic"
 		{"vertexhostquery/claude-opus-5", "false", true, "a GOOGLE_VERTEX_HOST with a bare trailing ? changes the assembled request URL and must not read as the canonical host"},
 		{"vertexhostfragment/claude-opus-5", "false", true, "a GOOGLE_VERTEX_HOST with a bare trailing # changes the assembled request URL and must not read as the canonical host"},
 	}
-	for _, c := range cases {
-		res := mustResolve(t, r, c.ref)
-		if got := bp(res.Caps.WebSearch); got != c.want {
-			t.Errorf("%s: web_search = %s, want %s (%s)", c.ref, got, c.want, c.desc)
-		}
-		if got := hasWarning(res, "web_search disabled"); got != c.wantWarn {
-			t.Errorf("%s: web_search-disabled warning present = %v, want %v (%s): %v", c.ref, got, c.wantWarn, c.desc, res.Warnings)
-		}
-	}
+	runWebSearchGateCases(t, r, cases)
 }
 
 // TestResolve_WebSearchNilCapFailsClosed pins the gate's nil
@@ -1251,21 +1267,13 @@ base = "openai"
 base_url = "https://api.openai.com/v1?tenant=1"
 `
 	r := fixtureLoad(t, nil, cfg)
-	for _, c := range []struct{ ref, desc string }{
-		{"fragbare/gpt-5.5", "a bare trailing # parses identically to no fragment but redirects the concatenated endpoint into the fragment"},
-		{"fragtext/gpt-5.5", "a fragment with content is off the canonical shape"},
-		{"fragmid/gpt-5.5", "a mid-string # truncates the path the endpoint was meant to extend"},
-		{"querybare/gpt-5.5", "a bare trailing ? redirects the concatenated endpoint into the query"},
-		{"querytext/gpt-5.5", "a query string is off the canonical shape"},
-	} {
-		res := mustResolve(t, r, c.ref)
-		if bp(res.Caps.WebSearch) != "false" {
-			t.Errorf("%s: web_search = %s, want false (%s)", c.ref, bp(res.Caps.WebSearch), c.desc)
-		}
-		if !hasWarning(res, "web_search disabled") {
-			t.Errorf("%s: expected the web_search-disabled warning (%s): %v", c.ref, c.desc, res.Warnings)
-		}
-	}
+	runWebSearchGateCases(t, r, []webSearchGateCase{
+		{"fragbare/gpt-5.5", "false", true, "a bare trailing # parses identically to no fragment but redirects the concatenated endpoint into the fragment"},
+		{"fragtext/gpt-5.5", "false", true, "a fragment with content is off the canonical shape"},
+		{"fragmid/gpt-5.5", "false", true, "a mid-string # truncates the path the endpoint was meant to extend"},
+		{"querybare/gpt-5.5", "false", true, "a bare trailing ? redirects the concatenated endpoint into the query"},
+		{"querytext/gpt-5.5", "false", true, "a query string is off the canonical shape"},
+	})
 }
 
 // TestCuratedBaseURLsCarryNoQueryOrFragment pins the precondition the raw
@@ -1395,25 +1403,21 @@ base = "google-vertex-anthropic"
 `
 	r := fixtureLoad(t, nil, cfg)
 	cases := []struct {
-		ref         string
-		want        string
-		wantWarn    bool
+		webSearchGateCase
 		wantInvalid bool
-		desc        string
 	}{
-		{"vertexlocslash/claude-opus-5", "false", true, true, "a location with a slash rewrites the derived authority's host and path"},
-		{"vertexlocdots/claude-opus-5", "false", true, true, "a location with dots is a host, not a region label"},
-		{"vertexlocport/claude-opus-5", "false", true, true, "a location with a port is not a region label"},
-		{"vertexlocok/claude-opus-5", "true", false, false, "a label-shaped region derives the canonical host on both sides"},
+		{webSearchGateCase{"vertexlocslash/claude-opus-5", "false", true, "a location with a slash rewrites the derived authority's host and path"}, true},
+		{webSearchGateCase{"vertexlocdots/claude-opus-5", "false", true, "a location with dots is a host, not a region label"}, true},
+		{webSearchGateCase{"vertexlocport/claude-opus-5", "false", true, "a location with a port is not a region label"}, true},
+		{webSearchGateCase{"vertexlocok/claude-opus-5", "true", false, "a label-shaped region derives the canonical host on both sides"}, false},
 	}
+	shared := make([]webSearchGateCase, len(cases))
+	for i, c := range cases {
+		shared[i] = c.webSearchGateCase
+	}
+	runWebSearchGateCases(t, r, shared)
 	for _, c := range cases {
 		res := mustResolve(t, r, c.ref)
-		if got := bp(res.Caps.WebSearch); got != c.want {
-			t.Errorf("%s: web_search = %s, want %s (%s)", c.ref, got, c.want, c.desc)
-		}
-		if got := hasWarning(res, "web_search disabled"); got != c.wantWarn {
-			t.Errorf("%s: web_search-disabled warning present = %v, want %v (%s): %v", c.ref, got, c.wantWarn, c.desc, res.Warnings)
-		}
 		if got := hasWarning(res, "invalid GOOGLE_VERTEX_LOCATION"); got != c.wantInvalid {
 			t.Errorf("%s: invalid-location warning present = %v, want %v (%s): %v", c.ref, got, c.wantInvalid, c.desc, res.Warnings)
 		}
@@ -1460,24 +1464,10 @@ base = "vertexmaas"
 base_url = "https://user-override-gateway.example/v1"
 `
 	r := fixtureLoad(t, nil, cfg, WithOverlay(overlayWith(overlay)))
-	cases := []struct {
-		ref      string
-		want     string
-		wantWarn bool
-		desc     string
-	}{
+	runWebSearchGateCases(t, r, []webSearchGateCase{
 		{"vertexmaasinstance/maas-model", "true", false, "inheriting a curated row's own base_url (Vertex MaaS shape) is not a user override and must keep web_search"},
 		{"vertexmaasuser/maas-model", "false", true, "a genuine user-config override of that same row's base_url must still strip web_search"},
-	}
-	for _, c := range cases {
-		res := mustResolve(t, r, c.ref)
-		if got := bp(res.Caps.WebSearch); got != c.want {
-			t.Errorf("%s: web_search = %s, want %s (%s)", c.ref, got, c.want, c.desc)
-		}
-		if got := hasWarning(res, "web_search disabled"); got != c.wantWarn {
-			t.Errorf("%s: web_search-disabled warning present = %v, want %v (%s): %v", c.ref, got, c.wantWarn, c.desc, res.Warnings)
-		}
-	}
+	})
 }
 
 func TestFindModel(t *testing.T) {

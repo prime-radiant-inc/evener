@@ -139,10 +139,6 @@ func stableShellAttentionContent(storePath string, descriptor delegatestore.Desc
 	return formatJobNotificationBlock(notification, excerpt, reader)
 }
 
-func stableShellNotificationExcerpt(storePath string, record *jobstore.JobRecord) notificationExcerpt {
-	return stableShellNotificationExcerptWithReadTranscript(storePath, record, transcriptReaderAbsent)
-}
-
 func stableShellNotificationExcerptWithReadTranscript(storePath string, record *jobstore.JobRecord, reader transcriptReaderMode) notificationExcerpt {
 	if record == nil || !record.Status.IsTerminal() {
 		return notificationExcerpt{}

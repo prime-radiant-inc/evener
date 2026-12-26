@@ -337,6 +337,22 @@ func TestShellTerminalDecisionSplitsCommandOutcomeFromJobFailure(t *testing.T) {
 			wantStatus: jobstore.StatusFailed,
 			wantReason: "wait_failed",
 		},
+		{
+			// The executor reports a non-exit wait failure beside exit code 127.
+			name:       "supervision wait failed beside the executor's exit code",
+			exitCode:   127,
+			waitErr:    waitErr,
+			wantStatus: jobstore.StatusFailed,
+			wantReason: "wait_failed",
+		},
+		{
+			name:       "runtime timeout beats a wait error",
+			exitCode:   127,
+			timedOut:   true,
+			waitErr:    waitErr,
+			wantStatus: jobstore.StatusStopped,
+			wantReason: "run_timeout",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -866,7 +882,7 @@ func TestRunShellBackgroundReturnsImmediately(t *testing.T) {
 // "background shell job records env.WorkingDirectory() at launch" (spec §5
 // remove step 4's "New plumbing", §7 liveWorkUnder): shellArgs.WorkingDir
 // (set by the shell tool handler from the executing env, not the model) rides
-// onto the job record, is visible to jm.liveWorkHandles() while the job is
+// onto the job record, is visible to jm.liveShellHandles() while the job is
 // running, and survives a durable store reload.
 func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T) {
 	t.Parallel()
@@ -877,7 +893,7 @@ func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T)
 		t.Fatalf("res = %+v, want background job", res)
 	}
 
-	handles := jm.liveWorkHandles()
+	handles := jm.liveShellHandles()
 	var found *liveWorkHandle
 	for i := range handles {
 		if handles[i].dir == wd {
@@ -885,7 +901,7 @@ func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T)
 		}
 	}
 	if found == nil || !strings.Contains(found.handle, res.JobID) {
-		t.Fatalf("liveWorkHandles() = %+v, want an entry for job %s at %s", handles, res.JobID, wd)
+		t.Fatalf("liveShellHandles() = %+v, want an entry for job %s at %s", handles, res.JobID, wd)
 	}
 
 	_, _ = jm.stop(res.JobID)

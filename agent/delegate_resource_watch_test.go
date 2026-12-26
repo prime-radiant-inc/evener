@@ -213,7 +213,7 @@ func TestDelegateWatch_PreservesListInspectAndClear(t *testing.T) {
 	if err != nil {
 		t.Fatalf("configure stable watch: %v", err)
 	}
-	listed := jm.watchListToolResultForReceiver("receiver-session", "")
+	listed := jm.watchListToolResultForReceiverShapes("receiver-session", "")
 	if listed.Count != 1 || listed.Watches[0].WatchID != result.WatchID || listed.Watches[0].Source != "dlg_source" {
 		t.Fatalf("stable watch list = %#v", listed)
 	}

@@ -28,25 +28,6 @@ func TestStatusProber_KeepsThePendingQuestion(t *testing.T) {
 	}
 }
 
-// TestRoster_FingerprintMovesWhenOnlyTheQuestionMoves: a question
-// answered and another asked between two probes leaves Status awaiting and
-// PendingAsk set on both, and moves only the question the row names (S1b).
-func TestRoster_FingerprintMovesWhenOnlyTheQuestionMoves(t *testing.T) {
-	entry := func(question *appwire.PendingQuestion) map[string]LiveEntry {
-		return map[string]LiveEntry{"01A": {SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true, PendingQuestion: question}}
-	}
-	base := testPendingQuestion()
-	text, options, count := testPendingQuestion(), testPendingQuestion(), testPendingQuestion()
-	text.Question = "Which datastore for the ingest path?"
-	options.Options = []string{"Drop them", "Keep them", "Ask me per tool"}
-	count.Count = 3
-	for name, moved := range map[string]*appwire.PendingQuestion{"text": text, "options": options, "count": count, "absent": nil} {
-		if rosterFingerprint(entry(base)) == rosterFingerprint(entry(moved)) {
-			t.Errorf("the roster fingerprint held when only the question's %s moved", name)
-		}
-	}
-}
-
 // TestRoster_EntriesOwnTheirPendingQuestion: an entry never aliases the probe's question.
 func TestRoster_EntriesOwnTheirPendingQuestion(t *testing.T) {
 	question := testPendingQuestion()

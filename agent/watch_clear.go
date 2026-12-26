@@ -218,18 +218,6 @@ func (jm *jobManager) countWatchDeliveryLocked(cfg *watchConfig) {
 	cfg.deliveryTimes = append(cfg.deliveryTimes, now)
 }
 
-// watchKeyForConfigLocked finds the live map key holding cfg. ok=false means cfg
-// is no longer in jm.watches (already cleared, replaced, or detached). The caller
-// must hold jm.mu.
-func watchKeyForConfigLocked(jm *jobManager, cfg *watchConfig) (watchKey, bool) {
-	for key, c := range jm.watches {
-		if c == cfg {
-			return key, true
-		}
-	}
-	return watchKey{}, false
-}
-
 // liveTimerCountLocked counts installed timer watches. Caller holds jm.mu.
 func (jm *jobManager) liveTimerCountLocked() int {
 	n := 0

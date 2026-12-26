@@ -5,23 +5,24 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/rendezvous"
+	"primeradiant.com/evener/test/e2e/fakellm"
 )
+
+// playReply admits input, answers the model's first request with a
+// send_and_continue reply, and returns the held execution call still active.
+func playReply(t *testing.T, f *voiceCorrectionStack, input, reply string) *fakellm.Call {
+	t.Helper()
+	f.admit(t, input, false)
+	voiceStopContinue(f.next(t), reply)
+	return f.next(t)
+}
 
 func TestE2E_VoiceSessionStopRecoversRelayGap(t *testing.T) {
 	for _, phase := range []string{"playing", "session", "response"} {
@@ -49,12 +50,8 @@ func TestE2E_VoiceSessionStopRenewSurvivesRelayGapWithSavedHistory(t *testing.T)
 	})
 	_ = gap
 	const reply = "STOP-RENEW-LIVE-285"
-	f.admit(t, "STOP-RENEW-LIVE-INPUT-285", false)
-	voiceStopContinue(f.next(t), reply)
-	_ = f.next(t) // The held execution stays active.
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	old := f.speechRequest(t, peer, start, reply)
+	_ = playReply(t, f, "STOP-RENEW-LIVE-INPUT-285", reply) // The held execution stays active.
+	peer, old := voiceStartSpeech(t, f, reply)
 	voiceCorrectionAudio(peer, old, "renew-saved-response", "renew-saved-item", base64.StdEncoding.EncodeToString(make([]byte, 960)))
 	voiceJourneyEvent(t, f.device, "audio")
 
@@ -108,12 +105,8 @@ func TestE2E_VoiceSessionStopRenewSurvivesRetryBudgetExpiry(t *testing.T) {
 	})
 	_ = gap
 	const reply = "STOP-RENEW-BUDGET-286"
-	f.admit(t, "STOP-RENEW-BUDGET-INPUT-286", false)
-	voiceStopContinue(f.next(t), reply)
-	_ = f.next(t) // The held execution stays active.
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	old := f.speechRequest(t, peer, start, reply)
+	_ = playReply(t, f, "STOP-RENEW-BUDGET-INPUT-286", reply) // The held execution stays active.
+	peer, old := voiceStartSpeech(t, f, reply)
 	voiceCorrectionAudio(peer, old, "renew-budget-response", "renew-budget-item", base64.StdEncoding.EncodeToString(make([]byte, 960)))
 	voiceJourneyEvent(t, f.device, "audio")
 
@@ -172,12 +165,8 @@ func TestE2E_VoiceSessionStopRenewSurvivesReceiptBacklog(t *testing.T) {
 	})
 	_ = gap
 	const reply = "STOP-RENEW-BACKLOG-287"
-	f.admit(t, "STOP-RENEW-BACKLOG-INPUT-287", false)
-	voiceStopContinue(f.next(t), reply)
-	_ = f.next(t) // The held execution stays active.
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	old := f.speechRequest(t, peer, start, reply)
+	_ = playReply(t, f, "STOP-RENEW-BACKLOG-INPUT-287", reply) // The held execution stays active.
+	peer, old := voiceStartSpeech(t, f, reply)
 	const response, item = "renew-backlog-response", "renew-backlog-item"
 	voiceCorrectionAudio(peer, old, response, item, base64.StdEncoding.EncodeToString(make([]byte, 960)))
 	voiceJourneyEvent(t, f.device, "audio")
@@ -267,12 +256,8 @@ func TestE2E_VoiceSessionStopRenewQueuedReadStaysSingleFlight(t *testing.T) {
 	})
 	_ = gap
 	const reply = "STOP-RENEW-QUEUE-288"
-	f.admit(t, "STOP-RENEW-QUEUE-INPUT-288", false)
-	voiceStopContinue(f.next(t), reply)
-	_ = f.next(t) // The held execution stays active.
-	start := voiceJourneyEvent(t, f.device, "speech_start")
-	peer := f.openSpeaker(t)
-	old := f.speechRequest(t, peer, start, reply)
+	_ = playReply(t, f, "STOP-RENEW-QUEUE-INPUT-288", reply) // The held execution stays active.
+	peer, old := voiceStartSpeech(t, f, reply)
 	const response, item = "renew-queue-response", "renew-queue-item"
 	voiceCorrectionAudio(peer, old, response, item, base64.StdEncoding.EncodeToString(make([]byte, 960)))
 	voiceJourneyEvent(t, f.device, "audio")
@@ -328,9 +313,7 @@ func voiceStopRelayGapOn(t *testing.T, phase string, savedHistory bool) {
 	f := newVoiceCorrectionStack(t)
 	gap, observer := voiceStopRecoveryHub(t, f, nil, savedHistory, nil)
 	const reply = "STOP-RELAY-OUTPUT-281"
-	f.admit(t, "STOP-RELAY-INPUT-281", false)
-	voiceStopContinue(f.next(t), reply)
-	held := f.next(t)
+	held := playReply(t, f, "STOP-RELAY-INPUT-281", reply)
 	start := voiceJourneyEvent(t, f.device, "speech_start")
 	var peer realtimePeer
 	if phase == "session" {
@@ -406,9 +389,7 @@ func TestE2E_VoiceSessionStopResyncAlonePreservesSpeech(t *testing.T) {
 		}
 	}, false, nil)
 	const reply = "STOP-RESYNC-ONLY-OUTPUT-283"
-	f.admit(t, "STOP-RESYNC-ONLY-INPUT-283", false)
-	voiceStopContinue(f.next(t), reply)
-	_ = f.next(t) // The actual execution stays active throughout recovery.
+	_ = playReply(t, f, "STOP-RESYNC-ONLY-INPUT-283", reply) // The actual execution stays active throughout recovery.
 	start := voiceJourneyEvent(t, f.device, "speech_start")
 	var peer realtimePeer
 	select {
@@ -513,176 +494,5 @@ func voiceStopWaitResync(t *testing.T, f *voiceCorrectionStack, observer *appwir
 		case <-f.ctx.Done():
 			t.Fatal("real relay did not broadcast resync")
 		}
-	}
-}
-
-// Only the TCP transport is faulted. Both hubs use the original live manager,
-// its mutation journal and transcript, and the production local source/relay.
-func voiceStopRecoveryHub(t *testing.T, f *voiceCorrectionStack, beforeRead func(), savedHistory bool, readFailure func(context.Context, appwire.ThreadReadParams) error) (*voiceStopTransportGap, *appwire.Client) {
-	t.Helper()
-	gap, observer, addr := voiceStopRecoveryServer(t, f, beforeRead, savedHistory, readFailure)
-	conn := voiceJourneyConnect(f.ctx, t, "ws://"+addr+f.armed.SocketPath, f.headers)
-	t.Cleanup(func() { _ = conn.CloseNow() })
-	f.device = realtimePeer{conn: conn, ctx: f.ctx, t: t}
-	voiceJourneyAcknowledgeReady(t, f.device, voiceJourneyEvent(t, f.device, "ready"), 0)
-	voiceJourneyEvent(t, f.device, "stop")
-	return gap, observer
-}
-
-// voiceStopRecoveryServer starts the second hub over the original live manager
-// and returns its address without connecting a device.
-func voiceStopRecoveryServer(t *testing.T, f *voiceCorrectionStack, beforeRead func(), savedHistory bool, readFailure func(context.Context, appwire.ThreadReadParams) error) (*voiceStopTransportGap, *appwire.Client, string) {
-	t.Helper()
-	_ = f.device.conn.CloseNow()
-	root := filepath.Join(f.stack.home, "state", "evener")
-	entries, err := rendezvous.List(filepath.Join(root, "run"))
-	if err != nil || len(entries) != 1 || entries[0].InstanceID != f.instance {
-		t.Fatalf("live manager rendezvous not found: count=%d err=%v", len(entries), err)
-	}
-	gap := &voiceStopTransportGap{redial: make(chan struct{}, 1)}
-	entries[0].Endpoint = gap.relay(t, entries[0].Endpoint)
-	source := appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry { return entries }, nil)
-	config := filepath.Join(f.stack.home, "config", "evener")
-	auth := newTestAuthController(t, t.TempDir(), t.TempDir(), filepath.Join(config, "providers.toml"))
-	srv := httptest.NewUnstartedServer(nil)
-	past := hubcore.NewPastIndex("")
-	if savedHistory {
-		past = voiceStopSavedHistory(t, f)
-	}
-	web := NewWebServer(hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), AuthToken: f.stack.token, HubStateRoot: root, Registry: auth.reg, Past: past, RelayHooks: hubcore.RelayLifecycleHooks{BeforeReadThread: beforeRead, ReadThreadFailure: readFailure}})
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() { gap.resume(); _ = web.appRPC.Shutdown(context.Background()) })
-	second := f.stack
-	second.addr = srv.Listener.Addr().String()
-	observer := second.dialRPC(f.ctx, t)
-	if _, err := observer.ThreadRead(f.ctx, appwire.ThreadReadParams{Ref: f.ref, Subscribe: true}); err != nil {
-		t.Fatal(err)
-	}
-	return gap, observer, second.addr
-}
-
-// voiceStopSavedHistory gives the second hub a daemonless snapshot of the
-// manager thread, so a live read defeated by the relay gap has saved history
-// to fall back to unless the voice reads require a live response.
-func voiceStopSavedHistory(t *testing.T, f *voiceCorrectionStack) *hubcore.PastIndex {
-	t.Helper()
-	ref, err := appwire.ParseRef(f.ref)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	state := filepath.Join(root, "projects", "project-voice-0000000000")
-	if err := os.MkdirAll(filepath.Join(state, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.SaveSessionMeta(state, schema.SessionMeta{ID: ref.ThreadID}); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(state, "sessions", ref.ThreadID+".transcript.jsonl")
-	w, err := transcript.NewWriter(path, transcript.Header{SessionID: ref.ThreadID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	indexPastTranscriptForTest(t, state, ref.ThreadID)
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := past.Find(ref.ThreadID); !ok {
-		t.Fatal("saved-history fixture did not index the manager thread")
-	}
-	return past
-}
-
-// voiceStopTransportGap relays the hub's connections to the real daemon
-// socket, so a test can drop every live daemon connection and hold the hub's
-// redial until it resumes.
-type voiceStopTransportGap struct {
-	mu          sync.Mutex
-	connections []net.Conn
-	gate        chan struct{}
-	redial      chan struct{}
-}
-
-// relay serves a socket that forwards each connection to the daemon at
-// endpoint, and returns the endpoint the hub dials instead.
-func (g *voiceStopTransportGap) relay(t *testing.T, endpoint string) string {
-	t.Helper()
-	upstream, ok := rendezvous.UnixEndpointPath(endpoint)
-	if !ok {
-		t.Fatalf("daemon endpoint %q is not a Unix socket", endpoint)
-	}
-	dir, err := os.MkdirTemp("/tmp", "evr-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	listener, err := net.Listen("unix", filepath.Join(dir, "relay.sock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go g.forward(conn, upstream)
-		}
-	}()
-	return rendezvous.UnixEndpoint(listener.Addr().String())
-}
-
-func (g *voiceStopTransportGap) forward(conn net.Conn, upstream string) {
-	g.mu.Lock()
-	gate := g.gate
-	g.mu.Unlock()
-	if gate != nil {
-		select {
-		case g.redial <- struct{}{}:
-		default:
-		}
-		<-gate
-	}
-	daemon, err := net.Dial("unix", upstream)
-	if err != nil {
-		_ = conn.Close()
-		return
-	}
-	g.mu.Lock()
-	g.connections = append(g.connections, conn, daemon)
-	g.mu.Unlock()
-	go func() { _, _ = io.Copy(daemon, conn); _ = daemon.Close() }()
-	_, _ = io.Copy(conn, daemon)
-	_ = conn.Close()
-}
-
-func (g *voiceStopTransportGap) drop(t *testing.T) {
-	t.Helper()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if len(g.connections) == 0 {
-		t.Fatal("no real daemon transport to drop")
-	}
-	g.gate = make(chan struct{})
-	for _, conn := range g.connections {
-		_ = conn.Close()
-	}
-	g.connections = nil
-}
-
-func (g *voiceStopTransportGap) resume() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.gate != nil {
-		close(g.gate)
-		g.gate = nil
 	}
 }

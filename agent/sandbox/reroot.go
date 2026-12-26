@@ -67,7 +67,9 @@ func (rp *ResolvedPolicy) ReRoot(cwd string) (*ResolvedPolicy, error) {
 // recorded, or no link when it recorded none. An accepted child inherits the
 // root's common dir and, unless it is in the root's repository, whose surfaces
 // it lists itself, this policy's protected git surfaces, which a write root
-// inside the workspace can hold; anything else is a *RefusalError. A nil or off
+// inside the workspace can hold. It gets no read root for a Go toolchain that a
+// restricted policy has none for: that policy's commands may write it, being
+// admitted with their worktree. Anything else is a *RefusalError. A nil or off
 // policy, write-blocked or not, grants no workspace and constrains nothing.
 func (rp *ResolvedPolicy) AcceptDerived(child ResolvedPolicy) (ResolvedPolicy, error) {
 	if rp == nil || rp.Mode == ModeOff {
@@ -102,6 +104,9 @@ func (rp *ResolvedPolicy) AcceptDerived(child ResolvedPolicy) (ResolvedPolicy, e
 		child.Git.links = slices.Compact(slices.Concat(g.links, rp.Git.links))
 		child.Git.ProtectedPaths = dedupeRoots(slices.Concat(g.ProtectedPaths, rp.Git.ProtectedPaths))
 		child.registries = dedupeRoots(slices.Concat(child.registries, rp.registries))
+	}
+	if goRoot := child.resolveHost.GoRoot; rp.Mode == ModeRestricted && !slices.Contains(rp.Spawned.ReadRoots, goRoot) {
+		child.Spawned.ReadRoots = slices.DeleteFunc(slices.Clone(child.Spawned.ReadRoots), func(r string) bool { return r == goRoot })
 	}
 	child.rootCommonDir, child.rootFolder = rp.rootCommonDir, rp.rootFolder
 	return child, nil

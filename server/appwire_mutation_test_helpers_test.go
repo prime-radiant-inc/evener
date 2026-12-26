@@ -26,6 +26,25 @@ func wireRetrySafeCapabilities(s *Server) {
 	})
 }
 
+// retrySafeInputNoops wires the four input-bearing retry-safe seams with
+// callbacks that accept and do nothing.
+func retrySafeInputNoops() RetrySafeTurnFunctions {
+	return RetrySafeTurnFunctions{
+		Start: func(appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+			return appwire.TurnStartResponse{}, nil
+		},
+		Steer: func(appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
+			return appwire.TurnSteerResponse{}, nil
+		},
+		Queue: func(appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
+			return appwire.TurnQueueResponse{}, nil
+		},
+		Drain: func(appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
+			return appwire.TurnDrainAsSteerResponse{}, nil
+		},
+	}
+}
+
 // inputFromItems splits input items into the text and the images a turn callback
 // is handed.
 func inputFromItems(prompt string, items []appwire.InputItem) (string, []agent.ImageAttachment) {

@@ -52,7 +52,7 @@ func (s *Session) createDelegate(ctx context.Context, args delegateArgs) delegat
 // descriptor's defaults (nil).
 func (s *Session) requestedDelegateSandbox(args delegateArgs, toolNameCeiling []string) (*sandbox.SandboxPolicy, error) {
 	explicitSandbox := strings.TrimSpace(args.Sandbox) != "" || args.SandboxNet != nil
-	if explicitSandbox && args.SandboxNet != nil && strings.TrimSpace(args.Sandbox) == "" && !delegateSandboxBackendAvailable(s.sandboxHostFacts()) {
+	if explicitSandbox && args.SandboxNet != nil && strings.TrimSpace(args.Sandbox) == "" && !delegateSandboxBackendAvailable(s.sandboxHostFactsForEnv(s.currentEnv())) {
 		return nil, newDelegateSandboxRequestError(
 			errors.New("invalid_request: sandbox cannot be enforced on this host because no sandbox backend is available; omit the sandbox parameter"),
 			"sandbox",
@@ -671,7 +671,7 @@ func (runtime delegateRuntime) prepareIsolation(ctx context.Context, reservation
 // sandbox="off" with sandbox_net omitted. The explicit value is never dropped;
 // this only makes the rejection actionable before a retry.
 func delegateSandboxFallbackHint(s *Session, args delegateArgs, err error) error {
-	if err == nil || s == nil || args.SandboxNet == nil || delegateSandboxBackendAvailable(s.sandboxHostFacts()) {
+	if err == nil || s == nil || args.SandboxNet == nil || delegateSandboxBackendAvailable(s.sandboxHostFactsForEnv(s.currentEnv())) {
 		return err
 	}
 	if _, ok := errors.AsType[*sandbox.RefusalError](err); !ok {

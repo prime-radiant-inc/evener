@@ -134,9 +134,9 @@ func TestLiveWatchesForDescendantExcludesRootReceiverWatch(t *testing.T) {
 	if rows := root.LiveWatchesForDescendant(child.ID()); len(rows) != 0 {
 		t.Fatalf("descendant watches = %+v, want none (the receiver is the root)", rows)
 	}
-	// The root's own projection aggregates the descendant manager (the same set
-	// the #655 stop inventory scans), and there the receiver watch belongs.
-	rows := aggregateWatchStatuses(root.ID(), []*jobManager{root.jobManager, child.jobManager})
+	// The root's own row is resolved from the descendant managers too, and there
+	// the receiver watch belongs.
+	rows := root.LiveWatchRowsForSessions([]string{root.ID()})[root.ID()]
 	if len(rows) != 1 || rows[0].ID != "watch-for-root" {
 		t.Fatalf("root projection = %+v, want the root-receiver watch held by the child", rows)
 	}

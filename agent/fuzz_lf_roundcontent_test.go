@@ -9,13 +9,11 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// This file fuzzes the pure round-content decision cores lifted out of
-// processOneInput: classifyRoundContent (the noContent/hasPhase/skipHistory split
-// that decides what to append to history and whether to retry) and
-// routeNoToolCalls (the no-tool-calls route that finishes idle for a bare-text
-// system turn vs runs the empty-retry budget). Both are pure over their inputs, so
-// fuzzing them directly exercises the branch logic the effectful loop buries under
-// a model round.
+// This file fuzzes classifyRoundContent, the pure round-content decision core
+// lifted out of processOneInput (the noContent/hasPhase/skipHistory split that
+// decides what to append to history and whether to retry). It is pure over its
+// inputs, so fuzzing it directly exercises the branch logic the effectful loop
+// buries under a model round.
 //
 // The lf_ prefix marks helpers owned by this refactor/fuzz lane.
 
@@ -72,51 +70,6 @@ func FuzzLfClassifyRoundContent(f *testing.F) {
 		// SkipHistory is exactly NoContent AND not HasPhase.
 		if got.SkipHistory != (got.NoContent && !got.HasPhase) {
 			t.Fatalf("SkipHistory=%v but NoContent=%v HasPhase=%v", got.SkipHistory, got.NoContent, got.HasPhase)
-		}
-	})
-}
-
-func FuzzLfRouteNoToolCalls(f *testing.F) {
-	f.Add(uint8(0), true, false, false)  // EntryUserInput, empty => runNoToolCalls
-	f.Add(uint8(3), false, false, true)  // EntryDelegateAttention, non-empty => runNoToolCalls
-	f.Add(uint8(3), false, false, false) // EntryDelegateAttention, non-empty, report-required => runNoToolCalls
-	f.Add(uint8(3), true, false, true)   // EntryDelegateAttention, empty, eligible => runNoToolCalls
-	f.Add(uint8(2), false, false, false) // EntryNotification, non-empty, no prior tools => runNoToolCalls
-	f.Add(uint8(2), false, false, true)  // EntryNotification, non-empty, prior tools => runNoToolCalls
-	f.Add(uint8(2), true, false, false)  // EntryNotification, empty => runNoToolCalls
-	f.Add(uint8(2), true, true, false)   // EntryNotification, empty, post-terminal => finishIdle (issue #329)
-	f.Add(uint8(2), true, true, true)    // EntryNotification, empty, post-terminal + prior tools => finishIdle
-	f.Add(uint8(0), true, true, false)   // EntryUserInput, empty, post-terminal => runNoToolCalls
-	f.Add(uint8(1), false, false, false) // EntryContinuation, non-empty => runNoToolCalls
-
-	f.Fuzz(func(t *testing.T, kindSel uint8, noContent bool, afterTerminal bool, priorToolActivity bool) {
-		kind := lf_entryKinds[int(kindSel)%len(lf_entryKinds)]
-
-		route := routeNoToolCalls(kind, afterTerminal)
-
-		// Determinism.
-		if route2 := routeNoToolCalls(kind, afterTerminal); route != route2 {
-			t.Fatalf("nondeterministic route: %v vs %v", route, route2)
-		}
-		// Total function: exactly one of the two valid routes.
-		switch route {
-		case finishIdle, runNoToolCalls:
-		default:
-			t.Fatalf("invalid route %v", route)
-		}
-		// finishIdle is chosen ONLY for a notification turn after a terminal
-		// communicate (issue #329).
-		want := runNoToolCalls
-		if kind == EntryNotification && (afterTerminal) {
-			want = finishIdle
-		}
-		if route != want {
-			t.Fatalf("route=%v want=%v (kind=%v priorToolActivity=%v noContent=%v afterTerminal=%v)", route, want, kind, priorToolActivity, noContent, afterTerminal)
-		}
-		// Outside a finished run, an empty round never finishes idle (it must
-		// reach the empty-retry path).
-		if noContent && !afterTerminal && route != runNoToolCalls {
-			t.Fatalf("empty round routed to %v, want runNoToolCalls", route)
 		}
 	})
 }

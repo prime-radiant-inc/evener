@@ -205,78 +205,45 @@ func TestNavigationInvalidationTargetUnmarshalRejectsInvalidVariants(t *testing.
 	}
 }
 
-func TestFeatureSetKeybindingsJSONField(t *testing.T) {
-	encoded, err := json.Marshal(FeatureSet{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(encoded, []byte(`"keybindingsSettings"`)) {
-		t.Fatalf("false feature must be omitted: %s", encoded)
-	}
-	encoded, err = json.Marshal(FeatureSet{KeybindingsSettings: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(encoded, []byte(`"keybindingsSettings":true`)) {
-		t.Fatalf("true feature missing from JSON: %s", encoded)
-	}
-
+// TestFeatureSetOptionalJSONFields pins each additive feature flag: false is
+// omitted from the JSON, true is emitted, and the generated TypeScript field
+// is optional so an older hub without it still satisfies the interface.
+func TestFeatureSetOptionalJSONFields(t *testing.T) {
 	generated, err := os.ReadFile("../appwire-client/typescript/types.gen.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(generated, []byte("keybindingsSettings?: boolean;")) {
-		t.Fatal("generated TypeScript feature field is not optional")
+	cases := []struct {
+		name   string
+		field  string
+		enable func(*FeatureSet)
+	}{
+		{"keybindings settings", "keybindingsSettings", func(f *FeatureSet) { f.KeybindingsSettings = true }},
+		{"transcript display settings", "transcriptDisplaySettings", func(f *FeatureSet) { f.TranscriptDisplaySettings = true }},
+		{"thread start idempotency", "threadStartIdempotency", func(f *FeatureSet) { f.ThreadStartIdempotency = true }},
 	}
-}
-
-func TestFeatureSetTranscriptDisplayJSONField(t *testing.T) {
-	encoded, err := json.Marshal(FeatureSet{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(encoded, []byte(`"transcriptDisplaySettings"`)) {
-		t.Fatalf("false feature must be omitted: %s", encoded)
-	}
-	encoded, err = json.Marshal(FeatureSet{TranscriptDisplaySettings: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(encoded, []byte(`"transcriptDisplaySettings":true`)) {
-		t.Fatalf("true feature missing from JSON: %s", encoded)
-	}
-
-	generated, err := os.ReadFile("../appwire-client/typescript/types.gen.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(generated, []byte("transcriptDisplaySettings?: boolean;")) {
-		t.Fatal("generated TypeScript feature field is not optional")
-	}
-}
-
-func TestFeatureSetThreadStartIdempotency(t *testing.T) {
-	encoded, err := json.Marshal(FeatureSet{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(encoded, []byte(`"threadStartIdempotency"`)) {
-		t.Fatalf("false feature must be omitted: %s", encoded)
-	}
-	encoded, err = json.Marshal(FeatureSet{ThreadStartIdempotency: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(encoded, []byte(`"threadStartIdempotency":true`)) {
-		t.Fatalf("true feature missing from JSON: %s", encoded)
-	}
-
-	generated, err := os.ReadFile("../appwire-client/typescript/types.gen.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(generated, []byte("threadStartIdempotency?: boolean;")) {
-		t.Fatal("generated TypeScript feature field is not optional")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := json.Marshal(FeatureSet{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(encoded, []byte(`"`+tc.field+`"`)) {
+				t.Fatalf("false feature must be omitted: %s", encoded)
+			}
+			var enabled FeatureSet
+			tc.enable(&enabled)
+			encoded, err = json.Marshal(enabled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(encoded, []byte(`"`+tc.field+`":true`)) {
+				t.Fatalf("true feature missing from JSON: %s", encoded)
+			}
+			if !bytes.Contains(generated, []byte(tc.field+"?: boolean;")) {
+				t.Fatalf("generated TypeScript feature field %q is not optional", tc.field)
+			}
+		})
 	}
 }
 

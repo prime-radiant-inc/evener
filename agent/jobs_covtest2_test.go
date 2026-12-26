@@ -15,9 +15,10 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 )
 
-// TestCovFinalizeWithRunNoNotification covers finalizeWithRunNoNotification: the no-notification finalize path used by
-// complete-or-handle kept shells.
-func TestCovFinalizeWithRunNoNotification(t *testing.T) {
+// TestCovFinalizeKeptSync covers finalizeKeptSync: the finalize path a within-bound
+// kept shell takes, which writes the terminal event without arming an owner
+// notification.
+func TestCovFinalizeKeptSync(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	var notifications []jobNotification
@@ -28,18 +29,15 @@ func TestCovFinalizeWithRunNoNotification(t *testing.T) {
 	}
 	jobID := rec.JobID
 	code := 0
-	prepare := func(run *runningJob) (jobstore.Status, string, *int, error) {
-		return jobstore.StatusCompleted, "exit_zero", &code, nil
-	}
-	if err := jm.finalizeWithRunNoNotification(jobID, prepare); err != nil {
-		t.Fatalf("finalizeWithRunNoNotification: %v", err)
+	if err := jm.finalizeKeptSync(runningJobByID(t, jm, jobID), jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+		t.Fatalf("finalizeKeptSync: %v", err)
 	}
 	// The job should be finalized and removed from running.
 	jm.mu.Lock()
 	_, stillRunning := jm.running[jobID]
 	jm.mu.Unlock()
 	if stillRunning {
-		t.Fatal("job should be removed from running after no-notification finalize")
+		t.Fatal("job should be removed from running after a kept finalize")
 	}
 	records, err := jm.store.Load()
 	if err != nil {
@@ -50,13 +48,13 @@ func TestCovFinalizeWithRunNoNotification(t *testing.T) {
 		t.Fatalf("finalized record = %+v, want completed exit_zero with exit code 0", got)
 	}
 	if got.NotifyState != jobstore.NotifyNotArmed || len(notifications) != 0 {
-		t.Fatalf("no-notification finalize produced notify state %q and %d enqueues", got.NotifyState, len(notifications))
+		t.Fatalf("kept finalize produced notify state %q and %d enqueues", got.NotifyState, len(notifications))
 	}
 }
 
-// TestCovFinalizeWithRunNoNotification_AlreadyFinalized covers the case where
-// finalizeWithRunNoNotification is called on a job that already has a terminal.
-func TestCovFinalizeWithRunNoNotification_AlreadyFinalized(t *testing.T) {
+// TestCovFinalizeWithRun_AlreadyFinalized covers the case where finalizeWithRun
+// is called on a job that already has a terminal.
+func TestCovFinalizeWithRun_AlreadyFinalized(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, err := jm.createShell(createShellOpts{Command: "x"})
@@ -69,25 +67,25 @@ func TestCovFinalizeWithRunNoNotification_AlreadyFinalized(t *testing.T) {
 	if err := jm.finalize(jobID, jobstore.StatusCompleted, "done", &code); err != nil {
 		t.Fatalf("first finalize: %v", err)
 	}
-	// Second finalize via no-notification path — should not error (already finalized).
+	// Second finalize — should not error (already finalized).
 	prepare := func(run *runningJob) (jobstore.Status, string, *int, error) {
 		return jobstore.StatusCompleted, "done", &code, nil
 	}
-	// The job is already removed from running, so finalizeWithRunMode returns nil.
-	if err := jm.finalizeWithRunNoNotification(jobID, prepare); err != nil {
+	// The job is already removed from running, so finalizeWithRun returns nil.
+	if err := jm.finalizeWithRun(jobID, prepare); err != nil {
 		t.Fatalf("second finalize: %v", err)
 	}
 }
 
-// TestCovFinalizeWithRunNoNotification_NilRun covers the nil-run early return.
-func TestCovFinalizeWithRunNoNotification_NilRun(t *testing.T) {
+// TestCovFinalizeWithRun_NilRun covers the nil-run early return.
+func TestCovFinalizeWithRun_NilRun(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	prepare := func(run *runningJob) (jobstore.Status, string, *int, error) {
 		t.Fatal("prepare should not be called for nil run")
 		return "", "", nil, nil
 	}
-	if err := jm.finalizeWithRunNoNotification("job_nonexistent", prepare); err != nil {
+	if err := jm.finalizeWithRun("job_nonexistent", prepare); err != nil {
 		t.Fatalf("nil run should return nil, got %v", err)
 	}
 }
@@ -156,46 +154,6 @@ func TestCovStopChildren_NoJobManager(t *testing.T) {
 	}
 	if stopped != nil {
 		t.Fatal("nil job manager should return nil stopped")
-	}
-}
-
-// TestCovCreateJobOutputForID covers createJobOutputForID.
-func TestCovCreateJobOutputForID(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	// Invalid job ID (wrong owner session).
-	_, _, err := jm.createJobOutputForID("job_wrong_owner_000000000000")
-	if err == nil {
-		t.Fatal("wrong owner should return error")
-	}
-
-	// Valid job ID for this session.
-	validJobID := "job_" + jm.sessionID + "_000000000000"
-	path, output, err := jm.createJobOutputForID(validJobID)
-	if err != nil {
-		t.Fatalf("createJobOutputForID: %v", err)
-	}
-	t.Cleanup(func() { _ = output.Close() })
-	if !strings.HasSuffix(path, validJobID+".log") {
-		t.Fatalf("path = %q, want suffix %q", path, validJobID+".log")
-	}
-
-	// Duplicate job ID — should fail with ErrExist.
-	_, _, err = jm.createJobOutputForID(validJobID)
-	if err == nil || !errors.Is(err, os.ErrExist) {
-		t.Fatalf("duplicate should return ErrExist, got %v", err)
-	}
-}
-
-// TestCovCreateJobOutputForID_BadID covers createJobOutputForID with a malformed ID.
-func TestCovCreateJobOutputForID_BadID(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	// A job ID that cannot be parsed for owner session extraction.
-	_, _, err := jm.createJobOutputForID("not_a_valid_job_id")
-	if err == nil {
-		t.Fatal("malformed job ID should return error")
 	}
 }
 

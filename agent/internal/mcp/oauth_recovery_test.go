@@ -94,41 +94,35 @@ func TestManager_ConcurrentFlightUnaffectedByOneCallerCancellation(t *testing.T)
 			token1 = "shared-flight-token-1"
 			token2 = "shared-flight-token-2"
 		)
-		oauth := newManagerOAuthServer(t)
-		oauth.handle("/token", func(w http.ResponseWriter, _ *http.Request) {
-			writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-		})
 		var activeToken atomic.Value
 		activeToken.Store(token1)
-		srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("sharedflight", "ok", nil), func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				want, _ := activeToken.Load().(string)
-				if r.Header.Get("Authorization") != "Bearer "+want {
-					managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-					return
+		f := newOAuthSessionFixture(t, oauthSessionOptions{
+			name:    "sharedflight",
+			reply:   "ok",
+			token:   token1,
+			refresh: "refresh-1",
+			configureRecord: func(record *mcpauth.TokenRecord) {
+				record.SignInID = "signin-sf-1"
+				record.SignInGeneration = 1
+			},
+			wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
+				return func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						want, _ := activeToken.Load().(string)
+						if r.Header.Get("Authorization") != "Bearer "+want {
+							managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+							return
+						}
+						next.ServeHTTP(w, r)
+					})
 				}
-				next.ServeHTTP(w, r)
-			})
+			},
 		})
-		endpoint := managerCanonicalEndpoint(t, srv.URL)
-		oauth.serveMetadata(endpoint)
-		store, auth := newManagerAuth(t, oauth.srv, srv)
-		rec1 := managerTokenRecord(oauth.srv.URL, endpoint, token1, "refresh-1")
-		rec1.SignInID = "signin-sf-1"
-		rec1.SignInGeneration = 1
-		saveManagerAuthToken(t, store, rec1)
 
-		cfg := mcpconfig.ServerConfig{
-			Name:  "sharedflight",
-			Type:  "http",
-			URL:   srv.URL,
-			OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
-		}
+		dial, dialCount, replacement := managerReplacementDial(t, f.cfg, f.auth)
 
-		dial, dialCount, replacement := managerReplacementDial(t, cfg, auth)
-
-		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg},
-			[]func(context.Context) (mcpsdk.Transport, error){dial}, WithMCPAuth(auth))
+		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{f.cfg},
+			[]func(context.Context) (mcpsdk.Transport, error){dial}, WithMCPAuth(f.auth))
 		if len(outcomes) != 0 {
 			t.Fatalf("NewManager outcomes = %+v", outcomes)
 		}
@@ -144,10 +138,10 @@ func TestManager_ConcurrentFlightUnaffectedByOneCallerCancellation(t *testing.T)
 		if _, err := managerDirectToolCall(ctx, t, reg, "sharedflight__echo"); err == nil {
 			t.Fatal("expected auth refusal after server revoked token1")
 		}
-		rec2 := managerTokenRecord(oauth.srv.URL, endpoint, token2, "refresh-2")
+		rec2 := managerTokenRecord(f.oauth.srv.URL, f.endpoint, token2, "refresh-2")
 		rec2.SignInID = "signin-sf-2"
 		rec2.SignInGeneration = 2
-		saveManagerAuthToken(t, store, rec2)
+		saveManagerAuthToken(t, f.store, rec2)
 
 		caller2Waiting := make(chan struct{})
 		var waitOnce sync.Once
@@ -219,50 +213,35 @@ func TestManager_ConcurrentFlightUnaffectedByOneCallerCancellation(t *testing.T)
 			token1 = "all-cancel-token-1"
 			token2 = "all-cancel-token-2"
 		)
-		oauth := newManagerOAuthServer(t)
-		oauth.handle("/token", func(w http.ResponseWriter, _ *http.Request) {
-			writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-		})
 		var activeToken atomic.Value
 		activeToken.Store(token1)
-		srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("allcancel", "ok", nil), func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				want, _ := activeToken.Load().(string)
-				if r.Header.Get("Authorization") != "Bearer "+want {
-					managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-					return
+		f := newOAuthSessionFixture(t, oauthSessionOptions{
+			name:    "allcancel",
+			reply:   "ok",
+			token:   token1,
+			refresh: "refresh-1",
+			configureRecord: func(record *mcpauth.TokenRecord) {
+				record.SignInID = "signin-ac-1"
+				record.SignInGeneration = 1
+			},
+			wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
+				return func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						want, _ := activeToken.Load().(string)
+						if r.Header.Get("Authorization") != "Bearer "+want {
+							managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+							return
+						}
+						next.ServeHTTP(w, r)
+					})
 				}
-				next.ServeHTTP(w, r)
-			})
+			},
 		})
-		endpoint := managerCanonicalEndpoint(t, srv.URL)
-		oauth.serveMetadata(endpoint)
-		store, auth := newManagerAuth(t, oauth.srv, srv)
-		rec1 := managerTokenRecord(oauth.srv.URL, endpoint, token1, "refresh-1")
-		rec1.SignInID = "signin-ac-1"
-		rec1.SignInGeneration = 1
-		saveManagerAuthToken(t, store, rec1)
 
-		cfg := mcpconfig.ServerConfig{
-			Name:  "allcancel",
-			Type:  "http",
-			URL:   srv.URL,
-			OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
-		}
-		var dialCount atomic.Int32
-		dialEntered := make(chan struct{})
-		var enterOnce sync.Once
-		dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
-			if dialCount.Add(1) == 2 {
-				enterOnce.Do(func() { close(dialEntered) })
-				<-dialCtx.Done()
-				return nil, dialCtx.Err()
-			}
-			return transportForConfigWithEnvAuth(cfg, os.Environ, auth)
-		}
+		dial, dialCount, replacement := managerReplacementDial(t, f.cfg, f.auth)
 
-		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg},
-			[]func(context.Context) (mcpsdk.Transport, error){dial}, WithMCPAuth(auth))
+		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{f.cfg},
+			[]func(context.Context) (mcpsdk.Transport, error){dial}, WithMCPAuth(f.auth))
 		if len(outcomes) != 0 {
 			t.Fatalf("NewManager outcomes = %+v", outcomes)
 		}
@@ -280,10 +259,10 @@ func TestManager_ConcurrentFlightUnaffectedByOneCallerCancellation(t *testing.T)
 		if _, err := managerDirectToolCall(ctx, t, reg, "allcancel__echo"); err == nil {
 			t.Fatal("expected auth refusal")
 		}
-		rec2 := managerTokenRecord(oauth.srv.URL, endpoint, token2, "refresh-2")
+		rec2 := managerTokenRecord(f.oauth.srv.URL, f.endpoint, token2, "refresh-2")
 		rec2.SignInID = "signin-ac-2"
 		rec2.SignInGeneration = 2
-		saveManagerAuthToken(t, store, rec2)
+		saveManagerAuthToken(t, f.store, rec2)
 
 		caller2Waiting := make(chan struct{})
 		var waitOnce sync.Once
@@ -303,7 +282,7 @@ func TestManager_ConcurrentFlightUnaffectedByOneCallerCancellation(t *testing.T)
 			_, err := managerDirectToolCall(ctx1, t, reg, "allcancel__echo")
 			err1Ch <- err
 		}()
-		<-dialEntered
+		<-replacement.entered
 		go func() {
 			_, err := managerDirectToolCall(ctx2, t, reg, "allcancel__echo")
 			err2Ch <- err
@@ -349,44 +328,37 @@ func TestManager_WarmHTTPConfigErrorLatchesAndRecoversAfterPermissionRepair(t *t
 		t.Helper()
 		ctx := context.Background()
 		const token = "warm-cfg-token-1"
-		oauth := newManagerOAuthServer(t)
 		var inits atomic.Int32
-		srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer(name, "ok", nil), func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Authorization") != "Bearer "+token {
-					managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-					return
-				}
-				if readManagerJSONRPCMethod(r) == "initialize" {
-					inits.Add(1)
-				}
-				next.ServeHTTP(w, r)
-			})
-		})
-		endpoint := managerCanonicalEndpoint(t, srv.URL)
-		oauth.serveMetadata(endpoint)
-
 		storeRoot := t.TempDir()
-		store, err := mcpauth.OpenStore(storeRoot)
-		if err != nil {
-			t.Fatalf("OpenStore: %v", err)
-		}
-		tlsClient := newManagerTestTLSClient(t, oauth.srv, srv)
-		auth := mcpauth.NewAuthenticator(store, tlsClient)
-		rec := managerTokenRecord(oauth.srv.URL, endpoint, token, "refresh-1")
-		rec.SignInID = "signin-" + name
-		rec.SignInGeneration = 1
-		saveManagerAuthToken(t, store, rec)
-		tokenPath := filepath.Join(storeRoot, "tokens", mcpauth.EndpointKey(endpoint), mcpauth.CredentialKey(oauth.srv.URL, endpoint)+".json")
+		f := newOAuthSessionFixture(t, oauthSessionOptions{
+			name:      name,
+			reply:     "ok",
+			token:     token,
+			refresh:   "refresh-1",
+			storeRoot: storeRoot,
+			configureRecord: func(record *mcpauth.TokenRecord) {
+				record.SignInID = "signin-" + name
+				record.SignInGeneration = 1
+			},
+			wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
+				return func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.Header.Get("Authorization") != "Bearer "+token {
+							managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+							return
+						}
+						if readManagerJSONRPCMethod(r) == "initialize" {
+							inits.Add(1)
+						}
+						next.ServeHTTP(w, r)
+					})
+				}
+			},
+		})
+		tokenPath := filepath.Join(storeRoot, "tokens", mcpauth.EndpointKey(f.endpoint), mcpauth.CredentialKey(f.oauth.srv.URL, f.endpoint)+".json")
 		t.Cleanup(func() { _ = os.Chmod(tokenPath, 0o600) })
 
-		cfg := mcpconfig.ServerConfig{
-			Name:  name,
-			Type:  "http",
-			URL:   srv.URL,
-			OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
-		}
-		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
+		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{f.cfg}, nil, WithMCPAuth(f.auth))
 		if len(outcomes) != 0 {
 			t.Fatalf("NewManager outcomes = %+v, want empty", outcomes)
 		}
@@ -534,51 +506,50 @@ func TestManager_DispatchedRefreshTimeoutDoesNotSpuriouslyRedialOrDemote(t *test
 	ctx := context.Background()
 	const token1 = "timeout-refresh-token-1"
 
-	oauth := newManagerOAuthServer(t)
-	oauth.handle("/token", func(_ http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		<-r.Context().Done()
-	})
 	var rejectToken atomic.Bool
-	srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("reauthtimeout", "ok", nil), func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if rejectToken.Load() || r.Header.Get("Authorization") != "Bearer "+token1 {
-				managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-				return
+	f := newOAuthSessionFixture(t, oauthSessionOptions{
+		name:    "reauthtimeout",
+		reply:   "ok",
+		token:   token1,
+		refresh: "refresh-1",
+		tokenHandler: func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+		},
+		configureAuth: func(f *oauthSessionFixture) {
+			f.auth.Manager = mcpauth.NewTokenManager(f.store, mcpauth.ManagerOptions{
+				HTTPClient:     f.auth.HTTPClient,
+				RefreshTimeout: 50 * time.Millisecond,
+			})
+			t.Cleanup(func() { _ = f.auth.WaitPendingRefreshes(context.Background()) })
+		},
+		configureRecord: func(record *mcpauth.TokenRecord) {
+			record.SignInID = "signin-timeout-1"
+			record.SignInGeneration = 1
+		},
+		wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
+			return func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if rejectToken.Load() || r.Header.Get("Authorization") != "Bearer "+token1 {
+						managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
 			}
-			next.ServeHTTP(w, r)
-		})
+		},
 	})
-	endpoint := managerCanonicalEndpoint(t, srv.URL)
-	oauth.serveMetadata(endpoint)
-	store, auth := newManagerAuth(t, oauth.srv, srv)
-	auth.Manager = mcpauth.NewTokenManager(store, mcpauth.ManagerOptions{
-		HTTPClient:     auth.HTTPClient,
-		RefreshTimeout: 50 * time.Millisecond,
-	})
-	t.Cleanup(func() { _ = auth.WaitPendingRefreshes(context.Background()) })
-	rec := managerTokenRecord(oauth.srv.URL, endpoint, token1, "refresh-1")
-	rec.SignInID = "signin-timeout-1"
-	rec.SignInGeneration = 1
-	saveManagerAuthToken(t, store, rec)
-
-	cfg := mcpconfig.ServerConfig{
-		Name:  "reauthtimeout",
-		Type:  "http",
-		URL:   srv.URL,
-		OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
-	}
 
 	var dialCount atomic.Int32
 	dial := func(context.Context) (mcpsdk.Transport, error) {
 		if dialCount.Add(1) > 1 {
 			return nil, errors.New("spurious replacement redial attempted")
 		}
-		return transportForConfigWithEnvAuth(cfg, os.Environ, auth)
+		return transportForConfigWithEnvAuth(f.cfg, os.Environ, f.auth)
 	}
 
-	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg},
-		[]func(context.Context) (mcpsdk.Transport, error){dial}, WithMCPAuth(auth))
+	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{f.cfg},
+		[]func(context.Context) (mcpsdk.Transport, error){dial}, WithMCPAuth(f.auth))
 	if len(outcomes) != 0 {
 		t.Fatalf("NewManager outcomes = %+v", outcomes)
 	}
@@ -598,7 +569,7 @@ func TestManager_DispatchedRefreshTimeoutDoesNotSpuriouslyRedialOrDemote(t *test
 	if !ok || firstAuthErr.Kind != mcpauth.ErrKindReauthRequired {
 		t.Fatalf("first CallTool err = %v, want ErrKindReauthRequired", firstErr)
 	}
-	stored, found, loadErr := store.LoadToken(oauth.srv.URL, endpoint)
+	stored, found, loadErr := f.store.LoadToken(f.oauth.srv.URL, f.endpoint)
 	if loadErr != nil || !found || stored.State != mcpauth.TokenStateReauthRequired {
 		t.Fatalf("stored token = (%+v, found=%v, err=%v), want reauth_required", stored, found, loadErr)
 	}
@@ -657,93 +628,81 @@ func TestManager_ReusedToken401FallbackDoesNotLockOutValidOnDiskToken(t *testing
 			futureExpiry := fixedNow.Add(time.Hour)
 			acceptedToken := tc.rotate[len(tc.rotate)-1]
 
-			oauthSrv := newManagerOAuthServer(t)
 			var (
 				mu            sync.Mutex
-				store         *mcpauth.Store
-				endpoint      string
 				failToolCalls bool
 				rotated       = make(map[string]bool, len(tc.rotate))
 				lastRejected  bool
 				seenToolAuths []string
 			)
 
-			mcpSrv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer(tc.serverName, tc.reply, nil), func(next http.Handler) http.Handler {
-				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					authz := r.Header.Get("Authorization")
-					body, _ := readBodyAndRestore(r)
-					isToolCall := r.Method == http.MethodPost && bytes.Contains(body, []byte(`"tools/call"`))
-					mu.Lock()
-					shouldFail := failToolCalls
-					st := store
-					ep := endpoint
-					mu.Unlock()
+			f := newOAuthSessionFixture(t, oauthSessionOptions{
+				name:    tc.serverName,
+				reply:   tc.reply,
+				token:   "t1-access",
+				refresh: "r1-refresh",
+				configureAuth: func(f *oauthSessionFixture) {
+					f.auth.Now = func() time.Time { return fixedNow }
+				},
+				configureRecord: func(record *mcpauth.TokenRecord) {
+					record.SignInID = tc.signInID
+					record.Expiry = &futureExpiry
+				},
+				wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
+					return func(next http.Handler) http.Handler {
+						return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							authz := r.Header.Get("Authorization")
+							body, _ := readBodyAndRestore(r)
+							isToolCall := r.Method == http.MethodPost && bytes.Contains(body, []byte(`"tools/call"`))
+							mu.Lock()
+							shouldFail := failToolCalls
+							mu.Unlock()
 
-					if isToolCall {
-						mu.Lock()
-						seenToolAuths = append(seenToolAuths, authz)
-						mu.Unlock()
-						mu.Lock()
-						accessToken, ok := strings.CutPrefix(authz, "Bearer ")
-						rotateIdx := -1
-						if ok {
-							rotateIdx = slices.Index(tc.rotate, accessToken)
-						}
-						last := len(tc.rotate) - 1
-						switch {
-						case shouldFail && rotateIdx >= 0 && rotateIdx < last && !rotated[accessToken]:
-							rotated[accessToken] = true
-							nextAccess, nextRefresh := tc.rotate[rotateIdx+1], fmt.Sprintf("r%d-refresh", rotateIdx+2)
-							mu.Unlock()
-							rec := managerTokenRecord(oauthSrv.srv.URL, ep, nextAccess, nextRefresh)
-							rec.SignInID = tc.signInID
-							rec.Expiry = &futureExpiry
-							saveManagerAuthToken(t, st, rec)
-						case shouldFail && tc.rejectLast && rotateIdx == last && !lastRejected:
-							lastRejected = true
-							mu.Unlock()
-						case shouldFail && rotateIdx == last:
-							mu.Unlock()
+							if isToolCall {
+								mu.Lock()
+								seenToolAuths = append(seenToolAuths, authz)
+								mu.Unlock()
+								mu.Lock()
+								accessToken, ok := strings.CutPrefix(authz, "Bearer ")
+								rotateIdx := -1
+								if ok {
+									rotateIdx = slices.Index(tc.rotate, accessToken)
+								}
+								last := len(tc.rotate) - 1
+								switch {
+								case shouldFail && rotateIdx >= 0 && rotateIdx < last && !rotated[accessToken]:
+									rotated[accessToken] = true
+									nextAccess, nextRefresh := tc.rotate[rotateIdx+1], fmt.Sprintf("r%d-refresh", rotateIdx+2)
+									mu.Unlock()
+									rec := managerTokenRecord(f.oauth.srv.URL, f.endpoint, nextAccess, nextRefresh)
+									rec.SignInID = tc.signInID
+									rec.Expiry = &futureExpiry
+									saveManagerAuthToken(t, f.store, rec)
+								case shouldFail && tc.rejectLast && rotateIdx == last && !lastRejected:
+									lastRejected = true
+									mu.Unlock()
+								case shouldFail && rotateIdx == last:
+									mu.Unlock()
+									next.ServeHTTP(w, r)
+									return
+								default:
+									mu.Unlock()
+								}
+								if shouldFail {
+									managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+									return
+								}
+							} else if authz == "" {
+								managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+								return
+							}
 							next.ServeHTTP(w, r)
-							return
-						default:
-							mu.Unlock()
-						}
-						if shouldFail {
-							managerAuthChallenge(w, http.StatusUnauthorized, oauthSrv.prmURL(), "files:read")
-							return
-						}
-					} else if authz == "" {
-						managerAuthChallenge(w, http.StatusUnauthorized, oauthSrv.prmURL(), "files:read")
-						return
+						})
 					}
-					next.ServeHTTP(w, r)
-				})
+				},
 			})
 
-			ep := managerCanonicalEndpoint(t, mcpSrv.URL)
-			oauthSrv.serveMetadata(ep)
-			st, auth := newManagerAuth(t, oauthSrv.srv, mcpSrv)
-			auth.Now = func() time.Time { return fixedNow }
-			mu.Lock()
-			store = st
-			endpoint = ep
-			mu.Unlock()
-
-			t1 := managerTokenRecord(oauthSrv.srv.URL, ep, "t1-access", "r1-refresh")
-			t1.SignInID = tc.signInID
-			t1.Expiry = &futureExpiry
-			saveManagerAuthToken(t, st, t1)
-
-			cfg := mcpconfig.ServerConfig{
-				Name: tc.serverName,
-				Type: "http",
-				URL:  mcpSrv.URL,
-				OAuth: &mcpauth.Config{
-					ClientID: managerAuthClientID,
-				},
-			}
-			mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
+			mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{f.cfg}, nil, WithMCPAuth(f.auth))
 			if len(outcomes) != 0 {
 				t.Fatalf("NewManager outcomes = %+v, want empty", outcomes)
 			}
@@ -768,10 +727,10 @@ func TestManager_ReusedToken401FallbackDoesNotLockOutValidOnDiskToken(t *testing
 			if !ok || authErr.Kind != mcpauth.ErrKindReauthRequired {
 				t.Fatalf("first rotated tool call err = %v, want *mcpauth.AuthError(reauth_required)", err)
 			}
-			if got := oauthSrv.countPath("/token"); got != 0 {
+			if got := f.oauth.countPath("/token"); got != 0 {
 				t.Fatalf("/token requests = %d, want 0", got)
 			}
-			stored, found, loadErr := st.LoadToken(oauthSrv.srv.URL, ep)
+			stored, found, loadErr := f.store.LoadToken(f.oauth.srv.URL, f.endpoint)
 			if loadErr != nil || !found || stored.State != mcpauth.TokenStateOK || stored.AccessToken != acceptedToken {
 				t.Fatalf("on-disk token = (%+v, found=%v, err=%v), want %q ok", stored, found, loadErr, acceptedToken)
 			}
@@ -1126,11 +1085,6 @@ func TestManager_DegradedFingerprintReplacement(t *testing.T) {
 	setupDegraded := func(t *testing.T, serverName, tokenA string) degradedFixture {
 		t.Helper()
 		ctx := context.Background()
-		oauth := newManagerOAuthServer(t)
-		oauth.handle("/token", func(w http.ResponseWriter, _ *http.Request) {
-			writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-		})
-
 		var (
 			activeToken  atomic.Value
 			dropToolCall atomic.Bool
@@ -1142,56 +1096,53 @@ func TestManager_DegradedFingerprintReplacement(t *testing.T) {
 		)
 		activeToken.Store(tokenA)
 
-		srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer(serverName, "ok-"+serverName, nil), func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				method := readManagerJSONRPCMethod(r)
-				authHdr := r.Header.Get("Authorization")
-				if method == "tools/call" || method == "initialize" {
-					seenMu.Lock()
-					seenTokens[authHdr] = true
-					seenMu.Unlock()
-				}
-				if method == "initialize" {
-					if failInit.Load() {
-						w.WriteHeader(http.StatusServiceUnavailable)
-						return
-					}
-				}
-				if method == "tools/call" && (dropToolCall.Load() || dropOnce.Swap(false)) {
-					if hj, ok := w.(http.Hijacker); ok {
-						rawConn, _, err := hj.Hijack()
-						if err == nil {
-							_ = rawConn.Close()
+		f := newOAuthSessionFixture(t, oauthSessionOptions{
+			name:    serverName,
+			reply:   "ok-" + serverName,
+			token:   tokenA,
+			refresh: "refresh-a",
+			configureRecord: func(record *mcpauth.TokenRecord) {
+				record.SignInID = "signin-degraded-a"
+				record.SignInGeneration = 1
+			},
+			wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
+				return func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						method := readManagerJSONRPCMethod(r)
+						authHdr := r.Header.Get("Authorization")
+						if method == "tools/call" || method == "initialize" {
+							seenMu.Lock()
+							seenTokens[authHdr] = true
+							seenMu.Unlock()
+						}
+						if method == "initialize" {
+							if failInit.Load() {
+								w.WriteHeader(http.StatusServiceUnavailable)
+								return
+							}
+						}
+						if method == "tools/call" && (dropToolCall.Load() || dropOnce.Swap(false)) {
+							if hj, ok := w.(http.Hijacker); ok {
+								rawConn, _, err := hj.Hijack()
+								if err == nil {
+									_ = rawConn.Close()
+									return
+								}
+							}
+							w.WriteHeader(http.StatusBadGateway)
 							return
 						}
-					}
-					w.WriteHeader(http.StatusBadGateway)
-					return
+						want, _ := activeToken.Load().(string)
+						if want != "" && authHdr != "Bearer "+want {
+							managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+							return
+						}
+						next.ServeHTTP(w, r)
+					})
 				}
-				want, _ := activeToken.Load().(string)
-				if want != "" && authHdr != "Bearer "+want {
-					managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-					return
-				}
-				next.ServeHTTP(w, r)
-			})
+			},
 		})
-		endpoint := managerCanonicalEndpoint(t, srv.URL)
-		oauth.serveMetadata(endpoint)
-
-		store, auth := newManagerAuth(t, oauth.srv, srv)
-		recA := managerTokenRecord(oauth.srv.URL, endpoint, tokenA, "refresh-a")
-		recA.SignInID = "signin-degraded-a"
-		recA.SignInGeneration = 1
-		saveManagerAuthToken(t, store, recA)
-
-		cfg := mcpconfig.ServerConfig{
-			Name:  serverName,
-			Type:  "http",
-			URL:   srv.URL,
-			OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
-		}
-		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
+		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{f.cfg}, nil, WithMCPAuth(f.auth))
 		if len(outcomes) != 0 {
 			t.Fatalf("NewManager outcomes = %+v", outcomes)
 		}
@@ -1253,9 +1204,9 @@ func TestManager_DegradedFingerprintReplacement(t *testing.T) {
 		return degradedFixture{
 			mgr:      mgr,
 			reg:      reg,
-			store:    store,
-			oauth:    oauth,
-			endpoint: endpoint,
+			store:    f.store,
+			oauth:    f.oauth,
+			endpoint: f.endpoint,
 			advanceClock: func(d time.Duration) {
 				clockMu.Lock()
 				now = now.Add(d)
@@ -1439,66 +1390,59 @@ func TestManager_OrdinaryDropReconnectNeedsUserAuthTearsDownOldResources(t *test
 		token2 = "drop-auth-token-2"
 	)
 
-	oauth := newManagerOAuthServer(t)
-	oauth.handle("/token", func(w http.ResponseWriter, _ *http.Request) {
-		writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-	})
-
 	var activeToken atomic.Value
 	activeToken.Store(token1)
 	var dropNextCall atomic.Bool
 
-	srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("dropauth", "ok-dropauth", nil), func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			want, _ := activeToken.Load().(string)
-			if r.Header.Get("Authorization") != "Bearer "+want {
-				managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-				return
-			}
-			if r.Method == http.MethodPost {
-				body, _ := readBodyAndRestore(r)
-				var payload struct {
-					Method string `json:"method"`
-				}
-				_ = json.Unmarshal(body, &payload)
-				if payload.Method == "tools/call" && dropNextCall.CompareAndSwap(true, false) {
-					// Revoke token1 for the upcoming ordinary reconnect dial, then drop
-					// this POST at the transport layer so isDroppedConn triggers reconnect.
-					activeToken.Store(token2)
-					if hj, ok := w.(http.Hijacker); ok {
-						if netConn, _, hijackErr := hj.Hijack(); hijackErr == nil {
-							_ = netConn.Close()
-							return
+	f := newOAuthSessionFixture(t, oauthSessionOptions{
+		name:    "dropauth",
+		reply:   "ok-dropauth",
+		token:   token1,
+		refresh: "refresh-1",
+		configureRecord: func(record *mcpauth.TokenRecord) {
+			record.SignInID = "signin-dropauth-1"
+			record.SignInGeneration = 1
+		},
+		wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
+			return func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					want, _ := activeToken.Load().(string)
+					if r.Header.Get("Authorization") != "Bearer "+want {
+						managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+						return
+					}
+					if r.Method == http.MethodPost {
+						body, _ := readBodyAndRestore(r)
+						var payload struct {
+							Method string `json:"method"`
+						}
+						_ = json.Unmarshal(body, &payload)
+						if payload.Method == "tools/call" && dropNextCall.CompareAndSwap(true, false) {
+							// Revoke token1 for the upcoming ordinary reconnect dial, then drop
+							// this POST at the transport layer so isDroppedConn triggers reconnect.
+							activeToken.Store(token2)
+							if hj, ok := w.(http.Hijacker); ok {
+								if netConn, _, hijackErr := hj.Hijack(); hijackErr == nil {
+									_ = netConn.Close()
+									return
+								}
+							}
 						}
 					}
-				}
+					next.ServeHTTP(w, r)
+				})
 			}
-			next.ServeHTTP(w, r)
-		})
+		},
 	})
-	endpoint := managerCanonicalEndpoint(t, srv.URL)
-	oauth.serveMetadata(endpoint)
-	store, auth := newManagerAuth(t, oauth.srv, srv)
-	rec1 := managerTokenRecord(oauth.srv.URL, endpoint, token1, "refresh-1")
-	rec1.SignInID = "signin-dropauth-1"
-	rec1.SignInGeneration = 1
-	saveManagerAuthToken(t, store, rec1)
-
-	cfg := mcpconfig.ServerConfig{
-		Name:  "dropauth",
-		Type:  "http",
-		URL:   srv.URL,
-		OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
-	}
 	var dialCount atomic.Int32
 	dial := func(context.Context) (mcpsdk.Transport, error) {
 		dialCount.Add(1)
-		return transportForConfigWithEnvAuth(cfg, os.Environ, auth)
+		return transportForConfigWithEnvAuth(f.cfg, os.Environ, f.auth)
 	}
 	fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-	mgr, outcomes := newManagerWithClock(ctx, []mcpconfig.ServerConfig{cfg},
+	mgr, outcomes := newManagerWithClock(ctx, []mcpconfig.ServerConfig{f.cfg},
 		[]func(context.Context) (mcpsdk.Transport, error){dial},
-		func() time.Time { return fixedNow }, WithMCPAuth(auth))
+		func() time.Time { return fixedNow }, WithMCPAuth(f.auth))
 	if len(outcomes) != 0 {
 		t.Fatalf("NewManager outcomes = %+v", outcomes)
 	}
@@ -1564,10 +1508,10 @@ func TestManager_OrdinaryDropReconnectNeedsUserAuthTearsDownOldResources(t *test
 	}
 
 	// Signing in with token2 recovers on the next call.
-	rec2 := managerTokenRecord(oauth.srv.URL, endpoint, token2, "refresh-2")
+	rec2 := managerTokenRecord(f.oauth.srv.URL, f.endpoint, token2, "refresh-2")
 	rec2.SignInID = "signin-dropauth-2"
 	rec2.SignInGeneration = 2
-	saveManagerAuthToken(t, store, rec2)
+	saveManagerAuthToken(t, f.store, rec2)
 	if out, callErr := managerDirectToolCall(ctx, t, reg, "dropauth__echo"); callErr != nil || out != "ok-dropauth" {
 		t.Fatalf("call after sign-in recovery = (%q, %v), want (ok-dropauth, nil)", out, callErr)
 	}
@@ -1586,45 +1530,40 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 			token1 = "race-parta-token-1"
 			token2 = "race-parta-token-2"
 		)
-		oauth := newManagerOAuthServer(t)
-		oauth.handle("/token", func(w http.ResponseWriter, _ *http.Request) {
-			writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-		})
 		var activeToken atomic.Value
 		activeToken.Store(token1)
-		srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("racea", "ok-racea", nil), func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				want, _ := activeToken.Load().(string)
-				if r.Header.Get("Authorization") != "Bearer "+want {
-					managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-					return
+		f := newOAuthSessionFixture(t, oauthSessionOptions{
+			name:    "racea",
+			reply:   "ok-racea",
+			token:   token1,
+			refresh: "refresh-1",
+			configureRecord: func(record *mcpauth.TokenRecord) {
+				record.SignInID = "signin-racea-1"
+				record.SignInGeneration = 1
+			},
+			wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
+				return func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						want, _ := activeToken.Load().(string)
+						if r.Header.Get("Authorization") != "Bearer "+want {
+							managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+							return
+						}
+						next.ServeHTTP(w, r)
+					})
 				}
-				next.ServeHTTP(w, r)
-			})
+			},
 		})
-		endpoint := managerCanonicalEndpoint(t, srv.URL)
-		oauth.serveMetadata(endpoint)
-		store, auth := newManagerAuth(t, oauth.srv, srv)
-		rec1 := managerTokenRecord(oauth.srv.URL, endpoint, token1, "refresh-1")
-		rec1.SignInID = "signin-racea-1"
-		rec1.SignInGeneration = 1
-		saveManagerAuthToken(t, store, rec1)
 
-		cfg := mcpconfig.ServerConfig{
-			Name:  "racea",
-			Type:  "http",
-			URL:   srv.URL,
-			OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
-		}
 		var dialCount atomic.Int32
 		dial := func(context.Context) (mcpsdk.Transport, error) {
 			dialCount.Add(1)
-			return transportForConfigWithEnvAuth(cfg, os.Environ, auth)
+			return transportForConfigWithEnvAuth(f.cfg, os.Environ, f.auth)
 		}
 		fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-		mgr, outcomes := newManagerWithClock(ctx, []mcpconfig.ServerConfig{cfg},
+		mgr, outcomes := newManagerWithClock(ctx, []mcpconfig.ServerConfig{f.cfg},
 			[]func(context.Context) (mcpsdk.Transport, error){dial},
-			func() time.Time { return fixedNow }, WithMCPAuth(auth))
+			func() time.Time { return fixedNow }, WithMCPAuth(f.auth))
 		if len(outcomes) != 0 {
 			t.Fatalf("NewManager outcomes = %+v", outcomes)
 		}
@@ -1639,10 +1578,10 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 		if _, err := managerDirectToolCall(ctx, t, reg, "racea__echo"); err == nil {
 			t.Fatal("expected auth refusal after revoking token1")
 		}
-		rec2 := managerTokenRecord(oauth.srv.URL, endpoint, token2, "refresh-2")
+		rec2 := managerTokenRecord(f.oauth.srv.URL, f.endpoint, token2, "refresh-2")
 		rec2.SignInID = "signin-racea-2"
 		rec2.SignInGeneration = 2
-		saveManagerAuthToken(t, store, rec2)
+		saveManagerAuthToken(t, f.store, rec2)
 
 		// Pause G2 after prepareCallSession snapshots needs_auth so G1 completes
 		// replacement and stamps backoffUntil before G2 enters replaceSession.
@@ -1715,50 +1654,42 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 					token1 = "race-partb-token-1"
 					token2 = "race-partb-token-2"
 				)
-				oauth := newManagerOAuthServer(t)
-				oauth.handle("/token", func(w http.ResponseWriter, _ *http.Request) {
-					writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-				})
 				var activeToken atomic.Value
 				activeToken.Store(token1)
-				srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("raceb", "ok-raceb", nil), func(next http.Handler) http.Handler {
-					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						want, _ := activeToken.Load().(string)
-						if r.Header.Get("Authorization") != "Bearer "+want {
-							managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-							return
+				f := newOAuthSessionFixture(t, oauthSessionOptions{
+					name:    "raceb",
+					reply:   "ok-raceb",
+					token:   token1,
+					refresh: "refresh-1",
+					configureRecord: func(record *mcpauth.TokenRecord) {
+						record.SignInID = "signin-raceb-1"
+						record.SignInGeneration = 1
+					},
+					wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
+						return func(next http.Handler) http.Handler {
+							return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+								want, _ := activeToken.Load().(string)
+								if r.Header.Get("Authorization") != "Bearer "+want {
+									managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+									return
+								}
+								next.ServeHTTP(w, r)
+							})
 						}
-						next.ServeHTTP(w, r)
-					})
+					},
 				})
-				endpoint := managerCanonicalEndpoint(t, srv.URL)
-				oauth.serveMetadata(endpoint)
-				store, auth := newManagerAuth(t, oauth.srv, srv)
-				rec1 := managerTokenRecord(oauth.srv.URL, endpoint, token1, "refresh-1")
-				rec1.SignInID = "signin-raceb-1"
-				rec1.SignInGeneration = 1
-				saveManagerAuthToken(t, store, rec1)
 
-				cfg := mcpconfig.ServerConfig{
-					Name:  "raceb",
-					Type:  "http",
-					URL:   srv.URL,
-					OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
-				}
 				dialErr := errors.New("replacement server still down")
 				var dialCount atomic.Int32
-				dial2Entered := make(chan struct{})
-				releaseDial2 := make(chan struct{})
+				dial2Hold := newManagerHold(t)
 				dial3Started := make(chan struct{})
-				var d2EnterOnce, d2RelOnce, d3Once sync.Once
-				unblockDial2 := func() { d2RelOnce.Do(func() { close(releaseDial2) }) }
+				var d3Once sync.Once
 
 				var allowG3Dial atomic.Bool
 				dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
 					n := dialCount.Add(1)
 					if n == 2 {
-						d2EnterOnce.Do(func() { close(dial2Entered) })
-						<-releaseDial2
+						dial2Hold.hold()
 						return nil, dialCtx.Err()
 					}
 					if n == 3 {
@@ -1767,18 +1698,18 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 							return nil, dialErr
 						}
 					}
-					return transportForConfigWithEnvAuth(cfg, os.Environ, auth)
+					return transportForConfigWithEnvAuth(f.cfg, os.Environ, f.auth)
 				}
 
 				fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-				mgr, outcomes := newManagerWithClock(ctx, []mcpconfig.ServerConfig{cfg},
+				mgr, outcomes := newManagerWithClock(ctx, []mcpconfig.ServerConfig{f.cfg},
 					[]func(context.Context) (mcpsdk.Transport, error){dial},
-					func() time.Time { return fixedNow }, WithMCPAuth(auth))
+					func() time.Time { return fixedNow }, WithMCPAuth(f.auth))
 				if len(outcomes) != 0 {
 					t.Fatalf("NewManager outcomes = %+v", outcomes)
 				}
 				defer mgr.Close()
-				defer unblockDial2()
+				defer dial2Hold.releaseHold()
 				reg := tool.NewRegistry()
 				if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
 					t.Fatalf("RegisterTools = %+v", regOutcomes)
@@ -1788,10 +1719,10 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 				if _, err := managerDirectToolCall(ctx, t, reg, "raceb__echo"); err == nil {
 					t.Fatal("expected auth refusal after revoking token1")
 				}
-				rec2 := managerTokenRecord(oauth.srv.URL, endpoint, token2, "refresh-2")
+				rec2 := managerTokenRecord(f.oauth.srv.URL, f.endpoint, token2, "refresh-2")
 				rec2.SignInID = "signin-raceb-2"
 				rec2.SignInGeneration = 2
-				saveManagerAuthToken(t, store, rec2)
+				saveManagerAuthToken(t, f.store, rec2)
 
 				// Pause G2 in prepareCallSession before G1 starts, then let G2 enter
 				// attemptReconnect while G1's abandoned flight is still draining.
@@ -1851,7 +1782,7 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 					_, err := managerDirectToolCall(ctx1, t, reg, "raceb__echo")
 					g1ErrCh <- err
 				}()
-				<-dial2Entered
+				<-dial2Hold.entered
 				cancel1()
 				testwait.Until(t, "G1 flight to be marked canceled while dial #2 blocks", func() bool {
 					mgr.conns[0].mu.Lock()
@@ -1877,7 +1808,7 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 
 				// Finish dial #2; G2 must loop and re-read state under lock instead of
 				// immediately dialing with a stale bypassBackoff boolean.
-				unblockDial2()
+				dial2Hold.releaseHold()
 				if err1 := <-g1ErrCh; !errors.Is(err1, context.Canceled) {
 					t.Fatalf("G1 err = %v, want context.Canceled", err1)
 				}
@@ -1937,77 +1868,73 @@ func TestManager_InitialNeedsAuthDoesNotAttachFailedObserver(t *testing.T) {
 	ctx := context.Background()
 	const validToken = "init-needs-auth-token"
 
-	oauth := newManagerOAuthServer(t)
 	toolsListStarted := make(chan struct{})
 	secondGetInFlight := make(chan struct{})
 	var toolsOnce, secondGetOnce sync.Once
 	var getCount atomic.Int32
 	var postSignIn atomic.Bool
 
-	srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("initauth", "ok", nil), func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("Authorization") == "Bearer "+validToken {
-				next.ServeHTTP(w, r)
-				return
-			}
-			if postSignIn.Load() {
-				managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-				return
-			}
-			if r.Method == http.MethodGet {
-				if getCount.Add(1) == 1 {
-					// First standalone GET establishes the SSE stream so Connect()
-					// succeeds, then ends once tools/list is in flight so the SDK
-					// issues a reconnect GET while tools/list is active.
-					w.Header().Set("Content-Type", "text/event-stream")
-					w.WriteHeader(http.StatusOK)
-					if f, ok := w.(http.Flusher); ok {
-						f.Flush()
-					}
-					select {
-					case <-toolsListStarted:
-					case <-r.Context().Done():
-					}
-					return
-				}
-				// Hold reconnect GET #2 in flight so lifeCancel() after tools/list's
-				// 401 aborts it and pushes context.Canceled into observer.pending.
-				secondGetOnce.Do(func() { close(secondGetInFlight) })
-				<-r.Context().Done()
-				return
-			}
-			if r.Method == http.MethodPost {
-				var payload struct {
-					Method string `json:"method"`
-				}
-				body, _ := readBodyAndRestore(r)
-				_ = json.Unmarshal(body, &payload)
-				if payload.Method == "tools/list" {
-					toolsOnce.Do(func() { close(toolsListStarted) })
-					select {
-					case <-secondGetInFlight:
-					case <-r.Context().Done():
+	f := newOAuthSessionFixture(t, oauthSessionOptions{
+		name:                 "initauth",
+		reply:                "ok",
+		withoutTokenEndpoint: true,
+		wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
+			return func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Header.Get("Authorization") == "Bearer "+validToken {
+						next.ServeHTTP(w, r)
 						return
 					}
-					managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-					return
-				}
+					if postSignIn.Load() {
+						managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+						return
+					}
+					if r.Method == http.MethodGet {
+						if getCount.Add(1) == 1 {
+							// First standalone GET establishes the SSE stream so Connect()
+							// succeeds, then ends once tools/list is in flight so the SDK
+							// issues a reconnect GET while tools/list is active.
+							w.Header().Set("Content-Type", "text/event-stream")
+							w.WriteHeader(http.StatusOK)
+							if f, ok := w.(http.Flusher); ok {
+								f.Flush()
+							}
+							select {
+							case <-toolsListStarted:
+							case <-r.Context().Done():
+							}
+							return
+						}
+						// Hold reconnect GET #2 in flight so lifeCancel() after tools/list's
+						// 401 aborts it and pushes context.Canceled into observer.pending.
+						secondGetOnce.Do(func() { close(secondGetInFlight) })
+						<-r.Context().Done()
+						return
+					}
+					if r.Method == http.MethodPost {
+						var payload struct {
+							Method string `json:"method"`
+						}
+						body, _ := readBodyAndRestore(r)
+						_ = json.Unmarshal(body, &payload)
+						if payload.Method == "tools/list" {
+							toolsOnce.Do(func() { close(toolsListStarted) })
+							select {
+							case <-secondGetInFlight:
+							case <-r.Context().Done():
+								return
+							}
+							managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+							return
+						}
+					}
+					next.ServeHTTP(w, r)
+				})
 			}
-			next.ServeHTTP(w, r)
-		})
+		},
 	})
-	endpoint := managerCanonicalEndpoint(t, srv.URL)
-	oauth.serveMetadata(endpoint)
-	store, auth := newManagerAuth(t, oauth.srv, srv)
 
-	cfg := mcpconfig.ServerConfig{
-		Name:  "initauth",
-		Type:  "http",
-		URL:   srv.URL,
-		OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
-	}
-
-	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
+	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{f.cfg}, nil, WithMCPAuth(f.auth))
 	if mgr == nil {
 		t.Fatal("NewManager returned nil manager")
 	}
@@ -2038,10 +1965,10 @@ func TestManager_InitialNeedsAuthDoesNotAttachFailedObserver(t *testing.T) {
 	mgr.conns[0].backoffUntil = fixedNow.Add(reconnectBackoff)
 	mgr.conns[0].mu.Unlock()
 
-	rec := managerTokenRecord(oauth.srv.URL, endpoint, validToken, "refresh-1")
+	rec := managerTokenRecord(f.oauth.srv.URL, f.endpoint, validToken, "refresh-1")
 	rec.SignInID = "signin-init-recover"
 	rec.SignInGeneration = 1
-	saveManagerAuthToken(t, store, rec)
+	saveManagerAuthToken(t, f.store, rec)
 	postSignIn.Store(true)
 
 	reg := tool.NewRegistry()
@@ -2062,19 +1989,13 @@ func TestManager_RetryFailedDoesNotRecoverClosedConnection(t *testing.T) {
 	ctx := context.Background()
 
 	var dialCount atomic.Int32
-	dialEntered := make(chan struct{})
-	releaseDial := make(chan struct{})
-	var enterOnce, releaseOnce sync.Once
-	unblock := func() { releaseOnce.Do(func() { close(releaseDial) }) }
+	dialHold := newManagerHold(t)
 
 	dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
 		if dialCount.Add(1) == 1 {
 			return nil, errors.New("initial server offline")
 		}
-		enterOnce.Do(func() { close(dialEntered) })
-		select {
-		case <-releaseDial:
-		case <-dialCtx.Done():
+		if !dialHold.holdContext(dialCtx) {
 			return nil, dialCtx.Err()
 		}
 		return newManagerRunningEchoTransport("closing", "ok"), nil
@@ -2087,7 +2008,7 @@ func TestManager_RetryFailedDoesNotRecoverClosedConnection(t *testing.T) {
 		t.Fatalf("NewManager outcomes = %+v, want 1", outcomes)
 	}
 	defer mgr.Close()
-	defer unblock()
+	defer dialHold.releaseHold()
 
 	reg := tool.NewRegistry()
 	type retryResult struct {
@@ -2100,11 +2021,7 @@ func TestManager_RetryFailedDoesNotRecoverClosedConnection(t *testing.T) {
 		done <- retryResult{recovered: rec, outcomes: outs}
 	}()
 
-	select {
-	case <-dialEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("RetryFailed never started dial #2")
-	}
+	dialHold.wait(t, "RetryFailed never started dial #2")
 
 	// Close the manager before dial #2 completes: Close aborts the flight and
 	// waits for the dial goroutine, which returns its session for discard.
@@ -2119,7 +2036,7 @@ func TestManager_RetryFailedDoesNotRecoverClosedConnection(t *testing.T) {
 		defer c.mu.Unlock()
 		return c.closed
 	})
-	unblock()
+	dialHold.releaseHold()
 	select {
 	case <-closeDone:
 	case <-time.After(5 * time.Second):
@@ -2150,45 +2067,38 @@ func TestManager_ExtractAuthErrorsPreservesNestedStorageFailures(t *testing.T) {
 		ctx := context.Background()
 
 		storeRoot := filepath.Join(t.TempDir(), "mcp-oauth")
-		store, err := mcpauth.OpenStore(storeRoot)
-		if err != nil {
-			t.Fatalf("OpenStore: %v", err)
-		}
 		var tokenDir string
-		oauth := newManagerOAuthServer(t)
-		oauth.handle("/token", func(w http.ResponseWriter, _ *http.Request) {
-			// Lock down tokenDir after refresh_pending was written and /token is
-			// answering invalid_grant so persistReauthRequired fails with a
-			// storage AuthError nested inside reauthRefreshError.Err.
-			_ = os.Chmod(tokenDir, 0o500)
-			writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+		f := newOAuthSessionFixture(t, oauthSessionOptions{
+			name:      "nested",
+			reply:     "ok",
+			token:     "expired-tok",
+			refresh:   "bad-refresh",
+			storeRoot: storeRoot,
+			tokenHandler: func(w http.ResponseWriter, _ *http.Request) {
+				// Lock down tokenDir after refresh_pending was written and /token is
+				// answering invalid_grant so persistReauthRequired fails with a
+				// storage AuthError nested inside reauthRefreshError.Err.
+				_ = os.Chmod(tokenDir, 0o500)
+				writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+			},
+			configureRecord: func(record *mcpauth.TokenRecord) {
+				past := time.Now().Add(-time.Hour)
+				record.Expiry = &past
+				record.SignInID = "signin-nested-storage"
+			},
+			wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
+				return func(http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+					})
+				}
+			},
 		})
-		srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("nested", "ok", nil), func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-			})
-		})
-		endpoint := managerCanonicalEndpoint(t, srv.URL)
-		oauth.serveMetadata(endpoint)
 
-		httpClient := newManagerTestTLSClient(t, oauth.srv, srv)
-		auth := mcpauth.NewAuthenticator(store, httpClient)
-		rec := managerTokenRecord(oauth.srv.URL, endpoint, "expired-tok", "bad-refresh")
-		past := time.Now().Add(-time.Hour)
-		rec.Expiry = &past
-		rec.SignInID = "signin-nested-storage"
-		saveManagerAuthToken(t, store, rec)
-
-		tokenDir = filepath.Join(storeRoot, "tokens", mcpauth.EndpointKey(endpoint))
+		tokenDir = filepath.Join(storeRoot, "tokens", mcpauth.EndpointKey(f.endpoint))
 		t.Cleanup(func() { _ = os.Chmod(tokenDir, 0o700) })
 
-		cfg := mcpconfig.ServerConfig{
-			Name:  "nested",
-			Type:  "http",
-			URL:   srv.URL,
-			OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
-		}
-		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
+		mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{f.cfg}, nil, WithMCPAuth(f.auth))
 		if mgr != nil {
 			defer mgr.Close()
 		}
@@ -2326,37 +2236,32 @@ func TestManager_RetryFailedSwapClearsStaleLastErr(t *testing.T) {
 		token1 = "swap-clear-token-1"
 		token2 = "swap-clear-token-2"
 	)
-	oauth := newManagerOAuthServer(t)
-	oauth.handle("/token", func(w http.ResponseWriter, _ *http.Request) {
-		writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-	})
 	var activeToken atomic.Value
 	activeToken.Store(token1)
-	srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("swapclear", "ok", nil), func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			want, _ := activeToken.Load().(string)
-			if r.Header.Get("Authorization") != "Bearer "+want {
-				managerAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-				return
+	f := newOAuthSessionFixture(t, oauthSessionOptions{
+		name:    "swapclear",
+		reply:   "ok",
+		token:   token1,
+		refresh: "refresh-1",
+		configureRecord: func(record *mcpauth.TokenRecord) {
+			record.SignInID = "signin-sc-1"
+			record.SignInGeneration = 1
+		},
+		wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
+			return func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					want, _ := activeToken.Load().(string)
+					if r.Header.Get("Authorization") != "Bearer "+want {
+						managerAuthChallenge(w, http.StatusUnauthorized, f.oauth.prmURL(), "files:read")
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
 			}
-			next.ServeHTTP(w, r)
-		})
+		},
 	})
-	endpoint := managerCanonicalEndpoint(t, srv.URL)
-	oauth.serveMetadata(endpoint)
-	store, auth := newManagerAuth(t, oauth.srv, srv)
-	rec1 := managerTokenRecord(oauth.srv.URL, endpoint, token1, "refresh-1")
-	rec1.SignInID = "signin-sc-1"
-	rec1.SignInGeneration = 1
-	saveManagerAuthToken(t, store, rec1)
 
-	cfg := mcpconfig.ServerConfig{
-		Name:  "swapclear",
-		Type:  "http",
-		URL:   srv.URL,
-		OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
-	}
-	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
+	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{f.cfg}, nil, WithMCPAuth(f.auth))
 	if len(outcomes) != 0 {
 		t.Fatalf("NewManager outcomes = %+v", outcomes)
 	}
@@ -2377,10 +2282,10 @@ func TestManager_RetryFailedSwapClearsStaleLastErr(t *testing.T) {
 	}
 
 	// Sign in with token2 and recover at round boundary via RetryFailed (uses conn.swap).
-	rec2 := managerTokenRecord(oauth.srv.URL, endpoint, token2, "refresh-2")
+	rec2 := managerTokenRecord(f.oauth.srv.URL, f.endpoint, token2, "refresh-2")
 	rec2.SignInID = "signin-sc-2"
 	rec2.SignInGeneration = 2
-	saveManagerAuthToken(t, store, rec2)
+	saveManagerAuthToken(t, f.store, rec2)
 
 	_, retryOutcomes := mgr.RetryFailed(ctx, reg)
 	if len(retryOutcomes) != 0 {
@@ -2407,10 +2312,7 @@ func TestManager_RetryFailedSkipsCommittedConnClosedBeforeRegister(t *testing.T)
 	ctx := context.Background()
 
 	var dialACount, dialBCount atomic.Int32
-	dialBEntered := make(chan struct{})
-	releaseDialB := make(chan struct{})
-	var enterBOnce, releaseBOnce sync.Once
-	unblockB := func() { releaseBOnce.Do(func() { close(releaseDialB) }) }
+	dialBHold := newManagerHold(t)
 
 	dialA := func(context.Context) (mcpsdk.Transport, error) {
 		if dialACount.Add(1) == 1 {
@@ -2422,10 +2324,7 @@ func TestManager_RetryFailedSkipsCommittedConnClosedBeforeRegister(t *testing.T)
 		if dialBCount.Add(1) == 1 {
 			return nil, errors.New("initial B offline")
 		}
-		enterBOnce.Do(func() { close(dialBEntered) })
-		select {
-		case <-releaseDialB:
-		case <-dialCtx.Done():
+		if !dialBHold.holdContext(dialCtx) {
 			return nil, dialCtx.Err()
 		}
 		return newManagerRunningEchoTransport("serverb", "ok-b"), nil
@@ -2440,7 +2339,7 @@ func TestManager_RetryFailedSkipsCommittedConnClosedBeforeRegister(t *testing.T)
 		t.Fatalf("NewManager outcomes = %+v, want 2", outcomes)
 	}
 	defer mgr.Close()
-	defer unblockB()
+	defer dialBHold.releaseHold()
 
 	reg := tool.NewRegistry()
 	if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
@@ -2457,11 +2356,7 @@ func TestManager_RetryFailedSkipsCommittedConnClosedBeforeRegister(t *testing.T)
 		done <- retryResult{recovered: rec, outcomes: outs}
 	}()
 
-	select {
-	case <-dialBEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("serverb dial #2 never started")
-	}
+	dialBHold.wait(t, "serverb dial #2 never started")
 	testwait.Until(t, "servera commit to complete while serverb blocks", func() bool {
 		mgr.conns[0].mu.Lock()
 		defer mgr.conns[0].mu.Unlock()
@@ -2484,7 +2379,7 @@ func TestManager_RetryFailedSkipsCommittedConnClosedBeforeRegister(t *testing.T)
 		t.Fatalf("ToolDefinitions after Close = %+v, want empty", defs)
 	}
 
-	unblockB()
+	dialBHold.releaseHold()
 	select {
 	case <-closeDone:
 	case <-time.After(5 * time.Second):
@@ -2548,17 +2443,11 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 			t.Fatalf("RegisterTools = %+v, want empty", regOutcomes)
 		}
 
-		teardownEntered := make(chan struct{})
-		releaseTeardown := make(chan struct{})
-		var enterOnce, releaseOnce sync.Once
-		unblockTeardown := func() { releaseOnce.Do(func() { close(releaseTeardown) }) }
-		defer unblockTeardown()
+		teardown := newManagerHold(t)
+		defer teardown.releaseHold()
 		mgr.conns[0].mu.Lock()
 		mgr.conns[0].authObserver = &authRefusalObserver{
-			onFence: func() {
-				enterOnce.Do(func() { close(teardownEntered) })
-				<-releaseTeardown
-			},
+			onFence: teardown.hold,
 		}
 		mgr.conns[0].mu.Unlock()
 
@@ -2574,11 +2463,7 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 			done <- retryResult{recovered: rec, outcomes: outs}
 		}()
 
-		select {
-		case <-teardownEntered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("commit never reached old-observer teardown")
-		}
+		teardown.wait(t, "commit never reached old-observer teardown")
 
 		// Commit already flipped status=connected while tools are still unregistered:
 		// ToolDefinitions must not advertise unregistered tools.
@@ -2601,7 +2486,7 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 			return f.canceled
 		})
 
-		unblockTeardown()
+		teardown.releaseHold()
 		res := <-done
 		if len(res.outcomes) != 0 {
 			t.Fatalf("RetryFailed outcomes after post-commit cancel = %+v, want empty", res.outcomes)
@@ -2644,17 +2529,11 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 			t.Fatalf("RegisterTools = %+v, want empty", regOutcomes)
 		}
 
-		teardownEntered := make(chan struct{})
-		releaseTeardown := make(chan struct{})
-		var enterOnce, releaseOnce sync.Once
-		unblockTeardown := func() { releaseOnce.Do(func() { close(releaseTeardown) }) }
-		defer unblockTeardown()
+		teardown := newManagerHold(t)
+		defer teardown.releaseHold()
 		mgr.conns[0].mu.Lock()
 		mgr.conns[0].authObserver = &authRefusalObserver{
-			onFence: func() {
-				enterOnce.Do(func() { close(teardownEntered) })
-				<-releaseTeardown
-			},
+			onFence: teardown.hold,
 		}
 		mgr.conns[0].mu.Unlock()
 
@@ -2666,7 +2545,7 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 			_, _ = mgr.RetryFailed(retryCtx, reg)
 		}()
 
-		<-teardownEntered
+		<-teardown.entered
 		// Hold an extra live ref on the flight so retryCtx's cancel returns without waiting on commit.
 		mgr.conns[0].mu.Lock()
 		f := mgr.conns[0].flight
@@ -2677,7 +2556,7 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 		}
 		cancelRetry()
 		<-done
-		unblockTeardown()
+		teardown.releaseHold()
 		<-f.done
 		f.leave(false)
 

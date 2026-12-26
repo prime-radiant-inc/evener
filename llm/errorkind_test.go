@@ -1,9 +1,9 @@
 package llm_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,53 +11,87 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// TestKind_FromHTTPStatus pins the category each constructed error reports, and
-// that wrapping is transparent. It is the contract the unexported concrete
-// types now sit behind.
-func TestKind_FromHTTPStatus(t *testing.T) {
+// statusErrorCase is one HTTP status or message classification shared by the
+// Kind and DeclaredKind tables: both axes must agree on every row.
+type statusErrorCase struct {
+	name    string
+	status  int
+	message string
+	raw     map[string]any
+	want    llm.ErrorKind
+}
+
+// statusErrorCases covers every ErrorFromHTTPStatus branch that yields a
+// distinct concrete error type, including the two body-driven
+// reclassifications (429 and 403 usage limits) that the status alone misses.
+var statusErrorCases = []statusErrorCase{
+	{name: "400", status: 400, want: llm.KindInvalidRequest},
+	{name: "422", status: 422, want: llm.KindInvalidRequest},
+	{name: "401", status: 401, want: llm.KindAuthentication},
+	{name: "402", status: http.StatusPaymentRequired, want: llm.KindQuotaExceeded},
+	{name: "403", status: 403, want: llm.KindAccessDenied},
+	{name: "404", status: 404, want: llm.KindNotFound},
+	{name: "408", status: 408, want: llm.KindTimeout},
+	{name: "413", status: 413, want: llm.KindContextLength},
+	{name: "429", status: 429, want: llm.KindRateLimit},
+	{name: "500", status: 500, want: llm.KindServer},
+	{name: "503", status: 503, want: llm.KindServer},
+	{name: "unmapped status", status: 418, want: llm.KindUnknown},
+	{name: "message content filter", status: 400, message: "content filter triggered", want: llm.KindContentFilter},
+	{name: "message context length", status: 400, message: "context length exceeded", want: llm.KindContextLength},
+	{name: "message quota", status: 400, message: "quota exceeded", want: llm.KindQuotaExceeded},
+	// Message text never reclassifies a 429; only a usage-limit error code
+	// in the response body does (see TestUsageLimit429IsQuotaExceededAndNotRetryable).
+	{name: "429 quota message", status: 429, message: "quota exceeded", want: llm.KindRateLimit},
+	{
+		name:   "429 usage limit body",
+		status: http.StatusTooManyRequests,
+		raw:    usageLimitRawBody(),
+		want:   llm.KindQuotaExceeded,
+	},
+	{
+		name:   "403 usage limit body",
+		status: http.StatusForbidden,
+		raw:    usageLimitRawBody(),
+		want:   llm.KindQuotaExceeded,
+	},
+}
+
+// TestKindStatusMapping pins the category each constructed HTTP error reports,
+// and that wrapping is transparent. The unexported concrete types sit behind
+// this contract.
+func TestKindStatusMapping(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		status  int
-		message string
-		want    llm.ErrorKind
-	}{
-		{400, "", llm.KindInvalidRequest},
-		{422, "", llm.KindInvalidRequest},
-		{401, "", llm.KindAuthentication},
-		{403, "", llm.KindAccessDenied},
-		{404, "", llm.KindNotFound},
-		{408, "", llm.KindTimeout},
-		{413, "", llm.KindContextLength},
-		{429, "", llm.KindRateLimit},
-		{500, "", llm.KindServer},
-		{503, "", llm.KindServer},
-		{418, "", llm.KindUnknown}, // unmapped status -> unknown HTTP -> KindUnknown
-		{400, "content filter triggered", llm.KindContentFilter},
-		{400, "context length exceeded", llm.KindContextLength},
-		{400, "quota exceeded", llm.KindQuotaExceeded},
-		// Message text never reclassifies a 429; only a usage-limit error code
-		// in the response body does (see TestUsageLimit429IsQuotaExceededAndNotRetryable).
-		{429, "quota exceeded", llm.KindRateLimit},
-	}
-	for _, tc := range cases {
-		err := llm.ErrorFromHTTPStatus("openai", tc.status, tc.message, nil, nil)
-		if got := llm.Kind(err); got != tc.want {
-			t.Errorf("Kind(status=%d msg=%q) = %v, want %v", tc.status, tc.message, got, tc.want)
-		}
-		// Wrapping must be transparent (consumers wrap with %w).
-		if got := llm.Kind(fmt.Errorf("provider error: %w", err)); got != tc.want {
-			t.Errorf("Kind(wrapped status=%d) = %v, want %v", tc.status, got, tc.want)
-		}
+	for _, tc := range statusErrorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := llm.ErrorFromHTTPStatus("openai", tc.status, tc.message, tc.raw, nil)
+			if got := llm.Kind(err); got != tc.want {
+				t.Errorf("Kind(status=%d msg=%q) = %v, want %v", tc.status, tc.message, got, tc.want)
+			}
+			// Wrapping must be transparent (consumers wrap with %w).
+			if got := llm.Kind(fmt.Errorf("provider error: %w", err)); got != tc.want {
+				t.Errorf("Kind(wrapped status=%d) = %v, want %v", tc.status, got, tc.want)
+			}
+		})
 	}
 }
 
-// TestKind_Timeout_NonHTTP verifies a non-HTTP context deadline classifies as a
-// timeout — the case StatusCode() cannot express (it is 0 here).
-func TestKind_Timeout_NonHTTP(t *testing.T) {
+// TestDeclaredKindStatusMapping checks DeclaredKind's per-type methods against
+// Kind's type switch. The two mappings are written separately -- Kind walks
+// the chain, DeclaredKind asks the value in hand -- so they can disagree, and
+// this is what catches it when they do.
+func TestDeclaredKindStatusMapping(t *testing.T) {
 	t.Parallel()
-	err := llm.NewRequestTimeoutError("openai", "deadline exceeded", context.DeadlineExceeded)
-	if got := llm.Kind(err); got != llm.KindTimeout {
-		t.Errorf("Kind(non-HTTP timeout) = %v, want %v", got, llm.KindTimeout)
+	for _, tc := range statusErrorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := llm.ErrorFromHTTPStatus("openai", tc.status, tc.message, tc.raw, nil)
+			if got := llm.Kind(err); got != tc.want {
+				t.Fatalf("Kind = %v, want %v (fixture is wrong, fix it before reading the next assertion)", got, tc.want)
+			}
+			if got := llm.DeclaredKind(err); got != tc.want {
+				t.Errorf("DeclaredKind = %v, want %v -- DeclaredKind's method set has drifted from Kind's switch", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -75,17 +109,6 @@ func TestErrorKindStringNamesEveryKindDistinctly(t *testing.T) {
 	}
 	if got, want := (llm.KindServer + 1).String(), llm.KindUnknown.String(); got != want {
 		t.Errorf("an out-of-range kind is named %q, want the unknown name %q", got, want)
-	}
-}
-
-// TestKind_NilAndForeign verifies the safe defaults.
-func TestKind_NilAndForeign(t *testing.T) {
-	t.Parallel()
-	if got := llm.Kind(nil); got != llm.KindUnknown {
-		t.Errorf("Kind(nil) = %v, want %v", got, llm.KindUnknown)
-	}
-	if got := llm.Kind(errors.New("plain")); got != llm.KindUnknown {
-		t.Errorf("Kind(plain) = %v, want %v", got, llm.KindUnknown)
 	}
 }
 

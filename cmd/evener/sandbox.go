@@ -11,8 +11,11 @@ import (
 	"primeradiant.com/evener/cmdutil"
 )
 
-var probeSandboxHost = func() sandbox.HostFacts {
-	return sandbox.RealProber{}.Probe()
+// probeSandboxHost describes the host a CLI session's sandbox resolves against,
+// with go resolved on the PATH the session's environment gives its spawned
+// commands.
+var probeSandboxHost = func(env *execenv.LocalExecutionEnvironment) sandbox.HostFacts {
+	return sandbox.RealProber{CommandPATH: env.LoginPATH}.Probe()
 }
 
 // provisionSandbox is cmdutil.ProvisionSandbox against the real host probe;

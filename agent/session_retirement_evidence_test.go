@@ -1828,9 +1828,7 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 	assertRetirementEvidenceBlocked(t, c, "job")
 	// This is the owner's terminal-read settlement path: a result consumed
 	// synchronously owes no asynchronous completion notification.
-	if err := root.jobManager.finalizeWithRunNoNotification(rec.JobID, func(*runningJob) (jobstore.Status, string, *int, error) {
-		return jobstore.StatusCompleted, "", nil, nil
-	}); err != nil {
+	if err := root.jobManager.finalizeKeptSync(runningJobByID(t, root.jobManager, rec.JobID), jobstore.StatusCompleted, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := root.jobManager.store.Load()
@@ -1841,36 +1839,6 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 		t.Fatalf("original shell record not settled: %+v", got)
 	}
 	assertRetirementEvidenceEligible(t, c)
-}
-
-func TestRetirementSafetyShellClaimFirst(t *testing.T) {
-	root := newQueuePersistTestSession(t, t.TempDir())
-	defer root.Close()
-	c := retirementEvidenceController(t, root)
-	claim, state, err := c.TryClaim(true)
-	if err != nil || claim == nil {
-		t.Fatalf("claim: %+v %v", state, err)
-	}
-	defer func() {
-		if err := c.Abort(claim, ""); err != nil {
-			t.Error(err)
-		}
-	}()
-	before, err := root.jobManager.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = root.jobManager.createShell(createShellOpts{Command: "must-not-publish"})
-	if !errors.Is(err, ErrRetirementUnavailable) {
-		t.Errorf("shell admission error: %v", err)
-	}
-	after, err := root.jobManager.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(before, after) {
-		t.Error("refused shell created durable source")
-	}
 }
 
 func TestRetirementWatchActiveRegistration(t *testing.T) {
@@ -2740,9 +2708,7 @@ func TestRetirementSafetyUnreadableJobEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := jm.finalizeWithRunNoNotification(rec.JobID, func(*runningJob) (jobstore.Status, string, *int, error) {
-				return jobstore.StatusCompleted, "", nil, nil
-			}); err != nil {
+			if err := jm.finalizeKeptSync(runningJobByID(t, jm, rec.JobID), jobstore.StatusCompleted, "", nil); err != nil {
 				t.Fatal(err)
 			}
 			path := filepath.Join(jm.dir, "jobs.jsonl")

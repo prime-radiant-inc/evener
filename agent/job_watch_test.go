@@ -271,7 +271,7 @@ func installCallerSendWatchWithCurrentFrame(t *testing.T, jm *jobManager, frame 
 // terminalShellWithOutput creates a shell job, writes output to it, finalizes it
 // completed, and returns the (now store-only) job_id. After finalize the job has
 // been removed from jm.running, so a watch attached afterward must resolve its
-// terminal status from the store and scan retained output via grepOutput.
+// terminal status from the store and scan retained output via readOutput.
 func terminalShellWithOutput(t *testing.T, jm *jobManager, output string) string {
 	t.Helper()
 	rec, err := jm.createShell(createShellOpts{Command: "x"})

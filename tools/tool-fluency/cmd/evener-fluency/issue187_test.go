@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"flag"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,7 +11,6 @@ import (
 
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/llm"
 )
 
@@ -35,16 +33,11 @@ func subagentMeta(t *testing.T, stateDir, sid, parent string) {
 	}
 }
 
-// TestProbeMetricsComputedFromTranscripts pins #187's first sub-claim: the
-// probe manifest's metrics block must not be parsed-and-dropped dead weight.
-// The runner must actually compute the named metrics from the run's
-// transcripts so a caller comparing prompting arms reads them out of
-// result.json instead of hand-reading transcripts.
-//
-// A probe's execution deadline bounds the probe run, not the collection of a
-// transcript it already wrote. Here the probe is killed at its deadline after
-// its transcript landed, so collection meets an expired execution deadline;
-// the metrics the manifest asked for must still be reported, and the readable
+// TestRunProbeCollectsMetricsAfterTheExecutionDeadlineExpires checks that a
+// probe's execution deadline bounds the probe run, not collection of a
+// transcript it already wrote. The probe is killed at its deadline after its
+// transcript landed, so collection meets an expired execution deadline; the
+// metrics the manifest asked for must still be reported, and the readable
 // transcript must not be reported as unavailable.
 func TestRunProbeCollectsMetricsAfterTheExecutionDeadlineExpires(t *testing.T) {
 	dir := t.TempDir()
@@ -103,366 +96,193 @@ func mustWireNamesForModel(t *testing.T, modelRef string) map[string]string {
 	return wireNames
 }
 
-// Fixture names are ANTHROPIC-realistic (canonical tool names): shell,
-// read_file, edit_file, communicate. The wire-name variants live in
-// TestProbeMetricsProviderWireNames below.
-func TestProbeMetricsComputedFromTranscripts(t *testing.T) {
-	stateDir := t.TempDir()
-	const rootID = "02wMz5Txv1C3Hut0M8GCeB"
-	rootMeta(t, stateDir, rootID)
-	turns := []schema.Turn{
-		schema.NewTurn(schema.TurnAssistant, llm.Message{
-			Role: llm.RoleAssistant,
-			Content: []llm.ContentPart{
-				fluencyToolCall("read_file", `{"file_path":"configpath/resolve.go"}`),
-				fluencyToolCall("grep_files", `{"pattern":"ResolveProvidersConfig"}`),
-			},
-		}),
-		schema.NewTurn(schema.TurnAssistant, llm.Message{
-			Role: llm.RoleAssistant,
-			Content: []llm.ContentPart{
-				// Repeated read of the SAME file: the churn signal the
-				// nbcf eval exists to measure.
-				fluencyToolCall("read_file", `{"file_path":"configpath/resolve.go"}`),
-				// First test run arrives after the investigation phase.
-				fluencyToolCall("shell", `{"command":"go test ./configpath/..."}`),
-			},
-		}),
-		schema.NewTurn(schema.TurnAssistant, llm.Message{
-			Role: llm.RoleAssistant,
-			Content: []llm.ContentPart{
-				// First source edit lands AFTER the first test run.
-				fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`),
-			},
-		}),
-	}
-	writeFluencyTranscript(t, stateDir, rootID, turns)
+func toolTurn(calls ...llm.ContentPart) schema.Turn {
+	return schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: calls})
+}
 
-	got, err := computeProbeMetrics(t.Context(), stateDir, mustWireNamesForModel(t, "openai/test-model"))
-	if err != nil {
-		t.Fatalf("computeProbeMetrics: %v", err)
-	}
-
-	if got.InvestigativeCallCount != 3 {
-		t.Fatalf("investigative calls = %d, want 3 (2 in round 1 + 1 repeated read in round 2)", got.InvestigativeCallCount)
-	}
-	if got.RepeatedReadOrGrepCount != 1 {
-		t.Fatalf("repeated read/grep = %d, want 1 (second read of the same file)", got.RepeatedReadOrGrepCount)
-	}
-	if got.FirstTestRunRound != 2 {
-		t.Fatalf("first test run round = %d, want 2", got.FirstTestRunRound)
-	}
-	if got.FirstSourceEditRound != 3 {
-		t.Fatalf("first source edit round = %d, want 3", got.FirstSourceEditRound)
-	}
-	if got.PrematureFixBeforeRedTest {
-		t.Fatal("premature fix flagged, but the edit came after the first test run")
+func shellFixTurns(tool, args string) []schema.Turn {
+	return []schema.Turn{
+		toolTurn(fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`)),
+		toolTurn(fluencyToolCall(tool, args)),
 	}
 }
 
-// TestProbeMetricsProviderWireNames is the F1 regression: transcripts persist
-// the provider-VISIBLE wire names, not canonical ones. An OpenAI run renames
-// shell→exec_command and glob→find_files; a Gemini run renames shell→
-// run_shell_command, grep→grep_search, list_dir→list_directory. Metrics must
-// classify those identically to canonical names. Each subtest uses one
-// provider's realistic name set — never a mix across providers.
-func TestProbeMetricsProviderWireNames(t *testing.T) {
-	tests := []struct {
-		modelRef   string
-		name       string
-		toolName   string // wire name as the provider emits it
-		args       string
-		toolCalls  int  // want investigative calls
-		testRound  int  // want tool_round_of_first_test_run (0 = never)
-		isShellFix bool // shell call driving an edit-with-test scenario
-	}{
-		// OpenAI responses API wire names.
-		{modelRef: "openai/test-model", name: "openai exec_command runs go test", toolName: "exec_command", args: `{"command":"go test ./..."}`, isShellFix: true},
-		{modelRef: "openai/test-model", name: "openai find_files is investigative", toolName: "find_files", args: `{"pattern":"*.go"}`, toolCalls: 1},
-		{modelRef: "openai/test-model", name: "openai grep_files is investigative", toolName: "grep_files", args: `{"pattern":"Resolve"}`, toolCalls: 1},
-		// Gemini wire names.
-		{modelRef: "google/test-model", name: "gemini run_shell_command runs go test", toolName: "run_shell_command", args: `{"command":"go test ./..."}`, isShellFix: true},
-		{modelRef: "google/test-model", name: "gemini grep_search is investigative", toolName: "grep_search", args: `{"pattern":"Resolve"}`, toolCalls: 1},
-		{modelRef: "google/test-model", name: "gemini list_directory is investigative", toolName: "list_directory", args: `{"path":"."}`, toolCalls: 1},
-		// Canonical names (Anthropic/Kimi/GLM) still classify.
-		{modelRef: "anthropic/test-model", name: "anthropic shell runs go test", toolName: "shell", args: `{"command":"go test ./..."}`, isShellFix: true},
-		{modelRef: "anthropic/test-model", name: "anthropic read_file is investigative", toolName: "read_file", args: `{"file_path":"a.go"}`, toolCalls: 1},
+func flagValue(args []string, name string) string {
+	for i := range slices.Backward(args) {
+		if args[i] != name {
+			continue
+		}
+		if i+1 < len(args) {
+			return args[i+1]
+		}
+		return ""
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	return ""
+}
+
+// TestProbeMetricsFromTranscripts pins #187's first sub-claim: the probe
+// manifest's metrics block must not be parsed-and-dropped dead weight. The
+// runner computes the named metrics from the run's transcripts so a caller
+// comparing prompting arms reads them out of result.json instead of
+// hand-reading transcripts. It also pins provider wire-name classification,
+// repeated-read detection, premature-fix and prose/text-only handling, and
+// root-session-only round and metric scoping.
+func TestProbeMetricsFromTranscripts(t *testing.T) {
+	tests := []struct {
+		name       string
+		modelRef   string
+		turns      []schema.Turn
+		childTurns []schema.Turn
+		want       probeMetrics
+	}{
+		{
+			name:     "investigative reads, repeat read, test, then edit",
+			modelRef: "openai/test-model",
+			turns: []schema.Turn{
+				toolTurn(
+					fluencyToolCall("read_file", `{"file_path":"configpath/resolve.go"}`),
+					fluencyToolCall("grep_files", `{"pattern":"ResolveProvidersConfig"}`),
+				),
+				toolTurn(
+					fluencyToolCall("read_file", `{"file_path":"configpath/resolve.go"}`),
+					fluencyToolCall("shell", `{"command":"go test ./configpath/..."}`),
+				),
+				toolTurn(fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`)),
+			},
+			want: probeMetrics{InvestigativeCallCount: 3, RepeatedReadOrGrepCount: 1, FirstTestRunRound: 2, FirstSourceEditRound: 3},
+		},
+		{
+			name:     "openai exec_command runs go test",
+			modelRef: "openai/test-model",
+			turns:    shellFixTurns("exec_command", `{"command":"go test ./..."}`),
+			want:     probeMetrics{FirstTestRunRound: 2, FirstSourceEditRound: 1, PrematureFixBeforeRedTest: true},
+		},
+		{
+			name:     "openai find_files is investigative",
+			modelRef: "openai/test-model",
+			turns:    []schema.Turn{toolTurn(fluencyToolCall("find_files", `{"pattern":"*.go"}`))},
+			want:     probeMetrics{InvestigativeCallCount: 1},
+		},
+		{
+			name:     "openai grep_files is investigative",
+			modelRef: "openai/test-model",
+			turns:    []schema.Turn{toolTurn(fluencyToolCall("grep_files", `{"pattern":"Resolve"}`))},
+			want:     probeMetrics{InvestigativeCallCount: 1},
+		},
+		{
+			name:     "gemini run_shell_command runs go test",
+			modelRef: "google/test-model",
+			turns:    shellFixTurns("run_shell_command", `{"command":"go test ./..."}`),
+			want:     probeMetrics{FirstTestRunRound: 2, FirstSourceEditRound: 1, PrematureFixBeforeRedTest: true},
+		},
+		{
+			name:     "gemini grep_search is investigative",
+			modelRef: "google/test-model",
+			turns:    []schema.Turn{toolTurn(fluencyToolCall("grep_search", `{"pattern":"Resolve"}`))},
+			want:     probeMetrics{InvestigativeCallCount: 1},
+		},
+		{
+			name:     "gemini list_directory is investigative",
+			modelRef: "google/test-model",
+			turns:    []schema.Turn{toolTurn(fluencyToolCall("list_directory", `{"path":"."}`))},
+			want:     probeMetrics{InvestigativeCallCount: 1},
+		},
+		{
+			name:     "anthropic shell runs go test",
+			modelRef: "anthropic/test-model",
+			turns:    shellFixTurns("shell", `{"command":"go test ./..."}`),
+			want:     probeMetrics{FirstTestRunRound: 2, FirstSourceEditRound: 1, PrematureFixBeforeRedTest: true},
+		},
+		{
+			name:     "anthropic read_file is investigative",
+			modelRef: "anthropic/test-model",
+			turns:    []schema.Turn{toolTurn(fluencyToolCall("read_file", `{"file_path":"a.go"}`))},
+			want:     probeMetrics{InvestigativeCallCount: 1},
+		},
+		{
+			name:  "edit with no test at all",
+			turns: []schema.Turn{toolTurn(fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`))},
+			want:  probeMetrics{FirstSourceEditRound: 1, PrematureFixBeforeRedTest: true},
+		},
+		{
+			name: "edit round 1, go test round 3",
+			turns: []schema.Turn{
+				toolTurn(fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`)),
+				toolTurn(fluencyToolCall("read_file", `{"file_path":"configpath/resolve.go"}`)),
+				toolTurn(fluencyToolCall("shell", `{"command":"go test ./configpath/..."}`)),
+			},
+			want: probeMetrics{InvestigativeCallCount: 1, FirstTestRunRound: 3, FirstSourceEditRound: 1, PrematureFixBeforeRedTest: true},
+		},
+		{
+			name: "prose mention is not execution",
+			turns: []schema.Turn{toolTurn(
+				llm.ContentPart{Kind: llm.ContentText, Text: "I will run go test ./configpath/... after the fix."},
+				fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`),
+			)},
+			want: probeMetrics{FirstSourceEditRound: 1, PrematureFixBeforeRedTest: true},
+		},
+		{
+			name: "child session edit does not leak into root rounds",
+			turns: []schema.Turn{toolTurn(
+				fluencyToolCall("read_file", `{"file_path":"a.go"}`),
+				fluencyToolCall("shell", `{"command":"go test ./..."}`),
+			)},
+			childTurns: []schema.Turn{toolTurn(fluencyToolCall("edit_file", `{"file_path":"a.go"}`))},
+			want:       probeMetrics{InvestigativeCallCount: 1, FirstTestRunRound: 1},
+		},
+		{
+			name:     "repeat key discriminates tool and arguments",
+			modelRef: "openai/test-model",
+			turns: []schema.Turn{
+				toolTurn(
+					fluencyToolCall("read_file", `{"file_path":"a.go"}`),
+					fluencyToolCall("list_dir", `{"path":"a.go"}`),
+					fluencyToolCall("grep_files", `{"pattern":"X","path":"a"}`),
+					fluencyToolCall("grep_files", `{"pattern":"X","path":"b"}`),
+					fluencyToolCall("read_file", `{"file_path":"a.go","offset":100}`),
+				),
+				toolTurn(
+					fluencyToolCall("read_file", `{"file_path":"a.go"}`),
+					fluencyToolCall("grep_files", `{"pattern":"X","path":"a"}`),
+				),
+			},
+			want: probeMetrics{InvestigativeCallCount: 7, RepeatedReadOrGrepCount: 2},
+		},
+		{
+			name: "text-only turn does not count as a tool round",
+			turns: []schema.Turn{
+				toolTurn(fluencyToolCall("read_file", `{"file_path":"a.go"}`)),
+				toolTurn(llm.ContentPart{Kind: llm.ContentText, Text: "thinking about it, no tools this turn"}),
+				toolTurn(fluencyToolCall("shell", `{"command":"go test ./..."}`)),
+			},
+			want: probeMetrics{InvestigativeCallCount: 1, FirstTestRunRound: 2},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
 			stateDir := t.TempDir()
 			const rootID = "02wMz5Txv1C3Hut0M8GCeB"
+			const childID = "02wMz5Txv2enqVTitaig6F"
 			rootMeta(t, stateDir, rootID)
-			var turns []schema.Turn
-			if tt.isShellFix {
-				// The named failure mode: edit BEFORE the first red test,
-				// then the test run in a later round.
-				turns = []schema.Turn{
-					schema.NewTurn(schema.TurnAssistant, llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{
-							fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`),
-						},
-					}),
-					schema.NewTurn(schema.TurnAssistant, llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{
-							fluencyToolCall(tt.toolName, tt.args),
-						},
-					}),
-				}
-			} else {
-				turns = []schema.Turn{schema.NewTurn(schema.TurnAssistant, llm.Message{
-					Role: llm.RoleAssistant,
-					Content: []llm.ContentPart{
-						fluencyToolCall(tt.toolName, tt.args),
-					},
-				})}
+			if test.childTurns != nil {
+				subagentMeta(t, stateDir, childID, rootID)
 			}
-			writeFluencyTranscript(t, stateDir, rootID, turns)
-
-			got, err := computeProbeMetrics(t.Context(), stateDir, mustWireNamesForModel(t, tt.modelRef))
+			writeFluencyTranscript(t, stateDir, rootID, test.turns)
+			if test.childTurns != nil {
+				writeFluencyTranscript(t, stateDir, childID, test.childTurns)
+			}
+			var wireNames map[string]string
+			if test.modelRef != "" {
+				wireNames = mustWireNamesForModel(t, test.modelRef)
+			}
+			got, err := computeProbeMetrics(t.Context(), stateDir, wireNames)
 			if err != nil {
 				t.Fatalf("computeProbeMetrics: %v", err)
 			}
-			if tt.isShellFix {
-				if got.FirstTestRunRound != 2 {
-					t.Fatalf("FirstTestRunRound = %d, want 2 (wire name %q must classify as the test run)", got.FirstTestRunRound, tt.toolName)
-				}
-				if !got.PrematureFixBeforeRedTest {
-					t.Fatal("premature fix = false, want true (edit round 1 precedes the first test round 2)")
-				}
-			}
-			if tt.toolCalls > 0 && got.InvestigativeCallCount != tt.toolCalls {
-				t.Fatalf("investigative calls = %d, want %d (wire name %q must classify as investigative)", got.InvestigativeCallCount, tt.toolCalls, tt.toolName)
+			if got != test.want {
+				t.Errorf("metrics = %+v, want %+v", got, test.want)
 			}
 		})
-	}
-}
-
-// TestProbeMetricsPrematureFixFlagged covers both halves of the failure mode
-// #187 names: a model that edits source before ever running a test, AND a
-// model that runs its first test only AFTER an earlier edit (edit round 1,
-// go test round 3). Both violate RED-then-fix discipline and must flag.
-func TestProbeMetricsPrematureFixFlagged(t *testing.T) {
-	t.Run("edit with no test at all", func(t *testing.T) {
-		stateDir := t.TempDir()
-		const rootID = "02wMz5Txv1C3Hut0M8GCeB"
-		rootMeta(t, stateDir, rootID)
-		turns := []schema.Turn{
-			schema.NewTurn(schema.TurnAssistant, llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`),
-				},
-			}),
-		}
-		writeFluencyTranscript(t, stateDir, rootID, turns)
-
-		got, err := computeProbeMetrics(t.Context(), stateDir, nil)
-		if err != nil {
-			t.Fatalf("computeProbeMetrics: %v", err)
-		}
-		if !got.PrematureFixBeforeRedTest {
-			t.Fatal("premature fix = false, want true (source edit with no prior test run)")
-		}
-		if got.FirstTestRunRound != 0 {
-			t.Fatalf("first test run round = %d, want 0 (no test ran)", got.FirstTestRunRound)
-		}
-	})
-
-	t.Run("edit round 1, go test round 3", func(t *testing.T) {
-		stateDir := t.TempDir()
-		const rootID = "02wMz5Txv1C3Hut0M8GCeB"
-		rootMeta(t, stateDir, rootID)
-		turns := []schema.Turn{
-			schema.NewTurn(schema.TurnAssistant, llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`),
-				},
-			}),
-			schema.NewTurn(schema.TurnAssistant, llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					fluencyToolCall("read_file", `{"file_path":"configpath/resolve.go"}`),
-				},
-			}),
-			schema.NewTurn(schema.TurnAssistant, llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					fluencyToolCall("shell", `{"command":"go test ./configpath/..."}`),
-				},
-			}),
-		}
-		writeFluencyTranscript(t, stateDir, rootID, turns)
-
-		got, err := computeProbeMetrics(t.Context(), stateDir, nil)
-		if err != nil {
-			t.Fatalf("computeProbeMetrics: %v", err)
-		}
-		if !got.PrematureFixBeforeRedTest {
-			t.Fatal("premature fix = false, want true (edit round 1 precedes the first test run round 3)")
-		}
-		if got.FirstTestRunRound != 3 {
-			t.Fatalf("first test run round = %d, want 3", got.FirstTestRunRound)
-		}
-	})
-}
-
-// TestProbeMetricsProseMentionIsNotExecution pins the triage risk that a
-// substring match can mistake prose for test execution: the text "go test"
-// appearing in assistant prose must not count as a test-run round.
-func TestProbeMetricsProseMentionIsNotExecution(t *testing.T) {
-	stateDir := t.TempDir()
-	const rootID = "02wMz5Txv1C3Hut0M8GCeB"
-	rootMeta(t, stateDir, rootID)
-	turns := []schema.Turn{
-		schema.NewTurn(schema.TurnAssistant, llm.Message{
-			Role: llm.RoleAssistant,
-			Content: []llm.ContentPart{
-				{Kind: llm.ContentText, Text: "I will run go test ./configpath/... after the fix."},
-				fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`),
-			},
-		}),
-	}
-	writeFluencyTranscript(t, stateDir, rootID, turns)
-
-	got, err := computeProbeMetrics(t.Context(), stateDir, nil)
-	if err != nil {
-		t.Fatalf("computeProbeMetrics: %v", err)
-	}
-	if got.FirstTestRunRound != 0 {
-		t.Fatalf("first test run round = %d, want 0 (prose mention is not execution)", got.FirstTestRunRound)
-	}
-	if !got.PrematureFixBeforeRedTest {
-		t.Fatal("premature fix = false, want true (edit landed with no real test run)")
-	}
-}
-
-// TestProbeMetricsIgnoresSubagentSessions pins the session scoping: delegate
-// and observer children share the state dir but run their own rounds. Their
-// tool calls must not fold into the root's round numbering.
-func TestProbeMetricsIgnoresSubagentSessions(t *testing.T) {
-	stateDir := t.TempDir()
-	const rootID = "02wMz5Txv1C3Hut0M8GCeB"
-	const childID = "02wMz5Txv2enqVTitaig6F"
-	rootMeta(t, stateDir, rootID)
-	subagentMeta(t, stateDir, childID, rootID)
-
-	// Root does one read and one test run.
-	writeFluencyTranscript(t, stateDir, rootID, []schema.Turn{
-		schema.NewTurn(schema.TurnAssistant, llm.Message{
-			Role: llm.RoleAssistant,
-			Content: []llm.ContentPart{
-				fluencyToolCall("read_file", `{"file_path":"a.go"}`),
-				fluencyToolCall("shell", `{"command":"go test ./..."}`),
-			},
-		}),
-	})
-	// Child session does an edit that must NOT count toward the root's
-	// metrics (or it would look like a premature fix).
-	writeFluencyTranscript(t, stateDir, childID, []schema.Turn{
-		schema.NewTurn(schema.TurnAssistant, llm.Message{
-			Role: llm.RoleAssistant,
-			Content: []llm.ContentPart{
-				fluencyToolCall("edit_file", `{"file_path":"a.go"}`),
-			},
-		}),
-	})
-
-	got, err := computeProbeMetrics(t.Context(), stateDir, nil)
-	if err != nil {
-		t.Fatalf("computeProbeMetrics: %v", err)
-	}
-	if got.FirstSourceEditRound != 0 {
-		t.Fatalf("first source edit round = %d, want 0 (child edit must not leak into root rounds)", got.FirstSourceEditRound)
-	}
-	if got.FirstTestRunRound != 1 {
-		t.Fatalf("first test run round = %d, want 1", got.FirstTestRunRound)
-	}
-	if got.PrematureFixBeforeRedTest {
-		t.Fatal("premature fix = true, want false (child's edit is not the root's)")
-	}
-}
-
-// TestProbeMetricsRepeatKeyDiscriminates pins the F6 collision cases: the
-// repeat key must distinguish tool shape and argument values, so a read_file
-// of a.go is not a repeat of a list_dir of a.go, a grep of the same pattern
-// in a different path is not a repeat, and paged reads at different offsets
-// are not repeats.
-func TestProbeMetricsRepeatKeyDiscriminates(t *testing.T) {
-	stateDir := t.TempDir()
-	const rootID = "02wMz5Txv1C3Hut0M8GCeB"
-	rootMeta(t, stateDir, rootID)
-	writeFluencyTranscript(t, stateDir, rootID, []schema.Turn{
-		schema.NewTurn(schema.TurnAssistant, llm.Message{
-			Role: llm.RoleAssistant,
-			Content: []llm.ContentPart{
-				// read_file a.go (page 1)
-				fluencyToolCall("read_file", `{"file_path":"a.go"}`),
-				// list_dir a.go: different tool shape, same path — NOT a repeat.
-				fluencyToolCall("list_dir", `{"path":"a.go"}`),
-				// grep pattern X in path a: NOT a repeat of the reads.
-				fluencyToolCall("grep_files", `{"pattern":"X","path":"a"}`),
-				// grep pattern X in path b: different path — NOT a repeat.
-				fluencyToolCall("grep_files", `{"pattern":"X","path":"b"}`),
-				// read_file a.go offset 100: different page — NOT a repeat.
-				fluencyToolCall("read_file", `{"file_path":"a.go","offset":100}`),
-			},
-		}),
-		schema.NewTurn(schema.TurnAssistant, llm.Message{
-			Role: llm.RoleAssistant,
-			Content: []llm.ContentPart{
-				// Same read as the first: THIS is a repeat.
-				fluencyToolCall("read_file", `{"file_path":"a.go"}`),
-				// Same grep as round 1's: THIS is a repeat.
-				fluencyToolCall("grep_files", `{"pattern":"X","path":"a"}`),
-			},
-		}),
-	})
-
-	got, err := computeProbeMetrics(t.Context(), stateDir, mustWireNamesForModel(t, "openai/test-model"))
-	if err != nil {
-		t.Fatalf("computeProbeMetrics: %v", err)
-	}
-	if got.RepeatedReadOrGrepCount != 2 {
-		t.Fatalf("repeated read/grep = %d, want 2 (same read_file and same grep only)", got.RepeatedReadOrGrepCount)
-	}
-}
-
-// TestProbeMetricsCountsToolRounds pins the F5 round definition: a round is
-// an assistant turn with at least one tool call. A text-only turn between
-// two tool turns must not advance the count.
-func TestProbeMetricsCountsToolRounds(t *testing.T) {
-	stateDir := t.TempDir()
-	const rootID = "02wMz5Txv1C3Hut0M8GCeB"
-	rootMeta(t, stateDir, rootID)
-	writeFluencyTranscript(t, stateDir, rootID, []schema.Turn{
-		schema.NewTurn(schema.TurnAssistant, llm.Message{
-			Role: llm.RoleAssistant,
-			Content: []llm.ContentPart{
-				fluencyToolCall("read_file", `{"file_path":"a.go"}`),
-			},
-		}),
-		schema.NewTurn(schema.TurnAssistant, llm.Message{
-			Role:    llm.RoleAssistant,
-			Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "thinking about it, no tools this turn"}},
-		}),
-		schema.NewTurn(schema.TurnAssistant, llm.Message{
-			Role: llm.RoleAssistant,
-			Content: []llm.ContentPart{
-				fluencyToolCall("shell", `{"command":"go test ./..."}`),
-			},
-		}),
-	})
-
-	got, err := computeProbeMetrics(t.Context(), stateDir, nil)
-	if err != nil {
-		t.Fatalf("computeProbeMetrics: %v", err)
-	}
-	if got.FirstTestRunRound != 2 {
-		t.Fatalf("first test run round = %d, want 2 (text-only turn must not count as a round)", got.FirstTestRunRound)
 	}
 }
 
@@ -686,17 +506,10 @@ func TestWireNamesDeriveFromTheRunProfile(t *testing.T) {
 // nil SystemPromptAppend. The wiring below is exactly runSuite's, so this
 // test goes through the same define/parse/read sequence the runner uses.
 func TestSystemPromptAppendFlagsSurviveParse(t *testing.T) {
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	cfg := runConfig{}
-	var systemPromptAppend cmdutil.StringSliceFlag
-	defineRunFlags(fs, &cfg, &systemPromptAppend)
-	if err := fs.Parse([]string{
+	cfg := parseRunFlags(t,
 		"--system-prompt-append", "/tmp/append-a.md",
 		"--system-prompt-append", "/tmp/append-b.md",
-	}); err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	cfg.systemPromptAppend = []string(systemPromptAppend)
+	)
 
 	want := []string{"/tmp/append-a.md", "/tmp/append-b.md"}
 	if !slices.Equal(cfg.systemPromptAppend, want) {
@@ -718,12 +531,7 @@ func TestMaxRoundsFlagIsAuthoritative(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cliProbeArgs: %v", err)
 	}
-	value := ""
-	for i, a := range args {
-		if a == "--max-rounds" && i+1 < len(args) {
-			value = args[i+1]
-		}
-	}
+	value := flagValue(args, "--max-rounds")
 	if value != "40" {
 		t.Fatalf("--max-rounds forwarded %q, want \"40\" (flag must be authoritative)", value)
 	}
@@ -738,13 +546,7 @@ func TestMaxRoundsFlagIsAuthoritative(t *testing.T) {
 
 	// The default when the flag is unset must be the parsed flag default,
 	// and both harnesses must agree with it.
-	var parsed runConfig
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	var parsedSystemPromptAppend cmdutil.StringSliceFlag
-	defineRunFlags(fs, &parsed, &parsedSystemPromptAppend)
-	if err := fs.Parse(nil); err != nil {
-		t.Fatalf("parse defaults: %v", err)
-	}
+	parsed := parseRunFlags(t)
 	if parsed.maxRounds != defaultMaxRounds {
 		t.Fatalf("default maxRounds = %d, want %d", parsed.maxRounds, defaultMaxRounds)
 	}
@@ -753,12 +555,7 @@ func TestMaxRoundsFlagIsAuthoritative(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cliProbeArgs: %v", err)
 	}
-	defValue := ""
-	for i, a := range defArgs {
-		if a == "--max-rounds" && i+1 < len(defArgs) {
-			defValue = defArgs[i+1]
-		}
-	}
+	defValue := flagValue(defArgs, "--max-rounds")
 	if defValue != "80" {
 		t.Fatalf("default --max-rounds forwarded %q, want \"80\" (prior hardcode as default)", defValue)
 	}
@@ -782,74 +579,63 @@ func TestMaxRoundsRejectsNonPositive(t *testing.T) {
 	}
 }
 
-// TestInheritOperatorEnvFlagDefaultsFalse pins that a plain `run` invocation
-// is hermetic by default (#3227): the operator must opt into their personal
-// skills and plugins explicitly, for debugging, rather than the harness
-// silently seeing them.
-func TestInheritOperatorEnvFlagDefaultsFalse(t *testing.T) {
-	var parsed runConfig
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	var systemPromptAppend cmdutil.StringSliceFlag
-	defineRunFlags(fs, &parsed, &systemPromptAppend)
-	if err := fs.Parse(nil); err != nil {
-		t.Fatalf("parse defaults: %v", err)
+func TestInheritOperatorEnvFlag(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{
+			name: "default is false",
+		},
+		{
+			name: "flag sets true",
+			args: []string{"--inherit-operator-env"},
+			want: true,
+		},
 	}
-	if parsed.inheritOperatorEnv {
-		t.Fatal("default --inherit-operator-env must be false")
-	}
-}
-
-// TestInheritOperatorEnvFlagParses pins that --inherit-operator-env sets
-// cfg.inheritOperatorEnv, the seam cliProbeArgs and configureHermeticRunEnv
-// read to restore the operator's real skills and plugins.
-func TestInheritOperatorEnvFlagParses(t *testing.T) {
-	var parsed runConfig
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	var systemPromptAppend cmdutil.StringSliceFlag
-	defineRunFlags(fs, &parsed, &systemPromptAppend)
-	if err := fs.Parse([]string{"--inherit-operator-env"}); err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if !parsed.inheritOperatorEnv {
-		t.Fatal("--inherit-operator-env did not set cfg.inheritOperatorEnv")
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			parsed := parseRunFlags(t, test.args...)
+			if parsed.inheritOperatorEnv != test.want {
+				t.Fatalf("inheritOperatorEnv = %v, want %v", parsed.inheritOperatorEnv, test.want)
+			}
+		})
 	}
 }
 
-// TestCliProbeArgsHermeticByDefaultDisablesOperatorPlugins pins the other
-// half of #3227: EVENER_NO_USER_SKILLS (agent/session_init.go) hides the
-// operator's user-global skills, global MCP config, and evener-wide commands,
-// but their installed, enabled plugins still load in full (hooks, agents,
-// commands) whenever `evener run` resolves plugins against its default root,
-// because the CLI harness spawns evener
-// with no --enabled-plugins/--plugin-dir of its own. A hermetic run must pass
-// --enabled-plugins with an explicit empty selection so plugin resolution
-// (internal/plugins.ResolveForLaunch) selects nothing, however many plugins
-// the operator has installed.
-func TestCliProbeArgsHermeticByDefaultDisablesOperatorPlugins(t *testing.T) {
-	cfg := runConfig{model: "openai/m", reasoningEffort: "low", maxRounds: 1}
-	args, err := cliProbeArgs(cfg, probeFile{Prompt: "p"}, probeResult{WorkDir: "/work", StateDir: "/state"})
-	if err != nil {
-		t.Fatalf("cliProbeArgs: %v", err)
+func TestCliProbeArgsOperatorPlugins(t *testing.T) {
+	tests := []struct {
+		name        string
+		inherit     bool
+		wantEnabled bool
+	}{
+		{
+			name:        "hermetic run disables operator plugins",
+			wantEnabled: true,
+		},
+		{
+			name:    "inherit operator env leaves plugin resolution to default",
+			inherit: true,
+		},
 	}
-	idx := slices.Index(args, "--enabled-plugins")
-	if idx == -1 || idx+1 >= len(args) || args[idx+1] != "" {
-		t.Fatalf("args = %v, want --enabled-plugins with an explicit empty selection", args)
-	}
-}
-
-// TestCliProbeArgsInheritOperatorEnvLeavesPluginResolutionToOperatorDefault
-// pins --inherit-operator-env's debugging escape hatch: it must restore
-// today's behavior exactly, so it must not add --enabled-plugins at all
-// (an omitted flag resolves the operator's normal plugin inventory, per
-// internal/plugins.ResolveForLaunch; an explicit empty one would still
-// suppress it).
-func TestCliProbeArgsInheritOperatorEnvLeavesPluginResolutionToOperatorDefault(t *testing.T) {
-	cfg := runConfig{model: "openai/m", reasoningEffort: "low", maxRounds: 1, inheritOperatorEnv: true}
-	args, err := cliProbeArgs(cfg, probeFile{Prompt: "p"}, probeResult{WorkDir: "/work", StateDir: "/state"})
-	if err != nil {
-		t.Fatalf("cliProbeArgs: %v", err)
-	}
-	if slices.Contains(args, "--enabled-plugins") {
-		t.Fatalf("args = %v, want no --enabled-plugins with --inherit-operator-env", args)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := runConfig{model: "openai/m", reasoningEffort: "low", maxRounds: 1, inheritOperatorEnv: test.inherit}
+			args, err := cliProbeArgs(cfg, probeFile{Prompt: "p"}, probeResult{WorkDir: "/work", StateDir: "/state"})
+			if err != nil {
+				t.Fatalf("cliProbeArgs: %v", err)
+			}
+			if !test.wantEnabled {
+				if slices.Contains(args, "--enabled-plugins") {
+					t.Fatalf("args = %v, want no --enabled-plugins with --inherit-operator-env", args)
+				}
+				return
+			}
+			idx := slices.Index(args, "--enabled-plugins")
+			if idx == -1 || idx+1 >= len(args) || args[idx+1] != "" {
+				t.Fatalf("args = %v, want --enabled-plugins with an explicit empty selection", args)
+			}
+		})
 	}
 }

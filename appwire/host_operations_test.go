@@ -12,47 +12,61 @@ import (
 	"testing"
 )
 
-// TestHostOperationsParamsMarshalFieldForField pins §10's params: every field
-// optional (empty params list the first unfiltered page) and lowerCamel on the
-// wire.
-func TestHostOperationsParamsMarshalFieldForField(t *testing.T) {
-	assertJSONKeys(t, HostOperationsParams{})
-
-	assertJSONKeys(t, HostOperationsParams{
-		Name:          "m4",
-		OperationID:   "op-1",
-		State:         OperationStateRunning,
-		Generation:    2,
-		IncarnationID: "inc-m4",
-		ID:            "00000000000000000007",
-		Limit:         50,
-	}, "name", "operationId", "state", "generation", "incarnationId", "id", "limit")
+// TestHostOperationsWireShapes pins §10's params and response shapes with
+// their values: every filter is optional, the params carry their lowerCamel
+// value column including the read limit, the operations list is always
+// present, and generation/incarnationId appear exactly on host-pinned reads.
+func TestHostOperationsWireShapes(t *testing.T) {
+	t.Run("params empty", func(t *testing.T) {
+		assertJSONKeys(t, HostOperationsParams{})
+	})
+	t.Run("params fields", func(t *testing.T) {
+		params := HostOperationsParams{
+			Name:          "m4",
+			OperationID:   "op-1",
+			State:         OperationStateRunning,
+			Generation:    2,
+			IncarnationID: "inc-m4",
+			ID:            "00000000000000000007",
+			Limit:         50,
+		}
+		assertJSONKeys(t, params, "name", "operationId", "state", "generation", "incarnationId", "id", "limit")
+		assertJSONValues(t, params, map[string]string{
+			"name":          `"m4"`,
+			"operationId":   `"op-1"`,
+			"state":         `"running"`,
+			"generation":    `2`,
+			"incarnationId": `"inc-m4"`,
+			"id":            `"00000000000000000007"`,
+			"limit":         `50`,
+		})
+	})
+	t.Run("response pinned", func(t *testing.T) {
+		pinned := HostOperationsResponse{
+			Operations:    []OperationRecord{},
+			Generation:    2,
+			IncarnationID: "inc-m4",
+		}
+		assertJSONKeys(t, pinned, "operations", "generation", "incarnationId")
+		assertJSONValues(t, pinned, map[string]string{
+			"operations":    `[]`,
+			"generation":    `2`,
+			"incarnationId": `"inc-m4"`,
+		})
+	})
+	t.Run("response unfiltered", func(t *testing.T) {
+		unfiltered := HostOperationsResponse{Operations: []OperationRecord{}}
+		assertJSONKeys(t, unfiltered, "operations")
+		assertJSONValues(t, unfiltered, map[string]string{"operations": `[]`})
+	})
 }
 
-// TestHostOperationsResponsePresenceRules pins §10's response shape: the
-// operations list always present, and generation/incarnationId present exactly
-// on host-pinned reads.
-func TestHostOperationsResponsePresenceRules(t *testing.T) {
-	pinned := HostOperationsResponse{
-		Operations:    []OperationRecord{},
-		Generation:    2,
-		IncarnationID: "inc-m4",
-	}
-	assertJSONKeys(t, pinned, "operations", "generation", "incarnationId")
-
-	unfiltered := HostOperationsResponse{Operations: []OperationRecord{}}
-	assertJSONKeys(t, unfiltered, "operations")
-
-	empty := HostOperationsResponse{Operations: []OperationRecord{}}
-	assertJSONKeys(t, empty, "operations")
-}
-
-// TestOperationRecordCarriesTheOperationsFields pins §10's OperationRecord
-// field-for-field: every servable field is present, and S6's `compacted`
-// marker appears exactly on a tombstone replay (fencing-owned
-// orphanBoundary/orphanResolved/attestation stay off it until their slices,
-// per the type's own comment).
-func TestOperationRecordCarriesTheOperationsFields(t *testing.T) {
+// TestOperationRecordWireShape pins §10's OperationRecord field-for-field:
+// every servable field is present with its value, the closed state set names
+// its wire strings, and S6's compacted marker appears exactly on a tombstone
+// replay (fencing-owned orphanBoundary/orphanResolved/attestation stay off it
+// until their slices, per the type's own comment).
+func TestOperationRecordWireShape(t *testing.T) {
 	record := OperationRecord{
 		ID:                "00000000000000000007",
 		ClientOperationID: "op-1",
@@ -67,31 +81,71 @@ func TestOperationRecordCarriesTheOperationsFields(t *testing.T) {
 		UpdatedAt:         "2026-09-28T00:01:00Z",
 		HostRemoved:       false,
 	}
-	assertJSONKeys(t, record, "id", "clientOperationId", "host", "generation", "incarnationId",
-		"kind", "state", "progress", "result", "createdAt", "updatedAt", "hostRemoved")
-	raw, err := json.Marshal(record)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if !strings.Contains(string(raw), `"incarnationId":"inc-m4"`) {
-		t.Fatalf("record bytes %s carry no incarnationId", raw)
-	}
-	record.Compacted = true
-	raw, err = json.Marshal(record)
-	if err != nil {
-		t.Fatalf("marshal(compacted): %v", err)
-	}
-	if !strings.Contains(string(raw), `"compacted":true`) {
-		t.Fatalf("tombstone-replay record bytes %s carry no compacted marker", raw)
-	}
-	record.Compacted = false
-	raw, err = json.Marshal(record)
-	if err != nil {
-		t.Fatalf("marshal(retained): %v", err)
-	}
-	if strings.Contains(string(raw), `"compacted"`) {
-		t.Fatalf("retained record bytes %s carry a compacted marker", raw)
-	}
+	t.Run("fields", func(t *testing.T) {
+		assertJSONKeys(t, record, "id", "clientOperationId", "host", "generation", "incarnationId",
+			"kind", "state", "progress", "result", "createdAt", "updatedAt", "hostRemoved")
+		assertJSONValues(t, record, map[string]string{
+			"id":                `"00000000000000000007"`,
+			"clientOperationId": `"op-1"`,
+			"host":              `"m4"`,
+			"generation":        `2`,
+			"incarnationId":     `"inc-m4"`,
+			"kind":              `"deploy"`,
+			"state":             `"complete"`,
+			"progress":          `[{"ts":"2026-09-28T00:00:00Z","message":"done"}]`,
+			"result":            `{"ok":true,"message":"deployed"}`,
+			"createdAt":         `"2026-09-28T00:00:00Z"`,
+			"updatedAt":         `"2026-09-28T00:01:00Z"`,
+			"hostRemoved":       `false`,
+		})
+		raw, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if !strings.Contains(string(raw), `"incarnationId":"inc-m4"`) {
+			t.Fatalf("record bytes %s carry no incarnationId", raw)
+		}
+	})
+	t.Run("compacted tombstone", func(t *testing.T) {
+		tombstone := record
+		tombstone.Compacted = true
+		raw, err := json.Marshal(tombstone)
+		if err != nil {
+			t.Fatalf("marshal(compacted): %v", err)
+		}
+		if !strings.Contains(string(raw), `"compacted":true`) {
+			t.Fatalf("tombstone-replay record bytes %s carry no compacted marker", raw)
+		}
+	})
+	t.Run("retained record", func(t *testing.T) {
+		raw, err := json.Marshal(record)
+		if err != nil {
+			t.Fatalf("marshal(retained): %v", err)
+		}
+		if strings.Contains(string(raw), `"compacted"`) {
+			t.Fatalf("retained record bytes %s carry a compacted marker", raw)
+		}
+	})
+	t.Run("states", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			state OperationState
+			wire  string
+		}{
+			{"pending", OperationStatePending, "pending"},
+			{"running", OperationStateRunning, "running"},
+			{"complete", OperationStateComplete, "complete"},
+			{"failed", OperationStateFailed, "failed"},
+			{"interrupted", OperationStateInterrupted, "interrupted"},
+			{"orphan-unverified", OperationStateOrphanUnverified, "orphan-unverified"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if string(tc.state) != tc.wire {
+					t.Fatalf("state = %q, want %q", tc.state, tc.wire)
+				}
+			})
+		}
+	})
 }
 
 func TestOperationRecordProvisionReportJSON(t *testing.T) {
@@ -166,5 +220,31 @@ func TestProvisionVocabularyPinsTheWireValues(t *testing.T) {
 	}
 	if ProvisionResultAction("bogus").Valid() {
 		t.Error("bogus provision result action accepted")
+	}
+}
+
+// assertJSONValues checks that v marshals to a JSON object whose keys are
+// exactly want's keys and whose raw JSON values equal want's value column.
+func assertJSONValues(t *testing.T, v any, want map[string]string) {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal %T: %v", v, err)
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatalf("marshal %T produced non-object %s: %v", v, raw, err)
+	}
+	if len(object) != len(want) {
+		t.Fatalf("fields of %s = %v, want %v", raw, objectKeys(object), want)
+	}
+	for key, wantValue := range want {
+		value, ok := object[key]
+		if !ok {
+			t.Fatalf("fields of %s = %v, want key %q", raw, objectKeys(object), key)
+		}
+		if string(value) != wantValue {
+			t.Fatalf("field %q of %s = %s, want %s", key, raw, value, wantValue)
+		}
 	}
 }

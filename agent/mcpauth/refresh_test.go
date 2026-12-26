@@ -1340,7 +1340,7 @@ func TestTokenManager_MarkReauthRequired(t *testing.T) {
 	}
 }
 
-func TestTokenManager_RefreshDispatchClassification(t *testing.T) {
+func TestTokenManager_RefreshDispatchOutcomes(t *testing.T) {
 	t.Parallel()
 
 	newManager := func(t *testing.T, client *http.Client) (*TokenManager, *Store, TokenRecord) {
@@ -1355,89 +1355,74 @@ func TestTokenManager_RefreshDispatchClassification(t *testing.T) {
 		return manager, store, record
 	}
 
-	t.Run("non-nil response without httptrace callbacks is ambiguous", func(t *testing.T) {
-		t.Parallel()
-		client := &http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusBadGateway,
-				Status:     "502 Bad Gateway",
-				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader("gateway failure body marker")),
-				Request:    request,
-			}, nil
-		})}
-		manager, store, record := newManager(t, client)
-		_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
-		if err == nil {
-			t.Fatal("Refresh succeeded on an HTTP error response")
-		}
-		requireAuthErrorKind(t, err, ErrKindReauthRequired)
-		if strings.Contains(err.Error(), "gateway failure body marker") {
-			t.Fatalf("error leaked response body: %v", err)
-		}
-		stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if loadErr != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, loadErr)
-		}
-		if stored.State != TokenStateReauthRequired {
-			t.Fatalf("stored state = %q, want %q", stored.State, TokenStateReauthRequired)
-		}
-	})
-
-	t.Run("partial write trace callbacks are ambiguous", func(t *testing.T) {
-		for _, tc := range []struct {
-			name   string
-			notify func(*httptrace.ClientTrace)
-		}{
-			{
-				name: "header field",
-				notify: func(trace *httptrace.ClientTrace) {
-					if trace.WroteHeaderField != nil {
-						trace.WroteHeaderField("Content-Type", []string{"application/x-www-form-urlencoded"})
-					}
-				},
+	cases := []struct {
+		name     string
+		respond  func(request *http.Request) (*http.Response, error)
+		leakBody string
+	}{
+		{
+			name: "non-nil response without httptrace callbacks is ambiguous",
+			respond: func(request *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Status:     "502 Bad Gateway",
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("gateway failure body marker")),
+					Request:    request,
+				}, nil
 			},
-			{
-				name: "wrote headers",
-				notify: func(trace *httptrace.ClientTrace) {
-					if trace.WroteHeaders != nil {
-						trace.WroteHeaders()
-					}
-				},
+			leakBody: "gateway failure body marker",
+		},
+		{
+			name: "header field write is ambiguous",
+			respond: func(request *http.Request) (*http.Response, error) {
+				if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.WroteHeaderField != nil {
+					trace.WroteHeaderField("Content-Type", []string{"application/x-www-form-urlencoded"})
+				}
+				return nil, errors.New("connection failed after partial write")
 			},
-			{
-				name: "wrote request",
-				notify: func(trace *httptrace.ClientTrace) {
-					if trace.WroteRequest != nil {
-						trace.WroteRequest(httptrace.WroteRequestInfo{})
-					}
-				},
+		},
+		{
+			name: "wrote headers is ambiguous",
+			respond: func(request *http.Request) (*http.Response, error) {
+				if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.WroteHeaders != nil {
+					trace.WroteHeaders()
+				}
+				return nil, errors.New("connection failed after partial write")
 			},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				client := &http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
-					if trace := httptrace.ContextClientTrace(request.Context()); trace != nil {
-						tc.notify(trace)
-					}
-					return nil, errors.New("connection failed after partial write")
-				})}
-				manager, store, record := newManager(t, client)
-				_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
-				if err == nil {
-					t.Fatal("Refresh succeeded after a partial write failure")
+		},
+		{
+			name: "wrote request is ambiguous",
+			respond: func(request *http.Request) (*http.Response, error) {
+				if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.WroteRequest != nil {
+					trace.WroteRequest(httptrace.WroteRequestInfo{})
 				}
-				requireAuthErrorKind(t, err, ErrKindReauthRequired)
-				stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-				if loadErr != nil || !found {
-					t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, loadErr)
-				}
-				if stored.State != TokenStateReauthRequired {
-					t.Fatalf("stored state = %q, want %q", stored.State, TokenStateReauthRequired)
-				}
-			})
-		}
-	})
+				return nil, errors.New("connection failed after partial write")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := &http.Client{Transport: roundTripperFunc(tc.respond)}
+			manager, store, record := newManager(t, client)
+			_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
+			if err == nil {
+				t.Fatal("Refresh succeeded on an ambiguous dispatch outcome")
+			}
+			requireAuthErrorKind(t, err, ErrKindReauthRequired)
+			if tc.leakBody != "" && strings.Contains(err.Error(), tc.leakBody) {
+				t.Fatalf("error leaked response body: %v", err)
+			}
+			stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
+			if loadErr != nil || !found {
+				t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, loadErr)
+			}
+			if stored.State != TokenStateReauthRequired {
+				t.Fatalf("stored state = %q, want %q", stored.State, TokenStateReauthRequired)
+			}
+		})
+	}
 }
 
 func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {

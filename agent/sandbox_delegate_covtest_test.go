@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/sandbox"
 )
 
@@ -178,94 +177,6 @@ func TestSandboxSnapshotFromInputs_WithoutNetwork(t *testing.T) {
 		t.Fatal("expected non-nil snapshot")
 	}
 	if snap.Network != nil {
-		t.Fatal("expected nil network")
-	}
-}
-
-// TestCloneSandboxSnapshot_Nil covers the nil input (line 260-261).
-func TestCloneSandboxSnapshot_Nil(t *testing.T) {
-	t.Parallel()
-	if got := cloneSandboxSnapshot(nil); got != nil {
-		t.Fatal("expected nil for nil input")
-	}
-}
-
-// TestCloneSandboxSnapshot_WithNetwork covers the clone with network
-// (lines 263-274).
-func TestCloneSandboxSnapshot_WithNetwork(t *testing.T) {
-	t.Parallel()
-	net := true
-	orig := &delegatestore.SandboxSnapshot{
-		Mode:    "read-only",
-		Network: &net,
-	}
-	clone := cloneSandboxSnapshot(orig)
-	if clone == nil {
-		t.Fatal("expected non-nil clone")
-	}
-	if clone.Mode != "read-only" {
-		t.Fatalf("mode = %q", clone.Mode)
-	}
-	if clone.Network == nil || !*clone.Network {
-		t.Fatal("expected network=true")
-	}
-	// Verify deep copy — modifying clone should not affect original.
-	*clone.Network = false
-	if *orig.Network != true {
-		t.Fatal("modifying clone affected original")
-	}
-}
-
-// TestSandboxPolicyFromSnapshot_Nil covers the nil input (line 284-285).
-func TestSandboxPolicyFromSnapshot_Nil(t *testing.T) {
-	t.Parallel()
-	_, ok := sandboxPolicyFromSnapshot(nil)
-	if ok {
-		t.Fatal("expected false for nil snapshot")
-	}
-}
-
-// TestSandboxPolicyFromSnapshot_InvalidMode covers the parse error path
-// (line 287-289).
-func TestSandboxPolicyFromSnapshot_InvalidMode(t *testing.T) {
-	t.Parallel()
-	_, ok := sandboxPolicyFromSnapshot(&delegatestore.SandboxSnapshot{Mode: "bogus"})
-	if ok {
-		t.Fatal("expected false for invalid mode")
-	}
-}
-
-// TestSandboxPolicyFromSnapshot_Success covers the happy path (lines
-// 291-302).
-func TestSandboxPolicyFromSnapshot_Success(t *testing.T) {
-	t.Parallel()
-	net := false
-	snap := &delegatestore.SandboxSnapshot{
-		Mode:    "read-only",
-		Network: &net,
-	}
-	pol, ok := sandboxPolicyFromSnapshot(snap)
-	if !ok {
-		t.Fatal("expected true")
-	}
-	if pol.Mode != sandbox.ModeReadOnly {
-		t.Fatalf("mode = %v, want read_only", pol.Mode)
-	}
-	if pol.Network == nil || *pol.Network != false {
-		t.Fatalf("network = %v, want false", pol.Network)
-	}
-}
-
-// TestSandboxPolicyFromSnapshot_SuccessNoNetwork covers the happy path
-// without network (line 298-300 skip).
-func TestSandboxPolicyFromSnapshot_SuccessNoNetwork(t *testing.T) {
-	t.Parallel()
-	snap := &delegatestore.SandboxSnapshot{Mode: "read-only"}
-	pol, ok := sandboxPolicyFromSnapshot(snap)
-	if !ok {
-		t.Fatal("expected true")
-	}
-	if pol.Network != nil {
 		t.Fatal("expected nil network")
 	}
 }

@@ -164,7 +164,10 @@ Damage is a record or a string it names that is blank or lies past what the
 index counts, and a call id other than the one in the transcript entry it was
 taken from, without which a finished command would go on running. What an
 interrupted extension left past those counts is none: the next one takes the
-index up where they end. A live session's read waits for the rebuild and
+index up where they end. The table that finds a turn by its id is replaced on
+its own when it is full or unusable. If the new table cannot be filled either,
+its file is removed and the update fails with that error; the next update starts
+from the committed index again. A live session's read waits for the rebuild and
 answers; a hub's read of a saved session answers `transcriptIndexRebuilding`
 while its background repair runs. The transcript itself is only read.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or

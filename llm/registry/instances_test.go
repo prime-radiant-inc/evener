@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -650,48 +651,129 @@ func noADCEnv(t *testing.T) map[string]string {
 	return map[string]string{"HOME": t.TempDir()}
 }
 
-func TestCredential_GCPADCPrefersStoredJSON(t *testing.T) {
+// TestCredential_GCPADCSourceSelection pins how a vertex instance resolves
+// its gcp-adc credential: a usable stored JSON wins, unusable stored values
+// fall through to a reachable ADC file, and without either the instance
+// resolves none and names the remedies.
+func TestCredential_GCPADCSourceSelection(t *testing.T) {
 	t.Parallel()
-	const stored = `{"type":"authorized_user","client_id":"a","client_secret":"b","refresh_token":"c"}`
-	r := fixtureLoad(t, noADCEnv(t), vertexUserInstanceToml, WithCredentials(fakeCreds{"vertex": stored}))
-	inst, ok := r.Instance("vertex")
-	if !ok || inst.CredentialSource != "store" || len(inst.Warnings) != 0 {
-		t.Fatalf("instance = %+v ok=%v; want source store with no warnings", inst, ok)
+	const storedUserJSON = `{"type":"authorized_user","client_id":"a","client_secret":"b","refresh_token":"c"}`
+	cases := []struct {
+		name                string
+		env                 map[string]string
+		adc                 bool
+		store               string
+		wantSource          string
+		wantValue           string
+		wantWarnings        []string
+		wantNoWarnings      bool
+		wantOneMoreWarning  bool
+		checkShadowedEnvVar bool
+	}{
+		{
+			name:           "stored JSON wins over ADC",
+			store:          storedUserJSON,
+			wantSource:     "store",
+			wantValue:      storedUserJSON,
+			wantNoWarnings: true,
+		},
+		{
+			name:                "store source never reports a shadowed env var",
+			env:                 map[string]string{"VERTEX_API_KEY": "placeholder"},
+			store:               storedUserJSON,
+			wantSource:          "store",
+			wantValue:           storedUserJSON,
+			checkShadowedEnvVar: true,
+		},
+		{
+			name:         "without store or ADC names the remedies",
+			wantSource:   "none",
+			wantWarnings: []string{"gcloud auth application-default login", "GOOGLE_APPLICATION_CREDENTIALS", "credential JSON"},
+		},
+		{
+			name:               "non-JSON store value falls through to ADC",
+			adc:                true,
+			store:              "AQ.legacy-key-not-json",
+			wantSource:         "adc",
+			wantOneMoreWarning: true,
+		},
+		{
+			name:         "non-JSON store value without ADC resolves none",
+			store:        "AQ.legacy-key-not-json",
+			wantSource:   "none",
+			wantWarnings: []string{"not a credential JSON", "gcloud auth application-default login"},
+		},
+		{
+			name:         "unsupported store JSON falls through to ADC",
+			adc:          true,
+			store:        `{"type":"external_account","audience":"x"}`,
+			wantSource:   "adc",
+			wantWarnings: []string{"not supported", "not a credential JSON"},
+		},
+		{
+			name:         "type-only store JSON falls through to ADC",
+			adc:          true,
+			store:        `{"type":"service_account"}`,
+			wantSource:   "adc",
+			wantWarnings: []string{"missing client_email, private_key", "not a credential JSON"},
+		},
+		{
+			name:         "unusable-key store JSON falls through to ADC",
+			adc:          true,
+			store:        `{"type":"service_account","client_email":"sa@example.iam.gserviceaccount.com","private_key":"not-a-real-key"}`,
+			wantSource:   "adc",
+			wantWarnings: []string{"unusable private_key", "not a credential JSON"},
+		},
+		{
+			name:         "unsupported store JSON without ADC resolves none",
+			store:        `{"type":"external_account","audience":"x"}`,
+			wantSource:   "none",
+			wantWarnings: []string{"not supported", "not a credential JSON", "gcloud auth application-default login"},
+		},
 	}
-	res := mustResolve(t, r, "vertex/gemini-2.5-flash")
-	if res.Credential.Source != "store" || res.Credential.Value != stored {
-		t.Fatalf("credential = %+v", res.Credential)
-	}
-}
-
-func TestCredential_GCPADCStoreSourceNeverReportsShadowedEnvVar(t *testing.T) {
-	t.Parallel()
-	const stored = `{"type":"authorized_user","client_id":"a","client_secret":"b","refresh_token":"c"}`
-	env := noADCEnv(t)
-	env["VERTEX_API_KEY"] = "placeholder"
-	r := fixtureLoad(t, env, vertexUserInstanceToml, WithCredentials(fakeCreds{"vertex": stored}))
-	inst, ok := r.Instance("vertex")
-	if !ok || inst.ShadowedEnvVar != "" {
-		t.Fatalf("instance = %+v ok=%v; want no shadowed env var (gcp-adc never consults api_key_env)", inst, ok)
-	}
-	res := mustResolve(t, r, "vertex/gemini-2.5-flash")
-	if res.ShadowedEnvVar != "" {
-		t.Fatalf("resolved.ShadowedEnvVar = %q, want empty", res.ShadowedEnvVar)
-	}
-}
-
-func TestCredential_GCPADCWithoutStoreOrFileIsNoneAndNamesTheRemedies(t *testing.T) {
-	t.Parallel()
-	r := fixtureLoad(t, noADCEnv(t), vertexUserInstanceToml, WithCredentials(fakeCreds{}))
-	inst, ok := r.Instance("vertex")
-	if !ok || inst.CredentialSource != "none" {
-		t.Fatalf("instance = %+v ok=%v", inst, ok)
-	}
-	joined := strings.Join(inst.Warnings, "; ")
-	for _, want := range []string{"gcloud auth application-default login", "GOOGLE_APPLICATION_CREDENTIALS", "credential JSON"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("warnings %q lack %q", joined, want)
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := noADCEnv(t)
+			maps.Copy(env, tc.env)
+			if tc.adc {
+				writeFakeADCFile(t, env)
+			}
+			creds := fakeCreds{}
+			if tc.store != "" {
+				creds["vertex"] = tc.store
+			}
+			r := fixtureLoad(t, env, vertexUserInstanceToml, WithCredentials(creds))
+			inst, ok := r.Instance("vertex")
+			if !ok || inst.CredentialSource != tc.wantSource {
+				t.Fatalf("instance = %+v ok=%v; want source %q", inst, ok, tc.wantSource)
+			}
+			if tc.wantNoWarnings && len(inst.Warnings) != 0 {
+				t.Fatalf("warnings = %v, want none", inst.Warnings)
+			}
+			if tc.wantOneMoreWarning {
+				clean, _ := fixtureLoad(t, env, vertexUserInstanceToml).Instance("vertex")
+				if len(inst.Warnings) != len(clean.Warnings)+1 {
+					t.Fatalf("warnings = %q, want one more than without the store value (%q)", inst.Warnings, clean.Warnings)
+				}
+			}
+			joined := strings.Join(inst.Warnings, "; ")
+			for _, want := range tc.wantWarnings {
+				if !strings.Contains(joined, want) {
+					t.Errorf("warnings %q lack %q", joined, want)
+				}
+			}
+			if tc.checkShadowedEnvVar && inst.ShadowedEnvVar != "" {
+				t.Fatalf("instance.ShadowedEnvVar = %q, want empty (gcp-adc never consults api_key_env)", inst.ShadowedEnvVar)
+			}
+			res := mustResolve(t, r, "vertex/gemini-2.5-flash")
+			if res.Credential.Source != tc.wantSource || res.Credential.Value != tc.wantValue {
+				t.Fatalf("credential = %+v, want source %q value %q", res.Credential, tc.wantSource, tc.wantValue)
+			}
+			if tc.checkShadowedEnvVar && res.ShadowedEnvVar != "" {
+				t.Fatalf("resolved.ShadowedEnvVar = %q, want empty", res.ShadowedEnvVar)
+			}
+		})
 	}
 }
 
@@ -705,133 +787,6 @@ func writeFakeADCFile(t *testing.T, env map[string]string) {
 	}
 	if err := os.WriteFile(adc, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestCredential_GCPADCIgnoresNonJSONStoreValue_WithADC(t *testing.T) {
-	t.Parallel()
-	env := noADCEnv(t)
-	writeFakeADCFile(t, env)
-	r := fixtureLoad(t, env, vertexUserInstanceToml, WithCredentials(fakeCreds{"vertex": "AQ.legacy-key-not-json"}))
-	inst, ok := r.Instance("vertex")
-	if !ok || inst.CredentialSource != "adc" {
-		t.Fatalf("instance = %+v ok=%v; want source adc (the stale store value must not shadow it)", inst, ok)
-	}
-	// The ignored store value adds a warning the same instance without it
-	// does not carry.
-	clean, _ := fixtureLoad(t, env, vertexUserInstanceToml).Instance("vertex")
-	if len(inst.Warnings) != len(clean.Warnings)+1 {
-		t.Fatalf("warnings = %q, want one more than without the store value (%q)", inst.Warnings, clean.Warnings)
-	}
-	res := mustResolve(t, r, "vertex/gemini-2.5-flash")
-	if res.Credential.Source != "adc" || res.Credential.Value != "" {
-		t.Fatalf("credential = %+v, want the adc source with no value", res.Credential)
-	}
-}
-
-func TestCredential_GCPADCIgnoresNonJSONStoreValue_WithoutADC(t *testing.T) {
-	t.Parallel()
-	r := fixtureLoad(t, noADCEnv(t), vertexUserInstanceToml, WithCredentials(fakeCreds{"vertex": "AQ.legacy-key-not-json"}))
-	inst, ok := r.Instance("vertex")
-	if !ok || inst.CredentialSource != "none" {
-		t.Fatalf("instance = %+v ok=%v; want source none", inst, ok)
-	}
-	joined := strings.Join(inst.Warnings, "; ")
-	for _, want := range []string{"not a credential JSON", "gcloud auth application-default login"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("warnings %q lack %q", joined, want)
-		}
-	}
-}
-
-// TestCredential_GCPADCIgnoresUnsupportedStoreJSON_WithADC covers a stored
-// value that IS valid JSON but not a type the gcp-adc scheme can mint a
-// token from (external_account, say): it must not shadow a working ADC
-// file, so it falls through to adc with a warning naming both problems
-// (roborev round 3, F1).
-func TestCredential_GCPADCIgnoresUnsupportedStoreJSON_WithADC(t *testing.T) {
-	t.Parallel()
-	env := noADCEnv(t)
-	writeFakeADCFile(t, env)
-	r := fixtureLoad(t, env, vertexUserInstanceToml, WithCredentials(fakeCreds{"vertex": `{"type":"external_account","audience":"x"}`}))
-	inst, ok := r.Instance("vertex")
-	if !ok || inst.CredentialSource != "adc" {
-		t.Fatalf("instance = %+v ok=%v; want source adc (the unsupported store value must not shadow it)", inst, ok)
-	}
-	joined := strings.Join(inst.Warnings, "; ")
-	for _, want := range []string{"not supported", "not a credential JSON"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("warnings %q lack %q", joined, want)
-		}
-	}
-	res := mustResolve(t, r, "vertex/gemini-2.5-flash")
-	if res.Credential.Source != "adc" || res.Credential.Value != "" {
-		t.Fatalf("credential = %+v, want the adc source with no value", res.Credential)
-	}
-}
-
-// TestCredential_GCPADCIgnoresTypeOnlyStoreJSON_WithADC covers a stored value
-// whose type is allowed but which carries no key material: Google's parser
-// accepts it and fails only at the first request, so the gate refuses it here
-// and a working ADC file still wins (roborev round 6, F1).
-func TestCredential_GCPADCIgnoresTypeOnlyStoreJSON_WithADC(t *testing.T) {
-	t.Parallel()
-	env := noADCEnv(t)
-	writeFakeADCFile(t, env)
-	r := fixtureLoad(t, env, vertexUserInstanceToml, WithCredentials(fakeCreds{"vertex": `{"type":"service_account"}`}))
-	inst, ok := r.Instance("vertex")
-	if !ok || inst.CredentialSource != "adc" {
-		t.Fatalf("instance = %+v ok=%v; want source adc (a store value with no key material must not shadow it)", inst, ok)
-	}
-	joined := strings.Join(inst.Warnings, "; ")
-	for _, want := range []string{"missing client_email, private_key", "not a credential JSON"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("warnings %q lack %q", joined, want)
-		}
-	}
-	res := mustResolve(t, r, "vertex/gemini-2.5-flash")
-	if res.Credential.Source != "adc" || res.Credential.Value != "" {
-		t.Fatalf("credential = %+v, want the adc source with no value", res.Credential)
-	}
-}
-
-// TestCredential_GCPADCIgnoresUnusableKeyStoreJSON_WithADC covers a stored
-// service_account whose private_key is not key material Google's signer can
-// parse: it would fail only at the first request, so the gate refuses it here
-// and a working ADC file still wins (roborev round 11, F1).
-func TestCredential_GCPADCIgnoresUnusableKeyStoreJSON_WithADC(t *testing.T) {
-	t.Parallel()
-	env := noADCEnv(t)
-	writeFakeADCFile(t, env)
-	r := fixtureLoad(t, env, vertexUserInstanceToml, WithCredentials(fakeCreds{"vertex": `{"type":"service_account","client_email":"sa@example.iam.gserviceaccount.com","private_key":"not-a-real-key"}`}))
-	inst, ok := r.Instance("vertex")
-	if !ok || inst.CredentialSource != "adc" {
-		t.Fatalf("instance = %+v ok=%v; want source adc (a store value whose key will not parse must not shadow it)", inst, ok)
-	}
-	joined := strings.Join(inst.Warnings, "; ")
-	for _, want := range []string{"unusable private_key", "not a credential JSON"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("warnings %q lack %q", joined, want)
-		}
-	}
-	res := mustResolve(t, r, "vertex/gemini-2.5-flash")
-	if res.Credential.Source != "adc" || res.Credential.Value != "" {
-		t.Fatalf("credential = %+v, want the adc source with no value", res.Credential)
-	}
-}
-
-func TestCredential_GCPADCIgnoresUnsupportedStoreJSON_WithoutADC(t *testing.T) {
-	t.Parallel()
-	r := fixtureLoad(t, noADCEnv(t), vertexUserInstanceToml, WithCredentials(fakeCreds{"vertex": `{"type":"external_account","audience":"x"}`}))
-	inst, ok := r.Instance("vertex")
-	if !ok || inst.CredentialSource != "none" {
-		t.Fatalf("instance = %+v ok=%v; want source none", inst, ok)
-	}
-	joined := strings.Join(inst.Warnings, "; ")
-	for _, want := range []string{"not supported", "not a credential JSON", "gcloud auth application-default login"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("warnings %q lack %q", joined, want)
-		}
 	}
 }
 

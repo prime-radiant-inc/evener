@@ -52,11 +52,11 @@ func ConfigureSandbox(cfg *agent.SessionConfig, modeFlag, netFlag string) error 
 // run never forks the capability probes and stays byte-identical to today. A mode
 // the host cannot enforce surfaces the resolver's *sandbox.RefusalError, which the
 // caller returns to fail session start with the fail-closed floor's legible message.
-func ProvisionSandbox(env *execenv.LocalExecutionEnvironment, cfg *agent.SessionConfig, cwd string, probeHost func() sandbox.HostFacts) error {
+func ProvisionSandbox(env *execenv.LocalExecutionEnvironment, cfg *agent.SessionConfig, cwd string, probeHost func(*execenv.LocalExecutionEnvironment) sandbox.HostFacts) error {
 	if sandbox.ModeIsOff(cfg.Sandbox) {
 		return agent.PickFreshSessionID(env, cfg)
 	}
-	return ProvisionSandboxWithHost(env, cfg, cwd, probeHost())
+	return ProvisionSandboxWithHost(env, cfg, cwd, probeHost(env))
 }
 
 // ProvisionSandboxWithHost is ProvisionSandbox with the host facts supplied by the

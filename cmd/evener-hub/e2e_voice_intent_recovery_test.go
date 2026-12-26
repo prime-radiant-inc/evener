@@ -134,8 +134,7 @@ func TestE2E_VoiceStartBehindRunningTurnRunsOnce(t *testing.T) {
 			}
 			const reply = "WAITING-ANSWERED-139"
 			request.RespondToolCall("communicate", communicateArgs(reply))
-			start := voiceJourneyEvent(t, f.device, "speech_start")
-			f.speechRequest(t, f.openSpeaker(t), start, reply)
+			voiceStartSpeech(t, f, reply)
 			settled := f.waitRead(t, "waiting voice input answered", func(read appwire.ThreadReadResponse) bool {
 				return read.Thread.Evener.ActiveTurnID == ""
 			})

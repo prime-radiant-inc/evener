@@ -194,46 +194,6 @@ func TestCovChildResumable(t *testing.T) {
 	}
 }
 
-// TestCovWatchKeyForConfigLocked covers watchKeyForConfigLocked.
-func TestCovWatchKeyForConfigLocked(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	// Empty watches — not found.
-	_, ok := watchKeyForConfigLocked(jm, &watchConfig{})
-	if ok {
-		t.Fatal("empty watches should not find config")
-	}
-
-	// Install a watch and find it.
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
-		Events: []string{"communicate"},
-	})
-	wk := watchKey{
-		VisibleSessionID: jm.sessionID,
-		Target:           runtimeMessageAliasCaller,
-	}
-	cfg := jm.watches[wk]
-	if cfg == nil {
-		t.Fatal("watch not installed")
-	}
-	foundKey, found := watchKeyForConfigLocked(jm, cfg)
-	if !found {
-		t.Fatal("should find installed config")
-	}
-	if foundKey != wk {
-		t.Fatalf("found key = %+v, want %+v", foundKey, wk)
-	}
-
-	// A config not in watches — not found.
-	other := &watchConfig{}
-	_, found = watchKeyForConfigLocked(jm, other)
-	if found {
-		t.Fatal("unrelated config should not be found")
-	}
-}
-
 // TestCovPruneWatchedTargetWatchesLocked covers pruneWatchedTargetWatchesLocked.
 func TestCovPruneWatchedTargetWatchesLocked(t *testing.T) {
 	t.Parallel()

@@ -39,14 +39,14 @@ is not one of those actions: Stop keeps its place in the composer's disc
   Board; each count jumps to its section.
 - **Turn:** the agent's work in answer to one message or wake, from its
   start to its end.
-- **Stretch:** the work between two things the agent said, inside one turn.
+- **Stretch:** a run of work with no other visible item in between.
 - **Count line:** the row that heads a stretch: "3 actions".
 - **Fold row:** a row that opens in place to show more, with a chevron
   after its words.
 - **Plain row:** a fold row with nothing behind it; not a button.
 - **Link row:** a row that goes to another page (a job, a watch, an agent),
   with a chevron at the trailing edge.
-- **Marker:** a 13 pt line that separates: a time, a change of day, unread.
+- **Marker:** a 13 pt line for the unread divider or a turn's numbers.
 - **Card:** a raised container for something the person acts on.
 - **Voice edge, work edge:** the two left edges, 16 and 36 pt in at the
   default text size. At the largest size the work edge is 44 (board 13).
@@ -117,7 +117,7 @@ properties on the classes `.L` (light) and `.D` (dark).
 | 15 | Foundations addendum | [FoundationsTwo.dc.html](boards/FoundationsTwo.dc.html) | | Spacing steps, the radius scale, surfaces, the list row, end-of-row marks, titles, buttons, the bottom of a conversation, and marking a match. |
 | 16 | The Board | [Board.dc.html](boards/Board.dc.html) | 22 | The Board's rows and cards, the jump strip, the notification offer, empty states, search and archive. |
 | 17 | Composer and dock | [Composer.dc.html](boards/Composer.dc.html) | 23 | The composer at rest and focused, completions, attachments, a queued message, the question card and a failed turn. |
-| 18 | Conversation frame | [Frame.dc.html](boards/Frame.dc.html) | 24 | The heading, the toolbar's inline title, the liveness line, Jump to latest, and Find. |
+| 18 | Conversation frame | [Frame.dc.html](boards/Frame.dc.html) | 24 | The compact toolbar title, the liveness line, Jump to latest, and Find. |
 | 19 | Evidence pages | [Evidence.dc.html](boards/Evidence.dc.html) | 25 | One shape for every evidence page: title, subject, intent, facts line, labelled blocks. |
 | 20 | Session details | [Details.dc.html](boards/Details.dc.html) | 26 | Every list in Session details uses the Board's row; weight means running; Session info's rows. |
 | 21 | The Board at the largest text size | [BoardLargest.dc.html](boards/BoardLargest.dc.html) | 27 | Cards and rows on the Board at the largest accessibility size. |
@@ -129,7 +129,7 @@ properties on the classes `.L` (light) and `.D` (dark).
 | 27 | The Board at the largest text size, dark | [BoardLargestDark.dc.html](boards/BoardLargestDark.dc.html) | | Board 21's proposed phones in dark. |
 | 28 | The message box at the largest text size | [ComposerLargest.dc.html](boards/ComposerLargest.dc.html) | 29 | Typing at accessibility sizes: two lines of the message stay readable, the box stops at the header, and what gives way, in order. |
 | 29 | The message box at the largest text size, dark | [ComposerLargestDark.dc.html](boards/ComposerLargestDark.dc.html) | | Board 28's proposed phones in dark. |
-| 30 | Typing in landscape | [ComposerLandscape.dc.html](boards/ComposerLandscape.dc.html) | | The toolbar and heading step aside while typing, for a message and for an answer. |
+| 30 | Typing in landscape | [ComposerLandscape.dc.html](boards/ComposerLandscape.dc.html) | | The toolbar steps aside while typing, for a message and for an answer. |
 
 Boards 9, 10 and 11 are a record of what was weighed. Build from the
 others. Each screen board (16 to 21) opens with three panels: what changes
@@ -220,9 +220,10 @@ Titles and labels (board 15):
 | Where | Style | `EvenerDesign` |
 |---|---|---|
 | The hub's name on the Board | New York 34 bold | `TextStyle.largeTitle` |
-| A session's or agent's name over its conversation, and on Session info | New York 22 bold; over the conversation, "up to two lines" (board 18) | `TextStyle.heading1`; `ConversationTitle` sets it with `lineLimit(2)` |
+| A session's or agent's name over its conversation | SF 17 semibold, one line in the toolbar | `ConversationTitle` uses `.headline` |
+| A session's or agent's name on Session info | New York 22 bold | `TextStyle.heading1` |
 | A section of the Board; an empty state's title | New York 20 semibold | `TextStyle.sectionTitle` |
-| A page reached by Back; a section of a sheet | The system's inline title, SF 17 semibold. Never a second line under it. | The system's |
+| A page reached by Back; a section of a sheet | The system's inline title, SF 17 semibold. Only conversations add a compact subtitle. | The system's |
 | A label over a group inside a page (Output, Activity, Workspace) | SF 13 semibold, secondary ink. Never coloured. | `TextStyle.groupLabel`, on an 18 pt line; in Session details `GroupLabel`, a VoiceOver heading unless `isHeading: false` (a goal's status beside its label) |
 
 New York is for a name someone gave something, at the top of the screen
@@ -251,8 +252,8 @@ smallest step is 2.
 | s | 8 | Between the parts of a card; between cards in the dock; between a mark and words (board 15) | `Space.s` |
 | m | 12 | Above and below a row's words; between two buttons (board 15) | `Space.m` |
 | l | 16 | The inside of a card, on all four sides (board 15) | `Space.l` |
-| xl | 24 | Above a section title (board 15); above a person's message, a time marker, or a new turn's prose (board 2) | `Space.xl` |
-| xxl | 32 | Between an empty state and the next group (board 15); a change of day, the unread divider (board 2) | `Space.xxl` |
+| xl | 24 | Above a section title (board 15); above a person's message or a new turn's prose (board 2) | `Space.xl` |
+| xxl | 32 | Between an empty state and the next group (board 15); the unread divider (board 2) | `Space.xxl` |
 
 Board 2 says every step scales with body text and takes the Compact spacing
 multiplier. In code `Space` holds fixed numbers.
@@ -290,11 +291,11 @@ Vertical rhythm in the transcript (board 2):
 | Row and row | 0 | Slots touch; the slot's own 12 + 12 is the air. |
 | Prose and a row | 4 (`xs`) | With the slot's padding it reads as 16. |
 | What a row opens | Starts 4 under the line, ends 12 above the next slot | The opened part belongs to its line. |
-| Turn and turn | 24 (`xl`) | Above a person's message, a time marker, or a new turn's prose, measured from words to words: a row on one side supplies 12 of it with its slot. Between two rows it is a gap of 12 between their slots, so a new turn's first row has its words 36 from the words above, where rows of one turn are 24 apart. |
-| A change of day, the unread divider | 32 (`xxl`) | The only larger break. |
+| Turn and turn | 24 (`xl`) | Above a person's message or a new turn's prose, measured from words to words: a row on one side supplies 12 of it with its slot. Where the rows stay distinct, leave 12 between their slots. Adjacent actions share a stretch across turns, with no extra gap. |
+| Unread divider | 32 (`xxl`) | The only larger break. |
 
-Markers (board 4): a time has 24 above and 8 below; a
-change of day or the unread line has 32 above; a turn's numbers sit 8 under
+Times appear only during a left pull and occupy no vertical space.
+The unread line has 32 above; a turn's numbers sit 8 under
 the turn's last line, and the numbers of a turn that shows nothing else have
 a turn's gap above: 12 under the slot of a row, 24 under anything else; a
 bubble's own caption sits 4 under the bubble at the trailing edge. Markdown
@@ -384,15 +385,12 @@ types (board 3):
 - **Card:** the only container. It exists while something needs the
   person, then leaves a row behind.
 
-"A stretch is the work between two things the agent said, inside one turn.
-Steps, thoughts and mid-turn notices (hook context, nudges, reminders)
-belong to it" (board 12), and so do notes handed over. A message to an
-agent is a call like any other: a link row inside its stretch, and
-counted. "What ends a stretch: the agent's words, a card, a started
-agent's row, a row that reports (job, watch, agent), or the end of the
-turn" (board 12). Those stay outside the fold, so a report's link row is
-never folded away and the calls on either side of it make two stretches.
-In code `arrangedRows` (`TranscriptBlocks.swift`) draws the same lines.
+`arrangedRows` (`TranscriptBlocks.swift`) groups consecutive steps,
+thoughts, mid-turn notices and notes handed over into one stretch, even
+across turns. A message to an agent is a call like any other: a link row
+inside its stretch, and counted. Messages in the conversation, cards,
+agent starts, reports and the unread divider stay outside the fold and
+separate stretches. A report's link row is always visible.
 Its count line reads "3 actions", with "· 1 failed"
 when something failed. Tool calls, hook results and notes handed over are
 counted; thoughts, nudges and reminders sit inside uncounted. The count
@@ -710,8 +708,8 @@ the same change.
 | Up-down and title-menu marks | Not in `EvenerDesign`, because their places draw them differently, so one view would change what is on screen. Up-down: `TextStyle.mark` in session details (`SessionInfoValue`), caption2 in the composer (`ComposerModelEffort`). Title menu: caption2 after an agent's name (`ConversationTitle`), title3 after the hub's name (`BoardMasthead`) |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content, and Session details' jobs, watches, agents and tasks share `OverviewRowLines`. The other rows lay out their own lines, because no three draw the same ones: between lines, the notes in Session details have 3 and 6, the Board's session row `Space.xxs` (`Space.xs` when roomier), a search result 3, with its project above its preview, and the gallery's working row 2 |
 | A code block that holds a match stays in one piece, and a match in sight is marked where it is (board 18) | A block drawn as a diagram is not marked: `MermaidBlockView` reports no `PassageLine`, so the match's line is always under the block (`CodeMatchRow`) |
-| While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
-| While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | At the accessibility text sizes neither steps aside, and the card keeps its options, with Next or Send under them (`typingInShortWindow` in `ConversationView.swift`) |
+| While typing at accessibility sizes, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | Effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
+| While typing in landscape, the toolbar steps aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | At the accessibility text sizes the toolbar stays, and the card keeps its options, with Next or Send under them (`typingInShortWindow` in `ConversationView.swift`) |
 
 Corners set outside the `Radius` scale (every file under
 `ios/Packages/EvenerUI/Sources` that sets one by a number, or by a
@@ -910,11 +908,9 @@ The builders and the designer made these calls; most are on no board.
 - In a read-only transcript of another agent, touch and hold on a message
   or a notice offers Select text… beside Copy and Share, with no Quote in
   reply.
-- A scroll back from the live end keeps the large heading until the reader
-  is further back than the whole height of the bars over the transcript.
-  That is two to three times the heading's own room, so the heading hides
-  later than it must, and in a conversation that scrolls less than that a
-  finger never hides it.
+- The compact conversation title and subtitle stay in the navigation bar.
+  Scrolling, reversing direction and opening Find leave the title the same
+  size. Scrolling never changes the space above the transcript.
 - The match Find left stays in sight until the reader acts. A tap that opens
   or folds a row, or Show more, lets go of that place, as a scroll does.
 

@@ -30,9 +30,7 @@ final class TranscriptTests: EvenerUITestCase {
         // The bar across the top; on a Duo's cover the system's vertical bar
         // beside the content is a navigation bar too, and covers nothing.
         let bars = app.navigationBars.allElementsBoundByIndex.filter { $0.exists && $0.frame.width > area.width / 2 }
-        // The session's heading and its live status lie over the rows too,
-        // below that bar. Reading back takes the heading away, and the
-        // status shows only while there is something to say.
+        // The live status can extend below the compact title.
         let headings = [element("conversation.heading"), element("conversation.status")].filter(\.exists)
         let top = (bars.prefix(1) + headings).map(\.frame.maxY).max() ?? area.minY
         if top > area.minY {
@@ -301,16 +299,15 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("transcript")
     }
 
-    func testSentMessageSitsAtTheTrailingReadingEdgeWhileTimestampLeads() {
+    func testSentMessageSitsAtTheTrailingReadingEdgeWithoutAnInlineTime() {
         // The tax-rounding session fits a sent message, a short reply, and a tool call on one page.
         launch("-demo", "-session", "local:b22fa69c10793c91ac3f60")
         let call = waitFor("transcript.step")
         let sent = waitFor("transcript.row.user")
-        let time = waitFor("transcript.row.time")
+        XCTAssertFalse(element("transcript.row.time").exists)
         // Selectable text extends its accessibility frame just outside a bubble's visible fill.
         XCTAssertEqual(sent.frame.maxX, call.frame.maxX, accuracy: 3)
         XCTAssertGreaterThan(sent.frame.minX, call.frame.minX + 10)
-        XCTAssertEqual(time.frame.minX, call.frame.minX, accuracy: 1)
         shot("trailing-user-bubble", wholeScreen: true)
     }
 
@@ -323,9 +320,10 @@ final class TranscriptTests: EvenerUITestCase {
             .withOffset(CGVector(dx: x - origin.x, dy: y - origin.y))
     }
 
-    /// XCTest pumps the main run loop during the press. Sample after the
-    /// 160-point drag at 250 points per second, before XCTest lifts the finger.
-    private func pullLeft(from start: XCUICoordinate, whileHeld check: @escaping @MainActor () -> Void) {
+    /// A deep element can still be resolving when XCTest fires the timer.
+    /// Target the same point on the window so we sample during the hold.
+    private func pullLeft(from point: CGPoint, whileHeld check: @escaping @MainActor () -> Void) {
+        let start = windowCoordinate(x: point.x, y: point.y)
         let end = start.withOffset(CGVector(dx: -160, dy: 0))
         let sample = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { _ in
             MainActor.assumeIsolated { check() }
@@ -375,8 +373,8 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertLessThanOrEqual(clock.frame.maxX, transcript.frame.maxX + 1)
         let before = sent.frame
         XCTAssertLessThan(clockContrast(clock), 10)
-        let start = step.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
-        pullLeft(from: start) {
+        let frame = step.frame
+        pullLeft(from: CGPoint(x: frame.minX + frame.width * 0.85, y: frame.midY)) {
             XCTAssertLessThan(sent.frame.minX, before.minX)
             XCTAssertGreaterThan(self.clockContrast(clock), 40)
         }
@@ -403,8 +401,7 @@ final class TranscriptTests: EvenerUITestCase {
         let clock = try XCTUnwrap(clocks.first { later.frame.contains($0.frame) }, "the second call has no clock")
         XCTAssertLessThan(clockContrast(clock), 10)
         let before = later.frame
-        let start = later.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
-        pullLeft(from: start) {
+        pullLeft(from: CGPoint(x: before.minX + before.width * 0.85, y: before.midY)) {
             XCTAssertGreaterThan(self.clockContrast(clock), 40)
             // The call slides with the pull, and with it the mark column the
             // rail is drawn down.
@@ -690,7 +687,7 @@ final class TranscriptTests: EvenerUITestCase {
         scrollBack(to: "transcript.row.user")
         XCTAssertNotNil(onScreen("transcript.row.assistant"))
         let conversationRows: Set<String> = [
-            "transcript.row.user", "transcript.row.assistant", "transcript.row.note", "transcript.row.time",
+            "transcript.row.user", "transcript.row.assistant", "transcript.row.note",
         ]
         XCTAssertTrue(onScreen(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.row."))
             .allSatisfy { conversationRows.contains($0.identifier) })
@@ -1762,34 +1759,6 @@ final class TranscriptTests: EvenerUITestCase {
         return pixels
     }
 
-    /// The space between `upper` and the block under it on screen, and that
-    /// block's identifier.
-    private func gap(under upper: XCUIElement, below top: CGFloat = -.infinity) -> (identifier: String, points: CGFloat)? {
-        let below = onScreen(NSPredicate(
-            format: "identifier BEGINSWITH 'transcript.row.' OR identifier BEGINSWITH 'transcript.call.' "
-                + "OR identifier == 'transcript.actionGroup'"))
-            .first { $0.frame.minY >= max(top, upper.frame.maxY - 1) && $0.frame != upper.frame }
-        return below.map { ($0.identifier, $0.frame.minY - upper.frame.maxY) }
-    }
-
-    /// Scrolls back until a time marker on screen has `identifier` under it,
-    /// and returns the gap between them.
-    private func gapUnderATimeMarker(over identifier: String, file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
-        let transcript = waitFor("transcript", file: file, line: line)
-        let bars = [element("conversation.heading"), element("conversation.status")]
-        for _ in 0..<70 {
-            let area = readableArea()
-            let top = max(area.minY, bars.filter(\.exists).map(\.frame.maxY).max() ?? area.minY)
-            for marker in onScreen(NSPredicate(format: "identifier == 'transcript.row.time'"))
-                where marker.frame.minY >= top && marker.frame.maxY <= area.maxY {
-                if let under = gap(under: marker, below: top), under.identifier == identifier { return under.points }
-            }
-            dragBack(transcript)
-        }
-        XCTFail("no time marker over \(identifier) came into view", file: file, line: line)
-        return 0
-    }
-
     func testAtTheLargestSizeADetailsRowsFactsTakeLinesOfTheirOwn() {
         launch("-demo", "-session", "long", "-sheet", "settings",
                "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue)
@@ -1883,21 +1852,21 @@ final class TranscriptTests: EvenerUITestCase {
         return waitFor(details, file: file, line: line).frame.height
     }
 
-    func testSmallThingsInARowSitCloserThanTheConversation() {
-        // The working session has a time marker over the agent's own turn,
-        // which opens with a notice, and one over the person's message.
+    func testPausesLeaveNoTimestampAboveNoticesOrMessages() {
         for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
             launch("-demo", "-session", "working", "-sheet", "settings",
                    "-UIPreferredContentSizeCategoryName", size.rawValue)
             setTranscriptVerbosity("intent")
-            let small = gapUnderATimeMarker(over: "transcript.row.notice")
-            shot("small-things-\(size.rawValue)")
-            let full = gapUnderATimeMarker(over: "transcript.row.user")
-            // The notice's own slot is the space under the marker: the two
-            // touch, and at the largest sizes their frames are reported to
-            // a fraction of a pixel.
-            XCTAssertGreaterThanOrEqual(small, -0.5, "small things overlap at \(size.rawValue)")
-            XCTAssertLessThan(small, full, "small things stand as far apart as a message at \(size.rawValue)")
+            let transcript = waitFor("transcript")
+            for identifier in ["transcript.row.notice", "transcript.row.user"] {
+                for _ in 0..<70 {
+                    if onScreen(identifier) != nil { break }
+                    dragBack(transcript)
+                }
+                XCTAssertNotNil(onScreen(identifier), "never scrolled into view: \(identifier)")
+                XCTAssertNil(onScreen("transcript.row.time"))
+            }
+            shot("transcript-pauses-\(size.rawValue)")
         }
     }
 
@@ -2351,8 +2320,7 @@ final class TranscriptTests: EvenerUITestCase {
         let message = try XCTUnwrap(onScreen("transcript.row.user"))
         let margin = message.frame.minX
         let before = image.frame
-        let start = windowCoordinate(x: before.minX + 240, y: before.minY + 50)
-        pullLeft(from: start) {
+        pullLeft(from: CGPoint(x: before.minX + 240, y: before.minY + 50)) {
             XCTAssertLessThan(image.frame.minX, before.minX)
             XCTAssertEqual(message.frame.minX, margin, accuracy: 1)
         }
@@ -2452,9 +2420,7 @@ final class TranscriptTests: EvenerUITestCase {
     func testTheBeginningIsReachedWithNoButton() {
         openLongConversation()
         // Older turns load as the person nears them. At the very beginning
-        // another swipe moves nothing, and the first thing on the page is
-        // the first turn's time marker, which shows only once nothing older
-        // is left to load.
+        // another swipe moves nothing and the first message leads the page.
         let transcript = element("transcript")
         var top = topRow()
         var last = (top.label, top.frame)
@@ -2464,7 +2430,7 @@ final class TranscriptTests: EvenerUITestCase {
             if (top.label, top.frame) == last { break }
             last = (top.label, top.frame)
         }
-        XCTAssertEqual(topRow().identifier, "transcript.row.time")
+        XCTAssertEqual(topRow().identifier, "transcript.row.user")
         shot("transcript-beginning")
     }
 
@@ -2562,17 +2528,23 @@ final class TranscriptTests: EvenerUITestCase {
         for _ in 0..<12 { transcript.swipeUp(velocity: .fast) }
 
         type("Walk me through the replay path once more", into: "dock.field")
-        sendOnceTheKeyboardIsUp()
+        waitForKeyboard()
+        let area = readableArea()
+        let start = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: area.midX, dy: area.minY + area.height * 0.2))
+        let end = start.withOffset(CGVector(dx: 0, dy: area.height * 0.6))
+        tap("dock.send")
 
-        // Flick the transcript back and forth while the reply streams.
-        let report = element("transcript.measure")
+        // Querying the accessibility tree between flicks blocks the app's main
+        // thread. Read the meter once, after its twelve-second sample.
+        let deadline = ContinuousClock.now + .seconds(12)
         var flicks = 0
-        while !report.exists, flicks < 30 {
-            transcript.swipeDown(velocity: .fast)
-            transcript.swipeUp(velocity: .fast)
+        while ContinuousClock.now < deadline, flicks < 30 {
+            start.press(forDuration: 0.04, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+            end.press(forDuration: 0.04, thenDragTo: start, withVelocity: .fast, thenHoldForDuration: 0)
             flicks += 1
         }
-        waitFor(report)
+        let report = waitFor("transcript.measure")
         let attachment = XCTAttachment(string: report.label)
         attachment.name = "transcript-scroll-measurement"
         attachment.lifetime = .keepAlways
@@ -3176,8 +3148,7 @@ final class TranscriptTests: EvenerUITestCase {
         let offset = CGVector(dx: min(before.width, viewportWidth) * 0.75, dy: 36)
         let point = CGPoint(x: before.minX + offset.dx, y: before.minY + offset.dy)
         XCTAssertTrue(readableArea().intersection(before).contains(point))
-        let start = code.coordinate(withNormalizedOffset: .zero).withOffset(offset)
-        pullLeft(from: start) {
+        pullLeft(from: point) {
             XCTAssertLessThan(code.frame.minX, before.minX)
             if before.width > viewportWidth {
                 XCTAssertEqual(paragraph.frame.minX, margin, accuracy: 1)
@@ -3279,7 +3250,7 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     /// A message that shows whole while Find is open, and no longer does once
-    /// the heading and the composer are back, still shows its last line's match,
+    /// the composer is back, still shows its last line's match,
     /// and shows it again after the phone is turned and turned back.
     func testClosingFindKeepsAMatchInViewWhenItsMessageNoLongerFits() {
         openLongConversation()
@@ -3520,7 +3491,7 @@ final class TranscriptTests: EvenerUITestCase {
         let start = passage.frame
         let tail = following?.frame.minX
         let clocks = app.descendants(matching: .any).matching(identifier: "transcript.timestamp")
-        let point = windowCoordinate(x: start.minX + start.width * 0.85, y: start.midY)
+        let point = CGPoint(x: start.minX + start.width * 0.85, y: start.midY)
         pullLeft(from: point) { [self] in
             let held = passage.frame
             XCTAssertLessThan(held.minX, start.minX - 40)
@@ -3772,58 +3743,46 @@ final class TranscriptTests: EvenerUITestCase {
 
     // MARK: The heading
 
-    /// The session's title, project and state line give their room to the
-    /// transcript while the person reads earlier messages, and come back
-    /// when the person scrolls toward the latest ones. The composer keeps
-    /// its place throughout.
-    func testTheSessionHeadingScrollsAwayWhileReadingEarlierAndReturns() {
+    func testTheCompactTitleAndComposerStayPutWhenScrollingReverses() {
         launch("-demo", "-session", "long")
         let transcript = waitFor("transcript")
         let heading = waitFor("conversation.heading")
-        XCTAssertGreaterThan(heading.frame.height, 0, "the heading is not shown in the opening frame")
+        let title = waitFor("conversation.title")
+        let frame = heading.frame
         let composerTop = waitFor("dock.field").frame.minY
+        func checkChrome() {
+            XCTAssertLessThanOrEqual(heading.frame.height, 44)
+            XCTAssertLessThanOrEqual(title.frame.height, 24)
+            XCTAssertEqual(heading.frame, frame)
+            XCTAssertEqual(waitFor("dock.field").frame.minY, composerTop, accuracy: 1)
+        }
+        checkChrome()
         shot("heading-top")
 
         // A compact stroke down at the latest message ends inside the live
-        // end's margin, and the coast after the finger lifts is what carries
-        // the person into history. Both the way back and the heading follow.
+        // end's margin. The coast carries the person into history.
         XCTAssertFalse(element("transcript.jumpToLatest").exists, "opened away from the live end")
         flickBack(transcript, by: 23)
         shot("heading-after-flick")
         let jumpToLatest = waitFor("transcript.jumpToLatest")
-        waitUntil("the heading makes room as the coast leaves the latest message") {
-            !heading.exists || heading.frame.height == 0
-        }
+        checkChrome()
         shot("heading-flick")
 
-        // The way back returns to the live end with the title in place, so
-        // the ordinary drag below is what hides it.
         jumpToLatest.tap()
         waitUntilGone(jumpToLatest)
-        waitUntil("the heading returns at the live end") {
-            heading.exists && heading.frame.height > 0
-        }
+        checkChrome()
 
-        // A finger drag down carries the transcript toward earlier messages.
         drag(transcript, by: 260)
-        waitUntil("the heading makes room while reading earlier") {
-            !heading.exists || heading.frame.height == 0
-        }
-        XCTAssertEqual(waitFor("dock.field").frame.minY, composerTop, accuracy: 1)
+        checkChrome()
         shot("heading-reading")
 
-        // Read further back, then reverse only a little. The heading comes
-        // back while the transcript is still away from the latest message,
-        // so resting at the end is not what brings it back.
+        // Reverse while still away from the latest message.
         drag(transcript, by: 260)
         waitFor("transcript.jumpToLatest")
         drag(transcript, by: -120)
-        waitUntil("the heading returns on a short reverse, still reading earlier") {
-            heading.exists && heading.frame.height > 0
-        }
         XCTAssertTrue(element("transcript.jumpToLatest").exists,
                       "the short reverse reached the latest message")
-        XCTAssertEqual(waitFor("dock.field").frame.minY, composerTop, accuracy: 1)
+        checkChrome()
         shot("heading-return")
 
         // Continuing toward the latest messages keeps the heading in view.
@@ -3831,13 +3790,10 @@ final class TranscriptTests: EvenerUITestCase {
             drag(transcript, by: -260)
         }
         waitUntilGone(element("transcript.jumpToLatest"))
-        XCTAssertGreaterThan(waitFor("conversation.heading").frame.height, 0,
-                             "reaching the latest message put the heading away")
+        checkChrome()
     }
 
-    /// A scroll back from the live end shorter than the room the heading
-    /// would give back moves the page by as much as the finger moved, and
-    /// the page stays there.
+    /// A short scroll back moves the page by as much as the finger moved.
     func testAShortScrollBackFromTheLiveEndMovesThePageWithTheFinger() {
         openLongConversation()
         XCTAssertGreaterThan(waitFor("conversation.heading").frame.height, 0,
@@ -3883,28 +3839,27 @@ final class TranscriptTests: EvenerUITestCase {
         shot("heading-ends-page-up")
     }
 
-    /// The large heading and the bar's inline title take turns: the heading at
-    /// the live end with Find closed, the title otherwise.
-    func testTheHeadingFoldsToTheInlineTitleForFindAndReadingBack() {
+    func testTheInlineTitleStaysInPlaceForFindAndReadingBack() {
         openLongConversation()
         let heading = waitFor("conversation.heading")
+        let frame = heading.frame
         let barName = inlineTitle(reading: waitFor("conversation.title").label)
-        XCTAssertFalse(barName.exists, "the bar names the conversation above its heading")
+        waitFor(barName)
 
         tap("conversation.find")
         waitFor("find.field")
         waitFor(barName)
-        waitUntilGone(heading)
-        shot("heading-folded-find")
+        XCTAssertEqual(heading.frame, frame)
+        shot("heading-find")
 
         tap("find.done")
         waitFor(heading)
-        waitUntilGone(barName)
+        XCTAssertEqual(heading.frame, frame)
 
         drag(element("transcript"), by: 260)
         waitFor(barName)
-        waitUntilGone(heading)
-        shot("heading-folded-reading")
+        XCTAssertEqual(heading.frame, frame)
+        shot("heading-history")
     }
 
     /// Drags the transcript `dy` points vertically and holds before lifting,
@@ -3927,8 +3882,6 @@ final class TranscriptTests: EvenerUITestCase {
                    withVelocity: XCUIGestureVelocity(1500), thenHoldForDuration: 0)
     }
 
-    /// A search moves the transcript itself. That is not the person reading
-    /// earlier messages, so closing Find brings the heading back.
     func testFindsJumpsDoNotPutTheSessionHeadingAway() {
         openLongConversation()
         waitFor("conversation.heading")
@@ -3945,34 +3898,27 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertGreaterThan(heading.frame.height, 0, "a search jump put the heading away")
     }
 
-    /// Finding the last message does not reveal a title hidden by scrolling back.
-    func testFindAtTheEndDoesNotRevealAHiddenHeading() {
+    func testFindAtTheEndKeepsTheTitleInPlace() {
         openLongConversation()
         let transcript = waitFor("transcript")
         let heading = waitFor("conversation.heading")
-        XCTAssertGreaterThan(heading.frame.height, 0, "the heading is not shown in the opening frame")
-
-        // Read far enough back that the heading is away and the transcript
-        // offers the way to the latest message.
+        let frame = heading.frame
         drag(transcript, by: 260)
-        waitUntil("the heading makes room while reading earlier") {
-            !heading.exists || heading.frame.height == 0
-        }
         let jumpToLatest = waitFor("transcript.jumpToLatest")
+        XCTAssertEqual(heading.frame, frame)
 
         // "still open" closes the last message, and nothing earlier has it.
         tap("conversation.find")
         type("still open", into: "find.field")
         let passage = waitFor("find.passage")
         waitUntilStill(passage, "the search settles on the last message")
-        shot("find-end-hidden-heading")
+        shot("find-end-heading")
         // The search really moved the transcript: closing it leaves the end
         // in view, with no way back to the latest message.
         tap("find.done")
         waitUntilGone(element("find.field"))
         waitUntilGone(jumpToLatest)
-        XCTAssertTrue(!heading.exists || heading.frame.height == 0,
-                      "a search at the end revealed the heading the person scrolled away")
+        XCTAssertEqual(heading.frame, frame)
     }
 
     // MARK: A saved copy

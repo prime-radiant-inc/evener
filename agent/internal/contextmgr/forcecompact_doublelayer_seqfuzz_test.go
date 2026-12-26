@@ -5,12 +5,9 @@ import (
 	"context"
 	"os"
 	"reflect"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 
@@ -190,71 +187,39 @@ func newDoubleLayerModel(preserveRecent int, sawLayer2 *atomic.Bool) *doubleLaye
 	return &doubleLayerModel{preserveRecent: preserveRecent, cm: cm, sawLayer2: sawLayer2}
 }
 
-func (m *doubleLayerModel) nextID(prefix string) string {
-	m.ctr++
-	return prefix + "_" + strconv.Itoa(m.ctr) + "_"
-}
-
 func (m *doubleLayerModel) applyOp(rt *rapid.T, op dlOp, step int) {
 	switch op {
 	case dlOpAddUser:
-		tok := m.nextID("USER")
-		m.history = append(m.history, schema.Turn{Kind: schema.TurnUserInput, Message: llm.User(tok)})
-		m.userTokens = append(m.userTokens, tok)
+		appendUserTurn(&m.history, &m.userTokens, &m.ctr)
 
 	case dlOpAddAck:
-		// Short assistant text (<50 chars): neither a working note nor a
-		// conversation entry, so it is NOT retained by compaction. Not tracked.
-		m.history = append(m.history, schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("ok")})
+		appendAckTurn(&m.history)
 
 	case dlOpAddNote:
-		tok := m.nextID("NOTE")
-		// >50 and <500 chars: captured verbatim as a working note.
-		text := tok + strings.Repeat("x", 55)
-		m.history = append(m.history, schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant(text)})
-		m.noteTokens = append(m.noteTokens, tok)
+		appendNoteTurn(&m.history, &m.noteTokens, &m.ctr)
 
 	case dlOpAddEdit:
-		id := m.nextID("call")
-		path := "f" + m.nextID("p") + ".go"
-		m.history = append(m.history,
-			schema.Turn{Kind: schema.TurnAssistant, Message: assistantWithToolCall(id, "edit_file", `{"file_path":"`+path+`"}`)},
-			schema.Turn{Kind: schema.TurnTool, Message: llm.ToolResultNamed(id, "edit_file", "OK", false)},
-		)
+		appendEditRound(&m.history, &m.ctr)
 
 	case dlOpAddRead:
-		id := m.nextID("call")
-		m.history = append(m.history,
-			schema.Turn{Kind: schema.TurnAssistant, Message: assistantWithToolCall(id, "read_file", `{"file_path":"r.go"}`)},
-			schema.Turn{Kind: schema.TurnTool, Message: llm.ToolResultNamed(id, "read_file", "1 | x\n", false)},
-		)
+		appendReadRound(&m.history, &m.ctr)
 
 	case dlOpAddCommunicate:
-		tok := m.nextID("AGENT")
-		id := m.nextID("call")
-		cc := agenttest.CommunicateCall(id, tok)
-		m.history = append(m.history,
-			schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &cc}},
-			}},
-			schema.Turn{Kind: schema.TurnTool, Message: llm.ToolResultNamed(id, "communicate", `{"delivered":true}`, false)},
-		)
-		m.agentTokens = append(m.agentTokens, tok)
+		appendCommunicateRound(&m.history, &m.agentTokens, &m.ctr)
 
 	case dlOpAddSteering:
 		// Not tracked: steering content has never been part of the survival
 		// contract (it isn't extracted by checkpoint's collectCheckpointData
 		// either), only added to probe safeCutoff's marker handling.
-		tok := m.nextID("STEER")
+		tok := nextModelID(&m.ctr, "STEER")
 		m.history = append(m.history, schema.NewTurn(schema.TurnSteering, llm.User(tok)))
 
 	case dlOpAddHook:
-		tok := m.nextID("HOOK")
+		tok := nextModelID(&m.ctr, "HOOK")
 		m.history = append(m.history, schema.NewTurn(schema.TurnHookCompleted, llm.System(tok)))
 
 	case dlOpAddAttention:
-		tok := m.nextID("ATTN")
+		tok := nextModelID(&m.ctr, "ATTN")
 		m.history = append(m.history, schema.NewTurn(schema.TurnAttentionResolution, llm.System(tok)))
 
 	case dlOpCompact:
@@ -271,10 +236,8 @@ func (m *doubleLayerModel) compact(rt *rapid.T, step int) {
 
 	// I7: the pure checkpoint extractor is deterministic on identical input
 	// (timestamps aside — checkpoint stamps the new turn with time.Now()).
-	c1 := checkpoint(cloneHistory(before), m.preserveRecent, &CompactionMeta{}, "communicate")
-	c2 := checkpoint(cloneHistory(before), m.preserveRecent, &CompactionMeta{}, "communicate")
-	if !bytes.Equal(mustJSON(zeroTimestamps(c1)), mustJSON(zeroTimestamps(c2))) {
-		rt.Fatalf("step %d: checkpoint nondeterministic:\n a=%s\n b=%s", step, mustJSON(zeroTimestamps(c1)), mustJSON(zeroTimestamps(c2)))
+	c1, ok := deterministicCheckpoint(rt, step, before, m.preserveRecent)
+	if !ok {
 		return
 	}
 
@@ -347,13 +310,7 @@ func (m *doubleLayerModel) compact(rt *rapid.T, step int) {
 
 	// safeCutoff guarantee: the tail never STARTS with a bare tool/steering
 	// turn (its tool call would be orphaned in the dropped prefix).
-	if len(tail) > 0 {
-		switch tail[0].Kind {
-		case schema.TurnTool, schema.TurnToolResults, schema.TurnSteering:
-			rt.Fatalf("step %d: preserved tail starts with %s — its tool call was orphaned", step, tail[0].Kind)
-			return
-		}
-	}
+	requireSafeTailHead(rt, step, tail)
 
 	// I5: content folded into a Layer-2 summary loses the re-extraction
 	// survival guarantee (see the test's doc comment). Prune any tracked
@@ -400,69 +357,11 @@ func (m *doubleLayerModel) checkInvariants(rt *rapid.T, step int) {
 		return
 	}
 
-	// I3: every tool result references a tool call seen EARLIER in history.
-	seenCall := map[string]bool{}
-	for _, t := range m.history {
-		if t.Kind == schema.TurnAssistant {
-			for _, p := range t.Message.Content {
-				if p.Kind == llm.ContentToolCall && p.ToolCall != nil {
-					seenCall[p.ToolCall.ID] = true
-				}
-			}
-		}
-		if t.Kind == schema.TurnTool || t.Kind == schema.TurnToolResults {
-			for _, p := range t.Message.Content {
-				if p.Kind == llm.ContentToolResult && p.ToolResult != nil && !seenCall[p.ToolResult.ToolCallID] {
-					rt.Fatalf("step %d: orphaned tool result %q (no preceding call)", step, p.ToolResult.ToolCallID)
-					return
-				}
-			}
-		}
-	}
-
-	// I4: every tool call has a matching result somewhere in history.
-	resultIDs := map[string]bool{}
-	for _, t := range m.history {
-		if t.Kind == schema.TurnTool || t.Kind == schema.TurnToolResults {
-			for _, p := range t.Message.Content {
-				if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
-					resultIDs[p.ToolResult.ToolCallID] = true
-				}
-			}
-		}
-	}
-	for _, t := range m.history {
-		if t.Kind != schema.TurnAssistant {
-			continue
-		}
-		for _, p := range t.Message.Content {
-			if p.Kind == llm.ContentToolCall && p.ToolCall != nil && !resultIDs[p.ToolCall.ID] {
-				rt.Fatalf("step %d: dangling tool call %q (no result)", step, p.ToolCall.ID)
-				return
-			}
-		}
-	}
+	// I3/I4: every tool result references an earlier call, and every call has a result.
+	requireToolCallPairing(rt, step, m.history)
 
 	// I5: all currently-tracked content survives. compact() prunes a token
 	// from these lists the moment it's folded into a Layer-2 summary, so
 	// what remains here must always be found.
-	hb := mustJSON(m.history)
-	for _, tok := range m.userTokens {
-		if !bytes.Contains(hb, []byte(tok)) {
-			rt.Fatalf("step %d: user message %q lost from history", step, tok)
-			return
-		}
-	}
-	for _, tok := range m.agentTokens {
-		if !bytes.Contains(hb, []byte(tok)) {
-			rt.Fatalf("step %d: agent reply %q lost from history", step, tok)
-			return
-		}
-	}
-	for _, tok := range m.noteTokens {
-		if !bytes.Contains(hb, []byte(tok)) {
-			rt.Fatalf("step %d: working note %q lost from history", step, tok)
-			return
-		}
-	}
+	requireTrackedTokens(rt, step, m.history, m.userTokens, m.agentTokens, m.noteTokens)
 }

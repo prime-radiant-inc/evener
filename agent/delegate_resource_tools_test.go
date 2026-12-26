@@ -250,9 +250,9 @@ func TestDelegateTools_StatusAndListProjectPublicLifecycle(t *testing.T) {
 	settlingID := "dlg_public_settling"
 	seedStableToolRunningDelegate(t, s, settlingID, "", time.Unix(10, 0).UTC())
 	lease := delegateLease{delegateID: settlingID, generation: 1}
-	claim, continueRun, err := s.delegateController.BeginSettlement(lease)
+	claim, continueRun, err := s.delegateController.BeginRunFinalization(lease, delegateSettlementOrdinary, nil)
 	if err != nil || continueRun {
-		t.Fatalf("BeginSettlement = claim:%#v continue:%t err:%v", claim, continueRun, err)
+		t.Fatalf("BeginRunFinalization = claim:%#v continue:%t err:%v", claim, continueRun, err)
 	}
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: json.RawMessage(`"done"`)}
 	if _, err := s.delegateController.CompleteSettlement(claim, &packet); err != nil {

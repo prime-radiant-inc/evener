@@ -58,7 +58,7 @@ func TestSupervisionBoundary_NotRunning(t *testing.T) {
 func TestBeginFinalization_InvalidMode(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
-	_, _, err := c.BeginFinalization(delegateLease{delegateID: "dlg_target", generation: 1}, delegateSettlementMode(99))
+	_, _, err := c.BeginRunFinalization(delegateLease{delegateID: "dlg_target", generation: 1}, delegateSettlementMode(99), nil)
 	if !errors.Is(err, errDelegateTargetBusy) {
 		t.Fatalf("expected errDelegateTargetBusy, got %v", err)
 	}
@@ -68,7 +68,7 @@ func TestBeginFinalization_InvalidMode(t *testing.T) {
 // for terminal mode (lines 98-100).
 func TestBeginFinalization_StaleLease_Terminal(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	_, _, err := c.BeginFinalization(delegateLease{delegateID: "nonexistent", generation: 1}, delegateSettlementTerminal)
+	_, _, err := c.BeginRunFinalization(delegateLease{delegateID: "nonexistent", generation: 1}, delegateSettlementTerminal, nil)
 	if !errors.Is(err, errDelegateStaleLease) {
 		t.Fatalf("err = %v, want errDelegateStaleLease", err)
 	}
@@ -78,7 +78,7 @@ func TestBeginFinalization_StaleLease_Terminal(t *testing.T) {
 // for ordinary mode with no stop (lines 75-82).
 func TestBeginFinalization_StaleLease_Ordinary(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	_, _, err := c.BeginFinalization(delegateLease{delegateID: "nonexistent", generation: 1}, delegateSettlementOrdinary)
+	_, _, err := c.BeginRunFinalization(delegateLease{delegateID: "nonexistent", generation: 1}, delegateSettlementOrdinary, nil)
 	if !errors.Is(err, errDelegateStaleLease) {
 		t.Fatalf("err = %v, want errDelegateStaleLease", err)
 	}
@@ -90,7 +90,7 @@ func TestBeginFinalization_TerminalNotRunningOrStopping(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
 	setDelegatePhase(c, "dlg_target", delegatestore.PhaseSettling)
-	_, _, err := c.BeginFinalization(delegateLease{delegateID: "dlg_target", generation: 1}, delegateSettlementTerminal)
+	_, _, err := c.BeginRunFinalization(delegateLease{delegateID: "dlg_target", generation: 1}, delegateSettlementTerminal, nil)
 	if !errors.Is(err, errDelegateTargetBusy) {
 		t.Fatalf("err = %v, want errDelegateTargetBusy", err)
 	}

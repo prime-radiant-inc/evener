@@ -131,9 +131,7 @@ func TestE2E_VoicePendingQuestionsAndFreeTextAnswer(t *testing.T) {
 	f.device.send(fmt.Sprintf(`{"type":"interrupt","generation":%d,"playedSamples":{}}`, delivery.PresentationGeneration+1))
 	voiceJourneyEvent(t, f.device, "stop")
 	request.RespondToolCall("communicate", communicateArgs(reply))
-	freshStart := voiceJourneyEvent(t, f.device, "speech_start")
-	freshPeer := f.openSpeaker(t)
-	fresh := f.speechRequest(t, freshPeer, freshStart, reply)
+	freshPeer, fresh := voiceStartSpeech(t, f, reply)
 	if fresh.CanonicalSourceItemID == source.ID {
 		t.Fatal("reconnect replayed the resolved question")
 	}

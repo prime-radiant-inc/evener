@@ -24,6 +24,23 @@ func quietYieldRawCommentary(t *testing.T, raw json.RawMessage) string {
 	return payload.Commentary
 }
 
+// quietYieldAuthorship is the agent authorship every quiet-yield fixture entry
+// records.
+func quietYieldAuthorship() *schema.TranscriptAuthorship {
+	return &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "root-session"}}
+}
+
+func quietYieldAuthored(turn schema.Turn) schema.Turn {
+	turn.Authorship = quietYieldAuthorship()
+	return turn
+}
+
+// quietCompletion is the completion entry quiet-yield fixtures record: a status
+// and timestamp, with no completed-at or duration and no message.
+func quietCompletion(turnID string, status schema.TurnCompletionStatus, second int) schema.Turn {
+	return at(inTurn(turnID, schema.Turn{Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: status}}), second)
+}
+
 func quietYieldFixture(withCompanion bool) fixture {
 	quiet := true
 	commentary := ""
@@ -37,47 +54,27 @@ func quietYieldFixture(withCompanion bool) fixture {
 		panic(err)
 	}
 	quietState := json.RawMessage(state)
-	author := &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "root-session"}}
-	content := []llm.ContentPart{
-		{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "quiet-thought-sentinel"}},
-	}
+	content := []llm.ContentPart{thinking("quiet-thought-sentinel")}
 	if withCompanion {
-		content = append(content, llm.ContentPart{Kind: llm.ContentText, Text: "companion-sentinel"})
+		content = append(content, text("companion-sentinel"))
 	}
 	content = append(content,
-		llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_sibling", Name: "job_list", Arguments: json.RawMessage(`{}`)}},
-		llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-			ID: "call_quiet", Name: "communicate",
-			Arguments: json.RawMessage(`{"content":"waiting on CI","next":"log_quietly_and_end_turn"}`),
-		}},
+		call("call_sibling", "job_list", `{}`),
+		call("call_quiet", "communicate", `{"content":"waiting on CI","next":"log_quietly_and_end_turn"}`),
 	)
+	quietTurn := quietYieldAuthored(at(inTurn("turn_1", inRound(assistant(content...), "r_2")), 4))
+	quietTurn.QuietCompanion = withCompanion
+	quietResult := result("call_quiet", "communicate", "")
+	quietResult.ToolResult.ToolState = quietState
 	return fixture{
 		name: "quiet-yield",
 		lines: []fixtureLine{
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("go")}, 1)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Kind: schema.TurnAssistant, Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentText, Text: "earlier-round-sentinel"},
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_watch", Name: "job_watch", Arguments: json.RawMessage(`{}`)}},
-				},
-			}}, 2)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Kind: schema.TurnToolResults, Message: llm.Message{
-				Role:    llm.RoleTool,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_watch", Name: "job_watch", Content: "ok"}}},
-			}}, 3)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_2", Authorship: author, Kind: schema.TurnAssistant, QuietCompanion: withCompanion, Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: content,
-			}}, 4)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_2", Kind: schema.TurnToolResults, Message: llm.Message{
-				Role: llm.RoleTool,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_sibling", Name: "job_list", Content: "none"}},
-					{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_quiet", Name: "communicate", ToolState: quietState}},
-				},
-			}}, 5)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}}, 6)),
+			entryLine(at(opens("turn_1", schema.TurnSpanExecution, user("go")), 1)),
+			entryLine(at(inTurn("turn_1", inRound(assistant(text("earlier-round-sentinel"), call("call_watch", "job_watch", `{}`)), "r_1")), 2)),
+			entryLine(at(inTurn("turn_1", inRound(results(result("call_watch", "job_watch", "ok")), "r_1")), 3)),
+			entryLine(quietTurn),
+			entryLine(at(inTurn("turn_1", inRound(results(result("call_sibling", "job_list", "none"), quietResult), "r_2")), 5)),
+			entryLine(quietCompletion("turn_1", schema.TurnCompleted, 6)),
 		},
 	}
 }
@@ -239,16 +236,11 @@ func TestQuietYieldIndexParityColdAndIncremental(t *testing.T) {
 	t.Run("historical_cut_fallback_replay_handles_settled_quiet_companion", func(t *testing.T) {
 		t.Parallel()
 		fx := quietYieldFixture(true)
+		nextResult := result("call_nameless", "", "ok")
 		fx.lines = append(fx.lines,
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_2", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("next")}, 7)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_2", RoundID: "r_3", Kind: schema.TurnAssistant, Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_nameless", Name: "job_list", Arguments: json.RawMessage(`{}`)}}},
-			}}, 8)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_2", RoundID: "r_3", Kind: schema.TurnToolResults, Message: llm.Message{
-				Role:    llm.RoleTool,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_nameless", Content: "ok"}}},
-			}}, 9)),
+			entryLine(at(opens("turn_2", schema.TurnSpanExecution, user("next")), 7)),
+			entryLine(at(inTurn("turn_2", inRound(assistant(call("call_nameless", "job_list", `{}`)), "r_3")), 8)),
+			entryLine(at(inTurn("turn_2", inRound(results(nextResult), "r_3")), 9)),
 		)
 		path, lines := writeHeaderOnly(t, fx)
 		for _, line := range lines[:8] {
@@ -280,29 +272,28 @@ func TestQuietYieldIndexParityColdAndIncremental(t *testing.T) {
 		t.Parallel()
 		updateState := json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":false}`)
 		quietState := json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":true,"communicate_quiet":true,"communicate_quiet_commentary":"Working on X"}`)
+		updateTurn := at(inTurn("turn_1", inRound(assistant(
+			text("Working on X"),
+			call("call_msg", "communicate", `{"content":"Working on X","next":"send_and_continue"}`),
+			call("call_quiet", "communicate", `{"content":"waiting","next":"log_quietly_and_end_turn"}`),
+		), "r_1")), 2)
+		updateTurn.QuietCompanion = true
+		updateResult := result("call_msg", "communicate", `{"accepted":true,"end_turn":false}`)
+		updateResult.ToolResult.ToolState = updateState
+		quietResult := result("call_quiet", "communicate", `{"accepted":true,"end_turn":true}`)
+		quietResult.ToolResult.ToolState = quietState
 		fx := fixture{
 			name: "quiet-update-echo",
 			lines: []fixtureLine{
-				entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("go")}, 1)),
-				entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Kind: schema.TurnAssistant, QuietCompanion: true, Message: llm.Message{
-					Role: llm.RoleAssistant,
-					Content: []llm.ContentPart{
-						{Kind: llm.ContentText, Text: "Working on X"},
-						{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_msg", Name: "communicate", Arguments: json.RawMessage(`{"content":"Working on X","next":"send_and_continue"}`)}},
-						{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_quiet", Name: "communicate", Arguments: json.RawMessage(`{"content":"waiting","next":"log_quietly_and_end_turn"}`)}},
+				entryLine(at(opens("turn_1", schema.TurnSpanExecution, user("go")), 1)),
+				entryLine(updateTurn),
+				entryLine(at(inTurn("turn_1", schema.Turn{
+					Kind: schema.TurnCommunicate, Communicate: &schema.CommunicateInfo{
+						CallID: "call_msg", EndTurn: false, Message: "Working on X",
 					},
-				}}, 2)),
-				entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCommunicate, Communicate: &schema.CommunicateInfo{
-					CallID: "call_msg", EndTurn: false, Message: "Working on X",
-				}}, 3)),
-				entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Kind: schema.TurnToolResults, Message: llm.Message{
-					Role: llm.RoleTool,
-					Content: []llm.ContentPart{
-						{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_msg", Name: "communicate", Content: `{"accepted":true,"end_turn":false}`, ToolState: updateState}},
-						{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_quiet", Name: "communicate", Content: `{"accepted":true,"end_turn":true}`, ToolState: quietState}},
-					},
-				}}, 4)),
-				entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}}, 5)),
+				}), 3)),
+				entryLine(at(inTurn("turn_1", inRound(results(updateResult, quietResult), "r_1")), 4)),
+				entryLine(quietCompletion("turn_1", schema.TurnCompleted, 5)),
 			},
 		}
 		coldPath := writeFixture(t, fx)
@@ -420,10 +411,7 @@ func TestQuietYieldIndexParityColdAndIncremental(t *testing.T) {
 	t.Run("companion_stays_suppressed_on_turn_completion_without_result", func(t *testing.T) {
 		t.Parallel()
 		fx := quietYieldFixture(true)
-		fx.lines = append(fx.lines[:4], entryLine(at(schema.Turn{
-			Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCompletion,
-			Completion: &schema.TurnCompletionInfo{Status: schema.TurnInterrupted},
-		}, 5)))
+		fx.lines = append(fx.lines[:4], entryLine(quietCompletion("turn_1", schema.TurnInterrupted, 5)))
 		path, lines := writeHeaderOnly(t, fx)
 		for _, line := range lines[:4] {
 			appendBytes(t, path, line)
@@ -478,27 +466,17 @@ func TestQuietYieldPreToolUseBlankedMessageLeavesProseVisible(t *testing.T) {
 				// into a quiet yield. The producer saw a non-quiet call, so it did not
 				// stamp QuietCompanion and the companion prose stays visible.
 				fx.lines[3].turn.QuietCompanion = false
-				fx.lines[3].turn.Message.Content[3] = llm.ContentPart{
-					Kind:     llm.ContentToolCall,
-					ToolCall: &llm.ToolCallData{ID: "call_quiet", Name: "communicate", Arguments: json.RawMessage(`{"content":"original","next":"send_and_end_turn"}`)},
-				}
+				fx.lines[3].turn.Message.Content[3] = call("call_quiet", "communicate", `{"content":"original","next":"send_and_end_turn"}`)
 				fx.lines[4].turn.Message.Content[1].ToolResult.ToolState = json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":true,"communicate_quiet":true}`)
 				if sibling {
-					fx.lines[3].turn.Message.Content = append(fx.lines[3].turn.Message.Content, llm.ContentPart{
-						Kind:     llm.ContentToolCall,
-						ToolCall: &llm.ToolCallData{ID: "call_msg", Name: "communicate", Arguments: json.RawMessage(`{"content":"companion-sentinel","next":"send_and_continue"}`)},
-					})
-					comm := entryLine(at(schema.Turn{
-						Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCommunicate,
+					fx.lines[3].turn.Message.Content = append(fx.lines[3].turn.Message.Content, call("call_msg", "communicate", `{"content":"companion-sentinel","next":"send_and_continue"}`))
+					comm := entryLine(at(inTurn("turn_1", schema.Turn{
+						Kind:        schema.TurnCommunicate,
 						Communicate: &schema.CommunicateInfo{CallID: "call_msg", EndTurn: false, Message: "companion-sentinel"},
-					}, 5))
-					fx.lines[4].turn.Message.Content = append(fx.lines[4].turn.Message.Content, llm.ContentPart{
-						Kind: llm.ContentToolResult,
-						ToolResult: &llm.ToolResultData{
-							ToolCallID: "call_msg", Name: "communicate", Content: `{"accepted":true,"end_turn":false}`,
-							ToolState: json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":false}`),
-						},
-					})
+					}), 5))
+					siblingResult := result("call_msg", "communicate", `{"accepted":true,"end_turn":false}`)
+					siblingResult.ToolResult.ToolState = json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":false}`)
+					fx.lines[4].turn.Message.Content = append(fx.lines[4].turn.Message.Content, siblingResult)
 					fx.lines = append(fx.lines[:4], append([]fixtureLine{comm}, fx.lines[4:]...)...)
 				}
 				path, lines := writeHeaderOnly(t, fx)
@@ -578,23 +556,22 @@ func TestQuietYieldPreToolUseSuppliedMessageOnBlankCommunicate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			toolResult := result("call_q", "communicate", `{"accepted":true}`)
+			toolResult.ToolResult.ToolState = tc.toolState
 			fx := fixture{
 				name: "hook-supplied-" + tc.name,
 				lines: []fixtureLine{
-					entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("go")}, 1)),
-					entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r1", Kind: schema.TurnAssistant, Message: llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{
-							{Kind: llm.ContentText, Text: tc.prose},
-							{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_q", Name: "communicate", Arguments: json.RawMessage(`{"content":"original","next":"send_and_end_turn"}`)}},
-						},
-					}}, 2)),
-					entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCommunicate, Communicate: &schema.CommunicateInfo{CallID: "call_q", EndTurn: tc.endTurn, Message: tc.hookReply}}, 3)),
-					entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r1", Kind: schema.TurnToolResults, Message: llm.Message{
-						Role:    llm.RoleTool,
-						Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_q", Name: "communicate", Content: `{"accepted":true}`, ToolState: tc.toolState}}},
-					}}, 4)),
-					entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}}, 5)),
+					entryLine(at(opens("turn_1", schema.TurnSpanExecution, user("go")), 1)),
+					entryLine(at(inTurn("turn_1", inRound(assistant(
+						text(tc.prose),
+						call("call_q", "communicate", `{"content":"original","next":"send_and_end_turn"}`),
+					), "r1")), 2)),
+					entryLine(at(inTurn("turn_1", schema.Turn{
+						Kind:        schema.TurnCommunicate,
+						Communicate: &schema.CommunicateInfo{CallID: "call_q", EndTurn: tc.endTurn, Message: tc.hookReply},
+					}), 3)),
+					entryLine(at(inTurn("turn_1", inRound(results(toolResult), "r1")), 4)),
+					entryLine(quietCompletion("turn_1", schema.TurnCompleted, 5)),
 				},
 			}
 			coldPath := writeFixture(t, fx)
@@ -646,28 +623,21 @@ func TestQuietYieldNextEnumNoteAndZeroIncarnationRotation(t *testing.T) {
 	t.Parallel()
 	const waitNote = "Waiting on CI job_123"
 	quietState := json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":true,"communicate_quiet":true,"communicate_quiet_note":"Waiting on CI job_123","communicate_quiet_commentary":"companion-prose"}`)
-	author := &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "root-session"}}
+	assistantTurn := quietYieldAuthored(at(inTurn("turn_1", inRound(assistant(
+		thinking("quiet-thought"),
+		text("companion-prose"),
+		call("call_q", "communicate", `{"content":"Waiting on CI job_123","next":"log_quietly_and_end_turn"}`),
+	), "r_1")), 2))
+	assistantTurn.QuietCompanion = true
+	quietResult := result("call_q", "communicate", "")
+	quietResult.ToolResult.ToolState = quietState
 	fx := fixture{
 		name: "quiet-next-enum-note",
 		lines: []fixtureLine{
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("go")}, 1)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Authorship: author, Kind: schema.TurnAssistant, QuietCompanion: true, Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "quiet-thought"}},
-					{Kind: llm.ContentText, Text: "companion-prose"},
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-						ID:        "call_q",
-						Name:      "communicate",
-						Arguments: json.RawMessage(`{"content":"Waiting on CI job_123","next":"log_quietly_and_end_turn"}`),
-					}},
-				},
-			}}, 2)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Kind: schema.TurnToolResults, Message: llm.Message{
-				Role:    llm.RoleTool,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_q", Name: "communicate", ToolState: quietState}}},
-			}}, 3)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}}, 4)),
+			entryLine(at(opens("turn_1", schema.TurnSpanExecution, user("go")), 1)),
+			entryLine(assistantTurn),
+			entryLine(at(inTurn("turn_1", inRound(results(quietResult), "r_1")), 3)),
+			entryLine(quietCompletion("turn_1", schema.TurnCompleted, 4)),
 		},
 	}
 
@@ -723,34 +693,23 @@ func TestQuietYieldNextEnumNoteAndZeroIncarnationRotation(t *testing.T) {
 func TestBareTextQuietYieldAssistantParity(t *testing.T) {
 	t.Parallel()
 	const multiline = "Waiting on child\nSecond detail line"
-	author := &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "root-session"}}
+	bareTurn := func(turnID, roundID string, second int, parts ...llm.ContentPart) schema.Turn {
+		turn := quietYieldAuthored(at(inTurn(turnID, inRound(assistant(parts...), roundID)), second))
+		turn.QuietYield = true
+		return turn
+	}
 	fx := fixture{
 		name: "bare-text-quiet-assistant",
 		lines: []fixtureLine{
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("go")}, 1)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_bare_1", Authorship: author, Kind: schema.TurnAssistant, QuietYield: true, Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "quiet-thought"}},
-					{Kind: llm.ContentText, Text: multiline},
-				},
-			}}, 2)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}}, 3)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_2", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("next")}, 4)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_2", RoundID: "r_bare_2", Authorship: author, Kind: schema.TurnAssistant, QuietYield: true, Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "Single line note"}},
-			}}, 5)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_2", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}}, 6)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_3", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("order")}, 7)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_3", RoundID: "r_bare_3", Authorship: author, Kind: schema.TurnAssistant, QuietYield: true, Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentText, Text: "Text before thought"},
-					{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "trailing-thought"}},
-				},
-			}}, 8)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_3", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}}, 9)),
+			entryLine(at(opens("turn_1", schema.TurnSpanExecution, user("go")), 1)),
+			entryLine(bareTurn("turn_1", "r_bare_1", 2, thinking("quiet-thought"), text(multiline))),
+			entryLine(quietCompletion("turn_1", schema.TurnCompleted, 3)),
+			entryLine(at(opens("turn_2", schema.TurnSpanExecution, user("next")), 4)),
+			entryLine(bareTurn("turn_2", "r_bare_2", 5, text("Single line note"))),
+			entryLine(quietCompletion("turn_2", schema.TurnCompleted, 6)),
+			entryLine(at(opens("turn_3", schema.TurnSpanExecution, user("order")), 7)),
+			entryLine(bareTurn("turn_3", "r_bare_3", 8, text("Text before thought"), thinking("trailing-thought"))),
+			entryLine(quietCompletion("turn_3", schema.TurnCompleted, 9)),
 		},
 	}
 
@@ -828,23 +787,17 @@ func TestBareTextQuietYieldAssistantParity(t *testing.T) {
 // split catch-up.
 func TestQuietYieldEmptyCallArgumentsKeepsAuthorship(t *testing.T) {
 	t.Parallel()
-	author := &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "root-session"}}
 	quietState := json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":true,"communicate_quiet":true,"communicate_quiet_note":"waiting"}`)
+	assistantTurn := quietYieldAuthored(at(inTurn("turn_1", inRound(assistant(call("call_q", "communicate", `{}`)), "r_1")), 2))
+	quietResult := result("call_q", "communicate", "")
+	quietResult.ToolResult.ToolState = quietState
 	fx := fixture{
 		name: "quiet-empty-call-arguments",
 		lines: []fixtureLine{
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("go")}, 1)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Authorship: author, Kind: schema.TurnAssistant, Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_q", Name: "communicate", Arguments: json.RawMessage(`{}`)}},
-				},
-			}}, 2)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Kind: schema.TurnToolResults, Message: llm.Message{
-				Role:    llm.RoleTool,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_q", Name: "communicate", ToolState: quietState}}},
-			}}, 3)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}}, 4)),
+			entryLine(at(opens("turn_1", schema.TurnSpanExecution, user("go")), 1)),
+			entryLine(assistantTurn),
+			entryLine(at(inTurn("turn_1", inRound(results(quietResult), "r_1")), 3)),
+			entryLine(quietCompletion("turn_1", schema.TurnCompleted, 4)),
 		},
 	}
 	for _, split := range []bool{false, true} {
@@ -901,7 +854,6 @@ func TestQuietYieldEmptyCallArgumentsKeepsAuthorship(t *testing.T) {
 // reader replays from the saved communicate context.
 func TestQuietYieldOutlineStoresRecordedAuthorship(t *testing.T) {
 	t.Parallel()
-	author := &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "root-session"}}
 	commentary := strings.Repeat("companion prose kept with the quiet yield. ", 80)
 	quietState, err := json.Marshal(map[string]any{
 		"communicate_accepted":         true,
@@ -913,21 +865,16 @@ func TestQuietYieldOutlineStoresRecordedAuthorship(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assistantTurn := quietYieldAuthored(at(inTurn("turn_1", inRound(assistant(call("call_q", "communicate", `{"content":"waiting"}`)), "r_1")), 2))
+	quietResult := result("call_q", "communicate", "")
+	quietResult.ToolResult.ToolState = quietState
 	fx := fixture{
 		name: "quiet-outline-authorship",
 		lines: []fixtureLine{
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("go")}, 1)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Authorship: author, Kind: schema.TurnAssistant, Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_q", Name: "communicate", Arguments: json.RawMessage(`{"content":"waiting"}`)}},
-				},
-			}}, 2)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Kind: schema.TurnToolResults, Message: llm.Message{
-				Role:    llm.RoleTool,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_q", Name: "communicate", ToolState: quietState}}},
-			}}, 3)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}}, 4)),
+			entryLine(at(opens("turn_1", schema.TurnSpanExecution, user("go")), 1)),
+			entryLine(assistantTurn),
+			entryLine(at(inTurn("turn_1", inRound(results(quietResult), "r_1")), 3)),
+			entryLine(quietCompletion("turn_1", schema.TurnCompleted, 4)),
 		},
 	}
 	for _, split := range []bool{false, true} {
@@ -987,14 +934,10 @@ func TestQuietYieldOutlineStoresRecordedAuthorship(t *testing.T) {
 // the prefix instead of deriving state.
 func TestReadAtCutFallsBackOnAQuietIdentityCallInTheTail(t *testing.T) {
 	t.Parallel()
-	author := &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "root-session"}}
-	quietArgs := json.RawMessage(`{"content":"waiting","next":"log_quietly_and_end_turn"}`)
+	assistantTurn := quietYieldAuthored(at(inTurn("turn_1", inRound(assistant(call("call_q", "communicate", `{"content":"waiting","next":"log_quietly_and_end_turn"}`)), "r_1")), 2))
 	prefix := fixture{lines: []fixtureLine{
-		entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("go")}, 1)),
-		entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Authorship: author, Kind: schema.TurnAssistant, Message: llm.Message{
-			Role:    llm.RoleAssistant,
-			Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_q", Name: "communicate", Arguments: quietArgs}}},
-		}}, 2)),
+		entryLine(at(opens("turn_1", schema.TurnSpanExecution, user("go")), 1)),
+		entryLine(assistantTurn),
 	}}
 	path, lines := writeHeaderOnly(t, prefix)
 	for _, line := range lines {
@@ -1010,17 +953,11 @@ func TestReadAtCutFallsBackOnAQuietIdentityCallInTheTail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	appendBytes(t, path, encodeEntry(t, 3, at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Authorship: author, Kind: schema.TurnAssistant, Message: llm.Message{
-		Role:    llm.RoleAssistant,
-		Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_q", Name: "communicate", Arguments: quietArgs}}},
-	}}, 3)))
-	appendBytes(t, path, encodeEntry(t, 4, at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Kind: schema.TurnToolResults, Message: llm.Message{
-		Role: llm.RoleTool,
-		Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
-			ToolCallID: "call_q", Name: "communicate",
-			ToolState: json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":true,"communicate_quiet":true,"communicate_quiet_note":"waiting"}`),
-		}}},
-	}}, 4)))
+	tailAssistant := quietYieldAuthored(at(inTurn("turn_1", inRound(assistant(call("call_q", "communicate", `{"content":"waiting","next":"log_quietly_and_end_turn"}`)), "r_1")), 3))
+	appendBytes(t, path, encodeEntry(t, 3, tailAssistant))
+	tailResult := result("call_q", "communicate", "")
+	tailResult.ToolResult.ToolState = json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":true,"communicate_quiet":true,"communicate_quiet_note":"waiting"}`)
+	appendBytes(t, path, encodeEntry(t, 4, at(inTurn("turn_1", inRound(results(tailResult), "r_1")), 4)))
 	other := openIndex(t, path, t.TempDir())
 	catchUp(t, other)
 	if err := x.ReadAt(expected.Length, func(s *Snapshot) error {
@@ -1050,34 +987,28 @@ func TestReadAtCutFallsBackOnAQuietIdentityCallInTheTail(t *testing.T) {
 // it.
 func TestCommunicateEchoScopesToItsAwaitingEntry(t *testing.T) {
 	t.Parallel()
-	author := &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "root-session"}}
+	completion := quietCompletion("turn_1", schema.TurnCompleted, 6)
+	completion.Completion.AcceptedCommunicateCallID = "call_msg"
 	fx := fixture{
 		name: "two-round-echo",
 		lines: []fixtureLine{
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("go")}, 1)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Authorship: author, Kind: schema.TurnAssistant, Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentText, Text: "Checking now"},
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_shell", Name: "shell", Arguments: json.RawMessage(`{"command":"date"}`)}},
+			entryLine(at(opens("turn_1", schema.TurnSpanExecution, user("go")), 1)),
+			entryLine(quietYieldAuthored(at(inTurn("turn_1", inRound(assistant(
+				text("Checking now"),
+				call("call_shell", "shell", `{"command":"date"}`),
+			), "r_1")), 2))),
+			entryLine(at(inTurn("turn_1", inRound(results(result("call_shell", "shell", "ok")), "r_1")), 3)),
+			entryLine(quietYieldAuthored(at(inTurn("turn_1", inRound(assistant(
+				call("call_msg", "communicate", `{"content":"Checking now","next":"send_and_end_turn"}`),
+			), "r_2")), 4))),
+			entryLine(at(inTurn("turn_1", schema.Turn{
+				Kind:          schema.TurnCommunicate,
+				AcceptedReply: true,
+				Communicate: &schema.CommunicateInfo{
+					CallID: "call_msg", EndTurn: true, Message: "Checking now", EndReason: "done",
 				},
-			}}, 2)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Kind: schema.TurnToolResults, Message: llm.Message{
-				Role:    llm.RoleTool,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_shell", Name: "shell", Content: "ok"}}},
-			}}, 3)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_2", Authorship: author, Kind: schema.TurnAssistant, Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-					ID: "call_msg", Name: "communicate", Arguments: json.RawMessage(`{"content":"Checking now","next":"send_and_end_turn"}`),
-				}}},
-			}}, 4)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCommunicate, AcceptedReply: true, Communicate: &schema.CommunicateInfo{
-				CallID: "call_msg", EndTurn: true, Message: "Checking now", EndReason: "done",
-			}}, 5)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{
-				Status: schema.TurnCompleted, AcceptedCommunicateCallID: "call_msg",
-			}}, 6)),
+			}), 5)),
+			entryLine(completion),
 		},
 	}
 	path := writeFixture(t, fx)
@@ -1111,8 +1042,8 @@ func TestTurnCommunicateWithoutPayloadDoesNotPanic(t *testing.T) {
 	fx := fixture{
 		name: "communicate-nil-payload",
 		lines: []fixtureLine{
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("go")}, 1)),
-			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCommunicate}, 2)),
+			entryLine(at(opens("turn_1", schema.TurnSpanExecution, user("go")), 1)),
+			entryLine(at(inTurn("turn_1", schema.Turn{Kind: schema.TurnCommunicate}), 2)),
 		},
 	}
 	path := writeFixture(t, fx)
@@ -1174,14 +1105,12 @@ func TestCommunicateEchoIgnoresTrailingWhitespace(t *testing.T) {
 			fx := fixture{
 				name: "echo-" + tc.name,
 				lines: []fixtureLine{
-					entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("go")}, 1)),
-					entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Kind: schema.TurnAssistant, Message: llm.Message{
-						Role:    llm.RoleAssistant,
-						Content: tc.content,
-					}}, 2)),
-					entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCommunicate, Communicate: &schema.CommunicateInfo{
-						CallID: "call_msg", EndTurn: true, Message: "All done.",
-					}}, 3)),
+					entryLine(at(opens("turn_1", schema.TurnSpanExecution, user("go")), 1)),
+					entryLine(at(inTurn("turn_1", inRound(assistant(tc.content...), "r_1")), 2)),
+					entryLine(at(inTurn("turn_1", schema.Turn{
+						Kind:        schema.TurnCommunicate,
+						Communicate: &schema.CommunicateInfo{CallID: "call_msg", EndTurn: true, Message: "All done."},
+					}), 3)),
 				},
 			}
 			path := writeFixture(t, fx)

@@ -345,20 +345,15 @@ func formatWatchSummaries(cfgs []*watchConfig) []watchListEntry {
 	return entries
 }
 
-// liveWatchStatuses snapshots the session's visible live watches as structured
-// status rows. It walks the same jm.watches map under the same lock and reuses
-// the same visibility predicate as liveWatchSummaries, so the two projections
-// always agree on which watches are visible; only liveWatchSummaries feeds
-// job_list's model-facing output, and this one leaves it untouched.
-func (jm *jobManager) liveWatchStatuses() []WatchStatusInfo {
-	return jm.liveWatchStatusesForSession(jm.sessionID)
-}
-
-// liveWatchStatusesForSession is liveWatchStatuses' session-parameterized body:
-// it snapshots the configs THIS manager holds that are visible to sessionID. A
-// config with no receiver key belongs to the manager that owns it, so it is
-// visible only when that manager is sessionID's own; otherwise a descendant's
-// keyless watch would leak onto an ancestor's projection.
+// liveWatchStatusesForSession snapshots the configs THIS manager holds that are
+// visible to sessionID as structured status rows. It walks the same jm.watches
+// map under the same lock and reuses the same visibility predicate as
+// liveWatchSummaries, so the two projections always agree on which watches are
+// visible; only liveWatchSummaries feeds job_list's model-facing output, and
+// this one leaves it untouched. A config with no receiver key belongs to the
+// manager that owns it, so it is visible only when that manager is sessionID's
+// own; otherwise a descendant's keyless watch would leak onto an ancestor's
+// projection.
 //
 // The map walk and its visibility predicates run under jm.mu; the formatting and
 // ordering they feed run outside it, so the hub's status-polling read no longer
@@ -448,20 +443,19 @@ func sortWatchStatuses(statuses []WatchStatusInfo) {
 // rows that belong on each of their rows, in one pass over this session's live
 // tree.
 //
-// It is the batch form of LiveWatchesForSession, and the thread LIST path is why
-// it exists: that path knows every row ID before it samples any of them, and
-// resolving them one at a time searched the descendant tree once per row and
-// asked every manager for its rows once per row -- a lock and a fresh slice per
-// manager per row -- so a page of N sessions against N managers paid up to N x N
-// of both. A page now takes one lock per manager: each manager appends its
-// watches once, keyed by the row each one belongs on, and every requested ID
-// reads its rows back out of that.
+// The thread LIST path is why it exists: that path knows every row ID before it
+// samples any of them, and resolving them one at a time would search the
+// descendant tree once per row and ask every manager for its rows once per row
+// -- a lock and a fresh slice per manager per row -- so a page of N sessions
+// against N managers would pay up to N x N of both. A page takes one lock per
+// manager: each manager appends its watches once, keyed by the row each one
+// belongs on, and every requested ID reads its rows back out of that.
 //
 // An entry exists only for an ID this session can answer for: the root, or a
 // live descendant. A present entry with an empty non-nil slice is a real answer
-// -- that row has no watches now -- exactly as the single-ID resolvers' non-nil
-// empty is; an absent ID is their nil answer (an empty or unknown ID, and the
-// root asked through LiveWatchesForDescendant). No IDs means no answers: nil.
+// -- that row has no watches now, so a watch cleared since the last refresh
+// leaves the row; an absent ID (empty or unknown) means "no fresh sample, leave
+// the cached projection alone". No IDs means no answers: nil.
 func (s *Session) LiveWatchRowsForSessions(sessionIDs []string) map[string][]WatchStatusInfo {
 	if s == nil || len(sessionIDs) == 0 {
 		return nil

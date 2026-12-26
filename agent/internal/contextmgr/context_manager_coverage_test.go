@@ -9,50 +9,9 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// TestEstimateUsage_NoPriorMeasurement covers the estimate-from-history branch
-// (gremlins flagged context_manager.go:196 as not covered): with no recorded
-// input-token measurement, Used is the char/4 estimate of the whole history plus
-// the system-prompt budget, and Remaining is the window minus that.
-func TestEstimateUsage_NoPriorMeasurement(t *testing.T) {
-	const window = 1_000_000
-	cm := NewManager(testProfile("openai", "gpt-5.2", window), nil, newAuxCaller(nil))
-	history := []schema.Turn{
-		{Kind: schema.TurnUserInput, Message: llm.User("write a parser for the config file")},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("Sure, here is the plan.")},
-	}
-	const sysPromptChars = 4_000
-
-	want := cm.estimateTokens(history) + sysPromptChars/4
-	m := cm.EstimateUsage(history, sysPromptChars)
-	if m.Window != window {
-		t.Errorf("Window = %d, want %d", m.Window, window)
-	}
-	if m.Used != want {
-		t.Errorf("Used = %d, want %d (estimateTokens + sysPromptChars/4)", m.Used, want)
-	}
-	if m.Remaining != window-want {
-		t.Errorf("Remaining = %d, want %d", m.Remaining, window-want)
-	}
-}
-
-// TestEstimateUsage_RemainingClampedToZero exercises the negative-remaining
-// clamp: a system-prompt budget larger than the whole window drives Used past
-// the window, and Remaining must floor at 0 rather than go negative.
-func TestEstimateUsage_RemainingClampedToZero(t *testing.T) {
-	const window = 1_000
-	cm := NewManager(testProfile("openai", "gpt-5.2", window), nil, newAuxCaller(nil))
-	m := cm.EstimateUsage(nil, window*8)
-	if m.Used <= window {
-		t.Fatalf("Used = %d, want > window %d for this case", m.Used, window)
-	}
-	if m.Remaining != 0 {
-		t.Errorf("Remaining = %d, want 0 (clamped)", m.Remaining)
-	}
-}
-
-// TestApplyThresholdScale covers ApplyThresholdScale (gremlins flagged
-// context_manager.go:211-222 as not covered): scaling multiplies every threshold
-// by the factor and clamps the result to a 0.20 floor; scale 0 or 1 is a no-op.
+// TestApplyThresholdScale pins ApplyThresholdScale: scaling multiplies every
+// threshold by the factor and clamps the result to a 0.20 floor; scale 0 or 1
+// is a no-op.
 func TestApplyThresholdScale(t *testing.T) {
 	const eps = 1e-9
 
@@ -96,8 +55,7 @@ func TestApplyThresholdScale(t *testing.T) {
 	}
 }
 
-// TestHasClient covers the HasClient predicate (gremlins flagged
-// context_manager.go:1057 as not covered).
+// TestHasClient pins the HasClient predicate.
 func TestHasClient(t *testing.T) {
 	if NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, newAuxCaller(nil)).HasClient() {
 		t.Error("HasClient() = true for a nil client, want false")
@@ -247,9 +205,8 @@ func TestElicitNoteDoesNotRepeatARouteTheCheapCallerAlreadyRan(t *testing.T) {
 	}
 }
 
-// TestBuildSummarizePrompt_RendersUserAndSteering covers the user-input and
-// steering branches plus truncation in buildSummarizePrompt (gremlins flagged
-// fork_summarize.go:57 and :77, and truncate at :102).
+// TestBuildSummarizePrompt_RendersUserAndSteering pins the user-input and
+// steering branches plus truncation in buildSummarizePrompt.
 func TestBuildSummarizePrompt_RendersUserAndSteering(t *testing.T) {
 	longText := strings.Repeat("x", 600)
 	turns := []schema.Turn{

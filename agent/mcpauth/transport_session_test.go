@@ -398,11 +398,7 @@ func TestAuthenticator_SameIssuerLogoutAndSignInLate401(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm-up GET: resp=%v err=%v", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		type postResult struct {
 			status int
@@ -538,11 +534,7 @@ func TestAuthenticator_SameIssuerLogoutAndSignInLate401(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm-up GET: resp=%v err=%v", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		type getResult struct {
 			status int
@@ -750,11 +742,7 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm-up GET: resp=%v err=%v", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		errCh := make(chan error, 1)
 		go func() {
@@ -845,11 +833,7 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm-up GET: resp=%v err=%v", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		// Another process rotates T1 -> T2 within same sign-in.
 		rotated := rec
@@ -919,11 +903,7 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm-up GET: resp=%v err=%v", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		// Send a non-replayable body (> maxReplayRequestBodyBytes, no GetBody).
 		oversized := bytes.Repeat([]byte("a"), maxReplayRequestBodyBytes+32)
@@ -1044,11 +1024,7 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm-up GET: resp=%v err=%v", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		reqCtx, cancelReq := context.WithCancel(context.Background())
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
@@ -1274,11 +1250,7 @@ func TestAuthenticator_RevalidatesCachedCredentialOnNonDeleteRequests(t *testing
 				if err != nil {
 					t.Fatalf("NewHTTPClient: %v", err)
 				}
-				warm, err := client.Get(endpoint)
-				if err != nil || warm.StatusCode != http.StatusOK {
-					t.Fatalf("warm-up GET: resp=%v err=%v", warm, err)
-				}
-				transportReadAllAndClose(t, warm)
+				transportWarmUp(t, client, endpoint)
 
 				tc.mutate(t, store, oauthServer.URL, endpoint, recA)
 				oauthServer.ResetRequests()
@@ -1429,11 +1401,7 @@ func TestAuthenticator_ClearedCredentialFencesAllMethods(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewHTTPClient: %v", err)
 			}
-			warm, err := client.Get(endpoint)
-			if err != nil || warm.StatusCode != http.StatusOK {
-				t.Fatalf("warm-up GET: resp=%v err=%v", warm, err)
-			}
-			transportReadAllAndClose(t, warm)
+			transportWarmUp(t, client, endpoint)
 
 			// Switch to Account B on the same issuer.
 			recB := recA
@@ -1510,11 +1478,7 @@ func TestAuthenticator_SameSignInRotationAdoptedOnDeleteGetPost(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewHTTPClient: %v", err)
 			}
-			warm, err := client.Get(endpoint)
-			if err != nil || warm.StatusCode != http.StatusOK {
-				t.Fatalf("warm-up GET: resp=%v err=%v", warm, err)
-			}
-			transportReadAllAndClose(t, warm)
+			transportWarmUp(t, client, endpoint)
 
 			// Another process rotates T1 -> T2 within the same sign-in.
 			rotated := rec
@@ -1727,11 +1691,7 @@ func TestAuthenticator_InsufficientScopeTransientOrStorageErrorPreservesLiveCred
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm GET = (%v, %v)", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		heldLock, err := store.AcquireTokenLock(context.Background(), oauthServer.URL, endpoint)
 		if err != nil {
@@ -1831,11 +1791,7 @@ func TestAuthenticator_InsufficientScopeTransientOrStorageErrorPreservesLiveCred
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm GET = (%v, %v)", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		resp403, err403 := client.Get(endpoint)
 		if resp403 != nil {
@@ -2533,11 +2489,7 @@ func TestAuthenticator_CrossIssuerSignInDuringInFlightDoesNotStampNewFingerprint
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
 
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm GET: resp=%v err=%v", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		errCh := make(chan error, 1)
 		go func() {
@@ -2602,11 +2554,7 @@ func TestAuthenticator_CrossIssuerSignInDuringInFlightDoesNotStampNewFingerprint
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm GET: resp=%v err=%v", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		// Sign in on Issuer B before the next request receives 403 on Issuer A.
 		recB := seedTransportToken(t, store, issuerB.URL, endpoint, "token-403-b", "refresh-403-b")
@@ -2657,11 +2605,7 @@ func TestAuthenticator_CrossIssuerSignInDuringInFlightDoesNotStampNewFingerprint
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm GET: resp=%v err=%v", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		// Rotate Issuer A's token AND sign in on Issuer B.
 		recA.AccessToken = "token-a-v2"
@@ -3077,11 +3021,7 @@ func TestAuthenticator_WarmRoundTripProactiveExpiryHandling(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm GET = (%v, %v), want 200 OK", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		// Advance past expiry and send a non-replayable body (> 4 MiB, no GetBody).
 		clockMu.Lock()
@@ -3146,11 +3086,7 @@ func TestAuthenticator_WarmRoundTripProactiveExpiryHandling(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
-		warm, err := client.Get(endpoint)
-		if err != nil || warm.StatusCode != http.StatusOK {
-			t.Fatalf("warm GET = (%v, %v), want 200 OK", warm, err)
-		}
-		transportReadAllAndClose(t, warm)
+		transportWarmUp(t, client, endpoint)
 
 		clockMu.Lock()
 		currentNow = now.Add(2 * time.Hour)

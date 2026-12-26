@@ -65,7 +65,10 @@ var floorPrefixDrops = []string{
 //     build can never poison a cache a later build consumes: all of them
 //     (GOCACHE / GOMODCACHE / GOPATH / npm_config_cache / CARGO_HOME) under the
 //     session-private strategy, and under the overlay the Go caches it does not
-//     serve (see redirectedCacheVars).
+//     serve (see redirectedCacheVars), and
+//   - in restricted mode, points an exported GOROOT at the Go toolchain that
+//     mode admits when the exported value reaches it through a link
+//     (admittedGoRoot).
 //
 // workingDir must be the directory the spawn is confined to (the dir passed to
 // Confine or ConfineTrustedInfra) and may differ from policy.SessionDir; npm's
@@ -73,13 +76,15 @@ var floorPrefixDrops = []string{
 // when empty).
 //
 // It returns a fresh slice and never reads the process environment; the overlay
-// branch inspects the filesystem at the cache paths it judges (servedByOverlay).
+// branch inspects the filesystem at the cache paths it judges (servedByOverlay),
+// and an exported GOROOT at the directory it names.
 // Every spawn site calls ApplyEnvFloor with the directory it confines the
 // process to, so no spawned process escapes the floor.
 func ApplyEnvFloor(env []string, policy ResolvedPolicy, dirs SessionDirs, workingDir string) []string {
 	out := make([]string, 0, len(env)+4)
 	redirected, pinned := redirectedCacheVars(env, policy, workingDir)
 	goEnvOff := spawnGoEnvFileRefused(env, policy)
+	goRoot := admittedGoRoot(env, policy)
 	for _, kv := range env {
 		name, val, ok := strings.Cut(kv, "=")
 		if !ok {
@@ -101,7 +106,13 @@ func ApplyEnvFloor(env []string, policy ResolvedPolicy, dirs SessionDirs, workin
 		if name == envvars.GoEnv.Name && goEnvOff {
 			continue // re-added below as off
 		}
+		if name == goRootEnv && goRoot != "" {
+			continue // re-added below, naming the toolchain it reaches
+		}
 		out = append(out, kv)
+	}
+	if goRoot != "" {
+		out = append(out, goRootEnv+"="+goRoot)
 	}
 
 	// A go env file that cannot be read now (a FIFO, a device) would block or
@@ -156,6 +167,26 @@ func withoutRegistryCleanup(env []string) []string {
 		count++
 	}
 	return append(env, fmt.Sprintf("%s=%d", gitConfigCountEnv, count))
+}
+
+const goRootEnv = "GOROOT"
+
+// admittedGoRoot names the Go toolchain an exported GOROOT reaches, when that is
+// the toolchain restricted mode admitted. Restricted mode exposes that
+// toolchain at its real path and, where PATH reaches it through a link, only the
+// launcher from the link's verified pair; a GOROOT kept on a link's spelling
+// ($HOME/go-current) would send go looking for its tools where the sandbox has
+// nothing. Any other GOROOT is the user's own and stays as given.
+func admittedGoRoot(env []string, policy ResolvedPolicy) string {
+	root := policy.resolveHost.GoRoot
+	if policy.Mode != ModeRestricted || root == "" {
+		return ""
+	}
+	value, _ := environLookup(env, goRootEnv, false)
+	if !filepath.IsAbs(value) || !sameFile(value, root) {
+		return ""
+	}
+	return root
 }
 
 // redirectedCacheVars names the cache variables the floor points into the

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -89,4 +90,36 @@ func appWireResult[T any](t testing.TB, method string, msg appwire.Message) T {
 		t.Fatalf("%s result=%T (%+v)", method, msg.Response.Result, msg)
 	}
 	return out
+}
+
+// wireErrorOf returns the WireError carried by err, failing the test when err
+// is not one.
+func wireErrorOf(t testing.TB, err error) appwire.WireError {
+	t.Helper()
+	werr, ok := errors.AsType[appwire.WireError](err)
+	if !ok {
+		t.Fatalf("error %v is not a WireError", err)
+	}
+	return werr
+}
+
+// errorDataOf returns the ErrorData carried by err's WireError.
+func errorDataOf(t testing.TB, err error) appwire.ErrorData {
+	t.Helper()
+	data, ok := wireErrorOf(t, err).Data.(appwire.ErrorData)
+	if !ok {
+		t.Fatalf("error %v carries no ErrorData", err)
+	}
+	return data
+}
+
+// wireErrorData returns the ErrorData carried by a wire error already decoded
+// from a response.
+func wireErrorData(t testing.TB, werr appwire.WireError) appwire.ErrorData {
+	t.Helper()
+	data, ok := werr.Data.(appwire.ErrorData)
+	if !ok {
+		t.Fatalf("wire error %+v carries no ErrorData", werr)
+	}
+	return data
 }
