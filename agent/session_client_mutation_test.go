@@ -20,20 +20,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-type clientMutationStartLifecycle interface {
-	AcceptClientMutationStart(appwire.TurnStartParams) (appwire.TurnStartResponse, error)
-	claimClientMutationStart() (queuedInput, bool, error)
-	SetClientMutationStartWakeFunc(func())
-}
-
-type clientMutationInterruptLifecycle interface {
-	InterruptClientMutation(
-		context.Context,
-		appwire.TurnInterruptParams,
-		func(),
-	) (appwire.TurnInterruptResponse, error)
-}
-
 func TestClientMutationStore_ReserveReplayAndReject(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -361,12 +347,8 @@ func TestClientMutation_StartAcceptedRecordRestoresAsRunnableStart(t *testing.T)
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
 
-	lifecycle, ok := any(restored).(clientMutationStartLifecycle)
-	if !ok {
-		t.Fatal("session has no durable start lifecycle")
-	}
 	wakes := 0
-	lifecycle.SetClientMutationStartWakeFunc(func() { wakes++ })
+	restored.SetClientMutationStartWakeFunc(func() { wakes++ })
 	if wakes != 1 {
 		t.Fatalf("restored accepted start wake count = %d, want 1", wakes)
 	}
@@ -382,7 +364,7 @@ func TestClientMutation_StartAcceptedRecordRestoresAsRunnableStart(t *testing.T)
 		!reflect.DeepEqual(pending.Input, params.Input) {
 		t.Fatalf("restored accepted start = %#v, want complete runnable input with stable identity", pending)
 	}
-	claimed, ok, err := lifecycle.claimClientMutationStart()
+	claimed, ok, err := restored.claimClientMutationStart()
 	if err != nil {
 		t.Fatalf("claimClientMutationStart after restore: %v", err)
 	}
@@ -398,10 +380,6 @@ func TestClientMutation_StartAcceptedRecordRestoresAsRunnableStart(t *testing.T)
 func TestClientMutation_StartAcceptanceOwnsRunnableInputBeforeWake(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	lifecycle, ok := any(sess).(clientMutationStartLifecycle)
-	if !ok {
-		t.Fatal("session has no durable start lifecycle")
-	}
 	params := appwire.TurnStartParams{
 		ClientMutationID: "start-before-wake",
 		Input: []appwire.InputItem{
@@ -411,12 +389,12 @@ func TestClientMutation_StartAcceptanceOwnsRunnableInputBeforeWake(t *testing.T)
 	}
 	var atWake clientMutationSnapshot
 	wakes := 0
-	lifecycle.SetClientMutationStartWakeFunc(func() {
+	sess.SetClientMutationStartWakeFunc(func() {
 		wakes++
 		atWake = sess.clientMutations.snapshot()
 	})
 
-	response, err := lifecycle.AcceptClientMutationStart(params)
+	response, err := sess.AcceptClientMutationStart(params)
 	if err != nil {
 		t.Fatalf("AcceptClientMutationStart: %v", err)
 	}
@@ -444,7 +422,7 @@ func TestClientMutation_StartAcceptanceOwnsRunnableInputBeforeWake(t *testing.T)
 			atWake.ActiveTurnID, response.Turn.ID, response.Receipt.TurnID, record.StableTurnID)
 	}
 
-	replayed, err := lifecycle.AcceptClientMutationStart(params)
+	replayed, err := sess.AcceptClientMutationStart(params)
 	if err != nil {
 		t.Fatalf("replay accepted start: %v", err)
 	}
@@ -456,7 +434,7 @@ func TestClientMutation_StartAcceptanceOwnsRunnableInputBeforeWake(t *testing.T)
 		t.Fatalf("wake count after replayed still-runnable start = %d, want 2", wakes)
 	}
 
-	claimed, ok, err := lifecycle.claimClientMutationStart()
+	claimed, ok, err := sess.claimClientMutationStart()
 	if err != nil {
 		t.Fatalf("claimClientMutationStart: %v", err)
 	}
@@ -1306,10 +1284,6 @@ func TestClientMutation_InterruptWaitReleasesSerializerAndRunnerTerminalizesFenc
 	); err != nil {
 		t.Fatalf("incorporate start: %v", err)
 	}
-	lifecycle, ok := any(sess).(clientMutationInterruptLifecycle)
-	if !ok {
-		t.Fatal("session has no durable interrupt lifecycle")
-	}
 	interrupt := appwire.TurnInterruptParams{
 		ClientMutationID: "interrupt-barrier",
 	}
@@ -1319,7 +1293,7 @@ func TestClientMutation_InterruptWaitReleasesSerializerAndRunnerTerminalizesFenc
 	responseCh := make(chan appwire.TurnInterruptResponse, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		response, err := lifecycle.InterruptClientMutation(context.Background(), interrupt, func() {
+		response, err := sess.InterruptClientMutation(context.Background(), interrupt, func() {
 			if sess.clientMutations.mu.TryLock() {
 				sess.clientMutations.mu.Unlock()
 				serializerReleased <- true
@@ -1343,7 +1317,7 @@ func TestClientMutation_InterruptWaitReleasesSerializerAndRunnerTerminalizesFenc
 	retryJoined := make(chan struct{})
 	sess.clientMutationInterruptJoined = func() { close(retryJoined) }
 	go func() {
-		response, err := lifecycle.InterruptClientMutation(context.Background(), interrupt, func() {
+		response, err := sess.InterruptClientMutation(context.Background(), interrupt, func() {
 			unexpectedRetryCancel <- struct{}{}
 		})
 		retryResponseCh <- response
@@ -1407,7 +1381,7 @@ func TestClientMutation_InterruptWaitReleasesSerializerAndRunnerTerminalizesFenc
 	if sess.clientMutations.interruptCallbackCompleted(interrupt.ClientMutationID) {
 		t.Fatal("runner-terminalized interrupt retained its callback completion marker")
 	}
-	replayed, err := lifecycle.InterruptClientMutation(context.Background(), interrupt, func() {
+	replayed, err := sess.InterruptClientMutation(context.Background(), interrupt, func() {
 		t.Fatal("replayed interrupt signaled cancellation again")
 	})
 	if err != nil {
@@ -1445,14 +1419,13 @@ func TestClientMutation_InterruptCrashAfterFenceRecoversTerminalReceipt(t *testi
 	); err != nil {
 		t.Fatalf("incorporate start: %v", err)
 	}
-	lifecycle := any(sess).(clientMutationInterruptLifecycle)
 	injected := errors.New("crash after interrupt fence")
 	sess.clientMutations.faults.AfterReservation = func() error { return injected }
 	interrupt := appwire.TurnInterruptParams{
 		ClientMutationID: "interrupt-crash-after-fence",
 	}
 	canceled := false
-	if _, err := lifecycle.InterruptClientMutation(context.Background(), interrupt, func() {
+	if _, err := sess.InterruptClientMutation(context.Background(), interrupt, func() {
 		canceled = true
 	}); !errors.Is(err, injected) {
 		t.Fatalf("InterruptClientMutation error = %v, want %v", err, injected)
