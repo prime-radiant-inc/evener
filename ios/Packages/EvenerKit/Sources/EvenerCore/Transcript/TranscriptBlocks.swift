@@ -385,8 +385,10 @@ extension TranscriptBlock {
             case .group(let ids, let members):
                 let id = ids[0]
                 let tally = ActionTally(members: members)
-                // New turns follow the header's fold. Keep an explicitly opened group visible when joining.
-                let expanded = (opened[id] ?? verbosity.actionGroupOpensByDefault) || ids.dropFirst().contains { opened[$0] == true }
+                // Older pages can change the header. New turns inherit the group's fold,
+                // and an independently opened stretch stays visible when groups join.
+                let choices = ids.lazy.compactMap { opened[$0] }
+                let expanded = choices.isEmpty ? verbosity.actionGroupOpensByDefault : choices.contains(true)
                 let open = findDisclosures[id] ?? expanded
                 // The header stands for its first action, as it does at
                 // levels and in Find states that show no thought before it.
