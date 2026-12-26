@@ -133,14 +133,13 @@ func TestServePluginFlagsReachTheSessionConfig(t *testing.T) {
 			installProvider: true,
 			configure: func(t *testing.T, deps *serveDeps) ([]string, []string) {
 				selectedDir := t.TempDir()
-				wantDir := filepath.Join(filepath.Dir(selectedDir), filepath.Base(selectedDir))
 				deps.resolvePlugins = func(context.Context, []string, *[]string) (plugins.LaunchPluginResolution, error) {
 					return plugins.LaunchPluginResolution{SelectedDirs: []string{selectedDir}}, nil
 				}
 				return []string{
 					"--model", "openai/gpt-test", "--dir", t.TempDir(), "--state-dir", t.TempDir(),
 					"--enabled-plugins=alpha", "--plugin-dir", selectedDir,
-				}, []string{wantDir}
+				}, []string{selectedDir}
 			},
 		},
 		{
@@ -1637,9 +1636,8 @@ func TestServeFreshSessionConfigFlagsReachTheSessionConfig(t *testing.T) {
 			name: "agents doc flag reaches the session config",
 			cases: func(t *testing.T) []flagCase {
 				wantPath := filepath.Join(t.TempDir(), "AGENTS.md")
-				flagPath := filepath.Join(filepath.Dir(wantPath), filepath.Base(wantPath))
 				return []flagCase{{
-					args: []string{"--agents-doc", flagPath},
+					args: []string{"--agents-doc", wantPath},
 					check: func(t *testing.T, err error, got agent.SessionConfig, _ bool) {
 						if !errors.Is(err, errNoSessionToday) {
 							t.Fatalf("serve error = %v, want the session-creation failure", err)

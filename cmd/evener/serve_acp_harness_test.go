@@ -181,10 +181,12 @@ func (p *acpServeProcess) shutdown(ctx context.Context) error {
 	}
 }
 
-// shutdownOwner requests shutdown through thread/shutdown, falling back to the
-// signal stop so the worker still exits when the request fails.
+// shutdownOwner requests shutdown through thread/shutdown and reports a failed
+// request on the test, falling back to the signal stop so the worker still
+// exits after a failed reply.
 func (p *acpServeProcess) shutdownOwner(ctx context.Context) {
 	if err := p.shutdown(ctx); err != nil {
+		p.h.t.Errorf("thread/shutdown: %v", err)
 		p.stop()
 	}
 }
