@@ -843,6 +843,7 @@ export class IDBFactory {
     const realm = this._realm;
     if (this._durable.fault === "open") {
       if (this._durable.after === 0) {
+        this._durable.struck = true;
         this._refuse(request, fail("UnknownError", "Internal error opening backing store for indexedDB.open."), done);
         return;
       }
@@ -937,9 +938,12 @@ export class DurableIndexedDB {
     this.fault = null;
     this.after = 0;
     this.slowMs = 0;
+    this.struck = false; // a fault has refused or delayed something, here or in Web Storage
   }
   latency() {
-    return this.slowMs === 0 ? 0 : Math.floor(this.random.float() * (this.slowMs + 1));
+    const ms = this.slowMs === 0 ? 0 : Math.floor(this.random.float() * (this.slowMs + 1));
+    this.struck ||= ms > 0;
+    return ms;
   }
   // A browser that has no room left still takes a transaction that only removes something.
   takeCommitFault(adds) {
@@ -948,6 +952,7 @@ export class DurableIndexedDB {
       this.after -= 1;
       return null;
     }
+    this.struck = true;
     if (this.fault === "quota") return "quota";
     this.fault = null;
     return "abort";

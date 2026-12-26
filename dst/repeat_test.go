@@ -1,6 +1,7 @@
 package dst_test
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -623,6 +624,149 @@ func brokenIn(runs []played) (n int) {
 		}
 	}
 	return n
+}
+
+// A plan is data. One that somebody sent may not bring a command, a setting that
+// runs one, or a way out of the private home: it is refused before a program
+// starts.
+func TestAPlanRunsNoCommandOfItsOwn(t *testing.T) {
+	if os.Getenv("DST_BIN") == "" {
+		t.Skip("DST_BIN names no simulator")
+	}
+	const start = `{"at":0,"do":"start","on":"web-1","chat":1,"text":"m1 [say]"}`
+	with := func(settings string) string {
+		b, _ := json.Marshal(settings)
+		return `{"seed":1,"settings":` + string(b) + `,"clients":[{"id":"web-1","kind":"web"}],"steps":[` + start + `]}`
+	}
+	then := func(step string) string {
+		return `{"seed":1,"clients":[{"id":"web-1","kind":"web"}],"steps":[` + start + `,` + step + `]}`
+	}
+	plain, refused := []string{
+		with("sandbox = \"workspace-write\"\ncontext_strategy = \"ooda\"\n"),
+		with("max_retained_terminal = 3"),
+		then(`{"at":9,"do":"press","on":"web-1","text":"[data-testid=composer-form] [role=textbox]"}`),
+	}, []string{
+		with("[mcp_servers.x]\ncommand = \"touch\""),
+		with("mcp_servers = [{name = \"x\", command = \"touch\"}]"),
+		with("sandbox = \"danger-full-access\""),
+		with("sandbox = \"workspace-write\" # \r\nshell = \"/bin/x\""),
+		with("context_strategy = \"\"\"\nooda\"\"\""),
+		with("context_strategy = \"/etc/passwd\""),
+		`{"seed":1,"settings":["a"],"clients":[{"id":"web-1","kind":"web"}],"steps":[` + start + `]}`,
+	}
+	steps := []string{
+		`{"at":9,"do":"send","on":"web-1","chat":1,"text":"/goal m2 [say]"}`,
+		`{"at":9,"do":"send","on":"web-1","chat":1,"text":"m2 [say]\n!touch x"}`,
+		`{"at":9,"do":"send","on":"web-1","chat":1,"text":"m2 [run 1;touch]"}`,
+		`{"at":9,"do":"rename","on":"web-1","chat":1,"text":"$(touch x)"}`,
+		`{"at":9,"do":"press","on":"web-1","text":"xpath=//button"}`,
+		`{"at":9,"do":"press","on":"web-1","text":"[role=button] >> .."}`,
+		`{"at":9,"do":"look","text":"../../x"}`,
+		`{"at":9,"do":"look","text":["x"]}`,
+		`{"at":9,"do":"full","n":"4096"}`,
+		`{"at":9,"do":"slowdisk","n":1e999}`,
+		`{"at":9,"do":"constructor","on":"web-1"}`,
+		`{"at":9,"do":"spoil","on":"daemon","chat":1,"text":"record/../../x"}`,
+	}
+	bin, ran := filepath.Join(t.TempDir(), "evener"), filepath.Join(t.TempDir(), "ran")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch "+ran+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	starts := func(plan string) (bool, string) {
+		_ = os.Remove(ran)
+		file := filepath.Join(t.TempDir(), "plan.json")
+		if err := os.WriteFile(file, []byte(plan), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("node", "real/run.mjs", "--bin", bin, "--plan", file, "--out", t.TempDir())
+		cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
+		out, _ := cmd.CombinedOutput()
+		_, err := os.Stat(ran)
+		return err == nil, string(out)
+	}
+	for _, plan := range plain {
+		if ok, out := starts(plan); !ok {
+			t.Errorf("a plain plan is refused: %s\n%s", plan, out)
+		}
+	}
+	for _, step := range steps {
+		if ok, out := starts(then(step)); ok {
+			t.Errorf("a program starts with this step: %s\n%s", step, out)
+		}
+	}
+	for _, plan := range refused {
+		if ok, out := starts(plan); ok {
+			t.Errorf("a program starts with these settings: %s\n%s", plan, out)
+		}
+		file := filepath.Join(t.TempDir(), "plan.json")
+		if err := os.WriteFile(file, []byte(plan), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sim := exec.Command(os.Getenv("DST_BIN"), "-clients", "web", "-plan", file, "-root", t.TempDir())
+		sim.Dir = ".."
+		if out, err := sim.CombinedOutput(); err == nil || strings.Contains(string(out), "simulated") {
+			t.Errorf("the simulator takes these settings: %s\n%s", plan, out)
+		}
+	}
+}
+
+// A fault of the storage counts when it has refused or delayed something, not
+// when it was set up.
+func TestAFaultOfStorageThatStrikesNobodyIsMissed(t *testing.T) {
+	const plan = `{"seed":1,"clients":[{"id":"c-1","kind":%q}],"steps":[
+		{"at":0,"do":"start","on":"c-1","chat":1,"text":"m1 [say]"},
+		{"at":20000,"do":"storage","on":"c-1","mode":%q,"n":%d,"for":3000}%s]}`
+	const send = `,{"at":20100,"do":"send","on":"c-1","chat":1,"text":"m2 [say]"}`
+	const reopen = `,{"at":20100,"do":"reload","on":"c-1","mode":"close","for":100}`
+	for _, x := range []struct {
+		kind, mode string
+		n, strikes int
+		then       string
+	}{
+		{"web", "quota", 0, 1, send}, {"web", "quota", 500, 0, send}, {"web", "quota", 0, 0, ""},
+		{"web", "abort-next-tx", 0, 1, send}, {"web", "slow", 500, 1, send}, {"web", "open", 0, 1, reopen}, {"web", "open", 0, 0, ""},
+		{"ios", "quota", 0, 1, send}, {"ios", "abort-next-tx", 0, 1, send}, {"ios", "quota", 500, 0, send}, {"ios", "quota", 0, 0, ""},
+	} {
+		runs, out := replay(t, fmt.Sprintf(plan, x.kind, x.mode, x.n, x.then))
+		if did := runs[0].Did["storage c"]; did != x.strikes {
+			t.Errorf("%+v: %d faults count\n%s", x, did, out)
+		}
+	}
+}
+
+// The iPhone has no Stop in its list. A plan that is drawn for one stops the
+// conversation where it is open.
+func TestAPhoneIsNotAskedForWhatItLacks(t *testing.T) {
+	bin := os.Getenv("DST_BIN")
+	if bin == "" {
+		t.Skip("DST_BIN names no simulator")
+	}
+	out, err := exec.Command(bin, "-clients", "ios,web", "-features", "list,storage", "-draw", "-seed", "1", "-n", "300").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := 0
+	for d := json.NewDecoder(bytes.NewReader(out)); d.More(); {
+		var p struct {
+			Clients []struct{ ID, Kind string }
+			Steps   []struct{ Do, On string }
+		}
+		if err := d.Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range p.Steps {
+			for _, c := range p.Clients {
+				if s.Do == "stop-in-list" && c.ID == s.On {
+					if listed++; c.Kind != "web" {
+						t.Fatalf("%s is to stop a conversation in its list", s.On)
+					}
+				}
+			}
+		}
+	}
+	if listed == 0 {
+		t.Error("nobody stops a conversation in the list")
+	}
 }
 
 // Nobody disturbs the session, and its program cannot start with these settings.

@@ -91,8 +91,10 @@ const SCENARIOS = {
   },
   async "full storage"(host, options) {
     const s = await opened(host, options);
-    await s.raw({ op: "storage", profile: "p", fault: "quota" });
+    const struck = async (fault, ms) => (await s.raw({ op: "storage", profile: "p", fault, ms })).result.struck;
+    assert.deepEqual([await struck("slow", 50), await struck("quota")], [false, false]);
     await s.act({ do: "send", text: "hi there" });
+    assert.deepEqual([await struck("quota"), await struck("quota")], [true, false]);
     await s.pass(5000);
     const seen = places(await s.view(), "hi there");
     assert.ok(seen.length > 0, "the message is still visible somewhere");

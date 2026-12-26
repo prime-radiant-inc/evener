@@ -66,9 +66,8 @@ var _ = Register(&Feature{
 			if chat == nil || !alive(chat.Daemon) {
 				return
 			}
-			r.step.did(true)
 			p := chat.Daemon
-			r.W.K.Signal(p, syscall.SIGTERM)
+			r.terminate(p, r.step)
 			r.later("dismiss", s.For, func() {
 				if !p.Exited {
 					r.W.K.Kill(p, "did not end in time")
@@ -80,7 +79,7 @@ var _ = Register(&Feature{
 			if w.Off {
 				return
 			}
-			r.step.did(true)
+			step := r.step
 			w.Off = true
 			m := w.K.First()
 			for _, p := range m.Procs() {
@@ -91,6 +90,7 @@ var _ = Register(&Feature{
 			r.later("shutdown", int64(s.N), func() {
 				m.Sync()
 				r.switchOff(false)
+				step.did(true)
 				r.later("power", s.For, r.switchOn)
 			})
 		},

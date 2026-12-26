@@ -19,6 +19,8 @@ final class Profile {
     var fault = StorageFault.none
     /// How many writes still succeed before the fault applies.
     var writesBeforeFault = 0
+    /// Whether the fault has refused something.
+    var struck = false
     /// The app instance that has this storage open.
     var owner: Device?
 
@@ -157,8 +159,11 @@ final class Device: @unchecked Sendable {
         switch profile.fault {
         case .none: break
         case _ where profile.writesBeforeFault > 0: profile.writesBeforeFault -= 1
-        case .quota: throw CocoaError(.fileWriteOutOfSpace)
+        case .quota:
+            profile.struck = true
+            throw CocoaError(.fileWriteOutOfSpace)
         case .abortNext:
+            profile.struck = true
             profile.fault = .none
             throw CocoaError(.fileWriteUnknown)
         }

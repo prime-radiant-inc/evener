@@ -284,9 +284,9 @@ export class Client {
     return this.menu(session, /^(Archive|Unarchive)$/);
   }
 
-  // Any other control, by CSS selector.
+  // Any other control of the open conversation, by CSS selector.
   do_press({ selector }) {
-    return this.press(this.at(selector), selector);
+    return this.press(this.pane().locator(selector).filter({ visible: true }).first(), selector);
   }
 
   // Brings the form for a new session to the front.

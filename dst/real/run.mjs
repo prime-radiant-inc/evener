@@ -30,7 +30,7 @@ const USAGE = `node dst/real/run.mjs --bin <evener> --plan <plan.json> [options]
   --keep            keep the private home (it is made in $TMPDIR)
 
 Beyond the simulator's steps, {"do":"look","text":"name"} records what every client shows at that moment,
-{"do":"press","on":"web-1","text":"css selector"} clicks a control, and {"do":"settle"} waits until the installation
+{"do":"press","on":"web-1","text":"[data-testid=x] [role=y]"} clicks a control of the open conversation, and {"do":"settle"} waits until the installation
 is quiet, answering no questions.
 EVENER_CHROMIUM_PATH names a Chromium or Chrome to use in place of Playwright's own.
 A problem of the kind "missed" says that a step was not carried out, or that the moment it waits for did not come. The
@@ -226,8 +226,18 @@ const crashAt = (step) => ({ n: Math.max(step.n ?? 1, 1), when: step.once ?? opt
 // simulated machine is a different plan without the aim: a clean result would prove nothing. So every step, mode and
 // field is either done here as in ../sim/run.go or refused. Only "seed" and "yield" mean less: the machine orders the
 // goroutines itself. "guards" does not hide other problems here. A step that was tried and did not happen is a problem.
+//
+// A plan is data, and may come from anybody. What of it reaches a file, a page or a program is taken only in the few
+// forms below, before anything starts: no command, no path, no setting that could name one.
 function unsupported() {
-  if (plan.clients?.length > 0 !== true || plan.steps?.length > 0 !== true) return "a plan needs clients and steps";
+  if (![plan.clients, plan.steps].every((x) => Array.isArray(x) && x.length > 0)) return "a plan needs clients and steps";
+  const named = plan.clients.find((c) => !["id", "kind"].every((k) => typeof c[k] === "string") || !NAME.test(c.profile ?? "-") || typeof (c.profile ?? "") !== "string");
+  if (named) return `a client cannot be ${JSON.stringify(named)}`;
+  const wild = ["slow", "think"].find((k) => !COUNT(plan[k] ?? 0));
+  if (wild) return `"${wild}" is ${JSON.stringify(plan[wild])}, and no number of ms`;
+  if (typeof (plan.settings ?? "") !== "string") return "the settings are no text";
+  const set = plan.settings?.split("\n").find((line) => !SETTINGS.test(line));
+  if (set !== undefined) return `the plan sets ${JSON.stringify(set)}, which a plan may not; what it may is in dst/sim/settings.json`;
   const other = plan.clients.find((c) => c.kind !== "web");
   if (other) return `${other.id} is a ${other.kind} client; only web clients run here`;
   // Names become parts of file names, and the proxy finds a client by its name.
@@ -245,10 +255,12 @@ function unsupported() {
   for (const [i, s] of plan.steps.entries()) {
     const strange = Object.keys(s).find((k) => !STEP.includes(k));
     if (strange) return `step ${i + 1} has "${strange}", which nothing here follows`;
+    const wrong = Object.keys(s).find((k) => k !== "when" && !(["at", "chat", "n", "for"].includes(k) ? COUNT(s[k]) : typeof s[k] === "string"));
+    if (wrong) return `step ${i + 1} has ${JSON.stringify(s[wrong])} as "${wrong}"`;
     const aim = s.when ? "when" : s.do === "crash" && s.text && !s.once ? "text" : "";
     const hint = s.do === "crash" ? '; give the step "once" in its place, or use --crash-when' : "; take it out and give the step a time";
     if (aim && !(aim === "text" && opt["crash-when"])) return `step ${i + 1} (${s.do}) waits for a write ("${aim}"), which cannot be aimed at here${hint}`;
-    if (DO[s.do] === undefined) return `step ${i + 1} is "${s.do}", which cannot be done here`;
+    if (!Object.hasOwn(DO, s.do)) return `step ${i + 1} is "${s.do}", which cannot be done here`;
     const aimed = s.do === "crash" && (s.once || opt["crash-when"]);
     if (s.do === "crash" && !aimed && s.mode !== "after") return `step ${i + 1} is a crash "${s.mode || "before"}" a write that has a number, and nobody can tell beforehand which write that will be: use "after", or "once"`;
     if (aimed && !/^[^:]+:./.test(s.once ?? opt["crash-when"])) return `step ${i + 1} waits for ${JSON.stringify(s.once ?? opt["crash-when"])}, which is not 'GLOB:TEXT'`;
@@ -256,7 +268,7 @@ function unsupported() {
     if (aimed ? s.once && (s.mode || s.n || s.text) : s.mode ? !MODES[s.do]?.includes(s.mode) : s.do === "hide") return `step ${i + 1} (${s.do}) has the mode "${s.mode ?? ""}"${aimed ? ', "n" or "text" beside "once"' : ""}, which cannot be done here`;
     if (s.do === "full" && (s.n ?? 0) % 4096 !== 0) return `step ${i + 1} leaves ${s.n} bytes of the disk, and a real one is filled by blocks of 4096`;
     if (s.do === "slowdisk" && !(s.n > 0)) return `step ${i + 1} does not say in "n" how slow the disk is`;
-    if (s.do === "press" && !s.text) return `step ${i + 1} names no control in "text"`;
+    if (Object.hasOwn(TEXT, s.do) && !TEXT[s.do].test(s.text ?? "")) return `step ${i + 1} (${s.do}) has the text ${JSON.stringify(s.text ?? "")}, which does not have the form ${TEXT[s.do]}`;
     if (s.host) return `step ${i + 1} starts a conversation on "${s.host}", and there is one machine here`;
     if (s.do === "look" && !NAME.test(s.text)) return `step ${i + 1} looks under the name ${JSON.stringify(s.text)}, which cannot be one of a file`;
     if (s.do === "start") begun.add(s.chat);
@@ -268,6 +280,13 @@ function unsupported() {
   return "";
 }
 const NAME = /^[\w-]+$/;
+const COUNT = (n) => Number.isSafeInteger(n) && n >= 0;
+// The lines that settings may have, the same as in the simulator.
+const SETTINGS = new RegExp(`^(?:${JSON.parse(readFileSync(new URL("../sim/settings.json", import.meta.url), "utf8")).join("|")})?$`);
+// What a step types or looks for. A message is a marker and brackets, so it is never a command of the composer, and a
+// control is found by its attributes alone.
+const MESSAGES = /^m[0-9]+(?: ?\[[a-z]+(?: [0-9]+){0,2}\])+$/;
+const TEXT = { start: MESSAGES, send: MESSAGES, edit: MESSAGES, rename: /^title [0-9]+$/, press: /^\[[a-z-]+(?:=[\w-]+)?\](?: ?\[[a-z-]+(?:=[\w-]+)?\])*$/ };
 const PLAN = ["name", "seed", "yield", "slow", "think", "clients", "steps", "uses", "settings", "guards", "undo", "drawn"];
 const STEP = ["at", "do", "on", "chat", "host", "text", "mode", "n", "for", "when", "once"];
 const MODES = { send: ["queue", "steer"], crash: ["after"], cut: ["reset", "silent"], reload: ["close", "crash"], hide: ["hidden", "offline"] }; // Chromium does not freeze a page on demand

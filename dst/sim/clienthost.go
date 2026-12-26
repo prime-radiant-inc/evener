@@ -184,17 +184,17 @@ type Client struct {
 	timer    time.Time                // zero when the client waits for nothing
 	hc       *http.Client
 	Uncaught []string
-	joined   bool           // the hub has answered it since it was started
-	since    time.Duration  // when it last connected
-	changed  bool           // something was done to it since it was last filmed
-	did      int            // how often something was done to it
-	acts     int            // how often its user did something that may change what a list of it shows
-	lines    int            // messages that reached it since a step waits for them
-	line     []byte         // what stands in those
-	wrote    []utterance    // what its user wrote or answered
-	spoke    []utterance    // messages of its user, as they first went out to the hub
-	missed   map[string]any // the last change of its storage while it was closed
-	taken    []*taking      // steers that took waiting messages, until the hub names them
+	joined   bool          // the hub has answered it since it was started
+	since    time.Duration // when it last connected
+	changed  bool          // something was done to it since it was last filmed
+	did      int           // how often something was done to it
+	acts     int           // how often its user did something that may change what a list of it shows
+	lines    int           // messages that reached it since a step waits for them
+	line     []byte        // what stands in those
+	wrote    []utterance   // what its user wrote or answered
+	spoke    []utterance   // messages of its user, as they first went out to the hub
+	missed   *fault        // the last change of its storage while it was closed
+	taken    []*taking     // steers that took waiting messages, until the hub names them
 }
 
 // utterance is a moment when a person wrote something, and the address of the
@@ -241,12 +241,13 @@ func (c *Client) Start() error {
 	c.Hidden = "visible"
 	c.hc = nil
 	if c.missed != nil { // it names no client, for this one has yet to boot
-		if r, err := c.Host.call(c.missed); err != nil {
+		r, err := c.Host.call(c.missed.request)
+		if err != nil {
 			panic(hostDead{err})
 		} else if !r.OK {
 			c.w.fault("harness", fmt.Sprintf("%s: storage: %s", c.ID, r.Error))
 		}
-		c.missed = nil
+		c.stored(r.Result)
 	}
 	options := map[string]any{}
 	if c.at != "" {
@@ -378,12 +379,29 @@ func (c *Client) step(now time.Time) bool {
 
 // storage makes the client's durable storage fail after so many writes, or
 // work again. A closed client finds it so when it starts.
-func (c *Client) storage(fault string, ms, after int) {
-	c.missed = map[string]any{"op": "storage", "profile": c.Profile, "fault": fault, "ms": ms, "after": after}
+func (c *Client) storage(kind string, ms, after int, struck func()) {
+	c.missed = &fault{map[string]any{"op": "storage", "profile": c.Profile, "fault": kind, "ms": ms, "after": after}, struck}
 	if c.Running() {
-		c.do(c.missed)
-		c.missed = nil
+		c.stored(c.do(c.missed.request))
 	}
+}
+
+// fault is a change of what a client's storage does.
+type fault struct {
+	request map[string]any
+	struck  func() // called if it turns out to have refused or delayed something
+}
+
+// stored notes that the host knows of the last change. Its answer says whether
+// the one before it has struck.
+func (c *Client) stored(answer json.RawMessage) {
+	var last struct{ Struck bool }
+	_ = json.Unmarshal(answer, &last)
+	key := c.Host.Kind + " " + c.Profile
+	if before := c.w.faults[key]; before != nil && last.Struck {
+		before()
+	}
+	c.w.faults[key], c.missed = c.missed.struck, nil
 }
 
 func (c *Client) post(f func()) { c.inbox = append(c.inbox, f) }

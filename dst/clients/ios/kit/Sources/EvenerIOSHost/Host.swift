@@ -128,7 +128,8 @@ final class Host {
             let profile = profile(name)
             profile.fault = fault
             profile.writesBeforeFault = request["after"]?.int ?? 0
-            return nil
+            defer { profile.struck = false }
+            return ["struck": .bool(profile.struck)]
         case "boot": return try boot(request)
         case let op:
             guard let client = request["client"]?.string, let phone = phones[client] else {

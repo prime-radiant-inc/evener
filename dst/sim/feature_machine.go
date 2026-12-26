@@ -196,9 +196,10 @@ func stopFarHub(r *Runner, _ *Client, s Step) {
 	if p == nil {
 		return
 	}
-	r.step.did(true)
+	step := r.step
 	r.disturb(s.Do)
 	p.Then(func() {
+		step.did(true)
 		if !f.Off {
 			r.disturb("death")
 			r.later("start far hub", s.For, func() { _ = f.StartHub() })
@@ -237,12 +238,7 @@ func reboot(r *Runner, _ *Client, s Step) {
 
 // pressStart presses Start once more in a form that still holds its text.
 func pressStart(r *Runner, c *Client, _ Step) {
-	if c == nil {
-		return
-	}
-	v := c.Look()
-	r.step.did(v != nil && v.Starting != nil && len(markersIn(v.Starting.Draft.Text)) > 0)
-	if c.Running() {
+	if c != nil && c.Running() {
 		r.pressAgain(c, true, "")
 	}
 }

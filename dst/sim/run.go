@@ -596,7 +596,7 @@ func (r *Runner) Do(s Step) {
 		}
 	case "term":
 		r.leaving = w.Hub
-		r.stopHub(s, func(p *kernel.Proc) { x.did(true); w.K.Signal(p, syscall.SIGTERM) })
+		r.stopHub(s, func(p *kernel.Proc) { r.terminate(p, x) })
 	case "hold": // what goes on meanwhile is the model's
 		x.did(true)
 	case "crash":
@@ -652,14 +652,16 @@ func (r *Runner) Do(s Step) {
 		}
 	case "hide":
 		if c.Running() {
-			x.did(true)
 			c.do(map[string]any{"op": "visibility", "state": s.Mode})
 			back := "visible"
 			if l := r.links[s.On]; s.Mode == "offline" {
 				back = "online"
+				refused := l.Refused
 				l.Refuse = true
-				l.Reset(kernel.Dialler)
-				r.lasts("refuse "+s.On, "hide "+s.On, s.For, nil, func() { l.Refuse = false })
+				x.did(l.Reset(kernel.Dialler) > 0 || c.Host.Kind == "web") // a page is told, and a phone only finds its connections gone
+				r.lasts("refuse "+s.On, "hide "+s.On, s.For, func() { x.did(l.Refused > refused) }, func() { l.Refuse = false })
+			} else {
+				x.did(true)
 			}
 			r.lasts(back+" "+s.On, "hide "+s.On, s.For, nil, func() {
 				if c.Running() {
@@ -749,6 +751,12 @@ func (r *Runner) startHub() {
 		r.Restarts++
 		_ = r.W.StartHub()
 	}
+}
+
+// terminate asks a program to end for a step, which counts once it has.
+func (r *Runner) terminate(p *kernel.Proc, step *due) {
+	p.Then(func() { step.did(true) })
+	r.W.K.Signal(p, syscall.SIGTERM)
 }
 
 // stopHub ends the hub some way and starts it again later, as its service
@@ -995,7 +1003,11 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 			}
 		}
 	}
-	r.act(c, press)
+	if starting && next == "" { // the step is this press
+		r.perform(c, press)
+	} else {
+		r.act(c, press)
+	}
 	r.W.Run(100*time.Millisecond, nil)
 	again := left()
 	for _, x := range r.Sent {

@@ -150,6 +150,27 @@ step has come to nothing until its code says otherwise, with `r.step.did`, `r.pe
 findings that somebody still works on; neither `make` nor CI runs them. `make crash-sim` searches with new
 seeds. CI does that only when somebody starts the workflow `Crash simulator` by hand.
 
+A step counts when it had its effect: the fault refused, delayed or ended something, the control was
+there and took the press, the other program agreed. These count for less, because the rest cannot be
+seen with little code. A plan that needs more has to be read with `-v`:
+
+| Step | Counts when | Not known |
+|---|---|---|
+| `hold`, `pause` | its moment (`when`) came, or at once without one | nothing else is meant to happen |
+| `version`, `found`, `upgrade` of an `app` | at once: it is how the installation stands | whether a program came upon it; the checks look at what became of it |
+| `account` | the account was in the settings and is gone | whether anybody wanted to use it meanwhile |
+| `spoil` and `rot` that change the file | the file is changed on the disk | whether a program has read it since; with the mode `read` that is known |
+| `power`, `reboot`, `shutdown` | the machine is without power | whether a write was lost |
+| `hide` | the client was told; a phone that is `offline` found a connection broken or refused | whether anything came in the meantime |
+| `kill`, `reload` | the program is gone | whether it was in the middle of something |
+| a request of the scripted program, or of the runner for a client that lacks the control | it was not refused | whether it was carried out, if its answer was lost on the way |
+| `overlook` | one of its three questions was not refused | the other two |
+| `answer` of the scripted program | it was sent | an answer that comes too late has met what it was sent to meet |
+
+A plan is data, so one that somebody else wrote can be played. Its `settings` are only the lines that
+`dst/sim/settings.json` allows: a `launch.toml` can name commands and files. `real/run.mjs`
+also takes messages, titles and controls in one form only.
+
 A plan can name, under `undo`, what takes its repair out again: a patch in `dst/plans/undo`
 or a case of `dst/recall`. `make crash-sim-guards` (`dstrecall -plans dst/plans`) builds the
 program without each of these repairs and says whether the plan reports it. One that stays

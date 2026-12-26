@@ -13,7 +13,12 @@ import (
 var _ = Register(&Feature{
 	Name: "list",
 	User: []Move{
-		{60, func(g *generator, c int) (Step, bool) { return g.stopInList(c) }},
+		{60, func(g *generator, c int) (Step, bool) {
+			if g.p.Clients[c].Kind != "web" {
+				return Step{}, false
+			}
+			return g.stopAway(c)
+		}},
 		{25, func(g *generator, c int) (Step, bool) {
 			return Step{Do: "favorite", On: g.p.Clients[c].ID, N: g.r.n(4) / 3}, g.p.Clients[c].Kind == "web"
 		}},
@@ -85,9 +90,9 @@ func (r *Runner) checkFavorites(e *Evidence) {
 	}
 }
 
-// stopInList lets a conversation work, goes back to the list and stops it
-// there.
-func (g *generator) stopInList(c int) (Step, bool) {
+// stopAway lets a conversation work, goes back to the list and stops it there.
+// The phone has no Stop in its list, so there the conversation stays open.
+func (g *generator) stopAway(c int) (Step, bool) {
 	r, id, chat := g.r, g.p.Clients[c].ID, g.open[c]
 	if chat == 0 {
 		return Step{}, false
@@ -96,6 +101,9 @@ func (g *generator) stopInList(c int) (Step, bool) {
 	g.last, g.lastBy = chat, c
 	g.add(Step{Do: "send", On: id, Chat: chat, Text: fmt.Sprintf("m%d [run %d] [wait %d]", g.marker, r.in(0, 4000), r.in(1000, 6000))})
 	g.at += int64(r.in(50, 900))
+	if g.p.Clients[c].Kind == "ios" {
+		return Step{Do: "stop", On: id, Chat: chat}, true
+	}
 	g.open[c] = 0
 	g.add(Step{Do: "leave", On: id})
 	g.at += int64(r.in(50, 900))

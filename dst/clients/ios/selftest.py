@@ -333,7 +333,8 @@ def test_full_disk(host, hub):
     host.call(op="storage", profile="a", fault="quota")
     result = phone.act("send", text="hello")
     equal((result["taken"], hub.mutations()), (False, []))
-    host.call(op="storage", profile="a", fault="none")
+    struck = [host.call(op="storage", profile="a", fault=fault)["result"]["struck"] for fault in ("quota", "none")]
+    equal(struck, [True, False])
     result = phone.act("send", text="hello")
     phone.run(5)
     equal((result["taken"], [t["text"] for t in hub.turns]), (True, ["hello"]))

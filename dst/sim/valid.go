@@ -4,6 +4,7 @@ package sim
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,6 +72,31 @@ var whom = map[string][]string{
 
 const client = "a client"
 
+// plainSettings are the lines that the settings of a plan may have, as regular
+// expressions; ../real/run.mjs reads them too. The launch.toml that they become
+// can name commands and files, and the simulated programs open real files, so
+// anything else is refused. With the last one no session can start.
+//
+//go:embed settings.json
+var plainSettings []byte
+
+// fallbacks name other models, all of them scripted.
+const fallbacks = `model_fallbacks = \["(sim|` + spareAccount + `)/sim-2", "(sim|` + spareAccount + `)/sim-3"\]`
+
+func checkSettings(text string) error {
+	may := []string{}
+	if err := json.Unmarshal(plainSettings, &may); err != nil {
+		return err
+	}
+	plain := regexp.MustCompile("^(?:" + strings.Join(append(may, fallbacks), "|") + ")?$")
+	for _, line := range strings.Split(text, "\n") {
+		if !plain.MatchString(line) {
+			return fmt.Errorf("a plan cannot set %q; what it may is in dst/sim/settings.json", line)
+		}
+	}
+	return nil
+}
+
 // check says what is wrong with a plan before anything of it runs.
 func (p Plan) check() error {
 	if len(p.Clients) == 0 || len(p.Steps) == 0 {
@@ -83,6 +109,9 @@ func (p Plan) check() error {
 		return fmt.Errorf("guards: %w", err)
 	}
 	if err := knownFeatures(p.Uses); err != nil {
+		return err
+	}
+	if err := checkSettings(p.Settings); err != nil {
 		return err
 	}
 	there := slices.Clone(others)

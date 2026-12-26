@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"primeradiant.com/evener/appwire"
@@ -134,7 +133,7 @@ func upgrade(r *Runner, c *Client, s Step) {
 		step.did(true)
 		r.Do(Step{Do: "restart", On: "hub"})
 	case s.Mode == "term":
-		r.stopHub(s, func(p *kernel.Proc) { step.did(true); r.W.K.Signal(p, syscall.SIGTERM) })
+		r.stopHub(s, func(p *kernel.Proc) { r.terminate(p, step) })
 	default:
 		r.stopHub(s, func(p *kernel.Proc) { step.did(true); r.W.K.Kill(p, "replaced by another version") })
 	}

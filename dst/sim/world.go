@@ -49,6 +49,7 @@ type World struct {
 	Start    time.Time
 
 	Clients []*Client
+	faults  map[string]func() // by storage: what hears that its fault has struck
 	Ran     []*Execution
 	OnAct   func(id string, end ActEnd) // an action finished late
 	// OnAsk hears the requests of clients by method, OnTell the notifications they get.
@@ -150,7 +151,7 @@ func NewWorld(c Config, programs map[string]kernel.Program, yield int) (*World, 
 		c.Limit = 5 * time.Minute
 	}
 	simrt.Reseed(mix(c.Seed), mix(c.Seed^0x5eed), uint32(yield)*4294967, Epoch.UnixNano(), kernel.ImageBase())
-	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, unnamed: map[string]bool{}, said: map[string]telling{}, first: map[string]int64{}, agreed: map[string]int64{},
+	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, faults: map[string]func(){}, unnamed: map[string]bool{}, said: map[string]telling{}, first: map[string]int64{}, agreed: map[string]int64{},
 		Asked: map[string]int{}, Requests: map[string]request{}, Recorded: map[string]Shown{}, ended: map[string]bool{}, Warned: map[string]time.Duration{}, posed: map[string]*question{}, put: map[string]*question{},
 		waits: map[string]string{}, OnAsk: map[string]func(*Client, []byte){}, OnTell: map[string]func(*Client, []byte){}}
 	for _, d := range []string{".proc", "bin", "home/.config/evener", "home/.local/state/evener", "tmp", "home/work", "log"} {

@@ -22,13 +22,17 @@ export class Profile {
     this.pictures = new Map();
   }
   // The first `after` writes still succeed, of each kind of storage by itself.
+  // Returns whether the fault before this one has refused or delayed something.
   setFault(fault, ms, after = 0) {
     if (!["none", "quota", "abort-next-tx", "open", "slow"].includes(fault)) throw new Error(`unknown storage fault ${fault}`);
+    const { struck } = this.indexedDB;
+    this.indexedDB.struck = false;
     this.fault = fault === "none" ? null : fault;
     this.after = after;
     this.indexedDB.fault = ["none", "slow"].includes(fault) ? null : fault;
     this.indexedDB.after = after;
     this.indexedDB.slowMs = fault === "slow" ? (ms ?? 5) : 0;
+    return struck;
   }
   session(client) {
     let store = this.sessions.get(client);
@@ -63,7 +67,10 @@ export function createStorage(realm, map, shared) {
       if (realm.halted) return;
       const k = String(key);
       const v = String(value);
-      if (realm.profile.fault === "quota" && !spared(realm.profile)) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      if (realm.profile.fault === "quota" && !spared(realm.profile)) {
+        realm.profile.indexedDB.struck = true;
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
       const old = map.get(k) ?? null;
       if (old === v) return;
       let size = k.length + v.length;

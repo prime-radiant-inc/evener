@@ -44,7 +44,7 @@ var _ = Register(&Feature{
 			fails := Step{Do: "storage", On: g.p.Clients[c].ID, Mode: r.pick("quota", "abort-next-tx", "abort-next-tx"), N: r.in(0, 12), For: int64(r.in(500, 20000))}
 			if r.one(50) { // once and again, each time a little earlier or later in what the Stop has to keep
 				for n := r.in(1, 3); ; n-- {
-					stop, _ := g.stopInList(c)
+					stop, _ := g.stopAway(c)
 					fails.Mode, fails.N, fails.For = r.pick("quota", "open", "abort-next-tx", "abort-next-tx", "abort-next-tx"), r.in(0, 9), int64(r.in(500, 4000))
 					switch kind := g.p.Clients[c].Kind; {
 					case fails.Mode != "open":
@@ -59,9 +59,11 @@ var _ = Register(&Feature{
 					}
 					g.add(stop)
 					g.at += fails.For + int64(r.in(500, 3000))
-					g.open[c] = chat
-					g.add(Step{Do: "open", On: fails.On, Chat: chat})
-					g.at += int64(r.in(200, 1000))
+					if g.open[c] == 0 {
+						g.open[c] = chat
+						g.add(Step{Do: "open", On: fails.On, Chat: chat})
+						g.at += int64(r.in(200, 1000))
+					}
 				}
 			}
 			g.add(fails)
@@ -86,11 +88,8 @@ var _ = Register(&Feature{
 			if s.Mode == "slow" {
 				ms, after = s.N, 0
 			}
-			c.storage(s.Mode, ms, after)
-			step := r.step
-			r.lasts("storage "+s.On, "storage "+s.On, s.For, func() {
-				step.did(c.missed == nil) // else nobody has opened it since
-			}, func() { c.storage("none", 0, 0) })
+			c.storage(s.Mode, ms, after, r.due(s, "it failed nobody"))
+			r.lasts("storage "+s.On, "storage "+s.On, s.For, nil, func() { c.storage("none", 0, 0, nil) })
 		},
 	},
 })
