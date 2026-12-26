@@ -25,6 +25,7 @@ import type {
   AppwireClientLike,
   CurrentTranscriptAdmission,
   GoalSetResponse,
+  ItemModel,
   JobActivityJob,
   JobOutputPage,
   MethodName,
@@ -7277,6 +7278,9 @@ function publishWatchedHydration(
   retirePendingHydration(ref, pending, pendingWatchedHydrations);
   storeWatchedModel(ref, replayed.model, includeTurns, generation);
   settleOwnedHydration("watched", ref, replayed.model);
+  if (replayed.waitUnread && getWiredClient() === pending.client) {
+    void refreshWatchedThread(pending.client, pending.epoch, ref, true).catch(() => {});
+  }
   return replayed.model;
 }
 
@@ -7787,6 +7791,11 @@ function handleNotification(n: AnyNotification): void {
   const toolSurfaceWatchedRefs = changedWatchedThreads.filter((ref) =>
     toolSurfaceChanged(watchedThreads.get(ref), nextWatchedThreads?.get(ref)),
   );
+  const waitUnreadWatchedRefs = changedWatchedThreads.filter((ref) => {
+    const before = watchedThreads.get(ref);
+    const after = nextWatchedThreads?.get(ref);
+    return before !== undefined && after !== undefined && statusLeavesWaitUnread(n, before, after);
+  });
 
   const patch: Partial<ThreadsStoreState> = {};
   if (publishableThreads) {
@@ -7834,7 +7843,7 @@ function handleNotification(n: AnyNotification): void {
   }
 
   const refreshThreadRefs = new Set([...invalidatedThreadRefs, ...toolSurfaceThreadRefs, ...waitUnreadRefs]);
-  const refreshWatchedRefs = new Set([...invalidatedWatchedRefs, ...toolSurfaceWatchedRefs]);
+  const refreshWatchedRefs = new Set([...invalidatedWatchedRefs, ...toolSurfaceWatchedRefs, ...waitUnreadWatchedRefs]);
   if (refreshThreadRefs.size > 0 || refreshWatchedRefs.size > 0) {
     const client = getWiredClient();
     const epoch = getReadyEpoch();
@@ -8875,6 +8884,95 @@ function requireClient(): AppwireClientLike {
 // Fork requests whose answer never came, for the life of this page. Pressing
 // the same fork again asks for the session the hub may already have made.
 const unansweredForks = new UnansweredForks();
+
+interface CompactionBaseline {
+  instanceId?: string;
+  incarnation?: string;
+  newestPosition?: ThreadItemPosition;
+  maxEntryIndex?: number;
+  compactionKeys: Set<string>;
+}
+
+function isCompactionItem(item: Pick<ItemModel, "type" | "eventKind">): boolean {
+  return (
+    item.eventKind === "compaction" ||
+    item.eventKind === "context_compaction" ||
+    item.type === "compaction" ||
+    item.type === "contextCompaction"
+  );
+}
+
+function compactionItemKey(item: Pick<ItemModel, "id" | "transcriptKey" | "overlayKey">): string {
+  return item.overlayKey ?? item.transcriptKey ?? item.id;
+}
+
+function threadItemsForCompaction(model: ThreadModel): ItemModel[] {
+  const items: ItemModel[] = [];
+  for (const turn of model.turns) items.push(...turn.items);
+  if (model.history && model.history.turns !== model.turns) {
+    for (const turn of model.history.turns) items.push(...turn.items);
+  }
+  return items;
+}
+
+function captureCompactionBaseline(model: ThreadModel | undefined): CompactionBaseline | undefined {
+  if (!model) return undefined;
+  let newestPosition: ThreadItemPosition | undefined;
+  let maxEntryIndex: number | undefined;
+  const compactionKeys = new Set<string>();
+  for (const item of threadItemsForCompaction(model)) {
+    if (!item.overlayKey && item.position && (!newestPosition || comparePositions(item.position, newestPosition) > 0)) {
+      newestPosition = item.position;
+    }
+    if (
+      item.transcriptEntryIndex !== undefined &&
+      (maxEntryIndex === undefined || item.transcriptEntryIndex > maxEntryIndex)
+    ) {
+      maxEntryIndex = item.transcriptEntryIndex;
+    }
+    if (isCompactionItem(item)) compactionKeys.add(compactionItemKey(item));
+  }
+  return {
+    instanceId: model.instanceId,
+    incarnation: model.history?.incarnation,
+    newestPosition,
+    maxEntryIndex,
+    compactionKeys,
+  };
+}
+
+function isThreadCompacting(model: ThreadModel): boolean {
+  return (
+    model.status.type === "active" && !model.runningTurnId && !model.activeTurnId && Boolean(model.capabilities.send)
+  );
+}
+
+function compactionObservedSince(baseline: CompactionBaseline | undefined, after: ThreadModel | undefined): boolean {
+  if (!after) return false;
+  if (baseline?.instanceId && after.instanceId && baseline.instanceId !== after.instanceId) return false;
+  if (baseline?.incarnation && after.history?.incarnation && baseline.incarnation !== after.history.incarnation) {
+    return false;
+  }
+  if (isThreadCompacting(after)) return true;
+  if (!baseline) return false;
+  for (const item of threadItemsForCompaction(after)) {
+    if (!isCompactionItem(item)) continue;
+    if (item.overlayKey) {
+      if (!baseline.compactionKeys.has(item.overlayKey)) return true;
+      continue;
+    }
+    if (item.position && baseline.newestPosition) {
+      if (comparePositions(item.position, baseline.newestPosition) > 0) return true;
+      continue;
+    }
+    if (item.transcriptEntryIndex !== undefined && baseline.maxEntryIndex !== undefined) {
+      if (item.transcriptEntryIndex > baseline.maxEntryIndex) return true;
+      continue;
+    }
+    if (!baseline.compactionKeys.has(compactionItemKey(item))) return true;
+  }
+  return false;
+}
 
 // One request on the wired client, with a wire Conflict reported as ConflictError.
 async function requestMappingConflict<M extends MethodName>(
@@ -9985,12 +10083,32 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async compact(ref) {
+    const baseline = captureCompactionBaseline(
+      threadsStore.getState().threads.get(ref) ?? threadsStore.getState().watchedThreads.get(ref),
+    );
     try {
       await requestMappingConflict("thread/compact/start", { ref });
     } catch (error) {
-      // A daemon of an older version answers when the compaction ends, however
-      // long that takes. The thread's status shows it running and over.
       if (!(error instanceof RequestTimeoutError)) throw error;
+      // An older daemon answers only when compaction ends, while a dead link or
+      // lost request leaves the session untouched. Reconcile against a fresh
+      // read so a real compaction succeeds and an unconfirmed timeout surfaces.
+      let after: ThreadModel | undefined;
+      try {
+        if (canonicalThreadOwnerActive(ref)) {
+          await threadsStore.getState().refreshThread(ref);
+          after = threadsStore.getState().threads.get(ref);
+        } else {
+          const response = await requestMappingConflict("thread/read", { ref, includeTurns: true });
+          after = hydrateThread(response, ref, Date.now());
+          if ((watchRefCounts.get(ref) ?? 0) > 0) {
+            void refreshWatchedThread(requireClient(), getReadyEpoch(), ref, true);
+          }
+        }
+      } catch {
+        throw error;
+      }
+      if (!compactionObservedSince(baseline, after)) throw error;
     }
   },
 

@@ -175,12 +175,21 @@ extension SessionScope {
 
     public func compact() async throws {
         guard supports(.compact) else { throw ComposerSubmitError.unavailable }
+        let baseline = CompactionBaseline(thread.model)
         do {
             _ = try await context.session.call(.threadCompactStart, ThreadCompactStartParams(ref: ref))
-        } catch HubConnectionError.timedOut {
-            // A daemon of an older version answers when the compaction ends,
-            // however long that takes. The thread's status shows it running
-            // and over.
+        } catch let timeout as HubConnectionError where timeout == .timedOut {
+            // An older daemon answers only when compaction ends, while a dead
+            // link or lost request leaves the session untouched. Re-read the
+            // latest window and succeed only when compaction is running or
+            // landed a newer compaction entry.
+            do {
+                _ = try await thread.readLatestWindow()
+            } catch {
+                throw timeout
+            }
+            guard baseline.compactionObserved(in: thread.model) else { throw timeout }
+            return
         }
         thread.requestRead()
     }
@@ -219,5 +228,83 @@ extension SessionScope {
 
     public func fileMatches(_ query: String) async throws -> [FileSearchItem] {
         try await context.session.call(.evenerFilesSearch, FilesSearchParams(ref: ref, query: query, limit: 15)).items
+    }
+}
+
+private struct CompactionBaseline {
+    private var instanceId: String?
+    private var incarnation: String?
+    private var newestPosition: ThreadItemPosition?
+    private var maxEntryIndex: Int?
+    private var compactionKeys: Set<String> = []
+    private let captured: Bool
+
+    init(_ model: ThreadModel?) {
+        guard let model else {
+            captured = false
+            return
+        }
+        captured = true
+        instanceId = model.instanceId
+        incarnation = model.history?.incarnation
+        for item in Self.items(in: model) {
+            if item.overlayKey == nil, let position = item.position,
+               newestPosition == nil || comparePositions(position, newestPosition) == .orderedDescending {
+                newestPosition = position
+            }
+            if let index = item.transcriptEntryIndex, maxEntryIndex == nil || index > (maxEntryIndex ?? 0) {
+                maxEntryIndex = index
+            }
+            if Self.isCompaction(item) { compactionKeys.insert(Self.key(of: item)) }
+        }
+    }
+
+    func compactionObserved(in after: ThreadModel?) -> Bool {
+        guard let after else { return false }
+        if let instanceId, let afterInstance = after.instanceId, instanceId != afterInstance { return false }
+        if let incarnation, let afterIncarnation = after.history?.incarnation, !incarnation.isEmpty,
+           !afterIncarnation.isEmpty, incarnation != afterIncarnation {
+            return false
+        }
+        if after.status.type == ThreadStatusValue.active,
+           after.runningTurnId == nil,
+           after.activeTurnId == nil,
+           after.capabilities.send {
+            return true
+        }
+        guard captured else { return false }
+        for item in Self.items(in: after) where Self.isCompaction(item) {
+            if let overlayKey = item.overlayKey {
+                if !compactionKeys.contains(overlayKey) { return true }
+                continue
+            }
+            if let position = item.position, let newestPosition {
+                if comparePositions(position, newestPosition) == .orderedDescending { return true }
+                continue
+            }
+            if let index = item.transcriptEntryIndex, let maxEntryIndex {
+                if index > maxEntryIndex { return true }
+                continue
+            }
+            if !compactionKeys.contains(Self.key(of: item)) { return true }
+        }
+        return false
+    }
+
+    private static func items(in model: ThreadModel) -> [ItemModel] {
+        var all = model.turns.flatMap(\.items)
+        if let historyTurns = model.history?.turns { all.append(contentsOf: historyTurns.flatMap(\.items)) }
+        return all
+    }
+
+    private static func isCompaction(_ item: ItemModel) -> Bool {
+        item.eventKind == .compaction
+            || item.eventKind == .contextCompaction
+            || item.type == "compaction"
+            || item.type == "contextCompaction"
+    }
+
+    private static func key(of item: ItemModel) -> String {
+        item.overlayKey ?? item.transcriptKey ?? item.id
     }
 }
