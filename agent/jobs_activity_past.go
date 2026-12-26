@@ -26,10 +26,10 @@ import (
 // child transcript.
 var activityUsageCache = apptranscript.NewTurnCache()
 
-// scanJobJournal and scanDelegateJournal are package vars — like
-// historicalJobsStat below — so tests can count or intercept scans (proving
-// a journal is read incrementally, or that cancellation stops before a
-// later session's file is opened) without instrumenting the filesystem.
+// scanJobJournal and scanDelegateJournal are package vars so tests can count
+// or intercept scans (proving a journal is read incrementally, or that
+// cancellation stops before a later session's file is opened) without
+// instrumenting the filesystem.
 // Both wrap the *From variant: every journal is read through
 // historicalJobFoldCache/historicalDelegateFoldCache below, which always
 // resumes from a byte offset (0 on first touch).

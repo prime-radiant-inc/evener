@@ -214,7 +214,7 @@ func TestRefusedNotificationWakeAnnouncesNoBoundary(t *testing.T) {
 
 // TestRefusedDurableAppendAnnouncesNoBoundary pins the ordering
 // acceptNotificationInput's "persist before announcing" comment argues for.
-// appendSteeringTurnDurably is the turn's last refusal, and moving the mint and
+// appendSteeringTurnDurablyForOwner is the turn's last refusal, and moving the mint and
 // the boundary above it costs twice: the refusal path returns no id, so the
 // deferred release in processOneInput never sees the one that was minted and it
 // leaks, and the projection is left holding an open active turn whose close

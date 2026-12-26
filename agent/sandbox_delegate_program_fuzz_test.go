@@ -184,23 +184,6 @@ func delegateSandboxSnapshotContract(t *testing.T, selector byte, path string) {
 	if snap.DenylistAdd[0] == "mutated-input" {
 		t.Fatal("snapshot aliases policy input")
 	}
-	clone := cloneSandboxSnapshot(snap)
-	if clone == nil || !delegateSandboxSnapshotEqual(clone, snap) {
-		t.Fatalf("snapshot clone differs: clone=%+v original=%+v", clone, snap)
-	}
-	clone.DenylistAdd[0] = "mutated-clone"
-	if snap.DenylistAdd[0] == "mutated-clone" {
-		t.Fatal("snapshot clone aliases original")
-	}
-	if clone.Network != nil {
-		*clone.Network = !*clone.Network
-		if snap.Network != nil && *clone.Network == *snap.Network {
-			t.Fatal("snapshot clone aliases network pointer")
-		}
-	}
-	if cloneSandboxSnapshot(nil) != nil {
-		t.Fatal("nil snapshot clone was non-nil")
-	}
 	restored := sandboxPolicyFromStableSnapshot(snap)
 	if restored == nil || restored.Mode != input.Mode || restored.Network == nil || *restored.Network != value {
 		t.Fatalf("snapshot did not round-trip: policy=%+v", restored)
@@ -211,22 +194,6 @@ func delegateSandboxSnapshotContract(t *testing.T, selector byte, path string) {
 	if sandboxPolicyFromStableSnapshot(&delegatestore.SandboxSnapshot{Mode: "not-a-mode"}) != nil {
 		t.Fatal("invalid snapshot mode was accepted")
 	}
-}
-
-func delegateSandboxSnapshotEqual(a, b *delegatestore.SandboxSnapshot) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	if a.Mode != b.Mode || (a.Network == nil) != (b.Network == nil) {
-		return false
-	}
-	if a.Network != nil && *a.Network != *b.Network {
-		return false
-	}
-	return slices.Equal(a.DenylistAdd, b.DenylistAdd) &&
-		slices.Equal(a.DenylistRemove, b.DenylistRemove) &&
-		slices.Equal(a.ExtraWritableRoots, b.ExtraWritableRoots) &&
-		slices.Equal(a.ExtraReadRoots, b.ExtraReadRoots)
 }
 
 func delegateSandboxParentContract(t *testing.T, mode sandbox.Mode, network bool) {

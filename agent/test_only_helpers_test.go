@@ -9,11 +9,9 @@ import (
 	"errors"
 	"strings"
 
-	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
-	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -140,55 +138,6 @@ func headOutput(output *jobstore.OutputStore, headBytes int) (string, int64, boo
 	return stringOutputResult(b, total, truncated, err)
 }
 
-// cloneSandboxSnapshot deep-copies a persisted snapshot so a resumed-turn
-// descriptor does not alias the previous descriptor's slices (mirroring the other
-// resume-path clones in resumedDelegateRestoreDescriptor). nil stays nil.
-func cloneSandboxSnapshot(in *delegatestore.SandboxSnapshot) *delegatestore.SandboxSnapshot {
-	if in == nil {
-		return nil
-	}
-	out := &delegatestore.SandboxSnapshot{
-		Mode:               in.Mode,
-		WriteBlocked:       in.WriteBlocked,
-		DenylistAdd:        append([]string(nil), in.DenylistAdd...),
-		DenylistRemove:     append([]string(nil), in.DenylistRemove...),
-		ExtraWritableRoots: append([]string(nil), in.ExtraWritableRoots...),
-		ExtraReadRoots:     append([]string(nil), in.ExtraReadRoots...),
-	}
-	if in.Network != nil {
-		n := *in.Network
-		out.Network = &n
-	}
-	return out
-}
-
-// sandboxPolicyFromSnapshot rebuilds the backend-independent policy REQUEST from a
-// persisted snapshot for re-resolution on restore. ok is false when the mode name
-// is unparseable (a corrupt/hand-edited descriptor), which the restore path treats
-// as not-resumable rather than resuming with a guessed policy.
-func sandboxPolicyFromSnapshot(snap *delegatestore.SandboxSnapshot) (sandbox.SandboxPolicy, bool) {
-	if snap == nil {
-		return sandbox.SandboxPolicy{}, false
-	}
-	mode, err := sandbox.ParseMode(snap.Mode)
-	if err != nil {
-		return sandbox.SandboxPolicy{}, false
-	}
-	pol := sandbox.SandboxPolicy{
-		Mode:               mode,
-		WriteBlocked:       snap.WriteBlocked,
-		DenylistAdd:        append([]string(nil), snap.DenylistAdd...),
-		DenylistRemove:     append([]string(nil), snap.DenylistRemove...),
-		ExtraWritableRoots: append([]string(nil), snap.ExtraWritableRoots...),
-		ExtraReadRoots:     append([]string(nil), snap.ExtraReadRoots...),
-	}
-	if snap.Network != nil {
-		n := *snap.Network
-		pol.Network = &n
-	}
-	return pol, true
-}
-
 func (s *Session) clearDescendantReceiverWatchByID(watchID string) (watchResult, bool, error) {
 	return s.clearStableReceiverWatchByID(watchID)
 }
@@ -237,23 +186,6 @@ func (jm *jobManager) liveWorkHandles() []liveWorkHandle {
 		}
 	}
 	return out
-}
-
-func (jm *jobManager) watchListToolResultForReceiver(receiverSessionID, receiverDelegateID string) jobWatchListToolResult {
-	receiverSessionID = strings.TrimSpace(receiverSessionID)
-	receiverDelegateID = strings.TrimSpace(receiverDelegateID)
-	if receiverSessionID == "" {
-		return jobWatchListToolResult{}
-	}
-	pending, history := jm.watchInspectSnapshots(
-		func(cfg *watchConfig) bool {
-			return watchConfigMatchesReceiver(cfg, receiverSessionID, receiverDelegateID)
-		},
-		func(h watchHistoryEntry) bool {
-			return watchHistoryMatchesReceiver(h, receiverSessionID, receiverDelegateID)
-		},
-	)
-	return formatWatchListInspectResult(pending, history)
 }
 
 // aggregateWatchStatuses projects the watches every supplied manager holds that

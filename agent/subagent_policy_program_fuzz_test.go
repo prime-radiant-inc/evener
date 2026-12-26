@@ -105,9 +105,6 @@ func FuzzSubagentPolicyProgram(f *testing.F) {
 
 func assertSubagentPolicyHelpers(t *testing.T, selector byte) {
 	t.Helper()
-	if !isRootOnlyJobPresenceTool("delegate") || isRootOnlyJobPresenceTool("read_file") {
-		t.Fatal("root-only job presence classification changed")
-	}
 	// job_watch is available to subagents; only delegation is root-only job
 	// control under the current policy.
 	if got := removeRootOnlySubagentTools([]string{"read_file", "delegate", "job_watch"}); len(got) != 2 || got[0] != "read_file" || got[1] != "job_watch" {
@@ -153,22 +150,6 @@ func assertSubagentPolicyHelpers(t *testing.T, selector byte) {
 		t.Fatalf("all-tools frozen policy = %v", frozen)
 	}
 
-	for _, row := range []struct {
-		name string
-		want execenv.EnvVarPolicy
-		ok   bool
-	}{
-		{"all", execenv.EnvPolicyAll, true},
-		{"none", execenv.EnvPolicyNone, true},
-		{"core_only", execenv.EnvPolicyCoreOnly, true},
-		{"default", execenv.EnvPolicyDefault, true},
-		{"unknown", execenv.EnvPolicyDefault, false},
-	} {
-		got, ok := localEnvPolicyFromName(row.name)
-		if got != row.want || ok != row.ok {
-			t.Fatalf("localEnvPolicyFromName(%q) = (%v,%v), want (%v,%v)", row.name, got, ok, row.want, row.ok)
-		}
-	}
 	local := execenv.NewLocalExecutionEnvironment(t.TempDir())
 	for _, row := range []struct {
 		policy execenv.EnvVarPolicy

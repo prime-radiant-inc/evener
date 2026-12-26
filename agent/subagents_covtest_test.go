@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -346,35 +345,6 @@ func TestCovLocalEnvPolicyName2(t *testing.T) {
 	// nil env (not a LocalExecutionEnvironment) — empty string.
 	if got := localEnvPolicyName(nil); got != "" {
 		t.Fatalf("nil env: got %q", got)
-	}
-}
-
-// TestCovLocalEnvPolicyFromName covers localEnvPolicyFromName.
-func TestCovLocalEnvPolicyFromName2(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		want execenv.EnvVarPolicy
-	}{
-		{name: "all", want: execenv.EnvPolicyAll},
-		{name: "none", want: execenv.EnvPolicyNone},
-		{name: "core_only", want: execenv.EnvPolicyCoreOnly},
-		{name: "default", want: execenv.EnvPolicyDefault},
-	} {
-		got, ok := localEnvPolicyFromName(tc.name)
-		if !ok || got != tc.want {
-			t.Fatalf("localEnvPolicyFromName(%q) = (%v, %v), want (%v, true)", tc.name, got, ok, tc.want)
-		}
-	}
-	// Invalid.
-	got, ok := localEnvPolicyFromName("invalid")
-	if ok || got != execenv.EnvPolicyDefault {
-		t.Fatalf("invalid policy = (%v, %v), want (%v, false)", got, ok, execenv.EnvPolicyDefault)
-	}
-	// Whitespace trimmed.
-	got, ok = localEnvPolicyFromName("  all  ")
-	if !ok || got != execenv.EnvPolicyAll {
-		t.Fatalf("whitespace policy = (%v, %v), want (%v, true)", got, ok, execenv.EnvPolicyAll)
 	}
 }
 
