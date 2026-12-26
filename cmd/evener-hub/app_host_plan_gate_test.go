@@ -11,8 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -70,10 +68,7 @@ func wantBusy(t *testing.T, err error, kind hostops.HolderKind, operationID stri
 // with no operation reference. In every case the plan probes nothing, mints
 // nothing, and leaves no probe epoch behind.
 func TestHostPlanRefusesAHeldGate(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	cases := []struct {
 		name        string
 		holder      hostops.Holder
@@ -131,10 +126,7 @@ func TestHostPlanRefusesAHeldGate(t *testing.T) {
 // holder), and by the time the plan returns the gate is free again — the hold
 // covers the probe window, the mint, and the return, and nothing longer.
 func TestHostPlanHoldsTheGateAcrossProbeAndMint(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	var m *hubHostManager
 	heldDuringProbe := false
 	seams := planSeams{
@@ -171,10 +163,7 @@ func TestHostPlanHoldsTheGateAcrossProbeAndMint(t *testing.T) {
 // current (generation, incarnation id) pair, the wire presents exactly that
 // epoch, and the planned arm's mint supersedes the row.
 func TestHostPlanPersistsTheProbeEpochBeforeProbing(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	var m *hubHostManager
 	var store *hostops.Store
 	var registry *hostreg.Registry
@@ -214,10 +203,7 @@ func TestHostPlanPersistsTheProbeEpochBeforeProbing(t *testing.T) {
 // plan that does not mint deletes its epoch, so no epoch-only row outlives its
 // call.
 func TestHostPlanDropsTheProbeEpochOnRefusal(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	m, store, _ := planTestManager(t, configPath, []hostreg.Host{planTestHost()}, planSeams{
 		probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
 			return hubcore.HostRuntimeProbe{}, errors.New("probe read timed out")
@@ -238,10 +224,7 @@ func TestHostPlanDropsTheProbeEpochOnRefusal(t *testing.T) {
 // refuses with typed stale-entry and mints nothing, because the under-gate
 // re-read sees the moved registration before any epoch or probe.
 func TestHostPlanRefusesAMoveBetweenRefreshAndGate(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	probes := 0
 	m, store, registry := planTestManager(t, configPath, []hostreg.Host{planTestHost()}, planSeams{
 		probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
@@ -281,10 +264,7 @@ func TestHostPlanRefusesAMoveBetweenRefreshAndGate(t *testing.T) {
 // acquisition meaningful, and holding the gate across the SSH refresh would
 // reintroduce the slow-probe busy-refusal bug §10 names.
 func TestHostPlanRefreshesUngatedThenAcquiresTheGate(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	var m *hubHostManager
 	refreshedUngated := false
 	seams := planSeams{
@@ -319,10 +299,7 @@ func TestHostPlanRefreshesUngatedThenAcquiresTheGate(t *testing.T) {
 // `probe-failed` refusal, and by then nothing is left held — the gate is free
 // and the probe epoch is gone.
 func TestHostPlanProbeTimeoutLeavesNothingHeld(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	var m *hubHostManager
 	probeEntered := make(chan struct{})
 	seams := planSeams{
@@ -370,10 +347,7 @@ func TestHostPlanProbeTimeoutLeavesNothingHeld(t *testing.T) {
 // never a `host-busy-operation` with an empty operationId a client could not
 // resolve.
 func TestHostPlanRefusesAnOperationHolderWithoutARecordID(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	m, _, _ := planTestManager(t, configPath, []hostreg.Host{planTestHost()}, planSeams{})
 	release, err := planTestGate(t, m).TryAcquire("m4", hostops.Holder{Kind: hostops.HolderOperation})
 	if err != nil {

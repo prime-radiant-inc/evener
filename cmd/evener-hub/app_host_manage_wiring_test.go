@@ -1144,10 +1144,7 @@ func committedRowForTest(t *testing.T, result appwire.HostMutationResult) appwir
 // one navigation sink, and a host add through the router converges the
 // manifest's sources — the per-handler invalidate gates this replaced.
 func TestHostManageMutationsInvalidateNavigationThroughTheRegisteredSink(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	cfg, hosts, _ := hostManageWiringConfig(t, configPath, nil, detachRefusingRunner{})
 	sources := appsource.NewRegistry()
 	server := appserver.NewServer(appserver.ServerConfig{ServerName: "test"})

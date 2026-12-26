@@ -2028,10 +2028,7 @@ func TestHostManageAddRefusalKeepsRetainedState(t *testing.T) {
 // add leaves neither a live entry nor a durable one — the durable-first write
 // is compensated back.
 func TestHostManageAddRefusesAHeldGateWithTheTypedBusyError(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "")
 	reg, err := hostreg.New(nil)
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)

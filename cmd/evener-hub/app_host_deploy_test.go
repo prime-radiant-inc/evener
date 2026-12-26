@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -104,10 +103,7 @@ func deployWireInfo(t *testing.T, err error) (appwire.ErrorInfo, map[string]json
 // returns its path: the fixture every operation test's handler fingerprints.
 func deployTestConfigPath(t *testing.T, entries ...hostreg.Host) string {
 	t.Helper()
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML(entries)), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML(entries))
 	return configPath
 }
 

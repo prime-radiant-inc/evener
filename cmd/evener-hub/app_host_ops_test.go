@@ -136,10 +136,7 @@ func TestHostPlanMintsThroughTheRealServer(t *testing.T) {
 // names its reason, carries whether the host was attached, reports the right
 // terminal flag, and mints nothing.
 func TestHostPlanNoTokenArms(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	cases := []struct {
 		name     string
 		seams    planSeams
@@ -303,10 +300,7 @@ func TestHostPlanNoProbeSeamIsHandlerAbsent(t *testing.T) {
 // handler: a second plan replaces the first token, and the first reads as
 // superseded, never as valid and never as missing.
 func TestHostPlanSupersedesOutstandingToken(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	m, store, _ := planTestManager(t, configPath, []hostreg.Host{planTestHost()}, planSeams{})
 	first, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
 	if err != nil || first.HostPlanPlanned == nil {
@@ -333,10 +327,7 @@ func TestHostPlanSupersedesOutstandingToken(t *testing.T) {
 // finishes while the plan is being built are typed stale-entry refusals with the
 // binding named, and nothing is minted.
 func TestHostPlanRefusesDriftAndConcurrentTerminalOp(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 
 	t.Run("the entry moves while the plan is being built", func(t *testing.T) {
 		m, store, registry := planTestManager(t, configPath, []hostreg.Host{planTestHost()}, planSeams{})
@@ -513,10 +504,7 @@ func TestPlanNoTokenBuilderCoversTheSpecSet(t *testing.T) {
 // successful removal path drops the host's outstanding confirmation token, so a
 // removed name holds none and the value can never validate again.
 func TestHostRemoveRevokesOutstandingTokens(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	m, store, registry := planTestManager(t, configPath, []hostreg.Host{planTestHost()}, planSeams{})
 	live, ok := registry.Get("m4")
 	if !ok {
@@ -581,10 +569,7 @@ func expiredTokenStoreJSON() string {
 // clears a file the hub itself owns, so the plan refuses as an internal error
 // rather than as a retryable no-token arm that would blame the host.
 func TestHostPlanRefusesAnInvalidHubTOML(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte("[[hosts\nname = \"m4\"\n"), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, "[[hosts\nname = \"m4\"\n")
 	m, _, _ := planTestManager(t, configPath, []hostreg.Host{planTestHost()}, planSeams{})
 	err := errOf(m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"}))
 	assertWireCode(t, err, appwire.CodeInternalError)
@@ -618,10 +603,7 @@ func TestOpenHostOpsStoreReapsExpiredTokens(t *testing.T) {
 // mints nothing — so a removal can never have its revocation land between a
 // plan's checks and its mint.
 func TestHostPlanRefusesAMutationInFlight(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	m, store, _ := planTestManager(t, configPath, []hostreg.Host{planTestHost()}, planSeams{})
 	// The mark is what Remove sets for its teardown window; setting it directly
 	// is the deterministic way to hold that window still for this assertion.
@@ -651,10 +633,7 @@ func TestHostPlanRefusesAMutationInFlight(t *testing.T) {
 // run refuses the unattached arm and mints nothing, rather than minting with the
 // attachment answer the plan started with.
 func TestHostPlanRefusesADetachDuringThePlan(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	m, store, _ := planTestManager(t, configPath, []hostreg.Host{planTestHost()}, planSeams{})
 	m.cfg.planFacts = func(_ context.Context, host hostreg.Host) (hubcore.HostPlanFacts, error) {
 		// The channel drops mid-plan: the attached-only seam stops answering.
@@ -724,10 +703,7 @@ func TestOpenHostOpsStoreReapsProbeEpochs(t *testing.T) {
 // comparing the pre- and post-restart instants can tell two incarnations
 // started within one second apart.
 func TestHostPlanCarriesTheProbedProcessStartTimePrecisely(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{planTestHost()})), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
-	}
+	configPath := writeTempHubTOML(t, planTestHubTOML([]hostreg.Host{planTestHost()}))
 	start := time.Date(2026, 9, 27, 12, 0, 0, 123456789, time.UTC)
 	seams := planSeams{
 		probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
