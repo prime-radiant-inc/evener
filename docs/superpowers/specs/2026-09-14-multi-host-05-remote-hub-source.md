@@ -1000,14 +1000,13 @@ Ref translation detail (`remote_hub_refs.go`):
     structural: it follows the declared containers
     (`root`/`entries`/`job`/`delegate`/`child`/`turns`) and rewrites only the
     ref fields those nodes declare, preserving every other key byte-for-byte.
-    The named pass-through cases are pinned by
-    `TestRemoteHubJobsListPreservesUnrecognizedPayloads`, the payloads that pass
-    the discriminator gate but fail the full decode by
-    `TestRemoteHubJobsListPreservesUndecodableTreePayloads`, the recognized tree
-    — every declared ref field, a zero `revision`, empty required strings, and a
-    forward-compatible extra field — by
-    `TestRemoteHubJobsListTranslatesRefsOfRecognizedTrees`, and the retired flat
-    array's translation by `TestRemoteHubJobsListTranslatesLegacyFlatArrayRefs`
+    The named pass-through cases — payloads that fail the discriminator gate
+    and payloads that pass it but fail the full decode — are pinned by
+    `TestRemoteHubJobsListPreservesUntranslatablePayloads`, the recognized tree
+    — every declared ref field, a zero `revision`, empty required strings, a
+    forward-compatible extra field, and opaque payload fields left untouched —
+    by `TestRemoteHubJobsListTranslatesRecognizedTreePayloads`, and the retired
+    flat array's translation by `TestRemoteHubJobsListTranslatesLegacyFlatArrayRefs`
     with its unaddressable value classes (a bare id, a foreign ref, an empty
     value) in `TestRemoteHubJobsListPreservesUnaddressableLegacyTranscriptRefs`;
     all five run through the actual stream client, so the requirement is closed
