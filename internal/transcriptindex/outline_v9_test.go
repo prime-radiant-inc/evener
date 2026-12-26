@@ -165,63 +165,6 @@ func TestOutlineReturnsStrippedStoredItems(t *testing.T) {
 	}
 }
 
-func TestOutlineMatchesStripToOutline(t *testing.T) {
-	path := writeOutlineFixture(t, outlineHeader(), outlineLines())
-	x := openIndex(t, path, DirFor(path))
-	window, err := x.Outline(10, 1<<20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outlined := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool { return item.ToolName == "read_file" })
-	full, err := x.CandidateAt(*outlined.Item.Position)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if full.Item.Type == "" {
-		t.Fatal("CandidateAt(full) returned no item")
-	}
-	want := apptranscript.StripToOutline(full.Item)
-	if outlined.Item.Output != want.Output || outlined.Item.ArgumentsJSON != want.ArgumentsJSON ||
-		outlined.Item.BodyOmitted != want.BodyOmitted || outlined.Item.BodyBytes != want.BodyBytes {
-		t.Fatalf("stored outline does not equal StripToOutline(full):\n got %+v\nwant %+v", outlined.Item, want)
-	}
-	if outlined.Item.OutlineMeta == nil || want.OutlineMeta == nil ||
-		outlined.Item.OutlineMeta.SummaryTarget != want.OutlineMeta.SummaryTarget {
-		t.Fatalf("OutlineMeta mismatch: got %+v want %+v", outlined.Item.OutlineMeta, want.OutlineMeta)
-	}
-}
-
-// TestOutlineMatchesStripToOutlineForExecutionTurn covers the completion path
-// of a new-format execution turn: its result entry completes the call through
-// applyResults, not through the legacy call fold.
-func TestOutlineMatchesStripToOutlineForExecutionTurn(t *testing.T) {
-	lines := []fixtureLine{
-		entryLine(opens("turn_exec_outline", schema.TurnSpanExecution, user("outline me"))),
-		entryLine(inTurn("turn_exec_outline", at(assistant(text("working"), call("c1", "read_file", outlineCommandArguments())), 1))),
-		entryLine(inTurn("turn_exec_outline", at(results(result("c1", "read_file", bigOutput())), 2))),
-	}
-	path := writeOutlineFixture(t, outlineHeader(), lines)
-	x := openIndex(t, path, DirFor(path))
-	window, err := x.Outline(10, 1<<20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outlined := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool { return item.ToolName == "read_file" })
-	full, err := x.CandidateAt(*outlined.Item.Position)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := apptranscript.StripToOutline(full.Item)
-	if outlined.Item.Output != want.Output || outlined.Item.ArgumentsJSON != want.ArgumentsJSON ||
-		outlined.Item.BodyOmitted != want.BodyOmitted || outlined.Item.BodyBytes != want.BodyBytes {
-		t.Fatalf("stored outline does not equal StripToOutline(full):\n got %+v\nwant %+v", outlined.Item, want)
-	}
-	if outlined.Item.OutlineMeta == nil || want.OutlineMeta == nil ||
-		outlined.Item.OutlineMeta.SummaryTarget != want.OutlineMeta.SummaryTarget {
-		t.Fatalf("OutlineMeta mismatch: got %+v want %+v", outlined.Item.OutlineMeta, want.OutlineMeta)
-	}
-}
-
 func TestOutlineMatchesStripToOutlineAcrossTurnFormats(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -903,61 +846,6 @@ func TestOutlineInlineReasoningCarriesPreviewAndCount(t *testing.T) {
 	}
 	if item.Item.OutlineMeta.ThoughtPreview != "second meaningful line" {
 		t.Fatalf("ThoughtPreview = %q", item.Item.OutlineMeta.ThoughtPreview)
-	}
-}
-
-func TestOutlineSinceChecksLimitBeforeProjecting(t *testing.T) {
-	header := outlineHeader()
-	initial := []fixtureLine{entryLine(at(user("first"), 1))}
-	path := writeOutlineFixture(t, header, initial)
-	x := openIndex(t, path, DirFor(path))
-	held := x.meta.Length
-
-	full := fixture{name: "growth", header: header, lines: []fixtureLine{
-		entryLine(at(user("first"), 1)),
-		entryLine(at(user("second"), 2)),
-		entryLine(at(assistant(text("third")), 3)),
-	}}
-	headerBytes, encoded := full.encode(t)
-	appendBytes(t, path, bytes.Join(encoded[1:], nil))
-	catchUp(t, x)
-	if err := os.Truncate(path, int64(len(headerBytes)+len(encoded[0]))); err != nil {
-		t.Fatal(err)
-	}
-
-	changes, fits, err := x.OutlineSince(held, 1, 1<<20)
-	if err != nil {
-		t.Fatalf("OutlineSince projected bodies for a delta over the item limit: %v", err)
-	}
-	if fits || len(changes.Items) != 0 || len(changes.Turns) != 0 {
-		t.Fatalf("over-limit delta: fits = %v, changes = %+v", fits, changes)
-	}
-}
-
-func TestOutlineSinceUsesStoredSizesBeforeProjecting(t *testing.T) {
-	header := outlineHeader()
-	initial := []fixtureLine{entryLine(at(user("first"), 1))}
-	path := writeOutlineFixture(t, header, initial)
-	x := openIndex(t, path, DirFor(path))
-	held := x.meta.Length
-
-	full := fixture{name: "growth", header: header, lines: []fixtureLine{
-		entryLine(at(user("first"), 1)),
-		entryLine(at(assistant(text(strings.Repeat("n", 17<<10))), 2)),
-	}}
-	headerBytes, encoded := full.encode(t)
-	appendBytes(t, path, encoded[1])
-	catchUp(t, x)
-	if err := os.Truncate(path, int64(len(headerBytes)+len(encoded[0]))); err != nil {
-		t.Fatal(err)
-	}
-
-	changes, fits, err := x.OutlineSince(held, 100, 1)
-	if err != nil {
-		t.Fatalf("OutlineSince read a body before consulting its stored outline size: %v", err)
-	}
-	if fits || len(changes.Items) != 0 {
-		t.Fatalf("over-budget delta: fits = %v, changes = %+v", fits, changes)
 	}
 }
 

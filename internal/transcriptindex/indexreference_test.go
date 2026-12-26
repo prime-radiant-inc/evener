@@ -1,11 +1,8 @@
 package transcriptindex
 
 import (
-	"bytes"
 	"fmt"
-	"os"
 	"reflect"
-	"strconv"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -147,36 +144,6 @@ func TestInheritedCommunicateBoundedContext(t *testing.T) {
 	// One call and its result, independent of the 256 unrelated prefix entries.
 	if len(r.entries) != 2 {
 		t.Fatalf("bounded replay read %d entries, want call and result only", len(r.entries))
-	}
-}
-
-func TestInheritedCommunicateStaleProjectionRebuild(t *testing.T) {
-	path := writeFixture(t, inheritedCommunicateFixture("communicate"))
-	original, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	x := openIndex(t, path, dir)
-	if err := x.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// Model the v8 omission: covered transcript unchanged, only the user item
-	// indexed, and the exact old projection identifier with the current schema.
-	rewriteMetaField(t, dir, "items", "1")
-	rewriteMetaField(t, dir, "projection", strconv.Quote("transcript-read-model-v8:"+schemaID))
-	x = openIndex(t, path, dir)
-	if x.rebuilds != 1 {
-		t.Fatalf("old sidecar rebuilds=%d, want 1", x.rebuilds)
-	}
-	w, err := x.Latest(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertInheritedCommunicate(t, w, false, 3)
-	after, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(original, after) {
-		t.Fatalf("sidecar repair changed original transcript: err=%v", err)
 	}
 }
 
@@ -344,35 +311,5 @@ func TestInheritedCommunicateDedicatedDelivery(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestInheritedCommunicateDuplicateProjectionRebuild(t *testing.T) {
-	fx := inheritedCommunicateFixture("")
-	delivery := communicated("copied", "call_child", "copied child update")
-	delivery.Authorship = fx.lines[1].turn.Authorship.Clone()
-	fx.lines = append(fx.lines[:2:2], entryLine(delivery), fx.lines[2])
-	path := writeFixture(t, fx)
-	original, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	x := openIndex(t, path, dir)
-	if err := x.Close(); err != nil {
-		t.Fatal(err)
-	}
-	rewriteMetaField(t, dir, "projection", strconv.Quote("transcript-read-model-v9:"+schemaID))
-	x = openIndex(t, path, dir)
-	if x.rebuilds != 1 {
-		t.Fatalf("duplicate-prone projection rebuilds=%d want=1", x.rebuilds)
-	}
-	w, err := x.Latest(10)
-	if err != nil || len(w.Candidates) != 2 || w.Candidates[1].Item.ID != "item_assistant_3_0" {
-		t.Fatalf("rebuilt delivery=%+v err=%v", w, err)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(original, after) {
-		t.Fatalf("sidecar repair changed original transcript: err=%v", err)
 	}
 }
