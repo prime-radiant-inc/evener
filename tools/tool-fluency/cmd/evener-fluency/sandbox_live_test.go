@@ -300,7 +300,7 @@ func TestProvisionLiveSandboxEnforcesAndFailsClosed(t *testing.T) {
 
 	// Off: no host probe, env stays unsandboxed.
 	env := newSandboxTestEnv(t, work)
-	if err := cmdutil.ProvisionSandbox(env, &agent.SessionConfig{}, work, runnerProbeSandboxHost); err != nil {
+	if err := cmdutil.ProvisionSandbox(env, &agent.SessionConfig{}, work, func(*execenv.LocalExecutionEnvironment) sandbox.HostFacts { return runnerProbeSandboxHost() }); err != nil {
 		t.Fatalf("off provisioning: %v", err)
 	}
 	if env.Sandbox != nil || env.Wrapper != nil {

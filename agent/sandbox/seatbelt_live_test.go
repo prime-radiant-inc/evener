@@ -634,7 +634,10 @@ const goTelemetryDenialLine = "error acquiring upload"
 // tightest, most representative case), exits 0, and stderr contains AT MOST
 // the one known, explained telemetry-denial line — never anything else. A
 // change that widens the noise (a new denial, a different failure mode) must
-// fail this test rather than slide through file-by-file.
+// fail this test rather than slide through file-by-file. The policy is the
+// product's own restricted mode with no test-supplied roots, so the run also
+// proves that mode can run the go on PATH wherever the host installed its
+// toolchain.
 func TestSeatbeltLiveGoTestTelemetryDenialIsTheOnlyStderr(t *testing.T) {
 	requireLiveSeatbelt(t)
 	goBin, err := exec.LookPath("go")

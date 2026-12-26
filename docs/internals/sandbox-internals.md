@@ -192,7 +192,7 @@ An individual filesystem call already in progress may still block until it retur
 | `off` (default) | anywhere | anywhere | anywhere | anywhere | unrestricted |
 | `read-only` | anywhere minus the denylist | denied (temp only) | anywhere minus the denylist | temp only | all outbound (permissive) |
 | `workspace-write` | anywhere minus the denylist | worktree + temp + contained caches | anywhere minus the denylist | worktree + temp + caches + git metadata (not config/hooks) | all outbound (permissive) |
-| `restricted` | worktree + Evener content (read-only) | worktree + temp | worktree + system read roots + developer toolchain + global git config files + hook/MCP paths + Evener content + temp | worktree + temp + git metadata (not config/hooks) | TCP/UDP + mDNSResponder socket, AF_UNIX only under granted read roots |
+| `restricted` | worktree + Evener content (read-only) | worktree + temp | worktree + system read roots + developer toolchain + Go toolchain + global git config files + hook/MCP paths + Evener content + temp | worktree + temp + git metadata (not config/hooks) | TCP/UDP + mDNSResponder socket, AF_UNIX only under granted read roots |
 
 - **`off`** applies no sandbox confinement.
 - **`read-only`** cannot commit or write project files; only the session temp is
@@ -204,8 +204,9 @@ An individual filesystem call already in progress may still block until it retur
   write inside the worktree, plus read Evener's own content (installed plugins and
   your skills directory, below). Spawned processes additionally get read-only access to
   the system roots a process needs to run: `/usr`, `/bin`, `/sbin`, `/lib`,
-  `/lib64`, `/etc`, `/opt`, `/nix/store`, and on macOS the developer-toolchain
-  directories below. They do not get
+  `/lib64`, `/etc`, `/opt`, `/nix/store`, on macOS the developer-toolchain
+  directories below, and the Go toolchain the `go` on `PATH` runs from. They do
+  not get
   `/proc`. The distinction is deliberate: the file tools expose what the *model*
   may browse; the kernel layer grants what a *process* needs to execute.
 
@@ -219,6 +220,37 @@ An individual filesystem call already in progress may still block until it retur
   contributes nothing; a session never fails to start over one. The grant reaches
   the spawned layer only (the model's file tools cannot browse the toolchain),
   it adds nothing to any write surface, and the denylist still wins over it.
+
+  The Go toolchain is part of that set too, **read-only**: the GOROOT of the
+  `go` a spawned command runs, the directory it execs its compile and vet
+  tools from. A toolchain under `/usr/local` or `/opt` already sits inside
+  the system roots. One installed under your home directory (`~/.local/go`,
+  `~/sdk/go1.x`) does not, and without the grant `restricted` mode could not
+  run `go test` there at all. The probe resolves `go` where a spawned command
+  does, on the login shell's `PATH` when the daemon was started outside one,
+  and follows a link to the toolchain it ends in (Homebrew's, `~/.local/bin`).
+  A directory counts as the toolchain only when it holds the toolchain's own
+  tools, so a wrapper script named `go` elsewhere grants nothing beside itself.
+  It runs nothing and follows no version manager's shim: the probe works before
+  any sandbox exists, and `PATH` may name a program a project supplies.
+  `PATH` often reaches `go` through a link, and the grant follows it to the
+  toolchain the link ends in. A link inside an admitted directory (Homebrew's
+  `/opt/homebrew/bin/go`, `/usr/local/go/bin/go`) runs as it does outside the
+  sandbox. A link from a directory the sandbox does not admit, such as
+  `~/.local/bin/go` or a Homebrew installation under the home directory, is not
+  presented, and `go` then fails in `restricted` mode; putting the toolchain's
+  own `bin` directory on `PATH` avoids it. The root passes through the same
+  shared-tree guard as the developer-toolchain directories, the grant reaches
+  the spawned layer only, and it adds nothing to any write surface. A toolchain
+  kept inside a worktree of the session's repository is admitted with that
+  worktree and with no other: a session in another worktree, however its policy
+  was resolved (a delegate's lane, a switched worktree, a resumed session), gets
+  no root for it, because the worktree it sits in is writable by the session
+  working there. An exported `GOROOT` that reaches the admitted toolchain through
+  a link (`GOROOT=$HOME/go-current`) is set to the toolchain's real path for the
+  spawn, because the sandbox grants the toolchain only there and `go` would
+  otherwise look for its tools under the link's path. Any other `GOROOT` stays as
+  the user set it.
 
   The probed directories are treated as untrusted input, because `xcode-select -p`
   honours `$DEVELOPER_DIR`: each candidate passes through the **same shared-tree

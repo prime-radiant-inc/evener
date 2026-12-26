@@ -428,7 +428,7 @@ func TestProvisionSandboxProbesTheHostOnlyToEnforce(t *testing.T) {
 	probes := 0
 	home := t.TempDir()
 	old := probeSandboxHost
-	probeSandboxHost = func() sandbox.HostFacts {
+	probeSandboxHost = func(*execenv.LocalExecutionEnvironment) sandbox.HostFacts {
 		probes++
 		return sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/bin/true", BwrapCapable: true}
 	}
@@ -553,9 +553,11 @@ func TestReconcileClearSandboxClearsTheCarrierWithoutEnforcement(t *testing.T) {
 }
 
 // The production host probe describes this host: the facts the sandbox
-// resolves a mode against name the operating system and home it runs on.
+// resolves a mode against name the operating system and home it runs on. The
+// probe takes the PATH its spawned commands get from the environment, so the
+// test supplies one and no login shell is started.
 func TestDefaultSandboxHostProbeDescribesThisHost(t *testing.T) {
-	facts := probeSandboxHost()
+	facts := probeSandboxHost(&execenv.LocalExecutionEnvironment{LoginPATH: "/usr/bin:/bin"})
 	if facts.OS != runtime.GOOS {
 		t.Errorf("probed OS = %q, want %q", facts.OS, runtime.GOOS)
 	}

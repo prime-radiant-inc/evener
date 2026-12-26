@@ -80,6 +80,8 @@ func resolveCodeWorkerPool(cfg SessionConfig, env execenv.ExecutionEnvironment) 
 				if cfg.testOnly.sandboxProber != nil {
 					facts = cfg.testOnly.sandboxProber.Probe()
 				} else {
+					// The wrapper needs only the backend's facts, so the probe
+					// runs without resolving the login shell's PATH.
 					facts = sandbox.RealProber{}.Probe()
 				}
 				wrapper, err := sandbox.NewCodeWorkerWrapper(facts, exePath)

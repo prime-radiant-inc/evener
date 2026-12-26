@@ -106,7 +106,7 @@ type delegatePreparedEnvironmentContextKey struct{}
 // caches are rebuilt under s.mu. Callers must pass the environment snapshot
 // they already own instead of calling currentEnv again.
 func (s *Session) delegateSandboxSchemaForEnv(env execenv.ExecutionEnvironment) tool.DelegateSandboxSchema {
-	host := s.sandboxHostFacts()
+	host := s.sandboxHostFactsForEnv(env)
 	if !delegateSandboxBackendAvailable(host) {
 		return tool.DelegateSandboxSchema{Available: false}
 	}
@@ -195,7 +195,7 @@ func (s *Session) prepareSubagentEnvironmentFor(workingDir string, requested *sa
 		} else {
 			policy := *requested
 			policy.InfraReadRoots = SessionInfraRoots(s.configSnapshot(), local)
-			resolved, err = sandbox.Resolve(policy, s.sandboxHostFacts(), local.WorkingDirectory())
+			resolved, err = sandbox.Resolve(policy, s.sandboxHostFactsForEnv(local), local.WorkingDirectory())
 		}
 		if err != nil {
 			local.DisposeSandboxScratch()
@@ -322,7 +322,7 @@ func (s *Session) readOnlyDelegateSandbox() (*sandbox.SandboxPolicy, error) {
 	// unsandboxed parent degrades: the degraded scope's shell is unconfined, which
 	// is wider than any box a sandboxed parent runs in, so a sandboxed parent's
 	// delegate keeps the read-only request and refuses if it cannot be enforced.
-	host := s.sandboxHostFacts()
+	host := s.sandboxHostFactsForEnv(s.currentEnv())
 	if parentMode == sandbox.ModeOff && !delegateSandboxBackendAvailable(host) && s.delegateFileToolEnforceable(host) {
 		return &sandbox.SandboxPolicy{Mode: sandbox.ModeOff, WriteBlocked: true}, nil
 	}
@@ -691,7 +691,10 @@ func provisionRestoredSandbox(cfg SessionConfig, env execenv.ExecutionEnvironmen
 	if !ok {
 		return fmt.Errorf("restore session sandbox: execution environment does not support sandboxing (mode %q)", cfg.Sandbox)
 	}
-	prober := sandbox.Prober(sandbox.RealProber{})
+	// The test prober is chosen before a real one is built: building the real
+	// one resolves the login shell's PATH, which starts the user's shell. The
+	// environment's LoginPATH is that PATH, the one its spawned commands get.
+	var prober sandbox.Prober = sandbox.RealProber{CommandPATH: le.LoginPATH}
 	if cfg.testOnly.sandboxProber != nil {
 		prober = cfg.testOnly.sandboxProber
 	}

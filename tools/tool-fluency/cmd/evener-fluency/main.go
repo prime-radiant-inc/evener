@@ -1847,7 +1847,7 @@ func checkEnvironment(cfg runConfig, probe probeFile, workDir string) (*execenv.
 			_ = sandbox.RemoveSessionScratchTree(sessCfg.SessionID)
 		}
 	}
-	if err := cmdutil.ProvisionSandbox(env, &sessCfg, workDir, func() sandbox.HostFacts { return liveProbeSandboxHost(workDir) }); err != nil {
+	if err := cmdutil.ProvisionSandbox(env, &sessCfg, workDir, func(*execenv.LocalExecutionEnvironment) sandbox.HostFacts { return liveProbeSandboxHost(workDir) }); err != nil {
 		dispose()
 		return nil, nil, err
 	}

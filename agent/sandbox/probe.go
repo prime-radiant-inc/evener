@@ -188,6 +188,18 @@ type HostFacts struct {
 	GoModCache string
 	GoCache    string
 
+	// GoRoot is the GOROOT of the go command a spawned process runs, the
+	// directory its compile, link and vet tools live in: a go invocation execs
+	// them out of it. A toolchain kept outside the system read roots (under the
+	// developer's home directory, where version managers install it) could not
+	// run `go test` in restricted mode at all.
+	//
+	// READ-ONLY, and only consulted by restricted mode (the other modes' spawned
+	// layer already reads everything but the denylist). Empty when no go is on
+	// PATH or the toolchain's layout is not on disk; a session never fails to
+	// start over it.
+	GoRoot string
+
 	// XDGCacheHome is $XDG_CACHE_HOME, which moves ~/.cache and with it Go's
 	// default GOCACHE; empty when unset.
 	XDGCacheHome string
@@ -364,13 +376,22 @@ type Prober interface {
 	Probe() HostFacts
 }
 
-// RealProber probes the live host. It is used only behind explicit opt-in (the
-// gated TestRealProberOptIn / eventual production wiring in M3+): the unit path
-// never constructs it, so unit runs stay hermetic. The private system field is
-// an explicit command/filesystem boundary for deterministic package tests;
-// production constructs the zero value and receives hostProbeSystem.
+// RealProber probes the live host. Production sets CommandPATH to the PATH its
+// spawned commands get. The private system field is an explicit
+// command/filesystem boundary for deterministic package tests: a test injects a
+// stub there, so the policy resolver and its tests never need a process-wide
+// seam or a real bwrap installation.
 type RealProber struct {
 	system probeSystem
+
+	// CommandPATH, when non-empty, is the PATH the caller's spawned commands
+	// resolve their tools on. It differs from this process's own PATH when a
+	// daemon started outside the login shell (launchd, systemd, a GUI app)
+	// inherits one without the developer tool directories and replaces PATH
+	// with the login shell's. The Go toolchain probe resolves go there, because
+	// that is the go a spawned command runs. A caller whose spawned commands
+	// inherit this process's PATH leaves it empty, which means exactly that.
+	CommandPATH string
 }
 
 // probeSystem is the narrow host boundary needed for capability discovery. It
@@ -483,7 +504,35 @@ func (p RealProber) Probe() HostFacts {
 	if system == nil {
 		system = hostProbeSystem{}
 	}
+	system = commandPathSystem{probeSystem: system, commandPath: p.CommandPATH}
 	return probeHost(system)
+}
+
+// commandPathSystem resolves go on the PATH spawned commands get. Only go is
+// resolved this way: it is the one tool the probe must find exactly where a
+// spawned command finds it. An empty command PATH is this process's own; a set
+// one is the only one consulted, because a go it does not hold is not one a
+// spawned command can run.
+type commandPathSystem struct {
+	probeSystem
+	commandPath string
+}
+
+func (s commandPathSystem) lookPath(name string) (string, error) {
+	if name != "go" || s.commandPath == "" {
+		return s.probeSystem.lookPath(name)
+	}
+	for _, dir := range filepath.SplitList(s.commandPath) {
+		// A relative entry would be resolved against this process's working
+		// directory, which is not where a spawned command looks.
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			return path, nil
+		}
+	}
+	return "", errors.New("go is not on the PATH spawned commands get")
 }
 
 func probeHost(system probeSystem) HostFacts {
@@ -511,6 +560,7 @@ func probeHost(system probeSystem) HostFacts {
 	facts.GoEnvFile = goEnvFile(system)
 	facts.GoModCache = goEnvValue(system, envvars.GoModCache.Name)
 	facts.GoCache = goEnvValue(system, envvars.GoCache.Name)
+	facts.GoRoot = probeGoRoot(system)
 	facts.XDGCacheHome = system.getenv(envvars.XDGCacheHome.Name)
 	facts.NpmConfigCache = envValueFold(system.environ(), npmConfigCacheEnv)
 	facts.CargoHome = system.getenv(envvars.CargoHome.Name)
@@ -1136,6 +1186,48 @@ func goEnvFile(system probeSystem) string {
 		file = filepath.Join(dir, "go", "env")
 	}
 	return file
+}
+
+// probeGoRoot returns the GOROOT of the go command a spawned process runs: ""
+// when no go is on PATH or its toolchain layout is not on disk. Nothing is
+// executed: PATH may name a program a project supplies, and the probe runs
+// before any sandbox exists. PATH often names a link from another bin directory
+// (Homebrew's, ~/.local/bin), so the toolchain is where the link ends. A
+// version manager's shim is a program of its own and is not followed.
+func probeGoRoot(system probeSystem) string {
+	goBin, err := system.lookPath("go")
+	if err != nil {
+		return ""
+	}
+	bin, err := filepath.EvalSymlinks(goBin)
+	if err != nil || filepath.Base(bin) != "go" || filepath.Base(filepath.Dir(bin)) != "bin" {
+		return ""
+	}
+	// The tools the binary runs live in its toolchain. A wrapper script named
+	// go in some other bin directory has none, and granting that directory would
+	// expose whatever else is kept beside it.
+	root := filepath.Dir(filepath.Dir(bin))
+	if !hasToolchainTools(system, root) {
+		return ""
+	}
+	return CanonicalDir(root)
+}
+
+// hasToolchainTools reports whether the toolchain at root holds the compiler
+// this host can run. macOS runs a toolchain of either architecture (Rosetta),
+// so on darwin both tool directories count.
+func hasToolchainTools(system probeSystem, root string) bool {
+	goos := system.goos()
+	archs := []string{runtime.GOARCH}
+	if goos == "darwin" {
+		archs = []string{"arm64", "amd64"}
+	}
+	for _, arch := range archs {
+		if system.nonDirectoryFile(filepath.Join(root, "pkg", "tool", goos+"_"+arch, "compile")) {
+			return true
+		}
+	}
+	return false
 }
 
 // goPathEntries returns the GOPATH entries the go command uses on this host: the
