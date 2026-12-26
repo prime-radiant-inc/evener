@@ -938,6 +938,25 @@ func TestManager_RetryFailedToolsRegisteredCtxCancelAndInFlight(t *testing.T) {
 	})
 }
 
+// deadlineOnSignal is a context whose deadline passes when passed is closed. A
+// setup limit covers connecting and the handshake too, so a short real one can run
+// out before the step a test is about.
+type deadlineOnSignal struct {
+	context.Context
+	passed <-chan struct{}
+}
+
+func (c deadlineOnSignal) Done() <-chan struct{} { return c.passed }
+
+func (c deadlineOnSignal) Err() error {
+	select {
+	case <-c.passed:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 func TestManager_StandaloneGETHeaderSetupDeadline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1841,8 +1860,7 @@ func TestManager_NilAuthFallbackBoundsStandaloneGETAndCleanup(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	setupCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
+	setupCtx := deadlineOnSignal{context.Background(), getReached}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -2465,7 +2483,6 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 		releaseGet := make(chan struct{})
 		var reachedOnce, releaseOnce sync.Once
 		unblock := func() { releaseOnce.Do(func() { close(releaseGet) }) }
-		t.Cleanup(unblock)
 
 		srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("cancelget", "ok", nil), func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2480,6 +2497,8 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 				next.ServeHTTP(w, r)
 			})
 		})
+		// Runs before the server closes, which waits for the held GET.
+		t.Cleanup(unblock)
 		_, auth := newManagerAuth(t, srv)
 		cfg := mcpconfig.ServerConfig{Name: "cancelget", Type: "http", URL: srv.URL}
 
@@ -2501,7 +2520,7 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 		}
 		cancel()
 
-		res := <-resCh
+		res := testwait.Receive(t, "NewManager to end once setup is canceled", resCh)
 		if res.mgr != nil {
 			defer res.mgr.Close()
 		}
@@ -2519,7 +2538,6 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 		releaseGet := make(chan struct{})
 		var reachedOnce, releaseOnce sync.Once
 		unblock := func() { releaseOnce.Do(func() { close(releaseGet) }) }
-		t.Cleanup(unblock)
 
 		srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("dlget", "ok", nil), func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2534,12 +2552,21 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 				next.ServeHTTP(w, r)
 			})
 		})
+		// Runs before the server closes, which waits for the held GET.
+		t.Cleanup(unblock)
 		_, auth := newManagerAuth(t, srv)
 		cfg := mcpconfig.ServerConfig{Name: "dlget", Type: "http", URL: srv.URL}
 
-		setupCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		defer cancel()
-		mgr, outcomes := NewManager(setupCtx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
+		var (
+			mgr      *Manager
+			outcomes []ServerOutcome
+		)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			mgr, outcomes = NewManager(deadlineOnSignal{context.Background(), getReached}, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
+		}()
+		testwait.Receive(t, "NewManager to end at the setup deadline", done)
 		if mgr != nil {
 			defer mgr.Close()
 		}

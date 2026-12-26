@@ -1370,8 +1370,7 @@ func TestManager_SSEStreamSurvivesSetupAndReplacement(t *testing.T) {
 			URL:   srv.URL,
 			OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
 		}
-		setupCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-		defer cancel()
+		setupCtx := deadlineOnSignal{ctx, started}
 		done := make(chan struct{})
 		var (
 			mgr      *Manager
