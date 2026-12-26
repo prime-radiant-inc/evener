@@ -17,8 +17,7 @@ public struct WorkingFile: Hashable, Sendable {
         func root(_ value: String?) -> String? {
             guard let value, value.hasPrefix("/") else { return nil }
             guard value != "/" else { return "/" }
-            guard let end = value.lastIndex(where: { $0 != "/" }) else { return nil }
-            return Self.normalize(String(value[...end]))
+            return Self.normalize(FolderPaths.trimmingTrailingSlashes(value))
         }
         let cwd = root(model.cwd)
         let target: String
@@ -134,8 +133,28 @@ public struct WorkingFile: Hashable, Sendable {
 
     /// Only inline code can name a file without a directory.
     public static func mayContainPath(_ source: AttributedString) -> Bool {
-        source.utf8.contains(UInt8(ascii: ".")) && (source.utf8.contains(UInt8(ascii: "/"))
-            || source.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+        guard source.utf8.contains(UInt8(ascii: ".")) else { return false }
+        if source.runs.contains(where: { $0.inlinePresentationIntent?.contains(.code) == true }) { return true }
+        guard let slash = source.utf8.firstIndex(of: UInt8(ascii: "/")) else { return false }
+        // A slash and an extension must occur in the same word. Leave exact
+        // token boundaries and path validation to the background scan.
+        var inPath = false
+        var afterDot = false
+        for byte in source.utf8[slash...] {
+            if byte <= 32 || byte == UInt8(ascii: "/") {
+                inPath = byte == UInt8(ascii: "/")
+                afterDot = false
+            } else if inPath && byte == UInt8(ascii: ".") {
+                afterDot = true
+            } else if afterDot {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func separatesPaths(_ character: Character) -> Bool {
+        character.isWhitespace || "\"'“”‘’".contains(character)
     }
 
     private static let location = try! NSRegularExpression(pattern: #":\d+(?::\d+)?$"#)
@@ -162,7 +181,7 @@ public struct WorkingFile: Hashable, Sendable {
         // mark over part of a path, read as one.
         var runs = source.runs[\.link, \.inlinePresentationIntent].makeIterator()
         var run = runs.next()
-        for token in text.split(whereSeparator: { $0.isWhitespace || "\"'“”‘’".contains($0) }) {
+        for token in text.split(whereSeparator: separatesPaths) {
             if Task.isCancelled { return source }
             guard token.utf8.contains(UInt8(ascii: ".")) else { continue }
             for candidate in proseCandidates(token) {
