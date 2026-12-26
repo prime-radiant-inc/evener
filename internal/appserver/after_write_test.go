@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // afterWriteOrder records the interleaving of transport sends and after-write
@@ -57,11 +58,7 @@ func TestAfterResponseWrittenRunsAfterTransportSend(t *testing.T) {
 	conn.send <- appwire.ResponseMessage(id, map[string]any{"ok": true})
 	go runWebSocketSendLoopWithTimeout(t.Context(), &orderRecordingSender{order: order}, conn.send, time.Second, conn.responseWritten, nil)
 
-	select {
-	case <-ran:
-	case <-time.After(time.Second):
-		t.Fatal("after-write callback never ran")
-	}
+	testwait.Receive(t, "the after-write callback to run", ran)
 	if got := order.snapshot(); len(got) != 2 || got[0] != "send" || got[1] != "callback" {
 		t.Fatalf("event order = %v, want the callback after the transport send", got)
 	}

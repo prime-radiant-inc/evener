@@ -14,9 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
-
-	"primeradiant.com/evener/internal/testwait"
 )
 
 // oauthScriptResponse describes one scripted response from an oauthTestServer.
@@ -155,31 +152,6 @@ func requireAuthErrorKind(t *testing.T, err error, want ...AuthErrorKind) *AuthE
 		t.Fatalf("AuthError kind = %q, want %v (error: %v)", authErr.Kind, want, err)
 	}
 	return authErr
-}
-
-func awaitSignal(t testing.TB, ch <-chan struct{}, what string) {
-	t.Helper()
-	timer := time.NewTimer(testwait.Budget(t))
-	defer timer.Stop()
-	select {
-	case <-ch:
-	case <-timer.C:
-		t.Fatalf("timed out waiting for %s", what)
-	}
-}
-
-func awaitValue[T any](t testing.TB, ch <-chan T, what string) T {
-	t.Helper()
-	timer := time.NewTimer(testwait.Budget(t))
-	defer timer.Stop()
-	select {
-	case v := <-ch:
-		return v
-	case <-timer.C:
-		t.Fatalf("timed out waiting for %s", what)
-		var zero T
-		return zero
-	}
 }
 
 // oauthRecordedRequest is one request received by an oauthTestServer.

@@ -35,8 +35,7 @@ import (
 // already drives the real multi-round trigger path end to end.
 
 // TestApplyNoToolCallsDecision_PersistsNoToolCallsKind drives the dec.Retry
-// branch directly (the same seam session_tool_round_tail_coverage_fuzz_test.go
-// uses under the evenerfuzz tag) rather than through a full model round.
+// branch directly rather than through a full model round.
 func TestApplyNoToolCallsDecision_PersistsNoToolCallsKind(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)

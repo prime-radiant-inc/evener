@@ -2,7 +2,9 @@ package task
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -36,6 +38,9 @@ import (
 //     nor the bytes on disk.
 //   - successful Append count: a successful Append of K items grows the list by
 //     exactly K.
+//   - persistence: the file reloaded into a fresh store equals the live tasks,
+//     and the tasks directory holds the task file and nothing else (no
+//     temporary file survives a save).
 //
 // SAFETY: pure in-memory + a t.TempDir-sandboxed JSON file. No network, no
 // subprocess, no writes outside the sandbox.
@@ -104,13 +109,18 @@ func FuzzTaskStore(f *testing.F) {
 		}
 
 		// The persisted state must itself satisfy the structural invariants when
-		// reloaded into a fresh store (Load round-trip soundness).
+		// reloaded into a fresh store (Load round-trip soundness), and must equal
+		// the live state the store holds.
 		reloaded := NewTaskStore(dir, "fuzz")
 		reloaded.path = s.path
 		if err := reloaded.Load(); err != nil {
 			t.Fatalf("reload of persisted tasks failed: %v", err)
 		}
 		checkTaskInvariants(t, reloaded)
+		if live, got := normalizeTaskTimes(s.View()), normalizeTaskTimes(reloaded.View()); !reflect.DeepEqual(live, got) {
+			t.Fatalf("reloaded tasks differ from the live tasks:\n live %+v\n got  %+v", live, got)
+		}
+		requireOnlyTaskFile(t, s.path)
 	})
 }
 
@@ -273,6 +283,25 @@ func checkTaskInvariants(t *testing.T, s *TaskStore) {
 	}
 	if ok && cur.Status != TaskInProgress {
 		t.Fatalf("CurrentInProgress returned %s task", cur.Status)
+	}
+}
+
+// requireOnlyTaskFile fails if the task file's directory holds anything but the
+// task file itself, such as a temporary file a save left behind. A store that
+// never saved has no directory.
+func requireOnlyTaskFile(t *testing.T, path string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("read the tasks directory: %v", err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != filepath.Base(path) {
+			t.Fatalf("tasks directory holds %q beside the task file", entry.Name())
+		}
 	}
 }
 

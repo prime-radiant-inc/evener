@@ -349,16 +349,19 @@ function ComposerWithSubmission({
   // Send's own disabled state all describe the same draft.
   const unbackedReferences = unbackedAttachmentRangesIn(text, adoptedImageRanges, adoptedImageMarkers);
   const hasUnbackedReference = unbackedReferences.length > 0;
-  const restoredRecoveryRef = useRef(activeRecoveryId);
+  const renderedDraftRef = useRef({ activeRecoveryId, text });
   useLayoutEffect(() => {
-    if (restoredRecoveryRef.current === activeRecoveryId) return;
-    const activating = restoredRecoveryRef.current === null;
-    restoredRecoveryRef.current = activeRecoveryId;
-    // Automatic restoration starts without an owner. Replacing an existing
-    // owner after peer consumption preserves the editor, including selection.
-    // Explicit recovery Edit restores its caret in the queue-row restore seam.
-    if (activating && activeRecoveryId !== null) scheduleCursorRestore(source.getSnapshot().text.length);
-  }, [activeRecoveryId, scheduleCursorRestore, source]);
+    const before = renderedDraftRef.current;
+    renderedDraftRef.current = { activeRecoveryId, text };
+    // Automatic restoration and explicit Edit start without an owner.
+    // Replacing an existing owner after peer consumption preserves the editor,
+    // including selection.
+    if (before.activeRecoveryId !== null || activeRecoveryId === null) return;
+    // A message returned below the words a person is writing leaves them there.
+    const addedBelow = before.text !== "" && text !== before.text && text.startsWith(before.text);
+    if (addedBelow && editorRef.current?.hasFocus()) return;
+    scheduleCursorRestore(text.length);
+  }, [activeRecoveryId, text, scheduleCursorRestore]);
   const selectionMeta = useMemo(() => ({ commandNames, mentions }), [commandNames, mentions]);
   const {
     textRef,

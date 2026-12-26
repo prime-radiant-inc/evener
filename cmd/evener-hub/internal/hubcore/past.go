@@ -1664,6 +1664,31 @@ func SearchTokens(q string) []string {
 	})
 }
 
+// quotedSpans are q's spans between paired double quotes, in order: the text
+// between the first and second quote, the third and fourth, and so on.
+func quotedSpans(q string) []string {
+	var spans []string
+	for i, span := range strings.Split(q, `"`) {
+		if i%2 == 1 {
+			spans = append(spans, span)
+		}
+	}
+	return spans
+}
+
+// SearchPhrase is the words of q's first quoted span, as SearchTokens reads
+// them, or nil when q quotes no word. ftsQuery matches them as one phrase, so
+// a hit's snippet anchors on them rather than on an earlier word that merely
+// shares a prefix with one of them.
+func SearchPhrase(q string) []string {
+	for _, span := range quotedSpans(q) {
+		if tokens := SearchTokens(span); len(tokens) > 0 {
+			return tokens
+		}
+	}
+	return nil
+}
+
 // pastSearchTokens splits a past-session search into words the way the trigram
 // mirror indexes them: SearchTokens' letter/digit runs, with every Unicode mark
 // — nonspacing and spacing alike — kept attached to the letter it modifies.
@@ -1835,15 +1860,25 @@ func pastSearchKeepsLiteral(term string, tokens []string) bool {
 }
 
 // ftsQuery is q as an FTS5 match for a unicode61-tokenized index (the messages
-// mirror): every word of it as a prefix, all required.
+// mirror): every word of it, all required. A word outside quotes matches as a
+// prefix. Words inside quotes match as one phrase: whole words, together, in
+// order. A quote left open runs to the end of q.
 func ftsQuery(q string) string {
-	tokens := SearchTokens(q)
-	if len(tokens) == 0 {
-		return ""
-	}
-	parts := make([]string, 0, len(tokens))
-	for _, token := range tokens {
-		parts = append(parts, token+"*")
+	var parts []string
+	// Split hands the quoted spans odd indexes: text between the first and
+	// second quote, the third and fourth, and so on.
+	for i, span := range strings.Split(q, `"`) {
+		tokens := SearchTokens(span)
+		if len(tokens) == 0 {
+			continue
+		}
+		if i%2 == 1 {
+			parts = append(parts, `"`+strings.Join(tokens, " ")+`"`)
+			continue
+		}
+		for _, token := range tokens {
+			parts = append(parts, token+"*")
+		}
 	}
 	return strings.Join(parts, " AND ")
 }

@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 type fakeOwnerFileInfo struct {
@@ -40,7 +42,7 @@ func runBoundedNoHang(t *testing.T, label string, fn func()) {
 		defer close(done)
 		fn()
 	}()
-	awaitSignal(t, done, label+" failing immediately")
+	testwait.Receive(t, label+" to fail immediately", done)
 }
 
 func TestStore_LockAndGenerationHardening(t *testing.T) {

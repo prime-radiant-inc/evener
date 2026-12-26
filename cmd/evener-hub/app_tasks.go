@@ -97,7 +97,7 @@ func pastTasksListResponse(cfg hubcore.WebConfig, params appwire.TaskListParams)
 // (agent/session_tools.go) — instead of a hand-rolled parser, so this path
 // inherits TaskStore.Load's not-exist-is-empty semantics and decode-error
 // handling directly, and so the restart-parity fuzz coverage
-// (FuzzTaskStoreLoad, FuzzTaskStorePersistence's requireSameReload) applies
+// (FuzzTaskStoreLoad, FuzzTaskStore's reload check) applies
 // to this shipped path rather than to a hand-copied sibling of it. A missing
 // file is success with an empty, non-nil slice — TaskStore.View() on a
 // loaded-but-never-populated store, matching a live daemon's own empty-task-

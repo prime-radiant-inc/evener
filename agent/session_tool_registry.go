@@ -15,7 +15,6 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/skill"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -167,9 +166,6 @@ type toolDeps struct {
 	// warning can tell the truth about what happens to those jobs. Captured by
 	// value: the flag is fixed for a session's lifetime.
 	turnEndsProcess bool
-
-	// skill looks up a discovered skill by name.
-	skill func(name string) (skill.SkillMeta, bool)
 
 	// skillActivate runs one use_skill invocation through the shared
 	// activation pipeline (Session.skillToolActivate): full-catalog
@@ -433,18 +429,14 @@ func newToolDeps(s *Session) *toolDeps {
 		memoryToolsStripped:               memoryNamespaceUnavailable(&s.cfg),
 		toolNameMap:                       s.profile.ToolNameMap(),
 		nativeWebSearch:                   s.providerWebSearchEnabled(s.profile) && protocolInjectsNativeWebSearch(s.profile.Protocol()),
-		skill: func(name string) (skill.SkillMeta, bool) {
-			descriptor, ok := s.skills.Entries[name]
-			return descriptor.Meta, ok
-		},
-		skillActivate:         s.skillToolActivate,
-		skillLoadDoc:          s.skillToolLoadDoc,
-		advertisedBundledFile: s.readAdvertisedBundledFile,
-		reasoningEffortLevels: s.profile.ReasoningEffortLevels(),
-		stateDir:              s.stateDir,
-		sessionID:             s.id,
-		flushLiveJobOutput:    s.flushLiveJobOutput,
-		currentMeta:           s.Meta,
+		skillActivate:                     s.skillToolActivate,
+		skillLoadDoc:                      s.skillToolLoadDoc,
+		advertisedBundledFile:             s.readAdvertisedBundledFile,
+		reasoningEffortLevels:             s.profile.ReasoningEffortLevels(),
+		stateDir:                          s.stateDir,
+		sessionID:                         s.id,
+		flushLiveJobOutput:                s.flushLiveJobOutput,
+		currentMeta:                       s.Meta,
 		openArtifact: func(ref string) (artifactReadSeekCloser, error) {
 			if s.artifactStore == nil {
 				return nil, artifactstore.ErrExpired

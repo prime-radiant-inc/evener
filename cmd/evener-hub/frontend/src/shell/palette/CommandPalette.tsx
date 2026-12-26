@@ -12,6 +12,7 @@ import type {
   GroupedSearchRow,
   ItemModel,
   SearchResponse,
+  SearchResult,
   ThreadItemPosition,
   ThreadModel,
 } from "@evener/appwire-client";
@@ -90,7 +91,16 @@ import { computeMode } from "./mode";
 import { buildPaletteContext, focusedModel, type PaletteContext, sessionHasComposer } from "./paletteContext";
 import { closePalette, paletteStore, usePaletteStore } from "./paletteController";
 import { rememberCommand } from "./recentCommands";
-import { fetchSearch, findInSessionMatches, type HighlightPart, highlightParts, type InSessionMatch } from "./search";
+import {
+  fetchSearch,
+  findInSessionMatches,
+  type HighlightPart,
+  highlightParts,
+  type InSessionMatch,
+  messageMatchRows,
+  messageSnippets,
+  withoutQuotes,
+} from "./search";
 
 const CLASS = {
   dialogPanel: requireClass(styles.dialogPanel, "commandpalette.module.css", "dialogPanel"),
@@ -105,12 +115,14 @@ const CLASS = {
   rowIndirect: requireClass(styles.rowIndirect, "commandpalette.module.css", "rowIndirect"),
   unavailable: requireClass(styles.unavailable, "commandpalette.module.css", "unavailable"),
   glyph: requireClass(styles.glyph, "commandpalette.module.css", "glyph"),
+  body: requireClass(styles.body, "commandpalette.module.css", "body"),
   title: requireClass(styles.title, "commandpalette.module.css", "title"),
   cmdId: requireClass(styles.cmdId, "commandpalette.module.css", "cmdId"),
   hint: requireClass(styles.hint, "commandpalette.module.css", "hint"),
   project: requireClass(styles.project, "commandpalette.module.css", "project"),
   age: requireClass(styles.age, "commandpalette.module.css", "age"),
   snippet: requireClass(styles.snippet, "commandpalette.module.css", "snippet"),
+  snippetLead: requireClass(styles.snippetLead, "commandpalette.module.css", "snippetLead"),
   mark: requireClass(styles.mark, "commandpalette.module.css", "mark"),
   help: requireClass(styles.help, "commandpalette.module.css", "help"),
 };
@@ -140,7 +152,9 @@ type PaletteItem =
   // section. nested (a matching subagent) indents into its group; indirect
   // (a synthesized anchor whose own session has no row in the response)
   // recedes greyed — both stay ordinary activatable rows.
-  | { kind: "live" | "past"; row: GroupedSearchRow }
+  | { kind: "live" | "past"; row: GroupedSearchRow; snippet?: HighlightPart[] }
+  // A session the hub matched by message text that has no live or past row.
+  | { kind: "message"; result: SearchResult; snippet?: HighlightPart[] }
   | { kind: "insession"; match: InSessionMatch }
   | { kind: "findInSession"; query: string; itemId?: string }
   | { kind: "searchOlder"; status: "idle" | "searching" | "unavailable" }
@@ -160,7 +174,7 @@ type PaletteItem =
 // keyboard nav and rendering can never drift apart).
 // A header's section is its stable identity (rendered as data-section); the
 // label is the copy shown for it.
-type Section = "needs-you" | "live" | "past" | "in-session" | "recent" | "handoff" | "commands";
+type Section = "needs-you" | "live" | "past" | "messages" | "in-session" | "recent" | "handoff" | "commands";
 type HeaderAction = { label: string; testId: string; onClick: () => void };
 type Entry =
   | { type: "header"; section: Section; label: string; action?: HeaderAction }
@@ -281,20 +295,34 @@ export function commandErrorMessage(err: unknown): string {
   return msg || "command failed";
 }
 
-function Highlighted({ parts }: { parts: HighlightPart[] }) {
+function Highlighted({
+  parts,
+  hideLead = false,
+}: {
+  parts: HighlightPart[];
+  /** Hides a snippet's context before its first matched word on narrow rows. */
+  hideLead?: boolean;
+}) {
   return (
     <>
-      {parts.map((part, i) =>
-        part.mark ? (
-          // biome-ignore lint/suspicious/noArrayIndexKey: parts are a fixed positional split of one string, order is their identity
-          <mark key={i} className={CLASS.mark}>
-            {part.text}
-          </mark>
-        ) : (
-          // biome-ignore lint/suspicious/noArrayIndexKey: parts are a fixed positional split of one string, order is their identity
-          <span key={i}>{part.text}</span>
-        ),
-      )}
+      {parts.map((part, i) => {
+        const key = i;
+        if (part.mark) {
+          return (
+            <mark key={key} className={CLASS.mark}>
+              {part.text}
+            </mark>
+          );
+        }
+        if (hideLead && i === 0) {
+          return (
+            <span key={key} className={CLASS.snippetLead}>
+              {part.text}
+            </span>
+          );
+        }
+        return <span key={key}>{part.text}</span>;
+      })}
     </>
   );
 }
@@ -693,7 +721,7 @@ function PaletteBody({
   const openFindInSession = useMemo(() => {
     const ref = ctx.sessionRef;
     if (ref === null) return undefined;
-    return () => handoffToFind(ref, trimmedQuery ? { query: trimmedQuery } : {});
+    return () => handoffToFind(ref, trimmedQuery ? { query: withoutQuotes(trimmedQuery) } : {});
   }, [ctx.sessionRef, trimmedQuery, handoffToFind]);
 
   const seekingOlder = paletteOpen && mode === "search" && olderSearch !== null && olderSearch.query === trimmedQuery;
@@ -709,7 +737,7 @@ function PaletteBody({
   const findableOnlyIds = useMemo(() => {
     if (mode !== "search" || !trimmedQuery || !activeThread) return EMPTY_FINDABLE_IDS;
     if (inSessionMatches.length > 0 && !(seekingOlder && olderPreviewMatchId === null)) return EMPTY_FINDABLE_IDS;
-    const ids = findableItemIds(activeThread, displayConfig, trimmedQuery);
+    const ids = findableItemIds(activeThread, displayConfig, withoutQuotes(trimmedQuery));
     if (inSessionItemIds.size === 0 || ids.size === 0) return ids;
     const rawOnly = new Set<string>();
     for (const id of ids) {
@@ -1026,7 +1054,7 @@ function PaletteBody({
       // land on (a call's plain text, a thought the view hides) stays a
       // listing and only closes the palette.
       const { sessionRef } = runContext();
-      const words = query.trim();
+      const words = withoutQuotes(query.trim());
       const focused = focusedModel(sessionRef);
       const landable =
         focused !== undefined &&
@@ -1048,17 +1076,18 @@ function PaletteBody({
       inputRef.current?.focus();
       return;
     }
-    if (item.kind === "live" || item.kind === "past") {
+    if (item.kind === "live" || item.kind === "past" || item.kind === "message") {
       closePalette();
       // The AppWire SearchResult contract carries the qualified ref every row
       // uses to open a session. A bare-id URL does not route, and naming a
       // session differently from the rail can open it twice in two panes.
-      const url = `/s/${encodeURIComponent(item.row.result.ref)}`;
+      const result = item.kind === "message" ? item.result : item.row.result;
+      const url = `/s/${encodeURIComponent(result.ref)}`;
       // openInNewTab keeps the new tab from copying this tab's sessionStorage -
       // which carries the per-client mutation identity, and a shared identity
       // would let both tabs claim each other's durable sends.
       if (newTab) openInNewTab(url);
-      else openSessionByRef(item.row.result.ref);
+      else openSessionByRef(result.ref);
     }
     if (item.kind === "command") {
       // Search mode now shows app-global commands alongside session hits, so
@@ -1273,6 +1302,8 @@ function paletteItemIdentity(item: PaletteItem): string {
       return `live:${item.row.result.ref}`;
     case "past":
       return `past:${item.row.result.ref}`;
+    case "message":
+      return `message:${item.result.ref}`;
     case "insession":
       return `insession:${item.match.itemId}`;
     case "findInSession":
@@ -1333,7 +1364,13 @@ function pickDefaultActiveIndex(
   const trimmed = query.trim();
   const q = query.replace(/^\/+/, "").trim().toLowerCase();
   if (trimmed === "" || (mode === "command-filter" && q === "")) return items.length > 0 ? 0 : -1;
-  const firstResult = items.findIndex((item) => item.kind !== "command" && item.kind !== "searchOlder");
+  // Rows a search can open straight away, message rows aside: a session
+  // already open is searched through its In session rows, so those keep the
+  // default selection ahead of another session's message match.
+  const firstResult = items.findIndex(
+    (item) => item.kind !== "command" && item.kind !== "searchOlder" && item.kind !== "message",
+  );
+  const firstMessage = items.findIndex((item) => item.kind === "message");
   const firstFallback = items.findIndex((item) => item.kind === "searchOlder");
   if (mode === "search" && searchFirst) {
     const firstInSession = items.findIndex((item) => item.kind === "insession" || item.kind === "findInSession");
@@ -1358,7 +1395,8 @@ function pickDefaultActiveIndex(
             item.kind === "command" && (item.command.id.toLowerCase() === q || item.command.title.toLowerCase() === q),
         );
   if (exactCommand >= 0) return exactCommand;
-  return firstResult >= 0 ? firstResult : firstFallback;
+  if (firstResult >= 0) return firstResult;
+  return firstMessage >= 0 ? firstMessage : firstFallback;
 }
 
 // buildView computes the ordered rows for the current mode plus the parallel
@@ -1460,16 +1498,35 @@ function buildView(args: {
     // command matching for it.
     if (!trimmed.startsWith("/")) pushCommandMatches(query);
     const grouped = groupSearchResults(searchResp?.live ?? [], searchResp?.past ?? []);
+    const snippets = messageSnippets(searchResp);
+    const listed = new Set([...grouped.live, ...grouped.past].map((row) => row.result.ref));
+    // The focused session's message matches are reached through its In session
+    // rows and Find when it has them: a message row for it would open the
+    // session it is already in and take the default selection from the
+    // transcript row. With neither, the hub's row stands in, since its
+    // snippet is the evidence that the session holds the words (a quoted
+    // phrase may span punctuation the palette's own scan cannot match).
+    if (ctx.sessionRef !== null && (inSessionMatches.length > 0 || findInSessionItemId !== null)) {
+      listed.add(ctx.sessionRef);
+    }
+    const messageRows = messageMatchRows(searchResp, listed);
     if (grouped.live.length) {
       entries.push({ type: "header", section: "live", label: "Live" });
       for (const row of grouped.live) {
-        push(row.nested ? { kind: "past", row } : { kind: "live", row });
+        const snippet = snippets.get(row.result.ref);
+        push(row.nested ? { kind: "past", row, snippet } : { kind: "live", row, snippet });
       }
     }
     if (grouped.past.length) {
       entries.push({ type: "header", section: "past", label: `Past · ${countSearchMatches(grouped.past)}` });
       for (const row of grouped.past) {
-        push({ kind: "past", row });
+        push({ kind: "past", row, snippet: snippets.get(row.result.ref) });
+      }
+    }
+    if (messageRows.length) {
+      entries.push({ type: "header", section: "messages", label: `Found in messages · ${messageRows.length}` });
+      for (const result of messageRows) {
+        push({ kind: "message", result, snippet: snippets.get(result.ref) });
       }
     }
     if (inSessionMatches.length || findInSessionItemId !== null || hasOlder) {
@@ -1484,11 +1541,11 @@ function buildView(args: {
           : undefined,
       });
       if (findInSessionItemId !== null && findInSessionBeforePreviews) {
-        push({ kind: "findInSession", query: trimmed, itemId: findInSessionItemId });
+        push({ kind: "findInSession", query: withoutQuotes(trimmed), itemId: findInSessionItemId });
       }
       for (const match of inSessionMatches) push({ kind: "insession", match });
       if (findInSessionItemId !== null && !findInSessionBeforePreviews) {
-        push({ kind: "findInSession", query: trimmed, itemId: findInSessionItemId });
+        push({ kind: "findInSession", query: withoutQuotes(trimmed), itemId: findInSessionItemId });
       }
       if (hasOlder) {
         let status: "idle" | "searching" | "unavailable" = "idle";
@@ -1779,7 +1836,7 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
           ↳
         </span>
         <span className={CLASS.snippet}>
-          <Highlighted parts={item.match.snippet} />
+          <Highlighted parts={item.match.snippet} hideLead />
         </span>
         <span className={CLASS.age}>turn {item.match.turn}</span>
       </>
@@ -1807,37 +1864,50 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
         <span className={CLASS.glyph} aria-hidden="true">
           ↳
         </span>
-        <span className={CLASS.title}>
-          <Highlighted parts={highlightParts(item.row.result.title, query)} />
+        <span className={CLASS.body}>
+          <span className={CLASS.title}>
+            <Highlighted parts={highlightParts(item.row.result.title, query)} />
+          </span>
+          {item.snippet && (
+            <span className={CLASS.snippet}>
+              <Highlighted parts={item.snippet} hideLead />
+            </span>
+          )}
         </span>
         <span className={CLASS.hint}>subagent</span>
         {item.row.result.age && <span className={CLASS.age}>{item.row.result.age}</span>}
       </>
     );
   }
-  // live / past: the title and project get <mark> around the query match
-  // (§2.3, search.js:994-1013).
+  // live / past / message: the title and project get <mark> around the query
+  // match (§2.3, search.js:994-1013), and under the title a message snippet
+  // shows the text that matched, when the hub sent one.
+  const result = item.kind === "message" ? item.result : item.row.result;
   return (
     <>
       <StatusDot
-        state={cadenceStateFor(
-          displayState({ state: item.row.result.state, approval_pending: item.row.result.approvalPending }),
-          {
-            askPending: item.row.result.askPending === true,
-            approvalPending: item.row.result.approvalPending === true,
-            awaitingAnswer: item.row.result.awaitingAnswer === true,
-          },
-        )}
+        state={cadenceStateFor(displayState({ state: result.state, approval_pending: result.approvalPending }), {
+          askPending: result.askPending === true,
+          approvalPending: result.approvalPending === true,
+          awaitingAnswer: result.awaitingAnswer === true,
+        })}
       />
-      <span className={CLASS.title}>
-        <Highlighted parts={highlightParts(item.row.result.title, query)} />
+      <span className={CLASS.body}>
+        <span className={CLASS.title}>
+          <Highlighted parts={highlightParts(result.title, query)} />
+        </span>
+        {item.snippet && (
+          <span className={CLASS.snippet}>
+            <Highlighted parts={item.snippet} hideLead />
+          </span>
+        )}
       </span>
-      {item.row.result.project && (
+      {result.project && (
         <span className={CLASS.project}>
-          <Highlighted parts={highlightParts(item.row.result.project, query)} />
+          <Highlighted parts={highlightParts(result.project, query)} />
         </span>
       )}
-      {item.row.result.age && <span className={CLASS.age}>{item.row.result.age}</span>}
+      {result.age && <span className={CLASS.age}>{result.age}</span>}
     </>
   );
 }

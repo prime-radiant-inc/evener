@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"strconv"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/internal/testwait"
@@ -150,11 +149,7 @@ func TestDetachCommandConfiguresDisownedProcess(t *testing.T) {
 	if _, tracked := env.runningPIDs.Load(got.PID); tracked {
 		t.Fatalf("detached PID %d was enrolled in cleanup tracking", got.PID)
 	}
-	select {
-	case <-waitCalled:
-	case <-time.After(time.Second):
-		t.Fatal("detached command was not asynchronously reaped")
-	}
+	testwait.Receive(t, "the detached command to be reaped asynchronously", waitCalled)
 }
 
 func TestDetachCommandStartFailureReturnsZeroAndClosesStreams(t *testing.T) {
@@ -245,11 +240,8 @@ func TestDetachCommandTmpDirFallback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case <-receipt.Done:
-			case <-time.After(time.Second): // Tripwire only; Done owns completion.
-				t.Fatal("detached command was not reaped")
-			}
+			// A tripwire only; Done owns completion.
+			testwait.Receive(t, "the detached command to be reaped", receipt.Done)
 			if receipt.PID != 4242 || command.startCalls != 1 {
 				t.Fatalf("receipt = %+v, starts = %d", receipt, command.startCalls)
 			}

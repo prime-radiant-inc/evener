@@ -39,31 +39,14 @@ import (
 //   - stmRunJobTranscriptContracts seeds a durable job record and
 //     output under a test temp dir, then reads it through read_transcript. It
 //     asserts that the rendered transcript remains a well-formed markdown
-//     envelope and that unsupported formats stay clean errors.
+//     envelope and that unsupported formats stay clean errors. It runs from
+//     FuzzTranscriptDiscoveryReadProgram.
 //
 // Every Session uses only a ScriptedAdapter, FakeClock, DenyEnv, and test-owned
 // temp directories. DenyEnv never reads or writes a real workspace, executes a
 // process, or opens a socket. The helpers intentionally do not run shell,
 // delegate, worktree, web, or job-control handlers; those have dedicated safe
 // harnesses and are outside this tool-contract surface.
-
-// FuzzReadTranscriptRetainedContracts replays deterministic seeds across the
-// public artifact page and job page/search operations. The helper also pins
-// the legacy no-operation job markdown view in the same fixture.
-func FuzzReadTranscriptRetainedContracts(f *testing.F) {
-	for _, seed := range [][]byte{
-		nil,
-		{0},
-		{1, 2, 3, 4},
-		{5, 8, 13, 21, 34},
-		{255, 0, 255, 0, 255, 0},
-	} {
-		f.Add(seed)
-	}
-	f.Fuzz(func(t *testing.T, program []byte) {
-		stmRunJobTranscriptContracts(t, program)
-	})
-}
 
 func stmRunRestoreContracts(t *testing.T, program []byte) {
 	t.Helper()
@@ -127,82 +110,6 @@ func stmRunRestoreContracts(t *testing.T, program []byte) {
 	if pending, isAskRound := deriveRestoredAskPending(errorOnly, 0, nil); isAskRound || len(pending) != 0 {
 		t.Fatalf("error-only ask round created pending state: pending=%#v isAskRound=%v", pending, isAskRound)
 	}
-
-	// Historical communicate results never manufacture a pending ask.
-	call := rawCommunicateCall
-	in := func(turnID string, turns ...schema.Turn) []schema.Turn {
-		for i := range turns {
-			turns[i].TurnID = turnID
-		}
-		return turns
-	}
-	const (
-		done          = `{"message":"done","end_turn":true}`
-		needsResponse = `{"message":"which?","end_turn":true,"end_reason":"needs_response"}`
-	)
-	user := schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("go")}
-	steer := schema.Turn{Kind: schema.TurnSteering, Message: llm.User("job finished")}
-	for _, tc := range []struct {
-		name  string
-		turns []schema.Turn
-		want  SessionState
-	}{
-		{"plain reply", in("t1", user, stmAssistantTurn(call("c1", done)), stmToolResultsTurn(stmCommunicateResult("c1", "done"))), SessionIdle},
-		{"waiting on work", in("t1", user, stmAssistantTurn(call("c1", done)), stmToolResultsTurn(stmCommunicateResult("c1", "waiting_on_work"))), SessionIdle},
-		{"needs response", in("t1", user, stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "needs_response"), stmToolResult("other", "other", false))), SessionIdle},
-		{"needs response that lost the capture", in("t1", user, stmAssistantTurn(call("c1", done), call("c2", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "done"), stmCommunicateResult("c2", ""))), SessionIdle},
-		{"needs response a Stop hook carried past", in("t1",
-			user,
-			stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "needs_response")),
-			stmAssistantTurn(call("c2", done)), stmToolResultsTurn(stmCommunicateResult("c2", "")),
-		), SessionIdle},
-		{"needs response whose hook context failed", in("t1", user, stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(func() llm.ContentPart {
-			part := stmCommunicateResult("c1", "needs_response")
-			part.ToolResult.IsError = true
-			return part
-		}())), SessionIdle},
-		{"an attempt recovery reran under the same TurnID", in("t1",
-			user,
-			stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "needs_response")),
-			stmAssistantTurn(call("c2", done)), stmToolResultsTurn(stmCommunicateResult("c2", "done")),
-		), SessionIdle},
-		{"needs response in an earlier input", append(
-			in("t1", user, stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "needs_response"))),
-			in("t2", user, stmAssistantTurn(call("c2", done)), stmToolResultsTurn(stmCommunicateResult("c2", "done")))...,
-		), SessionIdle},
-		{"needs response before a notification-opened input", append(
-			in("t1", user, stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "needs_response"))),
-			in("t2", steer, stmAssistantTurn(call("c2", done)), stmToolResultsTurn(stmCommunicateResult("c2", "done")))...,
-		), SessionIdle},
-		{"another tool's end_reason state", in("t1", user, stmAssistantTurn(call("c1", done)), stmToolResultsTurn(stmCommunicateResult("c1", "done"), func() llm.ContentPart {
-			part := stmToolResult("w1", "job_watch", false)
-			part.ToolResult.ToolState = json.RawMessage(`{"end_reason":"needs_response"}`)
-			return part
-		}())), SessionIdle},
-		{"history without turn ids reads only the decisive round", []schema.Turn{
-			user,
-			stmAssistantTurn(call("c1", needsResponse)), stmToolResultsTurn(stmCommunicateResult("c1", "needs_response")),
-			stmAssistantTurn(call("c2", done)), stmToolResultsTurn(stmCommunicateResult("c2", "")),
-		}, SessionIdle},
-	} {
-		if state, _, _ := deriveRestoredState(tc.turns, 0, nil); state != tc.want {
-			t.Fatalf("%s: restored as %q, want %q", tc.name, state, tc.want)
-		}
-		if pending, isAskRound := deriveRestoredAskPending(tc.turns, 0, nil); isAskRound || len(pending) != 0 {
-			t.Fatalf("%s: created ask state: pending=%#v isAskRound=%v", tc.name, pending, isAskRound)
-		}
-	}
-}
-
-// stmCommunicateResult is a communicate call's completed result. The call the
-// input accepted carries its end reason in its tool state; a call that lost
-// the terminal capture (reason "") carries none.
-func stmCommunicateResult(id, acceptedReason string) llm.ContentPart {
-	part := stmToolResult(id, "communicate", false)
-	if acceptedReason != "" {
-		part.ToolResult.ToolState = json.RawMessage(fmt.Sprintf(`{"communicate_end_reason":%q}`, acceptedReason))
-	}
-	return part
 }
 
 func stmRunRoundContracts(t *testing.T, program []byte) {

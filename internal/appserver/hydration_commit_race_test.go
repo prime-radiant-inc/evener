@@ -6,9 +6,9 @@ import (
 	"reflect"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestHydrationCommitSerializesAgainstReplacementCapture(t *testing.T) {
@@ -48,11 +48,7 @@ func TestHydrationCommitSerializesAgainstReplacementCapture(t *testing.T) {
 	go func() {
 		initialEnqueued <- conn.enqueueResponse(context.Background(), initialResponse)
 	}()
-	select {
-	case <-responseQueued:
-	case <-time.After(time.Second):
-		t.Fatal("initial response did not reach the post-enqueue/pre-commit boundary")
-	}
+	testwait.Receive(t, "the initial response to reach the post-enqueue/pre-commit boundary", responseQueued)
 
 	resyncGate := make(chan struct{})
 	releaseResyncCapture := make(chan struct{})
@@ -67,11 +63,7 @@ func TestHydrationCommitSerializesAgainstReplacementCapture(t *testing.T) {
 			appwire.RequestMessage(appwire.NewIntID(2), "test/subscribe", struct{}{}),
 		)
 	}()
-	select {
-	case <-resyncGate:
-	case <-time.After(time.Second):
-		t.Fatal("replacement capture did not reach its registration gate")
-	}
+	testwait.Receive(t, "the replacement capture to reach its registration gate", resyncGate)
 
 	server.Broadcast("th_1", "test/pre-cut", struct{}{})
 	close(releaseResyncCapture)
@@ -82,29 +74,16 @@ func TestHydrationCommitSerializesAgainstReplacementCapture(t *testing.T) {
 	// the lock is held and releasing the initial commit lets it proceed.
 	if conn.hydrationMu.TryLock() {
 		conn.hydrationMu.Unlock()
-		select {
-		case resyncResponse = <-resyncResponseReady:
-			resyncReadyBeforeCommit = true
-		case <-time.After(time.Second):
-			t.Fatal("replacement capture did not complete before the initial commit")
-		}
+		resyncResponse = testwait.Receive(t, "the replacement capture to complete before the initial commit", resyncResponseReady)
+		resyncReadyBeforeCommit = true
 	}
 	close(releaseInitialCommit)
-	select {
-	case err := <-initialEnqueued:
-		if err != nil {
-			t.Fatalf("initial response enqueue: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("initial response enqueue did not complete")
+	if err := testwait.Receive(t, "the initial response enqueue to complete", initialEnqueued); err != nil {
+		t.Fatalf("initial response enqueue: %v", err)
 	}
 
 	if !resyncReadyBeforeCommit {
-		select {
-		case resyncResponse = <-resyncResponseReady:
-		case <-time.After(time.Second):
-			t.Fatal("replacement capture did not complete")
-		}
+		resyncResponse = testwait.Receive(t, "the replacement capture to complete", resyncResponseReady)
 	}
 	if resyncResponse.Error != nil {
 		t.Fatalf("replacement response: %+v", resyncResponse.Error)

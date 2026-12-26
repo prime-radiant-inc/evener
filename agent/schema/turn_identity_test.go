@@ -239,3 +239,18 @@ func declaredTurnKinds(t *testing.T) []TurnKind {
 	}
 	return kinds
 }
+
+func TestNewTurnStampsTheKindMessageAndCurrentUTCTime(t *testing.T) {
+	before := time.Now().UTC()
+	turn := NewTurn(TurnUserInput, llm.User("payload"))
+	after := time.Now().UTC()
+	if turn.Kind != TurnUserInput || turn.Message.Text() != "payload" {
+		t.Fatalf("NewTurn = %+v", turn)
+	}
+	if turn.Timestamp.Location() != time.UTC {
+		t.Fatalf("timestamp location = %v, want UTC", turn.Timestamp.Location())
+	}
+	if turn.Timestamp.Before(before) || turn.Timestamp.After(after) {
+		t.Fatalf("timestamp = %v, want within [%v, %v]", turn.Timestamp, before, after)
+	}
+}

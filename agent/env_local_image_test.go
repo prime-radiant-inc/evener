@@ -145,17 +145,15 @@ func TestReadFile_PDF_EndToEnd_ToolExecResult(t *testing.T) {
 	}
 }
 
-// TestReadFile_RealPDF_DetectedByItsBytes is the only test that read_file's
-// document handling could not pass with a placeholder payload.
+// TestReadFile_RealPDF_DetectedByItsBytes checks that a file's content can make
+// it a document.
 //
-// Every other PDF case names the file `.pdf`, and the extension alone decides
-// (execenv.detectDocumentFormat) -- so `[]byte("pdf")` passes them all, and for
-// years the fixture that looked like PDF coverage was three ASCII characters.
-// Downstream is worse: document payloads are exempt from raster decoding
-// (tool.dispatchedResult), so nothing past the environment examines the bytes
-// at all.
+// The extension decides first (execenv.detectDocumentFormat), so a fixture named
+// `.pdf` shows nothing about detection by content. After detection, read_file
+// parses the document to count its pages, and tool.dispatchedResult exempts it
+// from raster decoding.
 //
-// The one place the CONTENT decides is the magic-byte branch, reached when the
+// Content decides detection only in the magic-byte branch, reached when the
 // extension does not claim a PDF. Reading the same path with the same tool,
 // twice, differing only in the bytes on disk, is therefore the whole oracle: a
 // real PDF must come back as a document carrying application/pdf, and a

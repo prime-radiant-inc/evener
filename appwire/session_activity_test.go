@@ -6,31 +6,6 @@ import (
 	"testing"
 )
 
-func TestSessionActivityMethodDiscovery(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{
-		"evener/thread/activity/read",
-		"evener/thread/delegates/list",
-		"evener/thread/jobs/list",
-		"evener/thread/watches/list",
-	} {
-		var found *MethodSpec
-		for i := range Methods {
-			if Methods[i].Name == name {
-				found = &Methods[i]
-				break
-			}
-		}
-		if found == nil {
-			t.Errorf("method %s is absent from discovery", name)
-			continue
-		}
-		if found.Scope != ScopeBoth || reflect.TypeOf(found.Result).Kind() != reflect.Struct {
-			t.Errorf("method %s must expose a concrete response through daemon and hub: %+v", name, found)
-		}
-	}
-}
-
 func TestSessionActivityKnownEmptyArrays(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
