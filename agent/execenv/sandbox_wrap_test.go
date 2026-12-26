@@ -67,6 +67,59 @@ func TestNoSandboxByteIdentical(t *testing.T) {
 	}
 }
 
+// The sandbox launcher searches the child's PATH itself for a bare name, so a
+// directly run program gets a PATH holding only absolute entries, and doesn't
+// start when there are none. A shell keeps PATH as it is, and so does a command
+// line naming its program by path, which may be a script using those entries.
+func TestWrapForSandboxKeepsAbsolutePathEntriesForDirectPrograms(t *testing.T) {
+	t.Parallel()
+	cwd := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
+	env := kernelWrappedEnv(t, "/usr/bin/bwrap", t.TempDir(), cwd, t.TempDir(), sandbox.ModeWorkspaceWrite, true)
+	configure := func(t *testing.T, rt *systemCommandRuntime, path string) {
+		t.Helper()
+		childEnv := []string{"PATH=" + path}
+		rt.Configure(commandRuntimeConfig{Dir: cwd, Env: childEnv, ExecutablePath: launchExecutable(rt, childEnv), Wrapper: env.Wrapper})
+		t.Cleanup(func() { sandbox.ReleaseChildEnv(rt.cmd) })
+		if rt.confineErr != nil {
+			t.Fatal(rt.confineErr)
+		}
+	}
+	const mixed = ":/usr/bin:.:bin:/bin:"
+
+	direct := systemCommandRuntimeFactory{}.Argv("sh", "argument").(*systemCommandRuntime)
+	configure(t, direct, mixed)
+	if got := direct.cmd.Args[len(direct.cmd.Args)-2:]; !slices.Equal(got, []string{"sh", "argument"}) {
+		t.Errorf("wrapped program = %q, want the name left for the launcher to find", got)
+	}
+	if got := sandboxtest.ConfinedChildEnv(t, direct.cmd)["PATH"]; got != "/usr/bin:/bin" {
+		t.Errorf("direct program PATH = %q, want its absolute entries", got)
+	}
+
+	if err := os.WriteFile(filepath.Join(cwd, "build.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"./build.sh", "./build.sh; true"} {
+		routed, _ := env.commandRuntimeForCommand(line, cwd, []string{"PATH=" + mixed})
+		rt := routed.(*systemCommandRuntime)
+		if direct := line == "./build.sh"; rt.argv != direct {
+			t.Fatalf("%q runs directly = %t, want %t", line, rt.argv, direct)
+		}
+		configure(t, rt, mixed)
+		if got := sandboxtest.ConfinedChildEnv(t, rt.cmd)["PATH"]; got != mixed {
+			t.Errorf("%q PATH = %q, want %q", line, got, mixed)
+		}
+	}
+
+	// This process's own PATH finds sh; the child's doesn't.
+	for _, path := range []string{"", ".", ":bin"} {
+		rt := systemCommandRuntimeFactory{}.Argv("sh", "argument").(*systemCommandRuntime)
+		configure(t, rt, path)
+		if err := rt.Start(); !errors.Is(err, exec.ErrNotFound) {
+			t.Errorf("start with PATH %q = %v, want exec.ErrNotFound", path, err)
+		}
+	}
+}
+
 func TestWrapForSandboxRewritesArgvAndRaisesEnvFloor(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()

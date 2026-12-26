@@ -1784,3 +1784,26 @@ func TestProbe_ReportsTypedAuthErrorKind(t *testing.T) {
 		})
 	}
 }
+
+// A match through a relative or empty PATH entry is reported as exec.ErrDot,
+// also when the selected directory is itself given relative to the process.
+func TestLaunchLookupPathReportsRelativeEntries(t *testing.T) {
+	base := t.TempDir()
+	project := filepath.Join(base, "project")
+	if err := os.MkdirAll(filepath.Join(project, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(project, "server"), filepath.Join(project, "bin", "server")} {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(base)
+	for _, dir := range []string{project, "project"} {
+		for _, launchPath := range []string{string(os.PathListSeparator), ".", "bin"} {
+			if got, err := mcpprobe.LaunchLookupPath(launchPath, dir)("server"); !errors.Is(err, exec.ErrDot) || got != "" {
+				t.Errorf("lookup with PATH %q in %q = %q, %v, want exec.ErrDot", launchPath, dir, got, err)
+			}
+		}
+	}
+}

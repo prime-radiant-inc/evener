@@ -53,9 +53,9 @@ func (e *LocalExecutionEnvironment) ExecCommand(ctx context.Context, command str
 //     not name the program. That could run a binary the shell would not find,
 //     or run one where the shell would have reported it missing.
 //   - a relative or empty PATH component is relative to the child's working
-//     directory, which bash reaches by chdir and lookPathInEnv does not reach at
-//     all. A child PATH holding one keeps the shell rather than resolving the
-//     name against this process's own directory.
+//     directory, which bash reaches by chdir and lookPathInEnv skips. A child
+//     PATH holding one keeps the shell rather than passing over the program
+//     bash would run.
 //   - bash reports a command it cannot execute as 126 (a directory, a
 //     non-executable file), while an exec failure reaches the caller as 127.
 //   - bash runs a file the kernel refuses as a shell script (a shebang-less
@@ -132,9 +132,9 @@ func exportedFunctionShadows(name string, env []string) bool {
 
 // pathEntriesAreAbsolute reports whether every component of the child
 // environment's PATH is an absolute directory. bash resolves a relative or empty
-// component against the directory the command runs in; lookPathInEnv resolves it
-// against this process's own directory, so a PATH holding one keeps the shell
-// instead of resolving the name somewhere bash would not look. A PATH that is
+// component against the directory the command runs in; lookPathInEnv skips it,
+// so a PATH holding one keeps the shell instead of passing over a program bash
+// would run. A PATH that is
 // absent or empty reports false: bash then searches its own built-in default
 // PATH, which this process cannot see.
 func pathEntriesAreAbsolute(env []string) bool {
@@ -676,8 +676,10 @@ func (e *LocalExecutionEnvironment) launchEnv(dir string, envVars map[string]str
 }
 
 // launchExecutable is the path cmd's first argument resolves to on env's PATH,
-// or "" when it is empty, names a path, or is not found, leaving the runtime to
-// resolve it itself.
+// or "" when it is empty, names a path, or is in none of PATH's absolute
+// entries, leaving the runtime to resolve it itself. os/exec has by then searched
+// this process's own PATH, and refuses a match in a relative entry there with
+// exec.ErrDot.
 func launchExecutable(cmd commandRuntime, env []string) string {
 	args := cmd.Args()
 	if len(args) == 0 {
@@ -704,14 +706,16 @@ func lookPathInEnv(name string, env []string) (string, bool) {
 }
 
 // LookPathInPathValue resolves a bare command name against a PATH variable
-// value using the same rules launchExecutable applies.
+// value using the same rules launchExecutable applies. Only absolute entries
+// are searched: an empty or relative one names a different directory depending
+// on where the process runs, so it is skipped and the search carries on.
 func LookPathInPathValue(name, pathValue string) (string, bool) {
 	if name == "" || strings.ContainsAny(name, `/\\`) || pathValue == "" {
 		return "", false
 	}
 	for _, dir := range filepath.SplitList(pathValue) {
-		if dir == "" {
-			dir = "."
+		if !filepath.IsAbs(dir) {
+			continue
 		}
 		candidate := filepath.Join(dir, name)
 		info, err := os.Stat(candidate)
