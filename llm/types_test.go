@@ -46,6 +46,8 @@ func TestValidateReasoningEffort(t *testing.T) {
 		{name: "high", effort: "high", wantErr: false},
 		{name: "xhigh", effort: "xhigh", wantErr: false},
 		{name: "max", effort: "max", wantErr: false},
+		{name: "none", effort: "none", wantErr: false},
+		{name: "off", effort: "off", wantErr: true},
 		{name: "uppercase", effort: "HIGH", wantErr: false},
 		{name: "whitespace", effort: "  medium  ", wantErr: false},
 		{name: "unknown", effort: "ultra", wantErr: true},

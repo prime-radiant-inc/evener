@@ -113,6 +113,97 @@ func TestRetryOnAuthRotationSkipsWhenGenerationIsUnreadable(t *testing.T) {
 	}
 }
 
+func TestRetryOnAuthRotation(t *testing.T) {
+	authFailure := func(int) (int, error) { return 0, authErr() }
+	serverErr := ErrorFromHTTPStatus("github-copilot", 500, "boom", nil, nil)
+	cases := []struct {
+		name          string
+		rotation      authRotation
+		fail          func(attempt int) (int, error)
+		wantErr       bool
+		wantKind      ErrorKind
+		wantErrIs     error
+		wantGot       int
+		wantAttempts  int
+		wantDiscarded int
+	}{
+		{
+			name:     "retries once after rotation",
+			rotation: &rotationStub{generations: []string{"gen-a", "gen-b"}},
+			fail: func(attempt int) (int, error) {
+				if attempt == 1 {
+					return 1, authErr()
+				}
+				return 2, nil
+			},
+			wantGot:       2,
+			wantAttempts:  2,
+			wantDiscarded: 1,
+		},
+		{
+			name:         "does not retry without change",
+			rotation:     &rotationStub{generations: []string{"gen-a"}},
+			fail:         authFailure,
+			wantErr:      true,
+			wantKind:     KindAuthentication,
+			wantAttempts: 1,
+		},
+		{
+			name:         "does not retry non-auth failure",
+			rotation:     &rotationStub{generations: []string{"gen-a", "gen-b"}},
+			fail:         func(int) (int, error) { return 0, serverErr },
+			wantErr:      true,
+			wantErrIs:    serverErr,
+			wantAttempts: 1,
+		},
+		{
+			name:         "nil rotation does not retry",
+			fail:         authFailure,
+			wantErr:      true,
+			wantKind:     KindAuthentication,
+			wantAttempts: 1,
+		},
+		{
+			name:          "returns second failure without further retry",
+			rotation:      &rotationStub{generations: []string{"gen-a", "gen-b", "gen-c"}},
+			fail:          authFailure,
+			wantErr:       true,
+			wantKind:      KindAuthentication,
+			wantAttempts:  2,
+			wantDiscarded: 1,
+		},
+		{
+			name:         "skips when generation is unreadable",
+			rotation:     &rotationStub{readErr: errors.New("unreadable record")},
+			fail:         authFailure,
+			wantErr:      true,
+			wantKind:     KindAuthentication,
+			wantAttempts: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts, discarded := 0, 0
+			got, err := retryOnAuthRotation(context.Background(), tc.rotation, registry.Resolved{}, func() (int, error) {
+				attempts++
+				return tc.fail(attempts)
+			}, func(int) { discarded++ })
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.wantKind != KindUnknown && Kind(err) != tc.wantKind {
+				t.Fatalf("Kind(err) = %s, want %s", Kind(err), tc.wantKind)
+			}
+			if tc.wantErrIs != nil && !errors.Is(err, tc.wantErrIs) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErrIs)
+			}
+			if got != tc.wantGot || attempts != tc.wantAttempts || discarded != tc.wantDiscarded {
+				t.Fatalf("got %d attempts %d discarded %d, want %d/%d/%d", got, attempts, discarded, tc.wantGot, tc.wantAttempts, tc.wantDiscarded)
+			}
+		})
+	}
+}
+
 func TestRetry_RetriesRetryableErrors_WithExponentialBackoff(t *testing.T) {
 	t.Parallel()
 	policy := RetryPolicy{

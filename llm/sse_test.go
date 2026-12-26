@@ -447,6 +447,11 @@ func TestParseSSELineFraming(t *testing.T) {
 			want:  []SSEEvent{{Event: "message", Data: []byte("payload")}},
 		},
 		{
+			name:  "event names and [DONE] across multiple events",
+			input: "event: delta\ndata: content\n\nevent: done\ndata: [DONE]\n\n",
+			want:  []SSEEvent{{Event: "delta", Data: []byte("content")}, {Event: "done", Data: []byte("[DONE]")}},
+		},
+		{
 			// Longer than bufio's 4096-byte buffer: the scan has to join
 			// fragments before it can see the terminator.
 			name:  "a line longer than the read buffer is delivered whole",
