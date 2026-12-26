@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -332,35 +333,50 @@ func TestJobListRowRendersOrientationFieldsShell(t *testing.T) {
 }
 
 func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
-	// Not parallel: wraps the package-level jobstore.DecodeJournalEvent seam.
+	// Not parallel: wraps package-level jobstore.DecodeJournalEvent and uses testing.AllocsPerRun.
 	s := newTestSession(t)
 	base := time.Unix(1_700_000_000, 0).UTC()
-	var events []jobstore.Event
-	for i := range 10 {
-		started := base.Add(time.Duration(i) * time.Second)
-		ended := started.Add(time.Second)
-		jobID := fmt.Sprintf("job_hist_%02d", i)
-		events = append(events,
-			jobstore.Event{
-				Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-				Command: fmt.Sprintf("cmd_%02d", i), Description: fmt.Sprintf("desc_%02d", i),
-				OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &started,
-			},
-			jobstore.Event{
-				Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID, Status: jobstore.StatusCompleted, EndedAt: &ended,
-			},
-		)
+	appendCompletedShellBatch := func(startIdx, endIdx int) {
+		t.Helper()
+		events := make([]jobstore.Event, 0, 2*(endIdx-startIdx))
+		for i := startIdx; i < endIdx; i++ {
+			started := base.Add(time.Duration(i) * time.Second)
+			ended := started.Add(time.Second)
+			jobID := fmt.Sprintf("job_hist_%03d", i)
+			events = append(events,
+				jobstore.Event{
+					Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
+					Command: fmt.Sprintf("cmd_%03d", i), Description: fmt.Sprintf("desc_%03d", i),
+					OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &started,
+				},
+				jobstore.Event{
+					Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID, Status: jobstore.StatusCompleted, EndedAt: &ended,
+				},
+			)
+		}
+		if err := s.jobManager.appendJobEvents(events); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := s.jobManager.appendJobEvents(events); err != nil {
-		t.Fatal(err)
-	}
-	liveRec, err := s.jobManager.createShell(createShellOpts{Command: "sleep 30", Description: "desc_running"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { finishRunningTestJob(t, s.jobManager, liveRec.JobID) })
 
-	dlgStarted := base.Add(20 * time.Second)
+	const (
+		smallHistory = 10
+		largeHistory = 210
+		liveJobID    = "job_live_running"
+	)
+	appendCompletedShellBatch(0, smallHistory)
+
+	liveStarted := base.Add(time.Hour)
+	journalJob(t, s.jobManager, liveJobID, s.ID(), "", liveStarted)
+	_ = runLiveJob(s.jobManager, liveJobID, "")
+	liveRec := s.jobManager.running[liveJobID].rec
+	liveRec.OwnerSessionID = s.ID()
+	liveRec.VisibleToSession = s.ID()
+	liveRec.StartedAt = liveStarted
+	liveRec.Command = "sleep 30"
+	liveRec.Description = "desc_running"
+
+	dlgStarted := base.Add(2 * time.Hour)
 	seedStableToolRunningDelegate(t, s, "dlg_running", "", dlgStarted)
 	seedStableToolDelegate(t, s, "dlg_completed", "", dlgStarted, dlgStarted.Add(time.Second))
 
@@ -376,22 +392,73 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 	}
 	t.Cleanup(func() { jobstore.DecodeJournalEvent = oldDecode })
 
-	running := jobListState(t, s, map[string]any{"status": []any{"running"}, "limit": 10})
-	if running.Total != 2 || len(running.Items) != 2 {
-		t.Fatalf("running job_list = total %d items %#v, want 2 running items", running.Total, running.Items)
+	itemIDs := func(items []jobListEntry) []string {
+		ids := make([]string, len(items))
+		for i, item := range items {
+			ids[i] = item.ID
+		}
+		slices.Sort(ids)
+		return ids
 	}
-	delegatesOnly := jobListState(t, s, map[string]any{"type": []any{"delegate"}, "limit": 10})
-	if delegatesOnly.Total != 2 || len(delegatesOnly.Items) != 2 {
-		t.Fatalf("delegate job_list = total %d items %#v, want 2 delegates", delegatesOnly.Total, delegatesOnly.Items)
+	measureFiltered := func(args map[string]any, wantIDs []string) float64 {
+		t.Helper()
+		var got jobListResult
+		allocs := testing.AllocsPerRun(5, func() {
+			got = jobListState(t, s, args)
+		})
+		if got.Total != len(wantIDs) || !slices.Equal(itemIDs(got.Items), wantIDs) {
+			t.Fatalf("job_list(%v) = total %d ids %v, want %v", args, got.Total, itemIDs(got.Items), wantIDs)
+		}
+		return allocs
 	}
+
+	wantRunning := []string{"dlg_running", liveJobID}
+	wantDelegates := []string{"dlg_completed", "dlg_running"}
+	runningArgs := map[string]any{"status": []any{"running"}, "limit": 10}
+	delegateArgs := map[string]any{"type": []any{"delegate"}, "limit": 10}
+
+	smallRunningAllocs := measureFiltered(runningArgs, wantRunning)
+	smallDelegateAllocs := measureFiltered(delegateArgs, wantDelegates)
+	if got := decoded.Load(); got != 0 {
+		t.Fatalf("warm small-history job_list decoded %d events, want 0", got)
+	}
+
+	// Grow nonmatching completed shell history by 200 rows, warm the fold once,
+	// and verify filtered queries neither decode journal lines nor scale
+	// allocations with nonmatching historical rows.
+	jobstore.DecodeJournalEvent = oldDecode
+	appendCompletedShellBatch(smallHistory, largeHistory)
+	if _, err := s.jobManager.store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	decoded.Store(0)
+	jobstore.DecodeJournalEvent = func(data []byte, v any) error {
+		decoded.Add(1)
+		return oldDecode(data, v)
+	}
+
+	largeRunningAllocs := measureFiltered(runningArgs, wantRunning)
+	largeDelegateAllocs := measureFiltered(delegateArgs, wantDelegates)
+	t.Logf("filtered job_list allocs: running small=%.0f large=%.0f; delegate small=%.0f large=%.0f",
+		smallRunningAllocs, largeRunningAllocs, smallDelegateAllocs, largeDelegateAllocs)
+	if largeRunningAllocs > smallRunningAllocs+10 {
+		t.Fatalf("running job_list allocations grew with nonmatching history: %d completed shells=%.0f, %d completed shells=%.0f",
+			smallHistory, smallRunningAllocs, largeHistory, largeRunningAllocs)
+	}
+	if largeDelegateAllocs > smallDelegateAllocs+10 {
+		t.Fatalf("delegate job_list allocations grew with nonmatching history: %d completed shells=%.0f, %d completed shells=%.0f",
+			smallHistory, smallDelegateAllocs, largeHistory, largeDelegateAllocs)
+	}
+
 	completedShells := jobListState(t, s, map[string]any{"status": []any{"completed"}, "type": []any{"shell"}, "limit": 5})
-	if completedShells.Total != 10 || len(completedShells.Items) != 5 {
-		t.Fatalf("completed shell job_list = total %d count %d, want total 10 count 5", completedShells.Total, len(completedShells.Items))
+	if completedShells.Total != largeHistory || len(completedShells.Items) != 5 {
+		t.Fatalf("completed shell job_list = total %d count %d, want total %d count 5",
+			completedShells.Total, len(completedShells.Items), largeHistory)
 	}
 	if completedShells.Items[0].Command == nil || *completedShells.Items[0].Command == "" || completedShells.Items[0].Description == "" {
 		t.Fatalf("completed shell item missing command or description: %#v", completedShells.Items[0])
 	}
 	if got := decoded.Load(); got != 0 {
-		t.Fatalf("job_list on unchanged journal decoded %d events, want 0", got)
+		t.Fatalf("warm large-history job_list decoded %d events, want 0", got)
 	}
 }
