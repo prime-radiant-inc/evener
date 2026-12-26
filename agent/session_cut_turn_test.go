@@ -56,7 +56,7 @@ type diskSleepClock struct {
 }
 
 func (c *diskSleepClock) Sleep(d time.Duration) {
-	wake := c.FakeClock.After(d)
+	wake := c.After(d)
 	c.armed <- struct{}{}
 	<-wake
 }
