@@ -1751,3 +1751,261 @@ func TestApplyPatch_ReportsCommittedEffectsInOrder(t *testing.T) {
 		t.Fatalf("moved.txt = %q, err=%v; want committed write before rename failure", got, err)
 	}
 }
+
+type patchFileCheck struct {
+	substring string
+	want      bool
+}
+
+type patchFileEditCase struct {
+	name     string
+	file     string
+	content  string
+	patch    string
+	wantFile string
+	checks   []patchFileCheck
+}
+
+func TestApplyPatchFileEdits(t *testing.T) {
+	has := func(s string) patchFileCheck { return patchFileCheck{substring: s, want: true} }
+	lacks := func(s string) patchFileCheck { return patchFileCheck{substring: s, want: false} }
+	cases := []patchFileEditCase{
+		{
+			name:    "end_of_file_marker",
+			file:    "f.txt",
+			content: "line1\nline2\nline3\n",
+			patch:   "*** Begin Patch\n*** Update File: f.txt\n@@ line1\n line1\n-line2\n+replaced\n line3\n*** End of File\n*** End Patch\n",
+			checks:  []patchFileCheck{has("replaced"), lacks("line2")},
+		},
+		{
+			// The file has trailing spaces and tabs mixed in.
+			name:    "fuzzy_whitespace_matching",
+			file:    "f.txt",
+			content: "  hello world  \n  goodbye\t\n",
+			patch:   "*** Begin Patch\n*** Update File: f.txt\n@@ hello\n hello world\n-goodbye\n+farewell\n*** End Patch\n",
+			checks:  []patchFileCheck{has("farewell"), lacks("goodbye")},
+		},
+		{
+			name:    "searches_whole_old_block",
+			file:    "f.go",
+			content: "func first() {\n\tmodel := \"openai/gpt-5\"\n\treturn model\n}\n\nfunc second() {\n\tmodel := \"openai/gpt-5\"\n\tconfig := loadConfig()\n}\n",
+			patch:   "*** Begin Patch\n*** Update File: f.go\n@@\n \tmodel := \"openai/gpt-5\"\n \tconfig := loadConfig()\n+\tfastCheapModel := \"openai/gpt-5-mini\"\n }\n*** End Patch\n",
+			checks: []patchFileCheck{
+				lacks("func first() {\n\tmodel := \"openai/gpt-5\"\n\tfastCheapModel"),
+				has("func second() {\n\tmodel := \"openai/gpt-5\"\n\tconfig := loadConfig()\n\tfastCheapModel := \"openai/gpt-5-mini\"\n}"),
+			},
+		},
+		{
+			name:    "hint_can_be_first_old_line",
+			file:    "f.go",
+			content: "func target() {\n\treturn oldValue\n}\n\nfunc unrelated() {\n\treturn oldValue\n}\n",
+			patch:   "*** Begin Patch\n*** Update File: f.go\n@@ func unrelated() {\n func unrelated() {\n-\treturn oldValue\n+\treturn newValue\n }\n*** End Patch\n",
+			checks: []patchFileCheck{
+				lacks("func target() {\n\treturn newValue\n}"),
+				has("func unrelated() {\n\treturn newValue\n}"),
+			},
+		},
+		{
+			name:    "sequence_search_matches_openai_leniency",
+			file:    "f.go",
+			content: "func f() {\n\toldCall()   \n\treturn\n}\n",
+			patch:   "*** Begin Patch\n*** Update File: f.go\n@@\n \toldCall()\n \treturn\n+\t// done\n*** End Patch\n",
+			checks:  []patchFileCheck{has("\toldCall()   \n\treturn\n\t// done\n")},
+		},
+		{
+			name:    "fuzzy_match_preserves_original_context_lines",
+			file:    "f.go",
+			content: "func f() {\n\toldCall()   \n\treturn\n}\n",
+			patch:   "*** Begin Patch\n*** Update File: f.go\n@@\n \toldCall()\n-\treturn\n+\treturn nil\n }\n*** End Patch\n",
+			checks:  []patchFileCheck{has("\toldCall()   \n\treturn nil\n"), lacks("\toldCall()\n\treturn nil\n")},
+		},
+		{
+			name:    "sequence_search_matches_internal_whitespace_fuzzily",
+			file:    "f.go",
+			content: "func f() {\n\tconst value    = 1\n\treturn value\n}\n",
+			patch:   "*** Begin Patch\n*** Update File: f.go\n@@\n \tconst value = 1\n-\treturn value\n+\treturn value + 1\n }\n*** End Patch\n",
+			checks:  []patchFileCheck{has("\tconst value    = 1\n\treturn value + 1\n")},
+		},
+		{
+			name:    "multi_hunk_single_file",
+			file:    "f.txt",
+			content: "alpha\nbeta\ngamma\ndelta\nepsilon\n",
+			patch:   "*** Begin Patch\n*** Update File: f.txt\n@@ alpha\n alpha\n-beta\n+BETA\n@@ delta\n delta\n-epsilon\n+EPSILON\n*** End Patch\n",
+			checks:  []patchFileCheck{has("BETA"), has("EPSILON"), has("gamma")},
+		},
+		{
+			// The file uses straight quotes and the patch uses curly quotes.
+			name:    "fuzzy_match_unicode_quotes",
+			file:    "test.go",
+			content: "fmt.Println(\"hello world\")\n",
+			patch:   "*** Begin Patch\n*** Update File: test.go\n@@\n-fmt.Println(\u201Chello world\u201D)\n+fmt.Println(\"goodbye world\")\n*** End Patch\n",
+			checks:  []patchFileCheck{has("goodbye world"), lacks("hello world")},
+		},
+		{
+			// The blank context line is written with no leading space.
+			name:     "keeps_bare_blank_context_line",
+			file:     "a.go",
+			content:  "first\n\nsecond\nthird\n",
+			patch:    "*** Begin Patch\n*** Update File: a.go\n@@\n first\n\n-second\n+SECOND\n third\n*** End Patch\n",
+			wantFile: "first\n\nSECOND\nthird\n",
+		},
+		{
+			// Blank lines after the last hunk line are separators, not context: if
+			// they counted, the hunk would demand a blank line after "two" that the
+			// patch never described and the replacement would grow an extra one.
+			name:     "trailing_empty_line_is_not_context",
+			file:     "a.go",
+			content:  "one\ntwo\n\nthree\n",
+			patch:    "*** Begin Patch\n*** Update File: a.go\n@@\n one\n-two\n+TWO\n\n\n*** End Patch\n",
+			wantFile: "one\nTWO\n\nthree\n",
+		},
+		{
+			name:     "blank_line_after_hunk_marker_is_context",
+			file:     "a.go",
+			content:  "x\n\nfunc f() {\n}\n",
+			patch:    "*** Begin Patch\n*** Update File: a.go\n@@\n\n func f() {\n+\tbody()\n }\n*** End Patch\n",
+			wantFile: "x\n\nfunc f() {\n\tbody()\n}\n",
+		},
+		{
+			// A hunk whose only old line is a bare blank anchors on the first blank
+			// line at or after the current position, exactly as a " " context line does.
+			name:     "blank_only_hunk_anchors_on_blank_line",
+			file:     "a.go",
+			content:  "a\n\nb\n",
+			patch:    "*** Begin Patch\n*** Update File: a.go\n@@\n\n+new\n*** End Patch\n",
+			wantFile: "a\n\nnew\nb\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, tc.file)
+			if err := os.WriteFile(path, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := ApplyPatch(t.Context(), testMutator(dir), tc.patch); err != nil {
+				t.Fatalf("ApplyPatch: %v", err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantFile != "" && string(got) != tc.wantFile {
+				t.Fatalf("file = %q, want %q", got, tc.wantFile)
+			}
+			for _, check := range tc.checks {
+				contained := strings.Contains(string(got), check.substring)
+				if contained != check.want {
+					t.Fatalf("file %q contains %q = %v, want %v", got, check.substring, contained, check.want)
+				}
+			}
+		})
+	}
+}
+
+type patchMismatchCase struct {
+	name         string
+	file         string
+	content      string
+	patch        string
+	wantHunkLine int
+	wantWant     string
+	wantGot      string
+	wantLine     int
+	wantGotEOF   bool
+}
+
+func TestApplyPatchMismatchReport(t *testing.T) {
+	cases := []patchMismatchCase{
+		{
+			name:         "context_mismatch_reports_context_and_candidates",
+			file:         "f.go",
+			content:      "func first() {\n\tmodel := \"openai/gpt-5\"\n\treturn model\n}\n\nfunc second() {\n\tgot, err := resolve()\n\tif err != nil {\n\t\treturn err\n\t}\n\tmodel := \"openai/gpt-5\"\n\treturn model\n}\n",
+			patch:        "*** Begin Patch\n*** Update File: f.go\n@@\n \tgot, err := resolve()\n \tmodel := \"openai/gpt-5\"\n+\tfastCheapModel := \"openai/gpt-5-mini\"\n*** End Patch\n",
+			wantHunkLine: 1,
+			wantWant:     "\tmodel := \"openai/gpt-5\"",
+			wantGot:      "\tif err != nil {",
+			wantLine:     8,
+		},
+		{
+			name:         "delete_mismatch_reports_full_block_candidate",
+			file:         "hook_test.go",
+			content:      "func before() {\n\tclose(done)\n}\n\nfunc target() {\n\tdefer sess.Close()\n\tclose(done)\n}\n",
+			patch:        "*** Begin Patch\n*** Update File: hook_test.go\n@@\n func target() {\n-\tclose(done)\n+\tclose(complete)\n }\n*** End Patch\n",
+			wantHunkLine: 1,
+			wantWant:     "\tclose(done)",
+			wantGot:      "\tdefer sess.Close()",
+			wantLine:     6,
+		},
+		{
+			name:         "mismatch_reports_first_differing_line",
+			file:         "a.go",
+			content:      "alpha\nbeta\ngamma\ndelta\n",
+			patch:        "*** Begin Patch\n*** Update File: a.go\n@@\n alpha\n beta\n-GAMMA\n+gamma2\n delta\n*** End Patch\n",
+			wantHunkLine: 2,
+			wantWant:     "GAMMA",
+			wantGot:      "gamma",
+			wantLine:     3,
+		},
+		{
+			name:         "mismatch_at_end_of_file_reports_eof",
+			file:         "a.go",
+			content:      "alpha\nbeta\n",
+			patch:        "*** Begin Patch\n*** Update File: a.go\n@@\n alpha\n beta\n-gamma\n+delta\n*** End Patch\n",
+			wantHunkLine: 2,
+			wantWant:     "gamma",
+			wantLine:     0,
+			wantGotEOF:   true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := ApplyPatch(t.Context(), testMutator(dir), tc.patch)
+			var mm *PatchMismatchError
+			if !errors.As(err, &mm) {
+				t.Fatalf("err = %v, want *PatchMismatchError", err)
+			}
+			if mm.HunkLine != tc.wantHunkLine || mm.Want != tc.wantWant || mm.Got != tc.wantGot ||
+				mm.Line != tc.wantLine || mm.GotEOF != tc.wantGotEOF {
+				t.Fatalf("mismatch = {HunkLine:%d Want:%q Got:%q Line:%d GotEOF:%v}, want {%d %q %q %d %v}",
+					mm.HunkLine, mm.Want, mm.Got, mm.Line, mm.GotEOF,
+					tc.wantHunkLine, tc.wantWant, tc.wantGot, tc.wantLine, tc.wantGotEOF)
+			}
+		})
+	}
+}
+
+func TestApplyPatchConfinedRejectsPathsOutsideRoot(t *testing.T) {
+	cases := []struct {
+		name    string
+		patches []string
+	}{
+		{
+			name: "confined_rejects_path_traversal_and_absolute_paths",
+			patches: []string{
+				"*** Begin Patch\n*** Add File: ../x.txt\n+nope\n*** End Patch\n",
+				"*** Begin Patch\n*** Add File: /abs.txt\n+nope\n*** End Patch\n",
+			},
+		},
+		{
+			name: "confined_rejects_absolute_path_outside_root",
+			patches: []string{
+				"*** Begin Patch\n*** Add File: /etc/shadow\n+nope\n*** End Patch\n",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, patch := range tc.patches {
+				if _, _, err := ApplyPatch(t.Context(), confinedPatchMutator(t, dir), patch); err == nil {
+					t.Fatalf("expected error for patch:\n%s", patch)
+				}
+			}
+		})
+	}
+}
