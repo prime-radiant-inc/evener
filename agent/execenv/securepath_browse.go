@@ -1084,7 +1084,7 @@ func grepCappedRead(r io.Reader) ([]byte, error) {
 
 // grepCtxFile is the file grepAdmitFS hands back: the admitted descriptor
 // plus the context its read must honor. The reader seams' signature is
-// ctx-less (grepReadFile), so the context travels with the file instead.
+// ctx-less (grepReadFileCapped), so the context travels with the file instead.
 type grepCtxFile struct {
 	*os.File
 	ctx context.Context

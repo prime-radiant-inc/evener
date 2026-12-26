@@ -40,8 +40,7 @@ LINT_EVENERFUZZ_PASS ?= all
 ## WORKSPACE_LINT_PATTERNS, and a host tagliatelle-only golangci-lint pass
 ## over the packages holding a tagged file with a json/toml struct tag. Off
 ## Linux, both the vet and the tagliatelle
-## pass repeat with GOOS=linux: agent/execenv's runtime_edges and
-## securepath_edge_program fuzz tests are tagged evenerfuzz && linux and are
+## pass repeat with GOOS=linux: a file tagged evenerfuzz && linux is
 ## otherwise invisible to a macOS checkout. See "Why two tagged lint passes
 ## exist" in docs/developing-evener/linting.md for the full rationale.
 ## proves: Every evenerfuzz-tagged source across FUZZ_GO_MODULES still

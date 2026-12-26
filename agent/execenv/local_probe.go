@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/cappedoutput"
-	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/orphanpipe"
 )
@@ -69,19 +67,11 @@ var (
 		err := cmd.Run()
 		return newProbeCapture(out), err
 	}
-	shellStat              = os.Stat
-	grepReadFile           = grepReadFileCapped
-	grepWalk               = fs.WalkDir
-	listReadDir            = os.ReadDir
-	streamBeforeSignalOnce = func(func()) {}
-	streamAfterTimer       = func(func()) {}
-	streamOutputCopyStart  = func() {}
-	wrapperWithPolicy      = func(w *sandbox.Wrapper, p sandbox.ResolvedPolicy) (*sandbox.Wrapper, error) { return w.WithPolicy(p) }
-	splitEditLines         = strings.Split
-	venvCandidateDirs      = func(root, binDir string) []string {
-		return []string{filepath.Join(root, ".venv", binDir), filepath.Join(root, "venv", binDir)}
-	}
-	loginShellPATHOutput = func(timeout time.Duration, name string, args ...string) (probeCapture, error) {
+	shellStat             = os.Stat
+	grepWalk              = fs.WalkDir
+	listReadDir           = os.ReadDir
+	streamOutputCopyStart = func() {}
+	loginShellPATHOutput  = func(timeout time.Duration, name string, args ...string) (probeCapture, error) {
 		cmd := execCommand(name, args...)
 		cmd.WaitDelay = loginShellPATHWaitDelay
 		out := cappedoutput.New(probeOutputCaptureCap)

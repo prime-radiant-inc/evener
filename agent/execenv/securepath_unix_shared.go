@@ -5,8 +5,6 @@ package execenv
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"
-	"os"
 
 	"golang.org/x/sys/unix"
 
@@ -19,10 +17,7 @@ import (
 // the supported Unix build still shares one definition between its Linux,
 // Darwin, and fd-operation files.
 
-var (
-	canonicalPathForFd = canonicalPathOfFd
-	secureRandRead     = rand.Read
-)
+var canonicalPathForFd = canonicalPathOfFd
 
 // canonicalPathOfFd returns the kernel's canonical path for an open fd, with its
 // real on-disk casing and normalization. It is used to check the denylist again
@@ -72,10 +67,6 @@ func (s *sandboxFS) isGrantedRoot(abs string) bool {
 // fails the create rather than clobbering anything.
 func tempName() string {
 	var b [12]byte
-	if _, err := secureRandRead(b[:]); err != nil {
-		// crypto/rand should never fail; fall back to a pid-tagged name rather than
-		// panicking. Still O_EXCL-guarded at the create site.
-		return fmt.Sprintf(".evener-sbtmp-%d", os.Getpid())
-	}
+	_, _ = rand.Read(b[:]) // never returns an error
 	return ".evener-sbtmp-" + hex.EncodeToString(b[:])
 }

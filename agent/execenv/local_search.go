@@ -1059,7 +1059,7 @@ func (e *LocalExecutionEnvironment) grepNativeSkippingStructured(ctx context.Con
 		ignoreCache: e.ignoreMatcherCacheFor(),
 		budget:      budget,
 		walk:        func(fn fs.WalkDirFunc) error { return grepWalk(fsys, walkRoot, fn) },
-		read:        func(p string) ([]byte, error) { return grepReadFile(fsys, p) },
+		read:        func(p string) ([]byte, error) { return grepReadFileCapped(fsys, p) },
 		namedFile:   singleFile,
 	}
 	if singleFile {
