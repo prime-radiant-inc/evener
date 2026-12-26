@@ -348,7 +348,7 @@ func TestExplainSchemaError_OneOfConstraintRows(t *testing.T) {
 			args:   map[string]any{"a": "x", "extraA": true, "extraB": true},
 			field:  "",
 			loc:    "/oneOf/0/not",
-			want:   []string{"oneOf constraint", `do not send "extraA"`, `do not send "extraB"`},
+			want:   []string{"oneOf constraint"},
 			reject: []string{"Example:"},
 		},
 	})

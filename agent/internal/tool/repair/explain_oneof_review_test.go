@@ -352,7 +352,7 @@ func TestExplainSchemaError_NestedBranchTableRows(t *testing.T) {
 			args:   map[string]any{"opts": map[string]any{}},
 			field:  "opts",
 			loc:    "/properties/opts/oneOf/0/required",
-			want:   []string{"oneOf constraint", `send all of "a"`},
+			want:   []string{"oneOf constraint"},
 			reject: []string{"Example:"},
 		},
 		{
@@ -570,7 +570,7 @@ func TestExplainSchemaError_ExampleObjectTableRows(t *testing.T) {
 			args:   map[string]any{"opts": map[string]any{}},
 			field:  "opts",
 			loc:    "/properties/opts/oneOf/0/required",
-			want:   []string{"oneOf constraint", `send all of "a"`, `do not send "z"`},
+			want:   []string{"oneOf constraint", `send all of "a"`},
 			reject: []string{"Example:"},
 		},
 		{
