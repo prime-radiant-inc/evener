@@ -615,6 +615,9 @@ func TestPublishStagedCrossDeviceRestoresReadOnlyDirectoryModes(t *testing.T) {
 		return oldRename(from, to)
 	}
 
+	// The destination must retain the staged 0644 modes even if creation
+	// would strip all group and other permissions.
+	pinUmask(t, 0o077)
 	if err := publishStaged(staging, final, installRename); err != nil {
 		t.Fatal(err)
 	}
