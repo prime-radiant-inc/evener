@@ -34,8 +34,10 @@
 ### Task 1: Hub matches a quoted query as a phrase
 
 **Files:**
-- Modify: `cmd/evener-hub/internal/hubcore/past.go` (`ftsQuery` and its doc comment)
-- Test: `cmd/evener-hub/internal/hubcore/past_test.go`, `cmd/evener-hub/internal/hubcore/message_search_test.go`
+- Modify: `cmd/evener-hub/internal/hubcore/past.go` (`ftsQuery` and its doc comment; `quotedSpans` and `SearchPhrase` beside `SearchTokens`)
+- Modify: `cmd/evener-hub/internal/hubcore/message_search.go` (`Match`'s eligibility rule, `hasMessageSearchQuery`)
+- Modify: `cmd/evener-hub/app_search.go` (passes the query's phrase to the snippet builder), `cmd/evener-hub/app_search_snippet.go` (anchors a quoted phrase's excerpt on the phrase)
+- Test: `cmd/evener-hub/internal/hubcore/past_test.go`, `cmd/evener-hub/internal/hubcore/message_search_test.go`, `cmd/evener-hub/app_search_snippet_test.go`, `cmd/evener-hub/app_search_scope_test.go`
 
 **Interfaces:**
 - Consumes: `SearchTokens(q string)` in `past.go`, which returns lowercase letter and digit runs and drops every other character, quotes included.
@@ -128,7 +130,7 @@ Expected: PASS, including the unchanged `ftsQuery("!@#$%") == ""` check.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add cmd/evener-hub/internal/hubcore/past.go cmd/evener-hub/internal/hubcore/past_test.go cmd/evener-hub/internal/hubcore/message_search_test.go
+git add cmd/evener-hub/internal/hubcore/past.go cmd/evener-hub/internal/hubcore/past_test.go cmd/evener-hub/internal/hubcore/message_search.go cmd/evener-hub/internal/hubcore/message_search_test.go cmd/evener-hub/app_search.go cmd/evener-hub/app_search_snippet.go cmd/evener-hub/app_search_snippet_test.go cmd/evener-hub/app_search_scope_test.go
 git commit -m "feat(hub): match a quoted search as a phrase"
 ```
 
@@ -220,9 +222,9 @@ Expected: FAIL on the missing exports and the missing `messages` section.
 
 - `Section` gains `"messages"`.
 - `PaletteItem`: the live and past variant gains `snippet?: HighlightPart[]`; add `{ kind: "message"; result: SearchResult; snippet?: HighlightPart[] }`.
-- In the search-mode entry build, after `grouped`: `const snippets = messageSnippets(searchResp)`, `const listed = new Set([...grouped.live, ...grouped.past].map((row) => row.result.ref))`, `const messageRows = messageMatchRows(searchResp, listed)`. Each live and past push adds `snippet: snippets.get(row.result.ref)`. After the Past rows, when `messageRows` is not empty, push a header `{ section: "messages", label: \`Found in messages · ${messageRows.length}\` }` and then one `{ kind: "message", result, snippet: snippets.get(result.ref) }` per row.
-- Activation treats `message` like live and past, opening `/s/${encodeURIComponent(item.result.ref)}`. `paletteItemIdentity` returns `` `message:${ref}` ``. The first-selectable rule needs no change.
-- `RowContent`: the default row reads its result from `item.result` for `message` and `item.row.result` otherwise. The default row and the nested past row both render `{snippet && <span className={CLASS.snippet}><Highlighted parts={snippet} /></span>}`. Title and snippet sit inside `<span className={CLASS.body}>`.
+- In the search-mode entry build, after `grouped`: `const snippets = messageSnippets(searchResp)`, `const listed = new Set([...grouped.live, ...grouped.past].map((row) => row.result.ref))` plus the open session's ref (`ctx.sessionRef`), `const messageRows = messageMatchRows(searchResp, listed)`. Each live and past push adds `snippet: snippets.get(row.result.ref)`. After the Past rows, when `messageRows` is not empty, push a header `{ section: "messages", label: \`Found in messages · ${messageRows.length}\` }` and then one `{ kind: "message", result, snippet: snippets.get(result.ref) }` per row.
+- Activation treats `message` like live and past, opening `/s/${encodeURIComponent(item.result.ref)}`. `paletteItemIdentity` returns `` `message:${ref}` ``. `pickDefaultActiveIndex` keeps an open session's In session rows as the default selection ahead of message rows, which stay the default when no earlier row applies.
+- `RowContent`: the default row reads its result from `item.result` for `message` and `item.row.result` otherwise. The default row and the nested past row both render `{snippet && <span className={CLASS.snippet}><Highlighted parts={snippet} hideLead /></span>}`. Title and snippet sit inside `<span className={CLASS.body}>`.
 - `commandpalette.module.css`: add beside `.title`:
 
 ```css
@@ -234,7 +236,7 @@ Expected: FAIL on the missing exports and the missing `messages` section.
 }
 ```
 
-The row is one baseline flex line and both `.title` and `.snippet` take `flex: 1 1 auto`, so without the column the two would split the line in half.
+The row is one baseline flex line and both `.title` and `.snippet` take `flex: 1 1 auto`, so without the column the two would split the line in half. A snippet keeps its matched words in view: `.snippet` clamps to two lines instead of composing the one-line `truncate`, and the context before the first matched word (`.snippetLead`, the span `Highlighted` renders for a snippet's first unmarked part under `hideLead`) is hidden under 600 px.
 
 - [ ] **Step 6: Run the palette tests and checks**
 
