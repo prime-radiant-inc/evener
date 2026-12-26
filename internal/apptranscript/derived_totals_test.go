@@ -72,124 +72,6 @@ func requireDerivedTotalsFromFile(t testing.TB, cache *TurnCache, path string, m
 	return usage, failures
 }
 
-// The combined scan answers exactly what the two individual scans answer:
-// one transcript, both figures, one pass.
-func TestDerivedTotalsFromFileMatchesIndividualScans(t *testing.T) {
-	path := writeDerivedTotalsTranscript(t, []schema.Turn{
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("first"), Usage: llm.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}},
-		{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "shell"}},
-		}}},
-		{Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c1", Name: "shell", IsError: true}},
-		}}},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("after failure"), Usage: llm.Usage{InputTokens: 200, OutputTokens: 20, TotalTokens: 220}},
-		{Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
-			// A nonzero exit alone is NOT a failure (Jesse, 2026-10-16).
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c2", Name: "shell", ToolState: marshalDerivedTotalsToolState(t, map[string]any{"exit_code": 1})}},
-		}}},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("clean"), Usage: llm.Usage{InputTokens: 50, OutputTokens: 5, TotalTokens: 55}},
-		{Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c3", Name: "shell", ToolState: marshalDerivedTotalsToolState(t, map[string]any{"exit_code": 0})}},
-		}}},
-	})
-
-	cache := NewTurnCache()
-	usage, failures := requireDerivedTotalsFromFile(t, cache, path, testMaxLineBytes, 0)
-	wantUsage := &appwire.EvenerUsage{InputTokens: 350, OutputTokens: 35, TotalTokens: 385}
-	if usage == nil || *usage != *wantUsage {
-		t.Fatalf("combined usage = %+v, want %+v", usage, wantUsage)
-	}
-	if failures != 1 {
-		t.Fatalf("combined failures = %d, want 1 (the errored result, not the shell exit)", failures)
-	}
-
-	// The individual scans over the same file must agree with the combined one.
-	individualUsage := requireUsageTotalFromFile(t, NewTurnCache(), path, testMaxLineBytes, 0)
-	if individualUsage == nil || *individualUsage != *wantUsage {
-		t.Fatalf("individual usage = %+v, want %+v", individualUsage, wantUsage)
-	}
-	individualFailures := requireFailedToolCalls(t, NewTurnCache(), path, 0)
-	if individualFailures != 1 {
-		t.Fatalf("individual failures = %d, want 1", individualFailures)
-	}
-}
-
-// A fork child's inherited prefix contributes to neither figure, and the
-// failure rule still resolves tool names from inherited calls.
-func TestDerivedTotalsFromFileSkipsInheritedForkPrefix(t *testing.T) {
-	path := writeDerivedTotalsTranscript(t, []schema.Turn{
-		// Parent's prefix: entry 1 announces a call, entry 2 answers it
-		// with a failure, entry 3 spends tokens.
-		{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "p1", Name: "shell"}},
-		}}},
-		{Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "p1", IsError: true}}, // nameless: resolved from p1's call
-		}}},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("parent spend"), Usage: llm.Usage{InputTokens: 999, OutputTokens: 99, TotalTokens: 1098}},
-		// Child's own history: entry 4 answers the inherited call with a
-		// failure, entry 5 spends its own tokens.
-		{Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "p1", IsError: true}},
-		}}},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("child spend"), Usage: llm.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}},
-	})
-
-	usage, failures := requireDerivedTotalsFromFile(t, NewTurnCache(), path, testMaxLineBytes, 4)
-	wantUsage := &appwire.EvenerUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}
-	if usage == nil || *usage != *wantUsage {
-		t.Fatalf("post-divergence usage = %+v, want %+v (never the parent's prefix)", usage, wantUsage)
-	}
-	if failures != 1 {
-		t.Fatalf("post-divergence failures = %d, want 1 (the child's own; the parent's is excluded but its call still names the result)", failures)
-	}
-}
-
-// An empty own span reports absent usage, not zero, and a zero failure count is
-// still a real measurement.
-func TestDerivedTotalsFromFileAbsentUsageForEmptySpan(t *testing.T) {
-	path := writeDerivedTotalsTranscript(t, []schema.Turn{
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("parent only"), Usage: llm.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}},
-	})
-
-	usage, failures := requireDerivedTotalsFromFile(t, NewTurnCache(), path, testMaxLineBytes, 3)
-	if usage != nil {
-		t.Fatalf("usage = %+v, want nil (an unopened fork has spent nothing)", usage)
-	}
-	if failures != 0 {
-		t.Fatalf("failures = %d, want 0", failures)
-	}
-}
-
-// The combined scan memoizes on the same file-identity gate the individual
-// memos use, so a repeat read does not rescan; a grown file does.
-func TestDerivedTotalsFromFileMemoizesByFileIdentity(t *testing.T) {
-	path := writeDerivedTotalsTranscript(t, []schema.Turn{
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("one"), Usage: llm.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}},
-		{Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c1", Name: "shell", IsError: true}},
-		}}},
-	})
-	cache := NewTurnCache()
-
-	var scans int64
-	restore := InstallReadObserverForTesting(func(stats ReadStats) { scans += stats.derivedScans })
-	t.Cleanup(restore)
-
-	first, firstFailures := requireDerivedTotalsFromFile(t, cache, path, testMaxLineBytes, 0)
-	second, secondFailures := requireDerivedTotalsFromFile(t, cache, path, testMaxLineBytes, 0)
-	if first == nil || second == nil || *first != *second {
-		t.Fatalf("memoized usage differs: %+v vs %+v", first, second)
-	}
-	if firstFailures != secondFailures {
-		t.Fatalf("memoized failures differ: %d vs %d", firstFailures, secondFailures)
-	}
-	if scans != 1 {
-		t.Fatalf("transcript derived scans = %d, want 1 (second read served from the memo)", scans)
-	}
-}
-
 // One file-identity gate backs all three derived scans. The first read of each
 // scans once, a repeat read is served from its memo, and a grown file
 // invalidates all three. This is the invariant the single memoizeScan helper
@@ -240,24 +122,6 @@ func TestDerivedScansShareOneFileIdentityGate(t *testing.T) {
 	readAll()
 	if usageScans != 2 || failureScans != 2 || derivedScans != 2 {
 		t.Fatalf("post-growth scans = usage:%d failures:%d derived:%d, want 2 each", usageScans, failureScans, derivedScans)
-	}
-}
-
-// A missing or legacy transcript is unknown, not a fabricated zero.
-func TestDerivedTotalsFromFilePropagatesErrors(t *testing.T) {
-	missing := filepathJoinDerivedTotals(t, "absent.transcript.jsonl")
-	if _, _, err := NewTurnCache().DerivedTotalsFromFile(missing, testMaxLineBytes, 0); err == nil {
-		t.Fatal("DerivedTotalsFromFile on a missing transcript returned no error")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("error = %v, want it to wrap os.ErrNotExist", err)
-	}
-
-	legacy := filepathJoinDerivedTotals(t, "legacy.transcript.jsonl")
-	if err := os.WriteFile(legacy, []byte(`{"kind":"header","format_version":1}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := NewTurnCache().DerivedTotalsFromFile(legacy, testMaxLineBytes, 0); err == nil {
-		t.Fatal("DerivedTotalsFromFile on a v1 transcript returned no error; want unknown, not a fabricated figure")
 	}
 }
 
@@ -327,7 +191,6 @@ func TestDerivedTotalsFromFile(t *testing.T) {
 			fromEntryOrdinal: 3,
 		},
 	} {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeDerivedTotalsTranscript(t, tc.entries)
 			cache := NewTurnCache()
@@ -468,9 +331,11 @@ func TestDerivedScansMemoizeByFileIdentity(t *testing.T) {
 		},
 		{
 			name: "failed_tool_calls", scan: failedToolCallsScan,
-			fixture: func(t testing.TB) string { return writeToolCallTranscript(t, [][]toolCall{{{tool: "read_file", isError: true}}}) },
-			reads:   3,
-			want:    scanWant{failures: 1},
+			fixture: func(t testing.TB) string {
+				return writeToolCallTranscript(t, [][]toolCall{{{tool: "read_file", isError: true}}})
+			},
+			reads: 3,
+			want:  scanWant{failures: 1},
 		},
 		{
 			name: "derived_totals", scan: derivedTotalsScan,
@@ -479,7 +344,6 @@ func TestDerivedScansMemoizeByFileIdentity(t *testing.T) {
 			want:    scanWant{usage: &appwire.EvenerUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}, failures: 1},
 		},
 	} {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			path := tc.fixture(t)
 			cache := NewTurnCache()
@@ -533,7 +397,9 @@ func TestDerivedScansRescanAfterGrowth(t *testing.T) {
 		},
 		{
 			name: "failed_tool_calls", scan: failedToolCallsScan,
-			fixture: func(t testing.TB) string { return writeToolCallTranscript(t, [][]toolCall{{{tool: "read_file", isError: true}}}) },
+			fixture: func(t testing.TB) string {
+				return writeToolCallTranscript(t, [][]toolCall{{{tool: "read_file", isError: true}}})
+			},
 			grow: func(t testing.TB, path string) {
 				grown := writeToolCallTranscript(t, [][]toolCall{
 					{{tool: "read_file", isError: true}},
@@ -567,7 +433,6 @@ func TestDerivedScansRescanAfterGrowth(t *testing.T) {
 			after:  scanWant{usage: &appwire.EvenerUsage{InputTokens: 300, OutputTokens: 30, TotalTokens: 330}, failures: 2},
 		},
 	} {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			path := tc.fixture(t)
 			cache := NewTurnCache()
@@ -616,14 +481,13 @@ func TestDerivedScansSeparateDivergenceOrdinals(t *testing.T) {
 		},
 		{
 			name: "derived_totals", scan: derivedTotalsScan,
-			fixture: func(t testing.TB) string { return writeDerivedTotalsTranscript(t, derivedForkEntries()) },
+			fixture:    func(t testing.TB) string { return writeDerivedTotalsTranscript(t, derivedForkEntries()) },
 			firstFrom:  0,
 			firstWant:  scanWant{usage: &appwire.EvenerUsage{InputTokens: 1099, OutputTokens: 109, TotalTokens: 1208}, failures: 2},
 			secondFrom: 4,
 			secondWant: scanWant{usage: &appwire.EvenerUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}, failures: 1},
 		},
 	} {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			path := tc.fixture(t)
 			cache := NewTurnCache()
@@ -668,7 +532,6 @@ func TestDerivedScansReportUnreadableTranscripts(t *testing.T) {
 			filename: "absent.transcript.jsonl", wantNotExist: true,
 		},
 	} {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), tc.filename)
 			if tc.content != "" {
