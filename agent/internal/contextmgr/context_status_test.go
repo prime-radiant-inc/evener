@@ -100,6 +100,24 @@ func TestContextManager_EstimateStatusMatchesFixtureValues(t *testing.T) {
 			want:           schema.ContextMetrics{Used: 100, Window: 1000, Remaining: 900},
 			wantPressure:   0.1,
 		},
+		{
+			name:    "estimate from history without prior measurement",
+			profile: testProfile("openai", "gpt-5.2", 1_000_000),
+			history: []schema.Turn{
+				schema.NewTurn(schema.TurnUserInput, llm.User("write a parser for the config file")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("Sure, here is the plan.")),
+			},
+			sysPromptChars: 4000,
+			want:           schema.ContextMetrics{Used: 1014, Window: 1_000_000, Remaining: 998_986},
+			wantPressure:   0.001014,
+		},
+		{
+			name:           "remaining clamps at zero when system prompt exceeds window",
+			profile:        testProfile("openai", "gpt-5.2", 1000),
+			sysPromptChars: 8000,
+			want:           schema.ContextMetrics{Used: 2000, Window: 1000, Remaining: 0},
+			wantPressure:   2.0,
+		},
 	}
 
 	for _, tc := range tests {

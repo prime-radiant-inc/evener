@@ -13,17 +13,45 @@ import (
 // Compile-time assertion: CompactStrategy must satisfy Strategy.
 var _ Strategy = (*CompactStrategy)(nil)
 
-func TestCompactStrategyName(t *testing.T) {
-	cs := &CompactStrategy{}
-	if cs.Name() != "compact" {
-		t.Errorf("expected name %q, got %q", "compact", cs.Name())
+func TestCompactStrategyContract(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "reports its name",
+			run: func(t *testing.T) {
+				cs := &CompactStrategy{}
+				if cs.Name() != "compact" {
+					t.Errorf("expected name %q, got %q", "compact", cs.Name())
+				}
+			},
+		},
+		{
+			name: "registers no tools",
+			run: func(t *testing.T) {
+				cs := &CompactStrategy{}
+				if len(cs.Tools()) != 0 {
+					t.Errorf("compact strategy should register no tools, got %d", len(cs.Tools()))
+				}
+			},
+		},
+		{
+			name: "after-action is a no-op",
+			run: func(t *testing.T) {
+				cm := NewManager(testOpenAIProfileWithContextWindow(1000), llm.NewClient(), newAuxCaller(llm.NewClient()))
+				s := NewCompactStrategy(cm)
+				if err := s.AfterAction(context.Background(), nil, llm.NewClient()); err != nil {
+					t.Errorf("CompactStrategy.AfterAction should be a nil no-op, got %v", err)
+				}
+				if s.Name() != "compact" {
+					t.Errorf("name = %q, want compact", s.Name())
+				}
+			},
+		},
 	}
-}
-
-func TestCompactStrategyTools(t *testing.T) {
-	cs := &CompactStrategy{}
-	if len(cs.Tools()) != 0 {
-		t.Errorf("compact strategy should register no tools, got %d", len(cs.Tools()))
+	for _, tc := range tests {
+		t.Run(tc.name, tc.run)
 	}
 }
 
@@ -45,23 +73,19 @@ func TestCompactStrategyManageContext_Delegation(t *testing.T) {
 		{Kind: schema.TurnAssistant, Message: llm.Assistant("recent2")},
 	}
 
-	// Track emitted events.
-	var emittedEvent events.EventKind
-	emitFn := func(kind events.EventKind, data events.EventData) {
-		emittedEvent = kind
-	}
+	spy := &emitSpy{}
 
 	// ManageContext should delegate to Manager.MaybeCompact, which should
 	// emit a compaction event because pressure exceeds the threshold.
 	ctx := context.Background()
-	err := cs.ManageContext(ctx, &history, 0, emitFn)
+	err := cs.ManageContext(ctx, &history, 0, spy.fn)
 	if err != nil {
 		t.Fatalf("ManageContext returned error: %v", err)
 	}
 
 	// Verify that a compaction event was emitted.
-	if emittedEvent != events.EventContextCompaction {
-		t.Fatalf("expected EventContextCompaction to be emitted, got %v", emittedEvent)
+	if got := spy.lastKind(); got != events.EventContextCompaction {
+		t.Fatalf("expected EventContextCompaction to be emitted, got %v", got)
 	}
 
 	// Verify checkpoint replaced old history.
