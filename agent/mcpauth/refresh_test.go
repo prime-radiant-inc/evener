@@ -497,11 +497,11 @@ func TestTokenManager_RefreshEvictsDeadCachedClientOnInvalidClient(t *testing.T)
 				})
 			case "/.well-known/oauth-authorization-server":
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"issuer":                           srv.URL,
-					"authorization_endpoint":           srv.URL + "/authorize",
-					"token_endpoint":                   srv.URL + "/token",
-					"registration_endpoint":            srv.URL + "/register",
-					"code_challenge_methods_supported": []string{"S256"},
+					"issuer":                                         srv.URL,
+					"authorization_endpoint":                         srv.URL + "/authorize",
+					"token_endpoint":                                 srv.URL + "/token",
+					"registration_endpoint":                          srv.URL + "/register",
+					"code_challenge_methods_supported":               []string{"S256"},
 					"authorization_response_iss_parameter_supported": true,
 				})
 			case "/token":
