@@ -24,8 +24,8 @@ func TestValidOutcomeStatusDefault(t *testing.T) {
 	}
 }
 
-// TestApplyRejectsInvalidEvents covers every validation Apply performs before
-// changing state, each row naming the event shape it refuses.
+// TestApplyRejectsInvalidEvents holds one row per validation the folded
+// one-case Apply tests rejected, keeping the checks each old test made.
 func TestApplyRejectsInvalidEvents(t *testing.T) {
 	resumable := true
 	reported := reportedPacket("ok")

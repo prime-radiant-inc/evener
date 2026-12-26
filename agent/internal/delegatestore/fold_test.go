@@ -1276,25 +1276,24 @@ func TestApplyTypedExhaustionClonesResumability(t *testing.T) {
 func TestApplyCompletedNoAction(t *testing.T) {
 	tests := []struct {
 		name  string
-		id    string
 		event Event
 	}{
 		{
 			name: "sets phase idle",
-			id:   "dlg_a",
 			event: Event{Kind: EventDelegateRunFinished, DelegateID: "dlg_a", RunFinished: &RunFinished{
 				Generation: 1, Outcome: Outcome{Status: OutcomeCompleted, EndedAt: time.Now()}, Disposition: DispositionCompletedNoAction,
 			}},
 		},
-		{name: "projects completed outcome", id: "dlg_alpha", event: finishedEvent("dlg_alpha", 1, OutcomeCompleted, DispositionCompletedNoAction, "", nil)},
+		{name: "projects completed outcome", event: finishedEvent("dlg_alpha", 1, OutcomeCompleted, DispositionCompletedNoAction, "", nil)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			state := applyEvents(t, createdEvent(tc.id, ""), startedEvent(tc.id, 1, TriggerAttention))
+			id := tc.event.DelegateID
+			state := applyEvents(t, createdEvent(id, ""), startedEvent(id, 1, TriggerAttention))
 			if err := Apply(state, tc.event); err != nil {
 				t.Fatalf("Apply completed_no_action finish: %v", err)
 			}
-			got := state[tc.id]
+			got := state[id]
 			if got.Phase != PhaseIdle {
 				t.Fatalf("phase = %s, want Idle after completed_no_action", got.Phase)
 			}
