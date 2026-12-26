@@ -122,6 +122,13 @@ func TestSupplyDerivedTypesWalksEverySchemaBearingKeyword(t *testing.T) {
 				if !ok {
 					t.Fatalf("%s = %#v, want the advertised list: a refusal keeps the schema shape", pos.keyword, inner[pos.keyword])
 				}
+				fixtureList, ok := pos.value.([]any)
+				if !ok {
+					t.Fatalf("fixture %s is not a list: %#v", pos.keyword, pos.value)
+				}
+				if len(list) != len(fixtureList) {
+					t.Fatalf("%s has %d subschemas, want %d: the walk must not drop a position", pos.keyword, len(list), len(fixtureList))
+				}
 				for j, item := range list {
 					assertTypedSubschema(t, fmt.Sprintf("%s[%d]", pos.keyword, j), item)
 				}
@@ -130,7 +137,15 @@ func TestSupplyDerivedTypesWalksEverySchemaBearingKeyword(t *testing.T) {
 				if !ok {
 					t.Fatalf("%s = %#v, want the advertised name map", pos.keyword, inner[pos.keyword])
 				}
-				for name, sub := range named {
+				fixture, ok := pos.value.(map[string]any)
+				if !ok {
+					t.Fatalf("fixture %s is not a name map: %#v", pos.keyword, pos.value)
+				}
+				for name := range fixture {
+					sub, has := named[name]
+					if !has {
+						t.Fatalf("%s is missing the advertised key %q: %#v", pos.keyword, name, named)
+					}
 					if pos.keyword == "dependencies" {
 						// The name map carries one schema here and the
 						// non-schema row carries the property list, so a
@@ -150,7 +165,7 @@ func TestSupplyDerivedTypesWalksEverySchemaBearingKeyword(t *testing.T) {
 						pos.keyword, inner[pos.keyword], pos.value)
 				}
 			}
-			if args, checked := schemaPositionArguments[pos.keyword]; checked && pos.shape == shapeSchema {
+			if args, checked := schemaPositionArguments[pos.keyword]; checked && pos.shape != shapeNotSchema {
 				// Stating the type must not change what the keyword accepts.
 				if !schemaAccepts(t, emitted, args.accepts) {
 					t.Fatalf("the emitted schema rejects an argument set the advertised one accepts: %#v", args.accepts)
