@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -479,38 +478,6 @@ func TestCovTrySteerWithProvenanceAndNotify(t *testing.T) {
 	// Empty message — trySteer returns false, so should return false.
 	if s.trySteerWithProvenanceAndNotify("", nil, "") {
 		t.Fatal("empty msg should return false")
-	}
-}
-
-// TestCovDrainAsSteerWithInput_Closed covers DrainAsSteerWithInput: closed session.
-func TestCovDrainAsSteerWithInput_Closed(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	s.mu.Lock()
-	s.state = SessionClosed
-	s.mu.Unlock()
-	if err := s.DrainAsSteerWithInput(context.Background(), "", nil); err == nil {
-		t.Fatal("closed session should return error")
-	}
-}
-
-// TestCovDrainAsSteerWithInput_NotProcessing covers no active turn.
-func TestCovDrainAsSteerWithInput_NotProcessing(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	if err := s.DrainAsSteerWithInput(context.Background(), "", nil); err == nil {
-		t.Fatal("not processing should return error")
-	}
-}
-
-// TestCovDrainAsSteerWithInput_CanceledCtx covers canceled context.
-func TestCovDrainAsSteerWithInput_CanceledCtx(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := s.DrainAsSteerWithInput(ctx, "", nil); err == nil {
-		t.Fatal("canceled context should return error")
 	}
 }
 

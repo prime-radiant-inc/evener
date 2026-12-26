@@ -3,8 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -213,14 +211,12 @@ func subagentStartRunCount(t *testing.T, marker string) int {
 // that carry the sentinel, and reports whether each one is the wrapped text
 // deliverHookContext queues.
 func subagentStartHookContextTurns(child *Session) (int, bool) {
-	child.mu.Lock()
-	defer child.mu.Unlock()
 	count := 0
 	wrapped := true
-	for _, turn := range child.history {
-		if turn.Kind != schema.TurnSteering || turn.SteeringKind != events.SteeringKindHookContext {
-			continue
-		}
+	// Older turns may be stubbed out of resident history, so read them hydrated.
+	for _, turn := range child.hydrateResidentTurns(func(turn schema.Turn) bool {
+		return turn.Kind == schema.TurnSteering && turn.SteeringKind == events.SteeringKindHookContext
+	}) {
 		if !strings.Contains(turn.Message.Text(), subagentStartSentinel) {
 			continue
 		}
@@ -287,16 +283,7 @@ func TestSubagentStart_SecondLaunchDoesNotDuplicateContext(t *testing.T) {
 	sub := fixture.waitForChildRunComplete(t, created.ChildSessionID)
 	child := sub.sess
 
-	started, err := fixture.root.startOrSteerSubagentRun(sub, "second assignment")
-	if err != nil {
-		t.Fatalf("second launch: %v", err)
-	}
-	if !started {
-		t.Fatal("the second launch was steered into the first run instead of starting a new one")
-	}
-	testwait.Until(t, "the second SubagentStart hook run", func() bool {
-		return subagentStartRunCount(t, fixture.marker) == 2
-	})
+	relaunchDelegateThroughSend(t, fixture.root, created.DelegateID, "second assignment")
 	fixture.waitForChildRunComplete(t, created.ChildSessionID)
 
 	if got := subagentStartRunCount(t, fixture.marker); got != 2 {
@@ -362,10 +349,7 @@ func TestSubagentStart_ContinueFalseStopsTheChildRun(t *testing.T) {
 	default:
 		t.Fatal("sub.done was not closed for a hook-stopped launch")
 	}
-	started, err := fixture.root.startOrSteerSubagentRun(sub, "assignment after a hook stop")
-	if err != nil || !started {
-		t.Fatalf("launch after a hook stop = started %t, err %v; want a new run", started, err)
-	}
+	relaunchDelegateThroughSend(t, fixture.root, created.DelegateID, "assignment after a hook stop")
 	fixture.waitForChildRunComplete(t, created.ChildSessionID)
 }
 
@@ -466,13 +450,7 @@ func TestSubagentStart_ReinjectsAfterTheCopyIsCompactedAway(t *testing.T) {
 		t.Fatalf("the child still holds %d hook-context copies after compaction, want none", count)
 	}
 
-	started, err := fixture.root.startOrSteerSubagentRun(sub, "second assignment")
-	if err != nil || !started {
-		t.Fatalf("second launch = started %t, err %v; want a new run", started, err)
-	}
-	testwait.Until(t, "the second SubagentStart hook run", func() bool {
-		return subagentStartRunCount(t, fixture.marker) == 2
-	})
+	relaunchDelegateThroughSend(t, fixture.root, created.DelegateID, "second assignment")
 	fixture.waitForChildRunComplete(t, created.ChildSessionID)
 
 	if count, wrapped := subagentStartHookContextTurns(child); count != 1 || !wrapped {
@@ -713,47 +691,18 @@ func TestSubagentStart_ContinueFalseOnAResumedChildReportsTheStopReason(t *testi
 	}
 }
 
-// startOrSteerSubagentRun starts a new run on an idle child, or steers the input
-// into the run already in flight. The production paths that own steer-or-start
-// are the controller ones (delegate_send, drive); main deleted the Session
-// helper these hook tests were written against, so it lives here as the test
-// seam that starts a fixed-up second run.
-func (s *Session) startOrSteerSubagentRun(sub *subagent, input string) (bool, error) {
-	sub.mu.Lock()
-	if sub.finalizing || (sub.fatalRunGated && (sub.running || sub.driving)) {
-		sub.mu.Unlock()
-		return false, fmt.Errorf("target_busy: delegate %q is completing its current run; retry", sub.id)
+// relaunchDelegateThroughSend starts another run on a settled delegate through
+// delegate_send and waits for that run's result, so the caller sees the hook
+// side effects of a launch on a child that already ran once.
+func relaunchDelegateThroughSend(t *testing.T, root *Session, delegateID, input string) {
+	t.Helper()
+	outcome := (delegateRuntime{owner: root}).send(context.Background(), delegateID, input, 60_000)
+	if outcome.result.Err != nil {
+		t.Fatalf("delegate_send relaunch: %v", outcome.result.Err)
 	}
-	if sub.running || sub.driving {
-		subSess := sub.sess
-		sub.mu.Unlock()
-		// A mid-drive child is in flight just like a running one: the drive turn
-		// absorbs the steered input at its tool-round boundary (spec §3, A7
-		// steer-into-drive) instead of launching a second concurrent run.
-		return false, subSess.steerKind(input, events.SteeringKindNoteHandoff)
+	if outcome.commit != nil {
+		abortUnpersistedStableDelegateOutcome(t, outcome)
 	}
-
-	// Agent is idle: start a new ProcessInput round. Enroll the resumed run in
-	// sendersWG under s.mu (gated on closing) so it joins the same teardown
-	// barrier as the initial spawn.
-	runCtx, runCancel := context.WithCancel(context.Background())
-	resumeTime := s.sclock().Now()
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		sub.mu.Unlock()
-		runCancel()
-		return false, errors.New("session is closed")
-	}
-	s.sendersWG.Add(1)
-	s.mu.Unlock()
-
-	sub.fatalRunGated = false
-	resetSubagentForRunLocked(sub, runCancel, resumeTime)
-	sub.mu.Unlock()
-
-	s.launchSubagentRun(runCtx, sub, runCancel, input, s.activeCausalProvenance())
-	return true, nil
 }
 
 // abortUnpersistedStableDelegateOutcome releases the delivery commit of a

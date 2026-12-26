@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,10 +20,10 @@ import (
 
 // This file fuzzes four session-lifecycle + subagent-slot cores:
 //
-//   - Session.DrainAsSteerWithInput (session_queue.go): the atomic force-steer
-//     path that appends an optional composer payload, drains the whole input
-//     queue, and injects it as ONE steering message. Fuzzed with a program of
-//     enqueue/state-flip/drain/pop/close ops.
+//   - Session.AcceptClientMutationDrainAsSteer (session_client_mutation_queue.go):
+//     the atomic force-steer path that appends an optional composer payload,
+//     drains the whole input queue, and injects it as ONE steering message.
+//     Fuzzed with a program of enqueue/state-flip/drain/pop/close ops.
 //   - Session.discardRestoredCandidate (session_lifecycle.go): the restored-
 //     candidate teardown twin of Close (closeOnce-guarded, recursive over live
 //     children). Fuzzed with an interleaving of discard/Close teardown calls on a
@@ -39,7 +40,8 @@ import (
 //   - drain order-consistency: a successful drain injects exactly one steering
 //     message whose text is the FIFO "\n\n"-join of the non-empty queued texts (an
 //     all-empty drain injects none), the input queue is left empty, and image
-//     attachments carry through in order. An error path leaves the queue unmutated.
+//     attachments carry through in order. An empty drain is refused as a
+//     conflict and leaves the queue unmutated.
 //   - slot accounting: every reserveSlot eviction removes a distinct, still-present,
 //     reclaimable terminal record; a successful reserve leaves the counted-terminal
 //     population below the cap; an error evicts nothing.
@@ -101,10 +103,10 @@ func lcycDecodeDrain(data []byte) []lcycDrainOp {
 	return ops
 }
 
-// FuzzLcyc_DrainAsSteer drives DrainAsSteerWithInput across its closed / no-turn
-// / empty-queue / success branches with a fuzzed op program, asserting the
-// order-consistency oracle after each drain and the determinism oracle across a
-// replay on a fresh session.
+// FuzzLcyc_DrainAsSteer drives DrainAsSteerWithInput across its empty-queue and
+// success branches, with and without a turn running, using a fuzzed op program,
+// asserting the order-consistency oracle after each drain and the determinism
+// oracle across a replay on a fresh session.
 func FuzzLcyc_DrainAsSteer(f *testing.F) {
 	// Byte layout: data[0]->op count (%12+1); then 4 bytes per op
 	// (code%6, text%7, images%3, prov%2).
@@ -113,8 +115,8 @@ func FuzzLcyc_DrainAsSteer(f *testing.F) {
 		// enqueue "hello", enqueue "step 2", enqueue image+prov, processing,
 		// drain with "résumé"+image, pop -> success join of 3 texts + 3 images.
 		{5, 0, 2, 0, 0, 0, 6, 0, 0, 0, 0, 2, 1, 1, 0, 0, 0, 3, 5, 1, 0, 4, 0, 0, 0},
-		{2, 0, 2, 0, 0, 5, 0, 0, 0, 3, 0, 0, 0}, // enqueue, close, drain -> closed branch
-		{0, 3, 0, 0, 0},                         // drain on idle -> no-turn branch
+		{2, 0, 2, 0, 0, 5, 0, 0, 0, 3, 0, 0, 0}, // enqueue, close, drain -> not drained
+		{0, 3, 0, 0, 0},                         // drain on idle -> empty-queue branch
 		{1, 1, 0, 0, 0, 3, 0, 0, 0},             // processing, drain empty -> queue-empty branch
 		{2, 0, 1, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0}, // blank entry, processing, drain -> success, no steer
 	}
@@ -200,7 +202,6 @@ func lcycCheckDrain(t *testing.T, sess *Session, op lcycDrainOp, idx int, sb *st
 
 	sess.mu.Lock()
 	closed := sess.closingOrClosedLocked()
-	processing := sess.state == SessionProcessing
 	queueSnap := append([]queuedInput{}, sess.inputQueue...)
 	preSteer := len(sess.steeringQueue)
 	sess.mu.Unlock()
@@ -212,15 +213,15 @@ func lcycCheckDrain(t *testing.T, sess *Session, op lcycDrainOp, idx int, sb *st
 		effective = append(effective, queuedInput{Text: op.text, Images: images})
 	}
 
-	var wantErr string
-	switch {
-	case closed:
-		wantErr = "drain: session is closed"
-	case !processing:
-		wantErr = "drain: no active turn to steer"
-	case len(effective) == 0:
-		wantErr = "drain: queue is empty"
+	// Whether a closed session should refuse input is the handler's to decide,
+	// so the oracle does not drain one.
+	if closed {
+		fmt.Fprintf(sb, "d%d:closed;", idx)
+		return
 	}
+	// A drain with nothing to take is the only refusal; it applies whether or
+	// not a turn is running.
+	refused := len(effective) == 0
 
 	texts := make([]string, 0, len(effective))
 	imgCount := 0
@@ -233,11 +234,11 @@ func lcycCheckDrain(t *testing.T, sess *Session, op lcycDrainOp, idx int, sb *st
 	combined := strings.Join(texts, "\n\n")
 	// A steering message is injected only when the drained payload is non-blank
 	// (trySteer rejects a blank text with no images).
-	steerAdded := wantErr == "" && (strings.TrimSpace(combined) != "" || imgCount > 0)
+	steerAdded := !refused && (strings.TrimSpace(combined) != "" || imgCount > 0)
 
 	err := sess.DrainAsSteerWithInput(context.Background(), op.text, images)
 
-	if wantErr == "" {
+	if !refused {
 		if err != nil {
 			t.Fatalf("drain op %d: unexpected error %v", idx, err)
 		}
@@ -267,8 +268,9 @@ func lcycCheckDrain(t *testing.T, sess *Session, op lcycDrainOp, idx int, sb *st
 		}
 		fmt.Fprintf(sb, "d%d:ok,steer=%v,text=%q,img=%d;", idx, steerAdded, combined, imgCount)
 	} else {
-		if err == nil || err.Error() != wantErr {
-			t.Fatalf("drain op %d: err %v, want %q", idx, err, wantErr)
+		var wireErr appwire.WireError
+		if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeConflict {
+			t.Fatalf("drain op %d: err %v, want an empty-queue conflict", idx, err)
 		}
 		sess.mu.Lock()
 		queueLen := len(sess.inputQueue)
@@ -276,7 +278,7 @@ func lcycCheckDrain(t *testing.T, sess *Session, op lcycDrainOp, idx int, sb *st
 		if queueLen != len(queueSnap) {
 			t.Fatalf("drain op %d: error path mutated queue %d -> %d", idx, len(queueSnap), queueLen)
 		}
-		fmt.Fprintf(sb, "d%d:err=%q;", idx, wantErr)
+		fmt.Fprintf(sb, "d%d:refused;", idx)
 	}
 }
 

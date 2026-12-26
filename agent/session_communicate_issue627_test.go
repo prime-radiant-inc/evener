@@ -240,10 +240,9 @@ func TestPrepareToolCall_SameShapeNonResultToolNotFilled(t *testing.T) {
 }
 
 // TestPrepareToolCall_SupersetEnvelopeNotFilled pins the exact-match half of
-// the fill gate: usesDefaultCommunicateOutputEnvelope must reject a superset
-// envelope (the WithAllowedDecisions shape — message/data/artifacts plus an
-// enum-constrained decision), so those calls keep failing loudly on the key
-// the model was required to choose.
+// the fill gate: a superset envelope (the WithAllowedDecisions shape:
+// message/data/artifacts plus an enum-constrained decision) is not filled, so
+// those calls keep failing loudly on the key the model was required to choose.
 func TestPrepareToolCall_SupersetEnvelopeNotFilled(t *testing.T) {
 	t.Parallel()
 	def := tool.DefCommunicateNamed("communicate")
@@ -254,15 +253,14 @@ func TestPrepareToolCall_SupersetEnvelopeNotFilled(t *testing.T) {
 	outProps["decision"] = map[string]any{"type": "string", "enum": []string{"approved", "rejected"}}
 	outputSchema["required"] = []string{"decision"}
 
-	if usesDefaultCommunicateOutputEnvelope(llm.ToolDefinition{Parameters: params}) {
-		t.Fatal("superset envelope must not match the default envelope predicate")
-	}
-
 	reg := tool.NewRegistry()
 	if err := reg.Register(regTool(llm.ToolDefinition{Name: "communicate", Description: "d", Parameters: params})); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 	rt := reg.Get("communicate")
+	if _, filled := communicateEnvelopeFor(rt, "communicate"); filled {
+		t.Fatal("superset envelope must not pass the envelope fill gate")
+	}
 
 	call := llm.ToolCallData{ID: "r2-superset", Name: "communicate",
 		Arguments: json.RawMessage(`{"next":"send_and_end_turn","content":"m","output":{"data":{"a":1}}}`)}
