@@ -71,7 +71,6 @@ func TestSnapshotGitDoesNotCountStatusOutputFromANonZeroExit(t *testing.T) {
 		exitErr:          exitErr,
 	}
 
-
 	_, _, modified, untracked, _, statusKnown, probeFailed := snapshotGit(context.Background(), env, root)
 	if statusKnown || probeFailed || modified != 0 || untracked != 0 {
 		t.Fatalf("status after a failing exit = known:%v failed:%v modified:%d untracked:%d, want unknown and uncounted", statusKnown, probeFailed, modified, untracked)
