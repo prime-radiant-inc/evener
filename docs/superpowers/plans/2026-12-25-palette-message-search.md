@@ -309,17 +309,17 @@ In the paragraph that starts "**Search has two sources.**", after the sentence e
 
 - [ ] **Step 2: State the matching rule in the `evener/search` row of `appwire-protocol.md`**
 
-After "with each one's newest hits and snippets." add: "A query matches a message when it holds every unquoted word as a whole-word prefix, and text in double quotes as those words together and in order."
+That row is generated: `make generate` renders it from the method's description in `appwire/protocol.go`. In that description, after "with each one's newest hits and snippets.", add: "A message matches a query when it holds every unquoted word as a whole-word prefix and the text in double quotes as those words together and in order." Then run `make generate` from the repository root: it rewrites the row in `appwire-protocol.md` and the same text in the iOS wire catalog. A hand edit to the row fails `lint-generated`.
 
 - [ ] **Step 3: Check the docs**
 
-Run from the repository root: `make docs-check`
+Run from the repository root: `make docs-check`, then `make lint-generated`
 Expected: PASS.
 
 - [ ] **Step 4: Commit**
 
 ```bash
-git add docs/product/browser-data-flows.md docs/appwire-protocol.md
+git add docs/product/browser-data-flows.md docs/appwire-protocol.md appwire/protocol.go ios/Packages/EvenerKit/Sources/AppWireTypes/Generated/WireCatalog.swift
 git commit -m "docs: describe quoted phrase search and palette message rows"
 ```
 
