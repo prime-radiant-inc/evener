@@ -327,6 +327,99 @@ func TestProject_SessionStartWithoutCurrentWorkRemainsCompatible(t *testing.T) {
 	}
 }
 
+func TestProject_GoalUpdatedProjection(t *testing.T) {
+	cases := []struct {
+		name string
+		goal *events.GoalStateData
+	}{
+		{
+			name: "active goal",
+			goal: &events.GoalStateData{
+				Objective: "ship focus sentence", Status: "active", Iterations: 1,
+			},
+		},
+		{"explicit nil goal", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewAppEventProjector("th1", "local:th1")
+			out := p.Project(events.SessionEvent{
+				Kind: events.EventGoalUpdated,
+				Data: events.GoalUpdatedData{Goal: tc.goal},
+			})
+			if len(out) != 1 || out[0].Method != appwire.NotifyEvenerGoalUpdated {
+				t.Fatalf("want one evener/goal/updated notification, got %+v", out)
+			}
+			params, ok := out[0].Params.(appwire.GoalUpdatedParams)
+			if !ok || params.ThreadID != "th1" || params.Ref != "local:th1" {
+				t.Fatalf("params = %+v", out[0].Params)
+			}
+			if tc.goal == nil {
+				if params.Goal != nil {
+					t.Fatalf("params = %+v, want explicit nil goal", params)
+				}
+				return
+			}
+			if params.Goal == nil || params.Goal.Objective != tc.goal.Objective ||
+				params.Goal.Status != tc.goal.Status || params.Goal.Iterations != tc.goal.Iterations {
+				t.Fatalf("params = %+v, want active goal state", params)
+			}
+		})
+	}
+}
+
+func TestProject_JobLifecycleNotification(t *testing.T) {
+	cases := []struct {
+		name       string
+		kind       events.EventKind
+		data       events.EventData
+		wantMethod string
+		wantID     string
+		wantStatus string
+		wantIntent string
+	}{
+		{
+			name:       "started",
+			kind:       events.EventJobStarted,
+			data:       events.JobStartedData{JobID: "job_1", JobType: "shell", Status: "running"},
+			wantMethod: appwire.NotifyEvenerJobStarted,
+			wantID:     "job_1",
+			wantStatus: "running",
+		},
+		{
+			name: "finished with intent",
+			kind: events.EventJobFinished,
+			data: events.JobFinishedData{
+				JobID: "job_1", JobType: "shell", Status: "completed", Intent: "reproduce the failure",
+			},
+			wantMethod: appwire.NotifyEvenerJobFinished,
+			wantID:     "job_1",
+			wantStatus: "completed",
+			wantIntent: "reproduce the failure",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewAppEventProjector("th1", "local:th1")
+			out := p.Project(events.SessionEvent{Kind: tc.kind, Data: tc.data})
+			if len(out) != 1 || out[0].Method != tc.wantMethod {
+				t.Fatalf("want exactly one %s notification, got %+v", tc.wantMethod, out)
+			}
+			params, ok := out[0].Params.(appwire.EvenerJobParams)
+			if !ok {
+				t.Fatalf("params type = %T, want appwire.EvenerJobParams", out[0].Params)
+			}
+			if params.ThreadID != "th1" || params.Ref != "local:th1" ||
+				params.Job.JobID != tc.wantID || params.Job.Status != tc.wantStatus {
+				t.Fatalf("params = %+v", params)
+			}
+			if tc.wantIntent != "" && params.Job.Intent != tc.wantIntent {
+				t.Fatalf("params.Job.Intent = %q, want %q", params.Job.Intent, tc.wantIntent)
+			}
+		})
+	}
+}
+
 func TestProject_GoalUpdated(t *testing.T) {
 	p := NewAppEventProjector("th1", "local:th1")
 	out := p.Project(events.SessionEvent{

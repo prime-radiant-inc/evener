@@ -120,6 +120,44 @@ func feedLine(t *testing.T, limit int, raw []byte, closeAfter bool) *StreamTrans
 	return NewStreamTransportWithLimit(b, limit)
 }
 
+func TestStreamTransportReadLineFraming(t *testing.T) {
+	cases := []struct {
+		name          string
+		limit         int
+		raw           []byte
+		closeAfter    bool
+		wantLine      string
+		wantErr       error
+		wantPoisonErr error
+	}{
+		{"payload exactly at limit", 4, []byte("abcd\n"), false, "abcd", nil, nil},
+		{"payload over limit", 4, []byte("abcde\n"), true, "", ErrStreamFrameTooLarge, nil},
+		{"torn frame", 64, []byte("abcd"), true, "", io.ErrUnexpectedEOF, io.ErrUnexpectedEOF},
+		{"clean end of stream", 64, nil, true, "", io.EOF, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := feedLine(t, tc.limit, tc.raw, tc.closeAfter)
+			line, err := tr.readLine()
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Fatalf("readLine err = %v, want success", err)
+				}
+			} else if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("readLine err = %v, want %v", err, tc.wantErr)
+			}
+			if string(line) != tc.wantLine {
+				t.Fatalf("readLine = %q, want %q", line, tc.wantLine)
+			}
+			if tc.wantPoisonErr != nil {
+				if _, err := tr.Recv(context.Background()); !errors.Is(err, tc.wantPoisonErr) {
+					t.Fatalf("Recv after a torn frame = %v, want the poisoning %v", err, tc.wantPoisonErr)
+				}
+			}
+		})
+	}
+}
+
 // The off-by-one this covers: a payload of exactly the limit plus its trailing
 // newline needs limit+1 bytes on the wire, so a reader capped at exactly limit
 // rejected a frame the writer had accepted, and the stream never recovered.

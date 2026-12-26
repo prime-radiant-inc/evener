@@ -363,6 +363,68 @@ func TestClientRequestWrappersRoundTrip(t *testing.T) {
 
 // Initialize caches the server's advertised FeatureSet so later feature checks
 // don't need another round trip.
+func TestClientInitializeFeatures(t *testing.T) {
+	cases := []struct {
+		name     string
+		params   InitializeParams
+		features FeatureSet
+	}{
+		{"caches server features", InitializeParams{ClientInfo: ClientInfo{Name: "test"}}, FeatureSet{ThreadList: true, TurnSteer: true}},
+		{"accessor exposes cached features", InitializeParams{}, FeatureSet{ThreadList: true, ModelList: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := InitializeResponse{
+				ProtocolVersion: ProtocolVersion,
+				SourceID:        "src",
+				Features:        tc.features,
+			}
+			transport := newMemoryTransport()
+			client := NewClient(transport)
+			ctx := t.Context()
+			client.Start(ctx)
+
+			done := make(chan InitializeResponse, 1)
+			errCh := make(chan error, 1)
+			go func() {
+				out, err := client.Initialize(ctx, tc.params)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				done <- out
+			}()
+
+			written := <-transport.writes
+			if written.Request.Method != MethodInitialize {
+				t.Fatalf("method=%q", written.Request.Method)
+			}
+			transport.reads <- ResponseMessage(written.Request.ID, resp)
+
+			select {
+			case err := <-errCh:
+				t.Fatalf("Initialize: %v", err)
+			case out := <-done:
+				if !reflect.DeepEqual(out.Features, resp.Features) {
+					t.Fatalf("Initialize features=%+v, want %+v", out.Features, resp.Features)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("Initialize did not return")
+			}
+
+			if got := client.Features(); !reflect.DeepEqual(got, resp.Features) {
+				t.Fatalf("Features()=%+v, want %+v", got, resp.Features)
+			}
+			client.featuresMu.RLock()
+			cached := client.features
+			client.featuresMu.RUnlock()
+			if !reflect.DeepEqual(cached, resp.Features) {
+				t.Fatalf("cached features=%+v, want %+v", cached, resp.Features)
+			}
+		})
+	}
+}
+
 func TestClientInitializeCachesFeatures(t *testing.T) {
 	resp := InitializeResponse{
 		ProtocolVersion: ProtocolVersion,
@@ -467,6 +529,84 @@ func TestClientNotify(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("notification was not written")
+	}
+}
+
+func TestClientRequestFailuresClearPending(t *testing.T) {
+	cases := []struct {
+		name         string
+		sendErr      error
+		reply        func(id ID) Message
+		wantContains []string
+	}{
+		{
+			name:         "wire error",
+			reply:        func(id ID) Message { return ErrorMessage(id, InternalError("boom")) },
+			wantContains: []string{MethodThreadRead, "boom"},
+		},
+		{
+			name:  "undecodable result",
+			reply: func(id ID) Message { return ResponseMessage(id, make(chan int)) },
+		},
+		{
+			name:         "send error",
+			sendErr:      errors.New("send failed"),
+			wantContains: []string{"send failed"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var transport Transport = newMemoryTransport()
+			mem, _ := transport.(*memoryTransport)
+			if tc.sendErr != nil {
+				transport = &sendErrTransport{memoryTransport: mem, err: tc.sendErr}
+			}
+			client := NewClient(transport)
+			ctx := t.Context()
+			client.Start(ctx)
+
+			if tc.reply == nil {
+				_, err := client.ThreadRead(ctx, ThreadReadParams{Ref: "local:th"})
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				for _, want := range tc.wantContains {
+					if !contains(err.Error(), want) {
+						t.Fatalf("error=%q, want %q", err, want)
+					}
+				}
+			} else {
+				errCh := make(chan error, 1)
+				go func() {
+					_, err := client.ThreadRead(ctx, ThreadReadParams{Ref: "local:th"})
+					errCh <- err
+				}()
+
+				written := <-mem.writes
+				mem.reads <- tc.reply(written.Request.ID)
+
+				select {
+				case err := <-errCh:
+					if err == nil {
+						t.Fatal("expected an error")
+					}
+					for _, want := range tc.wantContains {
+						if !contains(err.Error(), want) {
+							t.Fatalf("error=%q, want %q", err, want)
+						}
+					}
+				case <-time.After(time.Second):
+					t.Fatal("request did not fail")
+				}
+			}
+
+			client.pendingMu.Lock()
+			n := len(client.pending)
+			client.pendingMu.Unlock()
+			if n != 0 {
+				t.Fatalf("pending entries=%d, want 0", n)
+			}
+		})
 	}
 }
 

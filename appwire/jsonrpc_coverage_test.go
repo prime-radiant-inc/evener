@@ -5,6 +5,32 @@ import (
 	"testing"
 )
 
+func TestMessageKindAndIDString(t *testing.T) {
+	id := NewIntID(42)
+	cases := []struct {
+		name     string
+		msg      Message
+		wantKind MessageKind
+		wantID   string
+	}{
+		{"request", RequestMessage(id, "m", nil), MessageRequest, "42"},
+		{"notification", NotificationMessage("m", nil), MessageNotification, ""},
+		{"response", ResponseMessage(id, "ok"), MessageResponse, "42"},
+		{"error", ErrorMessage(id, InternalError("x")), MessageError, "42"},
+		{"empty", Message{}, MessageInvalid, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.msg.Kind(); got != c.wantKind {
+				t.Errorf("Kind() = %d, want %d", got, c.wantKind)
+			}
+			if got := c.msg.IDString(); got != c.wantID {
+				t.Errorf("IDString() = %q, want %q", got, c.wantID)
+			}
+		})
+	}
+}
+
 // TestMessageKind covers every Kind() branch.
 func TestMessageKind(t *testing.T) {
 	id := NewIntID(1)
