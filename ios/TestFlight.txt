@@ -1,6 +1,6 @@
 The session title stays small when you scroll in either direction. Messages and steps sit closer together, and the conversation no longer shifts to make room for a larger title. Try reading back while a reply comes in.
 
-Pull the conversation to the side to see times. They no longer appear between messages, even after a long pause or a change of day. Consecutive groups of actions now share one count. Tap it to see all the steps in order.
+Pull the conversation to the side to see times and, for earlier days, dates. They no longer appear between messages, even after a long pause or a change of day. Consecutive groups of actions now share one count. Tap it to see all the steps in order.
 
 On the iPhone Duo cover, the question, your answer and the Next button stay above the keyboard as you type. The shortcut back to a question waits until the whole card has left the screen.
 

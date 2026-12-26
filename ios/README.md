@@ -19,7 +19,8 @@ It uses the Board's description unless the conversation has moved on to
 a new step or retry. Tap a wait on agents to see who's running.
 
 Your messages sit in trailing chat bubbles. Pull the transcript left to see
-when you sent a message, when the agent replied, or when an action started. In Find, the time moves from the start
+when you sent a message, when the agent replied, or when an action started.
+For earlier days, the date appears beside the time. In Find, the time moves from the start
 of the reply to the selected passage, including an excerpt below a code
 block. Let go to hide the times. Pauses and changes of day leave no
 timestamps in the conversation. Scrolling a

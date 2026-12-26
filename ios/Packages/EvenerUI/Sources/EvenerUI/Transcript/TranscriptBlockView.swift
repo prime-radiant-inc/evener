@@ -14,11 +14,16 @@ struct TranscriptTime: ViewModifier {
         content.disabled(timeReveal > 0)
             .overlay(alignment: .topTrailing) {
                 if let timestamp {
+                    let format: Date.FormatStyle = Calendar.autoupdatingCurrent.isDateInToday(timestamp)
+                        ? .dateTime.hour().minute()
+                        : .dateTime.month(.twoDigits).day(.twoDigits).hour().minute()
                     // Keep the clock in bounds for VoiceOver even at rest.
-                    Text(timestamp, style: .time)
+                    Text(timestamp, format: format)
                         .textStyle(.caption)
                         .foregroundStyle(timeReveal > 0 ? Theme.inkTertiary : Color.clear)
-                        .fixedSize()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(width: timeGutter, alignment: .trailing)
                         .offset(x: timeReveal > 0 ? timeGutter : 0)
                         .allowsHitTesting(false)
                         .accessibilityIdentifier("transcript.timestamp")

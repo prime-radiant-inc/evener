@@ -909,6 +909,11 @@ struct TranscriptPresentationTests {
         defer { hub.shutDown() }
         scope.transcript.setReadingPlace(row: "time:turn-3", block: "time:turn-3")
         #expect(scope.presentation.startBlockID == far.id)
+
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("Tools shows individual actions") { scope.presentation.arrangedVerbosity == .tools }
+        let step = try #require(scope.presentation.blocks.first { $0.turnId == "turn-3" && $0.memberOf == far.id })
+        #expect(scope.presentation.startBlockID == step.id)
     }
 
     @Test func aFoldSavedBeforeUnreadWorkDoesNotHideTheStepBeingRead() async throws {
