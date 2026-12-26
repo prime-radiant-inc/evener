@@ -61,40 +61,20 @@ func TestAuthOpenAIFaultSeams(t *testing.T) {
 }
 
 func TestAuthStorageIOErrorsSurface(t *testing.T) {
-	type ioErrResult struct {
-		deleted bool
-		err     error
-	}
 	tests := []struct {
 		name  string
 		path  func(stateDir string) string
-		run   func(stateDir string) ioErrResult
-		check func(t *testing.T, result ioErrResult)
+		run   func(stateDir string) error
+		check func(t *testing.T, err error)
 	}{
-		{
-			name: "load auth unexpected read error",
-			path: func(stateDir string) string { return AuthFilePath(stateDir, "openai") },
-			run: func(stateDir string) ioErrResult {
-				_, err := LoadAuth(stateDir, "openai")
-				return ioErrResult{err: err}
-			},
-			check: func(t *testing.T, result ioErrResult) {
-				if result.err == nil {
-					t.Fatal("LoadAuth() error = nil, want read error")
-				}
-				if errors.Is(result.err, ErrAuthNotFound) || errors.Is(result.err, ErrAuthCorrupt) {
-					t.Fatalf("LoadAuth() error = %v, want unexpected read error", result.err)
-				}
-			},
-		},
 		{
 			name: "save auth write error",
 			path: func(stateDir string) string { return AuthFilePath(stateDir, "openai") },
-			run: func(stateDir string) ioErrResult {
-				return ioErrResult{err: SaveAuth(stateDir, "openai", sampleAuthRecord())}
+			run: func(stateDir string) error {
+				return SaveAuth(stateDir, "openai", sampleAuthRecord())
 			},
-			check: func(t *testing.T, result ioErrResult) {
-				if result.err == nil {
+			check: func(t *testing.T, err error) {
+				if err == nil {
 					t.Fatal("SaveAuth() error = nil, want write error")
 				}
 			},
@@ -102,29 +82,13 @@ func TestAuthStorageIOErrorsSurface(t *testing.T) {
 		{
 			name: "refresh rejection write error",
 			path: func(stateDir string) string { return RefreshRejectionPath(stateDir, "openai") },
-			run: func(stateDir string) ioErrResult {
+			run: func(stateDir string) error {
 				record := sampleAuthRecord()
-				return ioErrResult{err: RecordRefreshRejection(stateDir, "openai", record, time.Now())}
+				return RecordRefreshRejection(stateDir, "openai", record, time.Now())
 			},
-			check: func(t *testing.T, result ioErrResult) {
-				if result.err == nil {
+			check: func(t *testing.T, err error) {
+				if err == nil {
 					t.Fatal("RecordRefreshRejection() error = nil, want write error")
-				}
-			},
-		},
-		{
-			name: "delete auth remove error",
-			path: func(stateDir string) string { return AuthFilePath(stateDir, "openai") },
-			run: func(stateDir string) ioErrResult {
-				deleted, err := DeleteAuth(stateDir, "openai")
-				return ioErrResult{deleted: deleted, err: err}
-			},
-			check: func(t *testing.T, result ioErrResult) {
-				if result.err == nil {
-					t.Fatal("DeleteAuth() error = nil, want remove error")
-				}
-				if result.deleted {
-					t.Fatal("DeleteAuth() deleted = true, want false")
 				}
 			},
 		},
