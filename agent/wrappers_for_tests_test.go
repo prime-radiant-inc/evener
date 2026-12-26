@@ -290,17 +290,3 @@ func (s *Session) writeTranscriptDurable(t schema.Turn) error {
 	s.surfaceTranscriptWarnings()
 	return err
 }
-
-// grepOutputFile greps a closed job's visible output through one opened
-// regular file (reopened once on a concurrent change), refusing it before any
-// scanning when its metadata total disagrees with rec.
-func grepOutputFile(path string, re *regexp.Regexp, limitBytes int, rec *jobstore.JobRecord) ([]jobstore.Match, error) {
-	return readOpenedJobOutput(path, func(f *os.File) ([]jobstore.Match, error) {
-		return jobstore.GrepOutputFileLimitFromFile(path, f, re, limitBytes, maxJobGrepMatches, maxJobGrepLineBytes, func(total, fileBytes int64) error {
-			if totalErr := checkOutputTotalForRecord(rec, total); totalErr != nil {
-				return totalErr
-			}
-			return checkOutputFileNotGrownPastRecord(rec, fileBytes, total)
-		})
-	})
-}

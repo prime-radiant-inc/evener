@@ -1439,12 +1439,10 @@ func (jm *jobManager) appendWatchSendEvents(events []jobstore.Event) error {
 		jm.noteAcceptedWatchEvents(events)
 		return nil
 	}
-	for _, e := range events {
-		if err := jm.appendEvent(e); err != nil {
-			return err
-		}
-		jm.noteAcceptedWatchEvents([]jobstore.Event{e})
+	if err := jm.appendEvent(events[0]); err != nil {
+		return err
 	}
+	jm.noteAcceptedWatchEvents(events)
 	return nil
 }
 
