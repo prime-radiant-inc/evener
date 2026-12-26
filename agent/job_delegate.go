@@ -160,16 +160,22 @@ func (s *Session) resolveDelegateRestoreProfileRef(base *provider.Profile, profi
 	return base.WithModel(model), nil
 }
 
-func (s *Session) sandboxHostFacts() sandbox.HostFacts {
+func (s *Session) sandboxHostFactsForEnv(env execenv.ExecutionEnvironment) sandbox.HostFacts {
 	if s == nil {
-		return execenv.SandboxHostProber().Probe()
+		return sandbox.RealProber{}.Probe()
 	}
 	s.sandboxHostFactsOnce.Do(func() {
-		if s.cfg.testOnly.sandboxProber != nil {
-			s.sandboxHostFactsValue = s.cfg.testOnly.sandboxProber.Probe()
-		} else {
-			s.sandboxHostFactsValue = execenv.SandboxHostProber().Probe()
+		// go is resolved on the PATH the environment gives spawned commands,
+		// the PATH its LoginPATH holds, so the resolver and the session agree
+		// on which go that is and no login shell is started to learn it.
+		var prober sandbox.Prober = sandbox.RealProber{}
+		if local, ok := env.(*execenv.LocalExecutionEnvironment); ok {
+			prober = sandbox.RealProber{CommandPATH: local.LoginPATH}
 		}
+		if s.cfg.testOnly.sandboxProber != nil {
+			prober = s.cfg.testOnly.sandboxProber
+		}
+		s.sandboxHostFactsValue = prober.Probe()
 		s.sandboxHostFactsValue.AddSessionCredentialDirs(s.cfg.MCPOAuthStoreRoot, s.cfg.RendezvousDir)
 	})
 	return s.sandboxHostFactsValue

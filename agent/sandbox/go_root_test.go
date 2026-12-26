@@ -166,6 +166,14 @@ type goRootProbeSystem struct {
 	stubProbeSystem
 	goBin             string
 	noGoOnProcessPath bool
+	goosValue         string // the platform the fake host reports, when not the stub's
+}
+
+func (s goRootProbeSystem) goos() string {
+	if s.goosValue != "" {
+		return s.goosValue
+	}
+	return s.stubProbeSystem.goos()
 }
 
 func (s goRootProbeSystem) lookPath(name string) (string, error) {
@@ -456,5 +464,34 @@ func TestRestrictedAdmitsAToolchainInANestedRepositoryOnlyWithItsWorktree(t *tes
 	}
 	if namesToolchain(elsewhere.Spawned.ReadRoots, toolchain) {
 		t.Errorf("a toolchain in a nested repository inside another worktree became a read root here: %v", elsewhere.Spawned.ReadRoots)
+	}
+}
+
+// TestProbeGoRootNamesAToolchainBuiltForEitherDarwinArchitecture: macOS runs an
+// Intel Go toolchain on Apple Silicon under Rosetta and the other way round, so
+// a darwin host accepts a toolchain whose tools sit in either architecture's
+// directory. The probe still judges the layout on disk and runs nothing.
+func TestProbeGoRootNamesAToolchainBuiltForEitherDarwinArchitecture(t *testing.T) {
+	t.Parallel()
+	for name, tools := range map[string]string{"arm64": "darwin_arm64", "amd64": "darwin_amd64"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := filepath.Join(testfs.CanonicalTempDir(t), "sdk", "go-"+tools)
+			if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "bin", "go"), nil, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(root, "pkg", "tool", tools), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "pkg", "tool", tools, "compile"), nil, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if got := probeGoRoot(goRootProbeSystem{goBin: filepath.Join(root, "bin", "go"), goosValue: "darwin"}); got != root {
+				t.Errorf("a darwin toolchain with its tools in %s was not named: got %q, want %q", tools, got, root)
+			}
+		})
 	}
 }

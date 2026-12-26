@@ -1207,11 +1207,27 @@ func probeGoRoot(system probeSystem) string {
 	// go in some other bin directory has none, and granting that directory would
 	// expose whatever else is kept beside it.
 	root := filepath.Dir(filepath.Dir(bin))
-	compile := filepath.Join(root, "pkg", "tool", system.goos()+"_"+runtime.GOARCH, "compile")
-	if !system.nonDirectoryFile(compile) {
+	if !hasToolchainTools(system, root) {
 		return ""
 	}
 	return CanonicalDir(root)
+}
+
+// hasToolchainTools reports whether the toolchain at root holds the compiler
+// this host can run. macOS runs a toolchain of either architecture (Rosetta),
+// so on darwin both tool directories count.
+func hasToolchainTools(system probeSystem, root string) bool {
+	goos := system.goos()
+	archs := []string{runtime.GOARCH}
+	if goos == "darwin" {
+		archs = []string{"arm64", "amd64"}
+	}
+	for _, arch := range archs {
+		if system.nonDirectoryFile(filepath.Join(root, "pkg", "tool", goos+"_"+arch, "compile")) {
+			return true
+		}
+	}
+	return false
 }
 
 // goPathEntries returns the GOPATH entries the go command uses on this host: the
