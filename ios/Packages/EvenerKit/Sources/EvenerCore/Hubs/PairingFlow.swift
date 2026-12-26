@@ -65,6 +65,8 @@ public final class PairingFlow {
         /// The scanned or pasted text is not an invitation, a pairing link or
         /// a hub's address.
         case unrecognized
+        /// The hub could not be reached within the sign-in retry window.
+        case unreachable(HubOrigin)
         /// The invitation ran out, was cancelled, or its hub restarted.
         case expired(HubOrigin)
         /// The computer approved a different device for this invitation.
@@ -342,6 +344,8 @@ public final class PairingFlow {
                 await self.save(credential)
             case .expired:
                 self.step = .failed(.expired(link.origin))
+            case .unreachable:
+                self.step = .failed(.unreachable(link.origin))
             case .unrecognized:
                 self.step = .failed(.unrecognized)
             case .cancelled:

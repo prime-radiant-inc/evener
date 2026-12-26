@@ -108,9 +108,9 @@ func TestClientMutationJournalKeepsAllSettledReceiptsWithoutWritingSettledAt(t *
 	}
 }
 
-// Persisted snapshots written by mixed versions or builds that carried extra
-// fields (such as settled_at) remain readable on load and cold status checks.
-func TestClientMutationSnapshotToleratesUnknownFieldsFromMixedVersions(t *testing.T) {
+// Snapshots written while settlement timestamps were persisted still decode
+// strictly without rewriting settled_at, while unexpected fields stay rejected.
+func TestClientMutationSnapshotReadsSettledAtAndStillRejectsUnknownFields(t *testing.T) {
 	t.Parallel()
 	store, fs, stateDir := newMemHeadlessStoreForTest(t)
 	if _, err := store.SetHumanNote("first", "the note"); err != nil {
@@ -129,11 +129,9 @@ func TestClientMutationSnapshotToleratesUnknownFieldsFromMixedVersions(t *testin
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("unmarshal raw journal: %v", err)
 	}
-	doc["future_top_level_field"] = map[string]any{"version": 2}
 	journal := doc["journal"].(map[string]any)
 	settledRec := journal["settled"].(map[string]any)
 	settledRec["settled_at"] = "2026-12-25T01:19:37Z"
-	settledRec["future_record_field"] = true
 	mutated, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatalf("marshal mutated journal: %v", err)
@@ -144,12 +142,24 @@ func TestClientMutationSnapshotToleratesUnknownFieldsFromMixedVersions(t *testin
 
 	reopened, err := newClientMutationStoreFS(fs, stateDir, headlessSessionID, clientMutationFaults{})
 	if err != nil {
-		t.Fatalf("reopen store with unknown fields failed: %v", err)
+		t.Fatalf("reopen store with settled_at failed: %v", err)
 	}
 	reopenedHeadless := &HeadlessClientMutationStore{store: reopened}
 	replay, err := reopenedHeadless.SetHumanNote("settled", "the note")
 	if err != nil || replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
-		t.Fatalf("retry after reopening mixed-version journal = %+v, %v, want replayed", replay.Receipt, err)
+		t.Fatalf("retry after reopening journal with settled_at = %+v, %v, want replayed", replay.Receipt, err)
+	}
+
+	settledRec["future_record_field"] = true
+	withUnknown, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal unknown-field journal: %v", err)
+	}
+	if err := afero.WriteFile(fs, path, withUnknown, 0o600); err != nil {
+		t.Fatalf("write unknown-field journal: %v", err)
+	}
+	if _, err := loadClientMutationSnapshotFS(fs, stateDir, headlessSessionID); err == nil {
+		t.Fatal("strict decoder accepted unknown record field")
 	}
 }
 

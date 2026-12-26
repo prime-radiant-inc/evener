@@ -88,7 +88,7 @@ func TestLoginURLCommandUsesRunningPublicURL(t *testing.T) {
 	if !ok {
 		t.Fatalf("native retrieval origin mismatch: %q", out.String())
 	}
-	exchangeReq, err := http.NewRequest(http.MethodPost, report.Running.LocalURL+nativePath, nil)
+	exchangeReq, err := http.NewRequest(http.MethodPut, report.Running.LocalURL+nativePath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

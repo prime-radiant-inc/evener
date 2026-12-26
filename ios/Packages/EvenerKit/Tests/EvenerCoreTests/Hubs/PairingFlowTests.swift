@@ -140,7 +140,7 @@ struct PairingFlowTests {
         #expect(hub.origin == origin("http://100.64.1.2:9180"))
         #expect(hub.token == "device-secret-1")
         #expect(world.hub.signInsSent.count == 2)
-        #expect(world.hub.signInsSent[0].method == .post)
+        #expect(world.hub.signInsSent[0].method == .put)
         #expect(world.hub.signInsSent[0].url.absoluteString == "http://100.64.1.2:9180/auth/code/ONEUSE")
         #expect(world.hub.signInsSent[0].headers["Accept"] == "application/json")
     }
@@ -153,6 +153,33 @@ struct PairingFlowTests {
         await eventually { world.flow.step.isOver }
 
         #expect(world.flow.step == .failed(.expired(origin("https://studio.example"))))
+        #expect(world.hubs.hubs.isEmpty)
+    }
+
+    @Test func anOlderHubRefusingPutStopsWithoutConsumingTheLink() async throws {
+        let world = try await World()
+        world.hub.signInCodes(.status(405))
+
+        #expect(world.flow.submit("https://studio.example/auth/code/OLDHUB"))
+        await eventually { world.flow.step.isOver }
+
+        #expect(world.flow.step == .failed(.unrecognized))
+        #expect(world.hub.signInsSent.count == 1)
+        #expect(world.hub.signInsSent[0].method == .put)
+        #expect(world.hubs.hubs.isEmpty)
+    }
+
+    @Test func anUnreachableSignInLinkStopsAfterTheRetryBudget() async throws {
+        let world = try await World()
+        world.hub.signInCodes(.unreachable)
+
+        #expect(world.flow.submit("http://192.0.2.1:9180/auth/code/LANONLY"))
+        for _ in 0..<15 {
+            await world.clock.pass(.seconds(1))
+        }
+        await eventually { world.flow.step.isOver }
+
+        #expect(world.flow.step == .failed(.unreachable(origin("http://192.0.2.1:9180"))))
         #expect(world.hubs.hubs.isEmpty)
     }
 

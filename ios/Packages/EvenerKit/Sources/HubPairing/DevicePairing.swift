@@ -54,6 +54,7 @@ public enum PairingFailure: Error, Equatable, Sendable {
 public enum SignInLinkResult: Sendable, Equatable {
     case redeemed(HubCredential)
     case expired
+    case unreachable
     case unrecognized
     case cancelled
 }
@@ -64,6 +65,7 @@ public struct DevicePairing: Sendable {
     /// reply bytes (docs/device-pairing.md).
     static let responseLimit = 4096
     static let pollInterval: Duration = .seconds(1)
+    static let signInRetryBudget: Duration = .seconds(15)
 
     private let http: any HubHTTPClient
     private let clientLabel: String
@@ -138,9 +140,10 @@ public struct DevicePairing: Sendable {
         }
     }
 
-    /// Exchanges a single-use sign-in link (`POST /auth/code/<code>`) for a
-    /// revocable bearer credential, retrying transient network failures until
-    /// the hub answers or the task is cancelled.
+    /// Exchanges a single-use sign-in link (`PUT /auth/code/<code>`) for a
+    /// revocable bearer credential. Uses `PUT` so older hubs reject the
+    /// request with 405 before spending the browser link. Retries transient
+    /// failures within `signInRetryBudget` before reporting `.unreachable`.
     public func redeem(_ link: SignInLink) async -> SignInLinkResult {
         await SignInRedemption(pairing: self, link: link).run()
     }
@@ -160,19 +163,26 @@ public struct DevicePairing: Sendable {
 
         func run() async -> SignInLinkResult {
             let request = HubHTTPRequest(
-                method: .post,
+                method: .put,
                 url: link.exchangeURL,
                 headers: ["Accept": "application/json", "User-Agent": pairing.clientLabel])
+            var totalWaited: Duration = .zero
             while !Task.isCancelled {
                 var response: HubHTTPResponse?
                 var tooLarge = false
                 let elapsed = await pairing.clock.measure {
                     do throws(HubHTTPError) {
                         response = try await pairing.http.send(request, responseLimit: DevicePairing.responseLimit)
-                    } catch .responseTooLarge {
-                        tooLarge = true
-                    } catch .unreachable {}
+                    } catch {
+                        switch error {
+                        case .responseTooLarge:
+                            tooLarge = true
+                        case .unreachable:
+                            break
+                        }
+                    }
                 }
+                totalWaited += elapsed
                 if Task.isCancelled { return .cancelled }
                 if tooLarge { return .unrecognized }
                 if let response {
@@ -191,10 +201,16 @@ public struct DevicePairing: Sendable {
                         return .unrecognized
                     }
                 }
-                do {
-                    try await pairing.clock.sleep(for: max(DevicePairing.pollInterval - elapsed, .zero))
-                } catch {
-                    return .cancelled
+                let remaining = DevicePairing.signInRetryBudget - totalWaited
+                if remaining <= .zero { return .unreachable }
+                let delay = min(max(DevicePairing.pollInterval - elapsed, .zero), remaining)
+                if delay > .zero {
+                    do {
+                        try await pairing.clock.sleep(for: delay)
+                    } catch {
+                        return .cancelled
+                    }
+                    totalWaited += delay
                 }
             }
             return .cancelled

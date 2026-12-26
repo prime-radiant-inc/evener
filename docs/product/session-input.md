@@ -71,8 +71,9 @@ a record has settled, the journal sheds its request payload and prepared
 command output while retaining its receipt and payload hash. The answer to
 `turn/cancelQueued` retains the removed message text so a client that lost the
 first reply recovers the user's words from a retry. The snapshot decoder
-ignores unknown fields on version 1 so mixed-version daemons and hubs continue
-reading persisted journals across upgrades and rollbacks.
+decodes strictly while keeping `settled_at` readable on version 1 (new writes
+omit it) so journals written by versions that persisted settlement timestamps
+continue opening cleanly.
 
 ## Queue, steering and Stop holds
 

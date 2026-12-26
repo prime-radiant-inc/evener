@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/spf13/afero"
 
@@ -143,7 +144,11 @@ type clientMutationRecord struct {
 	Rejection            *clientMutationRejection        `json:"rejection,omitempty"`
 	Failure              *clientMutationFailure          `json:"failure,omitempty"`
 	AttemptGeneration    uint64                          `json:"attempt_generation"`
-	CommandPreparations  []selectedCommandPreparation    `json:"command_preparations,omitempty"`
+	// SettledAt stays readable so stores written while settlement timestamps
+	// were persisted pass strict decoding. Nothing sets it, so omitzero never
+	// writes it.
+	SettledAt           time.Time                    `json:"settled_at,omitzero"`
+	CommandPreparations []selectedCommandPreparation `json:"command_preparations,omitempty"`
 	// SteeringKind is accepted atomically with a typed pending notification.
 	// Reconstruction restores it onto the delivered steering entry.
 	SteeringKind string `json:"steering_kind,omitempty"`

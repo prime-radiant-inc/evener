@@ -131,8 +131,9 @@ func TestSignInCode_IsNotAHubCredential(t *testing.T) {
 	}
 }
 
-// A native client exchanges a single-use link over POST with Accept:
-// application/json for a revocable bearer credential of its own.
+// A native client exchanges a single-use link over PUT with Accept:
+// application/json for a revocable bearer credential of its own, so older hubs
+// reject the method before spending the browser link.
 func TestSignInCode_ExchangesForABearerSecret(t *testing.T) {
 	sessions := newTestBrowserSessions("secret")
 	link := newCodeLink(sessions)
@@ -153,8 +154,12 @@ func TestSignInCode_ExchangesForABearerSecret(t *testing.T) {
 	}
 
 	// Browser scripts carry Origin and must never receive a bearer token or spend the code.
-	if resp := exchange(http.MethodPost, link, map[string]string{"Origin": "https://evil.example"}); resp.StatusCode != http.StatusForbidden {
+	if resp := exchange(http.MethodPut, link, map[string]string{"Origin": "https://evil.example"}); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("browser Origin exchange: status %d, want 403", resp.StatusCode)
+	}
+	// PUT without Accept: application/json fails before spending the code.
+	if resp := exchange(http.MethodPut, link, map[string]string{"Accept": "text/html"}); resp.StatusCode != http.StatusNotAcceptable {
+		t.Fatalf("PUT without Accept JSON: status %d, want 406", resp.StatusCode)
 	}
 	// GET with Accept: application/json does not spend the code or hand out a token.
 	if resp := exchange(http.MethodGet, link, nil); resp.StatusCode != http.StatusOK || strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
@@ -162,11 +167,11 @@ func TestSignInCode_ExchangesForABearerSecret(t *testing.T) {
 	}
 	// An attached browser cookie on an unknown code never leaks that browser's secret.
 	browserCookie := signInForTest(t, sessions, "secret", "Browser/1")
-	if resp := exchange(http.MethodPost, SignInCodePath+"not-a-code", nil, browserCookie); resp.StatusCode != http.StatusUnauthorized {
+	if resp := exchange(http.MethodPut, SignInCodePath+"not-a-code", nil, browserCookie); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unknown code with browser cookie: status %d, want 401", resp.StatusCode)
 	}
 
-	resp := exchange(http.MethodPost, link, nil)
+	resp := exchange(http.MethodPut, link, nil)
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" || len(resp.Cookies()) != 0 {
 		t.Fatalf("exchange: status %d cache-control %q cookies %d, want 200 no-store with 0 cookies", resp.StatusCode, resp.Header.Get("Cache-Control"), len(resp.Cookies()))
 	}
@@ -176,7 +181,7 @@ func TestSignInCode_ExchangesForABearerSecret(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.Token == "" || payload.Token == "secret" {
 		t.Fatalf("exchange body token=%q err=%v, want a distinct device secret", payload.Token, err)
 	}
-	if again := exchange(http.MethodPost, link, nil); again.StatusCode != http.StatusUnauthorized {
+	if again := exchange(http.MethodPut, link, nil); again.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("second exchange of spent code: status %d, want 401", again.StatusCode)
 	}
 

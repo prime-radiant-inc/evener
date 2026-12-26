@@ -24,8 +24,10 @@ const clientMutationStoreVersion = 1
 // MutationReport is the forensic view of one session's durable client-mutation
 // store. The store journals every client mutation the daemon accepted AND every
 // one it rejected, which makes it the artifact that settles "did the user's
-// input ever reach the daemon": absence from the journal means the request never
-// arrived; presence shows exactly what happened to it.
+// input ever reach the daemon": presence shows exactly what happened to the
+// request, and absence means no durable receipt was recorded (either it never
+// arrived, failed before the first durable write, or was evicted by an older
+// version that enforced retention).
 type MutationReport struct {
 	SessionID     string `json:"session_id"`
 	MutationsPath string `json:"mutations_path"`

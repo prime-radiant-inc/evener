@@ -69,15 +69,20 @@ func (b *BrowserSessions) codeWorks(code string, spend bool) bool {
 func HandleSignInCode(sessions *BrowserSessions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost {
-			w.Header().Set("Allow", "GET, HEAD, POST")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodPost && r.Method != http.MethodPut {
+			w.Header().Set("Allow", "GET, HEAD, POST, PUT")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		post := r.Method == http.MethodPost
-		if post && acceptsJSON(r.Header.Get("Accept")) {
+		// Native clients exchange over PUT so older hubs (which only allow
+		// GET, HEAD, and POST) return 405 without spending the browser link.
+		if r.Method == http.MethodPut {
 			if r.Header.Get("Origin") != "" {
 				http.Error(w, "origin not allowed", http.StatusForbidden)
+				return
+			}
+			if !acceptsJSON(r.Header.Get("Accept")) {
+				http.Error(w, "not acceptable", http.StatusNotAcceptable)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -91,6 +96,7 @@ func HandleSignInCode(sessions *BrowserSessions) http.HandlerFunc {
 			}{Token: sessions.start(r)})
 			return
 		}
+		post := r.Method == http.MethodPost
 		secret, _ := sessions.fromCookie(r)
 		if secret == "" {
 			if !sessions.codeWorks(strings.TrimPrefix(r.URL.Path, SignInCodePath), post) {
