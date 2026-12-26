@@ -7,32 +7,36 @@
 # them, and <PREFIX>_SHARD_* configure them. The prefix is spelled out rather
 # than derived with ${label^^}, which macOS's stock bash 3.2 cannot parse.
 #
-# <PREFIX>_SHARDS (HUB_SHARDS, CLI_SHARDS) picks where each package runs:
-#   1 (default)  as shards beside this run's root go test
+# <PREFIX>_SHARDS (HUB_SHARDS, CLI_SHARDS, INDEX_SHARDS) picks where each
+# package runs:
+#   1 (default)  as shards beside this run's root go test (hub and CLI)
 #   0            inside the root go test itself
 #   elsewhere    not in this run at all: another job runs it (the CI race
-#                lanes run the hub on one runner and the rest of the root
-#                module on another)
+#                lanes run the hub and transcript index on dedicated runners)
 # ROOT_REST picks which of the other packages the root go test runs:
 #   1 (default)  all of them
 #   0            none, so a run can be only the shards
 #   repo         only ROOT_REPO_PACKAGE, the repository's own test package,
 #                whose tests run the gate's scripts, the installer and the
 #                toolchain
-#   index        only ROOT_INDEX_PACKAGE, which under -race costs as much CPU
-#                as all the other internal packages together
+#   index        only ROOT_INDEX_PACKAGE (short-mode test lane)
 #   internal     the rest of the packages under internal/
 #   others       every package none of those three names
 # Any other value is refused: a mistyped toggle must not quietly drop a
 # package or run it twice.
-ROOT_SHARDED=("hub HUB cmd/evener-hub" "cli CLI cmd/evener")
+ROOT_SHARDED=("hub HUB cmd/evener-hub" "cli CLI cmd/evener" "index INDEX internal/transcriptindex")
 ROOT_REPO_PACKAGE=primeradiant.com/evener
 ROOT_INDEX_PACKAGE=primeradiant.com/evener/internal/transcriptindex
 
 # root_shard_mode PREFIX — print shard, inline or elsewhere for that package.
 root_shard_mode() {
 	local toggle="${1}_SHARDS"
-	case "${!toggle:-1}" in
+	local default
+	case "$1" in
+		INDEX) default=0 ;;
+		*) default=1 ;;
+	esac
+	case "${!toggle:-$default}" in
 	1) printf 'shard\n' ;;
 	0) printf 'inline\n' ;;
 	elsewhere) printf 'elsewhere\n' ;;

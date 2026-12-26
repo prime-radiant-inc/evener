@@ -116,8 +116,9 @@ case "$(2)" in \
 		cli) export HUB_SHARDS=elsewhere ROOT_REST=0 CLI_SHARD_NO_SURVEY=1;; \
 		repo) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=repo;; \
 		index|internal) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=$(2);; \
+		index-1/2|index-2/2) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=0 INDEX_SHARDS=1 INDEX_SHARD_COUNT=2 INDEX_SHARD_PARALLEL=4 INDEX_SHARD_NO_SURVEY=1 INDEX_SHARD_PART=$(patsubst index-%,%,$(2));; \
 		rest) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=others;; \
-		*) echo "make $@: the root module's part must be all, hub-k/m, cli, repo, index, internal, or rest (got $(2))" >&2; exit 2;; esac; \
+		*) echo "make $@: the root module's part must be all, hub-k/m, cli, repo, index, index-1/2, index-2/2, internal, or rest (got $(2))" >&2; exit 2;; esac; \
 		test "$(2)" = all || test "$(1)" = root || { echo "make $@: a root module part ($(2)) needs the root scope (got $(1))" >&2; exit 2; }
 endef
 
@@ -218,7 +219,8 @@ RACE_AGENT_PART ?= all
 ## requires: A race-capable Go toolchain and more CPU/memory; WEB=0,
 ##   AGENT_SHARDS=0 (unless RACE_AGENT_PART splits it) and AGENT_PARALLEL=6 to
 ##   cap test concurrency under -race's ~10x slowdown, while cmd/evener-hub and cmd/evener stay sharded (12 hub
-##   shards, no cost survey: under -race the survey costs as much as the run).
+##   shards, no cost survey: under -race the survey costs as much as the run),
+##   and transcriptindex runs as two equal-count shard parts.
 ##   RACE_SCOPE defaults to all; CI uses the
 ##   root, agent and nonagent scopes, the first two in parts, each on its own
 ##   runner. The agent and nonagent scopes derive from GO_MODULES; nonroot
