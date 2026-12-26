@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/internal/e2ecap"
@@ -313,6 +315,55 @@ func TestCleanupStopsAPipedProcess(t *testing.T) {
 		_, _ = handle.Wait()
 	}()
 	testwait.Receive(t, "the piped process to stop", stopped)
+}
+
+// Cleanup asks a piped process to stop, and kills it only once the grace ends.
+// Cleanup runs on a fake clock, which stands still while the test reads from the
+// child: however slow the child is, the grace can't end before it has answered.
+func TestCleanupLetsAPipedProcessStopItself(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh test")
+	}
+	local := NewLocalExecutionEnvironment(t.TempDir())
+	handle, err := local.SpawnPipeArgv(context.Background(), "/bin/sh",
+		[]string{"-c", "exec 3<&0; trap 'echo STOPPED; exit 7' TERM; cat <&3 & echo READY; wait"},
+		[]string{"PATH=" + os.Getenv("PATH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		handle.Kill()
+		_, _ = handle.Wait()
+		_ = handle.Stdin.Close()
+		_ = handle.Stdout.Close()
+		_ = handle.Stderr.Close()
+	})
+	// A child that is never asked would block the read below for good.
+	giveUp := time.AfterFunc(testwait.Budget(t), handle.Kill)
+	defer giveUp.Stop()
+	stdout := bufio.NewReader(handle.Stdout)
+	if line, err := stdout.ReadString('\n'); err != nil || line != "READY\n" {
+		t.Fatalf("first output = %q, %v, want the ready line", line, err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		cleaned := make(chan struct{})
+		go func() {
+			defer close(cleaned)
+			local.Cleanup()
+		}()
+		rest, err := io.ReadAll(stdout)
+		if err != nil || string(rest) != "STOPPED\n" {
+			t.Errorf("output after Cleanup = %q, %v, want the child's answer to the stop request", rest, err)
+		}
+		<-cleaned
+	})
+
+	// Waited for only now, so the child's process id is still its own when
+	// Cleanup sends the kill.
+	if code, err := handle.Wait(); err != nil || code != 7 {
+		t.Errorf("Wait = (%d, %v), want the child's own exit code 7", code, err)
+	}
 }
 
 func TestSpawnPipeArgv_CancelledContext(t *testing.T) {
