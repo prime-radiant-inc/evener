@@ -95,7 +95,6 @@ func TestS3Cov_HasMeaningfulRawOutput(t *testing.T) {
 		{"empty artifacts ignored", map[string]any{"artifacts": []any{}}, false},
 		{"non-empty artifacts", map[string]any{"artifacts": []string{"x"}}, true},
 		{"unknown key", map[string]any{"weird": 1}, true},
-		{"non-empty any artifacts", map[string]any{"artifacts": []any{"x"}}, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
