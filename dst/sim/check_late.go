@@ -38,8 +38,10 @@ func (r *Runner) checkLate() {
 		}
 		came := slices.IndexFunc(calls[c.ID], func(p *Call) bool { return slices.Contains(p.Users, s.Marker) })
 		free := has // since when nothing goes before the message
-		for _, p := range calls[c.ID][:came+1] {
-			if p.At > free && !r.endedBetween(c, s.At-5e6, p.At) {
+		for i, p := range calls[c.ID][:came+1] {
+			// A turn whose request failed is not over while it asks again.
+			again := i > 0 && p.Marker == calls[c.ID][i-1].Marker && p.Round == calls[c.ID][i-1].Round
+			if p.At > free && !again && !r.endedBetween(c, s.At-5e6, p.At) {
 				from, to := time.Duration(free)*time.Microsecond, time.Duration(p.At)*time.Microsecond
 				if from = r.recovered(from, to); to-from > standstill {
 					r.W.fault("late", fmt.Sprintf("message %s of %s waited %v in chat %d, though nothing ran there and nobody had pressed Stop", s.Marker, s.Client, (to-from).Round(time.Second), s.Chat))

@@ -1037,3 +1037,14 @@ func TestARefusedTurnIsNotCutOff(t *testing.T) {
 		t.Errorf("%+v\n%s", runs, out)
 	}
 }
+
+// A message waits rightly while the turn before it asks the model again, also
+// for a while after the model is back.
+func TestAMessageMayWaitForARepeatedRequest(t *testing.T) {
+	runs, out := replay(t, `{"seed":7105027,"clients":[{"id":"web-1","kind":"web"}],"steps":[
+		{"at":5251,"do":"start","on":"web-1","chat":1,"text":"m3 [say]"},{"at":40578,"do":"outage","on":"provider","for":58842},
+		{"at":41816,"do":"send","on":"web-1","chat":1,"text":"m9 [wait 2545]"},{"at":74315,"do":"send","on":"web-1","chat":1,"text":"m10 [wait 1275]"}]}`)
+	if len(runs) != 1 || len(runs[0].Problems) > 0 {
+		t.Errorf("%+v\n%s", runs, out)
+	}
+}
