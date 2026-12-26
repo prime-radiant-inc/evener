@@ -34,22 +34,8 @@ func feedBridge(srv *Server, evs ...events.SessionEvent) {
 // the wire is exactly the defect an internal round trip cannot see.
 func readThreadOverWire(t *testing.T, srv *Server, ref string) appwire.Thread {
 	t.Helper()
-	conn := srv.AppServer().NewConnection("envelope-test")
-	init := conn.HandleMessage(context.Background(), appwire.RequestMessage(
-		appwire.NewIntID(1), appwire.MethodInitialize,
-		appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	if init.Kind() != appwire.MessageResponse {
-		t.Fatalf("initialize: %v", init.Kind())
-	}
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(
-		appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: ref}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("thread/read: %v", resp.Kind())
-	}
-	read, ok := resp.Response.Result.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("thread/read result type = %T", resp.Response.Result)
-	}
+	conn := newAppWireTestConn(t, srv)
+	read := appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: ref})
 	return read.Thread
 }
 
@@ -1077,15 +1063,8 @@ func TestClearingTheGoalClearsItOnTheWire(t *testing.T) {
 		t.Fatalf("fixture did not publish a goal to clear: %+v", got)
 	}
 
-	conn := srv.AppServer().NewConnection("goal-clear")
-	conn.HandleMessage(context.Background(), appwire.RequestMessage(
-		appwire.NewIntID(1), appwire.MethodInitialize,
-		appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-	resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(
-		appwire.NewIntID(2), appwire.MethodGoalSet, appwire.GoalSetParams{Objective: ""}))
-	if resp.Kind() != appwire.MessageResponse {
-		t.Fatalf("goal/set: %v", resp.Kind())
-	}
+	conn := newAppWireTestConn(t, srv)
+	appWireResponse(t, conn, appwire.MethodGoalSet, appwire.GoalSetParams{Objective: ""})
 
 	// Leave the source deliberately stale: the direct carrier must win.
 	feedBridge(srv,
@@ -1341,15 +1320,8 @@ func TestEveryMutationHandlerPublishesItsQueueChange(t *testing.T) {
 			src := publishEnvelope(srv, &stubThreadEnvelopeSource{})
 			srv.SetRetrySafeTurnFunctions(tc.install(src, tc.mutationID))
 
-			conn := srv.AppServer().NewConnection("mutation-handler")
-			conn.HandleMessage(context.Background(), appwire.RequestMessage(
-				appwire.NewIntID(1), appwire.MethodInitialize,
-				appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
-			resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(
-				appwire.NewIntID(2), tc.method, tc.params(tc.mutationID)))
-			if resp.Kind() != appwire.MessageResponse {
-				t.Fatalf("%s: %v (%+v)", tc.method, resp.Kind(), resp.Response)
-			}
+			conn := newAppWireTestConn(t, srv)
+			appWireResponse(t, conn, tc.method, tc.params(tc.mutationID))
 			// The callback ran, so the durable intent exists. Anything missing
 			// from the wire below is the handler's refresh, not the accept.
 			if len(src.pendingMutations) != 1 {
