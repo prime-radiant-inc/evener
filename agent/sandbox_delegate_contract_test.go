@@ -299,20 +299,20 @@ func delegateDefinitionParameters(t *testing.T, s *Session) map[string]any {
 	return nil
 }
 
-func compileDelegateParameters(t *testing.T, parameters map[string]any) *jsonschema.Schema {
+func compileToolParameters(t *testing.T, parameters map[string]any) *jsonschema.Schema {
 	t.Helper()
 	encoded, err := json.Marshal(parameters)
 	if err != nil {
-		t.Fatalf("marshal delegate parameters: %v", err)
+		t.Fatalf("marshal tool parameters: %v", err)
 	}
 	compiler := jsonschema.NewCompiler()
-	const resource = "mem://delegate-parameters.json"
+	const resource = "mem://tool-parameters.json"
 	if err := compiler.AddResource(resource, bytes.NewReader(encoded)); err != nil {
-		t.Fatalf("add delegate parameter schema: %v", err)
+		t.Fatalf("add tool parameter schema: %v", err)
 	}
 	compiled, err := compiler.Compile(resource)
 	if err != nil {
-		t.Fatalf("compile delegate parameter schema: %v", err)
+		t.Fatalf("compile tool parameter schema: %v", err)
 	}
 	return compiled
 }
@@ -343,7 +343,7 @@ func TestDelegateSchemaOmitsUnsupportedSandboxControls(t *testing.T) {
 	if _, ok := props["sandbox"]; ok {
 		t.Errorf("unsupported-host schema exposes %q", "sandbox")
 	}
-	compiled := compileDelegateParameters(t, params)
+	compiled := compileToolParameters(t, params)
 	requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work"}, true)
 	requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox": "off"}, false)
 	requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox_net": false}, false)
@@ -378,7 +378,7 @@ func TestDelegateSchemaHonorsParentConfinementAndNetwork(t *testing.T) {
 				if _, ok := props["sandbox"]; ok {
 					t.Fatalf("sandbox property exposed for parent with no accepted explicit modes: %#v", props["sandbox"])
 				}
-				compiled := compileDelegateParameters(t, params)
+				compiled := compileToolParameters(t, params)
 				requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox": "restricted"}, false)
 				requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox_net": false}, false)
 				return
@@ -394,7 +394,7 @@ func TestDelegateSchemaHonorsParentConfinementAndNetwork(t *testing.T) {
 				t.Fatalf("sandbox enum = %#v, want %#v", got, tc.wantSandboxEnum)
 			}
 
-			compiled := compileDelegateParameters(t, params)
+			compiled := compileToolParameters(t, params)
 			// Every advertised combined value is schema-valid; an off+nonet combo
 			// (which the combined enum never lists) is schema-invalid, and a legacy
 			// sandbox_net property is rejected by additionalProperties:false.
@@ -446,7 +446,7 @@ func TestExecTool_WriteBlockedParentSchemaAndRuntimeContract(t *testing.T) {
 	if _, ok := wiredProps["sandbox_net"]; ok {
 		t.Fatal("provider wire schema exposes a sandbox_net property; the combined enum replaced it")
 	}
-	compiled := compileDelegateParameters(t, params)
+	compiled := compileToolParameters(t, params)
 	requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox": "restricted"}, false)
 	requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox_net": false}, false)
 	requireDelegateSchemaValidation(t, compiled, map[string]any{"prompt": "do work", "sandbox": "nonet"}, true)
