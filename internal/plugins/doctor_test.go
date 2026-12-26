@@ -27,6 +27,17 @@ func findFinding(t *testing.T, findings []DoctorFinding, substr string) DoctorFi
 	return DoctorFinding{}
 }
 
+// findFindingWithCheck selects a finding by its message and verifies its
+// check, so a row setting both expectations keeps both assertions.
+func findFindingWithCheck(t *testing.T, findings []DoctorFinding, check, substr string) DoctorFinding {
+	t.Helper()
+	f := findFinding(t, findings, substr)
+	if f.Check != check {
+		t.Fatalf("finding naming %q = %+v, want check %s; findings=%+v", substr, f, check, findings)
+	}
+	return f
+}
+
 // findCheck returns the first finding the named check produced, or fails the
 // test.
 func findCheck(t *testing.T, findings []DoctorFinding, check string) DoctorFinding {
@@ -1042,10 +1053,17 @@ func TestDoctorChecks(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Doctor: %v", err)
 			}
+			if tc.wantCheck == "" && tc.wantMessage == "" && (tc.wantLevel != "" || tc.wantCategory != "" || tc.wantRemediation || tc.wantNoRemediation || len(tc.wantMessageParts) > 0 || len(tc.wantRemediationParts) > 0 || len(tc.forbidRemediationParts) > 0) {
+				t.Fatal("finding expectations need wantCheck or wantMessage")
+			}
 			if tc.wantCheck != "" || tc.wantMessage != "" {
 				var f DoctorFinding
 				if tc.wantCheck != "" {
-					f = findCheck(t, findings, tc.wantCheck)
+					if tc.wantMessage != "" {
+						f = findFindingWithCheck(t, findings, tc.wantCheck, tc.wantMessage)
+					} else {
+						f = findCheck(t, findings, tc.wantCheck)
+					}
 				} else {
 					f = findFinding(t, findings, tc.wantMessage)
 				}
