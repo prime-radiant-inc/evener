@@ -9,6 +9,20 @@ extension View {
     }
 }
 
+extension MarkdownFileScan {
+    init?(source: AttributedString, model: ThreadModel) {
+        guard !model.cwd.isEmpty, !model.imageSessionId.isEmpty, WorkingFile.mayContainPath(source) else { return nil }
+        self.init(source: source, context: [model.ref, model.imageSessionId, model.cwd, model.artifactsDir, model.scratchDir],
+                  authored: { allowedLinks($0, model: model) }) {
+            WorkingFile.linkingPaths(in: $0, model: model)
+        }
+    }
+}
+
+private func allowedLinks(_ source: AttributedString, model: ThreadModel?) -> AttributedString {
+    MarkdownLinks.keepingLinks(in: source) { SessionLinkDestination($0, model: model) != nil }
+}
+
 private struct SessionMarkdownLinks: ViewModifier {
     let scope: SessionScope?
     let fromBoard: Bool
@@ -20,12 +34,15 @@ private struct SessionMarkdownLinks: ViewModifier {
         content.environment(\.markdownLinks) { source in
             guard let scope else { return MarkdownLinks.externalOnly(source) }
             let model = scope.thread.model
-            let files = model.map { WorkingFile.linkingPaths(in: source, model: $0) } ?? source
             var titles: [String: String] = [:]
             for job in scope.activity.jobs.rows { titles[job.jobId] = shellJobTitle(job) }
             for delegate in scope.delegates.delegates.rows { titles[delegate.delegateId] = subagentTitle(delegate) }
-            let linked = SessionEntityLink.linkingBareIDs(in: files, titles: titles) { titleLists.request(for: scope) }
-            return MarkdownLinks.keepingLinks(in: linked) { SessionLinkDestination($0, model: model) != nil }
+            let linked = SessionEntityLink.linkingBareIDs(in: source, titles: titles) { titleLists.request(for: scope) }
+            return allowedLinks(linked, model: model)
+        }
+        .environment(\.markdownFileScan) { source in
+            guard let model = scope?.thread.model else { return nil }
+            return MarkdownFileScan(source: source, model: model)
         }
         .environment(\.openURL, OpenURLAction { url in
             opening?.cancel()
@@ -75,7 +92,6 @@ struct SessionMarkdownText: View {
     /// The one match marked once Find has closed.
     let keptMatch: TranscriptMatch?
     let linkInk: Color
-    @Environment(\.markdownLinks) private var links
 
     init(_ source: String, style: TextStyle = .message, findWords: String = "", keptMatch: TranscriptMatch? = nil,
          linkInk: Color = Theme.accentInk) {
@@ -89,7 +105,11 @@ struct SessionMarkdownText: View {
     var body: some View {
         // Marked before links resolve: a bare id's title replaces text that
         // Find's matches are located in.
-        var text = links(Self.marked(source, findWords: findWords, keptMatch: keptMatch))
+        LinkedMarkdown(Self.marked(source, findWords: findWords, keptMatch: keptMatch)) { underlined($0) }
+    }
+
+    private func underlined(_ source: AttributedString) -> some View {
+        var text = source
         for run in text.runs where run.link != nil {
             text[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: linkInk)
         }

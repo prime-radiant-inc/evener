@@ -16,7 +16,6 @@ struct MarkdownTableView: View {
     @Environment(\.readingCodeScale) private var codeScale
     @Environment(\.readingCodeDynamicType) private var codeSize
     @Environment(\.markdownInk) private var ink
-    @Environment(\.markdownLinks) private var links
     @Environment(\.wrapsToolContent) private var wraps
     @Environment(\.contentGround) private var ground
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -79,10 +78,12 @@ struct MarkdownTableView: View {
                         if table.header.indices.contains(column) {
                             Text(table.header[column]).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
                         }
-                        Text(InlineStyling.styled(links(table.rows[row][column]), in: .tableCell, codeSize: codeSize, textScale: textScale, codeScale: codeScale))
-                            .textStyle(.tableCell)
-                            .foregroundStyle(ink)
-                            .fixedSize(horizontal: false, vertical: true)
+                        LinkedMarkdown(table.rows[row][column]) { text in
+                            Text(InlineStyling.styled(text, in: .tableCell, codeSize: codeSize, textScale: textScale, codeScale: codeScale))
+                        }
+                        .textStyle(.tableCell)
+                        .foregroundStyle(ink)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("markdown.cell.\(row).\(column)")
@@ -98,7 +99,9 @@ struct MarkdownTableView: View {
         let isLast = column == table.alignments.count - 1
         // A plain text, not the selectable one prose uses: a table has many
         // cells, and it is copied whole from its menu.
-        return Text(InlineStyling.styled(links(text), in: style, codeSize: codeSize, textScale: textScale, codeScale: codeScale))
+        return LinkedMarkdown(text) { linked in
+            Text(InlineStyling.styled(linked, in: style, codeSize: codeSize, textScale: textScale, codeScale: codeScale))
+        }
             .textStyle(style)
             .foregroundStyle(ink)
             .tint(Theme.accentInk)
