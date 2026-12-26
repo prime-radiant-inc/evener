@@ -320,6 +320,70 @@ func TestConnectionValidatesExpectedQueueRevisionBeforeDispatch(t *testing.T) {
 	}
 }
 
+// TestConnectionValidatesRequestParameters pins the checks a connection applies
+// to a request: initialize must name the current protocol version, and a
+// mutation whose expectedQueueRevision is not an unsigned integer is answered
+// with an error before its handler runs.
+func TestConnectionValidatesRequestParameters(t *testing.T) {
+	drainParams := func(revision string) json.RawMessage {
+		return json.RawMessage(`{"clientMutationId":"m1","expectedInstanceId":"instance-1","expectedTurnId":"t1","expectedQueueRevision":` + revision + `}`)
+	}
+	tests := []struct {
+		name        string
+		method      string
+		params      any
+		initialized bool
+		wantKind    appwire.MessageKind
+		wantCalled  bool
+	}{
+		{name: "initialize missing protocol version", method: appwire.MethodInitialize, params: map[string]any{}, wantKind: appwire.MessageError},
+		{name: "initialize mismatched protocol version", method: appwire.MethodInitialize, params: map[string]any{"protocolVersion": "evener-appwire-v1"}, wantKind: appwire.MessageError},
+		{name: "drain as steer queue revision zero", method: appwire.MethodTurnDrainAsSteer, params: drainParams("0"), initialized: true, wantKind: appwire.MessageResponse, wantCalled: true},
+		{name: "drain as steer queue revision null", method: appwire.MethodTurnDrainAsSteer, params: drainParams("null"), initialized: true, wantKind: appwire.MessageError},
+		{name: "drain as steer queue revision fractional", method: appwire.MethodTurnDrainAsSteer, params: drainParams("1.5"), initialized: true, wantKind: appwire.MessageError},
+		{name: "drain as steer queue revision negative", method: appwire.MethodTurnDrainAsSteer, params: drainParams("-1"), initialized: true, wantKind: appwire.MessageError},
+		{name: "drain as steer queue revision string", method: appwire.MethodTurnDrainAsSteer, params: drainParams(`"0"`), initialized: true, wantKind: appwire.MessageError},
+		{name: "drain as steer queue revision overflow", method: appwire.MethodTurnDrainAsSteer, params: drainParams("18446744073709551616"), initialized: true, wantKind: appwire.MessageError},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := NewServer(ServerConfig{ServerName: "evener-hub", Version: "test", SourceID: "local"})
+			called := false
+			HandleTyped(server.Router(), appwire.MethodTurnDrainAsSteer, func(_ context.Context, params appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
+				called = true
+				if params.ExpectedQueueRevision != 0 {
+					t.Fatalf("expectedQueueRevision=%d, want 0", params.ExpectedQueueRevision)
+				}
+				return appwire.TurnDrainAsSteerResponse{}, nil
+			})
+			conn := server.NewConnection("conn-1")
+			requestID := int64(1)
+			if tc.initialized {
+				initResp := conn.HandleMessage(context.Background(), appwire.RequestMessage(
+					appwire.NewIntID(1),
+					appwire.MethodInitialize,
+					appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion},
+				))
+				if initResp.Kind() != appwire.MessageResponse {
+					t.Fatalf("init kind=%v, want response", initResp.Kind())
+				}
+				requestID = 2
+			}
+			resp := conn.HandleMessage(context.Background(), appwire.RequestMessage(
+				appwire.NewIntID(requestID),
+				tc.method,
+				tc.params,
+			))
+			if resp.Kind() != tc.wantKind {
+				t.Errorf("kind=%v, want %v", resp.Kind(), tc.wantKind)
+			}
+			if called != tc.wantCalled {
+				t.Errorf("handler called=%t, want %t", called, tc.wantCalled)
+			}
+		})
+	}
+}
+
 func TestConnectionAcceptsInitializedNotification(t *testing.T) {
 	server := NewServer(ServerConfig{ServerName: "evener-hub", Version: "test", SourceID: "local"})
 	HandleTyped(server.Router(), appwire.MethodThreadList, func(_ context.Context, _ appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
