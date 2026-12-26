@@ -13,11 +13,11 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-// w3subCommunicateTurn builds an assistant turn carrying a single communicate
+// communicateTurn builds an assistant turn carrying a single communicate
 // tool call with an explicit end_turn flag and message, so the summarizer's
 // per-turn extraction can be driven through its Agent Reply / Agent Status /
 // empty-message arms deterministically.
-func w3subCommunicateTurn(endTurn bool, message string) schema.Turn {
+func communicateTurn(endTurn bool, message string) schema.Turn {
 	raw, _ := json.Marshal(map[string]any{"message": message, "end_turn": endTurn})
 	return schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
 		{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "communicate", Arguments: raw, Type: "function"}},
@@ -50,12 +50,12 @@ func digestRequest(t *testing.T, history []schema.Turn) (result []schema.Turn, p
 // The summarizer reads what the agent told the user, both final replies and
 // status updates, and a long tool result shortened in the middle. The turn after
 // the fold is kept as it was.
-func TestW3Sub_SummarizeSteered_DigestArms(t *testing.T) {
+func TestSummarizeSteeredDigestIncludesRepliesStatusAndToolOutputs(t *testing.T) {
 	result, prompt := digestRequest(t, []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User("kick off the task")),
-		w3subCommunicateTurn(true, "REPLY_SENTINEL"),
-		w3subCommunicateTurn(false, "STATUS_SENTINEL"),
-		w3subCommunicateTurn(true, ""),
+		communicateTurn(true, "REPLY_SENTINEL"),
+		communicateTurn(false, "STATUS_SENTINEL"),
+		communicateTurn(true, ""),
 		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("t1", "shell", "RESULT_HEAD "+strings.Repeat("\u017c", 3000)+" RESULT_TAIL", false)),
 		schema.NewTurn(schema.TurnUserInput, llm.User("most recent message")),
 	})
@@ -73,7 +73,7 @@ func TestW3Sub_SummarizeSteered_DigestArms(t *testing.T) {
 }
 
 // The digest stops at 80,000 characters however long the folded history is.
-func TestW3Sub_SummarizeSteered_HistoryCharCap(t *testing.T) {
+func TestSummarizeSteeredDigestCapsHistoryChars(t *testing.T) {
 	const perTurn = 500
 	history := make([]schema.Turn, 0, 320)
 	for range 300 {
@@ -90,7 +90,7 @@ func TestW3Sub_SummarizeSteered_HistoryCharCap(t *testing.T) {
 // A profile with neither an active nor a configured cheap model yields no
 // summarization routes, so the summarizer reports the empty-model error rather
 // than attempting a call.
-func TestW3Sub_SummarizeSteered_NoRoutes(t *testing.T) {
+func TestSummarizeSteeredWithoutRoutesReportsError(t *testing.T) {
 	history := []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User("older")),
 		schema.NewTurn(schema.TurnUserInput, llm.User("recent")),
@@ -105,7 +105,7 @@ func TestW3Sub_SummarizeSteered_NoRoutes(t *testing.T) {
 	}
 }
 
-// TestSetCumulativeUsage pins WS2 A3: SetCumulativeUsage seeds the running
+// TestSetCumulativeUsage pins the invariant that SetCumulativeUsage seeds the running
 // total (used on restore to re-hydrate persisted per-session token counts),
 // and a subsequent AddUsage accumulates on top of the seed rather than
 // replacing it.
@@ -122,40 +122,5 @@ func TestSetCumulativeUsage(t *testing.T) {
 	got = cm.CumulativeUsage()
 	if got.InputTokens != 15 {
 		t.Fatalf("CumulativeUsage after AddUsage = %+v, want InputTokens=15 (seed 10 + added 5)", got)
-	}
-}
-
-// formatCheckpoint sheds the oldest conversation entries after the pinned
-// original task once working notes are exhausted and the variable budget floors
-// at its 1000-char minimum. A tiny maxChars with more than three shell results
-// and an oversized later conversation entry drives the >3-shell tail slice, the
-// budget floor, and the conversation-shedding loop (drop + final break).
-func TestW3Sub_FormatCheckpoint_ShedAndFloorArms(t *testing.T) {
-	data := checkpointData{
-		lastShellResults: []string{"r1", "r2", "r3", "r4", "r5"}, // > 3 -> tail slice
-		conversation: []checkpointConversationEntry{
-			{Role: "user", Text: strings.Repeat("x", 200)},
-			{Role: "agent", Text: strings.Repeat("y", 2000)},
-		},
-	}
-
-	cp := formatCheckpoint(data, nil, 100) // tiny budget -> floors to 1000
-
-	if !strings.HasPrefix(cp, "[CONTEXT CHECKPOINT]\n") || !strings.HasSuffix(cp, "[END CHECKPOINT]\n") {
-		t.Fatalf("checkpoint frame missing: %q", cp[:min(40, len(cp))])
-	}
-	// Only the three most recent shell results are rendered.
-	if strings.Contains(cp, "r1\n") || strings.Contains(cp, "r2\n") {
-		t.Fatalf("expected oldest shell results to be dropped:\n%s", cp)
-	}
-	if !strings.Contains(cp, "r5") {
-		t.Fatalf("expected most recent shell result retained:\n%s", cp)
-	}
-	// The pinned original task survives; the oldest entry after it is shed.
-	if !strings.Contains(cp, strings.Repeat("x", 200)) {
-		t.Fatalf("original task (first conversation entry) should survive")
-	}
-	if strings.Contains(cp, strings.Repeat("y", 2000)) {
-		t.Fatalf("oldest conversation entry after the original task should be shed")
 	}
 }

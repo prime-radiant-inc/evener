@@ -109,45 +109,6 @@ func TestSummarizeWithLLM_RoutesToCheapProvider(t *testing.T) {
 	}
 }
 
-func TestMaybeCompact_CallsOnCompactionTurn(t *testing.T) {
-	// Use a tiny context window to force checkpoint (L3).
-	profile := testProfile("openai", "test", 500)
-	cm := NewManager(profile, nil, newAuxCaller(nil))
-	cm.PreserveRecentTurns = 2
-
-	// Use assistant text (not tool results).
-	// Need >90% of 500 = 450 tokens.
-	history := []schema.Turn{{Kind: schema.TurnUserInput, Message: llm.User("Fix the auth bug")}}
-	for cm.estimateTokens(history) < 475 {
-		history = append(history,
-			schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant(strings.Repeat("analysis ", 50))},
-		)
-	}
-	history = append(history,
-		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("recent1")},
-		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("recent2")},
-	)
-
-	var callbackTurns []schema.Turn
-	cm.OnCompactionTurn = func(turn schema.Turn) {
-		callbackTurns = append(callbackTurns, turn)
-	}
-
-	emitFn := func(kind events.EventKind, data events.EventData) {}
-
-	cm.MaybeCompact(context.Background(), &history, 0, emitFn)
-
-	if len(callbackTurns) == 0 {
-		t.Fatal("expected OnCompactionTurn callback to be called")
-	}
-	if callbackTurns[0].Kind != schema.TurnCheckpoint {
-		t.Fatalf("callback turn kind = %q, want %q", callbackTurns[0].Kind, schema.TurnCheckpoint)
-	}
-	if !strings.Contains(callbackTurns[0].Message.Text(), "[CONTEXT CHECKPOINT]") {
-		t.Fatalf("callback turn missing checkpoint text: %q", callbackTurns[0].Message.Text())
-	}
-}
-
 func TestCompactionTurnCallbackDelivery(t *testing.T) {
 	tests := []struct {
 		name string

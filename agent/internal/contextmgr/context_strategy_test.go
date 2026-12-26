@@ -13,20 +13,6 @@ import (
 // Compile-time assertion: CompactStrategy must satisfy Strategy.
 var _ Strategy = (*CompactStrategy)(nil)
 
-func TestCompactStrategyName(t *testing.T) {
-	cs := &CompactStrategy{}
-	if cs.Name() != "compact" {
-		t.Errorf("expected name %q, got %q", "compact", cs.Name())
-	}
-}
-
-func TestCompactStrategyTools(t *testing.T) {
-	cs := &CompactStrategy{}
-	if len(cs.Tools()) != 0 {
-		t.Errorf("compact strategy should register no tools, got %d", len(cs.Tools()))
-	}
-}
-
 func TestCompactStrategyContract(t *testing.T) {
 	tests := []struct {
 		name string

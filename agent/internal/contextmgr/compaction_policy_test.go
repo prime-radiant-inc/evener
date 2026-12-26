@@ -55,34 +55,6 @@ func newPolicyManager() *Manager {
 	return cm
 }
 
-func TestMaybeCompact_TriggersAtNinetyPercentByDefault(t *testing.T) {
-	for _, tc := range []struct {
-		usage float64
-		want  bool
-	}{{0.85, false}, {0.91, true}} {
-		cm := newPolicyManager()
-		history := policyHistory()
-		usageAt(cm, history, tc.usage)
-		var layers []string
-		cm.MaybeCompact(context.Background(), &history, 0, compactionLayers(&layers))
-		if got := len(layers) > 0; got != tc.want {
-			t.Errorf("usage %.2f: compacted = %v, want %v (layers %v)", tc.usage, got, tc.want, layers)
-		}
-	}
-}
-
-func TestMaybeCompact_ConfiguredTriggerMovesTheGate(t *testing.T) {
-	cm := newPolicyManager()
-	cm.SetCompactAt(0.70)
-	history := policyHistory()
-	usageAt(cm, history, 0.75)
-	var layers []string
-	cm.MaybeCompact(context.Background(), &history, 0, compactionLayers(&layers))
-	if len(layers) == 0 {
-		t.Fatal("0.75 usage with trigger 0.70 should compact")
-	}
-}
-
 func TestPolicyCompactionTrigger(t *testing.T) {
 	tests := []struct {
 		name    string

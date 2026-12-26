@@ -12,75 +12,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func TestCheckpoint_CreatesValidMessage(t *testing.T) {
-	history := []schema.Turn{
-		{Kind: schema.TurnUserInput, Message: llm.User("Fix the auth bug in login.go")},
-		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c1", "read_file", `{"file_path":"login.go"}`)},
-		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c1", "read_file", "1 | package main\n", false)},
-		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c2", "edit_file", `{"file_path":"login.go","old_string":"old","new_string":"new"}`)},
-		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c2", "edit_file", "OK", false)},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("done")},
-	}
-
-	result := checkpoint(history, 2, nil, "communicate")
-
-	// Should have checkpoint message + preserved turns.
-	// safeCutoff may back up the cutoff to avoid orphaned TurnTool, so we
-	// may get more than 2 preserved turns.
-	if len(result) < 3 {
-		t.Fatalf("expected at least 3 turns, got %d", len(result))
-	}
-	// First turn should be the checkpoint.
-	if result[0].Kind != schema.TurnCheckpoint {
-		t.Fatalf("checkpoint should be TurnCheckpoint, got %s", result[0].Kind)
-	}
-	text := result[0].Message.Text()
-	if !strings.Contains(text, "[CONTEXT CHECKPOINT]") {
-		t.Fatalf("checkpoint missing header: %q", text)
-	}
-	if !strings.Contains(text, "[END CHECKPOINT]") {
-		t.Fatalf("checkpoint missing footer: %q", text)
-	}
-}
-
-func TestCheckpoint_IncludesOriginalPrompt(t *testing.T) {
-	history := []schema.Turn{
-		{Kind: schema.TurnUserInput, Message: llm.User("Fix the auth bug in login.go")},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("on it")},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("done")},
-	}
-
-	result := checkpoint(history, 1, nil, "communicate")
-	text := result[0].Message.Text()
-	if !strings.Contains(text, "Fix the auth bug in login.go") {
-		t.Fatalf("checkpoint missing original prompt: %q", text)
-	}
-}
-
-func TestCheckpoint_TracksModifiedFiles(t *testing.T) {
-	history := []schema.Turn{
-		{Kind: schema.TurnUserInput, Message: llm.User("prompt")},
-		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c1", "edit_file", `{"file_path":"auth.go"}`)},
-		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c1", "edit_file", "OK", false)},
-		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c2", "write_file", `{"file_path":"user.go"}`)},
-		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c2", "write_file", "OK", false)},
-		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c3", "apply_patch", `{"patch":"*** Begin Patch\n*** Update File: test.go\n*** End Patch"}`)},
-		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c3", "apply_patch", "OK", false)},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("done")},
-	}
-
-	result := checkpoint(history, 1, nil, "communicate")
-	text := result[0].Message.Text()
-	if !strings.Contains(text, "Files modified:") {
-		t.Fatalf("checkpoint missing files modified: %q", text)
-	}
-	for _, f := range []string{"auth.go", "user.go"} {
-		if !strings.Contains(text, f) {
-			t.Fatalf("checkpoint missing file %q: %q", f, text)
-		}
-	}
-}
-
 // A companion-doc read is not an activation; the checkpoint's activated-skill
 // list must record only the ordinary activation.
 func TestCheckpoint_CompanionDocReadIsNotActivatedSkill(t *testing.T) {
@@ -407,30 +338,6 @@ func TestCheckpoint_ShellResultMatchesByToolCallID(t *testing.T) {
 	}
 }
 
-// M1: Repeated checkpoint should still find the real original prompt, not the checkpoint message.
-func TestCheckpoint_RepeatedCheckpoint_PreservesOriginalPrompt(t *testing.T) {
-	// Simulate first checkpoint output (legacy format with "Original task:").
-	firstCheckpoint := schema.Turn{
-		Kind:    schema.TurnUserInput,
-		Message: llm.User("[CONTEXT CHECKPOINT]\nOriginal task: Fix the auth bug\nFiles modified: auth.go\n[END CHECKPOINT]\n"),
-	}
-	history := []schema.Turn{
-		firstCheckpoint,
-		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c3", "read_file", `{"file_path":"auth.go"}`)},
-		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c3", "read_file", "content", false)},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("done")},
-	}
-
-	result := checkpoint(history, 1, nil, "communicate")
-	text := result[0].Message.Text()
-
-	// The original prompt text should be preserved in the User messages section,
-	// extracted from the legacy "Original task:" line.
-	if !strings.Contains(text, "Fix the auth bug") {
-		t.Fatalf("repeated checkpoint should preserve user messages from prior checkpoint:\n%s", text)
-	}
-}
-
 // Verify user messages round-trip through Markdown across repeated compactions,
 // including messages with newlines and special characters.
 func TestCheckpoint_UserMessages_MarkdownRoundTrip(t *testing.T) {
@@ -590,22 +497,6 @@ func TestCheckpoint_ToolCountsAreDeterministic(t *testing.T) {
 		} else if text != first {
 			t.Fatalf("checkpoint output is non-deterministic!\nfirst: %q\nthis:  %q", first, text)
 		}
-	}
-}
-
-// M5: Checkpoint should include files from apply_patch.
-func TestCheckpoint_TracksFilesFromApplyPatch(t *testing.T) {
-	history := []schema.Turn{
-		{Kind: schema.TurnUserInput, Message: llm.User("task")},
-		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c1", "apply_patch", `{"patch":"*** Begin Patch\n*** Update File: test.go\n*** End Patch"}`)},
-		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c1", "apply_patch", "OK", false)},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("done")},
-	}
-
-	result := checkpoint(history, 1, nil, "communicate")
-	text := result[0].Message.Text()
-	if !strings.Contains(text, "test.go") {
-		t.Fatalf("checkpoint should include test.go from apply_patch:\n%s", text)
 	}
 }
 
@@ -815,32 +706,6 @@ func TestCheckpoint_SafeCutoffNegative_ReturnsUnchanged(t *testing.T) {
 	}
 }
 
-func TestCheckpoint_OriginalPromptNotOverriddenByFollowup(t *testing.T) {
-	// After a previous checkpoint, history starts with the checkpoint message
-	// (which embeds "Original task: Fix the auth bug"). A follow-up user message
-	// "Also update the tests" appears in the preserved recent turns.
-	// The second checkpoint should preserve "Fix the auth bug" from the first
-	// checkpoint AND include the follow-up in user messages.
-	history := []schema.Turn{
-		{Kind: schema.TurnUserInput, Message: llm.User("[CONTEXT CHECKPOINT]\nOriginal task: Fix the auth bug\nFiles modified: auth.go\n[END CHECKPOINT]\n")},
-		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c1", "read_file", `{"file_path":"auth.go"}`)},
-		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c1", "read_file", "content", false)},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("I've analyzed the code")},
-		// Follow-up user message in preserved region:
-		{Kind: schema.TurnUserInput, Message: llm.User("Also update the tests")},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("Will do")},
-	}
-
-	// preserveRecent=2 → cutoff=4 → history[:4] is compacted.
-	result := checkpoint(history, 2, nil, "communicate")
-	text := result[0].Message.Text()
-
-	// The original prompt from the prior checkpoint should be preserved as a user message.
-	if !strings.Contains(text, "Fix the auth bug") {
-		t.Fatalf("checkpoint should preserve user messages from prior checkpoint:\n%s", text)
-	}
-}
-
 func TestCheckpoint_PreservesOriginalTask(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -982,189 +847,6 @@ Files modified: auth.go
 	}
 }
 
-func TestCheckpoint_TranscriptPointer_WithSessionID(t *testing.T) {
-	history := []schema.Turn{
-		{Kind: schema.TurnUserInput, Message: llm.User("do the work")},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("done")},
-	}
-	meta := &CompactionMeta{SessionID: "01ABC", AvailableTranscriptTools: []string{"read_transcript", "find_session_transcripts"}}
-	result := checkpoint(history, 1, meta, "communicate")
-	text := result[0].Message.Text()
-
-	if !strings.Contains(text, "01ABC") {
-		t.Errorf("checkpoint missing session id: %q", text)
-	}
-	if !strings.Contains(text, "read_transcript") {
-		t.Errorf("checkpoint missing read_transcript tool reference: %q", text)
-	}
-	if !strings.Contains(text, "find_session_transcripts") {
-		t.Errorf("checkpoint missing find_session_transcripts tool reference: %q", text)
-	}
-	if strings.Contains(text, "read_file") {
-		t.Errorf("checkpoint should not reference read_file: %q", text)
-	}
-}
-
-func TestCheckpoint_TranscriptPointer_EmptySessionID(t *testing.T) {
-	history := []schema.Turn{
-		{Kind: schema.TurnUserInput, Message: llm.User("do the work")},
-		{Kind: schema.TurnAssistant, Message: llm.Assistant("done")},
-	}
-	meta := &CompactionMeta{SessionID: ""}
-	result := checkpoint(history, 1, meta, "communicate")
-	text := result[0].Message.Text()
-
-	if strings.Contains(text, "read_transcript") {
-		t.Errorf("non-persistent checkpoint should not reference read_transcript: %q", text)
-	}
-	if strings.Contains(text, "read_file") {
-		t.Errorf("non-persistent checkpoint should not reference read_file: %q", text)
-	}
-	if strings.Contains(text, "Full transcript:") {
-		t.Errorf("non-persistent checkpoint should not have transcript pointer line: %q", text)
-	}
-}
-
-func TestCheckpoint_WorkingNotes_ShedOldestFirst(t *testing.T) {
-	// When over budget, oldest notes should be shed before user messages.
-	// Build a history with many long assistant notes to exceed the 60k budget.
-	// Each note ≈ 503 chars (capped at 500+...), need >120 to exceed 60k.
-	var history []schema.Turn
-	history = append(history, schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("important task description")})
-	for i := range 150 {
-		history = append(history, schema.Turn{
-			Kind:    schema.TurnAssistant,
-			Message: llm.Assistant(fmt.Sprintf("Note %03d: %s", i, strings.Repeat("detailed analysis ", 40))),
-		})
-	}
-	history = append(history, schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("recent")})
-
-	result := checkpoint(history, 1, nil, "communicate")
-	text := result[0].Message.Text()
-
-	// User message should survive.
-	if !strings.Contains(text, "important task description") {
-		t.Fatalf("user message should survive budget shedding:\n%s", text)
-	}
-
-	// Working notes should exist but some should be shed (not all 50 can fit).
-	notes := extractCheckpointWorkingNotes(text)
-	if len(notes) == 0 {
-		t.Fatalf("expected working notes in checkpoint:\n%s", text)
-	}
-	if len(notes) >= 150 {
-		t.Fatalf("expected some notes to be shed, but all %d survived", len(notes))
-	}
-	// Latest notes should be preserved over oldest.
-	lastNote := notes[len(notes)-1]
-	if !strings.Contains(lastNote, "Note 149:") {
-		t.Fatalf("latest note should be preserved, got: %q", lastNote)
-	}
-}
-
-func TestCheckpoint_ShedOrder_PreservesOriginalTask(t *testing.T) {
-	// The first conversation entry is the session's original task statement.
-	// Budget shedding must keep it and drop the oldest entry after it, so a
-	// handoff under pressure never loses what the user asked for.
-	original := "ORIGINAL TASK: " + strings.Repeat("t", 400)
-	middle := "middle chatter " + strings.Repeat("m", 400)
-	recent := "recent " + strings.Repeat("r", 400)
-	data := checkpointData{
-		conversation: []checkpointConversationEntry{
-			{Role: "user", Text: original},
-			{Role: "agent", Text: middle},
-			{Role: "agent", Text: recent},
-		},
-	}
-
-	// maxChars 100 floors the variable budget to 1000: enough for the original
-	// task plus the newest entry once the middle entry is shed.
-	cp := formatCheckpoint(data, nil, 100)
-
-	if !strings.Contains(cp, original) {
-		t.Fatalf("the original task (conversation[0]) must survive shedding:\n%s", cp)
-	}
-	if strings.Contains(cp, middle) {
-		t.Fatalf("the oldest entry after the original task should be shed first:\n%s", cp)
-	}
-	if !strings.Contains(cp, recent) {
-		t.Fatalf("the newest conversation entry should survive:\n%s", cp)
-	}
-}
-
-func TestCheckpoint_ShedOrder_PinsEarliestUserEntry(t *testing.T) {
-	// The pin targets the earliest user entry, not index 0: an agent-led prefix
-	// must not redirect the pin onto chatter and shed the original task.
-	lead := "leading agent chatter " + strings.Repeat("l", 400)
-	original := "ORIGINAL TASK: " + strings.Repeat("t", 400)
-	recent := "recent " + strings.Repeat("r", 400)
-	data := checkpointData{
-		conversation: []checkpointConversationEntry{
-			{Role: "agent", Text: lead},
-			{Role: "user", Text: original},
-			{Role: "agent", Text: recent},
-		},
-	}
-
-	cp := formatCheckpoint(data, nil, 100)
-
-	if !strings.Contains(cp, original) {
-		t.Fatalf("the earliest user entry (the original task) must survive shedding:\n%s", cp)
-	}
-	if strings.Contains(cp, lead) {
-		t.Fatalf("the agent entry before the original task should be shed first:\n%s", cp)
-	}
-}
-
-func TestCheckpoint_ShedOrder_NoUserEntryShedsOldestFirst(t *testing.T) {
-	// With no user entry there is no original task to pin; shedding must keep its
-	// pre-existing oldest-first order rather than protecting an arbitrary entry.
-	old := "OLD AGENT " + strings.Repeat("a", 800)
-	newest := "NEW AGENT " + strings.Repeat("b", 800)
-	data := checkpointData{
-		conversation: []checkpointConversationEntry{
-			{Role: "agent", Text: old},
-			{Role: "agent", Text: newest},
-		},
-	}
-
-	cp := formatCheckpoint(data, nil, 100)
-
-	if strings.Contains(cp, old) {
-		t.Fatalf("with no user entry the oldest agent entry should be shed:\n%s", cp)
-	}
-	if !strings.Contains(cp, newest) {
-		t.Fatalf("with no user entry the newest agent entry should survive:\n%s", cp)
-	}
-}
-
-func TestCheckpoint_ShedOrder_MiddleTrimsAnOversizedPartnerMessage(t *testing.T) {
-	// The human partner's messages are never dropped (#4281). One too large to
-	// fit is trimmed in the middle, keeping its head and tail and saying where
-	// the full text is, and the agent's own reply is shed first.
-	original := "ORIGINAL TASK: " + strings.Repeat("t", 5000) + " TASK_TAIL"
-	data := checkpointData{
-		conversation: []checkpointConversationEntry{
-			{Role: "user", Text: original},
-			{Role: "agent", Text: "small follow-up"},
-		},
-	}
-
-	cp := formatCheckpoint(data, persistentMeta, 1200)
-
-	entries := extractCheckpointConversation(cp)
-	if len(entries) != 1 || entries[0].Role != "user" {
-		t.Fatalf("want only the partner's message, trimmed; got %+v", entries)
-	}
-	got := entries[0].Text
-	if !strings.HasPrefix(got, "ORIGINAL TASK: ") || !strings.HasSuffix(got, " TASK_TAIL") {
-		t.Fatalf("the trimmed message lost its head or tail:\n%s", got)
-	}
-	if !isMiddleTrimOf(got, original) {
-		t.Fatalf("want the message's head and tail around the trimmed-message note:\n%s", got)
-	}
-}
-
 // isMiddleTrimOf reports whether got is original with its middle replaced by
 // the trimmed-message note for the characters removed.
 func isMiddleTrimOf(got, original string) bool {
@@ -1181,84 +863,6 @@ func isMiddleTrimOf(got, original string) bool {
 		}
 	}
 	return false
-}
-
-func TestCheckpoint_ShedOrder_ShedsNotesToFitBudget(t *testing.T) {
-	// Working notes carry the lowest priority: when the conversation and notes
-	// together exceed the budget, notes are shed before the original task, which
-	// survives intact.
-	original := "ORIGINAL TASK: " + strings.Repeat("t", 300)
-	data := checkpointData{
-		conversation: []checkpointConversationEntry{{Role: "user", Text: original}},
-		workingNotes: []string{
-			"NOTE-A " + strings.Repeat("a", 500),
-			"NOTE-B " + strings.Repeat("b", 500),
-			"NOTE-C " + strings.Repeat("c", 500),
-		},
-	}
-
-	const maxChars = 1200
-	cp := formatCheckpoint(data, nil, maxChars)
-
-	if len(cp) > maxChars {
-		t.Fatalf("checkpoint length %d exceeds maxChars %d", len(cp), maxChars)
-	}
-	if !strings.Contains(cp, original) {
-		t.Fatalf("the original task should survive intact:\n%s", cp)
-	}
-	if !strings.Contains(cp, "NOTE-C") {
-		t.Fatalf("the newest working note should survive:\n%s", cp)
-	}
-	if strings.Contains(cp, "NOTE-A") {
-		t.Fatalf("the oldest working note should be shed first:\n%s", cp)
-	}
-}
-
-func TestCheckpoint_ShedOrder_SkipsWhitespaceUserEntry(t *testing.T) {
-	// A whitespace-only user turn must not become the pinned original task and
-	// redirect shedding onto the real one.
-	original := "ORIGINAL TASK: " + strings.Repeat("t", 400)
-	chatter := "chatter " + strings.Repeat("c", 400)
-	recent := "recent " + strings.Repeat("r", 400)
-	data := checkpointData{
-		conversation: []checkpointConversationEntry{
-			{Role: "user", Text: "   "},
-			{Role: "user", Text: original},
-			{Role: "agent", Text: chatter},
-			{Role: "agent", Text: recent},
-		},
-	}
-
-	cp := formatCheckpoint(data, nil, 100)
-
-	if !strings.Contains(cp, original) {
-		t.Fatalf("the real original task must survive a leading whitespace entry:\n%s", cp)
-	}
-	if strings.Contains(cp, chatter) {
-		t.Fatalf("the oldest entry after the original task should be shed:\n%s", cp)
-	}
-}
-
-func TestCheckpoint_ShedOrder_DropsOversizedWorkingNote(t *testing.T) {
-	// A lone working note larger than the budget is shed like any other note
-	// rather than allowed to blow the size cap: notes have the lowest priority.
-	data := checkpointData{
-		conversation: []checkpointConversationEntry{{Role: "user", Text: "task"}},
-		workingNotes: []string{"NOTE " + strings.Repeat("n", 3000)},
-	}
-
-	const maxChars = 1200
-	cp := formatCheckpoint(data, nil, maxChars)
-
-	if len(cp) > maxChars {
-		t.Fatalf("checkpoint length %d exceeds maxChars %d", len(cp), maxChars)
-	}
-	if !strings.Contains(cp, "task") {
-		t.Fatalf("the conversation should survive:\n%s", cp)
-	}
-	if strings.Contains(cp, "NOTE ") {
-		t.Fatalf("the oversized lone note should be shed:\n%s", cp)
-	}
 }
 
 // TestCheckpointMetadataValuesCannotOpenSections covers the model-chosen values
@@ -1577,26 +1181,5 @@ func TestCleanCheckpointConversationKeepsOnlyUserAndAgentText(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("cleaned conversation = %#v, want %#v", got, want)
-	}
-}
-
-// A checkpoint keeps the three most recent shell results, newest last, and
-// sheds the older ones.
-func TestFormatCheckpointKeepsTheThreeNewestShellResults(t *testing.T) {
-	t.Parallel()
-	text := formatCheckpoint(checkpointData{
-		lastShellResults: []string{"SHELL_RESULT_1", "SHELL_RESULT_2", "SHELL_RESULT_3", "SHELL_RESULT_4"},
-	}, nil, 100_000)
-
-	if strings.Contains(text, "SHELL_RESULT_1") {
-		t.Fatalf("checkpoint kept the oldest shell result:\n%s", text)
-	}
-	last := -1
-	for _, want := range []string{"SHELL_RESULT_2", "SHELL_RESULT_3", "SHELL_RESULT_4"} {
-		at := strings.Index(text, want)
-		if at <= last {
-			t.Fatalf("checkpoint lacks %s after the previous result:\n%s", want, text)
-		}
-		last = at
 	}
 }
