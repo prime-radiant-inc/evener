@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/envvars"
@@ -43,40 +44,44 @@ func TestMatrixConfigsExpandsVersionsByModels(t *testing.T) {
 
 // TestRunMatrixBoundsConcurrencyAndJoinsErrors: exactly maxConcurrent runs
 // happen at once, every configuration runs, and one failure does not stop
-// the rest. Not parallel: it replaces the package's suite runner.
+// the rest. The synctest bubble advances the stub's sleep only once every
+// worker is blocked, so the two workers overlap deterministically. Not
+// parallel: it replaces the package's suite runner.
 func TestRunMatrixBoundsConcurrencyAndJoinsErrors(t *testing.T) {
-	var running, peak, ran atomic.Int32
-	var mu sync.Mutex
-	stubMatrixSuite(t, func(cfg runConfig) error {
-		n := running.Add(1)
-		mu.Lock()
-		if n > peak.Load() {
-			peak.Store(n)
+	synctest.Test(t, func(t *testing.T) {
+		var running, peak, ran atomic.Int32
+		var mu sync.Mutex
+		stubMatrixSuite(t, func(cfg runConfig) error {
+			n := running.Add(1)
+			mu.Lock()
+			if n > peak.Load() {
+				peak.Store(n)
+			}
+			mu.Unlock()
+			time.Sleep(20 * time.Millisecond)
+			running.Add(-1)
+			ran.Add(1)
+			if cfg.model == "bad" {
+				return errors.New("boom")
+			}
+			return nil
+		})
+		cfgs := make([]runConfig, 5)
+		for i := range cfgs {
+			cfgs[i] = runConfig{model: "good", outDir: filepath.Join("out", string(rune('a'+i)))}
 		}
-		mu.Unlock()
-		time.Sleep(20 * time.Millisecond)
-		running.Add(-1)
-		ran.Add(1)
-		if cfg.model == "bad" {
-			return errors.New("boom")
+		cfgs[2].model = "bad"
+		err := runMatrix(cfgs, 2)
+		if ran.Load() != 5 {
+			t.Errorf("ran %d configurations, want 5", ran.Load())
 		}
-		return nil
+		if peak.Load() != 2 {
+			t.Errorf("peak concurrency %d, want exactly 2", peak.Load())
+		}
+		if err == nil || !strings.Contains(err.Error(), "boom") {
+			t.Errorf("err = %v, want the failing configuration's error", err)
+		}
 	})
-	cfgs := make([]runConfig, 5)
-	for i := range cfgs {
-		cfgs[i] = runConfig{model: "good", outDir: filepath.Join("out", string(rune('a'+i)))}
-	}
-	cfgs[2].model = "bad"
-	err := runMatrix(cfgs, 2)
-	if ran.Load() != 5 {
-		t.Errorf("ran %d configurations, want 5", ran.Load())
-	}
-	if peak.Load() != 2 {
-		t.Errorf("peak concurrency %d, want exactly 2", peak.Load())
-	}
-	if err == nil || !strings.Contains(err.Error(), "boom") {
-		t.Errorf("err = %v, want the failing configuration's error", err)
-	}
 }
 
 // TestRunMatrixHonorsANamedSandbox: the matrix path records an operator's
