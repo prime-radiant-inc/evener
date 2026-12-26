@@ -33,7 +33,7 @@ func TestStartOnlyContextDelegatesDeadlineAndValue(t *testing.T) {
 // a *Session to the contextmgr.Host seam.
 func TestCtxHostForwardsToSession(t *testing.T) {
 	t.Parallel()
-	sess := newSession(t)
+	sess := newSession(t, withStateDir(t.TempDir()))
 	h := &ctxHost{s: sess}
 
 	if h.Profile() == nil {

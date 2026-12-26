@@ -12,7 +12,7 @@ import (
 // ordinary tool call, not as a lifecycle bracket with blank fields.
 func TestRenderOutlineLifecycleCallWithoutAJobResultRendersAsOrdinaryCall(t *testing.T) {
 	t.Parallel()
-	for _, body := range []string{"", "   ", "not json"} {
+	for _, body := range []string{"", "   ", "not json", `{"job_id":"J1","status":"completed"} trailing`} {
 		entries := s3cov_entries(
 			s3cov_assistantCall("delegating", &llm.ToolCallData{ID: "d1", Name: "delegate"}),
 			schema.NewTurn(schema.TurnToolResults, llm.ToolResult("d1", body, false)),
