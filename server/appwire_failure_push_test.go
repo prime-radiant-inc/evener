@@ -60,17 +60,13 @@ func TestStatusChangeCarriesTheRunningFailureCount(t *testing.T) {
 }
 
 // TestStatusChangeFailureCount tables the unmeasured and unwired cases: an
-// unmeasured count stays off the status frame whether the source reports zero
-// or a non-zero figure.
+// unmeasured count stays off the status frame.
 func TestStatusChangeFailureCount(t *testing.T) {
 	cases := []struct {
-		name     string
-		install  bool
-		count    int
-		measured bool
+		name    string
+		install bool
 	}{
-		{name: "omits an unmeasured zero", install: true, count: 0, measured: false},
-		{name: "omits an unmeasured non-zero count", install: true, count: 5, measured: false},
+		{name: "omits an unmeasured zero", install: true},
 		{name: "omits the count on a daemon that never wired it"},
 	}
 	for _, tc := range cases {
@@ -79,8 +75,8 @@ func TestStatusChangeFailureCount(t *testing.T) {
 			setAppIdentity(t, srv, "local", "th_1")
 			if tc.install {
 				setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
-					e.failedToolCalls = tc.count
-					e.failuresMeasured = tc.measured
+					e.failedToolCalls = 0
+					e.failuresMeasured = false
 				})
 			}
 

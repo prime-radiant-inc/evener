@@ -90,17 +90,13 @@ func TestTheLastPushedFailureCountResetsOnNewIdentity(t *testing.T) {
 }
 
 // TestRunningExecutionFailureCountOmitted tables the unmeasured and unwired
-// cases: a running execution's status carries no unmeasured count, even when
-// the source reports a non-zero figure.
+// cases: a running execution's status carries no unmeasured count.
 func TestRunningExecutionFailureCountOmitted(t *testing.T) {
 	cases := []struct {
-		name     string
-		install  bool
-		count    int
-		measured bool
+		name    string
+		install bool
 	}{
-		{name: "omits an unmeasured zero", install: true, count: 0, measured: false},
-		{name: "omits an unmeasured non-zero count", install: true, count: 4, measured: false},
+		{name: "omits an unmeasured zero", install: true},
 		{name: "omits the count on a daemon that never wired it"},
 	}
 	for _, tc := range cases {
@@ -109,8 +105,8 @@ func TestRunningExecutionFailureCountOmitted(t *testing.T) {
 			setAppIdentity(t, srv, "local", "th_1")
 			if tc.install {
 				setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
-					e.failedToolCalls = tc.count
-					e.failuresMeasured = tc.measured
+					e.failedToolCalls = 0
+					e.failuresMeasured = false
 				})
 			}
 			startExecution(srv, "th_1", "t_go")

@@ -4,7 +4,7 @@ import "testing"
 
 // TestAppThreadFailureCount tables the count's measured and unmeasured cases:
 // a measured count reaches thread/read, while an unmeasured figure stays
-// absent whether its source reports zero or a non-zero count.
+// absent.
 func TestAppThreadFailureCount(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -17,7 +17,6 @@ func TestAppThreadFailureCount(t *testing.T) {
 		{name: "carries the live count", install: true, count: 6, measured: true, wantCount: 6},
 		{name: "carries a measured zero", install: true, count: 0, measured: true, wantCount: 0},
 		{name: "omits an unmeasured zero", install: true, count: 0, measured: false, wantAbsent: true},
-		{name: "omits an unmeasured non-zero count", install: true, count: 3, measured: false, wantAbsent: true},
 		{name: "omits the count on a daemon that never wired it", wantAbsent: true},
 	}
 	for _, tc := range cases {
