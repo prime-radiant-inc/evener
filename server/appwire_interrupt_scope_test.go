@@ -97,7 +97,8 @@ func TestServerAppWireControlNeedsNoTurnID(t *testing.T) {
 	// drainAsSteer's revision is not checked here: it is a uint64, so an absent
 	// one and a deliberate zero are the same value to a handler, and only the
 	// router's validator (which sees the raw JSON) can tell them apart --
-	// TestControlMutationsRequireNoTurnID covers that half.
+	// TestValidateMutationParams in appwire/mutation_params_test.go covers that
+	// half.
 	t.Run("handlers refuse the preconditions that still name a real object", func(t *testing.T) {
 		if _, err := srv.handleAppTurnPromoteQueuedAsSteer(context.Background(), appwire.TurnPromoteQueuedAsSteerParams{
 			ClientMutationID: "cm-promote-direct", ExpectedInstanceID: "th_1", Ref: "local:th_1",
