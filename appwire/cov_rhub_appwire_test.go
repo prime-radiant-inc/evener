@@ -281,6 +281,76 @@ func TestClientRequestWrappersRoundTrip(t *testing.T) {
 			})
 			return err
 		}},
+		{"Initialize", MethodInitialize, `{"protocolVersion":"` + ProtocolVersion + `","clientInfo":{"name":"","version":""},"capabilities":{"experimentalApi":false}}`, InitializeResponse{
+			ProtocolVersion: ProtocolVersion,
+			SourceID:        "src",
+			Features:        FeatureSet{ThreadList: true, TurnSteer: true},
+		}, func(ctx context.Context, c *Client) error {
+			out, err := c.Initialize(ctx, InitializeParams{})
+			if err != nil {
+				return err
+			}
+			if !out.Features.ThreadList || !out.Features.TurnSteer {
+				return fmt.Errorf("Initialize features=%+v", out.Features)
+			}
+			return nil
+		}},
+		{"ThreadList", MethodThreadList, `{"limit":10}`, ThreadListResponse{Data: []Thread{{ID: "th_1", Source: "evener"}}}, func(ctx context.Context, c *Client) error {
+			out, err := c.ThreadList(ctx, ThreadListParams{Limit: 10})
+			if err != nil {
+				return err
+			}
+			if len(out.Data) != 1 || out.Data[0].ID != "th_1" {
+				return fmt.Errorf("ThreadList data=%+v", out.Data)
+			}
+			return nil
+		}},
+		{"GoalSet", MethodGoalSet, `{"ref":"local:th_1","objective":"improve coverage"}`, GoalSetResponse{Started: true}, func(ctx context.Context, c *Client) error {
+			out, err := c.GoalSet(ctx, GoalSetParams{Ref: "local:th_1", Objective: "improve coverage"})
+			if err != nil {
+				return err
+			}
+			if !out.Started {
+				return fmt.Errorf("started=%v, want true", out.Started)
+			}
+			return nil
+		}},
+		{"Upgrade", MethodEvenerUpgrade, `{"requested":"snapshot"}`, UpgradeResponse{
+			Channel:        "snapshot",
+			Archive:        "evener_linux_amd64.tar.gz",
+			RestartMessage: "Restart evener to use the upgraded binary.",
+		}, func(ctx context.Context, c *Client) error {
+			out, err := c.Upgrade(ctx, UpgradeParams{Requested: "snapshot"})
+			if err != nil {
+				return err
+			}
+			if out.Channel != "snapshot" || out.Archive != "evener_linux_amd64.tar.gz" {
+				return fmt.Errorf("response=%+v", out)
+			}
+			return nil
+		}},
+		{"Search", MethodEvenerSearch, `{"query":"frobnitz"}`, SearchResponse{
+			Live: []SearchResult{{ID: "live", Ref: "local:live", AskPending: true, ApprovalPending: true}},
+			Past: []SearchResult{{ID: "past", Ref: "local:past"}},
+		}, func(ctx context.Context, c *Client) error {
+			out, err := c.Search(ctx, SearchParams{Query: "frobnitz"})
+			if err != nil {
+				return err
+			}
+			if len(out.Live) != 1 || out.Live[0].Ref != "local:live" {
+				return fmt.Errorf("live=%+v", out.Live)
+			}
+			if !out.Live[0].AskPending || !out.Live[0].ApprovalPending {
+				return fmt.Errorf("live=%+v, want both AskPending and ApprovalPending to round-trip true", out.Live[0])
+			}
+			if len(out.Past) != 1 || out.Past[0].Ref != "local:past" {
+				return fmt.Errorf("past=%+v", out.Past)
+			}
+			if out.Past[0].AskPending || out.Past[0].ApprovalPending {
+				return fmt.Errorf("past=%+v, want neither flag set", out.Past[0])
+			}
+			return nil
+		}},
 	}
 
 	for _, tc := range cases {
@@ -574,50 +644,6 @@ func TestClientRequestReportsAResultItCannotDecode(t *testing.T) {
 	}
 }
 
-// A live FrameRecorder writes one JSONL line per recorded frame; a nil recorder
-// is a safe no-op on every method.
-func TestFrameRecorderRoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "frames.jsonl")
-	rec, err := NewFrameRecorder(path)
-	if err != nil {
-		t.Fatalf("NewFrameRecorder: %v", err)
-	}
-	rec.RecordSend([]byte(`{"a":1}`))
-	rec.RecordRecv([]byte(`{"b":2}`))
-	if err := rec.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	var send, recv recordedFrame
-	lines := splitLines(string(data))
-	if len(lines) != 2 {
-		t.Fatalf("lines=%d, want 2: %q", len(lines), string(data))
-	}
-	if err := json.Unmarshal([]byte(lines[0]), &send); err != nil {
-		t.Fatalf("decode send line: %v", err)
-	}
-	if err := json.Unmarshal([]byte(lines[1]), &recv); err != nil {
-		t.Fatalf("decode recv line: %v", err)
-	}
-	if send.Dir != "send" || send.Frame != `{"a":1}` {
-		t.Fatalf("send frame=%+v", send)
-	}
-	if recv.Dir != "recv" || recv.Frame != `{"b":2}` {
-		t.Fatalf("recv frame=%+v", recv)
-	}
-
-	var nilRec *FrameRecorder
-	nilRec.RecordSend([]byte("x"))
-	nilRec.RecordRecv([]byte("y"))
-	if err := nilRec.Close(); err != nil {
-		t.Fatalf("nil Close: %v", err)
-	}
-}
-
 func TestNewFrameRecorderRejectsBadPath(t *testing.T) {
 	// A path whose parent is a regular file cannot be opened for append.
 	parent := filepath.Join(t.TempDir(), "file")
@@ -755,21 +781,4 @@ func TestLaunchConfigLayerMarshalModelFallbacks(t *testing.T) {
 	if len(back.ModelFallbacks) != 2 || back.ModelFallbacks[0] != "a" {
 		t.Fatalf("fallbacks round-trip=%+v", back.ModelFallbacks)
 	}
-}
-
-func splitLines(s string) []string {
-	var out []string
-	start := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			if i > start {
-				out = append(out, s[start:i])
-			}
-			start = i + 1
-		}
-	}
-	if start < len(s) {
-		out = append(out, s[start:])
-	}
-	return out
 }

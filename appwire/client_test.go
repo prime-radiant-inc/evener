@@ -2,7 +2,6 @@ package appwire
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -40,23 +39,17 @@ func (m *memoryTransport) Recv(ctx context.Context) (Message, error) {
 
 func (m *memoryTransport) Close() error { return nil }
 
-func TestClientRoutesResponsesAndNotifications(t *testing.T) {
+func TestClientRoutesNotifications(t *testing.T) {
 	transport := newMemoryTransport()
 	client := NewClient(transport)
 
 	ctx := t.Context()
 	client.Start(ctx)
 
-	done := make(chan struct {
-		resp ThreadListResponse
-		err  error
-	}, 1)
+	done := make(chan error, 1)
 	go func() {
-		resp, err := client.ThreadList(ctx, ThreadListParams{Limit: 10})
-		done <- struct {
-			resp ThreadListResponse
-			err  error
-		}{resp: resp, err: err}
+		_, err := client.ThreadList(ctx, ThreadListParams{Limit: 10})
+		done <- err
 	}()
 
 	var written Message
@@ -64,9 +57,6 @@ func TestClientRoutesResponsesAndNotifications(t *testing.T) {
 	case written = <-transport.writes:
 	case <-time.After(time.Second):
 		t.Fatal("request was not written")
-	}
-	if written.Request.Method != MethodThreadList {
-		t.Fatalf("method=%q", written.Request.Method)
 	}
 
 	transport.reads <- NotificationMessage(NotifyThreadStatusChanged, map[string]string{"threadId": "th_1"})
@@ -81,149 +71,13 @@ func TestClientRoutesResponsesAndNotifications(t *testing.T) {
 		t.Fatal("notification was not routed")
 	}
 
-	var result struct {
-		resp ThreadListResponse
-		err  error
-	}
 	select {
-	case result = <-done:
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ThreadList: %v", err)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("response was not routed")
-	}
-	if result.err != nil {
-		t.Fatalf("ThreadList: %v", result.err)
-	}
-	if len(result.resp.Data) != 1 || result.resp.Data[0].ID != "th_1" {
-		t.Fatalf("resp=%+v", result.resp)
-	}
-
-	var params ThreadListParams
-	if err := json.Unmarshal(written.Request.Params, &params); err != nil {
-		t.Fatalf("params decode: %v", err)
-	}
-	if params.Limit != 10 {
-		t.Fatalf("limit=%d, want 10", params.Limit)
-	}
-}
-
-func TestClientGoalSetRoundTrip(t *testing.T) {
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-
-	ctx := t.Context()
-	client.Start(ctx)
-
-	done := make(chan struct {
-		resp GoalSetResponse
-		err  error
-	}, 1)
-	go func() {
-		resp, err := client.GoalSet(ctx, GoalSetParams{Ref: "local:th_1", Objective: "improve coverage"})
-		done <- struct {
-			resp GoalSetResponse
-			err  error
-		}{resp: resp, err: err}
-	}()
-
-	var written Message
-	select {
-	case written = <-transport.writes:
-	case <-time.After(time.Second):
-		t.Fatal("request was not written")
-	}
-	if written.Request.Method != MethodGoalSet {
-		t.Fatalf("method=%q", written.Request.Method)
-	}
-	var params GoalSetParams
-	if err := json.Unmarshal(written.Request.Params, &params); err != nil {
-		t.Fatalf("params decode: %v", err)
-	}
-	if params.Ref != "local:th_1" || params.Objective != "improve coverage" {
-		t.Fatalf("params=%+v", params)
-	}
-
-	transport.reads <- ResponseMessage(written.Request.ID, GoalSetResponse{Started: true})
-
-	var result struct {
-		resp GoalSetResponse
-		err  error
-	}
-	select {
-	case result = <-done:
-	case <-time.After(time.Second):
-		t.Fatal("response was not routed")
-	}
-	if result.err != nil {
-		t.Fatalf("GoalSet: %v", result.err)
-	}
-	if !result.resp.Started {
-		t.Fatalf("started=%v, want true", result.resp.Started)
-	}
-}
-
-func TestClientInitializeRejectsMismatchedProtocolBeforeInitialized(t *testing.T) {
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := client.Initialize(ctx, InitializeParams{ProtocolVersion: ProtocolVersion})
-		done <- err
-	}()
-
-	request := <-transport.writes
-	transport.reads <- ResponseMessage(request.Request.ID, InitializeResponse{ProtocolVersion: "evener-appwire-v1"})
-	err := <-done
-	if err == nil {
-		t.Fatal("mismatched initialize response accepted")
-	}
-	select {
-	case msg := <-transport.writes:
-		t.Fatalf("unexpected post-mismatch write: %+v", msg)
-	default:
-	}
-
-	// The mismatch must be matchable by type (kata zedg), not by parsing the
-	// message: hubstart's incompatible-hub screen depends on errors.As here
-	// to tell "hub speaks a different protocol" apart from any other dial
-	// failure.
-	var mismatch ProtocolVersionMismatchError
-	if !errors.As(err, &mismatch) {
-		t.Fatalf("err = %v (%T), want errors.As match for ProtocolVersionMismatchError", err, err)
-	}
-	if mismatch.Got != "evener-appwire-v1" || mismatch.Want != ProtocolVersion {
-		t.Fatalf("mismatch = %+v, want Got=%q Want=%q", mismatch, "evener-appwire-v1", ProtocolVersion)
-	}
-}
-
-func TestClientInitializeTranslatesLegacyProtocolRefusal(t *testing.T) {
-	for _, wanted := range []string{"evener-appwire-v5", "evener-appwire-v99"} {
-		t.Run(wanted, func(t *testing.T) {
-			transport := newMemoryTransport()
-			client := NewClient(transport)
-			ctx := t.Context()
-			client.Start(ctx)
-
-			done := make(chan error, 1)
-			go func() {
-				_, err := client.Initialize(ctx, InitializeParams{ProtocolVersion: ProtocolVersion})
-				done <- err
-			}()
-
-			request := <-transport.writes
-			transport.reads <- ErrorMessage(request.Request.ID, InvalidRequest(
-				`protocol version "`+ProtocolVersion+`" is incompatible; want "`+wanted+`"`))
-			err := <-done
-			var mismatch ProtocolVersionMismatchError
-			if !errors.As(err, &mismatch) {
-				t.Fatalf("err = %v (%T), want ProtocolVersionMismatchError", err, err)
-			}
-			if mismatch.Got != wanted || mismatch.Want != ProtocolVersion {
-				t.Fatalf("mismatch = %+v, want Got=%q Want=%q", mismatch, wanted, ProtocolVersion)
-			}
-		})
 	}
 }
 
@@ -254,113 +108,123 @@ func TestLegacyProtocolVersion(t *testing.T) {
 	}
 }
 
-func TestClientInitializeDoesNotTranslateAnotherErrorCode(t *testing.T) {
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := client.Initialize(ctx, InitializeParams{ProtocolVersion: ProtocolVersion})
-		done <- err
-	}()
-
-	request := <-transport.writes
-	transport.reads <- ErrorMessage(request.Request.ID, WireError{
-		Code:    CodeInternalError,
-		Message: `protocol version "` + ProtocolVersion + `" is incompatible; want "evener-appwire-v5"`,
-		Data:    ErrorData{EvenerErrorInfo: ErrorInternal},
-	})
-	err := <-done
-	if mismatch, ok := errors.AsType[ProtocolVersionMismatchError](err); ok {
-		t.Fatalf("a non-InvalidRequest error became a protocol mismatch: %+v", mismatch)
+// TestClientInitializeRefusals covers the protocol-version mismatch paths:
+// a mismatched response, the legacy InvalidRequest refusal, an error carrying
+// another code whose message matches that refusal, and a generic
+// InvalidRequest. Every refused initialize leaves no frame after the error.
+func TestClientInitializeRefusals(t *testing.T) {
+	legacyRefusalMessage := func(wanted string) string {
+		return `protocol version "` + ProtocolVersion + `" is incompatible; want "` + wanted + `"`
 	}
-	wire, ok := errors.AsType[WireError](err)
-	if !ok || wire.Code != CodeInternalError {
-		t.Fatalf("err = %v (%T), want the original InternalError", err, err)
+	legacyMismatch := func(wanted string) func(*testing.T, error) {
+		return func(t *testing.T, err error) {
+			var mismatch ProtocolVersionMismatchError
+			if !errors.As(err, &mismatch) {
+				t.Fatalf("err = %v (%T), want ProtocolVersionMismatchError", err, err)
+			}
+			if mismatch.Got != wanted || mismatch.Want != ProtocolVersion {
+				t.Fatalf("mismatch = %+v, want Got=%q Want=%q", mismatch, wanted, ProtocolVersion)
+			}
+		}
 	}
-}
+	cases := []struct {
+		name     string
+		response func(ID) Message
+		check    func(*testing.T, error)
+	}{
+		{
+			name: "mismatched protocol response",
+			response: func(id ID) Message {
+				return ResponseMessage(id, InitializeResponse{ProtocolVersion: "evener-appwire-v1"})
+			},
+			check: func(t *testing.T, err error) {
+				if err == nil {
+					t.Fatal("mismatched initialize response accepted")
+				}
+				// The mismatch must be matchable by type (kata zedg), not by
+				// parsing the message: hubstart's incompatible-hub screen
+				// depends on errors.As here to tell "hub speaks a different
+				// protocol" apart from any other dial failure.
+				var mismatch ProtocolVersionMismatchError
+				if !errors.As(err, &mismatch) {
+					t.Fatalf("err = %v (%T), want errors.As match for ProtocolVersionMismatchError", err, err)
+				}
+				if mismatch.Got != "evener-appwire-v1" || mismatch.Want != ProtocolVersion {
+					t.Fatalf("mismatch = %+v, want Got=%q Want=%q", mismatch, "evener-appwire-v1", ProtocolVersion)
+				}
+			},
+		},
+		{
+			name: "legacy refusal evener-appwire-v5",
+			response: func(id ID) Message {
+				return ErrorMessage(id, InvalidRequest(legacyRefusalMessage("evener-appwire-v5")))
+			},
+			check: legacyMismatch("evener-appwire-v5"),
+		},
+		{
+			name: "legacy refusal evener-appwire-v99",
+			response: func(id ID) Message {
+				return ErrorMessage(id, InvalidRequest(legacyRefusalMessage("evener-appwire-v99")))
+			},
+			check: legacyMismatch("evener-appwire-v99"),
+		},
+		{
+			name: "another error code carrying the legacy refusal message",
+			response: func(id ID) Message {
+				return ErrorMessage(id, WireError{
+					Code:    CodeInternalError,
+					Message: legacyRefusalMessage("evener-appwire-v5"),
+					Data:    ErrorData{EvenerErrorInfo: ErrorInternal},
+				})
+			},
+			check: func(t *testing.T, err error) {
+				if mismatch, ok := errors.AsType[ProtocolVersionMismatchError](err); ok {
+					t.Fatalf("a non-InvalidRequest error became a protocol mismatch: %+v", mismatch)
+				}
+				wire, ok := errors.AsType[WireError](err)
+				if !ok || wire.Code != CodeInternalError {
+					t.Fatalf("err = %v (%T), want the original InternalError", err, err)
+				}
+			},
+		},
+		{
+			name: "generic invalid request",
+			response: func(id ID) Message {
+				return ErrorMessage(id, InvalidRequest("unsupported appwire protocol"))
+			},
+			check: func(t *testing.T, err error) {
+				if _, ok := errors.AsType[WireError](err); !ok {
+					t.Fatalf("err = %v (%T), want WireError", err, err)
+				}
+				if mismatch, ok := errors.AsType[ProtocolVersionMismatchError](err); ok {
+					t.Fatalf("generic invalid request became a protocol mismatch: %+v", mismatch)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := newMemoryTransport()
+			client := NewClient(transport)
+			ctx := t.Context()
+			client.Start(ctx)
 
-func TestClientInitializeLeavesGenericInvalidRequestAlone(t *testing.T) {
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-	ctx := t.Context()
-	client.Start(ctx)
+			done := make(chan error, 1)
+			go func() {
+				_, err := client.Initialize(ctx, InitializeParams{ProtocolVersion: ProtocolVersion})
+				done <- err
+			}()
 
-	done := make(chan error, 1)
-	go func() {
-		_, err := client.Initialize(ctx, InitializeParams{ProtocolVersion: ProtocolVersion})
-		done <- err
-	}()
-
-	request := <-transport.writes
-	transport.reads <- ErrorMessage(request.Request.ID, InvalidRequest("unsupported appwire protocol"))
-	err := <-done
-	if _, ok := errors.AsType[WireError](err); !ok {
-		t.Fatalf("err = %v (%T), want WireError", err, err)
-	}
-	if mismatch, ok := errors.AsType[ProtocolVersionMismatchError](err); ok {
-		t.Fatalf("generic invalid request became a protocol mismatch: %+v", mismatch)
-	}
-}
-
-func TestClientUpgradeRoundTrip(t *testing.T) {
-	transport := newMemoryTransport()
-	client := NewClient(transport)
-
-	ctx := t.Context()
-	client.Start(ctx)
-
-	done := make(chan struct {
-		resp UpgradeResponse
-		err  error
-	}, 1)
-	go func() {
-		resp, err := client.Upgrade(ctx, UpgradeParams{Requested: "snapshot"})
-		done <- struct {
-			resp UpgradeResponse
-			err  error
-		}{resp: resp, err: err}
-	}()
-
-	var written Message
-	select {
-	case written = <-transport.writes:
-	case <-time.After(time.Second):
-		t.Fatal("request was not written")
-	}
-	if written.Request.Method != MethodEvenerUpgrade {
-		t.Fatalf("method=%q", written.Request.Method)
-	}
-	var params UpgradeParams
-	if err := json.Unmarshal(written.Request.Params, &params); err != nil {
-		t.Fatalf("params decode: %v", err)
-	}
-	if params.Requested != "snapshot" {
-		t.Fatalf("params=%+v", params)
-	}
-
-	transport.reads <- ResponseMessage(written.Request.ID, UpgradeResponse{
-		Channel:        "snapshot",
-		Archive:        "evener_linux_amd64.tar.gz",
-		RestartMessage: "Restart evener to use the upgraded binary.",
-	})
-
-	var result struct {
-		resp UpgradeResponse
-		err  error
-	}
-	select {
-	case result = <-done:
-	case <-time.After(time.Second):
-		t.Fatal("response was not routed")
-	}
-	if result.err != nil {
-		t.Fatalf("Upgrade: %v", result.err)
-	}
-	if result.resp.Channel != "snapshot" || result.resp.Archive != "evener_linux_amd64.tar.gz" {
-		t.Fatalf("response=%+v", result.resp)
+			request := <-transport.writes
+			transport.reads <- tc.response(request.Request.ID)
+			err := <-done
+			select {
+			case msg := <-transport.writes:
+				t.Fatalf("unexpected write after refused initialize: %+v", msg)
+			default:
+			}
+			tc.check(t, err)
+		})
 	}
 }
 
