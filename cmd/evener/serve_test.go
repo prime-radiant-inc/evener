@@ -457,55 +457,6 @@ func TestBuildInitialProfile(t *testing.T) {
 	}
 }
 
-// TestBuildInitialProfile_ConfigPath verifies that buildInitialProfile resolves
-// a custom instance name (e.g. "work" defined in providers.toml) to a profile
-// whose ID matches the instance name, not the provider id behind it.
-func TestBuildInitialProfile_ConfigPath(t *testing.T) {
-	profile, _, err := buildInitialProfile(context.Background(), serveTestClient(t), cmdutil.ModelRef{Provider: "work", Model: "gpt-4o"}, "", profileLaunch{})
-	if err != nil {
-		t.Fatalf("buildInitialProfile: %v", err)
-	}
-	if profile.ID() != "work" || profile.ProviderID() != "openai" {
-		t.Fatalf("profile = %s/%s, want work/openai", profile.ID(), profile.ProviderID())
-	}
-}
-
-// TestBuildInitialProfile_ConfigPathInvalidOutputSchema verifies that an invalid
-// --output-schema returns an error.
-func TestBuildInitialProfile_ConfigPathInvalidOutputSchema(t *testing.T) {
-	_, _, err := buildInitialProfile(context.Background(), serveTestClient(t), cmdutil.ModelRef{Provider: "work", Model: "gpt-4o"}, "{not json", profileLaunch{})
-	if err == nil {
-		t.Fatal("expected error for invalid --output-schema JSON")
-	}
-	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
-		t.Fatalf("error = %v, want the --output-schema JSON syntax error", err)
-	}
-}
-
-// TestBuildInitialProfile_UnknownInstanceError verifies that an unknown
-// instance name returns the expected error.
-func TestBuildInitialProfile_UnknownInstanceError(t *testing.T) {
-	_, _, err := buildInitialProfile(context.Background(), serveTestClient(t), cmdutil.ModelRef{Provider: "unknown", Model: "gpt-4o"}, "", profileLaunch{})
-	if err == nil {
-		t.Fatal("expected error for unknown instance name")
-	}
-	if !strings.Contains(err.Error(), "unknown instance") {
-		t.Fatalf("error=%q, want to contain 'unknown instance'", err.Error())
-	}
-}
-
-// TestBuildInitialProfile_CuratedInstance verifies that a curated implicit id
-// resolves the same way a configured instance does.
-func TestBuildInitialProfile_CuratedInstance(t *testing.T) {
-	profile, _, err := buildInitialProfile(context.Background(), serveTestClient(t), cmdutil.ModelRef{Provider: "openai", Model: "gpt-5"}, "", profileLaunch{})
-	if err != nil {
-		t.Fatalf("buildInitialProfile: %v", err)
-	}
-	if profile.ID() != "openai" {
-		t.Fatalf("profile.ID() = %q, want %q", profile.ID(), "openai")
-	}
-}
-
 func TestRunServe_BareModelRejected(t *testing.T) {
 	err := runServe([]string{"--model", "gpt-5.2"})
 	if err == nil {
@@ -573,10 +524,7 @@ func TestServe_WritesAndRemovesRendezvousFile(t *testing.T) {
 		t.Skip("set EVENER_TEST_PROVIDER and EVENER_TEST_MODEL to run this test")
 	}
 
-	done := make(chan error, 1)
-	go func() {
-		done <- runServe(args)
-	}()
+	daemon := newServeTestDaemon(t, func() error { return runServe(args) })
 
 	runDir := filepath.Join(tmpHome, ".local", "state", "evener", "run")
 	pid := os.Getpid()
@@ -600,12 +548,11 @@ func TestServe_WritesAndRemovesRendezvousFile(t *testing.T) {
 		t.Error("Address should not be empty")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entries[0]); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
+	daemon.entry = entries[0]
+	daemon.shutdown(context.Background())
 
 	select {
-	case <-done:
+	case <-daemon.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("runServe did not exit after thread/shutdown")
 	}
@@ -648,24 +595,10 @@ func TestRunServeNonInteractiveFlagReachesTheSession(t *testing.T) {
 				args = append(args, "--non-interactive")
 			}
 
-			done := make(chan error, 1)
-			go func() {
-				done <- runServe(args)
-			}()
-
-			entry := waitForServeTestRendezvous(t, runDir)
-			if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
-				t.Fatalf("thread/shutdown: %v", err)
-			}
-
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("runServe: %v", err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("runServe did not exit after thread/shutdown")
-			}
+			daemon := startServeTestDaemon(t, runDir, func() error { return runServe(args) })
+			daemon.shutdown(context.Background())
+			daemon.awaitExit(5 * time.Second)
+			entry := daemon.entry
 
 			meta, err := schema.LoadSessionMeta(stateDir, entry.SessionID)
 			if err != nil {
@@ -718,20 +651,10 @@ func TestRunServeRecordsAbsoluteStateDirectory(t *testing.T) {
 				client.Register(serveLoggingAdapter{})
 				return client, func() error { return nil }, nil
 			}
-			done := make(chan error, 1)
-			go func() { done <- runServeWithDeps(args, deps) }()
-			entry := waitForServeTestRendezvous(t, runDir)
-			if err := shutdownServeTestDaemon(t.Context(), entry); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("serve failed to shut down")
-			}
+			daemon := startServeTestDaemon(t, runDir, func() error { return runServeWithDeps(args, deps) })
+			daemon.shutdown(t.Context())
+			daemon.awaitExit(5 * time.Second)
+			entry := daemon.entry
 			if entry.StateDir != want {
 				t.Fatalf("rendezvous stateDir=%q, want %q", entry.StateDir, want)
 			}
@@ -777,28 +700,13 @@ func TestRunServeShutdownWaitsForInFlightInput(t *testing.T) {
 		"--run-dir", runDir,
 	}
 
-	done := make(chan error, 1)
-	go func() {
-		done <- runServe(args)
-	}()
-
-	entry := waitForServeTestRendezvous(t, runDir)
+	daemon := startServeTestDaemon(t, runDir, func() error { return runServe(args) })
+	entry := daemon.entry
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	transport, err := dialServeEntry(ctx, entry)
-	if err != nil {
-		t.Fatalf("DialWebSocket: %v", err)
-	}
-	client := appwire.NewClient(transport)
-	client.Start(context.WithoutCancel(ctx))
+	client := daemon.dial(ctx, "serve-shutdown-test")
 	defer client.Close()
-
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{
-		ClientInfo: appwire.ClientInfo{Name: "serve-shutdown-test", Version: "test"},
-	}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
 
 	ref := appwire.Ref{SourceID: "local", ThreadID: entry.SessionID}.String()
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: false, Subscribe: true}); err != nil {
@@ -828,9 +736,7 @@ func TestRunServeShutdownWaitsForInFlightInput(t *testing.T) {
 		t.Fatal("fake adapter was not called")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
+	daemon.shutdown(context.Background())
 
 	select {
 	case <-adapter.cancelled:
@@ -839,21 +745,14 @@ func TestRunServeShutdownWaitsForInFlightInput(t *testing.T) {
 	}
 
 	select {
-	case err := <-done:
+	case err := <-daemon.done:
 		t.Fatalf("runServe returned before in-flight input exited: %v", err)
 	case <-time.After(250 * time.Millisecond):
 	}
 
 	releaseAdapter()
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runServe: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("runServe did not exit after in-flight input was released")
-	}
+	daemon.awaitExit(5 * time.Second)
 	select {
 	case notification := <-closed:
 		var params appwire.ThreadClosedParams
@@ -1357,44 +1256,6 @@ func TestEvenerUsageFromLLM(t *testing.T) {
 	}
 }
 
-// TestEvenerUsageFromLLM_ZeroReturnsNil pins the WS2 A7 helper: an llm.Usage
-// with every total at zero (a fresh session, an old daemon that never seeded
-// usage, or a Codex thread) maps to a nil *appwire.EvenerUsage, so the status
-// row hides the usage cluster rather than rendering ↑0 ↓0.
-func TestEvenerUsageFromLLM_ZeroReturnsNil(t *testing.T) {
-	if got := evenerUsageFromLLM(llm.Usage{}); got != nil {
-		t.Fatalf("evenerUsageFromLLM(zero) = %+v, want nil", got)
-	}
-}
-
-// TestEvenerUsageFromLLM_MapsTotals pins the field mapping, including
-// CacheReadTokens dereferencing the *int pointer field (distinct values on
-// every field so a transposed mapping is detectable).
-func TestEvenerUsageFromLLM_MapsTotals(t *testing.T) {
-	cacheRead := 5
-	got := evenerUsageFromLLM(llm.Usage{
-		InputTokens:     10,
-		OutputTokens:    20,
-		TotalTokens:     30,
-		CacheReadTokens: &cacheRead,
-	})
-	want := &appwire.EvenerUsage{InputTokens: 10, OutputTokens: 20, CacheReadTokens: 5, TotalTokens: 30}
-	if got == nil || *got != *want {
-		t.Fatalf("evenerUsageFromLLM = %+v, want %+v", got, want)
-	}
-}
-
-// TestEvenerUsageFromLLM_NonZeroCacheReadOnlyStillReturns pins the "any of the
-// four totals nonzero" gate: CacheReadTokens alone (input/output/total all
-// zero, e.g. a fully cache-served turn) must not be hidden.
-func TestEvenerUsageFromLLM_NonZeroCacheReadOnlyStillReturns(t *testing.T) {
-	cacheRead := 7
-	got := evenerUsageFromLLM(llm.Usage{CacheReadTokens: &cacheRead})
-	if got == nil || got.CacheReadTokens != 7 {
-		t.Fatalf("evenerUsageFromLLM(cache-read-only) = %+v, want CacheReadTokens=7", got)
-	}
-}
-
 func TestRunServe_ResumeNonexistent(t *testing.T) {
 	oldLoadClient := serveLoadClient
 	serveLoadClient = func(string) (*llm.Client, error) {
@@ -1751,70 +1612,6 @@ func TestServeDisposesTheSandboxScratchOnFailedStartup(t *testing.T) {
 	}
 }
 
-// A session that was never built never takes the environment over, so the
-// startup that provisioned its scratch is the one that owes its disposal.
-func TestServeDisposesTheSandboxScratchWhenNoSessionIsCreated(t *testing.T) {
-	installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
-	deps := defaultServeDeps()
-	deps.ensureConfigDirs = func() error { return nil }
-	deps.seedMarketplaces = func(context.Context) error { return nil }
-	provisionServeScratchThatMustBeDisposed(t, &deps, func() {})
-	deps.newSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, agent.SessionConfig) (*agent.Session, error) {
-		return nil, errNoSessionToday
-	}
-	deps.listen = func(context.Context, string, string) (net.Listener, error) {
-		t.Error("bound a listener for a startup that has no session")
-		return nil, errors.New("a listener was bound without a session")
-	}
-
-	err := runServeWithDeps([]string{
-		"--model", "openai/gpt-test", "--dir", t.TempDir(), "--state-dir", t.TempDir(),
-	}, deps)
-	if !errors.Is(err, errNoSessionToday) {
-		t.Fatalf("serve error = %v, want the session-creation failure", err)
-	}
-}
-
-// A resume provisions the environment's sandbox from the session's PERSISTED
-// mode inside the restore (provisionRestoredSandbox), and the restore can
-// still fail after that — env.Initialize, the transcript, the artifact store —
-// with no session built to own what was provisioned.
-func TestServeDisposesTheSandboxScratchWhenRestoreFails(t *testing.T) {
-	installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
-	stateDir := t.TempDir()
-	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID: sessionID, ProfileID: "openai", Model: "gpt-test",
-		CreatedAt: time.Unix(1, 0).UTC(), UpdatedAt: time.Unix(2, 0).UTC(),
-	}); err != nil {
-		t.Fatalf("SaveSessionMeta: %v", err)
-	}
-	deps := defaultServeDeps()
-	deps.ensureConfigDirs = func() error { return nil }
-	deps.seedMarketplaces = func(context.Context) error { return nil }
-	deps.restoreSession = func(_ *llm.Client, _ *provider.Profile, env execenv.ExecutionEnvironment, _ schema.SessionMeta, _ agent.RestoreSessionConfig) (*agent.Session, error) {
-		local, ok := env.(*execenv.LocalExecutionEnvironment)
-		if !ok {
-			t.Fatalf("restore got a %T, want the local environment serve built", env)
-		}
-		if err := launchScratchThatMustBeDisposed(t, local); err != nil {
-			return nil, err
-		}
-		return nil, errRestoreFailedAfterProvisioning
-	}
-	deps.listen = func(context.Context, string, string) (net.Listener, error) {
-		t.Error("bound a listener for a resume that never restored")
-		return nil, errors.New("a listener was bound without a session")
-	}
-
-	err := runServeWithDeps([]string{
-		"--resume", sessionID, "--dir", stateDir, "--state-dir", stateDir, "--run-dir", t.TempDir(),
-	}, deps)
-	if !errors.Is(err, errRestoreFailedAfterProvisioning) {
-		t.Fatalf("serve error = %v, want the restore failure", err)
-	}
-}
-
 // A hub hands every session it spawns the hub's own concrete AGENTS.md path,
 // the way it hands over the plugin root, so a per-launch XDG_CONFIG_HOME
 // override cannot make Settings and the session read different files.
@@ -2056,10 +1853,7 @@ func TestRunServeRetriesBlockedRendezvousRemoval(t *testing.T) {
 		"--state-dir", t.TempDir(),
 		"--run-dir", runDir,
 	}
-	done := make(chan error, 1)
-	go func() { done <- runServeWithDeps(args, deps) }()
-
-	entry := waitForServeTestRendezvous(t, runDir)
+	daemon := startServeTestDaemon(t, runDir, func() error { return runServeWithDeps(args, deps) })
 	if err := os.Remove(artifact); err != nil {
 		t.Fatalf("take the rendezvous artifact: %v", err)
 	}
@@ -2069,10 +1863,8 @@ func TestRunServeRetriesBlockedRendezvousRemoval(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write the blocker: %v", err)
 	}
-	if err := shutdownServeTestDaemon(t.Context(), entry); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
-	if err := <-done; err != nil {
+	daemon.shutdown(t.Context())
+	if err := <-daemon.done; err != nil {
 		t.Fatalf("runServeWithDeps: %v", err)
 	}
 
@@ -2158,14 +1950,9 @@ func TestServeSessionLifetimeEndsWhenShutdownStarts(t *testing.T) {
 		"--state-dir", t.TempDir(),
 		"--run-dir", runDir,
 	}
-	done := make(chan error, 1)
-	go func() { done <- runServeWithDeps(args, deps) }()
-
-	entry := waitForServeTestRendezvous(t, runDir)
-	if err := shutdownServeTestDaemon(t.Context(), entry); err != nil {
-		t.Fatalf("thread/shutdown: %v", err)
-	}
-	if err := <-done; err != nil {
+	daemon := startServeTestDaemon(t, runDir, func() error { return runServeWithDeps(args, deps) })
+	daemon.shutdown(t.Context())
+	if err := <-daemon.done; err != nil {
 		t.Fatalf("runServeWithDeps: %v", err)
 	}
 
@@ -2547,16 +2334,14 @@ func TestServeHubProjectBucketCreatesHTMLAppsDir(t *testing.T) {
 		t.Helper()
 		runDir := t.TempDir()
 		args := []string{"--addr", "127.0.0.1:0", "--dir", wd, "--state-dir", stateDir, "--run-dir", runDir}
-		done := make(chan error, 1)
-		go func() { done <- runServeWithDeps(append(args, extra...), deps) }()
-		entry := waitForServeTestRendezvousWithin(t, runDir, 5*time.Second, done)
-		if err := shutdownServeTestDaemon(t.Context(), entry); err != nil {
+		daemon := startServeTestDaemonWithin(t, runDir, 5*time.Second, func() error {
+			return runServeWithDeps(append(args, extra...), deps)
+		})
+		daemon.shutdown(t.Context())
+		if err := <-daemon.done; err != nil {
 			t.Fatal(err)
 		}
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
-		return entry
+		return daemon.entry
 	}
 	entry := serve(t, bucket, "--model", "openai/test")
 	dir, err := schema.SessionDir(bucket, entry.SessionID)

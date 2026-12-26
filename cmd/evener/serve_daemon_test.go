@@ -56,7 +56,7 @@ func newServeTestDaemon(t *testing.T, start func() error) *serveTestDaemon {
 
 // dialServeTestClient connects an appwire client to entry and initializes it
 // with the test client name. The caller closes the client.
-func dialServeTestClient(t *testing.T, ctx context.Context, entry rendezvous.Entry, clientName string) *appwire.Client {
+func dialServeTestClient(ctx context.Context, t *testing.T, entry rendezvous.Entry, clientName string) *appwire.Client {
 	t.Helper()
 	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
@@ -76,7 +76,7 @@ func dialServeTestClient(t *testing.T, ctx context.Context, entry rendezvous.Ent
 // dial connects a client to the daemon and initializes it with clientName.
 func (d *serveTestDaemon) dial(ctx context.Context, clientName string) *appwire.Client {
 	d.t.Helper()
-	return dialServeTestClient(d.t, ctx, d.entry, clientName)
+	return dialServeTestClient(ctx, d.t, d.entry, clientName)
 }
 
 // shutdown asks the daemon to stop over thread/shutdown and fails the test if
