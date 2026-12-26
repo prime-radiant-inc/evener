@@ -947,7 +947,7 @@ func TestConvertToATIF_TurnKindMapping(t *testing.T) {
 					if _, has := step.Extra["evener_kind"]; has {
 						t.Errorf("Steps[%d].Extra[evener_kind] = %v, want absent", i, step.Extra["evener_kind"])
 					}
-				} else if want.evenerKind != "" && step.Extra["evener_kind"] != want.evenerKind {
+				} else if step.Extra["evener_kind"] != want.evenerKind {
 					t.Errorf("Steps[%d].Extra[evener_kind] = %v, want %q", i, step.Extra["evener_kind"], want.evenerKind)
 				}
 			}
