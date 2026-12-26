@@ -147,11 +147,11 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 		testwait.Receive(t, "the second refresh to contend on the lock", contended)
 		close(release)
 
-		first := testwait.Receive(t, "the token refresh to return", firstResults)
+		first := testwait.Receive(t, "the first refresh to return", firstResults)
 		if first.err != nil {
 			t.Fatalf("first Refresh: %v", first.err)
 		}
-		second := testwait.Receive(t, "the token refresh to return", secondResults)
+		second := testwait.Receive(t, "the second refresh to return", secondResults)
 		if second.err != nil {
 			t.Fatalf("second Refresh: %v", second.err)
 		}

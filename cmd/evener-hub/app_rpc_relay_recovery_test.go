@@ -398,10 +398,7 @@ func TestHubRPCThreadReadRecoversEstablishedRelayAfterSourceClose(t *testing.T) 
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notificationsA := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsA}
-	err := testwait.Receive(t, "the initial ThreadRead", readErr)
-	if err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	notificationsA <- relayDeltaNotification(t, threadID, "event A")
 	expectRelayDelta(t, client.Notifications(), "event A")
@@ -444,10 +441,7 @@ func TestHubRelayRecoveryEmitsThreadResyncBeforeReplacementNotifications(t *test
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notificationsA := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsA}
-	err := testwait.Receive(t, "the initial ThreadRead", readErr)
-	if err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	awaitRelayThreadRead(t, readErr)
 	select {
 	case got := <-client.Notifications():
 		t.Fatalf("initial relay emitted notification %+v, want none", got)
@@ -501,10 +495,7 @@ func TestHubRelayRecoveryDoesNotDuplicateSourceResync(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notificationsA := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsA}
-	err := testwait.Receive(t, "the initial ThreadRead", readErr)
-	if err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	close(notificationsA)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -662,10 +653,7 @@ func TestHubRelayRecoveryUsesAuthoritativeRefNotStaleThreadID(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notificationsA := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsA}
-	err := testwait.Receive(t, "the initial ThreadRead", readErr)
-	if err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	// The subscription ends, so the relay recovers. The current ID has moved on
 	// (an identity replacement), leaving the original bare threadId stale.
@@ -754,10 +742,7 @@ func TestHubRPCThreadReadRelayRecoveryBackoffAndReset(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notificationsA := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsA}
-	err := testwait.Receive(t, "the initial ThreadRead", readErr)
-	if err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	close(notificationsA)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -921,10 +906,7 @@ func TestHubRelayGivesUpOnARunningTurnAfterRepeatedRedialFailures(t *testing.T) 
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notifications}
-	err := testwait.Receive(t, "the initial ThreadRead", readErr)
-	if err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	// The turn opens; the reader is now watching a spinner. Then the daemon
 	// is gone (kill -9): its notification channel closes with no error and
@@ -1024,10 +1006,7 @@ func TestHubRelayGivesUpAnchorsAtHistoryStartWhenNothingWasForwarded(t *testing.
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notifications}
-	err := testwait.Receive(t, "the initial ThreadRead", readErr)
-	if err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	// The turn opens, but the daemon dies before recording anything: the
 	// relay forwards a running status and nothing else.
@@ -1087,10 +1066,7 @@ func TestHubRelayNoSyntheticFailureWithoutActiveTurn(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notifications}
-	err := testwait.Receive(t, "the initial ThreadRead", readErr)
-	if err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	awaitRelayThreadRead(t, readErr)
 	close(notifications)
 
 	for i, delay := range []time.Duration{
@@ -1134,10 +1110,7 @@ func TestHubRPCThreadReadRecoveryBacksOffUnusableChannelsWithoutDroppingFirstNot
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	established := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: established}
-	err := testwait.Receive(t, "the initial ThreadRead", readErr)
-	if err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	close(established)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -1206,10 +1179,7 @@ func TestHubRPCThreadReadClientCloseCancelsRelayRecoveryWait(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notifications}
-	err := testwait.Receive(t, "the initial ThreadRead", readErr)
-	if err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	close(notifications)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -1241,8 +1211,7 @@ func TestHubRPCThreadReadClientCloseCancelsRelayRecoveryWait(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	replacementNotifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: replacementNotifications}
-	err = testwait.Receive(t, "the replacement ThreadRead", replacementReadErr)
-	if err != nil {
+	if err := testwait.Receive(t, "the replacement ThreadRead", replacementReadErr); err != nil {
 		t.Fatalf("replacement ThreadRead: %v", err)
 	}
 }
@@ -1342,10 +1311,7 @@ func TestHubRPCThreadReadRereadJoinsRelayRecovery(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	notificationsA := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsA}
-	err := testwait.Receive(t, "the initial ThreadRead", readErr)
-	if err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	awaitRelayThreadRead(t, readErr)
 
 	close(notificationsA)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -2125,6 +2091,15 @@ func expectResyncParams(t *testing.T, got appwire.Notification, wantThreadID, wa
 	want := appwire.ThreadResyncParams{ThreadID: wantThreadID, Ref: wantRef}
 	if params != want {
 		t.Fatalf("thread resync params=%+v, want %+v", params, want)
+	}
+}
+
+// awaitRelayThreadRead waits for the relay's first ThreadRead to return and
+// fails if it returned an error.
+func awaitRelayThreadRead(t *testing.T, readErr <-chan error) {
+	t.Helper()
+	if err := testwait.Receive(t, "the initial ThreadRead", readErr); err != nil {
+		t.Fatalf("ThreadRead: %v", err)
 	}
 }
 

@@ -1645,15 +1645,11 @@ func TestAuthenticator_ConcurrentStale401RefreshesOnce(t *testing.T) {
 		}()
 		return results
 	}
-	awaitResult := func(results <-chan getResult, what string) getResult {
-		t.Helper()
-		return testwait.Receive(t, what, results)
-	}
 
 	secondResult := sendGet()
 	testwait.Receive(t, "the second stale-token request to reach the server", bReceived)
 	firstResult := sendGet()
-	first := awaitResult(firstResult, "the first concurrent GET to return")
+	first := testwait.Receive(t, "the first concurrent GET to return", firstResult)
 	if first.err != nil {
 		t.Fatalf("first concurrent GET: %v", first.err)
 	}
@@ -1662,7 +1658,7 @@ func TestAuthenticator_ConcurrentStale401RefreshesOnce(t *testing.T) {
 	}
 
 	closeReleaseB()
-	second := awaitResult(secondResult, "the second concurrent GET to return")
+	second := testwait.Receive(t, "the second concurrent GET to return", secondResult)
 	if second.err != nil {
 		t.Fatalf("second concurrent GET: %v", second.err)
 	}

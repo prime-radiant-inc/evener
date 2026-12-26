@@ -103,8 +103,7 @@ func TestReadFileCappedCtxObservesCancellation(t *testing.T) {
 		_, err := readFileCappedCtx(ctx, stalledAferoFS{}, "kmsg-shaped")
 		done <- err
 	}()
-	err := testwait.Receive(t, "readFileCappedCtx(cancelled) to observe the cancellation", done)
-	if !errors.Is(err, context.Canceled) {
+	if err := testwait.Receive(t, "readFileCappedCtx(cancelled) to return", done); !errors.Is(err, context.Canceled) {
 		t.Fatalf("readFileCappedCtx(cancelled) = %v, want context.Canceled", err)
 	}
 }

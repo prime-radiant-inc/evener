@@ -77,11 +77,6 @@ func installWatchBelowValidation(t *testing.T, jm *jobManager, a watchArgs) {
 }
 
 // waitForTestSignal waits for ch to close, failing with label if it does not.
-//
-// The wait is testwait.Receive's: one budget shared with testwait.Until and
-// kept short of the test binary's own deadline, so a hang reports this label
-// instead of losing to the deadline and dying in the runtime's goroutine
-// dump.
 func waitForTestSignal(t *testing.T, ch <-chan struct{}, label string) {
 	t.Helper()
 	// TRIPWIRE: callers signal in-process with no real I/O; the guard only
