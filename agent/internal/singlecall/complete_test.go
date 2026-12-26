@@ -834,7 +834,6 @@ func TestCompleteRouted(t *testing.T) {
 		route           string
 		messages        []llm.Message
 		wantMediaErr    bool
-		wantRanSession  bool
 		wantModels      []string
 		repeat          bool
 	}{
@@ -869,7 +868,6 @@ func TestCompleteRouted(t *testing.T) {
 			reject:          invalidModel,
 			route:           "openai/gpt-4.1-nano",
 			messages:        documentMessages,
-			wantRanSession:  true,
 			wantModels:      []string{"gpt-4.1-nano", "gpt-5.4"},
 		},
 		{
@@ -886,7 +884,6 @@ func TestCompleteRouted(t *testing.T) {
 			reject:          invalidModel,
 			route:           "anthropic/claude-x",
 			messages:        documentMessages,
-			wantRanSession:  true,
 			wantModels:      []string{"claude-x", "claude-mythos-preview"},
 		},
 		{
@@ -908,7 +905,6 @@ func TestCompleteRouted(t *testing.T) {
 			reject:          refusal(400, "unexpected model"),
 			route:           "OPENAI/gpt-5.2",
 			messages:        []llm.Message{llm.User("hi")},
-			wantRanSession:  true,
 			wantModels:      []string{"gpt-5.2"},
 		},
 		{
@@ -950,8 +946,8 @@ func TestCompleteRouted(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Complete error = %v, want success", err)
 				}
-				if completion.RanSessionModel != tc.wantRanSession {
-					t.Fatalf("RanSessionModel = %v, want %v", completion.RanSessionModel, tc.wantRanSession)
+				if !completion.RanSessionModel {
+					t.Fatal("Complete did not report a session-model run")
 				}
 				if got := completion.Response.Text(); got != "answered" {
 					t.Fatalf("response = %q, want answered", got)
