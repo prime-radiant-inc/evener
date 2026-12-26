@@ -141,8 +141,9 @@ relative to the walk. No call receives another call's token.
    per-response index.
 2. The same tests pass with exactly one focused body decode per body, and a
    response/event with no tool calls performs zero. A tool-free case per
-   provider (`TestRawArgs_NonStream_NoToolCallsDecodesNothing` or
-   `..._NoFunctionCallsDecodesNothing`) asserts the zero. They cover:
+   provider (`TestRawArgs_FocusedBodyDecodes` in Chat Completions and Responses,
+   and `TestRawArgs_NonStream_FocusedBodyDecodes` in Anthropic) asserts the
+   zero. They cover:
    Chat Completions non-streaming `Complete` and the JSON branch of
    `ExtractRecordedResponse`; Chat Completions one streamed chunk with several
    tool-call deltas; Gemini non-streaming `Complete` and one streamed event
@@ -153,9 +154,9 @@ relative to the walk. No call receives another call's token.
    index alignment is exercised, and each call's arguments use a distinct
    invalid-UTF-8 byte and non-canonical spacing. The responses accumulated
    settlement path (`body == nil`, `rawItems` set) asserts zero body decodes.
-3. Existing `TestRawArgs_*` tests keep passing unchanged, including the
-   single-call invalid-UTF-8, non-canonical JSON, null-fallback, stream-index,
-   and multi-call tests from #2640.
+3. Existing raw-argument checks keep passing in the folded tables, including
+   the single-call invalid-UTF-8, non-canonical JSON, null-fallback,
+   stream-index, and multi-call cases from #2640.
 4. Run `go test ./llm/providers/chatcompletions ./llm/providers/google
    ./llm/providers/anthropic ./llm/providers/responses
    ./llm/providers/internal/protocolhttp -count=1` and `make build`. Read the
