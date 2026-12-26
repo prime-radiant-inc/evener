@@ -157,3 +157,51 @@ func TestAPointerFileOfAnotherWorktreeGrantsNothing(t *testing.T) {
 		t.Errorf("%s is granted the git dir of %s", holder, owner)
 	}
 }
+
+// includeThroughLinkedHooks makes a checkout whose .git/hooks is a link to store
+// and whose config includes a file there through it, and one through an ordinary
+// linked folder named hooks as well.
+func includeThroughLinkedHooks(t *testing.T) (cwd, store string) {
+	t.Helper()
+	cwd, store = materializeWorkspace(t, MainCheckout), filepath.Join(varTmpDir(t), "hooks")
+	link := filepath.Join(cwd, ".git", "hooks")
+	if err := os.RemoveAll(link); err != nil {
+		t.Fatal(err)
+	}
+	ordinary := filepath.Join(cwd, "kept")
+	for _, dir := range []string{store, ordinary} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		appendFile(t, filepath.Join(dir, "included.cfg"), "[user]\n\tname = one\n")
+	}
+	symlink(t, store, link)
+	symlink(t, "kept", filepath.Join(cwd, "hooks"))
+	for _, included := range []string{"hooks/included.cfg", "../hooks/included.cfg", "../hooks/included.cfg"} {
+		writeInclude(t, filepath.Join(cwd, ".git", "config"), included)
+	}
+	return cwd, store
+}
+
+// What .git/hooks leads to stays protected from commands and file tools, while
+// an ordinary linked folder stays writable beneath.
+func TestLinkedHooksFolderStaysProtected(t *testing.T) {
+	requireGit(t)
+	cwd, store := includeThroughLinkedHooks(t)
+	policy := SandboxPolicy{Mode: ModeWorkspaceWrite, ExtraWritableRoots: []string{filepath.Dir(store)}}
+	rp := grantWrapper(t, hostWithHome(t, "darwin"), policy, cwd).Policy()
+	text, params := SeatbeltPolicy(rp, SessionDirs{}, identifier.ResolveClean)
+	if !writeDenied(text, params, store) {
+		t.Errorf("commands can write in %s", store)
+	}
+	held := func(path string) bool {
+		return isUnderAnyRoot(path, rp.GitSurfacesHolding(path))
+	}
+	if hook := filepath.Join(store, "pre-commit"); !held(hook) {
+		t.Errorf("the file tools can write %s", hook)
+	}
+	kept := filepath.Join(cwd, "kept")
+	if writeDenied(text, params, kept) || held(filepath.Join(kept, "file")) || held(filepath.Join(cwd, "hooks", "file")) {
+		t.Errorf("%s, an ordinary linked folder, is protected beneath", kept)
+	}
+}

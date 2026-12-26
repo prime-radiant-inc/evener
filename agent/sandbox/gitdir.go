@@ -168,12 +168,19 @@ func changedGitLinkRefusal(rp ResolvedPolicy, link gitLink) error {
 }
 
 // protectReadThrough protects paths, which git reads the repository through, and
-// records those that are links.
+// records those that are links. A protected surface that is a link to a folder
+// (.git/hooks) has that folder protected as well.
 func (l *GitLayout) protectReadThrough(paths []string) {
+	surfaces, known := slices.Clone(l.ProtectedPaths), len(l.links)
 	for _, p := range paths {
 		l.ProtectedPaths = appendUnique(l.ProtectedPaths, p)
 	}
 	l.recordLinks(paths)
+	for _, link := range l.links[known:] {
+		if slices.Contains(surfaces, link.entry) && isRealDir(link.place) {
+			l.ProtectedPaths = appendUnique(l.ProtectedPaths, link.place)
+		}
+	}
 }
 
 // recordLinks records those of paths that are links.
@@ -721,8 +728,7 @@ func withIncludeProtections(l GitLayout) (GitLayout, error) {
 		l.otherConfigs = append(l.otherConfigs, places...)
 		others = append(others, slices.DeleteFunc(found, func(f string) bool { return slices.Contains(places, f) && !inWritable(f) })...)
 	}
-	l.protectReadThrough(own)
-	l.protectReadThrough(others)
+	l.protectReadThrough(slices.Concat(own, others))
 	// A file the session's own git reads is protected as such.
 	l.otherConfigs = slices.DeleteFunc(dedupeRoots(l.otherConfigs), func(p string) bool { return slices.Contains(own, p) })
 	l.recordLinks(l.otherConfigs)

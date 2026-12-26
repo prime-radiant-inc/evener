@@ -1617,3 +1617,22 @@ func TestSeatbeltLiveCommitWithALinkedPointerFile(t *testing.T) {
 		t.Errorf("committing: %v: %s", err, out)
 	}
 }
+
+// Hooks in a folder that .git/hooks leads to stay as they are when the session
+// starts because a config includes a file through that link.
+func TestSeatbeltLiveLinkedHooksFolderStaysAsItIs(t *testing.T) {
+	requireLiveSeatbelt(t)
+	cwd, store := includeThroughLinkedHooks(t)
+	w := grantWrapper(t, RealProber{}.Probe(), SandboxPolicy{Mode: ModeWorkspaceWrite, ExtraWritableRoots: []string{filepath.Dir(store)}}, cwd)
+	for _, dir := range []string{store, filepath.Join(cwd, ".git", "hooks")} {
+		if out, err := confineAndRun(t, w, cwd, "echo x > '"+dir+"/pre-commit'"); err == nil {
+			t.Errorf("a command wrote a hook in %s: %s", dir, out)
+		}
+	}
+	if out, err := confineAndRun(t, w, cwd, "mv '"+store+"' '"+store+".moved'"); err == nil {
+		t.Errorf("a command moved the hooks folder: %s", out)
+	}
+	if out, err := confineAndRun(t, w, cwd, "echo x > '"+filepath.Dir(store)+"/file'"); err != nil {
+		t.Errorf("writing beside the hooks folder: %v: %s", err, out)
+	}
+}

@@ -132,7 +132,8 @@ The policy itself depends only on what the user chose:
   directories above either, also where that file lies in an extra writable root,
   and each command and derived policy needs the recorded link, as for `.git`. A
   policy whose commands write nothing derives others without that check. A link to
-  a folder is held itself; files beneath it that git does not read stay writable. A
+  a folder is held itself; files beneath it that git does not read stay writable,
+  except that the folder a `.git/hooks` link leads to stays protected whole. A
   command checks the ones in its own git dir, not those in other linked worktrees'
   entries, which the profile denies by one rule, plus one for each file they lead
   to and each other link on the way. The file tools write none of those files, on both systems. Bubblewrap cannot mount on a link,
