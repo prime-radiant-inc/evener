@@ -672,42 +672,6 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 	// as one group: AppendBatch writes them with a single fsync and rolls the
 	// whole group back on failure (all-or-nothing). A lone pending event stays
 	// on the appendEvent seam inside appendWatchSendEvents.
-	// Without the batch seam (jm.appendEvents == nil) a multi-event group has
-	// no atomic write: keep the pre-batch sequential protocol instead, so a
-	// later eviction write can fail while the pending event is already
-	// durable — persisted=true with each durable prefix committed to the
-	// runtime map — instead of leaving a durable prefix behind an ok=false
-	// return that never commits it.
-	if len(record.evictions) != 0 && jm.appendEvents == nil && len(teardownEvents) == 0 {
-		if err := jm.appendWatchSendEvents(record.pendingEvents); err != nil {
-			jm.enqueueWatchNotifications([]jobNotification{
-				watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send pending state failed: "+limitWatchText(err.Error(), watchReadErrorMaxChars)),
-			})
-			return state, false, err
-		}
-		// Promote the receipt before the runtime map publishes the frame to
-		// drains, so a drain that delivers it at once reuses that receipt.
-		completed, verr := jm.verifyStableWatchEnqueue(enqueueReceipt, record.persisted)
-		enqueueCompleted = completed
-		jm.commitWatchSendPendingRecord(record, d.allowAfterTerminalExpiry)
-		var evictionDiagnostics []jobNotification
-		for _, eviction := range record.evictions {
-			applied, err := jm.appendWatchSendTerminalSnapshots([]watchSendTerminalSnapshot{eviction.terminal})
-			if err != nil {
-				jm.removeWatchSendTerminalSnapshots(applied)
-				jm.enqueueWatchNotifications([]jobNotification{
-					watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send pending state failed: "+limitWatchText(err.Error(), watchReadErrorMaxChars)),
-				})
-				return record.persisted, true, err
-			}
-			jm.removeWatchSendTerminalSnapshots(applied)
-			evictionDiagnostics = append(evictionDiagnostics, eviction.diagnostic)
-		}
-		for _, diagnostic := range evictionDiagnostics {
-			jm.enqueueWatchNotifications([]jobNotification{diagnostic})
-		}
-		return record.persisted, true, verr
-	}
 	group := append([]jobstore.Event(nil), record.pendingEvents...)
 	group = append(group, teardownEvents...)
 	var evictionSnapshots []watchSendTerminalSnapshot
@@ -745,9 +709,7 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 // verifyStableWatchEnqueue completes an admitted stable enqueue and checks the
 // persisted pending frame survives a durable refold. Callers run it before
 // committing the frame to the runtime map, so no drain sees the frame before
-// its receipt is promoted and remembered. Both persist branches
-// (the nil-seam sequential protocol and the batch group write) share it so
-// their verification cannot diverge. completed reports whether
+// its receipt is promoted and remembered. completed reports whether
 // CompleteWatchEnqueue consumed the receipt: the caller must still skip the
 // deferred abort when a later refold check fails. A nil receipt is a
 // non-stable send: nothing to verify.
@@ -1470,7 +1432,7 @@ func (jm *jobManager) appendWatchSendEvents(events []jobstore.Event) error {
 	// Single-event appends stay on the appendEvent seam — one fsync either way,
 	// and fault-injection harnesses stubbing only appendEvent keep intercepting
 	// settle/drop/pending writes (same shape as appendJobEvents).
-	if len(events) > 1 && jm.appendEvents != nil {
+	if len(events) > 1 {
 		if err := jm.appendEvents(events); err != nil {
 			return err
 		}

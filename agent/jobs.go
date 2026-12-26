@@ -368,7 +368,7 @@ func (jm *jobManager) appendJobEvents(events []jobstore.Event) error {
 	if len(events) == 0 {
 		return nil
 	}
-	if len(events) == 1 || jm.appendEvents == nil {
+	if len(events) == 1 {
 		for _, event := range events {
 			if err := jm.appendEvent(event); err != nil {
 				return err
