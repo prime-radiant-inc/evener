@@ -367,6 +367,233 @@ func TestARawSubschemaPriceLetsAFittingRequestThrough(t *testing.T) {
 	}
 }
 
+// TestEmittedToolSchemaPricing pins the effective tool-list byte count across
+// the paths that decide the schema bytes: a builder substitution, a strict
+// projection on a capable and incapable route, a route without a deriver, an
+// override caller stamp, and the unprepared no-parameter schemas each built-in
+// protocol emits.
+func TestEmittedToolSchemaPricing(t *testing.T) {
+	nilDef := []ToolDefinition{{Name: "current_time"}}
+	openDef := []ToolDefinition{{Name: "current_time", Parameters: defaultToolParameters()}}
+	closedDef := []ToolDefinition{{Name: "current_time", Parameters: closedEmptyParameters()}}
+	preparedParameterless := []ToolDefinition{ToolDefinition{Name: "current_time"}.WithNoParametersDeclared()}
+
+	for _, tc := range []struct {
+		name     string
+		parallel bool
+		defs     []ToolDefinition
+		res      registry.Resolved
+		override bool
+		want     int
+		check    func(*testing.T, Request, int, []ToolDefinition)
+	}{
+		{
+			name:     "builder substitution raises the price and the estimate bills it",
+			parallel: true,
+			defs:     parameterlessCatalog(4),
+			check: func(t *testing.T, req Request, advertised int, defs []ToolDefinition) {
+				res := responsesRowOn(false)
+				// The definition omits Parameters entirely, which is what the caller wrote: the
+				// catalog's own count therefore carries no schema for it. The Responses builder
+				// supplies the open empty object, so the request that dispatches is larger than
+				// the one the catalog describes, and an input cap between the two prices admits
+				// a request over budget.
+				priced := EffectiveToolsJSONBytes(req, res, false)
+				if priced <= advertised {
+					t.Fatalf("priced count = %d, want more than the catalog's %d: the builder supplies a schema for a "+
+						"parameterless tool, and that is the list the wire carries", priced, advertised)
+				}
+
+				// The expected number is the builder's own answer, not a second expression
+				// of the rule written here: pricing and emitting must be one decision.
+				p, ok := ProtocolFor(res.Protocol)
+				if !ok {
+					t.Fatalf("no protocol registered for %q", res.Protocol)
+				}
+				deriver, ok := p.(ToolSchemaDeriver)
+				if !ok {
+					t.Fatalf("protocol %q does not derive tool schemas", res.Protocol)
+				}
+				emitted, changed := deriver.EmitToolSchemas(defs, res)
+				if !changed {
+					t.Fatal("the fixture does not make the builder change anything")
+				}
+				if want := ToolsJSONBytes(emitted); priced != want {
+					t.Fatalf("priced count = %d, want the emitted list's %d", priced, want)
+				}
+
+				// The estimate bills that count, and the stamped request is left alone: a
+				// price is a measurement, not a request edit.
+				if got, want := EstimateInputTokensForRoute(res, req, false).Tokens,
+					EstimateInputTokensForResolved(res, Request{
+						Provider: req.Provider, Model: req.Model, Messages: req.Messages,
+						Tools: defs, ToolsJSONBytes: priced,
+					}).Tokens; got != want {
+					t.Fatalf("route reading = %d, want the emitted list's %d", got, want)
+				}
+				if req.ToolsJSONBytes != advertised {
+					t.Fatalf("the request's own stamp moved to %d, want the catalog's %d", req.ToolsJSONBytes, advertised)
+				}
+			},
+		},
+		{
+			name:     "strict capability closes the parameterless schema",
+			parallel: true,
+			defs:     preparedParameterless,
+			check: func(t *testing.T, req Request, advertised int, _ []ToolDefinition) {
+				// A strict route sends different schema bytes, so the price has to follow it.
+				// A certified schema is projected without growing it, so the difference comes
+				// from a parameterless declaration: a strict route substitutes the closed empty
+				// object where every other route sends the open one. The same catalog on the
+				// same route without the capability is the control: there the builder leaves the
+				// definitions alone and the price must not move.
+				strictPriced := EffectiveToolsJSONBytes(req, responsesRowOn(true), false)
+				if strictPriced <= advertised {
+					t.Fatalf("strict-capable price = %d, want more than the catalog's %d: the projection closes the "+
+						"object and states a required list", strictPriced, advertised)
+				}
+
+				// The control. A route without the capability sends this schema unchanged,
+				// so its price is the catalog's count and nothing moved.
+				if got := EffectiveToolsJSONBytes(req, responsesRowOn(false), false); got != advertised {
+					t.Fatalf("route without strict enforcement priced the catalog at %d, want the catalog's %d: its "+
+						"builder sends this schema unchanged", got, advertised)
+				}
+			},
+		},
+		{
+			name:     "route with no deriver prices the handed list",
+			parallel: false,
+			defs:     []ToolDefinition{{Name: "parameterless"}},
+			check: func(t *testing.T, req Request, declared int, _ []ToolDefinition) {
+				// A route with no deriver prices the list it is handed, whatever the request
+				// carries. The stand-in has no EmitToolSchemas method, so there is no emitted
+				// list to ask about and the definitions the route receives are the definitions
+				// it sends. Every registered protocol derives except this one, so the row is
+				// registered here rather than resolved from a real instance.
+				noDeriver := registry.Resolved{Instance: "emitted-price", ModelID: "model", WireID: "model"}
+				noDeriver.Protocol = registerTestProtocol(func(id stubProtocol) Protocol { return id })
+
+				if got := EffectiveToolsJSONBytes(req, noDeriver, false); got != declared {
+					t.Fatalf("route without a deriver priced the catalog at %d, want the list it is handed, %d", got, declared)
+				}
+				strictCharge := EffectiveToolsJSONBytes(req, responsesRowOn(true), false)
+				if strictCharge == declared {
+					t.Fatalf("fixture does not distinguish the routes: the strict projection left the count at %d", declared)
+				}
+				// An override marshals the definitions it is handed, so a stamp the caller
+				// measured is the answer there; only a route with a builder re-derives.
+				stamped := req
+				stamped.ToolsJSONBytes = strictCharge
+				if got := EffectiveToolsJSONBytes(stamped, noDeriver, true); got != strictCharge {
+					t.Fatalf("an override's reading = %d, want the caller's stamp %d: an override marshals the definitions it "+
+						"is handed", got, strictCharge)
+				}
+			},
+		},
+		{
+			name:     "retargeted request prices the second route",
+			parallel: true,
+			defs:     []ToolDefinition{{Name: "parameterless"}},
+			check: func(t *testing.T, req Request, advertised int, _ []ToolDefinition) {
+				// A price produced for one route is not a price for another. The same catalog
+				// on a strict Responses route and on a relaxed one emits different bytes.
+				// Because the price is computed from the route rather than carried on the
+				// request, retargeting a request cannot retain the first route's charge.
+				strict := EffectiveToolsJSONBytes(req, responsesRowOn(true), false)
+				if strict == advertised {
+					t.Fatalf("fixture does not distinguish the routes: the strict projection left the count at %d", advertised)
+				}
+				relaxed := EffectiveToolsJSONBytes(req, responsesRowOn(false), false)
+				if relaxed == strict {
+					t.Fatalf("relaxed price = %d, the same as the strict %d: each route prices its own emission", relaxed, strict)
+				}
+				// The relaxed route's substituted open object is smaller than the closed one
+				// with its stated required list.
+				if relaxed >= strict {
+					t.Fatalf("relaxed price = %d, want less than the strict %d", relaxed, strict)
+				}
+			},
+		},
+		{
+			name:     "strict openai-responses closes nil",
+			parallel: true,
+			defs:     nilDef,
+			res:      registry.Resolved{Protocol: registry.ProtocolOpenAIResponses, Caps: registry.Caps{StrictTools: new(true)}},
+			want:     ToolsJSONBytes(closedDef),
+		},
+		{
+			name:     "non-strict openai-responses synthesizes open object",
+			parallel: true,
+			defs:     nilDef,
+			res:      registry.Resolved{Protocol: registry.ProtocolOpenAIResponses, Caps: registry.Caps{StrictTools: new(false)}},
+			want:     ToolsJSONBytes(openDef),
+		},
+		{
+			name:     "strict openai-chat closes nil",
+			parallel: true,
+			defs:     nilDef,
+			res:      registry.Resolved{Protocol: registry.ProtocolOpenAIChat, Caps: registry.Caps{StrictTools: new(true)}},
+			want:     ToolsJSONBytes(closedDef),
+		},
+		{
+			name:     "non-strict openai-chat omits nil",
+			parallel: true,
+			defs:     nilDef,
+			res:      registry.Resolved{Protocol: registry.ProtocolOpenAIChat, Caps: registry.Caps{StrictTools: new(false)}},
+			want:     ToolsJSONBytes(nilDef),
+		},
+		{
+			name:     "anthropic synthesizes open object",
+			parallel: true,
+			defs:     nilDef,
+			res:      registry.Resolved{Protocol: registry.ProtocolAnthropic},
+			want:     ToolsJSONBytes(openDef),
+		},
+		{
+			name:     "google synthesizes open object",
+			parallel: true,
+			defs:     nilDef,
+			res:      registry.Resolved{Protocol: registry.ProtocolGoogle},
+			want:     ToolsJSONBytes(openDef),
+		},
+		{
+			name:     "override keeps caller nil",
+			parallel: true,
+			defs:     nilDef,
+			res:      registry.Resolved{Protocol: registry.ProtocolOpenAIResponses, Caps: registry.Caps{StrictTools: new(true)}},
+			override: true,
+			want:     ToolsJSONBytes(nilDef),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.parallel {
+				t.Parallel()
+			}
+			advertised := ToolsJSONBytes(tc.defs)
+			if tc.check == nil {
+				unstamped := Request{Tools: tc.defs}
+				if got := EffectiveToolsJSONBytes(unstamped, tc.res, tc.override); got != tc.want {
+					t.Fatalf("EffectiveToolsJSONBytes(unstamped) = %d, want %d", got, tc.want)
+				}
+				stamped := Request{Tools: tc.defs, ToolsJSONBytes: advertised}
+				if got := EffectiveToolsJSONBytes(stamped, tc.res, tc.override); got != tc.want {
+					t.Fatalf("EffectiveToolsJSONBytes(caller-stamped) = %d, want %d", got, tc.want)
+				}
+				return
+			}
+			req := Request{
+				Provider:       "emitted-price",
+				Model:          "model",
+				Messages:       []Message{User("x")},
+				Tools:          tc.defs,
+				ToolsJSONBytes: advertised,
+			}
+			tc.check(t, req, advertised, tc.defs)
+		})
+	}
+}
+
 // responsesWireParams is the first tool's parameter schema in a Responses body.
 func responsesWireParams(t *testing.T, body map[string]any) map[string]any {
 	t.Helper()

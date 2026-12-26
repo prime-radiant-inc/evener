@@ -312,6 +312,164 @@ func TestGitHubCopilotShippedLiveGate(t *testing.T) {
 	}
 }
 
+// TestGitHubCopilotLive drives the opt-in live Copilot routes: the probe
+// through the real adapters and hand-built rows, and the shipped provider gate
+// through the real registry record, shipped authenticator and llm.Client
+// request path. Without EVENER_GITHUB_COPILOT_E2E=1 every row skips, so default
+// runs stay deterministic and network-free.
+func TestGitHubCopilotLive(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		skip string
+		run  func(*testing.T, context.Context, string, string)
+	}{
+		{
+			name: "live probe",
+			skip: "set EVENER_GITHUB_COPILOT_E2E=1 to run the live GitHub Copilot probe",
+			run: func(t *testing.T, probeCtx context.Context, stateDir, baseURL string) {
+				const instance = "github-copilot"
+				recorder := &copilotHeaderRecorder{base: http.DefaultTransport}
+				client := &http.Client{Transport: recorder, Timeout: 2 * time.Minute}
+				restore := installCopilotProtocolClient(client)
+				defer restore()
+
+				// The raw /models fetch supplies the family, endpoint, and capability facts
+				// the shipped ListModels parser does not carry; the real protocol listing
+				// proves the same IDs come back through Evener's own model-listing path.
+				roster, err := fetchCopilotRoster(probeCtx, client, baseURL, stateDir, instance)
+				if err != nil {
+					t.Fatalf("roster fetch: %v", err)
+				}
+				if len(roster) == 0 {
+					t.Fatal("GitHub Copilot advertised no models")
+				}
+				listingRes := copilotResolved(baseURL, "", "", "", nil)
+				listingCtx := llm.WithScopedAuthenticator(probeCtx, registry.AuthOAuthGitHubCopilot, tokenauth.ScopedCopilot(stateDir))
+				listed, err := chatcompletions.DefaultProtocol.ListModels(listingCtx, listingRes)
+				if err != nil {
+					t.Fatalf("ListModels through the Chat Completions protocol: %v", err)
+				}
+				listedIDs := make([]string, 0, len(listed))
+				for _, m := range listed {
+					listedIDs = append(listedIDs, m.ID)
+				}
+				t.Logf("Copilot advertised %d models through the real Chat Completions listing", len(listed))
+
+				runs := planCopilotLiveRuns(roster)
+				if len(runs) == 0 {
+					logCopilotRosterDiagnostics(t, roster)
+					t.Fatal("no advertised family/protocol combination supports a tool loop")
+				}
+				requireCopilotRunsListed(t, runs, listedIDs)
+				probeCtx = llm.WithScopedAuthenticator(probeCtx, registry.AuthOAuthGitHubCopilot, tokenauth.ScopedCopilot(stateDir))
+				for _, run := range runs {
+					t.Run(run.family+"/"+run.scenario.Name, func(t *testing.T) {
+						if run.MissingPin {
+							logCopilotRosterDiagnostics(t, roster)
+							t.Fatalf("enabled pinned scenario %q wants live model %q, but no advertised model offered it with the required endpoint, vision, tools, and streaming", run.scenario.Name, run.scenario.ModelPin)
+						}
+						runCopilotLiveScenario(probeCtx, t, run, baseURL, recorder)
+					})
+				}
+			},
+		},
+		{
+			name: "shipped live gate",
+			skip: "set EVENER_GITHUB_COPILOT_E2E=1 to run the shipped GitHub Copilot live gate",
+			run: func(t *testing.T, gateCtx context.Context, stateDir, baseURL string) {
+				const instance = "github-copilot"
+				reg, err := registry.Load(
+					registry.WithStateRoot(stateDir),
+					registry.WithNoUserLayer(),
+					registry.WithOffline(true),
+					registry.WithoutCache(),
+					registry.WithEnv(func(key string) (string, bool) {
+						if key == "GITHUB_COPILOT_BASE_URL" && strings.TrimSpace(os.Getenv("EVENER_GITHUB_COPILOT_BASE_URL")) != "" {
+							return baseURL, true
+						}
+						return "", false
+					}),
+				)
+				if err != nil {
+					t.Fatalf("load the real registry: %v", err)
+				}
+				if _, ok := reg.Instance(instance); !ok {
+					t.Fatalf("the real registry does not list %q although its OAuth record is ready (state root %s)", instance, reg.StateRoot())
+				}
+
+				// The shipped client, not a hand-built row: requests resolve through the
+				// registry record, and the shipped authenticator supplies the credential.
+				recorder := &copilotHeaderRecorder{base: http.DefaultTransport}
+				restore := installCopilotProtocolClient(&http.Client{Transport: recorder, Timeout: 2 * time.Minute})
+				defer restore()
+				client := llm.NewClient(llm.WithRegistry(reg), llm.WithClientStateDir(""))
+				gateCtx = llm.WithScopedAuthenticator(gateCtx, registry.AuthOAuthGitHubCopilot, tokenauth.ScopedCopilot(stateDir))
+
+				listing, err := client.Models(gateCtx, instance)
+				if err != nil {
+					t.Fatalf("live model listing through the shipped client: %v", err)
+				}
+				if !listing.Live || !listing.Usable {
+					t.Fatalf("live model listing through the shipped client: live=%v usable=%v models=%d", listing.Live, listing.Usable, len(listing.Models))
+				}
+				t.Logf("the shipped listing offered %d visible models", len(listing.Models))
+
+				// The raw roster carries the family, endpoint, and vision facts the shipped
+				// listing parser does not publish; the shipped listing above is what proved
+				// those models are the ones this account actually offers.
+				roster, err := fetchCopilotRoster(gateCtx, &http.Client{Transport: recorder, Timeout: 2 * time.Minute}, baseURL, stateDir, instance)
+				if err != nil {
+					t.Fatalf("roster fetch: %v", err)
+				}
+				if len(roster) == 0 {
+					t.Fatal("GitHub Copilot advertised no models")
+				}
+				runs := planCopilotLiveRuns(roster)
+				for _, run := range runs {
+					if run.MissingPin {
+						logCopilotRosterDiagnostics(t, roster)
+						t.Fatalf("enabled pinned scenario %q wants live model %q, but no advertised model offered it with the required endpoint, vision, tools, and streaming", run.scenario.Name, run.scenario.ModelPin)
+					}
+				}
+				for _, scenario := range copilotLiveScenarios {
+					if !scenario.Enabled {
+						continue
+					}
+					if !copilotLiveScenarioRan(runs, scenario) {
+						logCopilotRosterDiagnostics(t, roster)
+						t.Fatalf("enabled scenario %q is not covered by the live roster; every enabled scenario is mandatory", scenario.Name)
+					}
+				}
+				listedIDs := make([]string, 0, len(listing.Models))
+				for _, row := range listing.Models {
+					listedIDs = append(listedIDs, row.ModelID)
+				}
+				requireCopilotRunsListed(t, runs, listedIDs)
+				for _, run := range runs {
+					t.Run(run.family+"/"+run.scenario.Name, func(t *testing.T) {
+						runCopilotShippedScenario(gateCtx, t, client, run, recorder)
+					})
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if os.Getenv("EVENER_GITHUB_COPILOT_E2E") != "1" {
+				t.Skip(tc.skip)
+			}
+			stateDir := copilotProbeStateDir(t)
+			liveCtx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
+			defer cancel()
+			copilotProbeLogin(liveCtx, t, stateDir)
+			baseURL := "https://api.githubcopilot.com"
+			if override := strings.TrimSpace(os.Getenv("EVENER_GITHUB_COPILOT_BASE_URL")); override != "" {
+				baseURL = override
+			}
+			tc.run(t, liveCtx, stateDir, baseURL)
+		})
+	}
+}
+
 // runCopilotShippedScenario drives one scenario through the shipped client. The
 // registry picks the production-preferred route the account advertises for the
 // model; when the scenario's approved route is the model's other advertised
@@ -632,6 +790,188 @@ func TestPlanCopilotLiveRunsMarksEnabledPinnedScenarioWithNoMatchingModel(t *tes
 		if !found {
 			t.Fatalf("planner silently dropped enabled pinned scenario %s", name)
 		}
+	}
+}
+
+// TestPlanCopilotLiveRuns covers the planner's model selection, route
+// preference, and pinned-image rules over advertised rosters.
+func TestPlanCopilotLiveRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		roster []copilotLiveModel
+		check  func(*testing.T, []copilotLiveRun)
+	}{
+		{
+			name: "falls back to chat completions without endpoint metadata",
+			roster: []copilotLiveModel{
+				{
+					ID:                "gpt-no-endpoint-metadata",
+					Family:            "gpt",
+					PickerEnabled:     true,
+					SupportsTools:     true,
+					SupportsStreaming: true,
+				},
+			},
+			check: func(t *testing.T, runs []copilotLiveRun) {
+				if len(runs) == 0 {
+					t.Fatal("planner returned no run for a tool/stream-capable model with no endpoint metadata")
+				}
+				chat := false
+				for _, run := range runs {
+					if run.scenario.Name == "chat" && run.scenario.Endpoint == "/chat/completions" && run.model.ID == "gpt-no-endpoint-metadata" {
+						chat = true
+					}
+				}
+				if !chat {
+					t.Fatalf("planner did not select /chat/completions for gpt-no-endpoint-metadata: %+v", runs)
+				}
+			},
+		},
+		{
+			name: "skips models hidden from the picker",
+			roster: []copilotLiveModel{
+				{
+					ID:                 "internal-model",
+					Family:             "gpt",
+					SupportedEndpoints: []string{"/chat/completions"},
+					SupportsTools:      true,
+					SupportsStreaming:  true,
+				},
+				{
+					ID:                 "picker-model",
+					Family:             "gpt",
+					PickerEnabled:      true,
+					SupportedEndpoints: []string{"/chat/completions"},
+					SupportsTools:      true,
+					SupportsStreaming:  true,
+				},
+			},
+			check: func(t *testing.T, runs []copilotLiveRun) {
+				chat := false
+				for _, run := range runs {
+					if run.model.ID == "internal-model" {
+						t.Fatalf("planner selected picker-hidden model %q", run.model.ID)
+					}
+					if run.scenario.Name == "chat" && run.model.ID == "picker-model" {
+						chat = true
+					}
+				}
+				if !chat {
+					t.Fatalf("planner did not select the picker-enabled model: %+v", runs)
+				}
+			},
+		},
+		{
+			name: "prefers responses over chat for ordinary text",
+			roster: []copilotLiveModel{
+				{
+					ID:                 "dual-endpoint-model",
+					Family:             "gpt",
+					PickerEnabled:      true,
+					SupportedEndpoints: []string{"/chat/completions", "/responses"},
+					SupportsTools:      true,
+					SupportsStreaming:  true,
+				},
+			},
+			check: func(t *testing.T, runs []copilotLiveRun) {
+				var ordinary []copilotLiveRun
+				for _, run := range runs {
+					if !run.scenario.Images {
+						ordinary = append(ordinary, run)
+					}
+				}
+				if len(ordinary) != 1 {
+					t.Fatalf("ordinary text runs = %+v, want exactly one", ordinary)
+				}
+				if ordinary[0].scenario.Endpoint != "/responses" {
+					t.Fatalf("ordinary text route = %q, want /responses", ordinary[0].scenario.Endpoint)
+				}
+			},
+		},
+		{
+			name: "pins images to exact model",
+			roster: []copilotLiveModel{
+				{
+					ID:                 "claude-sonnet-4.5",
+					Family:             "claude",
+					PickerEnabled:      true,
+					SupportedEndpoints: []string{"/chat/completions", "/v1/messages"},
+					SupportsTools:      true,
+					SupportsStreaming:  true,
+					SupportsVision:     true,
+				},
+				{
+					ID:                 "claude-haiku-5.5",
+					Family:             "claude",
+					PickerEnabled:      true,
+					SupportedEndpoints: []string{"/chat/completions", "/v1/messages"},
+					SupportsTools:      true,
+					SupportsStreaming:  true,
+					SupportsVision:     true,
+				},
+			},
+			check: func(t *testing.T, runs []copilotLiveRun) {
+				for _, name := range []string{"chat-image", "messages-image"} {
+					var got []string
+					for _, run := range runs {
+						if run.scenario.Name == name && !run.MissingPin {
+							got = append(got, run.model.ID)
+						}
+					}
+					if !slices.Equal(got, []string{"claude-haiku-5.5"}) {
+						t.Fatalf("%s models = %v, want exactly [claude-haiku-5.5]", name, got)
+					}
+				}
+			},
+		},
+		{
+			name: "marks enabled pinned scenario with no matching model",
+			roster: []copilotLiveModel{
+				{
+					ID:                 "claude-haiku-5.5-preview",
+					Family:             "claude",
+					PickerEnabled:      true,
+					SupportedEndpoints: []string{"/chat/completions", "/v1/messages"},
+					SupportsTools:      true,
+					SupportsStreaming:  true,
+					SupportsVision:     true,
+				},
+				{
+					ID:                 "claude-sonnet-4.5",
+					Family:             "claude",
+					PickerEnabled:      true,
+					SupportedEndpoints: []string{"/chat/completions", "/v1/messages"},
+					SupportsTools:      true,
+					SupportsStreaming:  true,
+					SupportsVision:     true,
+				},
+			},
+			check: func(t *testing.T, runs []copilotLiveRun) {
+				for _, name := range []string{"chat-image", "messages-image"} {
+					found := false
+					for _, run := range runs {
+						if run.scenario.Name != name {
+							continue
+						}
+						found = true
+						if !run.MissingPin {
+							t.Fatalf("%s ran against %q instead of failing on the absent pinned model", name, run.model.ID)
+						}
+						if run.scenario.ModelPin != "claude-haiku-5.5" {
+							t.Fatalf("%s pin = %q, want claude-haiku-5.5", name, run.scenario.ModelPin)
+						}
+					}
+					if !found {
+						t.Fatalf("planner silently dropped enabled pinned scenario %s", name)
+					}
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.check(t, planCopilotLiveRuns(tc.roster))
+		})
 	}
 }
 
