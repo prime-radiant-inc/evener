@@ -1112,7 +1112,7 @@ func TestEnvFloorRedirectsGoCachesForARelativeGoEnvFile(t *testing.T) {
 // spawn, so a Go cache under it is no longer served and goes to the temp directory.
 func TestEnvFloorRedirectsACacheWhoseRootWasRemoved(t *testing.T) {
 	home := t.TempDir()
-	gocache := filepath.Join(t.TempDir(), "gocache")
+	gocache := filepath.Join(clean(t.TempDir()), "gocache")
 	if err := os.MkdirAll(gocache, 0o755); err != nil {
 		t.Fatal(err)
 	}

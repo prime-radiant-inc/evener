@@ -720,7 +720,7 @@ func TestNewWrapperDropsACacheRootHoldingTheSessionTmp(t *testing.T) {
 // overlaid at the next spawn, and the cache is served again once it points
 // elsewhere.
 func TestServableCacheRootJudgesSharingAtEachSpawn(t *testing.T) {
-	cache, elsewhere := t.TempDir(), t.TempDir()
+	cache, elsewhere := clean(t.TempDir()), clean(t.TempDir())
 	link := filepath.Join(t.TempDir(), "library")
 	if err := os.Symlink(elsewhere, link); err != nil {
 		t.Fatal(err)

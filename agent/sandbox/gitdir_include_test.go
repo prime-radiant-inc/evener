@@ -59,9 +59,9 @@ func TestConfigIncludesAreProtectedThroughLinks(t *testing.T) {
 		}, []string{"included.cfg"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cwd, outside := materializeWorkspace(t, MainCheckout), realTempDir(t)
+			cwd, outside := materializeWorkspace(t, MainCheckout), clean(t.TempDir())
 			tc.setup(t, cwd, outside)
-			forEachSystem(t, HostFacts{Home: realTempDir(t)}, func(t *testing.T, facts HostFacts) {
+			forEachSystem(t, HostFacts{Home: clean(t.TempDir())}, func(t *testing.T, facts HostFacts) {
 				for _, mode := range []Mode{ModeRestricted, ModeWorkspaceWrite} {
 					rp, err := Resolve(SandboxPolicy{Mode: mode}, facts, cwd)
 					if err != nil {
@@ -81,7 +81,7 @@ func TestConfigIncludesAreProtectedThroughLinks(t *testing.T) {
 // A linked config larger than the reader's bound is not read.
 func TestALinkedConfigIsReadWithinItsBound(t *testing.T) {
 	requireGit(t)
-	cwd, outside := materializeWorkspace(t, MainCheckout), realTempDir(t)
+	cwd, outside := materializeWorkspace(t, MainCheckout), clean(t.TempDir())
 	shared := filepath.Join(outside, "shared.cfg")
 	linkConfig(t, cwd, shared, "../included.cfg")
 	appendFile(t, shared, strings.Repeat("# pad\n", gitConfigMaxBytes/6+1))
@@ -108,15 +108,6 @@ func writeInclude(t *testing.T, file, path string) {
 	appendFile(t, file, "[include]\n\tpath = "+path+"\n")
 }
 
-func realTempDir(t *testing.T) string {
-	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
 // A .git that is a link to a pointer file is read as git reads it, without
 // grants outside the worktree, and the pointer file is protected in its place.
 func TestALinkedGitPointerFileIsFollowed(t *testing.T) {
@@ -136,7 +127,7 @@ func TestALinkedGitPointerFileIsFollowed(t *testing.T) {
 			t.Errorf("%s is not protected: %v", p, l.ProtectedPaths)
 		}
 	}
-	forEachSystem(t, HostFacts{Home: realTempDir(t)}, func(t *testing.T, facts HostFacts) {
+	forEachSystem(t, HostFacts{Home: clean(t.TempDir())}, func(t *testing.T, facts HostFacts) {
 		if _, err := Resolve(SandboxPolicy{Mode: ModeReadOnly}, facts, cwd); err != nil {
 			t.Errorf("read-only: %v", err)
 		}
