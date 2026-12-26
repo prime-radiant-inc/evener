@@ -2,6 +2,7 @@ package apptranscript
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -48,315 +49,6 @@ func TestMemoryContextProjection(t *testing.T) {
 	item := items[0]
 	if item.Type != "systemMessage" || item.ID != "item_memory_context_0" || item.TurnID != "memory-turn" || item.Text != msg.Text() || item.Status != appwire.TurnStatusCompleted {
 		t.Fatalf("item=%+v", item)
-	}
-}
-
-// TestProjectTurnToolOnlyAssistantTurnHasNoAgentMessage pins the reload half of
-// the live projector's lazy agent-message materialization (kata yjyn): a round
-// that answered with tool calls alone -- empty text part included -- must
-// re-project to tool items only, so a reloaded transcript carries the same items
-// the live envelope did.
-func TestProjectTurnToolOnlyAssistantTurnHasNoAgentMessage(t *testing.T) {
-	items, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: ""},
-			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-				ID:        "call_read",
-				Name:      "read_file",
-				Arguments: []byte(`{"path":"README.md"}`),
-			}},
-		}},
-	}, NewToolCallRegistry(), nil, nil)
-
-	if len(items) != 1 || items[0].Type != "commandExecution" {
-		t.Fatalf("items=%+v, want only the tool call", items)
-	}
-}
-
-func TestProjectTurnMapsToolCallsAndResults(t *testing.T) {
-	toolNames := NewToolCallRegistry()
-	start, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{
-				ID:        "call_read",
-				Name:      "read_file",
-				Arguments: []byte(`{"path":"README.md","intent":"inspect docs"}`),
-			},
-		}}},
-	}, toolNames, nil, nil)
-
-	if len(start) != 1 || start[0].Type != "commandExecution" || start[0].Description != "inspect docs" {
-		t.Fatalf("tool start=%+v", start)
-	}
-	done, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_read",
-				Content:    "ok",
-				ToolState:  json.RawMessage(`{"job_id":"job_1"}`),
-			},
-		}}},
-	}, toolNames, nil, nil)
-
-	if len(done) != 1 || done[0].ToolName != "read_file" || done[0].Output != "ok" {
-		t.Fatalf("tool result=%+v", done)
-	}
-	if string(done[0].Raw) != `{"job_id":"job_1"}` {
-		t.Fatalf("tool result Raw = %s, want tool_state", done[0].Raw)
-	}
-}
-
-// TestProjectTurnStampsFailedStatusOnErroredToolResult (Go follow-up: the
-// projector/transcript hardcoded Status:"completed" on every settled item
-// regardless of IsError, so clients had to infer error state by checking
-// Error's presence instead of trusting Status). Reload must stamp
-// TurnStatusFailed when the persisted tool result carries IsError, matching
-// the live path.
-func TestProjectTurnStampsFailedStatusOnErroredToolResult(t *testing.T) {
-	toolNames := NewToolCallRegistry()
-	done, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_fail",
-				Name:       "shell",
-				Content:    "boom",
-				IsError:    true,
-			},
-		}}},
-	}, toolNames, nil, nil)
-
-	if len(done) != 1 {
-		t.Fatalf("items=%+v, want 1", done)
-	}
-	if done[0].Status != appwire.TurnStatusFailed {
-		t.Fatalf("errored tool result Status=%q, want %q", done[0].Status, appwire.TurnStatusFailed)
-	}
-	if done[0].Error != "boom" {
-		t.Fatalf("errored tool result Error=%q, want %q", done[0].Error, "boom")
-	}
-}
-
-// TestProjectTurnKeepsCompletedStatusOnSuccessfulToolResult pins the
-// non-error branch alongside the failed-status test above so both sides of
-// the status decision are exercised.
-func TestProjectTurnKeepsCompletedStatusOnSuccessfulToolResult(t *testing.T) {
-	toolNames := NewToolCallRegistry()
-	done, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_ok",
-				Name:       "shell",
-				Content:    "ok",
-			},
-		}}},
-	}, toolNames, nil, nil)
-
-	if len(done) != 1 {
-		t.Fatalf("items=%+v, want 1", done)
-	}
-	if done[0].Status != appwire.TurnStatusCompleted {
-		t.Fatalf("successful tool result Status=%q, want %q", done[0].Status, appwire.TurnStatusCompleted)
-	}
-}
-
-// TestProjectTurnCarriesPrevalOnlyOnReload (kata hgm1) pins the reload path
-// alongside the live one (TestAppEventProjectorToolCallEndCarriesPrevalOnly,
-// internal/appprojector): a persisted tool result whose IsError came from a
-// pre-dispatch rejection must still say so after a page reload.
-func TestProjectTurnCarriesPrevalOnlyOnReload(t *testing.T) {
-	toolNames := NewToolCallRegistry()
-	done, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_bad",
-				Name:       "ask_user",
-				Content:    "missing required field: header",
-				IsError:    true,
-				PrevalOnly: true,
-			},
-		}}},
-	}, toolNames, nil, nil)
-
-	if len(done) != 1 {
-		t.Fatalf("items=%+v, want 1", done)
-	}
-	if !done[0].PrevalOnly {
-		t.Fatal("expected PrevalOnly to survive reload")
-	}
-}
-
-// TestProjectTurnOmitsPrevalOnlyOnRealFailureReload pins the other direction:
-// a real execution failure's persisted result carries no PrevalOnly, and
-// reload must not default it true.
-func TestProjectTurnOmitsPrevalOnlyOnRealFailureReload(t *testing.T) {
-	toolNames := NewToolCallRegistry()
-	done, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_fail",
-				Name:       "shell",
-				Content:    "boom",
-				IsError:    true,
-			},
-		}}},
-	}, toolNames, nil, nil)
-
-	if len(done) != 1 {
-		t.Fatalf("items=%+v, want 1", done)
-	}
-	if done[0].PrevalOnly {
-		t.Fatal("a real execution failure must not carry PrevalOnly after reload")
-	}
-}
-
-// TestProjectTurnMapsToolResultExitCode (wire-honesty spec Part A): reload
-// promotes a shell tool's exit code from the persisted ToolState the same way
-// the live projector does.
-func TestProjectTurnMapsToolResultExitCode(t *testing.T) {
-	toolNames := NewToolCallRegistry()
-	done, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_shell",
-				Name:       "shell",
-				Content:    "ok",
-				ToolState:  json.RawMessage(`{"type":"shell","status":"completed","exit_code":1}`),
-			},
-		}}},
-	}, toolNames, nil, nil)
-
-	if len(done) != 1 || done[0].ExitCode == nil || *done[0].ExitCode != 1 {
-		t.Fatalf("tool result ExitCode=%v, want *1", done[0].ExitCode)
-	}
-}
-
-// TestProjectTurnMapsToolResultZeroExitCode (wire-honesty spec Part A, review
-// Minor) pins the boundary that makes the pointer field honest on reload too:
-// a successful shell run's persisted ToolState literally contains
-// "exit_code":0, which must produce a non-nil *int64 pointing at 0 —
-// distinguishable from the "no exit_code in ToolState at all" case
-// (TestProjectTurnOmitsExitCodeForNonShellToolState below), which leaves it
-// nil. Go's json only touches the pointer when the key is present, so this
-// already holds by construction; pinned here so it can never silently
-// regress.
-func TestProjectTurnMapsToolResultZeroExitCode(t *testing.T) {
-	toolNames := NewToolCallRegistry()
-	done, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_shell_zero",
-				Name:       "shell",
-				Content:    "ok",
-				ToolState:  json.RawMessage(`{"type":"shell","status":"completed","exit_code":0}`),
-			},
-		}}},
-	}, toolNames, nil, nil)
-
-	if len(done) != 1 || done[0].ExitCode == nil {
-		t.Fatalf("tool result ExitCode=nil, want a non-nil pointer to 0 (present-and-zero, not absent)")
-	}
-	if *done[0].ExitCode != 0 {
-		t.Fatalf("tool result ExitCode=%v, want *0", *done[0].ExitCode)
-	}
-}
-
-// TestProjectTurnOmitsExitCodeForNonShellToolState (wire-honesty spec Part A):
-// a non-shell tool's ToolState carries no exit_code, so reload must leave
-// ExitCode nil rather than fabricating zero.
-func TestProjectTurnOmitsExitCodeForNonShellToolState(t *testing.T) {
-	toolNames := NewToolCallRegistry()
-	done, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_read",
-				Name:       "read_file",
-				Content:    "ok",
-				ToolState:  json.RawMessage(`{"job_id":"job_1"}`),
-			},
-		}}},
-	}, toolNames, nil, nil)
-
-	if len(done) != 1 || done[0].ExitCode != nil {
-		t.Fatalf("tool result ExitCode=%v, want nil for a non-shell ToolState", done[0].ExitCode)
-	}
-}
-
-func TestProjectTurnProjectsToolResultOutputImages(t *testing.T) {
-	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
-	turn := schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID:     "call_img",
-				Name:           "screenshot",
-				Content:        "captured image",
-				ImageData:      png,
-				ImageMediaType: "image/png",
-			},
-		}}},
-	}
-
-	items, _ := ProjectTurnParts("turn_1", 1, turn, NewToolCallRegistry(), nil, func(result *llm.ToolResultData) []appwire.OutputImage {
-		if result == nil || len(result.ImageData) == 0 {
-			return nil
-		}
-		return []appwire.OutputImage{{
-			Source:    "tool-result",
-			Name:      result.Name,
-			MediaType: result.ImageMediaType,
-			Size:      int64(len(result.ImageData)),
-			SHA:       "sha-img",
-			URL:       "/s/01IMG/images/sha-img",
-		}}
-	})
-	if len(items) != 1 || items[0].Type != "commandExecution" {
-		t.Fatalf("items=%+v", items)
-	}
-	if len(items[0].OutputImages) != 1 || items[0].OutputImages[0].SHA != "sha-img" || items[0].OutputImages[0].URL != "/s/01IMG/images/sha-img" {
-		t.Fatalf("OutputImages=%+v", items[0].OutputImages)
-	}
-}
-
-func TestProjectTurnPreservesDelegateToolStateForColdReconciliation(t *testing.T) {
-	turn := schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_delegate",
-				Name:       "delegate",
-				Content:    `{"job_id":"job_A","delegate_id":"dlg_A","status":"running","task":"inspect billing","transcript_ref":"local:child"}`,
-				ToolState:  json.RawMessage(`{"job_id":"job_A","delegate_id":"dlg_A","status":"running","task":"inspect billing","transcript_ref":"local:child"}`),
-			},
-		}}},
-	}
-
-	items, _ := ProjectTurnParts("turn_1", 1, turn, &ToolCallRegistry{Names: map[string]string{"call_delegate": "delegate"}}, nil, nil)
-	if len(items) != 1 || items[0].Type != "commandExecution" || items[0].CallID != "call_delegate" {
-		t.Fatalf("items=%+v", items)
-	}
-	if !strings.Contains(string(items[0].Raw), `"delegate_id":"dlg_A"`) || !strings.Contains(string(items[0].Raw), `"transcript_ref":"local:child"`) {
-		t.Fatalf("delegate raw = %s", items[0].Raw)
 	}
 }
 
@@ -1095,188 +787,6 @@ func mustJSON(s string) string {
 	return string(b)
 }
 
-// TestProjectTurnStampsToolItemTimestamps (issue #37): a replayed tool row's
-// hover meta (timestamp · runtime) must come from REAL recorded times. The
-// transcript stamps every entry with when it was recorded, so an assistant
-// entry's tool-call item carries StartedAt (when the call was issued) and a
-// tool-results entry's item carries CompletedAt (when the result landed).
-// Zero timestamps stay unset — no epoch-0 fakes.
-func TestProjectTurnStampsToolItemTimestamps(t *testing.T) {
-	start := time.Unix(1_700_000_000, 0).UTC()
-	end := start.Add(3 * time.Second)
-	toolNames := NewToolCallRegistry()
-
-	items, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind:      schema.TurnAssistant,
-		Timestamp: start,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{
-				ID:        "call_read",
-				Name:      "read_file",
-				Arguments: []byte(`{"path":"README.md"}`),
-			},
-		}}},
-	}, toolNames, nil, nil)
-	if len(items) != 1 || items[0].Type != "commandExecution" {
-		t.Fatalf("tool start items=%+v", items)
-	}
-	if items[0].StartedAt == nil || *items[0].StartedAt != start.UnixMilli() {
-		t.Fatalf("tool call item StartedAt=%v, want %d (entry timestamp)", items[0].StartedAt, start.UnixMilli())
-	}
-
-	items, _ = ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind:      schema.TurnToolResults,
-		Timestamp: end,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_read",
-				Content:    "ok",
-			},
-		}}},
-	}, toolNames, nil, nil)
-	if len(items) != 1 || items[0].Type != "commandExecution" {
-		t.Fatalf("tool result items=%+v", items)
-	}
-	if items[0].CompletedAt == nil || *items[0].CompletedAt != end.UnixMilli() {
-		t.Fatalf("tool result item CompletedAt=%v, want %d (entry timestamp)", items[0].CompletedAt, end.UnixMilli())
-	}
-
-	// A zero entry timestamp mints no stamps.
-	items, _ = ProjectTurnParts("turn_3", 3, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{
-				ID:        "call_notime",
-				Name:      "read_file",
-				Arguments: []byte(`{"path":"x"}`),
-			},
-		}}},
-	}, toolNames, nil, nil)
-	if len(items) != 1 || items[0].StartedAt != nil {
-		t.Fatalf("zero-timestamp tool call item StartedAt=%v, want nil", items[0].StartedAt)
-	}
-}
-
-// TestProjectTurn_RepairedCommunicateRendersDeliveredMessage proves that a
-// healed-and-executed communicate (Arguments={}, RawArguments=malformed,
-// IsError=false) recovers its delivered message on reload. The durable record
-// stores Arguments={} + RawArguments, so CommunicateMessageFromArguments
-// returns "" — but repairing RawArguments with the same RepairJSON machinery
-// the live path used recovers the message, so reload renders the same text
-// live delivered. Before the fix the assistant turn emitted the raw malformed
-// bytes; after phase B it rendered nothing; this round fixes it to render the
-// healed message.
-func TestProjectTurn_RepairedCommunicateRendersDeliveredMessage(t *testing.T) {
-	const rawArgs = `{message: "hello"}` // malformed JSON — bare key (healed to {"message":"hello"})
-	reg := NewToolCallRegistry()
-	assistantItems, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{
-				ID:           "call_comm_healed",
-				Name:         "communicate",
-				Arguments:    []byte(`{}`),
-				RawArguments: rawArgs,
-			},
-		}}},
-	}, reg, nil, nil)
-
-	// The assistant turn alone cannot distinguish rejected from healed, so it
-	// renders nothing — the raw bytes are deferred to the result turn.
-	if len(assistantItems) != 0 {
-		t.Fatalf("want 0 items from assistant turn (raw bytes deferred to result), got %d: %+v", len(assistantItems), assistantItems)
-	}
-
-	// The paired result confirms success (IsError=false). The raw bytes are
-	// repaired with RepairJSON, yielding {"message":"hello"}, and the message
-	// "hello" is rendered as an agentMessage — matching what live delivered.
-	resultItems, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_comm_healed",
-				Name:       "communicate",
-				IsError:    false,
-			},
-		}}},
-	}, reg, nil, nil)
-
-	if len(resultItems) != 1 {
-		t.Fatalf("want 1 item (agentMessage with healed message), got %d: %+v", len(resultItems), resultItems)
-	}
-	if resultItems[0].Type != "agentMessage" {
-		t.Fatalf("Type = %q, want agentMessage", resultItems[0].Type)
-	}
-	if resultItems[0].Text != "hello" {
-		t.Errorf("Text = %q, want %q (the healed message, not the raw bytes)", resultItems[0].Text, "hello")
-	}
-	// The recorded message carries its originating call id, so the app's
-	// communicate preview (keyed by that call) keeps its row when history
-	// records the message (issue #3173).
-	if resultItems[0].CallID != "call_comm_healed" {
-		t.Errorf("CallID = %q, want %q (the originating call)", resultItems[0].CallID, "call_comm_healed")
-	}
-}
-
-// TestProjectTurn_HealedCommunicateWithoutRecoverableMessageRendersRawBytes
-// pins the corner where a healed communicate's raw bytes repair to valid JSON
-// that carries no message field. The hub's markdown fallback
-// (agent/transcript_render.go writeResultToolMessage) surfaces the raw bytes
-// the model sent; the reload projection must do the same instead of dropping
-// the call. Live never reaches this corner (a healed call carries a message),
-// so the raw-arguments fallback is the same defense-in-depth the hub keeps.
-func TestProjectTurn_HealedCommunicateWithoutRecoverableMessageRendersRawBytes(t *testing.T) {
-	// Malformed JSON (unquoted key) that RepairJSON heals to {"foo":"bar"} — a
-	// valid object with no "message" (or output.message) to recover.
-	const rawArgs = `{foo: "bar"}`
-	reg := NewToolCallRegistry()
-	assistantItems, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{
-				ID:           "call_comm_unrecoverable",
-				Name:         "communicate",
-				Arguments:    []byte(`{}`),
-				RawArguments: rawArgs,
-			},
-		}}},
-	}, reg, nil, nil)
-	if len(assistantItems) != 0 {
-		t.Fatalf("want 0 items from assistant turn (raw bytes deferred to result), got %d: %+v", len(assistantItems), assistantItems)
-	}
-
-	resultItems, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_comm_unrecoverable",
-				Name:       "communicate",
-				IsError:    false,
-			},
-		}}},
-	}, reg, nil, nil)
-
-	if len(resultItems) != 1 {
-		t.Fatalf("want 1 item (agentMessage with the raw-arguments fallback), got %d: %+v", len(resultItems), resultItems)
-	}
-	if resultItems[0].Type != "agentMessage" {
-		t.Fatalf("Type = %q, want agentMessage", resultItems[0].Type)
-	}
-	if resultItems[0].Text != rawArgs {
-		t.Errorf("Text = %q, want the raw bytes %q (mirroring the hub's fallback)", resultItems[0].Text, rawArgs)
-	}
-	if resultItems[0].CallID != "call_comm_unrecoverable" {
-		t.Errorf("CallID = %q, want %q (the originating call)", resultItems[0].CallID, "call_comm_unrecoverable")
-	}
-}
-
 // TestProjectTurn_HealedCommunicateFallbackIsBoundedAndOneLine pins the
 // bounding and one-line contract of the raw-arguments fallback. A pathological
 // payload is truncated to communicateRawFallbackMaxRunes runes (the hub's
@@ -1344,241 +854,6 @@ func projectHealedCommunicateFallback(t *testing.T, rawArgs string) []appwire.Th
 	return items
 }
 
-// TestProjectTurn_RejectedCommunicateRendersAsToolError verifies that a
-// rejected communicate (IsError=true, PrevalOnly=true) renders as a
-// commandExecution tool/error item, NOT an agentMessage. Live suppresses
-// rejected communicates entirely (no EventCommunicate), so reload must not
-// show an "assistant message" the assistant never said. The raw bytes appear
-// in the commandExecution's ArgumentsJSON, not as message text.
-func TestProjectTurn_RejectedCommunicateRendersAsToolError(t *testing.T) {
-	const rawArgs = `{message: "hello"}` // malformed JSON — bare key
-	reg := NewToolCallRegistry()
-	assistantItems, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{
-				ID:           "call_comm_rej",
-				Name:         "communicate",
-				Arguments:    []byte(`{}`),
-				RawArguments: rawArgs,
-			},
-		}}},
-	}, reg, nil, nil)
-
-	// The assistant turn renders nothing — raw bytes are deferred.
-	if len(assistantItems) != 0 {
-		t.Fatalf("want 0 items from assistant turn, got %d: %+v", len(assistantItems), assistantItems)
-	}
-
-	// The result confirms rejection (IsError=true, PrevalOnly=true). The raw
-	// bytes surface as a commandExecution with TurnStatusFailed, not as an
-	// agentMessage.
-	resultItems, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_comm_rej",
-				Name:       "communicate",
-				IsError:    true,
-				PrevalOnly: true,
-			},
-		}}},
-	}, reg, nil, nil)
-
-	if len(resultItems) != 1 {
-		t.Fatalf("want 1 item (commandExecution tool error), got %d: %+v", len(resultItems), resultItems)
-	}
-	if resultItems[0].Type != "commandExecution" {
-		t.Fatalf("Type = %q, want commandExecution (not agentMessage)", resultItems[0].Type)
-	}
-	if resultItems[0].Status != appwire.TurnStatusFailed {
-		t.Errorf("Status = %q, want %q", resultItems[0].Status, appwire.TurnStatusFailed)
-	}
-	if resultItems[0].ArgumentsJSON != rawArgs {
-		t.Errorf("ArgumentsJSON = %q, want %q", resultItems[0].ArgumentsJSON, rawArgs)
-	}
-	if resultItems[0].ToolName != "communicate" {
-		t.Errorf("ToolName = %q, want communicate", resultItems[0].ToolName)
-	}
-	if !resultItems[0].PrevalOnly {
-		t.Error("PrevalOnly = false, want true")
-	}
-}
-
-// TestProjectTurn_RejectedCommunicateNameOmittedStillResolves proves that a
-// communicate result with Name="" (omitempty) still resolves to "communicate"
-// via the Names map, not to deferred raw bytes. This is the core of finding 1:
-// the old code overloaded toolNames, so a Name="" result resolved to raw
-// malformed JSON and missed the communicate branch, rendering as a bogus
-// commandExecution with ToolName set to malformed JSON.
-func TestProjectTurn_RejectedCommunicateNameOmittedStillResolves(t *testing.T) {
-	const rawArgs = `{message: "hi"}` // malformed JSON — bare key
-	reg := NewToolCallRegistry()
-	// Project the assistant turn to seed the registry.
-	_, _ = ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{
-				ID:           "call_comm_noname",
-				Name:         "communicate",
-				Arguments:    []byte(`{}`),
-				RawArguments: rawArgs,
-			},
-		}}},
-	}, reg, nil, nil)
-
-	// The result has Name="" (omitempty). The Names map (set on the assistant
-	// turn) resolves it to "communicate", not to the raw bytes in CommRawArgs.
-	resultItems, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_comm_noname",
-				Name:       "", // omitempty — not set on the wire
-				IsError:    true,
-				PrevalOnly: true,
-			},
-		}}},
-	}, reg, nil, nil)
-
-	if len(resultItems) != 1 {
-		t.Fatalf("want 1 item, got %d: %+v", len(resultItems), resultItems)
-	}
-	if resultItems[0].Type != "commandExecution" {
-		t.Fatalf("Type = %q, want commandExecution (communicate branch reached via Names map)", resultItems[0].Type)
-	}
-	if resultItems[0].ToolName != "communicate" {
-		t.Errorf("ToolName = %q, want communicate (not raw bytes from CommRawArgs)", resultItems[0].ToolName)
-	}
-}
-
-// TestProjectTurn_RuntimeFailedCommunicateDoesNotShowRawArgs verifies that a
-// runtime execution failure (IsError=true, PrevalOnly=false) does NOT surface
-// the raw bytes. A runtime failure executed and returned an error; the raw
-// bytes are not the delivered message, and live did not emit them either.
-func TestProjectTurn_RuntimeFailedCommunicateDoesNotShowRawArgs(t *testing.T) {
-	const rawArgs = `{message: "hi"}` // malformed JSON — bare key
-	reg := NewToolCallRegistry()
-	_, _ = ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{
-				ID:           "call_comm_runtimefail",
-				Name:         "communicate",
-				Arguments:    []byte(`{}`),
-				RawArguments: rawArgs,
-			},
-		}}},
-	}, reg, nil, nil)
-
-	// Runtime failure: IsError=true but PrevalOnly=false. The raw fallback
-	// must NOT fire — the call executed and failed, it was not rejected.
-	resultItems, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_comm_runtimefail",
-				Name:       "communicate",
-				IsError:    true,
-				PrevalOnly: false, // runtime failure, not pre-dispatch rejection
-			},
-		}}},
-	}, reg, nil, nil)
-
-	if len(resultItems) != 0 {
-		t.Fatalf("want 0 items (runtime failure must not surface raw args), got %d: %+v", len(resultItems), resultItems)
-	}
-}
-
-// TestProjectTurn_OversizedValidJSONSuppressesIntent verifies finding 4: an
-// oversized valid JSON tool call (within MaxToolArgumentBytes but over the cap)
-// must suppress intent on reload, matching the live path's suppression. Live
-// rejects oversized args via ValidateRawArguments (suppressing Description),
-// but the durable record has RawArguments="" for valid JSON, so without a
-// size-gate check on the projection side, reload would show intent.
-func TestProjectTurn_OversizedValidJSONSuppressesIntent(t *testing.T) {
-	// Build valid JSON over the MaxToolArgumentBytes cap with an "intent" key.
-	// Use argrepair.MaxToolArgumentBytes to avoid importing agent/internal.
-	large := strings.Repeat("x", 2*1024*1024+10)
-	oversizedArgs := []byte(`{"intent":"secret","bar":"` + large + `"}`)
-	reg := NewToolCallRegistry()
-	items, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{
-				ID:           "call_oversized",
-				Name:         "widget",
-				Arguments:    oversizedArgs,
-				RawArguments: "", // valid JSON — RawArguments not set
-			},
-		}}},
-	}, reg, nil, nil)
-
-	// The item must NOT contain the intent "secret": the live path suppresses
-	// Description for oversized valid JSON, so reload must too.
-	for _, item := range items {
-		if item.Description != "" {
-			t.Errorf("oversized valid JSON must suppress intent (Description=%q), got item: %+v", item.Description, item)
-		}
-	}
-}
-
-// TestProjectTurn_HealedCommunicateStringOutputRendersMessage (F2 round 5):
-// when the model sends a communicate call with output as a JSON-object string
-// (e.g. {"output":"{\"message\":\"hello\"}"}), the live path promotes the
-// string to an object and copies output.message into message, delivering
-// "hello". The reload path must replay the same normalization on the healed
-// bytes before extracting the message — CommunicateMessageFromArguments
-// alone only decodes output as an object, so a string-valued output yields
-// "" without the promotion.
-func TestProjectTurn_HealedCommunicateStringOutputRendersMessage(t *testing.T) {
-	// Malformed JSON (bare key) that RepairJSON heals. The healed form has
-	// output as a JSON-object string — the shape the live path promotes.
-	const rawArgs = `{output: "{\"message\":\"hello\"}"}`
-	reg := NewToolCallRegistry()
-	ProjectTurnParts("turn_1", 1, schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolCall,
-			ToolCall: &llm.ToolCallData{
-				ID:           "call_comm_str_out",
-				Name:         "communicate",
-				Arguments:    []byte(`{}`),
-				RawArguments: rawArgs,
-			},
-		}}},
-	}, reg, nil, nil)
-
-	resultItems, _ := ProjectTurnParts("turn_2", 2, schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_comm_str_out",
-				Name:       "communicate",
-				IsError:    false,
-			},
-		}}},
-	}, reg, nil, nil)
-
-	if len(resultItems) != 1 {
-		t.Fatalf("want 1 item (agentMessage with promoted message), got %d: %+v", len(resultItems), resultItems)
-	}
-	if resultItems[0].Type != "agentMessage" {
-		t.Fatalf("Type = %q, want agentMessage", resultItems[0].Type)
-	}
-	if resultItems[0].Text != "hello" {
-		t.Errorf("Text = %q, want %q (output string promoted and message extracted)", resultItems[0].Text, "hello")
-	}
-}
-
 func TestRootBareTextFallbackProjection(t *testing.T) {
 	for _, format := range []int{0, schema.TurnFormatIdentity} {
 		var turn schema.Turn
@@ -1629,14 +904,6 @@ func TestRootBareTextFallbackQuietProjection(t *testing.T) {
 		if tc.wantType == "agentMessage" && items[0].Text != tc.raw {
 			t.Errorf("args=%q state=%q: text=%q, want %q", tc.raw, tc.state, items[0].Text, tc.raw)
 		}
-	}
-}
-
-func TestDisplayHTMLResultProjectsOnlySnapshotMetadata(t *testing.T) {
-	state := json.RawMessage(`{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0,"source":"private"}`)
-	done, _ := ProjectTurnParts("turn", 2, schema.Turn{Kind: schema.TurnToolResults, Message: llm.Message{Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call", Name: "display_html", Content: "private", ToolState: state}}}}}, NewToolCallRegistry(), nil, nil)
-	if len(done) != 1 || done[0].Output != "" || string(done[0].Raw) != `{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0}` {
-		t.Fatalf("items = %+v", done)
 	}
 }
 
@@ -1953,6 +1220,582 @@ func TestProjectTurnCallArguments(t *testing.T) {
 			if items[0].Description != tc.wantDesc {
 				t.Fatalf("Description = %q, want %q", items[0].Description, tc.wantDesc)
 			}
+		})
+	}
+}
+
+func toolResultTurn(result *llm.ToolResultData) schema.Turn {
+	return schema.Turn{
+		Kind: schema.TurnToolResults,
+		Message: llm.Message{Content: []llm.ContentPart{{
+			Kind:       llm.ContentToolResult,
+			ToolResult: result,
+		}}},
+	}
+}
+
+// TestProjectTurnToolResults covers result-side projection: status, error,
+// PrevalOnly, exit code, output images, retained tool state, and the
+// display_html snapshot metadata whitelist.
+func TestProjectTurnToolResults(t *testing.T) {
+	type row struct {
+		name         string
+		turnID       string
+		turnIndex    int
+		result       *llm.ToolResultData
+		registry     *ToolCallRegistry
+		outputImages OutputImageProjector
+		check        func(t *testing.T, done []appwire.ThreadItem)
+	}
+	for _, tc := range []row{
+		{
+			name:      "failed_status_on_errored_result",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_fail",
+				Name:       "shell",
+				Content:    "boom",
+				IsError:    true,
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 {
+					t.Fatalf("items=%+v, want 1", done)
+				}
+				if done[0].Status != appwire.TurnStatusFailed {
+					t.Fatalf("errored tool result Status=%q, want %q", done[0].Status, appwire.TurnStatusFailed)
+				}
+				if done[0].Error != "boom" {
+					t.Fatalf("errored tool result Error=%q, want %q", done[0].Error, "boom")
+				}
+			},
+		},
+		{
+			name:      "completed_status_on_successful_result",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_ok",
+				Name:       "shell",
+				Content:    "ok",
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 {
+					t.Fatalf("items=%+v, want 1", done)
+				}
+				if done[0].Status != appwire.TurnStatusCompleted {
+					t.Fatalf("successful tool result Status=%q, want %q", done[0].Status, appwire.TurnStatusCompleted)
+				}
+			},
+		},
+		{
+			name:      "preval_only_survives_reload",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_bad",
+				Name:       "ask_user",
+				Content:    "missing required field: header",
+				IsError:    true,
+				PrevalOnly: true,
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 {
+					t.Fatalf("items=%+v, want 1", done)
+				}
+				if !done[0].PrevalOnly {
+					t.Fatal("expected PrevalOnly to survive reload")
+				}
+			},
+		},
+		{
+			name:      "preval_only_omitted_on_real_failure",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_fail",
+				Name:       "shell",
+				Content:    "boom",
+				IsError:    true,
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 {
+					t.Fatalf("items=%+v, want 1", done)
+				}
+				if done[0].PrevalOnly {
+					t.Fatal("a real execution failure must not carry PrevalOnly after reload")
+				}
+			},
+		},
+		{
+			name:      "maps_tool_result_exit_code",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_shell",
+				Name:       "shell",
+				Content:    "ok",
+				ToolState:  json.RawMessage(`{"type":"shell","status":"completed","exit_code":1}`),
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 || done[0].ExitCode == nil || *done[0].ExitCode != 1 {
+					t.Fatalf("tool result ExitCode=%v, want *1", done[0].ExitCode)
+				}
+			},
+		},
+		{
+			name:      "maps_tool_result_zero_exit_code",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_shell_zero",
+				Name:       "shell",
+				Content:    "ok",
+				ToolState:  json.RawMessage(`{"type":"shell","status":"completed","exit_code":0}`),
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 || done[0].ExitCode == nil {
+					t.Fatalf("tool result ExitCode=nil, want a non-nil pointer to 0 (present-and-zero, not absent)")
+				}
+				if *done[0].ExitCode != 0 {
+					t.Fatalf("tool result ExitCode=%v, want *0", *done[0].ExitCode)
+				}
+			},
+		},
+		{
+			name:      "omits_exit_code_for_non_shell_tool_state",
+			turnID:    "turn_2",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_read",
+				Name:       "read_file",
+				Content:    "ok",
+				ToolState:  json.RawMessage(`{"job_id":"job_1"}`),
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 || done[0].ExitCode != nil {
+					t.Fatalf("tool result ExitCode=%v, want nil for a non-shell ToolState", done[0].ExitCode)
+				}
+			},
+		},
+		{
+			name:      "projects_tool_result_output_images",
+			turnID:    "turn_1",
+			turnIndex: 1,
+			result: &llm.ToolResultData{
+				ToolCallID:     "call_img",
+				Name:           "screenshot",
+				Content:        "captured image",
+				ImageData:      []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'},
+				ImageMediaType: "image/png",
+			},
+			outputImages: func(result *llm.ToolResultData) []appwire.OutputImage {
+				if result == nil || len(result.ImageData) == 0 {
+					return nil
+				}
+				return []appwire.OutputImage{{
+					Source:    "tool-result",
+					Name:      result.Name,
+					MediaType: result.ImageMediaType,
+					Size:      int64(len(result.ImageData)),
+					SHA:       "sha-img",
+					URL:       "/s/01IMG/images/sha-img",
+				}}
+			},
+			check: func(t *testing.T, items []appwire.ThreadItem) {
+				if len(items) != 1 || items[0].Type != "commandExecution" {
+					t.Fatalf("items=%+v", items)
+				}
+				if len(items[0].OutputImages) != 1 || items[0].OutputImages[0].SHA != "sha-img" || items[0].OutputImages[0].URL != "/s/01IMG/images/sha-img" {
+					t.Fatalf("OutputImages=%+v", items[0].OutputImages)
+				}
+			},
+		},
+		{
+			name:      "preserves_delegate_tool_state",
+			turnID:    "turn_1",
+			turnIndex: 1,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_delegate",
+				Name:       "delegate",
+				Content:    `{"job_id":"job_A","delegate_id":"dlg_A","status":"running","task":"inspect billing","transcript_ref":"local:child"}`,
+				ToolState:  json.RawMessage(`{"job_id":"job_A","delegate_id":"dlg_A","status":"running","task":"inspect billing","transcript_ref":"local:child"}`),
+			},
+			registry: &ToolCallRegistry{Names: map[string]string{"call_delegate": "delegate"}},
+			check: func(t *testing.T, items []appwire.ThreadItem) {
+				if len(items) != 1 || items[0].Type != "commandExecution" || items[0].CallID != "call_delegate" {
+					t.Fatalf("items=%+v", items)
+				}
+				if !strings.Contains(string(items[0].Raw), `"delegate_id":"dlg_A"`) || !strings.Contains(string(items[0].Raw), `"transcript_ref":"local:child"`) {
+					t.Fatalf("delegate raw = %s", items[0].Raw)
+				}
+			},
+		},
+		{
+			name:      "display_html_projects_only_snapshot_metadata",
+			turnID:    "turn",
+			turnIndex: 2,
+			result: &llm.ToolResultData{
+				ToolCallID: "call",
+				Name:       "display_html",
+				Content:    "private",
+				ToolState:  json.RawMessage(`{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0,"source":"private"}`),
+			},
+			check: func(t *testing.T, done []appwire.ThreadItem) {
+				if len(done) != 1 || done[0].Output != "" || string(done[0].Raw) != `{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0}` {
+					t.Fatalf("items = %+v", done)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registry := tc.registry
+			if registry == nil {
+				registry = NewToolCallRegistry()
+			}
+			done, _ := ProjectTurnParts(tc.turnID, tc.turnIndex, toolResultTurn(tc.result), registry, nil, tc.outputImages)
+			tc.check(t, done)
+		})
+	}
+}
+
+// TestProjectTurnToolCalls covers assistant tool-call projection and its
+// result pairing: tool-only rounds, description and output mapping,
+// timestamps, and suppression of intent on oversized valid JSON.
+func TestProjectTurnToolCalls(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0).UTC()
+	end := start.Add(3 * time.Second)
+	type row struct {
+		name  string
+		turns func() []schema.Turn
+		check func(t *testing.T, items [][]appwire.ThreadItem)
+	}
+	for _, tc := range []row{
+		{
+			name: "tool_only_assistant_turn_has_no_agent_message",
+			turns: func() []schema.Turn {
+				return []schema.Turn{{
+					Kind: schema.TurnAssistant,
+					Message: llm.Message{Content: []llm.ContentPart{
+						{Kind: llm.ContentText, Text: ""},
+						{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+							ID:        "call_read",
+							Name:      "read_file",
+							Arguments: []byte(`{"path":"README.md"}`),
+						}},
+					}},
+				}}
+			},
+			check: func(t *testing.T, items [][]appwire.ThreadItem) {
+				got := items[0]
+				if len(got) != 1 || got[0].Type != "commandExecution" {
+					t.Fatalf("items=%+v, want only the tool call", got)
+				}
+			},
+		},
+		{
+			name: "maps_tool_calls_and_results",
+			turns: func() []schema.Turn {
+				return []schema.Turn{
+					{
+						Kind: schema.TurnAssistant,
+						Message: llm.Message{Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "call_read",
+								Name:      "read_file",
+								Arguments: []byte(`{"path":"README.md","intent":"inspect docs"}`),
+							},
+						}}},
+					},
+					toolResultTurn(&llm.ToolResultData{
+						ToolCallID: "call_read",
+						Content:    "ok",
+						ToolState:  json.RawMessage(`{"job_id":"job_1"}`),
+					}),
+				}
+			},
+			check: func(t *testing.T, items [][]appwire.ThreadItem) {
+				start, done := items[0], items[1]
+				if len(start) != 1 || start[0].Type != "commandExecution" || start[0].Description != "inspect docs" {
+					t.Fatalf("tool start=%+v", start)
+				}
+				if len(done) != 1 || done[0].ToolName != "read_file" || done[0].Output != "ok" {
+					t.Fatalf("tool result=%+v", done)
+				}
+				if string(done[0].Raw) != `{"job_id":"job_1"}` {
+					t.Fatalf("tool result Raw = %s, want tool_state", done[0].Raw)
+				}
+			},
+		},
+		{
+			name: "stamps_tool_item_timestamps",
+			turns: func() []schema.Turn {
+				result := toolResultTurn(&llm.ToolResultData{
+					ToolCallID: "call_read",
+					Content:    "ok",
+				})
+				result.Timestamp = end
+				return []schema.Turn{
+					{
+						Kind:      schema.TurnAssistant,
+						Timestamp: start,
+						Message: llm.Message{Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "call_read",
+								Name:      "read_file",
+								Arguments: []byte(`{"path":"README.md"}`),
+							},
+						}}},
+					},
+					result,
+					{
+						Kind: schema.TurnAssistant,
+						Message: llm.Message{Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "call_notime",
+								Name:      "read_file",
+								Arguments: []byte(`{"path":"x"}`),
+							},
+						}}},
+					},
+				}
+			},
+			check: func(t *testing.T, items [][]appwire.ThreadItem) {
+				call, result, noTime := items[0], items[1], items[2]
+				if len(call) != 1 || call[0].Type != "commandExecution" {
+					t.Fatalf("tool start items=%+v", call)
+				}
+				if call[0].StartedAt == nil || *call[0].StartedAt != start.UnixMilli() {
+					t.Fatalf("tool call item StartedAt=%v, want %d (entry timestamp)", call[0].StartedAt, start.UnixMilli())
+				}
+				if len(result) != 1 || result[0].Type != "commandExecution" {
+					t.Fatalf("tool result items=%+v", result)
+				}
+				if result[0].CompletedAt == nil || *result[0].CompletedAt != end.UnixMilli() {
+					t.Fatalf("tool result item CompletedAt=%v, want %d (entry timestamp)", result[0].CompletedAt, end.UnixMilli())
+				}
+				if len(noTime) != 1 || noTime[0].StartedAt != nil {
+					t.Fatalf("zero-timestamp tool call item StartedAt=%v, want nil", noTime[0].StartedAt)
+				}
+			},
+		},
+		{
+			name: "oversized_valid_json_suppresses_intent",
+			turns: func() []schema.Turn {
+				large := strings.Repeat("x", 2*1024*1024+10)
+				oversizedArgs := []byte(`{"intent":"secret","bar":"` + large + `"}`)
+				return []schema.Turn{{
+					Kind: schema.TurnAssistant,
+					Message: llm.Message{Content: []llm.ContentPart{{
+						Kind: llm.ContentToolCall,
+						ToolCall: &llm.ToolCallData{
+							ID:           "call_oversized",
+							Name:         "widget",
+							Arguments:    oversizedArgs,
+							RawArguments: "",
+						},
+					}}},
+				}}
+			},
+			check: func(t *testing.T, items [][]appwire.ThreadItem) {
+				for _, item := range items[0] {
+					if item.Description != "" {
+						t.Errorf("oversized valid JSON must suppress intent (Description=%q), got item: %+v", item.Description, item)
+					}
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			toolNames := NewToolCallRegistry()
+			var items [][]appwire.ThreadItem
+			for i, turn := range tc.turns() {
+				projected, _ := ProjectTurnParts(fmt.Sprintf("turn_%d", i+1), i+1, turn, toolNames, nil, nil)
+				items = append(items, projected)
+			}
+			tc.check(t, items)
+		})
+	}
+}
+
+// TestProjectTurnCommunicate covers reload rendering of communicate results:
+// repaired deliveries, the raw-bytes fallback, rejected and runtime-failed
+// calls, omitted result names, and string-valued output normalization.
+func TestProjectTurnCommunicate(t *testing.T) {
+	type row struct {
+		name    string
+		callID  string
+		rawArgs string
+		result  *llm.ToolResultData
+		check   func(t *testing.T, assistantItems, resultItems []appwire.ThreadItem)
+	}
+	for _, tc := range []row{
+		{
+			name:    "repaired_communicate_renders_delivered_message",
+			callID:  "call_comm_healed",
+			rawArgs: `{message: "hello"}`,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_comm_healed",
+				Name:       "communicate",
+				IsError:    false,
+			},
+			check: func(t *testing.T, assistantItems, resultItems []appwire.ThreadItem) {
+				if len(assistantItems) != 0 {
+					t.Fatalf("want 0 items from assistant turn (raw bytes deferred to result), got %d: %+v", len(assistantItems), assistantItems)
+				}
+				if len(resultItems) != 1 {
+					t.Fatalf("want 1 item (agentMessage with healed message), got %d: %+v", len(resultItems), resultItems)
+				}
+				if resultItems[0].Type != "agentMessage" {
+					t.Fatalf("Type = %q, want agentMessage", resultItems[0].Type)
+				}
+				if resultItems[0].Text != "hello" {
+					t.Errorf("Text = %q, want %q (the healed message, not the raw bytes)", resultItems[0].Text, "hello")
+				}
+				if resultItems[0].CallID != "call_comm_healed" {
+					t.Errorf("CallID = %q, want %q (the originating call)", resultItems[0].CallID, "call_comm_healed")
+				}
+			},
+		},
+		{
+			name:    "healed_communicate_without_recoverable_message_renders_raw_bytes",
+			callID:  "call_comm_unrecoverable",
+			rawArgs: `{foo: "bar"}`,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_comm_unrecoverable",
+				Name:       "communicate",
+				IsError:    false,
+			},
+			check: func(t *testing.T, assistantItems, resultItems []appwire.ThreadItem) {
+				if len(assistantItems) != 0 {
+					t.Fatalf("want 0 items from assistant turn (raw bytes deferred to result), got %d: %+v", len(assistantItems), assistantItems)
+				}
+				if len(resultItems) != 1 {
+					t.Fatalf("want 1 item (agentMessage with the raw-arguments fallback), got %d: %+v", len(resultItems), resultItems)
+				}
+				if resultItems[0].Type != "agentMessage" {
+					t.Fatalf("Type = %q, want agentMessage", resultItems[0].Type)
+				}
+				if resultItems[0].Text != `{foo: "bar"}` {
+					t.Errorf("Text = %q, want the raw bytes %q (mirroring the hub's fallback)", resultItems[0].Text, `{foo: "bar"}`)
+				}
+				if resultItems[0].CallID != "call_comm_unrecoverable" {
+					t.Errorf("CallID = %q, want %q (the originating call)", resultItems[0].CallID, "call_comm_unrecoverable")
+				}
+			},
+		},
+		{
+			name:    "rejected_communicate_renders_as_tool_error",
+			callID:  "call_comm_rej",
+			rawArgs: `{message: "hello"}`,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_comm_rej",
+				Name:       "communicate",
+				IsError:    true,
+				PrevalOnly: true,
+			},
+			check: func(t *testing.T, assistantItems, resultItems []appwire.ThreadItem) {
+				if len(assistantItems) != 0 {
+					t.Fatalf("want 0 items from assistant turn, got %d: %+v", len(assistantItems), assistantItems)
+				}
+				if len(resultItems) != 1 {
+					t.Fatalf("want 1 item (commandExecution tool error), got %d: %+v", len(resultItems), resultItems)
+				}
+				if resultItems[0].Type != "commandExecution" {
+					t.Fatalf("Type = %q, want commandExecution (not agentMessage)", resultItems[0].Type)
+				}
+				if resultItems[0].Status != appwire.TurnStatusFailed {
+					t.Errorf("Status = %q, want %q", resultItems[0].Status, appwire.TurnStatusFailed)
+				}
+				if resultItems[0].ArgumentsJSON != `{message: "hello"}` {
+					t.Errorf("ArgumentsJSON = %q, want %q", resultItems[0].ArgumentsJSON, `{message: "hello"}`)
+				}
+				if resultItems[0].ToolName != "communicate" {
+					t.Errorf("ToolName = %q, want communicate", resultItems[0].ToolName)
+				}
+				if !resultItems[0].PrevalOnly {
+					t.Error("PrevalOnly = false, want true")
+				}
+			},
+		},
+		{
+			name:    "rejected_communicate_name_omitted_still_resolves",
+			callID:  "call_comm_noname",
+			rawArgs: `{message: "hi"}`,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_comm_noname",
+				IsError:    true,
+				PrevalOnly: true,
+			},
+			check: func(t *testing.T, _, resultItems []appwire.ThreadItem) {
+				if len(resultItems) != 1 {
+					t.Fatalf("want 1 item, got %d: %+v", len(resultItems), resultItems)
+				}
+				if resultItems[0].Type != "commandExecution" {
+					t.Fatalf("Type = %q, want commandExecution (communicate branch reached via Names map)", resultItems[0].Type)
+				}
+				if resultItems[0].ToolName != "communicate" {
+					t.Errorf("ToolName = %q, want communicate (not raw bytes from CommRawArgs)", resultItems[0].ToolName)
+				}
+			},
+		},
+		{
+			name:    "runtime_failed_communicate_does_not_show_raw_args",
+			callID:  "call_comm_runtimefail",
+			rawArgs: `{message: "hi"}`,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_comm_runtimefail",
+				Name:       "communicate",
+				IsError:    true,
+				PrevalOnly: false,
+			},
+			check: func(t *testing.T, _, resultItems []appwire.ThreadItem) {
+				if len(resultItems) != 0 {
+					t.Fatalf("want 0 items (runtime failure must not surface raw args), got %d: %+v", len(resultItems), resultItems)
+				}
+			},
+		},
+		{
+			name:    "healed_communicate_string_output_renders_message",
+			callID:  "call_comm_str_out",
+			rawArgs: `{output: "{\"message\":\"hello\"}"}`,
+			result: &llm.ToolResultData{
+				ToolCallID: "call_comm_str_out",
+				Name:       "communicate",
+				IsError:    false,
+			},
+			check: func(t *testing.T, _, resultItems []appwire.ThreadItem) {
+				if len(resultItems) != 1 {
+					t.Fatalf("want 1 item (agentMessage with promoted message), got %d: %+v", len(resultItems), resultItems)
+				}
+				if resultItems[0].Type != "agentMessage" {
+					t.Fatalf("Type = %q, want agentMessage", resultItems[0].Type)
+				}
+				if resultItems[0].Text != "hello" {
+					t.Errorf("Text = %q, want %q (output string promoted and message extracted)", resultItems[0].Text, "hello")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := NewToolCallRegistry()
+			assistantItems, _ := ProjectTurnParts("turn_1", 1, schema.Turn{
+				Kind: schema.TurnAssistant,
+				Message: llm.Message{Content: []llm.ContentPart{{
+					Kind: llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{
+						ID:           tc.callID,
+						Name:         "communicate",
+						Arguments:    []byte(`{}`),
+						RawArguments: tc.rawArgs,
+					},
+				}}},
+			}, reg, nil, nil)
+			resultItems, _ := ProjectTurnParts("turn_2", 2, toolResultTurn(tc.result), reg, nil, nil)
+			tc.check(t, assistantItems, resultItems)
 		})
 	}
 }
