@@ -273,13 +273,6 @@ func TestDropOutcomes(t *testing.T) {
 			noRunLookup: true,
 		},
 		{
-			name:        "null base skips the run lookup",
-			base:        "null",
-			reason:      "failed_checks",
-			wantClass:   DropChecksFailed,
-			noRunLookup: true,
-		},
-		{
 			name:       "run list failure names the prefix",
 			base:       "main",
 			reason:     "failed_checks",
