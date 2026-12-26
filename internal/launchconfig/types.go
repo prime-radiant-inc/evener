@@ -95,7 +95,13 @@ type Resolved struct {
 	// ProjectMCPConfigs are the Effective.MCPConfigs that only the project's
 	// launch files name. A session uses one only once it is approved.
 	ProjectMCPConfigs []string
-	Diagnostics       []Diagnostic
+	// RefusedRepoMCPConfigs are MCP config paths declared by an approved
+	// .evener/launch.toml that failed checkout containment (and are not also
+	// named by the user). Resume passes them alongside ProjectMCPConfigs so
+	// older saved snapshots do not keep loading them without approval, while
+	// new sessions and approval listings ignore them.
+	RefusedRepoMCPConfigs []string
+	Diagnostics           []Diagnostic
 	// DaemonIdleTimeout is a runtime-only launch parameter (the Hub's
 	// configured idle-retirement deadline), not a config layer: it is never
 	// read from or written to launch.toml. The Hub assigns it after layer

@@ -195,6 +195,25 @@ func TestResolveRepoFileConfinesAllPathsAndSymlinksToCheckout(t *testing.T) {
 	if err := os.Symlink(filepath.Join("out", "linked-trace.json"), filepath.Join(f.cwd, "intra-missing-trace.link")); err != nil {
 		t.Fatal(err)
 	}
+	// Sibling symlink hops that stay shallow in recursion depth must still share
+	// one total hop budget so pathological chains are rejected promptly.
+	if err := os.MkdirAll(filepath.Join(f.cwd, "hop-d1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(f.cwd, "hop-d1", "leaf.md"), "ok")
+	hopPath := ""
+	for i := range maxRepoSymlinkHops + 1 {
+		linkName := filepath.Join("hop-d1", "l"+string(rune('a'+i%26))+string(rune('0'+i/26)))
+		if err := os.Symlink(".", filepath.Join(f.cwd, linkName)); err != nil {
+			t.Fatal(err)
+		}
+		if hopPath == "" {
+			hopPath = linkName
+		} else {
+			hopPath = filepath.Join(hopPath, filepath.Base(linkName))
+		}
+	}
+	hopPath = filepath.Join(hopPath, "leaf.md")
 
 	for _, tc := range []struct {
 		name           string
@@ -273,6 +292,16 @@ func TestResolveRepoFileConfinesAllPathsAndSymlinksToCheckout(t *testing.T) {
 			checkEffective: func(t *testing.T, _ string, eff Layer) {
 				if eff.WorktreeDir != "" {
 					t.Fatalf("WorktreeDir = %q, want absolute worktree_dir refused in launch.toml", eff.WorktreeDir)
+				}
+			},
+		},
+		{
+			name:      "sibling symlink traversal exceeding shared hop budget refused",
+			repoTOML:  "system_prompt_mode = \"file\"\nsystem_prompt_file = " + strconvQuote(hopPath) + "\n",
+			wantField: "system_prompt_file",
+			checkEffective: func(t *testing.T, _ string, eff Layer) {
+				if eff.SystemPromptFile != "" {
+					t.Fatalf("SystemPromptFile = %q, want excessive sibling symlink traversal refused", eff.SystemPromptFile)
 				}
 			},
 		},

@@ -115,7 +115,9 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 
 	repoStatus, repo, repoDiags := loadRepoFileFS(fs, paths)
 	diags = append(diags, repoDiags...)
+	var rawRepoMCP []string
 	if repoStatus.Trust == TrustTrusted {
+		rawRepoMCP = slices.Clone(repo.MCPConfigs)
 		repo, repoDiags = resolvePaths(LayerRepo, repo, inRepo)
 		diags = append(diags, repoDiags...)
 		if repo.WorktreeDir != "" {
@@ -160,6 +162,23 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	namedMCP = slices.DeleteFunc(namedMCP, func(path string) bool { return slices.Contains(userMCP, path) })
 	if len(namedMCP) > 0 {
 		resolved.ProjectMCPConfigs = namedMCP
+	}
+	var refusedRepoMCP []string
+	for _, raw := range rawRepoMCP {
+		candidate := raw
+		if candidate == "" || candidate == "~" || strings.HasPrefix(candidate, "~/") {
+			continue
+		}
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Clean(filepath.Join(cwd, candidate))
+		}
+		if slices.Contains(userMCP, candidate) || slices.Contains(repo.MCPConfigs, candidate) || slices.Contains(namedMCP, candidate) || slices.Contains(refusedRepoMCP, candidate) {
+			continue
+		}
+		refusedRepoMCP = append(refusedRepoMCP, candidate)
+	}
+	if len(refusedRepoMCP) > 0 {
+		resolved.RefusedRepoMCPConfigs = refusedRepoMCP
 	}
 	resolved.Diagnostics = append(resolved.Diagnostics, diags...)
 	return resolved, unusable
@@ -352,7 +371,8 @@ func validateNoRepoSymlinkEscape(fs afero.Fs, dir, joined, rawPath string) error
 	if rel == "." {
 		return nil
 	}
-	resolved, err := resolveContainedInRepo(canonDir, canonDir, rel, true, 0)
+	hops := 0
+	resolved, err := resolveContainedInRepo(canonDir, canonDir, rel, true, &hops)
 	if err != nil || !identifier.PathUnder(resolved, canonDir) {
 		return fmt.Errorf("path escapes repo: %q", rawPath)
 	}
@@ -361,10 +381,7 @@ func validateNoRepoSymlinkEscape(fs afero.Fs, dir, joined, rawPath string) error
 
 const maxRepoSymlinkHops = 64
 
-func resolveContainedInRepo(canonDir, cur, raw string, entered bool, depth int) (string, error) {
-	if depth > maxRepoSymlinkHops {
-		return "", errors.New("too many symlinks")
-	}
+func resolveContainedInRepo(canonDir, cur, raw string, entered bool, hops *int) (string, error) {
 	missing := false
 	for comp := range strings.SplitSeq(filepath.ToSlash(filepath.FromSlash(raw)), "/") {
 		if cur == canonDir {
@@ -407,6 +424,10 @@ func resolveContainedInRepo(canonDir, cur, raw string, entered bool, depth int) 
 			return "", err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
+			*hops++
+			if *hops > maxRepoSymlinkHops {
+				return "", errors.New("too many symlinks")
+			}
 			target, err := os.Readlink(next)
 			if err != nil {
 				return "", err
@@ -419,7 +440,7 @@ func resolveContainedInRepo(canonDir, cur, raw string, entered bool, depth int) 
 				target = strings.TrimPrefix(filepath.FromSlash(target), vol)
 				subEntered = false
 			}
-			resolved, err := resolveContainedInRepo(canonDir, base, target, subEntered, depth+1)
+			resolved, err := resolveContainedInRepo(canonDir, base, target, subEntered, hops)
 			if err != nil {
 				return "", err
 			}

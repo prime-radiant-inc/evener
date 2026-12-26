@@ -149,7 +149,6 @@ func NamedMCPStatuses(stateRoot, cwd string, paths []string) ([]*RepoStatus, err
 		if seen[key] {
 			continue
 		}
-		seen[key] = true
 		status, err := mcpFileStatus(stateRoot, cwd, path)
 		if err != nil {
 			unreadable = append(unreadable, err)
@@ -158,6 +157,7 @@ func NamedMCPStatuses(stateRoot, cwd string, paths []string) ([]*RepoStatus, err
 		if status.Trust == TrustAbsent {
 			continue
 		}
+		seen[key] = true
 		statuses = append(statuses, status)
 	}
 	return statuses, errors.Join(unreadable...)

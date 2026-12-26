@@ -171,12 +171,15 @@ func TestLaunchFilesNameProjectMCPConfigs(t *testing.T) {
 	for _, tc := range []struct {
 		name        LayerName
 		wantProject []string
+		wantRefused []string
 	}{
-		// .evener/launch.toml refuses absolute paths; only repo-relative entries remain.
-		{LayerRepo, []string{filepath.Join(cwd, "own.json"), filepath.Join(cwd, "missing.json")}},
+		// .evener/launch.toml refuses absolute paths; only repo-relative entries remain,
+		// while refused entries are preserved on RefusedRepoMCPConfigs so resume does not
+		// keep loading them without approval.
+		{LayerRepo, []string{filepath.Join(cwd, "own.json"), filepath.Join(cwd, "missing.json")}, absPaths},
 		// .evener/launch.local.toml keeps absolute paths too, and every path it names
 		// (inside or outside the project) requires project MCP approval.
-		{LayerProject, append([]string{filepath.Join(cwd, "own.json"), filepath.Join(cwd, "missing.json")}, absPaths...)},
+		{LayerProject, append([]string{filepath.Join(cwd, "own.json"), filepath.Join(cwd, "missing.json")}, absPaths...), nil},
 	} {
 		writeApprovedLaunchFile(t, stateRoot, cwd, tc.name, fromCheckout)
 		got, err := Resolve(stateRoot, cwd, Layer{MCPConfigs: []string{chosenFile}})
@@ -186,6 +189,9 @@ func TestLaunchFilesNameProjectMCPConfigs(t *testing.T) {
 		if !slices.Equal(got.ProjectMCPConfigs, tc.wantProject) {
 			t.Fatalf("%s: project files = %q, want %q", tc.name, got.ProjectMCPConfigs, tc.wantProject)
 		}
+		if !slices.Equal(got.RefusedRepoMCPConfigs, tc.wantRefused) {
+			t.Fatalf("%s: refused repo files = %q, want %q", tc.name, got.RefusedRepoMCPConfigs, tc.wantRefused)
+		}
 		wantEffective := slices.Concat([]string{globalFile}, tc.wantProject, []string{chosenFile})
 		if !slices.Equal(got.Effective.MCPConfigs, wantEffective) {
 			t.Fatalf("%s: effective files = %q, want %q", tc.name, got.Effective.MCPConfigs, wantEffective)
@@ -193,6 +199,18 @@ func TestLaunchFilesNameProjectMCPConfigs(t *testing.T) {
 		if err := os.RemoveAll(filepath.Join(cwd, ".evener")); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// A user-named file that also appears as a refused path in launch.toml stays user-owned.
+	writeApprovedLaunchFile(t, stateRoot, cwd, LayerRepo, Layer{MCPConfigs: []string{external}})
+	gotWithUser, err := Resolve(stateRoot, cwd, Layer{MCPConfigs: []string{external}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotWithUser.RefusedRepoMCPConfigs) != 0 {
+		t.Fatalf("user-named file should not be in RefusedRepoMCPConfigs: %q", gotWithUser.RefusedRepoMCPConfigs)
+	}
+	if err := os.RemoveAll(filepath.Join(cwd, ".evener")); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -508,6 +526,18 @@ func TestPerFileMCPTrustDistinguishesChangedFromUntrustedAndReadsLegacyMeta(t *t
 		if err := ApproveMCP(stateRoot, dir, st.Hash, time.Now()); err != nil {
 			t.Fatalf("ApproveMCP(%s): %v", st.Path, err)
 		}
+	}
+
+	// An unreadable spelling (e.g. a trailing slash on a regular file) must
+	// preserve its error without hiding a valid spelling listed after it.
+	trailingSlash := realA + "/"
+	writeApprovedLaunchFile(t, stateRoot, dir, LayerProject, Layer{MCPConfigs: []string{trailingSlash, realA}})
+	statusesWithErr, err := NamedMCPStatuses(stateRoot, dir, []string{trailingSlash, realA})
+	if err == nil {
+		t.Fatalf("NamedMCPStatuses(%q, %q) error = nil, want unreadable error for trailing slash", trailingSlash, realA)
+	}
+	if len(statusesWithErr) != 1 || statusesWithErr[0].Path != realA {
+		t.Fatalf("NamedMCPStatuses(%q, %q) = %+v, want valid %q preserved", trailingSlash, realA, statusesWithErr, realA)
 	}
 }
 
