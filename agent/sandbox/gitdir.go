@@ -263,11 +263,15 @@ var worktreeConfigLeaves = []string{"config.worktree", "config"}
 // include.path directives add, which read the repository's config files. A caller
 // that needs only a directory's worktree identity uses classifyWorkspaceLayout.
 func ClassifyWorkspace(cwd string, ceilings []string) (GitLayout, error) {
+	return classifyWorkspace(cwd, ceilings, nil)
+}
+
+func classifyWorkspace(cwd string, ceilings, extraWritable []string) (GitLayout, error) {
 	layout, err := classifyWorkspaceLayout(cwd, ceilings)
 	if err != nil || layout.Kind == NonGit {
 		return layout, err
 	}
-	return withIncludeProtections(layout)
+	return withIncludeProtections(layout, extraWritable...)
 }
 
 // classifyWorkspaceLayout resolves cwd's git layout structurally from its .git
@@ -703,8 +707,8 @@ const gitConfigIncludeMaxDepth = 10
 // An include whose target cannot be resolved to a concrete file yet could reach a
 // writable region (a glob path) fails closed with an error the resolver turns into
 // a *RefusalError.
-func withIncludeProtections(l GitLayout) (GitLayout, error) {
-	writable := append([]string{l.WorktreeRoot}, l.WritablePaths...)
+func withIncludeProtections(l GitLayout, extraWritable ...string) (GitLayout, error) {
+	writable := slices.Concat([]string{l.WorktreeRoot}, l.WritablePaths, extraWritable)
 	if !l.OutsideRefused {
 		// Bubblewrap binds the whole common dir (commonDirWriteGrant).
 		writable = append(writable, l.CommonDir)

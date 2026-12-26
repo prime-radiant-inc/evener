@@ -167,19 +167,34 @@ func TestOlderTreesAreListedAndRemoved(t *testing.T) {
 	}
 }
 
-// Aged unleased legacy evener-sandbox-* directories (and their tombstones) left
-// by pre-per-user-layout sessions are reclaimed by SweepCrashedSessionScratch,
-// while fresh, leased, named older trees, and unrelated directories stay put.
+// Aged unleased legacy evener-sandbox-<digits> directories (and their tombstones)
+// with an allocator lease left by pre-per-user-layout sessions are reclaimed by
+// SweepCrashedSessionScratch in both temp bases and the user cache directory.
+// Non-numeric names, numeric directories without a lease, fresh, leased, named
+// older trees, and unrelated directories stay put.
 func TestSweepCrashedSessionScratchReclaimsLegacySandboxDirs(t *testing.T) {
 	base := isolateSessionScratchTreeBase(t)
-	stale := filepath.Join(base, "evener-sandbox-stale")
-	tombstone := filepath.Join(base, ".evener-sandbox-tomb"+crashedSessionScratchTombstoneSuffix)
-	fresh := filepath.Join(base, "evener-sandbox-fresh")
-	live := filepath.Join(base, "evener-sandbox-live")
+	cache, prevCache := canonicalTempDir(t), olderScratchUserCacheDir
+	olderScratchUserCacheDir = func() (string, error) { return cache, nil }
+	t.Cleanup(func() { olderScratchUserCacheDir = prevCache })
+
+	stale := filepath.Join(base, "evener-sandbox-123456")
+	tombstone := filepath.Join(base, ".evener-sandbox-654321"+crashedSessionScratchTombstoneSuffix)
+	inCache := filepath.Join(cache, "evener-sandbox-777777")
+	fresh := filepath.Join(base, "evener-sandbox-222222")
+	live := filepath.Join(base, "evener-sandbox-333333")
+	noLease := filepath.Join(base, "evener-sandbox-999999")
+	unrelatedPrefix := filepath.Join(base, "evener-sandbox-fixtures")
+	unrelatedTombstone := filepath.Join(base, ".evener-sandbox-fixtures"+crashedSessionScratchTombstoneSuffix)
 	named := filepath.Dir(olderScratch(t, base, "ROOT", "CHILD"))
 	unrelated := filepath.Join(base, "unrelated")
-	for _, dir := range []string{stale, tombstone, fresh, live, unrelated} {
+	for _, dir := range []string{stale, tombstone, inCache, fresh, live, noLease, unrelatedPrefix, unrelatedTombstone, unrelated} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{stale, tombstone, inCache, fresh, unrelatedPrefix, unrelatedTombstone} {
+		if err := os.WriteFile(filepath.Join(dir, sessionScratchLeaseName), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -190,7 +205,7 @@ func TestSweepCrashedSessionScratchReclaimsLegacySandboxDirs(t *testing.T) {
 	t.Cleanup(func() { _ = lease.Release() })
 
 	old := time.Now().Add(-2 * crashedSessionScratchMaxAge)
-	for _, dir := range []string{stale, tombstone, live, named, unrelated} {
+	for _, dir := range []string{stale, tombstone, inCache, live, noLease, unrelatedPrefix, unrelatedTombstone, named, unrelated} {
 		if err := os.Chtimes(dir, old, old); err != nil {
 			t.Fatal(err)
 		}
@@ -198,12 +213,12 @@ func TestSweepCrashedSessionScratchReclaimsLegacySandboxDirs(t *testing.T) {
 	if err := SweepCrashedSessionScratch(); err != nil {
 		t.Fatalf("SweepCrashedSessionScratch: %v", err)
 	}
-	for _, removed := range []string{stale, tombstone} {
+	for _, removed := range []string{stale, tombstone, inCache} {
 		if _, err := os.Lstat(removed); !os.IsNotExist(err) {
 			t.Errorf("legacy %s survived sweep: %v", removed, err)
 		}
 	}
-	for _, kept := range []string{fresh, live, named, unrelated} {
+	for _, kept := range []string{fresh, live, noLease, unrelatedPrefix, unrelatedTombstone, named, unrelated} {
 		if _, err := os.Stat(kept); err != nil {
 			t.Errorf("%s was removed by sweep: %v", kept, err)
 		}

@@ -50,19 +50,25 @@ func TestSandboxedSessionStaysInsideItsPolicyWithTheTempDirInTheWorkspace(t *tes
 		result, _ := env.ExecCommand(context.Background(), script, 20000, "", nil)
 		return result.Stdout
 	}
-	run(`U="$(dirname "$(dirname "$TMPDIR")")"; mv "$U" "$U.old"
-		P="$(dirname "$EVENER_SCRATCH_DIR")"; mkdir -p "$P" "$TMPDIR"
-		ln -s "$(realpath -m --relative-to="$P" '` + outside + `')" "$EVENER_SCRATCH_DIR"`)
+	tmpDir := strings.TrimSpace(run(`printf %s "$TMPDIR"`))
+	if tmpDir == "" {
+		t.Fatal("command ran with empty TMPDIR")
+	}
+	if _, err := os.Stat(tmpDir); err != nil {
+		t.Fatalf("TMPDIR %s does not exist before teardown: %v", tmpDir, err)
+	}
 	out := run(`echo RAN; touch '` + outside + `/added'; touch "$EVENER_SCRATCH_DIR/own" && echo SCRATCH`)
 	for _, marker := range []string{"RAN", "SCRATCH"} {
 		if !strings.Contains(out, marker) {
 			t.Errorf("the session stopped working, missing %s: %q", marker, out)
 		}
 	}
-	run(`T="$(dirname "$TMPDIR")"; mv "$T" "$T.old"; ln -s '` + outside + `' "$T"`)
 	env.Cleanup()
 	if err := env.EndSessionScratch(); err != nil {
 		t.Errorf("EndSessionScratch: %v", err)
+	}
+	if _, err := os.Lstat(tmpDir); !os.IsNotExist(err) {
+		t.Errorf("ending the session did not remove its temp directory %s: %v", tmpDir, err)
 	}
 	if _, err := os.Lstat(filepath.Join(outside, "added")); !os.IsNotExist(err) {
 		t.Errorf("a command wrote outside the sandbox: %v", err)

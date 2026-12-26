@@ -95,6 +95,40 @@ func TestConfigIncludesAreProtectedThroughLinks(t *testing.T) {
 	}
 }
 
+// An include symlink inside an extra writable root is protected alongside its
+// target file, while a symlinked parent directory outside every writable root
+// stays unprotected.
+func TestIncludeSymlinkInExtraWritableRootIsProtected(t *testing.T) {
+	requireGit(t)
+	cwd, extra, outside := materializeWorkspace(t, MainCheckout), clean(t.TempDir()), clean(t.TempDir())
+	link := filepath.Join(extra, "link.cfg")
+	target := filepath.Join(outside, "real.cfg")
+	appendFile(t, target, "[user]\n\tname = one\n")
+	symlink(t, target, link)
+	writeInclude(t, filepath.Join(cwd, ".git", "config"), link)
+	forEachSystem(t, HostFacts{Home: clean(t.TempDir())}, func(t *testing.T, facts HostFacts) {
+		for _, mode := range []Mode{ModeRestricted, ModeWorkspaceWrite} {
+			rp, err := Resolve(SandboxPolicy{Mode: mode, ExtraWritableRoots: []string{extra}}, facts, cwd)
+			if err != nil {
+				t.Fatalf("Resolve %v: %v", mode, err)
+			}
+			for _, p := range []string{link, target} {
+				if !slices.Contains(rp.Git.ProtectedPaths, p) {
+					t.Errorf("%v: %s is not protected: %v", mode, p, rp.Git.ProtectedPaths)
+				}
+			}
+			if facts.OS == "darwin" {
+				text, params := SeatbeltPolicy(rp, SessionDirs{}, nil)
+				for _, p := range []string{link, target} {
+					if !writeDenied(text, params, p) {
+						t.Errorf("%v: Seatbelt did not write-deny %s", mode, p)
+					}
+				}
+			}
+		}
+	})
+}
+
 // A linked config larger than the reader's bound is not read.
 func TestALinkedConfigIsReadWithinItsBound(t *testing.T) {
 	requireGit(t)
