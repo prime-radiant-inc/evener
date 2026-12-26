@@ -473,6 +473,21 @@ func TestDiscoverTranscripts(t *testing.T) {
 			want: 0,
 		},
 		{
+			name: "symbolic link transcript entry",
+			root: func(t *testing.T) string {
+				root := t.TempDir()
+				sessionsDir := filepath.Join(root, "proj", "sessions")
+				if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(sessionsDir, "missing.jsonl"), filepath.Join(sessionsDir, "link.transcript.jsonl")); err != nil {
+					t.Fatal(err)
+				}
+				return root
+			},
+			want: 0,
+		},
+		{
 			name: "only transcript files in sessions",
 			root: func(t *testing.T) string {
 				root := t.TempDir()

@@ -193,6 +193,7 @@ func TestLooksBinary(t *testing.T) {
 		data []byte
 		want bool
 	}{
+		{name: "NUL inside sniff window", data: []byte{'a', 0, 'b'}, want: true},
 		{name: "invalid UTF-8", data: []byte{0xfe, 0xff}, want: true},
 		{name: "large valid UTF-8", data: large, want: false},
 		{name: "NUL past sniff window", data: withNUL, want: false},
