@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -311,5 +312,168 @@ func TestStoreOpenCloseRaceIsLinearizable(t *testing.T) {
 	}
 	if _, err := os.Stat(s.dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("directory after Open/Close race: %v", err)
+	}
+}
+
+func TestNewStore(t *testing.T) {
+	tests := []struct {
+		name    string
+		base    func(t *testing.T) string
+		wantErr bool
+	}{
+		{
+			name: "creates store directory",
+			base: func(t *testing.T) string { return t.TempDir() },
+		},
+		{
+			name: "rejects non-directory base",
+			base: func(t *testing.T) string {
+				nonDir := filepath.Join(t.TempDir(), "notadir")
+				if err := os.WriteFile(nonDir, []byte("x"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return nonDir
+			},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := New(tt.base(t))
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("expected error for non-directory base")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+			if s.dir == "" {
+				t.Fatal("expected non-empty dir")
+			}
+		})
+	}
+}
+
+func TestStoreRoundTrip(t *testing.T) {
+	tests := []struct {
+		name string
+		data []byte
+	}{
+		{name: "binary payload", data: []byte("first\x00second\n")},
+		{name: "text payload", data: []byte("hello artifact store")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+
+			ref, err := s.Put(tt.data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(ref, "artifact:") {
+				t.Fatalf("ref=%q", ref)
+			}
+			if len(ref) != len("artifact:")+32 {
+				t.Fatalf("ref length = %d, want %d: %q", len(ref), len("artifact:")+32, ref)
+			}
+			for _, c := range ref[len("artifact:"):] {
+				if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+					t.Fatalf("ref contains non-lowercase-hex ID: %q", ref)
+				}
+			}
+
+			f, err := s.Open(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(f)
+			_ = f.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, tt.data) {
+				t.Fatalf("got %q want %q", got, tt.data)
+			}
+		})
+	}
+}
+
+func TestStoreOpenErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		ref     string
+		wantErr error
+	}{
+		{name: "path traversal ref", ref: "artifact:../../etc/passwd", wantErr: ErrInvalidRef},
+		{name: "malformed ref", ref: "not-a-valid-ref", wantErr: ErrInvalidRef},
+		{name: "unknown valid ref", ref: "artifact:00112233445566778899aabbccddeeff", wantErr: ErrExpired},
+		{name: "valid ref not registered", ref: "artifact:0123456789abcdef0123456789abcdef", wantErr: ErrExpired},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+			if _, err := s.Open(tt.ref); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Open(%q) error = %v, want %v", tt.ref, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestStoreClosedOperations(t *testing.T) {
+	tests := []struct {
+		name       string
+		putBefore  bool
+		afterClose func(t *testing.T, s *Store, ref string)
+	}{
+		{
+			name: "put after close",
+			afterClose: func(t *testing.T, s *Store, _ string) {
+				if _, err := s.Put([]byte("must not be written")); !errors.Is(err, ErrExpired) {
+					t.Fatalf("Put after Close: %v", err)
+				}
+				if _, err := os.Stat(s.dir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("directory after Put following Close: %v", err)
+				}
+			},
+		},
+		{
+			name:      "open after close",
+			putBefore: true,
+			afterClose: func(t *testing.T, s *Store, ref string) {
+				if _, err := s.Open(ref); !errors.Is(err, ErrExpired) {
+					t.Fatalf("Open after Close: %v", err)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ref string
+			if tt.putBefore {
+				ref, err = s.Put([]byte("data"))
+				if err != nil {
+					t.Fatalf("Put: %v", err)
+				}
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			tt.afterClose(t, s, ref)
+		})
 	}
 }
