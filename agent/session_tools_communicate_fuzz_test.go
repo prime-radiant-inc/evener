@@ -28,6 +28,10 @@ func FuzzCommunicateDispatchDeterminism(f *testing.F) {
 		{1, 2, 3, 4},
 		{3, 0, 2, 7, 11, 19},
 		{255, 0, 128, 64, 32, 16, 8, 4},
+		// Registry dispatch + first-check abort + omitted content (schema validation rejects pre-handler).
+		{0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 0},
+		// Registry dispatch + valid content + send_and_end_turn (successful ExecuteCall path).
+		{0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 1, 1, 0},
 	} {
 		f.Add(seed)
 	}
@@ -145,7 +149,7 @@ func runCommunicateDispatchProgram(t *testing.T, data []byte) communicateDispatc
 				Type:      "function",
 			})
 			if res.IsError {
-				if abortAt == 1 && !errors.Is(res.Err, errAbort) {
+				if abortAt == 1 && abortCalls > 0 && !errors.Is(res.Err, errAbort) {
 					t.Fatalf("step %d: expected first-check abort, got %v", step, res.Err)
 				}
 				if deliveredCount != 0 || terminalCaptures != 0 || quietRecords != 0 {

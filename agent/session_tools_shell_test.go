@@ -834,6 +834,7 @@ func TestSessionCloseMarksBackgroundShellCancelledBeforeEnvCleanup(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
+	s.jobManager.clock = agenttest.NewFakeClock()
 	t.Cleanup(func() { s.Close() })
 	sessionID := s.ID()
 
@@ -900,6 +901,7 @@ func TestParentCloseMarksSubagentBackgroundShellCancelledBeforeSharedEnvCleanup(
 	if err != nil {
 		t.Fatalf("NewSession child: %v", err)
 	}
+	child.jobManager.clock = agenttest.NewFakeClock()
 	childID := child.ID()
 	parent.subagents.track(&subagent{id: childID, sess: child})
 

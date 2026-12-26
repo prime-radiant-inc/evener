@@ -87,11 +87,9 @@ func TestCoreToolSchemasOmitOneOfAndProjectAcrossProviders(t *testing.T) {
 	}
 
 	nestedOneOf := cloneJSONMap(t, enumControl)
-	nestedOneOf["properties"].(map[string]any)["mode"] = map[string]any{
-		"oneOf": []any{
-			map[string]any{"type": "string", "enum": []any{"fast"}},
-			map[string]any{"type": "string", "enum": []any{"full"}},
-		},
+	nestedOneOf["properties"].(map[string]any)["mode"].(map[string]any)["oneOf"] = []any{
+		map[string]any{"type": "string", "enum": []any{"fast"}},
+		map[string]any{"type": "string", "enum": []any{"full"}},
 	}
 	if _, found := findSchemaKeyword(nestedOneOf, "oneOf", "probe_tool"); !found {
 		t.Fatal("findSchemaKeyword missed nested property oneOf")

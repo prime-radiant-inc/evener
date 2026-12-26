@@ -102,11 +102,7 @@ func waitForAllJobsSettled(t *testing.T, jm *jobManager) {
 	jm.mu.Unlock()
 
 	for _, done := range dones {
-		select {
-		case <-done:
-		case <-time.After(30 * time.Second):
-			t.Fatal("released background job did not finish within 30s tripwire")
-		}
+		testwait.Receive(t, "released background job to finish", done)
 	}
 	testwait.Until(t, "all background jobs and notice emissions to settle", func() bool {
 		jm.mu.Lock()
