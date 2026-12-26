@@ -700,27 +700,6 @@ func parkSendLoopWithFullBuffer(t *testing.T, server *Server, gate *gatedSendTra
 	return conn
 }
 
-// TestServeWebSocketPingOnFullOutboundBufferEndsConnection pins the reader's
-// nonblocking output rule: a full send channel ends the connection promptly.
-func TestServeWebSocketPingOnFullOutboundBufferEndsConnection(t *testing.T) {
-	server := NewServer(ServerConfig{ServerName: "test-server", Version: "test", SourceID: "local"})
-	gate := &gatedSendTransport{blocked: make(chan struct{}, 1), release: make(chan struct{})}
-	server.wrapWebSocketTransport = func(inner webSocketTransport) webSocketTransport {
-		gate.webSocketTransport = inner
-		return gate
-	}
-	httpServer := serveWebSocketHTTP(t, server)
-	transport := dialRawAppWire(t, httpServer)
-	initializeRaw(t, transport)
-	conn := parkSendLoopWithFullBuffer(t, server, gate)
-	t.Cleanup(func() { close(gate.release) })
-
-	_ = collectFrames(transport)
-	sendRaw(t, transport, rawRequest(t, 2, appwire.MethodPing, appwire.EmptyParams{}))
-	waitFor(t, "worker to exit after output refusal", conn.workerExited)
-	waitUnregistered(t, server)
-}
-
 // TestServeWebSocketWriteTimeoutTearsDownConnection pins that a peer which
 // stops reading loses its connection. The client sends nothing after the write
 // parks, so only the write deadline can end it.

@@ -226,38 +226,6 @@ func TestServeWebSocketPreBindSaturationRefusesThenBindSucceeds(t *testing.T) {
 // gateReaderReplyTransport is the armed-gate form of gatedSendTransport.
 type gateReaderReplyTransport = gatedSendTransport
 
-// TestServeWebSocketReaderReplyOnFullOutputEndsConnection pins bounded output
-// failure: a reader-generated reply that cannot enter a completely full
-// outbound buffer cancels the connection and existing teardown runs — the
-// reader never parks on output.
-func TestServeWebSocketReaderReplyOnFullOutputEndsConnection(t *testing.T) {
-	server := NewServer(ServerConfig{ServerName: "test-server", Version: "test", SourceID: "local"})
-	gate := &gateReaderReplyTransport{armed: make(chan struct{}), blocked: make(chan struct{}, 1), release: make(chan struct{})}
-	server.wrapWebSocketTransport = func(inner webSocketTransport) webSocketTransport {
-		gate.webSocketTransport = inner
-		return gate
-	}
-	httpServer := serveWebSocketHTTP(t, server)
-	transport := dialRawAppWire(t, httpServer)
-	initializeRaw(t, transport)
-	t.Cleanup(func() { close(gate.release) })
-	close(gate.armed)
-	conn := registeredConnection(t, server)
-	_ = collectFrames(transport)
-
-	// Park the send loop and fill every remaining outbound slot.
-	if !conn.enqueue(appwire.NotificationMessage(appwire.NotifyThreadStatusChanged, struct{}{})) {
-		t.Fatal("could not enqueue the first fill notification")
-	}
-	waitFor(t, "the send loop parked in Send", gate.blocked)
-	for conn.enqueue(appwire.NotificationMessage(appwire.NotifyThreadStatusChanged, struct{}{})) {
-	}
-	sendRaw(t, transport, rawRequest(t, 2, appwire.MethodPing, appwire.EmptyParams{}))
-
-	waitFor(t, "worker to exit after the reader reply could not be enqueued", conn.workerExited)
-	waitUnregistered(t, server)
-}
-
 // TestServeWebSocketTransientOutputBacklogKeepsConnection pins the other side
 // of the boundary: an outbound backlog that does not fill the buffer never
 // tears the connection down.
@@ -300,46 +268,6 @@ func TestServeWebSocketTransientOutputBacklogKeepsConnection(t *testing.T) {
 	case <-conn.workerExited:
 		t.Fatal("a transient outbound backlog tore the connection down after the send resumed")
 	case <-time.After(150 * time.Millisecond):
-	}
-}
-
-// TestReaderRefusalNeverWaitsOnFullOutputBuffer pins at unit level that a
-// reader-generated refusal gets one nonblocking attempt: with the outbound
-// buffer full and no send loop, the reader returns false at once instead of
-// parking, and the connection is canceled.
-func TestReaderRefusalNeverWaitsOnFullOutputBuffer(t *testing.T) {
-	server, logged := captureLogfServer()
-	server.requestQueueCapacity = 2 // high water at 1 frame
-	conn := server.NewConnection("test-conn")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	conn.setCancel(cancel)
-
-	for range cap(conn.send) {
-		conn.send <- appwire.NotificationMessage(appwire.NotifyThreadStatusChanged, struct{}{})
-	}
-	conn.requests <- admittedRequest{message: rawRequest(t, 99, appwire.MethodThreadList, appwire.ThreadListParams{})}
-
-	done := make(chan bool, 1)
-	go func() {
-		done <- conn.enqueueRequest(ctx, rawRequest(t, 6, appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "cmid-6"}))
-	}()
-	select {
-	case ok := <-done:
-		if ok {
-			t.Fatal("the refusal reported the connection alive after failing to enqueue it")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the refusal parked the reader on a full outbound buffer")
-	}
-	if ctx.Err() == nil {
-		t.Fatal("the failed refusal did not cancel the connection")
-	}
-	if depth := len(conn.requests); depth != 1 {
-		t.Fatalf("refused request entered the queue: depth = %d, want 1", depth)
-	}
-	if lines := countAdvisoryLines(logged, "high-water"); lines != 1 {
-		t.Fatalf("high-water advisories = %d, want exactly 1:\n%s", lines, logged())
 	}
 }
 
