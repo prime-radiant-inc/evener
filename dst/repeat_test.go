@@ -191,7 +191,7 @@ func TestSumStopsWhenTheClientCodeChanges(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "web"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "web/run.sh"), []byte(host), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "web", "run.sh"), []byte(host), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.Command(bin, "-clients", "web", "-hosts", dir, "-root", dir, "-seeds", seeds, "-sum", filepath.Join(dir, "sum.json"))

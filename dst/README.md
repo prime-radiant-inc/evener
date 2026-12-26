@@ -93,6 +93,8 @@ again.
 
 Runs of another commit, of other clients, with another `-memory` or with other flags
 that change a run are kept apart, and `-shift` and the profiles are refused.
+The client hosts read their code from the checkout when they start, so a tally also
+holds a hash of it: if the sources have changed since, `-sum` refuses to go on.
 Build from a clean checkout: changes that are not committed have no name, so `-sum`
 refuses them. The
 exit status of the simulator is 1 if any run had a problem and 2 if it could not go on.
