@@ -250,6 +250,21 @@ func TestSortPathsByMtimeDescOrdersNewestFirst(t *testing.T) {
 	}
 }
 
+// Files removed between the match and the sort have no modification time, so
+// they come back in path order.
+func TestSortPathsByMtimeDescOrdersMissingFilesByPath(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	a, b, c := filepath.Join(dir, "a"), filepath.Join(dir, "b"), filepath.Join(dir, "c")
+	paths := []string{c, a, b}
+	if err := sortPathsByMtimeDesc(t.Context(), paths); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{a, b, c}; !reflect.DeepEqual(paths, want) {
+		t.Fatalf("sortPathsByMtimeDesc = %v, want %v", paths, want)
+	}
+}
+
 // stubSortPathStat interposes on the stat seam sortPathsByMtimeDesc uses,
 // reporting every path it stats to observe before delegating to the real stat,
 // and restores the seam when the test ends.

@@ -1083,8 +1083,8 @@ func grepCappedRead(r io.Reader) ([]byte, error) {
 }
 
 // grepCtxFile is the file grepAdmitFS hands back: the admitted descriptor
-// plus the context its read must honor. The reader seams' signature is
-// ctx-less (grepReadFile), so the context travels with the file instead.
+// plus the context its read must honor. The reader's signature is
+// ctx-less (grepReadFileCapped), so the context travels with the file instead.
 type grepCtxFile struct {
 	*os.File
 	ctx context.Context
@@ -1232,8 +1232,7 @@ func readIgnoreFileBytes(f fs.File, limit int64) ([]byte, error) {
 }
 
 // grepReadFileCapped reads one file of a grep walk through fsys, bounded by
-// grepMaxFileBytes. It is the default of both arms' reader seams, so a test
-// stubbing a seam replaces the failure it injects, not the cap.
+// grepMaxFileBytes. Both arms read through it.
 func grepReadFileCapped(fsys fs.FS, name string) ([]byte, error) {
 	f, err := fsys.Open(name)
 	if err != nil {

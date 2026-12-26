@@ -170,8 +170,6 @@ func (w commandOutputWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-var processExitCode = (*exec.ExitError).ExitCode
-
 func (c *systemCommandRuntime) Args() []string { return c.cmd.Args }
 
 func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
@@ -612,7 +610,7 @@ func (c *systemCommandRuntime) PID() int {
 
 func (c *systemCommandRuntime) ExitCode(err error) (int, bool) {
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		return processExitCode(exitErr), true
+		return exitErr.ExitCode(), true
 	}
 	return 0, false
 }

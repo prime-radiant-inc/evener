@@ -20,10 +20,6 @@ import (
 // securepath_fdops_unix.go (linux/darwin); securepath_other.go supplies
 // fail-closed stand-ins elsewhere.
 
-var (
-	securePathRel = filepath.Rel
-)
-
 // sandboxFS enforces a resolved sandbox policy on file operations using
 // fd-anchored, symlink-refusing primitives. It is the in-process (privileged)
 // enforcement layer described in the sandboxing design's "Race-safe path
@@ -516,7 +512,7 @@ func containingRoot(roots []string, abs string) (root, rel string, ok bool) {
 			return r, ".", true
 		}
 		if identifier.PathUnder(abs, r) {
-			rl, err := securePathRel(r, abs)
+			rl, err := filepath.Rel(r, abs)
 			if err != nil {
 				continue
 			}

@@ -332,14 +332,9 @@ func DirsFromRootToCwd(root, cwd string) []string {
 
 	out := []string{root}
 	cur := root
-	for _, p := range splitPathComponents(rel, string(filepath.Separator)) {
-		if p == "" || p == "." {
-			continue
-		}
+	for p := range strings.SplitSeq(rel, string(filepath.Separator)) {
 		cur = filepath.Join(cur, p)
 		out = append(out, cur)
 	}
 	return out
 }
-
-var splitPathComponents = strings.Split
