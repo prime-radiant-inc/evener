@@ -229,29 +229,11 @@ func (s *sandboxFS) openRead(tool, abs string, flags int) (int, error) {
 		}
 		return s.openAnywhereMinusMasked(tool, target, flags)
 	}
+	if root, rel, ok := s.readAnchor(abs); ok {
+		return s.openInRoot(tool, abs, root, rel, flags)
+	}
 	if s.policy.FileTool.Read == sandbox.ReadWorktreeOnly {
-		root, rel, ok := containingRoot(s.policy.FileTool.ReadRoots, abs)
-		if !ok {
-			return -1, s.denyOutsideRoots(tool, abs, denyReasonOutsideRead, false)
-		}
-		return s.openInRoot(tool, abs, root, rel, flags)
-	}
-
-	// ReadAnywhere: anchor an in-root read at its granted root exactly like a write,
-	// so a symlinked ancestor of the root does not make an in-root file unreadable.
-	// The writable roots come first (the worktree and any extra writable roots).
-	// The write-blocked shapes — read-only, and the degraded read-only delegate —
-	// have none, so their worktree arrives as a READ root instead; without an anchor
-	// every read would take the "/"-anchored no-symlinks path below and a workspace
-	// reached through a symlinked ancestor would be entirely unreadable. Anchoring
-	// widens nothing: reads are already allowed anywhere minus the denylist, and
-	// openInRoot still refuses a symlink component INSIDE the root and re-checks
-	// masking against the opened fd.
-	if root, rel, ok := containingRoot(s.policy.FileTool.WriteRoots, abs); ok {
-		return s.openInRoot(tool, abs, root, rel, flags)
-	}
-	if root, rel, ok := containingRoot(s.policy.FileTool.ReadRoots, abs); ok {
-		return s.openInRoot(tool, abs, root, rel, flags)
+		return -1, s.denyOutsideRoots(tool, abs, denyReasonOutsideRead, false)
 	}
 
 	// A target outside every granted root: allowed anywhere minus masked.
@@ -259,10 +241,11 @@ func (s *sandboxFS) openRead(tool, abs string, flags int) (int, error) {
 }
 
 // openAnywhereMinusMasked opens abs from "/" refusing EVERY symlink
-// (RESOLVE_NO_SYMLINKS), so the cleaned textual denylist check is authoritative and
-// no symlink anywhere in the path is followed. Shared by the ReadAnywhere
-// out-of-root read shape and the per-invocation grant — both must open a path that
-// lies outside every anchored root without ever trusting a symlinked component.
+// (RESOLVE_NO_SYMLINKS), so abs is the target's real path up to letter case and
+// normalization, and no symlink anywhere in the path is followed. Shared by the
+// ReadAnywhere out-of-root read shape and the per-invocation grant — both must open
+// a path that lies outside every anchored root without ever trusting a symlinked
+// component.
 func (s *sandboxFS) openAnywhereMinusMasked(tool, abs string, flags int) (int, error) {
 	if s.underMasked(abs) {
 		return -1, s.deny(tool, abs, denyReasonMasked)
@@ -281,14 +264,15 @@ func (s *sandboxFS) openAnywhereMinusMasked(tool, abs string, flags int) (int, e
 // openInRoot opens rel (a cleaned, "..-free" slash-relative tail) beneath the
 // cached fd for a granted root, the shared root-fd-anchored path both read shapes
 // and every write use. It refuses a symlink component inside the root while
-// tolerating a symlinked ancestor of the root itself, and enforces the masked
-// denylist both textually before the open and against the fd's canonical path after.
+// tolerating a symlinked ancestor of the root itself. The masked denylist judges
+// the requested path and the target's real path before the open, and the fd's
+// canonical path after it.
 func (s *sandboxFS) openInRoot(tool, abs, root, rel string, flags int) (int, error) {
 	masked := s.underMasked
 	if flags&(unix.O_WRONLY|unix.O_RDWR|unix.O_CREAT|unix.O_TRUNC) != 0 {
 		masked = s.underMaskedForWrite // the carve-outs are read-only
 	}
-	if masked(abs) {
+	if masked(abs) || masked(s.realPathIn(root, rel)) {
 		return -1, s.deny(tool, abs, denyReasonMasked)
 	}
 	rootFd, err := s.rootFd(root)
@@ -312,7 +296,8 @@ func (s *sandboxFS) openInRoot(tool, abs, root, rel string, flags int) (int, err
 // ".ssh"); re-checking the fd's true path — reported with real casing — closes
 // that bypass while staying TOCTOU-safe (the fd is pinned to the opened inode).
 // Where canonicalization is unavailable it fails closed only on platforms that
-// require it (darwin); on Linux the textual pre-check already held.
+// require it (darwin); elsewhere the caller's check of the target's real path
+// before the open (openInRoot, openAnywhereMinusMasked) stands.
 func (s *sandboxFS) recheckMaskedFd(tool, orig string, fd int) error {
 	return s.recheckFdAgainst(tool, orig, fd, s.underMasked)
 }
@@ -395,9 +380,11 @@ func (s *sandboxFS) openWriteParentPolicy(tool, abs string, create, subtree bool
 			return -1, "", err
 		}
 		if subtree {
-			if err := s.denyPathPolicy(tool, abs, abs, s.canonicalRecheck, true); err != nil {
-				_ = unix.Close(parentFd)
-				return -1, "", err
+			for _, spelling := range []string{abs, s.grant.target} {
+				if err := s.denyPathPolicy(tool, abs, spelling, s.canonicalRecheck, true); err != nil {
+					_ = unix.Close(parentFd)
+					return -1, "", err
+				}
 			}
 			if err := s.recheckFdPolicy(tool, abs, parentFd, leaf, true); err != nil {
 				_ = unix.Close(parentFd)
@@ -416,8 +403,8 @@ func (s *sandboxFS) openWriteParentPolicy(tool, abs string, create, subtree bool
 	if err := s.denyPathPolicy(tool, abs, abs, s.canonicalRecheck, subtree); err != nil {
 		return -1, "", err
 	}
-	if joined := filepath.Join(root, filepath.FromSlash(rel)); joined != abs {
-		if err := s.denyPathPolicy(tool, abs, joined, s.canonicalRecheck, subtree); err != nil {
+	if resolved := s.realPathIn(root, rel); resolved != abs {
+		if err := s.denyPathPolicy(tool, abs, resolved, s.canonicalRecheck, subtree); err != nil {
 			return -1, "", err
 		}
 	}
@@ -990,8 +977,8 @@ func (s *sandboxFS) mkdirNode(tool, abs string, perm os.FileMode, explicitPerm, 
 	if err := s.denyPathPolicy(tool, abs, abs, s.canonicalRecheck, false); err != nil {
 		return err
 	}
-	if joined := filepath.Join(root, filepath.FromSlash(rel)); joined != abs {
-		if err := s.denyPathPolicy(tool, abs, joined, s.canonicalRecheck, false); err != nil {
+	if resolved := s.realPathIn(root, rel); resolved != abs {
+		if err := s.denyPathPolicy(tool, abs, resolved, s.canonicalRecheck, false); err != nil {
 			return err
 		}
 	}
@@ -1112,13 +1099,12 @@ func (s *sandboxFS) statNonRootLeaf(tool, abs string) (leaf string, size int64, 
 // masks with no extra leaf open; platforms that require leaf canonicalization
 // also open the leaf non-blocking + no-follow and return its kernel-canonical
 // path so realpath reuses it without a second openat or canonicalPathForFd.
+// Where the kernel can't report the parent's path, the parent's real path worked
+// out from its root (realReadPath) is judged and returned instead.
 func (s *sandboxFS) recheckMaskedLeaf(tool, abs string, parentFd int, leaf string) (string, error) {
-	canonJoined := ""
-	if canonParent, err := canonicalPathForFd(parentFd); err == nil && canonParent != "" {
-		canonJoined = filepath.Join(canonParent, leaf)
-		if s.underMasked(canonJoined) {
-			return "", s.deny(tool, abs, denyReasonMasked)
-		}
+	canonJoined := filepath.Join(s.openedReadPath(parentFd, filepath.Dir(abs)), leaf)
+	if s.underMasked(canonJoined) {
+		return "", s.deny(tool, abs, denyReasonMasked)
 	}
 	if !s.canonicalRecheck {
 		return canonJoined, nil
@@ -1151,10 +1137,7 @@ func (s *sandboxFS) realpath(tool, abs string) (string, error) {
 			return "", err
 		}
 		defer func() { _ = unix.Close(fd) }()
-		if canon, err := canonicalPathForFd(fd); err == nil && canon != "" {
-			return canon, nil
-		}
-		return resolveDanglingSymlinks(abs), nil
+		return s.openedReadPath(fd, abs), nil
 	}
 	_, _, mode, _, canonLeaf, err := s.statNonRootLeaf(tool, abs)
 	if err != nil {
@@ -1163,10 +1146,7 @@ func (s *sandboxFS) realpath(tool, abs string) (string, error) {
 	if mode&os.ModeSymlink != 0 {
 		return "", s.deny(tool, abs, denyReasonSymlink)
 	}
-	if canonLeaf != "" {
-		return canonLeaf, nil
-	}
-	return resolveDanglingSymlinks(abs), nil
+	return canonLeaf, nil
 }
 
 // listDir returns the entries beneath abs, recursing up to depth levels, using
@@ -1366,22 +1346,31 @@ func (s *sandboxFS) openReadBaseFd(tool, base string) (int, string, error) {
 	if err != nil {
 		return -1, "", err
 	}
-	return fd, browseBasePath(fd, base), nil
+	return fd, s.openedReadPath(fd, base), nil
 }
 
-// browseBasePath returns the opened directory's own path as the kernel reports
-// it, falling back to the spelled path when canonicalization is unavailable.
-// Descendants reached by a browse (list_dir, glob, grep) are judged against
-// masks by joining this path, so a caller that spelled a directory in another
-// letter case than the filesystem stores (a case-insensitive volume) cannot
-// make a mask listed in the stored spelling miss every entry beneath it. The
-// open itself already rechecked the base fd; this extends the same canonical
-// spelling to the walk.
-func browseBasePath(fd int, spelled string) string {
+// openedReadPath returns the real path of the directory openRead opened for abs:
+// the kernel's report, or where it has none, the path worked out from the root
+// (realReadPath). Descendants reached by a browse (list_dir, glob, grep) are judged
+// against masks by joining this path, so a caller that spelled a directory in
+// another letter case than the filesystem stores (a case-insensitive volume) cannot
+// make a mask listed in the stored spelling miss every entry beneath it. The open
+// itself already rechecked the base fd; this extends the same canonical spelling to
+// the walk.
+func (s *sandboxFS) openedReadPath(fd int, abs string) string {
+	if canonical := browseBasePath(fd, ""); canonical != "" {
+		return canonical
+	}
+	return s.realReadPath(abs)
+}
+
+// browseBasePath returns an opened directory's own path as the kernel reports it,
+// or fallback when it reports none.
+func browseBasePath(fd int, fallback string) string {
 	if canonical, err := canonicalPathForFd(fd); err == nil && canonical != "" {
 		return canonical
 	}
-	return spelled
+	return fallback
 }
 
 // atomicWriteAt writes data to a temp file created in dirFd, then renameat's it
