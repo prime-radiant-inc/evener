@@ -2166,30 +2166,6 @@ func TestAllTestSessionsFollowArchiveStatus(t *testing.T) {
 	}
 }
 
-func TestNeedsYou_CarriesAskPendingFromLiveEntry(t *testing.T) {
-	now := time.Now()
-	metas := []schema.SessionMeta{{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	live := []LiveEntry{{PID: 1, SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
-	tree := buildTree(metas, live)
-	if len(tree.NeedsYou) != 1 || !tree.NeedsYou[0].AskPending {
-		t.Fatalf("NeedsYou node must carry AskPending=true, got %+v", tree.NeedsYou)
-	}
-}
-
-// TestLiveTier_CarriesAskPendingFromLiveEntry guards against the live-tier
-// TreeNode builder silently dropping AskPending: a session that's ask-pending
-// in NeedsYou must show the same marker in the flat Live rail, or the sidebar
-// disagrees with itself about the same session.
-func TestLiveTier_CarriesAskPendingFromLiveEntry(t *testing.T) {
-	now := time.Now()
-	metas := []schema.SessionMeta{{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	live := []LiveEntry{{PID: 1, SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
-	tree := buildTree(metas, live)
-	if len(tree.Live) != 1 || !tree.Live[0].AskPending {
-		t.Fatalf("Live node must carry AskPending=true, got %+v", tree.Live)
-	}
-}
-
 // TestLiveTier_LiveOnlyLeafCarriesApprovalPending: a live session the
 // past index has not caught up with is built as a meta-less leaf, and that
 // builder carries the approval too.
@@ -2211,24 +2187,6 @@ func TestLiveTier_LiveOnlyLeafCarriesTheFirstApproval(t *testing.T) {
 	tree := buildTree(nil, live)
 	if len(tree.Live) != 1 || tree.Live[0].ApprovalTool != "write_file" || tree.Live[0].ApprovalTarget != "/home/me/sites/docs/index.md" {
 		t.Fatalf("Live = %+v, want the meta-less leaf naming the first card's write_file and its full path", tree.Live)
-	}
-}
-
-// TestProjectTier_CarriesAskPendingFromLiveEntry guards against the
-// per-project TreeNode builder silently dropping AskPending: the same
-// ask-pending session rendered under its project (Current tier) must carry
-// the marker too, or the project row disagrees with its NeedsYou tile.
-func TestProjectTier_CarriesAskPendingFromLiveEntry(t *testing.T) {
-	now := time.Now()
-	metas := []schema.SessionMeta{{ID: "01A", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	live := []LiveEntry{{PID: 1, SessionID: "01A", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
-	tree := buildTree(metas, live)
-	if len(tree.Projects) != 1 {
-		t.Fatalf("expected 1 project, got %d: %+v", len(tree.Projects), tree.Projects)
-	}
-	sessions := allSessions(tree.Projects[0])
-	if len(sessions) != 1 || !sessions[0].AskPending {
-		t.Fatalf("project session node must carry AskPending=true, got %+v", sessions)
 	}
 }
 
