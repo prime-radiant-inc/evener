@@ -183,6 +183,55 @@ func TestCanceledSourceReadAndListPreserveLRU(t *testing.T) {
 	}
 }
 
+func TestCanceledItemPagingPreservesState(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		operation string
+		items     int
+	}{
+		{name: "conversion", operation: "conversion", items: 1},
+		{name: "read", operation: "read", items: 2},
+		{name: "list", operation: "list", items: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seeded []appwire.ThreadItem
+			if tc.operation != "conversion" {
+				seeded = correctionItems(tc.items)
+			}
+			source, _ := newLocalDaemonItemTransitionSource(t, seeded)
+			params := appwire.ThreadReadParams{Ref: "local:thread"}
+			if _, err := source.ItemCandidatesFromRead(t.Context(), params, correctionRead(correctionItems(tc.items), "")); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := source.itemSnapshots.peek("local:thread")
+			source.itemSnapshots.put("other", itemSnapshotState{ThreadRef: "other"})
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			var err error
+			switch tc.operation {
+			case "conversion":
+				rewritten := correctionItems(tc.items)
+				rewritten[0].TranscriptKey = "rewritten"
+				_, err = source.ItemCandidatesFromRead(ctx, params, correctionRead(rewritten, ""))
+			case "read":
+				_, err = source.ReadItemCandidates(ctx, params)
+			case "list":
+				_, err = source.ListItemCandidates(ctx, appwire.ThreadTurnsListParams{Ref: "local:thread"})
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("error = %v", err)
+			}
+			after, _ := source.itemSnapshots.peek("local:thread")
+			if before != after {
+				t.Error("cancellation changed state")
+			}
+			if source.itemSnapshots.order.Front().Value.(itemSnapshotStateEntry).key != "other" {
+				t.Error("cancellation touched LRU")
+			}
+		})
+	}
+}
+
 func TestNewDaemonBoundedReadRotatesWithoutOldPrefixProof(t *testing.T) {
 	source, _ := newLocalDaemonItemTransitionSource(t, nil)
 	params := appwire.ThreadReadParams{Ref: "local:thread"}

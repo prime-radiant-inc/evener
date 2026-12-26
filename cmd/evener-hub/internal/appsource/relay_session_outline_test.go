@@ -376,6 +376,112 @@ func TestRelaySessionRecoveryReplaysDescendantByWireRef(t *testing.T) {
 	}
 }
 
+func TestRelaySessionRecoveryReplaysMetadataOnly(t *testing.T) {
+	root := relayEntry("thread-1")
+	root.WorkspaceRef = "local:thread-1"
+	for _, tc := range []struct {
+		name             string
+		alias            LocalDaemonEntry
+		params           appwire.ThreadReadParams
+		response         appwire.ThreadReadResponse
+		expectedRef      string
+		recoveryResponse appwire.ThreadReadResponse
+	}{
+		{
+			name: "stable root ref",
+			alias: LocalDaemonEntry{
+				Entry:          root,
+				SessionID:      "instance-1",
+				OwnerSessionID: "thread-1",
+				ReadOnlyAlias:  true,
+			},
+			params: appwire.ThreadReadParams{
+				Ref:          "local:instance-1",
+				Subscribe:    true,
+				IncludeTurns: true,
+				ItemsView:    string(appwire.TurnItemsViewFull),
+				ItemLimit:    200,
+				HeldSnapshot: &appwire.SnapshotIdentity{Incarnation: "held"},
+			},
+			response: appwire.ThreadReadResponse{Thread: appwire.Thread{
+				ID:     "instance-1",
+				Source: "local",
+				Evener: appwire.EvenerThread{Ref: "local:thread-1"},
+			}},
+			expectedRef:      "local:thread-1",
+			recoveryResponse: relaySnapshot("thread-1", "recovered"),
+		},
+		{
+			name: "descendant wire ref",
+			alias: LocalDaemonEntry{
+				Entry:          root,
+				SessionID:      "child",
+				OwnerSessionID: "thread-1",
+				ReadOnlyAlias:  true,
+			},
+			params: appwire.ThreadReadParams{Ref: "local:child", Subscribe: true, IncludeTurns: true},
+			response: appwire.ThreadReadResponse{Thread: appwire.Thread{
+				ID:     "child",
+				Source: "local",
+				Evener: appwire.EvenerThread{Ref: "local:child", Kind: "subagent"},
+			}},
+			expectedRef: "local:child",
+			recoveryResponse: appwire.ThreadReadResponse{Thread: appwire.Thread{
+				ID:     "child",
+				Source: "local",
+				Evener: appwire.EvenerThread{Ref: "local:child", Kind: "subagent"},
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
+				return []LocalDaemonEntry{{Entry: root}, tc.alias}
+			}, nil)
+			daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
+			source.dial = relayTestDial(daemon)
+
+			lease := acquireRelayLease(t, source, tc.params)
+			defer lease.Close()
+			firstCall, first := relayReadRequest(t.Context(), lease, tc.params, daemon)
+			replyRelaySnapshot(firstCall, tc.response)
+			commitRelayHandoff(t, relayReadOutcomeFor(t, first).result.Handoff)
+
+			session := relaySessionFor(t, source)
+			session.mu.Lock()
+			plan := session.recoveryReadPlanLocked()
+			session.mu.Unlock()
+			if len(plan) != 1 {
+				t.Fatalf("recovery plan = %+v, want one metadata read", plan)
+			}
+			metadata := plan[0]
+			if metadata.Ref != tc.expectedRef || !metadata.Subscribe {
+				t.Fatalf("recovery params = %+v, want ref %q with subscription demand", metadata, tc.expectedRef)
+			}
+			assertMetadataOnlyRead(t, metadata)
+
+			recovery := make(chan relayReadOutcome, 1)
+			go func() {
+				result, err := session.read(t.Context(), nil, metadata)
+				recovery <- relayReadOutcome{result: result, err: err}
+			}()
+			recoveryCall := <-daemon.reads
+			forwarded := relayRequestParams[appwire.ThreadReadParams](t, recoveryCall.request)
+			if forwarded.Ref != tc.expectedRef || !forwarded.Subscribe {
+				t.Fatalf("recovery wire params = %+v, want ref %q and subscribe", forwarded, tc.expectedRef)
+			}
+			assertMetadataOnlyRead(t, forwarded)
+			replyRelaySnapshot(recoveryCall, tc.recoveryResponse)
+			outcome := <-recovery
+			if outcome.err != nil {
+				t.Fatalf("recovery read: %v", outcome.err)
+			}
+			if !outcome.result.Handoff.Abort() {
+				t.Fatal("recovery handoff abort lost")
+			}
+		})
+	}
+}
+
 func assertMetadataOnlyRead(t *testing.T, params appwire.ThreadReadParams) {
 	t.Helper()
 	if params.IncludeTurns || params.ItemsView != "" || params.ItemLimit != 0 || params.HeldSnapshot != nil || params.TurnWindow != nil || params.FetchCursor != "" {
