@@ -80,10 +80,10 @@ func TestCovIsRootOnlySubagentTool(t *testing.T) {
 func TestCovProtectedGrantTools(t *testing.T) {
 	t.Parallel()
 	tools := protectedGrantTools()
-	if want := []string{"ask_user", "urls_add", "urls_remove"}; !slices.Equal(tools, want) {
+	if want := []string{"ask_user", "urls_add", "urls_remove", startSessionToolName}; !slices.Equal(tools, want) {
 		t.Fatalf("protected grant tools = %v, want exact ordered list %v", tools, want)
 	}
-	for _, name := range []string{"ask_user", "urls_add", "urls_remove"} {
+	for _, name := range []string{"ask_user", "urls_add", "urls_remove", startSessionToolName} {
 		if !isProtectedGrantTool(name) {
 			t.Fatalf("%s should be protected", name)
 		}
