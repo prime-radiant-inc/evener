@@ -23,11 +23,14 @@ const script = (s) =>
     const [verb, n, m] = b[1].trim().split(/\s+/);
     return { verb, n: Number.parseInt(n, 10) || 0, m: Number.parseInt(m, 10) || 0 };
   });
+const VERBS = ["say", "run", "many", "job", "write", "ask", "delegate", "tell", "limit", "broken", "wait", "cut"];
+// The first bracket of a message that this model does not know, and would answer as if it were "say".
+export const unknownVerb = (text) => [...text.matchAll(MESSAGE)].flatMap((m) => script(m[2])).find((d) => !VERBS.includes(d.verb))?.verb;
 const textOf = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.map((p) => `${p.text ?? ""}\n`).join("") : "");
 
 export class Provider {
-  constructor({ seed, workDir, now }) {
-    Object.assign(this, { seed: BigInt(seed ?? 0), workDir, now, calls: [], asked: new Map(), active: 0, named: 0 });
+  constructor({ seed, think, workDir, now }) {
+    Object.assign(this, { seed: BigInt(seed ?? 0), think, workDir, now, calls: [], asked: new Map(), active: 0, named: 0 });
     this.server = createServer((req, res) => {
       if (req.url.startsWith("/v1/models")) return json(res, 200, { object: "list", data: [{ id: "sim-1", object: "model", context_length: 200000 }] });
       if (!req.url.startsWith("/v1/chat/completions")) return json(res, 404, {});
@@ -73,6 +76,7 @@ export class Provider {
       const d = steps[c.round] ?? { verb: "say", n: 0, m: 0 };
       c.bare = asker && mix(this.seed ^ BigInt(this.calls.length)) % 4n === 0n;
       c.did = d.verb;
+      if (this.think && !(await pause(res, this.think ** (Number(mix(this.seed ^ (BigInt(this.calls.length) << 20n)) % 1000n) / 1000)))) return;
       await this.answer(res, c, d);
     } finally {
       this.active--;

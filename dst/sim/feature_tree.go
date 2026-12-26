@@ -89,6 +89,8 @@ func treeWork(g *generator) string {
 // onSpare says that every other helper works on the second account.
 const onSpare = 4
 
+const tree = "tree"
+
 // reportForm is the title of the form that some helpers have to report in.
 const reportForm = "form-of-the-report"
 
@@ -139,7 +141,7 @@ func owing(g *generator) *When {
 // Helpers that have helpers, and all of them with commands that outlive the
 // turn: every piece of work reports to the one that ordered it.
 var _ = Register(&Feature{
-	Name:         "tree",
+	Name:         tree,
 	Share:        3,
 	Setup:        func(r *Runner) error { return r.addSpare("") },
 	ScriptWeight: 90,

@@ -28,12 +28,21 @@ type Tally struct {
 // Kind is what has to be the same for two seeds to mean the same.
 type Kind struct {
 	Commit   string `json:"commit"`             // of the program
+	Patch    string `json:"patch,omitempty"`    // that was taken out of it, by its hash
 	Clients  string `json:"clients"`            // as the plans were drawn for them
 	Features string `json:"features,omitempty"` // exactly these, if any are named
 	With     string `json:"with,omitempty"`     // these besides those that the seed chose
 	Lag      int    `json:"lag"`                // -1 is what the seed says
 	Twice    bool   `json:"twice,omitempty"`
 	Memory   int    `json:"memory_mb"` // that a run could take
+}
+
+func (k Kind) String() string {
+	s := k.Commit
+	if k.Patch != "" {
+		s += " without " + cut(k.Patch, 12)
+	}
+	return s + ", clients " + k.Clients
 }
 
 // Part adds up runs of one kind.
@@ -283,7 +292,7 @@ func (t *Tally) Write(file string) error {
 func (t *Tally) Print(w io.Writer) {
 	for _, p := range t.Parts {
 		n := float64(max(p.Runs, 1))
-		_, _ = fmt.Fprintf(w, "%s, clients %s: %d runs, %d failed, %d of them out of memory\n", p.Commit, p.Clients, p.Runs, p.Failed, p.Full)
+		_, _ = fmt.Fprintf(w, "%s: %d runs, %d failed, %d of them out of memory\n", p.Kind, p.Runs, p.Failed, p.Full)
 		_, _ = fmt.Fprintf(w, "  %.1f processor hours, %.2f s a run (clients %.2f); %.0f h simulated\n",
 			(p.CPU+p.ClientCPU)/3600, (p.CPU+p.ClientCPU)/n, p.ClientCPU/n, p.Simulated/3600)
 		_, _ = fmt.Fprintf(w, "  seeds %s\n", cut(p.Done.String(), 200))

@@ -61,3 +61,47 @@ func TestRunsRepeat(t *testing.T) {
 		}
 	}
 }
+
+// TestRefusals gives the simulator what it cannot carry out as it is written. A
+// run of it would seem to have shown something, so it must not begin.
+func TestRefusals(t *testing.T) {
+	bin := os.Getenv("DST_BIN")
+	if bin == "" {
+		t.Skip("DST_BIN names no simulator")
+	}
+	const start = `{"at":100,"do":"start","on":"web-1","chat":1,"text":"m1 [say]"}`
+	plan := func(id, rest string) string {
+		return `{"seed":1,"clients":[{"id":"` + id + `","kind":"web"}],"steps":[` + start + rest + `]}`
+	}
+	good := plan("web-1", "")
+	for name, x := range map[string]struct {
+		plan string
+		args []string
+	}{
+		"a client that is a path":           {plan: strings.ReplaceAll(good, "web-1", "../../web-1")},
+		"a client with the name of another": {plan: strings.ReplaceAll(good, "web-1", "hub")},
+		"a field that nobody reads":         {plan: strings.Replace(good, `"seed"`, `"sed":2,"seed"`, 1)},
+		"a step that does not exist":        {plan: plan("web-1", `,{"at":200,"do":"dance"}`)},
+		"a mode that does not exist":        {plan: plan("web-1", `,{"at":200,"do":"cut","on":"web-1","mode":"silnt"}`)},
+		"a step on somebody who is absent":  {plan: plan("web-1", `,{"at":200,"do":"cut","on":"web-2"}`)},
+		"a step on somebody it cannot hit":  {plan: plan("web-1", `,{"at":200,"do":"kill","on":"provider"}`)},
+		"a chat that nobody began":          {plan: plan("web-1", `,{"at":200,"do":"open","on":"web-1","chat":2}`)},
+		"work that the model does not know": {plan: strings.Replace(good, "[say]", "[rn 5]", 1)},
+		"a moment that does not exist":      {plan: plan("web-1", `,{"at":200,"do":"hold","when":{"on":"daemon","from":"sayd"}}`)},
+		"results that cannot be written":    {plan: good, args: []string{"-results", "/dev/full"}},
+		"a film of two runs":                {plan: good, args: []string{"-n", "2", "-film", "/dev/null"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "plan.json")
+			if err := os.WriteFile(file, []byte(x.plan), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(bin, append([]string{"-plan", file, "-root", dir}, x.args...)...)
+			cmd.Dir = ".."
+			if out, _ := cmd.CombinedOutput(); cmd.ProcessState.ExitCode() != 2 {
+				t.Errorf("%v, want the exit status 2\n%s", cmd.ProcessState, out)
+			}
+		})
+	}
+}

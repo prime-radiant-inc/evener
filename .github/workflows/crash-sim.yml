@@ -103,6 +103,7 @@ jobs:
           MINUTES: ${{ inputs.minutes || '60' }}
         run: |
           case "$SEED$MINUTES" in *[!0-9]*) echo "seed and minutes are numbers"; exit 2;; esac
+          [ "$MINUTES" -gt 0 ] || { echo "a search without a limit would end with the job"; exit 2; }
           sudo env "PATH=$PATH" "HOME=$HOME" "SWIFT_ROOT=$GITHUB_WORKSPACE/.build/swift" make crash-sim \
             CRASH_SIM_SEED="$SEED" CRASH_SIM_RUNS=1000000 CRASH_SIM_JOBS=4 CRASH_SIM_LIMIT="${MINUTES}m"
 

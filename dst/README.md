@@ -92,7 +92,9 @@ its seeds, is named and left out whole, and the exit status is 1. Totals can be 
 again.
 
 Runs of another commit, of other clients, with another `-memory` or with other flags
-that change a run are kept apart, and `-shift` and the profiles are refused. Build from a clean checkout, or the commit is marked `with changes`. The
+that change a run are kept apart, and `-shift` and the profiles are refused.
+Build from a clean checkout: changes that are not committed have no name, so `-sum`
+refuses them. The
 exit status of the simulator is 1 if any run had a problem and 2 if it could not go on.
 Few long shards cost less than many short ones, because a client host takes about 5
 seconds of processor time to get up to speed. `-results` still writes every run, about

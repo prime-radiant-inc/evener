@@ -14,11 +14,13 @@ import (
 func (s *supervisor) shrink(r *Result, want *regexp.Regexp, say func(string, ...any)) (*Result, error) {
 	kind := r.signature(want)
 	if kind == "" {
+		say("%s: no problem of it is wanted, so the plan stays as it is", r.Plan.title())
 		return r, nil
 	}
 	best := r
 	// try runs the candidates side by side and keeps the first that still fails.
 	try := func(cs []Plan) (bool, error) {
+		cs = slices.DeleteFunc(cs, func(p Plan) bool { return p.check() != nil }) // nobody could replay it
 		for len(cs) > 0 {
 			n := min(len(cs), len(s.workers))
 			rs, err := s.all(cs[:n])

@@ -13,7 +13,7 @@ import { Client } from "./browser.mjs";
 import { check } from "./check.mjs";
 import { Machine, TOKEN } from "./machine.mjs";
 import { Link, Proxy } from "./net.mjs";
-import { markersIn, Provider } from "./provider.mjs";
+import { markersIn, Provider, unknownVerb } from "./provider.mjs";
 
 const USAGE = `node dst/real/run.mjs --bin <evener> --plan <plan.json> [options]
 
@@ -29,7 +29,6 @@ const USAGE = `node dst/real/run.mjs --bin <evener> --plan <plan.json> [options]
   --headed          show the browser
   --keep            keep the private home (it is made in $TMPDIR)
 
-A cut with the mode "deaf" delivers what the client says and loses what it is told.
 Beyond the simulator's steps, {"do":"look","text":"name"} records what every client shows at that moment,
 {"do":"press","on":"web-1","text":"css selector"} clicks a control, and {"do":"settle"} waits until the installation
 is quiet, answering no questions.
@@ -48,6 +47,12 @@ if (opt.help || !opt.bin || !opt.plan) {
 const plan = JSON.parse(readFileSync(opt.plan, "utf8"));
 const out = path.resolve(opt.out);
 const calm = Number(opt.calm);
+for (const name of ["calm", "gap"]) {
+  if (opt[name] !== undefined && !(Number(opt[name]) > 0)) {
+    console.error(`--${name} is a number of ms above 0, not ${opt[name]}`);
+    process.exit(2);
+  }
+}
 mkdirSync(out, { recursive: true });
 const began = performance.now();
 const now = () => Math.round(performance.now() - began);
@@ -59,7 +64,7 @@ const note = (who, what, detail = "") => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
 const machine = new Machine({ root: mkdtempSync(path.join(os.tmpdir(), "real-")), bin: opt.bin, note });
-const provider = new Provider({ seed: plan.seed, workDir: machine.path("work"), now });
+const provider = new Provider({ seed: plan.seed, think: plan.think, workDir: machine.path("work"), now });
 const clients = new Map();
 const profiles = new Map();
 const chats = new Map(); // slot -> {slot, first, id, file, daemon}
@@ -186,16 +191,36 @@ const crashAt = (step) => ({ n: step.n, mode: step.mode, when: step.once ?? opt[
 // Says why a plan cannot be replayed as it is written, or "" if it can. A plan that aims a step at one write of the
 // simulated machine is a different plan without the aim: a clean result would prove nothing.
 function unsupported() {
+  if (plan.clients?.length > 0 !== true || plan.steps?.length > 0 !== true) return "a plan needs clients and steps";
+  const other = plan.clients.find((c) => c.kind !== "web");
+  if (other) return `${other.id} is a ${other.kind} client; only web clients run here`;
+  // Names become parts of file names, and the proxy finds a client by its name.
+  const ids = plan.clients.map((c) => c.id);
+  const bad = ids.find((id, i) => !NAME.test(id) || id.startsWith("fresh") || ids.indexOf(id) !== i);
+  if (bad !== undefined) return `a client cannot be named ${JSON.stringify(bad)}`;
+  if (plan.wake) return 'the plan has somebody go on in every conversation at the end ("wake"), which nobody does here';
+  const lacks = plan.uses?.find((name) => SETUPS.includes(name));
+  if (lacks) return `the plan needs "${lacks}", which cannot be set up here`;
   for (const [i, s] of plan.steps.entries()) {
     const aim = s.when ? "when" : s.do === "crash" && s.text && !s.once ? "text" : "";
     const hint = s.do === "crash" ? '; give the step "once" in its place, or use --crash-when' : "; take it out and give the step a time";
     if (aim && !(aim === "text" && opt["crash-when"])) return `step ${i + 1} (${s.do}) waits for a write ("${aim}"), which cannot be aimed at here${hint}`;
     if (DO[s.do] === undefined) return `step ${i + 1} is "${s.do}", which cannot be done here`;
-    if (s.do === "cut" && s.mode && !["reset", "silent", "deaf"].includes(s.mode)) return `step ${i + 1} cuts in the mode "${s.mode}", which cannot be done here`;
+    if (s.do === "cut" && !["reset", "silent"].includes(s.mode ?? "reset")) return `step ${i + 1} cuts in the mode "${s.mode}", which cannot be done here`;
+    if (s.host) return `step ${i + 1} starts a conversation on "${s.host}", and there is one machine here`;
+    if (s.do === "look" && !NAME.test(s.text)) return `step ${i + 1} looks under the name ${JSON.stringify(s.text)}, which cannot be one of a file`;
+    if (s.chat !== undefined && !Number.isInteger(s.chat)) return `step ${i + 1} names no conversation: ${JSON.stringify(s.chat)}`;
+    if (![...ids, ...(ON[s.do] ?? [])].includes(s.on)) return `step ${i + 1} (${s.do}) is on ${JSON.stringify(s.on)}, which is not here`;
+    const verb = ["start", "send", "edit"].includes(s.do) && unknownVerb(s.text);
+    if (verb) return `step ${i + 1} has the model do "${verb}", which it cannot do here`;
   }
-  const other = plan.clients.find((c) => c.kind !== "web");
-  return other ? `${other.id} is a ${other.kind} client; only web clients run here` : "";
+  return "";
 }
+const NAME = /^[\w-]+$/;
+const SETUPS = ["pids", "machine", "mixed", "power", "accounts", "consent", "past"]; // features that change the installation, or that nothing here plays
+// Whom a step can hit beside the clients.
+const processes = ["hub", "daemon"];
+const ON = { kill: processes, crash: processes, term: ["hub"], restart: ["hub", undefined], stall: ["daemons"], full: [undefined], slowdisk: [undefined], look: [undefined], settle: [undefined] };
 
 const DO = {
   async start(c, s) {
@@ -230,14 +255,6 @@ const DO = {
   },
   restart: () => machine.restartHub(),
   cut(c, s) {
-    if (s.mode === "deaf") {
-      // What the client says arrives; what it is told does not, and then the connection is gone.
-      c.link.deaf = true;
-      return later(`cut ${s.on}`, s.for, () => {
-        c.link.reset(false);
-        c.link.deaf = false;
-      });
-    }
     c.link.refuse = true;
     c.link.reset(s.mode === "silent");
     later(`cut ${s.on}`, s.for, () => (c.link.refuse = false));
@@ -382,7 +399,7 @@ async function main() {
     console.error(why);
     process.exit(2);
   }
-  await machine.layOut({ smallDisk: plan.steps.some((s) => s.do === "full") });
+  await machine.layOut({ smallDisk: plan.steps.some((s) => s.do === "full"), settings: plan.settings });
   note("machine", "root", machine.root);
   await provider.listen(machine.providerPort);
   await machine.startHub();

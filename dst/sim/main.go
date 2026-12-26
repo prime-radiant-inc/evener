@@ -61,6 +61,9 @@ func Main(evener func()) {
 	if os.Getenv(nurseryEnv) != "" {
 		nursery(os.Args[1:])
 	}
+	// Only a run and the program that forks it must do without. This one keeps
+	// nothing of a run but its result, and starts very many.
+	debug.SetGCPercent(100)
 
 	var o options
 	seed := flag.Uint64("seed", 1, "first seed")
@@ -89,8 +92,8 @@ func Main(evener func()) {
 	flag.StringVar(&o.Film, "film", "", "record what every client shows to this file")
 	sweep := flag.Bool("sweep", false, "take each plan once for every write its first crash or failure can come at: the first, the second and so on until there is none")
 	twice := flag.Bool("twice", false, "run every plan twice, at other memory addresses, and report a difference as a problem")
-	most, _ := strconv.Atoi(os.Getenv("DST_MEMORY"))
-	flag.IntVar(&o.Memory, "memory", cmp.Or(most, 6000), "end a run that takes more than this many MB; the variable DST_MEMORY sets it too")
+	most, badMemory := strconv.Atoi(cmp.Or(os.Getenv("DST_MEMORY"), "6000"))
+	flag.IntVar(&o.Memory, "memory", most, "end a run that takes more than this many MB; the variable DST_MEMORY sets it too")
 	shift := flag.Int("shift", 0, "waste this many bytes of memory first; with -steps, this shows where runs of -twice part")
 	limit := flag.Duration("limit", 0, "start no more runs after this long")
 	sumFile := flag.String("sum", "", "add the runs up in this file, and leave out the seeds that it has already")
@@ -104,6 +107,9 @@ func Main(evener func()) {
 	}
 	if err := useUndone(); err != nil {
 		fatal(err)
+	}
+	if badMemory != nil {
+		fatal(fmt.Errorf("DST_MEMORY: %w", badMemory))
 	}
 	for _, x := range [][]string{ // each of them would do nothing beside the first
 		{"plan", "seed", "seeds", "shard", "features", "with", "draw", "sum"},
@@ -121,8 +127,18 @@ func Main(evener func()) {
 	if *want != "" && !*shrink {
 		fatal(errors.New("-want says what -shrink keeps, and there is no -shrink"))
 	}
-	if *runs < 1 || *jobs < 1 {
-		fatal(errors.New("-n and -j are at least 1"))
+	wanted, err := regexp.Compile(*want)
+	if err != nil {
+		fatal(fmt.Errorf("-want: %w", err))
+	}
+	if *want == "" {
+		wanted = nil
+	}
+	if *runs < 1 || *jobs < 1 || o.Memory < 1 {
+		fatal(errors.New("-n, -j and -memory are at least 1"))
+	}
+	if *limit < 0 || *shift < 0 || *lag > mostLag || given("lag") && *lag < 0 {
+		fatal(errors.New("-limit, -shift or -lag is out of range"))
 	}
 	if *seed+uint64(*runs-1) < *seed {
 		fatal(fmt.Errorf("there are no %d seeds from %d on", *runs, *seed))
@@ -178,19 +194,27 @@ func Main(evener func()) {
 		if *lag >= 0 {
 			p.Lag = *lag
 		}
+		if err := p.check(); err != nil {
+			fatal(fmt.Errorf("%s: %w", p.title(), err))
+		}
 		return p
 	}
 	if *draw {
 		for i := range seeds.Len() {
-			b, _ := json.Marshal(generate(seeds.At(i)))
-			fmt.Println(string(b))
+			b, err := json.Marshal(generate(seeds.At(i)))
+			if err == nil {
+				_, err = fmt.Println(string(b))
+			}
+			if err != nil {
+				fatal(err)
+			}
 		}
 		return
 	}
 	var sum *summary
 	if *sumFile != "" {
 		var err error
-		if sum, err = openSummary(*sumFile, tally.Kind{Commit: commit(), Clients: *clients, Features: *use, With: *also, Lag: *lag, Twice: *twice, Memory: o.Memory}); err != nil {
+		if sum, err = openSummary(*sumFile, tally.Kind{Commit: commit(), Patch: patch, Clients: *clients, Features: *use, With: *also, Lag: *lag, Twice: *twice, Memory: o.Memory}); err != nil {
 			fatal(err)
 		}
 	}
@@ -203,6 +227,9 @@ func Main(evener func()) {
 	}
 	if left == 0 && sum == nil && *shard == "" {
 		fatal(errors.New("there is nothing to run"))
+	}
+	if one := oneRun(o); one != "" && (left > 1 || *twice || *sweep || *shrink) {
+		fatal(fmt.Errorf("%s keeps what one run leaves, and there are more", one))
 	}
 	s := &supervisor{kinds: kinds, hostDir: *hostDir, twice: *twice, shift: *shift}
 	if *sweep {
@@ -218,7 +245,6 @@ func Main(evener func()) {
 		if log, err = os.OpenFile(*results, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err != nil {
 			fatal(err)
 		}
-		defer log.Close()
 	}
 	ran := uint64(0)
 	total, bad, mute := 0, 0, 0
@@ -228,7 +254,7 @@ func Main(evener func()) {
 	first := map[int]*Result{} // with -twice: runs whose other half is still to come
 	var again, swept *Plan
 	reached := true // the last run of a sweep came to its fault
-	err := s.run(func() (Plan, bool) {
+	err = s.run(func() (Plan, bool) {
 		if again != nil {
 			p := *again
 			again = nil
@@ -264,12 +290,12 @@ func Main(evener func()) {
 			}
 		}
 		return p, true
-	}, func(n int, r *Result) {
+	}, func(n int, r *Result) error {
 		if *twice {
 			x := first[n/2]
 			if x == nil {
 				first[n/2] = r
-				return
+				return nil
 			}
 			delete(first, n/2)
 			r.addCost(x)
@@ -295,24 +321,35 @@ func Main(evener func()) {
 			r.print()
 		}
 		if log != nil {
-			b, _ := json.Marshal(r)
-			_, _ = log.Write(append(b, '\n'))
-		}
-		if sum != nil {
-			if err := sum.add(r); err != nil {
-				fatal(err)
+			b, err := json.Marshal(r)
+			if err == nil {
+				_, err = log.Write(append(b, '\n'))
+			}
+			if err != nil {
+				return fmt.Errorf("write down a result: %w", err)
 			}
 		}
+		if sum != nil {
+			return sum.add(r)
+		}
+		return nil
 	})
+	if log != nil {
+		err = errors.Join(err, log.Close())
+	}
 	if sum != nil {
 		err = errors.Join(err, sum.t.Write(sum.file))
 	}
 	if err != nil {
+		s.close()
 		fatal(err)
 	}
 	fmt.Printf("%d runs, %d with problems, %d without an answer", total, bad, mute)
 	if len(late) > 0 {
 		fmt.Printf(", %d missed their moment", len(late))
+	}
+	if ran < left {
+		fmt.Printf(", %d not begun when the time was over", left-ran)
 	}
 	fmt.Println()
 	for _, name := range late {
@@ -323,13 +360,10 @@ func Main(evener func()) {
 	}
 	s.twice = false
 	if *shrink {
-		var wanted *regexp.Regexp
-		if *want != "" {
-			wanted = regexp.MustCompile(*want)
-		}
 		for _, r := range failed {
 			small, err := s.shrink(r, wanted, func(f string, a ...any) { fmt.Printf(f+"\n", a...) })
 			if err != nil {
+				s.close()
 				fatal(err)
 			}
 			small.print()
@@ -346,6 +380,19 @@ func Main(evener func()) {
 func given(name string) (is bool) {
 	flag.Visit(func(f *flag.Flag) { is = is || f.Name == name })
 	return is
+}
+
+// oneRun names an option that is about a single run, if one is given.
+func oneRun(o options) string {
+	for name, is := range map[string]bool{"-keep": o.Keep, "-film": o.Film != "", "-steps": o.Steps != "", "-heapprofile": o.Heap != ""} {
+		if is {
+			return name
+		}
+	}
+	if st, err := os.Stat(o.Profile); o.Profile != "" && (err != nil || !st.IsDir()) {
+		return "-cpuprofile with a file"
+	}
+	return ""
 }
 
 // readPlans reads a plan, or every plan in a directory in the order of their names.
@@ -367,19 +414,11 @@ func readPlans(name string) ([]Plan, error) {
 		if err != nil {
 			return nil, err
 		}
-		var p Plan
-		if err := json.Unmarshal(b, &p); err != nil {
+		p, err := readPlan(b)
+		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f, err)
 		}
 		p.Name = strings.TrimSuffix(filepath.Base(f), ".json")
-		if err := knownFeatures(p.Uses); err != nil {
-			return nil, fmt.Errorf("%s: %w", f, err)
-		}
-		for _, c := range p.Clients {
-			if err := (Kinds{c.Kind}).known(); err != nil {
-				return nil, fmt.Errorf("%s: %s: %w", f, c.ID, err)
-			}
-		}
 		plans = append(plans, p)
 	}
 	return plans, nil
@@ -443,14 +482,15 @@ type Result struct {
 }
 
 // bad reports whether the run failed: a plan that guards against something
-// fails only when that has come back, or when the plan was not carried out.
+// fails only when that has come back, or when the plan was not carried out to its
+// checks.
 func (r *Result) bad() bool {
 	if r.Died != "" || r.Plan.Guards == "" {
 		return r.Died != "" || len(r.Problems) > 0
 	}
 	guards := regexp.MustCompile(r.Plan.Guards)
 	return slices.ContainsFunc(r.Problems, func(x Problem) bool {
-		return x.Kind == "harness" || x.Kind == "missed" || guards.MatchString(x.Kind+": "+x.Detail)
+		return x.Kind == "missed" || aborts(x.Kind) || guards.MatchString(x.Kind+": "+x.Detail)
 	})
 }
 
@@ -497,7 +537,9 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 		if err != nil {
 			fatal(err)
 		}
-		_ = pprof.StartCPUProfile(f)
+		if err := pprof.StartCPUProfile(f); err != nil {
+			fatal(err)
+		}
 		defer pprof.StopCPUProfile()
 	}
 	simrt.Enable(Epoch.UnixNano())
@@ -543,8 +585,9 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 		if err != nil {
 			fatal(err)
 		}
-		_ = pprof.Lookup("heap").WriteTo(f, 0)
-		_ = f.Close()
+		if err := errors.Join(pprof.Lookup("heap").WriteTo(f, 0), f.Close()); err != nil {
+			fatal(err)
+		}
 	}
 	w.Close()
 	for _, h := range hosts {
@@ -594,11 +637,14 @@ func writeSteps(file string, buf []uint64) {
 		pc := x & (1<<44 - 1)
 		fmt.Fprintf(&b, "%d of %d %s\n", x>>44&1023, x>>54, simrt.LogName(uintptr(pc)))
 	}
-	_ = os.WriteFile(file, []byte(b.String()), 0o644)
+	if err := os.WriteFile(file, []byte(b.String()), 0o644); err != nil {
+		fatal(err)
+	}
 }
 
 // Execute runs a plan from an empty disk to a checked end.
 func Execute(p Plan, c Config, hosts map[string]*Host) (*Runner, error) {
+	p.Uses = p.needs()
 	w, err := NewWorld(c, programs, p.Yield)
 	if err != nil {
 		return nil, err

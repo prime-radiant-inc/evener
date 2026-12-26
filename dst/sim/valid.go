@@ -1,0 +1,221 @@
+//go:build dst
+
+package sim
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// readPlan reads a plan that somebody wrote or kept. A word in it that nothing
+// here knows would make a run that proves less than it seems to.
+func readPlan(b []byte) (p Plan, err error) {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&p); err != nil {
+		return p, err
+	}
+	if d.More() {
+		return p, errors.New("there is more than one plan in it")
+	}
+	return p, p.check()
+}
+
+// single is a name that can be a part of a file name, and that the runner of
+// real processes finds again in what a browser sends.
+var single = regexp.MustCompile(`^[\w-]+$`)
+
+// others are what a step can name beside the clients.
+var others = []string{"", "hub", "daemon", "daemons", "provider", "model", "ssh", farHost, "app", scripted}
+
+// verbs are the brackets that every plan can have; pad and image add to the
+// message itself. Those of a feature are in its Model.
+var verbs = []string{"say", "run", "many", "job", "write", "ask", "delegate", "tell", "limit", "broken", "fail", "balk", "wait", "cut", "pad", "image"}
+
+// mostLag has a goroutine wait every time.
+const mostLag = 1e6
+
+// steps are those that every plan can have. Those of a feature are in its Do.
+var steps = []string{"start", "send", "open", "leave", "stop", "rename", "archive", "answer", "remove", "edit", "kill", "term", "hold", "crash", "fail", "restart",
+	"cut", "vanish", "stall", "reload", "hide", "full", "slowdisk"}
+
+// modes are those of a step that has some. Without one it does the usual.
+var modes = map[string][]string{
+	"send": {"queue", "steer"}, "crash": {"before", "during", "after"}, "fail": {"io", "space"},
+	"cut": {"reset", "silent", "deaf"}, "reload": {"close", "crash"}, "hide": {"hidden", "frozen", "offline"},
+	"power": {"lazy"}, "reboot": {"lazy"}, "far-hub": {"kill", "term", "before", "during", "after"}, "upgrade": {"kill", "term", "restart"},
+	"badfile": {"read", "write", "sync", "replace"}, "slowfile": {"read", "write", "sync", "replace"},
+	"spoil": {"read", "empty", "garbage", "gone", "torn"}, "rot": {"read", "empty", "garbage", "gone", "torn"},
+	"storage": {"quota", "abort-next-tx", "open", "slow"}, "fork": {"aside", "edit", "defer"},
+	"found": {leftFold, leftJobs, leftSteer, leftPin, leftStar, leftShelf},
+}
+
+// whom says what a step can be on, if that is not just a client. An empty name
+// stands for no name.
+var whom = map[string][]string{
+	"send": {client, scripted}, "stop": {client, scripted}, "answer": {client, scripted},
+	"kill": {"hub", "daemon"}, "crash": {"hub", "daemon"}, "fail": {"hub", "daemon"},
+	"term": {"hub"}, "restart": {"hub"}, "account": {"hub"}, "outage": {"provider"},
+	"dismiss": {"daemon"}, "spoil": {"daemon"}, "rot": {"daemon"},
+	"cut": {client, "ssh"}, "vanish": {client, "ssh"}, "stall": {client, "ssh", "daemons"},
+	"version": {client, "hub", farHost, "app"}, "upgrade": {client, "hub", farHost},
+	"hold": {client, ""}, "power": {"", "hub", "daemon"}, // the power is that of the whole machine
+	"badfile": {""}, "slowfile": {""}, "far-hub": {""}, "found": {""}, "full": {""}, "overlook": {""}, "pause": {""},
+	"reboot": {""}, "retire": {""}, "script": {""}, "shutdown": {""}, "slowdisk": {""},
+}
+
+const client = "a client"
+
+// check says what is wrong with a plan before anything of it runs.
+func (p Plan) check() error {
+	if len(p.Clients) == 0 || len(p.Steps) == 0 {
+		return errors.New("a plan needs clients and steps")
+	}
+	if p.Yield < 0 || p.Yield > 1000 || p.Lag < 0 || p.Lag > mostLag || p.Slow < 0 || p.Think < 0 {
+		return errors.New("yield, lag, slow or think is out of range")
+	}
+	if _, err := regexp.Compile(p.Guards); err != nil {
+		return fmt.Errorf("guards: %w", err)
+	}
+	if err := knownFeatures(p.Uses); err != nil {
+		return err
+	}
+	there := slices.Clone(others)
+	var ids []string
+	var chats []int
+	for _, c := range p.Clients {
+		if !single.MatchString(c.ID) || strings.HasPrefix(c.ID, "fresh") || c.Profile != "" && !single.MatchString(c.Profile) {
+			return fmt.Errorf("a client cannot be named %q, with the profile %q", c.ID, c.Profile)
+		}
+		if slices.Contains(there, c.ID) {
+			return fmt.Errorf("%q names two things", c.ID)
+		}
+		if err := (Kinds{c.Kind}).known(); err != nil {
+			return fmt.Errorf("%s: %w", c.ID, err)
+		}
+		there, ids = append(there, c.ID), append(ids, c.ID)
+	}
+	for i, s := range p.Steps {
+		if err := s.check(there); err != nil {
+			return fmt.Errorf("step %d, %s: %w", i+1, s.Do, err)
+		}
+		on := s.On
+		if slices.Contains(ids, on) {
+			on = client
+		}
+		if can := whom[s.Do]; !slices.Contains(can, on) && (can != nil || on != client) {
+			return fmt.Errorf("step %d, %s: it cannot be on %q", i+1, s.Do, s.On)
+		}
+		switch s.Do {
+		case "start", "found":
+			chats = append(chats, s.Chat)
+		case "fork":
+			chats = append(chats, s.N)
+		case "open", "rename", "archive": // others go to what is on the screen
+			if !slices.Contains(chats, s.Chat) {
+				return fmt.Errorf("step %d, %s: no step before it begins chat %d", i+1, s.Do, s.Chat)
+			}
+		}
+		if (s.On == "daemon" && s.Do != "power" || s.Do == "start" || s.Do == "found") && s.Chat == 0 {
+			return fmt.Errorf("step %d, %s: it names no chat", i+1, s.Do)
+		}
+	}
+	return nil
+}
+
+func (s Step) check(there []string) error {
+	if !slices.Contains(steps, s.Do) && stepVerb(s.Do) == nil {
+		return errors.New("there is no such step")
+	}
+	if !slices.Contains(there, s.On) {
+		return fmt.Errorf("there is no %q", s.On)
+	}
+	if s.Host != "" && s.Host != farHost {
+		return fmt.Errorf("there is no machine %q", s.Host)
+	}
+	if s.At < 0 || s.For < 0 || s.N < 0 || s.Chat < 0 {
+		return errors.New("a number is below 0")
+	}
+	if s.Mode != "" && s.Do != "visit" {
+		for _, mode := range strings.Fields(s.Mode) {
+			if !slices.Contains(modes[s.Do], mode) && (s.Do != "fork" || !digits.MatchString(mode)) {
+				return fmt.Errorf("it has no mode %q", mode)
+			}
+		}
+	}
+	for _, d := range s.script() {
+		if !slices.Contains(verbs, d.verb) && modelVerb(d.verb) == nil {
+			return fmt.Errorf("the model does not know [%s]", d.verb)
+		}
+	}
+	w := s.When
+	switch {
+	case w == nil:
+	case !slices.Contains(there, w.On):
+		return fmt.Errorf("when: there is no %q", w.On)
+	case w.At != "" && !slices.Contains(points(), w.At):
+		return fmt.Errorf("when: there is no point %q in the life of a process", w.At)
+	case !slices.Contains([]string{"", "said", "helper", "called", "exit"}, w.From):
+		return fmt.Errorf("when: there is no moment %q", w.From)
+	case w.Op < 0 || w.Quiet < 0 || w.Owed < 0 || w.Skip < 0 || w.For < 0 || w.Locks < 0 || w.Limit < 0:
+		return errors.New("when: a number is below 0")
+	}
+	return nil
+}
+
+var digits = regexp.MustCompile(`^\d+$`)
+
+func points() (names []string) {
+	for name := range lives {
+		names = append(names, name)
+	}
+	return names
+}
+
+// script is what the message of a step has the model do.
+func (s Step) script() (all []directive) {
+	switch s.Do {
+	case "start", "send", "edit", "fork", "found", "script":
+		for _, m := range message.FindAllStringSubmatch(s.Text, -1) {
+			all = append(all, parseScript(m[2])...)
+		}
+	}
+	return all
+}
+
+// needs lists the features that a plan names and those that its steps belong
+// to. Without its feature a step would do less, such as a power cut on a disk
+// that keeps everything, or nobody would check what became of it.
+func (p Plan) needs() []string {
+	names := slices.Clone(p.Uses)
+	add := func(name string) {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	for _, s := range p.Steps {
+		add(owner(func(f *Feature) bool { return f.Do[s.Do] != nil }))
+		for _, d := range s.script() {
+			name := owner(func(f *Feature) bool { return f.Model[d.verb] != nil })
+			if name != tree || d.arg(2) == onSpare { // all that it sets up is the account that such helpers work on
+				add(name)
+			}
+		}
+		if s.Host == farHost || s.On == farHost || s.On == "ssh" || s.When != nil && s.When.On == farHost {
+			add("machine")
+		}
+	}
+	return names
+}
+
+func owner(of func(f *Feature) bool) string {
+	if i := slices.IndexFunc(features, of); i >= 0 {
+		return features[i].Name
+	}
+	return ""
+}

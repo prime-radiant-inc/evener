@@ -65,6 +65,23 @@ func TestShardsHoldEverySeedOnce(t *testing.T) {
 	}
 }
 
+// More seeds than 2^64 divided by the number of parts.
+func TestShardsOfVeryManySeedsMeet(t *testing.T) {
+	const n = 30
+	all := Span(1, 1<<62+7)
+	next := uint64(1)
+	for i := uint64(1); i <= n; i++ {
+		part := all.Shard(i, n)
+		if size := part.Len(); part.At(0) != next || size < all.Len()/n || size > all.Len()/n+1 {
+			t.Fatalf("part %d is %s, want it to begin at %d", i, part, next)
+		}
+		next += part.Len()
+	}
+	if next != all.Len()+1 {
+		t.Errorf("the parts end before %d, want %d", next, all.Len()+1)
+	}
+}
+
 func TestWithoutLeavesTheOthers(t *testing.T) {
 	rnd := rand.New(rand.NewPCG(5, 6))
 	for range 500 {
@@ -165,14 +182,14 @@ func TestSeedsAreNotCountedTwice(t *testing.T) {
 // The same seed is another run with another program or other clients.
 func TestDifferentKindsStayApart(t *testing.T) {
 	sum := &Tally{}
-	for _, kind := range []Kind{{Commit: "c", Clients: "web"}, {Commit: "d", Clients: "web"}, {Commit: "c", Clients: "ios"}} {
+	for _, kind := range []Kind{{Commit: "c", Clients: "web"}, {Commit: "d", Clients: "web"}, {Commit: "c", Clients: "ios"}, {Commit: "c", Patch: "p", Clients: "web"}} {
 		x := &Tally{}
 		x.Part(kind).Add(run(1))
 		if err := sum.Merge(x); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(sum.Parts) != 3 {
+	if len(sum.Parts) != 4 {
 		t.Errorf("%d parts", len(sum.Parts))
 	}
 }

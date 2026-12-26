@@ -29,11 +29,12 @@ func main() {
 	all.Print(os.Stdout)
 	if len(all.Parts) == 0 {
 		fmt.Println("No runs.")
+		wrong = true
 	}
 	if want.Len() > 0 {
 		for _, p := range all.Parts {
 			missing, more := want.Without(p.Done), p.Done.Without(want)
-			fmt.Printf("%s, clients %s: %d of %d seeds have run, %d are missing\n", p.Commit, p.Clients, want.Len()-missing.Len(), want.Len(), missing.Len())
+			fmt.Printf("%s: %d of %d seeds have run, %d are missing\n", p.Kind, want.Len()-missing.Len(), want.Len(), missing.Len())
 			if missing.Len() > 0 {
 				fmt.Printf("missing: %s\n", missing)
 			}

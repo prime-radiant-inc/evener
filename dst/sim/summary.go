@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"simrt"
 	"slices"
+	"strings"
 	"time"
 
 	"primeradiant.com/evener/dst/tally"
@@ -24,9 +25,15 @@ type summary struct {
 // between is how much work an interruption can cost.
 const between = 20 * time.Second
 
+// patch says, in a program built with dstbuild -undo, which patch that was.
+var patch string
+
 func openSummary(file string, kind tally.Kind) (*summary, error) {
 	if kind.Commit == "" {
 		return nil, errors.New("-sum has to know the commit: build the simulator in a git checkout, without -buildvcs=false")
+	}
+	if strings.HasSuffix(kind.Commit, changed) {
+		return nil, errors.New("-sum adds up runs of one program, and changes that are not committed have no name: build the simulator in a clean checkout")
 	}
 	t, err := tally.Read(file)
 	if err != nil {
@@ -81,19 +88,21 @@ func parseShard(shard string) (i, n uint64, err error) {
 	return i, n, nil
 }
 
+const changed = " with changes"
+
 // commit names the state of the checkout that this program was built from.
 func commit() string {
 	info, _ := debug.ReadBuildInfo()
-	rev, changed := "", ""
+	rev, more := "", ""
 	if info != nil {
 		for _, s := range info.Settings {
 			switch {
 			case s.Key == "vcs.revision":
 				rev = s.Value
 			case s.Key == "vcs.modified" && s.Value == "true":
-				changed = " with changes"
+				more = changed
 			}
 		}
 	}
-	return rev + changed
+	return rev + more
 }

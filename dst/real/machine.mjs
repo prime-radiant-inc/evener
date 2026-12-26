@@ -34,7 +34,7 @@ export class Machine {
     return path.join(this.root, name);
   }
 
-  async layOut({ smallDisk }) {
+  async layOut({ smallDisk, settings }) {
     for (const d of ["bin", "home/.config/evener", "home/.local/state/evener", "tmp", "work", "log"]) mkdirSync(this.path(d), { recursive: true, mode: 0o700 });
     if (smallDisk) {
       execFileSync("mount", ["-t", "tmpfs", "-o", "size=64m,mode=700", "dst-real", this.state]);
@@ -49,6 +49,7 @@ export class Machine {
     file("home/.config/evener/hub.toml", `addr = "127.0.0.1:${this.hubPort}"\nplugin_auto_upgrade = false\n`);
     file("home/.local/state/evener/auth-token", `${TOKEN}\n`);
     file("home/.config/evener/providers.toml", `default = "sim"\n\n[providers.sim]\nbase = "openai-compatible"\nbase_url = "http://127.0.0.1:${this.providerPort}/v1"\napi_key = "sim-key"\nsession_affinity_headers = true\n`);
+    if (settings) file("home/.config/evener/launch.toml", settings);
   }
   env() {
     return { HOME: this.path("home"), PATH: `${this.path("bin")}:/usr/local/bin:/usr/bin:/bin`, SHELL: "/bin/sh", TMPDIR: this.path("tmp"), USER: "sim", LOGNAME: "sim", LANG: "C.UTF-8", TERM: "dumb", TZ: "UTC", EVENER_OFFLINE: "1" };

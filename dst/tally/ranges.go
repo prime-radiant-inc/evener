@@ -60,7 +60,8 @@ func (s *Ranges) At(i uint64) uint64 {
 // Shard returns the i-th of n parts of the set. Their sizes differ by one at most.
 func (s *Ranges) Shard(i, n uint64) (part Ranges) {
 	all := s.Len()
-	from, to := all*(i-1)/n, all*i/n // the seeds from .. to-1 of the set
+	first := func(i uint64) uint64 { return all/n*i + min(i, all%n) } // all*i does not fit for very many
+	from, to := first(i-1), first(i)                                  // the seeds from .. to-1 of the set
 	at := uint64(0)
 	for _, x := range s.r {
 		size := x.to - x.from + 1

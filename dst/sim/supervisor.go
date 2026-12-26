@@ -172,11 +172,13 @@ func born(hosts map[string]*Host) {
 	r := child(j.Plan, root, j.Opt, hosts)
 	if j.Opt.Keep {
 		if err := keep(j.Opt.Root+"/kept", os.DirFS(root)); err != nil {
-			fmt.Fprintln(os.Stderr, "dst: keep the disk:", err)
+			fatal(fmt.Errorf("keep the disk: %w", err))
 		}
 	}
-	b, _ = json.Marshal(r)
-	if _, err := os.NewFile(resultFile, "result").WriteAt(b, 0); err != nil {
+	if b, err = json.Marshal(r); err == nil {
+		_, err = os.NewFile(resultFile, "result").WriteAt(b, 0)
+	}
+	if err != nil {
 		fatal(err)
 	}
 	os.Exit(0)
@@ -221,7 +223,7 @@ func (s *supervisor) close() {
 
 // run keeps every worker busy until next has no more plans, and hands over
 // each result with the number of its plan.
-func (s *supervisor) run(next func() (Plan, bool), done func(int, *Result)) error {
+func (s *supervisor) run(next func() (Plan, bool), done func(int, *Result) error) error {
 	busy, count := 0, 0
 	for {
 		for _, w := range s.workers {
@@ -261,7 +263,9 @@ func (s *supervisor) run(next func() (Plan, bool), done func(int, *Result)) erro
 				return err
 			}
 		}
-		done(w.number, r)
+		if err := done(w.number, r); err != nil {
+			return err
+		}
 	}
 }
 
@@ -275,7 +279,7 @@ func (s *supervisor) all(plans []Plan) ([]*Result, error) {
 		}
 		i++
 		return plans[i-1], true
-	}, func(n int, r *Result) { out[n] = r })
+	}, func(n int, r *Result) error { out[n] = r; return nil })
 	return out, err
 }
 

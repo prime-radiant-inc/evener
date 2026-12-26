@@ -17,6 +17,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -113,10 +114,50 @@ func main() {
 	if o.plans != "" {
 		run = o.guard
 	}
-	if err := run(); err != nil {
+	err := o.check()
+	if err == nil {
+		err = run()
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "dstrecall:", err)
 		os.Exit(1)
 	}
+}
+
+// check refuses what would search nothing, or do nothing without saying so.
+func (o *options) check() error {
+	var err error
+	if flag.NArg() > 0 {
+		err = fmt.Errorf("unknown argument %s", flag.Arg(0))
+	}
+	if o.clean == "" || o.out == "" {
+		err = errors.New("-clean and -out are needed")
+	}
+	if o.n < 1 || o.jobs < 1 || o.limit <= 0 {
+		err = errors.New("-n, -j and -limit are above 0")
+	}
+	if o.plans != "" {
+		flag.Visit(func(f *flag.Flag) {
+			if slices.Contains([]string{"features", "count", "seed", "n", "limit", "aggregate"}, f.Name) {
+				err = fmt.Errorf("-%s and -plans do not go together", f.Name)
+			}
+		})
+	}
+	return err
+}
+
+// chosen returns those of the names that -only asks for, or all.
+func (o *options) chosen(names []string) ([]string, error) {
+	if o.only == "" {
+		return names, nil
+	}
+	only := strings.Split(o.only, ",")
+	for _, name := range only {
+		if !slices.Contains(names, name) {
+			return nil, fmt.Errorf("there is no %q", name)
+		}
+	}
+	return slices.DeleteFunc(names, func(name string) bool { return !slices.Contains(only, name) }), nil
 }
 
 func (o *options) run() error {
@@ -130,10 +171,10 @@ func (o *options) run() error {
 		if _, err := os.Stat(filepath.Join(dir, "undo.patch")); err != nil {
 			continue
 		}
-		if o.only != "" && !slices.Contains(strings.Split(o.only, ","), e.Name()) {
-			continue
-		}
 		names = append(names, e.Name())
+	}
+	if names, err = o.chosen(names); err != nil {
+		return err
 	}
 	if len(names) == 0 {
 		return errors.New("there is no such case")
@@ -270,6 +311,9 @@ func (o *options) search(p program) verdict {
 	for done := 0; done < o.n && spent < o.limit; done += batch {
 		n := min(batch, o.n-done)
 		got, cost, err := o.simulate(p.bin, p.env, p.dir, "-seed", strconv.FormatUint(o.seed+uint64(done), 10), "-n", strconv.Itoa(n), "-features", o.features)
+		if err == nil && len(got) != n {
+			err = fmt.Errorf("%d results for %d seeds", len(got), n)
+		}
 		if err != nil {
 			return fail(err)
 		}
@@ -352,17 +396,18 @@ func (o *options) simulate(bin string, env []string, dir string, what ...string)
 		return nil, 0, err
 	}
 	file := filepath.Join(dir, "results.jsonl")
-	_ = os.Remove(file)
+	if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, 0, err
+	}
 	cmd := exec.CommandContext(context.Background(), bin, append(what, "-j", strconv.Itoa(o.jobs), "-q", "-clients", o.clients, "-results", file)...)
 	cmd.Env = env
 	out, failed := cmd.CombinedOutput()
-	if exit := new(exec.ExitError); failed != nil && !errors.As(failed, &exit) {
+	if exit := new(exec.ExitError); failed != nil && (!errors.As(failed, &exit) || exit.ExitCode() != 1) { // 1 says that a run had a problem
 		return nil, 0, fmt.Errorf("%w: %.300s", failed, out)
 	}
 	f, err := os.Open(file)
 	if err != nil {
-		// Problems found also end the simulator with an error, but it writes them down first.
-		return nil, 0, fmt.Errorf("the simulator wrote no results (%w): %.300s", errors.Join(failed, err), out)
+		return nil, 0, fmt.Errorf("the simulator wrote no results (%w): %.300s", err, out)
 	}
 	defer func() { _ = f.Close() }()
 	var list []finding

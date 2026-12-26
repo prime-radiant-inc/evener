@@ -223,7 +223,7 @@ func (r *Runner) wake() {
 // oneMore sends message n to a conversation when all is quiet, and waits for
 // the end of what follows. It reports whether the client took the message.
 func (r *Runner) oneMore(chat *Chat, n int) bool {
-	c := r.W.Clients[int(r.Plan.Seed)%len(r.W.Clients)]
+	c := r.W.Clients[r.Plan.Seed%uint64(len(r.W.Clients))]
 	r.act(c, map[string]any{"do": "open", "session": r.refOf(chat)})
 	r.W.Run(2*time.Second, nil)
 	s := Step{Do: "send", On: c.ID, Chat: chat.Slot, Text: fmt.Sprintf("m%d [say]", n)}

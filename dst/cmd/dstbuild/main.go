@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -33,6 +34,9 @@ func main() {
 }
 
 func run(out, work, tags, patch string, mark bool, pkgs []string) error {
+	if mark && patch == "" {
+		return errors.New("-marks counts what the patch of -undo changes, and there is none")
+	}
 	work, err := filepath.Abs(work)
 	if err != nil {
 		return err
@@ -45,18 +49,19 @@ func run(out, work, tags, patch string, mark bool, pkgs []string) error {
 	if err != nil {
 		return err
 	}
-	undone := "" // where the client sources without the change are, for dst/sim
+	undone := "" // for dst/sim: which patch it is, and where the client sources without the change are
 	if patch != "" {
 		var m *marks
 		if mark {
 			m = &marks{}
 		}
-		id, err := undo(overlay, work, patch, m)
+		id, clients, err := undo(overlay, work, patch, m)
 		if err != nil {
 			return err
 		}
-		if id != "" {
-			undone = " -X 'primeradiant.com/evener/dst/sim.undone=" + work + "|" + id + "'"
+		undone = " -X primeradiant.com/evener/dst/sim.patch=" + id
+		if clients {
+			undone += " -X 'primeradiant.com/evener/dst/sim.undone=" + work + "|" + id + "'"
 		}
 		if mark {
 			if err := m.write(work); err != nil {
@@ -79,9 +84,12 @@ func run(out, work, tags, patch string, mark bool, pkgs []string) error {
 	if err != nil {
 		return err
 	}
-	if f, err := os.Create(filepath.Join(work, "globals.txt")); err == nil {
-		_ = report.WriteText(f)
-		_ = f.Close()
+	f, err := os.Create(filepath.Join(work, "globals.txt"))
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(report.WriteText(f), f.Close()); err != nil {
+		return err
 	}
 	b, err := json.MarshalIndent(map[string]any{"Replace": overlay}, "", "\t")
 	if err != nil {
@@ -190,7 +198,9 @@ func trimCatalog(overlay map[string]string, work string) error {
 	}
 	kept := map[string]map[string]json.RawMessage{}
 	for _, id := range catalogKeep {
-		kept[id] = raw[id]
+		if kept[id] = raw[id]; kept[id] == nil {
+			return fmt.Errorf("%s has no models of %s", src, id)
+		}
 	}
 	out := filepath.Join(work, "models.dev.json.gz")
 	w, err := os.Create(out)

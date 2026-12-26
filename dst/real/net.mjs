@@ -6,7 +6,7 @@ import { connect, createServer } from "node:net";
 
 export class Link {
   constructor(name, slow = 0) {
-    Object.assign(this, { name, slow, refuse: false, down: false, deaf: false, pipes: new Set() });
+    Object.assign(this, { name, slow, refuse: false, down: false, pipes: new Set() });
   }
   delay() {
     return this.slow > 0 ? this.slow / 2 + (Math.random() * this.slow) / 2 : 0;
@@ -30,7 +30,7 @@ class Pipe {
     this.carry(hub, browser);
   }
   carry(from, to) {
-    const lane = { queue: [], last: 0, toBrowser: to === this.browser };
+    const lane = { queue: [], last: 0 };
     this.lanes.push(lane);
     const later = (f) => {
       lane.last = Math.max(lane.last, performance.now() + this.link.delay());
@@ -47,8 +47,7 @@ class Pipe {
   }
   pump() {
     if (this.link.down) return;
-    for (const { queue, toBrowser } of this.lanes) {
-      if (toBrowser && this.link.deaf) continue;
+    for (const { queue } of this.lanes) {
       while (queue.length > 0 && queue[0].at <= performance.now()) queue.shift().f();
       if (queue.length > 0) setTimeout(() => this.pump(), Math.ceil(queue[0].at - performance.now()));
     }

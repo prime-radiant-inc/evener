@@ -20,25 +20,25 @@ var patched = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/(\S+)`)
 // clientTrees hold the product code that the client hosts bundle.
 var clientTrees = []string{"cmd/evener-hub/frontend", "appwire-client/typescript", "ios"}
 
-// undo applies a patch without touching the checkout: Go files are replaced
-// through the overlay, client sources in a copy of their trees under
+// undo applies a patch without touching the checkout: Go files, and what they
+// embed, are replaced through the overlay, client sources in a copy of their trees under
 // work/src, which the client hosts bundle when EVENER_SRC names it. A patch that
-// changes client sources is named in the file src/undone and in the result, so
-// that the program built with it finds them. With m,
+// changes client sources is named in the file src/undone, by the hash that undo
+// returns, so that the program built with it finds them. With m,
 // what the patch changes in a Go file counts how often it runs.
-func undo(overlay map[string]string, work, patch string, m *marks) (string, error) {
+func undo(overlay map[string]string, work, patch string, m *marks) (id string, clients bool, err error) {
 	text, err := os.ReadFile(patch)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
+	id = fmt.Sprintf("%x", sha256.Sum256(text))
 	dir := filepath.Join(work, "undo")
 	src := filepath.Join(work, "src")
 	for _, d := range []string{dir, src} {
 		if err := os.RemoveAll(d); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
-	clients := false
 	seen := map[string]bool{}
 	before := map[string]string{}
 	for _, m := range patched.FindAllStringSubmatch(string(text), -1) {
@@ -47,12 +47,13 @@ func undo(overlay map[string]string, work, patch string, m *marks) (string, erro
 			continue
 		}
 		seen[name] = true
-		for _, t := range clientTrees {
-			clients = clients || strings.HasPrefix(name, t+"/")
+		if !filepath.IsLocal(name) {
+			return "", false, fmt.Errorf("the patch changes %s, which is not below the checkout", name)
 		}
+		clients = clients || inClients(name)
 		abs, err := filepath.Abs(name)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		from := abs
 		if o, ok := overlay[abs]; ok {
@@ -65,35 +66,35 @@ func undo(overlay map[string]string, work, patch string, m *marks) (string, erro
 			continue // the patch brings it back
 		}
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		to := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-			return "", err
+			return "", false, err
 		}
 		if err := os.WriteFile(to, b, 0o644); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	if err := apply(dir, patch); err != nil {
-		return "", err
+		return "", false, err
 	}
 	for _, name := range slices.Sorted(maps.Keys(seen)) {
 		abs, _ := filepath.Abs(name)
-		if !strings.HasSuffix(name, ".go") {
+		if inClients(name) && !strings.HasSuffix(name, ".go") {
 			continue
 		}
 		overlay[abs] = filepath.Join(dir, name)
 		if _, err := os.Stat(overlay[abs]); os.IsNotExist(err) {
 			overlay[abs] = "" // the patch removes it
-		} else if m != nil {
+		} else if m != nil && strings.HasSuffix(name, ".go") {
 			if err := m.markGo(name, before[name], overlay[abs]); err != nil {
-				return "", err
+				return "", false, err
 			}
 		}
 	}
 	if !clients {
-		return "", nil
+		return id, false, nil
 	}
 	if m != nil {
 		after := map[string]string{}
@@ -105,38 +106,41 @@ func undo(overlay map[string]string, work, patch string, m *marks) (string, erro
 			}
 		}
 		if err := m.markClients(before, after); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	for _, t := range clientTrees {
 		if err := linkTree(t, filepath.Join(src, t)); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	for name := range seen {
 		to := filepath.Join(src, name)
 		if err := os.Remove(to); err != nil && !os.IsNotExist(err) {
-			return "", err
+			return "", false, err
 		}
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-			return "", err
+			return "", false, err
 		}
 		if err := os.WriteFile(to, b, 0o644); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	if err := inHost(slices.Collect(maps.Keys(seen)), src); err != nil {
-		return "", err
+		return "", false, err
 	}
-	id := fmt.Sprintf("%x", sha256.Sum256(text))
-	return id, os.WriteFile(filepath.Join(src, "undone"), []byte(id), 0o644)
+	return id, true, os.WriteFile(filepath.Join(src, "undone"), []byte(id), 0o644)
+}
+
+func inClients(name string) bool {
+	return slices.ContainsFunc(clientTrees, func(tree string) bool { return strings.HasPrefix(name, tree+"/") })
 }
 
 // inHost refuses a patch of nothing but iPhone code that the iPhone host does

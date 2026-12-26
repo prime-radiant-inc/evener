@@ -1340,12 +1340,17 @@ func (r *Runner) Play() {
 
 func (w *World) stopped() bool {
 	for _, p := range w.Problems {
-		if p.Kind == "spin" || p.Kind == "harness" {
+		if aborts(p.Kind) {
 			return true
 		}
 	}
 	return false
 }
+
+// aborts reports whether a run is over at a problem of this kind, before it has
+// come to its checks: a hub that never came up, a loop without an end, or
+// something that the simulator lacks.
+func aborts(kind string) bool { return kind == "start" || kind == "spin" || kind == "harness" }
 
 func (r *Runner) refOf(c *Chat) string { return cmp.Or(c.Ref, cmp.Or(c.Host, "local")+":"+c.ID) }
 

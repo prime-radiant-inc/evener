@@ -30,8 +30,16 @@ func (o *options) guard() error {
 	if err != nil {
 		return err
 	}
+	names := make([]string, len(files))
+	for i, file := range files {
+		names[i] = strings.TrimSuffix(filepath.Base(file), ".json")
+	}
+	if names, err = o.chosen(names); err != nil {
+		return err
+	}
 	byPatch, without, absent := map[string][]string{}, 0, 0
-	for _, file := range files {
+	for _, name := range names {
+		file := filepath.Join(o.plans, name+".json")
 		b, err := os.ReadFile(file)
 		if err != nil {
 			return err
@@ -43,12 +51,12 @@ func (o *options) guard() error {
 		if err := json.Unmarshal(b, &p); err != nil {
 			return fmt.Errorf("%s: %w", file, err)
 		}
-		if o.only != "" && !slices.Contains(strings.Split(o.only, ","), strings.TrimSuffix(filepath.Base(file), ".json")) {
-			continue
-		}
 		if p.Undo == "" {
 			without++
 			continue
+		}
+		if p.Undo != filepath.Base(p.Undo) || strings.HasPrefix(p.Undo, ".") {
+			return fmt.Errorf("%s: undo is the name of a patch or of a case, not %q", file, p.Undo)
 		}
 		if slices.ContainsFunc(p.Clients, func(c struct{ Kind string }) bool {
 			return !slices.Contains(strings.Split(o.clients, ","), c.Kind)
@@ -138,7 +146,7 @@ func (o *options) replay(p program, plans []string) (map[string]string, error) {
 func (f finding) became(guards *regexp.Regexp, marked bool) string {
 	undone := false
 	for _, x := range f.Problems {
-		if x.Kind == "harness" || x.Kind == "missed" {
+		if slices.Contains([]string{"missed", "harness", "start", "spin"}, x.Kind) { // the run did not come to its checks
 			undone = true
 		} else if guards.MatchString(x.Kind + ": " + x.What) {
 			return reports
