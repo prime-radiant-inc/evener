@@ -609,7 +609,7 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 				// while the caller believes one lane was named.
 				for _, selector := range []string{"name", "id", "path"} {
 					if value, _ := args[selector].(string); strings.TrimSpace(value) != "" {
-						return nil, fmt.Errorf("manage_worktree sweep: %s is not accepted; sweep covers every managed worktree in this project; to clear one lane use remove with name and delete_branch=true, or dispose with the delegate's id", selector)
+						return nil, fmt.Errorf("manage_worktree sweep: %s is not accepted; sweep covers every managed worktree in this project; to clear one lane use remove with name and delete_branch=true, or dispose with the id of a delegate this session owns", selector)
 					}
 				}
 				orphanedDays, _ := args["orphaned_delegate_days"].(float64)

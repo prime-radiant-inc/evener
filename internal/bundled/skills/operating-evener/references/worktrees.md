@@ -52,7 +52,7 @@ After checking that squash or rebase merged work is on the target, use `dispose`
 
 A session or delegate holds a `git worktree lock` while it uses a worktree. Leaving or closing the session releases its locks. A crash leaves them, so uncommitted work is not removed.
 
-To clear one locked lane, release its lock, then remove that lane alone with `remove` and its `name`, or `dispose` with the delegate's `id`. When the delegate's parent session is this one, use `unlock`. For a crashed session that the user is abandoning, run `git worktree unlock <path>` from the main checkout.
+To clear one locked lane, release its lock, then remove that lane alone with `remove` and its `name`. When the delegate is this session's own, `dispose` with the delegate's `id` also clears it. When the delegate's parent session is this one, use `unlock`. For a crashed session that the user is abandoning, run `git worktree unlock <path>` from the main checkout.
 
 To clean up many lanes left locked by a crashed session at once, use `sweep`, which removes every managed worktree in this project that has no unmerged work and reports each one it kept:
 
