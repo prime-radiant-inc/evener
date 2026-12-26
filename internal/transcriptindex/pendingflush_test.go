@@ -57,6 +57,51 @@ func TestAdoptedHandleRepairsStaleBuilderBeforeFlush(t *testing.T) {
 	assertWindow(t, "b sees a's pairing", window, want, len(want), 40)
 }
 
+// A handle that never scanned a pending communicate call projects it after
+// adopting another handle's records, whether it adopts through a window read or
+// an explicit CatchUp, and drops it once the call is paired.
+func TestAdoptedHandleReadsAndCatchesUpPendingCommunicate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		callID  string
+		catchUp bool
+	}{
+		{name: "repairs on read", callID: "a1"},
+		{name: "adopts on catch-up", callID: "m1", catchUp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := fixture{header: commTestHeader(), lines: []fixtureLine{
+				entryLine(user("talk")),
+				entryLine(call1(tc.callID)),
+			}}
+			path, lines := writeHeaderOnly(t, fx)
+			dir := t.TempDir()
+			a := openIndex(t, path, dir)
+			b := openIndex(t, path, dir)
+
+			appendBytes(t, path, joinLines(lines))
+			catchUp(t, a)
+
+			read := func(label string) {
+				if tc.catchUp {
+					catchUp(t, b)
+				}
+				want := referenceCandidates(t, path)
+				window, err := b.Latest(40)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertWindow(t, label, window, want, len(want), 40)
+			}
+			read("b's read adopts a's pending flush")
+
+			appendBytes(t, path, encodeEntry(t, 3, results(result(tc.callID, "communicate", "delivered"))))
+			catchUp(t, a)
+			read("b's read adopts a's pairing")
+		})
+	}
+}
+
 // call1 is an assistant entry issuing a single deferred communicate call
 // with a well-formed message, and no text of its own.
 func call1(id string) schema.Turn {

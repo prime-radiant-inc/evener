@@ -78,6 +78,106 @@ func TestChangedSinceReturnsCreatedAndUpdatedRecords(t *testing.T) {
 	}
 }
 
+// TestChangedSinceReturnsExactlyTheChangedRecords snapshots the index at every
+// entry boundary of the full corpus, appends the rest, and requires
+// ChangedSince to return exactly the current form of the items and turns the
+// later entries created or changed, each once: items in position order, turns
+// in the stable order their first entry created them, with no turn carrying
+// items.
+func TestChangedSinceReturnsExactlyTheChangedRecords(t *testing.T) {
+	t.Parallel()
+	fx := everything()
+	header, lines := fx.encode(t)
+	for cut := range len(lines) + 1 {
+		path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
+		if err := os.WriteFile(path, append(append([]byte(nil), header...), joinLines(lines[:cut])...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		x := openIndex(t, path, t.TempDir())
+		held, err := x.Latest(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeProjection := referenceProjection(t, path)
+		before, beforeTurns, beforeAllTurns := candidatesOf(beforeProjection), shownTurns(beforeProjection), allTurns(beforeProjection)
+		appendBytes(t, path, joinLines(lines[cut:]))
+		catchUp(t, x)
+		afterProjection := referenceProjection(t, path)
+		after := candidatesOf(afterProjection)
+		afterTurns, allAfterTurns := shownTurns(afterProjection), allTurns(afterProjection)
+
+		changes, err := x.ChangedSince(held.Length)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changes.Incarnation != held.Incarnation && x.rebuilds == 1 {
+			t.Fatalf("cut %d: incarnation changed without a rebuild", cut)
+		}
+
+		current := map[appwire.ThreadItemPosition]appitempaging.TranscriptItemCandidate{}
+		for _, candidate := range after {
+			current[candidate.Position] = candidate
+		}
+		beforeItemAt := map[appwire.ThreadItemPosition]appitempaging.TranscriptItemCandidate{}
+		for _, candidate := range before {
+			beforeItemAt[candidate.Position] = candidate
+		}
+		var wantItems []appitempaging.TranscriptItemCandidate
+		for _, c := range after {
+			old, existed := beforeItemAt[c.Position]
+			if existed && reflect.DeepEqual(old.Item, c.Item) {
+				continue
+			}
+			c.Item = changedItemCurrentForm(c.Item)
+			wantItems = append(wantItems, c)
+		}
+		if !reflect.DeepEqual(changes.Items, wantItems) {
+			t.Fatalf("cut %d: ChangedSince items\n got: %s\nwant: %s", cut, dump(changes.Items), dump(wantItems))
+		}
+		returned := map[appwire.ThreadItemPosition]bool{}
+		for _, candidate := range changes.Items {
+			returned[candidate.Position] = true
+		}
+		// A flushed communicate item has no itemRecord or update-log entry to
+		// begin with, so its replacement once a later entry pairs the call is
+		// invisible to ChangedSince by construction.
+		for _, old := range before {
+			if strings.HasPrefix(old.Item.ID, "item_assistant_flushed_") {
+				continue
+			}
+			if !reflect.DeepEqual(old.Item, current[old.Position].Item) && !returned[old.Position] {
+				t.Fatalf("cut %d: item %v changed but was not returned", cut, old.Position)
+			}
+		}
+
+		var wantTurns []appwire.Turn
+		for i, now := range allAfterTurns {
+			if i >= len(beforeAllTurns) || len(beforeAllTurns[i].Items) != len(now.Items) || !reflect.DeepEqual(turnScalars(beforeAllTurns[i]), turnScalars(now)) {
+				wantTurns = append(wantTurns, turnScalars(now))
+			}
+		}
+		if !reflect.DeepEqual(changes.Turns, wantTurns) {
+			t.Fatalf("cut %d: ChangedSince turns\n got: %s\nwant: %s", cut, dump(changes.Turns), dump(wantTurns))
+		}
+		for i, old := range beforeTurns {
+			now := afterTurns[i]
+			if old.ID != now.ID || reflect.DeepEqual(turnScalars(old), turnScalars(now)) {
+				continue
+			}
+			found := false
+			for _, turn := range changes.Turns {
+				found = found || reflect.DeepEqual(turn, turnScalars(now))
+			}
+			if !found {
+				t.Fatalf("cut %d: turn %s changed but was not returned", cut, old.ID)
+			}
+		}
+		if err := x.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // deliberatelyUnreadable is the field corruptEntryLine adds: no entry has it,
 // so the line fails strict decoding, and readFixtureFile accepts the failure
 // only on a line that carries it.

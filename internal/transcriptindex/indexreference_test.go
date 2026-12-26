@@ -45,6 +45,16 @@ func assertInheritedCommunicate(t *testing.T, w Window, pending bool, entry uint
 	}
 }
 
+func TestInheritedCommunicateIndexedWindowMatchesReference(t *testing.T) {
+	path := writeFixture(t, inheritedCommunicateFixture("communicate"))
+	x := openIndex(t, path, t.TempDir())
+	w, err := x.Latest(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertInheritedCommunicate(t, w, false, 3)
+}
+
 func TestInheritedCommunicateReopenAndAppend(t *testing.T) {
 	for _, name := range []string{"communicate", ""} {
 		t.Run("result-name-"+name, func(t *testing.T) {

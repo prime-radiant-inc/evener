@@ -135,6 +135,46 @@ func TestAscendingInPlaceWritesMakeTheFlushRewriteFromTheLowest(t *testing.T) {
 	}
 }
 
+// A flush writes every record from the lowest unflushed slot to the table's
+// end: appending writes the new tail, an in-place write below the watermark
+// lowers it, and a run of in-place writes flushes from the lowest one.
+func TestAFlushWritesFromTheLowestUnflushedRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		appendRecord bool
+		writes       []uint64
+		want         int64
+	}{
+		{"appended record", true, nil, itemRecordSize},
+		{"in-place write", false, []uint64{1}, 4 * itemRecordSize},
+		{"in-place write at the end", false, []uint64{4}, itemRecordSize},
+		{"ascending in-place writes", false, []uint64{1, 3}, 4 * itemRecordSize},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tbl, w := openCountingTable(t, itemRecordSize, 4)
+
+			appendAndReset(t, tbl, w)
+
+			for _, slot := range tc.writes {
+				if err := tbl.write(slot, make([]byte, itemRecordSize)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.appendRecord {
+				if _, err := tbl.append(make([]byte, itemRecordSize)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tbl.flush(); err != nil {
+				t.Fatal(err)
+			}
+			if w.written != tc.want {
+				t.Fatalf("flush wrote %d bytes, want %d", w.written, tc.want)
+			}
+		})
+	}
+}
+
 // A table that buffered small content must stay honest after another handle
 // grows the file past the buffer limit and this one adopts the growth: the
 // buffered copy is stale and its length names nothing on disk, so reads go to
