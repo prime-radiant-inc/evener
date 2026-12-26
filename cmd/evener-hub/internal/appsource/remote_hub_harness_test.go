@@ -55,7 +55,6 @@ type remoteHubHarnessOptions struct {
 // whose ordering depends on two requests overlapping.
 type remoteHubHarness struct {
 	source *RemoteHubSource
-	server *appwire.StreamTransport
 	client *appwire.Client
 	ctx    context.Context
 	calls  func() []remoteCall
@@ -173,7 +172,6 @@ func newRemoteHubHarness(t *testing.T, opts remoteHubHarnessOptions) *remoteHubH
 	})
 	return &remoteHubHarness{
 		source: source,
-		server: server,
 		client: client,
 		ctx:    ctx,
 		calls: func() []remoteCall {

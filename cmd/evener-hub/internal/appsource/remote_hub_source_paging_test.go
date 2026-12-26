@@ -2062,8 +2062,12 @@ func TestRemoteHubSourceCursorlessBeforeRemoteRefusals(t *testing.T) {
 		{"unrelated unknown field", `json: unknown field "not_before"`, `json: unknown field "not_before"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			source, _ := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
+			source, _ := newScriptedRemote(t, "host", func(method string, params json.RawMessage) scriptedReply {
 				if method == appwire.MethodThreadTurnsList {
+					var remote appwire.ThreadTurnsListParams
+					if err := json.Unmarshal(params, &remote); err != nil {
+						t.Errorf("decode turns params: %v", err)
+					}
 					return scriptedReply{wireErr: &appwire.WireError{
 						Code:    appwire.CodeInvalidParams,
 						Message: tc.remoteMessage,
