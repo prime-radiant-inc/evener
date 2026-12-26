@@ -11,6 +11,7 @@ type wireShapeCase struct {
 	name      string
 	value     any
 	exact     string
+	wantJSON  string
 	keys      []string
 	fields    map[string]string
 	contain   []string
@@ -88,6 +89,18 @@ func checkWireShapeCase(t *testing.T, c wireShapeCase) {
 	if c.exact != "" && string(raw) != c.exact {
 		t.Fatalf("%s: got %s, want %s", c.name, raw, c.exact)
 	}
+	if c.wantJSON != "" {
+		var got, want any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("%s: marshal produced invalid JSON %s: %v", c.name, raw, err)
+		}
+		if err := json.Unmarshal([]byte(c.wantJSON), &want); err != nil {
+			t.Fatalf("%s: bad expectation: %v", c.name, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: wire mismatch:\nwant %s\ngot  %s", c.name, c.wantJSON, raw)
+		}
+	}
 	if c.keys != nil || len(c.fields) > 0 {
 		var object map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &object); err != nil {
@@ -137,11 +150,9 @@ func checkWireShapeDecode(t *testing.T, rowType reflect.Type, d wireShapeDecode)
 	if err != nil {
 		t.Fatalf("%s: Unmarshal(%s) = %v, want nil", d.name, d.raw, err)
 	}
-	if d.want != nil {
-		got := reflect.ValueOf(target).Elem().Interface()
-		if !reflect.DeepEqual(got, d.want) {
-			t.Fatalf("%s: decoded = %+v, want %+v", d.name, got, d.want)
-		}
+	got := reflect.ValueOf(target).Elem().Interface()
+	if !reflect.DeepEqual(got, d.want) {
+		t.Fatalf("%s: decoded = %+v, want %+v", d.name, got, d.want)
 	}
 }
 
@@ -272,7 +283,7 @@ var wireStructPins = []wireShapePin{
 		name: "ArchiveResponse", typ: reflect.TypeFor[ArchiveResponse](), fields: "ok navigation navigationDeferred,omitempty",
 		cases: []wireShapeCase{
 			{name: "committed archive response omits deferred", value: ArchiveResponse{OK: true, Navigation: NavigationMutation{GenerationID: "gen"}}, keys: []string{"ok", "navigation"}, absent: []string{`"navigationDeferred"`}},
-			{name: "deferred archive response carries flag", value: ArchiveResponse{OK: true, Navigation: NavigationMutation{GenerationID: "gen"}, NavigationDeferred: true}, keys: []string{"ok", "navigation", "navigationDeferred"}, contain: []string{`"navigationDeferred":true`}},
+			{name: "deferred archive response carries flag", value: ArchiveResponse{OK: true, Navigation: NavigationMutation{GenerationID: "gen"}, NavigationDeferred: true}, keys: []string{"ok", "navigation", "navigationDeferred"}, contain: []string{`"navigationDeferred":true`, `"generation_id":"gen"`}},
 		},
 	},
 	{
@@ -315,8 +326,24 @@ var wireStructPins = []wireShapePin{
 		name: "EvenerDiagnostics", typ: reflect.TypeFor[EvenerDiagnostics](),
 		fields: "commands,omitzero tools,omitempty mcp,omitempty skills,omitempty plugins,omitzero hookEvents,omitempty jobs,omitempty delegates,omitempty watches,omitempty turnSlots,omitempty agents,omitempty delegateDiagnostics,omitempty skillDiagnostics,omitempty",
 		cases: []wireShapeCase{
-			{name: "diagnostics jobs", value: EvenerDiagnostics{Jobs: []EvenerJobInfo{wireJobInfo}}, contain: []string{`"jobs"`}, absent: []string{`"subagents"`, `"turnsUsed"`}, roundTrip: true},
-			{name: "diagnostics delegates", value: EvenerDiagnostics{Delegates: []EvenerDelegateInfo{wireDelegateInfo}, TurnSlots: &EvenerTurnSlots{InUse: 2, Cap: 50, Jobs: 1, Drives: 1}}, contain: []string{`"delegates"`, `"turnSlots"`}, absent: []string{"waitIgnoredReason", "jobId", "generation"}, roundTrip: true},
+			{
+				name:  "diagnostics jobs",
+				value: EvenerDiagnostics{Jobs: []EvenerJobInfo{wireJobInfo}},
+				contain: []string{
+					`"jobs"`, `"jobId":"job_1"`, `"jobType":"shell"`, `"status":"failed"`, `"reason":"exit"`, `"exitCode":2`,
+					`"outputBytes":0`, `"transcriptRef":"local:child"`, `"fromWatch":true`, `"parentDelegateId":"dlg_parent"`,
+				},
+				absent: []string{`"subagents"`, `"turnsUsed"`, `"job_id"`, `"job_type"`}, roundTrip: true,
+			},
+			{
+				name:  "diagnostics delegates",
+				value: EvenerDiagnostics{Delegates: []EvenerDelegateInfo{wireDelegateInfo}, TurnSlots: &EvenerTurnSlots{InUse: 2, Cap: 50, Jobs: 1, Drives: 1}},
+				contain: []string{
+					`"delegates"`, `"delegateId":"dlg_1"`, `"message":null`, `"structuredResult":null`, `"needsAttention":true`,
+					`"projectionRevision":9`, `"turnSlots"`,
+				},
+				absent: []string{"waitIgnoredReason", "jobId", "generation"}, roundTrip: true,
+			},
 			{name: "nil plugin inventory", value: EvenerDiagnostics{Tools: []EvenerToolInfo{{Name: "shell", Source: "builtin"}}}, absent: []string{`"plugins"`}},
 			{name: "empty plugin inventory", value: EvenerDiagnostics{Plugins: []EvenerPluginInfo{}}, contain: []string{`"plugins":[]`}, roundTrip: true},
 		},
@@ -411,8 +438,17 @@ var wireStructPins = []wireShapePin{
 				Instances: []InstanceEntry{wireInstanceEntry}, AvailableProviders: []ProviderDescriptor{wireProviderDescriptor},
 				Diagnostics: []string{"user layer: none (disabled)"}, UserLayer: "user layer: none (disabled)", WritesRefused: true,
 			},
-			contain: []string{`"instances"`, `"availableProviders"`, `"diagnostics":["user layer: none (disabled)"]`, `"userLayer":"user layer: none (disabled)"`, `"writesRefused":true`},
-			absent:  []string{"sk-"}, roundTrip: true,
+			contain: []string{
+				`"instances"`, `"name":"work"`, `"base":"openai"`, `"providerId":"openai"`, `"protocol":"openai-responses"`,
+				`"surface":"generic"`, `"auth":"bearer"`, `"baseUrl":"https://gw.example.test/v1"`,
+				`"vars":{"AWS_REGION":"us-east-1"}`, `"implicit":false`, `"isDefault":true`, `"authModes":["apiKey"]`,
+				`"activeSource":"env:WORK_KEY"`, `"hasStoredFile":true`, `"hasStoredOAuth":false`, `"envVar":"WORK_KEY"`,
+				`"credentialRequired":true`, `"warnings":["no credential"]`,
+				`"availableProviders"`, `"varsEnv":["OPENAI_BASE_URL"]`, `"vars":{"BASE_URL":"OPENAI_BASE_URL"}`,
+				`"apiKeyEnv":["OPENAI_API_KEY"]`,
+				`"diagnostics":["user layer: none (disabled)"]`, `"userLayer":"user layer: none (disabled)"`, `"writesRefused":true`,
+			},
+			absent: []string{"sk-"}, roundTrip: true,
 		}},
 	},
 	{
@@ -703,7 +739,14 @@ var wireStructPins = []wireShapePin{
 	{
 		name: "DaemonIdentity", typ: reflect.TypeFor[DaemonIdentity](), fields: "ref pid startedAt generation",
 		cases: []wireShapeCase{
-			{name: "identity", value: DaemonIdentity{Ref: "local:root", PID: 4242, StartedAt: "2026-09-12T10:00:00Z", Generation: "9f86d081"}, exact: `{"ref":"local:root","pid":4242,"startedAt":"2026-09-12T10:00:00Z","generation":"9f86d081"}`, roundTrip: true},
+			{
+				name: "identity", value: DaemonIdentity{Ref: "local:root", PID: 4242, StartedAt: "2026-09-12T10:00:00Z", Generation: "9f86d081"},
+				wantJSON: `{
+					"ref": "local:root", "pid": 4242,
+					"startedAt": "2026-09-12T10:00:00Z", "generation": "9f86d081"
+				}`,
+				roundTrip: true,
+			},
 			{name: "zero identity fields", value: DaemonIdentity{Ref: "local:root"}, exact: `{"ref":"local:root","pid":0,"startedAt":"","generation":""}`, roundTrip: true},
 		},
 	},
@@ -711,7 +754,7 @@ var wireStructPins = []wireShapePin{
 		name: "DaemonBlocker", typ: reflect.TypeFor[DaemonBlocker](), fields: "category sessionId,omitempty delegateId,omitempty",
 		cases: []wireShapeCase{
 			{name: "full blocker", value: DaemonBlocker{Category: "question", SessionID: "sess_1", DelegateID: "dlg_1"}, exact: `{"category":"question","sessionId":"sess_1","delegateId":"dlg_1"}`, roundTrip: true},
-			{name: "blocker omits empty ids", value: DaemonBlocker{Category: "environment"}, exact: `{"category":"environment"}`},
+			{name: "blocker omits empty ids", value: DaemonBlocker{Category: "environment"}, wantJSON: `{"category": "environment"}`},
 		},
 	},
 	{
@@ -721,11 +764,17 @@ var wireStructPins = []wireShapePin{
 				name: "lifecycle full",
 				value: DaemonLifecycle{Phase: "preparing", TimeoutMillis: 900000, EligibleSince: "2026-09-12T09:50:00Z", Deadline: "2026-09-12T10:05:00Z",
 					Blockers: []DaemonBlocker{{Category: "question", SessionID: "sess_1", DelegateID: "dlg_1"}}, Failure: "prepare_failed"},
-				keys:      []string{"phase", "timeoutMillis", "eligibleSince", "deadline", "blockers", "failure"},
-				contain:   []string{`"phase":"preparing"`, `"timeoutMillis":900000`, `"eligibleSince":"2026-09-12T09:50:00Z"`, `"deadline":"2026-09-12T10:05:00Z"`, `"failure":"prepare_failed"`},
+				keys:    []string{"phase", "timeoutMillis", "eligibleSince", "deadline", "blockers", "failure"},
+				contain: []string{`"phase":"preparing"`, `"timeoutMillis":900000`, `"eligibleSince":"2026-09-12T09:50:00Z"`, `"deadline":"2026-09-12T10:05:00Z"`, `"failure":"prepare_failed"`},
+				wantJSON: `{
+					"phase": "preparing", "timeoutMillis": 900000,
+					"eligibleSince": "2026-09-12T09:50:00Z", "deadline": "2026-09-12T10:05:00Z",
+					"blockers": [{"category": "question", "sessionId": "sess_1", "delegateId": "dlg_1"}],
+					"failure": "prepare_failed"
+				}`,
 				roundTrip: true,
 			},
-			{name: "lifecycle minimal omits empty", value: DaemonLifecycle{Phase: "resident", TimeoutMillis: 0, Blockers: []DaemonBlocker{}}, exact: `{"phase":"resident","timeoutMillis":0,"blockers":[]}`, roundTrip: true},
+			{name: "lifecycle minimal omits empty", value: DaemonLifecycle{Phase: "resident", TimeoutMillis: 0, Blockers: []DaemonBlocker{}}, wantJSON: `{"phase": "resident", "timeoutMillis": 0, "blockers": []}`, roundTrip: true},
 		},
 	},
 	{
@@ -736,12 +785,19 @@ var wireStructPins = []wireShapePin{
 				value: DaemonResident{Identity: DaemonIdentity{Ref: "local:root", PID: 4242, StartedAt: "2026-09-12T10:00:00Z", Generation: "9f86d081"},
 					Name: "evener serve", Protocol: "evener-appwire-v7", Compatibility: "compatible", Archived: false, ProbeState: "current",
 					Lifecycle: &DaemonLifecycle{Phase: "resident", TimeoutMillis: 0, Blockers: []DaemonBlocker{}}, CanRetire: true, CanForceStop: true},
-				keys:      []string{"identity", "name", "protocol", "compatibility", "archived", "probeState", "lifecycle", "canRetire", "canForceStop"},
-				contain:   []string{`"name":"evener serve"`, `"protocol":"evener-appwire-v7"`, `"compatibility":"compatible"`, `"archived":false`, `"probeState":"current"`, `"canRetire":true`, `"canForceStop":true`},
+				keys:    []string{"identity", "name", "protocol", "compatibility", "archived", "probeState", "lifecycle", "canRetire", "canForceStop"},
+				contain: []string{`"name":"evener serve"`, `"protocol":"evener-appwire-v7"`, `"compatibility":"compatible"`, `"archived":false`, `"probeState":"current"`, `"canRetire":true`, `"canForceStop":true`},
+				wantJSON: `{
+					"identity": {"ref": "local:root", "pid": 4242, "startedAt": "2026-09-12T10:00:00Z", "generation": "9f86d081"},
+					"name": "evener serve", "protocol": "evener-appwire-v7",
+					"compatibility": "compatible", "archived": false, "probeState": "current",
+					"lifecycle": {"phase": "resident", "timeoutMillis": 0, "blockers": []},
+					"canRetire": true, "canForceStop": true
+				}`,
 				roundTrip: true,
 			},
 			{name: "resident unknown lifecycle omits key", value: DaemonResident{Identity: DaemonIdentity{Ref: "local:root"}, Compatibility: "unknown", ProbeState: "unknown"},
-				keys: []string{"identity", "name", "protocol", "compatibility", "archived", "probeState", "canRetire", "canForceStop"}, absent: []string{`"lifecycle"`}},
+				keys: []string{"identity", "name", "protocol", "compatibility", "archived", "probeState", "canRetire", "canForceStop"}, absent: []string{"lifecycle"}},
 			{name: "zero timeout lifecycle roundtrip", value: DaemonResident{Lifecycle: &DaemonLifecycle{Phase: "resident", TimeoutMillis: 0, Blockers: []DaemonBlocker{}}}, roundTrip: true},
 			{name: "nil lifecycle roundtrip", value: DaemonResident{}, absent: []string{`"lifecycle"`}, roundTrip: true},
 		},
@@ -750,29 +806,58 @@ var wireStructPins = []wireShapePin{
 		name: "DaemonListResponse", typ: reflect.TypeFor[DaemonListResponse](), fields: "defaultTimeoutMillis daemons",
 		cases: []wireShapeCase{{
 			name: "daemon list", value: DaemonListResponse{DefaultTimeoutMillis: 900000, Daemons: []DaemonResident{{Identity: DaemonIdentity{Ref: "local:root"}}}},
-			keys: []string{"defaultTimeoutMillis", "daemons"}, contain: []string{`"defaultTimeoutMillis":900000`}, roundTrip: true,
+			keys: []string{"defaultTimeoutMillis", "daemons"}, contain: []string{`"defaultTimeoutMillis":900000`},
+			wantJSON: `{
+				"defaultTimeoutMillis": 900000,
+				"daemons": [{
+					"identity": {"ref": "local:root", "pid": 0, "startedAt": "", "generation": ""},
+					"name": "", "protocol": "", "compatibility": "", "archived": false,
+					"probeState": "", "canRetire": false, "canForceStop": false
+				}]
+			}`, roundTrip: true,
 		}},
 	},
 	{
 		name: "DaemonRetireParams", typ: reflect.TypeFor[DaemonRetireParams](), fields: "identity",
-		cases: []wireShapeCase{{name: "retire params", value: DaemonRetireParams{Identity: DaemonIdentity{Ref: "local:root", PID: 4242, StartedAt: "2026-09-12T10:00:00Z", Generation: "9f86d081"}}, keys: []string{"identity"}, roundTrip: true}},
+		cases: []wireShapeCase{{
+			name: "retire params", value: DaemonRetireParams{Identity: DaemonIdentity{Ref: "local:root", PID: 4242, StartedAt: "2026-09-12T10:00:00Z", Generation: "9f86d081"}},
+			keys:      []string{"identity"},
+			wantJSON:  `{"identity": {"ref": "local:root", "pid": 4242, "startedAt": "2026-09-12T10:00:00Z", "generation": "9f86d081"}}`,
+			roundTrip: true,
+		}},
 	},
 	{
 		name: "DaemonRetireResponse", typ: reflect.TypeFor[DaemonRetireResponse](), fields: "accepted lifecycle",
 		cases: []wireShapeCase{{
 			name: "retire response", value: DaemonRetireResponse{Accepted: false, Lifecycle: DaemonLifecycle{Phase: "resident", TimeoutMillis: 900000, Blockers: []DaemonBlocker{{Category: "question", SessionID: "sess_1"}}}},
-			keys: []string{"accepted", "lifecycle"}, contain: []string{`"accepted":false`}, roundTrip: true,
+			keys: []string{"accepted", "lifecycle"}, contain: []string{`"accepted":false`},
+			wantJSON: `{
+				"accepted": false,
+				"lifecycle": {"phase": "resident", "timeoutMillis": 900000,
+					"blockers": [{"category": "question", "sessionId": "sess_1"}]}
+			}`, roundTrip: true,
 		}},
 	},
 	{
 		name: "DaemonStatusResponse", typ: reflect.TypeFor[DaemonStatusResponse](), fields: "lifecycle",
-		cases: []wireShapeCase{{name: "status response", value: DaemonStatusResponse{Lifecycle: DaemonLifecycle{Phase: "retiring", TimeoutMillis: 900000, Blockers: []DaemonBlocker{}}}, keys: []string{"lifecycle"}, roundTrip: true}},
+		cases: []wireShapeCase{{
+			name: "status response", value: DaemonStatusResponse{Lifecycle: DaemonLifecycle{Phase: "retiring", TimeoutMillis: 900000, Blockers: []DaemonBlocker{}}},
+			keys:      []string{"lifecycle"},
+			wantJSON:  `{"lifecycle": {"phase": "retiring", "timeoutMillis": 900000, "blockers": []}}`,
+			roundTrip: true,
+		}},
 	},
 	{
 		name: "LifecycleErrorData", typ: reflect.TypeFor[LifecycleErrorData](), fields: "evenerErrorInfo clientMutationId,omitempty mutationOutcome,omitempty retryDisposition,omitempty cause,omitempty lifecycleReason retryable",
 		cases: []wireShapeCase{{
 			name: "lifecycle error data", value: LifecycleUnavailable("preparing").Data,
-			exact: `{"evenerErrorInfo":"actionUnavailable","mutationOutcome":"unknown","retryDisposition":"automatic","lifecycleReason":"preparing","retryable":true}`, roundTrip: true,
+			wantJSON: `{
+				"evenerErrorInfo": "actionUnavailable",
+				"mutationOutcome": "unknown",
+				"retryDisposition": "automatic",
+				"lifecycleReason": "preparing",
+				"retryable": true
+			}`, roundTrip: true,
 		}},
 		extra: func(t *testing.T) {
 			t.Helper()
@@ -788,9 +873,13 @@ var wireStructPins = []wireShapePin{
 	{
 		name: "ThreadForceStopParams", typ: reflect.TypeFor[ThreadForceStopParams](), fields: "ref expectedDaemon,omitempty",
 		cases: []wireShapeCase{
-			{name: "ref-only force stop", value: ThreadForceStopParams{Ref: "local:root"}, exact: `{"ref":"local:root"}`},
+			{name: "ref-only force stop", value: ThreadForceStopParams{Ref: "local:root"}, wantJSON: `{"ref": "local:root"}`},
 			{name: "force stop with expected daemon", value: ThreadForceStopParams{Ref: "local:root", ExpectedDaemon: &DaemonIdentity{Ref: "local:root", PID: 4242, StartedAt: "2026-09-12T10:00:00Z", Generation: "9f86d081"}},
-				keys: []string{"ref", "expectedDaemon"}, contain: []string{`"ref":"local:root"`, `"expectedDaemon":{`}, roundTrip: true},
+				keys: []string{"ref", "expectedDaemon"}, contain: []string{`"ref":"local:root"`, `"expectedDaemon":{`},
+				wantJSON: `{
+					"ref": "local:root",
+					"expectedDaemon": {"ref": "local:root", "pid": 4242, "startedAt": "2026-09-12T10:00:00Z", "generation": "9f86d081"}
+				}`, roundTrip: true},
 		},
 		decodes: []wireShapeDecode{{name: "ref-only caller", raw: `{"ref":"local:root"}`, want: ThreadForceStopParams{Ref: "local:root"}}},
 	},
