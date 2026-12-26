@@ -556,7 +556,7 @@ func TestServeACPDelegationSIGTERMKeepsResumableChildReenterable(t *testing.T) {
 		t.Fatalf("bare SIGTERM committed %d resumability closures, want none", got)
 	}
 
-	client, entry, session, closeResumed := resumeDelegationServe(t, f, entry.SessionID, held.Turn, "mcp-hold-restart")
+	_, entry, session, closeResumed := resumeDelegationServe(t, f, entry.SessionID, held.Turn, "mcp-hold-restart")
 	defer closeResumed()
 
 	follow := sendDelegation(t, session, 20, map[string]any{

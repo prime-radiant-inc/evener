@@ -1797,7 +1797,7 @@ func TestServeACPDelegationSupportsResumeBranches(t *testing.T) {
 		client.Close()
 		waitDelegationPeerExit(t, recordDir)
 
-		client, entry, session, closeResumed := resumeDelegationServe(t, f, entry.SessionID, held.Turn, "mcp-hold-branch-resumable")
+		_, entry, session, closeResumed := resumeDelegationServe(t, f, entry.SessionID, held.Turn, "mcp-hold-branch-resumable")
 		defer closeResumed()
 
 		follow := sendDelegation(t, session, 30, map[string]any{
