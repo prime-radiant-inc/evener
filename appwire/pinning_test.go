@@ -2,40 +2,8 @@ package appwire
 
 import (
 	"encoding/json"
-	"reflect"
 	"testing"
 )
-
-func TestPinningMethodsAreHubScopedWithTypedContracts(t *testing.T) {
-	want := map[string]struct {
-		params any
-		result any
-	}{
-		MethodEvenerPinSectionRename: {PinSectionRenameParams{}, PinSectionRenameResponse{}},
-		MethodEvenerPinSectionDelete: {PinSectionDeleteParams{}, PinSectionDeleteResponse{}},
-		MethodEvenerSessionPinAssign: {SessionPinAssignParams{}, SessionPinAssignResponse{}},
-		MethodEvenerSessionPinUnpin:  {SessionPinUnpinParams{}, SessionPinUnpinResponse{}},
-	}
-	for _, method := range Methods {
-		contract, ok := want[method.Name]
-		if !ok {
-			continue
-		}
-		if method.Scope != ScopeHub {
-			t.Errorf("method %q scope = %q, want hub", method.Name, method.Scope)
-		}
-		if reflect.TypeOf(method.Params) != reflect.TypeOf(contract.params) {
-			t.Errorf("method %q params = %T, want %T", method.Name, method.Params, contract.params)
-		}
-		if reflect.TypeOf(method.Result) != reflect.TypeOf(contract.result) {
-			t.Errorf("method %q result = %T, want %T", method.Name, method.Result, contract.result)
-		}
-		delete(want, method.Name)
-	}
-	for method := range want {
-		t.Errorf("method %q missing from catalog", method)
-	}
-}
 
 func TestPinningWireShapes(t *testing.T) {
 	navigation := NavigationMutation{GenerationID: "generation-a", Targets: []NavigationInvalidationTarget{}}

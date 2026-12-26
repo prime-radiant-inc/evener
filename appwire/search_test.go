@@ -73,25 +73,6 @@ func TestClientSearchRoundTrip(t *testing.T) {
 	}
 }
 
-func TestSearchMethodIsHubScoped(t *testing.T) {
-	for _, method := range Methods {
-		if method.Name != MethodEvenerSearch {
-			continue
-		}
-		if method.Scope != ScopeHub {
-			t.Fatalf("search scope=%q, want %q", method.Scope, ScopeHub)
-		}
-		if _, ok := method.Params.(SearchParams); !ok {
-			t.Fatalf("search params=%T, want SearchParams", method.Params)
-		}
-		if _, ok := method.Result.(SearchResponse); !ok {
-			t.Fatalf("search result=%T, want SearchResponse", method.Result)
-		}
-		return
-	}
-	t.Fatalf("method catalog missing %q", MethodEvenerSearch)
-}
-
 // TopLevel rides on a Past result like any additive omitempty field: present
 // when a matching subagent's ancestry resolves, absent otherwise and from an
 // older hub, and its own ask/approval flags round-trip like SearchResult's.

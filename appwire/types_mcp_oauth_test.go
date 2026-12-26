@@ -8,10 +8,10 @@ import (
 )
 
 // TestMCPOAuthProtocolCatalog pins the MCP overview and OAuth wire contract:
-// the exact method and notification names, catalog entries and scopes, JSON
-// field names, and the rule that no response, notification, or overview row
-// carries token or secret material beyond the write-only clientSecret login
-// input.
+// the exact method and notification names, JSON field names, and the rule that
+// no response, notification, or overview row carries token or secret material
+// beyond the write-only clientSecret login input. The catalog entries are
+// TestMethodCatalogContracts' and TestNotificationCatalogWellFormed's rows.
 func TestMCPOAuthProtocolCatalog(t *testing.T) {
 	t.Parallel()
 
@@ -30,68 +30,6 @@ func TestMCPOAuthProtocolCatalog(t *testing.T) {
 			if tc.got != tc.want {
 				t.Errorf("wire name = %q, want %q", tc.got, tc.want)
 			}
-		}
-	})
-
-	t.Run("methods", func(t *testing.T) {
-		t.Parallel()
-		methods := map[string]MethodSpec{}
-		for _, method := range Methods {
-			if _, duplicate := methods[method.Name]; duplicate {
-				t.Errorf("Methods has duplicate entry for %q", method.Name)
-			}
-			methods[method.Name] = method
-		}
-		for _, tc := range []struct {
-			name   string
-			params any
-			result any
-		}{
-			{MethodEvenerMCPOverview, MCPOverviewParams{}, SettingsMCPOverview{}},
-			{MethodMCPServerOAuthLogin, MCPServerOAuthLoginParams{}, MCPServerOAuthLoginResponse{}},
-			{MethodMCPServerOAuthComplete, MCPServerOAuthCompleteParams{}, MCPServerOAuthCompleteResponse{}},
-			{MethodMCPServerOAuthLogout, MCPServerOAuthLogoutParams{}, MCPServerOAuthLogoutResponse{}},
-		} {
-			spec, ok := methods[tc.name]
-			if !ok {
-				t.Errorf("method catalog missing %q", tc.name)
-				continue
-			}
-			if spec.Scope != ScopeHub {
-				t.Errorf("method %q scope = %q, want %q", tc.name, spec.Scope, ScopeHub)
-			}
-			if reflect.TypeOf(spec.Params) != reflect.TypeOf(tc.params) {
-				t.Errorf("method %q params type = %T, want %T", tc.name, spec.Params, tc.params)
-			}
-			if reflect.TypeOf(spec.Result) != reflect.TypeOf(tc.result) {
-				t.Errorf("method %q result type = %T, want %T", tc.name, spec.Result, tc.result)
-			}
-			if spec.Summary == "" {
-				t.Errorf("method %q has no catalog summary", tc.name)
-			}
-		}
-	})
-
-	t.Run("notifications", func(t *testing.T) {
-		t.Parallel()
-		var found *NotificationSpec
-		for i := range Notifications {
-			if Notifications[i].Name != NotifyMCPServerOAuthLoginCompleted {
-				continue
-			}
-			if found != nil {
-				t.Fatalf("Notifications has duplicate entry for %q", NotifyMCPServerOAuthLoginCompleted)
-			}
-			found = &Notifications[i]
-		}
-		if found == nil {
-			t.Fatalf("notification catalog missing %q", NotifyMCPServerOAuthLoginCompleted)
-		}
-		if reflect.TypeOf(found.Payload) != reflect.TypeFor[NotifyMCPServerOAuthLoginCompletedParams]() {
-			t.Errorf("notification payload type = %T, want %T", found.Payload, NotifyMCPServerOAuthLoginCompletedParams{})
-		}
-		if found.Summary == "" {
-			t.Errorf("notification %q has no catalog summary", NotifyMCPServerOAuthLoginCompleted)
 		}
 	})
 

@@ -8,41 +8,9 @@ package appwire
 
 import (
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 )
-
-// hostOperationsCatalogEntry returns the catalog entry for
-// evener/host/operations, failing the test when the method is not catalogued.
-func hostOperationsCatalogEntry(t *testing.T) MethodSpec {
-	t.Helper()
-	for _, m := range Methods {
-		if m.Name == MethodEvenerHostOperations {
-			return m
-		}
-	}
-	t.Fatalf("the catalog carries no entry for %s", MethodEvenerHostOperations)
-	return MethodSpec{}
-}
-
-// TestHostOperationsCatalogPinsTheWire pins the catalog half: the method exists,
-// hub-scoped, with its own params and response types and no union result.
-func TestHostOperationsCatalogPinsTheWire(t *testing.T) {
-	entry := hostOperationsCatalogEntry(t)
-	if reflect.TypeOf(entry.Params) != reflect.TypeFor[HostOperationsParams]() {
-		t.Fatalf("params = %T, want HostOperationsParams", entry.Params)
-	}
-	if reflect.TypeOf(entry.Result) != reflect.TypeFor[HostOperationsResponse]() {
-		t.Fatalf("result = %T, want HostOperationsResponse", entry.Result)
-	}
-	if entry.Scope != ScopeHub {
-		t.Fatalf("scope = %q, want %q", entry.Scope, ScopeHub)
-	}
-	if _, union := MethodResultArms[MethodEvenerHostOperations]; union {
-		t.Fatalf("%s is registered as a union; its response is a single struct", MethodEvenerHostOperations)
-	}
-}
 
 // TestHostOperationsParamsMarshalFieldForField pins §10's params: every field
 // optional (empty params list the first unfiltered page) and lowerCamel on the
