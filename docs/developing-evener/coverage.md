@@ -60,8 +60,9 @@ failure there leaves no Go row standing.
 
 `.github/workflows/coverage.yml` measures `main` every night on Linux, which is
 the reference: macOS reads a little differently. It prints the table in the
-run's summary and posts the `tests` column as a commit status named `coverage`.
-The status is always green, and an area whose tests failed reads `n/a`.
+run's summary and posts the `tests` column as a commit status named `coverage`
+(outside required merge checks): `success` when every area is measured, or
+`failure` naming the failed area count when any area reads `n/a`.
 
 `make coverage-history` lists the recent nights. To measure a branch, for example
 before and after a large test removal, start the workflow on it:
