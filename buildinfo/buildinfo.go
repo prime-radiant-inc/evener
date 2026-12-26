@@ -30,10 +30,7 @@ func VersionLong() string {
 	if GitSHA == "" {
 		return "dev (no build info)"
 	}
-	v := GitSHA
-	if GitDirty == "true" {
-		v += "-dirty"
-	}
+	v := Version()
 	if BuildTime != "" {
 		v += fmt.Sprintf(" (%s)", BuildTime)
 	}

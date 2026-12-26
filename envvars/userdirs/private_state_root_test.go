@@ -32,6 +32,9 @@ func TestPrepareStateDirTightensTheDefaultRootAndKeepsItsContents(t *testing.T) 
 	if err := os.WriteFile(file, []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(file, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, dir := range []string{root, bucket} {
 		if err := os.Chmod(root, 0o775); err != nil {
 			t.Fatal(err)

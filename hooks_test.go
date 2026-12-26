@@ -276,12 +276,7 @@ func TestPreCommitHookChainsOntoTheInstalledHook(t *testing.T) {
 
 func TestPreCommitHookDoesNotRunItselfForever(t *testing.T) {
 	repo := hookRepo(t)
-	data, err := os.ReadFile(filepath.Join("scripts", "hooks", "pre-commit"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTestFile(t, filepath.Join(repo, ".git", "hooks", "pre-commit"), data, 0o755)
-	if err := os.Remove(filepath.Join(repo, ".git", "hooks", "pre-commit")); err != nil {
+	if err := os.MkdirAll(filepath.Join(repo, ".git", "hooks"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(repo, "scripts", "hooks", "pre-commit"), filepath.Join(repo, ".git", "hooks", "pre-commit")); err != nil {

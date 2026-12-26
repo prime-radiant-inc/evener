@@ -148,18 +148,6 @@ func TestLoadAwareCoresReportsThisMachine(t *testing.T) {
 	}
 }
 
-// writeFixtureFile writes a fixture and creates its parents, so a fake cgroup
-// hierarchy can be built a file at a time.
-func writeFixtureFile(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-}
-
 // TestLoadAwareQuotaCoresClampsToQuota pins the quota parse. A container
 // whose cgroup allows fewer CPUs than the host advertises must size to the
 // quota: overstating the core count leaves cores - load above the ceiling at
@@ -214,13 +202,13 @@ func TestLoadAwareCgroupHierarchyTakesMostRestrictiveQuota(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			mount := filepath.Join(root, "cgroup")
-			writeFixtureFile(t, filepath.Join(mount, "cpu.max"), tc.root+"\n")
-			writeFixtureFile(t, filepath.Join(mount, "slice", "cpu.max"), tc.slice+"\n")
-			writeFixtureFile(t, filepath.Join(mount, "slice", "leaf", "cpu.max"), tc.leaf+"\n")
+			writeAuditScriptFixture(t, filepath.Join(mount, "cpu.max"), tc.root+"\n")
+			writeAuditScriptFixture(t, filepath.Join(mount, "slice", "cpu.max"), tc.slice+"\n")
+			writeAuditScriptFixture(t, filepath.Join(mount, "slice", "leaf", "cpu.max"), tc.leaf+"\n")
 			membership := filepath.Join(root, "self-cgroup")
-			writeFixtureFile(t, membership, "0::/slice/leaf\n")
+			writeAuditScriptFixture(t, membership, "0::/slice/leaf\n")
 			mountinfo := filepath.Join(root, "mountinfo")
-			writeFixtureFile(t, mountinfo, fmt.Sprintf("29 23 0:26 / %s rw - cgroup2 cgroup2 rw\n", mount))
+			writeAuditScriptFixture(t, mountinfo, fmt.Sprintf("29 23 0:26 / %s rw - cgroup2 cgroup2 rw\n", mount))
 
 			got := runLoadAwareHelper(t, `load_aware_cgroup_cores_from "$@"`, membership, mountinfo)
 			if got != tc.want {
@@ -237,12 +225,12 @@ func TestLoadAwareCgroupV1Quota(t *testing.T) {
 	root := t.TempDir()
 	mount := filepath.Join(root, "cgroup")
 	leaf := filepath.Join(mount, "v1leaf")
-	writeFixtureFile(t, filepath.Join(leaf, "cpu.cfs_quota_us"), "150000\n")
-	writeFixtureFile(t, filepath.Join(leaf, "cpu.cfs_period_us"), "100000\n")
+	writeAuditScriptFixture(t, filepath.Join(leaf, "cpu.cfs_quota_us"), "150000\n")
+	writeAuditScriptFixture(t, filepath.Join(leaf, "cpu.cfs_period_us"), "100000\n")
 	membership := filepath.Join(root, "self-cgroup")
-	writeFixtureFile(t, membership, "5:cpu,cpuacct:/v1leaf\n")
+	writeAuditScriptFixture(t, membership, "5:cpu,cpuacct:/v1leaf\n")
 	mountinfo := filepath.Join(root, "mountinfo")
-	writeFixtureFile(t, mountinfo, fmt.Sprintf("31 23 0:27 / %s rw - cgroup cgroup rw,cpu,cpuacct\n", mount))
+	writeAuditScriptFixture(t, mountinfo, fmt.Sprintf("31 23 0:27 / %s rw - cgroup cgroup rw,cpu,cpuacct\n", mount))
 
 	got := runLoadAwareHelper(t, `load_aware_cgroup_cores_from "$@"`, membership, mountinfo)
 	if got != "2" {
@@ -258,15 +246,15 @@ func TestLoadAwareCgroupHybridPrefersTheFiniteQuota(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	v2Mount := filepath.Join(root, "cgroup2")
-	writeFixtureFile(t, filepath.Join(v2Mount, "slice", "cpu.max"), "max 100000\n")
+	writeAuditScriptFixture(t, filepath.Join(v2Mount, "slice", "cpu.max"), "max 100000\n")
 	v1Mount := filepath.Join(root, "cpu")
 	v1Leaf := filepath.Join(v1Mount, "v1leaf")
-	writeFixtureFile(t, filepath.Join(v1Leaf, "cpu.cfs_quota_us"), "100000\n")
-	writeFixtureFile(t, filepath.Join(v1Leaf, "cpu.cfs_period_us"), "100000\n")
+	writeAuditScriptFixture(t, filepath.Join(v1Leaf, "cpu.cfs_quota_us"), "100000\n")
+	writeAuditScriptFixture(t, filepath.Join(v1Leaf, "cpu.cfs_period_us"), "100000\n")
 	membership := filepath.Join(root, "self-cgroup")
-	writeFixtureFile(t, membership, "0::/slice\n5:cpu,cpuacct:/v1leaf\n")
+	writeAuditScriptFixture(t, membership, "0::/slice\n5:cpu,cpuacct:/v1leaf\n")
 	mountinfo := filepath.Join(root, "mountinfo")
-	writeFixtureFile(t, mountinfo, fmt.Sprintf(
+	writeAuditScriptFixture(t, mountinfo, fmt.Sprintf(
 		"29 23 0:26 / %s rw - cgroup2 cgroup2 rw\n31 23 0:27 / %s rw - cgroup cgroup rw,cpu,cpuacct\n",
 		v2Mount, v1Mount))
 
@@ -285,12 +273,12 @@ func TestLoadAwareCgroupNonRootMountBoundary(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	mount := filepath.Join(root, "cgroup")
-	writeFixtureFile(t, filepath.Join(mount, "cpu.max"), "200000 100000\n")
-	writeFixtureFile(t, filepath.Join(mount, "child", "cpu.max"), "max 100000\n")
+	writeAuditScriptFixture(t, filepath.Join(mount, "cpu.max"), "200000 100000\n")
+	writeAuditScriptFixture(t, filepath.Join(mount, "child", "cpu.max"), "max 100000\n")
 	membership := filepath.Join(root, "self-cgroup")
-	writeFixtureFile(t, membership, "0::/child\n")
+	writeAuditScriptFixture(t, membership, "0::/child\n")
 	mountinfo := filepath.Join(root, "mountinfo")
-	writeFixtureFile(t, mountinfo, fmt.Sprintf("29 23 0:26 /delegated %s rw - cgroup2 cgroup2 rw\n", mount))
+	writeAuditScriptFixture(t, mountinfo, fmt.Sprintf("29 23 0:26 /delegated %s rw - cgroup2 cgroup2 rw\n", mount))
 
 	got := runLoadAwareHelper(t, `load_aware_cgroup_cores_from "$@"`, membership, mountinfo)
 	if got != "2" {
@@ -357,12 +345,12 @@ func TestLoadAwareCgroupAbsoluteMembership(t *testing.T) {
 			root := t.TempDir()
 			mount := filepath.Join(root, "cgroup")
 			for rel, content := range tc.files {
-				writeFixtureFile(t, filepath.Join(mount, rel, "cpu.max"), content)
+				writeAuditScriptFixture(t, filepath.Join(mount, rel, "cpu.max"), content)
 			}
 			membership := filepath.Join(root, "self-cgroup")
-			writeFixtureFile(t, membership, "0::"+tc.member+"\n")
+			writeAuditScriptFixture(t, membership, "0::"+tc.member+"\n")
 			mountinfo := filepath.Join(root, "mountinfo")
-			writeFixtureFile(t, mountinfo, fmt.Sprintf("29 23 0:26 %s %s rw - cgroup2 cgroup2 rw\n", tc.root, mount))
+			writeAuditScriptFixture(t, mountinfo, fmt.Sprintf("29 23 0:26 %s %s rw - cgroup2 cgroup2 rw\n", tc.root, mount))
 
 			got := runLoadAwareHelper(t, `load_aware_cgroup_cores_from "$@"`, membership, mountinfo)
 			if got != tc.want {
@@ -428,12 +416,12 @@ func TestLoadAwareCgroupEscapedMountPath(t *testing.T) {
 			root := t.TempDir()
 			mount := filepath.Join(root, tc.dir)
 			for rel, content := range tc.files {
-				writeFixtureFile(t, filepath.Join(mount, rel, "cpu.max"), content)
+				writeAuditScriptFixture(t, filepath.Join(mount, rel, "cpu.max"), content)
 			}
 			membership := filepath.Join(root, "self-cgroup")
-			writeFixtureFile(t, membership, "0::"+tc.member+"\n")
+			writeAuditScriptFixture(t, membership, "0::"+tc.member+"\n")
 			mountinfo := filepath.Join(root, "mountinfo")
-			writeFixtureFile(t, mountinfo, fmt.Sprintf("29 23 0:26 %s %s rw - cgroup2 cgroup2 rw\n",
+			writeAuditScriptFixture(t, mountinfo, fmt.Sprintf("29 23 0:26 %s %s rw - cgroup2 cgroup2 rw\n",
 				tc.root, mountinfoEscaped(mount)))
 
 			got := runLoadAwareHelper(t, `load_aware_cgroup_cores_from "$@"`, membership, mountinfo)
@@ -455,7 +443,7 @@ func TestLoadAwareCgroupMountDecodesEscapes(t *testing.T) {
 		t.Fatalf("mkdir %s: %v", mount, err)
 	}
 	mountinfo := filepath.Join(root, "mountinfo")
-	writeFixtureFile(t, mountinfo, fmt.Sprintf("29 23 0:26 / %s rw - cgroup2 cgroup2 rw\n", mountinfoEscaped(mount)))
+	writeAuditScriptFixture(t, mountinfo, fmt.Sprintf("29 23 0:26 / %s rw - cgroup2 cgroup2 rw\n", mountinfoEscaped(mount)))
 
 	got := runLoadAwareHelper(t, `load_aware_cgroup_mount "$@"`, mountinfo)
 	if got != mount {
@@ -520,12 +508,12 @@ func TestLoadAwareCgroupTrailingNewlinePaths(t *testing.T) {
 			root := t.TempDir()
 			mount := filepath.Join(root, tc.dir)
 			for rel, content := range tc.files {
-				writeFixtureFile(t, filepath.Join(mount, rel, "cpu.max"), content)
+				writeAuditScriptFixture(t, filepath.Join(mount, rel, "cpu.max"), content)
 			}
 			membership := filepath.Join(root, "self-cgroup")
-			writeFixtureFile(t, membership, "0::"+tc.member+"\n")
+			writeAuditScriptFixture(t, membership, "0::"+tc.member+"\n")
 			mountinfo := filepath.Join(root, "mountinfo")
-			writeFixtureFile(t, mountinfo, fmt.Sprintf("29 23 0:26 %s %s rw - cgroup2 cgroup2 rw\n",
+			writeAuditScriptFixture(t, mountinfo, fmt.Sprintf("29 23 0:26 %s %s rw - cgroup2 cgroup2 rw\n",
 				tc.root, mountinfoEscaped(mount)))
 
 			got := runLoadAwareHelper(t, `load_aware_cgroup_cores_from "$@"`, membership, mountinfo)

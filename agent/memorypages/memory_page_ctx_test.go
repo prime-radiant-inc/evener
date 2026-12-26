@@ -9,11 +9,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 )
 
-// TestListMemoryPagesCtxPropagatesCancellation is M4: a cancelled page read must
-// return the cancellation, not a degraded filename-only index the
-// unreadable-page fallback fabricated while the loop carried on to success.
 func TestListMemoryPagesCtxPropagatesCancellation(t *testing.T) {
 	t.Parallel()
 	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
@@ -21,11 +19,14 @@ func TestListMemoryPagesCtxPropagatesCancellation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(env.RootDir, "page.md"), []byte("# page\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	pages, err := ListPagesCtx(ctx, env)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("ListPagesCtx(cancelled) = %d pages, %v; want context.Canceled", len(pages), err)
+	// Allowing both the initial and per-entry checks cancels inside the last
+	// page read. No later iteration can catch a swallowed cancellation.
+	for _, allow := range []int32{0, 2} {
+		ctx := &agenttest.CountdownContext{Context: t.Context(), Allow: allow}
+		pages, err := ListPagesCtx(ctx, env)
+		if !errors.Is(err, context.Canceled) || len(pages) != 0 {
+			t.Fatalf("after %d checks: ListPagesCtx = %v, %v", allow, pages, err)
+		}
 	}
 }
 
