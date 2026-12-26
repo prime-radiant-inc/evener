@@ -2,8 +2,10 @@ package contextmgr
 
 import (
 	"bytes"
+	"encoding/json"
 	"strconv"
 	"strings"
+	"time"
 
 	"pgregory.net/rapid"
 
@@ -177,4 +179,27 @@ func requireSafeTailHead(rt *rapid.T, step int, tail []schema.Turn) {
 			return
 		}
 	}
+}
+
+func cloneHistory(h []schema.Turn) []schema.Turn {
+	out := make([]schema.Turn, len(h))
+	copy(out, h)
+	return out
+}
+
+func zeroTimestamps(h []schema.Turn) []schema.Turn {
+	out := make([]schema.Turn, len(h))
+	copy(out, h)
+	for i := range out {
+		out[i].Timestamp = time.Time{}
+	}
+	return out
+}
+
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic("marshal: " + err.Error())
+	}
+	return b
 }

@@ -1,15 +1,11 @@
 package contextmgr
 
 import (
-	"bytes"
 	"context"
 	"os"
-	"strconv"
-	"strings"
 
 	"pgregory.net/rapid"
 
-	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 
@@ -120,51 +116,24 @@ func newFc1MaybeCompactModel(preserveRecent int) *fc1MaybeCompactModel {
 	return &fc1MaybeCompactModel{preserveRecent: preserveRecent, cm: cm}
 }
 
-func (m *fc1MaybeCompactModel) nextID(prefix string) string {
-	m.ctr++
-	return prefix + "_" + strconv.Itoa(m.ctr) + "_"
-}
-
 func (m *fc1MaybeCompactModel) applyOp(rt *rapid.T, op fc1MaybeCompactOp, _ int) {
 	switch op {
 	case fc1OpAddUser:
-		tok := m.nextID("USER")
+		tok := nextModelID(&m.ctr, "USER")
 		m.history = append(m.history, schema.Turn{Kind: schema.TurnUserInput, Message: llm.User(tok + " asks a question")})
 		m.userTokens = append(m.userTokens, tok)
 
 	case fc1OpAddNote:
-		tok := m.nextID("NOTE")
-		text := tok + strings.Repeat("x", 55)
-		m.history = append(m.history, schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant(text)})
-		m.noteTokens = append(m.noteTokens, tok)
+		appendNoteTurn(&m.history, &m.noteTokens, &m.ctr)
 
 	case fc1OpAddEdit:
-		id := m.nextID("call")
-		path := "f" + m.nextID("p") + ".go"
-		m.history = append(m.history,
-			schema.Turn{Kind: schema.TurnAssistant, Message: assistantWithToolCall(id, "edit_file", `{"file_path":"`+path+`"}`)},
-			schema.Turn{Kind: schema.TurnTool, Message: llm.ToolResultNamed(id, "edit_file", "OK", false)},
-		)
+		appendEditRound(&m.history, &m.ctr)
 
 	case fc1OpAddRead:
-		id := m.nextID("call")
-		m.history = append(m.history,
-			schema.Turn{Kind: schema.TurnAssistant, Message: assistantWithToolCall(id, "read_file", `{"file_path":"r.go"}`)},
-			schema.Turn{Kind: schema.TurnTool, Message: llm.ToolResultNamed(id, "read_file", "1 | x\n", false)},
-		)
+		appendReadRound(&m.history, &m.ctr)
 
 	case fc1OpAddCommunicate:
-		tok := m.nextID("AGENT")
-		id := m.nextID("call")
-		cc := agenttest.CommunicateCall(id, tok)
-		m.history = append(m.history,
-			schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &cc}},
-			}},
-			schema.Turn{Kind: schema.TurnTool, Message: llm.ToolResultNamed(id, "communicate", `{"delivered":true}`, false)},
-		)
-		m.agentTokens = append(m.agentTokens, tok)
+		appendCommunicateRound(&m.history, &m.agentTokens, &m.ctr)
 
 	case fc1OpRecordTokens:
 		// Plant an API measurement the estimator prefers as a baseline. Drawing up
@@ -193,64 +162,11 @@ func (m *fc1MaybeCompactModel) checkInvariants(rt *rapid.T, step int) {
 		rt.Fatalf("step %d: %d checkpoint turns, want <=1", step, checkpoints)
 	}
 
-	// I3: every tool result references a tool call seen EARLIER.
-	seenCall := map[string]bool{}
-	for _, t := range m.history {
-		if t.Kind == schema.TurnAssistant {
-			for _, p := range t.Message.Content {
-				if p.Kind == llm.ContentToolCall && p.ToolCall != nil {
-					seenCall[p.ToolCall.ID] = true
-				}
-			}
-		}
-		if t.Kind == schema.TurnTool || t.Kind == schema.TurnToolResults {
-			for _, p := range t.Message.Content {
-				if p.Kind == llm.ContentToolResult && p.ToolResult != nil && !seenCall[p.ToolResult.ToolCallID] {
-					rt.Fatalf("step %d: orphaned tool result %q (no preceding call)", step, p.ToolResult.ToolCallID)
-				}
-			}
-		}
-	}
-
-	// I4: every tool call has a matching result somewhere in history.
-	resultIDs := map[string]bool{}
-	for _, t := range m.history {
-		if t.Kind == schema.TurnTool || t.Kind == schema.TurnToolResults {
-			for _, p := range t.Message.Content {
-				if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
-					resultIDs[p.ToolResult.ToolCallID] = true
-				}
-			}
-		}
-	}
-	for _, t := range m.history {
-		if t.Kind != schema.TurnAssistant {
-			continue
-		}
-		for _, p := range t.Message.Content {
-			if p.Kind == llm.ContentToolCall && p.ToolCall != nil && !resultIDs[p.ToolCall.ID] {
-				rt.Fatalf("step %d: dangling tool call %q (no result)", step, p.ToolCall.ID)
-			}
-		}
-	}
+	// I3/I4: every tool result references an earlier call, and every call has a result.
+	requireToolCallPairing(rt, step, m.history)
 
 	// I5: all retained content survives, including across repeated compaction.
-	hb := mustJSON(m.history)
-	for _, tok := range m.userTokens {
-		if !bytes.Contains(hb, []byte(tok)) {
-			rt.Fatalf("step %d: user message %q lost from history", step, tok)
-		}
-	}
-	for _, tok := range m.agentTokens {
-		if !bytes.Contains(hb, []byte(tok)) {
-			rt.Fatalf("step %d: agent reply %q lost from history", step, tok)
-		}
-	}
-	for _, tok := range m.noteTokens {
-		if !bytes.Contains(hb, []byte(tok)) {
-			rt.Fatalf("step %d: working note %q lost from history", step, tok)
-		}
-	}
+	requireTrackedTokens(rt, step, m.history, m.userTokens, m.agentTokens, m.noteTokens)
 
 	// I6: pressure stays a finite, non-negative fraction.
 	p := m.cm.EstimatePressure(m.history, fc1MaybeCompactSysPromptChars)
