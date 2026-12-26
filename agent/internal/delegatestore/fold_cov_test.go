@@ -93,43 +93,42 @@ func TestFinishPacketValidation(t *testing.T) {
 	}
 }
 
-// TestAppendDeliveryValidation covers appendDelivery's input checks and FIFO
-// queueing: each invalid delivery is refused and a valid one queues once.
+// TestAppendDeliveryValidation covers appendDelivery's input checks and
+// queueing: each invalid delivery is refused, a valid delivery queues once,
+// and appending it again is refused.
 func TestAppendDeliveryValidation(t *testing.T) {
 	t.Parallel()
 	reported := &TerminalPacket{Kind: PacketReported, Message: json.RawMessage(`"ok"`)}
 	wantID := "dlg_1/delivery/1"
 	tests := []struct {
-		name       string
-		deliveryID string
-		packet     *TerminalPacket
-		pendingID  string
-		ok         bool
+		name               string
+		deliveryID         string
+		packet             *TerminalPacket
+		validThenDuplicate bool
 	}{
 		{name: "empty delivery ID", deliveryID: "", packet: reported},
 		{name: "nil packet", deliveryID: "del_1"},
 		{name: "wrong delivery ID format", deliveryID: "wrong_id", packet: reported},
-		{name: "valid delivery", deliveryID: wantID, packet: reported, ok: true},
-		{name: "duplicate delivery", deliveryID: wantID, packet: reported, pendingID: wantID},
+		{name: "valid delivery queues and its duplicate is rejected", deliveryID: wantID, packet: reported, validThenDuplicate: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			aggregate := &Aggregate{DelegateID: "dlg_1", Generation: 1}
-			if tc.pendingID != "" {
-				aggregate.PendingDeliveries = append(aggregate.PendingDeliveries, PendingDelivery{DeliveryID: tc.pendingID})
-			}
 			err := appendDelivery(aggregate, tc.deliveryID, 1, tc.packet)
-			if tc.ok {
-				if err != nil {
-					t.Fatalf("appendDelivery: %v", err)
-				}
-				if len(aggregate.PendingDeliveries) != 1 || aggregate.PendingDeliveries[0].DeliveryID != wantID {
-					t.Fatalf("pending deliveries = %+v", aggregate.PendingDeliveries)
+			if !tc.validThenDuplicate {
+				if err == nil {
+					t.Fatal("appendDelivery accepted an invalid delivery")
 				}
 				return
 			}
-			if err == nil {
-				t.Fatal("appendDelivery accepted an invalid delivery")
+			if err != nil {
+				t.Fatalf("appendDelivery: %v", err)
+			}
+			if len(aggregate.PendingDeliveries) != 1 || aggregate.PendingDeliveries[0].DeliveryID != wantID {
+				t.Fatalf("pending deliveries = %+v", aggregate.PendingDeliveries)
+			}
+			if err := appendDelivery(aggregate, tc.deliveryID, 1, tc.packet); err == nil {
+				t.Fatal("appendDelivery accepted a duplicate delivery")
 			}
 		})
 	}
