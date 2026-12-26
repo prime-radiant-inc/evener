@@ -359,12 +359,6 @@ func TestResumeUsesDurableTargetWhenAllRetainedClaimsExited(t *testing.T) {
 	}
 }
 
-// TestExplicitResumeSiblingAliasDeletionFencesOwnershipGroup is the group half
-// of TestAliasResumeHonorsRequestedAndResolvedDeletionFences: the fence names
-// a THIRD alias in the resolved ownership group, neither the requested ref nor
-// the resolved target. A fence check covering only those two lets the resume
-// launch into a deleted group, so once every resolved alias is locked the
-// whole group must be validated before live-owner reuse or launching.
 func TestCompletedResumeMappingDefersToCurrentIdentity(t *testing.T) {
 	for _, newerRecovery := range []bool{false, true} {
 		t.Run(map[bool]string{false: "fresh marker", true: "newer recovery"}[newerRecovery], func(t *testing.T) {
