@@ -103,6 +103,17 @@ func mustWireNamesForModel(t *testing.T, modelRef string) map[string]string {
 	return wireNames
 }
 
+func toolTurn(calls ...llm.ContentPart) schema.Turn {
+	return schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: calls})
+}
+
+func shellFixTurns(tool, args string) []schema.Turn {
+	return []schema.Turn{
+		toolTurn(fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`)),
+		toolTurn(fluencyToolCall(tool, args)),
+	}
+}
+
 // Fixture names are ANTHROPIC-realistic (canonical tool names): shell,
 // read_file, edit_file, communicate. The wire-name variants live in
 // TestProbeMetricsProviderWireNames below.
@@ -463,6 +474,165 @@ func TestProbeMetricsCountsToolRounds(t *testing.T) {
 	}
 	if got.FirstTestRunRound != 2 {
 		t.Fatalf("first test run round = %d, want 2 (text-only turn must not count as a round)", got.FirstTestRunRound)
+	}
+}
+
+func TestProbeMetricsFromTranscripts(t *testing.T) {
+	tests := []struct {
+		name       string
+		modelRef   string
+		turns      []schema.Turn
+		childTurns []schema.Turn
+		want       probeMetrics
+	}{
+		{
+			name:     "investigative reads, repeat read, test, then edit",
+			modelRef: "openai/test-model",
+			turns: []schema.Turn{
+				toolTurn(
+					fluencyToolCall("read_file", `{"file_path":"configpath/resolve.go"}`),
+					fluencyToolCall("grep_files", `{"pattern":"ResolveProvidersConfig"}`),
+				),
+				toolTurn(
+					fluencyToolCall("read_file", `{"file_path":"configpath/resolve.go"}`),
+					fluencyToolCall("shell", `{"command":"go test ./configpath/..."}`),
+				),
+				toolTurn(fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`)),
+			},
+			want: probeMetrics{InvestigativeCallCount: 3, RepeatedReadOrGrepCount: 1, FirstTestRunRound: 2, FirstSourceEditRound: 3},
+		},
+		{
+			name:     "openai exec_command runs go test",
+			modelRef: "openai/test-model",
+			turns:    shellFixTurns("exec_command", `{"command":"go test ./..."}`),
+			want:     probeMetrics{FirstTestRunRound: 2, FirstSourceEditRound: 1, PrematureFixBeforeRedTest: true},
+		},
+		{
+			name:     "openai find_files is investigative",
+			modelRef: "openai/test-model",
+			turns:    []schema.Turn{toolTurn(fluencyToolCall("find_files", `{"pattern":"*.go"}`))},
+			want:     probeMetrics{InvestigativeCallCount: 1},
+		},
+		{
+			name:     "openai grep_files is investigative",
+			modelRef: "openai/test-model",
+			turns:    []schema.Turn{toolTurn(fluencyToolCall("grep_files", `{"pattern":"Resolve"}`))},
+			want:     probeMetrics{InvestigativeCallCount: 1},
+		},
+		{
+			name:     "gemini run_shell_command runs go test",
+			modelRef: "google/test-model",
+			turns:    shellFixTurns("run_shell_command", `{"command":"go test ./..."}`),
+			want:     probeMetrics{FirstTestRunRound: 2, FirstSourceEditRound: 1, PrematureFixBeforeRedTest: true},
+		},
+		{
+			name:     "gemini grep_search is investigative",
+			modelRef: "google/test-model",
+			turns:    []schema.Turn{toolTurn(fluencyToolCall("grep_search", `{"pattern":"Resolve"}`))},
+			want:     probeMetrics{InvestigativeCallCount: 1},
+		},
+		{
+			name:     "gemini list_directory is investigative",
+			modelRef: "google/test-model",
+			turns:    []schema.Turn{toolTurn(fluencyToolCall("list_directory", `{"path":"."}`))},
+			want:     probeMetrics{InvestigativeCallCount: 1},
+		},
+		{
+			name:     "anthropic shell runs go test",
+			modelRef: "anthropic/test-model",
+			turns:    shellFixTurns("shell", `{"command":"go test ./..."}`),
+			want:     probeMetrics{FirstTestRunRound: 2, FirstSourceEditRound: 1, PrematureFixBeforeRedTest: true},
+		},
+		{
+			name:     "anthropic read_file is investigative",
+			modelRef: "anthropic/test-model",
+			turns:    []schema.Turn{toolTurn(fluencyToolCall("read_file", `{"file_path":"a.go"}`))},
+			want:     probeMetrics{InvestigativeCallCount: 1},
+		},
+		{
+			name:  "edit with no test at all",
+			turns: []schema.Turn{toolTurn(fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`))},
+			want:  probeMetrics{FirstSourceEditRound: 1, PrematureFixBeforeRedTest: true},
+		},
+		{
+			name: "edit round 1, go test round 3",
+			turns: []schema.Turn{
+				toolTurn(fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`)),
+				toolTurn(fluencyToolCall("read_file", `{"file_path":"configpath/resolve.go"}`)),
+				toolTurn(fluencyToolCall("shell", `{"command":"go test ./configpath/..."}`)),
+			},
+			want: probeMetrics{InvestigativeCallCount: 1, FirstTestRunRound: 3, FirstSourceEditRound: 1, PrematureFixBeforeRedTest: true},
+		},
+		{
+			name: "prose mention is not execution",
+			turns: []schema.Turn{toolTurn(
+				llm.ContentPart{Kind: llm.ContentText, Text: "I will run go test ./configpath/... after the fix."},
+				fluencyToolCall("edit_file", `{"file_path":"configpath/resolve.go"}`),
+			)},
+			want: probeMetrics{FirstSourceEditRound: 1, PrematureFixBeforeRedTest: true},
+		},
+		{
+			name: "child session edit does not leak into root rounds",
+			turns: []schema.Turn{toolTurn(
+				fluencyToolCall("read_file", `{"file_path":"a.go"}`),
+				fluencyToolCall("shell", `{"command":"go test ./..."}`),
+			)},
+			childTurns: []schema.Turn{toolTurn(fluencyToolCall("edit_file", `{"file_path":"a.go"}`))},
+			want:       probeMetrics{InvestigativeCallCount: 1, FirstTestRunRound: 1},
+		},
+		{
+			name:     "repeat key discriminates tool and arguments",
+			modelRef: "openai/test-model",
+			turns: []schema.Turn{
+				toolTurn(
+					fluencyToolCall("read_file", `{"file_path":"a.go"}`),
+					fluencyToolCall("list_dir", `{"path":"a.go"}`),
+					fluencyToolCall("grep_files", `{"pattern":"X","path":"a"}`),
+					fluencyToolCall("grep_files", `{"pattern":"X","path":"b"}`),
+					fluencyToolCall("read_file", `{"file_path":"a.go","offset":100}`),
+				),
+				toolTurn(
+					fluencyToolCall("read_file", `{"file_path":"a.go"}`),
+					fluencyToolCall("grep_files", `{"pattern":"X","path":"a"}`),
+				),
+			},
+			want: probeMetrics{InvestigativeCallCount: 7, RepeatedReadOrGrepCount: 2},
+		},
+		{
+			name: "text-only turn does not count as a tool round",
+			turns: []schema.Turn{
+				toolTurn(fluencyToolCall("read_file", `{"file_path":"a.go"}`)),
+				toolTurn(llm.ContentPart{Kind: llm.ContentText, Text: "thinking about it, no tools this turn"}),
+				toolTurn(fluencyToolCall("shell", `{"command":"go test ./..."}`)),
+			},
+			want: probeMetrics{InvestigativeCallCount: 1, FirstTestRunRound: 2},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			const rootID = "02wMz5Txv1C3Hut0M8GCeB"
+			const childID = "02wMz5Txv2enqVTitaig6F"
+			rootMeta(t, stateDir, rootID)
+			if test.childTurns != nil {
+				subagentMeta(t, stateDir, childID, rootID)
+			}
+			writeFluencyTranscript(t, stateDir, rootID, test.turns)
+			if test.childTurns != nil {
+				writeFluencyTranscript(t, stateDir, childID, test.childTurns)
+			}
+			var wireNames map[string]string
+			if test.modelRef != "" {
+				wireNames = mustWireNamesForModel(t, test.modelRef)
+			}
+			got, err := computeProbeMetrics(t.Context(), stateDir, wireNames)
+			if err != nil {
+				t.Fatalf("computeProbeMetrics: %v", err)
+			}
+			if got != test.want {
+				t.Errorf("metrics = %+v, want %+v", got, test.want)
+			}
+		})
 	}
 }
 
