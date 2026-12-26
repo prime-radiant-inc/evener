@@ -497,11 +497,11 @@ func TestTokenManager_RefreshEvictsDeadCachedClientOnInvalidClient(t *testing.T)
 				})
 			case "/.well-known/oauth-authorization-server":
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"issuer":                                         srv.URL,
-					"authorization_endpoint":                         srv.URL + "/authorize",
-					"token_endpoint":                                 srv.URL + "/token",
-					"registration_endpoint":                          srv.URL + "/register",
-					"code_challenge_methods_supported":               []string{"S256"},
+					"issuer":                           srv.URL,
+					"authorization_endpoint":           srv.URL + "/authorize",
+					"token_endpoint":                   srv.URL + "/token",
+					"registration_endpoint":            srv.URL + "/register",
+					"code_challenge_methods_supported": []string{"S256"},
 					"authorization_response_iss_parameter_supported": true,
 				})
 			case "/token":
@@ -1337,6 +1337,91 @@ func TestTokenManager_MarkReauthRequired(t *testing.T) {
 	}
 	if err := manager.markReauthRequired(context.Background(), "https://other.example.test/mcp", record.Issuer, record.AccessToken, record.SignInGeneration, record.SignInID); err != nil {
 		t.Fatalf("markReauthRequired for absent record: %v", err)
+	}
+}
+
+func TestTokenManager_RefreshDispatchOutcomes(t *testing.T) {
+	t.Parallel()
+
+	newManager := func(t *testing.T, client *http.Client) (*TokenManager, *Store, TokenRecord) {
+		t.Helper()
+		store, _ := newStoreTestRoot(t)
+		record := tokenManagerTestRecord("https://issuer.example.test/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
+		saveStoreTestToken(t, store, record)
+		manager := NewTokenManager(store, ManagerOptions{
+			HTTPClient: client,
+			Now:        func() time.Time { return tokenManagerTestNow },
+		})
+		return manager, store, record
+	}
+
+	cases := []struct {
+		name     string
+		respond  func(request *http.Request) (*http.Response, error)
+		leakBody string
+	}{
+		{
+			name: "non-nil response without httptrace callbacks is ambiguous",
+			respond: func(request *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Status:     "502 Bad Gateway",
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("gateway failure body marker")),
+					Request:    request,
+				}, nil
+			},
+			leakBody: "gateway failure body marker",
+		},
+		{
+			name: "header field write is ambiguous",
+			respond: func(request *http.Request) (*http.Response, error) {
+				if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.WroteHeaderField != nil {
+					trace.WroteHeaderField("Content-Type", []string{"application/x-www-form-urlencoded"})
+				}
+				return nil, errors.New("connection failed after partial write")
+			},
+		},
+		{
+			name: "wrote headers is ambiguous",
+			respond: func(request *http.Request) (*http.Response, error) {
+				if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.WroteHeaders != nil {
+					trace.WroteHeaders()
+				}
+				return nil, errors.New("connection failed after partial write")
+			},
+		},
+		{
+			name: "wrote request is ambiguous",
+			respond: func(request *http.Request) (*http.Response, error) {
+				if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.WroteRequest != nil {
+					trace.WroteRequest(httptrace.WroteRequestInfo{})
+				}
+				return nil, errors.New("connection failed after partial write")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := &http.Client{Transport: roundTripperFunc(tc.respond)}
+			manager, store, record := newManager(t, client)
+			_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
+			if err == nil {
+				t.Fatal("Refresh succeeded on an ambiguous dispatch outcome")
+			}
+			requireAuthErrorKind(t, err, ErrKindReauthRequired)
+			if tc.leakBody != "" && strings.Contains(err.Error(), tc.leakBody) {
+				t.Fatalf("error leaked response body: %v", err)
+			}
+			stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
+			if loadErr != nil || !found {
+				t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, loadErr)
+			}
+			if stored.State != TokenStateReauthRequired {
+				t.Fatalf("stored state = %q, want %q", stored.State, TokenStateReauthRequired)
+			}
+		})
 	}
 }
 
