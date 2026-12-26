@@ -80,3 +80,25 @@ func TestCloseRuntimeStateStopsWaitingForAStuckFinishingJob(t *testing.T) {
 		}
 	})
 }
+
+// A job that finished before close began is not one close can time out on, even
+// when earlier teardown steps have spent the whole budget.
+func TestCloseRuntimeStateIgnoresAJobThatAlreadyFinished(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	finishRunningTestJob(t, jm, rec.JobID)
+	spent, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// The finished job and the spent budget are both ready, and select picks
+	// between ready cases at random, so one clean close proves nothing.
+	for range 64 {
+		if err := jm.closeRuntimeState(spent); err != nil {
+			t.Fatalf("closeRuntimeState = %v with no unfinished job", err)
+		}
+	}
+}

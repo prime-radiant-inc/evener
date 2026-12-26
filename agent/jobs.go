@@ -1007,7 +1007,11 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 		})
 	}
 	for _, done := range jm.finishing {
-		running = append(running, jobRuntimeHandle{done: done})
+		// The wait below may be handed a spent budget, and must not blame it
+		// on a job that is already done.
+		if !channelClosed(done) {
+			running = append(running, jobRuntimeHandle{done: done})
+		}
 	}
 	jm.mu.Unlock()
 	jm.watchNotifyMu.Unlock()
@@ -1830,14 +1834,7 @@ func (jm *jobManager) stopWithReceipt(jobID string) (*jobstore.JobRecord, *jobSt
 // hold jm.mu.
 func (jm *jobManager) leaveRunningLocked(run *runningJob) {
 	delete(jm.running, run.rec.JobID)
-	jm.finishing = slices.DeleteFunc(jm.finishing, func(done chan struct{}) bool {
-		select {
-		case <-done:
-			return true
-		default:
-			return false
-		}
-	})
+	jm.finishing = slices.DeleteFunc(jm.finishing, func(done chan struct{}) bool { return channelClosed(done) })
 	jm.finishing = append(jm.finishing, run.done)
 }
 
