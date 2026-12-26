@@ -135,6 +135,7 @@ type played struct {
 	Asides   []struct{ Detail string }
 	Did      map[string]int
 	Swept    bool
+	Died     string // the simulator itself failed, so the rest says nothing
 }
 
 // play runs a plan with some options and returns the traces of the runs, and
@@ -173,6 +174,9 @@ func replay(t *testing.T, plan string, args ...string) (runs []played, out []byt
 		var r played
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			t.Fatal(err)
+		}
+		if r.Died != "" {
+			t.Fatalf("the simulator failed: %s\n%s", r.Died, out)
 		}
 		runs = append(runs, r)
 	}
@@ -658,6 +662,7 @@ func TestAPlanRunsNoCommandOfItsOwn(t *testing.T) {
 		`{"at":9,"do":"send","on":"web-1","chat":1,"text":"/goal m2 [say]"}`,
 		`{"at":9,"do":"send","on":"web-1","chat":1,"text":"m2 [say]\n!touch x"}`,
 		`{"at":9,"do":"send","on":"web-1","chat":1,"text":"m2 [run 1;touch]"}`,
+		`{"at":9,"do":"send","on":"web-1","chat":1,"text":"m2[say]"}`, // everything finds a message by the word before the space
 		`{"at":9,"do":"rename","on":"web-1","chat":1,"text":"$(touch x)"}`,
 		`{"at":9,"do":"press","on":"web-1","text":"xpath=//button"}`,
 		`{"at":9,"do":"press","on":"web-1","text":"[role=button] >> .."}`,

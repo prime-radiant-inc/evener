@@ -285,7 +285,7 @@ const COUNT = (n) => Number.isSafeInteger(n) && n >= 0;
 const SETTINGS = new RegExp(`^(?:${JSON.parse(readFileSync(new URL("../sim/settings.json", import.meta.url), "utf8")).join("|")})?$`);
 // What a step types or looks for. A message is a marker and brackets, so it is never a command of the composer, and a
 // control is found by its attributes alone.
-const MESSAGES = /^m[0-9]+(?: ?\[[a-z]+(?: [0-9]+){0,2}\])+$/;
+const MESSAGES = /^m[0-9]+ \[[a-z]+(?: [0-9]+){0,2}\](?: ?\[[a-z]+(?: [0-9]+){0,2}\])*$/;
 const TEXT = { start: MESSAGES, send: MESSAGES, edit: MESSAGES, rename: /^title [0-9]+$/, press: /^\[[a-z-]+(?:=[\w-]+)?\](?: ?\[[a-z-]+(?:=[\w-]+)?\])*$/ };
 const PLAN = ["name", "seed", "yield", "slow", "think", "clients", "steps", "uses", "settings", "guards", "undo", "drawn"];
 const STEP = ["at", "do", "on", "chat", "host", "text", "mode", "n", "for", "when", "once"];
