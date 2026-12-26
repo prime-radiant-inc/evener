@@ -68,6 +68,72 @@ func TestDiscoverPluginHooks(t *testing.T) {
 	})
 }
 
+func TestDiscoverPluginHooks_Cases(t *testing.T) {
+	const hooksJSON = `{"hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"echo hi","timeout":10}]}]}}`
+	for _, tc := range []struct {
+		name          string
+		files         map[string]string
+		dirs          []string
+		manifestHooks json.RawMessage
+		wantErr       bool
+		wantHooks     int
+		wantSource    bool
+	}{
+		{
+			name:          "string_path_to_hooks_file",
+			files:         map[string]string{"hooks.json": hooksJSON},
+			manifestHooks: json.RawMessage(`"hooks.json"`),
+			wantHooks:     1,
+			wantSource:    true,
+		},
+		{
+			name:          "inline_object",
+			manifestHooks: json.RawMessage(hooksJSON),
+			wantHooks:     1,
+		},
+		{
+			name:          "missing_hooks_file_errors",
+			manifestHooks: json.RawMessage(`"nonexistent.json"`),
+			wantErr:       true,
+		},
+		{
+			name:          "unterminated_hooks_path_errors",
+			manifestHooks: json.RawMessage(`"unterminated`),
+			wantErr:       true,
+		},
+		{
+			name:    "default_hooks_path_is_directory_errors",
+			dirs:    []string{"hooks/hooks.json"},
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			loadFixtureFiles(t, dir, tc.files)
+			for _, rel := range tc.dirs {
+				mustMkdirAll(t, filepath.Join(dir, rel))
+			}
+			hooks, _, _, err := discoverPluginHooksDiag(dir, tc.manifestHooks, "p", nil)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("err = nil, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("discoverPluginHooksDiag: %v", err)
+			}
+			got := hooks[HookPreToolUse]
+			if len(got) != tc.wantHooks {
+				t.Fatalf("PreToolUse = %d, want %d", len(got), tc.wantHooks)
+			}
+			if tc.wantSource && got[0].SourcePath == "" {
+				t.Error("SourcePath empty, want the resolved hooks file path")
+			}
+		})
+	}
+}
+
 // TestDiscoverPluginAgents_Override covers discoverPluginAgents's override branch
 // (gremlins flagged agents.go:168 as not covered): the agents override is parsed
 // and folded into the scanned dirs. The existing TestDiscoverPluginAgents only
@@ -133,6 +199,91 @@ func TestDiscoverPluginCommands_FileOverride(t *testing.T) {
 func TestDiscoverPluginCommands_MalformedOverrideErrors(t *testing.T) {
 	if _, _, err := discoverPluginCommands(t.TempDir(), json.RawMessage(`{bad`), "p", nil); err == nil {
 		t.Fatal("err = nil, want a commands-override parse error")
+	}
+}
+
+func TestDiscoverPluginOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		kind     string
+		files    map[string]string
+		override string
+		wantKeys []string
+		wantErr  bool
+	}{
+		{
+			name:     "agents_dir_override",
+			kind:     "agents",
+			files:    map[string]string{"extra/other.md": "---\nname: other\ndescription: d\n---\nx\n"},
+			override: `["extra"]`,
+			wantKeys: []string{"p:other"},
+		},
+		{
+			name:     "agents_single_file_override",
+			kind:     "agents",
+			files:    map[string]string{"agents/browser-user.md": "---\nname: browser-user\ndescription: d\ntools: Read, Grep\n---\nx\n"},
+			override: `["./agents/browser-user.md"]`,
+			wantKeys: []string{"p:browser-user"},
+		},
+		{
+			name:     "agents_malformed_override_errors",
+			kind:     "agents",
+			override: `{bad`,
+			wantErr:  true,
+		},
+		{
+			name:     "commands_single_file_override",
+			kind:     "commands",
+			files:    map[string]string{"extra/solo.md": "---\ndescription: Solo\n---\n# S\n"},
+			override: `["./extra/solo.md"]`,
+			wantKeys: []string{"p:solo"},
+		},
+		{
+			name:     "commands_malformed_override_errors",
+			kind:     "commands",
+			override: `{bad`,
+			wantErr:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			loadFixtureFiles(t, dir, tc.files)
+			override := json.RawMessage(tc.override)
+			var keysFound map[string]bool
+			var err error
+			switch tc.kind {
+			case "agents":
+				agents, _, discoverErr := discoverPluginAgents(dir, override, "p", nil)
+				err = discoverErr
+				keysFound = make(map[string]bool, len(agents))
+				for key := range agents {
+					keysFound[key] = true
+				}
+			case "commands":
+				commands, _, discoverErr := discoverPluginCommands(dir, override, "p", nil)
+				err = discoverErr
+				keysFound = make(map[string]bool, len(commands))
+				for key := range commands {
+					keysFound[key] = true
+				}
+			default:
+				t.Fatalf("unknown component kind %q", tc.kind)
+			}
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("err = nil, want a %s-override parse error", tc.kind)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("discoverPlugin%s: %v", tc.kind, err)
+			}
+			for _, key := range tc.wantKeys {
+				if !keysFound[key] {
+					t.Fatalf("%s = %v, want %s", tc.kind, keysFound, key)
+				}
+			}
+		})
 	}
 }
 
