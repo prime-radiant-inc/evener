@@ -3,6 +3,7 @@ package contextmgr
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -144,6 +145,82 @@ func TestMaybeCompact_CallsOnCompactionTurn(t *testing.T) {
 	}
 	if !strings.Contains(callbackTurns[0].Message.Text(), "[CONTEXT CHECKPOINT]") {
 		t.Fatalf("callback turn missing checkpoint text: %q", callbackTurns[0].Message.Text())
+	}
+}
+
+func TestCompactionTurnCallbackDelivery(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "MaybeCompact reports the checkpoint turn",
+			run: func(t *testing.T) {
+				profile := testProfile("openai", "test", 500)
+				cm := NewManager(profile, nil, newAuxCaller(nil))
+				cm.PreserveRecentTurns = 2
+
+				history := []schema.Turn{{Kind: schema.TurnUserInput, Message: llm.User("Fix the auth bug")}}
+				for cm.estimateTokens(history) < 475 {
+					history = append(history,
+						schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant(strings.Repeat("analysis ", 50))},
+					)
+				}
+				history = append(history,
+					schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("recent1")},
+					schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("recent2")},
+				)
+
+				var callbackTurns []schema.Turn
+				cm.OnCompactionTurn = func(turn schema.Turn) {
+					callbackTurns = append(callbackTurns, turn)
+				}
+
+				cm.MaybeCompact(context.Background(), &history, 0, func(kind events.EventKind, data events.EventData) {})
+
+				if len(callbackTurns) == 0 {
+					t.Fatal("expected OnCompactionTurn callback to be called")
+				}
+				if callbackTurns[0].Kind != schema.TurnCheckpoint {
+					t.Fatalf("callback turn kind = %q, want %q", callbackTurns[0].Kind, schema.TurnCheckpoint)
+				}
+				if !strings.Contains(callbackTurns[0].Message.Text(), "[CONTEXT CHECKPOINT]") {
+					t.Fatalf("callback turn missing checkpoint text: %q", callbackTurns[0].Message.Text())
+				}
+			},
+		},
+		{
+			name: "operation callback wins over manager callback",
+			run: func(t *testing.T) {
+				turn := schema.Turn{
+					Kind:    schema.TurnCheckpoint,
+					Message: llm.User("checkpoint payload"),
+				}
+				var operationTurns, fallbackTurns []schema.Turn
+				cm := &Manager{OnCompactionTurn: func(got schema.Turn) {
+					fallbackTurns = append(fallbackTurns, got)
+				}}
+				ctx := WithCompactionTurnCallback(context.Background(), func(got schema.Turn) {
+					operationTurns = append(operationTurns, got)
+				})
+
+				cm.handleCompactionTurn(ctx, turn)
+				if !reflect.DeepEqual(operationTurns, []schema.Turn{turn}) {
+					t.Fatalf("operation callback turns = %#v, want %#v", operationTurns, []schema.Turn{turn})
+				}
+				if len(fallbackTurns) != 0 {
+					t.Fatalf("fallback callback ran despite operation callback: %#v", fallbackTurns)
+				}
+
+				cm.handleCompactionTurn(context.Background(), turn)
+				if !reflect.DeepEqual(fallbackTurns, []schema.Turn{turn}) {
+					t.Fatalf("fallback turns without operation callback = %#v, want %#v", fallbackTurns, []schema.Turn{turn})
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, tc.run)
 	}
 }
 

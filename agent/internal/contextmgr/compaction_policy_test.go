@@ -83,6 +83,34 @@ func TestMaybeCompact_ConfiguredTriggerMovesTheGate(t *testing.T) {
 	}
 }
 
+func TestPolicyCompactionTrigger(t *testing.T) {
+	tests := []struct {
+		name    string
+		trigger float64
+		usage   float64
+		want    bool
+	}{
+		{name: "default below threshold", usage: 0.85, want: false},
+		{name: "default above threshold", usage: 0.91, want: true},
+		{name: "configured trigger", trigger: 0.70, usage: 0.75, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := newPolicyManager()
+			if tc.trigger != 0 {
+				cm.SetCompactAt(tc.trigger)
+			}
+			history := policyHistory()
+			usageAt(cm, history, tc.usage)
+			spy := &emitSpy{}
+			cm.MaybeCompact(context.Background(), &history, 0, spy.fn)
+			if got := len(spy.compaction) > 0; got != tc.want {
+				t.Errorf("usage %.2f (trigger %.2f): compacted = %v, want %v (layers %v)", tc.usage, tc.trigger, got, tc.want, spy.layers())
+			}
+		})
+	}
+}
+
 func TestSetCompactAt_KeepsNudgeBelowAndBackstopAboveTrigger(t *testing.T) {
 	for _, tc := range []struct {
 		trigger, wantWarn, wantSummarize float64

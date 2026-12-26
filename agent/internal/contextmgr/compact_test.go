@@ -492,6 +492,194 @@ func TestForceCompact_ReportsGeneratedSummary(t *testing.T) {
 	}
 }
 
+func TestForceCompact_AppliesLayersAndReportsSummary(t *testing.T) {
+	tests := []struct {
+		name         string
+		window       int
+		summaryReply string
+		history      []schema.Turn
+		run          func(t *testing.T, cm *Manager, history *[]schema.Turn, spy *emitSpy)
+	}{
+		{
+			name:         "runs checkpoint then summarize",
+			window:       100_000,
+			summaryReply: "## Progress\n[CONTEXT SUMMARY] forced",
+			history: []schema.Turn{
+				schema.NewTurn(schema.TurnUserInput, llm.User("first question")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("working on it")),
+				schema.NewTurn(schema.TurnUserInput, llm.User("second question")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")),
+			},
+			run: func(t *testing.T, cm *Manager, history *[]schema.Turn, spy *emitSpy) {
+				cm.ForceCompact(context.Background(), history, "", spy.fn)
+
+				layers := spy.layers()
+				// Both layers should fire: checkpoint then summarize.
+				if len(layers) != 2 {
+					t.Fatalf("expected 2 layers to fire, got %d: %v", len(layers), layers)
+				}
+				expected := []string{"checkpoint", "summarize"}
+				for i, want := range expected {
+					if layers[i] != want {
+						t.Errorf("layer[%d] = %q, want %q (all: %v)", i, layers[i], want, layers)
+					}
+				}
+			},
+		},
+		{
+			name:   "fires compaction turn callback for checkpoint",
+			window: 100_000,
+			history: []schema.Turn{
+				schema.NewTurn(schema.TurnUserInput, llm.User("fix the bug")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("I'll fix it")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("analysis done")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")),
+			},
+			run: func(t *testing.T, cm *Manager, history *[]schema.Turn, spy *emitSpy) {
+				var callbackTurns []schema.TurnKind
+				cm.OnCompactionTurn = func(t schema.Turn) {
+					callbackTurns = append(callbackTurns, t.Kind)
+				}
+				cm.ForceCompact(context.Background(), history, "", spy.fn)
+
+				// Checkpoint creates a checkpoint turn, which reaches OnCompactionTurn.
+				found := false
+				for _, k := range callbackTurns {
+					if k == schema.TurnCheckpoint {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("expected OnCompactionTurn to be called with TurnCheckpoint; got %v", callbackTurns)
+				}
+			},
+		},
+		{
+			name:         "fires compaction turn callback for summary",
+			window:       100_000,
+			summaryReply: "## Progress\n[CONTEXT SUMMARY] forced summary",
+			history: []schema.Turn{
+				schema.NewTurn(schema.TurnUserInput, llm.User("fix the bug")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("I'll fix it")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("analysis done")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")),
+			},
+			run: func(t *testing.T, cm *Manager, history *[]schema.Turn, spy *emitSpy) {
+				var callbackTurns []schema.TurnKind
+				cm.OnCompactionTurn = func(t schema.Turn) {
+					callbackTurns = append(callbackTurns, t.Kind)
+				}
+				cm.ForceCompact(context.Background(), history, "", spy.fn)
+
+				// Both checkpoint and summary should fire callbacks.
+				foundCheckpoint, foundSummary := false, false
+				for _, k := range callbackTurns {
+					if k == schema.TurnCheckpoint {
+						foundCheckpoint = true
+					}
+					if k == schema.TurnSummary {
+						foundSummary = true
+					}
+				}
+				if !foundCheckpoint {
+					t.Fatalf("expected OnCompactionTurn for TurnCheckpoint; got %v", callbackTurns)
+				}
+				if !foundSummary {
+					t.Fatalf("expected OnCompactionTurn for TurnSummary; got %v", callbackTurns)
+				}
+			},
+		},
+		{
+			name:   "runs layers below auto-compact threshold",
+			window: 1_000_000,
+			history: []schema.Turn{
+				schema.NewTurn(schema.TurnUserInput, llm.User("hi")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("working on it")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")),
+			},
+			run: func(t *testing.T, cm *Manager, history *[]schema.Turn, spy *emitSpy) {
+				cm.ForceCompact(context.Background(), history, "", spy.fn)
+
+				layers := spy.layers()
+				// Checkpoint should fire. Summarize skipped (no client).
+				if len(layers) != 1 || layers[0] != "checkpoint" {
+					t.Fatalf("expected [checkpoint], got %v", layers)
+				}
+			},
+		},
+		{
+			name:   "reports false without a summary layer",
+			window: 100_000,
+			history: []schema.Turn{
+				schema.NewTurn(schema.TurnUserInput, llm.User("question one")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("answer one")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+			},
+			run: func(t *testing.T, cm *Manager, history *[]schema.Turn, spy *emitSpy) {
+				// With a nil client there is no summary layer, so ForceCompact
+				// reports false regardless of history length.
+				summarized := cm.ForceCompact(context.Background(), history, "", spy.fn)
+				if summarized {
+					t.Fatal("no client and short history → no summary; should report false")
+				}
+			},
+		},
+		{
+			name:         "reports a generated summary and not an existing short summary",
+			window:       100_000,
+			summaryReply: "## Progress\nsummary",
+			history: []schema.Turn{
+				schema.NewTurn(schema.TurnUserInput, llm.User("first question")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("working on it")),
+				schema.NewTurn(schema.TurnUserInput, llm.User("second question")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent one")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent two")),
+			},
+			run: func(t *testing.T, cm *Manager, history *[]schema.Turn, spy *emitSpy) {
+				if !cm.ForceCompact(context.Background(), history, "", spy.fn) {
+					t.Fatal("ForceCompact returned false after generating a summary")
+				}
+
+				// A no-op must not be mistaken for a generated summary merely
+				// because the short input already begins with a summary turn.
+				short := []schema.Turn{
+					schema.NewTurn(schema.TurnSummary, llm.User("[CONTEXT SUMMARY]\nprior\n[END SUMMARY]")),
+					{Kind: schema.TurnAttentionResolution, Message: llm.System("private marker"), AttentionResolution: &schema.AttentionResolutionInfo{AttentionID: "private", Disposition: "consumed"}},
+					schema.NewTurn(schema.TurnUserInput, llm.User("recent")),
+				}
+				shortCM := NewManager(cm.currentProfile(), cm.client, newAuxCaller(cm.client))
+				shortCM.PreserveRecentTurns = 2
+				if shortCM.ForceCompact(context.Background(), &short, "", spy.fn) {
+					t.Fatal("ForceCompact reported a pre-existing short summary as newly generated")
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var client *llm.Client
+			if tc.summaryReply != "" {
+				adapter := newFakeAdapter("openai", []func(llm.Request) llm.Response{
+					func(llm.Request) llm.Response {
+						return llm.Response{Message: llm.Assistant(tc.summaryReply)}
+					},
+				})
+				client = llm.NewClient()
+				client.Register(adapter)
+			}
+			profile := testProfile("openai", "test", tc.window)
+			cm := NewManager(profile, client, newAuxCaller(client))
+			cm.PreserveRecentTurns = 2
+			history := tc.history
+			tc.run(t, cm, &history, &emitSpy{})
+		})
+	}
+}
+
 // TestUnknownWindowCompactsUnderAssumedDefault pins issue #4564's rule for a
 // row whose window the registry does not know: 0 still means unknown, never
 // tiny — but unknown now budgets against a conservative assumed window rather

@@ -27,6 +27,48 @@ func TestCompactStrategyTools(t *testing.T) {
 	}
 }
 
+func TestCompactStrategyContract(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "reports its name",
+			run: func(t *testing.T) {
+				cs := &CompactStrategy{}
+				if cs.Name() != "compact" {
+					t.Errorf("expected name %q, got %q", "compact", cs.Name())
+				}
+			},
+		},
+		{
+			name: "registers no tools",
+			run: func(t *testing.T) {
+				cs := &CompactStrategy{}
+				if len(cs.Tools()) != 0 {
+					t.Errorf("compact strategy should register no tools, got %d", len(cs.Tools()))
+				}
+			},
+		},
+		{
+			name: "after-action is a no-op",
+			run: func(t *testing.T) {
+				cm := NewManager(testOpenAIProfileWithContextWindow(1000), llm.NewClient(), newAuxCaller(llm.NewClient()))
+				s := NewCompactStrategy(cm)
+				if err := s.AfterAction(context.Background(), nil, llm.NewClient()); err != nil {
+					t.Errorf("CompactStrategy.AfterAction should be a nil no-op, got %v", err)
+				}
+				if s.Name() != "compact" {
+					t.Errorf("name = %q, want compact", s.Name())
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, tc.run)
+	}
+}
+
 func TestCompactStrategyManageContext_Delegation(t *testing.T) {
 	// Create a context manager with a small window so history exceeds
 	// the 80% checkpoint threshold.
