@@ -307,6 +307,51 @@ func TestParseConfig_ChatTemplateKwargsExemptionIsPositionScoped(t *testing.T) {
 	}
 }
 
+// TestParseConfig_SchemaVersion pins the accepted schema number, the
+// old-schema rejection for schema = 1 and the legacy tables, and the error
+// naming an unsupported version.
+func TestParseConfig_SchemaVersion(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		src         string
+		wantOld     bool
+		wantSubstrs []string
+	}{
+		{name: "schema 2 accepted", src: "schema = 2\n\n[providers.openai]\n"},
+		{name: "schema 1 is old schema", src: "schema = 1\n\n[providers.openai]\n", wantOld: true, wantSubstrs: []string{"§14.1"}},
+		{name: "schema 3 names the unsupported version", src: "schema = 3\n", wantSubstrs: []string{"unsupported schema 3", "2"}},
+		{name: "legacy instances table", src: "[instances.kimi]\ntype = \"kimi\"\n", wantOld: true},
+		{name: "legacy instances type", src: "[instances.openai]\ntype = \"openai\"\n", wantOld: true, wantSubstrs: []string{"§14.1"}},
+		{name: "legacy providers type", src: "[providers.openai]\ntype = \"openai\"\n", wantOld: true, wantSubstrs: []string{"§14.1"}},
+		{name: "legacy api_style", src: "[providers.openai]\napi_style = \"responses\"\n", wantOld: true, wantSubstrs: []string{"§14.1"}},
+		{name: "legacy quirks", src: "[providers.openai]\nquirks = \"x\"\n", wantOld: true, wantSubstrs: []string{"§14.1"}},
+		{name: "legacy compat", src: "[providers.openai]\ncompat = { a = 1 }\n", wantOld: true, wantSubstrs: []string{"§14.1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ParseConfig([]byte(tc.src))
+			if tc.wantOld {
+				if !errors.Is(err, ErrOldSchema) {
+					t.Fatalf("want ErrOldSchema, got %v", err)
+				}
+			} else if len(tc.wantSubstrs) == 0 {
+				if err != nil {
+					t.Fatalf("ParseConfig: %v", err)
+				}
+			} else if err == nil {
+				t.Fatal("want an error, got nil")
+			}
+			for _, sub := range tc.wantSubstrs {
+				if err == nil || !strings.Contains(err.Error(), sub) {
+					t.Fatalf("error = %v, want it to contain %q", err, sub)
+				}
+			}
+		})
+	}
+}
+
 func TestParseConfig_OldSchema(t *testing.T) {
 	t.Parallel()
 	for _, src := range []string{
