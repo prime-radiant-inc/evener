@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"os"
+
+	"primeradiant.com/evener/agent/sandbox"
 )
 
 // This platform has no supported race-safe file-tool enforcement primitive, so
@@ -23,6 +25,10 @@ import (
 // gains file-tool confinement, it must be refused here too.
 
 const canonicalRecheckRequired = false
+
+// policyNeedsCaseRecheck returns false on unsupported platforms where no
+// sandboxFS is ever constructed.
+func policyNeedsCaseRecheck(*sandbox.ResolvedPolicy) bool { return false }
 
 func openBeneathRoot(rootFd int, rel string, flags int, mode uint32) (int, error) {
 	return -1, errSandboxUnsupported()
