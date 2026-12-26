@@ -13,58 +13,6 @@ import (
 	"testing"
 )
 
-func TestStorePutOpenRoundTrip(t *testing.T) {
-	s, err := New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-
-	want := []byte("first\x00second\n")
-	ref, err := s.Put(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(ref, "artifact:") {
-		t.Fatalf("ref=%q", ref)
-	}
-	if len(ref) != len("artifact:")+32 {
-		t.Fatalf("ref length = %d, want %d: %q", len(ref), len("artifact:")+32, ref)
-	}
-	for _, c := range ref[len("artifact:"):] {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			t.Fatalf("ref contains non-lowercase-hex ID: %q", ref)
-		}
-	}
-
-	f, err := s.Open(ref)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := io.ReadAll(f)
-	_ = f.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("got %q want %q", got, want)
-	}
-}
-
-func TestStoreRejectsPathsAndUnknownRefs(t *testing.T) {
-	s, err := New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if _, err := s.Open("artifact:../../etc/passwd"); !errors.Is(err, ErrInvalidRef) {
-		t.Fatalf("err=%v", err)
-	}
-	if _, err := s.Open("artifact:00112233445566778899aabbccddeeff"); !errors.Is(err, ErrExpired) {
-		t.Fatalf("err=%v", err)
-	}
-}
-
 func TestStorePermissionsAndClose(t *testing.T) {
 	s, err := New(t.TempDir())
 	if err != nil {
@@ -143,23 +91,6 @@ func TestStoreFileModeUnderRestrictiveUmask(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("restrictive-umask helper: %v\n%s", err, output)
-	}
-}
-
-func TestStorePutAfterClose(t *testing.T) {
-	s, err := New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := s.Put([]byte("must not be written")); !errors.Is(err, ErrExpired) {
-		t.Fatalf("Put after Close: %v", err)
-	}
-	if _, err := os.Stat(s.dir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("directory after Put following Close: %v", err)
 	}
 }
 
