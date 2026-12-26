@@ -198,64 +198,6 @@ func TestBuildTreeSubagentNavigationTable(t *testing.T) {
 				}
 			},
 		},
-		{
-			name: "recursive subagent activity rolls up with an idle parent row",
-			now:  time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC),
-			metas: []schema.SessionMeta{
-				{ID: "parent", UpdatedAt: time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
-				{ID: "child", ParentSessionID: "parent", IsSubagent: true, UpdatedAt: time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
-				{ID: "grandchild", ParentSessionID: "child", IsSubagent: true, UpdatedAt: time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC), EnvInfo: dir},
-			},
-			live: []LiveEntry{
-				{PID: 1, SessionID: "parent", Status: appwire.ThreadStatusIdle, RunningSubagentIDs: []string{"child"}},
-				{PID: 2, SessionID: "child", Status: appwire.ThreadStatusActive},
-				{PID: 3, SessionID: "child", Status: appwire.ThreadStatusActive, RunningSubagentIDs: []string{"grandchild"}},
-			},
-			check: func(t *testing.T, _ time.Time, _ []schema.SessionMeta, _ []LiveEntry, tree Tree) {
-				if len(tree.Projects) != 1 || len(tree.Projects[0].Current) != 1 {
-					t.Fatalf("tree = %#v, want one current parent", tree)
-				}
-				if parent := tree.Projects[0].Current[0]; parent.State != "idle" || len(parent.Children) != 0 {
-					t.Fatalf("parent = %#v, want an idle row with no subagent rows", parent)
-				}
-				if tree.Projects[0].RollupState != "active" || !tree.Projects[0].Expanded {
-					t.Fatalf("project rollup = %q expanded=%v, want active/true", tree.Projects[0].RollupState, tree.Projects[0].Expanded)
-				}
-			},
-		},
-		{
-			name: "running subagent without carried state leaves parent idle",
-			now:  time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC),
-			metas: []schema.SessionMeta{
-				{ID: "01PARENT", CreatedAt: time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC), EnvInfo: dir},
-				{ID: "01CHILD", CreatedAt: time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 7, 13, 20, 0, 0, 0, time.UTC), ParentSessionID: "01PARENT", IsSubagent: true, EnvInfo: dir},
-			},
-			live: []LiveEntry{{
-				PID: 1, SessionID: "01PARENT", Status: appwire.ThreadStatusIdle,
-				RunningSubagentIDs: []string{"01CHILD"},
-			}},
-			check: func(t *testing.T, now time.Time, metas []schema.SessionMeta, _ []LiveEntry, tree Tree) {
-				if len(tree.Projects) != 1 {
-					t.Fatalf("projects = %d, want 1", len(tree.Projects))
-				}
-				project := tree.Projects[0]
-				sessions := allSessions(project)
-				if len(sessions) != 1 || len(sessions[0].Children) != 0 {
-					t.Fatalf("sessions = %+v, want one parent with no children", sessions)
-				}
-				if sessions[0].State != "idle" {
-					t.Fatalf("parent state = %q, want idle", sessions[0].State)
-				}
-				if project.RollupState != "idle" || project.RollupLive != 0 || project.Expanded {
-					t.Fatalf("project rollup = state %q live %d expanded %v, want idle/0/false", project.RollupState, project.RollupLive, project.Expanded)
-				}
-				tree = buildTreeAtResolved(metas, []LiveEntry{{PID: 1, SessionID: "01PARENT", Status: appwire.ThreadStatusIdle}}, nil, now)
-				project = tree.Projects[0]
-				if project.RollupState != "idle" || project.RollupLive != 0 || project.Expanded {
-					t.Fatalf("stopped child projection = rollup %q/%d expanded %v", project.RollupState, project.RollupLive, project.Expanded)
-				}
-			},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := buildTreeAtResolved(tc.metas, tc.live, nil, tc.now)

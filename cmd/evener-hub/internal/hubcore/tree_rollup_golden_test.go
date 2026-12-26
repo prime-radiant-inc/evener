@@ -94,6 +94,16 @@ func TestProjectRollupGolden(t *testing.T) {
 					RunningSubagentStates: map[string]string{"grandchild": appwire.ThreadStatusActive}},
 			},
 			want: rollup{"active", 1, 0, true},
+			check: func(t *testing.T, tree Tree) {
+				current := tree.Projects[0].Current
+				if len(current) != 1 {
+					t.Fatalf("current = %+v, want one current parent", current)
+				}
+				parent := current[0]
+				if parent.ID != "root" || parent.State != "idle" || len(parent.Children) != 0 {
+					t.Fatalf("parent = %+v, want root idle with no subagent rows", parent)
+				}
+			},
 		},
 		{
 			name: "a subagent of a nested fork original raises the continuation",
@@ -232,22 +242,6 @@ func TestProjectRollupGolden(t *testing.T) {
 				{PID: 2, SessionID: "child", Status: appwire.ThreadStatusActive},
 			},
 			want: rollup{"active", 1, 0, true},
-		},
-		{
-			name:  "recursive active subagent entries roll up to their root",
-			metas: []schema.SessionMeta{meta("parent", "", false), meta("child", "parent", true), meta("grandchild", "child", true)},
-			live: []LiveEntry{
-				{PID: 1, SessionID: "parent", Status: appwire.ThreadStatusIdle, RunningSubagentIDs: []string{"child"}},
-				{PID: 2, SessionID: "child", Status: appwire.ThreadStatusActive},
-				{PID: 3, SessionID: "child", Status: appwire.ThreadStatusActive, RunningSubagentIDs: []string{"grandchild"}},
-			},
-			want: rollup{"active", 1, 0, true},
-			check: func(t *testing.T, tree Tree) {
-				sessions := allSessions(tree.Projects[0])
-				if len(sessions) != 1 || sessions[0].ID != "parent" || sessions[0].State != "idle" || len(sessions[0].Children) != 0 {
-					t.Fatalf("sessions = %+v, want one idle parent with no subagent rows", sessions)
-				}
-			},
 		},
 		{
 			name:  "a parent that stopped listing its child stays idle",
