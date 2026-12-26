@@ -192,8 +192,8 @@ func TestWorker_HostCallSyncInterruptedByCancel(t *testing.T) {
 			return codemodewire.HostResponsePayload{}, false
 		},
 	})
-	if len(res.hostCalls) == 0 {
-		t.Fatal("expected host_call before cancel")
+	if len(res.hostCalls) != 1 {
+		t.Fatalf("host calls = %d, want 1 before cancel", len(res.hostCalls))
 	}
 	done := res.done
 	if done.OK || done.ErrorCode != codemodewire.ErrCodeInterrupted {
