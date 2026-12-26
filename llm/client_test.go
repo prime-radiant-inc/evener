@@ -1591,3 +1591,721 @@ func TestClient_ZeroValueClientRegistersAdapters(t *testing.T) {
 		t.Fatal("a registered adapter is not found on a zero-value client")
 	}
 }
+
+func TestClient_ProviderRouting(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name         string
+		adapterName  string
+		reqProvider  string
+		model        string
+		wantProvider string
+	}{
+		{"default provider", "openai", "", "m", "openai"},
+		{"google provider", "google", "google", "gemini-2.5-pro", "google"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := NewClient()
+			c.Register(&fakeAdapter{name: tc.adapterName})
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			resp, err := c.Complete(ctx, Request{Provider: tc.reqProvider, Model: tc.model, Messages: []Message{User("hi")}})
+			if err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			if resp.Provider != tc.wantProvider {
+				t.Fatalf("provider: %q, want %q", resp.Provider, tc.wantProvider)
+			}
+		})
+	}
+}
+
+func TestClient_DefaultAdapterTimeout(t *testing.T) {
+	t.Parallel()
+	explicit := &AdapterTimeout{Connect: 123 * time.Millisecond}
+	cases := []struct {
+		name    string
+		timeout *AdapterTimeout
+		check   func(*testing.T, *AdapterTimeout)
+	}{
+		{
+			name:    "nil applies defaults",
+			timeout: nil,
+			check: func(t *testing.T, got *AdapterTimeout) {
+				if got == nil {
+					t.Fatal("expected AdapterTimeout to be set by default")
+				}
+				want := DefaultAdapterTimeout()
+				if got.Connect != want.Connect || got.Request != want.Request || got.StreamRead != want.StreamRead {
+					t.Fatalf("AdapterTimeout: got=%+v want=%+v", *got, want)
+				}
+			},
+		},
+		{
+			name:    "explicit is preserved",
+			timeout: explicit,
+			check: func(t *testing.T, got *AdapterTimeout) {
+				if got != explicit {
+					t.Fatalf("expected explicit AdapterTimeout pointer to be preserved")
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := NewClient()
+			a := &recordReqAdapter{name: "openai"}
+			c.Register(a)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if _, err := c.Complete(ctx, Request{Model: "m", Messages: []Message{User("hi")}, AdapterTimeout: tc.timeout}); err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+
+			a.mu.Lock()
+			got := a.lastReq.AdapterTimeout
+			a.mu.Unlock()
+			tc.check(t, got)
+		})
+	}
+}
+
+func TestClient_PlanResponsesContinuation(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name         string
+		adapter      ProviderAdapter
+		req          Request
+		wantErr      bool
+		checkPlan    bool
+		checkCalls   bool
+		wantProvider string
+		wantModel    string
+	}{
+		{
+			name:         "routes explicit provider",
+			adapter:      &planReqAdapter{name: "openai"},
+			req:          Request{Provider: "openai", Model: "gpt-5.4"},
+			checkPlan:    true,
+			checkCalls:   true,
+			wantProvider: "openai",
+			wantModel:    "gpt-5.4",
+		},
+		{
+			name:         "uses default provider",
+			adapter:      &planReqAdapter{name: "openai"},
+			req:          Request{Model: "gpt-5.4"},
+			wantProvider: "openai",
+		},
+		{
+			name:    "unknown provider",
+			req:     Request{Provider: "missing", Model: "m"},
+			wantErr: true,
+		},
+		{
+			name:    "unsupported provider",
+			adapter: &fakeAdapter{name: "openai"},
+			req:     Request{Provider: "openai", Model: "m"},
+			wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := NewClient()
+			if tc.adapter != nil {
+				c.Register(tc.adapter)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			plan, err := c.PlanResponsesContinuation(ctx, tc.req)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				if _, ok := errors.AsType[*ConfigurationError](err); !ok {
+					t.Fatalf("expected ConfigurationError, got %T", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("PlanResponsesContinuation: %v", err)
+			}
+			if tc.checkPlan && plan.EndpointFamily != ResponsesEndpointFamilyOpenAIPublic {
+				t.Fatalf("EndpointFamily = %q", plan.EndpointFamily)
+			}
+			a := tc.adapter.(*planReqAdapter)
+			if tc.checkCalls && (a.planCalls != 1 || a.completeCalls != 0 || a.streamCalls != 0) {
+				t.Fatalf("calls plan/complete/stream = %d/%d/%d, want 1/0/0", a.planCalls, a.completeCalls, a.streamCalls)
+			}
+			if a.lastReq.Provider != tc.wantProvider || (tc.wantModel != "" && a.lastReq.Model != tc.wantModel) {
+				t.Fatalf("lastReq = %+v", a.lastReq)
+			}
+		})
+	}
+}
+
+func TestClient_DoesNotRetryAutomatically(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{
+			name: "complete",
+			run: func(t *testing.T) {
+				c := NewClient()
+				err429 := ErrorFromHTTPStatus("openai", 429, "rate limited", nil, nil)
+				a := &scriptedAdapter{
+					name: "openai",
+					steps: []func(Request) (Response, error){
+						func(Request) (Response, error) { return Response{}, err429 },
+						func(Request) (Response, error) {
+							return Response{Provider: "openai", Model: "m", Message: Assistant("ok")}, nil
+						},
+					},
+				}
+				c.Register(a)
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_, err := c.Complete(ctx, Request{Provider: "openai", Model: "m", Messages: []Message{User("hi")}})
+				if err == nil {
+					t.Fatalf("expected error, got nil")
+				}
+				if len(a.reqs) != 1 {
+					t.Fatalf("adapter calls: got %d want 1", len(a.reqs))
+				}
+			},
+		},
+		{
+			name: "stream",
+			run: func(t *testing.T) {
+				c := NewClient()
+				a := &streamAdapter{name: "openai", fail: true}
+				c.Register(a)
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_, err := c.Stream(ctx, Request{Provider: "openai", Model: "m", Messages: []Message{User("hi")}})
+				if err == nil {
+					t.Fatalf("expected error, got nil")
+				}
+				if a.calls != 1 {
+					t.Fatalf("adapter calls: got %d want 1", a.calls)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.run(t)
+		})
+	}
+}
+
+func TestClient_StampsInstanceName(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		adapterErr error
+		stream     bool
+		want       string
+	}{
+		{"complete response", nil, false, "work"},
+		{"complete error", ErrorFromHTTPStatus("openaicompat", 429, "rate limited", nil, nil), false, "work"},
+		{"complete preserves empty provider error", &ConfigurationError{Message: "simulated"}, false, ""},
+		{"stream finish response", nil, true, "work"},
+		{"stream error event", ErrorFromHTTPStatus("openaicompat", 500, "server error", nil, nil), true, "work"},
+		{"stream preserves empty provider error event", &ConfigurationError{Message: "simulated"}, true, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := NewClient()
+			adapter := &instanceAdapter{typeName: "openaicompat", errToReturn: tc.adapterErr}
+			c.overrides["work"] = adapter
+			c.pinnedDefault = "work"
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if !tc.stream {
+				resp, err := c.Complete(ctx, Request{Provider: "work", Model: "m", Messages: []Message{User("hi")}})
+				if tc.adapterErr == nil {
+					if err != nil {
+						t.Fatalf("Complete: %v", err)
+					}
+					if resp.Provider != tc.want {
+						t.Fatalf("resp.Provider = %q, want %q", resp.Provider, tc.want)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				var llmErr Error
+				if !errors.As(err, &llmErr) {
+					t.Fatalf("expected llm.Error, got %T: %v", err, err)
+				}
+				if llmErr.Provider() != tc.want {
+					t.Fatalf("error provider = %q, want %q", llmErr.Provider(), tc.want)
+				}
+				return
+			}
+
+			st, err := c.Stream(ctx, Request{Provider: "work", Model: "m", Messages: []Message{User("hi")}})
+			if err != nil {
+				t.Fatalf("Stream open: %v", err)
+			}
+			defer st.Close() //nolint:errcheck
+			if tc.adapterErr == nil {
+				var finishResp *Response
+				for ev := range st.Events() {
+					if ev.Type == StreamEventFinish && ev.Response != nil {
+						finishResp = ev.Response
+					}
+				}
+				if finishResp == nil {
+					t.Fatal("no StreamEventFinish with Response received")
+				}
+				if finishResp.Provider != tc.want {
+					t.Fatalf("finish response provider = %q, want %q", finishResp.Provider, tc.want)
+				}
+				return
+			}
+			var gotErr error
+			for ev := range st.Events() {
+				if ev.Type == StreamEventError {
+					gotErr = ev.Err
+				}
+			}
+			if gotErr == nil {
+				t.Fatal("expected StreamEventError, got none")
+			}
+			var llmErr Error
+			if !errors.As(gotErr, &llmErr) {
+				t.Fatalf("expected llm.Error, got %T: %v", gotErr, gotErr)
+			}
+			if llmErr.Provider() != tc.want {
+				t.Fatalf("stream error provider = %q, want %q", llmErr.Provider(), tc.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeProviderName(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"uppercase", "OLLAMA", "ollama"},
+		{"mixed case", "Ollama", "ollama"},
+		{"padded uppercase", "  OLLAMA  ", "ollama"},
+		{"mixed case gemini", "Gemini", "gemini"},
+		{"lowercase gemini", "gemini", "gemini"},
+		{"uppercase gemini", "GEMINI", "gemini"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := normalizeProviderName(tc.in); got != tc.want {
+				t.Errorf("normalizeProviderName(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+	t.Run("mixed-case provider routes to lowercase adapter", func(t *testing.T) {
+		t.Parallel()
+		c := NewClient()
+		c.Register(&fakeAdapter{name: "ollama"})
+		resp, err := c.Complete(context.Background(), Request{
+			Provider: "OLLAMA",
+			Model:    "llama3.1:8b",
+			Messages: []Message{User("hi")},
+		})
+		if err != nil {
+			t.Fatalf("Complete with mixed-case provider: %v", err)
+		}
+		if resp.Provider != "ollama" {
+			t.Errorf("resp.Provider = %q, want ollama", resp.Provider)
+		}
+	})
+}
+
+func TestNilClient(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{
+			name: "provider names",
+			run: func(t *testing.T) {
+				var c *Client
+				if got := c.ProviderNames(); got != nil {
+					t.Fatalf("nil client ProviderNames = %v, want nil", got)
+				}
+			},
+		},
+		{
+			name: "has provider",
+			run: func(t *testing.T) {
+				var c *Client
+				if c.HasProvider("openai") {
+					t.Error("nil client should never have a provider")
+				}
+			},
+		},
+		{
+			name: "close",
+			run: func(t *testing.T) {
+				var c *Client
+				if err := c.Close(); err != nil {
+					t.Fatalf("nil client Close = %v, want nil", err)
+				}
+			},
+		},
+		{
+			name: "initialize",
+			run: func(t *testing.T) {
+				var c *Client
+				if err := c.Initialize(context.Background()); err != nil {
+					t.Fatalf("nil client Initialize = %v, want nil", err)
+				}
+			},
+		},
+		{
+			name: "use nil",
+			run: func(t *testing.T) {
+				var c *Client
+				c.Use(nil)
+			},
+		},
+		{
+			name: "middleware snapshot",
+			run: func(t *testing.T) {
+				var c *Client
+				if got := c.middlewareSnapshot(); got != nil {
+					t.Fatalf("nil client middleware = %v, want nil", got)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.run(t)
+		})
+	}
+}
+
+// lifecycleAdapter carries the optional lifecycle hooks so a test can control
+// which adapter passes initialize, close, and error propagation.
+type lifecycleAdapter struct {
+	fakeAdapter
+	closed      bool
+	initialized bool
+	closeErr    error
+	initErr     error
+	started     chan struct{}
+	release     chan struct{}
+}
+
+func (a *lifecycleAdapter) Close() error {
+	a.closed = true
+	return a.closeErr
+}
+
+func (a *lifecycleAdapter) Initialize(context.Context) error {
+	if a.started != nil {
+		close(a.started)
+		<-a.release
+	}
+	a.initialized = true
+	return a.initErr
+}
+
+func TestClient_Lifecycle(t *testing.T) {
+	t.Parallel()
+	closeErr := errors.New("close failed")
+	initErr := errors.New("initialize failed")
+	cases := []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{
+			name: "Close calls closable adapters",
+			run: func(t *testing.T) {
+				c := NewClient()
+				closable := &lifecycleAdapter{fakeAdapter: fakeAdapter{name: "closable"}}
+				c.Register(closable)
+				c.Register(&fakeAdapter{name: "nonclosable"})
+				if err := c.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+				if !closable.closed {
+					t.Fatalf("expected closable adapter to be closed")
+				}
+			},
+		},
+		{
+			name: "Initialize calls initializable adapters",
+			run: func(t *testing.T) {
+				c := NewClient()
+				initable := &lifecycleAdapter{fakeAdapter: fakeAdapter{name: "initable"}}
+				c.Register(initable)
+				c.Register(&fakeAdapter{name: "plain"})
+				if err := c.Initialize(context.Background()); err != nil {
+					t.Fatalf("Initialize: %v", err)
+				}
+				if !initable.initialized {
+					t.Fatalf("expected initializable adapter to be initialized")
+				}
+			},
+		},
+		{
+			name: "Register calls Initialize",
+			run: func(t *testing.T) {
+				adapter := &lifecycleAdapter{fakeAdapter: fakeAdapter{name: "test"}}
+				c := NewClient()
+				c.Register(adapter)
+				if !adapter.initialized {
+					t.Fatal("Register should call Initialize on adapters that implement Initializer")
+				}
+			},
+		},
+		{
+			name: "Register non-initializable adapter does not panic",
+			run: func(t *testing.T) {
+				c := NewClient()
+				c.Register(&fakeAdapter{name: "plain"})
+			},
+		},
+		{
+			name: "dispatch cannot reach adapter before Initialize returns",
+			run: func(t *testing.T) {
+				adapter := &lifecycleAdapter{
+					fakeAdapter: fakeAdapter{name: "blockinit"},
+					started:     make(chan struct{}),
+					release:     make(chan struct{}),
+				}
+				c := NewClient()
+				registerDone := make(chan struct{})
+				go func() {
+					c.Register(adapter)
+					close(registerDone)
+				}()
+
+				<-adapter.started
+				req := Request{Provider: "blockinit", Model: "m", Messages: []Message{User("hi")}}
+				if _, err := c.Complete(context.Background(), req); err == nil {
+					t.Fatal("Complete reached the adapter while its Initialize was still running")
+				}
+				if names := c.ProviderNames(); len(names) != 0 {
+					t.Fatalf("ProviderNames = %v while Initialize was still running, want none", names)
+				}
+
+				close(adapter.release)
+				<-registerDone
+				resp, err := c.Complete(context.Background(), req)
+				if err != nil {
+					t.Fatalf("Complete after Initialize returned: %v", err)
+				}
+				if resp.Provider != "blockinit" {
+					t.Fatalf("Complete resp.Provider = %q, want blockinit", resp.Provider)
+				}
+			},
+		},
+		{
+			name: "Close and Initialize return the adapter error",
+			run: func(t *testing.T) {
+				c := NewClient()
+				c.Register(&lifecycleAdapter{fakeAdapter: fakeAdapter{name: "failing"}, closeErr: closeErr, initErr: initErr})
+				if err := c.Close(); !errors.Is(err, closeErr) {
+					t.Fatalf("Close = %v, want the adapter's close error", err)
+				}
+				if err := c.Initialize(context.Background()); !errors.Is(err, initErr) {
+					t.Fatalf("Initialize = %v, want the adapter's initialize error", err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.run(t)
+		})
+	}
+}
+
+func TestMiddlewareFunc(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	streamErr := errors.New("stream base")
+	completeBase := CompleteFunc(func(context.Context, Request) (Response, error) { return Response{ID: "base"}, nil })
+	streamBase := StreamFunc(func(context.Context, Request) (Stream, error) { return nil, streamErr })
+
+	t.Run("nil functions pass through", func(t *testing.T) {
+		t.Parallel()
+		if got, err := (MiddlewareFunc{}).WrapComplete(completeBase)(ctx, Request{}); err != nil || got.ID != "base" {
+			t.Fatalf("WrapComplete = %+v, %v, want the base response", got, err)
+		}
+		if _, err := (MiddlewareFunc{}).WrapStream(streamBase)(ctx, Request{}); !errors.Is(err, streamErr) {
+			t.Fatalf("WrapStream error = %v, want the base error", err)
+		}
+	})
+	t.Run("nil middleware skipped in chain", func(t *testing.T) {
+		t.Parallel()
+		var sawComplete, sawStream bool
+		recording := MiddlewareFunc{
+			Complete: func(ctx context.Context, req Request, next CompleteFunc) (Response, error) {
+				sawComplete = true
+				return next(ctx, req)
+			},
+			Stream: func(ctx context.Context, req Request, next StreamFunc) (Stream, error) {
+				sawStream = true
+				return next(ctx, req)
+			},
+		}
+		if got, err := applyMiddlewareComplete(completeBase, []Middleware{nil, recording})(ctx, Request{}); err != nil || got.ID != "base" || !sawComplete {
+			t.Fatalf("complete chain = %+v, %v (middleware ran: %v)", got, err, sawComplete)
+		}
+		if _, err := applyMiddlewareStream(streamBase, []Middleware{nil, recording})(ctx, Request{}); !errors.Is(err, streamErr) || !sawStream {
+			t.Fatalf("stream chain error = %v (middleware ran: %v)", err, sawStream)
+		}
+	})
+}
+
+func TestProviderStampStream_Close(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		events int
+		check  func(*testing.T, *providerStampStream)
+	}{
+		{
+			name:   "close without draining",
+			events: 129,
+			check: func(t *testing.T, ps *providerStampStream) {
+				drained := make(chan struct{})
+				go func() {
+					for range ps.Events() {
+					}
+					close(drained)
+				}()
+				select {
+				case <-drained:
+				case <-time.After(2 * time.Second):
+					t.Fatal("Events() did not close after Close() — pump goroutine leaked")
+				}
+			},
+		},
+		{
+			name:   "close ends a pump waiting on an idle stream",
+			events: 0,
+			check: func(t *testing.T, ps *providerStampStream) {
+				select {
+				case _, ok := <-ps.Events():
+					if ok {
+						t.Fatal("Events() delivered an event after Close")
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("Events() did not close after Close()")
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			inner := &nonClosingStream{events: make(chan StreamEvent)}
+			ps := newProviderStampStream(inner, "ollama")
+			for range tc.events {
+				inner.events <- StreamEvent{Type: StreamEventTextDelta, Delta: "x"}
+			}
+			closed := make(chan struct{})
+			go func() {
+				_ = ps.Close()
+				close(closed)
+			}()
+			select {
+			case <-closed:
+			case <-time.After(2 * time.Second):
+				t.Fatal("Close() hung — pump did not respond to the shutdown signal")
+			}
+			tc.check(t, ps)
+		})
+	}
+}
+
+func TestClient_ConfigurationErrors(t *testing.T) {
+	t.Parallel()
+	valid := Request{Model: "m", Messages: []Message{User("x")}}
+	ops := []struct {
+		name string
+		op   func(*Client, Request) error
+	}{
+		{"Complete", func(c *Client, req Request) error { _, err := c.Complete(context.Background(), req); return err }},
+		{"Stream", func(c *Client, req Request) error { _, err := c.Stream(context.Background(), req); return err }},
+		{"PlanResponsesContinuation", func(c *Client, req Request) error {
+			_, err := c.PlanResponsesContinuation(context.Background(), req)
+			return err
+		}},
+	}
+	for _, op := range ops {
+		t.Run(op.name+"/no provider", func(t *testing.T) {
+			t.Parallel()
+			if _, ok := errors.AsType[*ConfigurationError](op.op(NewClient(), valid)); !ok {
+				t.Fatal("want a ConfigurationError")
+			}
+		})
+		t.Run(op.name+"/unknown default", func(t *testing.T) {
+			t.Parallel()
+			c := NewClient()
+			c.SetDefaultProvider("missing")
+			if _, ok := errors.AsType[*ConfigurationError](op.op(c, valid)); !ok {
+				t.Fatal("want a ConfigurationError")
+			}
+		})
+	}
+	for _, op := range ops[:2] {
+		t.Run(op.name+"/invalid request", func(t *testing.T) {
+			t.Parallel()
+			a := &planReqAdapter{name: "openai"}
+			c := NewClient()
+			c.Register(a)
+			if err := op.op(c, Request{Provider: "openai"}); err == nil {
+				t.Fatal("a request with no model and no messages was accepted")
+			}
+			if a.completeCalls+a.streamCalls != 0 {
+				t.Fatalf("the adapter received the invalid request (complete %d, stream %d)", a.completeCalls, a.streamCalls)
+			}
+		})
+	}
+	t.Run("Complete/unknown explicit provider", func(t *testing.T) {
+		t.Parallel()
+		c := NewClient()
+		_, err := c.Complete(context.Background(), Request{Provider: "missing", Model: "m", Messages: []Message{User("hi")}})
+		if err == nil {
+			t.Fatalf("expected error, got nil")
+		}
+		if _, ok := errors.AsType[*ConfigurationError](err); !ok {
+			t.Fatalf("expected ConfigurationError, got %T", err)
+		}
+	})
+	t.Run("Complete/no provider configured", func(t *testing.T) {
+		t.Parallel()
+		c := NewClient()
+		_, err := c.Complete(context.Background(), Request{Model: "m", Messages: []Message{User("hi")}})
+		if err == nil {
+			t.Fatalf("expected error, got nil")
+		}
+		if _, ok := errors.AsType[*ConfigurationError](err); !ok {
+			t.Fatalf("expected ConfigurationError, got %T", err)
+		}
+	})
+}

@@ -684,3 +684,135 @@ func TestLiveListingUsableDecidesFromTheAdvertisedFacts(t *testing.T) {
 		t.Fatal("a row whose static record is hidden is not usable")
 	}
 }
+
+func TestClientDispatchesByProtocol(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		stream   bool
+		provider string
+		model    string
+		wantAuth string
+		wantPath string
+	}{
+		{"complete openai responses", false, "openai", "gpt-5.5", "Bearer test-key", "/responses"},
+		{"complete work chat", false, "work", "glm-5", "Bearer work-key", "/chat/completions"},
+		{"stream work chat", true, "work", "glm-5", "Bearer work-key", "/chat/completions"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv, seen := responsesServer(t)
+			c := llm.NewClient(llm.WithRegistry(fixtureRegistry(t, srv.URL, nil)))
+			req := userRequest(tc.provider, tc.model)
+			var text string
+			var provider string
+			if tc.stream {
+				st, err := c.Stream(context.Background(), req)
+				if err != nil {
+					t.Fatalf("Stream: %v", err)
+				}
+				defer func() { _ = st.Close() }()
+				var b strings.Builder
+				var final *llm.Response
+				for ev := range st.Events() {
+					switch ev.Type {
+					case llm.StreamEventTextDelta:
+						b.WriteString(ev.Delta)
+					case llm.StreamEventError:
+						t.Fatalf("stream error: %v", ev.Err)
+					case llm.StreamEventFinish:
+						final = ev.Response
+					}
+				}
+				if final == nil {
+					t.Fatalf("stream response = %+v, want finish response", final)
+				}
+				text = b.String()
+				provider = final.Provider
+			} else {
+				resp, err := c.Complete(context.Background(), req)
+				if err != nil {
+					t.Fatalf("Complete: %v", err)
+				}
+				text = resp.Message.Text()
+				provider = resp.Provider
+			}
+			if provider != tc.provider || text != "hi" {
+				t.Fatalf("response: provider=%q text=%q", provider, text)
+			}
+			reqs := seen()
+			if len(reqs) != 1 || reqs[0].Path != tc.wantPath || reqs[0].Auth != tc.wantAuth {
+				t.Fatalf("wire: %+v", reqs)
+			}
+		})
+	}
+}
+
+func TestClientOverrideRequestShaping(t *testing.T) {
+	t.Parallel()
+	srv, _ := responsesServer(t)
+	cases := []struct {
+		name         string
+		client       func(*testing.T) *llm.Client
+		provider     string
+		model        string
+		wantMax      *int
+		wantProvider string
+		wantDefault  string
+	}{
+		{
+			name: "resolvable instance is shaped",
+			client: func(t *testing.T) *llm.Client {
+				r := fixtureRegistry(t, srv.URL, map[string]registry.Provider{
+					"capped": {Base: "openai", APIKey: "k", Transport: registry.Transport{BaseURL: srv.URL}, Caps: registry.Caps{MaxOutputTokens: new(123), Sampling: new(false)}},
+				})
+				return llm.NewClient(llm.WithRegistry(r))
+			},
+			provider: "capped",
+			model:    "gpt-5.5",
+			wantMax:  new(123),
+		},
+		{
+			name:         "unresolvable override passes through",
+			client:       func(*testing.T) *llm.Client { return llm.NewClient() },
+			provider:     "fake",
+			model:        "anything",
+			wantProvider: "fake",
+			wantDefault:  "fake",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := tc.client(t)
+			fake := &recordingAdapter{name: tc.provider}
+			c.Register(fake)
+			req := userRequest(tc.provider, tc.model)
+			req.Temperature = new(0.5)
+			resp, err := c.Complete(context.Background(), req)
+			if err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			if tc.wantProvider != "" && resp.Provider != tc.wantProvider {
+				t.Fatalf("provider stamp: %q", resp.Provider)
+			}
+			got := fake.last()
+			if tc.wantMax != nil {
+				if got.MaxTokens == nil || *got.MaxTokens != *tc.wantMax {
+					t.Fatalf("ShapeRequest must apply MaxOutputTokens before the override sees the request: %+v", got.MaxTokens)
+				}
+				if got.Temperature != nil {
+					t.Fatal("ShapeRequest must drop sampling the row turned off")
+				}
+			} else {
+				if got.MaxTokens != nil || got.Temperature == nil {
+					t.Fatalf("request must pass through untouched: %+v", got)
+				}
+			}
+			if tc.wantDefault != "" && c.DefaultProvider() != tc.wantDefault {
+				t.Fatalf("the first override is the default when the registry has none: %q", c.DefaultProvider())
+			}
+		})
+	}
+}
