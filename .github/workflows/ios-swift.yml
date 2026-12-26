@@ -57,10 +57,11 @@ env:
 jobs:
   # Names the lanes to skip: on a pull request, each lane the change cannot
   # affect; in a merge group, all of them or none; and in both, the lanes that
-  # passed on the same files (the step `passed`). A push and a dispatch have
-  # no base to compare with and run every lane, and so does a run whose changes
-  # job fails. main does not require this workflow, so the merge queue does not
-  # wait for it: a lane skipped wrongly on a pull request shows on main.
+  # a push to main already passed on the same files (the step `passed`). A push
+  # and a dispatch have no base to compare with and run every lane, and so does
+  # a run whose changes job fails. main does not require this workflow, so the
+  # merge queue does not wait for it: a lane skipped wrongly on a pull request
+  # shows on main.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -68,7 +69,6 @@ jobs:
     outputs:
       skip: ${{ steps.passed.outputs.skip || steps.lanes.outputs.skip }}
       key: ${{ steps.passed.outputs.key }}
-      passed-run: ${{ steps.passed.outputs.run }}
       kit-reads: ${{ steps.lanes.outputs.kit-reads }}
     steps:
       # On a pull request this is the merge commit, and its first parent is
@@ -82,11 +82,15 @@ jobs:
             /ios/scripts/ci-lanes.py
           sparse-checkout-cone-mode: false
       - id: lanes
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push'
         env:
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+            ios/scripts/ci-lanes.py --skip all </dev/null | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
           base='HEAD^1' skip=each
           if [ -n "$QUEUE_BASE" ]; then
             # A queue candidate can span several pull requests, so its base is
@@ -96,11 +100,13 @@ jobs:
           fi
           git diff --name-only --no-renames -z "$base" HEAD > "$RUNNER_TEMP/changed"
           ios/scripts/ci-lanes.py --skip "$skip" < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
-      # Skips kit, archive and simulator if all three have passed on exactly
-      # these files, all in ios/ or kit-reads. A fork can leave an artifact too:
-      # GitHub lists a run for a review of its pull request as this repository's.
+      # Skips kit, archive and simulator if a push to main passed all three on
+      # exactly these files, all in ios/ or kit-reads. Any pull request can
+      # upload an artifact under this name, and GitHub lists a push of a tag
+      # named main as a main push too: only a commit that refs/heads/main holds
+      # ran main's code.
       - id: passed
-        if: steps.lanes.outputs.skip
+        if: steps.lanes.outputs.kit-reads
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -110,14 +116,22 @@ jobs:
           set -euo pipefail
           key="ios-passed-$(sed 's|^/||' <<<"${KIT_READS:?}" | tr '\n' '\0' | xargs -0 git ls-tree -r HEAD ios/ | git hash-object --stdin)"
           echo "key=$key" >> "$GITHUB_OUTPUT"
+          [ "${GITHUB_EVENT_NAME:-}" != push ] || exit 0
           [ "$GITHUB_RUN_ATTEMPT" = 1 ] || exit 0
-          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$key" --jq '[.artifacts[] | select((.expired | not)
-            and .workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id // empty')"
-          [ -n "$run" ] || exit 0
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .event)" =~ ^(pull_request|merge_group)$ ]] || exit 0
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "skip=$(jq -c '. + ["kit", "archive", "simulator"] | unique' <<<"$SKIP")" >> "$GITHUB_OUTPUT"
-          echo "kit, archive and simulator passed on these files in run $run." >> "$GITHUB_STEP_SUMMARY"
+          actions="repos/$GITHUB_REPOSITORY/actions"
+          runs="$(gh api "$actions/workflows/ios-swift.yml/runs?branch=main&event=push&per_page=10" \
+            --jq '.workflow_runs[] | select(.event == "push" and .head_branch == "main") | "\(.id) \(.head_sha)"')"
+          while read -r run commit; do
+            [ -n "$run" ] && [ -n "$commit" ] || continue
+            artifact="$(gh api "$actions/runs/$run/artifacts?name=$key" \
+              --jq '[.artifacts[] | select(.expired | not)][0].id // empty')"
+            [ -n "$artifact" ] || continue
+            place="$(gh api "repos/$GITHUB_REPOSITORY/compare/refs/heads/main...$commit?per_page=1" --jq .status 2>/dev/null || true)"
+            [ "$place" = identical ] || [ "$place" = behind ] || continue
+            echo "skip=$(jq -c '. + ["kit", "archive", "simulator"] | unique' <<<"$SKIP")" >> "$GITHUB_OUTPUT"
+            echo "kit, archive and simulator passed on these files in run $run." >> "$GITHUB_STEP_SUMMARY"
+            break
+          done <<<"$runs"
 
   distribution:
     needs: [changes]
@@ -152,7 +166,9 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'kit') }}
     runs-on: xcode-27
     timeout-minutes: 45
-    env: { SAVED_BUILD: kit, SAVES: "${{ needs.changes.outputs.key != '' }}" }
+    env:
+      SAVED_BUILD: kit
+      SAVES: ${{ github.event_name == 'push' }}
     steps:
       # Only what ios/ci-lanes.json says the kit reads is checked out, so a
       # test that reads anything else fails here instead of going unrun when
@@ -199,7 +215,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 45
     permissions: { contents: read, actions: read }
-    env: { SAVED_BUILD: kit, PASSED_RUN: "${{ needs.changes.outputs.passed-run }}" }
+    env: { SAVED_BUILD: kit }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -313,7 +329,7 @@ jobs:
           echo "$RESULTS" | tee results.json
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
       - name: Record that the lanes passed on these files
-        if: ${{ !cancelled() && needs.changes.outputs.key && needs.kit.result == 'success' && needs.archive.result == 'success' && needs.simulator.result == 'success' }}
+        if: ${{ github.event_name == 'push' && !cancelled() && needs.changes.outputs.key && needs.kit.result == 'success' && needs.archive.result == 'success' && needs.simulator.result == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
