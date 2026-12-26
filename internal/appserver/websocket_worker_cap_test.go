@@ -1058,3 +1058,94 @@ func TestServeWebSocketConcurrentRequestRunsWhileSerialHandlerBlocks(t *testing.
 		t.Fatalf("TurnStart failed after release: %v", err)
 	}
 }
+
+// TestServeWebSocketSlowReadCapBeyondCapKeepsWorkMoving tables the beyond-cap
+// saturating cases: a serial request and an ordered user action both execute
+// while the cap-blocked read waits, and the read starts once a slot frees.
+func TestServeWebSocketSlowReadCapBeyondCapKeepsWorkMoving(t *testing.T) {
+	cases := []struct {
+		name     string
+		register func(*Server, chan struct{})
+		method   string
+		params   any
+		drain    bool
+	}{
+		{
+			name: "serial request moves",
+			register: func(server *Server, started chan struct{}) {
+				HandleTyped(server.Router(), appwire.MethodThreadList, func(_ context.Context, _ appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
+					close(started)
+					return appwire.ThreadListResponse{}, nil
+				})
+			},
+			method: appwire.MethodThreadList,
+			params: appwire.ThreadListParams{},
+			drain:  true,
+		},
+		{
+			name: "ordered user action moves",
+			register: func(server *Server, started chan struct{}) {
+				HandleTyped(server.Router(), appwire.MethodTurnStart, func(_ context.Context, _ appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+					close(started)
+					return appwire.TurnStartResponse{Turn: appwire.Turn{ID: "turn_user_action"}}, nil
+				})
+			},
+			method: appwire.MethodTurnStart,
+			params: appwire.TurnStartParams{
+				Ref: "local:th_1", ExpectedInstanceID: "inst_1", ClientMutationID: "cm_user_action",
+				Input: []appwire.InputItem{{Type: "text", Text: "hello"}},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _, started, releases := parkedSlowReadServer(t)
+			workStarted := make(chan struct{})
+			tc.register(server, workStarted)
+			transport, _ := rawParkedCapConnection(t, server, started)
+			frames := collectFrames(transport)
+			workID := int64(slowReadDispatchCap + 3)
+			sendRaw(t, transport, rawRequest(t, workID, tc.method, tc.params))
+			if tc.drain {
+				waitFor(t, "the serial request to execute while the beyond-cap read waits", workStarted)
+			} else {
+				waitFor(t, "ordered user action to start while the slow-read cap is full", workStarted)
+			}
+			if msg := waitForFrameID(t, frames, workID); msg.Response == nil {
+				t.Fatalf("work response = %+v, want success", msg)
+			}
+			select {
+			case id := <-started:
+				t.Fatalf("slow read %q started beyond the cap", id)
+			default:
+			}
+
+			releases <- struct{}{}
+			if id := waitFor(t, "the blocked slow read to start once a slot freed", started); id != "read-beyond-cap" {
+				t.Fatalf("started read = %q, want the cap-blocked one", id)
+			}
+
+			for range slowReadDispatchCap {
+				releases <- struct{}{}
+			}
+			if !tc.drain {
+				return
+			}
+			responses := 1
+			deadline := time.After(5 * time.Second)
+			for responses < slowReadDispatchCap+2 {
+				select {
+				case msg := <-frames:
+					if msg.Error != nil {
+						t.Fatalf("wire error under cap saturation: %+v", msg.Error)
+					}
+					if msg.Response != nil {
+						responses++
+					}
+				case <-deadline:
+					t.Fatalf("responses = %d of %d after draining", responses, slowReadDispatchCap+2)
+				}
+			}
+		})
+	}
+}

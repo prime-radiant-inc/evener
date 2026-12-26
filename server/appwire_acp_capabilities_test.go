@@ -173,3 +173,92 @@ func TestACPHarnessFailureAsksOpenClientsToReread(t *testing.T) {
 		t.Fatalf("published %d resyncs, want 1", resyncs)
 	}
 }
+
+// TestACPThreadSharedNotesCapability tables the wiring and failure cases for
+// the SharedNotes advertisement.
+func TestACPThreadSharedNotesCapability(t *testing.T) {
+	cases := []struct {
+		name      string
+		configure func(*testing.T, *Server)
+		status    string
+		want      bool
+	}{
+		{
+			name:      "advertises with both verbs wired",
+			configure: func(t *testing.T, s *Server) { wireACPNotes(t, s) },
+			status:    appwire.ThreadStatusIdle,
+			want:      true,
+		},
+		{
+			name: "withholds with one verb missing",
+			configure: func(_ *testing.T, s *Server) {
+				s.SetNotesHumanSetFunc(func(string, string) (appwire.NotesHumanSetResponse, error) {
+					return appwire.NotesHumanSetResponse{}, nil
+				})
+			},
+			status: appwire.ThreadStatusIdle,
+			want:   false,
+		},
+		{
+			name: "advertises on harness failure",
+			configure: func(t *testing.T, s *Server) {
+				wireACPNotes(t, s)
+				s.SetACPHarnessFailure("fixture")
+			},
+			status: appwire.ThreadStatusSystemError,
+			want:   true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewServer(ServerConfig{ACPHarness: "fixture"})
+			defer s.Close()
+			tc.configure(t, s)
+			if caps := s.appCapabilities(tc.status, false); caps.SharedNotes != tc.want {
+				t.Fatalf("ACP thread capabilities %+v SharedNotes=%v, want %v", caps, caps.SharedNotes, tc.want)
+			}
+		})
+	}
+}
+
+// TestACPHarnessUpdatesAskOpenClientsToReread tables the resync published for
+// a diagnostic and for a harness failure.
+func TestACPHarnessUpdatesAskOpenClientsToReread(t *testing.T) {
+	cases := []struct {
+		name   string
+		update func(*Server)
+	}{
+		{
+			name: "diagnostic",
+			update: func(s *Server) {
+				s.SetACPHarnessDiagnostic(&appwire.HarnessDiagnostic{Class: "exited"}, "rendered detail")
+			},
+		},
+		{
+			name:   "failure",
+			update: func(s *Server) { s.SetACPHarnessFailure("fixture") },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewServer(ServerConfig{ACPHarness: "pi"})
+			defer s.Close()
+			setAppIdentity(t, s, "local", "th_1")
+			cursor := s.appNotifier.CurrentSequence()
+			tc.update(s)
+			resyncs := 0
+			for _, n := range s.AppNotificationsAfter(cursor, "th_1") {
+				if n.Notification.Method != appwire.NotifyEvenerThreadResync {
+					continue
+				}
+				if p := notificationParams[appwire.ThreadResyncParams](t, n); p.ThreadID != "th_1" || p.Ref != "local:th_1" {
+					t.Fatalf("resync targets %+v", p)
+				}
+				resyncs++
+			}
+			if resyncs != 1 {
+				t.Fatalf("published %d resyncs, want 1", resyncs)
+			}
+		})
+	}
+}

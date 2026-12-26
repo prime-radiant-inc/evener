@@ -183,3 +183,107 @@ func TestServeWebSocketDisconnectCancelsExecutingSerialMutationPromptly(t *testi
 	}
 	waitFor(t, "executing mutation's context to cancel on disconnect", handlerCanceled)
 }
+
+// TestServeWebSocketSlowSerialMutation tables the connection-level properties
+// that survive a parked serial mutation: ping keeps answering and keepalive
+// keeps observing an available reader.
+func TestServeWebSocketSlowSerialMutation(t *testing.T) {
+	type slowSerialMutationFixture struct {
+		client   *appwire.Client
+		ticker   *controlledKeepaliveTicker
+		decision chan bool
+		slowDone chan error
+		release  func()
+	}
+	cases := []struct {
+		name      string
+		keepalive bool
+		check     func(*testing.T, slowSerialMutationFixture)
+	}{
+		{
+			name: "does not delay ping",
+			check: func(t *testing.T, f slowSerialMutationFixture) {
+				ctx := context.Background()
+				pingDone := make(chan error, 1)
+				go func() {
+					var out appwire.EmptyResponse
+					pingDone <- f.client.Request(ctx, appwire.MethodPing, appwire.EmptyParams{}, &out)
+				}()
+				select {
+				case err := <-pingDone:
+					if err != nil {
+						t.Fatalf("ping failed while a serial handler was parked: %v", err)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("ping was starved by a parked serial handler")
+				}
+
+				select {
+				case err := <-f.slowDone:
+					t.Fatalf("parked serial handler completed before it was released: %v", err)
+				case <-time.After(50 * time.Millisecond):
+				}
+			},
+		},
+		{
+			name:      "keeps keepalive live",
+			keepalive: true,
+			check: func(t *testing.T, f slowSerialMutationFixture) {
+				deadline := time.NewTimer(5 * time.Second)
+				defer deadline.Stop()
+				for {
+					f.ticker.Tick()
+					var sawAvailable bool
+					select {
+					case ok := <-f.decision:
+						sawAvailable = ok
+					case <-deadline.C:
+						t.Fatal("keepalive never observed an available reader while a serial handler was parked")
+					}
+					if sawAvailable {
+						break
+					}
+				}
+
+				select {
+				case err := <-f.slowDone:
+					t.Fatalf("parked serial handler completed before it was released: %v", err)
+				default:
+				}
+				f.release()
+				if err := waitFor(t, "parked serial handler to complete", f.slowDone); err != nil {
+					t.Fatalf("serial request failed after release: %v", err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := NewServer(ServerConfig{ServerName: "test-server", Version: "test", SourceID: "local"})
+			var ticker *controlledKeepaliveTicker
+			var decision chan bool
+			if tc.keepalive {
+				ticker = newControlledKeepaliveTicker()
+				decision = make(chan bool, 2)
+				server.keepaliveTickerFactory = func(time.Duration) webSocketKeepaliveTicker { return ticker }
+				server.keepaliveDecision = func(ok bool) { decision <- ok }
+			}
+			handlerStarted, release := parkThreadList(t, server)
+			httpServer := serveWebSocketHTTP(t, server)
+			client := dialAppWireClient(t, httpServer)
+			slowDone := make(chan error, 1)
+			go func() {
+				_, err := client.ThreadList(context.Background(), appwire.ThreadListParams{})
+				slowDone <- err
+			}()
+			waitFor(t, "slow serial handler to start", handlerStarted)
+			tc.check(t, slowSerialMutationFixture{
+				client:   client,
+				ticker:   ticker,
+				decision: decision,
+				slowDone: slowDone,
+				release:  release,
+			})
+		})
+	}
+}

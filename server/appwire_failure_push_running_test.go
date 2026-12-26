@@ -116,3 +116,41 @@ func TestTheLastPushedFailureCountResetsOnNewIdentity(t *testing.T) {
 		t.Fatalf("th_2's push FailedToolCalls = %v, want 4", statuses[1].FailedToolCalls)
 	}
 }
+
+// TestRunningExecutionFailureCountOmitted tables the unmeasured and unwired
+// cases: a running execution's status carries no unmeasured count, even when
+// the source reports a non-zero figure.
+func TestRunningExecutionFailureCountOmitted(t *testing.T) {
+	cases := []struct {
+		name     string
+		install  bool
+		count    int
+		measured bool
+	}{
+		{name: "omits an unmeasured zero", install: true, count: 0, measured: false},
+		{name: "omits an unmeasured non-zero count", install: true, count: 4, measured: false},
+		{name: "omits the count on a daemon that never wired it"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(ServerConfig{})
+			setAppIdentity(t, srv, "local", "th_1")
+			if tc.install {
+				setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
+					e.failedToolCalls = tc.count
+					e.failuresMeasured = tc.measured
+				})
+			}
+			startExecution(srv, "th_1", "t_go")
+			srv.RecordAppEvent(threadEvent("th_1", events.ToolCallEndData{ToolName: "shell", CallID: "call"}))
+
+			statuses := statusNotifications(t, srv, "th_1")
+			if len(statuses) != 1 {
+				t.Fatalf("statuses = %+v, want only the execution's own", statuses)
+			}
+			if statuses[0].FailedToolCalls != nil {
+				t.Fatalf("status carried %d for an unmeasured session, want absent", *statuses[0].FailedToolCalls)
+			}
+		})
+	}
+}
