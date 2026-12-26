@@ -391,7 +391,11 @@ across turns. A message to an agent is a call like any other: a link row
 inside its stretch, and counted. Messages in the conversation, cards,
 agent starts, reports and the unread divider stay outside the fold and
 separate stretches. A report's link row is always visible.
-Its count line reads "3 actions", with "· 1 failed"
+Loading earlier actions keeps a folded stretch closed. When the unread
+divider moves and two stretches join, an open stretch on either side keeps
+its actions visible. Find's temporary reveals don't change the saved fold.
+
+The count line reads "3 actions", with "· 1 failed"
 when something failed. Tool calls, hook results and notes handed over are
 counted; thoughts, nudges and reminders sit inside uncounted. The count
 covers only the rows the stretch opens to at the current level. Chat hides
