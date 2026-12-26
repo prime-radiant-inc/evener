@@ -8,6 +8,7 @@ package appwire
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -103,5 +104,78 @@ func TestHostBusyErrorsPairDiscriminatorsWithTheConflictCode(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "operationId") {
 		t.Fatalf("transient busy bytes %s carry an operation reference", raw)
+	}
+}
+
+// TestHostRefusalsCarryDataValues pairs each §11 discriminator this slice's
+// paths emit with its numeric code and the exact data object, value column
+// included: the operation-held busy refusal names its operation record id and
+// the transient form carries no operation reference at all.
+func TestHostRefusalsCarryDataValues(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    WireError
+		want   ErrorInfo
+		code   int
+		data   string
+		dataGo any
+		forbid string
+	}{
+		{"token-missing", TokenMissing("no row"), ErrorTokenMissing, CodeConflict, `{"evenerErrorInfo":"token-missing"}`, nil, ""},
+		{"token-mismatched", TokenMismatched("wrong shape"), ErrorTokenMismatched, CodeConflict, `{"evenerErrorInfo":"token-mismatched"}`, nil, ""},
+		{"token-superseded", TokenSuperseded("newer mint"), ErrorTokenSuperseded, CodeConflict, `{"evenerErrorInfo":"token-superseded"}`, nil, ""},
+		{"token-expired", TokenExpired("deadline passed"), ErrorTokenExpired, CodeConflict, `{"evenerErrorInfo":"token-expired"}`, nil, ""},
+		{"conflicting-operation-id", ConflictingOperationID("used up"), ErrorConflictingOperationID, CodeConflict, `{"evenerErrorInfo":"conflicting-operation-id"}`, nil, ""},
+		{"conflicting-mutation-id", ConflictingMutationID("used up"), ErrorConflictingMutationID, CodeConflict, `{"evenerErrorInfo":"conflicting-mutation-id"}`, nil, ""},
+		{"host-detached", HostDetached("no channel"), ErrorHostDetached, CodeUnavailable, `{"evenerErrorInfo":"host-detached"}`, nil, ""},
+		{"probe-failed", ProbeFailed("m4", ProbeFailureTimedOut, "timed out"), ErrorProbeFailed, CodeUnavailable,
+			`{"evenerErrorInfo":"probe-failed","host":"m4","failure":"timed-out"}`, nil, ""},
+		{"remnant-open", RemnantOpen("remnant-9", "fenced"), ErrorRemnantOpen, CodeConflict,
+			`{"evenerErrorInfo":"remnant-open","remnantId":"remnant-9"}`, nil, ""},
+		{"host-busy-operation", HostBusyOperation("00000000000000000042", "busy"), ErrorHostBusyOperation, CodeConflict,
+			`{"evenerErrorInfo":"host-busy-operation","operationId":"00000000000000000042"}`,
+			HostBusyOperationErrorData{EvenerErrorInfo: ErrorHostBusyOperation, OperationID: "00000000000000000042"}, ""},
+		{"host-busy-transient", HostBusyTransient("busy"), ErrorHostBusyTransient, CodeConflict,
+			`{"evenerErrorInfo":"host-busy-transient"}`, ErrorData{EvenerErrorInfo: ErrorHostBusyTransient}, "operationId"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.err.Code != tc.code {
+				t.Fatalf("code = %d, want %d", tc.err.Code, tc.code)
+			}
+			if tc.dataGo != nil && !reflect.DeepEqual(tc.err.Data, tc.dataGo) {
+				t.Fatalf("data = %#v, want %#v", tc.err.Data, tc.dataGo)
+			}
+			raw, err := json.Marshal(tc.err)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if tc.forbid != "" && strings.Contains(string(raw), tc.forbid) {
+				t.Fatalf("refusal bytes %s carry %q", raw, tc.forbid)
+			}
+			var envelope struct {
+				Data json.RawMessage `json:"data"`
+			}
+			if err := json.Unmarshal(raw, &envelope); err != nil {
+				t.Fatalf("unmarshal refusal %s: %v", raw, err)
+			}
+			if len(envelope.Data) == 0 {
+				t.Fatalf("refusal %s carries no data object", raw)
+			}
+			var gotValue, wantValue any
+			if err := json.Unmarshal(envelope.Data, &gotValue); err != nil {
+				t.Fatalf("data of %s is not JSON: %v", raw, err)
+			}
+			if err := json.Unmarshal([]byte(tc.data), &wantValue); err != nil {
+				t.Fatalf("want data %s is not JSON: %v", tc.data, err)
+			}
+			if !reflect.DeepEqual(gotValue, wantValue) {
+				t.Fatalf("data of %s = %s, want %s", raw, envelope.Data, tc.data)
+			}
+			info, ok := wantValue.(map[string]any)["evenerErrorInfo"].(string)
+			if !ok || info != string(tc.want) {
+				t.Fatalf("data of %s carries discriminator %v, want %q", raw, info, tc.want)
+			}
+		})
 	}
 }

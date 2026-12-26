@@ -8,129 +8,70 @@ import (
 	"primeradiant.com/evener/agent/events"
 )
 
-// projectorCases pairs each SessionEvent kind with a constructor that decodes
+// projectorCase pairs a SessionEvent kind with a constructor that decodes
 // fuzzed bytes into that kind's concrete payload. Pairing keeps Kind consistent
 // with the payload type so the projector's per-kind eventData[T] assertions
 // succeed and the data-dependent branches (formatters, dedup, skill tracking)
 // are actually reached rather than always landing on the zero value.
-var projectorCases = []struct {
+type projectorCase struct {
 	kind  events.EventKind
 	build func([]byte) events.EventData
-}{
-	{events.EventSessionStart, func(b []byte) events.EventData { var d events.SessionStartData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventSessionEnd, func(b []byte) events.EventData { var d events.SessionEndData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventUserInput, func(b []byte) events.EventData { var d events.UserInputData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventEnvironment, func(b []byte) events.EventData { var d events.EnvironmentData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventAssistantTextStart, func(b []byte) events.EventData {
-		var d events.AssistantTextStartData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventAssistantTextDelta, func(b []byte) events.EventData {
-		var d events.AssistantTextDeltaData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventAssistantTextEnd, func(b []byte) events.EventData {
-		var d events.AssistantTextEndData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventAssistantTextReset, func(b []byte) events.EventData {
-		var d events.AssistantTextResetData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventCommunicatePreviewStart, func(b []byte) events.EventData {
-		var d events.CommunicatePreviewStartData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventCommunicatePreviewDelta, func(b []byte) events.EventData {
-		var d events.CommunicatePreviewDeltaData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventCommunicatePreviewReset, func(b []byte) events.EventData {
-		var d events.CommunicatePreviewResetData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventReasoningSummaryDelta, func(b []byte) events.EventData {
-		var d events.ReasoningSummaryDeltaData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventToolCallStart, func(b []byte) events.EventData { var d events.ToolCallStartData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventToolCallOutputDelta, func(b []byte) events.EventData {
-		var d events.ToolCallOutputDeltaData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventToolCallEnd, func(b []byte) events.EventData { var d events.ToolCallEndData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventSteeringInjected, func(b []byte) events.EventData {
-		var d events.SteeringInjectedData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventQueueChanged, func(b []byte) events.EventData { var d events.QueueChangedData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventTurnLimit, func(b []byte) events.EventData { var d events.TurnLimitData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventLoopDetection, func(b []byte) events.EventData { var d events.LoopDetectionData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventCommunicate, func(b []byte) events.EventData { var d events.CommunicateData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventSkillActivated, func(b []byte) events.EventData { var d events.SkillActivatedData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventContextCompaction, func(b []byte) events.EventData {
-		var d events.ContextCompactionData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventCompactionTurn, func(b []byte) events.EventData { var d events.CompactionTurnData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventWarning, func(b []byte) events.EventData { var d events.WarningData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventError, func(b []byte) events.EventData { var d events.ErrorData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventJobStarted, func(b []byte) events.EventData { var d events.JobStartedData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventJobFinished, func(b []byte) events.EventData { var d events.JobFinishedData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventDelegateUpdated, func(b []byte) events.EventData {
-		var d events.DelegateUpdatedData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventPluginLoaded, func(b []byte) events.EventData { var d events.PluginLoadedData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventHookStart, func(b []byte) events.EventData { var d events.HookStartData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventHookEnd, func(b []byte) events.EventData { var d events.HookEndData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventForkSummary, func(b []byte) events.EventData { var d events.ForkSummaryData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventPromptLoaded, func(b []byte) events.EventData { var d events.PromptLoadedData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventRoundTimings, func(b []byte) events.EventData { var d events.RoundTimings; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventTurnStarted, func(b []byte) events.EventData {
-		var d events.TurnStartedData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventGoalContinuation, func(b []byte) events.EventData {
-		var d events.GoalContinuationData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventGoalEnded, func(b []byte) events.EventData { var d events.GoalEndedData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventExecutionStarted, func(b []byte) events.EventData {
-		var d events.ExecutionStartedData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventExecutionEnded, func(b []byte) events.EventData {
-		var d events.ExecutionEndedData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventModelRetry, func(b []byte) events.EventData { var d events.ModelRetryData; _ = json.Unmarshal(b, &d); return d }},
-	{events.EventSessionNameChanged, func(b []byte) events.EventData {
-		var d events.SessionNameChangedData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
-	{events.EventToolCallRepaired, func(b []byte) events.EventData {
-		var d events.ToolCallRepairedData
-		_ = json.Unmarshal(b, &d)
-		return d
-	}},
+}
+
+func projectorCaseFor[T events.EventData](kind events.EventKind) projectorCase {
+	return projectorCase{
+		kind: kind,
+		build: func(b []byte) events.EventData {
+			var d T
+			_ = json.Unmarshal(b, &d)
+			return d
+		},
+	}
+}
+
+var projectorCases = []projectorCase{
+	projectorCaseFor[events.SessionStartData](events.EventSessionStart),
+	projectorCaseFor[events.SessionEndData](events.EventSessionEnd),
+	projectorCaseFor[events.UserInputData](events.EventUserInput),
+	projectorCaseFor[events.EnvironmentData](events.EventEnvironment),
+	projectorCaseFor[events.AssistantTextStartData](events.EventAssistantTextStart),
+	projectorCaseFor[events.AssistantTextDeltaData](events.EventAssistantTextDelta),
+	projectorCaseFor[events.AssistantTextEndData](events.EventAssistantTextEnd),
+	projectorCaseFor[events.AssistantTextResetData](events.EventAssistantTextReset),
+	projectorCaseFor[events.CommunicatePreviewStartData](events.EventCommunicatePreviewStart),
+	projectorCaseFor[events.CommunicatePreviewDeltaData](events.EventCommunicatePreviewDelta),
+	projectorCaseFor[events.CommunicatePreviewResetData](events.EventCommunicatePreviewReset),
+	projectorCaseFor[events.ReasoningSummaryDeltaData](events.EventReasoningSummaryDelta),
+	projectorCaseFor[events.ToolCallStartData](events.EventToolCallStart),
+	projectorCaseFor[events.ToolCallOutputDeltaData](events.EventToolCallOutputDelta),
+	projectorCaseFor[events.ToolCallEndData](events.EventToolCallEnd),
+	projectorCaseFor[events.SteeringInjectedData](events.EventSteeringInjected),
+	projectorCaseFor[events.QueueChangedData](events.EventQueueChanged),
+	projectorCaseFor[events.TurnLimitData](events.EventTurnLimit),
+	projectorCaseFor[events.LoopDetectionData](events.EventLoopDetection),
+	projectorCaseFor[events.CommunicateData](events.EventCommunicate),
+	projectorCaseFor[events.SkillActivatedData](events.EventSkillActivated),
+	projectorCaseFor[events.ContextCompactionData](events.EventContextCompaction),
+	projectorCaseFor[events.CompactionTurnData](events.EventCompactionTurn),
+	projectorCaseFor[events.WarningData](events.EventWarning),
+	projectorCaseFor[events.ErrorData](events.EventError),
+	projectorCaseFor[events.JobStartedData](events.EventJobStarted),
+	projectorCaseFor[events.JobFinishedData](events.EventJobFinished),
+	projectorCaseFor[events.DelegateUpdatedData](events.EventDelegateUpdated),
+	projectorCaseFor[events.PluginLoadedData](events.EventPluginLoaded),
+	projectorCaseFor[events.HookStartData](events.EventHookStart),
+	projectorCaseFor[events.HookEndData](events.EventHookEnd),
+	projectorCaseFor[events.ForkSummaryData](events.EventForkSummary),
+	projectorCaseFor[events.PromptLoadedData](events.EventPromptLoaded),
+	projectorCaseFor[events.RoundTimings](events.EventRoundTimings),
+	projectorCaseFor[events.TurnStartedData](events.EventTurnStarted),
+	projectorCaseFor[events.GoalContinuationData](events.EventGoalContinuation),
+	projectorCaseFor[events.GoalEndedData](events.EventGoalEnded),
+	projectorCaseFor[events.ExecutionStartedData](events.EventExecutionStarted),
+	projectorCaseFor[events.ExecutionEndedData](events.EventExecutionEnded),
+	projectorCaseFor[events.ModelRetryData](events.EventModelRetry),
+	projectorCaseFor[events.SessionNameChangedData](events.EventSessionNameChanged),
+	projectorCaseFor[events.ToolCallRepairedData](events.EventToolCallRepaired),
 }
 
 // FuzzProject drives the real AppEventProjector.Project state machine over a

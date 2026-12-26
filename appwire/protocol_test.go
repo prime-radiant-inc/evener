@@ -280,6 +280,48 @@ func TestFeatureSetThreadStartIdempotency(t *testing.T) {
 	}
 }
 
+// TestFeatureSetOptionalJSONFields pins each additive feature flag: false is
+// omitted from the JSON, true is emitted, and the generated TypeScript field
+// is optional so an older hub without it still satisfies the interface.
+func TestFeatureSetOptionalJSONFields(t *testing.T) {
+	generated, err := os.ReadFile("../appwire-client/typescript/types.gen.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		field  string
+		enable func(*FeatureSet)
+	}{
+		{"keybindings settings", "keybindingsSettings", func(f *FeatureSet) { f.KeybindingsSettings = true }},
+		{"transcript display settings", "transcriptDisplaySettings", func(f *FeatureSet) { f.TranscriptDisplaySettings = true }},
+		{"thread start idempotency", "threadStartIdempotency", func(f *FeatureSet) { f.ThreadStartIdempotency = true }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := json.Marshal(FeatureSet{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(encoded, []byte(`"`+tc.field+`"`)) {
+				t.Fatalf("false feature must be omitted: %s", encoded)
+			}
+			var enabled FeatureSet
+			tc.enable(&enabled)
+			encoded, err = json.Marshal(enabled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(encoded, []byte(`"`+tc.field+`":true`)) {
+				t.Fatalf("true feature missing from JSON: %s", encoded)
+			}
+			if !bytes.Contains(generated, []byte(tc.field+"?: boolean;")) {
+				t.Fatalf("generated TypeScript feature field %q is not optional", tc.field)
+			}
+		})
+	}
+}
+
 func TestThreadStartIdempotencyJSON(t *testing.T) {
 	emptyParams, err := json.Marshal(ThreadStartParams{CWD: "/tmp"})
 	if err != nil {
