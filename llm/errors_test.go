@@ -387,6 +387,7 @@ func TestErrorFromHTTPStatusForbidden(t *testing.T) {
 	cyberPolicyRaw := map[string]any{"error": map[string]any{"code": "cyber_policy_violation"}}
 	cyberPolicyDefaultRetry := 60 * time.Second
 	serverRetryAfter := 90 * time.Second
+	wantServerRetryAfter := 90 * time.Second
 	cases := []struct {
 		name           string
 		provider       string
@@ -429,7 +430,7 @@ func TestErrorFromHTTPStatusForbidden(t *testing.T) {
 			wantType:       &accessDeniedError{},
 			wantKind:       KindAccessDenied,
 			wantRetryable:  true,
-			wantRetryAfter: &serverRetryAfter,
+			wantRetryAfter: &wantServerRetryAfter,
 		},
 		{
 			name:     "regular 403 is not retryable",

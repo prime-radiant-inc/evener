@@ -206,6 +206,7 @@ func TestCoreCompleteWireCaptureRedirects(t *testing.T) {
 							completeBody: provider.completeBody,
 						})
 						replacementBody := []byte(`{"redirect":"replacement-body"}`)
+						wantReplacementBody := []byte(`{"redirect":"replacement-body"}`)
 						client := redirect.server.Client()
 						var staleGetBodyObserved bool
 						client.CheckRedirect = func(request *http.Request, _ []*http.Request) error {
@@ -221,7 +222,7 @@ func TestCoreCompleteWireCaptureRedirects(t *testing.T) {
 							if err != nil {
 								return err
 							}
-							staleGetBodyObserved = !bytes.Equal(staleBytes, replacementBody)
+							staleGetBodyObserved = !bytes.Equal(staleBytes, wantReplacementBody)
 							request.Body = io.NopCloser(bytes.NewReader(replacementBody))
 							request.ContentLength = int64(len(replacementBody))
 							return nil
@@ -247,8 +248,8 @@ func TestCoreCompleteWireCaptureRedirects(t *testing.T) {
 						if secondRequest.method != http.MethodPost {
 							t.Fatalf("redirect method = %q, want POST", secondRequest.method)
 						}
-						if !bytes.Equal(secondRequest.body, replacementBody) {
-							t.Fatalf("server redirect body = %q, want replacement %q", secondRequest.body, replacementBody)
+						if !bytes.Equal(secondRequest.body, wantReplacementBody) {
+							t.Fatalf("server redirect body = %q, want replacement %q", secondRequest.body, wantReplacementBody)
 						}
 					})
 				}
