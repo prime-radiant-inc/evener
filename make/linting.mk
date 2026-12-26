@@ -200,6 +200,7 @@ lint-cache-clean:
 lint-cache-sweep:
 	@scripts/ops/golangci-cache-sweep.sh
 
+lint-gofmt: SHELL := /bin/bash
 # lint-gofmt keeps EVERY tracked Go source formatter-clean, including the ~250
 # files behind //go:build evenerfuzz / eval. It is not redundant with the gofmt
 # formatter in .golangci.yml: golangci-lint formats only the files it compiles,
@@ -209,14 +210,19 @@ lint-cache-sweep:
 ## proves: `gofmt -l` reports nothing for any tracked .go file, tagged or
 ##   not.
 ## trigger: Required CI (via make lint); local pre-merge.
-## requires: None beyond the Go toolchain.
-## fails-when: Any tracked .go file is not gofmt-clean.
+## requires: Git, Bash and the Go toolchain.
+## fails-when: A tracked .go file needs formatting, Git cannot list files,
+##   or gofmt fails.
 # Runs the active toolchain's own gofmt rather than whatever gofmt is on PATH:
 # go.mod's `go` directive (with GOTOOLCHAIN=auto) makes `go` switch to a newer
 # toolchain, but a distro gofmt binary never switches, so PATH's gofmt can lag
 # the compiler and disagree with it about formatting.
 lint-gofmt:
-	$(call run_quiet_lint,files="$$(git ls-files -z -- '*.go' | xargs -0 "$$(go env GOROOT)/bin/gofmt" -l)"; status=$$?; if [ "$$status" -ne 0 ]; then if [ -n "$$files" ]; then printf '%s\n' "$$files"; fi; exit "$$status"; fi; if [ -n "$$files" ]; then printf '%s\n' "$$files"; exit 1; fi)
+	$(call run_quiet_lint,set -o pipefail; \
+		goroot="$$(go env GOROOT)" || exit 1; \
+		files="$$(git ls-files -z -- '*.go' | xargs -0 "$$goroot/bin/gofmt" -l)"; status=$$?; \
+		if [ -n "$$files" ]; then printf '%s\n' "$$files"; exit 1; fi; \
+		exit "$$status")
 
 ## Keep every tracked Go source's imports the way goimports writes them,
 ## including the tagged files golangci-lint never compiles.
