@@ -25,7 +25,7 @@ A worktree separates checkouts and does not restrict writes: with full access, t
 | `exit` | | Returns to the previous checkout and leaves the worktree as it is. |
 | `list` | `limit` (1 to 15), `offset` | Branch, lock owner, age, uncommitted state, commits ahead, merge status. Follow `next_offset` for more. |
 | `remove` | `name`, `delete_branch`, `force`, `force_dirty` | Refuses uncommitted changes unless `force_dirty`, and commits on a detached `HEAD` that no branch holds unless `force`. With `delete_branch`, keeps an unmerged branch unless `force`. |
-| `sweep` | `orphaned_delegate_days` | Removes every managed worktree in this project that is unlocked, idle, clean, and either untouched or merged, and says why it kept the rest. Refuses `name`; to clear one lane, use `remove` with `name` and `delete_branch=true`. |
+| `sweep` | `orphaned_delegate_days` | Removes every managed worktree in this project that is unlocked, idle, clean, and either untouched or merged, and says why it kept the rest. Refuses `name`, `id`, and `path`; to clear one lane, use `remove` with `name` and `delete_branch=true`. |
 | `unlock` | `id` (`dlg_...`) | Releases your own delegate's lock. The delegate stays resumable and its files stay. |
 | `dispose` | `id`, `force`, `force_dirty`, `keep_branch` | Permanently ends a finished delegate and removes its worktree. Deletes the branch, refusing unmerged commits unless `force`; with `keep_branch`, keeps it, merged or not. Refuses uncommitted changes unless `force_dirty`. |
 
@@ -52,9 +52,13 @@ After checking that squash or rebase merged work is on the target, use `dispose`
 
 A session or delegate holds a `git worktree lock` while it uses a worktree. Leaving or closing the session releases its locks. A crash leaves them, so uncommitted work is not removed.
 
+To clear one locked lane, release its lock, then remove that lane alone with `remove` and its `name`, or `dispose` with the delegate's `id`. When the delegate's parent session is this one, use `unlock`. For a crashed session that the user is abandoning, run `git worktree unlock <path>` from the main checkout.
+
+To clean up many lanes left locked by a crashed session at once, use `sweep`, which removes every managed worktree in this project that has no unmerged work and reports each one it kept:
+
 1. Run `sweep` and read what it skipped. A locked delegate worktree is reported as `owner-live`, `owner-dead-looking`, or `owner-unverifiable`.
 2. Confirm that an `owner-dead-looking` owner is finished. An idle-retired session that the user plans to resume can look the same.
-3. If the delegate's parent session is this one, use `unlock`. For a crashed session that the user is abandoning, run `git worktree unlock <path>` from the main checkout.
+3. Release each finished owner's locks, as described above.
 4. Run `sweep` again and look at anything it still keeps one at a time.
 
 `orphaned_delegate_days` also releases locks on delegate worktrees whose parent session is gone, has disposed them, or has been inactive that long with no live process. It is off by default. Use it only when the user asks.

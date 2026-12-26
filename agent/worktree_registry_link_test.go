@@ -95,7 +95,7 @@ func TestWorktreeSweepRefusesALinkedRegistry(t *testing.T) {
 	elsewhere := replaceRegistryWithLink(t, r.mainRoot)
 
 	out, err := r.sweepOp(t)
-	if err == nil && findPruneEntry(t, pruneEntries(t, out, "removed"), "stranded") != nil {
+	if err == nil && findSweepEntry(t, sweepEntries(t, out, "removed"), "stranded") != nil {
 		t.Error("prune collected a lane through a linked registry")
 	}
 	requireLockUntouched(t, filepath.Join(elsewhere, entry, "locked"), worktree.FormatSessionMarker(r.s.id))

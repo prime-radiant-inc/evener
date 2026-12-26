@@ -100,7 +100,7 @@ func (s *Session) worktreeEnterManagedWithPorcelain(st worktreeState, run worktr
 		// of its own, spanning the whole switch for the same reason the create's
 		// does and renamed the same way when the unlock starts; a lock left
 		// behind here strands the target under this session's marker, which
-		// prune skips.
+		// sweep skips.
 		switchAdmission, switchFenced := s.beginEnvWork("switch to " + target)
 		defer func() {
 			if switchFenced {
@@ -139,7 +139,7 @@ func (s *Session) worktreeEnterManagedWithPorcelain(st worktreeState, run worktr
 	// restored: the refusal means the session is closing, and its close
 	// unlocks its own lane on the way out (unlockOwnManagedWorktreeAtClose) —
 	// a re-lock landing after that would strand the lane under a dead session's
-	// marker, which prune skips and remove refuses. Resume handles either
+	// marker, which sweep skips and remove refuses. Resume handles either
 	// state; worktreeCreate leaves its own leave alone for the same reason.
 	if err := s.enterWorktree(target, true); err != nil {
 		return WorktreeSwitchResult{}, err
@@ -269,8 +269,8 @@ var (
 // under the managed root with no metadata sidecar into a managed one, by
 // writing the sidecar it lacks. This is the ONLY route out of the unmanaged
 // section (spec §6 "Metadata sidecar": a sidecar-less worktree under the
-// managed dir is provenance-unknown, skipped by prune and treated by remove
-// as another session's). Nothing adopts implicitly — list, remove and prune
+// managed dir is provenance-unknown, skipped by sweep and treated by remove
+// as another session's). Nothing adopts implicitly — list, remove and sweep
 // go on ignoring an un-adopted stray no matter how often they see it.
 //
 // The sidecar records THIS session as creator, so ownership scoping (spec
@@ -323,7 +323,7 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 
 	// Only record-less worktrees in the creation directory can be adopted. A
 	// registered worktree elsewhere stays switchable and exitable but never
-	// evener's to remove or prune (spec §4 switch by-path step 4, "remove stays
+	// evener's to remove or sweep (spec §4 switch by-path step 4, "remove stays
 	// managed-only"), and adoption is precisely what would change that.
 	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
 	name, record, creationDir := owned.lookup(canonicalArg)
@@ -340,7 +340,7 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 	}
 
 	// A managed worktree's directory name IS its branch name: remove step 9
-	// and prune's collector both act on refs/heads/<name>. Adopting a
+	// and sweep's collector both act on refs/heads/<name>. Adopting a
 	// directory whose branch differs would aim those at the wrong branch, so
 	// the mismatch is refused instead of recorded.
 	branch := strings.TrimPrefix(entry.Branch, "refs/heads/")
@@ -376,7 +376,7 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 	case replacing && !existing.WorktreeRemoved:
 		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: %s is %w as %q; adopt only takes over unmanaged worktrees", entry.Path, errWorktreeAlreadyManaged, name)
 	case replacing && existing.BranchOrName() != branch:
-		// That record is all that lets prune collect the branch.
+		// That record is all that lets sweep collect the branch.
 		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: the name %q belongs to a removed worktree whose branch %q was kept; delete that branch and run sweep first", name, existing.BranchOrName())
 	case !replacing && !os.IsNotExist(scErr):
 		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: reading metadata: %w", scErr)
@@ -386,13 +386,13 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 	// create uses (spec §6). Adopt does not enter its target and the target may
 	// even BE the active root, in which case an active-root merge target would
 	// name the adopted lane's own branch — making it trivially "merged" and so
-	// collectible by the next prune. The main checkout's branch is the stable,
+	// collectible by the next sweep. The main checkout's branch is the stable,
 	// non-self-referential answer.
 	mergeTarget := branchAtRoot(run, st.mainRepoRoot)
 
 	// base_sha is where this lane diverged from that target, never its current
 	// HEAD: recording HEAD would make an adopted lane full of committed work
-	// satisfy prune's `unchanged` predicate (tip == base) and be collected,
+	// satisfy sweep's `unchanged` predicate (tip == base) and be collected,
 	// branch and all, on the next sweep. When no merge base can be computed
 	// (detached main checkout, unrelated histories) both fields stay empty,
 	// which lands every downstream predicate in its conservative arm — merge

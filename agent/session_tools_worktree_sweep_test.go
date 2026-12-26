@@ -17,8 +17,8 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// These are REAL-git integration tests for the manage_worktree list and prune
-// arms (spec §5 list steps 1-3; prune sweeps 1-3). They reuse
+// These are REAL-git integration tests for the manage_worktree list and sweep
+// arms (spec §5 list steps 1-3; sweep passes 1-3). They reuse
 // wtRepo/wtGit/newWorktreeRepo/wtLaunchSession from
 // session_tools_worktree_create_test.go and session_tools_worktree_switch_test.go.
 
@@ -245,12 +245,12 @@ func TestWorktreeList_ExecuteCall_NoMaxCharsTruncation(t *testing.T) {
 	}
 }
 
-// sweepOp drives the prune operation through the registered tool surface.
+// sweepOp drives the sweep operation through the registered tool surface.
 func (r *wtRepo) sweepOp(t *testing.T) (map[string]any, error) {
 	return r.sweepOpArgs(t, nil)
 }
 
-// sweepOpArgs drives the prune operation with extra tool arguments beyond the
+// sweepOpArgs drives the sweep operation with extra tool arguments beyond the
 // operation name (the orphan arm's orphaned_delegate_days).
 func (r *wtRepo) sweepOpArgs(t *testing.T, extra map[string]any) (map[string]any, error) {
 	t.Helper()
@@ -266,7 +266,7 @@ func (r *wtRepo) sweepOpArgs(t *testing.T, extra map[string]any) (map[string]any
 	}
 	m, ok := out.(map[string]any)
 	if !ok {
-		t.Fatalf("prune result is %T, want map[string]any", out)
+		t.Fatalf("sweep result is %T, want map[string]any", out)
 	}
 	return m, nil
 }
@@ -298,8 +298,8 @@ func findEntry(t *testing.T, entries []map[string]any, name string) map[string]a
 	return nil
 }
 
-// pruneEntries extracts "removed" or "skipped" from a prune result.
-func pruneEntries(t *testing.T, out map[string]any, key string) []map[string]any {
+// sweepEntries extracts "removed" or "skipped" from a prune result.
+func sweepEntries(t *testing.T, out map[string]any, key string) []map[string]any {
 	t.Helper()
 	raw, ok := out[key].([]map[string]any)
 	if !ok {
@@ -308,9 +308,9 @@ func pruneEntries(t *testing.T, out map[string]any, key string) []map[string]any
 	return raw
 }
 
-// findPruneEntry locates a prune-report entry by name across removed/skipped
+// findSweepEntry locates a prune-report entry by name across removed/skipped
 // lists, failing the test if absent.
-func findPruneEntry(t *testing.T, entries []map[string]any, name string) map[string]any {
+func findSweepEntry(t *testing.T, entries []map[string]any, name string) map[string]any {
 	t.Helper()
 	for _, e := range entries {
 		if e["name"] == name {
@@ -778,7 +778,7 @@ func TestWorktreeSweep_Sweep1_RevParseHeadFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "lane")
+	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "lane")
 	if e == nil {
 		t.Fatal("lane not reported skipped")
 	}
@@ -807,7 +807,7 @@ func TestWorktreeSweep_Sweep1_MergeCheckFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "lane")
+	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "lane")
 	if e == nil {
 		t.Fatal("lane not reported skipped")
 	}
@@ -832,7 +832,7 @@ func TestWorktreeSweep_Sweep1_BranchDeleteFailsDuringCollect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "skipped"), "lane") == nil {
+	if findSweepEntry(t, sweepEntries(t, out, "skipped"), "lane") == nil {
 		t.Errorf("prune did not report the lane whose branch it could not delete as skipped: %+v", out)
 	}
 	if _, err := worktree.ReadSidecar(r.metaDir(t, r.canonicalMain(t)), "lane"); err != nil {
@@ -855,7 +855,7 @@ func TestWorktreeSweep_Sweep1_GoneBranchLaneCollected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune with an already-gone branch: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "removed"), "gone-branch-lane")
+	e := findSweepEntry(t, sweepEntries(t, out, "removed"), "gone-branch-lane")
 	if e == nil {
 		t.Fatalf("gone-branch-lane not collected: %+v", out)
 	}
@@ -886,11 +886,11 @@ func TestWorktreeSweep_Sweep1_GoneBranchLaneDoesNotBlockOtherLanes(t *testing.T)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	removed := pruneEntries(t, out, "removed")
-	if findPruneEntry(t, removed, "aaa-gone-branch-lane") == nil {
+	removed := sweepEntries(t, out, "removed")
+	if findSweepEntry(t, removed, "aaa-gone-branch-lane") == nil {
 		t.Fatalf("gone-branch lane not collected: %+v", out)
 	}
-	if findPruneEntry(t, removed, "zzz-ordinary-lane") == nil {
+	if findSweepEntry(t, removed, "zzz-ordinary-lane") == nil {
 		t.Fatalf("ordinary lane left uncollected; a stale lane blocked the pass: %+v", removed)
 	}
 	for _, p := range []string{stalePath, ordinaryPath} {
@@ -919,7 +919,7 @@ func TestWorktreeSweep_Sweep1_BranchDeleteRealFailureKeepsTheRecord(t *testing.T
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "skipped"), "blocked-lane") == nil {
+	if findSweepEntry(t, sweepEntries(t, out, "skipped"), "blocked-lane") == nil {
 		t.Errorf("prune did not report the lane whose branch it could not delete as skipped: %+v", out)
 	}
 	if !branchExistsInRepo(t, r.mainRoot, "main") {
@@ -950,7 +950,7 @@ func TestWorktreeSweep_Sweep1_GoneBranchPrefixCollisionCollected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune with a gone branch that prefixes an existing branch: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "removed"), "gone-prefix-lane")
+	e := findSweepEntry(t, sweepEntries(t, out, "removed"), "gone-prefix-lane")
 	if e == nil {
 		t.Fatalf("gone-prefix-lane not collected: %+v", out)
 	}
@@ -1044,7 +1044,7 @@ func TestWorktreeSweep_Sweep2_NoMetaDirReturnsCleanly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune with no .meta dir ever created: %v", err)
 	}
-	if len(pruneEntries(t, out, "removed")) != 0 || len(pruneEntries(t, out, "skipped")) != 0 {
+	if len(sweepEntries(t, out, "removed")) != 0 || len(sweepEntries(t, out, "skipped")) != 0 {
 		t.Errorf("prune with nothing managed = %+v, want empty removed/skipped", out)
 	}
 }
@@ -1069,7 +1069,7 @@ func TestWorktreeSweep_Sweep2_RevParseVerifyFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "lane")
+	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "lane")
 	if e == nil {
 		t.Fatal("lane not reported skipped")
 	}
@@ -1150,8 +1150,8 @@ func TestWorktreeSweep_Sweep1_RemovesDisposableMatrix(t *testing.T) {
 			if err != nil {
 				t.Fatalf("prune: %v", err)
 			}
-			removed := pruneEntries(t, out, "removed")
-			e := findPruneEntry(t, removed, tc.lane)
+			removed := sweepEntries(t, out, "removed")
+			e := findSweepEntry(t, removed, tc.lane)
 			if e == nil {
 				t.Fatalf("%s not in removed: %+v", tc.lane, removed)
 			}
@@ -1267,8 +1267,8 @@ func TestWorktreeSweep_Sweep1_SkipsProtectedMatrix(t *testing.T) {
 			if err != nil {
 				t.Fatalf("prune: %v", err)
 			}
-			skipped := pruneEntries(t, out, "skipped")
-			e := findPruneEntry(t, skipped, tc.lane)
+			skipped := sweepEntries(t, out, "skipped")
+			e := findSweepEntry(t, skipped, tc.lane)
 			if e == nil {
 				t.Fatalf("%s not in skipped: %+v", tc.lane, skipped)
 			}
@@ -1293,7 +1293,7 @@ func TestWorktreeSweep_Sweep1_SkipsProtectedMatrix(t *testing.T) {
 				if err != nil {
 					t.Fatalf("prune after clearing live stub: %v", err)
 				}
-				if findPruneEntry(t, pruneEntries(t, out2, "removed"), tc.lane) == nil {
+				if findSweepEntry(t, sweepEntries(t, out2, "removed"), tc.lane) == nil {
 					t.Fatal("live-lane not collected once live-work stub cleared")
 				}
 				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
@@ -1322,7 +1322,7 @@ func TestWorktreeSweep_Sweep1_SkipsMergeTargetUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "orphan-target-lane")
+	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "orphan-target-lane")
 	if e == nil {
 		t.Fatal("orphan-target-lane not reported skipped")
 	}
@@ -1363,7 +1363,7 @@ func TestWorktreeSweep_Sweep2_StaleSidecarDeletedPostGrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "removed"), "ghost")
+	e := findSweepEntry(t, sweepEntries(t, out, "removed"), "ghost")
 	if e == nil {
 		t.Fatal("ghost not reported removed")
 	}
@@ -1400,7 +1400,7 @@ func TestWorktreeSweep_Sweep2_CorruptReservationSurfaced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "torn-lane")
+	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "torn-lane")
 	if e == nil {
 		t.Fatal("corrupt reservation not reported skipped")
 	}
@@ -1436,7 +1436,7 @@ func TestWorktreeSweep_Sweep2_FreshSidecarSurvivesGrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "racing")
+	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "racing")
 	if e == nil {
 		t.Fatal("racing not reported skipped")
 	}
@@ -1467,7 +1467,7 @@ func TestWorktreeSweep_Sweep2_AdoptedBranchSidecarDroppedBranchKept(t *testing.T
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "removed"), "adopt-lane")
+	e := findSweepEntry(t, sweepEntries(t, out, "removed"), "adopt-lane")
 	if e == nil {
 		t.Fatal("adopt-lane not reported removed (sidecar drop)")
 	}
@@ -1508,7 +1508,7 @@ func TestWorktreeSweep_Sweep2_ResetToBaseCollected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "removed"), "reset-lane")
+	e := findSweepEntry(t, sweepEntries(t, out, "removed"), "reset-lane")
 	if e == nil {
 		t.Fatal("reset-lane not reported removed")
 	}
@@ -1539,7 +1539,7 @@ func TestWorktreeSweep_Sweep2_CheckedOutBranchSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "checkedout-lane")
+	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "checkedout-lane")
 	if e == nil {
 		t.Fatal("checkedout-lane not reported skipped")
 	}
@@ -1567,7 +1567,7 @@ func TestWorktreeSweep_Sweep2_UnmergedResidueKept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "residue-lane")
+	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "residue-lane")
 	if e == nil {
 		t.Fatal("residue-lane not reported skipped")
 	}
@@ -1758,6 +1758,26 @@ func TestWorktreeSweep_NamedLaneIsRefusedBeforeAnySweep(t *testing.T) {
 }
 
 // A blank name names no lane, so a sweep that carries one still sweeps.
+func TestWorktreeSweep_LaneSelectorIsRefusedBeforeAnySweep(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	lanes := scriptedLanesAtRoot(t, h, "merged-lane", "neighbor-lane")
+
+	// A delegate id or a path names one lane just as a name does.
+	for _, selector := range []struct{ field, value string }{
+		{"id", "dlg_0123456789abcdef0123"},
+		{"path", lanes["merged-lane"]},
+	} {
+		if _, err := h.exec(map[string]any{"operation": "sweep", selector.field: selector.value}); err == nil {
+			t.Errorf("sweep with %s was accepted", selector.field)
+			continue
+		}
+		for name, path := range lanes {
+			h.requireLaneIntact(t, path, name)
+		}
+	}
+}
+
 func TestWorktreeSweep_BlankNameSweepsEveryLane(t *testing.T) {
 	t.Parallel()
 	h, _ := newWorktreeFaultSession(t)

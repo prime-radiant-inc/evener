@@ -63,13 +63,13 @@ func TestALaneThatMovedWithItsDirectoryIsStillManaged(t *testing.T) {
 				t.Fatalf("remove: %v", err)
 			}
 			if _, err := r.s.worktreeSweep(ctx, 0); err != nil {
-				t.Fatalf("prune: %v", err)
+				t.Fatalf("sweep: %v", err)
 			}
 			if _, err := os.Lstat(lane); !os.IsNotExist(err) {
-				t.Errorf("prune left %s: %v", lane, err)
+				t.Errorf("sweep left %s: %v", lane, err)
 			}
 			if r.branchExists(t, name) {
-				t.Error("prune left the branch")
+				t.Error("sweep left the branch")
 			}
 		},
 		"switch, then close": func(t *testing.T, r *wtRepo, name, lane string) {
@@ -181,7 +181,7 @@ func TestAWorktreeNamedLikeADeletedLaneIsNotThatLane(t *testing.T) {
 	if err := os.RemoveAll(lane); err != nil {
 		t.Fatalf("RemoveAll: %v", err)
 	}
-	wtGit(t, r.mainRoot, "worktree", "sweep")
+	wtGit(t, r.mainRoot, "worktree", "prune")
 
 	if _, err := r.s.worktreeRemove(context.Background(), "work", false, false, true); err != nil {
 		t.Fatalf("remove: %v", err)

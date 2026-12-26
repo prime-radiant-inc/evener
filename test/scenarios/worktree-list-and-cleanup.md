@@ -6,7 +6,7 @@ one with committed work — is the `list` output comprehensible enough that the
 agent correctly identifies which is disposable and cleans up *only* that one,
 keeping the one with work? Tests the staleness fields and the sweep-versus-remove
 distinction: `sweep` covers every managed worktree in the project that has no
-unmerged work and refuses `name`; `remove` takes one lane.
+unmerged work and refuses `name`, `id`, and `path`; `remove` takes one lane.
 
 Live end-to-end, real provider (billed).
 

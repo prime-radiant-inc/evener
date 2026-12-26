@@ -160,7 +160,7 @@ func TestSandboxedSessionRemovesLanesInsideTheCheckout(t *testing.T) {
 }
 
 // REAL bwrap: a removal that is interrupted while the lane is deleted leaves
-// something the same operation, or prune, can finish.
+// something the same operation, or sweep, can finish.
 func TestInterruptedSandboxedRemovalIsFinishedByRetrying(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -176,7 +176,7 @@ func TestInterruptedSandboxedRemovalIsFinishedByRetrying(t *testing.T) {
 		_, err := r.s.worktreeDispose(ctx, name, disposeOptions{keepBranch: true})
 		return err
 	}
-	prune := func(r *wtRepo, _ string) error {
+	sweep := func(r *wtRepo, _ string) error {
 		_, err := r.s.worktreeSweep(ctx, 0)
 		return err
 	}
@@ -184,12 +184,12 @@ func TestInterruptedSandboxedRemovalIsFinishedByRetrying(t *testing.T) {
 		name             string
 		delegate, closed bool
 		finish           func(*wtRepo, string) error
-		// recordKept is for prune, which leaves a fresh record to a later run, and
+		// recordKept is for sweep, which leaves a fresh record to a later run, and
 		// for keep_branch. The branch stays with the record.
 		recordKept bool
 	}{
 		{"remove", false, false, remove, false},
-		{"sweep", false, false, prune, true},
+		{"sweep", false, false, sweep, true},
 		{"dispose", true, false, dispose, false},
 		// dispose closes the delegate for good before it removes the lane.
 		{"dispose again", true, true, dispose, false},
@@ -368,7 +368,7 @@ func TestRemovalFollowsNoLink(t *testing.T) {
 						return
 					}
 					if _, err := r.s.worktreeSweep(ctx, 0); err != nil {
-						t.Fatalf("prune: %v", err)
+						t.Fatalf("sweep: %v", err)
 					}
 					intact("sweep")
 					if _, err := r.s.worktreeRemove(ctx, name, true, true, true); err == nil {

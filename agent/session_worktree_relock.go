@@ -35,7 +35,7 @@ const (
 	// locked, or already-own-marker adopted). The P3 invariant holds for it.
 	reLockDone reLockOutcome = iota
 	// reLockSkipped: nothing to do and nothing exposed — the lane directory is
-	// gone (already disposed/pruned; the stat crash net covers it) or it is
+	// gone (already disposed/swept; the stat crash net covers it) or it is
 	// foreign-locked (someone switched in; not ours to touch, spec §9 Guards).
 	reLockSkipped
 	// reLockFailed: the re-lock could not be completed (lock state unverifiable
@@ -206,7 +206,7 @@ func (s *Session) reLockOwnLane(local *execenv.LocalExecutionEnvironment, lane i
 	case delegateLaneAdopt:
 		return reLockDone // already carries our own dlg marker (lock held across resume)
 	case delegateLaneGone, delegateLaneNoRepo, delegateLaneUnrecorded, delegateLaneRefuse:
-		// Gone (disposed/pruned), lockless to manage, or someone else's —
+		// Gone (disposed/swept), lockless to manage, or someone else's —
 		// not ours to touch, spec §9 Guards.
 		return reLockSkipped
 	case delegateLaneUnlocked:
@@ -230,7 +230,7 @@ var errDelegateLaneHeld = errors.New("lane held by another session")
 // marker on an isolated delegate's lane before a revive hands the lane back to
 // a child runtime — retained runtimes included. Close-time disposal leaves a
 // kept changed lane unlocked ("switch-able until revived", spec §9 Guards),
-// and prune's orphan arm (#5471) and the documented manual unlock can release
+// and sweep's orphan arm (#5471) and the documented manual unlock can release
 // a resumable delegate's lane; an unlocked lane is re-locked, a lane already
 // carrying this session's marker is adopted, and a lane held by anyone else —
 // or removed outright — is a refusal: revival never runs a child in a
@@ -275,7 +275,7 @@ func (s *Session) reviveRevalidateDelegateLane(local *execenv.LocalExecutionEnvi
 // turn is about to run in before it hands the retained child another turn:
 // the child's own when it is worktree-isolated, and otherwise the isolated
 // ancestor's lane it shares. The releases that threaten revival (close-time
-// disposal, prune's orphan arm, the documented manual unlock) threaten the
+// disposal, sweep's orphan arm, the documented manual unlock) threaten the
 // drive just the same: an unlocked lane is re-locked, and a lane held by
 // anyone else or removed outright refuses the launch — the drive reports
 // not-launched (its notifications stay queued) and the lane is never touched.
@@ -303,7 +303,7 @@ func (s *Session) validateDrivenDelegateLane(sub *subagent) bool {
 // shares. The launch itself is activity of the session each isolated lane's
 // marker names — every ancestor the orphan reclaim consults, settled ones
 // included — so it is recorded in each of their evidence before the lane is
-// adopted or re-locked; a launch that interleaves with a prune leaves the
+// adopted or re-locked; a launch that interleaves with a sweep leaves the
 // release recheck seeing a live parent. A delegate with no lane of this
 // tree's own runs in this session's checkout, which no reclaim can release,
 // and a launch on a non-local environment has no git worktree to validate.
@@ -335,7 +335,7 @@ func (s *Session) revalidateLaneForLaunch(delegateID string) error {
 const activityEvidenceRefreshFloor = time.Minute
 
 // minOrphanedDelegateDays is the smallest positive orphaned_delegate_days
-// the prune tool accepts, derived from the refresh cadence: a live tree's
+// the sweep tool accepts, derived from the refresh cadence: a live tree's
 // evidence is never older than the refresh floor plus the tick interval (a
 // tick skips a transcript inside the floor; the next one refreshes it), so
 // the minimum sits a full tick-window above the floor with margin for
@@ -404,7 +404,7 @@ func (s *Session) startLaneEvidenceTicker(ctx context.Context) (stop func()) {
 // jobs, not just its turns and drains. A settled delegate with a live
 // background job produces no phase reports and runs no turn — the two
 // carriers every other refresh rides — so a job that waits silently for
-// hours would leave the evidence stale enough for a foreign prune to
+// hours would leave the evidence stale enough for a foreign sweep to
 // release the lane under the running work. The hold begins with the first
 // running job and is released when the last one leaves the running set; the
 // tick itself is the turn ticker's (startLaneEvidenceTicker) parented to

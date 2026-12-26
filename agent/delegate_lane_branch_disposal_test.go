@@ -62,7 +62,7 @@ func TestDelegateLaneBranchCanary_DisposeFullLane(t *testing.T) {
 // A lane record that never resolved its branch (a future caller's omission)
 // must not let the mechanics delete the sidecar and strand the real branch
 // behind it: nothing is touched, and the lane stays exactly as it was.
-func TestDelegateLaneBranchCanary_UnresolvedBranchLeavesLaneForPrune(t *testing.T) {
+func TestDelegateLaneBranchCanary_UnresolvedBranchLeavesLaneForSweep(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
@@ -220,7 +220,7 @@ func TestDelegateLaneBranchCanary_RemoveCascadeReportsNamedBranch(t *testing.T) 
 	assertCanaryLaneGone(t, r, id, lanePath)
 }
 
-// The P3 residue sweep (prune sweep 1 through collectLane) must collect an
+// The P3 residue sweep (sweep pass 1 through collectLane) must collect an
 // unlocked, unchanged, past-grace foreign lane by deleting its named branch.
 func TestDelegateLaneBranchCanary_P3ResidueSweepCollectsNamedBranch(t *testing.T) {
 	t.Parallel()
@@ -250,9 +250,9 @@ func TestDelegateLaneBranchCanary_Sweep2CollectsNamedBranch(t *testing.T) {
 
 	out, err := r.sweepOp(t)
 	if err != nil {
-		t.Fatalf("prune: %v", err)
+		t.Fatalf("sweep: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "removed"), id)
+	e := findSweepEntry(t, sweepEntries(t, out, "removed"), id)
 	if e == nil {
 		t.Fatal("the divergent orphan lane was not reported removed")
 	}
@@ -286,9 +286,9 @@ func TestDelegateLaneBranchCanary_RemoveDeleteBranch(t *testing.T) {
 // A branch any existing sidecar claims refuses the spawn even when git no
 // longer has the branch (the residue a failed sidecar delete can leave after a
 // branch collection). Without the refusal a stale sidecar and a new lane would
-// both claim the branch, and prune sweep 2 would judge each claim by its own —
+// both claim the branch, and sweep pass 2 would judge each claim by its own —
 // possibly outdated — metadata, deleting the new lane's branch. The stale
-// claim itself must be untouched: creation is not prune.
+// claim itself must be untouched: creation is not sweep.
 func TestDelegateLaneBranchCanary_CreationRefusesSidecarClaimedBranch(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)

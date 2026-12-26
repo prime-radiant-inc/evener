@@ -376,7 +376,7 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 			// worktrees would be able to force-remove sibling lanes the parent
 			// created; see rootOnlyWorktreeTools).
 			if operation != "dispose" && deps.worktreeGuard.disposeOnly != nil && deps.worktreeGuard.disposeOnly() {
-				return nil, fmt.Errorf("manage_worktree %s: refused — you run inside your own isolation worktree lane, so you may only dispose your own delegates' lanes (operation=dispose); creating, switching, listing, removing, pruning, or unlocking worktrees could disturb the sibling lanes your parent created", operation)
+				return nil, fmt.Errorf("manage_worktree %s: refused — you run inside your own isolation worktree lane, so you may only dispose your own delegates' lanes (operation=dispose); creating, switching, listing, removing, sweeping, or unlocking worktrees could disturb the sibling lanes your parent created", operation)
 			}
 			// Admit the WHOLE operation on the close fence, here, at the one
 			// entry every operation passes through (worktreeGuard is wired only
@@ -605,10 +605,12 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 				}
 				return ret, nil
 			case "sweep":
-				// The operation ignores `name`; accepting it here would sweep every lane
+				// The operation ignores arguments that pick one lane; accepting one would sweep every lane
 				// while the caller believes one lane was named.
-				if name, _ := args["name"].(string); strings.TrimSpace(name) != "" {
-					return nil, errors.New("manage_worktree sweep: name is not accepted; sweep covers every managed worktree in this project; to clear one lane use remove with name and delete_branch=true")
+				for _, selector := range []string{"name", "id", "path"} {
+					if value, _ := args[selector].(string); strings.TrimSpace(value) != "" {
+						return nil, fmt.Errorf("manage_worktree sweep: %s is not accepted; sweep covers every managed worktree in this project; to clear one lane use remove with name and delete_branch=true, or dispose with the delegate's id", selector)
+					}
 				}
 				orphanedDays, _ := args["orphaned_delegate_days"].(float64)
 				if orphanedDays > 0 && orphanedDays < minOrphanedDelegateDays {

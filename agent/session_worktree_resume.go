@@ -250,7 +250,7 @@ func worktreeGitEntryExists(path string) bool {
 // worktree": when a session's env is already rooted inside a managed
 // worktree and occupancy is not already tracked (resumeWorktreeReentry, if
 // it ran, would have set it), apply the idempotent EvInitInside lock rule so
-// the session is not silently prune-collectible mid-session (spec §5
+// the session is not silently sweep-collectible mid-session (spec §5
 // occupancy locks, rev-7 review finding: "a session merely launched inside a
 // kept lane held no lock and was sweep-collectible mid-session"). A foreign
 // lock warns loudly and continues co-occupying rather than refusing — a

@@ -30,7 +30,7 @@ func TestSweep_RegistrySweepKeepsOnlyRecordOfDetachedCommits(t *testing.T) {
 
 			out, err := r.sweepOp(t)
 			if err != nil {
-				t.Fatalf("prune: %v", err)
+				t.Fatalf("sweep: %v", err)
 			}
 
 			if got := out["registry_pruned"]; got != !tc.commit {

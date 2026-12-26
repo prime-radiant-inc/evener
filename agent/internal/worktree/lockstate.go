@@ -95,9 +95,9 @@ const (
 	// caller (the parent-only rule), a check ClassifyReason deliberately does
 	// not make for the other delegate lifecycle events.
 	EvUnlockDelegate
-	// EvPruneCandidate: `sweep` evaluating a candidate managed worktree
+	// EvSweepCandidate: `sweep` evaluating a candidate managed worktree
 	// (§5 sweep pass 1, table row "prune candidate").
-	EvPruneCandidate
+	EvSweepCandidate
 )
 
 // LockAction is the single lock manipulation Decide prescribes. The caller
@@ -202,8 +202,8 @@ func (e LockEvent) String() string {
 		return "EvDisposeChanged"
 	case EvUnlockDelegate:
 		return "EvUnlockDelegate"
-	case EvPruneCandidate:
-		return "EvPruneCandidate"
+	case EvSweepCandidate:
+		return "EvSweepCandidate"
 	default:
 		return "LockEvent(?)"
 	}
@@ -260,7 +260,7 @@ func (a LockAction) String() string {
 //     own → treated as Foreign.
 //   - Create events (EvCreate, EvDelegateCreate): the tree does not exist yet,
 //     so every locked state is unreachable ("—") and refuses.
-//   - EvPruneCandidate: owner-independent — any lock skips.
+//   - EvSweepCandidate: owner-independent — any lock skips.
 func Decide(ev LockEvent, st LockState) LockAction {
 	switch ev {
 
@@ -501,7 +501,7 @@ func Decide(ev LockEvent, st LockState) LockAction {
 			return ActRefuse
 		}
 
-	case EvPruneCandidate:
+	case EvSweepCandidate:
 		// Row "prune candidate": unlocked → eligible (other conditions apply);
 		// any locked state → skip. Owner-independent (§5 sweep pass 1: "not
 		// locked" protects the current session, other sessions, and live

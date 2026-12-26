@@ -119,7 +119,7 @@ One tool, selected by `operation`:
 | `exit` | Leaves the current worktree and returns to where the session was before, without touching the worktree itself. | none |
 | `list` | Reports the managed lanes wherever they are (path, branch, lock/occupant state, and how stale it is — age, dirty, commits ahead, merged), plus any unmanaged worktree found in the creation directory, in a separate id-less section. Returns one page at a time. | `limit` (page size, 1 through 15; default 15 — outside that range the call is rejected before it runs), `offset` (0-based start index, default 0; negative is rejected) |
 | `remove` | Deletes a worktree (and, optionally, its branch). | `name` (required), `force` (retire this session's own retained-idle children under the lane and allow unverified branch deletion), `force_dirty` (skip the dirty-tree safety check), `delete_branch` (also delete the branch, if it's safe to) |
-| `sweep` | Removes every managed worktree in this project that has no unmerged work (unlocked, idle, clean, and either untouched or merged), and says why it kept the rest. Refuses a `name` argument; to clear one lane, use `remove` with `name` and `delete_branch=true`. | `orphaned_delegate_days` (optional; also release delegate-lane locks whose parent session provably cannot act — default 0 keeps the locked-lane rule absolute) |
+| `sweep` | Removes every managed worktree in this project that has no unmerged work (unlocked, idle, clean, and either untouched or merged), and says why it kept the rest. Refuses the `name`, `id`, and `path` arguments; to clear one lane, use `remove` with `name` and `delete_branch=true`. | `orphaned_delegate_days` (optional; also release delegate-lane locks whose parent session provably cannot act — default 0 keeps the locked-lane rule absolute) |
 | `unlock` | Releases a direct worktree-isolated delegate's lane lock without retiring it, so the parent can switch in and recover its work when the delegate can no longer be reached or revived. The delegate stays resumable and its worktree, branch and uncommitted work stay in place; a later send re-locks the lane. | `id` (required — the `dlg_…` delegate id) |
 | `dispose` | Retires one finished delegate isolation lane by its delegate id — unlocks it, removes the worktree, deletes its branch (or keeps it), and marks the delegate disposed. | `id` (required — the `dlg_…` delegate id), `keep_branch` (keep the branch, merged or not), `force` (discard unmerged commits), `force_dirty` (discard uncommitted changes) |
 
@@ -254,7 +254,7 @@ of effect. Every other live-work blocker still fails closed.
 
 `sweep` is the "clean up everything that's safe to clean up" call — the one-shot
 alternative to remembering to `remove` every finished lane by hand. It covers every
-managed worktree in this project, never a single lane: it refuses a `name` argument,
+managed worktree in this project, never a single lane: it refuses a `name`, `id`, or `path` argument,
 and to clear one lane, use `remove` with `name` and `delete_branch=true`. It removes
 the lanes that are simultaneously: unlocked, not currently in use by any live shell
 job or delegate under this session, clean (no uncommitted changes), and either

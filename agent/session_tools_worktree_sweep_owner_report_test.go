@@ -2,7 +2,7 @@ package agent
 
 // REAL git (see docs/developing-evener/testing.md): the reporting contract of
 // issue #5471's fallback. A managed lane locked by a delegate marker whose
-// owner session tree is NOT this session is still never collected by `prune`
+// owner session tree is NOT this session is still never collected by `sweep`
 // — but its skip entry now carries the owner-liveness verdict, so a session
 // facing a pile of locked delegate lanes can tell the dead-looking owners
 // (the issue's 58 trees, ~6.7 GB) from live ones before applying the
@@ -81,15 +81,15 @@ func requireLaneReportedSkippedAndKept(t *testing.T, r *wtRepo, lane, path, want
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	skipped := pruneEntries(t, out, "skipped")
-	e := findPruneEntry(t, skipped, lane)
+	skipped := sweepEntries(t, out, "skipped")
+	e := findSweepEntry(t, skipped, lane)
 	if e == nil {
 		t.Fatalf("%s not in skipped: %+v", lane, skipped)
 	}
 	if e["reason"] != wantReason {
 		t.Errorf("%s reason = %v, want %q", lane, e["reason"], wantReason)
 	}
-	if collected := findPruneEntry(t, pruneEntries(t, out, "removed"), lane); collected != nil {
+	if collected := findSweepEntry(t, sweepEntries(t, out, "removed"), lane); collected != nil {
 		t.Errorf("%s collected by prune on an owner verdict: %+v", lane, collected)
 	}
 	if _, statErr := os.Stat(filepath.Join(path, ".git")); statErr != nil {
@@ -168,7 +168,7 @@ func TestWorktreeSweepReportsUnverifiableDelegateLaneOwner(t *testing.T) {
 // prune's reporting contract (issue #5471), so the gate is the policy: the
 // residue policy leaves reclaimStrandedOwnMarker (the model-facing-only
 // field) unset. Under the residue policy the built skip reason must stay the
-// bare locked marker — no probe — while the model-facing prune on the very
+// bare locked marker — no probe — while the model-facing sweep on the very
 // same lane still reports the verdict. The lane is collected by neither.
 func TestLaneResidueSweepSkipsOwnerLivenessProbes(t *testing.T) {
 	t.Parallel()
@@ -228,6 +228,6 @@ func TestLaneResidueSweepSkipsOwnerLivenessProbes(t *testing.T) {
 		t.Errorf("sweep-skipped-lane worktree removed: %v", statErr)
 	}
 
-	// The model-facing prune on the same lane still reports the verdict.
+	// The model-facing sweep on the same lane still reports the verdict.
 	requireLaneReportedSkippedAndKept(t, r, "sweep-skipped-lane", path, "locked ("+marker+"); owner-dead-looking")
 }

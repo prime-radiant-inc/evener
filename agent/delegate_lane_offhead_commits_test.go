@@ -30,7 +30,7 @@ func TestLaneBranchCommitsSurviveCollectorsWhenHeadIsAtBase(t *testing.T) {
 		}},
 		{name: "sweep", foreign: true, collect: func(t *testing.T, r *wtRepo, _, _ string) {
 			if _, err := r.sweepOp(t); err != nil {
-				t.Fatalf("prune: %v", err)
+				t.Fatalf("sweep: %v", err)
 			}
 		}},
 	} {

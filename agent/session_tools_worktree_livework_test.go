@@ -20,7 +20,7 @@ import (
 //
 // The subject throughout is evener's own guard: what liveWorkUnder enumerates from
 // evener's shell jobs, stable delegate descriptors, and subagent envs, and how
-// remove and prune respond to it.
+// remove and sweep respond to it.
 // The blockers stay real (real background shell jobs, real child sessions); only
 // the lane the guard is asked about is built on the scripted git boundary
 // (scriptedLaneRepo, driven through wtRepo's shared operation helpers). See
@@ -633,12 +633,12 @@ func seedRetainedSharedDelegateAtPath(t *testing.T, s *Session, child *Session, 
 	return delegateID
 }
 
-// --- real prune plumbing (not the stub) ---
+// --- real sweep plumbing (not the stub) ---
 
 // TestWorktreeSweep_Sweep1_SkipsLiveRealBackgroundShellJob mirrors
 // TestWorktreeSweep_Sweep1_SkipsLiveViaStub but drives a real background
 // shell job through the same liveWorkUnder scan remove uses, confirming
-// prune's call site (session_tools_worktree.go's sweep 1) sees the real
+// sweep's call site (session_tools_worktree.go's sweep 1) sees the real
 // plumbing too, not just the stub seam.
 func TestWorktreeSweep_Sweep1_SkipsLiveRealBackgroundShellJob(t *testing.T) {
 	t.Parallel()
@@ -668,9 +668,9 @@ func TestWorktreeSweep_Sweep1_SkipsLiveRealBackgroundShellJob(t *testing.T) {
 
 	out, err := r.sweepOp(t)
 	if err != nil {
-		t.Fatalf("prune: %v", err)
+		t.Fatalf("sweep: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "live-lane")
+	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "live-lane")
 	if e == nil {
 		t.Fatal("live-lane not reported skipped")
 	}
@@ -679,7 +679,7 @@ func TestWorktreeSweep_Sweep1_SkipsLiveRealBackgroundShellJob(t *testing.T) {
 		t.Errorf("reason = %q, want it to surface the live job id", reason)
 	}
 	if _, statErr := os.Stat(path); statErr != nil {
-		t.Errorf("live-work worktree removed by prune: %v", statErr)
+		t.Errorf("live-work worktree removed by sweep: %v", statErr)
 	}
 
 	if _, err := r.s.jobManager.stop(shellRes.JobID); err != nil {
@@ -689,9 +689,9 @@ func TestWorktreeSweep_Sweep1_SkipsLiveRealBackgroundShellJob(t *testing.T) {
 
 	out2, err := r.sweepOp(t)
 	if err != nil {
-		t.Fatalf("prune after the shell job stopped: %v", err)
+		t.Fatalf("sweep after the shell job stopped: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out2, "removed"), "live-lane") == nil {
+	if findSweepEntry(t, sweepEntries(t, out2, "removed"), "live-lane") == nil {
 		t.Fatal("live-lane not collected once the live shell job stopped")
 	}
 }

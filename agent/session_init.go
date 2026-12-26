@@ -2360,7 +2360,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	}
 
 	// Take the root session's process livelock (issue #5471): the lifetime
-	// flock whose release-by-OS at process death is what a later prune's
+	// flock whose release-by-OS at process death is what a later sweep's
 	// owner-liveness REPORTING reads. Root sessions only, non-blocking, and
 	// silent on failure — nothing gates or retries on it (see
 	// acquireSessionLivelock).

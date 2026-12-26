@@ -269,7 +269,7 @@ func TestSweepPolicy(t *testing.T) {
 	t.Parallel()
 	policy := sweepPolicy()
 	if !policy.abortOnError {
-		t.Fatalf("expected abortOnError=true for prune")
+		t.Fatalf("expected abortOnError=true for sweep")
 	}
 	if policy.disposableAt == nil {
 		t.Fatalf("expected non-nil disposableAt")

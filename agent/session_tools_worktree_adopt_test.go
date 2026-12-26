@@ -105,7 +105,7 @@ func TestWorktreeList_SurfacesUnmanagedWorktreesInTheirOwnSection(t *testing.T) 
 		t.Errorf("message = %q, want it to label the unmanaged worktree and name its path", msg)
 	}
 	// The digest's hands-off guarantee is model-facing text a caller acts on, so
-	// it is pinned to the two things remove really delivers: prune never touches
+	// it is pinned to the two things remove really delivers: sweep never touches
 	// an unmanaged worktree, and remove refuses one only without force (step 5
 	// gates on !force && !hasSidecar). Pinning the claims, not the sentence,
 	// leaves ordinary rewording free but fails if the promise itself changes.
@@ -199,7 +199,7 @@ func TestWorktreeAdopt_Refusals(t *testing.T) {
 	}{
 		{
 			// A registered worktree outside the managed root stays switchable and
-			// exitable but never evener's to remove or prune (spec §4 by-path step
+			// exitable but never evener's to remove or sweep (spec §4 by-path step
 			// 4), and adoption is the only thing that would change that.
 			name: "outside the managed root",
 			lane: "sibling",
@@ -228,7 +228,7 @@ func TestWorktreeAdopt_Refusals(t *testing.T) {
 		},
 		{
 			// A managed worktree's directory name IS its branch name: remove and
-			// prune both delete refs/heads/<name>, so adopting a mismatch would aim
+			// sweep both delete refs/heads/<name>, so adopting a mismatch would aim
 			// them at the wrong branch.
 			name: "branch differs from the directory name",
 			lane: "stray-lane",
@@ -291,7 +291,7 @@ func TestWorktreeAdopt_Refusals(t *testing.T) {
 
 // TestWorktreeAdopt_NothingAutoAdopts covers brief step 1(d): an un-adopted
 // worktree under the managed root stays un-adopted. remove refuses it even
-// with force, prune leaves it alone as sidecar-less, and neither
+// with force, sweep leaves it alone as sidecar-less, and neither
 // writes a sidecar behind the user's back — adoption is explicit only.
 func TestWorktreeAdopt_NothingAutoAdopts(t *testing.T) {
 	t.Parallel()
@@ -315,23 +315,23 @@ func TestWorktreeAdopt_NothingAutoAdopts(t *testing.T) {
 
 	pruneOut, err := r.sweepOp(t)
 	if err != nil {
-		t.Fatalf("prune: %v", err)
+		t.Fatalf("sweep: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, pruneOut, "removed"), "stray-lane"); e != nil {
-		t.Fatalf("prune removed the un-adopted worktree: %+v", e)
+	if e := findSweepEntry(t, sweepEntries(t, pruneOut, "removed"), "stray-lane"); e != nil {
+		t.Fatalf("sweep removed the un-adopted worktree: %+v", e)
 	}
-	skipped := findPruneEntry(t, pruneEntries(t, pruneOut, "skipped"), "stray-lane")
+	skipped := findSweepEntry(t, sweepEntries(t, pruneOut, "skipped"), "stray-lane")
 	if skipped == nil {
-		t.Fatal("prune did not report the un-adopted worktree as skipped")
+		t.Fatal("sweep did not report the un-adopted worktree as skipped")
 	}
 	if skipped["reason"] != "sidecar-less" {
-		t.Errorf("prune skip reason = %v, want sidecar-less", skipped["reason"])
+		t.Errorf("sweep skip reason = %v, want sidecar-less", skipped["reason"])
 	}
 
 	if _, statErr := os.Stat(strayPath); statErr != nil {
 		t.Errorf("un-adopted worktree was destroyed: %v", statErr)
 	}
 	if _, scErr := worktree.ReadSidecar(metaDir, "stray-lane"); scErr == nil {
-		t.Error("remove/prune auto-adopted the unmanaged worktree")
+		t.Error("remove/sweep auto-adopted the unmanaged worktree")
 	}
 }

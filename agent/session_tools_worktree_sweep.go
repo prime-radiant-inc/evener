@@ -186,7 +186,7 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 			break
 		}
 		// Not locked: the occupancy rule, owner-independent (spec §5 sweep 1;
-		// EvPruneCandidate skips any locked state regardless of whose marker).
+		// EvSweepCandidate skips any locked state regardless of whose marker).
 		lockSt := worktree.Unlocked
 		if e.Locked {
 			lockSt = worktree.ClassifyReason(e.LockReason, s.id, "")
@@ -220,7 +220,7 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 				orphanMark, orphanBasis = m, basis
 			}
 		}
-		if !staleOwnMarker && orphanMark.DelegateID == "" && worktree.Decide(worktree.EvPruneCandidate, lockSt) == worktree.ActSkip {
+		if !staleOwnMarker && orphanMark.DelegateID == "" && worktree.Decide(worktree.EvSweepCandidate, lockSt) == worktree.ActSkip {
 			reason := "locked"
 			if e.LockReason != "" {
 				reason = fmt.Sprintf("locked (%s)", e.LockReason)

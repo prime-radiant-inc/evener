@@ -180,10 +180,10 @@ func TestWorktreeSweep_OrphanArmWithholdsReleaseForRendezvousLiveOwner(t *testin
 	if err != nil {
 		t.Fatalf("prune with a rendezvous-live owner: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-rendezvous-live") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-rendezvous-live") != nil {
 		t.Fatalf("a rendezvous-proven live owner's lane was collected on stale-evidence inactivity: %+v", out)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "unlocked"), "orphan-rendezvous-live"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "unlocked"), "orphan-rendezvous-live"); e != nil {
 		t.Fatalf("a rendezvous-proven live owner's lane was reported unlocked: %+v", e)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); !locked {
@@ -218,10 +218,10 @@ func TestWorktreeSweep_OrphanArmWithholdsReleaseForRendezvousDoubt(t *testing.T)
 	if err != nil {
 		t.Fatalf("prune with a rendezvous doubt owner: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "orphan-rendezvous-doubt") != nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-rendezvous-doubt") != nil {
 		t.Fatalf("a lane whose only witness is unresolved doubt of a live daemon was collected on stale-evidence inactivity: %+v", out)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "unlocked"), "orphan-rendezvous-doubt"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "unlocked"), "orphan-rendezvous-doubt"); e != nil {
 		t.Fatalf("a lane whose only witness is unresolved doubt of a live daemon was reported unlocked: %+v", e)
 	}
 	if _, locked, reason := r.laneLocked(t, lane); !locked {

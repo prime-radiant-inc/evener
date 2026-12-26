@@ -87,10 +87,10 @@ func TestWorktreeSweep_ReclaimsStrandedOwnMarker(t *testing.T) {
 		t.Fatalf("prune: %v", err)
 	}
 
-	if e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "stranded"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "stranded"); e != nil {
 		t.Errorf("stranded lane skipped by prune with reason %v; its own-session marker must not block reclamation", e["reason"])
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "removed"), "stranded") == nil {
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), "stranded") == nil {
 		t.Fatalf("stranded lane not reclaimed by prune: %+v", out)
 	}
 	if _, locked, reason := r.laneLocked(t, strandedPath); locked {
@@ -160,7 +160,7 @@ func TestWorktreeSweep_StrandedOwnMarkerOnASkippedLaneKeepsItsLock(t *testing.T)
 			if err != nil {
 				t.Fatalf("prune: %v", err)
 			}
-			skipped := findPruneEntry(t, pruneEntries(t, out, "skipped"), "stranded")
+			skipped := findSweepEntry(t, sweepEntries(t, out, "skipped"), "stranded")
 			if skipped == nil {
 				t.Fatalf("stranded lane was not skipped: %+v", out)
 			}
@@ -198,7 +198,7 @@ func TestWorktreeSweep_LeavesAnotherSessionsMarkerAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	e := findPruneEntry(t, pruneEntries(t, out, "skipped"), "other")
+	e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "other")
 	if e == nil {
 		t.Fatalf("another session's lane was not skipped by prune: %+v", out)
 	}
@@ -272,7 +272,7 @@ func TestWorktreeSweep_FailedCollectionKeepsTheStrandedMarker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findPruneEntry(t, pruneEntries(t, out, "skipped"), "stranded") == nil {
+	if findSweepEntry(t, sweepEntries(t, out, "skipped"), "stranded") == nil {
 		t.Fatalf("prune did not report the lane it could not remove as skipped: %+v", out)
 	}
 	if _, statErr := os.Stat(strandedPath); statErr != nil {
@@ -325,7 +325,7 @@ func TestWorktreeSweep_AbandonsTheReleaseWhenTheMarkerChanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "removed"), "stranded"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "stranded"); e != nil {
 		t.Fatalf("prune collected a lane another session had taken: %+v", e)
 	}
 	if _, statErr := os.Stat(strandedPath); statErr != nil {
@@ -366,7 +366,7 @@ func TestWorktreeSweep_NeverReleasesAMarkerThatChangedAfterItWasConfirmed(t *tes
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "removed"), "stranded"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "stranded"); e != nil {
 		t.Fatalf("prune collected a lane another session had taken: %+v", e)
 	}
 	if _, statErr := os.Stat(strandedPath); statErr != nil {
@@ -399,7 +399,7 @@ func TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInEvenWithoutARecordedPath(
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "removed"), "rooted"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "rooted"); e != nil {
 		t.Fatalf("prune removed the lane the session is rooted in: %+v", e)
 	}
 	if _, statErr := os.Stat(rootedPath); statErr != nil {
@@ -497,7 +497,7 @@ func TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInsideOf(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if e := findPruneEntry(t, pruneEntries(t, out, "removed"), "rooted"); e != nil {
+	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "rooted"); e != nil {
 		t.Fatalf("prune removed the lane the session works inside: %+v", e)
 	}
 	if _, statErr := os.Stat(rootedPath); statErr != nil {
