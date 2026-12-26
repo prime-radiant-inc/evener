@@ -824,7 +824,6 @@ func TestMarketplaceErrorsNameNoPath(t *testing.T) {
 		{"lock-holder-migration-rename-marker-read-failure", renameMarkerFileName},
 		{"lock-holder-migration-record-read-failure", migrationRecordFileName},
 	} {
-		tc := tc
 		cases = append(cases, noPathCase{
 			name: tc.name,
 			setup: func(t *testing.T) (*Manager, func() error, func(*testing.T, error)) {
