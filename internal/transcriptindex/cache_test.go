@@ -276,11 +276,11 @@ func TestCacheConcurrentAcquireSharesOneOpen(t *testing.T) {
 			name: "ordinary open",
 			newCache: func(t *testing.T, opens *atomic.Int32) (*Cache, string) {
 				path := openPaths(t, 1)[0]
+				c := NewCache(4)
+				t.Cleanup(func() { _ = c.Close() })
 				old := cacheOpenHook
 				cacheOpenHook = func(string) { opens.Add(1) }
 				t.Cleanup(func() { cacheOpenHook = old })
-				c := NewCache(4)
-				t.Cleanup(func() { _ = c.Close() })
 				return c, path
 			},
 			checkRefCounts: true,
@@ -378,7 +378,7 @@ func TestCacheCloseBetweenOpenAndPublishLeavesNoEntryAndErrorsWaiters(t *testing
 	aDone := make(chan error, 1)
 	go func() {
 		x, err := c.Acquire(paths[0])
-		if err == nil {
+		if err == nil && x != nil {
 			c.Release(x)
 		}
 		aDone <- err
@@ -388,7 +388,7 @@ func TestCacheCloseBetweenOpenAndPublishLeavesNoEntryAndErrorsWaiters(t *testing
 	bDone := make(chan error, 1)
 	go func() {
 		x, err := c.Acquire(paths[0])
-		if err == nil {
+		if err == nil && x != nil {
 			c.Release(x)
 		}
 		bDone <- err

@@ -551,7 +551,6 @@ type fullReadTurnWant struct {
 	status          string
 	wantErrorNil    bool
 	wantErrorNonNil bool
-	wantError       *appwire.TurnError
 	durationNil     bool
 	checkDuration   bool
 	duration        int64
@@ -570,9 +569,6 @@ func (w fullReadTurnWant) check(t *testing.T, label string, turn appwire.Turn) {
 	}
 	if w.wantErrorNonNil && turn.Error == nil {
 		t.Fatalf("%s = %s, want the file's diagnostic", label, dump(turn))
-	}
-	if w.wantError != nil && !reflect.DeepEqual(turn.Error, w.wantError) {
-		t.Fatalf("%s = %s, want diagnostic %+v", label, dump(turn), w.wantError)
 	}
 	if w.durationNil && turn.DurationMS != nil {
 		t.Fatalf("%s = %s, want no duration", label, dump(turn))
@@ -705,7 +701,18 @@ func TestFullReadTurns(t *testing.T) {
 				}
 			}(),
 			turnID: "turn_c1",
-			want:   fullReadTurnWant{status: appwire.TurnStatusFailed, wantError: &appwire.TurnError{Message: "latest failure"}},
+			want:   fullReadTurnWant{status: appwire.TurnStatusFailed},
+			checkCalls: func(t *testing.T, turns []appwire.Turn, indexed []appitempaging.TranscriptItemCandidate) {
+				indexedTurn := turnOf(t, indexed, "turn_c1")
+				for i := range turns {
+					if turns[i].ID != "turn_c1" {
+						continue
+					}
+					if !reflect.DeepEqual(turns[i].Error, indexedTurn.Error) {
+						t.Fatalf("full read turn_c1 fragment %d = %s, want the index's diagnostic %+v", i, dump(turns[i]), indexedTurn.Error)
+					}
+				}
+			},
 		},
 		{
 			name: "open execution stays in progress", fixture: "open and reclaimed", entries: 2,
