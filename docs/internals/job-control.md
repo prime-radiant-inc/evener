@@ -405,13 +405,34 @@ branch on `type` and `id`; only shell rows carry `job_id`.
 
 ### Delegation allowance (recursive delegation)
 
-`delegate` accepts an optional `delegation_allowance` integer. Absent means the default grant: one level below the creator's own allowance (`max(0, own-1)`), so a delegate can delegate in turn until the chain reaches a leaf. An explicit `0` means a leaf delegate that cannot itself delegate; absent and `0` are therefore distinct, unlike the strict-zero rule used elsewhere on the job-control surface. There is no `minimum`/`maximum`/`default` keyword on the schema property.
+A child receives one less than its parent's allowance by default.
+At allowance two or higher, the [live schema](../../agent/session_tool_definitions.go)
+offers an optional integer `delegation_allowance`. Set it to `0`
+to create a leaf. At allowance one the only legal grant is zero,
+so the schema omits the parameter.
 
 **The grant rule.** A session may grant a child a `delegation_allowance` strictly less than its own allowance, so the chain always shortens and allowance 0 is a leaf. A grant `>=` the granter's own allowance is rejected with `invalid_request: delegation_allowance must be less than your own allowance (<A>); valid grants: <range>`, where `<A>` is the granter's allowance and `<range>` enumerates the grantable values (`0` at allowance 1, otherwise `0..<A-1>`). A session's own allowance is persisted in the delegate restore descriptor, so it survives restore. `job_list` reports `delegation_allowance` only when some legal grant lets the child delegate — that is, when the default grant `max(0, own-1)` is positive; lower values are omitted, so absence does not distinguish allowance 0 from 1.
 
-**The roster matches the grant.** The `agent_type` description lists each role's default tools as the ceiling the spawn applies to a delegate started with no `delegation_allowance`. It is the single source for current per-role capabilities, and its text says so: it is built from the live registry and the current CLI-MCP exclusion verdict, and it is rebuilt when that verdict changes (a config edit that makes a CLI-only tool reachable, or loses it again), not on an unchanged request. It supersedes any per-role tool list in an older launch prompt. The `<available_agents>` block carries what a launch prompt may safely hold — each role's description and default task list — and no tool list, because the launch system prompt is immutable and a list frozen into it would describe launch time forever. At allowance 1 the default grant is 0, so the `agent_type` roster advertises neither `delegate` nor the tools a leaf loses (`manage_worktree`, and `model_list`, which browses the model catalog for `delegate(model=…)`). A session at allowance 1 still carries `delegate` itself and still lists its roles; what it cannot do is start a child that delegates in turn.
+**Read the current role summary.** The `agent_type` description in
+`delegate` summarizes the capabilities of a child started with the
+default allowance and no isolation. It reflects registered tools and
+the current verdict on CLI-only MCP tools. The frozen
+`<available_agents>` block carries descriptions and default tasks.
+Check [the child tool policy](subagent-runtime-contracts.md#effective-capability-policy)
+for the difference between a role request, the ceiling recorded at
+creation, and the child's actual registry.
 
-**Availability matrix (allowance-gated).** Whether a child receives the delegation surface is governed by its granted allowance, not by a fixed depth gate. At allowance 0 the child is a leaf: it does not receive `delegate`, agent-type listings that require delegation are filtered out of its prompt, and its system prompt shows the leaf limits block. `job_watch` is present at every allowance — a session that can run jobs can always watch its own jobs — with each cross-session source authorizing itself (`parent` requires the `watch_parent:true` grant; a concrete job ID must belong to the watching session or an authorized live descendant). At allowance > 0 the child receives `delegate` (added to the default surface for an untyped child; a typed agent gets it only if its tool list names it), may grant onward allowances strictly smaller than its own, is told its allowance in its prompt, and sees the delegation + background-jobs prompt sections. A typed agent's tool list governs *what* the child gets; allowance governs *whether* the delegation tools are grantable at all — allowance never injects tools into a type that does not list them.
+**Check the allowance and the role.** A child with allowance zero
+cannot delegate, manage worktrees, or browse `model_list`. A session
+at allowance one can still offer `delegate` but can create only
+these leaf children. A positive grant permits the child to delegate
+if its role and tool policy allow it. An explicit tool list must
+include `delegate` for that to work. Each grant must be smaller than
+the grantor's own allowance.
+
+A leaf can still watch its own jobs. Each watch source checks access.
+For example, `job_watch(operation="create", source="parent")`
+requires `watch_parent:true` at creation.
 
 **Depth is the operator's knob.** A root session's allowance equals `MaxSubagentDepth` (default 2). Under defaults the root's allowance is 2, so its delegates receive allowance 1 by default and may delegate once more; their delegates are leaves. An operator caps the whole tree by lowering `MaxSubagentDepth` (1 makes every delegate a leaf), and a creator caps one branch by passing a smaller `delegation_allowance` or `0`.
 
@@ -712,12 +733,17 @@ dropped some models), so a failed listing stays distinct from an empty one
 and healthy providers' choices remain listed. Continuation pages omit
 `status`, so keep the first page's statuses while paging. Paging never lists a
 provider again: a `failure` or `timeout` entry keeps that status for the rest
-of the session. The
-snapshot is not a gate on the `model` override. To use a model from a provider
-whose listing failed, once the problem clears, pass it as `provider/model`. The
-spawn lists that provider again and refuses a model the listing does not offer,
-naming the ones it does. If that listing fails too, the spawn proceeds with the
-requested model. A resumed session captures a new snapshot.
+of the session. A resumed session captures a new snapshot.
+
+The snapshot helps you choose a model. A usable role preference wins
+even when the caller supplies `model`. If the role inherits or its
+preference fails, Evener tries the caller's explicit choice, then
+uses the parent when the caller omitted `model`. An explicit choice
+can trigger a fresh listing. A membership error stops creation, but
+a listing failure alone can leave the explicit choice in force.
+The child also inherits `model_fallbacks`. Check
+[delegate model selection](subagent-runtime-contracts.md#choosing-a-delegate-model)
+before sending work that must stay with one provider.
 
 Create return shape:
 
@@ -1560,7 +1586,8 @@ While a session is `awaiting` an `ask_user` reply, its autonomous job notificati
 
 Tool availability is part of the model-facing contract. If an implementation narrows these permissions for policy reasons, it must make that visible in tool availability or tool descriptions rather than failing late with surprising generic errors.
 
-This matrix is the job-tool slice of the broader effective-capability policy (how a child's whole tool set is narrowed, visibility vs execution, `grant_tools`). For that and the other cross-cutting subagent runtime contracts (lifecycle hooks, helper isolation, lineage), see [`subagent-runtime-contracts.md`](subagent-runtime-contracts.md).
+See [subagent runtime contracts](subagent-runtime-contracts.md)
+for the registry limits, lifecycle hooks, helper isolation, and lineage.
 
 ## Removed / intentionally absent tools
 

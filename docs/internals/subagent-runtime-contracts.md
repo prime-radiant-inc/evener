@@ -64,36 +64,42 @@ packets.
 
 ## Effective capability policy
 
-A child agent can **narrow** but never **expand** the capability set available to its
-parent/session. This is enforced structurally by a single per-session tool registry,
-not by parallel policy checks:
+Read three sources when checking which tools a delegate can call.
 
-- **One registry, narrowed at child init.** `initSessionState` (`agent/session_init.go`)
-  builds the full registry, then applies the spawn restrictions: `Restrict`
-  (`agent/internal/tool/registry.go`) drops every tool not in the child's allowed set
-  except the result tool, and `Remove` drops each denied tool. A `tools: all` agent gets
-  exactly the tools effective in *this* child session — not every tool registered in the
-  process.
-- **Visibility == execution.** The advertised tool set (`rebuildToolDefsCache`,
-  `agent/session_tools.go`) and the execution gate (`Registry.ExecuteCall`,
-  `agent/internal/tool/registry.go`) read the **same** `s.reg`. A tool removed from the
-  registry is therefore both invisible to the model and unexecutable — a forged or stale
-  model-returned call to a filtered tool hits the unknown-tool path and is denied before
-  execution. The two surfaces cannot disagree because there is only one source.
-- **`grant_tools` intersects, never expands.** A parent can only `grant_tools` a tool the
-  session can already call; the spawn path rejects a grant of a root-only or
-  not-currently-callable tool (`agent/subagents.go`, e.g. `"cannot grant tool %q via
-  grant_tools…"`, `"cannot grant tool %q: it is not currently callable…"`).
-- **Delegation is allowance-gated.** A child with `delegation_allowance: 0`
-  cannot call `delegate`; it retains `job_watch`, subject to tool policy and
-  watch-source permissions. A positive allowance permits delegation, subject to
-  tool policy, regardless of depth. See [delegation allowance](job-control.md#delegation-allowance-recursive-delegation).
-- **Close/cancel denies new child work.** The stable delegate-tree controller
-  admits starts and sends against one fenced lifecycle aggregate. Once a session
-  or subtree is closing/stopping, new child/model/shell admission cannot commit
-  below that fence (`delegateTreeController`,
-  `agent/delegate_tree_controller.go`;
-  `delegateRuntime`, `agent/delegate_runtime.go`).
+1. The [`agent_type` description](../../agent/session_tool_definitions.go)
+   summarizes the role for a default grant in the current session.
+   The frozen `<available_agents>` prompt lists roles and tasks.
+   The [`delegate` schema](../../agent/internal/tool/definitions.go)
+   exposes `delegation_allowance` only when the caller has at least
+   two levels left. It accepts neither `grant_tools` nor `tools`.
+   The internal inline delegate path can narrow tools.
+2. [`delegateEffectiveToolNameCeiling`](../../agent/delegate_create.go)
+   computes the names to record. The `tools` returned on creation
+   come from that ceiling. [`baseSubagentToolPolicy`](../../agent/subagents.go)
+   adds `task_list`, `compact_context`, `use_skill`, `job_list`,
+   `job_status`, `job_stop`, and `job_watch` to a role's explicit list.
+   The ceiling accounts for registrations, the result tool, output
+   recovery, and the granted allowance. It excludes manager-only
+   tools. In a shared workspace it can exclude CLI-only MCP tools
+   when fresh evidence shows the child cannot reach them.
+3. The [child session](../../agent/session_init.go) builds its own
+   registry. `effectiveChildToolCeiling` can readmit a tool excluded
+   for reachability if the child registers it. Role denials remain
+   in force. [`Registry.Restrict`](../../agent/internal/tool/registry.go)
+   preserves the result tool. A removed tool cannot run, even through
+   a stale call. A tool with a deferred schema can still be callable.
+
+`tools: all` follows these rules. A delegate cannot ask the user,
+add or remove session URLs, or save memory. With zero allowance it
+also loses `delegate`, `model_list`, and `manage_worktree`. It can
+still watch its own jobs if `job_watch` is available. A positive
+allowance permits delegation only within the role's tool policy.
+See [delegation allowance](job-control.md#delegation-allowance-recursive-delegation).
+
+Once a session or subtree starts closing or stopping,
+[`delegateTreeController`](../../agent/delegate_tree_controller.go)
+and [`delegateRuntime`](../../agent/delegate_runtime.go) block new
+child, model, and shell work beneath it.
 
 Not yet centralized (these hold today via code ordering / per-feature resolution, not a
 single enforced gate — see `subagent-management/10-runtime-contracts.md` Contract 1 for
@@ -118,47 +124,154 @@ thing that still stays fatal, since they're explicit user input for this invocat
 
 ## Plugin and agent loading
 
-What validation actually runs when evener loads a plugin (`agent/plugin/plugin.go`,
-`agent/plugin/agents.go`):
+### From manifest to role catalog
 
-- **Plugin name** is required and must be kebab-case (`validatePluginName` / `kebabCaseRe`).
-- **Claude manifest first.** `Load` reads `.claude-plugin/plugin.json` and falls
-  back to `.codex-plugin/plugin.json` only when the first is absent, not malformed.
-  See the [plugin package format](../plugins.md#package-format-reference).
-- **Duplicate plugin names use the first valid manifest.** Session loading uses
-  `LoadAllFailSoft`: later manifests with the same name are skipped with a warning,
-  even if an unrelated component of the first plugin fails to load.
-- **Agent `name`/`description`** are required non-empty strings (`getString`).
-  **`tools`** accepts string lists, comma-separated strings, single tool names,
-  or scalar `all`; see [role metadata and validation](../plugins.md#add-a-delegate-role)
-  for accepted and rejected forms. Claude tool names are mapped to evener canonical
-  names at load (`toolname.ImportClaudeToolName`, including `Skill -> use_skill` and
-  `mcp__<server>__<tool>` -> sanitized `<server>__<tool>`). `model`/`color` default to `inherit`/`blue`.
-- **Agent `model` is a provider-local preference.** Evener selects the first usable
-  source in this order: an available plugin model, the delegate call's explicit
-  `model`, then the parent model. Plugin metadata never switches providers.
-  `sonnet`, `opus`, and `haiku` are catalog aliases that resolve to concrete models
-  before Evener checks the current provider instance's advertised model list. An exact
-  custom model ID works when that instance advertises it. An unadvertised model, or
-  one whose availability cannot be verified, falls through with a diagnostic warning.
-- **Namespacing.** Plugin agents are exposed as `plugin:agent`, except a
-  `coordinator-workflow` plugin exposes its bundled agents by bare name
-  (`exposedAgentCatalogKey`, `agent/coordinator_workflow_plugin.go`). Plugin MCP servers
-  are namespaced `plugin_<plugin>_<server>` (`discoverPluginMCPConfigs`); `.mcp.json` is
-  the file source, merged with inline manifest `mcpServers`.
-- Missing component directories are tolerated — a plugin with no agents/hooks/MCP is valid.
+Start with the [role example](../plugins.md#add-a-delegate-role).
+Check the following boundaries when changing the loader.
 
-Not yet (these are proposed in `subagent-management/06-plugin-agent-validation.md`, not
-built): agent-name kebab validation, duplicate **agent**-name rejection within a plugin
-(a later agent silently overwrites an earlier same-name one), manifest field-type
-validation, `agents`-override path-traversal/absolute-path rejection, `model`-value
-validation, empty-body warnings, unsupported-Claude-field rejection, and any
-`Validate*` Go API / `evener plugin validate` CLI. An inline `mcpServers` parse failure is
-no longer a silent gap: it now degrades to a **plugin-level MCP warning**
-(`Instance.MCPConfigWarnings`, `agent/plugin/plugin.go` `discoverPluginMCPConfigs`) — the
-plugin's MCP layer is skipped but its skills/agents/hooks still load; a malformed
-`.mcp.json` file and malformed inline JSON are warned the same way. One silent gap
-remains: **`skills`/`tasks` entries are not value-validated** (empty strings/fields pass).
+1. [`ParseManifest`](../../agent/plugin/plugin.go) decodes typed
+   fields such as `version` and `keywords`, leaves `author` and
+   component declarations as raw JSON, and ignores unknown keys.
+   The plugin name must match `^[a-z0-9]+(-[a-z0-9]+)*$`. The loader
+   tries `.claude-plugin/plugin.json` first. Only its absence permits
+   `.codex-plugin/plugin.json`. In the session's `LoadAllFailSoft`
+   pass, the first valid manifest reserves the name even if a later
+   step, such as hook parsing, fails. Check which directories the
+   launcher passed in before diagnosing a duplicate.
+2. `resolveComponentDirs` supplements the default `agents/` directory
+   with a string path or the string elements of an `agents` array.
+   It joins paths to the plugin directory without enforcing containment.
+   `componentMarkdownFilesWithReadSet` accepts individual `.md` files
+   or immediate `.md` children, skips missing paths, and propagates
+   directory read errors. [`discoverPluginAgents`](../../agent/plugin/agents.go)
+   records individual read and parse failures in `SkippedComponents`.
+   A session can use the other roles. Installation checks for skipped
+   components.
+3. The last successfully parsed definition of `plugin:role` wins
+   within a plugin. `exposedAgentCatalogKey` gives `coordinator-workflow`
+   roles bare names based on the manifest name. Inspect
+   [the session tool definitions](../../agent/session_tool_definitions.go)
+   for the `agent_type` choices. `selectSubagentModel` requires
+   positive delegation allowance and looks up a nonempty, trimmed
+   `agent_type` exactly. An unknown role stops the launch.
+4. In normal session discovery, `discoverPluginMCPConfigsWith` merges
+   `.mcp.json` and then inline `mcpServers`. A parse error in one
+   layer produces `MCPConfigWarnings` and can leave the other layer
+   usable. The loader prefixes server names with `plugin_<plugin>_`.
+   Logout uses separate rules to avoid removing the wrong credentials.
+
+### What a role file controls
+
+[`ParseAgent`](../../agent/plugin/agents.go) requires nonempty strings
+for `name` and `description`. It accepts whitespace, names outside
+the plugin naming pattern, unknown fields, and empty bodies. Empty
+or non-string `model` and `color` fields default to `inherit` and
+`blue`. Discovery expands `${PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_ROOT}`
+in the body. For a blank role body, `delegateRole` falls back to the
+`subagent` prompt. Check these fields when reviewing a plugin.
+There is no `evener plugin validate` command.
+
+- **Tools.** A string or string list can name tools. The scalar form
+  also accepts comma-separated names or `all` (case-insensitive).
+  `*` and list entries of `all` fail. Empty entries disappear.
+  `ImportClaudeToolName` maps names such as `Skill` to `use_skill`.
+  An empty set leaves defaults in effect. `all` still obeys the
+  [child's capability policy](#effective-capability-policy).
+- **Skills.** Supply strings in a list or a comma-separated string.
+  The parser drops blank entries. [Delegate creation](../../agent/delegate_create.go)
+  stops if it cannot persist a skill operation ID. It skips failed
+  activations and empty content, and freezes the catalog names,
+  rendered bodies, and metadata of the remaining preloads.
+- **Tasks.** Supply a list of objects. The parser copies string fields
+  and validates string `reasoning_effort` values. It can accept a
+  missing title or prompt. [`ExpandParentTasks`](../../agent/task/task_store.go)
+  replaces every `insert: parent_tasks` marker with the caller's
+  nonempty list, or appends that list if no marker exists. An empty
+  list leaves all templates intact, including markers. When populating
+  an empty store, `PopulateFromTemplates` defaults an empty type to
+  `implement` and starts the first task. A shared store precludes
+  supplying a nonempty `task_list`.
+
+### Choosing a delegate model
+
+A role can change the child's provider and billing account. The parent
+keeps its own profile. [`selectSubagentModel`](../../agent/subagent_model_selection.go)
+chooses before sandbox setup, worktree creation, and child startup.
+
+1. Try the trimmed role preference unless empty or exactly `inherit`.
+   If it succeeds, ignore even an invalid explicit `model` in the call.
+2. Otherwise resolve the caller's nonblank `model` with
+   `resolveProfileForRef` and [`resolveModelSwitchTarget`](../../agent/session_set_model.go).
+   Resolution or membership errors stop the launch. A listing failure
+   alone can still allow this explicit choice.
+3. With no explicit fallback, inherit the current profile.
+
+For a role preference, `resolvePluginAgentRef` passes a slash reference
+with a known instance prefix to the session resolver. A slash can also
+belong to a model ID the current instance serves. See
+[profile resolution](../../agent/provider/profile.go) before assuming
+that a prefix forces a switch.
+
+For other references, [the registry](../../llm/registry/resolve.go)
+checks `ServesModel` on the current instance first, even if the hub
+excluded it from discovery. `FindModel` searches enabled instances
+without a network request, in `default_order` and then by name.
+Prefer the current instance if present, else take the first match.
+A failed check on that candidate goes to fallback. Evener doesn't
+try every instance in turn.
+
+This rule keeps a foreign role hint such as `sonnet` out of a request
+to a Kimi model when no instance serves the hint. The selector has no
+fixed mapping from `sonnet`, `opus`, or `haiku` to Claude versions.
+A configured instance can serve a matching ID, including a custom one.
+
+| Check in `resolvePluginAgentModel` | Result |
+| --- | --- |
+| No registry match for an unqualified ID | `unavailable` before listing |
+| Profile resolution fails | `unresolvable` |
+| Same instance and model as the parent | Reuse the parent without listing |
+| `client.Models` returns an error, even with fallback rows | `unverified` |
+| A usable listing omits the model | `unavailable` |
+| A usable listing includes the model, or an error-free listing has `Usable == false` | Accept the candidate and try `client.Resolve` for metadata |
+
+The listing uses the caller's context with a two-second
+[metadata timeout](../../agent/live_model_metadata.go) and the
+adapter's listing timeout policy. `liveModelFor` compares IDs,
+allowing whitespace and case differences. A family name alone
+cannot match a dated ID. Acceptance doesn't guarantee a successful
+provider call.
+
+### Evidence and recovery
+
+`fork_context` requires the parent's instance and model. After that
+check, a rejected role preference with a valid fallback produces
+the diagnostic `plugin agent model unavailable`. Its message names
+the plugin, role, request, reason, active instance, and chosen
+`instance/model`. This warning bypasses notification hooks and can
+precede a later launch failure. Check the delegate's startup status.
+The [tool result](../../agent/session_tools_delegate.go) can include
+`model` and the warning text in `warnings`. Size limits can omit both.
+
+The returned model identifies the primary. Delegate creation also
+copies the parent's `model_fallbacks` into the child configuration.
+[Session initialization](../../agent/session_init.go) checks these
+against the child's profile. An incompatible prompt and tool surface
+can prevent startup. Even with `fork_context`, an
+[eligible provider error](../../agent/session_model_call.go) can send
+a request and history to a different instance on the same surface.
+Inspect the attempts before attributing a response or its cost.
+
+The descriptor saves the winning request in `RequestedModel` (empty
+for inheritance), plus `ResolvedProfileID` and `ResolvedModel`.
+[Restoration](../../agent/delegate_restore_idle.go) uses the recorded
+target. Editing a role file does not rerun preference selection or
+replace the frozen prompt, preloads, tool ceiling, or task templates.
+
+Run the [selection tests](../../agent/subagent_model_selection_test.go)
+for precedence, cross-instance resolution, upstream namespaces,
+listing failures, and exact membership. Keep the Kimi regression
+in [`TestSpawnAgent_PluginModelAvailability`](../../agent/plugin_agents_integration_test.go)
+when changing how the child receives the selected model.
 
 ## Lifecycle hooks (Claude-compatible subset)
 
@@ -249,10 +362,9 @@ are parsed-but-inert. See `hooks.md` for the full caveat list and
   warnings (built in `agent/session_init.go`, emitted via `emitDiagnosticWarning`) and
   delegate task-seed failures (`agent/subagents.go`). A warning with no display surface
   is treated as a bug.
-- **Policy denials name the action and the boundary**, not just "not allowed" — e.g. the
-  `grant_tools` rejections above and the delegation-allowance and ownership
-  errors in the stable delegate controller. A role's tool policy and the child's
-  allowance govern which delegation tools it can receive.
+- **Policy denials.** Check the requested allowance and the caller's
+  ownership of the target when the delegate controller refuses an
+  operation. Check the role and child tool policy for a missing tool.
 - **Compatibility gaps are reported, not half-accepted.** Recognized-but-unsupported and
   unknown hook events are recorded (`Instance.UnsupportedHooks`/`UnknownHooks`) and turned
   into load-time warnings; reserved handler fields are captured for diagnostics rather
