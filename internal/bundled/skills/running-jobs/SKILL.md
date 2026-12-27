@@ -5,7 +5,7 @@ user-invocable: false
 ---
 # Running jobs and delegates
 
-- Check `job_list` before starting duplicate work. When you have nothing else to do and a job or delegate will wake you, yield with your result tool (`next="log_quietly_and_end_turn"` and a brief note).
+- Check `job_list` before starting duplicate work. If a job or delegate will wake you, finish independent work before yielding.
 - For a delegate, `job_status` sets `needs_attention` when the delegate has input to handle. The flag alone calls for no user action. Check `resumable` before sending more work.
 - Read `last_outcome` to learn how the run ended. For the findings, read the report or follow the delegate's `transcript_ref`. A reason of `attention_consumed_without_report` means the delegate handled a notification quietly. Expect no new report from that run.
 - Keep long external waits (CI, deploys) in your own session. A delegate normally waits for its shell jobs before finishing, so a long job can delay its report. Follow up with `delegate_send`.
@@ -14,15 +14,21 @@ user-invocable: false
 
 ## Wait without reporting early
 
-When a managed test job is your only remaining work, call the session's
-result tool with `{"content":"Waiting for the integration tests.","next":"log_quietly_and_end_turn"}`.
-Omit `output`. If the wait fails, check what can wake you. Start
-missing work or report what you know.
+With an ACP harness, send replies and end turns through the harness.
+Its Evener tool host omits `communicate`.
+
+If your session offers a result tool, choose the call by what
+remains to do.
+
+- When a managed test job is your only remaining work, use
+  `{"content":"Waiting for the integration tests.","next":"log_quietly_and_end_turn"}`.
+  Omit `output`. If the wait fails, check what can wake you. Start
+  missing work or report what you know.
+- Use `send_and_continue` for an update when you have more work this
+  turn.
+- The default, `send_and_end_turn`, offers a final result. Use it
+  for an observer's readiness report once the watch is installed.
 
 One-shot runs and their delegates refuse timers. Hand the requested
 timing and purpose to a persistent session. A standing watch alone
 can't replace a delegate's required report.
-
-Use `send_and_continue` for an update when you have more work this
-turn. The default, `send_and_end_turn`, offers a final result. Use
-it for an observer's readiness report once the watch is installed.
