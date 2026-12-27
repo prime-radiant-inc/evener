@@ -27,6 +27,11 @@ const (
 // sidC is a third session id, for sweeps that span two buckets.
 const sidC = "02wMz5TxvEMoJEDTDGOTin"
 
+var (
+	jobStartedAt = time.Date(2026, 7, 31, 18, 0, 0, 0, time.UTC)
+	jobEndedAt   = time.Date(2026, 7, 31, 18, 2, 0, 0, time.UTC)
+)
+
 // newSessionsTestSID mints a real, validator-passing session id — the fixed
 // consts (sidA, sidB, hash1, hash2) shared across doctor's tests cover only
 // two session ids, so a three-session fixture needs a generator.

@@ -22,11 +22,6 @@ const (
 	absentJobID    = "job_02wMz5TxvEMoJEDTDGOTi9"
 )
 
-var (
-	jobStartedAt = time.Date(2026, 7, 31, 18, 0, 0, 0, time.UTC)
-	jobEndedAt   = time.Date(2026, 7, 31, 18, 2, 0, 0, time.UTC)
-)
-
 // jobsFixtureEvents records the two job shapes a diagnostician meets: a shell
 // job that completed, a shell job the run timeout stopped with no output at all
 // (the 2026-07-31 diagnosis shape) whose terminal notification never landed.
