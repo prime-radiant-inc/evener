@@ -1284,7 +1284,7 @@ test("a fractional anchoring adjustment does not read as a swipe", async () => {
     trigger: () => box(100, 300, 40, 28),
     popup: {
       rect: () => box(0, 0, 160, PORT),
-      rows: { height: () => ROW, top: (index) => Math.round(leading + index * ROW) },
+      rows: { height: ROW, top: (index) => Math.round(leading + index * ROW) },
     },
   });
   // offsetTop reports WHOLE pixels - that is the whole difficulty. The
@@ -1358,7 +1358,7 @@ test("a clamp that moves the row and the offset together keeps the reader's plac
     trigger: () => box(100, 300, 40, 28),
     popup: {
       rect: () => box(0, 0, 160, PORT),
-      rows: { height: () => rowHeight, top: (index) => leadingRows + index * rowHeight },
+      rows: { height: rowHeight, top: (index) => leadingRows + index * rowHeight },
     },
   });
   const { flush } = captureFrames();
@@ -3214,7 +3214,7 @@ test("a zoom that narrows the popup wraps labels and keeps the focused row in vi
     trigger: () => box(20, 100, 40, 28),
     popup: {
       rect: () => box(0, 0, popupWidth, 120),
-      rows: { height: () => rowHeight, top: (index) => index * rowHeight },
+      rows: { height: { anyLi: () => rowHeight }, top: (index) => index * rowHeight },
     },
   });
   const { flush } = captureFrames();
@@ -3346,7 +3346,7 @@ test("a second narrowing still keeps the focused row in view when the popup is a
     trigger: () => box(20, 100, 40, 28),
     popup: {
       rect: () => box(0, 0, popupWidth, 120),
-      rows: { height: () => rowHeight, top: (index) => index * rowHeight },
+      rows: { height: { anyLi: () => rowHeight }, top: (index) => index * rowHeight },
     },
   });
   const { flush } = captureFrames();
@@ -3707,7 +3707,7 @@ test("a list that shrinks under the offset does not pull the reader back to its 
     trigger: () => box(100, 300, 40, 28),
     popup: {
       rect: () => box(0, 0, 160, PORT),
-      rows: { height: () => ROW, top: (index) => index * ROW },
+      rows: { height: ROW, top: (index) => index * ROW },
     },
   });
   const { flush } = captureFrames();
@@ -3892,7 +3892,7 @@ test("a clamp leaves an already hidden focused row hidden", async () => {
     trigger: () => box(100, 300, 40, 28),
     popup: {
       rect: () => box(0, 0, 160, PORT),
-      rows: { height: () => rowHeight, top: (index) => leadingRows + index * rowHeight },
+      rows: { height: rowHeight, top: (index) => leadingRows + index * rowHeight },
     },
   });
   // Every row sits below the leading group, whose disappearance is what shrinks
@@ -4993,7 +4993,7 @@ test("Tab from the focused popup lands on an enabled row and keeps Escape reacha
     trigger: () => box(100, 300, 40, 28),
     popup: {
       rect: () => box(0, 0, 160, PORT),
-      rows: { height: () => ROW, top: (index) => index * ROW },
+      rows: { height: ROW, top: (index) => index * ROW },
     },
   });
   render(
@@ -5070,7 +5070,7 @@ test("Tab from the focused popup goes forward to the first enabled row and revea
     trigger: () => box(100, 300, 40, 28),
     popup: {
       rect: () => box(0, 0, 160, PORT),
-      rows: { height: () => ROW, top: (index) => index * ROW },
+      rows: { height: ROW, top: (index) => index * ROW },
     },
   });
   render(
@@ -5334,7 +5334,7 @@ test("a scrollbar's width does not make a reader's drag look like a reveal", asy
     popup: {
       rect: () => box(0, 300, PORT_WIDTH, 120),
       layout: { width: () => POPUP_OUTER_WIDTH },
-      rows: { height: 44, width: () => ROW_START, left: () => ROW_START },
+      rows: { height: 44, width: ROW_START, left: ROW_START },
     },
     scrollWidth: 96,
     clientWidth: () => PORT_WIDTH,

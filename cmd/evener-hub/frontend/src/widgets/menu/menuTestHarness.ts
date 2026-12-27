@@ -8,7 +8,7 @@ export const box = (left: number, top: number, width: number, height: number): D
 
 type RectSource = DOMRect | (() => DOMRect);
 type NumberSource = number | (() => number);
-type RowNumberSource = number | ((index: number) => number);
+type RowMeasurement = number | { anyLi: NumberSource } | ((index: number) => number);
 
 export interface MenuLayoutOptions {
   trigger: RectSource | { match: (el: HTMLElement) => boolean; rect: RectSource };
@@ -19,10 +19,10 @@ export interface MenuLayoutOptions {
     // differ, and callers pass the difference here.
     layout?: { width?: NumberSource; height?: NumberSource };
     rows?: {
-      height?: RowNumberSource;
-      top?: RowNumberSource;
-      width?: RowNumberSource;
-      left?: RowNumberSource;
+      height?: RowMeasurement;
+      top?: RowMeasurement;
+      width?: RowMeasurement;
+      left?: RowMeasurement;
     };
   };
   elements?: Record<string, RectSource>;
@@ -43,13 +43,19 @@ function resolveNumber(source: NumberSource): number {
   return typeof source === "function" ? source() : source;
 }
 
-function resolveRowNumber(source: RowNumberSource, index: number): number {
-  return typeof source === "function" ? source(index) : source;
-}
-
 function rowIndex(el: HTMLElement): number {
   if (el.tagName !== "LI" || el.parentElement === null) return -1;
   return Array.prototype.indexOf.call(el.parentElement.children, el);
+}
+
+function measureRow(el: HTMLElement, source: RowMeasurement): number {
+  if (el.tagName !== "LI") return 0;
+  if (typeof source === "number") return source;
+  if (typeof source === "function") {
+    const index = rowIndex(el);
+    return index >= 0 ? source(index) : 0;
+  }
+  return resolveNumber(source.anyLi);
 }
 
 let restoreRegistered = false;
@@ -196,6 +202,10 @@ export function stubMenuLayout(options: MenuLayoutOptions): void {
   const clientHeights = options.clientHeights;
   const scrollWidth = options.scrollWidth;
   const clientWidth = options.clientWidth;
+  const rowHeight = rows?.height;
+  const rowTop = rows?.top;
+  const rowWidth = rows?.width;
+  const rowLeft = rows?.left;
   const popupRect = () => resolveRect(options.popup.rect);
   const popupWidth = () => (layout?.width !== undefined ? resolveNumber(layout.width) : popupRect().width);
   const popupHeight = () => (layout?.height !== undefined ? resolveNumber(layout.height) : popupRect().height);
@@ -216,31 +226,23 @@ export function stubMenuLayout(options: MenuLayoutOptions): void {
 
   vi.spyOn(win.HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
     if (isPopup(this)) return popupWidth();
-    const index = rowIndex(this);
-    if (index >= 0 && rows?.width !== undefined) return resolveRowNumber(rows.width, index);
-    return 0;
+    return rowWidth === undefined ? 0 : measureRow(this, rowWidth);
   });
 
   vi.spyOn(win.HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     if (isPopup(this)) return popupHeight();
-    const index = rowIndex(this);
-    if (index >= 0 && rows?.height !== undefined) return resolveRowNumber(rows.height, index);
-    return 0;
+    return rowHeight === undefined ? 0 : measureRow(this, rowHeight);
   });
 
-  if (rows?.top !== undefined) {
-    const rowTop = rows.top;
+  if (rowTop !== undefined) {
     vi.spyOn(win.HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-      const index = rowIndex(this);
-      return index >= 0 ? resolveRowNumber(rowTop, index) : 0;
+      return measureRow(this, rowTop);
     });
   }
 
-  if (rows?.left !== undefined) {
-    const rowLeft = rows.left;
+  if (rowLeft !== undefined) {
     vi.spyOn(win.HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) {
-      const index = rowIndex(this);
-      return index >= 0 ? resolveRowNumber(rowLeft, index) : 0;
+      return measureRow(this, rowLeft);
     });
   }
 
