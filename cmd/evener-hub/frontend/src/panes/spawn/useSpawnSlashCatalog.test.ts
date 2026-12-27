@@ -257,7 +257,7 @@ describe("useSpawnSlashCatalog", () => {
   // SpawnForm stays mounted across draft switches, so the previous draft's
   // ready catalog must never be exposed during that first render (the same
   // defect class usePluginPreview's render-time guard fixed).
-  test.each(["cwd", "overrides", "disabled"] as const)(
+  test.each(["cwd", "overrides", "disabled", "client"] as const)(
     "revokes ready authority on the first consumer render after %s changes",
     async (change) => {
       vi.useFakeTimers();
@@ -297,10 +297,11 @@ describe("useSpawnSlashCatalog", () => {
         ...(change === "cwd" ? { cwd: "/b" } : {}),
         ...(change === "overrides" ? { launchOverrides: { enabledPlugins: ["b"] } } : {}),
         ...(change === "disabled" ? { enabled: false } : {}),
+        ...(change === "client" ? { client: new FakeClient() } : {}),
       });
 
       const expected: SpawnSlashCatalogLoadState =
-        change === "cwd"
+        change === "cwd" || change === "client"
           ? { status: "loading" }
           : change === "overrides"
             ? { status: "loading", response: responseA }
@@ -311,6 +312,41 @@ describe("useSpawnSlashCatalog", () => {
       }
     },
   );
+
+  test.each([
+    { change: "harness", update: { harness: "external" }, params: { cwd: "/repo", harness: "external" } },
+    {
+      change: "overrides",
+      update: { launchOverrides: { enabledPlugins: ["b"] } },
+      params: { cwd: "/repo", harness: "evener", launchOverrides: { enabledPlugins: ["b"] } },
+    },
+    { change: "plugin revision", update: { pluginRevision: 1 }, params: { cwd: "/repo", harness: "evener" } },
+  ])("a %s change starts a new catalog request", async ({ update, params }) => {
+    vi.useFakeTimers();
+    const client = new FakeClient();
+    client.on("evener/spawn/slashCatalog", () => RESPONSE);
+    const initialProps: UseSpawnSlashCatalogArgs = {
+      client,
+      cwd: "/repo",
+      harness: "evener",
+      launchOverrides: {},
+      pluginRevision: 0,
+    };
+    const { rerender } = renderHook((args: UseSpawnSlashCatalogArgs) => useSpawnSlashCatalog(args), {
+      initialProps,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SCOPED_HOST_READ_DEBOUNCE_MS);
+      await flush();
+    });
+    expect(client.calls.map((call) => call.params)).toEqual([{ cwd: "/repo", harness: "evener" }]);
+    rerender({ ...initialProps, ...update });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SCOPED_HOST_READ_DEBOUNCE_MS);
+      await flush();
+    });
+    expect(client.calls.map((call) => call.params)).toEqual([{ cwd: "/repo", harness: "evener" }, params]);
+  });
 
   test("omits empty harness and launchOverrides but always sends cwd", async () => {
     vi.useFakeTimers();
