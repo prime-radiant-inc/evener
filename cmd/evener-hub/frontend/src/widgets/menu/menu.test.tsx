@@ -4496,7 +4496,10 @@ test("a heading renamed in place above the trigger moves the open popup with it"
   stubWindowSize({ innerHeight: 800 });
   let pinnedTop = 300;
   stubMenuLayout({
-    trigger: { match: (el) => el.textContent === "Pinned actions", rect: () => box(100, pinnedTop, 40, 28) },
+    trigger: {
+      match: (el) => el.tagName === "BUTTON" && el.textContent === "Pinned actions",
+      rect: () => box(100, pinnedTop, 40, 28),
+    },
     popup: { rect: () => box(0, 0, 160, 120) },
     custom: (el) => (el.tagName === "BUTTON" ? box(0, 0, 80, 24) : undefined),
     fallback: () => box(0, 0, 100, 40),
@@ -4576,7 +4579,10 @@ test("a row inserted above the trigger moves the open popup with it", async () =
   // fixed 28px height and a fixed 40px width wherever the section puts it.
   let pinnedTop = 300;
   stubMenuLayout({
-    trigger: { match: (el) => el.textContent === "Pinned actions", rect: () => box(100, pinnedTop, 40, 28) },
+    trigger: {
+      match: (el) => el.tagName === "BUTTON" && el.textContent === "Pinned actions",
+      rect: () => box(100, pinnedTop, 40, 28),
+    },
     popup: { rect: () => box(0, 0, 160, 120) },
     custom: (el) => (el.tagName === "BUTTON" ? box(0, 0, 80, 24) : undefined),
     fallback: () => box(0, 0, 100, 40),
