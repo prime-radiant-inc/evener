@@ -44,6 +44,9 @@ type corpusCase struct {
 	// this package does not name with one (a strict-decode error, say).
 	wantFailure bool
 	wantErr     []error
+	// wantErrExact, when set, is the exact error text a failing case must
+	// report.
+	wantErrExact string
 
 	// wantEntries is the "seq:KIND" sequence the scan must return.
 	wantEntries []string
@@ -187,6 +190,12 @@ func corpusCases(t *testing.T) []corpusCase {
 			wantFailure: true,
 		},
 		{
+			name:         "no_complete_lines_rejected_with_exact_error",
+			body:         "no-newline-anywhere",
+			wantFailure:  true,
+			wantErrExact: "transcript has no complete lines",
+		},
+		{
 			name:        "empty",
 			body:        "",
 			wantFailure: true,
@@ -206,6 +215,26 @@ func corpusCases(t *testing.T) []corpusCase {
 		{
 			name:        "v1_header",
 			body:        `{"kind":"header","format_version":1,"session_id":"CORPUS","created_at":"2026-10-25T00:16:04Z","profile_id":"p","model":"m"}` + "\n" + corpusLine(t, 0, corpusTurn(schema.TurnUserInput, "u0")),
+			wantFailure: true,
+			wantErr:     []error{ErrUnsupportedFormat},
+		},
+		{
+			name:        "v1_header_with_partial_tail_rejected_unchanged",
+			body:        `{"kind":"header","format_version":1}` + "\npartial-tail",
+			wantFailure: true,
+			wantErr:     []error{ErrUnsupportedFormat},
+		},
+		{
+			name:        "header_missing_version_rejected_unsupported",
+			body:        `{"kind":"header"}` + "\n",
+			wantFailure: true,
+			wantErr:     []error{ErrUnsupportedFormat},
+		},
+		{
+			// The header session ID matches the resume request so the scan
+			// reaches the second header line instead of refusing the first.
+			name:        "duplicate_header_rejected_unsupported",
+			body:        `{"kind":"header","format_version":2,"session_id":"CORPUS"}` + "\n" + `{"kind":"header","format_version":2,"session_id":"CORPUS"}` + "\n",
 			wantFailure: true,
 			wantErr:     []error{ErrUnsupportedFormat},
 		},
@@ -264,6 +293,9 @@ func TestResumeCorpus(t *testing.T) {
 					if !errors.Is(resumeErr, want) {
 						t.Fatalf("resume error = %v, want errors.Is(%v)", resumeErr, want)
 					}
+				}
+				if tc.wantErrExact != "" && resumeErr.Error() != tc.wantErrExact {
+					t.Fatalf("resume error = %q, want %q", resumeErr.Error(), tc.wantErrExact)
 				}
 				if entries != nil {
 					t.Fatalf("failed resume returned %d entries, want none", len(entries))
