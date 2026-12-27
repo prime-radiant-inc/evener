@@ -135,7 +135,7 @@ func echoRelayLease(deliveries chan appsource.RelayDelivery) *scriptedRelaySessi
 // closes it at test end, and fails the test on any handshake error.
 func subscribeRelayRoute(ctx context.Context, t *testing.T, hub *httptest.Server, ref string) *appwire.Client {
 	t.Helper()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCInitializedContext(ctx, t, hub)
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
 		t.Fatalf("ThreadRead %s: %v", ref, err)
 	}
