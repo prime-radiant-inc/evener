@@ -175,9 +175,12 @@ work, including failures.
 Select the job to open its log. Scroll up to read earlier output.
 **Jump to latest** returns to the end. **Refresh** asks for the
 latest bytes, and **Copy job ID** gives you the full identifier.
-For a quick look, expand the background shell call in the
-conversation. The arrow leaving a square below the preview
-(**Open job log**) opens the log.
+
+For a preview in the conversation, open the action count in
+**Chat**. Expand the shell action if the command is hidden,
+then expand the command summary. The arrow leaving a square
+(**Open job log**) opens the log even if the job has yet to
+produce output.
 
 If you use **Chat**, switch to **Intent** or a more detailed
 preset to see completion notices. Expand the notice for the
@@ -280,8 +283,12 @@ A saved conversation doesn't mean its processes still run, so check **Jobs**. **
 
 ### Check a shell command
 
-In the browser, expand the shell call to see the command above
-its output. A small cross beside a command can mean it returned a
+In the browser's **Chat** view, open the action count first.
+If you see only the agent's reason for running the command,
+expand that action. Open the command summary to see the command
+and any output.
+
+A small cross beside a command can mean it returned a
 nonzero exit code. For example, `grep` returns 1 when it finds
 no matches. Check the command's purpose and output before deciding
 whether the agent needs to try again.
