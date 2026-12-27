@@ -15,6 +15,23 @@ import (
 // take a unix tag: the windows executor runs cmd /c and these commands do
 // not exist there.
 func TestRealExecutorThroughEvaluate(t *testing.T) {
+	t.Run("last duplicate environment key controls cached value", func(t *testing.T) {
+		ResetForTest()
+		t.Cleanup(ResetForTest)
+		for _, tc := range []struct {
+			env  []string
+			want string
+		}{
+			{[]string{"TOKEN=one", "TOKEN=two"}, "two"},
+			{[]string{"TOKEN=two", "TOKEN=one"}, "one"},
+		} {
+			res, err := evaluate(`printf %s "$TOKEN"`, tc.env)
+			if err != nil || res.Value != tc.want {
+				t.Fatalf("evaluate(%v) = %q, %v; want %q", tc.env, res.Value, err, tc.want)
+			}
+		}
+	})
+
 	t.Run("trims stdout", func(t *testing.T) {
 		ResetForTest()
 		res, err := evaluate("printf '  real-token \\n'", nil)

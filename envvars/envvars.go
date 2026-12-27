@@ -59,7 +59,7 @@ func (v Var) Assignment(value string) string {
 
 var (
 	EVENERACPDiagnosticFile = Var{Name: "EVENER_ACP_DIAGNOSTIC_FILE", Summary: "Set by evener-hub on a fresh ACP harness start: the file where the worker saves the diagnostic of a failed launch for the hub to record. Never reaches the harness.", Visibility: Internal}
-	EVENERAllowedDecisions  = Var{Name: "EVENER_ALLOWED_DECISIONS", Summary: "Sets allowed communicate.output.decision values for workflow routing, as a JSON array or comma-separated list; not tool approval modes.", Visibility: Public}
+	EVENERAllowedDecisions  = Var{Name: "EVENER_ALLOWED_DECISIONS", Summary: "Sets allowed communicate.output.decision values for workflow routing as a JSON array or comma-separated list. An empty array adds no decision requirement. Tool approvals are separate.", Visibility: Public}
 	EVENERFluencyModel      = Var{Name: "EVENER_FLUENCY_MODEL", Summary: "Default model for the tool-fluency development harness.", Visibility: Tooling}
 	EVENERHostTempBases     = Var{Name: "EVENER_HOST_TEMP_BASES", Summary: "OS path list of absolute directories that replaces the temp dir, /tmp and /var/tmp as the world-usable host temp bases session temp directories are created in, a sandboxed session's scratch falls back to, and the startup crashed-scratch sweep walks; each must be a world-writable sticky directory. Set but empty or malformed is refused, never replaced by the defaults.", Visibility: Public}
 	// EVENERHubAddr is retained only to diagnose use of the removed name;

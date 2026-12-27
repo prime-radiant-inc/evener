@@ -18,7 +18,7 @@ None of these are secrets.
 
 | Variable | Purpose |
 | --- | --- |
-| `EVENER_ALLOWED_DECISIONS` | Allowed `communicate.output.decision` values for workflow routing, as a JSON array or comma-separated list. Not tool approval modes. |
+| `EVENER_ALLOWED_DECISIONS` | Sets allowed `communicate.output.decision` values for workflow routing as a JSON array or comma-separated list. An empty array (`[]`) adds no decision requirement. Tool approvals are separate. |
 | `EVENER_HOST_TEMP_BASES` | OS path list of absolute directories that replaces the system temp directory, `/tmp` and `/var/tmp` as the places for session temp directories, for the scratch of a sandboxed session that can write the system temp directory, and for the startup cleanup of both. Each must be a world-writable sticky directory. Empty or malformed is refused. |
 | `EVENER_HUB_LISTEN_ADDR` | Hub listen address, `host:port`. Overrides `addr` in `hub.toml`. |
 | `EVENER_HUB_URL` | Hub origin, HTTP(S), for development tooling that connects as a client. |
