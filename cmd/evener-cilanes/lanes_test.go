@@ -77,9 +77,8 @@ func TestCatalogMatchesTheWorkflow(t *testing.T) {
 	}
 }
 
-// The agent sandbox's tests of a real bwrap run in a step of a tests cell that
-// tests other packages, so the plan of a change to them alone has to keep that
-// cell for what it reads besides.
+// The agent module's tests of a real bwrap run in a step of one tests cell, so
+// the plan of a change to them alone has to keep that cell.
 func TestSandboxTestChangeRunsTheRealBwrapStep(t *testing.T) {
 	data, err := os.ReadFile("../../.github/workflows/ci.yml")
 	if err != nil {
@@ -107,8 +106,8 @@ func TestSandboxTestChangeRunsTheRealBwrapStep(t *testing.T) {
 	if cell == "" {
 		t.Fatal("no step of one tests cell requires a real bwrap")
 	}
-	// The packages that decide the answer: the changed one, and the root
-	// package, whose tests the cell runs. Parsing them all takes seconds.
+	// Only the packages the step runs decide the answer. Parsing them all takes
+	// seconds.
 	tracked, err := gitPaths("../..", "ls-files", "-z", "--", ":(glob)*", ":(glob)**/go.mod", "agent/sandbox", "agent/execenv", "agent/internal/hooks")
 	if err != nil {
 		t.Fatal(err)
