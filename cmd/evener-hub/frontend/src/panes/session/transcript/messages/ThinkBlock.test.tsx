@@ -9,7 +9,6 @@ import { requireClass } from "../../../../widgets/internal/requireClass";
 import loaderStyles from "../../../../widgets/loader/loader.module.css";
 import rawStreamingStyles from "../streamingtext.module.css";
 import { TurnBlock } from "../TurnBlockTestUtils";
-import { itemRendererFor } from "../types";
 import { ThinkBlock } from "./ThinkBlock";
 import rawThinkStyles from "./thinkblock.module.css";
 
@@ -77,12 +76,7 @@ function renderFull(node: ReactElement) {
   );
 }
 
-test('self-registers under the wire\'s reasoning item type ("reasoning")', () => {
-  expect(itemRendererFor("reasoning")).toBe(ThinkBlock);
-});
-
 test("is memoized: the comparator ignores turn identity but tracks the current-thought flip", () => {
-  expect(ThinkBlock.$$typeof).toBe(Symbol.for("react.memo"));
   const compare = (ThinkBlock as unknown as { compare: (a: unknown, b: unknown) => boolean }).compare;
   const think = item({ id: "cmp_think", status: "inProgress", reasoningSummaries: [["x"]] });
   const later: ItemModel = { id: "cmp_later", turnId: "turn_1", type: "agentMessage", text: "", status: "inProgress" };
@@ -817,45 +811,6 @@ test("markdown in a thought is parsed identically while live and once settled (s
   expect(screen.getByRole("heading", { level: 2, name: "Decision" })).toBeTruthy();
   expect(container.querySelector("li")?.textContent?.trim()).toBe("ship it");
   expect(screen.queryByTestId("think-block-live-body")).toBeNull();
-});
-
-// yt2q: the settled think block's open/closed state lives in the shared
-// disclosureStore keyed by item.id, so expanding it survives the remount that
-// would reset a native uncontrolled <details>.
-test("an expanded settled think block stays open across an unmount+remount with the same item id (store-backed)", () => {
-  const think = item({ id: "item_think_remount", reasoningSummaries: [["deep thoughts here"]] });
-  const { unmount } = renderTools(<ThinkBlock item={think} turn={turn} live={false} />);
-  const details = screen.getByRole("group") as HTMLDetailsElement;
-  expect(details.open).toBe(false);
-  fireEvent.click(details.querySelector("summary")!);
-  expect((screen.getByRole("group") as HTMLDetailsElement).open).toBe(true);
-
-  unmount();
-  renderTools(<ThinkBlock item={think} turn={turn} live={false} />);
-  expect((screen.getByRole("group") as HTMLDetailsElement).open).toBe(true);
-});
-
-test("the same settled think item id has independent disclosure state in different sessions", () => {
-  const shared = item({ id: "same_item", reasoningSummaries: [["deep thoughts here"]] });
-  // Thinking rows start collapsed at every level but full; use tools level to
-  // test independent collapsed state. Do NOT set a custom disclosureScope so
-  // disclosureScopeForSession creates per-session scopes.
-  const toolsConfigScoped = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
-  render(
-    <TranscriptRenderProvider config={toolsConfigScoped} surface="readOnly">
-      <ThinkBlock item={shared} turn={turn} live={false} sessionRef="session_a" />
-      <ThinkBlock item={shared} turn={turn} live={false} sessionRef="session_b" />
-    </TranscriptRenderProvider>,
-  );
-
-  const blocks = screen.getAllByRole("group") as HTMLDetailsElement[];
-  expect(blocks).toHaveLength(2);
-  expect(blocks[0]?.open).toBe(false);
-  expect(blocks[1]?.open).toBe(false);
-
-  fireEvent.click(blocks[0]!.querySelector("summary")!);
-  expect(blocks[0]?.open).toBe(true);
-  expect(blocks[1]?.open).toBe(false);
 });
 
 test("no fabricated duration: without real item.startedAt/completedAt, the label omits a number entirely (never invents one)", () => {

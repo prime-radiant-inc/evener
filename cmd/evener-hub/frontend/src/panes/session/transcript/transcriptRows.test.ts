@@ -713,6 +713,50 @@ describe("transcriptRowsForProjection action groups", () => {
   );
 });
 
+describe("transcriptRowsForProjection quiet yield groups", () => {
+  function watchUserTurn(): TurnModel {
+    return turn("turn_u", [item("u1", "userMessage", { text: "watch" })]);
+  }
+
+  test.each(["intent", "tools", "activity", "full"] as const)(
+    "breaks quiet yield grouping on a failed job notification while grouping routine wakes at %s preset",
+    (level) => {
+      const completedNotif = notificationWireItem("job-shell-completed");
+      const failedNotif = notificationWireItem("job-shell-failed");
+      const watchNotif = notificationWireItem("job-watch-send");
+      const wake = (id: string, notif: typeof completedNotif, suffix: string): TurnModel =>
+        turn(id, [
+          item(`steer_${id}_${suffix}`, "steering", {
+            steeringKind: notif.steeringKind,
+            text: notif.text ?? "",
+          }),
+          {
+            id: `qy_${id}_${suffix}`,
+            turnId: id,
+            type: "systemMessage",
+            text: "quiet-sentinel",
+            eventKind: "quiet_yield",
+          },
+        ]);
+      const model = threadWith([
+        watchUserTurn(),
+        wake("turn_fail", failedNotif, "f"),
+        wake("turn_ok1", completedNotif, "1"),
+        wake("turn_ok2", watchNotif, "2"),
+      ]);
+
+      const rows = transcriptRowsForProjection(projectThread(model, preset(level, { systemEvents: false })));
+      // The failed wake is rendered outside the group, before it.
+      expect(rows.filter((row) => row.kind === "item" && row.entry.turnId === "turn_fail")).not.toHaveLength(0);
+      expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
+      const last = rows.at(-1);
+      if (last?.kind !== "quietYieldGroup") throw new Error("expected a quiet-yield group");
+      expect(last.sourceTurnIds).toEqual(["turn_ok1", "turn_ok2"]);
+      expect(last.quietCount).toBe(2);
+    },
+  );
+});
+
 describe("transcriptRowsForProjection system groups", () => {
   test("groups three consecutive joinable system messages under the leader's stable key", () => {
     const notice = (id: string, transcriptKey: string) =>

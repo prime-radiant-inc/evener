@@ -35,9 +35,10 @@ import {
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
 import { BodyHydrationProvider, hydrateThreadModel } from "./bodyHydration";
 import { SUMMARY_ENTITY_JOB, summaryEntityView } from "./entityView.testFixture";
+import { ThinkBlock } from "./messages/ThinkBlock";
 import { ToolCallItem } from "./ToolCallItem";
 import itemStyles from "./toolcallitem.module.css";
-import { registerToolRenderer, type ToolRenderProps } from "./toolRenderers";
+import { registerToolRenderer, type ToolRendererDescriptor, type ToolRenderProps } from "./toolRenderers";
 import { ignoringTurn, itemRendererFor } from "./types";
 import "./tools/shellTool"; // registers the real "shell" descriptor (its exitCode() feeds the inline exit mark)
 import "./tools/fsTools"; // registers the real "read_file" (openBesidePath) + grep/list_dir/glob (opt-out)
@@ -175,13 +176,18 @@ test.each(["running", "completed"])(
   },
 );
 
-test('self-registers under the wire\'s tool-call item type ("commandExecution")', () => {
-  expect(itemRendererFor("commandExecution")).toBe(ToolCallItem);
+test("is memoized ignoring turn identity - a fresh turn object on every streaming delta must not re-render an unrelated settled tool call", () => {
+  expect((ToolCallItem as unknown as { compare: unknown }).compare).toBe(ignoringTurn);
 });
 
-test("is memoized ignoring turn identity - a fresh turn object on every streaming delta must not re-render an unrelated settled tool call", () => {
-  expect(ToolCallItem.$$typeof).toBe(Symbol.for("react.memo"));
-  expect((ToolCallItem as unknown as { compare: unknown }).compare).toBe(ignoringTurn);
+const registeredItemRendererRows = [
+  ["the commandExecution item renderer self-registers as a memoized renderer", "commandExecution", ToolCallItem],
+  ["the reasoning item renderer self-registers as a memoized renderer", "reasoning", ThinkBlock],
+] as const;
+
+test.each(registeredItemRendererRows)("%s", (_name, type, Renderer) => {
+  expect(itemRendererFor(type)).toBe(Renderer);
+  expect(Renderer.$$typeof).toBe(Symbol.for("react.memo"));
 });
 
 test("renders the resolved descriptor's summary", () => {
@@ -839,46 +845,135 @@ test("clicking the summary manually expands a collapsed row", () => {
   expect(rowIsOpen(details)).toBe(true);
 });
 
-// yt2q: the open/closed state lives in the shared disclosureStore keyed by
-// item.id, so an expanded tool row survives the VirtualList/dockview remount
-// that would reset a component-local useState.
-test("an expanded tool row stays expanded across an unmount+remount with the same item id (store-backed)", () => {
-  registerToolRenderer({ match: "tci_remount", summary: () => "s", body: () => <div>body text</div> });
-  const toolItem = item({ id: "item_remount_1", toolName: "tci_remount" });
-  // At activity level the body auto-expands; use tools level to test the
-  // store-backed expanded state.
-  const { unmount } = renderTools(<ToolCallItem item={toolItem} turn={turn} live={false} />);
-  toggleRow(screen.getByTestId("tool-call-item"));
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(true);
+interface DisclosureTarget {
+  prepare: () => void;
+  renderSingle: () => ReturnType<typeof render>;
+  renderSessions: () => ReturnType<typeof render>;
+  rows: () => HTMLElement[];
+  isOpen: (row: HTMLElement) => boolean;
+  toggle: (row: HTMLElement) => void;
+}
 
+const toolCallDisclosureTarget: DisclosureTarget = {
+  prepare: () => {
+    registerToolRenderer({ match: "tci_remount", summary: () => "s", body: () => <div>body text</div> });
+    registerToolRenderer({ match: "tci_session_isolation", summary: () => "s", body: () => <div>body text</div> });
+  },
+  renderSingle: () =>
+    renderTools(
+      <ToolCallItem item={item({ id: "item_remount_1", toolName: "tci_remount" })} turn={turn} live={false} />,
+    ),
+  renderSessions: () =>
+    render(
+      <TranscriptRenderProvider config={toolsConfig} surface="readOnly">
+        <ToolCallItem
+          item={item({ id: "same_item", toolName: "tci_session_isolation" })}
+          turn={turn}
+          live={false}
+          sessionRef="session_a"
+        />
+        <ToolCallItem
+          item={item({ id: "same_item", toolName: "tci_session_isolation" })}
+          turn={turn}
+          live={false}
+          sessionRef="session_b"
+        />
+      </TranscriptRenderProvider>,
+    ),
+  rows: () => screen.getAllByTestId("tool-call-item"),
+  isOpen: (row) => rowIsOpen(row),
+  toggle: (row) => toggleRow(row),
+};
+
+const thinkBlockDisclosureTarget: DisclosureTarget = {
+  prepare: () => {},
+  renderSingle: () =>
+    renderAtLevel(
+      toolsConfig,
+      "tb:tools",
+      <ThinkBlock
+        item={item({
+          id: "item_think_remount",
+          type: "reasoning",
+          reasoningSummaries: [["deep thoughts here"]],
+        })}
+        turn={turn}
+        live={false}
+      />,
+    ),
+  renderSessions: () =>
+    render(
+      <TranscriptRenderProvider config={toolsConfig} surface="readOnly">
+        <ThinkBlock
+          item={item({
+            id: "same_item",
+            type: "reasoning",
+            reasoningSummaries: [["deep thoughts here"]],
+          })}
+          turn={turn}
+          live={false}
+          sessionRef="session_a"
+        />
+        <ThinkBlock
+          item={item({
+            id: "same_item",
+            type: "reasoning",
+            reasoningSummaries: [["deep thoughts here"]],
+          })}
+          turn={turn}
+          live={false}
+          sessionRef="session_b"
+        />
+      </TranscriptRenderProvider>,
+    ),
+  rows: () => screen.getAllByRole("group"),
+  isOpen: (row) => (row as HTMLDetailsElement).open,
+  toggle: (row) => fireEvent.click(row.querySelector("summary")!),
+};
+
+// The open/closed state lives in the shared disclosureStore keyed by session
+// plus item id, so an expanded disclosure survives a remount without leaking
+// into the same item id in another session. Both components render at the
+// tools level, where disclosures start closed, and without a custom
+// disclosureScope so disclosureScopeForSession creates per-session scopes.
+const disclosureRemountRows: [string, DisclosureTarget][] = [
+  [
+    "an expanded tool row stays expanded across an unmount+remount with the same item id (store-backed)",
+    toolCallDisclosureTarget,
+  ],
+  [
+    "an expanded settled think block stays open across an unmount+remount with the same item id (store-backed)",
+    thinkBlockDisclosureTarget,
+  ],
+];
+
+test.each(disclosureRemountRows)("%s", (_name, target) => {
+  target.prepare();
+  const { unmount } = target.renderSingle();
+  const row = target.rows()[0]!;
+  expect(target.isOpen(row)).toBe(false);
+  target.toggle(row);
+  expect(target.isOpen(row)).toBe(true);
   unmount();
-  renderTools(<ToolCallItem item={toolItem} turn={turn} live={false} />);
-  // Still open after the remount - the state came from the store, not useState.
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(true);
+  target.renderSingle();
+  expect(target.isOpen(target.rows()[0]!)).toBe(true);
 });
 
-test("the same tool item id has independent disclosure state in different sessions", () => {
-  registerToolRenderer({ match: "tci_session_isolation", summary: () => "s", body: () => <div>body text</div> });
-  const shared = item({ id: "same_item", toolName: "tci_session_isolation" });
-  // At activity level the body auto-expands; use tools level (expandByDefault=false)
-  // to test independent disclosure state (both start collapsed). Do NOT set a
-  // custom disclosureScope so disclosureScopeForSession creates per-session scopes.
-  const toolsConfigScoped = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
-  render(
-    <TranscriptRenderProvider config={toolsConfigScoped} surface="readOnly">
-      <ToolCallItem item={shared} turn={turn} live={false} sessionRef="session_a" />
-      <ToolCallItem item={shared} turn={turn} live={false} sessionRef="session_b" />
-    </TranscriptRenderProvider>,
-  );
+const disclosureSessionRows: [string, DisclosureTarget][] = [
+  ["the same tool item id has independent disclosure state in different sessions", toolCallDisclosureTarget],
+  ["the same settled think item id has independent disclosure state in different sessions", thinkBlockDisclosureTarget],
+];
 
-  const rows = screen.getAllByTestId("tool-call-item");
+test.each(disclosureSessionRows)("%s", (_name, target) => {
+  target.prepare();
+  target.renderSessions();
+  const rows = target.rows();
   expect(rows).toHaveLength(2);
-  expect(rowIsOpen(rows[0]!)).toBe(false);
-  expect(rowIsOpen(rows[1]!)).toBe(false);
-
-  toggleRow(rows[0]!);
-  expect(rowIsOpen(rows[0]!)).toBe(true);
-  expect(rowIsOpen(rows[1]!)).toBe(false);
+  expect(target.isOpen(rows[0]!)).toBe(false);
+  expect(target.isOpen(rows[1]!)).toBe(false);
+  target.toggle(rows[0]!);
+  expect(target.isOpen(rows[0]!)).toBe(true);
+  expect(target.isOpen(rows[1]!)).toBe(false);
 });
 
 test("shell: a nonzero exit alone is NOT failed - it shows the inline exit mark and stays collapsed", () => {
@@ -1024,34 +1119,6 @@ test("an errored tool row at tools level stays collapsed, then opens on the read
   expect(rowIsOpen(details)).toBe(false);
   expandRow();
   expect(rowIsOpen(details)).toBe(true);
-});
-
-test("an errored tool row earns a failure marker in its summary", () => {
-  registerToolRenderer({ match: "tci_err_glyph", summary: () => "did a thing" });
-  render(<ToolCallItem item={item({ toolName: "tci_err_glyph", error: "nope" })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
-  expect(screen.getByTestId("failure-glyph")).toBeTruthy();
-});
-
-test("a clean tool call earns NO failure marker and stays collapsed (success recedes)", () => {
-  registerToolRenderer({ match: "tci_ok_glyph", summary: () => "did a thing", body: () => <div>b</div> });
-  // At activity level the body auto-expands; use tools level to verify a
-  // clean call stays collapsed.
-  renderTools(<ToolCallItem item={item({ toolName: "tci_ok_glyph" })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe(null);
-  expect(screen.queryByTestId("failure-glyph")).toBe(null);
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(false);
-});
-
-test("a descriptor's own failed() predicate marks the row even with no wire error (nonzero shell exit)", () => {
-  registerToolRenderer({
-    match: "tci_descriptor_failed",
-    summary: () => "s",
-    failed: (it) => it.exitCode === 1,
-  });
-  render(<ToolCallItem item={item({ toolName: "tci_descriptor_failed", exitCode: 1 })} turn={turn} live={false} />);
-  expect(screen.getByTestId("failure-glyph")).toBeTruthy();
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
 });
 
 test("a descriptor's summary stays the row's only hover-visible text - no row-level native title", () => {
@@ -1263,17 +1330,6 @@ test("a foldByDefault descriptor stays folded under the full preset's open basel
   expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(true);
 });
 
-test('honest status:"failed" corroborates a failure even with no error text', () => {
-  registerToolRenderer({ match: "tci_status_failed", summary: () => "s", body: () => <div>b</div> });
-  renderTools(
-    <ToolCallItem item={item({ toolName: "tci_status_failed", status: "failed" })} turn={turn} live={false} />,
-  );
-  const details = screen.getByTestId("tool-call-item");
-  expect(details.getAttribute("data-failed")).toBe("true");
-  // The honest status marks the row; it does not open it.
-  expect(rowIsOpen(details)).toBe(false);
-});
-
 test('old-daemon reload: error present but status still "completed" is treated as failed (error presence is primary)', () => {
   registerToolRenderer({ match: "tci_old_daemon", summary: () => "s" });
   render(
@@ -1287,12 +1343,6 @@ test('old-daemon reload: error present but status still "completed" is treated a
   expect(screen.getByText("old daemon denial")).toBeTruthy();
 });
 
-test("an interrupted tool call is a failure, exactly as the transcript projector classifies it", () => {
-  registerToolRenderer({ match: "tci_interrupted", summary: () => "s", body: () => <div>b</div> });
-  render(<ToolCallItem item={item({ toolName: "tci_interrupted", status: "interrupted" })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
-});
-
 test("a whitespace-only error renders no error block at all", () => {
   registerToolRenderer({ match: "tci_blank_err_body", summary: () => "s", body: () => <div>b</div> });
   render(<ToolCallItem item={item({ toolName: "tci_blank_err_body", error: "  \n " })} turn={turn} live={false} />);
@@ -1300,44 +1350,155 @@ test("a whitespace-only error renders no error block at all", () => {
   expect(body.querySelector(`.${itemStyles.error}`)).toBeNull();
 });
 
-test("a whitespace-only error is not a failure (the shared predicate trims before it decides)", () => {
-  registerToolRenderer({ match: "tci_blank_err", summary: () => "s", body: () => <div>b</div> });
-  renderTools(<ToolCallItem item={item({ toolName: "tci_blank_err", error: "  \n " })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe(null);
-});
+type FailureExitMarkRow = [
+  name: string,
+  descriptor: ToolRendererDescriptor,
+  overrides: Partial<ItemModel>,
+  renderRow: (node: ReactElement) => unknown,
+  failed: "true" | null,
+  failureGlyph: boolean,
+  exitMark: boolean,
+  exitTone: "attention" | null,
+  open: boolean,
+];
 
-test("a nonzero exit code alone is not a failure even for a descriptor with no exitCode() hook", () => {
-  registerToolRenderer({ match: "tci_exit_code", summary: () => "s", body: () => <div>b</div> });
-  render(<ToolCallItem item={item({ toolName: "tci_exit_code", exitCode: 2 })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe(null);
-  expect(screen.getByTestId("tool-row-exit").querySelector("svg")?.getAttribute("data-tone")).toBe("attention");
-});
+const failureExitMarkRows: FailureExitMarkRow[] = [
+  [
+    "an errored tool row earns a failure marker in its summary",
+    { match: "tci_err_glyph", summary: () => "did a thing" },
+    { toolName: "tci_err_glyph", error: "nope" },
+    render,
+    "true",
+    true,
+    false,
+    null,
+    true,
+  ],
+  [
+    "a clean tool call earns NO failure marker and stays collapsed (success recedes)",
+    { match: "tci_ok_glyph", summary: () => "did a thing", body: () => <div>b</div> },
+    { toolName: "tci_ok_glyph" },
+    // At activity level the body auto-expands; use tools level to verify a
+    // clean call stays collapsed.
+    renderTools,
+    null,
+    false,
+    false,
+    null,
+    false,
+  ],
+  [
+    "a descriptor's own failed() predicate marks the row even with no wire error (nonzero shell exit)",
+    {
+      match: "tci_descriptor_failed",
+      summary: () => "s",
+      failed: (it) => it.exitCode === 1,
+    },
+    { toolName: "tci_descriptor_failed", exitCode: 1 },
+    render,
+    "true",
+    true,
+    false,
+    null,
+    true,
+  ],
+  [
+    'honest status:"failed" corroborates a failure even with no error text',
+    { match: "tci_status_failed", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_status_failed", status: "failed" },
+    // The honest status marks the row; it does not open it.
+    renderTools,
+    "true",
+    true,
+    false,
+    null,
+    false,
+  ],
+  [
+    "an interrupted tool call is a failure, exactly as the transcript projector classifies it",
+    { match: "tci_interrupted", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_interrupted", status: "interrupted" },
+    render,
+    "true",
+    true,
+    false,
+    null,
+    true,
+  ],
+  [
+    "a whitespace-only error is not a failure (the shared predicate trims before it decides)",
+    { match: "tci_blank_err", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_blank_err", error: "  \n " },
+    renderTools,
+    null,
+    false,
+    false,
+    null,
+    false,
+  ],
+  [
+    "a nonzero exit code alone is not a failure even for a descriptor with no exitCode() hook",
+    { match: "tci_exit_code", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_exit_code", exitCode: 2 },
+    render,
+    null,
+    false,
+    true,
+    "attention",
+    true,
+  ],
+  [
+    "an error text still fails a call with a nonzero exit, and the row shows no exit mark",
+    { match: "tci_exit_err", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_exit_err", error: "boom", exitCode: 3 },
+    render,
+    "true",
+    true,
+    false,
+    null,
+    true,
+  ],
+  [
+    "a zero exit gets no exit mark",
+    { match: "tci_exit_zero", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_exit_zero", exitCode: 0 },
+    render,
+    null,
+    false,
+    false,
+    null,
+    true,
+  ],
+  [
+    "an empty-string error is not a failure (the wire only stamps failed when error is non-empty)",
+    { match: "tci_empty_err", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_empty_err", error: "" },
+    // At activity level the body auto-expands; use tools level to verify a
+    // non-failed row stays collapsed.
+    renderTools,
+    null,
+    false,
+    false,
+    null,
+    false,
+  ],
+];
 
-test("an error text still fails a call with a nonzero exit, and the row shows no exit mark", () => {
-  registerToolRenderer({ match: "tci_exit_err", summary: () => "s", body: () => <div>b</div> });
-  render(
-    <ToolCallItem item={item({ toolName: "tci_exit_err", error: "boom", exitCode: 3 })} turn={turn} live={false} />,
-  );
-  const details = screen.getByTestId("tool-call-item");
-  expect(details.getAttribute("data-failed")).toBe("true");
-  expect(screen.getByTestId("failure-glyph")).toBeTruthy();
-  expect(screen.queryByTestId("tool-row-exit")).toBe(null);
-});
-
-test("a zero exit gets no exit mark", () => {
-  registerToolRenderer({ match: "tci_exit_zero", summary: () => "s", body: () => <div>b</div> });
-  render(<ToolCallItem item={item({ toolName: "tci_exit_zero", exitCode: 0 })} turn={turn} live={false} />);
-  expect(screen.queryByTestId("tool-row-exit")).toBe(null);
-});
-
-test("an empty-string error is not a failure (the wire only stamps failed when error is non-empty)", () => {
-  registerToolRenderer({ match: "tci_empty_err", summary: () => "s", body: () => <div>b</div> });
-  // At activity level the body auto-expands; use tools level to verify a
-  // non-failed row stays collapsed.
-  renderTools(<ToolCallItem item={item({ toolName: "tci_empty_err", error: "" })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe(null);
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(false);
-});
+test.each(failureExitMarkRows)(
+  "%s",
+  (_name, descriptor, overrides, renderRow, failed, failureGlyph, exitMark, exitTone, open) => {
+    registerToolRenderer(descriptor);
+    renderRow(<ToolCallItem item={item(overrides)} turn={turn} live={false} />);
+    const row = screen.getByTestId("tool-call-item");
+    expect(row.getAttribute("data-failed")).toBe(failed);
+    expect(screen.queryByTestId("failure-glyph") !== null).toBe(failureGlyph);
+    expect(screen.queryByTestId("tool-row-exit") !== null).toBe(exitMark);
+    expect(screen.queryByTestId("tool-row-exit")?.querySelector("svg")?.getAttribute("data-tone") ?? null).toBe(
+      exitTone,
+    );
+    expect(rowIsOpen(row)).toBe(open);
+  },
+);
 
 // --- failures settle collapsed, like any other row -------------------------
 // A real execution failure/denial and a self-corrected preval-only bounce are
@@ -1484,23 +1645,31 @@ function expectOpenedDocument(
   expect(documentPaneState(document)?.reference).toEqual(reference);
 }
 
-test("a read_file card in the session cwd shows an Open beside control that opens the doc pane", () => {
-  resetThreadsStoreForTests();
-  const source = seedSourceThread("ref_a", "/home/proj");
-  renderAtLevel(
-    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+const openBesideScratchDir = "/private/var/folders/evener-501/scratch/sess/sess";
+const openBesideArtifactsDir = "/state/p/sessions/s1/artifacts";
+
+type OpenedDocument = Parameters<typeof expectOpenedDocument>[1];
+type OpenedDocumentReference = Parameters<typeof expectOpenedDocument>[2];
+
+type OpenBesideOpeningRow = [
+  name: string,
+  cwd: string,
+  served: { artifactsDir?: string; scratchDir?: string },
+  level: "activity" | "full",
+  scope: string,
+  rowItem: ItemModel,
+  params: OpenedDocument,
+  reference: OpenedDocumentReference,
+];
+
+const openBesideOpeningRows: OpenBesideOpeningRow[] = [
+  [
+    "a read_file card in the session cwd shows an Open beside control that opens the doc pane",
+    "/home/proj",
+    {},
+    "activity",
     "test:open-beside-file",
-    <ToolCallItem
-      item={item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/src/a.ts" }) })}
-      turn={turn}
-      live={false}
-      sessionRef="ref_a"
-    />,
-    source,
-  );
-  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
-  expectOpenedDocument(
-    source.sourcePaneId,
+    item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/src/a.ts" }) }),
     { session: "ref_a", path: "src/a.ts", kind: "file" },
     {
       path: "src/a.ts",
@@ -1508,59 +1677,14 @@ test("a read_file card in the session cwd shows an Open beside control that open
       readTarget: "/home/proj/src/a.ts",
       provenance: "absolute",
     },
-  );
-});
-
-test("a read_file card OUTSIDE the session cwd shows no Open beside control", () => {
-  resetThreadsStoreForTests();
-  const source = seedSourceThread("ref_a", "/home/proj");
-  renderAtLevel(
-    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
-    "test:open-beside-outside",
-    <ToolCallItem
-      item={item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/etc/passwd" }) })}
-      turn={turn}
-      live={false}
-      sessionRef="ref_a"
-    />,
-    source,
-  );
-  expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
-});
-
-test.each(["write_file truncated arguments", "write_file stripped truncated arguments"])(
-  "an outlined %s row whose arguments name no file shows no Open beside control",
-  (prefix) => {
-    resetThreadsStoreForTests();
-    const source = seedSourceThread("ref_a", "/home/proj");
-    renderAtLevel(
-      makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
-      `test:open-beside-outlined-no-path:${prefix}`,
-      <ToolCallItem item={outlinedItem(prefix)} turn={turn} live={false} sessionRef="ref_a" />,
-      source,
-    );
-    expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
-    expect(screen.queryByTestId("tool-row-trailing")).toBe(null);
-  },
-);
-
-test("an outlined write_file whose stripped path is the tool name opens that file", () => {
-  resetThreadsStoreForTests();
-  const source = seedSourceThread("ref_a", "/home/proj");
-  renderAtLevel(
-    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+  ],
+  [
+    "an outlined write_file whose stripped path is the tool name opens that file",
+    "/home/proj",
+    {},
+    "activity",
     "test:open-beside-outlined-tool-named-file",
-    <ToolCallItem
-      item={outlinedItem("write_file stripped named write_file")}
-      turn={turn}
-      live={false}
-      sessionRef="ref_a"
-    />,
-    source,
-  );
-  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
-  expectOpenedDocument(
-    source.sourcePaneId,
+    outlinedItem("write_file stripped named write_file"),
     { session: "ref_a", path: "write_file", kind: "file" },
     {
       path: "write_file",
@@ -1568,199 +1692,220 @@ test("an outlined write_file whose stripped path is the tool name opens that fil
       readTarget: "/home/proj/write_file",
       provenance: "relative",
     },
-  );
-});
-
-test("a write_file card outside the cwd opens its scratch file beside, not a workspace twin", () => {
-  resetThreadsStoreForTests();
-  const scratchDir = "/private/var/folders/evener-501/scratch/sess/sess";
-  const source = seedSourceThread("ref_a", "/home/proj", { scratchDir });
-  renderAtLevel(
-    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+  ],
+  [
+    "a write_file card outside the cwd opens its scratch file beside, not a workspace twin",
+    "/home/proj",
+    { scratchDir: openBesideScratchDir },
+    "activity",
     "test:open-beside-write-scratch",
-    <ToolCallItem
-      item={item({
-        toolName: "write_file",
-        argumentsJSON: JSON.stringify({
-          file_path: `${scratchDir}/report.md`,
-          content: "# Written in scratch\n",
-        }),
-        output: `wrote 21 bytes to ${scratchDir}/report.md`,
-        status: "completed",
-      })}
-      turn={turn}
-      live={false}
-      sessionRef="ref_a"
-    />,
-    source,
-  );
-  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
-  expectOpenedDocument(
-    source.sourcePaneId,
+    item({
+      toolName: "write_file",
+      argumentsJSON: JSON.stringify({
+        file_path: `${openBesideScratchDir}/report.md`,
+        content: "# Written in scratch\n",
+      }),
+      output: `wrote 21 bytes to ${openBesideScratchDir}/report.md`,
+      status: "completed",
+    }),
     {
       session: "ref_a",
       path: "report.md",
       root: "scratch",
-      scratchTarget: `${scratchDir}/report.md`,
+      scratchTarget: `${openBesideScratchDir}/report.md`,
       kind: "file",
     },
     {
       path: "report.md",
-      cwd: scratchDir,
-      readTarget: `${scratchDir}/report.md`,
+      cwd: openBesideScratchDir,
+      readTarget: `${openBesideScratchDir}/report.md`,
       provenance: "absolute",
       root: "scratch",
     },
-  );
-});
-
-test("a write_file card outside every served root shows no Open beside control", () => {
-  resetThreadsStoreForTests();
-  const source = seedSourceThread("ref_a", "/home/proj", {
-    artifactsDir: "/state/p/sessions/s1/artifacts",
-    scratchDir: "/tmp/evener-1000/scratch/s1/s1",
-  });
-  renderAtLevel(
-    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
-    "test:open-beside-write-unserved",
-    <ToolCallItem
-      item={item({
-        toolName: "write_file",
-        argumentsJSON: JSON.stringify({ file_path: "/etc/passwd", content: "no" }),
-        output: "wrote 2 bytes to /etc/passwd",
-        status: "completed",
-      })}
-      turn={turn}
-      live={false}
-      sessionRef="ref_a"
-    />,
-    source,
-  );
-  expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
-  expect(screen.queryByTestId("tool-row-trailing")).toBe(null);
-});
-
-test("a read_file card outside the session cwd renders no trailing-anchor wrapper", () => {
-  resetThreadsStoreForTests();
-  const source = seedSourceThread("ref_a", "/home/proj");
-  renderAtLevel(
-    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
-    "test:open-beside-outside-wrapper",
-    <ToolCallItem
-      item={item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/etc/passwd" }) })}
-      turn={turn}
-      live={false}
-      sessionRef="ref_a"
-    />,
-    source,
-  );
-  expect(screen.queryByTestId("tool-row-trailing")).toBe(null);
-});
-
-test("a read_file card with no session ref shows no Open beside control", () => {
-  resetThreadsStoreForTests();
-  const source = seedSourceThread("ref_a", "/home/proj");
-  const context = createTranscriptRenderContext({
-    config: makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
-    surface: "readOnly",
-    thread: source.thread,
-    sourcePaneId: source.sourcePaneId,
-  });
-  render(
-    <TranscriptRenderProvider value={context}>
-      <ToolCallItem
-        item={item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/a.ts" }) })}
-        turn={turn}
-        live={false}
-        thread={source.thread}
-        renderContext={context}
-      />
-    </TranscriptRenderProvider>,
-  );
-  expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
-});
-
-test("a urls_add file link inside the session's artifacts opens beside", () => {
-  resetThreadsStoreForTests();
-  const artifactsDir = "/state/p/sessions/s1/artifacts";
-  const source = seedSourceThread("ref_a", "/home/proj", { artifactsDir });
-  renderAtLevel(
-    makeTranscriptDisplayConfig({ kind: "preset", level: "full" }),
+  ],
+  [
+    "a urls_add file link inside the session's artifacts opens beside",
+    "/home/proj",
+    { artifactsDir: openBesideArtifactsDir },
+    "full",
     "test:urls-add-artifacts",
-    <ToolCallItem
-      item={item({
-        toolName: "urls_add",
-        argumentsJSON: JSON.stringify({ url: `file://${artifactsDir}/reports/audit.md` }),
-        status: "completed",
-      })}
-      turn={turn}
-      live={false}
-      sessionRef="ref_a"
-    />,
-    source,
-  );
-  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
-  expectOpenedDocument(
-    source.sourcePaneId,
+    item({
+      toolName: "urls_add",
+      argumentsJSON: JSON.stringify({ url: `file://${openBesideArtifactsDir}/reports/audit.md` }),
+      status: "completed",
+    }),
     {
       session: "ref_a",
       path: "reports/audit.md",
       root: "artifacts",
-      artifactTarget: `${artifactsDir}/reports/audit.md`,
+      artifactTarget: `${openBesideArtifactsDir}/reports/audit.md`,
       kind: "file",
     },
     {
       path: "reports/audit.md",
-      cwd: artifactsDir,
-      readTarget: `${artifactsDir}/reports/audit.md`,
+      cwd: openBesideArtifactsDir,
+      readTarget: `${openBesideArtifactsDir}/reports/audit.md`,
       provenance: "absolute",
       root: "artifacts",
     },
-  );
-});
+  ],
+  [
+    "a read_file card on an image file opens beside as an image (DECISION C: kind:image)",
+    "/home/proj",
+    {},
+    "activity",
+    "test:open-beside-image",
+    item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/assets/logo.png" }) }),
+    { session: "ref_a", path: "assets/logo.png", kind: "image" },
+    {
+      path: "assets/logo.png",
+      cwd: "/home/proj",
+      readTarget: "/home/proj/assets/logo.png",
+      provenance: "absolute",
+    },
+  ],
+];
 
-test("a read_file card with no owning source pane shows no Open beside control", () => {
-  resetThreadsStoreForTests();
-  const thread = seedThreadCwd("ref_a", "/home/proj");
-  const context = createTranscriptRenderContext({
-    config: makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
-    surface: "readOnly",
-    thread,
-  });
-  render(
-    <TranscriptRenderProvider value={context}>
-      <ToolCallItem
-        item={item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/a.ts" }) })}
-        turn={turn}
-        live={false}
-        sessionRef="ref_a"
-        thread={thread}
-        renderContext={context}
-      />
-    </TranscriptRenderProvider>,
-  );
-  expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
-});
-
-test("a grep card (a directory/pattern tool, not a single file) shows no Open beside control", () => {
-  resetThreadsStoreForTests();
-  const source = seedSourceThread("ref_a", "/home/proj");
+test.each(openBesideOpeningRows)("%s", (_name, cwd, served, level, scope, rowItem, params, reference) => {
+  const source = seedSourceThread("ref_a", cwd, served);
   renderAtLevel(
-    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
-    "test:open-beside-grep",
-    <ToolCallItem
-      item={item({ toolName: "grep", argumentsJSON: JSON.stringify({ pattern: "foo", path: "/home/proj/src" }) })}
-      turn={turn}
-      live={false}
-      sessionRef="ref_a"
-    />,
+    makeTranscriptDisplayConfig({ kind: "preset", level }),
+    scope,
+    <ToolCallItem item={rowItem} turn={turn} live={false} sessionRef="ref_a" />,
     source,
   );
+  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
+  expectOpenedDocument(source.sourcePaneId, params, reference);
+});
+
+function mountOpenBesideRefusal(
+  scope: string,
+  rowItem: ItemModel,
+  served?: { artifactsDir?: string; scratchDir?: string },
+): void {
+  const source = seedSourceThread("ref_a", "/home/proj", served);
+  renderAtLevel(
+    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+    scope,
+    <ToolCallItem item={rowItem} turn={turn} live={false} sessionRef="ref_a" />,
+    source,
+  );
+}
+
+type OpenBesideRefusalRow = [name: string, mount: () => void, trailingWrapper: boolean];
+
+const openBesideRefusalRows: OpenBesideRefusalRow[] = [
+  [
+    "a read_file card outside the session cwd renders no Open beside control or trailing-anchor wrapper",
+    () =>
+      mountOpenBesideRefusal(
+        "test:open-beside-outside",
+        item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/etc/passwd" }) }),
+      ),
+    false,
+  ],
+  [
+    "an outlined write_file truncated arguments row whose arguments name no file shows no Open beside control",
+    () =>
+      mountOpenBesideRefusal(
+        "test:open-beside-outlined-no-path:write_file truncated arguments",
+        outlinedItem("write_file truncated arguments"),
+      ),
+    false,
+  ],
+  [
+    "an outlined write_file stripped truncated arguments row whose arguments name no file shows no Open beside control",
+    () =>
+      mountOpenBesideRefusal(
+        "test:open-beside-outlined-no-path:write_file stripped truncated arguments",
+        outlinedItem("write_file stripped truncated arguments"),
+      ),
+    false,
+  ],
+  [
+    "a write_file card outside every served root shows no Open beside control",
+    () =>
+      mountOpenBesideRefusal(
+        "test:open-beside-write-unserved",
+        item({
+          toolName: "write_file",
+          argumentsJSON: JSON.stringify({ file_path: "/etc/passwd", content: "no" }),
+          output: "wrote 2 bytes to /etc/passwd",
+          status: "completed",
+        }),
+        {
+          artifactsDir: openBesideArtifactsDir,
+          scratchDir: "/tmp/evener-1000/scratch/s1/s1",
+        },
+      ),
+    false,
+  ],
+  [
+    "a read_file card with no session ref shows no Open beside control",
+    () => {
+      const source = seedSourceThread("ref_a", "/home/proj");
+      const context = createTranscriptRenderContext({
+        config: makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+        surface: "readOnly",
+        thread: source.thread,
+        sourcePaneId: source.sourcePaneId,
+      });
+      render(
+        <TranscriptRenderProvider value={context}>
+          <ToolCallItem
+            item={item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/a.ts" }) })}
+            turn={turn}
+            live={false}
+            thread={source.thread}
+            renderContext={context}
+          />
+        </TranscriptRenderProvider>,
+      );
+    },
+    false,
+  ],
+  [
+    "a read_file card with no owning source pane shows no Open beside control",
+    () => {
+      const thread = seedThreadCwd("ref_a", "/home/proj");
+      const context = createTranscriptRenderContext({
+        config: makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+        surface: "readOnly",
+        thread,
+      });
+      render(
+        <TranscriptRenderProvider value={context}>
+          <ToolCallItem
+            item={item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/a.ts" }) })}
+            turn={turn}
+            live={false}
+            sessionRef="ref_a"
+            thread={thread}
+            renderContext={context}
+          />
+        </TranscriptRenderProvider>,
+      );
+    },
+    true,
+  ],
+  [
+    "a grep card (a directory/pattern tool, not a single file) shows no Open beside control",
+    () =>
+      mountOpenBesideRefusal(
+        "test:open-beside-grep",
+        item({ toolName: "grep", argumentsJSON: JSON.stringify({ pattern: "foo", path: "/home/proj/src" }) }),
+      ),
+    false,
+  ],
+];
+
+test.each(openBesideRefusalRows)("%s", (_name, mount, trailingWrapper) => {
+  mount();
   expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
+  expect(screen.queryByTestId("tool-row-trailing") !== null).toBe(trailingWrapper);
 });
 
 test("clicking Open beside does not toggle the row open (the summary's own toggle is not fired)", () => {
-  resetThreadsStoreForTests();
   const source = seedSourceThread("ref_a", "/home/proj");
   // At activity level the body auto-expands; use tools level to verify the
   // row starts collapsed and Open beside does not toggle it.
@@ -1788,38 +1933,10 @@ test("clicking Open beside does not toggle the row open (the summary's own toggl
   );
 });
 
-test("a read_file card on an image file opens beside as an image (DECISION C: kind:image)", () => {
-  resetThreadsStoreForTests();
-  const source = seedSourceThread("ref_a", "/home/proj");
-  renderAtLevel(
-    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
-    "test:open-beside-image",
-    <ToolCallItem
-      item={item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/assets/logo.png" }) })}
-      turn={turn}
-      live={false}
-      sessionRef="ref_a"
-    />,
-    source,
-  );
-  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
-  expectOpenedDocument(
-    source.sourcePaneId,
-    { session: "ref_a", path: "assets/logo.png", kind: "image" },
-    {
-      path: "assets/logo.png",
-      cwd: "/home/proj",
-      readTarget: "/home/proj/assets/logo.png",
-      provenance: "absolute",
-    },
-  );
-});
-
 // read_file's openBesideInline: the summary quotes the path verbatim between
 // the verb and the line range, so the control rides INLINE between the file
 // name and the range it opens - not off at the end of the line.
 test("a read_file card's Open beside control rides inline between the file name and the line range", () => {
-  resetThreadsStoreForTests();
   const source = seedSourceThread("ref_a", "/home/proj");
   // At activity level the body auto-expands (no head/tail split); use tools
   // level to test the collapsed summary's trailingAfter placement.
@@ -1873,7 +1990,6 @@ const intentReadFileRow = item({
 });
 
 test("an intent-bearing read_file row at intent level withholds Open beside", () => {
-  resetThreadsStoreForTests();
   const source = seedSourceThread("ref_a", "/home/proj");
   renderIntentLevel(<ToolCallItem item={intentReadFileRow} turn={turn} live={false} sessionRef="ref_a" />, source);
   // Only the intent line survives at this level: no summary, no affordance.
@@ -1886,7 +2002,6 @@ test("an intent-bearing read_file row at intent level withholds Open beside", ()
 // The contrast that makes the rule precise: the same row at tools level shows
 // its summary line, so the affordance rides it as before.
 test("the same read_file row at tools level still shows Open beside on its summary line", () => {
-  resetThreadsStoreForTests();
   const source = seedSourceThread("ref_a", "/home/proj");
   renderTools(<ToolCallItem item={intentReadFileRow} turn={turn} live={false} sessionRef="ref_a" />, source);
   expect(screen.getByTestId("tool-row-summary").textContent).toContain("Read /home/proj/src/a.ts");
@@ -1910,7 +2025,6 @@ test("the same read_file row at tools level still shows Open beside on its summa
 // the Open conversation control on the intent line ("visible folded or not"), so
 // the intent-level gate must not swallow it (the phone editorial gate needs it).
 test("a delegate card at intent level keeps its Open conversation control", () => {
-  resetThreadsStoreForTests();
   const card = item({
     toolName: "delegate",
     description: "Inspect the independent child",
@@ -1929,7 +2043,6 @@ test("a delegate card at intent level keeps its Open conversation control", () =
 // An image read auto-expands its body, so the tool (its picture) is visible
 // even with the summary line collapsed: the Open beside control stays.
 test("an auto-expanded image read at intent level keeps Open beside", () => {
-  resetThreadsStoreForTests();
   const source = seedSourceThread("ref_a", "/home/proj");
   renderIntentLevel(
     <ToolCallItem

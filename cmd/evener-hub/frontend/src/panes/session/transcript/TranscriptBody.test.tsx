@@ -43,18 +43,18 @@ import {
   captureTranscriptViews,
   prepareTranscriptViewRemount,
   resetTranscriptViewRegistryForTests,
+  restoreTranscriptView,
   restoreTranscriptViews,
   transitionTranscriptViews,
 } from "./flow/transcriptViewRegistry";
 import * as flowModule from "./flow/useTranscriptScroll";
-import * as registrationModule from "./flow/useTranscriptViewRegistration";
 import {
   TranscriptBody,
   type TranscriptBodyRow,
   transcriptAnchorEntriesForRows,
   transcriptRowsForProjection,
 } from "./TranscriptBody";
-import { installTranscriptGeometry } from "./transcriptReadingGeometryTestUtils";
+import { installTranscriptGeometry, type TranscriptTestGeometry } from "./transcriptReadingGeometryTestUtils";
 import * as transcriptRowsModule from "./transcriptRows";
 import { threadFingerprintForItem } from "./types";
 
@@ -460,31 +460,71 @@ describe("TranscriptBody", () => {
     expect(captureTranscriptViews().size).toBe(0);
   });
 
-  test("moves focus from a Tools row to its Chat intent proxy", async () => {
-    const external = installTranscriptGeometry(() => ({ width: 500, viewportHeight: 300, rowHeights: [600] }));
+  async function mountConfigSwitch({
+    model = fixture,
+    from,
+    geometry,
+    viewId,
+    announce,
+  }: {
+    model?: ThreadModel;
+    from: ReturnType<typeof preset>;
+    geometry: TranscriptTestGeometry;
+    viewId: string;
+    announce?: () => void;
+  }) {
+    const external = installTranscriptGeometry(() => geometry);
+    const listRef = createRef<VirtualListHandle>();
+    let setConfig: (config: ReturnType<typeof preset>) => void = () => {
+      throw new Error("config switch harness did not mount");
+    };
+    function ConfigSwitchHarness() {
+      const [config, updateConfig] = useState(from);
+      setConfig = updateConfig;
+      return (
+        <TranscriptBody
+          model={model}
+          config={config}
+          surface="live"
+          disclosureScope={`live:${viewId}`}
+          viewId={viewId}
+          listRef={listRef}
+          onAnnounceViewChange={announce}
+        />
+      );
+    }
     try {
-      const announce = vi.fn();
-      const listRef = createRef<VirtualListHandle>();
-      let showChat: () => void = () => {
-        throw new Error("focus harness did not mount");
-      };
-      function FocusHarness() {
-        const [config, setConfig] = useState(preset("tools"));
-        showChat = () => setConfig(preset("chat"));
-        return (
-          <TranscriptBody
-            model={fixture}
-            config={config}
-            surface="live"
-            disclosureScope="live:focus-fallback"
-            viewId="focus-fallback"
-            listRef={listRef}
-            onAnnounceViewChange={announce}
-          />
-        );
-      }
-      render(<FocusHarness />);
+      render(<ConfigSwitchHarness />);
       await act(async () => external.notify());
+    } catch (error) {
+      cleanup();
+      external.restore();
+      throw error;
+    }
+    return {
+      show(config: ReturnType<typeof preset>) {
+        setConfig(config);
+      },
+      async settle() {
+        await act(async () => external.notify());
+      },
+      cleanup() {
+        cleanup();
+        external.restore();
+      },
+    };
+  }
+
+  test("moves focus from a Tools row to its Chat intent proxy", async () => {
+    const geometry = { width: 500, viewportHeight: 300, rowHeights: [600] };
+    const announce = vi.fn();
+    const harness = await mountConfigSwitch({
+      from: preset("tools"),
+      geometry,
+      viewId: "focus-fallback",
+      announce,
+    });
+    try {
       const tool = await screen.findByTestId("tool-row-trigger");
       tool.focus();
       expect(document.activeElement).toBe(tool);
@@ -494,7 +534,7 @@ describe("TranscriptBody", () => {
       expect(capturedViews.get("focus-fallback")?.focusedEntryId).toBe("tool_1");
 
       act(() => {
-        transitionTranscriptViews(showChat, "Chat", {
+        transitionTranscriptViews(() => harness.show(preset("chat")), "Chat", {
           fingerprint: "chat",
         });
       });
@@ -502,39 +542,24 @@ describe("TranscriptBody", () => {
       const group = await screen.findByTestId("intent-group");
       const summary = group.querySelector(":scope > summary");
       if (!(summary instanceof HTMLElement)) throw new Error("Chat intent group summary did not render");
-      await act(async () => external.notify());
+      await harness.settle();
       await waitFor(() => expect(document.activeElement).toBe(summary));
       expect(group.hasAttribute("open")).toBe(false);
       expect(announce).toHaveBeenCalledWith("Chat");
     } finally {
-      cleanup();
-      external.restore();
+      harness.cleanup();
     }
   });
 
   test("moves focus from a keyed Tools call to its Intent action", async () => {
-    const external = installTranscriptGeometry(() => ({ width: 500, viewportHeight: 300, rowHeights: [900] }));
+    const geometry = { width: 500, viewportHeight: 300, rowHeights: [900] };
+    const harness = await mountConfigSwitch({
+      model: keyedToolFixture,
+      from: preset("tools"),
+      geometry,
+      viewId: "keyed-focus",
+    });
     try {
-      const listRef = createRef<VirtualListHandle>();
-      let showIntent: () => void = () => {
-        throw new Error("keyed focus harness did not mount");
-      };
-      function KeyedFocusHarness() {
-        const [config, setConfig] = useState(preset("tools"));
-        showIntent = () => setConfig(preset("intent"));
-        return (
-          <TranscriptBody
-            model={keyedToolFixture}
-            config={config}
-            surface="live"
-            disclosureScope="live:keyed-focus"
-            viewId="keyed-focus"
-            listRef={listRef}
-          />
-        );
-      }
-      render(<KeyedFocusHarness />);
-      await act(async () => external.notify());
       const call = document.querySelector('[data-view-anchor-id="key-b"]');
       if (!(call instanceof HTMLElement)) throw new Error("the keyed Tools call did not render an anchor");
       const trigger = call.querySelector('[data-testid="tool-row-trigger"]');
@@ -546,42 +571,27 @@ describe("TranscriptBody", () => {
       // Intent names the same source item intent:<item id>, never the recorded
       // transcript key the Tools row wears.
       act(() => {
-        transitionTranscriptViews(showIntent, "Intent", { fingerprint: "intent" });
+        transitionTranscriptViews(() => harness.show(preset("intent")), "Intent", { fingerprint: "intent" });
       });
-      await act(async () => external.notify());
+      await harness.settle();
       await waitFor(() => {
         expect(document.activeElement).not.toBe(screen.getByRole("region", { name: "Transcript" }));
         expect(document.activeElement?.closest('[data-view-anchor-id="intent:tool_b"]')).not.toBeNull();
       });
     } finally {
-      cleanup();
-      external.restore();
+      harness.cleanup();
     }
   });
 
   test("falls back to the transcript region when Chat hides a keyed Tools call", async () => {
-    const external = installTranscriptGeometry(() => ({ width: 500, viewportHeight: 300, rowHeights: [900] }));
+    const geometry = { width: 500, viewportHeight: 300, rowHeights: [900] };
+    const harness = await mountConfigSwitch({
+      model: keyedToolFixture,
+      from: preset("tools"),
+      geometry,
+      viewId: "keyed-chat-fallback",
+    });
     try {
-      const listRef = createRef<VirtualListHandle>();
-      let showChat: () => void = () => {
-        throw new Error("keyed Chat fallback harness did not mount");
-      };
-      function KeyedChatFallbackHarness() {
-        const [config, setConfig] = useState(preset("tools"));
-        showChat = () => setConfig(preset("chat"));
-        return (
-          <TranscriptBody
-            model={keyedToolFixture}
-            config={config}
-            surface="live"
-            disclosureScope="live:keyed-chat-fallback"
-            viewId="keyed-chat-fallback"
-            listRef={listRef}
-          />
-        );
-      }
-      render(<KeyedChatFallbackHarness />);
-      await act(async () => external.notify());
       const call = document.querySelector('[data-view-anchor-id="key-b"]');
       if (!(call instanceof HTMLElement)) throw new Error("the keyed Tools call did not render an anchor");
       const trigger = call.querySelector('[data-testid="tool-row-trigger"]');
@@ -593,41 +603,24 @@ describe("TranscriptBody", () => {
       // only the first action. The focused second action is hidden, so focus
       // falls back to the region rather than matching the group by position.
       act(() => {
-        transitionTranscriptViews(showChat, "Chat", { fingerprint: "chat" });
+        transitionTranscriptViews(() => harness.show(preset("chat")), "Chat", { fingerprint: "chat" });
       });
-      await act(async () => external.notify());
+      await harness.settle();
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Transcript" })));
       expect(document.body.contains(trigger)).toBe(false);
     } finally {
-      cleanup();
-      external.restore();
+      harness.cleanup();
     }
   });
 
   test("keeps newly focused Tools content through Chat while the prior display restore is pending", async () => {
     const geometry = { width: 500, viewportHeight: 300, rowHeights: [600] };
-    const external = installTranscriptGeometry(() => geometry);
+    const harness = await mountConfigSwitch({
+      from: preset("full"),
+      geometry,
+      viewId: "pending-focus",
+    });
     try {
-      const listRef = createRef<VirtualListHandle>();
-      let show: (level: "full" | "tools" | "chat") => void = () => {
-        throw new Error("pending focus harness did not mount");
-      };
-      function PendingFocusHarness() {
-        const [config, setConfig] = useState(preset("full"));
-        show = (level) => setConfig(preset(level));
-        return (
-          <TranscriptBody
-            model={fixture}
-            config={config}
-            surface="live"
-            disclosureScope="live:pending-focus"
-            viewId="pending-focus"
-            listRef={listRef}
-          />
-        );
-      }
-      render(<PendingFocusHarness />);
-      await act(async () => external.notify());
       const before = captureTranscriptViews().get("pending-focus");
       expect(before?.readingPoint?.viewportWidth).toBe(500);
 
@@ -635,7 +628,7 @@ describe("TranscriptBody", () => {
         transitionTranscriptViews(
           () => {
             geometry.width = 480;
-            show("tools");
+            harness.show(preset("tools"));
           },
           "Tools",
           { fingerprint: "tools" },
@@ -648,17 +641,16 @@ describe("TranscriptBody", () => {
       expect(during?.readingPoint).toEqual(before?.readingPoint);
       expect(during?.focusedEntryId).toBe("tool_1");
 
-      act(() => transitionTranscriptViews(() => show("chat"), "Chat", { fingerprint: "chat" }));
+      act(() => transitionTranscriptViews(() => harness.show(preset("chat")), "Chat", { fingerprint: "chat" }));
       const group = screen.getByTestId("intent-group");
       const summary = group.querySelector(":scope > summary");
       if (!(summary instanceof HTMLElement)) throw new Error("Chat intent group summary did not render");
-      await act(async () => external.notify());
+      await harness.settle();
       await waitFor(() => expect(document.activeElement).toBe(summary));
       expect(group.hasAttribute("open")).toBe(false);
       expect(document.body.contains(tool)).toBe(false);
     } finally {
-      cleanup();
-      external.restore();
+      harness.cleanup();
     }
   });
 
@@ -666,28 +658,12 @@ describe("TranscriptBody", () => {
     "moves focus to the Chat intent proxy when the display change also changes %s",
     async (dimension) => {
       const geometry = { width: 500, viewportHeight: 300, rowHeights: [600] };
-      const external = installTranscriptGeometry(() => geometry);
+      const harness = await mountConfigSwitch({
+        from: preset("tools"),
+        geometry,
+        viewId: `focus-reflow-${dimension}`,
+      });
       try {
-        const listRef = createRef<VirtualListHandle>();
-        let showChat: () => void = () => {
-          throw new Error("focus reflow harness did not mount");
-        };
-        function FocusReflowHarness() {
-          const [config, setConfig] = useState(preset("tools"));
-          showChat = () => setConfig(preset("chat"));
-          return (
-            <TranscriptBody
-              model={fixture}
-              config={config}
-              surface="live"
-              disclosureScope={`live:focus-reflow-${dimension}`}
-              viewId={`focus-reflow-${dimension}`}
-              listRef={listRef}
-            />
-          );
-        }
-        render(<FocusReflowHarness />);
-        await act(async () => external.notify());
         const tool = await screen.findByTestId("tool-row-trigger");
         tool.focus();
         expect(document.activeElement).toBe(tool);
@@ -696,7 +672,7 @@ describe("TranscriptBody", () => {
           transitionTranscriptViews(
             () => {
               geometry[dimension] += 36;
-              showChat();
+              harness.show(preset("chat"));
             },
             "Chat",
             { fingerprint: "chat" },
@@ -706,70 +682,53 @@ describe("TranscriptBody", () => {
         const group = await screen.findByTestId("intent-group");
         const summary = group.querySelector(":scope > summary");
         if (!(summary instanceof HTMLElement)) throw new Error("Chat intent group summary did not render");
-        await act(async () => external.notify());
+        await harness.settle();
         await waitFor(() => expect(document.activeElement).toBe(summary));
         expect(group.hasAttribute("open")).toBe(false);
         expect(document.body.contains(tool)).toBe(false);
       } finally {
-        cleanup();
-        external.restore();
+        harness.cleanup();
       }
     },
   );
 
   test("focuses the Transcript region when a view change removes the focused row", async () => {
-    const external = installTranscriptGeometry(() => ({ width: 500, viewportHeight: 300, rowHeights: [600] }));
+    const geometry = { width: 500, viewportHeight: 300, rowHeights: [600] };
+    const announce = vi.fn();
+    const hiddenTools = makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: false,
+      toolCalls: false,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: false,
+    });
+    const harness = await mountConfigSwitch({
+      from: preset("tools"),
+      geometry,
+      viewId: "focus-region-fallback",
+      announce,
+    });
     try {
-      const announce = vi.fn();
-      const listRef = createRef<VirtualListHandle>();
-      const hiddenTools = makeTranscriptDisplayConfig({
-        kind: "custom",
-        toolIntent: false,
-        toolCalls: false,
-        reasoning: false,
-        expandByDefault: false,
-        thinkingOpenByDefault: false,
-      });
-      let hideTools: () => void = () => {
-        throw new Error("focus fallback harness did not mount");
-      };
-      function FocusFallbackHarness() {
-        const [config, setConfig] = useState(preset("tools"));
-        hideTools = () => setConfig(hiddenTools);
-        return (
-          <TranscriptBody
-            model={fixture}
-            config={config}
-            surface="live"
-            disclosureScope="live:focus-region-fallback"
-            viewId="focus-region-fallback"
-            listRef={listRef}
-            onAnnounceViewChange={announce}
-          />
-        );
-      }
-      render(<FocusFallbackHarness />);
-      await act(async () => external.notify());
       const tool = await screen.findByTestId("tool-row-trigger");
       tool.focus();
       expect(document.activeElement).toBe(tool);
       expect(captureTranscriptViews().get("focus-region-fallback")?.focusedEntryId).toBe("tool_1");
 
       act(() => {
-        transitionTranscriptViews(hideTools, "Custom content", {
+        transitionTranscriptViews(() => harness.show(hiddenTools), "Custom content", {
           fingerprint: "custom-without-tools",
         });
       });
 
-      await act(async () => external.notify());
+      await harness.settle();
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Transcript" })));
       expect(document.body.contains(tool)).toBe(false);
       expect(screen.queryByTestId("tool-call-item")).toBeNull();
       expect(screen.queryByTestId("intent-group")).toBeNull();
       expect(announce).toHaveBeenCalledWith("Custom content");
     } finally {
-      cleanup();
-      external.restore();
+      harness.cleanup();
     }
   });
 
@@ -1659,70 +1618,55 @@ describe("append height stability", () => {
 });
 
 describe("trailingRow scroll coordination", () => {
-  test("the view registration's rendered row count includes the trailing row", async () => {
-    const realRegistration = registrationModule.useTranscriptViewRegistration;
-    const capturedCounts: Array<number | undefined> = [];
-    const spy = vi
-      .spyOn(registrationModule, "useTranscriptViewRegistration")
-      .mockImplementation((options: Parameters<typeof realRegistration>[0]) => {
-        capturedCounts.push(options.renderedRowCount);
-        return realRegistration(options);
-      });
+  test("following-bottom restore targets the end inset after the trailing row", async () => {
+    const listRef = createRef<VirtualListHandle>();
+    const external = installTranscriptGeometry(() => ({
+      width: 500,
+      viewportHeight: 300,
+      rowHeights: [100, 100, 100, 0, 0],
+    }));
     try {
-      await act(async () =>
-        render(
-          <TranscriptBody
-            model={fixture}
-            config={preset("tools")}
-            surface="live"
-            disclosureScope="live:trailing-count"
-            trailingRow={{ id: "live-edge", content: <div data-testid="trailing-sentinel" /> }}
-          />,
-        ),
+      const body = () => (
+        <TranscriptBody
+          model={fixture}
+          config={preset("tools")}
+          surface="live"
+          disclosureScope="live:trailing-count"
+          viewId="trailing-count"
+          listRef={listRef}
+          trailingRow={{ id: "live-edge", content: <div data-testid="trailing-sentinel" /> }}
+        />
       );
+      const { rerender } = await act(async () => render(body()));
+      await act(async () => external.notify());
+      const renderedRows = screen.getAllByTestId("transcript-row");
+      const scrollToIndex = vi.spyOn(listRef.current!, "scrollToIndex");
+      await act(async () => {
+        restoreTranscriptView("trailing-count", { anchorOffset: 0, normalizedOffset: 0, followingBottom: true });
+        rerender(body());
+      });
       // Every transcript row + the synthetic trailing row + the end inset
       // row: the inset is always last (the floating-composer reserve on the
       // phone), so following-bottom view's restore target of
       // renderedRowCount - 1 lands on it - showing the last turn clear of the
       // composer - and the count must cover both synthetic rows or the dock
       // restores one row short.
-      const renderedRows = screen.getAllByTestId("transcript-row");
-      expect(capturedCounts.at(-1)).toBe(renderedRows.length + 1);
+      expect(scrollToIndex).toHaveBeenCalledWith(renderedRows.length, { align: "end" });
     } finally {
-      spy.mockRestore();
+      external.restore();
     }
   });
 });
 
 describe("prepared view", () => {
-  test("consumes a prepared view without re-deriving it", async () => {
-    const project = vi.spyOn(appwireClient, "projectThread");
-    const projection = appwireClient.projectThread(fixture, preset("tools"));
-    const rows = transcriptRowsForProjection(projection);
-    const anchorEntries = transcriptAnchorEntriesForRows(rows);
-    project.mockClear();
-
-    await act(async () =>
-      render(
-        <TranscriptBody
-          model={fixture}
-          config={preset("tools")}
-          preparedView={{ projection, rows, anchorEntries }}
-          surface="live"
-          disclosureScope="live:prepared"
-        />,
-      ),
-    );
-
-    expect(project).not.toHaveBeenCalled();
-    expect(screen.getByTestId("tool-row-intent").textContent).toBe("Inspect the tree");
-  });
-
-  test("consumes a prepared view without re-deriving rows when its seen divider matches", async () => {
+  test.each([
+    ["without a seen divider", undefined, false, "live:prepared"],
+    ["with a matching seen divider", "turn_1", true, "live:prepared-divider"],
+  ] as const)("a prepared view %s does not re-derive", async (_name, divider, expectSeenDivider, disclosureScope) => {
     const project = vi.spyOn(appwireClient, "projectThread");
     const deriveRows = vi.spyOn(transcriptRowsModule, "transcriptRowsForProjection");
     const projection = appwireClient.projectThread(fixture, preset("tools"));
-    const rows = transcriptRowsForProjection(projection, "turn_1");
+    const rows = transcriptRowsForProjection(projection, divider);
     const anchorEntries = transcriptAnchorEntriesForRows(rows);
     project.mockClear();
     deriveRows.mockClear();
@@ -1733,17 +1677,18 @@ describe("prepared view", () => {
           <TranscriptBody
             model={fixture}
             config={preset("tools")}
-            preparedView={{ projection, rows, anchorEntries, seenDividerTurnId: "turn_1" }}
-            showSeenDividerTurnId="turn_1"
+            preparedView={{ projection, rows, anchorEntries, seenDividerTurnId: divider }}
+            showSeenDividerTurnId={divider}
             surface="live"
-            disclosureScope="live:prepared-divider"
+            disclosureScope={disclosureScope}
           />,
         ),
       );
 
       expect(project).not.toHaveBeenCalled();
       expect(deriveRows).not.toHaveBeenCalled();
-      expect(screen.getByTestId("seen-divider")).toBeTruthy();
+      expect(screen.getByTestId("tool-row-intent").textContent).toBe("Inspect the tree");
+      expect(screen.queryByTestId("seen-divider") !== null).toBe(expectSeenDivider);
     } finally {
       project.mockRestore();
       deriveRows.mockRestore();
@@ -2666,56 +2611,6 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
           screen.getByTestId("quiet-yield-group-body").querySelectorAll('[data-testid="notification-card"]'),
         ).toHaveLength(2);
       }
-    },
-  );
-
-  test.each(["intent", "tools", "activity", "full"] as const)(
-    "breaks quietYieldGroup on a failed job notification while grouping routine wakes at %s preset",
-    (level) => {
-      const completedNotif = notificationWireItem("job-shell-completed");
-      const failedNotif = notificationWireItem("job-shell-failed");
-      const watchNotif = notificationWireItem("job-watch-send");
-      const wake = (id: string, notif: typeof completedNotif, suffix: string) => ({
-        id,
-        status: "completed" as const,
-        items: [
-          {
-            id: `steer_${id}_${suffix}`,
-            turnId: id,
-            type: "steering" as const,
-            steeringKind: notif.steeringKind,
-            text: notif.text ?? "",
-            status: "completed" as const,
-          },
-          {
-            id: `qy_${id}_${suffix}`,
-            turnId: id,
-            type: "systemMessage" as const,
-            text: "quiet-sentinel",
-            eventKind: "quiet_yield",
-          },
-        ],
-      });
-      const model: ThreadModel = {
-        ...fixture,
-        turns: [
-          {
-            id: "turn_u",
-            status: "completed",
-            items: [{ id: "u1", turnId: "turn_u", type: "userMessage", text: "watch", status: "completed" }],
-          },
-          wake("turn_fail", failedNotif, "f"),
-          wake("turn_ok1", completedNotif, "1"),
-          wake("turn_ok2", watchNotif, "2"),
-        ],
-      };
-      const rows = transcriptRowsForProjection(appwireClient.projectThread(model, preset(level)));
-      const { group } = quietGroupIn(rows);
-      // The failed wake is rendered outside the group, before it.
-      expect(rows.filter((row) => row.kind === "item" && row.entry.turnId === "turn_fail")).not.toHaveLength(0);
-      expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
-      expect(group.sourceTurnIds).toEqual(["turn_ok1", "turn_ok2"]);
-      expect(group.quietCount).toBe(2);
     },
   );
 
