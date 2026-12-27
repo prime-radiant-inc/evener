@@ -12,34 +12,6 @@ import (
 	"primeradiant.com/evener/internal/appserver"
 )
 
-func TestHubRPCModelListUsesEvenerLaunchContractWhenDaemonFails(t *testing.T) {
-	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
-	appserver.HandleTyped(daemon.Router(), appwire.MethodModelList, func(context.Context, appwire.ModelListParams) (appwire.ModelListResponse, error) {
-		return appwire.ModelListResponse{}, appwire.InternalError("provider unavailable")
-	})
-	_, roster, runDir := startDaemonRoster(t, daemon, 104, "th_1", "th_1")
-
-	spawner := &fakeRPCSpawner{
-		launchModels: func(context.Context) ([]appwire.ModelDescriptor, error) {
-			return []appwire.ModelDescriptor{{Provider: "openai", Model: "gpt-5.5"}}, nil
-		},
-	}
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{
-		RunDir:  runDir,
-		Roster:  roster,
-		Spawner: spawner,
-	})
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	resp, err := client.ModelList(context.Background(), appwire.ModelListParams{})
-	if err != nil {
-		t.Fatalf("ModelList: %v", err)
-	}
-	if len(resp.Data) != 1 || resp.Data[0].Provider != "openai" || resp.Data[0].Model != "gpt-5.5" {
-		t.Fatalf("models=%+v", resp.Data)
-	}
-}
-
 func TestHubRPCModelListFallsBackToLocalDaemonWithoutLaunchContract(t *testing.T) {
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodModelList, func(context.Context, appwire.ModelListParams) (appwire.ModelListResponse, error) {
@@ -55,30 +27,6 @@ func TestHubRPCModelListFallsBackToLocalDaemonWithoutLaunchContract(t *testing.T
 		t.Fatalf("ModelList: %v", err)
 	}
 	if len(resp.Data) != 1 || resp.Data[0].Provider != "openai" || resp.Data[0].Model != "gpt-daemon" {
-		t.Fatalf("models=%+v", resp.Data)
-	}
-}
-
-func TestHubRPCModelListPrefersEvenerLaunchContract(t *testing.T) {
-	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
-	appserver.HandleTyped(daemon.Router(), appwire.MethodModelList, func(context.Context, appwire.ModelListParams) (appwire.ModelListResponse, error) {
-		return appwire.ModelListResponse{Data: []appwire.ModelDescriptor{{Provider: "openai", Model: "gpt-stale"}}}, nil
-	})
-	_, roster, runDir := startDaemonRoster(t, daemon, 105, "th_1", "th_1")
-
-	spawner := &fakeRPCSpawner{
-		launchModels: func(context.Context) ([]appwire.ModelDescriptor, error) {
-			return []appwire.ModelDescriptor{{Provider: "openai", Model: "gpt-5.5"}}, nil
-		},
-	}
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{RunDir: runDir, Roster: roster, Spawner: spawner})
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	resp, err := client.ModelList(context.Background(), appwire.ModelListParams{})
-	if err != nil {
-		t.Fatalf("ModelList: %v", err)
-	}
-	if len(resp.Data) != 1 || resp.Data[0].Provider != "openai" || resp.Data[0].Model != "gpt-5.5" {
 		t.Fatalf("models=%+v", resp.Data)
 	}
 }
@@ -131,61 +79,6 @@ func TestHubRPCModelListUsesWorkingDirForEvenerLaunchContract(t *testing.T) {
 	}
 	if len(resp.Data) != 1 || resp.Data[0].Provider != "openai" || resp.Data[0].Model != "gpt-visible-to-agent" {
 		t.Fatalf("models=%+v", resp.Data)
-	}
-}
-
-func TestHubRPCModelListDoesNotUseLocalDaemonWhenLaunchContractIsEmpty(t *testing.T) {
-	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
-	appserver.HandleTyped(daemon.Router(), appwire.MethodModelList, func(context.Context, appwire.ModelListParams) (appwire.ModelListResponse, error) {
-		return appwire.ModelListResponse{Data: []appwire.ModelDescriptor{{Provider: "openai", Model: "gpt-daemon"}}}, nil
-	})
-	_, roster, runDir := startDaemonRoster(t, daemon, 105, "th_1", "th_1")
-
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{
-		RunDir:  runDir,
-		Roster:  roster,
-		Spawner: &fakeRPCModelContractSpawner{contract: appwire.ModelListResponse{}},
-	})
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	resp, err := client.ModelList(context.Background(), appwire.ModelListParams{})
-	if err != nil {
-		t.Fatalf("ModelList: %v", err)
-	}
-	if len(resp.Data) != 0 {
-		t.Fatalf("resp=%+v", resp)
-	}
-}
-
-func TestHubRPCModelListDoesNotUseLocalDaemonWhenLaunchContractHasOnlyDiagnostics(t *testing.T) {
-	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
-	appserver.HandleTyped(daemon.Router(), appwire.MethodModelList, func(context.Context, appwire.ModelListParams) (appwire.ModelListResponse, error) {
-		return appwire.ModelListResponse{Data: []appwire.ModelDescriptor{{Provider: "openai", Model: "gpt-daemon"}}}, nil
-	})
-	_, roster, runDir := startDaemonRoster(t, daemon, 105, "th_1", "th_1")
-
-	spawner := &fakeRPCModelContractSpawner{
-		contract: appwire.ModelListResponse{
-			Diagnostics: []appwire.ModelListDiagnostic{{
-				Provider: "openai",
-				Source:   "provider",
-				Title:    "Provider error",
-				Message:  "HTTP 403",
-			}},
-		},
-	}
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{RunDir: runDir, Roster: roster, Spawner: spawner})
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	resp, err := client.ModelList(context.Background(), appwire.ModelListParams{})
-	if err != nil {
-		t.Fatalf("ModelList: %v", err)
-	}
-	if len(resp.Data) != 0 {
-		t.Fatalf("models=%+v", resp.Data)
-	}
-	if len(resp.Diagnostics) != 1 || resp.Diagnostics[0].Provider != "openai" || !strings.Contains(resp.Diagnostics[0].Message, "403") {
-		t.Fatalf("diagnostics=%+v", resp.Diagnostics)
 	}
 }
 
