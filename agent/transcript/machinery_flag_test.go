@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -39,19 +40,24 @@ func TestAppendWritesMachineryFlaggedMarker(t *testing.T) {
 	if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User("hello")), RecordOptions{Door: DoorBuffered}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
+	entries := readEntries(t, fs, "/machinery.jsonl")
+	// The header line is not an entry: one entry was written.
+	if len(entries) != 1 {
+		t.Fatalf("entries=%d, want one entry", len(entries))
+	}
 	raw, err := afero.ReadFile(fs, "/machinery.jsonl")
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("lines=%d, want header and one entry", len(lines))
+	headerLine, entryLine, ok := bytes.Cut(raw, []byte("\n"))
+	if !ok {
+		t.Fatalf("transcript has no header line: %s", raw)
 	}
-	if strings.Contains(lines[0], "machinery_flagged") {
-		t.Fatalf("header carries machinery_flagged: %s", lines[0])
+	if bytes.Contains(headerLine, []byte("machinery_flagged")) {
+		t.Fatalf("header carries machinery_flagged: %s", headerLine)
 	}
-	if !strings.Contains(lines[1], `"machinery_flagged":true`) {
-		t.Fatalf("entry line lacks machinery_flagged:true: %s", lines[1])
+	if !bytes.Contains(entryLine, []byte(`"machinery_flagged":true`)) {
+		t.Fatalf("entry line lacks machinery_flagged:true: %s", entryLine)
 	}
 }
 
@@ -67,21 +73,23 @@ func TestAppendFlaggedMachineryPartRoundTrips(t *testing.T) {
 	if _, err := w.Record(entryTurn(llm.MachineryText(machineryBlock)), RecordOptions{Door: DoorBuffered}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
+	entries := readEntries(t, fs, "/machinery.jsonl")
+	// The header line is not an entry: one entry was written.
+	if len(entries) != 1 {
+		t.Fatalf("entries=%d, want one entry", len(entries))
+	}
 	raw, err := afero.ReadFile(fs, "/machinery.jsonl")
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("lines=%d, want header and one entry", len(lines))
+	_, entryLine, ok := bytes.Cut(raw, []byte("\n"))
+	if !ok {
+		t.Fatalf("transcript has no header line: %s", raw)
 	}
-	if !strings.Contains(lines[1], `"machinery":true`) {
-		t.Fatalf("entry line lost the part's machinery flag: %s", lines[1])
+	if !bytes.Contains(entryLine, []byte(`"machinery":true`)) {
+		t.Fatalf("entry line lost the part's machinery flag: %s", entryLine)
 	}
-	entry, err := DecodeEntry([]byte(lines[1]))
-	if err != nil {
-		t.Fatalf("DecodeEntry: %v", err)
-	}
+	entry := entries[0]
 	if part := entry.Turn.Message.Content[0]; !part.Machinery {
 		t.Fatalf("flagged part lost its machinery flag in decode: %+v", part)
 	}

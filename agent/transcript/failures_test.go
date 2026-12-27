@@ -15,14 +15,6 @@ func toolCallTurn(id, name string) schema.Turn {
 	}}}}
 }
 
-func toolResultTurn(results ...llm.ToolResultData) schema.Turn {
-	parts := make([]llm.ContentPart, 0, len(results))
-	for i := range results {
-		parts = append(parts, llm.ContentPart{Kind: llm.ContentToolResult, ToolResult: &results[i]})
-	}
-	return schema.Turn{Message: llm.Message{Content: parts}}
-}
-
 func exitState(code int64) json.RawMessage {
 	raw, err := json.Marshal(struct {
 		ExitCode int64 `json:"exit_code"`

@@ -3,8 +3,8 @@
 **What this covers**: the canonical API log identifies the resolved endpoint
 used for each provider transport attempt while excluding credential-bearing URL
 components. Semantic transcripts may retain compact assistant provenance, but
-provider forensics come from `sessions/<SID>.api.jsonl` or explicit
-`read_session_transcript(source=api_log)` access.
+provider forensics come from `sessions/<SID>.api.jsonl`, which
+`evener doctor apilog` reads.
 
 ## Pre-state
 
@@ -36,8 +36,8 @@ provider forensics come from `sessions/<SID>.api.jsonl` or explicit
 5. Confirm the underlying `sessions/<session_id>.api.jsonl` contains one
    `api_attempt` per transport attempt followed by the outer call's
    `attempt_group_settlement`. Exact bodies are not needed for this scenario;
-   if inspecting one, use an explicit `read_session_transcript` attempt/body
-   expansion rather than treating transcript JSONL as provider data.
+   if inspecting one, read it from that file rather than treating transcript
+   JSONL as provider data.
 
 ## Expected
 

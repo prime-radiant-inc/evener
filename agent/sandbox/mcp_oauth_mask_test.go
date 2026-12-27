@@ -7,7 +7,6 @@ import (
 
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/envvars/userdirs"
-	"primeradiant.com/evener/gittest"
 )
 
 func TestMCPOAuthStoreIsMasked(t *testing.T) {
@@ -105,7 +104,7 @@ func TestMCPOAuthStoreIsMasked(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(worktree), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		gittest.Run(t, main, "worktree", "add", "-q", worktree)
+		newWorktree(t, main, worktree)
 		store := filepath.Join(stateRoot, "mcp-oauth")
 		if err := os.MkdirAll(store, 0o700); err != nil {
 			t.Fatal(err)

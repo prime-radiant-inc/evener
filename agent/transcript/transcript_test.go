@@ -2,13 +2,14 @@ package transcript
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -128,19 +129,12 @@ func TestWriter_FailedWriteConsumesSeqButNotOrdinal(t *testing.T) {
 	}
 
 	// Read back and check seq numbers.
-	lines := readTranscriptLines(t, path)
-	// header + 2 successful entries
-	if len(lines) != 3 {
-		t.Fatalf("expected 3 lines, got %d", len(lines))
+	entries := readEntries(t, afero.NewOsFs(), path)
+	// The header line is not an entry: two entries were written.
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries, got %d", len(entries))
 	}
-
-	var entry0, entry1 Entry
-	if err := json.Unmarshal([]byte(lines[1]), &entry0); err != nil {
-		t.Fatalf("unmarshal entry0: %v", err)
-	}
-	if err := json.Unmarshal([]byte(lines[2]), &entry1); err != nil {
-		t.Fatalf("unmarshal entry1: %v", err)
-	}
+	entry0, entry1 := entries[0], entries[1]
 
 	if entry0.Seq != 0 {
 		t.Errorf("entry0 seq = %d, want 0", entry0.Seq)
@@ -184,9 +178,10 @@ func TestWriter_PeriodicSync(t *testing.T) {
 				if writerDirty(w) {
 					t.Fatal("expected dirty=false after Close (Close must sync pending writes)")
 				}
-				lines := readTranscriptLines(t, path)
-				if len(lines) != 6 {
-					t.Fatalf("expected 6 lines (header + 5 entries), got %d", len(lines))
+				entries := readEntries(t, afero.NewOsFs(), path)
+				// The header line is not an entry: five entries were written.
+				if len(entries) != 5 {
+					t.Fatalf("expected 5 entries, got %d", len(entries))
 				}
 			},
 		},
@@ -215,7 +210,7 @@ func TestWriter_PeriodicSync(t *testing.T) {
 				if err := w.Close(); err != nil {
 					t.Fatalf("Close: %v", err)
 				}
-				entries := readSharedFileEntries(t, path)
+				entries := readEntries(t, afero.NewOsFs(), path)
 				if len(entries) != 1 {
 					t.Fatalf("entries = %d, want the durable entry", len(entries))
 				}
@@ -323,10 +318,10 @@ func TestTranscriptPreservesToolArgumentsSpellingAndHTMLChars(t *testing.T) {
 	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: calls}), RecordOptions{Door: DoorBuffered}); err != nil {
 		t.Fatal(err)
 	}
-	last := readTranscriptLines(t, path)
-	entry, err := DecodeEntry([]byte(last[len(last)-1]))
-	if got := entry.Turn.Message.Content; err != nil || !reflect.DeepEqual(got, calls) || got[0].ToolCall.WireArguments() != spelled {
-		t.Fatalf("restored %+v (%v), want live %+v replaying %q", got, err, calls, spelled)
+	last := readEntries(t, afero.NewOsFs(), path)
+	entry := last[len(last)-1]
+	if got := entry.Turn.Message.Content; !reflect.DeepEqual(got, calls) || got[0].ToolCall.WireArguments() != spelled {
+		t.Fatalf("restored %+v, want live %+v replaying %q", got, calls, spelled)
 	}
 
 	// The restored call must also reach both wires with the provider's

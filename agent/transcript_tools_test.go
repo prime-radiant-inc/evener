@@ -186,12 +186,24 @@ func TestReadTranscriptPublicSurfaceOmitsLegacyReaderAndPrivateOptions(t *testin
 		}
 	}
 
-	for _, args := range []map[string]any{
-		{"transcript_ref": "current", "source": "api_log"},
-		{"transcript_ref": "current", "max_bytes": float64(1024)},
+	// The session is readable without the option, so each error below can only
+	// come from refusing the option itself.
+	dir := newBucket(t)
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+	writeFindSession(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()}, "semantic turn")
+	readable := readTranscriptTool(&toolDeps{stateDir: dir, sessionID: sessionID})
+	if _, err := readable.Exec(context.Background(), nil, map[string]any{"transcript_ref": "current", "expand_turn": float64(0)}); err != nil {
+		t.Fatalf("read_transcript without removed options: %v", err)
+	}
+	for name, value := range map[string]any{
+		"source":     "api_log",
+		"attempt_id": "att_1",
+		"body":       "request",
+		"max_bytes":  float64(1024),
 	} {
-		if _, err := registered.Exec(context.Background(), nil, args); err == nil || !strings.Contains(err.Error(), "not supported") {
-			t.Fatalf("read_transcript args %#v error = %v, want unsupported-option error", args, err)
+		args := map[string]any{"transcript_ref": "current", "expand_turn": float64(0), name: value}
+		if _, err := readable.Exec(context.Background(), nil, args); err == nil {
+			t.Errorf("read_transcript accepted removed option %q", name)
 		}
 	}
 

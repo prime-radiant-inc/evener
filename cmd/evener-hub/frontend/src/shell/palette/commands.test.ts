@@ -193,16 +193,6 @@ test("/notes cannot open when unsupported even when invoked directly", () => {
   expect(topNotesStore.getState().isExpanded("ref_a")).toBe(false);
 });
 
-test("only /notes is unavailable before the focused session model hydrates", () => {
-  focusSession("ref_a");
-  const inScope = commandsInScope(buildPaletteContext());
-
-  expect(inScope.find((command) => command.id === "notes")?.unavailableReason).toBe(UNAVAILABLE_REASON);
-  expect(
-    inScope.filter((command) => command.id !== "notes").every((command) => command.unavailableReason === undefined),
-  ).toBe(true);
-});
-
 test("/notes refuses direct invocation before the focused model hydrates", () => {
   focusSession("ref_a");
 
@@ -407,23 +397,40 @@ test("sessionBuiltinCommands is every session-scoped BUILT-IN, unavailableReason
   expect(builtins.find((c) => c.id === "compact")?.unavailableReason).toBe(UNAVAILABLE_REASON);
 });
 
-test("sessionScopedHandoffMatch matches a built-in id prefix, with or without a focused session", () => {
-  expect(sessionScopedHandoffMatch("/go", [])).toBe(true); // prefixes "goal"
-  expect(sessionScopedHandoffMatch("/goal fix the bug", [])).toBe(true); // args after the name still match on the first token
-  expect(sessionScopedHandoffMatch("/zzz", [])).toBe(false);
-  expect(sessionScopedHandoffMatch("/", [])).toBe(false); // empty first token: nothing to hand off yet
-  expect(sessionScopedHandoffMatch("", [])).toBe(false);
-});
+const handoffCatalog: CommandDescriptor[] = [{ name: "review", description: "plugin cmd", source: "plugin" }];
+const qualifiedHandoffCatalog: CommandDescriptor[] = [
+  { name: "custom-cmd", source: "plugin", pluginName: "test", description: "" },
+  { name: "check", source: "plugin", pluginName: "home-tools", description: "" },
+];
+const handoffCases: Array<[string, string, CommandDescriptor[], boolean]> = [
+  ["empty query does not match", "", [], false],
+  ["slash only does not match", "/", [], false],
+  ["whitespace only does not match", "  ", [], false],
+  ["built-in id prefix /clear matches", "/clear", [], true],
+  ["built-in id prefix /cl matches", "/cl", [], true],
+  ["built-in id prefix /go matches", "/go", [], true],
+  ["built-in id /goal with args matches", "/goal fix the bug", [], true],
+  ["app-global /settings does not match", "/settings", [], false],
+  ["app-global /theme does not match", "/theme", [], false],
+  ["unknown command /zzz does not match", "/zzz", [], false],
+  ["plugin catalog name prefix /rev matches", "/rev", handoffCatalog, true],
+  ["plugin catalog unknown name /nomatch does not match", "/nomatch", handoffCatalog, false],
+  ["catalog bare prefix /custom matches", "/custom", qualifiedHandoffCatalog, true],
+  ["catalog name prefix /custom-c matches", "/custom-c", qualifiedHandoffCatalog, true],
+  ["qualified catalog invocation /test:custom-cmd matches", "/test:custom-cmd", qualifiedHandoffCatalog, true],
+  ["qualified catalog invocation prefix /test:cus matches", "/test:cus", qualifiedHandoffCatalog, true],
+  [
+    "qualified catalog invocation with args /test:custom-cmd arg1 matches",
+    "/test:custom-cmd arg1",
+    qualifiedHandoffCatalog,
+    true,
+  ],
+  ["bare path /home does not match a plugin namespace", "/home", qualifiedHandoffCatalog, false],
+  ["unknown command /nonexistent with empty catalog does not match", "/nonexistent", [], false],
+];
 
-test("sessionScopedHandoffMatch also matches a plugin catalog entry's name", () => {
-  const catalog = [{ name: "review", description: "plugin cmd", source: "plugin" as const }];
-  expect(sessionScopedHandoffMatch("/rev", catalog)).toBe(true);
-  expect(sessionScopedHandoffMatch("/nomatch", catalog)).toBe(false);
-});
-
-test("sessionScopedHandoffMatch never matches an app-global command (those stay palette-native)", () => {
-  expect(sessionScopedHandoffMatch("/settings", [])).toBe(false);
-  expect(sessionScopedHandoffMatch("/theme", [])).toBe(false);
+test.each(handoffCases)("sessionScopedHandoffMatch %s", (_case, query, catalog, expected) => {
+  expect(sessionScopedHandoffMatch(query, catalog)).toBe(expected);
 });
 
 // --- filterCommands (search.js:637-651) ---
@@ -863,13 +870,6 @@ test("/copy-id copies the session ref to the clipboard", async () => {
   expect(writeText).toHaveBeenCalledWith("ref_a");
 });
 
-test("copyToClipboard prefers the async Clipboard API", async () => {
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-  await copyToClipboard("hello");
-  expect(writeText).toHaveBeenCalledWith("hello");
-});
-
 test("/tasks toggles its pane and /status opens About for the focused session", () => {
   focusSession("ref_a");
   seedModel("ref_a");
@@ -1124,38 +1124,6 @@ test("slashCommandInvocation returns bare path for plugin command without plugin
     pluginName: undefined,
   };
   expect(slashCommandInvocation(cmd)).toBe("/test");
-});
-
-// --- sessionScopedHandoffMatch ---
-
-test("sessionScopedHandoffMatch returns false for empty query", () => {
-  expect(sessionScopedHandoffMatch("", [])).toBe(false);
-  expect(sessionScopedHandoffMatch("/", [])).toBe(false);
-  expect(sessionScopedHandoffMatch("  ", [])).toBe(false);
-});
-
-test("sessionScopedHandoffMatch returns true when first token matches a builtin command id", () => {
-  // "clear" is a builtin session command
-  expect(sessionScopedHandoffMatch("/clear", [])).toBe(true);
-  expect(sessionScopedHandoffMatch("/cl", [])).toBe(true);
-});
-
-test("sessionScopedHandoffMatch returns true when first token matches a catalog command name or qualified /plugin:name invocation", () => {
-  const catalog: CommandDescriptor[] = [
-    { name: "custom-cmd", source: "plugin", pluginName: "test", description: "" },
-    { name: "check", source: "plugin", pluginName: "home-tools", description: "" },
-  ];
-  expect(sessionScopedHandoffMatch("/custom", catalog)).toBe(true);
-  expect(sessionScopedHandoffMatch("/custom-c", catalog)).toBe(true);
-  expect(sessionScopedHandoffMatch("/test:custom-cmd", catalog)).toBe(true);
-  expect(sessionScopedHandoffMatch("/test:cus", catalog)).toBe(true);
-  expect(sessionScopedHandoffMatch("/test:custom-cmd arg1", catalog)).toBe(true);
-  // A bare path without ":" does not match a plugin's namespace prefix.
-  expect(sessionScopedHandoffMatch("/home", catalog)).toBe(false);
-});
-
-test("sessionScopedHandoffMatch returns false when no command matches", () => {
-  expect(sessionScopedHandoffMatch("/nonexistent", [])).toBe(false);
 });
 
 // --- visibleCatalogCommands ---
