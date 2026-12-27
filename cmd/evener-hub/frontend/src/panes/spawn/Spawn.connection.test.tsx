@@ -613,9 +613,10 @@ test.each([
     await saveAndCheckProvider();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    // A credential write from this same page while the completion's fresh
-    // catalogue is in flight is still a credential generation change: page
-    // identity is not operation identity, so it retires the completion.
+    // A credential write while the completion's fresh catalogue is in flight
+    // is still a credential generation change, whether it comes from this page
+    // or another: page identity is not operation identity, so it retires the
+    // completion.
     act(() =>
       client.emitNotification({
         method: "evener/auth/updated",
