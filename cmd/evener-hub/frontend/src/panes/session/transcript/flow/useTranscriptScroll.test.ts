@@ -1,7 +1,7 @@
-import type { ItemModel, ThreadCapabilities, ThreadModel, TurnModel } from "@evener/appwire-client";
+import type { ThreadModel, TurnModel } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { createElement, createRef } from "react";
-import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { RecordingResizeObserver } from "../../../../resizeObserverTestUtils";
 import { conversationPaneLifetime } from "../../../../shell/paneLifetime";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
@@ -10,6 +10,15 @@ import { mountReaderScene } from "../transcriptReaderTestUtils";
 import { installTranscriptGeometry } from "../transcriptReadingGeometryTestUtils";
 import { retainedTranscriptReadView } from "../transcriptReadView";
 import type { ScrollMetrics } from "./scrollMetrics";
+import {
+  definePort,
+  item,
+  makeListHandle,
+  makeMeasure,
+  model,
+  nestedScroller,
+  turn,
+} from "./transcriptScrollTestHarness";
 import {
   type CapturedTranscriptView,
   resetTranscriptViewRegistryForTests,
@@ -24,125 +33,6 @@ import {
   restoreTopAnchor,
   type ViewAnchorPosition,
 } from "./viewAnchor";
-
-// --- fixtures ------------------------------------------------------------
-
-function item(id: string, turnId: string, overrides: Partial<ItemModel> = {}): ItemModel {
-  return { id, turnId, type: "agentMessage", text: "x", status: "completed", ...overrides };
-}
-
-function turn(id: string, itemIds: string[], overrides: Partial<TurnModel> = {}): TurnModel {
-  return { id, status: "completed", items: itemIds.map((iid) => item(iid, id)), ...overrides };
-}
-
-// This suite exercises scroll behavior, not capability gating - every field
-// here is false/empty, a plausible-but-inert snapshot.
-const NO_CAPABILITIES: ThreadCapabilities = {
-  send: false,
-  steer: false,
-  interrupt: false,
-  compact: false,
-  clear: false,
-  forkFromTurn: false,
-  shutdown: false,
-  changeModel: false,
-  changeVisionModel: false,
-  queue: false,
-  goal: false,
-  sharedNotes: false,
-  rename: false,
-};
-
-function model(turns: TurnModel[], overrides: Partial<ThreadModel> = {}): ThreadModel {
-  const { jobsTreeRevision = null, ...rest } = overrides;
-  return {
-    ref: "ref_a",
-    threadId: "thr_a",
-    name: "test",
-    status: { type: "idle" },
-    modelProvider: "anthropic/claude",
-    model: "anthropic/claude",
-    visionModel: "",
-    askPending: false,
-    awaitingAnswer: false,
-    turns,
-    queue: null,
-    tasks: null,
-    jobsUpdatedAt: null,
-    pendingEscalations: [],
-    lastFrameAt: 0,
-    capabilities: NO_CAPABILITIES,
-    goal: null,
-    humanNote: "",
-    agentNote: "",
-    sessionUrls: [],
-    contextUsed: 0,
-    contextWindow: 0,
-    contextPressure: 0,
-    contextAssumed: false,
-    compactionThreshold: 0,
-    usage: null,
-    workMillis: 0,
-    reasoningEffortLevels: [],
-    supportsReasoning: false,
-    cwd: "/tmp/project",
-    ...rest,
-    jobsTreeRevision,
-  };
-}
-
-// A fake VirtualListHandle: getScrollElement returns a real (bare) <div> so
-// scrollTop assignments are genuinely observable (jsdom's scrollTop is a
-// plain, real read/write slot - unlike offsetHeight/scrollHeight/
-// clientHeight, which jsdom hardcodes to 0 with no real layout behind them;
-// see VirtualList's own test suite doc comment). scrollToIndex is a spy -
-// this suite proves WHAT the hook asks the widget to do, not react-virtual's
-// own offset math (already covered by virtuallist.test.tsx).
-function makeListHandle(ownerDocument: Document = document): {
-  ref: React.RefObject<VirtualListHandle | null>;
-  el: HTMLDivElement;
-  scrollToIndex: ReturnType<typeof vi.fn>;
-  setVisibleRange: (range: { startIndex: number; endIndex: number } | null) => void;
-} {
-  const el = ownerDocument.createElement("div");
-  const scrollToIndex = vi.fn();
-  // getVisibleRange: scriptable, like makeMeasure below - defaults to null
-  // ("unknown/not visible"), which is exactly what every scenario that
-  // doesn't care about visibility wants (VirtualList itself already proves
-  // the REAL getVirtualItems()-backed answer - see virtuallist.test.tsx;
-  // this suite proves what the HOOK does with whatever answer it gets).
-  let visibleRange: { startIndex: number; endIndex: number } | null = null;
-  const ref = createRef<VirtualListHandle>() as React.RefObject<VirtualListHandle | null>;
-  (ref as { current: VirtualListHandle }).current = {
-    scrollToIndex,
-    getScrollElement: () => el,
-    isLayoutCurrent: () => true,
-    getVisibleRange: () => visibleRange,
-  };
-  return {
-    ref,
-    el,
-    scrollToIndex,
-    setVisibleRange: (range) => {
-      visibleRange = range;
-    },
-  };
-}
-
-// The injectable measurement seam (this task's own binding constraint:
-// "design the hook so the measurement seam is injectable and honestly test
-// the logic" - jsdom performs no real layout). Ignores the element argument
-// entirely and returns from test-controlled, freely-mutable state instead of
-// jsdom's fixed zeros.
-function makeMeasure(initial: ScrollMetrics) {
-  let current = initial;
-  return {
-    measure: () => current,
-    set: (next: Partial<ScrollMetrics>) => {
-      current = { ...current, ...next };
-    },
-  };
-}
 
 // A genuine reader wheel that moves the transcript UP, and the scroll event it
 // produces: the hook's real wheel handler records the gesture's starting offset
@@ -196,28 +86,6 @@ const MOUSE_DRAG: PointerEventInit = { pointerType: "mouse", button: -1, buttons
 // Native middle-button autoscroll: press, then the port scrolls continuously.
 const MIDDLE_DOWN: PointerEventInit = { pointerType: "mouse", button: 1, buttons: 4, isPrimary: true };
 const MIDDLE_DRAG: PointerEventInit = { pointerType: "mouse", button: -1, buttons: 4, isPrimary: true };
-
-// jsdom computes no layout, so the port's own geometry is defined outright -
-// the marker predicate reads it from the DOM, not through the `measure` seam.
-// Kept in step with what `measure` reports, since a browser could not disagree.
-function definePort(el: HTMLElement, metrics: ScrollMetrics): void {
-  Object.defineProperty(el, "scrollHeight", { value: metrics.scrollHeight, configurable: true });
-  Object.defineProperty(el, "clientHeight", { value: metrics.clientHeight, configurable: true });
-  el.scrollTop = metrics.scrollTop;
-}
-
-// An independently scrollable descendant, like the sandbox-escalation panel
-// (tools/sandboxescalation.module.css is overflow-y:auto inside the transcript).
-function nestedScroller(port: HTMLElement, metrics: ScrollMetrics): HTMLElement {
-  const inner = document.createElement("div");
-  inner.style.overflowY = "auto";
-  port.appendChild(inner);
-  // An element outside the document has no computed style.
-  document.body.append(port);
-  onTestFinished(() => port.remove());
-  definePort(inner, metrics);
-  return inner;
-}
 
 const AT_BOTTOM: ScrollMetrics = { scrollTop: 950, scrollHeight: 1000, clientHeight: 50 };
 const SCROLLED_AWAY: ScrollMetrics = { scrollTop: 0, scrollHeight: 5000, clientHeight: 500 };
