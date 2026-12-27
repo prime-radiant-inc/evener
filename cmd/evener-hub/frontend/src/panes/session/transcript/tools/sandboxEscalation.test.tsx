@@ -331,57 +331,6 @@ test("clicking Allow immediately disables that card (before the resolve response
 // rejection (vitest fails the run on those by default) and the user sees
 // nothing at all. This is the wave's only interactive surface, so a failure
 // has to be visible and the card has to stay answerable (retry possible).
-test("a rejected resolve surfaces an error on the card instead of an unhandled rejection, and re-enables the buttons", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  fake.on("evener/sandbox/escalation/resolve", () => Promise.reject(new Error("sandbox offline")));
-  const user = userEvent.setup();
-  await threadsStore.getState().ensureThread("ref_a");
-
-  render(<SandboxEscalationRail sessionRef="ref_a" />);
-  act(() => {
-    fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
-  });
-
-  const allow = await screen.findByRole("button", { name: /allow/i });
-  await user.click(allow);
-
-  expect(await screen.findByText(/sandbox offline/)).toBeTruthy();
-  expect((screen.getByRole("button", { name: /allow/i }) as HTMLButtonElement).disabled).toBe(false);
-  expect((screen.getByRole("button", { name: /deny/i }) as HTMLButtonElement).disabled).toBe(false);
-  // The card stays: a rejection is local UI state, not a store mutation.
-  expect(threadsStore.getState().threads.get("ref_a")?.pendingEscalations).toHaveLength(1);
-});
-
-test("a rejected resolve renders its failure through the shared inline notice without a second live region", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  fake.on("evener/sandbox/escalation/resolve", () => Promise.reject(new Error("sandbox offline")));
-  const user = userEvent.setup();
-  await threadsStore.getState().ensureThread("ref_a");
-
-  render(<SandboxEscalationRail sessionRef="ref_a" />);
-  act(() => {
-    fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
-  });
-
-  await user.click(await screen.findByRole("button", { name: /allow/i }));
-
-  const notice = await screen.findByTestId("sandbox-escalation-error");
-  expect(notice.textContent).toContain("sandbox offline");
-  // The card is already a labelled group, so the notice stays silent rather
-  // than opening a second live region.
-  expect(notice.getAttribute("role")).toBeNull();
-  // "Failed" stays a visible title above the message, not colour alone.
-  expect(notice.querySelector("p")).not.toBeNull();
-});
-
-// handleResolve's onApprove/onDeny call sites fire-and-forget
-// (`() => void handleResolve(...)`), so a rejection MUST be caught inside
-// handleResolve itself - an uncaught one becomes an unhandled promise
-// rejection (vitest fails the run on those by default) and the user sees
-// nothing at all. This is the wave's only interactive surface, so a failure
-// has to be visible and the card has to stay answerable (retry possible).
 test("a rejected resolve renders its failure notice, re-enables the buttons, and leaves the card pending", async () => {
   await mountRail([requested()], { resolve: () => Promise.reject(new Error("sandbox offline")) });
   const user = userEvent.setup();
@@ -596,38 +545,6 @@ test("Ctrl+Enter also approves (the non-Mac modifier)", async () => {
   expect(onApprove).toHaveBeenCalledTimes(1);
 });
 
-test("a plain Enter (no modifier) does not approve - only Mod+Enter does", async () => {
-  const onApprove = vi.fn();
-  render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={() => {}} resolved={false} />);
-
-  fireEvent.keyDown(screen.getByRole("group"), { key: "Enter" });
-  expect(onApprove).not.toHaveBeenCalled();
-});
-
-// An IME composition's confirm keystroke also fires as "Enter": it is text
-// input, never activation, so it must not approve the card. AskDock has
-// carried this guard (isIMECompositionKeydown) since PR #884; the shared
-// useCardPrimaryAction extends it here too.
-test("an IME-confirm Enter does not approve", async () => {
-  const onApprove = vi.fn();
-  render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={() => {}} resolved={false} />);
-
-  fireEvent.keyDown(screen.getByRole("group"), {
-    key: "Enter",
-    metaKey: true,
-    isComposing: true,
-  });
-  expect(onApprove).not.toHaveBeenCalled();
-});
-
-test("an IME commit reported only through keyCode 229 (no isComposing) does not approve", async () => {
-  const onApprove = vi.fn();
-  render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={() => {}} resolved={false} />);
-
-  fireEvent.keyDown(screen.getByRole("group"), { key: "Enter", metaKey: true, keyCode: 229 });
-  expect(onApprove).not.toHaveBeenCalled();
-});
-
 test("a consumed Mod+Enter does not propagate to window-level listeners", async () => {
   render(<SandboxEscalationCard escalation={requested()} onApprove={() => {}} onDeny={() => {}} resolved={false} />);
 
@@ -640,35 +557,6 @@ test("a consumed Mod+Enter does not propagate to window-level listeners", async 
   } finally {
     window.removeEventListener("keydown", listener);
   }
-});
-
-// Denial must never be one accidental keypress away: Escape is deliberately
-// NOT wired to Deny - it stays mouse/tab-reachable only.
-test("Escape does not deny - denial is never a single accidental keypress", async () => {
-  const onDeny = vi.fn();
-  render(<SandboxEscalationCard escalation={requested()} onApprove={() => {}} onDeny={onDeny} resolved={false} />);
-
-  fireEvent.keyDown(screen.getByRole("group"), { key: "Escape" });
-  expect(onDeny).not.toHaveBeenCalled();
-});
-
-test("Mod+Enter does nothing once the card is resolved", async () => {
-  const onApprove = vi.fn();
-  render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={() => {}} resolved={true} />);
-
-  fireEvent.keyDown(screen.getByRole("group"), { key: "Enter", metaKey: true });
-  expect(onApprove).not.toHaveBeenCalled();
-});
-
-// A focused control keeps its own keys: Mod+Enter from Deny must never turn
-// a denial into a grant.
-test("Mod+Enter from a focused action button does not approve", async () => {
-  const onApprove = vi.fn();
-  render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={() => {}} resolved={false} />);
-
-  fireEvent.keyDown(screen.getByRole("button", { name: /deny/i }), { key: "Enter", metaKey: true });
-  fireEvent.keyDown(screen.getByRole("button", { name: /allow/i }), { key: "Enter", ctrlKey: true });
-  expect(onApprove).not.toHaveBeenCalled();
 });
 
 type KeyPress = {
