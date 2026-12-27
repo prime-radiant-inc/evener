@@ -897,6 +897,9 @@ test("a job log does not borrow metadata from another owner's equal job id", asy
   const { rerender } = mountJob("job:shared-id", "first-owner");
   const firstGet = await peer.request("evener/jobs/get");
   const firstOutput = await peer.request("evener/jobs/output");
+  expect(peer.requests("evener/jobs/get").map((request) => request.params)).toEqual([
+    { ref: "first-owner", jobId: "shared-id" },
+  ]);
   await act(async () => {
     peer.reply(firstGet, metadata("first-owner", "First owner's job"));
     peer.reply(firstOutput, EMPTY);
@@ -906,6 +909,10 @@ test("a job log does not borrow metadata from another owner's equal job id", asy
   await act(async () => rerender(view("second-owner")));
   const secondGet = await peer.request("evener/jobs/get", 1);
   const secondOutput = await peer.request("evener/jobs/output", 1);
+  expect(peer.requests("evener/jobs/get").map((request) => request.params)).toEqual([
+    { ref: "first-owner", jobId: "shared-id" },
+    { ref: "second-owner", jobId: "shared-id" },
+  ]);
   await act(async () => peer.reply(secondOutput, EMPTY));
   expect(screen.queryByTestId("joblog-command")).toBeNull();
   expect(screen.queryByTestId("joblog-status")).toBeNull();
