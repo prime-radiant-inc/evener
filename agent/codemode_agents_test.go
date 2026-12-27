@@ -114,15 +114,6 @@ func extractToolResultContent(req llm.Request, callID string) (string, bool) {
 	return "", false
 }
 
-func requestContainsUserMarker(req llm.Request, marker string) bool {
-	for _, msg := range req.Messages {
-		if msg.Role == llm.RoleUser && strings.Contains(msg.Text(), marker) {
-			return true
-		}
-	}
-	return false
-}
-
 func requestHasTool(req llm.Request, name string) bool {
 	for _, td := range req.Tools {
 		if td.Name == name {

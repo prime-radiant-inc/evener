@@ -38,17 +38,6 @@ func liveDelegateToolCall(id, name string, args map[string]any) llm.ToolCallData
 	return llm.ToolCallData{ID: id, Name: name, Arguments: encoded, Type: "function"}
 }
 
-func liveDelegateToolResult(req llm.Request, id string) (llm.ToolResultData, bool) {
-	for _, message := range req.Messages {
-		for _, part := range message.Content {
-			if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == id {
-				return *part.ToolResult, true
-			}
-		}
-	}
-	return llm.ToolResultData{}, false
-}
-
 func TestReadOnlyRoleDelegateUsesRealWriteBlockedBoundary(t *testing.T) {
 	facts := requireLiveDelegateSandbox(t)
 	lane, _ := sbxLane(t)

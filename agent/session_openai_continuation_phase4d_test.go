@@ -372,13 +372,6 @@ func latestAssistantTurn(t *testing.T, sess *Session) schema.Turn {
 	return schema.Turn{}
 }
 
-func drainSessionEvents(sess *Session) {
-	go func() {
-		for range sess.Events() {
-		}
-	}()
-}
-
 func requestMessagesContainText(messages []llm.Message, want string) bool {
 	for _, msg := range messages {
 		if strings.Contains(msg.Text(), want) {

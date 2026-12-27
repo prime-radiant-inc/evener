@@ -109,17 +109,6 @@ func bmpWithoutPixels() []byte {
 	return data
 }
 
-func findRequestToolResult(messages []llm.Message, callID string) *llm.ToolResultData {
-	for _, message := range messages {
-		for _, part := range message.Content {
-			if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
-				return part.ToolResult
-			}
-		}
-	}
-	return nil
-}
-
 func pngWithExtraScanline(t *testing.T) []byte {
 	t.Helper()
 	var compressed bytes.Buffer

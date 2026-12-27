@@ -70,15 +70,3 @@ func TestTranscriptCreateFailedWarningRidesAfterSessionStart(t *testing.T) {
 }
 
 var errTranscriptCreateFaultForTest = errors.New("injected transcript create fault")
-
-// transcriptWarningOrderingDrainAll closes sess and returns every event on
-// its stream in emission order (mirrors mcpWarningFlushDrainAll).
-func transcriptWarningOrderingDrainAll(t *testing.T, sess *Session) []events.SessionEvent {
-	t.Helper()
-	sess.Close()
-	var evs []events.SessionEvent
-	for ev := range sess.Events() {
-		evs = append(evs, ev)
-	}
-	return evs
-}

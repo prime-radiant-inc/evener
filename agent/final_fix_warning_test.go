@@ -15,18 +15,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func captureSessionEvents(sess *Session) <-chan []events.SessionEvent {
-	result := make(chan []events.SessionEvent, 1)
-	go func() {
-		var captured []events.SessionEvent
-		for event := range sess.Events() {
-			captured = append(captured, event)
-		}
-		result <- captured
-	}()
-	return result
-}
-
 func warningEvents(capturedEvents []events.SessionEvent) []events.WarningData {
 	var warnings []events.WarningData
 	for _, event := range capturedEvents {

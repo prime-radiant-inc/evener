@@ -25,27 +25,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// requestsContain reports whether any text content part across any recorded
-// request message contains every wanted substring.
-func requestsContain(reqs []llm.Request, wants ...string) bool {
-	for _, r := range reqs {
-		for _, m := range r.Messages {
-			text := m.Text()
-			all := true
-			for _, w := range wants {
-				if !strings.Contains(text, w) {
-					all = false
-					break
-				}
-			}
-			if all {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func enqueueCompletedJobNotification(t *testing.T, sess *Session, jobID string) {
 	t.Helper()
 	started := time.Now().Add(-time.Second).UTC()

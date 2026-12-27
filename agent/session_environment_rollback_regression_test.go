@@ -229,20 +229,6 @@ func assertEnvironmentNotReemitted(t *testing.T, sess *Session, retained []strin
 	assertEnvironmentTrackerMatchesModelHistory(t, sess)
 }
 
-// drainPendingEvents takes every event the session has already published,
-// without waiting for another.
-func drainPendingEvents(sess *Session) []events.SessionEvent {
-	var drained []events.SessionEvent
-	for {
-		select {
-		case event := <-sess.Events():
-			drained = append(drained, event)
-		default:
-			return drained
-		}
-	}
-}
-
 // environmentEventTurnIDs lists the turn IDs the live ENVIRONMENT events in
 // these carried, which is what a watching client projects.
 func environmentEventTurnIDs(t *testing.T, drained []events.SessionEvent) []string {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -490,25 +489,6 @@ func countTurnLimitEvents(evs []events.SessionEvent) int {
 		}
 	}
 	return n
-}
-
-// drainEventsLossless collects every event without the best-effort channel's
-// full-buffer drops, for tests asserting exact event counts.
-func drainEventsLossless(sess *Session) func() []events.SessionEvent {
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
-		mu.Lock()
-		evs = append(evs, ev)
-		mu.Unlock()
-	}, func() { close(done) })
-	return func() []events.SessionEvent {
-		<-done
-		mu.Lock()
-		defer mu.Unlock()
-		return evs
-	}
 }
 
 // countTurnLimitNotices reads the attached transcript for recorded

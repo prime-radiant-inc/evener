@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,23 +50,6 @@ func newParitySessionWithConfig(t *testing.T, pc providerCase, steps []func(llm.
 		t.Fatalf("NewSession(%s): %v", pc.name, err)
 	}
 	return sess, f
-}
-
-// collectEvents drains Events() channel into a slice.
-// Returns a pointer to the slice so the goroutine's appends are visible to the caller.
-func collectEvents(sess *Session) (*[]events.SessionEvent, *sync.Mutex, <-chan struct{}) {
-	evs := &[]events.SessionEvent{}
-	var mu sync.Mutex
-	done := make(chan struct{})
-	go func() {
-		for ev := range sess.Events() {
-			mu.Lock()
-			*evs = append(*evs, ev)
-			mu.Unlock()
-		}
-		close(done)
-	}()
-	return evs, &mu, done
 }
 
 func TestParity_SimpleFileCreation(t *testing.T) {

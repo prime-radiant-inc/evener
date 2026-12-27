@@ -85,37 +85,6 @@ func restoredSessionWithResumeHook(t *testing.T, adapter *fakeAdapter) *Session 
 	return sess
 }
 
-func requestText(req llm.Request) string {
-	parts := make([]string, 0, len(req.Messages))
-	for _, msg := range req.Messages {
-		parts = append(parts, msg.Text())
-	}
-	return strings.Join(parts, "\n---\n")
-}
-
-func sessionHistoryText(sess *Session) string {
-	sess.mu.Lock()
-	defer sess.mu.Unlock()
-	parts := make([]string, 0, len(sess.history))
-	for _, turn := range sess.history {
-		parts = append(parts, turn.Message.Text())
-	}
-	return strings.Join(parts, "\n---\n")
-}
-
-func requireRequestContainsInOrder(t *testing.T, req llm.Request, needles ...string) {
-	t.Helper()
-	text := requestText(req)
-	pos := 0
-	for _, needle := range needles {
-		i := strings.Index(text[pos:], needle)
-		if i < 0 {
-			t.Fatalf("request text missing %q after offset %d; text:\n%s", needle, pos, text)
-		}
-		pos += i + len(needle)
-	}
-}
-
 func closeAndCountSessionStartHooks(t *testing.T, sess *Session, eventsPtr *[]events.SessionEvent, mu *sync.Mutex, doneCh <-chan struct{}) int {
 	t.Helper()
 	sess.Close()

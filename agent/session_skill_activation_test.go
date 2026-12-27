@@ -549,20 +549,6 @@ func requireSingleEnvelope(t *testing.T, req llm.Request, name, body, source str
 	return env
 }
 
-// captureEvents records the session's events until stop closes the session
-// and drains the channel.
-func captureEvents(s *Session) (seen *[]events.SessionEvent, stop func()) {
-	evs := &[]events.SessionEvent{}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range s.Events() {
-			*evs = append(*evs, ev)
-		}
-	}()
-	return evs, func() { s.Close(); <-done }
-}
-
 func skillActivatedEventNames(evs []events.SessionEvent) []string {
 	var names []string
 	for _, ev := range evs {
