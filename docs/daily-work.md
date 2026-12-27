@@ -129,6 +129,30 @@ can find a session named “Party planning and search notes.”
 A new message can take time to appear, especially after a restart. If
 you know the session, open it directly.
 
+### Read earlier replies in the browser
+
+Scroll up to read older messages. The conversation can keep
+receiving replies while you read. If a pane opens beside it,
+look for the same entry. The words can wrap onto different lines.
+
+Use the arrow above the message box to return to the latest reply.
+It can say **latest**, show a count of **new** items, or say
+**needs you**. If it says **Failed turn**, follow the arrow to
+the failure first. Read the error before retrying. Once the
+failure is in view, look for the arrow down to the latest reply.
+
+When you switch sessions or close a pane in Evener, the browser
+can remember the last finished turn, even if you were reading
+earlier messages. **New since your last visit** marks what comes
+after that turn. Closing or reloading the browser tab can leave
+the marker out of date or missing.
+
+A fresh tab usually opens at the end. Turn on **Open at unread
+replies** to start at the marker if the turn there has finished.
+A pending question or sandbox approval can still take you to
+the end. Returning to a pane you left open can restore your
+place higher up.
+
 ## Answer questions and approvals
 
 In the browser, look for a question form at the end of the conversation.

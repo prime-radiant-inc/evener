@@ -1,10 +1,13 @@
-# Transcript / scroll / liveness / thinking / streaming — jstest behavior contracts
+# Transcript behavior in the legacy renderer
 
-Mined from `cmd/evener-hub/jstest/` for a future Vitest rewrite. Each line is one observable
-behavior a new suite must re-cover, tagged with the jstest file that currently pins it (not
-line numbers — see the sibling `parity-m4-transcript.md` for source-level file:line citations
-against `renderer.js`/`renderer-tools.js`/`renderer-format.js`; this document is derived purely
-from the *test* suite's black-box assertions, not from reading the implementation).
+The numbered lists below record the retired `jstest` suite. Its
+script names, DOM, timing, and labels belong to that renderer.
+Use this inventory to investigate a migration regression. For
+the browser today, start with the [React reader](../README.md#transcript-reading-position),
+[session activity](../../product/session-activity.md), and
+[web tests](../../developing-evener/web-testing.md). The two
+sections before the numbered lists and the retained placement
+amendment in section 5 describe the React implementation.
 
 **Scope.** All 49 `test-renderer*.js` files, in full. Plus eight "friends" whose subject is
 squarely transcript/streaming/liveness content even though they aren't `test-renderer`-prefixed:
@@ -164,16 +167,25 @@ Browser layout and keyboard behavior require separate browser verification.
 
 These rules supplement the historical contracts above. They do not restore persisted scroll history or change the fresh-session policy.
 
-- A genuine new session or a closed-and-reopened pane lands at latest. A pane id reused for another session must reject the previous session's pending placement.
+- A fresh or reopened pane normally starts at the end. With
+  **Open at unread replies** enabled, a settled turn after the
+  last visit can take precedence. See the [opening rules](../README.md#open-a-conversation).
+  A pane ID reused for another session rejects the old placement.
 - The same logical view keeps its semantic anchor and offset across desktop/mobile host replacement and temporary model loss, including StrictMode replay before hydration completes. This placement lifetime is not a thread/subscription claim, and does not delay final-consumer cleanup.
 - The shared viewport source owns desktop/mobile publication through one live `MediaQueryList`. Snapshot reads expose its current value without consuming the last-published event baseline, so every real transition still reaches hook and direct subscribers, including transcript-display state, when another consumer reads between the live change and its event. Final unsubscribe releases the source listener.
 - Responsive CSS may reflow an outgoing row before the viewport transition captures it. If that makes the visible anchor disappear at the same scroll offset, retain the last coherent semantic geometry, but capture current focus ownership.
 - An away-from-bottom restoration remains pending until the actual row measurements and committed DOM sizer agree. An initial zero scroll range with nonempty rows does not consume normalized fallback. A measured empty transcript completes at zero without waiting for nonexistent rows.
 - Retained placement wins over parent first-open initialization. A genuine first-open end request clamped against an initial sizer finishes through the existing measurement callback, unless the reader moves or a retained placement takes over.
-- The completed DOM placement marker belongs to the exact pane/session identity. It survives same-view child registration before parent initialization, but is retired when that identity changes, even if the scrolling element is reused. Returning A after A→B→A is a genuine fresh open and lands at measured latest, not A's old placement or B's away position.
+- The completed DOM placement marker belongs to the exact pane/session identity. It survives same-view child registration before parent initialization, but is retired when that identity changes, even if the scrolling element is reused. Returning to A after A → B → A follows the fresh opening rules when the pane has changed identity.
 - A restored position is coherent immediately, before its native scroll event, so an immediate subsequent host replacement captures that position rather than a stale estimate.
 
-The real `TranscriptBody.test.tsx` retained-placement integration cases exercise the registry, ordinary scroll coordinator, and TanStack-backed `VirtualList` with controlled external DOM geometry. The unchanged document-file-links Chrome guard also checks the desktop/mobile/desktop return within its original two-pixel tolerance and reaches the final draft assertion.
+[TranscriptBody tests](../../../cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.test.tsx)
+exercise the registry, scroll coordinator, and virtual list with
+controlled geometry. Verify real line wrapping in a browser.
+The [Failed turn control](../../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/NewContentPill.tsx)
+can point up or down. Its [predicate](../../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/scrollPredicates.ts)
+checks the turn's failure status or error. A failed tool alone
+doesn't qualify.
 
 ## 6. Liveness / stall detection
 
