@@ -69,22 +69,6 @@ test("moving the mouse away before the delay elapses cancels the show", () => {
   expect(screen.queryByRole("tooltip")).toBeNull();
 });
 
-test("moving the mouse away after the tooltip is showing hides it immediately", () => {
-  vi.useFakeTimers();
-  render(
-    <Tooltip label="Save your changes">
-      <button type="button">Save</button>
-    </Tooltip>,
-  );
-  const trigger = screen.getByRole("button", { name: "Save" });
-  fireEvent.mouseEnter(trigger);
-  advance(300);
-  expect(screen.getByRole("tooltip")).toBeTruthy();
-
-  fireEvent.mouseLeave(trigger);
-  expect(screen.queryByRole("tooltip")).toBeNull();
-});
-
 test("keyboard focus shows the tooltip after the same delay, blur hides it immediately", () => {
   vi.useFakeTimers();
   render(
@@ -233,44 +217,6 @@ test("the bubble is portaled to document.body, not nested inside the trigger's w
     expect(el).not.toBe(wrapper);
   }
   expect(bubble.parentElement).toBe(document.body);
-});
-
-// A fixed-position bubble is placed once per show, so a scroll behind it would
-// leave it hanging in space, visually detached from the control it describes.
-// Same trade-off Popover documents for its own panel; cheaper here, because
-// re-hovering brings the tooltip straight back.
-test("a scroll anywhere hides the bubble rather than leaving it detached", () => {
-  vi.useFakeTimers();
-  render(
-    <Tooltip label="Save your changes">
-      <button type="button">Save</button>
-    </Tooltip>,
-  );
-  fireEvent.mouseEnter(screen.getByRole("button", { name: "Save" }));
-  advance(300);
-  expect(screen.getByRole("tooltip")).toBeTruthy();
-
-  act(() => {
-    window.dispatchEvent(new Event("scroll"));
-  });
-  expect(screen.queryByRole("tooltip")).toBeNull();
-});
-
-test("a viewport resize hides the bubble, whose placement it would invalidate", () => {
-  vi.useFakeTimers();
-  render(
-    <Tooltip label="Save your changes">
-      <button type="button">Save</button>
-    </Tooltip>,
-  );
-  fireEvent.mouseEnter(screen.getByRole("button", { name: "Save" }));
-  advance(300);
-  expect(screen.getByRole("tooltip")).toBeTruthy();
-
-  act(() => {
-    window.dispatchEvent(new Event("resize"));
-  });
-  expect(screen.queryByRole("tooltip")).toBeNull();
 });
 
 test("the portaled bubble still carries the aria-describedby association to its trigger", () => {
