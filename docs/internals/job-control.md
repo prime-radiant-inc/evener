@@ -401,7 +401,7 @@ branch on `type` and `id`; only shell rows carry `job_id`.
 9. **Nested shell jobs are supported; nested delegation is allowance-gated.** Subagents may start shell jobs. A subagent may itself delegate only while its `delegation_allowance` is non-zero. By default a delegate is granted one level below its creator, so it can delegate in turn until the chain reaches a leaf; a creator that passes `delegation_allowance: 0` makes a leaf, and an observer sidecar created that way must not delegate. See the delegation-allowance amendment below.
 10. **Delegate creation and follow-up are separate.** `delegate` starts a new delegate conversation; `delegate_send` follows up on an existing `delegate_id`.
 11. **Watches are watcher-owned.** `job_watch` defines conditions over a source's output/events/progress; when a condition is met it delivers a bounded notification/frame to the watcher that created the watch.
-12. **Observers are composed, not special.** An observer is a delegate granted `watch_parent:true`, a child-created `job_watch(source="parent")`, and an observer result through `communicate` (`next="send_and_end_turn"`).
+12. **Observers are composed, not special.** An observer is a delegate granted `watch_parent:true`, a child-created `job_watch(operation="create", source="parent")`, and an observer result through `communicate` (`next="send_and_end_turn"`).
 13. **Transcript tools stay separate.** `job:` is shell output; delegate child transcripts remain readable through session refs.
 
 ### Delegation allowance (recursive delegation)
@@ -626,7 +626,7 @@ a retry. Shell/kernel denials cannot use that grant. Inspect the denial and
 does not resume or steer an existing delegate. Follow-up uses `delegate_send`
 with the returned `delegate_id`. To start an observer sidecar, set
 `watch_parent:true`; the child can then observe its immediate parent with
-`job_watch(source="parent")` and report through `communicate` (`next="send_and_end_turn"`).
+`job_watch(operation="create", source="parent")` and report through `communicate` (`next="send_and_end_turn"`).
 
 Delegates start with a **clean session** by default. Put the relevant facts,
 decisions, and excerpts in the assignment whenever that gives the child enough
@@ -688,7 +688,7 @@ Defaults:
 - Creation returns after the descriptor and initial input are durable. It does
   not wait for a model result and rejects `max_wait_ms`.
 - `delegate` does not accept `target`, `mode`, `job_id`, `delegate_id`, or `transcript_ref` for continuation.
-- `watch_parent:true` grants only the created child permission to observe the immediate parent with `job_watch(source="parent")`. It is not transitive and does not grant `delegate`.
+- `watch_parent:true` grants only the created child permission to observe the immediate parent with `job_watch(operation="create", source="parent")`. It is not transitive and does not grant `delegate`.
 - Delegates have no model-facing `max_runtime_ms`. Use explicit stop control when cancellation is needed.
 - `result_schema`, when supplied, is a JSON Schema-like contract for terminal
   packets from the initial and resumed runs. Validation, explicit JSON null,
@@ -976,7 +976,9 @@ completion, final results, or the one line naming work it waits on.
 Practical observer guidance for agents:
 
 - Start the observer with `watch_parent:true` when it needs to observe the parent.
-- Inside the observer, call `job_watch(source:"parent")`; omit trigger fields for the default bounded parent frame stream, or add `events`/`event_filter` for precision.
+- In the observer, call `job_watch(operation="create", source="parent")`
+  for the default stream. Use `events` to select event kinds or
+  `event_filter` with `events=["assistant.tool"]` to narrow tool events.
 - The [delegate handle](../../agent/session_tools_delegate.go) says
   nothing about watch readiness. Have the observer report `watch_id`
   after `job_watch` succeeds. Wait for that report before acting.
@@ -1607,7 +1609,7 @@ The v1 model-facing tool matrix is:
 | Caller context | Available job tools | Notes |
 | --- | --- | --- |
 | Root session | shell, `delegate`, `job_watch`, `delegate_send`, `job_status`, `job_list`, `job_stop` | Root may create delegates and watches, and message its direct delegate conversations by `delegate_id`. |
-| Delegate/subagent session | shell, `job_watch`, `delegate_send`, `job_status`, `job_list`, `job_stop` | Delegates may start shell jobs and watch their own jobs at any allowance. `delegate` is allowance-gated; `job_watch`'s cross-session sources authorize themselves, with the separate `watch_parent:true` grant exposing `job_watch(source="parent")` to observer leaves. Concrete `delegate_id` targets are scoped to the session's **own direct delegates** at every level — a coordinator may message its own worker delegate by `delegate_id`, but not an arbitrary descendant's delegate (which fails `not_controllable`). |
+| Delegate/subagent session | shell, `job_watch`, `delegate_send`, `job_status`, `job_list`, `job_stop` | Delegates may start shell jobs and watch their own jobs at any allowance. `delegate` is allowance-gated; `job_watch`'s cross-session sources authorize themselves, with the separate `watch_parent:true` grant exposing `job_watch(operation="create", source="parent")` to observer leaves. Concrete `delegate_id` targets are scoped to the session's **own direct delegates** at every level — a coordinator may message its own worker delegate by `delegate_id`, but not an arbitrary descendant's delegate (which fails `not_controllable`). |
 | Root session, interactive only | `ask_user` | Not a job-control tool, but the same root/delegate split governs it: never available to a non-interactive root (`--non-interactive`, one-shot `evener <prompt>`) or to any delegate/subagent — root-only, hard-enforced; `grant_tools` rejects an explicit attempt to grant it. A one-shot run with `--ask-responder <command>` offers it anyway, for that process only (the session stays non-interactive in what it saves, and sandbox escalation stays off): when its turn ends on pending questions, Evener runs the command with `{"questions": [...]}` as JSON on stdin and resumes with its stdout as the reply, for up to a fixed number of rounds. A responder failure ends the run with the question unanswered. `--ask-responder` refuses `--resume`, `--resume-with` and `--resume-last`. |
 
 Sessions with `read_transcript`, including leaf delegates, can
@@ -2364,6 +2366,6 @@ The contract-level requirements are:
   and delegate conversation reads through `transcript_ref`;
 - durable listing/history;
 - clear stopped/runtime-lost restart behavior;
-- observer/sidecar composition through `delegate(watch_parent:true)` + `job_watch(source:"parent")` + `communicate(next:"send_and_end_turn")`;
+- observer/sidecar composition through `delegate(watch_parent:true)` + `job_watch(operation="create", source="parent")` + `communicate(next:"send_and_end_turn")`;
 - nested shell jobs from subagents;
 - no model-facing `wait`, `ack`, `kill`, `close_agent`, or `agent_id`.
