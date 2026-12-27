@@ -113,6 +113,32 @@ func (r *wtRepo) delegateLane(t *testing.T, name, dlg, parentSID string) string 
 	return res.Path
 }
 
+// requireLaneSpared prunes with the orphan arm armed and asserts that laneName
+// stays out of the removed and unlocked buckets and remains locked with fixture's
+// delegate marker naming the parent session.
+func requireLaneSpared(t *testing.T, r *wtRepo, laneName, lanePath string, fixture coldDelegateFixture) map[string]any {
+	t.Helper()
+	out, err := r.sweepOrphanedOp(t, 7)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), laneName) != nil {
+		t.Fatalf("active lane %q was reclaimed: %+v", laneName, out)
+	}
+	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), laneName) != nil {
+		t.Fatalf("active lane %q was released by the orphan arm: %+v", laneName, out)
+	}
+	_, locked, reason := r.laneLocked(t, lanePath)
+	if !locked {
+		t.Fatalf("active lane %q lost its lock: %q", laneName, reason)
+	}
+	m, ok := worktree.ParseMarker(reason)
+	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != fixture.meta.ID {
+		t.Fatalf("active lane %q lock = %q, want the delegate marker naming its parent session", laneName, reason)
+	}
+	return out
+}
+
 // TestWorktreeSweep_OrphanArmEligibility covers which delegate lanes the
 // orphaned-delegate reclaim arm may release or collect. Each row prepares one
 // lane and parent evidence, runs the arm, and checks the reported bucket, the
