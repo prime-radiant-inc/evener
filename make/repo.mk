@@ -38,10 +38,9 @@ tools-gitleaks:
 
 ## Install the CI-pinned shellcheck version from .tool-versions.
 # Shellcheck's release tarballs are named by GOOS and uname architecture
-# (x86_64/aarch64); it ships no darwin.aarch64 tarball, so an arm64 Mac
-# installs the x86_64 binary, which Rosetta runs. Download to a TMPDIR scratch
-# file, extract the binary into GOPATH/bin, and retry transient download
-# failures like tools-golangci.
+# (x86_64/aarch64). Download to a TMPDIR scratch file, extract the binary
+# into GOPATH/bin, confirm it runs, and retry transient download failures
+# like tools-golangci.
 tools-shellcheck:
 	@set -eu; \
 	shellcheck=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); \
@@ -49,12 +48,11 @@ tools-shellcheck:
 	goos=$$(go env GOOS); \
 	case "$$goos" in linux|darwin) ;; *) echo "tools-shellcheck: unsupported OS $$goos" >&2; exit 1 ;; esac; \
 	case "$$(go env GOARCH)" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) echo "tools-shellcheck: unsupported architecture $$(go env GOARCH)" >&2; exit 1 ;; esac; \
-	if [ "$$goos" = darwin ] && [ "$$arch" = aarch64 ]; then arch=x86_64; fi; \
 	gopath=$$(go env GOPATH); \
 	mkdir -p "$$gopath/bin"; \
 	attempt=0; for delay in 3 10 30 0; do attempt=$$((attempt+1)); \
 		archive=$$(mktemp "$${TMPDIR:-/tmp}/evener-shellcheck.XXXXXX") || exit 1; \
-		if curl -fsSL -o "$$archive" "https://github.com/koalaman/shellcheck/releases/download/v$$shellcheck/shellcheck-v$$shellcheck.$$goos.$$arch.tar.xz" && tar -xf "$$archive" --strip-components=1 -C "$$gopath/bin" "shellcheck-v$$shellcheck/shellcheck"; then rm -f "$$archive"; exit 0; fi; \
+		if curl -fsSL -o "$$archive" "https://github.com/koalaman/shellcheck/releases/download/v$$shellcheck/shellcheck-v$$shellcheck.$$goos.$$arch.tar.xz" && tar -xf "$$archive" --strip-components=1 -C "$$gopath/bin" "shellcheck-v$$shellcheck/shellcheck" && "$$gopath/bin/shellcheck" --version >/dev/null; then rm -f "$$archive"; exit 0; fi; \
 		rm -f "$$archive"; \
 		echo "tools-shellcheck: attempt $$attempt of 4 failed" >&2; \
 		if [ "$$delay" -gt 0 ]; then echo "tools-shellcheck: retrying in $${delay}s" >&2; sleep "$$delay"; fi; \

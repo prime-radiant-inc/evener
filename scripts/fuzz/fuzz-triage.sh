@@ -100,8 +100,8 @@ commit_to_branch() { # branch, parent, message, files...
 # re-reproduction.
 summarize_failure() { # raw go-test output -> one-line summary (may be empty)
 	local out="$1" line
-	line="$(printf '%s\n' "$out" | grep -m1 -E 'panic:|fatal error:' || true)"
-	[ -n "$line" ] || line="$(printf '%s\n' "$out" | grep -m1 -E '_test\.go:[0-9]+:' || true)"
+	line="$(grep -m1 -E 'panic:|fatal error:' <<< "$out" || true)"
+	[ -n "$line" ] || line="$(grep -m1 -E '_test\.go:[0-9]+:' <<< "$out" || true)"
 	printf '%s' "$line" | tr -d '\r' | sed 's/^[[:space:]]*//' | cut -c1-200
 }
 

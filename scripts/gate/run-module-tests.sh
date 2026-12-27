@@ -860,7 +860,7 @@ if [ "$fail" -eq 0 ] && [ -n "$WAVE1$WAVE2" ]; then
 	for m in $WAVE1 $WAVE2; do
 		log="$(logpath "$m")"
 		[ -f "$log" ] || continue
-		if grep -E '^ok[[:space:]]' "$log" | grep -qv -e '\[no tests to run\]' -e '\[no test files\]' ||
+		if grep -qv -e '\[no tests to run\]' -e '\[no test files\]' < <(grep -E '^ok[[:space:]]' "$log") ||
 			grep -qE '^PASS +[a-z]+:[0-9]+ .*\([1-9][0-9]* tests\)' "$log"; then
 			zero_test_run=0
 			break

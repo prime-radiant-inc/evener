@@ -56,7 +56,7 @@ done
 [ -n "$good" ]    || { echo "fuzz-bisect: --good is required" >&2; exit 2; }
 [ -f "$crasher" ] || { echo "fuzz-bisect: crasher file not found: $crasher" >&2; exit 2; }
 crasher="$(cd "$(dirname "$crasher")" && pwd)/$(basename "$crasher")" # absolutise
-if ! head -n1 "$crasher" | grep -q '^go test fuzz v1'; then
+if ! grep -q '^go test fuzz v1' < <(head -n1 "$crasher"); then
 	echo "fuzz-bisect: --crasher is not a Go fuzz corpus file (expected a 'go test fuzz v1' header)" >&2
 	exit 2
 fi

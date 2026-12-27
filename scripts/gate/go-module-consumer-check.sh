@@ -223,7 +223,7 @@ while [ "$i" -lt "${#resolved_targets[@]}" ]; do
 		case "$new" in
 		./* | ../*) continue ;;
 		esac
-		if printf '%s\n' "${paths[@]}" | grep -qxF -- "$new"; then
+		if grep -qxF -- "$new" < <(printf '%s\n' "${paths[@]}"); then
 			continue
 		fi
 		if [ -n "$oldver" ]; then

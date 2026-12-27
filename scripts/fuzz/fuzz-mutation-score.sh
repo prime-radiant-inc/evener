@@ -73,7 +73,7 @@ for t in "${targets[@]}"; do
 	pkg="${t#*:}"
 	echo "=== mutation score: $t (coeff $coeff) ==="
 	out="$( cd "$repo_root/$module" && gremlins unleash --timeout-coefficient "$coeff" "$pkg" 2>&1 )"
-	if [ $? -ne 0 ] && ! printf '%s\n' "$out" | grep -q 'Test efficacy'; then
+	if [ $? -ne 0 ] && ! grep -q 'Test efficacy' <<< "$out"; then
 		echo "fuzz-mutation-score: gremlins failed for $t" >&2
 		fail=1
 		continue
