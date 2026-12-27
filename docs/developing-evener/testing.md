@@ -779,8 +779,17 @@ so the runner checks that directory separately.
 `scratch_dir` in `scripts/lib/scratch-lib.sh` resolves both the parent
 and the new directory with `pwd -P`. A trailing slash on `TMPDIR` or a
 symlink such as macOS's `/var` should leave every stream with the same
-physical spelling of the root. When changing this code, run the module
-runner with a trailing slash and check the paths its children receive.
+physical spelling of the root.
+
+To test this, set `TMPDIR` to a writable, executable directory with
+a trailing slash. Force the module runner to use that fallback with
+`GATE_SCRATCH_MIN_KB=1099511627776`, as in
+[the runner tests](../../gatemodulerunner_test.go). Otherwise a usable
+`/dev/shm` can bypass your test directory. Compare the streams'
+`TMPDIR` values with `cd "$TMPDIR" && pwd -P` from the parent
+shell. Each stream must have its own directory under that physical
+path, with no doubled separator.
+
 Retained logs on tmpfs occupy memory until you remove them or reboot.
 
 A fixture that needs a path under `/tmp` creates one explicitly (see

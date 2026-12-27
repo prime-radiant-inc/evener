@@ -288,6 +288,14 @@ entropy check.
 
 ### The opt-in recorders
 
+Use a dedicated test account and a private state root. Before
+starting a process that should record AppWire traffic, create
+`$XDG_STATE_HOME/evener` if `XDG_STATE_HOME` is an absolute path.
+Otherwise create `$HOME/.local/state/evener`. Restrict access to
+the test account.
+`EVENER_STATE_DIR` selects session state and cannot redirect
+the [frame recorder](../appwire/frame_recorder.go).
+
 Both recorders default to off. Set `EVENER_FUZZ_RECORD=1` before
 startup to enable both. A per-recorder setting overrides that switch,
 even when empty. Use `0` to disable one.
@@ -298,6 +306,13 @@ even when empty. Use `0` to disable one.
   under the hub state root. It copies up to 64 KiB of each body and
   masks `/auth/` suffixes, the `token` query field, and authorization
   and cookie headers.
+
+Check for `appwire-frames.jsonl` after startup. The frame recorder
+tries to open it during package initialization. If the parent
+directory is missing or the open fails, recording stays off in
+that process. Correct the directory or permissions and restart.
+Use test traffic to confirm that each enabled log grows before
+collecting a sample. Both recorders can silently drop writes.
 
 Keep both logs private. Other headers, paths, bodies, and frame contents
 can carry sensitive data. The provider API logs are independent of
