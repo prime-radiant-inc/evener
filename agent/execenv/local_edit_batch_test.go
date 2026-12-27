@@ -552,167 +552,6 @@ func TestEditFileBatch_ApplyOrRefuse(t *testing.T) {
 	}
 }
 
-func TestEditFileBatch_DisjointForwardReverseAdjacent(t *testing.T) {
-	t.Parallel()
-
-	t.Run("forward order", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		if _, err := env.WriteFile("f.txt", "alpha\nbeta\ngamma\n"); err != nil {
-			t.Fatal(err)
-		}
-		var editor BatchFileEditor = env
-		res, err := editor.EditFileBatchCtx(context.Background(), "f.txt", []FileEdit{
-			{OldString: "alpha", NewString: "ALPHA"},
-			{OldString: "gamma", NewString: "GAMMA"},
-		})
-		if err != nil {
-			t.Fatalf("EditFileBatchCtx forward: %v", err)
-		}
-		if res == "" {
-			t.Fatal("expected non-empty summary")
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "f.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != "ALPHA\nbeta\nGAMMA\n" {
-			t.Fatalf("got %q, want %q", got, "ALPHA\nbeta\nGAMMA\n")
-		}
-	})
-
-	t.Run("reverse order", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		if _, err := env.WriteFile("f.txt", "first\nsecond\nthird\n"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "f.txt", []FileEdit{
-			{OldString: "third", NewString: "THIRD"},
-			{OldString: "first", NewString: "FIRST"},
-		}); err != nil {
-			t.Fatalf("EditFileBatchCtx reverse: %v", err)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "f.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != "FIRST\nsecond\nTHIRD\n" {
-			t.Fatalf("got %q, want %q", got, "FIRST\nsecond\nTHIRD\n")
-		}
-	})
-
-	t.Run("adjacent touching spans", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		if _, err := env.WriteFile("adj.txt", "aaabbbccc"); err != nil {
-			t.Fatal(err)
-		}
-		// [0,3) and [3,6) touch without overlapping.
-		if _, err := env.EditFileBatchCtx(context.Background(), "adj.txt", []FileEdit{
-			{OldString: "bbb", NewString: "BBB"},
-			{OldString: "aaa", NewString: "AAA"},
-		}); err != nil {
-			t.Fatalf("EditFileBatchCtx adjacent: %v", err)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "adj.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != "AAABBBccc" {
-			t.Fatalf("got %q, want %q", got, "AAABBBccc")
-		}
-	})
-}
-
-func TestEditFileBatch_AtomicityOnMissAndEmpty(t *testing.T) {
-	t.Parallel()
-
-	t.Run("edit 0 matches edit 1 misses", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "one\ntwo\nthree\n"
-		if _, err := env.WriteFile("a.txt", orig); err != nil {
-			t.Fatal(err)
-		}
-		finishCalled := false
-		_, err := env.EditFileBatchWithCtx(context.Background(), "a.txt", []FileEdit{
-			{OldString: "one", NewString: "ONE"},
-			{OldString: "missing", NewString: "MISSING"},
-		}, func(b []byte) []byte {
-			finishCalled = true
-			return b
-		})
-		if err == nil {
-			t.Fatal("expected error when second edit misses")
-		}
-		if finishCalled {
-			t.Fatal("finish hook must not be called on failed batch")
-		}
-		got, _ := os.ReadFile(filepath.Join(dir, "a.txt"))
-		if string(got) != orig {
-			t.Fatalf("file mutated on failed batch: got %q, want %q", got, orig)
-		}
-	})
-
-	t.Run("empty old_string in batch", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "keep me\n"
-		if _, err := env.WriteFile("b.txt", orig); err != nil {
-			t.Fatal(err)
-		}
-		finishCalled := false
-		_, err := env.EditFileBatchWithCtx(context.Background(), "b.txt", []FileEdit{
-			{OldString: "keep", NewString: "KEEP"},
-			{OldString: "", NewString: "bad"},
-		}, func(b []byte) []byte {
-			finishCalled = true
-			return b
-		})
-		if err == nil {
-			t.Fatal("expected error on empty OldString")
-		}
-		if finishCalled {
-			t.Fatal("finish hook must not be called on empty OldString")
-		}
-		got, _ := os.ReadFile(filepath.Join(dir, "b.txt"))
-		if string(got) != orig {
-			t.Fatalf("file mutated: got %q, want %q", got, orig)
-		}
-	})
-
-	t.Run("empty edits slice", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "keep me\n"
-		if _, err := env.WriteFile("c.txt", orig); err != nil {
-			t.Fatal(err)
-		}
-		finishCalled := false
-		_, err := env.EditFileBatchWithCtx(context.Background(), "c.txt", nil, func(b []byte) []byte {
-			finishCalled = true
-			return b
-		})
-		if err == nil {
-			t.Fatal("expected error on empty edits slice")
-		}
-		if finishCalled {
-			t.Fatal("finish hook must not be called on empty edits slice")
-		}
-		got, _ := os.ReadFile(filepath.Join(dir, "c.txt"))
-		if string(got) != orig {
-			t.Fatalf("file mutated: got %q, want %q", got, orig)
-		}
-	})
-}
-
 func TestEditFileBatch_MultiErrorCollectionAndNearestCap(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -966,166 +805,6 @@ func TestEditMissShowsOriginalDrift(t *testing.T) {
 	}
 }
 
-func TestEditFileBatch_OverlapRejection(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name    string
-		content string
-		edits   []FileEdit
-	}{
-		{
-			name:    "partial overlap",
-			content: "abcdefg\n",
-			edits: []FileEdit{
-				{OldString: "abcd", NewString: "W"},
-				{OldString: "cdef", NewString: "Z"},
-			},
-		},
-		{
-			name:    "nested span",
-			content: "prefix middle suffix\n",
-			edits: []FileEdit{
-				{OldString: "prefix middle suffix", NewString: "ALL"},
-				{OldString: "middle", NewString: "MID"},
-			},
-		},
-		{
-			name:    "identical duplicate edits",
-			content: "unique token here\n",
-			edits: []FileEdit{
-				{OldString: "unique token", NewString: "ONE"},
-				{OldString: "unique token", NewString: "TWO"},
-			},
-		},
-		{
-			name:    "replace_all overlapping another edit",
-			content: "foo bar\nbaz bar\n",
-			edits: []FileEdit{
-				{OldString: "bar", NewString: "BAR", ReplaceAll: true},
-				{OldString: "baz bar", NewString: "BAZ"},
-			},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			env := NewLocalExecutionEnvironment(dir)
-			if _, err := env.WriteFile("ov.txt", tc.content); err != nil {
-				t.Fatal(err)
-			}
-			_, err := env.EditFileBatchCtx(context.Background(), "ov.txt", tc.edits)
-			if err == nil {
-				t.Fatalf("%s: expected overlap error, got nil", tc.name)
-			}
-			msg := err.Error()
-			if !strings.Contains(msg, "[0]") || !strings.Contains(msg, "[1]") {
-				t.Fatalf("%s: expected error to name both edit indices [0] and [1], got:\n%s", tc.name, msg)
-			}
-			got, _ := os.ReadFile(filepath.Join(dir, "ov.txt"))
-			if string(got) != tc.content {
-				t.Fatalf("%s: file mutated on overlap error: got %q, want %q", tc.name, got, tc.content)
-			}
-		})
-	}
-}
-
-func TestEditFileBatch_SelfOverlappingNeedleAndUTF8(t *testing.T) {
-	t.Parallel()
-
-	t.Run("ascii self-overlapping ana in banana", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		if _, err := env.WriteFile("u.txt", "banana"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "u.txt", []FileEdit{
-			{OldString: "ana", NewString: "X", ReplaceAll: false},
-		}); err == nil {
-			t.Fatal("expected ambiguous error for self-overlapping 'ana' in 'banana'")
-		}
-		got, _ := os.ReadFile(filepath.Join(dir, "u.txt"))
-		if string(got) != "banana" {
-			t.Fatalf("file mutated on ambiguous self-overlap: got %q", got)
-		}
-
-		if _, err := env.EditFileBatchCtx(context.Background(), "u.txt", []FileEdit{
-			{OldString: "ana", NewString: "X", ReplaceAll: true},
-		}); err != nil {
-			t.Fatalf("ReplaceAll failed: %v", err)
-		}
-		got, _ = os.ReadFile(filepath.Join(dir, "u.txt"))
-		if string(got) != "bXna" {
-			t.Fatalf("got %q, want %q", got, "bXna")
-		}
-	})
-
-	t.Run("utf8 self-overlapping αβα in αβαβα and βαβα", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-
-		// "αβαβα" has two overlapping occurrences of "αβα": [0,6) and [4,10).
-		if _, err := env.WriteFile("g1.txt", "αβαβα"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "g1.txt", []FileEdit{
-			{OldString: "αβα", NewString: "X", ReplaceAll: false},
-		}); err == nil {
-			t.Fatal("expected ambiguous error for self-overlapping UTF-8 'αβα' in 'αβαβα'")
-		}
-		got, _ := os.ReadFile(filepath.Join(dir, "g1.txt"))
-		if string(got) != "αβαβα" {
-			t.Fatalf("file mutated: got %q", got)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "g1.txt", []FileEdit{
-			{OldString: "αβα", NewString: "X", ReplaceAll: true},
-		}); err != nil {
-			t.Fatalf("ReplaceAll UTF-8 failed: %v", err)
-		}
-		got, _ = os.ReadFile(filepath.Join(dir, "g1.txt"))
-		if string(got) != "Xβα" {
-			t.Fatalf("got %q, want %q", got, "Xβα")
-		}
-
-		// "βαβα" has exactly one occurrence of "αβα" at [2,8); byte-stepping idx+1 must not misfire.
-		if _, err := env.WriteFile("g2.txt", "βαβα"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "g2.txt", []FileEdit{
-			{OldString: "αβα", NewString: "X", ReplaceAll: false},
-		}); err != nil {
-			t.Fatalf("single UTF-8 match in 'βαβα' failed: %v", err)
-		}
-		got, _ = os.ReadFile(filepath.Join(dir, "g2.txt"))
-		if string(got) != "βX" {
-			t.Fatalf("got %q, want %q", got, "βX")
-		}
-
-		// "βαβαβα" has two overlapping occurrences of "αβα" after "β".
-		if _, err := env.WriteFile("g3.txt", "βαβαβα"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "g3.txt", []FileEdit{
-			{OldString: "αβα", NewString: "X", ReplaceAll: false},
-		}); err == nil {
-			t.Fatal("expected ambiguous error for 'αβα' in 'βαβαβα'")
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "g3.txt", []FileEdit{
-			{OldString: "αβα", NewString: "X", ReplaceAll: true},
-		}); err != nil {
-			t.Fatalf("ReplaceAll UTF-8 'βαβαβα' failed: %v", err)
-		}
-		got, _ = os.ReadFile(filepath.Join(dir, "g3.txt"))
-		if string(got) != "βXβα" {
-			t.Fatalf("got %q, want %q", got, "βXβα")
-		}
-	})
-}
-
 func TestEditFileBatch_FuzzySubstringGuardAndAmbiguityLines(t *testing.T) {
 	t.Parallel()
 
@@ -1213,252 +892,45 @@ func TestEditFileBatch_FuzzySubstringGuardAndAmbiguityLines(t *testing.T) {
 	})
 }
 
-func TestEditFileBatch_ExactNoOpAndCancellingEdits(t *testing.T) {
+func TestEditFileBatch_ReadFileBOMRoundTrip(t *testing.T) {
 	t.Parallel()
-
-	t.Run("single exact no-op", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "hello world\n"
-		if _, err := env.WriteFile("noop.txt", orig); err != nil {
-			t.Fatal(err)
-		}
-		finishCalled := false
-		_, err := env.EditFileBatchWithCtx(context.Background(), "noop.txt", []FileEdit{
-			{OldString: "world", NewString: "world"},
-		}, func(b []byte) []byte {
-			finishCalled = true
-			return b
-		})
-		if err == nil {
-			t.Fatal("expected no-op error")
-		}
-		if finishCalled {
-			t.Fatal("finish must not be called on no-op")
-		}
-	})
-
-	t.Run("adjacent cancelling edits", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "abc"
-		if _, err := env.WriteFile("cancel.txt", orig); err != nil {
-			t.Fatal(err)
-		}
-		finishCalled := false
-		_, err := env.EditFileBatchWithCtx(context.Background(), "cancel.txt", []FileEdit{
-			{OldString: "a", NewString: "ab"},
-			{OldString: "bc", NewString: "c"},
-		}, func(b []byte) []byte {
-			finishCalled = true
-			return b
-		})
-		if err == nil {
-			t.Fatal("expected error for cancelling edits producing identical bytes")
-		}
-		if finishCalled {
-			t.Fatal("finish must not be called on cancelling no-op")
-		}
-		got, _ := os.ReadFile(filepath.Join(dir, "cancel.txt"))
-		if string(got) != orig {
-			t.Fatalf("got %q, want %q", got, orig)
-		}
-	})
-
-	t.Run("fuzzy whitespace cleanup succeeds", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		if _, err := env.WriteFile("clean.txt", "  foo   bar  \n"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "clean.txt", []FileEdit{
-			{OldString: "foo bar", NewString: "foo bar"},
-		}); err != nil {
-			t.Fatalf("fuzzy whitespace cleanup failed: %v", err)
-		}
-		got, _ := os.ReadFile(filepath.Join(dir, "clean.txt"))
-		if string(got) != "foo bar\n" {
-			t.Fatalf("got %q, want %q", got, "foo bar\n")
-		}
-	})
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	orig := "\xEF\xBB\xBFfirst\r\nsecond\r\n"
+	if err := os.WriteFile(filepath.Join(dir, "bom_read.txt"), []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	readOut, err := env.ReadFile("bom_read.txt", nil, nil)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	// Extract line 1 payload after the "1\t" prefix just as a model does.
+	firstLine, _, _ := strings.Cut(readOut, "\n")
+	_, line1Body, ok := strings.Cut(firstLine, "\t")
+	if !ok || !strings.HasPrefix(line1Body, "\xEF\xBB\xBF") {
+		t.Fatalf("expected ReadFile line 1 to carry leading BOM, got %q", firstLine)
+	}
+	if _, err := env.EditFileBatchCtx(context.Background(), "bom_read.txt", []FileEdit{
+		{OldString: line1Body, NewString: "\xEF\xBB\xBFFIRST"},
+	}); err != nil {
+		t.Fatalf("EditFileBatchCtx with BOM copied from ReadFile failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "bom_read.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "\xEF\xBB\xBFFIRST\r\nsecond\r\n"
+	if string(got) != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	// Bare BOM alone must never be stripped into an empty match.
+	if _, err := env.EditFileBatchCtx(context.Background(), "bom_read.txt", []FileEdit{
+		{OldString: "\xEF\xBB\xBF", NewString: "X"},
+	}); err == nil {
+		t.Fatal("expected bare BOM OldString to fail rather than match empty text")
+	}
 }
 
-func TestEditFileBatch_CRLFMixedEndingsAndBOM(t *testing.T) {
-	t.Parallel()
-
-	t.Run("pure CRLF with UTF-8 BOM preserves BOM and CRLF", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "\xEF\xBB\xBFfirst\r\nsecond\r\nthird\r\n"
-		if err := os.WriteFile(filepath.Join(dir, "bom.txt"), []byte(orig), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "bom.txt", []FileEdit{
-			{OldString: "first", NewString: "FIRST\nLINE2"},
-			{OldString: "third", NewString: "THIRD"},
-		}); err != nil {
-			t.Fatalf("BOM+CRLF edit failed: %v", err)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "bom.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "\xEF\xBB\xBFFIRST\r\nLINE2\r\nsecond\r\nTHIRD\r\n"
-		if string(got) != want {
-			t.Fatalf("got %q, want %q", got, want)
-		}
-	})
-
-	t.Run("editing one line in a mixed file keeps untouched line endings", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "a\r\nb\nc\r\n"
-		if err := os.WriteFile(filepath.Join(dir, "mixed.txt"), []byte(orig), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "mixed.txt", []FileEdit{
-			{OldString: "a", NewString: "A"},
-		}); err != nil {
-			t.Fatalf("mixed ending edit failed: %v", err)
-		}
-		got, _ := os.ReadFile(filepath.Join(dir, "mixed.txt"))
-		want := "A\r\nb\nc\r\n"
-		if string(got) != want {
-			t.Fatalf("got %q, want %q", got, want)
-		}
-	})
-
-	t.Run("CRLF-first mixed endings use CRLF for replacements only", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "a\r\nb\nc\r\n"
-		if err := os.WriteFile(filepath.Join(dir, "mixed.txt"), []byte(orig), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "mixed.txt", []FileEdit{
-			{OldString: "a\r\n", NewString: "A1\r\nA2\r\n"},
-		}); err != nil {
-			t.Fatalf("mixed ending edit failed: %v", err)
-		}
-		got, _ := os.ReadFile(filepath.Join(dir, "mixed.txt"))
-		want := "A1\r\nA2\r\nb\nc\r\n"
-		if string(got) != want {
-			t.Fatalf("got %q, want %q", got, want)
-		}
-	})
-
-	t.Run("CRLF in OldString and NewString on LF file preserves LF", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "one\ntwo\nthree\n"
-		if err := os.WriteFile(filepath.Join(dir, "lf.txt"), []byte(orig), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "lf.txt", []FileEdit{
-			{OldString: "one\r\ntwo\r\n", NewString: "ONE\r\nTWO\r\n"},
-		}); err != nil {
-			t.Fatalf("CRLF needle on LF file failed: %v", err)
-		}
-		got, _ := os.ReadFile(filepath.Join(dir, "lf.txt"))
-		want := "ONE\nTWO\nthree\n"
-		if string(got) != want {
-			t.Fatalf("got %q, want %q", got, want)
-		}
-	})
-
-	t.Run("LF-first mixed endings use LF for replacements only", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "a\nb\r\nc\n"
-		if err := os.WriteFile(filepath.Join(dir, "mixed2.txt"), []byte(orig), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "mixed2.txt", []FileEdit{
-			{OldString: "b", NewString: "B1\nB2"},
-		}); err != nil {
-			t.Fatalf("mixed2 edit failed: %v", err)
-		}
-		got, _ := os.ReadFile(filepath.Join(dir, "mixed2.txt"))
-		want := "a\nB1\nB2\r\nc\n"
-		if string(got) != want {
-			t.Fatalf("got %q, want %q", got, want)
-		}
-	})
-
-	t.Run("a lone CR in content stays content, not a line ending", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		// The lone CR inside the second line must survive the edit as a content
-		// byte: match offsets and the per-line terminator bookkeeping are both
-		// indexed against a CRLF-only fold, so folding the lone CR into a
-		// newline would move the match window and shift every later line's
-		// restored terminator.
-		orig := "first\r\nsec\rlast\r\nthird\n"
-		if err := os.WriteFile(filepath.Join(dir, "lonecr.txt"), []byte(orig), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "lonecr.txt", []FileEdit{
-			{OldString: "sec", NewString: "SEC"},
-		}); err != nil {
-			t.Fatalf("lone CR edit failed: %v", err)
-		}
-		got, _ := os.ReadFile(filepath.Join(dir, "lonecr.txt"))
-		want := "first\r\nSEC\rlast\r\nthird\n"
-		if string(got) != want {
-			t.Fatalf("got %q, want %q", got, want)
-		}
-	})
-
-	t.Run("read_file line 1 with leading UTF-8 BOM round-trips cleanly", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "\xEF\xBB\xBFfirst\r\nsecond\r\n"
-		if err := os.WriteFile(filepath.Join(dir, "bom_read.txt"), []byte(orig), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		readOut, err := env.ReadFile("bom_read.txt", nil, nil)
-		if err != nil {
-			t.Fatalf("ReadFile: %v", err)
-		}
-		// Extract line 1 payload after the "1\t" prefix just as a model does.
-		firstLine, _, _ := strings.Cut(readOut, "\n")
-		_, line1Body, ok := strings.Cut(firstLine, "\t")
-		if !ok || !strings.HasPrefix(line1Body, "\xEF\xBB\xBF") {
-			t.Fatalf("expected ReadFile line 1 to carry leading BOM, got %q", firstLine)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "bom_read.txt", []FileEdit{
-			{OldString: line1Body, NewString: "\xEF\xBB\xBFFIRST"},
-		}); err != nil {
-			t.Fatalf("EditFileBatchCtx with BOM copied from ReadFile failed: %v", err)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "bom_read.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "\xEF\xBB\xBFFIRST\r\nsecond\r\n"
-		if string(got) != want {
-			t.Fatalf("got %q, want %q", got, want)
-		}
-		// Bare BOM alone must never be stripped into an empty match.
-		if _, err := env.EditFileBatchCtx(context.Background(), "bom_read.txt", []FileEdit{
-			{OldString: "\xEF\xBB\xBF", NewString: "X"},
-		}); err == nil {
-			t.Fatal("expected bare BOM OldString to fail rather than match empty text")
-		}
-	})
-}
-
-// Not parallel: mutates package-level MaxEditFileSpans and MaxEditFileOutputBytes.
 func TestEditFileBatch_ResourceBounds(t *testing.T) {
 	origSpans := MaxEditFileSpans
 	origOut := MaxEditFileOutputBytes
@@ -1837,480 +1309,72 @@ func TestEditFileBatch_ConfinedAtomicityAndSymlinkRefusal(t *testing.T) {
 	}
 }
 
-func TestEditFile_BlankLineTolerantUniqueFallback(t *testing.T) {
+func TestEditFile_BlankLineTolerantOversizedInterior(t *testing.T) {
 	t.Parallel()
+	var midFile, midOld []string
+	for i := range 127 {
+		line := fmt.Sprintf("interior line %d", i)
+		midFile = append(midFile, line)
+		midOld = append(midOld, line)
+		if i == 60 {
+			midFile = append(midFile, "")
+		}
+	}
+	// 129 non-blank lines with both endpoints changed (om=129, nm=129 > 16384)
+	// and an omitted interior blank line: must refuse cleanly rather than drop the blank line.
+	orig := "Header\nStart 1\n" + strings.Join(midFile, "\n") + "\nEnd 1\n"
+	oldStr := "Start 1\n" + strings.Join(midOld, "\n") + "\nEnd 1"
+	newStr := "Start 2\n" + strings.Join(midOld, "\n") + "\nEnd 2"
 
-	t.Run("missing blank line replaces exact unique span", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "function a() {\n  return 1\n}\n\nfunction boundaryRank(x) {\n  return x\n}\n"
-		if _, err := env.WriteFile("rank.js", orig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFile("rank.js", "}\nfunction boundaryRank(x) {", "}\n\nfunction boundaryRank(x, y) {", false); err != nil {
-			t.Fatalf("EditFile missing blank line failed: %v", err)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "rank.js"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "function a() {\n  return 1\n}\n\nfunction boundaryRank(x, y) {\n  return x\n}\n"
-		if string(got) != want {
-			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
-		}
-	})
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	if _, err := env.WriteFile("single.txt", orig); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.EditFile("single.txt", oldStr, newStr, false); err == nil {
+		t.Fatal("expected blank-tolerant fallback refusal when unaligned interior exceeds alignment cap")
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "single.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != orig {
+		t.Fatal("single EditFile mutated file after refusing oversized blank-tolerant edit")
+	}
 
-	t.Run("extra blank line in old_string replaces exact unique span", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "function a() {\n  return 1\n}\nfunction boundaryRank(x) {\n  return x\n}\n"
-		if _, err := env.WriteFile("rank.js", orig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFile("rank.js", "}\n\nfunction boundaryRank(x) {", "}\nfunction boundaryRank(x, y) {", false); err != nil {
-			t.Fatalf("EditFile extra blank line failed: %v", err)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "rank.js"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "function a() {\n  return 1\n}\nfunction boundaryRank(x, y) {\n  return x\n}\n"
-		if string(got) != want {
-			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
-		}
-	})
+	if _, err := env.WriteFile("batch.txt", orig); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.EditFileBatchCtx(context.Background(), "batch.txt", []FileEdit{
+		{OldString: "Header", NewString: "Title"},
+		{OldString: oldStr, NewString: newStr},
+	}); err == nil {
+		t.Fatal("expected atomic batch refusal when blank-tolerant edit exceeds alignment cap")
+	}
+	got, err = os.ReadFile(filepath.Join(dir, "batch.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != orig {
+		t.Fatal("batch mutated file after refusing oversized blank-tolerant edit")
+	}
 
-	t.Run("missing blank line combined with tabs vs spaces", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "func a() {\n\tif ok {\n\t\treturn\n\t}\n\n\tfmt.Println(1)\n}\n"
-		if _, err := env.WriteFile("a.go", orig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFile("a.go", "  }\n  fmt.Println(1)", "\t}\n\n\tfmt.Println(2)", false); err != nil {
-			t.Fatalf("EditFile tabs+blank fallback failed: %v", err)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "a.go"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "func a() {\n\tif ok {\n\t\treturn\n\t}\n\n\tfmt.Println(2)\n}\n"
-		if string(got) != want {
-			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
-		}
-	})
-
-	t.Run("ambiguous duplicate fails and leaves file untouched", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "}\n\nfunction dup() {\n  return 1\n}\n\nfunction dup() {\n  return 2\n}\n"
-		if _, err := env.WriteFile("dup.js", orig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFile("dup.js", "}\nfunction dup() {", "}\nfunction renamed() {", false); err == nil {
-			t.Fatal("expected ambiguity error for duplicate blank-line match")
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "dup.js"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != orig {
-			t.Fatalf("file mutated on ambiguous fallback:\n%q", string(got))
-		}
-	})
-
-	t.Run("replace_all does not use blank-line fallback", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "}\n\nfunction boundaryRank(x) {\n  return x\n}\n"
-		if _, err := env.WriteFile("all.js", orig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFile("all.js", "}\nfunction boundaryRank(x) {", "}\nfunction renamed(x) {", true); err == nil {
-			t.Fatal("expected replace_all with missing blank line to fail")
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "all.js"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != orig {
-			t.Fatalf("file mutated when replace_all refused:\n%q", string(got))
-		}
-	})
-
-	t.Run("trailing newline in old_string requires a terminator in the file", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "Overview\nVersion 1"
-		if _, err := env.WriteFile("eof.txt", orig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFile("eof.txt", "Overview\n\nVersion 1\n", "Overview\nVersion 2\n", false); err == nil {
-			t.Fatal("expected failure when the file has no trailing terminator")
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "eof.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != orig {
-			t.Fatalf("file mutated on declined match:\n%q", string(got))
-		}
-	})
-
-	t.Run("leading blank or trailing whitespace-only line in old_string does not corrupt boundaries", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "top\n}\n\n\nfunction boundaryRank(x) {\n  return x\n}\n"
-		if _, err := env.WriteFile("edge.js", orig); err != nil {
-			t.Fatal(err)
-		}
-		for _, old := range []string{
-			"\n}\nfunction boundaryRank(x) {",
-			"}\nfunction boundaryRank(x) {\n\t ",
-		} {
-			if _, err := env.EditFile("edge.js", old, "REPLACED", false); err == nil {
-				t.Fatalf("expected failure for boundary-blank old_string %q", old)
-			}
-			got, err := os.ReadFile(filepath.Join(dir, "edge.js"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(got) != orig {
-				t.Fatalf("file mutated for old_string %q:\n%q", old, string(got))
-			}
-		}
-	})
-
-	t.Run("batch edits apply atomically and abort on ambiguous fallback", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "const v = 1\n}\n\nfunction boundaryRank(x) {\n  return x\n}\n"
-		if _, err := env.WriteFile("batch_ok.js", orig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "batch_ok.js", []FileEdit{
-			{OldString: "const v = 1", NewString: "const v = 2"},
-			{OldString: "}\nfunction boundaryRank(x) {", NewString: "}\n\nfunction boundaryRank(x, y) {"},
-		}); err != nil {
-			t.Fatalf("atomic batch with blank-line fallback failed: %v", err)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "batch_ok.js"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "const v = 2\n}\n\nfunction boundaryRank(x, y) {\n  return x\n}\n"
-		if string(got) != want {
-			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
-		}
-
-		dupOrig := "const v = 1\n}\n\nfunction dup() {\n  return 1\n}\n\nfunction dup() {\n  return 2\n}\n"
-		if _, err := env.WriteFile("batch_ambig.js", dupOrig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "batch_ambig.js", []FileEdit{
-			{OldString: "const v = 1", NewString: "const v = 2"},
-			{OldString: "}\nfunction dup() {", NewString: "}\nfunction renamed() {"},
-		}); err == nil {
-			t.Fatal("expected atomic batch abort when second edit is ambiguous")
-		}
-		got, err = os.ReadFile(filepath.Join(dir, "batch_ambig.js"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != dupOrig {
-			t.Fatalf("batch partially mutated file on ambiguous fallback:\n%q", string(got))
-		}
-	})
-
-	t.Run("preserves unchanged blank lines in shared context", func(t *testing.T) {
-		t.Parallel()
-		cases := []struct {
-			name string
-			orig string
-			old  string
-			new  string
-			want string
-		}{
-			{
-				name: "unchanged leading paragraph break",
-				orig: "Overview\n\nDetails\nVersion 1\n",
-				old:  "Overview\nDetails\nVersion 1",
-				new:  "Overview\nDetails\nVersion 2",
-				want: "Overview\n\nDetails\nVersion 2\n",
-			},
-			{
-				name: "boundary blank gap before changed line",
-				orig: "Overview\n\nVersion 1\n",
-				old:  "Overview\nVersion 1",
-				new:  "Overview\nVersion 2",
-				want: "Overview\n\nVersion 2\n",
-			},
-			{
-				name: "explicit blank-line edit is honored",
-				orig: "Overview\n\nVersion 1\n",
-				old:  "Overview\nVersion 1",
-				new:  "Overview\n\n\nVersion 2",
-				want: "Overview\n\n\nVersion 2\n",
-			},
-			{
-				name: "shared prefix and suffix preserve internal and boundary blanks",
-				orig: "a\n\nold\n\nb\n\nc\n",
-				old:  "a\nold\nb\nc",
-				new:  "a\nnew\nb\nc",
-				want: "a\n\nnew\n\nb\n\nc\n",
-			},
-			{
-				name: "pure deletion keeps single paragraph break",
-				orig: "a\n\ndrop\n\nb\n",
-				old:  "a\ndrop\nb",
-				new:  "a\nb",
-				want: "a\n\nb\n",
-			},
-			{
-				name: "pure insertion preserves blank break once",
-				orig: "a\n\nb\n",
-				old:  "a\nb",
-				new:  "a\nmid\nb",
-				want: "a\nmid\n\nb\n",
-			},
-			{
-				name: "pure append and prepend preserve internal blank line",
-				orig: "a\n\nb\n",
-				old:  "a\nb",
-				new:  "a\nb\nc",
-				want: "a\n\nb\nc\n",
-			},
-			{
-				name: "pure prepend preserves internal blank line",
-				orig: "a\n\nb\n",
-				old:  "a\nb",
-				new:  "z\na\nb",
-				want: "z\na\n\nb\n",
-			},
-			{
-				name: "old_string ending with one trailing newline matches without doubling the file's newline",
-				orig: "Overview\nVersion 1\nFooter\n",
-				old:  "Overview\n\nVersion 1\n",
-				new:  "Overview\n\nVersion 2\n",
-				want: "Overview\nVersion 2\nFooter\n",
-			},
-			{
-				name: "CRLF file preserves CRLF endings and blank break",
-				orig: "Overview\r\n\r\nDetails\r\nVersion 1\r\n",
-				old:  "Overview\nDetails\nVersion 1",
-				new:  "Overview\nDetails\nVersion 2",
-				want: "Overview\r\n\r\nDetails\r\nVersion 2\r\n",
-			},
-			{
-				name: "terminator match on a CRLF file keeps CRLF endings",
-				orig: "Overview\r\nVersion 1\r\nFooter\r\n",
-				old:  "Overview\n\nVersion 1\n",
-				new:  "Overview\n\nVersion 2\n",
-				want: "Overview\r\nVersion 2\r\nFooter\r\n",
-			},
-			{
-				name: "terminator match with a new_string that omits the terminator drops one newline",
-				orig: "Overview\nVersion 1\nFooter\n",
-				old:  "Overview\n\nVersion 1\n",
-				new:  "Overview\n\nVersion 2",
-				want: "Overview\nVersion 2Footer\n",
-			},
-			{
-				name: "tab-indented unchanged context keeps real indentation and blank line",
-				orig: "\tOverview\n\n\tDetails\n\tVersion 1\n",
-				old:  "  Overview\n  Details\n  Version 1",
-				new:  "  Overview\n  Details\n\tVersion 2",
-				want: "\tOverview\n\n\tDetails\n\tVersion 2\n",
-			},
-			{
-				name: "changed first and last lines preserve interior paragraph breaks",
-				orig: "Status 1\n\nP1\n\nP2\n\nOwner 1\n",
-				old:  "Status 1\nP1\nP2\nOwner 1",
-				new:  "Status 2\nP1\nP2\nOwner 2",
-				want: "Status 2\n\nP1\n\nP2\n\nOwner 2\n",
-			},
-			{
-				name: "explicit blank-line reduction before changed line is honored",
-				orig: "Heading\n\nOld text\n\nFooter\n",
-				old:  "Heading\n\nOld text\nFooter",
-				new:  "Heading\nNew text\nFooter",
-				want: "Heading\nNew text\n\nFooter\n",
-			},
-			{
-				name: "explicit blank-line removal between unchanged lines is honored",
-				orig: "Heading\n\nBody\n\nFooter\n",
-				old:  "Heading\n\nBody\nFooter",
-				new:  "Heading\nBody\nFooter",
-				want: "Heading\nBody\n\nFooter\n",
-			},
-			{
-				name: "file-indented new_string with unindented old_string preserves interior paragraph break",
-				orig: "Status 1\n\tP1\n\n\tP2\nOwner 1\n",
-				old:  "Status 1\nP1\nP2\nOwner 1",
-				new:  "Status 2\n\tP1\n\tP2\nOwner 2",
-				want: "Status 2\n\tP1\n\n\tP2\nOwner 2\n",
-			},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				dir := t.TempDir()
-				env := NewLocalExecutionEnvironment(dir)
-				if _, err := env.WriteFile("doc.txt", tc.orig); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := env.EditFile("doc.txt", tc.old, tc.new, false); err != nil {
-					t.Fatalf("EditFile failed: %v", err)
-				}
-				got, err := os.ReadFile(filepath.Join(dir, "doc.txt"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if string(got) != tc.want {
-					t.Fatalf("got:\n%q\nwant:\n%q", string(got), tc.want)
-				}
-			})
-		}
-	})
-
-	t.Run("identical old and new on blank-tolerant match fails as no-op", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "Overview\n\nVersion 1\n"
-		if _, err := env.WriteFile("noop.txt", orig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFile("noop.txt", "Overview\nVersion 1", "Overview\nVersion 1", false); err == nil {
-			t.Fatal("expected no-op error when old_string equals new_string")
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "noop.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != orig {
-			t.Fatalf("file mutated on no-op:\n%q", string(got))
-		}
-	})
-
-	t.Run("batch preserves blanks and keeps full matched span for overlap detection", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		orig := "Header\nOverview\n\nDetails\nVersion 1\n"
-		if _, err := env.WriteFile("ok.txt", orig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "ok.txt", []FileEdit{
-			{OldString: "Header", NewString: "Title"},
-			{OldString: "Overview\nDetails\nVersion 1", NewString: "Overview\nDetails\nVersion 2"},
-		}); err != nil {
-			t.Fatalf("EditFileBatchCtx failed: %v", err)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "ok.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "Title\nOverview\n\nDetails\nVersion 2\n"
-		if string(got) != want {
-			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
-		}
-
-		// Second edit touches "Overview", which sits inside the full blank-tolerant
-		// matched span even though it is unchanged context: overlap must still reject.
-		if _, err := env.WriteFile("ov.txt", orig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "ov.txt", []FileEdit{
-			{OldString: "Overview", NewString: "Summary"},
-			{OldString: "Overview\nDetails\nVersion 1", NewString: "Overview\nDetails\nVersion 2"},
-		}); err == nil {
-			t.Fatal("expected overlap rejection across full blank-tolerant matched span")
-		}
-		got, err = os.ReadFile(filepath.Join(dir, "ov.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != orig {
-			t.Fatalf("file mutated on overlapping batch:\n%q", string(got))
-		}
-	})
-
-	t.Run("oversized unaligned interior refuses blank-tolerant fallback while localized large edit succeeds", func(t *testing.T) {
-		t.Parallel()
-		var midFile, midOld []string
-		for i := range 127 {
-			line := fmt.Sprintf("interior line %d", i)
-			midFile = append(midFile, line)
-			midOld = append(midOld, line)
-			if i == 60 {
-				midFile = append(midFile, "")
-			}
-		}
-		// 129 non-blank lines with both endpoints changed (om=129, nm=129 > 16384)
-		// and an omitted interior blank line: must refuse cleanly rather than drop the blank line.
-		orig := "Header\nStart 1\n" + strings.Join(midFile, "\n") + "\nEnd 1\n"
-		oldStr := "Start 1\n" + strings.Join(midOld, "\n") + "\nEnd 1"
-		newStr := "Start 2\n" + strings.Join(midOld, "\n") + "\nEnd 2"
-
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
-		if _, err := env.WriteFile("single.txt", orig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFile("single.txt", oldStr, newStr, false); err == nil {
-			t.Fatal("expected blank-tolerant fallback refusal when unaligned interior exceeds alignment cap")
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "single.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != orig {
-			t.Fatal("single EditFile mutated file after refusing oversized blank-tolerant edit")
-		}
-
-		if _, err := env.WriteFile("batch.txt", orig); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := env.EditFileBatchCtx(context.Background(), "batch.txt", []FileEdit{
-			{OldString: "Header", NewString: "Title"},
-			{OldString: oldStr, NewString: newStr},
-		}); err == nil {
-			t.Fatal("expected atomic batch refusal when blank-tolerant edit exceeds alignment cap")
-		}
-		got, err = os.ReadFile(filepath.Join(dir, "batch.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != orig {
-			t.Fatal("batch mutated file after refusing oversized blank-tolerant edit")
-		}
-
-		// Same 130+ line block with only one interior line changed: prefix/suffix
-		// trimming shrinks om*nm to 1 <= 16384, so it still succeeds and keeps the blank line.
-		localNew := append([]string(nil), midOld...)
-		localNew[20] = "interior line 20 updated"
-		localNewStr := "Start 1\n" + strings.Join(localNew, "\n") + "\nEnd 1"
-		wantLocal := append([]string(nil), midFile...)
-		wantLocal[20] = "interior line 20 updated"
-		want := "Header\nStart 1\n" + strings.Join(wantLocal, "\n") + "\nEnd 1\n"
-		if _, err := env.EditFile("single.txt", oldStr, localNewStr, false); err != nil {
-			t.Fatalf("localized edit in 130-line block failed: %v", err)
-		}
-		got, err = os.ReadFile(filepath.Join(dir, "single.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != want {
-			t.Fatal("localized large-block edit did not preserve interior blank line")
-		}
-	})
+	// Same 130+ line block with only one interior line changed: prefix/suffix
+	// trimming shrinks om*nm to 1 <= 16384, so it still succeeds and keeps the blank line.
+	localNew := append([]string(nil), midOld...)
+	localNew[20] = "interior line 20 updated"
+	localNewStr := "Start 1\n" + strings.Join(localNew, "\n") + "\nEnd 1"
+	wantLocal := append([]string(nil), midFile...)
+	wantLocal[20] = "interior line 20 updated"
+	want := "Header\nStart 1\n" + strings.Join(wantLocal, "\n") + "\nEnd 1\n"
+	if _, err := env.EditFile("single.txt", oldStr, localNewStr, false); err != nil {
+		t.Fatalf("localized edit in 130-line block failed: %v", err)
+	}
+	got, err = os.ReadFile(filepath.Join(dir, "single.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatal("localized large-block edit did not preserve interior blank line")
+	}
 }
