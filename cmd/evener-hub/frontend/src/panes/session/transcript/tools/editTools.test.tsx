@@ -343,6 +343,48 @@ test("write_file: a long multiline source shows its first and last lines without
   expect(text.endsWith("\nline 101")).toBe(true);
 });
 
+test.each<{ name: string; live: boolean; overrides: Partial<ItemModel> }>([
+  {
+    name: "a failed write shows no source",
+    live: false,
+    overrides: {
+      argumentsJSON: JSON.stringify({ file_path: "secret.ts", content: "secret source" }),
+      error: "permission denied",
+      status: "failed",
+    },
+  },
+  {
+    name: "an interrupted write shows no source",
+    live: false,
+    overrides: {
+      argumentsJSON: JSON.stringify({ file_path: "new.ts", content: "const ready = true;\n" }),
+      output: "write interrupted",
+      status: "interrupted",
+    },
+  },
+  {
+    name: "an inProgress write without live context shows no source",
+    live: false,
+    overrides: {
+      argumentsJSON: JSON.stringify({ file_path: "new.ts", content: "const ready = true;\n" }),
+      status: "inProgress",
+    },
+  },
+  {
+    name: "a pending live write shows no source",
+    live: true,
+    overrides: {
+      argumentsJSON: JSON.stringify({ file_path: "new.ts", content: "const ready = true;\n" }),
+      status: "inProgress",
+    },
+  },
+])("write_file: $name", ({ live, overrides }) => {
+  const Body = toolRendererFor("write_file").body!;
+  const { container } = render(<Body item={item({ toolName: "write_file", ...overrides })} live={live} />);
+  expect(container.querySelector("pre")).toBeNull();
+  expect(container.querySelector("[data-empty-source]")).toBeNull();
+});
+
 test("write_file: a failed write does not present its input as saved source", () => {
   const Body = toolRendererFor("write_file").body!;
   const { container } = render(
