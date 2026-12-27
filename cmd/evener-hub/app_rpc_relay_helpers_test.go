@@ -109,7 +109,7 @@ type scriptedRelayHandshakeSource interface {
 // first-subscribe handshake against source: wait for the source call, answer it
 // with a notifications channel, and wait for the read to finish. It returns the
 // channel the test drives notifications through.
-func openScriptedRelay(t *testing.T, client *appwire.Client, source scriptedRelayHandshakeSource, params appwire.ThreadReadParams) <-chan appwire.Notification {
+func openScriptedRelay(t *testing.T, client *appwire.Client, source scriptedRelayHandshakeSource, params appwire.ThreadReadParams) chan appwire.Notification {
 	t.Helper()
 	readErr := make(chan error, 1)
 	go func() {
@@ -177,10 +177,7 @@ func requireOffRelay(t *testing.T, srv *httptest.Server, web *WebServer, source 
 	expectRelaySubscription(t, source.subscribed)
 	awaitLiveHubSubscriptions(t, web.appRPC, 1)
 	for _, delta := range []string{"after unsubscribe", "and again"} {
-		source.notifications <- appwire.Notification{
-			Method: appwire.NotifyOverlayDelta,
-			Params: testRawJSON(t, appwire.OverlayDeltaParams{ThreadID: source.thread.ID, Ref: ref, Delta: delta}),
-		}
+		source.notifications <- relayDeltaNotification(t, source.thread.ID, ref, delta)
 		expectRelayDelta(t, subscriber.Notifications(), delta)
 	}
 	requireNothingDelivered(t, web.appRPC, client)

@@ -95,8 +95,7 @@ func TestHubRelayStopDuringInitializationCancelsSharedHandleAndAllowsFreshStart(
 			<-releaseInitializer
 		}
 	}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
-	relays := newHubRelay(server, cfg, appsource.NewRegistry())
+	relays := newTestRelay(t, "relay-test", cfg)
 
 	startResults := make(chan error, 2)
 	go func() {
@@ -170,43 +169,16 @@ func TestHubRelayKeyStopKeepsCanonicalSiblingAndListener(t *testing.T) {
 		rootRef  = "local:stop-root"
 		childRef = "local:stop-child"
 	)
-	lease := &scriptedRelaySessionLease{
-		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			ref, err := appwire.ParseRef(params.Ref)
-			if err != nil {
-				return appsource.RelayReadResult{}, err
-			}
-			return appsource.RelayReadResult{
-				Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: ref.ThreadID, Source: ref.SourceID,
-					Evener: appwire.EvenerThread{Ref: params.Ref},
-				}},
-				Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-			}, nil
-		},
-		deliveries: make(chan appsource.RelayDelivery),
-	}
+	lease := echoRelayLease(make(chan appsource.RelayDelivery))
 	source := &relaySessionTestSource{
 		lease: lease,
 		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
 			return appwire.ParseRef(rootRef)
 		},
 	}
-	relays := newHubRelay(
-		appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"}),
-		hubcore.WebConfig{},
-		appsource.NewRegistry(),
-	)
-	read := func(ref string) {
-		t.Helper()
-		result, err := relays.readThread(context.Background(), source, appwire.ThreadReadParams{Ref: ref, Subscribe: true})
-		if err != nil {
-			t.Fatalf("readThread(%q): %v", ref, err)
-		}
-		result.finish(false)
-	}
-	read(rootRef)
-	read(childRef)
+	relays := newTestRelay(t, "relay-test", hubcore.WebConfig{})
+	readRelayThread(t, relays, source, rootRef)
+	readRelayThread(t, relays, source, childRef)
 	if got := source.acquireCallCount(); got != 1 {
 		t.Fatalf("initial relay acquisitions = %d, want one canonical handle", got)
 	}
@@ -215,7 +187,7 @@ func TestHubRelayKeyStopKeepsCanonicalSiblingAndListener(t *testing.T) {
 	if got := lease.closeCallCount(); got != 0 {
 		t.Fatalf("lease closes after child-key stop = %d, want 0 while root remains", got)
 	}
-	read(childRef)
+	readRelayThread(t, relays, source, childRef)
 	if got := source.acquireCallCount(); got != 1 {
 		t.Fatalf("relay acquisitions after child rebind = %d, want existing canonical handle", got)
 	}
@@ -231,36 +203,15 @@ func TestHubRelayKeyStopDefersFinalTeardownForInFlightCommand(t *testing.T) {
 	readEntered := make(chan struct{})
 	releaseRead := make(chan struct{})
 	leaseClosed := make(chan struct{})
-	lease := &scriptedRelaySessionLease{
-		readResult: appsource.RelayReadResult{
-			Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-				ID: "stop-in-flight", Source: "local",
-				Evener: appwire.EvenerThread{Ref: relayKey},
-			}},
-			Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-		},
-		readHook: func() {
-			close(readEntered)
-			<-releaseRead
-		},
-		deliveries: make(chan appsource.RelayDelivery),
-		closeHook:  func() { close(leaseClosed) },
+	lease := echoRelayLease(make(chan appsource.RelayDelivery))
+	lease.readHook = func() {
+		close(readEntered)
+		<-releaseRead
 	}
+	lease.closeHook = func() { close(leaseClosed) }
 	source := &relaySessionTestSource{lease: lease}
-	relays := newHubRelay(
-		appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"}),
-		hubcore.WebConfig{},
-		appsource.NewRegistry(),
-	)
-	type readOutcome struct {
-		read *hubThreadReadResult
-		err  error
-	}
-	readResult := make(chan readOutcome, 1)
-	go func() {
-		read, err := relays.readThread(context.Background(), source, appwire.ThreadReadParams{Ref: relayKey, Subscribe: true})
-		readResult <- readOutcome{read: read, err: err}
-	}()
+	relays := newTestRelay(t, "relay-test", hubcore.WebConfig{})
+	readResult := startRelayRead(t, relays, source, relayKey)
 	<-readEntered
 
 	relays.stopRelay(relayKey)
@@ -297,36 +248,20 @@ func TestHubRelayKeyStopDefersFinalTeardownForInFlightCommand(t *testing.T) {
 
 func TestHubRelayPostStopCommandWaitsForFreshGeneration(t *testing.T) {
 	const relayKey = "local:stop-fresh-generation"
-	readResult := func() appsource.RelayReadResult {
-		return appsource.RelayReadResult{
-			Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-				ID: "stop-fresh-generation", Source: "local",
-				Evener: appwire.EvenerThread{Ref: relayKey},
-			}},
-			Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-		}
-	}
 	oldReadEntered := make(chan struct{})
 	releaseOldRead := make(chan struct{})
 	oldLeaseClosed := make(chan struct{})
 	var oldReadOnce sync.Once
-	oldLease := &scriptedRelaySessionLease{
-		readFunc: func(appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			oldReadOnce.Do(func() {
-				close(oldReadEntered)
-				<-releaseOldRead
-			})
-			return readResult(), nil
-		},
-		deliveries: make(chan appsource.RelayDelivery),
-		closeHook:  func() { close(oldLeaseClosed) },
+	oldLease := echoRelayLease(make(chan appsource.RelayDelivery))
+	oldLease.readFunc = func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
+		oldReadOnce.Do(func() {
+			close(oldReadEntered)
+			<-releaseOldRead
+		})
+		return echoRelayRead(params)
 	}
-	freshLease := &scriptedRelaySessionLease{
-		readFunc: func(appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			return readResult(), nil
-		},
-		deliveries: make(chan appsource.RelayDelivery),
-	}
+	oldLease.closeHook = func() { close(oldLeaseClosed) }
+	freshLease := echoRelayLease(make(chan appsource.RelayDelivery))
 	var acquireMu sync.Mutex
 	acquisitions := 0
 	source := &relaySessionTestSource{
@@ -340,31 +275,15 @@ func TestHubRelayPostStopCommandWaitsForFreshGeneration(t *testing.T) {
 			return routeAwareTestLease(freshLease), nil
 		},
 	}
-	relays := newHubRelay(
-		appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"}),
-		hubcore.WebConfig{},
-		appsource.NewRegistry(),
-	)
-	type readOutcome struct {
-		read *hubThreadReadResult
-		err  error
-	}
-	startRead := func() <-chan readOutcome {
-		out := make(chan readOutcome, 1)
-		go func() {
-			read, err := relays.readThread(context.Background(), source, appwire.ThreadReadParams{Ref: relayKey, Subscribe: true})
-			out <- readOutcome{read: read, err: err}
-		}()
-		return out
-	}
-	oldResult := startRead()
+	relays := newTestRelay(t, "relay-test", hubcore.WebConfig{})
+	oldResult := startRelayRead(t, relays, source, relayKey)
 	<-oldReadEntered
 	relays.stopRelay(relayKey)
 
 	postStopDeferred := make(chan struct{})
 	restoreWait := installObserveHubRelayWait(func() { close(postStopDeferred) })
 	t.Cleanup(restoreWait)
-	postStopResult := startRead()
+	postStopResult := startRelayRead(t, relays, source, relayKey)
 	select {
 	case <-postStopDeferred:
 	case <-time.After(time.Second):
@@ -428,15 +347,6 @@ func TestHubRelayStopCoversOverlappingPendingGenerations(t *testing.T) {
 	const relayKey = "local:overlapping-pending-stop"
 	canonicalA := appwire.Ref{SourceID: "local", ThreadID: "overlapping-canonical-a"}
 	canonicalB := appwire.Ref{SourceID: "local", ThreadID: "overlapping-canonical-b"}
-	readResult := func() appsource.RelayReadResult {
-		return appsource.RelayReadResult{
-			Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-				ID: "overlapping-pending-stop", Source: "local",
-				Evener: appwire.EvenerThread{Ref: relayKey},
-			}},
-			Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-		}
-	}
 	type heldLease struct {
 		lease   *scriptedRelaySessionLease
 		entered chan struct{}
@@ -449,10 +359,10 @@ func TestHubRelayStopCoversOverlappingPendingGenerations(t *testing.T) {
 		closed := make(chan struct{})
 		var releaseOnce sync.Once
 		lease := &scriptedRelaySessionLease{
-			readFunc: func(appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
+			readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
 				close(entered)
 				<-releaseRead
-				return readResult(), nil
+				return echoRelayRead(params)
 			},
 			deliveries: make(chan appsource.RelayDelivery),
 			closeHook:  func() { close(closed) },
@@ -468,12 +378,7 @@ func TestHubRelayStopCoversOverlappingPendingGenerations(t *testing.T) {
 	heldB := newHeldLease()
 	defer heldA.release()
 	defer heldB.release()
-	freshLease := &scriptedRelaySessionLease{
-		readFunc: func(appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			return readResult(), nil
-		},
-		deliveries: make(chan appsource.RelayDelivery),
-	}
+	freshLease := echoRelayLease(make(chan appsource.RelayDelivery))
 	var resolveMu sync.Mutex
 	resolved := canonicalA
 	acquisitionsA := 0
@@ -494,29 +399,13 @@ func TestHubRelayStopCoversOverlappingPendingGenerations(t *testing.T) {
 			return routeAwareTestLease(freshLease), nil
 		},
 	}
-	relays := newHubRelay(
-		appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"}),
-		hubcore.WebConfig{},
-		appsource.NewRegistry(),
-	)
-	type readOutcome struct {
-		read *hubThreadReadResult
-		err  error
-	}
-	startRead := func() <-chan readOutcome {
-		out := make(chan readOutcome, 1)
-		go func() {
-			read, err := relays.readThread(context.Background(), source, appwire.ThreadReadParams{Ref: relayKey, Subscribe: true})
-			out <- readOutcome{read: read, err: err}
-		}()
-		return out
-	}
-	readA := startRead()
+	relays := newTestRelay(t, "relay-test", hubcore.WebConfig{})
+	readA := startRelayRead(t, relays, source, relayKey)
 	<-heldA.entered
 	resolveMu.Lock()
 	resolved = canonicalB
 	resolveMu.Unlock()
-	readB := startRead()
+	readB := startRelayRead(t, relays, source, relayKey)
 	<-heldB.entered
 	if got := relays.relayCommandCount(relayKey); got != 2 {
 		t.Fatalf("overlapping pending command owners = %d, want 2", got)
@@ -532,7 +421,7 @@ func TestHubRelayStopCoversOverlappingPendingGenerations(t *testing.T) {
 	deferred := make(chan struct{}, 3)
 	restoreWait := installObserveHubRelayWait(func() { deferred <- struct{}{} })
 	t.Cleanup(restoreWait)
-	postStop := startRead()
+	postStop := startRelayRead(t, relays, source, relayKey)
 	select {
 	case <-deferred:
 	case <-time.After(time.Second):
@@ -623,26 +512,8 @@ func TestHubRelayStopCoversOverlappingPendingGenerations(t *testing.T) {
 func TestHubRelayCanonicalStopRetiresOnlyNamedHandle(t *testing.T) {
 	canonicalA := appwire.Ref{SourceID: "local", ThreadID: "stop-canonical-a"}
 	canonicalB := appwire.Ref{SourceID: "local", ThreadID: "stop-canonical-b"}
-	newLease := func() *scriptedRelaySessionLease {
-		return &scriptedRelaySessionLease{
-			readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-				ref, err := appwire.ParseRef(params.Ref)
-				if err != nil {
-					return appsource.RelayReadResult{}, err
-				}
-				return appsource.RelayReadResult{
-					Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-						ID: ref.ThreadID, Source: ref.SourceID,
-						Evener: appwire.EvenerThread{Ref: params.Ref},
-					}},
-					Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-				}, nil
-			},
-			deliveries: make(chan appsource.RelayDelivery),
-		}
-	}
-	leaseA := newLease()
-	leaseB := newLease()
+	leaseA := echoRelayLease(make(chan appsource.RelayDelivery))
+	leaseB := echoRelayLease(make(chan appsource.RelayDelivery))
 	source := &relaySessionTestSource{
 		resolveRelay: func(params appwire.ThreadReadParams) (appwire.Ref, error) {
 			if params.Ref == canonicalB.String() {
@@ -657,21 +528,9 @@ func TestHubRelayCanonicalStopRetiresOnlyNamedHandle(t *testing.T) {
 			return routeAwareTestLease(leaseA), nil
 		},
 	}
-	relays := newHubRelay(
-		appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"}),
-		hubcore.WebConfig{},
-		appsource.NewRegistry(),
-	)
-	read := func(ref string) {
-		t.Helper()
-		result, err := relays.readThread(context.Background(), source, appwire.ThreadReadParams{Ref: ref, Subscribe: true})
-		if err != nil {
-			t.Fatalf("readThread(%q): %v", ref, err)
-		}
-		result.finish(false)
-	}
-	read(canonicalA.String())
-	read(canonicalB.String())
+	relays := newTestRelay(t, "relay-test", hubcore.WebConfig{})
+	readRelayThread(t, relays, source, canonicalA.String())
+	readRelayThread(t, relays, source, canonicalB.String())
 
 	relays.stopCanonicalRelay(canonicalA)
 	if got := leaseA.closeCallCount(); got != 1 {
@@ -680,7 +539,7 @@ func TestHubRelayCanonicalStopRetiresOnlyNamedHandle(t *testing.T) {
 	if got := leaseB.closeCallCount(); got != 0 {
 		t.Fatalf("unrelated canonical lease closes = %d, want 0", got)
 	}
-	read(canonicalB.String())
+	readRelayThread(t, relays, source, canonicalB.String())
 	if got := leaseB.listenCallCount(); got != 1 {
 		t.Fatalf("unrelated canonical listener starts = %d, want retained single listener", got)
 	}
@@ -693,24 +552,10 @@ func TestHubRelayCanonicalStopRetiresOnlyNamedHandle(t *testing.T) {
 func TestHubRelayCanonicalStopRetainsBusyPublishedHandleUntilFreshGeneration(t *testing.T) {
 	const relayKey = "local:canonical-stop-busy"
 	canonical := appwire.Ref{SourceID: "local", ThreadID: "canonical-stop-busy"}
-	readResult := func() appsource.RelayReadResult {
-		return appsource.RelayReadResult{
-			Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-				ID: "canonical-stop-busy", Source: "local", Evener: appwire.EvenerThread{Ref: relayKey},
-			}},
-			Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-		}
-	}
 	oldClosed := make(chan struct{})
-	oldLease := &scriptedRelaySessionLease{
-		readFunc:   func(appwire.ThreadReadParams) (appsource.RelayReadResult, error) { return readResult(), nil },
-		deliveries: make(chan appsource.RelayDelivery),
-		closeHook:  func() { close(oldClosed) },
-	}
-	freshLease := &scriptedRelaySessionLease{
-		readFunc:   func(appwire.ThreadReadParams) (appsource.RelayReadResult, error) { return readResult(), nil },
-		deliveries: make(chan appsource.RelayDelivery),
-	}
+	oldLease := echoRelayLease(make(chan appsource.RelayDelivery))
+	oldLease.closeHook = func() { close(oldClosed) }
+	freshLease := echoRelayLease(make(chan appsource.RelayDelivery))
 	var acquireMu sync.Mutex
 	acquisitions := 0
 	source := &relaySessionTestSource{
@@ -725,16 +570,8 @@ func TestHubRelayCanonicalStopRetainsBusyPublishedHandleUntilFreshGeneration(t *
 			return routeAwareTestLease(freshLease), nil
 		},
 	}
-	relays := newHubRelay(
-		appserver.NewServer(appserver.ServerConfig{ServerName: "canonical-stop-busy", SourceID: "local"}),
-		hubcore.WebConfig{},
-		appsource.NewRegistry(),
-	)
-	initial, err := relays.readThread(t.Context(), source, appwire.ThreadReadParams{Ref: relayKey, Subscribe: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	initial.finish(false)
+	relays := newTestRelay(t, "canonical-stop-busy", hubcore.WebConfig{})
+	readRelayThread(t, relays, source, relayKey)
 
 	busyEntered := make(chan struct{})
 	releaseBusy := make(chan struct{})
@@ -744,19 +581,7 @@ func TestHubRelayCanonicalStopRetainsBusyPublishedHandleUntilFreshGeneration(t *
 		<-releaseBusy
 	}
 	oldLease.mu.Unlock()
-	type outcome struct {
-		read *hubThreadReadResult
-		err  error
-	}
-	startRead := func() <-chan outcome {
-		out := make(chan outcome, 1)
-		go func() {
-			read, err := relays.readThread(t.Context(), source, appwire.ThreadReadParams{Ref: relayKey, Subscribe: true})
-			out <- outcome{read: read, err: err}
-		}()
-		return out
-	}
-	busyResult := startRead()
+	busyResult := startRelayRead(t, relays, source, relayKey)
 	<-busyEntered
 	relays.stopCanonicalRelay(canonical)
 	if got := oldLease.closeCallCount(); got != 0 {
@@ -772,7 +597,7 @@ func TestHubRelayCanonicalStopRetainsBusyPublishedHandleUntilFreshGeneration(t *
 	var deferredOnce sync.Once
 	restoreWait := installObserveHubRelayWait(func() { deferredOnce.Do(func() { close(deferred) }) })
 	t.Cleanup(restoreWait)
-	postStopResult := startRead()
+	postStopResult := startRelayRead(t, relays, source, relayKey)
 	select {
 	case <-deferred:
 	case <-time.After(time.Second):
@@ -827,35 +652,18 @@ func TestHubRelayCanonicalStopRetainsOverlappingPendingStates(t *testing.T) {
 		relayA: {entered: make(chan struct{}), release: make(chan struct{})},
 		relayB: {entered: make(chan struct{}), release: make(chan struct{})},
 	}
-	resultFor := func(ref string) appsource.RelayReadResult {
-		parsed, err := appwire.ParseRef(ref)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return appsource.RelayReadResult{
-			Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-				ID: parsed.ThreadID, Source: parsed.SourceID, Evener: appwire.EvenerThread{Ref: ref},
-			}},
-			Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-		}
-	}
 	oldClosed := make(chan struct{})
 	oldLease := &scriptedRelaySessionLease{
 		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
 			g := gates[params.Ref]
 			close(g.entered)
 			<-g.release
-			return resultFor(params.Ref), nil
+			return echoRelayRead(params)
 		},
 		deliveries: make(chan appsource.RelayDelivery),
 		closeHook:  func() { close(oldClosed) },
 	}
-	freshLease := &scriptedRelaySessionLease{
-		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			return resultFor(params.Ref), nil
-		},
-		deliveries: make(chan appsource.RelayDelivery),
-	}
+	freshLease := echoRelayLease(make(chan appsource.RelayDelivery))
 	var acquisitions int
 	var acquireMu sync.Mutex
 	source := &relaySessionTestSource{
@@ -870,26 +678,10 @@ func TestHubRelayCanonicalStopRetainsOverlappingPendingStates(t *testing.T) {
 			return routeAwareTestLease(freshLease), nil
 		},
 	}
-	relays := newHubRelay(
-		appserver.NewServer(appserver.ServerConfig{ServerName: "canonical-stop-pending", SourceID: "local"}),
-		hubcore.WebConfig{},
-		appsource.NewRegistry(),
-	)
-	type outcome struct {
-		read *hubThreadReadResult
-		err  error
-	}
-	startRead := func(ref string) <-chan outcome {
-		out := make(chan outcome, 1)
-		go func() {
-			read, err := relays.readThread(t.Context(), source, appwire.ThreadReadParams{Ref: ref, Subscribe: true})
-			out <- outcome{read: read, err: err}
-		}()
-		return out
-	}
-	resultA := startRead(relayA)
+	relays := newTestRelay(t, "canonical-stop-pending", hubcore.WebConfig{})
+	resultA := startRelayRead(t, relays, source, relayA)
 	<-gates[relayA].entered
-	resultB := startRead(relayB)
+	resultB := startRelayRead(t, relays, source, relayB)
 	<-gates[relayB].entered
 	if got := relays.relayCommandCount(relayA) + relays.relayCommandCount(relayB); got != 2 {
 		t.Fatalf("overlapping canonical pending owners = %d, want 2", got)
@@ -903,7 +695,7 @@ func TestHubRelayCanonicalStopRetainsOverlappingPendingStates(t *testing.T) {
 	var deferredOnce sync.Once
 	restoreWait := installObserveHubRelayWait(func() { deferredOnce.Do(func() { close(deferred) }) })
 	t.Cleanup(restoreWait)
-	postStop := startRead(relayA)
+	postStop := startRelayRead(t, relays, source, relayA)
 	select {
 	case <-deferred:
 	case <-time.After(time.Second):
@@ -954,17 +746,11 @@ func TestHubRelayCanonicalStopRetainsOverlappingPendingStates(t *testing.T) {
 func TestHubRelayCanonicalStopWaitsForInitializingAcquire(t *testing.T) {
 	const relayKey = "local:canonical-stop-initializing"
 	canonical := appwire.Ref{SourceID: "local", ThreadID: "canonical-stop-initializing"}
-	readResult := appsource.RelayReadResult{
-		Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-			ID: canonical.ThreadID, Source: canonical.SourceID, Evener: appwire.EvenerThread{Ref: relayKey},
-		}},
-		Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-	}
 	firstAcquireEntered := make(chan struct{})
 	releaseFirstAcquire := make(chan struct{})
 	secondAcquireEntered := make(chan struct{})
-	oldLease := &scriptedRelaySessionLease{readResult: readResult, deliveries: make(chan appsource.RelayDelivery)}
-	freshLease := &scriptedRelaySessionLease{readResult: readResult, deliveries: make(chan appsource.RelayDelivery)}
+	oldLease := echoRelayLease(make(chan appsource.RelayDelivery))
+	freshLease := echoRelayLease(make(chan appsource.RelayDelivery))
 	var acquireMu sync.Mutex
 	acquisitions := 0
 	source := &relaySessionTestSource{
@@ -983,30 +769,15 @@ func TestHubRelayCanonicalStopWaitsForInitializingAcquire(t *testing.T) {
 			return routeAwareTestLease(freshLease), nil
 		},
 	}
-	relays := newHubRelay(
-		appserver.NewServer(appserver.ServerConfig{ServerName: "canonical-stop-initializing", SourceID: "local"}),
-		hubcore.WebConfig{}, appsource.NewRegistry(),
-	)
-	type outcome struct {
-		read *hubThreadReadResult
-		err  error
-	}
-	start := func() <-chan outcome {
-		out := make(chan outcome, 1)
-		go func() {
-			read, err := relays.readThread(t.Context(), source, appwire.ThreadReadParams{Ref: relayKey, Subscribe: true})
-			out <- outcome{read: read, err: err}
-		}()
-		return out
-	}
-	initial := start()
+	relays := newTestRelay(t, "canonical-stop-initializing", hubcore.WebConfig{})
+	initial := startRelayRead(t, relays, source, relayKey)
 	<-firstAcquireEntered
 	relays.stopCanonicalRelay(canonical)
 	waiting := make(chan struct{})
 	var waitingOnce sync.Once
 	restoreWait := installObserveHubRelayWait(func() { waitingOnce.Do(func() { close(waiting) }) })
 	t.Cleanup(restoreWait)
-	later := start()
+	later := startRelayRead(t, relays, source, relayKey)
 	select {
 	case <-waiting:
 	case <-secondAcquireEntered:
@@ -1060,15 +831,7 @@ func TestHubRelayCanonicalStopInitializingAcquireErrorUnblocksFreshGeneration(t 
 	firstAcquireEntered := make(chan struct{})
 	releaseFirstAcquire := make(chan struct{})
 	acquireFailure := errors.New("initial relay acquisition failed")
-	freshLease := &scriptedRelaySessionLease{
-		readResult: appsource.RelayReadResult{
-			Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-				ID: canonical.ThreadID, Source: canonical.SourceID, Evener: appwire.EvenerThread{Ref: relayKey},
-			}},
-			Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-		},
-		deliveries: make(chan appsource.RelayDelivery),
-	}
+	freshLease := echoRelayLease(make(chan appsource.RelayDelivery))
 	var acquireMu sync.Mutex
 	acquisitions := 0
 	source := &relaySessionTestSource{
@@ -1086,26 +849,11 @@ func TestHubRelayCanonicalStopInitializingAcquireErrorUnblocksFreshGeneration(t 
 			return routeAwareTestLease(freshLease), nil
 		},
 	}
-	relays := newHubRelay(
-		appserver.NewServer(appserver.ServerConfig{ServerName: "canonical-stop-initializing-error", SourceID: "local"}),
-		hubcore.WebConfig{}, appsource.NewRegistry(),
-	)
-	type outcome struct {
-		read *hubThreadReadResult
-		err  error
-	}
-	start := func() <-chan outcome {
-		out := make(chan outcome, 1)
-		go func() {
-			read, err := relays.readThread(t.Context(), source, appwire.ThreadReadParams{Ref: relayKey, Subscribe: true})
-			out <- outcome{read: read, err: err}
-		}()
-		return out
-	}
-	initial := start()
+	relays := newTestRelay(t, "canonical-stop-initializing-error", hubcore.WebConfig{})
+	initial := startRelayRead(t, relays, source, relayKey)
 	<-firstAcquireEntered
 	relays.stopCanonicalRelay(canonical)
-	later := start()
+	later := startRelayRead(t, relays, source, relayKey)
 	close(releaseFirstAcquire)
 	first := <-initial
 	if !errors.Is(first.err, acquireFailure) {
@@ -1146,14 +894,8 @@ type initializingCanonicalRelay struct {
 	oldLease  *blockingInitializingListenLease
 }
 
-type canonicalReadOutcome struct {
-	read *hubThreadReadResult
-	err  error
-}
-
 func newInitializingCanonicalRelay(t *testing.T) *initializingCanonicalRelay {
 	t.Helper()
-	const relayKey = "local:canonical-stop-initializing-listen"
 	canonical := appwire.Ref{SourceID: "local", ThreadID: "canonical-stop-initializing-listen"}
 	oldBase := &scriptedRelaySessionLease{deliveries: make(chan appsource.RelayDelivery)}
 	lease := &blockingInitializingListenLease{
@@ -1162,15 +904,7 @@ func newInitializingCanonicalRelay(t *testing.T) *initializingCanonicalRelay {
 		listenCanceled:            make(chan struct{}),
 		releaseListen:             make(chan struct{}),
 	}
-	freshLease := &scriptedRelaySessionLease{
-		readResult: appsource.RelayReadResult{
-			Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-				ID: canonical.ThreadID, Source: canonical.SourceID, Evener: appwire.EvenerThread{Ref: relayKey},
-			}},
-			Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-		},
-		deliveries: make(chan appsource.RelayDelivery),
-	}
+	freshLease := echoRelayLease(make(chan appsource.RelayDelivery))
 	var acquireMu sync.Mutex
 	acquisitions := 0
 	source := &relaySessionTestSource{
@@ -1185,20 +919,12 @@ func newInitializingCanonicalRelay(t *testing.T) *initializingCanonicalRelay {
 			return routeAwareTestLease(freshLease), nil
 		},
 	}
-	relays := newHubRelay(
-		appserver.NewServer(appserver.ServerConfig{ServerName: "canonical-stop-initializing-listen", SourceID: "local"}),
-		hubcore.WebConfig{}, appsource.NewRegistry(),
-	)
+	relays := newTestRelay(t, "canonical-stop-initializing-listen", hubcore.WebConfig{})
 	return &initializingCanonicalRelay{t: t, relays: relays, source: source, canonical: canonical, oldLease: lease}
 }
 
-func (f *initializingCanonicalRelay) read() <-chan canonicalReadOutcome {
-	out := make(chan canonicalReadOutcome, 1)
-	go func() {
-		read, err := f.relays.readThread(f.t.Context(), f.source, appwire.ThreadReadParams{Ref: f.canonical.String(), Subscribe: true})
-		out <- canonicalReadOutcome{read: read, err: err}
-	}()
-	return out
+func (f *initializingCanonicalRelay) read() <-chan relayReadOutcome {
+	return startRelayRead(f.t, f.relays, f.source, f.canonical.String())
 }
 
 func TestHubRelayCanonicalStopRetainsInitializingHandleUntilListenCancellationReturns(t *testing.T) {
@@ -1291,8 +1017,7 @@ func TestHubRelayStartsForTheWaiterWhenItsStarterLeaves(t *testing.T) {
 			supervisors <- struct{}{}
 		}
 	}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
-	relays := newHubRelay(server, cfg, appsource.NewRegistry())
+	relays := newTestRelay(t, "relay-test", cfg)
 	defer releaseInitial.Do(func() { close(initialRelease) })
 	defer relays.stopRelay("codex:" + threadID)
 
@@ -1352,8 +1077,7 @@ func TestHubRelaySurvivesInitiatingRequestCancellationAfterAttachment(t *testing
 	}
 	cfg := hubcore.WebConfig{}
 	cfg.RelayHooks.RegisterSubscription = func(context.Context, string, bool) bool { return true }
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
-	relays := newHubRelay(server, cfg, appsource.NewRegistry())
+	relays := newTestRelay(t, "relay-test", cfg)
 	defer relays.stopRelay("codex:" + threadID)
 
 	requestCtx, cancelRequest := context.WithCancel(context.Background())
@@ -1405,8 +1129,7 @@ func TestHubRelayStoppedInitializerRejectsSuccessfulSubscribeAndLeavesReplacemen
 			supervisorStarts <- struct{}{}
 		}
 	}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
-	relays := newHubRelay(server, cfg, appsource.NewRegistry())
+	relays := newTestRelay(t, "relay-test", cfg)
 
 	oldResult := make(chan error, 1)
 	go func() {
@@ -1506,8 +1229,7 @@ func TestHubRelayStopImmediatelyAfterReadinessAllowsFreshStart(t *testing.T) {
 		default:
 		}
 	}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
-	relays := newHubRelay(server, cfg, appsource.NewRegistry())
+	relays := newTestRelay(t, "relay-test", cfg)
 	initialResult := make(chan error, 1)
 	go func() {
 		initialResult <- relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread)
@@ -1589,8 +1311,7 @@ func TestHubRelayStopBeforeLaunchCommitPreventsSupervisorAndAllowsFreshStart(t *
 			launches <- struct{}{}
 		}
 	}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
-	relays := newHubRelay(server, cfg, appsource.NewRegistry())
+	relays := newTestRelay(t, "relay-test", cfg)
 
 	oldResult := make(chan error, 1)
 	go func() {
@@ -1659,8 +1380,7 @@ func TestHubRelayInitialRegistrationFailureCancelsAndAllowsFreshStart(t *testing
 		registrationCalls <- replace
 		return len(registrationCalls) > 1
 	}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
-	relays := newHubRelay(server, cfg, appsource.NewRegistry())
+	relays := newTestRelay(t, "relay-test", cfg)
 
 	err := relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread)
 	if !errors.Is(err, context.Canceled) {
@@ -1694,8 +1414,7 @@ func TestHubRelayExistingRegistrationFailureDoesNotReportAttachment(t *testing.T
 	cfg.RelayHooks.RegisterSubscription = func(context.Context, string, bool) bool {
 		return <-registrationResults
 	}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
-	relays := newHubRelay(server, cfg, appsource.NewRegistry())
+	relays := newTestRelay(t, "relay-test", cfg)
 
 	if err := relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread); err != nil {
 		t.Fatalf("initial startRelay: %v", err)
