@@ -153,9 +153,7 @@ func TestHubForkAdmissionLoadsOwnershipWhenPastIndexIsUnavailable(t *testing.T) 
 				}
 			}
 			cfg := hubcore.WebConfig{StateDir: stateDir, Past: tc.past}
-			_, err := hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + targetID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			_, err := hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+targetID))
 			if tc.wantOK {
 				if err != nil {
 					t.Fatalf("root fork rejected: %v", err)
@@ -232,9 +230,7 @@ func TestHubForkAdmissionRejectsLiveSubagentAliasFromRoster(t *testing.T) {
 				}
 			}
 
-			_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + childID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+childID))
 			if err == nil {
 				t.Fatal("live subagent alias fork succeeded")
 			}
@@ -549,9 +545,7 @@ func TestHubForkFencesLiveDelegateFromOneSignal(t *testing.T) {
 				if applyHubForkCapability(cfg, thread).Evener.Capabilities.ForkFromTurn {
 					t.Error("live delegate was advertised as forkable")
 				}
-				_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-					Ref: "local:" + childID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-				})
+				_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+childID))
 				if err == nil {
 					t.Fatal("live delegate fork succeeded")
 				}
@@ -668,9 +662,7 @@ func TestHubForkAdmissionRefusesEveryProjectedRecoveryFence(t *testing.T) {
 			if got := thread.Evener.Capabilities.ForkFromTurn; got != (tc.fence == nil) {
 				t.Errorf("projected forkFromTurn=%v, want %v", got, tc.fence == nil)
 			}
-			_, err := hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + sessionID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			_, err := hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+sessionID))
 			wantMetas := 1
 			if tc.fence == nil {
 				if err != nil {
@@ -711,9 +703,7 @@ func TestHubForkCapabilityAdvertisesAheadOfOwnershipResolution(t *testing.T) {
 	if !applyHubForkCapability(cfg, thread).Evener.Capabilities.ForkFromTurn {
 		t.Fatal("projection resolved ownership; update the note on applyHubForkCapability")
 	}
-	_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-		Ref: "local:" + sessionID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-	})
+	_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+sessionID))
 	wire, ok := errors.AsType[appwire.WireError](err)
 	if !ok || wire.Code != appwire.CodeUnavailable {
 		t.Fatalf("ambiguous ownership fork error=%v, want structured unavailable", err)
@@ -885,9 +875,7 @@ func TestHubForkAdmitsPersistedDelegateOfCrashedParent(t *testing.T) {
 	if !applyHubForkCapability(cfg, thread).Evener.Capabilities.ForkFromTurn {
 		t.Error("stopped delegate of a crashed parent was not advertised as forkable")
 	}
-	resp, err := hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-		Ref: "local:" + childID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-	})
+	resp, err := hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+childID))
 	if err != nil {
 		t.Fatalf("stopped delegate of a crashed parent could not be forked: %v", err)
 	}
@@ -1011,28 +999,17 @@ func TestHubForkRefusesDelegateThatWentLiveBeforeAdmission(t *testing.T) {
 
 	// The parent daemon starts running the delegate after that scan.
 	prober.running.Store(true)
-	before, err := schema.ListSessionMetas(stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	cfg := hubcore.WebConfig{StateDir: stateDir, Roster: roster}
-	_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-		Ref: "local:" + childID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
+	requireNoNewSession(t, stateDir, func() {
+		_, err := hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+childID))
+		if err == nil {
+			t.Fatal("fork of a delegate that went live before admission succeeded")
+		}
+		wire, ok := errors.AsType[appwire.WireError](err)
+		if !ok || wire.Code != appwire.CodeUnavailable {
+			t.Fatalf("fork error=%v, want structured unavailable", err)
+		}
 	})
-	if err == nil {
-		t.Fatal("fork of a delegate that went live before admission succeeded")
-	}
-	wire, ok := errors.AsType[appwire.WireError](err)
-	if !ok || wire.Code != appwire.CodeUnavailable {
-		t.Fatalf("fork error=%v, want structured unavailable", err)
-	}
-	after, err := schema.ListSessionMetas(stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(after) != len(before) {
-		t.Fatalf("refused fork still branched a child: %d metadata records became %d", len(before), len(after))
-	}
 }
 
 // thread/clear mints a replacement session behind the daemon's STABLE workspace
@@ -1087,9 +1064,7 @@ func TestHubForkByStableRefBranchesTheCurrentSession(t *testing.T) {
 			if !applyHubForkCapability(cfg, thread).Evener.Capabilities.ForkFromTurn {
 				t.Fatal("the stable ref was not advertised as forkable; this fixture cannot reach the handler")
 			}
-			resp, err := hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + retiredID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			resp, err := hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+retiredID))
 			if err != nil {
 				t.Fatalf("fork by the daemon's stable workspace ref: %v", err)
 			}
@@ -1149,11 +1124,10 @@ func TestHubForkValidatesParamsBeforeFencingOrDiscovery(t *testing.T) {
 			}
 			refreshes := 0
 			previousRefresh := hubRosterRefresh
-			hubRosterRefresh = func(ctx context.Context, r *hubcore.Roster) error {
+			swapRosterRefresh(t, func(ctx context.Context, r *hubcore.Roster) error {
 				refreshes++
 				return previousRefresh(ctx, r)
-			}
-			t.Cleanup(func() { hubRosterRefresh = previousRefresh })
+			})
 
 			params := tc.params
 			params.Ref = "local:" + sessionID
@@ -1301,35 +1275,24 @@ func TestHubForkFencesBothTheRequestedAliasAndTheResolvedSession(t *testing.T) {
 				}
 				tc.fence(t, &cfg, fencedID)
 
-				before, listErr := schema.ListSessionMetas(stateDir)
-				if listErr != nil {
-					t.Fatal(listErr)
-				}
-				_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-					Ref: "local:" + retiredID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
+				requireNoNewSession(t, stateDir, func() {
+					_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+retiredID))
+					if err == nil {
+						t.Fatalf("fork by the stable ref succeeded while %s was fenced", fencedID)
+					}
+					wire, ok := errors.AsType[appwire.WireError](err)
+					if !ok || wire.Code != appwire.CodeUnavailable {
+						t.Fatalf("fork error=%v, want structured unavailable", err)
+					}
+					if tc.namesRef {
+						if !strings.Contains(wire.Message, "local:"+retiredID) {
+							t.Errorf("refusal %q does not name the ref the client asked about (local:%s)", wire.Message, retiredID)
+						}
+						if fenceCurrent && strings.Contains(wire.Message, currentID) {
+							t.Errorf("refusal %q names the session the hub resolved to, which the client never mentioned", wire.Message)
+						}
+					}
 				})
-				if err == nil {
-					t.Fatalf("fork by the stable ref succeeded while %s was fenced", fencedID)
-				}
-				wire, ok := errors.AsType[appwire.WireError](err)
-				if !ok || wire.Code != appwire.CodeUnavailable {
-					t.Fatalf("fork error=%v, want structured unavailable", err)
-				}
-				if tc.namesRef {
-					if !strings.Contains(wire.Message, "local:"+retiredID) {
-						t.Errorf("refusal %q does not name the ref the client asked about (local:%s)", wire.Message, retiredID)
-					}
-					if fenceCurrent && strings.Contains(wire.Message, currentID) {
-						t.Errorf("refusal %q names the session the hub resolved to, which the client never mentioned", wire.Message)
-					}
-				}
-				after, err := schema.ListSessionMetas(stateDir)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(after) != len(before) {
-					t.Fatalf("refused fork still branched a child: %d metadata records became %d", len(before), len(after))
-				}
 			})
 		}
 	}
@@ -1394,9 +1357,7 @@ func TestHubForkReportsDeletionBeforeRecoveryWhicheverIdentitySortsFirst(t *test
 				ResumeLocks: locks, DeletionStore: store,
 			}
 
-			_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + tc.aliasID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+tc.aliasID))
 			if !isTargetDeletedError(err) {
 				t.Fatalf("fork error=%v, want the deleted target reported ahead of the recovery fence", err)
 			}
@@ -1469,24 +1430,20 @@ func TestHubForkRefusesWhenItsTargetMovesUnderTheLocks(t *testing.T) {
 			// re-resolving under the locks.
 			const resolutionCall = 2
 			calls := 0
-			previousList := hubRosterList
-			hubRosterList = func(r *hubcore.Roster) []hubcore.LiveEntry {
+			swapRosterRefresh(t, func(r *hubcore.Roster) []hubcore.LiveEntry {
 				calls++
 				if tc.moved && calls > resolutionCall {
 					return entryFor(secondID)
 				}
 				return entryFor(firstID)
-			}
-			t.Cleanup(func() { hubRosterList = previousList })
+			})
 
 			cfg := hubcore.WebConfig{StateDir: stateDir, RunDir: runDir, Roster: roster, DaemonProcesses: liveClaimController()}
 			before, listErr := schema.ListSessionMetas(stateDir)
 			if listErr != nil {
 				t.Fatal(listErr)
 			}
-			_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + retiredID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+retiredID))
 			after, listErr := schema.ListSessionMetas(stateDir)
 			if listErr != nil {
 				t.Fatal(listErr)
@@ -1567,8 +1524,7 @@ func TestHubForkRechecksItsTargetAgainstTheRendezvousNotTheRoster(t *testing.T) 
 			// The watcher never runs: every roster answer stays pre-clear.
 			const resolutionCall = 2
 			calls := 0
-			previousList := hubRosterList
-			hubRosterList = func(*hubcore.Roster) []hubcore.LiveEntry {
+			swapRosterRefresh(t, func(*hubcore.Roster) []hubcore.LiveEntry {
 				calls++
 				if tc.cleared && calls == resolutionCall {
 					// thread/clear lands here, between the pre-lock resolution
@@ -1579,17 +1535,14 @@ func TestHubForkRechecksItsTargetAgainstTheRendezvousNotTheRoster(t *testing.T) 
 				return []hubcore.LiveEntry{{
 					Entry: daemonEntry(firstID), SessionID: firstID, Status: appwire.ThreadStatusIdle,
 				}}
-			}
-			t.Cleanup(func() { hubRosterList = previousList })
+			})
 
 			cfg := hubcore.WebConfig{StateDir: stateDir, RunDir: runDir, Roster: roster, DaemonProcesses: liveClaimController()}
 			before, listErr := schema.ListSessionMetas(stateDir)
 			if listErr != nil {
 				t.Fatal(listErr)
 			}
-			_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + retiredID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+retiredID))
 			after, listErr := schema.ListSessionMetas(stateDir)
 			if listErr != nil {
 				t.Fatal(listErr)
@@ -1671,8 +1624,7 @@ func TestHubForkRefusesAnAliasTwoDaemonsClaim(t *testing.T) {
 			// The roster answers the alias with one of the claims, so the
 			// pre-lock resolution is stable and the recheck is deciding the
 			// ambiguity rather than a disagreement between the two resolvers.
-			previousList := hubRosterList
-			hubRosterList = func(*hubcore.Roster) []hubcore.LiveEntry {
+			swapRosterRefresh(t, func(*hubcore.Roster) []hubcore.LiveEntry {
 				return []hubcore.LiveEntry{{
 					Entry: rendezvous.Entry{
 						PID: 1001, SourceID: "local", ThreadID: ids["a"], SessionID: ids["a"],
@@ -1680,8 +1632,7 @@ func TestHubForkRefusesAnAliasTwoDaemonsClaim(t *testing.T) {
 					},
 					SessionID: ids["a"], Status: appwire.ThreadStatusIdle,
 				}}
-			}
-			t.Cleanup(func() { hubRosterList = previousList })
+			})
 
 			// Both claiming daemons are live unless the row marks one
 			// unverifiable: a marker whose process is gone is not a claim at
@@ -1705,9 +1656,7 @@ func TestHubForkRefusesAnAliasTwoDaemonsClaim(t *testing.T) {
 			if listErr != nil {
 				t.Fatal(listErr)
 			}
-			resp, err := hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + retiredID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			resp, err := hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+retiredID))
 			after, listErr := schema.ListSessionMetas(stateDir)
 			if listErr != nil {
 				t.Fatal(listErr)
@@ -1788,9 +1737,7 @@ func TestHubForkFollowsTheRecoveryRedirectForAStoppedAlias(t *testing.T) {
 		StateDir: stateDir, RunDir: t.TempDir(),
 		Roster: hubcore.NewRosterWithEntries(), ResumeLocks: locks,
 	}
-	resp, err := hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-		Ref: "local:" + aliasID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-	})
+	resp, err := hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+aliasID))
 	if err != nil {
 		t.Fatalf("fork through a resumed alias whose daemon has stopped: %v", err)
 	}
@@ -1828,36 +1775,23 @@ func TestHubForkReportsDeletionEvenWhenTheRefreshFails(t *testing.T) {
 				}
 			}
 			runDir := t.TempDir()
-			previousRefresh := hubRosterRefresh
-			hubRosterRefresh = func(context.Context, *hubcore.Roster) error {
+			swapRosterRefresh(t, func(context.Context, *hubcore.Roster) error {
 				return errors.New("daemon discovery is incomplete")
-			}
-			t.Cleanup(func() { hubRosterRefresh = previousRefresh })
+			})
 
 			cfg := hubcore.WebConfig{
 				StateDir: stateDir, RunDir: runDir, DeletionStore: store,
 				Roster: liveClaimRoster(runDir, &hubcore.StatusProber{}), ResumeLocks: hubcore.NewResumeLocks(),
 			}
-			before, listErr := schema.ListSessionMetas(stateDir)
-			if listErr != nil {
-				t.Fatal(listErr)
-			}
-			_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + sessionID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
+			requireNoNewSession(t, stateDir, func() {
+				_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+sessionID))
+				if err == nil {
+					t.Fatal("fork proceeded while daemon discovery was failing")
+				}
+				if got := isTargetDeletedError(err); got != deleted {
+					t.Fatalf("fork error=%v reports a deleted target=%v, want %v", err, got, deleted)
+				}
 			})
-			if err == nil {
-				t.Fatal("fork proceeded while daemon discovery was failing")
-			}
-			if got := isTargetDeletedError(err); got != deleted {
-				t.Fatalf("fork error=%v reports a deleted target=%v, want %v", err, got, deleted)
-			}
-			after, listErr := schema.ListSessionMetas(stateDir)
-			if listErr != nil {
-				t.Fatal(listErr)
-			}
-			if len(after) != len(before) {
-				t.Fatalf("refused fork still branched a child: %d metadata records became %d", len(before), len(after))
-			}
 		})
 	}
 }
@@ -1928,9 +1862,7 @@ func TestHubForkCapabilityHidesADeletionFencedThread(t *testing.T) {
 				t.Fatalf("projected forkFromTurn=%v, want %v", got, wantFork)
 			}
 			// What the projection advertises and what the RPC does must agree.
-			_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + requestedID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+requestedID))
 			if wantFork {
 				if err != nil {
 					t.Fatalf("advertised fork was refused: %v", err)
@@ -1981,9 +1913,7 @@ func TestHubForkIgnoresACrashRetainedClaimOnTheAlias(t *testing.T) {
 			return nil, daemonprocess.ErrExited
 		}),
 	}
-	resp, err := hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-		Ref: "local:" + aliasID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-	})
+	resp, err := hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+aliasID))
 	if err != nil {
 		t.Fatalf("fork through an alias whose only claim is a crash marker: %v", err)
 	}
@@ -2090,9 +2020,7 @@ func TestHubForkCapabilityFencesTheSessionAStableRefResolvesTo(t *testing.T) {
 				t.Errorf("read forkFromTurn=%v, want %v", got, wantFork)
 			}
 
-			_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: ref, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			_, err = hubThreadFork(t.Context(), cfg, nil, forkInput(ref))
 			if wantFork {
 				if err != nil {
 					t.Fatalf("advertised fork was refused: %v", err)
@@ -2161,9 +2089,7 @@ func TestHubForkLiveStatusFenceAgreesOnBothIdentities(t *testing.T) {
 				t.Fatalf("live-status fence=%v, want %v for status %q", alias, tc.wantFence, tc.status)
 			}
 
-			_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + aliasID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+aliasID))
 			if !tc.wantFence {
 				if err != nil {
 					t.Fatalf("fork of an unfenced daemon's alias: %v", err)
@@ -2229,32 +2155,19 @@ func TestHubForkReportsAResolvedSessionsDeletionEvenWhenTheRefreshFails(t *testi
 			if deletionFenceError(cfg, "local:"+aliasID, aliasID, "") != nil {
 				t.Fatal("the alias is fenced; this row would not isolate the resolved session")
 			}
-			previousRefresh := hubRosterRefresh
-			hubRosterRefresh = func(context.Context, *hubcore.Roster) error {
+			swapRosterRefresh(t, func(context.Context, *hubcore.Roster) error {
 				return errors.New("daemon discovery is incomplete")
-			}
-			t.Cleanup(func() { hubRosterRefresh = previousRefresh })
-
-			before, listErr := schema.ListSessionMetas(stateDir)
-			if listErr != nil {
-				t.Fatal(listErr)
-			}
-			_, err = hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + aliasID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
 			})
-			if err == nil {
-				t.Fatal("fork proceeded while daemon discovery was failing")
-			}
-			if got := isTargetDeletedError(err); got != deleted {
-				t.Fatalf("fork error=%v reports a deleted target=%v, want %v", err, got, deleted)
-			}
-			after, listErr := schema.ListSessionMetas(stateDir)
-			if listErr != nil {
-				t.Fatal(listErr)
-			}
-			if len(after) != len(before) {
-				t.Fatalf("refused fork still branched a child: %d metadata records became %d", len(before), len(after))
-			}
+
+			requireNoNewSession(t, stateDir, func() {
+				_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+aliasID))
+				if err == nil {
+					t.Fatal("fork proceeded while daemon discovery was failing")
+				}
+				if got := isTargetDeletedError(err); got != deleted {
+					t.Fatalf("fork error=%v reports a deleted target=%v, want %v", err, got, deleted)
+				}
+			})
 		})
 	}
 }
@@ -2321,9 +2234,7 @@ func TestHubForkRefusesAClaimItCannotVerify(t *testing.T) {
 			if listErr != nil {
 				t.Fatal(listErr)
 			}
-			resp, err := hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + aliasID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			resp, err := hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+aliasID))
 			after, listErr := schema.ListSessionMetas(stateDir)
 			if listErr != nil {
 				t.Fatal(listErr)
@@ -2420,9 +2331,7 @@ func TestHubForkResolvesAnAliasFromWhicheverSourceIsConfigured(t *testing.T) {
 				cfg.Roster = hubcore.NewRosterWithEntries(hubcore.LiveEntry{
 					Entry: daemon, SessionID: currentID, Status: appwire.ThreadStatusIdle,
 				})
-				previousRefresh := hubRosterRefresh
-				hubRosterRefresh = func(context.Context, *hubcore.Roster) error { return nil }
-				t.Cleanup(func() { hubRosterRefresh = previousRefresh })
+				swapRosterRefresh(t, func(context.Context, *hubcore.Roster) error { return nil })
 			}
 			if tc.rendezvous {
 				// Ownership known only through the run dir: no roster at all.
@@ -2430,9 +2339,7 @@ func TestHubForkResolvesAnAliasFromWhicheverSourceIsConfigured(t *testing.T) {
 				writeRendezvous(t, cfg.RunDir, daemon)
 			}
 
-			resp, err := hubThreadFork(t.Context(), cfg, nil, appwire.ThreadForkParams{
-				Ref: "local:" + aliasID, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
-			})
+			resp, err := hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+aliasID))
 			if tc.verifyFails {
 				wire, ok := errors.AsType[appwire.WireError](err)
 				if !ok || wire.Code != appwire.CodeUnavailable {
@@ -2561,11 +2468,10 @@ func TestHubRelayProjectsForkOnlyForStatusNotifications(t *testing.T) {
 	// the workspace-ref scan. Counting that seam counts projections.
 	var listCalls atomic.Int64
 	previousList := hubRosterList
-	hubRosterList = func(r *hubcore.Roster) []hubcore.LiveEntry {
+	swapRosterRefresh(t, func(r *hubcore.Roster) []hubcore.LiveEntry {
 		listCalls.Add(1)
 		return previousList(r)
-	}
-	t.Cleanup(func() { hubRosterList = previousList })
+	})
 
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
 		RunDir:   runDir,
@@ -2636,11 +2542,10 @@ func TestHubForkCapabilityResolvesLivenessOncePerProjection(t *testing.T) {
 			roster.Refresh()
 			var listCalls atomic.Int64
 			previousList := hubRosterList
-			hubRosterList = func(r *hubcore.Roster) []hubcore.LiveEntry {
+			swapRosterRefresh(t, func(r *hubcore.Roster) []hubcore.LiveEntry {
 				listCalls.Add(1)
 				return previousList(r)
-			}
-			t.Cleanup(func() { hubRosterList = previousList })
+			})
 
 			cfg := hubcore.WebConfig{StateDir: stateDir, RunDir: runDir, Roster: roster}
 			thread := appwire.Thread{
