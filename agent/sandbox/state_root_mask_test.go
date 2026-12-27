@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/envvars/userdirs"
-	"primeradiant.com/evener/gittest"
 )
 
 // The hub passes its resolved state root to each spawned session. Every
@@ -55,7 +54,7 @@ func TestHubStateRootMaskPreservesManagedWorktrees(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(worktree), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	gittest.Run(t, main, "worktree", "add", "-q", worktree)
+	newWorktree(t, main, worktree)
 	extra := filepath.Join(stateRoot, "projects", "p", "worktrees", "extra")
 	if err := os.MkdirAll(extra, 0o755); err != nil {
 		t.Fatal(err)

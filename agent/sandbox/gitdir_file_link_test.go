@@ -58,13 +58,13 @@ var linkedGitFiles = map[string]func(t *testing.T, base, store string) linkedGit
 	"linked worktree's config.worktree": func(t *testing.T, base, store string) linkedGitFile {
 		cwd, lane := fileLinkCheckout(t, base), filepath.Join(base, "lane")
 		gittest.Run(t, cwd, "config", "extensions.worktreeConfig", "true")
-		gittest.Run(t, cwd, "worktree", "add", "-q", lane)
+		newWorktree(t, cwd, lane)
 		gittest.Run(t, lane, "config", "--worktree", "user.name", "one")
 		return moveBehindLink(t, lane, filepath.Join(cwd, ".git", "worktrees", "lane", "config.worktree"), store)
 	},
 	".git pointer file": func(t *testing.T, base, store string) linkedGitFile {
 		cwd, lane := fileLinkCheckout(t, base), filepath.Join(base, "lane")
-		gittest.Run(t, cwd, "worktree", "add", "-q", lane)
+		newWorktree(t, cwd, lane)
 		return moveBehindLink(t, lane, filepath.Join(lane, ".git"), store)
 	},
 }
@@ -346,7 +346,7 @@ func TestIncludeThroughALinkedGitDirMovesToALinkedWorktree(t *testing.T) {
 	}
 	symlink(t, store, entry)
 	gittest.Run(t, cwd, "config", "core.worktree", cwd)
-	gittest.Run(t, cwd, "worktree", "add", "-q", lane)
+	newWorktree(t, cwd, lane)
 	appendFile(t, filepath.Join(store, "included.cfg"), "[user]\n\tname = one\n")
 	writeInclude(t, filepath.Join(store, "config"), filepath.Join(entry, "included.cfg"))
 	rp := grantWrapper(t, hostWithHome(t, "darwin"), SandboxPolicy{Mode: ModeWorkspaceWrite}, cwd).Policy()

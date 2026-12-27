@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
@@ -131,16 +132,22 @@ func TestClassifyKeepsAWorktreesFolderInsideTheWorkspaceInside(t *testing.T) {
 }
 
 // submoduleAt makes a superproject with a submodule at path and returns the
-// submodule's worktree.
+// submodule's worktree. Where git puts a submodule's git dir depends on path, so
+// git writes the layout for each path.
 func submoduleAt(t *testing.T, path string) (super, sub string) {
 	t.Helper()
 	requireGit(t)
-	src := clean(t.TempDir())
-	gittest.Run(t, src, "init", "-q")
-	gittest.Run(t, src, "commit", "-q", "--allow-empty", "-m", "init")
+	files := gitLayout("submodule at "+path, func() fstest.MapFS {
+		src, made := t.TempDir(), t.TempDir()
+		newRepository(t, src)
+		newRepository(t, made)
+		gittest.Run(t, made, "submodule", "add", "-q", src, path)
+		return readTree(t, made, func(string) bool { return true })
+	})
 	super = clean(t.TempDir())
-	gittest.Run(t, super, "init", "-q")
-	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", src, path)
+	if err := os.CopyFS(super, files); err != nil {
+		t.Fatal(err)
+	}
 	return super, filepath.Join(super, path)
 }
 
