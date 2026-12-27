@@ -32,6 +32,7 @@ import {
 } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import { PaneScaffold, Toast } from "../../widgets";
+import { resetToastStoreForTests } from "../../widgets/toast/store";
 import ReadOnlyTranscript from "../transcript/testing/CommittedTranscript";
 import { resumeCascadeScope } from "../zoom/actions";
 import { ConversationBody, type ConversationSeat } from "./ConversationBody";
@@ -169,6 +170,7 @@ beforeEach(() => {
   resetThreadsStoreForTests();
   resetTranscriptPagingForTests();
   resetAskDockStoreForTests();
+  resetToastStoreForTests();
   resetNavigationStoreForTests();
   resetActivitySidebarStoreForTests();
   resetMobileViewportForTests();
