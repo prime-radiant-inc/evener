@@ -384,7 +384,7 @@ lint-shellcheck: SHELL := /bin/bash
 ## requires: shellcheck 0.9.0. Locally, a missing binary fails with a hint to
 ##   run make tools-shellcheck; CI installs that pinned version before the gate.
 ## fails-when: shellcheck is not installed or reports an error or warning in
-##   any tracked .sh file.
+##   any tracked shell script.
 lint-shellcheck:
 	$(call run_quiet_lint,set -o pipefail; if ! command -v shellcheck >/dev/null 2>&1; then echo "lint-shellcheck: shellcheck not installed; run 'make tools-shellcheck'" >&2; exit 1; fi; { git ls-files -- '*.sh'; git ls-files | grep -v -E '\.[^/]*$$' | xargs grep -lI -E '^#! */(usr/bin/env +)?([^ ]*/)?(ba|da|k)?sh( |$$)' || true; } | sort -u | tr '\n' '\0' | xargs -0 shellcheck -x -P SCRIPTDIR --severity=warning)
 

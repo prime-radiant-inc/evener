@@ -133,7 +133,7 @@ Assert what the copy is for instead:
 When the text really is the contract (an enum token, a wire field, a CLI flag,
 a file format), assert it through its structured form, as above. When it is
 copy a person reads, review it in the diff and test the behavior around it.
-The `tests-error-text-ratchet` check of `make lint-repo-audit` holds the test
+The `test-hygiene-ratchets` check of `make lint-repo-audit` holds the test
 files to the number of assertions that match a hardcoded string against an
 `Error()` result or a captured `Output` they carry today, whether through
 `strings.Contains`, `HasPrefix`, `HasSuffix` or `EqualFold`, or through a
@@ -258,7 +258,7 @@ Pick the first of these that fits:
 Never use a fixed `time.Sleep` to wait for work to happen. Wait on the
 condition the work changes with `testwait.Until`, or run the test under
 `testing/synctest` so a sleep advances a fake clock. The
-`tests-real-sleep-ratchet` check of `make lint-repo-audit` holds the test files
+`test-hygiene-ratchets` check of `make lint-repo-audit` holds the test files
 to the number of wall-clock waits they carry today (`time.Sleep`, or a bare
 `<-time.After`, outside a `synctest.Test` or `synctest.Run` body): a new one
 fails the lint, and a wait that cannot move raises the pinned count in
@@ -1939,7 +1939,7 @@ A fuzz target body runs once per seed and iteration, so a `Setenv("HOME", ...)`
 inside it forks a config home per iteration that a child `go` command may still
 be writing into when the next iteration removes it. Point HOME once per test
 binary or once per fuzz run outside the target body, through the package's shared
-isolate helper; the `tests-fuzz-home-ratchet` check of `make lint-repo-audit`
+isolate helper; the `test-hygiene-ratchets` check of `make lint-repo-audit`
 holds the target bodies that fork HOME to the number they carry today.
 
 ## Test File Layout

@@ -1,7 +1,6 @@
 package repoaudit
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 )
@@ -12,13 +11,7 @@ func writeTestTree(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
 	for rel, content := range files {
-		path := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeScriptFixture(t, filepath.Join(root, filepath.FromSlash(rel)), content)
 	}
 	return root
 }
@@ -39,8 +32,6 @@ func TestRealSleepCountExcludesSynctestBubblesAndNonTestFiles(t *testing.T) {
 			"func TestTimeout(t *testing.T) {\n\tselect {\n\tcase <-done:\n\tcase <-time.After(time.Second):\n\t\tt.Fatal(\"timeout\")\n\t}\n}\n\nvar done = make(chan struct{})\n",
 		"pkg/testdata/fixture_test.go": "package fixture\n\nimport \"time\"\n\nvar _ = func() { time.Sleep(time.Second) }\n",
 		"pkg/production.go":            "package pkg\n\nimport \"time\"\n\nfunc Wait() { time.Sleep(time.Second) }\n",
-		// A bubble named by a helper in a sibling test file runs on the virtual
-		// clock too; a name declared nowhere in the package is not a bubble.
 		// A bubble named by a helper in a sibling test file runs on the virtual
 		// clock too; a name declared nowhere in the package is not a bubble. The
 		// body is read with its own file's imports, which the caller's file
@@ -138,6 +129,8 @@ func TestCopy(t *testing.T) {
 	_ = "not found" != res.Err.Error()
 	_ = err.Error() == wantErr
 	_ = do().Error() == "not found"
+	_ = res.output != ""
+	_ = err.Error() == ""
 }
 
 func do() error { return nil }
@@ -165,8 +158,8 @@ func matches(err error) bool { return strings.Contains(err.Error(), "not found")
 		t.Fatal(err)
 	}
 	// Contains x5, HasPrefix, EqualFold, and three literal comparisons count;
-	// the second-argument match, the stderr field, errors.Is, and the
-	// comparison against a variable stay out.
+	// the second-argument match, the stderr field, errors.Is, the comparison
+	// against a variable, and the comparisons with "" stay out.
 	if got := counts.errorText; got != 10 {
 		t.Fatalf("text matches over error or output = %d, want 10", got)
 	}
@@ -192,31 +185,33 @@ func TestTestHygieneRatchetReportsBothDirections(t *testing.T) {
 	}
 }
 
-func TestTestHygieneChecksAreRegistered(t *testing.T) {
+func TestTestHygieneRatchetsAreRegistered(t *testing.T) {
 	t.Parallel()
-	registered := map[string]bool{}
 	for _, c := range checks {
-		registered[c.name] = true
-	}
-	for _, name := range []string{"tests-real-sleep-ratchet", "tests-fuzz-home-ratchet", "tests-error-text-ratchet"} {
-		if !registered[name] {
-			t.Errorf("%s is not in checks", name)
+		if c.name == "test-hygiene-ratchets" {
+			return
 		}
 	}
+	t.Errorf("test-hygiene-ratchets is not in checks")
 }
 
-func TestRealSleepRatchetFailsOnASleepingFixture(t *testing.T) {
+func TestTestHygieneRatchetsReportASleepingFixture(t *testing.T) {
 	root := writeTestTree(t, map[string]string{
 		"pkg/sleepy_test.go": "package pkg\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\n" +
 			"func TestSleepy(t *testing.T) { time.Sleep(time.Second) }\n",
 	})
 	t.Chdir(root)
-	pinned := realSleepRatchet.pinned
-	realSleepRatchet.pinned = 0
-	t.Cleanup(func() { realSleepRatchet.pinned = pinned })
+	// Every pin drops to zero, so the fixture's one real sleep is the only
+	// count above its pin; the other two patterns count zero against zero.
+	for i := range testHygieneRules {
+		rule := &testHygieneRules[i]
+		pinned := rule.pinned
+		rule.pinned = 0
+		t.Cleanup(func() { rule.pinned = pinned })
+	}
 	var a audit
-	realSleepRatchet.check(&a)
+	testHygieneRatchets(&a)
 	if len(a.findings) != 1 {
-		t.Fatalf("a tree with one real sleep over a zero pin reported findings %v, want one", a.findings)
+		t.Fatalf("a tree with one real sleep over zero pins reported findings %v, want one", a.findings)
 	}
 }

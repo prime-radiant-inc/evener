@@ -71,16 +71,16 @@ func ShellLib() string {
 # than no ratchet: the number moves for reasons no one can attribute, and the
 # floor ends up blessed against a surface no gate reproduces.
 
+# shellcheck disable=SC2034 # every GATE_ variable is read by the gate scripts that source this library
+#
 # The rapid sequence and schema tests are left to make fuzz. Native Fuzz* targets
 # are already excluded by -run.
 `)
-	b.WriteString("# shellcheck disable=SC2034 # read by the gate scripts that source this library\n")
 	fmt.Fprintf(&b, "GATE_FUZZ_TEST_SKIP='%s'\n\n", FuzzTestSkip)
 	b.WriteString(`# The gate runs ordinary Test/Example functions only. Without this filter
 # ` + "`go test`" + ` also executes every native Fuzz target's committed seed corpus,
 # which is make fuzz's job, not the default gate's.
 `)
-	b.WriteString("# shellcheck disable=SC2034 # read by the gate scripts that source this library\n")
 	fmt.Fprintf(&b, "GATE_TEST_RUN='%s'\n\n", TestRun)
 	b.WriteString(`# The hub's runner-bound integration tests: the members of testing-budget.json's
 # deploy-host integration, retirement, and live-stack E2E classes. The default
@@ -88,7 +88,6 @@ func ShellLib() string {
 # hub-integration gate runs exactly this set, outside the ratchet, and the
 # gatesurface tests pin this list to those classes.
 `)
-	b.WriteString("# shellcheck disable=SC2034 # read by the gate scripts that source this library\n")
 	fmt.Fprintf(&b, "GATE_HUB_INTEGRATION_RUN='%s'\n\n", HubIntegrationRun)
 	b.WriteString(`# gate_shard_skip GATE USER — the -skip regex a shard runner gets: the gate's
 # own skip, plus a caller's *_SHARD_SKIP as an alternative when one is set, so

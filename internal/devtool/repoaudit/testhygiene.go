@@ -26,7 +26,7 @@ type testHygieneCounts struct {
 // test functions indexed, so a bubble or fuzz target named by a helper in a
 // sibling test file resolves to its body.
 func countTestHygieneSites(root string) (testHygieneCounts, error) {
-	var paths []string
+	pathsByDir := map[string][]string{}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -42,7 +42,8 @@ func countTestHygieneSites(root string) (testHygieneCounts, error) {
 			return nil
 		}
 		if strings.HasSuffix(path, "_test.go") {
-			paths = append(paths, path)
+			dir := filepath.Dir(path)
+			pathsByDir[dir] = append(pathsByDir[dir], path)
 		}
 		return nil
 	})
@@ -50,16 +51,10 @@ func countTestHygieneSites(root string) (testHygieneCounts, error) {
 		return testHygieneCounts{}, err
 	}
 	var counts testHygieneCounts
-	for first := 0; first < len(paths); {
-		dir := filepath.Dir(paths[first])
-		last := first
-		for last < len(paths) && filepath.Dir(paths[last]) == dir {
-			last++
-		}
-		if err := counts.addTree(paths[first:last]); err != nil {
+	for _, paths := range pathsByDir {
+		if err := counts.addTree(paths); err != nil {
 			return testHygieneCounts{}, err
 		}
-		first = last
 	}
 	return counts, nil
 }
@@ -93,7 +88,10 @@ func parseTestFiles(paths []string) (testFiles, error) {
 		}
 		tf.files = append(tf.files, file)
 		for _, decl := range file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok {
+			// Methods are left out: a bare name passed to a bubble or a fuzz
+			// target is a plain function, and a method of the same name would
+			// resolve to the wrong body.
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
 				tf.funcs[fn.Name.Name] = declaredFunc{decl: fn, file: file}
 			}
 		}
@@ -147,11 +145,11 @@ func (c *testHygieneCounts) add(file *ast.File, funcs map[string]declaredFunc, i
 			return true
 		})
 	}
-	stringsAlias, importsStrings := importedAs(file, "strings")
+	stringsAlias, _ := importedAs(file, "strings")
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
-			if importsStrings && len(n.Args) > 0 && isStringFunction(n, stringsAlias) && matchesErrorText(n.Args[0]) {
+			if len(n.Args) > 0 && isStringFunction(n, stringsAlias) && matchesErrorText(n.Args[0]) {
 				c.errorText++
 			}
 		case *ast.BinaryExpr:
@@ -159,10 +157,10 @@ func (c *testHygieneCounts) add(file *ast.File, funcs map[string]declaredFunc, i
 				break
 			}
 			literal, text := n.X, n.Y
-			if !isStringLiteralExpr(literal) {
+			if !isNonEmptyStringLiteral(literal) {
 				literal, text = n.Y, n.X
 			}
-			if isStringLiteralExpr(literal) && matchesErrorText(text) {
+			if isNonEmptyStringLiteral(literal) && matchesErrorText(text) {
 				c.errorText++
 			}
 		}
@@ -206,30 +204,41 @@ func realSleepSites(n ast.Node, timeAlias string) []token.Pos {
 	return sites
 }
 
-// calledBodies returns the bodies of the functions a call passes as
-// arguments: an inlined function literal, or the test function a bare name
-// refers to, as declared somewhere in funcs. A name declared elsewhere, in
-// another package, cannot be resolved and yields no body.
-func calledBodies(call *ast.CallExpr, caller *ast.File, funcs map[string]declaredFunc) []calledBody {
-	var bodies []calledBody
-	for _, arg := range call.Args {
-		switch arg := arg.(type) {
-		case *ast.FuncLit:
-			bodies = append(bodies, calledBody{body: arg.Body, file: caller})
-		case *ast.Ident:
-			if fn, ok := funcs[arg.Name]; ok && fn.decl.Body != nil {
-				bodies = append(bodies, calledBody{body: fn.decl.Body, file: fn.file})
-			}
-		}
-	}
-	return bodies
-}
-
-// calledBody is a function body passed as an argument, with the file that
-// declares it.
+// calledBody is a function body a call passes as an argument, with the file
+// that declares it.
 type calledBody struct {
 	body ast.Node
 	file *ast.File
+}
+
+// passedBodies returns the bodies passed as arguments to each call in file
+// whose callee satisfies match: an inlined function literal, or the plain
+// function a bare name refers to among the directory's test files. A name
+// declared elsewhere cannot be resolved and yields no body.
+func passedBodies(file *ast.File, funcs map[string]declaredFunc, match func(*ast.SelectorExpr) bool) []calledBody {
+	var bodies []calledBody
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || !match(sel) {
+			return true
+		}
+		for _, arg := range call.Args {
+			switch arg := arg.(type) {
+			case *ast.FuncLit:
+				bodies = append(bodies, calledBody{body: arg.Body, file: file})
+			case *ast.Ident:
+				if fn, ok := funcs[arg.Name]; ok {
+					bodies = append(bodies, calledBody{body: fn.decl.Body, file: fn.file})
+				}
+			}
+		}
+		return true
+	})
+	return bodies
 }
 
 // synctestBubbles returns the bodies that testing/synctest runs on its
@@ -239,43 +248,21 @@ func synctestBubbles(file *ast.File, funcs map[string]declaredFunc) []calledBody
 	if !ok {
 		return nil
 	}
-	var bubbles []calledBody
-	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		if id, ok := sel.X.(*ast.Ident); !ok || id.Name != alias || (sel.Sel.Name != "Test" && sel.Sel.Name != "Run") {
-			return true
-		}
-		bubbles = append(bubbles, calledBodies(call, file, funcs)...)
-		return true
+	return passedBodies(file, funcs, func(sel *ast.SelectorExpr) bool {
+		id, ok := sel.X.(*ast.Ident)
+		return ok && id.Name == alias && (sel.Sel.Name == "Test" || sel.Sel.Name == "Run")
 	})
-	return bubbles
 }
 
 // fuzzTargetBodies returns the bodies a testing.F runs once per fuzz
 // iteration: those passed to Fuzz.
 func fuzzTargetBodies(file *ast.File, funcs map[string]declaredFunc) []ast.Node {
 	var bodies []ast.Node
-	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "Fuzz" {
-			return true
-		}
-		for _, passed := range calledBodies(call, file, funcs) {
-			bodies = append(bodies, passed.body)
-		}
-		return true
-	})
+	for _, passed := range passedBodies(file, funcs, func(sel *ast.SelectorExpr) bool {
+		return sel.Sel.Name == "Fuzz"
+	}) {
+		bodies = append(bodies, passed.body)
+	}
 	return bodies
 }
 
@@ -334,25 +321,27 @@ var errorTextFunctions = map[string]bool{"Contains": true, "EqualFold": true, "H
 
 func isStringFunction(call *ast.CallExpr, stringsAlias string) bool {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
-	id, ok := sel.X.(*ast.Ident)
-	return ok && id.Name == stringsAlias && errorTextFunctions[sel.Sel.Name]
+	return ok && errorTextFunctions[sel.Sel.Name] && isPackageCall(call, stringsAlias, sel.Sel.Name)
 }
 
-// isStringLiteralExpr reports whether e is a string literal.
-func isStringLiteralExpr(e ast.Expr) bool {
+// isNonEmptyStringLiteral reports whether e is a string literal other than
+// "": comparing error or output text with "" asserts that nothing was
+// produced, which is not a match against copy.
+func isNonEmptyStringLiteral(e ast.Expr) bool {
 	lit, ok := e.(*ast.BasicLit)
-	return ok && lit.Kind == token.STRING
+	if !ok || lit.Kind != token.STRING || lit.Value == `""` {
+		return false
+	}
+	return true
 }
 
 // isStringLiteral reports whether e is the string literal value.
 func isStringLiteral(e ast.Expr, value string) bool {
-	if !isStringLiteralExpr(e) {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
 		return false
 	}
-	unquoted, err := strconv.Unquote(e.(*ast.BasicLit).Value)
+	unquoted, err := strconv.Unquote(lit.Value)
 	return err == nil && unquoted == value
 }
 
@@ -384,14 +373,16 @@ func (r testHygieneRule) report(a *audit, found int) {
 	}
 }
 
-// check counts the test files of the repository in the working directory
-// against the pin.
-func (r testHygieneRule) check(a *audit) {
+// testHygieneRatchets counts the repository's test files once and holds every
+// rule to its pin.
+func testHygieneRatchets(a *audit) {
 	counts, err := countTestHygieneSites(".")
 	if err != nil {
 		a.Fatalf("count test hygiene sites: %v", err)
 	}
-	r.report(a, r.count(counts))
+	for _, rule := range testHygieneRules {
+		rule.report(a, rule.count(counts))
+	}
 }
 
 // realSleepRatchet holds the wall-clock waits in tests that run on the real
@@ -429,7 +420,10 @@ var fuzzHomeRatchet = testHygieneRule{
 // testing.md, "Copy Is Not a Test Oracle"; #6550).
 var errorTextRatchet = testHygieneRule{
 	what:   "hardcoded-string matches over error text or captured output in tests",
-	pinned: 1897,
+	pinned: 1844,
 	advice: "Assert a structured identity instead: errors.Is or errors.As against the sentinel or typed error, or the status code or field the message carries.",
 	count:  func(c testHygieneCounts) int { return c.errorText },
 }
+
+// testHygieneRules are the ratchets, in the order the run reports them.
+var testHygieneRules = []testHygieneRule{realSleepRatchet, fuzzHomeRatchet, errorTextRatchet}
