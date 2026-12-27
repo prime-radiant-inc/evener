@@ -669,6 +669,58 @@ func TestSessionDeleteFailsWithoutPastIndex(t *testing.T) {
 	}
 }
 
+func TestSessionDeleteRejectsInvalidRequests(t *testing.T) {
+	emptyRootWeb := func(t *testing.T) *WebServer {
+		t.Helper()
+		root := t.TempDir()
+		past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
+		return NewWebServer(hubcore.WebConfig{StateDir: root, Past: past, Roster: hubcore.NewRosterWithEntries()})
+	}
+	for _, tc := range []struct {
+		name     string
+		web      func(t *testing.T) *WebServer
+		params   appwire.SessionDeleteParams
+		wantCode int
+	}{
+		{
+			name:     "remote source gets invalid params",
+			web:      emptyRootWeb,
+			params:   appwire.SessionDeleteParams{Ref: "remote:" + webTestSessionID},
+			wantCode: appwire.CodeInvalidParams,
+		},
+		{
+			name:     "invalid session ID gets invalid params",
+			web:      emptyRootWeb,
+			params:   appwire.SessionDeleteParams{Ref: "local:not-a-real-session-id"},
+			wantCode: appwire.CodeInvalidParams,
+		},
+		{
+			name: "malformed ref gets invalid params",
+			web: func(*testing.T) *WebServer {
+				return NewWebServer(hubcore.WebConfig{Past: hubcore.NewPastIndex("")})
+			},
+			params:   appwire.SessionDeleteParams{},
+			wantCode: appwire.CodeInvalidParams,
+		},
+		{
+			name: "missing past index gets internal error",
+			web: func(*testing.T) *WebServer {
+				return NewWebServer(hubcore.WebConfig{})
+			},
+			params:   appwire.SessionDeleteParams{Ref: "local:" + webTestSessionID},
+			wantCode: appwire.CodeInternalError,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := dispatchSessionDelete(t, tc.web(t), tc.params)
+			var wireErr appwire.WireError
+			if !errors.As(err, &wireErr) || wireErr.Code != tc.wantCode {
+				t.Fatalf("delete error = %v, want wire code %d", err, tc.wantCode)
+			}
+		})
+	}
+}
+
 func TestSessionDeletePreservesSuccessAfterNavigationFailure(t *testing.T) {
 	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{memoryPast: true, noStores: true, stateDirRoot: true}, webTestSessionID)
 	stateDir, past, web := f.stateDir, f.past, f.web
