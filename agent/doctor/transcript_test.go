@@ -324,6 +324,64 @@ func TestTranscript_RendersToolResultPreviews(t *testing.T) {
 	}
 }
 
+func TestTranscript_ToolCallIntentSources(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		args       string
+		wantIntent string
+		wantRender string
+	}{
+		{
+			// TestTranscript_ToolCallShowsExplicitIntent pins the current-key path: a
+			// tool call's stated "intent" surfaces both structurally (ToolCallSummary.
+			// Intent) and in the rendered markdown card.
+			name:       "explicit intent key",
+			args:       `{"command":"ls","intent":"list the directory"}`,
+			wantIntent: "list the directory",
+			wantRender: "intent: list the directory",
+		},
+		{
+			// TestTranscript_ToolCallIntentFallsBackToPurpose verifies that tool calls
+			// recorded before the purpose->intent rename (7512a736e, 2026-08-29) carry
+			// the model's stated reason under "purpose", not "intent" -- doctor must
+			// surface that reason the same way the hub, the read_transcript agent tool,
+			// and the TUI already do.
+			name:       "legacy purpose key",
+			args:       `{"command":"ls","purpose":"list the directory"}`,
+			wantIntent: "list the directory",
+			wantRender: "intent: list the directory",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			bucket := stateHomeBucket(base, hash1)
+			sid := sidC
+			turns := []schema.Turn{
+				schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+					toolCall("shell", tc.args),
+				}}),
+			}
+			writeRichSession(t, bucket, sid, turns, nil, schema.SessionMeta{})
+
+			r, err := Transcript(t.Context(), base, sid, TranscriptOpts{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(r.Turns[0].ToolCalls); got != 1 {
+				t.Fatalf("tool calls = %d, want 1", got)
+			}
+			if got := r.Turns[0].ToolCalls[0].Intent; got != tc.wantIntent {
+				t.Fatalf("Intent = %q, want %q", got, tc.wantIntent)
+			}
+
+			out := RenderTranscript(r, "markdown")
+			if !strings.Contains(out, tc.wantRender) {
+				t.Fatalf("rendered transcript missing %q:\n%s", tc.wantRender, out)
+			}
+		})
+	}
+}
+
 // TestTranscript_ToolCallShowsExplicitIntent pins the current-key path: a
 // tool call's stated "intent" surfaces both structurally (ToolCallSummary.
 // Intent) and in the rendered markdown card.
