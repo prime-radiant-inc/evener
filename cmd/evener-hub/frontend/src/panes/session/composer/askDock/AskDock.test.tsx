@@ -1142,6 +1142,8 @@ describe("AskDockAnnouncements (the one live region, mounted outside the virtual
       </>,
     );
     expect(screen.getByText("Ship now?")).toBeTruthy();
+    expect(screen.getByTestId("ask-dock-announcements")).toBe(region);
+    expect(screen.getByTestId("ask-dock-announcements").firstChild).toBe(firstNode);
 
     expectAnnouncement("prompt");
     // The region's content is stable across anything the row does - the row
