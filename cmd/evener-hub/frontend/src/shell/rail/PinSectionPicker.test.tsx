@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import sheetStyles from "../../widgets/sheet/sheet.module.css";
+import { sessionSummary, settledResource } from "../needsYouTestUtils";
 import { MOBILE_QUERY } from "../useIsMobile";
 import type { PinSectionSummary } from "./actions";
 import { PinSectionPicker, type PinSectionPickerProps } from "./PinSectionPicker";
@@ -18,18 +19,14 @@ const generation = "generation_test";
 const pinKey = { kind: "pin_catalog" as const, offset: 0, limit: 100 };
 
 function session(overrides: Partial<NavigationSessionSummary> = {}): NavigationSessionSummary {
-  return {
+  return sessionSummary({
     ref: "local:s1",
-    host_id: "local",
     session_id: "s1",
     title: "Session one",
     project: "Project",
-    state: "idle",
-    kind: "session",
     live: false,
-    children: [],
     ...overrides,
-  };
+  });
 }
 
 const CLIENT: PinSectionSummary = { id: "client", name: "Client", member_count: 0 };
@@ -46,23 +43,16 @@ function props(overrides: Partial<PinSectionPickerProps> = {}): PinSectionPicker
 }
 
 function pinCatalogResource(sections: PinSectionSummary[], remaining = 0): ResourceState {
-  return {
-    key: pinKey,
-    data: {
+  return settledResource(
+    pinKey,
+    {
       generation_id: generation,
       revision: 1,
       pin_sections: sections.map((s) => ({ id: s.id, name: s.name, count: s.member_count })),
       remaining,
     },
-    loadedRevision: 1,
-    targetRevision: 1,
-    forceToken: 0,
-    etag: "a",
-    loading: false,
-    stale: false,
-    error: null,
-    generationID: generation,
-  };
+    { targetRevision: 1, etag: "a" },
+  );
 }
 
 function seedPinCatalog(sections: PinSectionSummary[], remaining = 0): ResourceState {

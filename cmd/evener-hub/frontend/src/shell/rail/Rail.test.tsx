@@ -57,6 +57,7 @@ import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../acti
 import { ClientProvider } from "../clientContext";
 import { MobilePanel } from "../mobile/MobilePanel";
 import { NavigationChromeProvider } from "../navigationChrome";
+import { sessionSummary } from "../needsYouTestUtils";
 import { registerPaneForTests } from "../paneRegistry";
 import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY, resetMobileViewportForTests, TABLET_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
@@ -70,18 +71,7 @@ import { RailRenderObserver } from "./railRenderObserver";
 import { adaptNavigationResources } from "./railResources";
 
 function summary(overrides: Partial<NavigationSessionSummary> = {}): NavigationSessionSummary {
-  return {
-    ref: "local:a",
-    host_id: "local",
-    session_id: "a",
-    title: "Session A",
-    project: "Proj",
-    state: "idle",
-    kind: "session",
-    live: true,
-    children: [],
-    ...overrides,
-  };
+  return sessionSummary(overrides);
 }
 class ArchiveRecordingPort extends MemoryTranscriptCachePort {
   readonly calls: Array<{ refs: readonly string[]; archived: boolean }> = [];
