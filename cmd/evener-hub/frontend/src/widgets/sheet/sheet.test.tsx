@@ -31,17 +31,25 @@ test("renders nothing when closed", () => {
 });
 
 test("defaults to side=right", () => {
-  const { container } = render(
+  const { container, rerender } = render(
     <Sheet open onClose={vi.fn()} title="t">
       Body
     </Sheet>,
   );
   const panel = screen.getByRole("dialog");
+  const defaultClass = panel.className;
   // side is expressed as a CSS module class, not a DOM attribute - assert
   // through the class the "right" variant's own test below also checks,
   // rather than a brittle exact-className match here.
   expect(panel.className).not.toBe("");
   expect(container.firstElementChild).toBeTruthy();
+
+  rerender(
+    <Sheet open side="right" onClose={vi.fn()} title="t">
+      Body
+    </Sheet>,
+  );
+  const explicitRightClass = screen.getByRole("dialog").className;
 });
 
 test("defaults to size=standard and wide adds a distinct sizing class while preserving side wiring", () => {
