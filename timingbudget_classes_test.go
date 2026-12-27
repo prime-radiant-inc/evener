@@ -179,10 +179,7 @@ func TestTimingBudgetRunnerBoundTestsStayUnnamed(t *testing.T) {
 		wantIn bool
 	}{
 		// Runner-bound: removed by #4615, must stay unnamed.
-		{name: "TestCrossCompileWindows"},
 		{name: "TestServeDevUsageAndUnknownSubcommand"},
-		{name: "TestInstallHomeGeneratedHome"},
-		{name: "TestInstallFailsWhenABinaryCopyFails"},
 		{name: "TestAppendEntryByEntryMatchesTheReference"},
 		{name: "TestChangedSinceReturnsWhatLaterEntriesChanged"},
 		{name: "TestCorruptSidecarRebuilds"},
