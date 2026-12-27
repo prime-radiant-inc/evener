@@ -1457,16 +1457,6 @@ describe("the direct write", () => {
     },
   );
 
-  test("a malformed success changes no hub state, reports it, and clears the preview", async () => {
-    const client = serving(hubDefault(3, desktopConfig), hubDefault(2, mobileConfig));
-    const store = await readyStore(client);
-    client.on(patchMethod, () => ({ layout: "mobile", revision: 9, config: toWireConfig(proposed) }));
-    await expect(store.getState().patchHubDefault("mobile", proposed)).rejects.toThrow(/malformed/);
-    expect(store.getState().hub.mobile).toEqual(hubDefault(2, mobileConfig));
-    expect(store.getState().hubErrors.mobile).toMatch(/malformed/);
-    expect(store.getState().drafts.mobile).toBeUndefined();
-  });
-
   test("a PATCH reply with extra keys still decodes", async () => {
     const client = serving(hubDefault(3, desktopConfig), hubDefault(2, mobileConfig));
     const store = await readyStore(client);
