@@ -100,17 +100,11 @@ func sandboxedEnvWithDenylist(t *testing.T, mode sandbox.Mode, extraDeny ...stri
 	return env, home, worktree
 }
 
-// newSB builds a sandboxFS for mode over a fresh worktree beneath a fake home,
-// returning the fs, the home dir, and the worktree root. The worktree is NOT a
-// git repo (NonGit layout) so the whole temp tree is the writable/readable root
-// without git-metadata carve-outs muddying the base cases.
+// newSB builds a sandboxFS for mode over the non-git worktree sbWorktree makes,
+// returning the fs, the home dir, and the worktree root.
 func newSB(t *testing.T, mode sandbox.Mode) (*sandboxFS, string, string) {
 	t.Helper()
-	home := realTempDir(t)
-	worktree := filepath.Join(home, "project")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	home, worktree := sbWorktree(t)
 	rp := resolvePolicy(t, mode, home, worktree)
 	s := newSandboxFS(rp)
 	t.Cleanup(s.close)
