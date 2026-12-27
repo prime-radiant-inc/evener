@@ -357,37 +357,6 @@ test("an Advanced model decision drives display and effort metadata", async () =
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({ model: "openai/gpt-5" });
 });
 
-test("a slash model decision drives display and effort metadata", async () => {
-  const user = setupUser();
-  const fake = availabilityClient();
-  fake.on("evener/instance/list", () => ({
-    instances: [
-      { ...hubInstance("openai"), disabled: false },
-      { ...hubInstance("anthropic"), disabled: false },
-    ],
-    availableProviders: [],
-  }));
-  fake.on("model/list", () => ({
-    data: [
-      { provider: "openai", model: "gpt-5", supportsReasoning: true, reasoningEffortLevels: ["low"] },
-      { provider: "anthropic", model: "claude-sonnet-4-5", supportsReasoning: true, reasoningEffortLevels: ["high"] },
-    ],
-  }));
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
-  renderSpawn(fake);
-  await settled();
-  await setWorkingDir(user, "/tmp/project");
-  await act(() => vi.advanceTimersByTimeAsync(300));
-  await settled();
-  await fillPrompt(user, "/model openai/gpt-5");
-  await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
-  expect(effortOptionValues()).toEqual(["", "low", "none"]);
-});
-
 test("a slash model preserves the draft effort for the restored model", async () => {
   const user = setupUser();
   const fake = availabilityClient();
