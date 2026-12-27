@@ -9,6 +9,7 @@ import { resetMobileViewportForTests } from "../../shell/useIsMobile";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { resetCredentialsStoreForTests } from "../../stores/credentials";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { Button } from "../../widgets";
 import buttonStyles from "../../widgets/button/button.module.css";
 import Welcome from "./Welcome";
 import { WelcomeContent } from "./WelcomeContent";
@@ -183,6 +184,38 @@ test('clicking "Jump back in" opens that session\'s pane', async () => {
   render(<Welcome params={{}} paneId="welcome" focused={true} />);
   await user.click(screen.getByRole("button", { name: /Jump back in/ }));
   expect(window.location.pathname).toBe(`/s/${encodeURIComponent("local:live1")}`);
+});
+
+// Issue #197: a server-truncated-but-still-wide (200-rune) resume-candidate
+// title must render in full in the DOM - the fix wraps it, it must not be
+// client-side truncated out of existence. (This one already passes today:
+// jsdom renders the whole text node regardless of CSS; it's the regression
+// pin that the wrapping fix must never drop the text from the DOM.)
+const LONG_TITLE =
+  "This means that we're going to cover all of the binary names, all of the command entry points, and every alias the installer ships, in one pass so nothing is missed";
+
+test("the full long resume-candidate title is present in the DOM, not truncated away", () => {
+  setRows([], [node({ ref: "local:long1", title: LONG_TITLE })]);
+  render(<Welcome params={{}} paneId="welcome" focused={true} />);
+  const button = screen.getByRole("button", { name: /Jump back in/ });
+  expect(button.textContent).toContain(LONG_TITLE);
+});
+
+// Issue #197 root cause: Button keeps its label on one line, which made the
+// 200-rune title unbreakable and inflated the flex column past the viewport.
+// The resume button opts into Button's own `wrap`; the welcome stylesheet must
+// not reach into Button to do it locally.
+test("the resume-candidate button is a wrapping Button, with no local override of Button's look", () => {
+  setRows([], [node({ ref: "local:long1", title: LONG_TITLE })]);
+  render(<Welcome params={{}} paneId="welcome" focused={true} />);
+  const resumeClass = screen.getByRole("button", { name: /Jump back in/ }).className;
+  cleanup();
+  render(
+    <Button variant="primary" wrap>
+      reference
+    </Button>,
+  );
+  expect(resumeClass).toBe(screen.getByRole("button").className);
 });
 
 // T6: a quiet hint row teaching the three chords a new person has no other
