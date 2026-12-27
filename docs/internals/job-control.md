@@ -1896,11 +1896,12 @@ Rules:
 - Live escalation saves and arms the same ID at the root before resolving
   the source row. [Restart repair](../subagent-management/11-delegate-resource-model.md#restart-and-lazy-restore)
   can transfer a closed delegate's work to a nearer ancestor.
-- A stopping subtree durably discards rows no generation accepted, and a
-  stop that lands on a generation's accepted-but-unpresented row quiet-stamps it
-  with `held_through` in the same `Apply` that recomputes `NeedsAttention`: the
-  queue stays durable but quiet, the root wires idle, and a fresh committed wake
-  or an explicit send releases the hold.
+- Stopping a turn can mark an accepted but unpresented row with
+  `held_through` in the same `Apply` that recomputes `NeedsAttention`.
+  A fresh committed wake or an explicit send can release the hold.
+  [Subtree cleanup](../subagent-management/11-delegate-resource-model.md#completion)
+  resolves every pending row for covered delegates, including held
+  rows. It preserves the messages in the transcript.
 - If the owner is mid-turn or awaiting an `ask_user` reply, attention waits for
   the next safe boundary. Wakes coalesce, but committed entries do not vanish.
 - Attention a turn already showed the model is consumed with that turn. When a

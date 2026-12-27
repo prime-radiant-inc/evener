@@ -935,8 +935,8 @@ projection — without constructing or consulting a runtime. No child transcript
 marker is written, so a cold stop needs no transcript writer, and a transcript
 row the journal already resolved is history rather than work. Cancellation can
 commit a new attention entry, so cleanup repeats until one final locked
-validation observes no active work, receipts, or unheld attention row and can
-append stop completed in that same critical section.
+validation finds no active work, receipts, or pending attention rows,
+including held rows. It records completion under the same lock.
 
 Delivery admission serializes with stop by creating one process-local receipt
 under the controller mutex after revalidating the exact head and receiver.
@@ -1477,10 +1477,11 @@ Process-local start reservations disappear. For a run marked
 | `settling` | Finish from the prepared packet. A missing packet is an error. |
 | `stopping` | Record `stopped/stopped_by_parent`. Once the open bit clears, continue cleanup without repeating the finish, delivery, or capacity release. |
 
-Read shell evidence outside the controller lock. Repair the shell store
-and resolve outstanding unheld child rows in the delegate journal.
-Repeat until the final locked check permits stop completion. This
-step needs no child runtime.
+Read shell evidence outside the controller lock. Repair the shell
+store. For a pending subtree stop, resolve every pending attention row
+for the covered delegates in the journal, including held rows. Preserve
+their transcript history. Repeat until the final locked check permits
+stop completion. This step needs no child runtime.
 
 After reconciliation, repair shell attention and close delegates with
 missing restore inputs. Closure is permanent. Transfer a closed
@@ -1679,8 +1680,10 @@ send or a fresh committed wake releases holds. A deferred delivery
 can release only the holds covered by its earlier sample. Otherwise
 an old delivery could undo a newer Stop.
 
-[Subtree cleanup](#completion) resolves outstanding unheld rows in
-the delegate journal. A cold child needs no writer for this.
+A [subtree stop](#completion) also covers a delegate's earlier holds.
+[Cleanup](../../agent/delegate_tree_restore.go) resolves all pending
+attention rows for each covered delegate in the journal. It leaves
+the transcript intact. A cold child needs no writer for this.
 
 During live operation, [escalation](../../agent/delegate_attention_escalation.go)
 saves and arms the message at the root before resolving the source ID.

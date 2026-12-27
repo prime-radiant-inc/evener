@@ -240,7 +240,8 @@ A delegate row on the wire carries several facts from this machine:
 Use the outcome of a terminal row even if an older phase lingers.
 [`needsAttention`](../subagent-management/11-delegate-resource-model.md#attention-drives)
 means the delegate can handle queued input. It can be true between runs.
-A row held by Stop stays queued without raising the flag. The web
+A row held by a turn stop stays queued without raising the flag. A
+subtree stop clears even held rows for the delegates it covers. The web
 [delegate dot](../../appwire-client/typescript/delegateDetails.ts) accepts
 older phases such as `awaiting_input`. It never turns `needsAttention`
 into a request for a person.
