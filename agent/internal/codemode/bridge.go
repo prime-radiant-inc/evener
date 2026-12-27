@@ -907,10 +907,46 @@ type inboundBlobStream struct {
 	closed  bool
 }
 
-// ExecuteCell runs one JavaScript cell on req.Lease, multiplexing streamed
-// output, blob uploads, and host calls (`phase`, `log`, `sleep`), then stages
-// the resulting workspace generation and projects the output within budget.
-func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
+// cellRun carries the state shared by the stages of one ExecuteCell call.
+type cellRun struct {
+	outerTurnCtx context.Context
+	req          CellRequest
+	clk          clock.Clock
+	limits       CellLimits
+	startTime    time.Time
+	res          CellResult
+
+	explicitTimeout    bool
+	timeoutMS          int
+	effectiveTimeoutMS atomic.Int64
+	maxOutputTokens    int
+	cellGen            uint64
+	epoch              uint64
+	evalReqID          string
+
+	cellCtx         context.Context
+	cellCancel      context.CancelFunc
+	reacquireCtx    context.Context
+	reacquireCancel context.CancelFunc
+
+	hookStopCh         chan string
+	hookStopOnce       sync.Once
+	hookStoppedFlag    atomic.Bool
+	hookStopReasonMu   sync.Mutex
+	hookStopReasonText string
+
+	timedOutFlag atomic.Bool
+	timeoutCh    chan struct{}
+	timer        *pauseableTimer
+
+	frameCh    chan frameRead
+	stopRead   chan struct{}
+	readerDone chan struct{}
+}
+
+// prepareCellExecution validates the request, derives the per-cell budget,
+// and writes the eval_cell frame to the worker.
+func prepareCellExecution(outerTurnCtx context.Context, req CellRequest) (*cellRun, bool) {
 	if outerTurnCtx == nil {
 		outerTurnCtx = context.Background()
 	}
@@ -921,24 +957,31 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	limits := req.Limits.withDefaults()
 	startTime := clk.Now()
 
-	res := CellResult{
-		Evidence: schema.CodeCallEvidence{
-			OuterCallID: req.OuterCallID,
-			CellID:      req.CellID,
+	run := &cellRun{
+		outerTurnCtx: outerTurnCtx,
+		req:          req,
+		clk:          clk,
+		limits:       limits,
+		startTime:    startTime,
+		res: CellResult{
+			Evidence: schema.CodeCallEvidence{
+				OuterCallID: req.OuterCallID,
+				CellID:      req.CellID,
+			},
 		},
 	}
-	failCell := func(code, msg string, discard bool) CellResult {
-		res.Status = "error"
-		res.DiscardWorker = discard
-		res.ErrorCode = code
-		res.ErrorMessage = msg
-		res.Output = msg
-		res.FullOutput = msg
-		res.Evidence.Status = res.Status
-		return res
+	failCell := func(code, msg string, discard bool) {
+		run.res.Status = "error"
+		run.res.DiscardWorker = discard
+		run.res.ErrorCode = code
+		run.res.ErrorMessage = msg
+		run.res.Output = msg
+		run.res.FullOutput = msg
+		run.res.Evidence.Status = run.res.Status
 	}
 	if req.Lease == nil || req.Host == nil {
-		return failCell("unavailable", "code worker lease or bridge host unavailable", false)
+		failCell("unavailable", "code worker lease or bridge host unavailable", false)
+		return run, false
 	}
 
 	explicitTimeout := req.TimeoutMS > 0
@@ -947,8 +990,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 		timeoutMS = limits.DefaultTimeoutMS
 	}
 	timeoutMS = min(timeoutMS, limits.MaxTimeoutMS)
-	var effectiveTimeoutMS atomic.Int64
-	effectiveTimeoutMS.Store(int64(timeoutMS))
+	run.effectiveTimeoutMS.Store(int64(timeoutMS))
 
 	maxOutputTokens := req.MaxOutputTokens
 	if maxOutputTokens <= 0 {
@@ -967,76 +1009,126 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	// reacquireCtx wakes a goroutine blocked reacquiring the CPU permit as soon
 	// as the cell stops, times out, or a hook asks it to stop.
 	reacquireCtx, reacquireCancel := context.WithCancel(cellCtx)
-	defer reacquireCancel()
 
-	hookStopCh := make(chan string, 1)
-	var hookStopOnce sync.Once
-	var hookStoppedFlag atomic.Bool
-	var hookStopReasonMu sync.Mutex
-	var hookStopReasonText string
-	notifyHookStop := func(reason string) {
-		hookStopOnce.Do(func() {
-			hookStopReasonMu.Lock()
-			hookStopReasonText = reason
-			hookStopReasonMu.Unlock()
-			hookStoppedFlag.Store(true)
-			reacquireCancel()
-			hookStopCh <- reason
-		})
-	}
-	readHookStopReason := func() string {
-		hookStopReasonMu.Lock()
-		defer hookStopReasonMu.Unlock()
-		return hookStopReasonText
-	}
+	run.explicitTimeout = explicitTimeout
+	run.timeoutMS = timeoutMS
+	run.maxOutputTokens = maxOutputTokens
+	run.cellGen = cellGen
+	run.epoch = epoch
+	run.evalReqID = evalReqID
+	run.cellCtx = cellCtx
+	run.cellCancel = cellCancel
+	run.reacquireCtx = reacquireCtx
+	run.reacquireCancel = reacquireCancel
+	run.hookStopCh = make(chan string, 1)
 
 	evalFrame, err := codemodewire.NewFrame(codemodewire.FrameEvalCell, epoch, cellGen, evalReqID, codemodewire.EvalCellPayload{
 		Code: req.Code,
 	})
 	if err != nil {
 		cellCancel()
-		return failCell("protocol_error", err.Error(), false)
+		failCell("protocol_error", err.Error(), false)
+		return run, false
 	}
 	if err := req.Lease.WriteFrame(evalFrame); err != nil {
 		cellCancel()
-		return failCell(classifyLeaseError(err), err.Error(), true)
+		failCell(classifyLeaseError(err), err.Error(), true)
+		return run, false
 	}
+	return run, true
+}
 
-	var timedOutFlag atomic.Bool
-	timeoutCh := make(chan struct{})
+func (r *cellRun) notifyHookStop(reason string) {
+	r.hookStopOnce.Do(func() {
+		r.hookStopReasonMu.Lock()
+		r.hookStopReasonText = reason
+		r.hookStopReasonMu.Unlock()
+		r.hookStoppedFlag.Store(true)
+		r.reacquireCancel()
+		r.hookStopCh <- reason
+	})
+}
+
+func (r *cellRun) readHookStopReason() string {
+	r.hookStopReasonMu.Lock()
+	defer r.hookStopReasonMu.Unlock()
+	return r.hookStopReasonText
+}
+
+func (r *cellRun) startTimer() {
 	var timeoutOnce sync.Once
-	timer := newPauseableTimer(clk, time.Duration(timeoutMS)*time.Millisecond, func() {
-		timedOutFlag.Store(true)
-		reacquireCancel()
+	r.timeoutCh = make(chan struct{})
+	r.timer = newPauseableTimer(r.clk, time.Duration(r.timeoutMS)*time.Millisecond, func() {
+		r.timedOutFlag.Store(true)
+		r.reacquireCancel()
 		timeoutOnce.Do(func() {
-			close(timeoutCh)
+			close(r.timeoutCh)
 		})
 	})
+}
 
-	frameCh := make(chan frameRead, 32)
-	stopRead := make(chan struct{})
-	readerDone := make(chan struct{})
+func (r *cellRun) startFrameReader() {
+	r.frameCh = make(chan frameRead, 32)
+	r.stopRead = make(chan struct{})
+	r.readerDone = make(chan struct{})
 	go func() {
-		defer close(readerDone)
+		defer close(r.readerDone)
 		for {
-			f, readErr := req.Lease.ReadFrame()
+			f, readErr := r.req.Lease.ReadFrame()
 			if readErr != nil {
 				select {
-				case frameCh <- frameRead{err: readErr}:
-				case <-stopRead:
+				case r.frameCh <- frameRead{err: readErr}:
+				case <-r.stopRead:
 				}
 				return
 			}
 			select {
-			case frameCh <- frameRead{frame: f}:
-			case <-stopRead:
+			case r.frameCh <- frameRead{frame: f}:
+			case <-r.stopRead:
 				return
 			}
-			if f.Type == codemodewire.FrameCellDone && f.WorkerEpoch == epoch && f.CellGen == cellGen {
+			if f.Type == codemodewire.FrameCellDone && f.WorkerEpoch == r.epoch && f.CellGen == r.cellGen {
 				return
 			}
 		}
 	}()
+}
+
+// ExecuteCell runs one JavaScript cell on req.Lease, multiplexing streamed
+// output, blob uploads, and host calls (`phase`, `log`, `sleep`), then stages
+// the resulting workspace generation and projects the output within budget.
+func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
+	run, ok := prepareCellExecution(outerTurnCtx, req)
+	if !ok {
+		if run.reacquireCancel != nil {
+			run.reacquireCancel()
+		}
+		return run.res
+	}
+	defer run.reacquireCancel()
+	run.startTimer()
+	run.startFrameReader()
+
+	clk := run.clk
+	limits := run.limits
+	startTime := run.startTime
+	res := run.res
+	explicitTimeout := run.explicitTimeout
+	maxOutputTokens := run.maxOutputTokens
+	cellGen := run.cellGen
+	epoch := run.epoch
+	evalReqID := run.evalReqID
+	cellCtx := run.cellCtx
+	cellCancel := run.cellCancel
+	reacquireCtx := run.reacquireCtx
+	hookStopCh := run.hookStopCh
+	notifyHookStop := run.notifyHookStop
+	readHookStopReason := run.readHookStopReason
+	timer := run.timer
+	timeoutCh := run.timeoutCh
+	frameCh := run.frameCh
+	stopRead := run.stopRead
+	readerDone := run.readerDone
 
 	replyCh := make(chan hostReply, limits.MaxOutstandingHostCalls+8)
 	loopDone := make(chan struct{})
@@ -1157,7 +1249,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	}
 
 	sendHostReply := func(rep hostReply) {
-		if hookStoppedFlag.Load() {
+		if run.hookStoppedFlag.Load() {
 			return
 		}
 		select {
@@ -1380,7 +1472,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 		}
 
 		// Fence any new nested call once a PostToolUse hook has requested stop.
-		if hookStoppedFlag.Load() {
+		if run.hookStoppedFlag.Load() {
 			_ = writeHostResponse(hostReply{
 				reqID:   frame.ReqID,
 				payload: toolErrorResponse(hc.Method, "hook_stopped", "nested call fenced after post-tool hook requested stop", nil, ""),
@@ -1432,8 +1524,8 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				if extended, newRem := timer.ExtendToAtLeast(minRemaining, maxRemaining); extended {
 					newTotal := min(int64((elapsed+newRem)/time.Millisecond), int64(limits.MaxTimeoutMS))
 					for {
-						cur := effectiveTimeoutMS.Load()
-						if newTotal <= cur || effectiveTimeoutMS.CompareAndSwap(cur, newTotal) {
+						cur := run.effectiveTimeoutMS.Load()
+						if newTotal <= cur || run.effectiveTimeoutMS.CompareAndSwap(cur, newTotal) {
 							break
 						}
 					}
@@ -1744,7 +1836,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					defer timer.Pause(false)
 					spawned, err := req.Host.AgentSpawn(cellCtx, agentReq)
 					if err != nil {
-						if !hookStoppedFlag.Load() {
+						if !run.hookStoppedFlag.Load() {
 							sendReply(frame.ReqID, classifyAgentErrorResponse(opName, err))
 						}
 						return
@@ -1754,7 +1846,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 						launchedHandles = append(launchedHandles, spawned.ID)
 						stateMu.Unlock()
 					}
-					if hookStoppedFlag.Load() {
+					if run.hookStoppedFlag.Load() {
 						return
 					}
 					sendReply(frame.ReqID, okJSONResponse(spawned))
@@ -1774,7 +1866,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					aRes, err = req.Host.AgentRun(cellCtx, agentReq)
 				}
 				if err != nil {
-					if !hookStoppedFlag.Load() {
+					if !run.hookStoppedFlag.Load() {
 						sendReply(frame.ReqID, classifyAgentErrorResponse(opName, err))
 					}
 					return
@@ -1784,7 +1876,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					agentCalls = append(agentCalls, rec)
 					stateMu.Unlock()
 				}
-				if hookStoppedFlag.Load() {
+				if run.hookStoppedFlag.Load() {
 					return
 				}
 				sendReply(frame.ReqID, okJSONResponse(aRes))
@@ -1972,7 +2064,7 @@ loop:
 			case codemodewire.FrameHostCall:
 				dispatchHostCall(f)
 			case codemodewire.FrameCellDone:
-				if hookStoppedFlag.Load() {
+				if run.hookStoppedFlag.Load() {
 					hookStopped = true
 					hookReason = readHookStopReason()
 					break loop
@@ -1989,17 +2081,17 @@ loop:
 			if inFlight > 0 {
 				inFlight--
 			}
-			if hookStoppedFlag.Load() {
+			if run.hookStoppedFlag.Load() {
 				hookStopped = true
 				hookReason = readHookStopReason()
 				break loop
 			}
 			if err := writeHostResponse(rep); err != nil {
 				switch {
-				case hookStoppedFlag.Load():
+				case run.hookStoppedFlag.Load():
 					hookStopped = true
 					hookReason = readHookStopReason()
-				case timedOutFlag.Load():
+				case run.timedOutFlag.Load():
 					timedOut = true
 				case outerTurnCtx.Err() != nil:
 					outerCanceled = true
@@ -2094,7 +2186,7 @@ loop:
 	closeAllBlobStreams(context.Canceled)
 	hostCallWG.Wait()
 	<-readerDone
-	if !hookStopped && hookStoppedFlag.Load() {
+	if !hookStopped && run.hookStoppedFlag.Load() {
 		hookStopped = true
 		hookReason = readHookStopReason()
 		if !discardWorker {
@@ -2120,7 +2212,7 @@ loop:
 	res.Evidence.AgentCalls = slices.Clone(agentCalls)
 	stateMu.Unlock()
 
-	finalTimeoutMS := int(effectiveTimeoutMS.Load())
+	finalTimeoutMS := int(run.effectiveTimeoutMS.Load())
 	switch {
 	case timedOut:
 		res.OK = false
