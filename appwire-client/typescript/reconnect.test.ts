@@ -364,6 +364,7 @@ describe("AppwireClient reconnect", () => {
     for (const delay of expectedDelays) {
       const before = sockets.length;
       await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(sockets.length).toBe(before); // no dial before the delay elapses
       await vi.advanceTimersByTimeAsync(1);
       expect(sockets.length).toBe(before + 1); // exactly one new dial, exactly at this delay
 
