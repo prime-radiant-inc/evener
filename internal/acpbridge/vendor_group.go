@@ -130,8 +130,8 @@ func loadVendorGroup(stateDir, sessionID string) (string, vendorGroup, bool, err
 	return path, v, true, nil
 }
 
-// vendorGroupExitTimeout bounds how long a reap waits for a signaled group to
-// leave the process table.
+// vendorGroupExitTimeout bounds how long a reap waits for a group to leave the
+// process table.
 const vendorGroupExitTimeout = 5 * time.Second
 
 // ReapVendorGroupStrict ends the claimed harness process group and reports a
@@ -139,13 +139,19 @@ const vendorGroupExitTimeout = 5 * time.Second
 // confirm. It is the preflight of a destructive cleanup, so unlike
 // ReapVendorGroup it fails instead of treating an unreadable claim as nothing
 // to do: a caller about to unlink a session's files must know that no vendor
-// process survives it.
+// process survives it. A group it may not signal is never signaled, but refusing
+// it takes the whole exit bound, because on macOS a dead group that is not
+// collected yet looks the same.
 func ReapVendorGroupStrict(stateDir, sessionID string) error {
 	path, v, ok, err := loadVendorGroup(stateDir, sessionID)
 	if err != nil || !ok {
 		return err
 	}
 	held, err := vendorGroupExitPending(v.ProcessGroupID, v.StartedAt)
+	if errors.Is(err, syscall.EPERM) && waitVendorGroupExit(v.ProcessGroupID) == nil {
+		// The group left the process table while this waited.
+		held, err = false, nil
+	}
 	if err != nil {
 		return fmt.Errorf("probe vendor group %d for %s: %w", v.ProcessGroupID, sessionID, err)
 	}
@@ -180,8 +186,8 @@ func vendorGroupExitPending(pgid int, startedAt time.Time) (bool, error) {
 	}
 }
 
-// waitVendorGroupExit blocks until the signaled group has left the process
-// table. A group that survives the bound is reported, not assumed gone.
+// waitVendorGroupExit blocks until the group has left the process table. It
+// sends no signal. A group that survives the bound is reported, not assumed gone.
 //
 // EPERM does not end the wait: macOS also answers it for a group whose
 // processes are all dead but not yet collected by their parent. A group the
