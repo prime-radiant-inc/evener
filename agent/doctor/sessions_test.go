@@ -163,6 +163,156 @@ func sessionsFixture(t *testing.T) (base, root, child, oldSID string) {
 	return base, root, child, oldSID
 }
 
+// Not parallel: rows share one fixture built once.
+func TestListSessions_Report(t *testing.T) {
+	base, root, child, oldSID := sessionsFixture(t)
+	res, err := ListSessions(context.Background(), base, SessionsOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		check func(t *testing.T)
+	}{
+		{
+			name: "enumerates all by default",
+			check: func(t *testing.T) {
+				if len(res.Sessions) != 3 {
+					t.Fatalf("sessions = %d, want 3 (no --since filter): %+v", len(res.Sessions), res.Sessions)
+				}
+				if len(res.Unreadable) != 0 {
+					t.Fatalf("unreadable = %+v, want none", res.Unreadable)
+				}
+			},
+		},
+		{
+			name: "sorts by last activity descending",
+			check: func(t *testing.T) {
+				rows := res.Sessions
+				if len(rows) < 2 {
+					t.Fatalf("need at least 2 rows to check order, got %d", len(rows))
+				}
+				if rows[0].SessionID != child {
+					t.Errorf("rows[0] = %s, want %s (most recent last-activity first)", rows[0].SessionID, child)
+				}
+				for i := 1; i < len(rows); i++ {
+					if rows[i-1].LastActivity.Before(rows[i].LastActivity) {
+						t.Errorf("rows not sorted by last activity descending: row %d (%s, %s) before row %d (%s, %s)",
+							i-1, rows[i-1].SessionID, rows[i-1].LastActivity, i, rows[i].SessionID, rows[i].LastActivity)
+					}
+				}
+			},
+		},
+		{
+			name: "parent linkage and subagent flag",
+			check: func(t *testing.T) {
+				var childRow *SessionRow
+				for i := range res.Sessions {
+					if res.Sessions[i].SessionID == child {
+						childRow = &res.Sessions[i]
+					}
+				}
+				if childRow == nil {
+					t.Fatalf("child session %s missing from rows: %+v", child, res.Sessions)
+				}
+				if !childRow.IsSubagent {
+					t.Error("child.IsSubagent = false, want true")
+				}
+				if childRow.ParentSessionID != root {
+					t.Errorf("child.ParentSessionID = %q, want %q", childRow.ParentSessionID, root)
+				}
+			},
+		},
+		{
+			name: "outcome hint",
+			check: func(t *testing.T) {
+				byID := map[string]SessionRow{}
+				for _, r := range res.Sessions {
+					byID[r.SessionID] = r
+				}
+				if got := byID[root].Outcome; got != "end_turn=true decision=approve" {
+					t.Errorf("root outcome = %q, want end_turn=true decision=approve", got)
+				}
+				if got := byID[child].Outcome; got != "none" {
+					t.Errorf("child outcome = %q, want none (last assistant turn has no result-tool call)", got)
+				}
+			},
+		},
+		{
+			name: "delegate and observer counts",
+			check: func(t *testing.T) {
+				var rootRow SessionRow
+				for _, r := range res.Sessions {
+					if r.SessionID == root {
+						rootRow = r
+					}
+				}
+				if rootRow.DelegateCount != 1 {
+					t.Errorf("root DelegateCount = %d, want 1", rootRow.DelegateCount)
+				}
+				if rootRow.ObserverCount != 1 {
+					t.Errorf("root ObserverCount = %d, want 1", rootRow.ObserverCount)
+				}
+			},
+		},
+		{
+			name: "transcript bytes",
+			check: func(t *testing.T) {
+				for _, r := range res.Sessions {
+					if r.TranscriptBytes <= 0 {
+						t.Errorf("session %s TranscriptBytes = %d, want > 0", r.SessionID, r.TranscriptBytes)
+					}
+				}
+			},
+		},
+		{
+			name: "human table",
+			check: func(t *testing.T) {
+				out := RenderSessions(res)
+				for _, want := range []string{root, child, oldSID, "sessions=3"} {
+					if !strings.Contains(out, want) {
+						t.Errorf("rendered table missing %q:\n%s", want, out)
+					}
+				}
+			},
+		},
+		{
+			// TestListSessions_JSONFields is a smoke test that SessionsResult's JSON shape
+			// is stable and carries the fields a batch study script would parse.
+			name: "JSON fields",
+			check: func(t *testing.T) {
+				b, err := json.Marshal(res)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var m map[string]any
+				if err := json.Unmarshal(b, &m); err != nil {
+					t.Fatal(err)
+				}
+				for _, key := range []string{"sessions", "unreadable"} {
+					if _, ok := m[key]; !ok {
+						t.Errorf("SessionsResult JSON missing field %q: %s", key, string(b))
+					}
+				}
+				sessions, _ := m["sessions"].([]any)
+				if len(sessions) == 0 {
+					t.Fatalf("no sessions in JSON: %s", string(b))
+				}
+				row, _ := sessions[0].(map[string]any)
+				for _, key := range []string{"session_id", "bucket", "started_at", "last_activity", "models", "turn_count", "transcript_bytes", "is_subagent", "delegate_count", "observer_count", "outcome"} {
+					if _, ok := row[key]; !ok {
+						t.Errorf("SessionRow JSON missing field %q: %s", key, string(b))
+					}
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t)
+		})
+	}
+}
+
 func TestListSessions_EnumeratesAllByDefault(t *testing.T) {
 	base, _, _, _ := sessionsFixture(t)
 	res, err := ListSessions(context.Background(), base, SessionsOpts{})
