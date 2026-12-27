@@ -141,21 +141,22 @@ routes resolves that discovery and wakes parked deliveries before waiting for
 their acknowledgements. Known targets retain their ordering barrier; updates
 for a route that remains unbound do not enter a different session's stream.
 
-The command owner has a longer lifetime, through downstream subscription
-handoff. It retains daemon-departure announcements until in-flight handoffs
-finish, allowing a newly subscribed route to receive recovery after routing is
-known. Replay tracks served routes, so a second subscriber joining an already
-served route can still miss that announcement; see
-[the same-route recovery gap](https://github.com/prime-radiant-inc/evener/issues/4684).
-Cancellation releases read ownership; connection loss
-fences the old epoch, and rejoining establishes a fresh snapshot and ordered
-live stream. These guarantees apply to every AppWire client, including browser
-tabs and background subscriptions and native clients. Reads alone
-never launch or stop a daemon.
+The command stays active through downstream subscription. If the daemon
+leaves while a second tab joins the same route, the hub defers that route's
+announcement until the handoff ends. Both tabs can receive it together.
+Other routes can receive their own announcements in the meantime.
+The [relay guide](hub-relay.md) explains how the hub retains a copy without
+blocking the source, limits pending deliveries, and discards stale bindings.
+
+Cancellation releases read ownership. Connection loss fences the old epoch.
+Rejoining establishes a fresh snapshot and ordered live stream. These rules
+cover foreground and background reads from all AppWire clients. Reading
+alone never launches or stops a daemon.
 
 After a connection is replaced, the source relay restores each subscribed ref
-separately. Once a ref's read succeeds, the relay announces its recovery resync
-and leaves the ref alone for the life of that connection. A ref the daemon
+separately. The first read queues a resync before the daemon answers.
+A refusal can therefore precede a second hint on a successful retry.
+The recovery loop leaves successful refs alone on that connection. A ref the daemon
 refuses, such as a finished subagent with no runtime in a restarted daemon, is
 retried with backoff while a subscription still wants it; one that no
 subscription wants is read once and left. Refusals neither hold up nor

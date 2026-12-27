@@ -167,6 +167,15 @@ Restoring an old backup over newer data loses work. [Storage and backups](securi
 
 ## When something's wrong
 
+If new replies appear but the session still looks closed, give the page
+a chance to refresh that conversation. Check the latest reply and any
+waiting messages before sending again. If the controls still look wrong,
+save a copy of your draft before reopening the same session. The browser
+can send a waiting message automatically when it reconnects. That message
+can restart an idle agent.
+
+If only one session stays stuck, note the time and whether another tab
+shows the same problem. Leave the session running while you investigate.
 See [Troubleshooting](troubleshooting.md).
 
 <a id="trace-browser-appwire-traffic"></a>

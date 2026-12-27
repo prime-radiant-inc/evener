@@ -197,6 +197,28 @@ request is withdrawn, its client leaves, or a deletion refuses it before it
 subscribes, they start the relay themselves; only a refusal by the source reaches
 all of them.
 
+### Targeted refresh
+
+The [hub relay](../internals/hub-relay.md#recover-a-broken-connection) can lose
+its upstream feed while the browser socket stays ready. Treat
+`evener/thread/resync` as a request to read the named ref again. The notice
+doesn't supply the missing events. Refreshing the sidebar alone can leave the
+session marked closed even as new events arrive.
+
+[handleNotification](../../cmd/evener-hub/frontend/src/stores/threads.ts)
+sends the hint straight to `handleReady`. It closes that ref's mutation
+dispatch gate and checks the ordinary reader and watch owners independently.
+An unowned ref gains no reader. A watch requests turns only if needed.
+A second hint can replace a pending read even on the same connection.
+
+Apply the [history response](#from-recorded-history-to-pixels) and replay
+eligible buffered events. Check the client, epoch, and current attempt before
+publishing. A superseded reply cannot restore an old daemon's state. On a
+failed refresh the previous model can stay visible while its owner retries.
+Don't infer permission to send from the cached view.
+
+### Saved and remote sessions
+
 A client that opens a stopped session subscribes to saved history, which no
 daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
 whether for somebody's message, setting or goal, for a schedule or after a hub

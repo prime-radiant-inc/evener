@@ -8,6 +8,7 @@ Start with [architecture](architecture.md), or find the owner of a behavior in [
 
 - **Agent runtime:** [job control](job-control.md), [delegates](subagent-runtime-contracts.md), [sandbox](sandbox-internals.md), [session naming](session-auto-naming.md)
 - **Models:** [providers, credentials and launch](llm-provider-config-and-launch.md), [OpenAI spend diagnostics](openai-spend-diagnostics.md)
+- [Hub relay routing and recovery](hub-relay.md) covers shared connections, event delivery, and stalled reads.
 - **Hub:** [operations](evener-hub-operations.md), [endpoints](evener-hub-endpoints.md), [state](evener-hub-state.md), [web routing](evener-hub-web-routing.md), [idle retirement](daemon-idle-retirement.md), [Managers](managers.md), [device pairing](device-pairing.md)
 - **Extensions:** [skills](skills.md), [hooks](hooks.md), [MCP](mcp.md)
 - **Measurement and audits:** [Terminal-Bench](terminal-bench.md), [simplification audit](simplification-audit.md)
