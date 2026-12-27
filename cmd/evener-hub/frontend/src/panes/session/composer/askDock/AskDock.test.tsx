@@ -1331,9 +1331,12 @@ test("Escape inside the dock sends nothing and preserves both the answer and a t
   fake.on("turn/start", () => new Promise(() => {}));
   render(<AskDock ref="ref_a" />);
 
-  await user.click(screen.getByRole("radio", { name: "Yes" }));
+  const yes = screen.getByRole("radio", { name: "Yes" });
+  await user.click(yes);
   const note = screen.getByPlaceholderText(/note \(optional\)/i);
   await user.type(note, "keep me");
+  await user.keyboard("{Escape}");
+  yes.focus();
   await user.keyboard("{Escape}");
 
   expect(screen.getByText("Deploy?")).toBeTruthy();
