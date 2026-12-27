@@ -15,6 +15,24 @@ The `worktree_dir` setting puts new ones somewhere else. A relative value such a
 
 A worktree separates checkouts and does not restrict writes: with full access, tools can still reach the main checkout and other worktrees. Only a sandbox enforces that boundary, and the choice of sandbox is the user's.
 
+## Link a file for review
+
+Give the path from the session's current directory. Include the
+branch or commit if the reader needs a particular version. Keep
+the checkout available until the reader finishes.
+
+- In prose, use a path such as `docs/skills.md`. In inline code,
+  a filename such as `README.md` also works. Append `:42` or
+  `:42:5` for the reader. The link opens the file.
+- For a name without an extension or with spaces, write an
+  explicit Markdown link such as `[build rules](./Makefile)` or
+  `[notes](docs/first%20pass.md)`. In plain text, `%20` stays
+  part of the name.
+- A relative link follows the session to a new checkout. An
+  absolute path to the old one can stop working. For a delegate's
+  file, open the delegate conversation or bring the work into
+  the parent's checkout before linking it there.
+
 ## Operations
 
 | Operation | Arguments | Behavior |

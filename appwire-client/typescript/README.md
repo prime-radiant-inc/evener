@@ -155,33 +155,48 @@ even when validation succeeds, because formatted Markdown can omit source conten
 
 ## Document file references
 
-`bindFilePath`, `parseFileReference`, and `findFileReferences` keep a
-reference's three identities separate: `path` is its normalized cwd-relative
-display and deduplication identity, `cwd` is the source session directory
-captured for that render, and `readTarget` is the absolute target the opening
-action reads. `provenance` records whether the source spelling was relative or
-absolute. Recognition is lexical and pure; it neither checks existence nor
-decides which session or document port has authority.
+Use `@evener/appwire-client/docContent` to recognize a path and
+capture its source. For working files, bind and rebind only after
+you have the session's trusted, nonempty absolute working directory.
+Pass any advertised `artifactsDir` and `scratchDir`. The functions inspect strings.
+The owning hub checks the actual file when the reader opens it.
 
-Structured callers use `bindFilePath` for raw filesystem text, including
-spaces. Prose and inline-code parsing is literal too: supported numeric
-line/column suffixes are removed, but percent sequences, hashes, and question
-marks remain filename data. Inline code binds only when its last component has
-an extension starting with an ASCII letter (or `7z`), matching the phone's
-`WorkingFile.linkingPaths`; prose still requires a slash and any extension.
-Markdown link destinations are URI references:
-schemes, protocol-relative values, and query- or fragment-only values are
-rejected; raw query/fragment metadata and a raw numeric location suffix are
-removed before the pathname is decoded exactly once. Every surface rejects
-parent traversal before collapsing dot segments and repeated interior
-separators.
+| Input | Function | Example |
+| --- | --- | --- |
+| Structured path, including spaces | `bindFilePath` for the working directory or `bindServedPath` for all three roots | `docs/first pass.md` |
+| Prose | `findFileReferences` for a block or `parseFileReference` with `"prose"` for a candidate | `docs/skills.md:12:3` |
+| Inline code | `parseFileReference` with `"code"` | `README.md` |
+| Markdown destination | `parseFileReference` with `"link"` | `./Makefile` |
+| Link that may also be a local file URL | `resolveFileLink` | `file:///repo/docs/skills.md` |
 
-`rebindFileReference(reference, cwd)` is an explicit viewer transition, not an
-implicit read rewrite. A relative reference follows the new cwd and receives a
-new `readTarget`; an absolute reference records the new cwd but retains its
-original absolute target, including when that target is outside the new root
-and the server will forbid the read. Callers supply a nonempty trusted cwd and
-retain ownership of session/ref validation.
+Prose needs a slash and an extension. Inline code accepts a bare
+filename. Its extension must start with an ASCII letter followed
+by zero or more ASCII letters, digits or plus signs, or be exactly
+`7z`. Leave commands and extensionless code spans alone. For both
+literal forms, drop a trailing `:line` or `:line:column` of digits.
+Keep percent sequences literal.
+
+For a Markdown path, remove the raw query and fragment, then the
+numeric location. Decode once. `./README.md:12#note` names `README.md`.
+`./README.md%3A12` names `README.md:12`. The leading `./` avoids a
+scheme. Reject encoded separators. The separate `file://` parser
+accepts an empty host or `localhost` and decodes the absolute path
+without stripping a numeric location.
+
+The binders reject `..` segments and collapse interior dots and
+repeated slashes. Keep the resulting fields together.
+
+- `path` names the file under the selected root. `cwd` holds that
+  root. `readTarget` names the absolute file to request.
+- `provenance` records whether the path was absolute or relative. On a working directory
+  change, call `rebindFileReference`. A relative path follows the new
+  directory. An absolute target stays fixed and may become unreadable.
+- `root` identifies a special binding. Artifacts and scratch use
+  absolute targets under the advertised directories. For a staged
+  upload use `bindAttachedFilePath` with the absolute stage target,
+  display name, and any `expectedSha` and `forceFile` options. It sets
+  `cwd` to the empty string. Rebinding leaves all three kinds alone.
+
 ## Generated results
 
 `MethodTypes` correlates each method's parameters and result. Fixed result

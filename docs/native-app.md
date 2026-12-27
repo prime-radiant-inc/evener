@@ -97,10 +97,16 @@ Closing the app doesn't stop the agent. When you come back, let it reconnect bef
 
 ## Save or share a file from a session
 
-Open a file edit or write in the conversation and tap **Open working file**
-when available. The reader opens the file on the session's host. It may have
-changed since the agent wrote it. For Markdown, switch between **Markdown
-source** and **Rendered Markdown** to inspect the same preview.
+Tap a linked filename in the agent's reply, or open an edit or write
+and tap **Open working file** when available. The reader opens the file
+on the session's host. It may have changed since the agent wrote it.
+For Markdown, switch between **Markdown source** and **Rendered Markdown**
+to inspect the same preview.
+
+Pull to refresh a preview. If a read fails, check whether the session
+still has access to that file and tap **Try again**. After a worktree
+switch, go back and open the link again to read a relative path from
+the new checkout.
 
 - To keep a copy, tap **Save file**, choose a folder, and confirm.
 - To send a copy, tap **Share file** and choose an app or recipient in the
