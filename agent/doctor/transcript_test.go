@@ -465,6 +465,38 @@ func salvagedLoopFixture(t *testing.T) (base, sid, turnText, resultText string) 
 	return base, sid, turnText, resultText
 }
 
+func TestTranscript_TextMaxBounds(t *testing.T) {
+	base, sid, turnText, resultText := salvagedLoopFixture(t)
+	const explicitMax = 512
+	for _, tc := range []struct {
+		name        string
+		textMax     int
+		wantText    string
+		wantPreview string
+	}{
+		{"default cap truncates", 0, turnText[:200] + "…", resultText[:200] + "…"},
+		{"full renders every byte", TextMaxFull, turnText, resultText},
+		{"explicit cap truncates", explicitMax, turnText[:explicitMax] + "…", resultText[:explicitMax] + "…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := Transcript(t.Context(), base, sid, TranscriptOpts{TextMax: tc.textMax})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.Turns[0].Text; got != tc.wantText {
+				t.Errorf("turn text = %q, want %q", got, tc.wantText)
+			}
+			if got := r.Turns[1].ToolResults[0].ContentPreview; got != tc.wantPreview {
+				t.Errorf("tool-result preview = %q, want %q", got, tc.wantPreview)
+			}
+			// The rendered output is what an operator actually reads.
+			if out := RenderTranscript(r, "markdown"); !strings.Contains(out, tc.wantText) {
+				t.Errorf("markdown render dropped the turn text %q:\n%s", tc.wantText, out)
+			}
+		})
+	}
+}
+
 func TestTranscript_TextMaxDefaultTruncates(t *testing.T) {
 	base, sid, turnText, resultText := salvagedLoopFixture(t)
 
