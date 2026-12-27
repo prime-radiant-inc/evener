@@ -890,8 +890,11 @@ func TestInfraReadRootsMustBeAbsolute(t *testing.T) {
 	root := mainRepo(t)
 	pol := SandboxPolicy{Mode: ModeRestricted, Network: new(true), InfraReadRoots: []string{"relative/hooks"}}
 	ref := mustRefuse(t, pol, bwrapHost(), root, "")
-	if !strings.Contains(ref.Reason, "relative/hooks") {
-		t.Errorf("refusal must name the offending root, got: %s", ref.Reason)
+	if ref.Kind != RefusalDefinitive || ref.Mode != ModeRestricted || !ref.Net {
+		t.Errorf("refusal kind=%v mode=%v net=%v, want definitive restricted refusal with net on", ref.Kind, ref.Mode, ref.Net)
+	}
+	if want := `extra sandbox root "relative/hooks" must be an absolute path`; ref.Reason != want {
+		t.Errorf("refusal reason = %q, want %q", ref.Reason, want)
 	}
 }
 
@@ -952,8 +955,11 @@ func TestResolveWriteBlockedOffNeedsAnAbsoluteHome(t *testing.T) {
 	dir := clean(t.TempDir())
 	homeless := HostFacts{OS: "linux", Home: ""}
 	ref := mustRefuse(t, SandboxPolicy{Mode: ModeOff, WriteBlocked: true}, homeless, dir, "")
-	if !strings.Contains(ref.Reason, "credential denylist") {
-		t.Errorf("refusal must name the unmask it prevents, got: %s", ref.Reason)
+	if ref.Kind != RefusalDefinitive || ref.Mode != ModeOff || !ref.Net {
+		t.Errorf("refusal kind=%v mode=%v net=%v, want definitive off refusal with net on", ref.Kind, ref.Mode, ref.Net)
+	}
+	if want := `cannot anchor the credential denylist: the session's home directory is not an absolute path; sandboxing without a resolvable home would silently unmask credential directories`; ref.Reason != want {
+		t.Errorf("refusal reason = %q, want %q", ref.Reason, want)
 	}
 	if rp := mustResolve(t, SandboxPolicy{Mode: ModeOff}, homeless, dir); rp.FileToolConfined() {
 		t.Error("plain off must still resolve on a host with no home; it confines nothing")
@@ -969,8 +975,11 @@ func TestResolveWriteBlockedOffRefusesWhereFileToolsCannotEnforce(t *testing.T) 
 	t.Parallel()
 	dir := clean(t.TempDir())
 	ref := mustRefuse(t, SandboxPolicy{Mode: ModeOff, WriteBlocked: true}, windowsHost(), dir, "")
-	if !strings.Contains(ref.Reason, "file tools") || !strings.Contains(ref.Reason, windowsHost().OS) {
-		t.Errorf("refusal must say the file tools cannot enforce on this host, got: %s", ref.Reason)
+	if ref.Kind != RefusalDefinitive || ref.Mode != ModeOff || !ref.Net {
+		t.Errorf("refusal kind=%v mode=%v net=%v, want definitive off refusal with net on", ref.Kind, ref.Mode, ref.Net)
+	}
+	if want := `a write-blocked sandbox is enforced by the in-process file tools, which have no race-safe primitives on windows; only an unconfined --sandbox off is available there`; ref.Reason != want {
+		t.Errorf("refusal reason = %q, want %q", ref.Reason, want)
 	}
 	// Plain off still resolves everywhere, including Windows: it is today's
 	// behavior with no containment and no enforcement to be missing.
