@@ -176,24 +176,25 @@ off or remove them. Upgrades need a registered source.
 For one command, use `--plugin-dir` with the plugin root. To save
 a directory for new hub launches on a host, add it under **Settings
 → Extensions → Plugins → Directories**. Use the folder containing
-the manifest directory.
+the manifest directory. Use an absolute path. If you resume from a
+different directory, a relative path can lead to the wrong copy.
 
 From the `evener-docs` directory in the
 [example checkout](getting-started.md#optional-disposable-exercise),
 inspect the example before calling a model.
 
 ```bash
-evener plugin list --effective --plugin-dir ./docs/examples/extensions/hello-plugin
+evener plugin list --effective --plugin-dir "$PWD/docs/examples/extensions/hello-plugin"
 ```
 
 In the `hello-plugin` row, check for `1` under `AGENTS`, `COMMANDS`,
 and `HOOKS`. For a script, add `--json` before `--plugin-dir` and
 check `agentCount`, `commandCount`, and `hookCount` under `plugins`.
 Substitute a configured model for `provider/model` to run it. This
-request may cost money.
+request may cost money. It needs a working [read-only sandbox](sandboxing.md).
 
 ```bash
-evener --model provider/model --sandbox read-only --plugin-dir ./docs/examples/extensions/hello-plugin --enabled-plugins=hello-plugin "/hello-plugin:hello world"
+evener --model provider/model --sandbox read-only --plugin-dir "$PWD/docs/examples/extensions/hello-plugin" --enabled-plugins=hello-plugin "/hello-plugin:hello world"
 ```
 
 Expect a `hello-plugin startup hook ran` warning and a greeting.
