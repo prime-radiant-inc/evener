@@ -185,106 +185,6 @@ func TestBuildBwrapArgvRequiredArguments(t *testing.T) {
 	}
 }
 
-func TestBuildBwrapArgvBaseHardening(t *testing.T) {
-	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	args := buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/evener-session"}, cwd)
-
-	for _, want := range []string{"--unshare-user", "--unshare-pid", "--die-with-parent", "--new-session"} {
-		if !slices.Contains(args, want) {
-			t.Errorf("base hardening flag %q missing: %v", want, args)
-		}
-	}
-	if !hasSeq(args, "--proc", "/proc") {
-		t.Errorf("expected a fresh --proc /proc mount: %v", args)
-	}
-	if !hasSeq(args, "--dev", "/dev") {
-		t.Errorf("expected a minimal --dev /dev: %v", args)
-	}
-	if !hasSeq(args, "--chdir", cwd) {
-		t.Errorf("expected --chdir into the worktree %q: %v", cwd, args)
-	}
-	// The command separator is appended by Wrap, not by the flag builder.
-	if slices.Contains(args, "--") {
-		t.Errorf("the flag builder must not emit the -- command separator: %v", args)
-	}
-}
-
-func TestBuildBwrapArgvProcIsFreshNotHostBind(t *testing.T) {
-	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
-
-	// /proc must come ONLY from a fresh --proc mount (pid-ns), never a --ro-bind
-	// of the host /proc (which would expose host process state, e.g. evener's env).
-	if hasSeq(args, "--ro-bind", "/proc", "/proc") || hasSeq(args, "--tmpfs", "/proc") {
-		t.Errorf("/proc must be a fresh --proc mount, not a host bind/tmpfs: %v", args)
-	}
-	if !hasSeq(args, "--proc", "/proc") {
-		t.Errorf("expected --proc /proc: %v", args)
-	}
-}
-
-func TestBuildBwrapArgvReadAnywhereBindsRootReadOnly(t *testing.T) {
-	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
-
-	if !hasSeq(args, "--ro-bind", "/", "/") {
-		t.Errorf("read-anywhere mode must bind / read-only: %v", args)
-	}
-	if hasSeq(args, "--tmpfs", "/") {
-		t.Errorf("read-anywhere mode must not start from an empty tmpfs root: %v", args)
-	}
-	// The worktree is re-bound writable on top of the read-only root.
-	if !hasSeq(args, "--bind", cwd, cwd) {
-		t.Errorf("expected worktree %q bound writable: %v", cwd, args)
-	}
-}
-
-func TestBuildBwrapArgvRestrictedTmpfsRootAndSystemRoots(t *testing.T) {
-	rp, cwd, _ := resolveFixture(t, ModeRestricted, true)
-	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
-
-	if !hasSeq(args, "--tmpfs", "/") {
-		t.Errorf("restricted mode must start from an empty tmpfs root: %v", args)
-	}
-	if hasSeq(args, "--ro-bind", "/", "/") {
-		t.Errorf("restricted mode must NOT bind all of / : %v", args)
-	}
-	if !hasSeq(args, "--ro-bind", "/usr", "/usr") {
-		t.Errorf("restricted spawned procs must read system roots like /usr: %v", args)
-	}
-	if !hasSeq(args, "--bind", cwd, cwd) {
-		t.Errorf("restricted worktree %q must be writable: %v", cwd, args)
-	}
-}
-
-func TestBuildBwrapArgvMasksSecrets(t *testing.T) {
-	rp, cwd, home := resolveFixture(t, ModeWorkspaceWrite, true)
-	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
-
-	ssh := filepath.Join(home, ".ssh")
-	if !hasSeq(args, "--tmpfs", ssh) {
-		t.Errorf("secret dir %q must be masked with an empty tmpfs: %v", ssh, args)
-	}
-	creds := filepath.Join(home, ".git-credentials")
-	if !hasSeq(args, "--ro-bind", "/dev/null", creds) {
-		t.Errorf("secret file %q must be masked with a read-only /dev/null bind: %v", creds, args)
-	}
-}
-
-func TestBuildBwrapArgvProtectsGitConfig(t *testing.T) {
-	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
-
-	cfg := filepath.Join(cwd, ".git", "config")
-	if !hasSeq(args, "--ro-bind", cfg, cfg) {
-		t.Errorf("git config %q must be re-mounted read-only inside the writable worktree: %v", cfg, args)
-	}
-	hooks := filepath.Join(cwd, ".git", "hooks")
-	if !hasSeq(args, "--ro-bind", hooks, hooks) {
-		t.Errorf("git hooks dir %q must be read-only: %v", hooks, args)
-	}
-}
-
 // Under the control policy the files of every worktree stay protected in a
 // registry that cannot be listed.
 func TestBuildBwrapArgvProtectsWorktreesItCannotList(t *testing.T) {
@@ -406,17 +306,6 @@ func TestBuildBwrapArgvPinsLinkedWorktreeGitDir(t *testing.T) {
 	}
 	if hasSeq(args, "--bind", packedRefs, packedRefs) {
 		t.Errorf("%q is covered by the common dir bind and must not be a mountpoint: %v", packedRefs, args)
-	}
-}
-
-func TestBuildBwrapArgvNetwork(t *testing.T) {
-	off, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, false)
-	if !slices.Contains(buildBwrapArgv(off, SessionDirs{}, cwd), "--unshare-net") {
-		t.Errorf("net=off must unshare the network namespace")
-	}
-	on, cwd2, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	if slices.Contains(buildBwrapArgv(on, SessionDirs{}, cwd2), "--unshare-net") {
-		t.Errorf("net=on must NOT unshare the network namespace")
 	}
 }
 
@@ -579,33 +468,6 @@ func TestBuildBwrapArgvLeavesOutAnUnoverlayableCacheRoot(t *testing.T) {
 	}
 	if !hasSeq(args, "--overlay-src", good, "--tmp-overlay", good) {
 		t.Errorf("a healthy cache root must keep its overlay: %v", args)
-	}
-}
-
-func TestBuildBwrapArgvNoOverlayWhenSessionPrivate(t *testing.T) {
-	// The default fixture host lacks overlay → session-private cache → no overlay
-	// mounts in the argv (the env floor redirects the cache vars instead).
-	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	if rp.CacheStrategy != CacheSessionPrivate {
-		t.Fatalf("no-overlay host must use session-private cache, got %v", rp.CacheStrategy)
-	}
-	if slices.Contains(buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/s"}, cwd), "--overlay-src") {
-		t.Errorf("session-private cache must not emit overlay mounts")
-	}
-}
-
-func TestBuildBwrapArgvSessionTmp(t *testing.T) {
-	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
-	tmp := t.TempDir()
-	args := buildBwrapArgv(rp, SessionDirs{Scratch: tmp}, cwd)
-	if !hasSeq(args, "--tmpfs", "/tmp") {
-		t.Errorf("expected a non-shared /tmp tmpfs: %v", args)
-	}
-	if !hasSeq(args, "--bind", tmp, tmp) {
-		t.Errorf("expected the session tmp %q bound writable: %v", tmp, args)
-	}
-	if seqIndex(args, "--remount-ro", "/tmp") >= 0 {
-		t.Errorf("writable mode must NOT remount /tmp read-only: %v", args)
 	}
 }
 

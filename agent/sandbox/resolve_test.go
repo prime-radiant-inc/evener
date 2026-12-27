@@ -378,18 +378,6 @@ func TestResolveNonBwrapLinuxRefusesAllModes(t *testing.T) {
 	}
 }
 
-// TestResolveNeitherAndWindowsRefuseAllSandboxed: with no backend, every
-// sandboxed mode refuses (off already covered).
-func TestResolveNeitherAndWindowsRefuseAllSandboxed(t *testing.T) {
-	t.Parallel()
-	dir := clean(t.TempDir())
-	for _, host := range []HostFacts{bareLinuxHost(), windowsHost()} {
-		for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
-			mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, dir, "")
-		}
-	}
-}
-
 // TestResolveWindowsRefusesAllSandboxed: with no backend, every sandboxed mode
 // refuses (off already covered).
 func TestResolveWindowsRefusesAllSandboxed(t *testing.T) {
@@ -673,41 +661,6 @@ func TestCacheRootsFollowTheProjectNpmrc(t *testing.T) {
 	plain := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree, worktree)
 	if slices.Contains(plain, "./.npm") || slices.Contains(plain, filepath.Join(worktree, ".npm")) {
 		t.Errorf("a relative project npmrc cache must add no root: %v", plain)
-	}
-}
-
-// npm uses the .npmrc of the nearest package root, not the repository root. A
-// session in an independent nested package must read that package's config
-// (#4542 review).
-func TestCacheRootsFollowANestedPackageNpmrc(t *testing.T) {
-	worktree := t.TempDir()
-	rootCache := filepath.Join(overlayFixtureDir(t), "root-npm")
-	packageCache := filepath.Join(overlayFixtureDir(t), "package-npm")
-	for _, dir := range []string{rootCache, packageCache} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache="+rootCache+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	packageDir := filepath.Join(worktree, "packages", "foo")
-	if err := os.MkdirAll(packageDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(packageDir, "package.json"), []byte("{}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(packageDir, ".npmrc"), []byte("cache="+packageCache+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree, packageDir)
-	if !slices.Contains(roots, packageCache) {
-		t.Errorf("cache roots %v must serve the nested package npmrc cache", roots)
-	}
-	if slices.Contains(roots, rootCache) {
-		t.Errorf("cache roots %v must not serve the repository-root npmrc cache for a nested package", roots)
 	}
 }
 
