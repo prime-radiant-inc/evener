@@ -115,7 +115,9 @@ func TestLintShellcheckRefusesAnotherShellcheckVersion(t *testing.T) {
 	}
 	writeTestFile(t, filepath.Join(other, "shellcheck"), []byte("#!/bin/sh\nprintf 'version: 0.0.0\\n'\n"), 0o755)
 	cmd := target("lint-shellcheck")
-	cmd.Env = append(cmd.Env, "PATH="+other+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// A GOPATH without the installer's binary: the gate must refuse the
+	// version on PATH, not fall back to one installed on this machine.
+	cmd.Env = append(cmd.Env, "PATH="+other+string(os.PathListSeparator)+os.Getenv("PATH"), "GOPATH="+filepath.Join(fixture, "gopath"))
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("lint-shellcheck ran a shellcheck other than the pinned version:\n%s", out)
 	}
