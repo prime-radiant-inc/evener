@@ -1162,7 +1162,7 @@ describe("AskDockAnnouncements (the one live region, mounted outside the virtual
   test("a dock row remount never re-announces: the announcements component owns the only live region", async () => {
     const fake = connectReadyFakeClient();
     await hydrateWithOneAsk(fake);
-    const { rerender } = render(
+    const { container, rerender } = render(
       <>
         <AskDockAnnouncements ref="ref_a" />
         <AskDock ref="ref_a" />
@@ -1170,6 +1170,8 @@ describe("AskDockAnnouncements (the one live region, mounted outside the virtual
     );
     const region = screen.getByTestId("ask-dock-announcements");
     expectAnnouncement("prompt");
+    const prompt = region.textContent;
+    const firstNode = region.firstChild;
 
     rerender(<AskDockAnnouncements ref="ref_a" />);
     expect(screen.queryByText("Ship now?")).toBeNull();
@@ -1185,6 +1187,10 @@ describe("AskDockAnnouncements (the one live region, mounted outside the virtual
     // The region's content is stable across anything the row does - the row
     // holds no live region at all (the sibling test above pins that), so a
     // virtualized remount has nothing to re-announce with.
+    expect(region.textContent).toBe(prompt);
+    expect(region.firstChild).toBe(firstNode);
+    expect(container.querySelectorAll("[aria-live]")).toHaveLength(1);
+    expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
     expect(region.getAttribute("aria-live")).toBe("polite");
   });
 });
