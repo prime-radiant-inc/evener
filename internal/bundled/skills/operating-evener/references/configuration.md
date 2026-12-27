@@ -11,6 +11,7 @@ Sandbox mode, network access, repository trust and credentials are the user's de
 | Model, reasoning, sandbox, limits, extension paths | `launch.toml` layers, or Settings and New session | next launch |
 | Provider endpoint, protocol, model facts | `providers.toml` or the provider editor | hub reloads valid edits; new processes load their own copy |
 | API key or OAuth sign-in | Connect provider / provider settings | named instance on that host |
+| Standing instructions | Settings → Agent setup → AGENTS.md on the selected host | fresh Evener prompts, including Full mode |
 | Hub listener, discovery paths, indexing | `hub.toml` and hub flags | hub restart |
 | Shell environment | the shell or service manager that starts Evener | new process |
 | Installed plugins | Extensions → Plugins | new sessions; a session keeps its resolved plugin set through resume |
@@ -21,10 +22,17 @@ Launch layers belong to hub launches. A direct `evener` command takes CLI flags 
 
 ## Files
 
-`<config-root>` is `${XDG_CONFIG_HOME:-$HOME/.config}/evener`. `<state-root>` is `${XDG_STATE_HOME:-$HOME/.local/state}/evener`. XDG variables are read from the host process's environment.
+Check the host process's environment. `<config-root>` defaults to
+`~/.config/evener` and `<state-root>` to `~/.local/state/evener`.
+An absolute `XDG_CONFIG_HOME` or `XDG_STATE_HOME` replaces the
+corresponding base directory before Evener appends `evener`. Evener
+ignores relative XDG values. On Unix, an empty or missing `HOME` falls
+back to the account database. A relative `HOME` supplies no usable
+home directory.
 
 | File | Purpose |
 | --- | --- |
+| `<config-root>/AGENTS.md` | personal instructions before project documents |
 | `<config-root>/hub.toml` | hub process configuration |
 | `<config-root>/launch.toml` | user-wide launch defaults |
 | `<cwd>/.evener/launch.toml` | shared repository settings, ignored until trusted |
@@ -41,6 +49,39 @@ Launch layers belong to hub launches. A direct `evener` command takes CLI flags 
 - `EVENER_STATE_DIR` selects one invocation's project and session state directory. It does not move the state root or sign-in store.
 - Launch files are read from the selected working directory, with no upward search. MCP project config is at the Git root.
 - The old `<config-root>/projects/<id>/launch.toml` applies only while there is no trusted `launch.local.toml`. If it can't be read or parsed, new sessions in that project don't start; `evener mcp status` and the MCP servers list in Settings skip it with a diagnostic.
+
+## Diagnose missing instructions
+
+1. Match the session host and working directory. In **Settings → Agent
+   setup → AGENTS.md**, check the selected host and displayed path.
+   For native sessions, the hub passes its own path even when the
+   child overrides `XDG_CONFIG_HOME`. A direct CLI launch can use
+   a different environment.
+2. A native resume normally reuses recorded instructions. The
+   `explorer` role omits these files from its prompt. In traditional
+   mode an external harness supplies its own prompt. Full mode builds
+   an Evener prompt when opening the tools host, including on resume.
+   Check for a direct `evener serve --agents-doc` setting first.
+   A Full-mode resume can reuse the saved path, even through the hub.
+   Otherwise check the daemon's user config root.
+3. Check the personal file, then the path from the Git root to the
+   working directory. Outside Git, check the working directory alone.
+   Each directory can contribute `AGENTS.md`. Full mode checks only
+   that project filename. Native OpenAI surfaces also
+   check `.codex/instructions.md` after it. Anthropic and Google surfaces
+   check `CLAUDE.md` and `GEMINI.md`, respectively, before it.
+4. Look for `instruction_docs_truncated`. The personal file gets 32 KiB.
+   All project files share another 32 KiB. Move reference material out of
+   long files. Verify the change with a new session in the same directory
+   using the same model.
+
+For a requested edit, preserve unrelated instructions. Check symlinks
+and permissions first. The web editor follows an existing target and
+replaces the file with mode `0644`. A broken file link can become a
+regular file. Never put secrets here. Re-read before replacing the
+whole file and after any uncertain save. A later save can overwrite
+concurrent edits. If the editor reports a change, preserve the draft
+and compare it with **Load current** before saving again.
 
 ## Merge rules
 

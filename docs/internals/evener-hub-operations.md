@@ -38,45 +38,43 @@ receives a retryable session-unavailable result while shutdown holds the lock.
 
 ## Runtime directories
 
-Evener creates runtime and config directories on first use, not at
-install time. Paths below use the XDG defaults; when those variables are
-unset, the corresponding defaults are under `$HOME/.local/state` and
-`$HOME/.config`.
+Evener creates directories as needed. The default locations below use
+the service user's [config and state roots](../../envvars/userdirs/userdirs.go).
+An absolute `XDG_CONFIG_HOME` or `XDG_STATE_HOME` selects the corresponding
+base. Otherwise Evener uses `.config` or `.local/state` under the home
+directory. On Unix, an unset or empty `HOME` falls back to the account
+database. A relative `HOME` supplies no usable home directory. The roots
+append `evener` to the bases. By default `hub_state_root` uses the
+state root.
 
-- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/run` holds each live daemon's
+- `<state-root>/run` holds each live daemon's
   rendezvous file — a small JSON document, named by PID, that tells the hub
   how to reach and authenticate to that daemon — plus per-daemon logs.
-- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/projects/*` is durable per-project
+- `<state-root>/projects/*` is durable per-project
   Evener state and saved transcripts.
-- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/index.db` holds durable
+- `<state-root>/index.db` holds durable
   past-session state: user archive/favorite/pin/seen decisions and hub
   identity. Its rebuildable session-search mirror is the sibling
   `index.db.session-search.db`. Neither is the message-search `search.db`
   under `hub_state_root`.
-- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/auth-token` is the hub's
+- `<hub_state_root>/auth-token` is the hub's
   capability token (see above).
 - `<hub_state_root>/schedules/` stores hub-owned scheduled job definitions
   (`<id>.toml`) and run state. See [Scheduled jobs](../schedules.md).
-- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/acp-harnesses.toml` and
-  `${XDG_STATE_HOME:-$HOME/.local/state}/evener/harness-diagnostics/` hold the
+- `<state-root>/acp-harnesses.toml` and
+  `<state-root>/harness-diagnostics/` hold the
   host's external ACP harness profile configuration and per-profile launch
   failure diagnostics (under the service user's XDG-derived state root, not
   `hub_state_root`). See [External harnesses](../external-harnesses.md).
 - `<hub_state_root>/attached-hosts/state.json` records remote hosts that reached
   attached state so the hub can reconnect them automatically at startup. See
   [Remote hub operations](../evener-hub-remote-operations.md).
-- `${XDG_CONFIG_HOME:-$HOME/.config}/evener/skills` and
-  `${XDG_CONFIG_HOME:-$HOME/.config}/evener/plugins` are user extension roots
+- `<config-root>/skills` and
+  `<config-root>/plugins` are user extension roots
   created by Evener startup.
-- `${XDG_CONFIG_HOME:-$HOME/.config}/evener/AGENTS.md` is your personal
-  standing instructions file. Newly launched sessions load it at session start
-  into their launch system prompt ahead of the repo's own instruction docs —
-  AGENTS.md plus whichever sibling the model's surface reads (CLAUDE.md,
-  GEMINI.md) — while resumed sessions preserve their recorded launch prompt
-  verbatim, and Settings → AGENTS.md in the web UI edits it in place.
-  Hub-spawned sessions receive the hub's own path (`--agents-doc`) the way they
-  receive the plugin root, so a per-launch `XDG_CONFIG_HOME` override cannot
-  make Settings and sessions disagree about the file.
+- `<config-root>/AGENTS.md` holds the host's
+  [personal instructions](#personal-and-project-instructions). Edit it in
+  **Settings → Agent setup → AGENTS.md**.
 
 Extension discovery and enablement have separate rules. Use [Extensions](../extensions.md) to choose a source; `skills_dirs` and `plugin_dirs` add explicit launch sources, while installed plugins have their own enabled-by-default state.
 
@@ -90,6 +88,100 @@ copy procedure, coordinated upgrades and detection/proof limits.
 The hub matches a relative `state_glob` from its working directory. Preview reads,
 forks and deletion use the matched project directory, even when the working
 directory name contains glob characters such as brackets.
+
+## Personal and project instructions
+
+The personal file follows the host's user config root. A hub launch
+passes its absolute path to the native [daemon](../../cmd/evener-hub/spawn.go)
+with `--agents-doc`. Setting `XDG_CONFIG_HOME` for the child therefore
+leaves it on the file the host editor uses. `EVENER_LAUNCH_CONFIG_ROOT`
+moves launch configuration only. Without an explicit path, the daemon
+uses its own default user config root. A relative path yields no personal
+file. If the hub cannot resolve a config root, its editor refuses reads
+and writes.
+
+### Which text reaches the model
+
+[Session initialization](../../agent/session_init.go) normally
+reuses recorded instructions on native resume. It can update app and
+sandbox disclosures without rereading those files. A fresh render, including a
+restore without a saved prompt, calls the [instruction loader](../../agent/project_docs.go).
+It places a readable, nonblank personal file first. It resolves the
+working directory and walks down from the Git root, or checks just the
+working directory outside Git. At each level it tries the files in
+[model surface order](../../agent/provider/profile.go).
+
+| Native surface | Files in order |
+| --- | --- |
+| OpenAI | `AGENTS.md`, `.codex/instructions.md` |
+| Anthropic | `CLAUDE.md`, `AGENTS.md` |
+| Google | `GEMINI.md`, `AGENTS.md` |
+| Generic | `AGENTS.md` |
+
+The personal file gets 32,768 input bytes. All project files share
+a separate 32,768 bytes. A file that fits exactly stays intact.
+On overflow the loader backs up to a UTF-8 boundary, appends a personal
+or project truncation marker, and omits later files in that group.
+The `instruction_docs_truncated` warning reports the affected files
+after session start. The [renderer](../../agent/session_prompts.go)
+omits both groups for `explorer` to save context. For other native roles
+the [template](../../agent/prompts/system.md.tmpl) labels each block by
+path. `tildeCollapse` abbreviates a personal path under the home
+directory returned by `os.UserHomeDir`. On Linux without `HOME`,
+config lookup can still succeed through the account database, but
+the prompt can show the full path.
+
+An [external harness](../../cmd/evener/serve_acp.go) in traditional
+mode manages its prompt. In Full mode Evener builds a new
+[tools host](../../cmd/evener/serve_acp_full.go) and passes its prompt
+to the adapter. Reopening that host can reread instructions. This
+profile checks `AGENTS.md` alone for project files. The hub's ACP
+launch and resume paths skip `--agents-doc`. A direct `evener serve`
+launch in Full mode can supply that option. On resume the saved
+`AgentsDocPath` fills an empty option, even through the hub. Without
+either value the personal file follows the daemon's user config root.
+
+### How an edit reaches disk
+
+The host's [AppWire handlers](../../cmd/evener-hub/app_rpc_agents_doc.go)
+serialize reads and saves. `evener/settings/agentsDoc/get` takes `{}`
+and returns `path`, `exists`, and `content`. A missing file returns
+`exists: false` and empty text. `evener/settings/agentsDoc/set` takes
+`content` and replaces the entire file, including any final newline.
+There is no revision check. The last write wins.
+
+- The writer follows a resolvable symlink. A missing target causes
+  replacement at the configured path, so saving over a dangling file
+  link replaces that link. Other resolution errors stop the save.
+- The writer creates missing parent directories, writes and syncs a
+  temporary file in the target directory, closes it, then renames it
+  over the destination. It sets mode `0644` even if the previous file
+  had stricter permissions.
+- After rename the store reads back the file and publishes
+  `evener/settings/agentsDoc/changed` in commit order with the same
+  fields as a read. If the read fails, it broadcasts the text it
+  wrote and returns an error to the caller. A failure before rename
+  sends no change. Read again before retrying an uncertain save.
+
+The [editor](../../cmd/evener-hub/frontend/src/panes/settings/sections/agentsDoc.tsx)
+uses the selected host's store. Switching hosts drops the draft.
+A clean editor adopts a received change. If it matches the draft, the
+draft becomes clean. A change differing from both draft and baseline
+leaves the draft visible with **Load current**. This button adopts
+the [store's copy](../../cmd/evener-hub/frontend/src/stores/agentsDoc.ts)
+without a disk read. **Revert** restores the edit baseline. A failed
+refresh with a cached document offers **Reload**. Reopen the section
+after an initial read failure or to pick up an outside edit. Editing
+the file on disk alone sends no notification. An unsaved draft can
+still overwrite a newer version. Copy the draft before leaving and
+compare before saving.
+
+For a regression check, use a disposable home and repository with
+distinct instructions. Compare the native launch prompt before and
+after a save, on resume, and in a fresh session. Check both size
+limits independently. Cover two writers, a read failure after rename,
+and changing hosts with a draft. Start with the [loader](../../agent/project_docs_test.go)
+and [hub](../../cmd/evener-hub/app_rpc_agents_doc_test.go) tests.
 
 ## API request logging
 
@@ -765,4 +857,3 @@ it is repaired. A host that does not advertise `FeatureSet.HostProvisionV1` (or
 answers `CodeMethodNotFound` to `evener/host/provision/inspect`) returns an
 empty plan with `remoteSupportsBundle: false` and a warning directing the
 operator to deploy the latest build before provisioning.
-

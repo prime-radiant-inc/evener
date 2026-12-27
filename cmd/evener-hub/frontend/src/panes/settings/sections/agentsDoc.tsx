@@ -1,9 +1,5 @@
-// Settings -> AGENTS.md: the personal instructions file every session loads
-// ahead of the repo's own project docs (spec 2026-09-07 §1). A whole-file
-// editor over stores/agentsDoc.ts: Save is dirty-gated, Revert restores the
-// last loaded content, and there is no conflict precondition by design (last
-// write wins) - what the section does instead is tell the user when the file
-// changed under a dirty draft and let them load the current version.
+// This editor replaces the selected host's personal file. Revert returns
+// to the edit baseline. Load current adopts the file the store last saw.
 //
 // `baseline` is the content the draft was last synced to; `dirty` is
 // draft !== baseline. A hub push (the `doc` subscription) syncs the draft
@@ -164,8 +160,8 @@ export function AgentsDocSection({ host = LOCAL_HOST }: AgentsDocSectionProps) {
         AGENTS.md
       </h2>
       <p className={CLASS.help}>
-        Personal instructions loaded into every session, ahead of the repo's own AGENTS.md. Stored at{" "}
-        <Code>{doc.path}</Code>.
+        New Evener sessions read these instructions before project files. Resuming usually keeps the original prompt.
+        Save replaces the whole file with mode 0644. Keep secrets out. Stored at <Code>{doc.path}</Code>.
       </p>
       <Textarea
         aria-label="AGENTS.md contents"
@@ -175,7 +171,7 @@ export function AgentsDocSection({ host = LOCAL_HOST }: AgentsDocSectionProps) {
         autoGrow
         monospace
         disabled={saving}
-        placeholder="# Instructions for every session"
+        placeholder="# Personal instructions"
       />
       {stale && (
         <InlineNotice
