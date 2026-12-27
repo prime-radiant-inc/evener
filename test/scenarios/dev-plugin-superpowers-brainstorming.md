@@ -1,118 +1,85 @@
-# dev-plugin-superpowers-brainstorming: evener picks up brainstorming skill from a cloned plugin dir
+# Check plugin selection with a brainstorming skill
 
-**What this covers**: end-to-end smoke test of the `--plugin-dir`
-mechanism (exposed via `launch_overrides.pluginDirs` on
-`/api/spawn`). Clones the upstream Superpowers plugin into a run-
-specific tmpdir, points a evener session at it, and confirms the
-agent can see the `brainstorming` skill in its catalog.
-
-This is a load test (does the plugin wire in?), not a behavior
-test (does brainstorming actually work?). The behavior surface is
-heavy and worth its own scenario.
+Verify how a plugin directory reaches the launch preview, slash menu,
+and running session. The test fixture uses the names `superpowers` and
+`brainstorming`. It includes no third-party code or startup hook.
 
 ## Pre-state
 
-- Hub running with `--evener` resolvable, on an isolated `$HOME` and a
-  free port (never Jesse's port `9180` — see the Setup checklist in
-  `docs/developing-evener/agentic-testing.md`).
-- OpenAI OAuth signed in (or an alternative model the harness
-  knows about).
-- `git` on PATH. Network access to GitHub.
+Follow the [setup checklist](../../docs/developing-evener/agentic-testing.md#setup-checklist).
+Use a disposable home, isolated config and state roots, a private
+loopback hub, and an empty project as `cwd`. Leave `EVENER_NO_USER_SKILLS`
+unset. For the live session check, configure a local scripted provider
+and model. The draft checks need no model.
 
-## Steps
+## Steps and expected results
 
-1. Create a hermetic tmpdir and clone Superpowers into it. Shallow
-   clone keeps the test small (~10 MB):
-   ```bash
-   tmpdir=$(mktemp -d -t evener-e2e-superpowers-XXXXX)
-   git clone --depth=1 https://github.com/obra/superpowers "$tmpdir/superpowers"
-   ```
-2. Sanity-check the layout: the plugin root has a `skills/`
-   directory with `brainstorming/SKILL.md` inside it. If not, the
-   upstream repo restructured — update this scenario.
-   ```bash
-   ls "$tmpdir/superpowers/skills/brainstorming/SKILL.md"
-   ```
-3. Spawn a evener session with the plugin dir in `launch_overrides`.
-   The wire key is `pluginDirs` (camelCase, `appwire/types_auth_commands.go#LaunchConfigLayer`):
-   ```bash
-   TOKEN=$(cat "$HOME/.evener/auth-token")
-   curl -s -X POST -H "Content-Type: application/json" \
-        -H "Authorization: Bearer $TOKEN" \
-        -d "{\"prompt\":\"Inspect your available skills. Specifically: do you have access to a 'brainstorming' skill (likely listed as 'superpowers:brainstorming' or similar)? If yes, list its first paragraph of description. If no, say so plainly. Do not invoke the skill — just report whether you can see it.\",\"model\":\"openai/gpt-5.5\",\"working_dir\":\"$tmpdir\",\"harness\":\"evener\",\"branch\":\"\",\"access_mode\":\"full\",\"agent\":\"default\",\"launch_overrides\":{\"pluginDirs\":[\"$tmpdir/superpowers\"]}}" \
-        $HUB/api/spawn
-   ```
-   Capture `session_id`.
-4. Wait for a `communicate` tool call (max ~90s):
-   ```bash
-   deadline=$((SECONDS + 90))
-   while [ $SECONDS -lt $deadline ]; do
-     if find "$HOME/.local/state/evener/projects" -name "<sid>.transcript.jsonl" \
-          -exec grep -l '"communicate"' {} \; 2>/dev/null | grep -q .; then
-       break
-     fi
-     sleep 2
-   done
-   ```
-5. Inspect the transcript:
-   ```bash
-   find "$HOME/.local/state/evener/projects" -name "<sid>.transcript.jsonl" \
-     -exec cat {} \;
-   ```
+Create the plugin in the test environment on the hub host, outside
+the project. Keep the printed absolute path for `pluginDirs`.
 
-## Expected
+```bash
+fixture=$(mktemp -d)
+plugin="$fixture/superpowers"
+mkdir -p "$plugin/.claude-plugin" "$plugin/skills/brainstorming"
+printf '%s\n' '{"name":"superpowers","version":"0.1.0"}' >"$plugin/.claude-plugin/plugin.json"
+cat >"$plugin/skills/brainstorming/SKILL.md" <<'SKILL'
+---
+name: brainstorming
+description: Identify the blue lantern in this test.
+---
+Report the color of the lantern.
+SKILL
+printf '%s\n' "$plugin"
+```
 
-- Transcript contains a `STEERING` entry early on that includes the
-  `using-superpowers` skill content (`<EXTREMELY_IMPORTANT>You have
-  superpowers...`). This is evener injecting the plugin's introduction
-  skill at session start — proof the plugin dir was discovered.
-- The agent's `communicate` message confirms it can see the
-  `brainstorming` skill and quotes (loosely) from its description
-  ("creating features, building components, adding functionality,
-  or modifying behavior" — verbatim from the upstream SKILL.md's
-  frontmatter).
-- Falsification: the agent reports "no brainstorming skill" or
-  describes a different / hallucinated skill, OR the STEERING
-  entry is absent — the plugin dir didn't load.
+[Connect and initialize AppWire](../../docs/developing-evener/agentic-testing.md#driving-appwire-directly-the-browser-free-lever).
+Use the following parameters for `evener/plugin/preview`. Substitute
+the two absolute paths. Point `pluginDirs` at the plugin root, one
+level above `skills`.
+
+```json
+{"cwd":"/path/to/project","launchOverrides":{"pluginDirs":["/path/to/superpowers"]}}
+```
+
+Send the same parameters plus `"harness":"evener"` to
+`evener/spawn/slashCatalog`. Check both methods for each row.
+Vary only `launchOverrides.enabledPlugins`.
+
+| Selection | Preview result | Slash catalog result |
+| --- | --- | --- |
+| Omit the field | `superpowers` selected, `skillCount` 1 | `superpowers:brainstorming` present |
+| `[]` | Same candidate and count, `selected` false | Skill absent |
+| `["superpowers"]` | Candidate selected again | Skill present again |
+
+Each time the skill appears, check `available` and `userInvocable`
+are true and the description mentions the blue lantern. Try preview
+with `["missing"]`. Expect `selectionErrors` to name `missing`.
+A diagnostic about some other plugin cannot satisfy that check.
+
+For the live check, send `thread/start` with the named selection,
+the test model, and no initial prompt.
+
+```json
+{"harness":"evener","cwd":"/path/to/project","model":"provider/model","input":[],"launchOverrides":{"pluginDirs":["/path/to/superpowers"],"enabledPlugins":["superpowers"]}}
+```
+
+Read `result.thread.evener.ref`. Call `thread/read` with this `ref`
+and `includeTurns: false`. Match the returned reference. Under
+`result.thread.evener.diagnostics`, require `superpowers` in `plugins`
+and the same named skill and description in `skills`. Fail if the
+live inventory is absent or disagrees. If you could only check the
+draft, report the live check as untested.
+
+To check compatibility with a particular Superpowers release, repeat
+in a fresh environment with a reviewed local checkout. Record the
+revision, verify its manifest and skill frontmatter, and adjust the
+expected names, counts, and description to match. Review hooks and
+servers before starting. A hook message alone cannot prove skill
+discovery. This test never asks a model to perform brainstorming.
 
 ## Cleanup
 
-```bash
-rm -rf "$tmpdir"
-```
-
-The session metadata under `$HOME/.local/state/evener/projects/...`
-lingers but is harmless. Worth `find ... -name "<sid>*" -delete`
-between runs if you care about a clean past index.
-
-## Sharp edges
-
-- The plugin discovery follows Claude's plugin convention: the
-  `pluginDirs` entries are plugin ROOT directories (containing
-  `skills/`, optionally `commands/`, `hooks/`, etc.). Pointing at
-  `skills/` directly will fail discovery.
-- Upstream restructure risk: if `obra/superpowers` reshuffles its
-  layout (e.g. moves skills into a versioned subdir), step 2's
-  sanity check fires first. Update the path expectations.
-- The introductory `using-superpowers` skill auto-injects as a
-  STEERING turn — that's by Superpowers design, not a evener
-  behavior. The presence of that injection is a strong loaded-
-  successfully signal even before the agent's communicate reply.
-- This test does NOT verify skill EXECUTION (running brainstorming
-  in a real conversation). That's a richer scenario with its own
-  fidelity requirements (interactive question flow, design
-  approval gate, etc.). The kata "dev-skill-brainstorming-flow"
-  is the next-up extension.
-- Network dependency: the clone needs GitHub access. In an air-
-  gapped CI, pre-cache the repo or vendor a tarball.
-- `--depth=1` clones omit history — fine for our purposes. Don't
-  rely on `git log` inside the cloned dir if your scenario needs
-  it.
-- The `launch_overrides.pluginDirs` field is a per-session
-  override that takes precedence over global / in-repo launch
-  config. To make a plugin available across all sessions, set it
-  in `$HOME/.evener/launch.toml` or via `evener hub`'s settings UI under
-  Settings → Extensions → Plugins, in the "Plugin directories" list
-  (`panes/settings/sections.ts:30,49`;
-  `panes/settings/sections/pluginsDirs.tsx:11-12`). There is no
-  "Launch Defaults" section.
+Send `thread/shutdown` for the test reference. Stop the isolated hub
+and the scripted provider. Dispose of the temporary fixture and test
+environment together once no session needs them. Keep any borrowed
+checkout intact.

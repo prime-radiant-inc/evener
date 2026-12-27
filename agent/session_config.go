@@ -220,7 +220,7 @@ type SessionConfig struct {
 	// launching process found; children and resumed sessions do not repeat them.
 	StartupWarnings []events.WarningData `json:"-"`
 
-	// PluginDirs are directories to scan for plugins (each contains a plugin.yaml manifest).
+	// PluginDirs records the selected plugin roots. Resume loads those paths again.
 	PluginDirs []string `json:"plugin_dirs,omitempty"`
 
 	// SessionStartKind controls the matcher target for plugin SessionStart hooks.
