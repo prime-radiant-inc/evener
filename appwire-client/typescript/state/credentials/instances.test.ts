@@ -47,6 +47,13 @@ function readyClient(listing: InstanceListResponse = LISTING): FakeClient {
   return fake;
 }
 
+function connectedStore(): { store: CredentialInstancesStore; fake: FakeClient } {
+  const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+  const fake = new FakeClient("ready");
+  store.connectionChanged(fake, "ready");
+  return { store, fake };
+}
+
 function listReads(fake: FakeClient): number {
   return fake.calls.filter((call) => call.method === "evener/instance/list").length;
 }
@@ -1625,9 +1632,7 @@ describe("credential merge races", () => {
   });
 
   test("concurrent refreshes for different instances each land their own row", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     const OTHER: InstanceEntry = { ...WORK, name: "personal" };
     const workModels = [{ id: "work-live-model" }];
     const personalModels = [{ id: "personal-live-model" }];
@@ -1658,9 +1663,7 @@ describe("credential merge races", () => {
   });
 
   test("a refresh neither sets nor clears the global fetch spinner", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     let finishFetch!: (value: InstanceListResponse) => void;
     fake.on(
       "evener/instance/list",
@@ -1683,9 +1686,7 @@ describe("credential merge races", () => {
   });
 
   test("a refresh whose answer omits a concurrently removed instance does not resurrect it", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     await store.getState().fetch();
     // Order: refresh starts, remove completes (its applyMutation bumps
@@ -1712,9 +1713,7 @@ describe("credential merge races", () => {
   });
 
   test("a stale full-list fetch keeps newer metadata and refreshed models", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => ({
       instances: [{ ...WORK, activeSource: "none" }],
       availableProviders: [],
@@ -1753,9 +1752,7 @@ describe("credential merge races", () => {
   });
 
   test("a stale full-list fetch does not resurrect an instance its answer omits", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     const OTHER: InstanceEntry = { ...WORK, name: "personal" };
     fake.on("evener/instance/list", () => ({ instances: [WORK, OTHER], availableProviders: [] }));
     await store.getState().fetch();
@@ -1786,9 +1783,7 @@ describe("credential merge races", () => {
   });
 
   test("a stale full-list fetch merges around landed refresh rows instead of wiping them", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     const workModels = [{ id: "work-live-model" }];
     let finishFetch!: (value: InstanceListResponse) => void;
     fake.on(
@@ -1813,9 +1808,7 @@ describe("credential merge races", () => {
   });
 
   test("a refresh that landed before the read began is not newer than the read's answer", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     const OTHER: InstanceEntry = { ...WORK, name: "personal" };
     fake.on("evener/instance/list", () => ({ instances: [WORK, OTHER], availableProviders: [] }));
     await store.getState().fetch();
@@ -1868,9 +1861,7 @@ describe("credential merge races", () => {
   });
 
   test("a background fetch in flight does not discard a landing refresh", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     const workModels = [{ id: "work-live-model" }];
     fake.on("evener/instance/list", () => LISTING);
     await store.getState().fetch();
@@ -1893,9 +1884,7 @@ describe("credential merge races", () => {
   });
 
   test("a newer mutation wins when mutation responses arrive out of order", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     let finishOld!: (value: InstanceListResponse) => void;
     fake.on(
       "evener/instance/remove",
@@ -1914,9 +1903,7 @@ describe("credential merge races", () => {
   });
 
   test("concurrent toggles for different models both land when the later answer omits the earlier write", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
       instances: [{ ...WORK, models }],
       availableProviders: [],
@@ -1960,9 +1947,7 @@ describe("credential merge races", () => {
   });
 
   test("a refresh cannot overwrite a toggle that landed while it was in flight", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
       instances: [{ ...WORK, models }],
       availableProviders: [],
@@ -2005,9 +1990,7 @@ describe("credential merge races", () => {
   });
 
   test("a read cannot revert a toggle that landed while it was in flight", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
       instances: [{ ...WORK, models }],
       availableProviders: [],
@@ -2054,9 +2037,7 @@ describe("credential merge races", () => {
   });
 
   test("a write on another instance does not discard this instance's refresh", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     const OTHER: InstanceEntry = { ...WORK, name: "personal" };
     fake.on("evener/instance/list", () => ({ instances: [WORK, OTHER], availableProviders: [] }));
     await store.getState().fetch();
@@ -2089,9 +2070,7 @@ describe("credential merge races", () => {
   });
 
   test("refresh bookkeeping does not survive a client change", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const first = readyClient();
-    store.connectionChanged(first, "ready");
+    const { store, fake: first } = connectedStore();
     const OTHER: InstanceEntry = { ...WORK, name: "personal" };
     first.on("evener/instance/list", () => ({
       instances: [{ ...WORK, activeSource: "store" }, OTHER],
@@ -2145,9 +2124,7 @@ describe("credential merge races", () => {
   });
 
   test("a write landing from a replaced client does not discard the new client's refresh", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const first = readyClient();
-    store.connectionChanged(first, "ready");
+    const { store, fake: first } = connectedStore();
     first.on("evener/instance/list", () => LISTING);
     await store.getState().fetch();
 
@@ -2192,9 +2169,7 @@ describe("credential merge races", () => {
   });
 
   test("a refresh landing after a newer read does not revert its metadata", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => ({
       instances: [{ ...WORK, activeSource: "none", models: [{ id: "m1" }] }],
       availableProviders: [],
@@ -2237,9 +2212,7 @@ describe("credential merge races", () => {
   });
 
   test("a second refresh landing during a write keeps its newer inventory", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
       instances: [{ ...WORK, models }],
       availableProviders: [],
@@ -2275,9 +2248,7 @@ describe("credential merge races", () => {
   });
 
   test("reconnecting lets a refresh stage a row the previous client never had", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const first = readyClient();
-    store.connectionChanged(first, "ready");
+    const { store, fake: first } = connectedStore();
     first.on("evener/instance/list", () => LISTING);
     await store.getState().fetch();
 
@@ -2307,9 +2278,7 @@ describe("credential merge races", () => {
   });
 
   test("a superseded toggle from a replaced client does not touch the new client's listing", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const first = readyClient();
-    store.connectionChanged(first, "ready");
+    const { store, fake: first } = connectedStore();
     const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
       instances: [{ ...WORK, models }],
       availableProviders: [],
@@ -2343,9 +2312,7 @@ describe("credential merge races", () => {
   });
 
   test("a replaced client's refresh cannot delete the new client's refresh token", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const first = readyClient();
-    store.connectionChanged(first, "ready");
+    const { store, fake: first } = connectedStore();
     first.on("evener/instance/list", () => LISTING);
     await store.getState().fetch();
 
@@ -2388,9 +2355,7 @@ describe("credential merge races", () => {
   });
 
   test("a refresh cannot revert an edit that landed while it was in flight", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     await store.getState().fetch();
 
@@ -2419,9 +2384,7 @@ describe("credential merge races", () => {
   });
 
   test("a toggle cannot discard live rows a refresh landed while it was in flight", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
       instances: [{ ...WORK, models }],
       availableProviders: [],
@@ -2458,9 +2421,7 @@ describe("credential merge races", () => {
   });
 
   test("a failed mutation releases loading from a superseded read", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     let finishRead!: (value: InstanceListResponse) => void;
     fake.on(
       "evener/instance/list",
@@ -2481,9 +2442,7 @@ describe("credential merge races", () => {
   });
 
   test("an authoritative mutation completes loading and supersedes an older read", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = readyClient();
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     let resolveRead: ((response: InstanceListResponse) => void) | undefined;
     fake.on(
       "evener/instance/list",
@@ -2507,9 +2466,7 @@ describe("credential merge races", () => {
 describe("credential echo rules", () => {
   test("another client's auth change still refetches after a local mutation", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     fake.on("evener/auth/apiKey/set", ({ provider }) => ({
       provider,
@@ -2530,9 +2487,7 @@ describe("credential echo rules", () => {
 
   test("a same-provider notification with no recent local mutation still refetches", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     await store.getState().fetch();
     const listSpy = vi.fn(() => LISTING);
@@ -2547,9 +2502,7 @@ describe("credential echo rules", () => {
 
   test("a same-provider change in the echo window after a successful save still refetches", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     fake.on("evener/auth/apiKey/set", ({ provider }) => ({
       provider,
@@ -2577,9 +2530,7 @@ describe("credential echo rules", () => {
 
   test("a slow save's response extends the window for its own late echo", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     let finishSave: ((value: AuthStatusResponse) => void) | undefined;
     fake.on(
@@ -2614,9 +2565,7 @@ describe("credential echo rules", () => {
 
   test("the echo correlation window is bounded", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     fake.on("evener/auth/apiKey/set", ({ provider }) => ({
       provider,
@@ -2641,9 +2590,7 @@ describe("credential echo rules", () => {
 
   test("a failed save does not suppress a later same-provider notification", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     fake.on("evener/auth/apiKey/set", () => {
       throw new Error("hub refused the key");
@@ -2662,9 +2609,7 @@ describe("credential echo rules", () => {
 
   test("a routine pending device poll does not extend the suppression window", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     fake.on("evener/auth/device/poll", () => ({ provider: "work", state: "pending" }));
     await store.getState().fetch();
@@ -2681,9 +2626,7 @@ describe("credential echo rules", () => {
 
   test("an authorized device poll refreshes the listing even with no caller left to do it", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     fake.on("evener/auth/device/poll", () => ({ provider: "work", state: "authorized" }));
     await store.getState().fetch();
@@ -2699,9 +2642,7 @@ describe("credential echo rules", () => {
 
   test("the echo correlation is consumed, not window-wide", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     fake.on("evener/auth/apiKey/set", ({ provider }) => ({
       provider,
@@ -2727,9 +2668,7 @@ describe("credential echo rules", () => {
 
   test("an echo that names this page is consumed as its own", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     fake.on("evener/auth/apiKey/set", ({ provider }) => ({
       provider,
@@ -2765,9 +2704,7 @@ describe("credential echo rules", () => {
 
   test("an echo that names another client leaves this page's marker alone", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     fake.on("evener/auth/apiKey/set", ({ provider }) => ({
       provider,
@@ -2809,9 +2746,7 @@ describe("credential echo rules", () => {
 
   test("a second same-provider mutation's own echo still carries the self mark", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     fake.on("evener/auth/apiKey/set", ({ provider }) => ({
       provider,
@@ -2848,9 +2783,7 @@ describe("credential echo rules", () => {
 
   test("a same-provider change during a pending device poll is refetched without waiting for the poll", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     let resolvePoll: (value: { provider: string; state: string }) => void = () => {};
     const pollAnswer = new Promise<{ provider: string; state: string }>((resolve) => {
@@ -2878,9 +2811,7 @@ describe("credential echo rules", () => {
 
   test("a same-provider change during an in-flight save is refetched without waiting for the save", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const fake = new FakeClient("ready");
-    store.connectionChanged(fake, "ready");
+    const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     let rejectSave: (reason: Error) => void = () => {};
     const saveAnswer = new Promise<never>((_resolve, reject) => {
@@ -2905,9 +2836,7 @@ describe("credential echo rules", () => {
 
   test("a marker from a replaced connection cannot suppress a later notification", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const first = new FakeClient("ready");
-    store.connectionChanged(first, "ready");
+    const { store, fake: first } = connectedStore();
     first.on("evener/instance/list", () => LISTING);
     first.on("evener/auth/apiKey/set", ({ provider }) => ({
       provider,
@@ -2935,9 +2864,7 @@ describe("credential echo rules", () => {
 
   test("a stale save failure from a replaced connection cannot retire the new connection's marker", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const first = new FakeClient("ready");
-    store.connectionChanged(first, "ready");
+    const { store, fake: first } = connectedStore();
     first.on("evener/instance/list", () => LISTING);
     let rejectFirst: (reason: Error) => void = () => {};
     const firstSave = new Promise<AuthStatusResponse>((_resolve, reject) => {
@@ -2982,9 +2909,7 @@ describe("credential echo rules", () => {
 
   test("a stale save success from a replaced connection does not schedule a self-marked read", async () => {
     vi.useFakeTimers();
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    const first = new FakeClient("ready");
-    store.connectionChanged(first, "ready");
+    const { store, fake: first } = connectedStore();
     first.on("evener/instance/list", () => LISTING);
     let resolveFirst: (value: AuthStatusResponse) => void = () => {};
     const firstSave = new Promise<AuthStatusResponse>((resolve) => {
