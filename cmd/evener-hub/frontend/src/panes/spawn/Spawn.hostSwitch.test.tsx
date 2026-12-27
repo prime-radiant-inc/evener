@@ -1703,6 +1703,40 @@ test("a remote host does not pre-validate /reasoning-effort against the controll
   expect(getToasts()).toEqual([]);
 });
 
+// The model and effort catalogs the form validates against (model/list, the
+// model ladder) belong to THIS controller. A value supported only by the
+// selected host must not be refused locally - the value rides thread/start and
+// the remote hub validates it.
+test.each([
+  ["/model buildbox-only/model-x", "/tmp/remote-model", { modelProvider: "buildbox-only", model: "model-x" }],
+  ["/reasoning-effort ultra", "/tmp/remote-effort", { reasoningEffort: "ultra" }],
+] as const)("a remote host does not pre-validate the %s slash value", async (command, dir, expected) => {
+  const user = setupUser();
+  seedSources([
+    { id: "local", label: "Local", kind: "local", online: true },
+    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+  ]);
+  const fake = readyClient();
+  window.history.pushState({}, "", `/new?dir=${dir}`);
+  renderSpawn(fake);
+  await settled();
+
+  await chooseHost("buildbox");
+  // A value outside the controller's catalog or ladder: a local target would
+  // toast `unknown value` and never reach thread/start.
+  await user.type(promptField(), command);
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+
+  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  expect(params.source).toBe("buildbox");
+  expect(params).toMatchObject(expected);
+  // The builtin is consumed, not forwarded as a literal first turn.
+  expect(params.input).toEqual([]);
+  expect(getToasts()).toEqual([]);
+});
+
 // --- remote target: model and cwd ownership (Component 06b, round seven) -----
 
 // The uncredentialed-default fallback reads THIS controller's model/list and
