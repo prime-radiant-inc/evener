@@ -13,7 +13,6 @@ import { ClientProvider } from "../../shell/clientContext";
 import { NeedsYouProvider } from "../../shell/NeedsYouProvider";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import { installFocusedScope, summaryOf } from "../../shell/statusbar/scopeTestUtils";
-import { MOBILE_QUERY } from "../../shell/useIsMobile";
 import {
   consumePaneFocus,
   type OpenPaneRecord,
@@ -35,6 +34,7 @@ import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../
 import { emptyStateReasons } from "../../widgets/emptystate/emptyStateTestUtils";
 import { readDraft } from "../session/composer/draft";
 import { replaceEditorText } from "../session/testing/editor";
+import { installMobileViewport } from "../session/testing/mobileViewport";
 import { resetTranscriptViewRegistryForTests } from "../session/transcript/flow/transcriptViewRegistry";
 import { readerWireTurns } from "../session/transcript/transcriptReaderTestUtils";
 import { holdReaderFrames, installTranscriptGeometry } from "../session/transcript/transcriptReadingGeometryTestUtils";
@@ -390,9 +390,9 @@ test("root and child render through real conversation readers inside one scaffol
 // the conversation footer (CascadeColumn's ScopeActivityControls), so the
 // shared composer inside that footer must not mount a second set of activity
 // chips beside the status chrome.
-test("a phone cascade column keeps its activity counts out of the composer row", async () => {
+test("a phone cascade column keeps its activity counts out of the composer row", async ({ onTestFinished }) => {
   const { fake } = fixture();
-  installMobileViewport();
+  onTestFinished(installZoomMobileViewport());
   mount(fake);
   await screen.findByText("child content child-id");
   const columns = screen.getAllByTestId("cascade-column");
@@ -1349,22 +1349,18 @@ test("a live origin replaced before its first summary resolves still retires sta
 
 // Match the mobile browser query and publish the viewport for this standalone
 // Zoom mount, which has no AppShell media-query listener.
-function installMobileViewport(): void {
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((media: string) => ({
-      media,
-      matches: media === MOBILE_QUERY,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    })),
-  );
+function installZoomMobileViewport(): () => void {
+  const restoreMedia = installMobileViewport();
   transcriptDisplayStore.getState().setViewport("mobile");
+  return () => {
+    restoreMedia();
+    resetTranscriptDisplayStoreForTests();
+  };
 }
 
-test("a replaced nested origin never renders a non-leaf column on the phone", async () => {
+test("a replaced nested origin never renders a non-leaf column on the phone", async ({ onTestFinished }) => {
   const { fake, identities } = fixture();
-  installMobileViewport();
+  onTestFinished(installZoomMobileViewport());
   // A nested origin: the cascade inspects child, drilled to grandchild, so the
   // full path is root -> child(origin) -> grandchild and only grandchild
   // renders on the phone.
@@ -1398,9 +1394,11 @@ test("a replaced nested origin never renders a non-leaf column on the phone", as
   expect(chromeStore.getState().paneTitle).toBe("child");
 });
 
-test("the phone cascade keeps one title, with the conversation's composer at the column bottom", async () => {
+test("the phone cascade keeps one title, with the conversation's composer at the column bottom", async ({
+  onTestFinished,
+}) => {
   const { fake } = fixture();
-  installMobileViewport();
+  onTestFinished(installZoomMobileViewport());
   mount(fake);
   await screen.findByText("child content child-id");
   // The mobile top bar owns the conversation name: the column's own h3 title
