@@ -142,8 +142,9 @@ an installation list look empty.
    Disabling a plugin changes its default for new sessions. It does
    not withdraw access from a session that already selected it.
 4. If a plugin loads without its skills, check the launch environment
-   for `EVENER_NO_USER_SKILLS=1`. It suppresses plugin skill discovery
-   even for a plugin added with `--plugin-dir`.
+   for `EVENER_NO_USER_SKILLS=1`. It excludes plugin skills from the
+   native session catalog even for `--plugin-dir`. The startup count
+   can still include these skills. Check the session's skill list.
 5. Check access to the exact directory, manifest, skill, and companion
    files. A missing source can produce both a skill diagnostic and a
    skipped-plugin warning. Keep the other plugins available. A fresh

@@ -167,9 +167,10 @@ Startup and skill invocation take different paths.
 - [Session initialization](../../agent/session_init.go) discovers skills
   from valid manifests and loads other components independently with
   `plugin.LoadAllFailSoft`. Resume can replay an old directory list.
-  Neither step retargets that list. `EVENER_NO_USER_SKILLS=1` skips
-  plugin skill discovery even for explicit directories. The component
-  loader still runs. A bad hook can leave skills readable.
+  Neither step retargets that list. `EVENER_NO_USER_SKILLS=1` excludes
+  plugin skills from the native session catalog even for explicit
+  directories. The component loader still scans skills for the startup
+  count (`len(p.Skills)`). A bad hook can leave skills readable.
   An absent directory can generate both a skill diagnostic and an uncoded
   plugin warning. Healthy sources and ordinary conversation can continue.
 - A [fresh invocation](../../agent/session_skill_source.go) with an
