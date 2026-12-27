@@ -763,7 +763,7 @@ as [described above](#a-stop-whose-session-has-no-daemon).
   `cmd/evener-hub/frontend/src/stores/threads.ts`.
 - Projection and presentation membership:
   `appwire-client/typescript/state/mutation/pendingMessages.ts` and
-  `panes/session/pending/PendingMessageStack.tsx`. Presentation filtering does
+  `composer/queue/pendingTurnsStore.ts`. Presentation filtering does
   not change submission routing.
 - Input a stopped session holds: `ReadPersistedClientMutationProjection` in
   [`agent/session_client_mutation_persist.go`](../../agent/session_client_mutation_persist.go),
@@ -780,9 +780,93 @@ as [described above](#a-stop-whose-session-has-no-daemon).
   the real composer, stores and IndexedDB adapter with external transport and
   browser-platform seams.
 
-Paths beginning with `composer/` are under
-`cmd/evener-hub/frontend/src/panes/session/`. Browser recovery consolidates one
-durable owner.
+Paths beginning with `composer/` or `transcript/` are under
+`cmd/evener-hub/frontend/src/panes/session/`.
+
+### When to read the browser queue
+
+Keep the thread subscription in `composer/queue/pendingTurnsStore.ts`
+alive even when the pane closes. A remote queue change or a lifted
+resume restriction can require work before anyone opens the pane.
+Refresh the local view on first acquisition and when any of these
+inputs change for the session.
+
+- The thread ID or instance ID changes.
+- The queue revision changes.
+- `resumeOnlyFoldable` changes or the ref gains or loses mutation
+  authority in `mutationAuthorityRefs`.
+
+The persistence feed handles durable changes, including receipts and
+other tabs' writes. A change to recorded turns can prove delivery.
+Remember the IDs before history can trim them. A streamed reply
+changes only the displayed text. It gives no reason to read IndexedDB,
+scan history, visit unrelated sessions, or refresh pending rows.
+Keep this distinction in the observer. Polling would delay real
+updates and keep reading unchanged data.
+
+Run `composer/queue/pendingTurnsStore.readCount.test.ts` with the real
+adapter. After setup settles, replay zero, one, and ten `overlay/delta`
+chunks with and without a pending message. Advance the fake clock
+65 ms per chunk so batching can't hide reads. Check that the store's
+display text grows from zero characters to one, then eleven. Expect
+zero mutation transactions in all three samples. Check that a real queue change still reaches the
+store and a recorded message retires its pending copy. Exercise
+`stores/threads.resumeFences.test.ts` under the frontend's `src/` too.
+A parked message must go out once when the session resumes. These
+counts measure database access. Measure typing latency or browser CPU
+separately.
+
+### Test an edit while storage is busy
+
+The two-offline-edits case in `composer/Composer.queuedMessages.test.tsx`
+holds the completion of the second edit's IndexedDB transaction. Keep
+the real stores, editor, and adapter. Script the transport. A click
+can return before the async handler publishes the pending rows and
+activates the edit. Seeing the text alone proves too little.
+
+1. Activate the first edit, settle the projection, arm the write hold,
+   and click **Edit message** on the second row. Wait for `hold.reached`
+   inside `await act(async () => { ... })` so React owns the intervening
+   updates. Flushing the projection here would wait on the very
+   transaction the test still holds.
+2. Type ` newer` during the hold. Release it inside a separate `act`.
+   Wait for the merged text and flush the projection outside both
+   scopes with `flushPendingTurnsProjectionForTests()`.
+3. Check the stored text (`first newer\n\nsecond`), the first recovery
+   as the sole owner, and an empty outbox. Reconnect, send once, and
+   verify one matching payload and removal of the first recovery.
+4. Before teardown, call `outlastEmptyFlushRoundForTests()` and then
+   `flushPendingTurnsProjectionForTests()`. A delayed IndexedDB
+   notification can start a final refresh after the last assertion.
+
+Keep the strict console and `act` guards. A sleep, a longer timeout,
+or a console mock can hide an escaping update. To reproduce the race
+from issues #4942 and #4998, run the named case under load from
+`cmd/evener-hub/frontend`. This Bash loop reports failure if any
+worker fails.
+
+```bash
+file=src/panes/session/composer/Composer.queuedMessages.test.tsx
+name='^two offline edits consolidate one durable owner and preserve typing during commit$'
+pids=()
+for worker in 1 2 3; do
+  (
+    for run in {1..20}; do
+      ./node_modules/.bin/vitest run "$file" -t "$name" || exit 1
+    done
+  ) &
+  pids+=("$!")
+done
+failed=0
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+test "$failed" -eq 0
+```
+
+When changing the test, first reproduce the unexpected React update
+on the affected version. Keep the output of each run and check that
+the case actually ran. A setup failure tells you nothing about the
+race. Even sixty passes can miss an intermittent failure. Run the
+whole file and the frontend checks as well.
 
 See [S03 and S11](subsystems.md), the [iPhone app guide](../../ios/README.md),
 the [web guide](../web-ui/README.md) and the historical
