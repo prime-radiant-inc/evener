@@ -90,6 +90,9 @@ test("renders as a modal dialog when open, labelled by its title, same contract 
   expect(labelledBy).toBeTruthy();
   expect(document.getElementById(labelledBy!)?.textContent).toBe("Session settings");
   expect(screen.getByText("Are you sure?")).toBeTruthy();
+  expect(screen.getByTestId("footer-content")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(onClose).toHaveBeenCalledOnce();
 });
 
 test("renders a footer when provided", () => {
