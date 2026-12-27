@@ -101,13 +101,38 @@ func TestSlowMessageWindowAcrossHubs(t *testing.T) {
 			}
 		}
 		daemonDelay = 0
-		if _, err := peer.ThreadRead(t.Context(), appwire.ThreadReadParams{
+		// A source may supply a complete snapshot even when the bridge asks
+		// for conversation content. Its next reader still owns the full view.
+		daemon.thread.CWD = "/private-root"
+		daemon.thread.Evener.Diagnostics = &appwire.EvenerDiagnostics{Agents: []string{"private-agent"}}
+		daemon.overlay = append(daemon.overlay, appwire.OverlayItem{
+			Kind: appwire.OverlayTool, Key: "tool:private-tool", TurnID: "private-turn",
+			Item: appwire.ThreadItem{Type: "commandExecution", TranscriptKey: "private-tool", Version: 7, Output: "private-output"},
+		})
+		snapshot := appwire.ThreadReadParams{
 			Ref: thread.Evener.Ref, IncludeTurns: true, ThreadWindowParams: params.ThreadWindowParams,
-		}); err != nil {
+			ThreadContentParams: appwire.MessageContent(),
+		}
+		compact, err := peer.ThreadRead(appwire.WithHistoryServingFacts(t.Context()), snapshot)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if !daemon.readParams[len(daemon.readParams)-1].Selection().Diagnostics() {
-			t.Error("ordinary snapshot dropped diagnostics")
+		if compact.Thread.Evener.Diagnostics != nil || len(compact.Overlay) != 2 || compact.Overlay[1].Item.Output != "" {
+			t.Errorf("compact snapshot diagnostics=%t overlay=%+v", compact.Thread.Evener.Diagnostics != nil, compact.Overlay)
+		}
+		if len(compact.Overlay) != 2 || compact.Overlay[0].Item.Text != "private-live" ||
+			compact.Overlay[1].Key != "tool:private-tool" || compact.Overlay[1].Item.Version != 7 ||
+			compact.Thread.CWD != daemon.thread.CWD || compact.ServingFacts == nil || compact.ServingFacts.ServedFrom != "live-daemon" {
+			t.Error("compact snapshot lost the stream, tool identity, attachment root or serving facts")
+		}
+		snapshot.ThreadContentParams = appwire.ThreadContentParams{}
+		ordinary, err := peer.ThreadRead(t.Context(), snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !daemon.readParams[len(daemon.readParams)-1].Selection().Diagnostics() || ordinary.Thread.Evener.Diagnostics == nil ||
+			len(ordinary.Overlay) != 2 || ordinary.Overlay[1].Item.Output != "private-output" {
+			t.Error("ordinary snapshot lost diagnostics or tool output")
 		}
 		if _, err := controller.turns(t.Context(), params); err != nil || logs.Len() != 0 {
 			t.Fatalf("fast window returned %v and logged %d bytes", err, logs.Len())

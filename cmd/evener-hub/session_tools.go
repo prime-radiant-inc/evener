@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1301,6 +1302,11 @@ func (o *sessionOperations) Read(ctx context.Context, params appwire.ThreadReadP
 		if appserver.IsMessageWindowSnapshot(ctx, params) {
 			ctx, timing := startMessageWindowTiming(ctx)
 			read, err := o.readCore(ctx, params, false, readMessageWindow)
+			// The bridge owns the selection even if its source supplied a full
+			// snapshot. Leave the source's overlay intact for other readers.
+			read.Thread.Evener.Diagnostics = nil
+			read.Overlay = slices.Clone(read.Overlay)
+			appwire.ProjectMessageOverlay(read.Overlay)
 			timing.log(o.relays, read.Thread.Turns, err != nil)
 			return read, err
 		}

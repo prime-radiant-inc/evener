@@ -217,6 +217,14 @@ func (item ThreadItem) ForMessageWindow() ThreadItem {
 	}
 }
 
+// ProjectMessageOverlay reduces a response-owned overlay in place. Streaming
+// replies may have no journal entry yet, and tool keys still identify updates.
+func ProjectMessageOverlay(overlay []OverlayItem) {
+	for i := range overlay {
+		overlay[i].Item = overlay[i].Item.ForMessageWindow()
+	}
+}
+
 // Item projects a value copy. Kept payloads share immutable slices with the
 // source; no shared transcript or another subscriber's view is mutated.
 func (s ThreadContentSelection) Item(item ThreadItem) (ThreadItem, bool) {
