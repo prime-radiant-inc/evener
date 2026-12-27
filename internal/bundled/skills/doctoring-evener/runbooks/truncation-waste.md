@@ -1,25 +1,20 @@
 # Runbook: truncation-waste
 
-**Question:** did this session keep re-triggering the tool registry's
-output-truncation banner instead of narrowing its request after the first
-truncated result?
+Did the session keep requesting more output than it could read?
 
 ## HEALTHY
 
-- Few or no tool results carry the truncation banner. `doctor_evener`
-  `transcript` with `health: true` reports `truncation_warnings` below the
-  threshold.
-- Note: one truncated result is not a Finding by itself — the pattern is
-  *repeated* truncation without narrowing (a smaller glob, a bounded
-  read/paging affordance, an excluded worktree) after the first warning.
+Fewer than three recorded tool results contain a truncation marker.
+An initial broad search followed by a narrower query can be useful.
 
 ## INSPECT
 
-Take the target session id from the runbook invocation — never hardcode one.
+Call `doctor_evener` with `command: "transcript"`, the target
+`selector`, and `health: true`. To reproduce the check in a shell,
+set `ref` to that selector and run
 
-```
-doctor_evener transcript, selector: <selector>, health: true
-# (human reproduction: evener doctor transcript <selector> --health --json)
+```sh
+evener doctor transcript "$ref" --health --json
 ```
 
 ## CLASSIFY
@@ -34,21 +29,12 @@ audit:
     value: 3
 ```
 
-- Read the flagged session's transcript (`doctor_evener` `transcript` with
-  `range` narrowed to the affected turns) around each truncated result to see whether the session
-  narrowed its request afterward, or repeated the same unscoped call. The
-  2026-08-05 session study found this truncation happens **from the front**
-  (dropping the top-level, usually most-relevant entries) with only a prose
-  warning — worst cases removed 24.6M and 9.36M characters in a single call
-  — so a session that never narrows can lose the most relevant results
-  repeatedly, not just once.
-- Fewer than the threshold's truncated results is not a Finding — one large
-  result that gets truncated once, with the session adapting afterward, is
-  expected tool behavior, not a defect pattern.
-
-`category: truncation` is minted for this runbook — none of
-`finding-contract.md`'s existing categories name "the tool registry
-truncated a result and the session didn't adapt," and it is a distinct
-forensic shape from `provider_error` or `timeout`.
-
-A healthy run emits zero findings.
+- Check `truncation_warnings`. Inspect the results with `transcript`
+  and a narrow `range`. Use `full_text: true` if the preview hides
+  the marker. Full text only reveals what the transcript retained.
+- Compare the calls before and after each warning. Look for a smaller
+  search scope, a bounded read, or paging. Check which part of the
+  output the tool kept before concluding that evidence was lost.
+- Confirm that the result itself was truncated. Doctor counts each
+  result containing a current or legacy marker once. A result quoting
+  a warning can also match.
