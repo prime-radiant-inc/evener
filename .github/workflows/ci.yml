@@ -978,7 +978,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [root-hub-1, root-hub-2, root-cli, root-repo, root-index, root-internal, root-rest, agent-1, agent-2, nonroot-rest]
+        scope: [root-hub-1, root-hub-2, root-cli, root-repo, root-index, root-internal, root-rest, agent-1, agent-2, agent-3, nonroot-rest]
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_tests_parts || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -1022,7 +1022,7 @@ jobs:
           SCOPE: ${{ matrix.scope }}
           LOAD_AWARE_LOAD1: "0"
           HUB_SHARD_COUNT: 16
-          AGENT_SHARD_COUNT: 16
+          AGENT_SHARD_COUNT: 18
           EVENER_GATE_TIMING_TSV: /tmp/gate-timing-${{ matrix.scope }}.tsv
           # The main agent package's tests of a sandboxed session run under
           # -short too. Set, this fails one that skips for want of bwrap.
@@ -1032,7 +1032,7 @@ jobs:
           case "$SCOPE" in
           root-hub-*) make test TEST_SCOPE=root TEST_ROOT_PART="${SCOPE#root-}/2" ;;
           root-*) make test TEST_SCOPE=root TEST_ROOT_PART="${SCOPE#root-}" ;;
-          agent-*) make test TEST_SCOPE=agent TEST_AGENT_PART="${SCOPE#agent-}/2" ;;
+          agent-*) make test TEST_SCOPE=agent TEST_AGENT_PART="${SCOPE#agent-}/3" ;;
           nonroot-rest) make test TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages ;;
           esac
 

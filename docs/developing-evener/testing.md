@@ -627,7 +627,7 @@ required aggregate job passes only when every part does:
 | `web` | `web-unit` (`make test-web WEB_PART=`) | `checks` (typecheck, lint and the script tests) and `k/5`, vitest's own shards |
 | | `web-browser` (`make test-web-browser`) | |
 | `tests` | `tests-parts` (`ROOT_FULL=1 WEB=0 make test TEST_SCOPE=root TEST_ROOT_PART=`) | `hub-1/2`, `hub-2/2`, `cli`, `repo`, `index`, `internal`, `rest` |
-| | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1`, `agent-2` |
+| | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1` to `agent-3` |
 | | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages`) | `nonroot-rest` (the agent module's subpackages and every other module) |
 | | `hub-integration` (`make test-hub-integration`) | |
 | `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/8` to `hub-8/8`, `cli`, `repo`, `index-1/2`, `index-2/2`, `internal`, `rest` |
@@ -637,7 +637,7 @@ required aggregate job passes only when every part does:
 `EVENER_TEST_REAL_BWRAP_REQUIRED=1` fails a test that needs bubblewrap and would
 skip. CI sets it wherever it installs bubblewrap for the agent module's tests:
 
-- `tests / agent-1` and `tests / agent-2` set it for the gate itself, because the
+- `tests / agent-1` to `tests / agent-3` set it for the gate itself, because the
   main agent package's tests of a sandboxed session run under `-short`. They skip
   with `sandboxtest.SkipWithoutBwrap`.
 - `tests / nonroot-rest` sets it for a step after the gate, which runs
