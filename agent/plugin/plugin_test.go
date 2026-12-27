@@ -136,24 +136,6 @@ func TestParsePluginManifest_MissingName(t *testing.T) {
 	}
 }
 
-func TestParsePluginManifest_InvalidName(t *testing.T) {
-	for _, name := range []string{
-		"has spaces",
-		"UPPERCASE",
-		"-leading",
-		"trailing-",
-		"under_score",
-	} {
-		t.Run(name, func(t *testing.T) {
-			data := []byte(`{"name": "` + name + `"}`)
-			_, err := ParseManifest(data)
-			if err == nil {
-				t.Fatalf("ParseManifest with name %q: expected error, got nil", name)
-			}
-		})
-	}
-}
-
 // TestValidatePluginName covers the name rules; one invalid manifest name
 // proves ParseManifest wires that validator.
 func TestParsePluginManifest_RejectsInvalidName(t *testing.T) {
