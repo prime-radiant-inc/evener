@@ -47,9 +47,8 @@ import (
 //     filesystem mutation; a failed attempt append aborts the mutation, and a
 //     "result" record follows success.
 //
-// The audit record keys pin the design's field list (2026-12-07-acp-mcp-surfaces-design.md,
-// "Memory is a trust decision already made"): time, acting session id,
-// operation, scope, page path, phase, and outcome on the result record.
+// See docs/internals/acp-tools.md#memory for the fields on the attempt
+// and result records.
 //
 // No assertion reads human-readable copy: only paths, contents, isError
 // booleans, counts, codes, parsed frontmatter fields, and audit fields.
