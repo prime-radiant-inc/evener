@@ -180,18 +180,18 @@ func TestResumeResolvesSessionInSiblingBucket(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		oneShot bool
-		start   func(*resumeCapture) error
+		start   func(t *testing.T, capture *resumeCapture) error
 	}{
-		{name: "serve", start: func(capture *resumeCapture) error {
+		{name: "serve", start: func(t *testing.T, capture *resumeCapture) error {
 			return runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, home.projectB, capture)
 		}},
-		{name: "run", oneShot: true, start: func(capture *resumeCapture) error {
+		{name: "run", oneShot: true, start: func(t *testing.T, capture *resumeCapture) error {
 			return runCrossBucket(t, runConfig{resume: crossBucketSessionID}, home.projectB, capture)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			capture := &resumeCapture{}
-			err := tc.start(capture)
+			err := tc.start(t, capture)
 			if !errors.Is(err, errCrossBucketStop) {
 				t.Fatalf("%s --resume from a sibling bucket = %v, want the restore fixture", tc.name, err)
 			}
@@ -230,14 +230,14 @@ func TestResumeDoesNotEscapeExplicitStateDir(t *testing.T) {
 		name  string
 		start func(t *testing.T, isolated string) error
 	}{
-		{name: "serve/flag", start: func(_ *testing.T, isolated string) error {
+		{name: "serve/flag", start: func(t *testing.T, isolated string) error {
 			return runServeCrossBucket(t, []string{"--resume", crossBucketSessionID, "--state-dir", isolated}, home.projectB, nil)
 		}},
 		{name: "serve/env", start: func(t *testing.T, isolated string) error {
 			t.Setenv("EVENER_STATE_DIR", isolated)
 			return runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, home.projectB, nil)
 		}},
-		{name: "run/flag", start: func(_ *testing.T, isolated string) error {
+		{name: "run/flag", start: func(t *testing.T, isolated string) error {
 			return runCrossBucket(t, runConfig{resume: crossBucketSessionID, stateDir: isolated}, home.projectB, nil)
 		}},
 		{name: "run/env", start: func(t *testing.T, isolated string) error {
@@ -265,18 +265,18 @@ func TestResumeHonorsExplicitDirWithoutStampingItsProject(t *testing.T) {
 		// The serve entry also pins that --dir's own project was never stamped
 		// onto the foreign bucket.
 		checkDirProject bool
-		start           func(*resumeCapture) error
+		start           func(t *testing.T, capture *resumeCapture) error
 	}{
-		{name: "serve", checkDirProject: true, start: func(capture *resumeCapture) error {
+		{name: "serve", checkDirProject: true, start: func(t *testing.T, capture *resumeCapture) error {
 			return runServeCrossBucket(t, []string{"--dir", home.projectB, "--resume", crossBucketSessionID}, home.projectB, capture)
 		}},
-		{name: "run", start: func(capture *resumeCapture) error {
+		{name: "run", start: func(t *testing.T, capture *resumeCapture) error {
 			return runCrossBucket(t, runConfig{workDir: home.projectB, resume: crossBucketSessionID}, home.projectB, capture)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			capture := &resumeCapture{}
-			err := tc.start(capture)
+			err := tc.start(t, capture)
 			if !errors.Is(err, errCrossBucketStop) {
 				t.Fatalf("%s --dir B --resume from a sibling bucket = %v, want the restore fixture", tc.name, err)
 			}
@@ -296,22 +296,24 @@ func TestResumeHonorsExplicitDirWithoutStampingItsProject(t *testing.T) {
 	}
 }
 
+// TestServeResumeReclaimsScratchWhenResumeFails pins that a resume that fails
+// still reclaims crash scratch.
 func TestResumeReclaimsScratchWhenResumeFails(t *testing.T) {
 	home := newCrossBucketHome(t)
 	for _, tc := range []struct {
 		name  string
-		start func(*resumeCapture) error
+		start func(t *testing.T, capture *resumeCapture) error
 	}{
-		{name: "serve", start: func(capture *resumeCapture) error {
+		{name: "serve", start: func(t *testing.T, capture *resumeCapture) error {
 			return runServeCrossBucket(t, []string{"--resume", identifier.MustNewSessionID()}, home.projectB, capture)
 		}},
-		{name: "run", start: func(capture *resumeCapture) error {
+		{name: "run", start: func(t *testing.T, capture *resumeCapture) error {
 			return runCrossBucket(t, runConfig{resume: identifier.MustNewSessionID()}, home.projectB, capture)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			capture := &resumeCapture{}
-			err := tc.start(capture)
+			err := tc.start(t, capture)
 			if !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("%s --resume for an unsaved session = %v, want os.ErrNotExist", tc.name, err)
 			}
@@ -322,6 +324,9 @@ func TestResumeReclaimsScratchWhenResumeFails(t *testing.T) {
 	}
 }
 
+// A relative --dir is resolved against the launch directory before the
+// execution environment is built, so the saved session records an absolute
+// home a later bare cross-bucket resume can adopt.
 func TestResumeRelativeDirResolvesAgainstLaunchDirectory(t *testing.T) {
 	home := newCrossBucketHome(t)
 	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
@@ -330,18 +335,18 @@ func TestResumeRelativeDirResolvesAgainstLaunchDirectory(t *testing.T) {
 
 	for _, tc := range []struct {
 		name  string
-		start func(*resumeCapture) error
+		start func(t *testing.T, capture *resumeCapture) error
 	}{
-		{name: "serve", start: func(capture *resumeCapture) error {
+		{name: "serve", start: func(t *testing.T, capture *resumeCapture) error {
 			return runServeCrossBucket(t, []string{"--resume", crossBucketSessionID, "--dir", "."}, home.projectB, capture)
 		}},
-		{name: "run", start: func(capture *resumeCapture) error {
+		{name: "run", start: func(t *testing.T, capture *resumeCapture) error {
 			return runCrossBucket(t, runConfig{resume: crossBucketSessionID, workDir: "."}, home.projectB, capture)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			capture := &resumeCapture{}
-			err := tc.start(capture)
+			err := tc.start(t, capture)
 			if !errors.Is(err, errCrossBucketStop) {
 				t.Fatalf("%s --resume with a relative --dir = %v, want the restore fixture", tc.name, err)
 			}
