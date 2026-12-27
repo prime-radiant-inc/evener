@@ -4,6 +4,67 @@ Plugin layout, commands, and roles. [Plugins](https://evener.org/docs/plugins.ht
 
 A plugin can run commands on the user's machine. Installing one, or turning on auto-upgrade, is the user's decision.
 
+## Manage a plugin on the user's behalf
+
+Work on the host that will load the plugin. Use the same account,
+config root, and CLI as the hub. Identify the marketplace and plugin
+separately. Evener keeps an installation registry. A folder named
+after the plugin under `.evener/plugins` does not install it.
+
+1. Run `evener plugin marketplace list --json` and
+   `evener plugin list --json`. Check the registered sources
+   and installed paths. For the default CLI selection, use
+   `evener plugin list --effective --json`. Repeat any `--plugin-dir`
+   flags there. Check session overrides separately. For a web
+   launch, inspect the plugin selection in the new session form.
+2. To register a missing marketplace, show the user the source.
+   With their approval, run `evener plugin marketplace add --yes SOURCE`.
+   Use `evener plugin marketplace browse --json MARKETPLACE` to
+   find the entry. If it is missing, report what the catalog lists.
+   For fetch failures, report the host and error without credentials.
+3. Review the plugin's source and what can run on load. For a local
+   project, a reviewed `--plugin-dir` can serve one launch. Check for an
+   existing installation. Reinstalling can reset the user's switches.
+   Once the user approves the installation, run
+   `evener plugin install --yes PLUGIN@MARKETPLACE`. Leave credential
+   setup to the user.
+4. Before an upgrade, refresh the relevant catalog and review any
+   change of source. Use `evener plugin upgrade PLUGIN@MARKETPLACE`
+   for one target. Reserve `upgrade --all` for a request covering
+   all upgradable installations, including those with automatic
+   upgrades off.
+5. Before removal, confirm the pair and check for sessions that
+   still need its files. Consider disabling it for new sessions.
+   Use `evener plugin remove PLUGIN@MARKETPLACE` for removal. Leave
+   the registry and cache to Evener.
+6. List again. Report the path, version, revision, enabled state,
+   and automatic upgrade choice when available. Verify the intended
+   selection in a new session. For load failures, run
+   `evener plugin doctor` on the same host.
+
+### Check an automatic upgrade
+
+Check `enabled` and `autoUpgrade` independently. To stop unattended
+upgrades for one plugin, use `evener plugin auto-upgrade --off
+PLUGIN@MARKETPLACE`. Disabling its default selection does not stop
+updates. Editing a source can redirect later upgrades.
+
+The hub uses `plugin_auto_upgrade` and `plugin_auto_upgrade_interval`
+in `hub.toml`. With the defaults it refreshes all marketplaces at
+startup and every 12 hours, then upgrades eligible installations.
+A plugin used in place already reflects changes to its files.
+
+- To check for updates in the web app, open plugin settings.
+  This can contact Git hosts. A missing update flag can mean a failed
+  lookup.
+- To run the CLI upgrade pass for all opted-in plugins, use
+  `evener plugin check-now --json`. This can change installed code.
+  It skips the hub's initial catalog refresh. Check both `updated`
+  and `error` even on exit code zero.
+- AppWire `evener/plugin/checkNow` includes the refresh. Check
+  `updated` and `errors`, which can both be present. After a lost
+  response, reread installations before retrying.
+
 ## Layout
 
 ```text

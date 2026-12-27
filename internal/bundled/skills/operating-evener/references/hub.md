@@ -82,7 +82,7 @@ api_log = false
 | `resume_killed_sessions_on_boot` | `false` | At boot, resume every session whose process died with the previous hub, and allow unattended crash restart of turns interrupted mid-run. Sessions that crashed with unstarted accepted messages start again without this setting. A resumed interrupted turn can repeat a tool call that already had an effect, so the user chooses. |
 | `api_log` | `false` | Record full provider requests and responses for new sessions. Grows fast and contains private content. A launch setting that sets `api_log` wins. |
 | `plugin_auto_upgrade` | `true` | Background upgrades for plugins that opted in. |
-| `plugin_auto_upgrade_interval` | `"12h"` | How often to check. |
+| `plugin_auto_upgrade_interval` | `"12h"` | Time between ticks after the startup pass. Use quoted durations. Zero or negative selects 12 hours. The minimum positive interval is one minute. |
 | `navigation_cache_bytes` | 64 MiB | Cache for sidebar updates. |
 | `roots` | unset | Project root folders on the hub's machine, shown to clients. |
 | `host_probe_timeout` | `"10s"` | Deadline for one remote-host health check. |
@@ -92,6 +92,11 @@ api_log = false
 Write durations as strings. A bare integer means nanoseconds: `daemon_idle_timeout`, `host_probe_timeout` and `host_tombstone_retention` refuse it, others accept it silently. Retired `status_poll_interval` and other `host_*` retention keys are ignored with a warning. `codex_sources` and `codex_launches` stop startup until removed.
 
 `[[hosts]]` entries are covered in `use_skill(skill_name="operating-evener", doc="references/remote-hosts.md")`.
+
+With `plugin_auto_upgrade` on, the hub can fetch **every** marketplace
+at startup and on each tick, even with no plugins installed. Turning
+it off leaves manual checks available. See
+[automatic upgrades](plugins.md#check-an-automatic-upgrade).
 
 ## Running under a service manager
 

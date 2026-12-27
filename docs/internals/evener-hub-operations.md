@@ -249,6 +249,91 @@ the replacement. If the replacement can start before the old hub releases
 `hub.lock`, pass `--wait-lock <duration>` (for example, `--wait-lock 30s`) so
 startup waits for the lock instead of failing immediately.
 
+## Automatic plugin upgrades
+
+The hub can fetch Git content before the first browser connects.
+[Startup](../../cmd/evener-hub/hub_startup.go) seeds marketplace
+registrations before starting [maintenance](../../cmd/evener-hub/main_background.go).
+[Seeding](../../internal/plugins/seed.go) writes unfetched pointers
+for `claude-plugins-official` and `superpowers-marketplace` only when
+`known_marketplaces.json` is missing. An existing empty map preserves
+the operator's decision to remove them. In an isolated test, use a
+temporary account and plugin root. To avoid startup network traffic
+from this loop, set `plugin_auto_upgrade = false` before starting the
+hub.
+
+### Choose the operation
+
+| Caller | Catalog work | Installed content |
+| --- | --- | --- |
+| Hub timer or `evener/plugin/checkNow` | Refresh all registrations | Try opted-in upgrades |
+| `evener plugin check-now` | Use the manager's catalog lookup without the initial sweep | Try opted-in upgrades |
+| `evener/plugin/checkUpdates` | Can refresh eligible catalogs and compare revisions | No installation |
+| `evener plugin upgrade --all` | Use the manager's catalog lookup | Try upgrades regardless of opt-in |
+
+The [hub settings](../../cmd/evener-hub/config.go) gate only the timer
+and its initial pass. Startup seeding and garbage collection are
+independent. A manual pass can run even when automatic passes are off.
+By default the [loop](../../cmd/evener-hub/app_plugin_autoupgrade.go)
+runs once immediately. It starts a 12-hour ticker after the first pass
+finishes. The loop runs each pass synchronously and stops the ticker on
+cancellation. Positive intervals below one minute become one minute.
+Zero or negative intervals select 12 hours.
+
+### Follow one pass
+
+1. List marketplaces on the same manager the hub serves. A list error
+   ends the pass. [Refresh](../../internal/plugins/marketplaces.go)
+   each name in sorted order. This can clone a previously unused
+   source. Reuse an intact pin and restore a damaged one at the pin.
+   A directory refresh counts as changed. A timestamp-only write
+   leaves update checks and subscribers alone.
+2. Log individual refresh errors and continue. A failed refresh can
+   leave the previous catalog available. The
+   [manager](../../internal/plugins/autoupgrade.go) enumerates installed
+   pairs in sorted order. A pair added after enumeration can wait for
+   the next pass.
+3. Under the store lock, [reread the installation](../../internal/plugins/install.go)
+   and check `autoUpgrade` and the recorded source. `enabled` controls
+   default selection only. Check consent and compare revisions inside
+   the same lock so concurrent passes cannot both report the same
+   change. Honor an opt-out recorded before a pair's turn.
+4. Skip direct directory sources. A relative source in a directory
+   marketplace also yields no new revision while used in place.
+   A relative source in a Git marketplace can change after refresh.
+   A changed staged revision must pass validation before publication.
+   Keep prior published directories for live and resumable sessions.
+   Repoint the registry and preserve both switches.
+5. Report only changed revisions for the automatic pass. Explicit
+   `UpdateAll` can count a successful no-op. Per-plugin failures do
+   not undo earlier changes or prevent later attempts. The hub logs
+   errors and reports `errors` alongside `updated` when applicable.
+   The [CLI](../../cmd/evener/plugincmd.go) can exit successfully with
+   a warning or a nonempty JSON `error`. Inspect both fields.
+
+[Store callbacks](../../cmd/evener-hub/app_rpc.go) trigger
+`evener/marketplace/updated` and `evener/plugin/updated` for their
+respective changes. A catalog refresh can notify clients even when
+no plugin changed. Reread the affected list. A lost
+[remote checkNow response](../../cmd/evener-hub/app_host_admin.go)
+can leave the outcome unknown. Inspect the selected host before retrying.
+
+### Maintain the agent workflow
+
+The bundled `operating-evener` skill's
+[plugin reference](../../internal/bundled/skills/operating-evener/references/plugins.md)
+covers inspection, trust, installation, updates, and removal.
+Keep these procedures on the CLI and Settings so agents use the same
+registry, validation, and locks as people. Avoid copying directories
+into a guessed search path, pulling into a published revision, or
+deleting a cache entry by hand. Keep credential handling separate.
+Test the [bundled reference list](../../internal/bundled/bundled_test.go),
+[concurrent passes](../../internal/plugins/autoupgrade_test.go),
+[manual checks](../../cmd/evener-hub/app_plugin_autoupgrade_test.go),
+and [notifications](../../cmd/evener-hub/plugin_store_broadcast_test.go).
+Include two runs against the same revision, a failed source alongside
+a working one, and a disabled installation with automatic upgrades on.
+
 ## Updating the hub from Settings
 
 **Settings → System → Hub** (or **Settings → Hub**) groups **Updates** and

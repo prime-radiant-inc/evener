@@ -1134,21 +1134,12 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// attention, on-demand via attentionPoke.
 	startHubSnapshotWatchers(ctx, goBackground, r.attentionPoke, r.archive, web)
 
-	// Seed the bundled default marketplaces (best-effort, first-run-gated —
-	// see SeedDefaultMarketplaces). Every evener CLI path does this already
-	// (cmd/evener/run.go, serve.go, plugincmd.go); the hub was the one surface
-	// that never did, so a fresh install whose first interaction is the web
-	// UI (Settings → Marketplaces & Plugins) saw zero marketplaces until a
-	// session happened to spawn and seed them first.
+	// Register default marketplaces before the first refresh, even if
+	// the user opens plugin settings before launching a CLI session.
 	seedHubMarketplaces(ctx, web)
 
-	// Plugin auto-upgrade daemon (design doc §9.1): refreshes every known
-	// marketplace, then upgrades every installed, git-backed plugin with
-	// autoUpgrade enabled. Runs once immediately and then on
-	// cfg.PluginAutoUpgradeInterval; gated by cfg.PluginAutoUpgrade (on by
-	// default — see config.go). Published plugin revisions are retained for
-	// existing and resumable sessions. `evener plugin gc`, also run once here,
-	// cleans unused marketplace clones without reclaiming published packages.
+	// The optional timer starts with a pass over all marketplaces.
+	// Startup GC runs independently and keeps published plugin revisions.
 	startHubPluginMaintenance(ctx, cfg, web, goBackground)
 	goBackground(func() {
 		if err := htmlapps.Collect(ctx, r.stateGlob); err != nil && ctx.Err() == nil {
