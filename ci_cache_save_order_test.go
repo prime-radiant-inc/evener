@@ -14,8 +14,6 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
-
 	"primeradiant.com/evener/gittest"
 )
 
@@ -26,15 +24,15 @@ import (
 // would save an ever larger entry.
 func TestNoLaneSavesItsGoCacheAfterTheTimingBudget(t *testing.T) {
 	budgeted := 0
-	for name, job := range readCacheWorkflow(t, ".github/workflows/ci.yml") {
-		budget := slices.IndexFunc(job.Steps, func(step cacheWorkflowStep) bool {
+	for name, job := range readWorkflow(t, ".github/workflows/ci.yml").Jobs {
+		budget := slices.IndexFunc(job.Steps, func(step githubActionStep) bool {
 			return strings.Contains(step.Run, "test-timing-budget.sh --check")
 		})
 		if budget < 0 {
 			continue
 		}
 		budgeted++
-		if slices.ContainsFunc(job.Steps[budget:], func(step cacheWorkflowStep) bool {
+		if slices.ContainsFunc(job.Steps[budget:], func(step githubActionStep) bool {
 			return step.Uses == "./.github/actions/go-cache-save"
 		}) {
 			t.Errorf("%s: go-cache-save runs after the timing budget; a failed budget check would save the cache untrimmed", name)
@@ -49,73 +47,11 @@ func TestNoLaneSavesItsGoCacheAfterTheTimingBudget(t *testing.T) {
 // runs on pushes to main, where go-cache-save acts.
 var goCacheWorkflows = []string{".github/workflows/ci.yml", ".github/workflows/docs.yml"}
 
-type cacheWorkflowStep struct {
-	ID   string            `yaml:"id"`
-	Name string            `yaml:"name"`
-	Uses string            `yaml:"uses"`
-	If   string            `yaml:"if"`
-	Run  string            `yaml:"run"`
-	With map[string]string `yaml:"with"`
-	Env  map[string]string `yaml:"env"`
-
-	ContinueOnError bool `yaml:"continue-on-error"`
-}
-
-type cacheWorkflowJob struct {
-	If          string            `yaml:"if"`
-	Env         map[string]string `yaml:"env"`
-	Permissions map[string]string `yaml:"permissions"`
-	Outputs     map[string]string `yaml:"outputs"`
-	Strategy    struct {
-		Matrix map[string]any `yaml:"matrix"`
-	} `yaml:"strategy"`
-	Steps []cacheWorkflowStep `yaml:"steps"`
-}
-
-func readCacheWorkflow(t *testing.T, path string) map[string]cacheWorkflowJob {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var workflow struct {
-		Jobs map[string]cacheWorkflowJob `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(data, &workflow); err != nil {
-		t.Fatalf("parse %s: %v", path, err)
-	}
-	if len(workflow.Jobs) == 0 {
-		t.Fatalf("%s declares no jobs", path)
-	}
-	return workflow.Jobs
-}
-
-// readActionSteps parses a composite action's steps.
-func readActionSteps(t *testing.T, path string) []cacheWorkflowStep {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var action struct {
-		Runs struct {
-			Steps []cacheWorkflowStep `yaml:"steps"`
-		} `yaml:"runs"`
-	}
-	if err := yaml.Unmarshal(data, &action); err != nil {
-		t.Fatalf("parse %s: %v", path, err)
-	}
-	if len(action.Runs.Steps) == 0 {
-		t.Fatalf("%s has no steps", path)
-	}
-	return action.Runs.Steps
-}
-
 var matrixReference = regexp.MustCompile(`\$\{\{\s*matrix\.(\w+)\s*\}\}`)
 
 // matrixCells lists the job's matrix cells, one map of variable to value per
 // cell, or a single empty cell for a job without a matrix.
-func matrixCells(job cacheWorkflowJob) []map[string]string {
+func matrixCells(job githubActionsJob) []map[string]string {
 	cells := []map[string]string{{}}
 	for name, values := range job.Strategy.Matrix {
 		list, ok := values.([]any)
@@ -150,7 +86,7 @@ var (
 
 // stepRunsInCell reports whether a step's matrix conditions, if any, hold in
 // the cell. Other conditions are runtime facts the cell cannot decide.
-func stepRunsInCell(step cacheWorkflowStep, cell map[string]string) bool {
+func stepRunsInCell(step githubActionStep, cell map[string]string) bool {
 	for _, match := range matrixCondition.FindAllStringSubmatch(step.If, -1) {
 		if cell[match[1]] != match[2] {
 			return false
@@ -176,12 +112,12 @@ func stepRunsInCell(step cacheWorkflowStep, cell map[string]string) bool {
 
 // restoredKind is the go-cache-restore kind a step restores, directly or
 // through setup-toolchain, or "" when it restores none.
-func restoredKind(step cacheWorkflowStep) string {
+func restoredKind(step githubActionStep) string {
 	switch step.Uses {
 	case "./.github/actions/go-cache-restore":
-		return step.With["kind"]
+		return stepWithString(step, "kind")
 	case "./.github/actions/setup-toolchain":
-		return step.With["go-cache-kind"]
+		return stepWithString(step, "go-cache-kind")
 	}
 	return ""
 }
@@ -195,7 +131,7 @@ func TestEveryRestoredGoCacheKindIsSaved(t *testing.T) {
 	saved := map[string]bool{}
 	var moduleSavers []string
 	for _, path := range goCacheWorkflows {
-		for name, job := range readCacheWorkflow(t, path) {
+		for name, job := range readWorkflow(t, path).Jobs {
 			for _, cell := range matrixCells(job) {
 				kind := ""
 				for _, step := range job.Steps {
@@ -214,7 +150,7 @@ func TestEveryRestoredGoCacheKindIsSaved(t *testing.T) {
 						continue
 					}
 					saved[kind] = true
-					if modules := step.With["modules"]; modules != "" {
+					if modules := stepWithString(step, "modules"); modules != "" {
 						moduleSavers = append(moduleSavers, path+" "+name)
 						// The entry stays until a dependency changes, so a job
 						// that stopped early must not save a partial one.
@@ -253,7 +189,7 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 		fills string
 	}
 	kinds := map[string]*sharedKind{}
-	for name, job := range readCacheWorkflow(t, ".github/workflows/ci.yml") {
+	for name, job := range readWorkflow(t, ".github/workflows/ci.yml").Jobs {
 		if len(job.Strategy.Matrix) == 0 {
 			continue
 		}
@@ -332,7 +268,7 @@ func TestCachePruneKeepsOneGenerationPerKind(t *testing.T) {
 	if err != nil {
 		t.Skipf("awk not installed: %v", err)
 	}
-	jobs := readCacheWorkflow(t, ".github/workflows/ci.yml")
+	jobs := readWorkflow(t, ".github/workflows/ci.yml").Jobs
 	prune, ok := jobs["cache-prune"]
 	if !ok {
 		t.Fatal("ci.yml has no cache-prune job")
@@ -428,15 +364,15 @@ func TestCachePruneKeepsOneGenerationPerKind(t *testing.T) {
 // composite step's implicit success() is evaluated on its own.
 func TestCacheSavesRunAfterAFailedStep(t *testing.T) {
 	for _, path := range goCacheWorkflows {
-		for name, job := range readCacheWorkflow(t, path) {
+		for name, job := range readWorkflow(t, path).Jobs {
 			for _, step := range job.Steps {
 				switch {
 				case step.Uses == "./.github/actions/go-cache-save":
 					if !strings.Contains(step.If, "!cancelled()") {
 						t.Errorf("%s %s: go-cache-save if %q lacks !cancelled()", path, name, step.If)
 					}
-					if step.With["job-status"] != "${{ job.status }}" {
-						t.Errorf("%s %s: go-cache-save job-status %q, want ${{ job.status }}", path, name, step.With["job-status"])
+					if stepWithString(step, "job-status") != "${{ job.status }}" {
+						t.Errorf("%s %s: go-cache-save job-status %q, want ${{ job.status }}", path, name, stepWithString(step, "job-status"))
 					}
 				case strings.HasPrefix(step.Uses, "actions/cache/save@"):
 					if !strings.Contains(step.If, "!cancelled()") {
@@ -460,9 +396,9 @@ func TestCacheSavesRunAfterAFailedStep(t *testing.T) {
 // prefix hit, which must not cost the wait.
 func TestMissingBuildCacheIsLookedForOnceMore(t *testing.T) {
 	steps := readActionSteps(t, ".github/actions/go-cache-restore/action.yml")
-	first := slices.IndexFunc(steps, func(s cacheWorkflowStep) bool { return s.ID == "restore" })
-	again := slices.IndexFunc(steps, func(s cacheWorkflowStep) bool { return s.ID == "restore-again" })
-	record := slices.IndexFunc(steps, func(s cacheWorkflowStep) bool { return s.Env["HIT"] != "" })
+	first := slices.IndexFunc(steps, func(s githubActionStep) bool { return s.ID == "restore" })
+	again := slices.IndexFunc(steps, func(s githubActionStep) bool { return s.ID == "restore-again" })
+	record := slices.IndexFunc(steps, func(s githubActionStep) bool { return s.Env["HIT"] != "" })
 	if first < 0 || again <= first || record <= again || !strings.HasPrefix(steps[again-1].Run, "sleep ") {
 		t.Fatalf("want restore, wait, second restore, hit record; the restores are steps %d and %d, the record %d", first, again, record)
 	}
@@ -492,19 +428,7 @@ func TestCompositeActionDescriptionsHoldNoExpressions(t *testing.T) {
 		".github/actions/enforcing-sandbox/action.yml",
 	}
 	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var action struct {
-			Description string `yaml:"description"`
-			Inputs      map[string]struct {
-				Description string `yaml:"description"`
-			} `yaml:"inputs"`
-		}
-		if err := yaml.Unmarshal(data, &action); err != nil {
-			t.Fatalf("parse %s: %v", path, err)
-		}
+		action := readAction(t, path)
 		if strings.Contains(action.Description, "${{") {
 			t.Errorf("%s: description holds an expression: %q", path, action.Description)
 		}
@@ -531,22 +455,22 @@ func TestBuiltInToolchainCachesStayOff(t *testing.T) {
 		".github/workflows/hub-lock-proof.yml",
 		".github/workflows/ios-swift.yml",
 	}
-	check := func(where string, steps []cacheWorkflowStep) {
+	check := func(where string, steps []githubActionStep) {
 		for _, step := range steps {
 			switch {
 			case strings.HasPrefix(step.Uses, "actions/setup-go@"):
-				if step.With["cache"] != "false" {
-					t.Errorf("%s: setup-go cache %q, want false", where, step.With["cache"])
+				if stepWithString(step, "cache") != "false" {
+					t.Errorf("%s: setup-go cache %q, want false", where, stepWithString(step, "cache"))
 				}
 			case strings.HasPrefix(step.Uses, "actions/setup-node@"):
-				if c, ok := step.With["cache"]; ok {
-					t.Errorf("%s: setup-node cache %q, want none", where, c)
+				if _, ok := step.With["cache"]; ok {
+					t.Errorf("%s: setup-node cache %q, want none", where, stepWithString(step, "cache"))
 				}
 			}
 		}
 	}
 	for _, path := range paths {
-		for name, job := range readCacheWorkflow(t, path) {
+		for name, job := range readWorkflow(t, path).Jobs {
 			check(path+" "+name, job.Steps)
 		}
 	}
@@ -557,7 +481,7 @@ func TestBuiltInToolchainCachesStayOff(t *testing.T) {
 // previous generation is never deleted and rides the budget until it expires.
 // The test reads the jq filter the job runs, not a copy of it.
 func TestCachePruneCoversTheDerivedDataKind(t *testing.T) {
-	jobs := readCacheWorkflow(t, ".github/workflows/ci.yml")
+	jobs := readWorkflow(t, ".github/workflows/ci.yml").Jobs
 	prune, ok := jobs["cache-prune"]
 	if !ok {
 		t.Fatal("ci.yml has no cache-prune job")
@@ -605,17 +529,12 @@ func TestCachePruneCoversTheDerivedDataKind(t *testing.T) {
 // readWorkflowGrants parses a workflow's top-level permissions.
 func readWorkflowGrants(t *testing.T, path string) map[string]string {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	workflow := readWorkflow(t, path)
+	var grants map[string]string
+	if err := workflow.Permissions.Decode(&grants); err != nil {
+		t.Fatalf("parse %s permissions: %v", path, err)
 	}
-	var workflow struct {
-		Permissions map[string]string `yaml:"permissions"`
-	}
-	if err := yaml.Unmarshal(data, &workflow); err != nil {
-		t.Fatalf("parse %s: %v", path, err)
-	}
-	return workflow.Permissions
+	return grants
 }
 
 // Every job that saves through go-cache-save deletes the entry its save
@@ -627,7 +546,7 @@ func readWorkflowGrants(t *testing.T, path string) map[string]string {
 // grant silently restores the two-generation peak. The delete must also
 // precede the save, in the action and in the iOS lane.
 func TestCacheSavesReplaceTheirPredecessor(t *testing.T) {
-	index := func(steps []cacheWorkflowStep, name string) int {
+	index := func(steps []githubActionStep, name string) int {
 		for i, step := range steps {
 			if step.Name == name {
 				return i
@@ -638,7 +557,7 @@ func TestCacheSavesReplaceTheirPredecessor(t *testing.T) {
 	saving := 0
 	for _, path := range goCacheWorkflows {
 		workflowGrants := readWorkflowGrants(t, path)
-		for name, job := range readCacheWorkflow(t, path) {
+		for name, job := range readWorkflow(t, path).Jobs {
 			// An explicit job permissions block, even {}, replaces every scope.
 			grants := job.Permissions
 			if grants == nil {
@@ -728,14 +647,14 @@ func TestCacheSavesReplaceTheirPredecessor(t *testing.T) {
 // save downloads every module, so the key must move with a dependency and never
 // with the commit, and an entry must be restored under the key it is saved under.
 func TestModuleCacheKeyFollowsDependencies(t *testing.T) {
-	steps := map[string]cacheWorkflowStep{}
+	steps := map[string]githubActionStep{}
 	for _, action := range []string{"restore", "save"} {
 		for _, step := range readActionSteps(t, ".github/actions/go-cache-"+action+"/action.yml") {
 			steps[step.Name] = step
 		}
 	}
 	for _, name := range []string{"Restore Go module cache", "Save Go module cache"} {
-		if got, want := steps[name].With["key"], "${{ env.GO_MODULES_CACHE_KEY }}"; got != want {
+		if got, want := stepWithString(steps[name], "key"), "${{ env.GO_MODULES_CACHE_KEY }}"; got != want {
 			t.Errorf("%s: key %q, want %q", name, got, want)
 		}
 	}
@@ -784,7 +703,7 @@ func TestActionsWriteStaysOnSavingJobs(t *testing.T) {
 		if got := readWorkflowGrants(t, path)["actions"]; got != "" && got != "none" {
 			t.Errorf("%s: workflow-level actions %q, want the grant on the saving jobs alone", path, got)
 		}
-		for name, job := range readCacheWorkflow(t, path) {
+		for name, job := range readWorkflow(t, path).Jobs {
 			if job.Permissions["actions"] != "write" {
 				continue
 			}
@@ -802,7 +721,7 @@ func TestActionsWriteStaysOnSavingJobs(t *testing.T) {
 					continue
 				}
 				checkouts++
-				if got := step.With["persist-credentials"]; got != "false" {
+				if got := stepWithString(step, "persist-credentials"); got != "false" {
 					t.Errorf("%s %s: checkout persist-credentials = %q, want false", path, name, got)
 				}
 			}
@@ -838,22 +757,22 @@ func TestGolangciCacheVerifiesBinaryAndNeverSavesFailedInstall(t *testing.T) {
 		t.Fatal("no golangci-lint version in .tool-versions")
 	}
 
-	jobs := readCacheWorkflow(t, ".github/workflows/ci.yml")
+	jobs := readWorkflow(t, ".github/workflows/ci.yml").Jobs
 	for _, jobName := range []string{"lint-golangci", "lint-tagged"} {
 		job := jobs[jobName]
-		cacheIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return s.ID == "golangci-cache" })
-		restoreIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return s.ID == "golangci-restore" })
-		installIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return s.ID == "golangci-install" })
-		saveIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return strings.HasPrefix(s.Uses, "actions/cache/save@") })
+		cacheIdx := slices.IndexFunc(job.Steps, func(s githubActionStep) bool { return s.ID == "golangci-cache" })
+		restoreIdx := slices.IndexFunc(job.Steps, func(s githubActionStep) bool { return s.ID == "golangci-restore" })
+		installIdx := slices.IndexFunc(job.Steps, func(s githubActionStep) bool { return s.ID == "golangci-install" })
+		saveIdx := slices.IndexFunc(job.Steps, func(s githubActionStep) bool { return strings.HasPrefix(s.Uses, "actions/cache/save@") })
 		if cacheIdx < 0 || restoreIdx < 0 || installIdx < 0 || saveIdx < 0 {
 			t.Fatalf("%s: cache=%d restore=%d install=%d save=%d", jobName, cacheIdx, restoreIdx, installIdx, saveIdx)
 		}
 		if !strings.Contains(job.Steps[cacheIdx].Run, `bin=$(go env GOPATH)/bin/golangci-lint`) {
 			t.Errorf("%s: golangci-cache run = %q does not export $(go env GOPATH)/bin/golangci-lint", jobName, job.Steps[cacheIdx].Run)
 		}
-		for label, step := range map[string]cacheWorkflowStep{"restore": job.Steps[restoreIdx], "save": job.Steps[saveIdx]} {
-			if !strings.Contains(step.With["path"], "${{ steps.golangci-cache.outputs.bin }}") {
-				t.Errorf("%s %s: cache path = %q lacks steps.golangci-cache.outputs.bin", jobName, label, step.With["path"])
+		for label, step := range map[string]githubActionStep{"restore": job.Steps[restoreIdx], "save": job.Steps[saveIdx]} {
+			if !strings.Contains(stepWithString(step, "path"), "${{ steps.golangci-cache.outputs.bin }}") {
+				t.Errorf("%s %s: cache path = %q lacks steps.golangci-cache.outputs.bin", jobName, label, stepWithString(step, "path"))
 			}
 		}
 		if !strings.Contains(job.Steps[saveIdx].If, "steps.golangci-install.outputs.ready == 'true'") {

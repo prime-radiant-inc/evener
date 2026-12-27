@@ -169,16 +169,15 @@ func (h *threadHistory) capturedOverlay(c historyCapture) []appwire.OverlayItem 
 // page ended at. transfer is nil when the whole selection fit, and otherwise
 // names what the page withheld so the hub can request the next page. A tiny
 // window keeps the exact response it had before paging.
-func (h *threadHistory) turnWindow(c historyCapture, threadRef string, selector appwire.ThreadTurnWindow, resume *appwire.ThreadWindowTransfer) (turns []appwire.Turn, snapshot appwire.SnapshotIdentity, latestExecutionTurnID string, transfer *appwire.ThreadWindowResult, overlay []appwire.OverlayItem, err error) {
+func (h *threadHistory) turnWindow(c historyCapture, threadRef string, selector appwire.ThreadTurnWindow, resume *appwire.ThreadWindowTransfer, messagesOnly bool) (turns []appwire.Turn, snapshot appwire.SnapshotIdentity, latestExecutionTurnID string, transfer *appwire.ThreadWindowResult, overlay []appwire.OverlayItem, err error) {
 	var resolved transcriptindex.ResolvedTurnWindow
-	var latest transcriptindex.Window
 	err = h.read(func(idx *transcriptindex.Snapshot) error {
 		var err error
-		resolved, err = idx.ResolveTurnWindow(selector)
-		if err != nil {
-			return err
+		if messagesOnly {
+			resolved, err = idx.ResolveMessageWindow(selector)
+		} else {
+			resolved, err = idx.ResolveTurnWindow(selector)
 		}
-		latest, err = idx.Latest(1)
 		return err
 	})
 	if err != nil {
@@ -200,7 +199,11 @@ func (h *threadHistory) turnWindow(c historyCapture, threadRef string, selector 
 		return nil, appwire.SnapshotIdentity{}, "", nil, nil, err
 	}
 	turns = appitempaging.PreserveSelectedTurnShells(turns, servedTurnIDs)
-	return turns, snapshot, latest.LatestExecutionTurnID, transfer, h.capturedOverlay(c), nil
+	overlay = h.capturedOverlay(c)
+	if messagesOnly {
+		appwire.ProjectMessageOverlay(overlay)
+	}
+	return turns, snapshot, resolved.LatestExecutionTurnID, transfer, overlay, nil
 }
 
 // boundTurnWindowTransfer cuts a resolved selection down to one transfer page.

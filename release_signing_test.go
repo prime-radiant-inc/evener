@@ -174,16 +174,7 @@ func TestReleaseTagWorkflowIsSecretlessAndCheckoutFree(t *testing.T) {
 	if strings.Contains(string(data), "secrets.") {
 		t.Fatalf("%s references secrets; tag-push workflows execute untrusted tag YAML", releaseTagWorkflowPath)
 	}
-	var wf struct {
-		Name        string                      `yaml:"name"`
-		RunName     string                      `yaml:"run-name"`
-		On          githubActionsTriggers       `yaml:"on"`
-		Permissions yaml.Node                   `yaml:"permissions"`
-		Jobs        map[string]githubActionsJob `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(data, &wf); err != nil {
-		t.Fatalf("parse %s: %v", releaseTagWorkflowPath, err)
-	}
+	wf := readWorkflow(t, releaseTagWorkflowPath)
 	if wf.Name != releaseTagWorkflowName {
 		t.Errorf("release-tag workflow name = %q, want %q", wf.Name, releaseTagWorkflowName)
 	}
@@ -195,9 +186,6 @@ func TestReleaseTagWorkflowIsSecretlessAndCheckoutFree(t *testing.T) {
 	}
 	if wf.Permissions.Kind != yaml.MappingNode || len(wf.Permissions.Content) != 0 {
 		t.Errorf("release-tag permissions kind=%v len=%d, want explicit empty mapping {}", wf.Permissions.Kind, len(wf.Permissions.Content))
-	}
-	if len(wf.Jobs) == 0 {
-		t.Fatalf("%s declares no jobs", releaseTagWorkflowPath)
 	}
 	for name, job := range wf.Jobs {
 		if job.Environment != nil {

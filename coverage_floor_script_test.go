@@ -191,13 +191,13 @@ func TestCoverageReportGathersMeasurementsFromOneDirectory(t *testing.T) {
 // false-green state=success.
 func TestCoverageWorkflowPostsFailureStatusWhenAreasFail(t *testing.T) {
 	t.Parallel()
-	jobs := readCacheWorkflow(t, ".github/workflows/coverage.yml")
+	jobs := readWorkflow(t, ".github/workflows/coverage.yml").Jobs
 	reportJob := jobs["report"]
 	if !strings.Contains(reportJob.If, "always()") {
 		t.Errorf("coverage.yml report job if = %q, want always() so failed measure jobs still post failure status", reportJob.If)
 	}
-	reportIdx := slices.IndexFunc(reportJob.Steps, func(s cacheWorkflowStep) bool { return s.ID == "report" })
-	postIdx := slices.IndexFunc(reportJob.Steps, func(s cacheWorkflowStep) bool { return strings.Contains(s.Run, "statuses/$GITHUB_SHA") })
+	reportIdx := slices.IndexFunc(reportJob.Steps, func(s githubActionStep) bool { return s.ID == "report" })
+	postIdx := slices.IndexFunc(reportJob.Steps, func(s githubActionStep) bool { return strings.Contains(s.Run, "statuses/$GITHUB_SHA") })
 	if reportIdx < 0 || postIdx < 0 {
 		t.Fatalf("coverage.yml report step = %d, post step = %d", reportIdx, postIdx)
 	}

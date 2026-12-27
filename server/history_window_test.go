@@ -426,3 +426,40 @@ func TestLiveThreadReadFetchesCanonicalItemRange(t *testing.T) {
 		t.Fatalf("fetched canonical bytes = %d, continuation = %q; want %d bytes and no continuation", len(got), response.Fetch.FetchCursor, len(want))
 	}
 }
+
+func TestMessageWindowTransferSkipsDiagnosticsAndExcludedBodies(t *testing.T) {
+	large := strings.Repeat("s", 192<<10)
+	newSteering := func(source string) schema.Turn {
+		turn := schema.NewTurn(schema.TurnSteering, llm.User(large))
+		turn.SteeringSource = source
+		return inExecution("turn_a", false, turn)
+	}
+	st := newServedTranscript(t, NewServer(ServerConfig{}), "th_messages",
+		inExecution("turn_a", true, schema.NewTurn(schema.TurnUserInput, llm.User("question"))),
+		newSteering("user"), newSteering("system"))
+	setEnvelope(st.srv, func(e *stubThreadEnvelopeSource) {
+		e.detailedStatus = DetailedStatus{Skills: []SkillInfo{{Name: "example", Description: large}}}
+	})
+	conn := newAppWireTestConn(t, st.srv)
+	params := appwire.ThreadReadParams{ThreadID: st.threadID, IncludeTurns: true,
+		TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"messages"}}
+	read := func() appwire.ThreadReadResponse {
+		return appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, params)
+	}
+	full := read()
+	params.ThreadContentParams = appwire.MessageContent()
+	page := read()
+	if full.Thread.Evener.Diagnostics == nil || page.Thread.Evener.Diagnostics != nil {
+		t.Errorf("unexpected diagnostics: full=%t page=%t", full.Thread.Evener.Diagnostics != nil, page.Thread.Evener.Diagnostics != nil)
+	}
+	if len(full.Thread.Turns) != 1 || len(full.Thread.Turns[0].Items) != 3 || len(page.Thread.Turns) != 1 || len(page.Thread.Turns[0].Items) != 3 {
+		t.Fatal("lost a turn or an omission boundary")
+	}
+	items := page.Thread.Turns[0].Items
+	if !reflect.DeepEqual(full.Snapshot, page.Snapshot) || !reflect.DeepEqual(full.Thread.Turns[0].Items[:2], items[:2]) || items[1].Text != large {
+		t.Fatal("changed snapshot or selected messages")
+	}
+	if items[2].Text != "" || items[2].TranscriptKey != full.Thread.Turns[0].Items[2].TranscriptKey || items[2].Source == "user" || items[2].Type != "steering" {
+		t.Errorf("unexpected excluded steering transfer, %d text bytes", len(items[2].Text))
+	}
+}

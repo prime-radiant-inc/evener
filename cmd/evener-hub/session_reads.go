@@ -230,10 +230,14 @@ func trimDiscoveryRows(rows []appwire.Thread) {
 }
 
 func (o *sessionOperations) turnsFromRead(ctx context.Context, p appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-	read, err := o.read(ctx, appwire.ThreadReadParams{
+	mode := readThread
+	if p.MessagesOnly() {
+		mode = readMessageWindow
+	}
+	read, err := o.readCore(ctx, appwire.ThreadReadParams{
 		Ref: p.Ref, ThreadID: p.ThreadID, IncludeTurns: true, ItemLimit: p.ItemLimit,
 		ThreadWindowParams: p.ThreadWindowParams,
-	}, false)
+	}, false, mode)
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
 	}
@@ -242,13 +246,19 @@ func (o *sessionOperations) turnsFromRead(ctx context.Context, p appwire.ThreadT
 	}), nil
 }
 
-func (o *sessionOperations) turns(ctx context.Context, p appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+func (o *sessionOperations) turns(ctx context.Context, p appwire.ThreadTurnsListParams) (result appwire.ThreadTurnsListResponse, resultErr error) {
 	p.Ref = canonicalTurnsListRef(p.Ref, p.ThreadID)
 	if p.Cursor == "" {
+		messagesOnly := p.MessagesOnly()
+		if messagesOnly {
+			var timing *messageWindowTiming
+			ctx, timing = startMessageWindowTiming(ctx)
+			defer func() { timing.log(o.relays, result.Data, resultErr != nil) }()
+		}
 		// A messages-only client needs no thread metadata. A caller asking
 		// for serving facts also needs the execution frontier, which only
 		// thread/read can supply when the peer lacks versioned history.
-		if p.TurnWindow == nil || !slices.Equal(p.ItemTypes, []string{"messages"}) || appwire.HistoryServingFactsRequested(ctx) {
+		if !messagesOnly || appwire.HistoryServingFactsRequested(ctx) {
 			return o.turnsFromRead(ctx, p)
 		}
 		ref, err := appwire.ParseRef(p.Ref)
@@ -349,8 +359,14 @@ func liveTranscriptWindowOwned(
 		if !continuation && owner != nil {
 			// Initial message windows are non-subscribing reads. A cursor
 			// instead names one specific page and cannot recover by retrying.
+			timing, _ := ctx.Value(messageWindowTimingKey{}).(*messageWindowTiming)
 			page, listErr = liveThreadRead(ctx, owner.relays, remote, appwire.ThreadReadParams{}, func(readCtx context.Context) (appwire.ThreadTurnsListResponse, error) {
-				return remote.ListTurns(readCtx, params)
+				started := time.Now()
+				response, err := remote.ListTurns(readCtx, params)
+				if timing != nil {
+					timing.record(remote, started, response.Data, nil)
+				}
+				return response, err
 			})
 		} else {
 			page, listErr = remote.ListTurns(ctx, params)
@@ -433,6 +449,9 @@ func liveTranscriptWindowOwned(
 			readParams := appwire.ThreadReadParams{
 				Ref: params.Ref, ThreadID: params.ThreadID, IncludeTurns: true, ItemLimit: itemLimit,
 				ThreadWindowParams: windowParams,
+			}
+			if _, local := source.(*appsource.LocalDaemonSource); local && readParams.MessagesOnly() {
+				readParams.ThreadContentParams = appwire.MessageContent()
 			}
 			loadedRead, loadErr := source.ReadThread(ctx, readParams)
 			if loadErr != nil {

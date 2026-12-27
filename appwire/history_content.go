@@ -144,6 +144,20 @@ func ThreadWindowSourceIncarnation(incarnation string) (string, bool) {
 
 func (s ThreadContentSelection) Diagnostics() bool { return s&excludeDiagnostics == 0 }
 
+// MessageContent requests conversation text and human steering without diagnostics.
+func MessageContent() ThreadContentParams {
+	no := false
+	return ThreadContentParams{
+		IncludeThinking: &no, IncludeToolCalls: &no, IncludeToolCallIntents: &no,
+		IncludeSystemMessages: &no, IncludeDiagnostics: &no,
+	}
+}
+
+// MessagesOnly reports a window that selects exactly the conversation.
+func (p ThreadWindowParams) MessagesOnly() bool {
+	return p.TurnWindow != nil && slices.Equal(p.ItemTypes, []string{"messages"})
+}
+
 // NormalizeWindowContent translates the one coarse window selection with an
 // exact-type equivalent — the messages shape — into itemTypes and clears the
 // coarse flags. A windowed request carries exactly one content filter: the
@@ -153,12 +167,7 @@ func NormalizeWindowContent(window *ThreadTurnWindow, params ThreadContentParams
 	if window == nil || params == (ThreadContentParams{}) {
 		return params, itemTypes, nil
 	}
-	no := false
-	messagesOnly := ThreadContentParams{
-		IncludeThinking: &no, IncludeToolCalls: &no, IncludeToolCallIntents: &no,
-		IncludeSystemMessages: &no, IncludeDiagnostics: &no,
-	}
-	if params.Selection() != messagesOnly.Selection() {
+	if params.Selection() != MessageContent().Selection() {
 		return ThreadContentParams{}, nil, InvalidParams("window content selection must use exact itemTypes")
 	}
 	types := slices.Clone(itemTypes)
@@ -188,20 +197,41 @@ func (p ThreadWindowParams) IncludesItem(item ThreadItem) bool {
 	if !slices.Contains(p.ItemTypes, "messages") {
 		return false
 	}
+	return item.IsMessage()
+}
+
+// IsMessage includes human steering alongside user and agent messages.
+func (item ThreadItem) IsMessage() bool {
 	return item.Type == "userMessage" || item.Type == "agentMessage" || (item.Type == "steering" && item.Source == "user")
+}
+
+// ForMessageWindow preserves selected bodies and the identities needed to
+// count excluded items, merge overlays and resume a bounded transfer.
+func (item ThreadItem) ForMessageWindow() ThreadItem {
+	if item.IsMessage() {
+		return item
+	}
+	return ThreadItem{
+		Type: item.Type, Source: item.Source, ID: item.ID, TurnID: item.TurnID,
+		TranscriptKey: item.TranscriptKey, Version: item.Version, Position: item.Position,
+	}
+}
+
+// ProjectMessageOverlay reduces a response-owned overlay in place. Streaming
+// replies may have no journal entry yet, and tool keys still identify updates.
+func ProjectMessageOverlay(overlay []OverlayItem) {
+	for i := range overlay {
+		overlay[i].Item = overlay[i].Item.ForMessageWindow()
+	}
 }
 
 // Item projects a value copy. Kept payloads share immutable slices with the
 // source; no shared transcript or another subscriber's view is mutated.
 func (s ThreadContentSelection) Item(item ThreadItem) (ThreadItem, bool) {
-	switch item.Type {
-	case "userMessage", "agentMessage":
+	if item.IsMessage() {
 		return item, s&excludeConversation == 0
-	case "steering":
-		if item.Source == "user" {
-			return item, s&excludeConversation == 0
-		}
-		return item, s&excludeSystemMessages == 0
+	}
+	switch item.Type {
 	case "reasoning":
 		return item, s&excludeThinking == 0
 	case "commandExecution":
