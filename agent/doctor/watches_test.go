@@ -276,37 +276,37 @@ func TestRenderWatches_EmptyReportReflectsFilter(t *testing.T) {
 			t.Errorf("emptyWatchesMessage(%q) = %q, want %q", filtered, got, want)
 		}
 	}
-	base := WatchReport{SessionID: sidA, JobsPath: "/tmp/jobs.jsonl"}
-	unfiltered := RenderWatches(base)
-	if !strings.Contains(unfiltered, "no watches recorded") {
-		t.Errorf("unfiltered empty render should say no watches were recorded; got:\n%s", unfiltered)
-	}
-	selfLoops := base
-	selfLoops.Filtered = "self-loops"
-	selfLoopsOut := RenderWatches(selfLoops)
-	if selfLoopsOut == unfiltered {
-		t.Errorf("a self-loops empty result must not render like a session with no watches:\n%s", unfiltered)
-	}
-	if !strings.Contains(selfLoopsOut, selfLoopsMessage) {
-		t.Errorf("self-loops empty render missing its message; got:\n%s", selfLoopsOut)
-	}
-	missing := base
-	missing.Filtered = "watch:w9"
-	missingOut := RenderWatches(missing)
-	if missingOut == unfiltered {
-		t.Errorf("a watch-filter empty result must not render like a session with no watches:\n%s", unfiltered)
-	}
-	if !strings.Contains(missingOut, "w9") || !strings.Contains(missingOut, "watch w9 not found in this session") {
-		t.Errorf("watch-filter empty render should name the filtered watch id; got:\n%s", missingOut)
-	}
-	combined := base
-	combined.Filtered = "self-loops,watch:w9"
-	combinedOut := RenderWatches(combined)
-	if combinedOut == unfiltered {
-		t.Errorf("a combined filter empty result must not render like a session with no watches:\n%s", unfiltered)
-	}
-	if !strings.Contains(combinedOut, selfLoopsMessage) {
-		t.Errorf("combined filter render must show the self-loops message; got:\n%s", combinedOut)
+	base := t.TempDir()
+	writeSession(t, stateHomeBucket(base, hash1), sidA)
+	var unfiltered string
+	for _, tc := range []struct {
+		name string
+		opts WatchOpts
+		want string
+	}{
+		{name: "unfiltered", opts: WatchOpts{}, want: "no watches recorded"},
+		{name: "self-loops", opts: WatchOpts{SelfLoopsOnly: true}, want: selfLoopsMessage},
+		{name: "missing watch", opts: WatchOpts{WatchID: "w9"}, want: "watch w9 not found in this session"},
+		{name: "combined", opts: WatchOpts{SelfLoopsOnly: true, WatchID: "w9"}, want: selfLoopsMessage},
+	} {
+		r, err := Watches(t.Context(), base, sidA, tc.opts)
+		if err != nil {
+			t.Fatalf("Watches(%s): %v", tc.name, err)
+		}
+		if len(r.Watches) != 0 {
+			t.Fatalf("Watches(%s) = %d watches, want none", tc.name, len(r.Watches))
+		}
+		out := RenderWatches(r)
+		if !strings.Contains(out, tc.want) {
+			t.Errorf("%s empty render missing %q; got:\n%s", tc.name, tc.want, out)
+		}
+		if tc.name == "unfiltered" {
+			unfiltered = out
+			continue
+		}
+		if out == unfiltered {
+			t.Errorf("a %s empty result must not render like a session with no watches:\n%s", tc.name, unfiltered)
+		}
 	}
 }
 

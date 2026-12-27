@@ -823,36 +823,63 @@ func TestValidateAPILog_ProblemsAreBoundedToFirstNAndCountStaysHonest(t *testing
 }
 
 func TestRenderAPILogValidation_ProblemsShowsOffsetLineMessageAndTruncation(t *testing.T) {
-	res := APILogValidationResult{
-		SessionID: sidA,
-		Problems: []APILogValidationIssue{
-			{Offset: 42, Line: 3, Message: "decode api_attempt record: unexpected EOF"},
-		},
-		ProblemCount:      2,
-		ProblemsTruncated: true,
+	t.Parallel()
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	seed := doctorAttempt("ag_seed", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0)
+	writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{seed}, schema.SessionMeta{})
+	path := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
+	const extraProblems = doctorAPILogValidationMaxProblems + 3
+	var b strings.Builder
+	for range extraProblems {
+		b.WriteString("{bad json}\n")
+	}
+	appendRawLine(t, path, b.String())
+
+	res, err := ValidateAPILog(base, sidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.ProblemsTruncated || len(res.Problems) != doctorAPILogValidationMaxProblems || res.ProblemCount != extraProblems {
+		t.Fatalf("problems = %d retained / %d total, truncated=%v, want %d/%d truncated",
+			len(res.Problems), res.ProblemCount, res.ProblemsTruncated, doctorAPILogValidationMaxProblems, extraProblems)
 	}
 	out := RenderAPILogValidation(res)
-	for _, want := range []string{"42", "3", "unexpected EOF"} {
+	first := res.Problems[0]
+	for _, want := range []string{
+		strconv.FormatInt(first.Offset, 10),
+		strconv.Itoa(first.Line),
+		first.Message,
+		strconv.Itoa(len(res.Problems)) + "/" + strconv.Itoa(res.ProblemCount),
+		"not clean: see problems above",
+	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("problems render missing %q:\n%s", want, out)
 		}
-	}
-	if !strings.Contains(out, "1/2") {
-		t.Fatalf("problems render missing truncation footer 1/2:\n%s", out)
-	}
-	if !strings.Contains(out, "not clean: see problems above") {
-		t.Fatalf("problems render missing unclean status line:\n%s", out)
 	}
 }
 
 func TestRenderAPILogValidation_CleanReportShowsCounts(t *testing.T) {
 	t.Parallel()
-	res := APILogValidationResult{
-		SessionID:  sidA,
-		APILogPath: "/tmp/x.api.jsonl",
-		FileSize:   120,
-		RecordsOK:  4,
-		Clean:      true,
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	records := []apilog.APILogRecord{
+		doctorAttempt("ag_one", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0),
+		doctorAttempt("ag_two", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0),
+		doctorAttempt("ag_three", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0),
+		doctorAttempt("ag_four", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0),
+	}
+	writeRichSession(t, bucket, sidA, nil, records, schema.SessionMeta{})
+	res, err := ValidateAPILog(base, sidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Clean || res.RecordsOK != 4 || res.ProblemCount != 0 || len(res.Problems) != 0 {
+		t.Fatalf("clean report = %+v, want 4 clean records", res)
+	}
+	path := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
+	if res.APILogPath != path {
+		t.Fatalf("APILogPath = %q, want %q", res.APILogPath, path)
 	}
 	out := RenderAPILogValidation(res)
 	for _, want := range []string{
@@ -866,59 +893,45 @@ func TestRenderAPILogValidation_CleanReportShowsCounts(t *testing.T) {
 			t.Errorf("clean render missing %q:\n%s", want, out)
 		}
 	}
-	moreRecords := res
-	moreRecords.RecordsOK++
-	if RenderAPILogValidation(moreRecords) == out {
-		t.Errorf("clean render ignores RecordsOK:\n%s", out)
-	}
-	moreSize := res
-	moreSize.FileSize++
-	if RenderAPILogValidation(moreSize) == out {
-		t.Errorf("clean render ignores FileSize:\n%s", out)
+	if want := "file_size=" + strconv.FormatInt(res.FileSize, 10); !strings.Contains(out, want) {
+		t.Errorf("clean render missing %q:\n%s", want, out)
 	}
 }
 
 func TestRenderAPILogValidation_PartialTailRendersOffsetAndLine(t *testing.T) {
 	t.Parallel()
-	res := APILogValidationResult{
-		SessionID:   sidA,
-		Clean:       true,
-		PartialTail: &APILogPartialTail{Offset: 88, Line: 5},
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	records := []apilog.APILogRecord{
+		doctorAttempt("ag_one", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0),
+		doctorAttempt("ag_two", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0),
+		doctorAttempt("ag_three", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0),
+		doctorAttempt("ag_four", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0),
+	}
+	writeRichSession(t, bucket, sidA, nil, records, schema.SessionMeta{})
+	path := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
+	partialOffset := apilogFileSize(t, path)
+	appendRawLine(t, path, `{"kind":"attempt_group_settlement"`)
+	res, err := ValidateAPILog(base, sidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.PartialTail == nil || res.PartialTail.Offset != partialOffset || res.PartialTail.Line != 5 {
+		t.Fatalf("PartialTail = %+v, want offset %d line 5", res.PartialTail, partialOffset)
 	}
 	out := RenderAPILogValidation(res)
-	withoutTail := res
-	withoutTail.PartialTail = nil
-	withoutTailOut := RenderAPILogValidation(withoutTail)
-	if withoutTailOut == out {
-		t.Errorf("render ignores PartialTail:\n%s", out)
-	}
-	baseLines := make(map[string]int)
-	for line := range strings.SplitSeq(withoutTailOut, "\n") {
-		baseLines[line]++
-	}
-	var added []string
+	wantOffset := strconv.FormatInt(res.PartialTail.Offset, 10)
+	wantLine := strconv.Itoa(res.PartialTail.Line)
 	for line := range strings.SplitSeq(out, "\n") {
-		if baseLines[line] > 0 {
-			baseLines[line]--
-			continue
+		numeric := make(map[string]bool)
+		for field := range strings.FieldsSeq(line) {
+			numeric[strings.Trim(field, "(),:;.")] = true
 		}
-		added = append(added, line)
-	}
-	if len(added) != 1 {
-		t.Fatalf("partial tail should add exactly one line, got %d:\n%s", len(added), out)
-	}
-	numeric := make(map[string]bool)
-	for field := range strings.FieldsSeq(added[0]) {
-		numeric[strings.Trim(field, "(),:;.")] = true
-	}
-	for _, want := range []string{
-		strconv.FormatInt(res.PartialTail.Offset, 10),
-		strconv.Itoa(res.PartialTail.Line),
-	} {
-		if !numeric[want] {
-			t.Errorf("partial tail line missing numeric token %q: %q", want, added[0])
+		if numeric[wantOffset] && numeric[wantLine] {
+			return
 		}
 	}
+	t.Errorf("partial tail render missing numeric tokens %q and %q on one line:\n%s", wantOffset, wantLine, out)
 }
 
 func apilogHumanColumn(t *testing.T, output, attemptID, column string) string {

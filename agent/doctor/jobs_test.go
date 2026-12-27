@@ -163,13 +163,13 @@ func TestRenderJobs_MissingJobsFileShowsSessionIdentity(t *testing.T) {
 	if !strings.Contains(out, r.JobsPath) {
 		t.Errorf("render should name the jobs path; got:\n%s", out)
 	}
-	display := r
-	display.JobsPath = "/tmp/jobs.jsonl"
-	if got := RenderJobs(display); !strings.Contains(got, sidA) {
-		t.Errorf("render should name the session independently of the jobs path; got:\n%s", got)
+	if withoutPath := strings.ReplaceAll(out, r.JobsPath, ""); !strings.Contains(withoutPath, sidA) {
+		t.Errorf("render should name the session independently of the jobs path; got:\n%s", out)
 	}
-	filtered := r
-	filtered.Filtered = "job:" + absentJobID
+	filtered, err := Jobs(t.Context(), base, sidA, JobOpts{JobID: absentJobID})
+	if err != nil {
+		t.Fatalf("Jobs with an unmatched job filter: %v", err)
+	}
 	if out == RenderJobs(filtered) {
 		t.Errorf("a missing jobs file must not render like an unmatched job filter:\n%s", out)
 	}
@@ -281,7 +281,10 @@ func TestRenderJobs_EmptyReportReflectsJobFilter(t *testing.T) {
 	if !strings.Contains(out, absentJobID) || !strings.Contains(out, sid) {
 		t.Errorf("filtered empty render should name the session and the missing job id; got:\n%s", out)
 	}
-	unfiltered := JobReport{SessionID: r.SessionID, JobsPath: r.JobsPath}
+	unfiltered, err := Jobs(t.Context(), base, sid, JobOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if out == RenderJobs(unfiltered) {
 		t.Errorf("an unmatched --job filter must not render like a session with no jobs:\n%s", out)
 	}
