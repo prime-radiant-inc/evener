@@ -112,3 +112,51 @@ func TestDeniedErrorNonSensitiveKeepsBasename(t *testing.T) {
 		t.Fatalf("non-sensitive Redacted() = %q, want basename %q", got, "todo.txt")
 	}
 }
+
+func TestDeniedErrorMessage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  DeniedError
+		want string
+	}{
+		{
+			name: "non-sensitive path in restricted mode",
+			err: DeniedError{
+				Mode:   ModeRestricted,
+				Tool:   "write_file",
+				Path:   "/fixture-home/alice/notes/todo.txt",
+				Reason: "outside the sandbox's writable roots; this sandbox policy is fixed for the session",
+			},
+			want: "sandbox: write_file denied (todo.txt): outside the sandbox's writable roots; this sandbox policy is fixed for the session [sandbox mode: restricted]",
+		},
+		{
+			name: "sensitive path in restricted mode",
+			err: DeniedError{
+				Mode:      ModeRestricted,
+				Tool:      "write_file",
+				Path:      "/fixture-home/alice/.ssh/id_rsa",
+				Reason:    "credential or pseudo-filesystem path is masked",
+				Sensitive: true,
+			},
+			want: "sandbox: write_file denied (<denied>): credential or pseudo-filesystem path is masked [sandbox mode: restricted]",
+		},
+		{
+			name: "off mode omits the mode tag",
+			err: DeniedError{
+				Mode:   ModeOff,
+				Tool:   "write_file",
+				Path:   "/fixture-home/alice/notes/todo.txt",
+				Reason: "outside the sandbox's writable roots; this sandbox policy is fixed for the session",
+			},
+			want: "sandbox: write_file denied (todo.txt): outside the sandbox's writable roots; this sandbox policy is fixed for the session",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.err.Error(); got != tc.want {
+				t.Errorf("Error() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
