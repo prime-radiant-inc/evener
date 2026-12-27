@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -14,18 +13,6 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
-
-func captureSessionEvents(sess *Session) <-chan []events.SessionEvent {
-	result := make(chan []events.SessionEvent, 1)
-	go func() {
-		var captured []events.SessionEvent
-		for event := range sess.Events() {
-			captured = append(captured, event)
-		}
-		result <- captured
-	}()
-	return result
-}
 
 func warningEvents(capturedEvents []events.SessionEvent) []events.WarningData {
 	var warnings []events.WarningData
@@ -61,8 +48,7 @@ func standingRequestTokens(t *testing.T, dir string, profile *provider.Profile, 
 		t.Fatalf("probe NewSession: %v", err)
 	}
 	muteNoteElicitation(sess)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, input, nil); err != nil {
 		t.Fatalf("probe ProcessInput: %v", err)
 	}
@@ -103,7 +89,7 @@ func TestSessionTokenBudgetOutputReductionEmitsOneWarning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	sess.strategy = nil
 	sess.history = []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("task"))}
 	sess.contextMgr.RecordInputTokens(500_000, len(sess.history), "")
@@ -115,7 +101,7 @@ func TestSessionTokenBudgetOutputReductionEmitsOneWarning(t *testing.T) {
 		t.Fatalf("prepared MaxTokens = %v, want a reduced positive allocation", req.MaxTokens)
 	}
 	sess.Close()
-	warnings := warningEvents(<-eventsDone)
+	warnings := warningEvents(collect())
 	t.Logf("warning events (%d): %+v", len(warnings), warnings)
 	if len(warnings) != 1 {
 		t.Fatalf("warnings = %d, want exactly one: %+v", len(warnings), warnings)
@@ -157,7 +143,7 @@ func TestSessionOutputReductionWarnsOnlyWhenTheClampChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	clamp := func(requested, admitted int) llm.TokenBudget {
 		return llm.TokenBudget{LimitedOutput: true, RequestedOutput: requested, AdmittedOutput: admitted}
 	}
@@ -169,7 +155,7 @@ func TestSessionOutputReductionWarnsOnlyWhenTheClampChanges(t *testing.T) {
 	sess.warnOutputReduction(profile, llm.TokenBudget{})
 	sess.warnOutputReduction(profile, clamp(65_536, 7_000))
 	sess.Close()
-	warnings := warningEvents(<-eventsDone)
+	warnings := warningEvents(collect())
 	var allocations []string
 	for _, warning := range warnings {
 		_, allocation, found := strings.Cut(warning.Message, "requested=")
@@ -212,7 +198,7 @@ func TestSessionContinuationOutputReductionsEmitOneFinalWarning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	sess.strategy = nil
 	sess.history = append(sess.history,
 		schema.NewTurn(schema.TurnUserInput, llm.User("prior user marker")),
@@ -228,7 +214,7 @@ func TestSessionContinuationOutputReductionsEmitOneFinalWarning(t *testing.T) {
 		t.Fatalf("continuation MaxTokens = %v, want the shadow to force a second reduction", req.MaxTokens)
 	}
 	sess.Close()
-	warnings := warningEvents(<-eventsDone)
+	warnings := warningEvents(collect())
 	if len(warnings) != 1 {
 		t.Fatalf("warnings = %d, want one final reduction warning: %+v", len(warnings), warnings)
 	}
@@ -265,7 +251,7 @@ func TestSessionFallbackTokenBudgetReductionEmitsOneWarning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	sess.strategy = nil
 	sess.cfg.ModelFallbacks = []string{"warning-fallback/fallback-model"}
 	sess.resolveProfile = func(string) (*provider.Profile, error) { return fallback, nil }
@@ -281,7 +267,7 @@ func TestSessionFallbackTokenBudgetReductionEmitsOneWarning(t *testing.T) {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
 	sess.Close()
-	warnings := warningEvents(<-eventsDone)
+	warnings := warningEvents(collect())
 	t.Logf("warning events (%d): %+v", len(warnings), warnings)
 	if len(warnings) != 1 {
 		t.Fatalf("warnings = %d, want exactly one: %+v", len(warnings), warnings)
@@ -306,13 +292,13 @@ func TestSessionLocalAdmissionCompactionEmitsOneWarningBeforeCompaction(t *testi
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	sess.strategy = nil
 	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
 		t.Fatal("ProcessInput succeeded despite unrecoverable local budget")
 	}
 	sess.Close()
-	captured := <-eventsDone
+	captured := collect()
 	warnings := warningEvents(captured)
 	t.Logf("warning events (%d): %+v", len(warnings), warnings)
 	if len(warnings) != 1 {
@@ -336,14 +322,14 @@ func TestSessionLocalAdmissionWithoutContextManagerEmitsNoRecoveryWarning(t *tes
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	sess.strategy = nil
 	sess.contextMgr = nil
 	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
 		t.Fatal("ProcessInput succeeded despite unrecoverable local budget")
 	}
 	sess.Close()
-	captured := <-eventsDone
+	captured := collect()
 	if warnings := warningEvents(captured); len(warnings) != 0 {
 		t.Fatalf("warnings = %d, want none when no recovery can run: %+v", len(warnings), warnings)
 	}
@@ -371,7 +357,7 @@ func TestSessionPostDispatchLocalBudgetWithoutContextManagerDoesNotRetry(t *test
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	sess.strategy = nil
 	sess.contextMgr = nil
 	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
@@ -381,7 +367,7 @@ func TestSessionPostDispatchLocalBudgetWithoutContextManagerDoesNotRetry(t *test
 	if got := len(adapter.Requests()); got != 1 {
 		t.Fatalf("provider requests = %d, want one without a no-op recovery retry", got)
 	}
-	if warnings := warningEvents(<-eventsDone); len(warnings) != 0 {
+	if warnings := warningEvents(collect()); len(warnings) != 0 {
 		t.Fatalf("warnings = %d, want none when no local recovery can run: %+v", len(warnings), warnings)
 	}
 }
@@ -403,14 +389,14 @@ func TestSessionProviderContextWithoutContextManagerDoesNotRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	sess.strategy = nil
 	sess.contextMgr = nil
 	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
 		t.Fatal("ProcessInput succeeded despite provider context error")
 	}
 	sess.Close()
-	captured := <-eventsDone
+	captured := collect()
 	if got := len(adapter.Requests()); got != 1 {
 		t.Fatalf("provider requests = %d, want one without a no-op recovery retry", got)
 	}
@@ -444,13 +430,13 @@ func TestSessionProviderContextRecoveryEmitsOneWarningBeforeCompaction(t *testin
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	sess.strategy = nil
 	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
 		t.Fatal("ProcessInput succeeded after second provider context error")
 	}
 	sess.Close()
-	captured := <-eventsDone
+	captured := collect()
 	warnings := warningEvents(captured)
 	t.Logf("warning events (%d): %+v", len(warnings), warnings)
 	if len(warnings) != 1 {
@@ -490,13 +476,13 @@ func TestSessionOutputOnlyBudgetErrorDoesNotCompact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	sess.strategy = nil
 	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
 		t.Fatal("ProcessInput succeeded despite output-only budget error")
 	}
 	sess.Close()
-	captured := <-eventsDone
+	captured := collect()
 	for _, event := range captured {
 		if event.Kind == events.EventContextCompaction {
 			t.Fatal("output-only budget error triggered context compaction")
@@ -525,7 +511,7 @@ func TestSessionFallbackBudgetAfterLocalRecoveryEmitsOneWarning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	sess.strategy = nil
 	sess.cfg.ModelFallbacks = []string{"local-fallback/fallback-model"}
 	sess.resolveProfile = func(string) (*provider.Profile, error) { return fallback, nil }
@@ -534,7 +520,7 @@ func TestSessionFallbackBudgetAfterLocalRecoveryEmitsOneWarning(t *testing.T) {
 		t.Fatal("ProcessInput succeeded despite fallback input budget error")
 	}
 	sess.Close()
-	captured := <-eventsDone
+	captured := collect()
 	warnings := warningEvents(captured)
 	if len(warnings) != 1 {
 		t.Fatalf("warnings = %d, want exactly one: %+v", len(warnings), warnings)
@@ -571,7 +557,7 @@ func TestSessionFallbackProviderContextWarningUsesFallbackIdentity(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	sess.strategy = nil
 	sess.cfg.ModelFallbacks = []string{"identity-fallback/fallback-model"}
 	sess.resolveProfile = func(string) (*provider.Profile, error) { return fallback, nil }
@@ -579,7 +565,7 @@ func TestSessionFallbackProviderContextWarningUsesFallbackIdentity(t *testing.T)
 		t.Fatal("ProcessInput succeeded after repeated fallback context errors")
 	}
 	sess.Close()
-	warnings := warningEvents(<-eventsDone)
+	warnings := warningEvents(collect())
 	if len(warnings) != 1 {
 		t.Fatalf("warnings = %d, want exactly one: %+v", len(warnings), warnings)
 	}
@@ -605,13 +591,13 @@ func TestSessionUnrelatedErrorEmitsNoTokenBudgetRecoveryWarning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	eventsDone := captureSessionEvents(sess)
+	collect := drainEvents(sess)
 	sess.strategy = nil
 	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
 		t.Fatal("ProcessInput succeeded despite authentication error")
 	}
 	sess.Close()
-	for _, warning := range warningEvents(<-eventsDone) {
+	for _, warning := range warningEvents(collect()) {
 		if strings.Contains(warning.Message, "Output allocation reduced") ||
 			strings.Contains(warning.Message, "context admission") ||
 			strings.Contains(warning.Message, "Provider context disagreement") {

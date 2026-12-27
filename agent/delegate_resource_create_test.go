@@ -547,15 +547,15 @@ func TestDelegateResourceCreate_UsesFrozenDescriptorAfterCommit(t *testing.T) {
 		t.Fatalf("child agent identity = %q/%q, want %q/%q", child.cfg.AgentName, childRecord.agentType, descriptor.Config.AgentName, descriptor.AgentType)
 	}
 
-	requestText := task6RequestText(request)
+	text := requestText(request)
 	for _, want := range []string{frozenRole, frozenTask, frozenSkillBody, frozenUser} {
-		if !strings.Contains(requestText, want) {
-			t.Fatalf("provider request omitted frozen prompt %q: %s", want, requestText)
+		if !strings.Contains(text, want) {
+			t.Fatalf("provider request omitted frozen prompt %q: %s", want, text)
 		}
 	}
 	for _, forbidden := range []string{mutatedTask, mutatedSkill, mutatedUser} {
-		if strings.Contains(requestText, forbidden) {
-			t.Fatalf("provider request used post-commit prompt %q: %s", forbidden, requestText)
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("provider request used post-commit prompt %q: %s", forbidden, text)
 		}
 	}
 	if got := child.cfg.spawn.activatedSkillBodies; !reflect.DeepEqual(got, descriptor.FrozenSkillBodies) {
@@ -910,18 +910,21 @@ func TestDelegateResourceCreate_RestoredRootStartsNewChildWithStartupHooks(t *te
 	}
 	seed.Close()
 
-	root, err := RestoreSessionFromMetaWithConfig(client, profile, execenv.NewLocalExecutionEnvironment(workspace), meta, RestoreSessionConfig{
-		StateDir:    stateDir,
-		ForceRealIO: true,
-		testOnly: testConfig{
-			skipGitSnapshot:     true,
-			minimalSystemPrompt: true,
-		},
-	})
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	t.Cleanup(root.Close)
+	root := restoreSession(
+		t,
+		stateDir,
+		meta,
+		withRestoreClient(client),
+		withRestoreProfile(profile),
+		withRestoreEnv(execenv.NewLocalExecutionEnvironment(workspace)),
+		withRestoreConfig(RestoreSessionConfig{
+			ForceRealIO: true,
+			testOnly: testConfig{
+				skipGitSnapshot:     true,
+				minimalSystemPrompt: true,
+			},
+		}),
+	)
 	if got := root.cfg.SessionStartKind; got != plugin.SessionStartKindResume {
 		t.Fatalf("restored root SessionStartKind = %q, want resume", got)
 	}
@@ -947,12 +950,12 @@ func TestDelegateResourceCreate_RestoredRootStartsNewChildWithStartupHooks(t *te
 	}
 	adapter.releaseRun()
 
-	requestText := task6RequestText(request)
-	if !strings.Contains(requestText, startupMarker) {
-		t.Fatalf("new child provider request omitted startup hook marker: %s", requestText)
+	text := requestText(request)
+	if !strings.Contains(text, startupMarker) {
+		t.Fatalf("new child provider request omitted startup hook marker: %s", text)
 	}
-	if strings.Contains(requestText, resumeMarker) {
-		t.Fatalf("new child provider request included restored-root resume hook marker: %s", requestText)
+	if strings.Contains(text, resumeMarker) {
+		t.Fatalf("new child provider request included restored-root resume hook marker: %s", text)
 	}
 }
 
@@ -1925,15 +1928,6 @@ func (a *task6FrozenDescriptorAdapter) Stream(context.Context, llm.Request) (llm
 
 func (a *task6FrozenDescriptorAdapter) releaseRun() {
 	a.releaseOnce.Do(func() { close(a.release) })
-}
-
-func task6RequestText(request llm.Request) string {
-	var text strings.Builder
-	for _, message := range request.Messages {
-		text.WriteString(message.Text())
-		text.WriteByte('\n')
-	}
-	return text.String()
 }
 
 func task6CommunicateOutputSchema(t *testing.T, request llm.Request) any {

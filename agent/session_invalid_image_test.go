@@ -56,7 +56,7 @@ func testInvalidRasterToolResultRemainsRecoverable(t *testing.T, name string, da
 			Arguments: json.RawMessage(fmt.Sprintf(`{"file_path":%q,"intent":"inspect it"}`, name)),
 		})
 	}, func(req llm.Request) llm.Response {
-		result := findRequestToolResult(req.Messages, "read_invalid_image")
+		result := findToolResult(req, "read_invalid_image")
 		switch {
 		case result == nil:
 			requestErr = fmt.Errorf("next request has no tool result: %+v", req.Messages)
@@ -81,7 +81,7 @@ func testInvalidRasterToolResultRemainsRecoverable(t *testing.T, name string, da
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(sess.Close)
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
 	out, err := sess.ProcessInput(context.Background(), "inspect "+name, nil)
 	if err != nil {
@@ -107,17 +107,6 @@ func bmpWithoutPixels() []byte {
 	binary.LittleEndian.PutUint16(data[28:30], 24)
 	binary.LittleEndian.PutUint32(data[34:38], 4)
 	return data
-}
-
-func findRequestToolResult(messages []llm.Message, callID string) *llm.ToolResultData {
-	for _, message := range messages {
-		for _, part := range message.Content {
-			if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
-				return part.ToolResult
-			}
-		}
-	}
-	return nil
 }
 
 func pngWithExtraScanline(t *testing.T) []byte {

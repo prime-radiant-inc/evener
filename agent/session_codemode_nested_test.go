@@ -769,14 +769,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 
 		// Drain any prior events before nested calls.
-	drainPrior:
-		for {
-			select {
-			case <-sess.Events():
-			default:
-				break drainPrior
-			}
-		}
+		drainPendingEvents(sess)
 
 		// 1. Failing nested read_file (status=error) must NOT satisfy status="ok" filter.
 		badArgs, _ := json.Marshal(map[string]any{"file_path": filepath.Join(dir, "missing.txt"), "intent": "Reading missing file"})
@@ -814,15 +807,9 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 
 		// Verify no top-level EventToolCallEnd was emitted on the session event stream.
-	checkEvents:
-		for {
-			select {
-			case ev := <-sess.Events():
-				if ev.Kind == events.EventToolCallEnd {
-					t.Fatalf("nested tool unexpectedly emitted top-level EventToolCallEnd: %+v", ev)
-				}
-			default:
-				break checkEvents
+		for _, ev := range drainPendingEvents(sess) {
+			if ev.Kind == events.EventToolCallEnd {
+				t.Fatalf("nested tool unexpectedly emitted top-level EventToolCallEnd: %+v", ev)
 			}
 		}
 

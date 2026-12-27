@@ -114,15 +114,6 @@ func extractToolResultContent(req llm.Request, callID string) (string, bool) {
 	return "", false
 }
 
-func requestContainsUserMarker(req llm.Request, marker string) bool {
-	for _, msg := range req.Messages {
-		if msg.Role == llm.RoleUser && strings.Contains(msg.Text(), marker) {
-			return true
-		}
-	}
-	return false
-}
-
 func requestHasTool(req llm.Request, name string) bool {
 	for _, td := range req.Tools {
 		if td.Name == name {
@@ -268,8 +259,8 @@ return { computed: sub.base + 1, tag: sub.tag };
 		wakeMu.Unlock()
 	})
 
-	seenEvents, stopCapture := captureEvents(root)
-	t.Cleanup(stopCapture)
+	collect := drainEvents(root)
+	t.Cleanup(root.Close)
 
 	reply, err := root.ProcessInput(tripwireCtx(t), "run depth-2 RLM", nil)
 	if err != nil {
@@ -278,7 +269,8 @@ return { computed: sub.base + 1, tag: sub.tag };
 	if reply != "depth2-complete" {
 		t.Fatalf("reply = %q, want depth2-complete", reply)
 	}
-	stopCapture()
+	root.Close()
+	seenEvents := collect()
 
 	if !childSawRunCode.Load() {
 		t.Fatal("depth-2 child did not receive run_code in advertised tools")
@@ -309,7 +301,7 @@ return { computed: sub.base + 1, tag: sub.tag };
 
 	// Verify progress activity arrived on root without any L1 wake.
 	sawAgentProgress := false
-	for _, ev := range *seenEvents {
+	for _, ev := range seenEvents {
 		if d, ok := ev.Data.(events.CodeCallActivityData); ok && d.Kind == "agent" && d.Status == "progress" {
 			sawAgentProgress = true
 			break

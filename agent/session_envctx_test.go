@@ -129,16 +129,10 @@ func TestEnvironmentContextCrossesLiveEventBoundaryBeforeUserInput(t *testing.T)
 	s := newTestSessionForEnvctx(t)
 	sendOneUserInput(t, s, "hello")
 	var kinds []events.EventKind
-	for {
-		select {
-		case event := <-s.Events():
-			kinds = append(kinds, event.Kind)
-		default:
-			goto drained
-		}
+	for _, event := range drainPendingEvents(s) {
+		kinds = append(kinds, event.Kind)
 	}
 
-drained:
 	environment, user := -1, -1
 	for i, kind := range kinds {
 		if kind == events.EventEnvironment && environment == -1 {
@@ -157,14 +151,7 @@ func TestEnvironmentContextTranscriptFailureDoesNotPublishOrAdvanceTracker(t *te
 	t.Parallel()
 	s := newTestSessionForEnvctx(t)
 	initialEnvironmentTurns := countEnvironmentTurns(s)
-	for {
-		select {
-		case <-s.Events():
-		default:
-			goto drainedBeforeFailure
-		}
-	}
-drainedBeforeFailure:
+	drainPendingEvents(s)
 	fs := &transcriptWriteFailFS{Fs: afero.NewMemMapFs()}
 	writer, err := transcript.NewWriterWithFS(fs, "/session.jsonl", transcript.Header{SessionID: s.id})
 	if err != nil {
@@ -191,17 +178,11 @@ drainedBeforeFailure:
 	if got := len(environmentTurnsInBytes(t, fs, "/session.jsonl")); got != 0 {
 		t.Fatalf("failed environment append left %d durable environment turns, want 0", got)
 	}
-	for {
-		select {
-		case event := <-s.Events():
-			if event.Kind == events.EventEnvironment {
-				t.Fatal("transcript failure published an environment event")
-			}
-		default:
-			goto drained
+	for _, event := range drainPendingEvents(s) {
+		if event.Kind == events.EventEnvironment {
+			t.Fatal("transcript failure published an environment event")
 		}
 	}
-drained:
 	meta := loadMetaForTest(t, s)
 	if meta.EnvContext != nil && meta.EnvContext.HasSent {
 		t.Fatal("transcript failure advanced the persisted environment tracker")
@@ -215,17 +196,11 @@ drained:
 		t.Fatalf("retry environment history turns = %d, want one emitted turn after failure", got)
 	}
 	var environmentEvents []events.SessionEvent
-	for {
-		select {
-		case event := <-s.Events():
-			if event.Kind == events.EventEnvironment {
-				environmentEvents = append(environmentEvents, event)
-			}
-		default:
-			goto drainedAfterRetry
+	for _, event := range drainPendingEvents(s) {
+		if event.Kind == events.EventEnvironment {
+			environmentEvents = append(environmentEvents, event)
 		}
 	}
-drainedAfterRetry:
 	if len(environmentEvents) != 1 {
 		t.Fatalf("retry published %d environment events, want 1", len(environmentEvents))
 	}
