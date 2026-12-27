@@ -296,9 +296,10 @@ The shipped web UI starts sessions with the typed AppWire
 `thread/start` method. For a browser-free scenario, build the method's
 camelCase parameter object and send it over the authenticated AppWire socket
 described in [Driving AppWire directly](#driving-appwire-directly-the-browser-free-lever).
-Set `prompt` and `model` for the scenario. For a retryable creation,
-set `mutation` to a unique ID for this logical request and keep it and
-the request body unchanged across retries.
+Set `prompt` and `model` for the scenario. Leave `mutation` unset for
+one attempt. To retry safely, set `mutation` to a unique nonempty ID
+before the first request. Reuse that ID and the same request body for
+every retry of this creation.
 
 ```bash
 params=$(jq -n \
@@ -306,7 +307,7 @@ params=$(jq -n \
   --arg model "$model" \
   --arg cwd "$tmpdir" \
   --arg state "$state" \
-  --arg mutation "$mutation" \
+  --arg mutation "${mutation:-}" \
   '{
     harness:"evener",
     clientMutationId:$mutation,
