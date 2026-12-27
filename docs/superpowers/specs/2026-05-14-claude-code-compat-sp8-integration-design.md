@@ -5,6 +5,13 @@ Status: ready for TDD implementation (2026-05-14 scope reduction: SP2 permission
 Parent spec: `docs/superpowers/specs/2026-05-14-claude-code-compat-design.md`
 Depends on: SP1, SP5, SP6, SP7, SP-A, SP-B (formerly also SP2, SP3, SP4 — deferred)
 
+> The marketplace, installation, and filesystem discovery proposals
+> (SP3, SP4, SP-A) are historical. For current behavior, use
+> [Plugin catalogs and installations](../../internals/plugin-catalog-format.md)
+> and [the plugin guide](../../plugins.md). Use the CLI or hub to
+> register a marketplace. Copying a plugin into the store does not
+> register it.
+
 ## 1. Goal
 
 SP8 is the seam. It owns the order in which every prior sub-project's output is composed at session startup, so that one call to `agent.NewSession` produces a session whose hooks, MCP servers, permissions, skills, agents, plugin binaries, and user-config substitutions all reflect the merged Claude-Code-shaped configuration. SP8 makes no new architectural decisions of its own — every behavior here is the contract between two earlier sub-projects' surfaces. What SP8 owns:

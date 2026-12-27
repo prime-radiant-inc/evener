@@ -1,7 +1,8 @@
 package plugins
 
-// computeVersion picks a display version: plugin.json version, else the
-// marketplace-declared version, else a 12-char commit sha, else "unknown".
+// computeVersion prefers the manifest version, then the plugin source ref,
+// then a short commit or tree ID. The display version can stay the same
+// across different revisions.
 func computeVersion(pluginJSONVer, declaredVer, commitSHA string) string {
 	if pluginJSONVer != "" {
 		return pluginJSONVer

@@ -533,6 +533,12 @@ model to do the right thing, so they are also where model tiers separate.
   of running these cards across tiers (`kimi/kimi-for-coding` vs
   `openai/gpt-5.4-mini`), recording how the tool feels to an agent.
 
+## Plugin marketplaces
+
+- `web-plugin-lifecycle.md` — install from a disposable Git catalog,
+  change the default, upgrade, verify both paths, and remove the
+  installation and marketplace.
+
 ## Plugin hooks (lifecycle)
 
 - `hooks-claude-compat-matcher.md` — a Claude-style
