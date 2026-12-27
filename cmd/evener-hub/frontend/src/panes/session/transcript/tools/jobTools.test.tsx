@@ -270,13 +270,25 @@ test("job_status: meta line separators are decoration", () => {
 // an idle delegate with a failed last outcome shows the danger tone.
 test.each([
   {
-    label: "running",
+    label: "running resumed after prior completed outcome",
     lifecycle: "running",
     outcome: undefined,
     lastOutcome: {
       status: "completed",
       ended_at: "2026-09-01T14:03:21.048695-07:00",
     },
+    runningForMs: 103652,
+    quietForMs: 617,
+    kind: "running",
+    cadence: "working",
+    tone: "alive",
+    word: "Running",
+  },
+  {
+    label: "running first run with last_outcome omitted",
+    lifecycle: "running",
+    outcome: undefined,
+    lastOutcome: undefined,
     runningForMs: 103652,
     quietForMs: 617,
     kind: "running",
