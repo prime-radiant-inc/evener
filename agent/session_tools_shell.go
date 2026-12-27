@@ -952,10 +952,14 @@ func formatShellResult(out shellToolResult) string {
 			foot = append(foot, "no output before the limit — it may still have been working, e.g. compiling")
 		}
 	case promoted:
+		guidance := "completion arrives by notification — do not relaunch or poll"
+		if out.NoAutoWake || out.TurnEndsProcess {
+			guidance = "do not relaunch or poll"
+		}
 		foot = append(foot,
 			foregroundWaitEndedLine(out.WaitElapsedMS),
 			fmt.Sprintf("read_transcript(transcript_ref=%q)", "job:"+out.JobID),
-			"completion arrives by notification — do not relaunch or poll",
+			guidance,
 		)
 	case directBackground:
 		// The identifying footer is appended after optional retention details so
@@ -995,11 +999,11 @@ func formatBackgroundShellReminder(out shellToolResult, promoted bool) string {
 	}
 	if out.NoResultTool {
 		if out.NoAutoWake {
-			return lead + " Nothing wakes this run automatically; ending your turn finishes this run. Run commands whose results you need in the foreground and deliver your final response only once the results are in."
+			return lead + " Nothing wakes this run automatically. Collect results before ending your turn. If the job is still pending, tell the parent and include the job ID."
 		}
 		if out.TurnEndsProcess {
 			return fmt.Sprintf(
-				`%s One-shot: unwatched jobs stop at turn end. If you need completion, call job_watch(operation="create", source=%q, progress_interval_ms=180000), then work or end your turn without calling a tool (no sleep/polling/killing). Use output_match instead to wake when ready.`,
+				`%s This one-shot run can exit and stop unwatched jobs. If you need completion, call job_watch(operation="create", source=%q, progress_interval_ms=180000), then work or end your turn without calling a tool (no sleep/polling/killing). Use output_match instead to wake when ready.`,
 				lead, out.JobID,
 			)
 		}
@@ -1011,7 +1015,7 @@ func formatBackgroundShellReminder(out shellToolResult, promoted bool) string {
 	}
 	if out.TurnEndsProcess {
 		return fmt.Sprintf(
-			`%s One-shot: unwatched jobs stop at turn end. If you need completion, call job_watch(operation="create", source=%q, progress_interval_ms=180000), then work or call %s(next="log_quietly_and_end_turn", content="Waiting.") (no sleep/polling/killing). Use output_match instead to wake when ready.`,
+			`%s This one-shot run can exit and stop unwatched jobs. If you need completion, call job_watch(operation="create", source=%q, progress_interval_ms=180000), then work or call %s(next="log_quietly_and_end_turn", content="Waiting.") (no sleep/polling/killing). Use output_match instead to wake when ready.`,
 			lead, out.JobID, resultTool,
 		)
 	}

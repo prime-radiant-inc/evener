@@ -155,7 +155,13 @@ An approval covers one action. When a sandboxed session's file read or edit reac
 
 An agent can start [delegates, background jobs and watches](concepts.md#delegates-jobs-and-watches). Open **Overview** from the right edge (on a phone, the header icon) to see them, along with the session's goal, usage, settings and task list.
 
-Open a delegate's conversation or a job's output when a summary leaves a gap. A task list is the agent's plan, and a ticked item proves nothing. To stop a whole effort, say whether that includes delegates and detached processes. A detached process survives even a shutdown, so agree how to stop it before you ask for one.
+A quiet build may still be running. Evener can remind the agent after
+55 minutes without output and once more after another 55 minutes.
+Fresh output resets that count. Silence alone never stops the job.
+An active goal waiting on a job can prompt a check even if the
+command keeps printing.
+
+Open a delegate's conversation or a job's output when a summary leaves a gap. A task list is the agent's plan, and a ticked item proves nothing. To stop a whole effort, say whether that includes delegates and detached processes. A detached process can outlive the session. Agree how to stop it before you ask for one.
 
 Expand important tool calls and check their exit status and output.
 

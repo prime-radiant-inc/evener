@@ -3703,7 +3703,7 @@ func (s *Session) envRuntimeSnapshot(snap envctx.Snapshot) envctx.Snapshot {
 	}
 	snap.Model, snap.KnowledgeCutoff, snap.CommitTrailer = s.profile.Model(), s.envInfo.KnowledgeCutoff, s.commitTrailerPrompt()
 	if s.cfg.TurnEndsProcess {
-		snap.RunLifetime = "one-shot (process exits when turn drains; background shell jobs require job_watch to survive the turn and are stopped at exit)"
+		snap.RunLifetime = "one-shot (watch each background shell job you need with job_watch. Exit stops remaining managed jobs.)"
 	} else {
 		snap.RunLifetime = "persistent"
 	}
