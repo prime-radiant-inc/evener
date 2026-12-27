@@ -272,6 +272,43 @@ func TestSandboxedGrepNative_GlobFilterNeverSurfacesAMaskedPath(t *testing.T) {
 	}
 }
 
+// TestGlobWithExclusions_FullyFilteredReportsExcludedCount proves D2 on both
+// arms: a glob pattern that only matches paths the default dotfile/gitignore
+// exclusion drops returns zero matches AND a non-zero excluded count, so a
+// caller can tell "genuinely nothing matched" apart from "everything matched
+// was filtered out". include_ignored=true must restore both the match and
+// report zero excluded (nothing was filtered).
+func TestGlobWithExclusions_FullyFilteredReportsExcludedCount(t *testing.T) {
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			env, dir := arm.build(t)
+			writeScopingFixtureAt(t, dir)
+
+			matches, excluded, err := env.GlobWithExclusions(t.Context(), "node_modules/**/*.js", dir, false)
+			if err != nil {
+				t.Fatalf("GlobWithExclusions: %v", err)
+			}
+			if len(matches) != 0 {
+				t.Fatalf("expected no matches (node_modules is gitignored), got: %v", matches)
+			}
+			if excluded == 0 {
+				t.Fatal("expected a non-zero excluded count for a fully-filtered glob")
+			}
+
+			matches, excluded, err = env.GlobWithExclusions(t.Context(), "node_modules/**/*.js", dir, true)
+			if err != nil {
+				t.Fatalf("GlobWithExclusions include_ignored: %v", err)
+			}
+			if len(matches) != 1 {
+				t.Fatalf("expected include_ignored=true to restore the match, got: %v", matches)
+			}
+			if excluded != 0 {
+				t.Fatalf("expected excluded=0 when include_ignored is set, got %d", excluded)
+			}
+		})
+	}
+}
+
 // TestGlobWithExclusions_ReportsExcludedCountWhenFullyFiltered proves D2: a
 // glob pattern that only matches paths the default dotfile/gitignore
 // exclusion drops returns zero matches AND a non-zero excluded count, so a
