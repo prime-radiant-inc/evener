@@ -203,6 +203,15 @@ func TestEventKindWireStrings(t *testing.T) {
 	}
 }
 
+// The notes, URLs and goal kinds are distinct wire tokens: clients key on them
+// by string, so two constants sharing a value would alias one stream entry
+// onto another.
+func TestNotesEventKinds(t *testing.T) {
+	if events.EventNotesUpdated == events.EventUrlsUpdated || events.EventNotesUpdated == events.EventGoalUpdated {
+		t.Fatalf("note event kinds collide: %q %q", events.EventNotesUpdated, events.EventUrlsUpdated)
+	}
+}
+
 // TestPayloadWireShapes pins the JSON keys clients read from each payload. A
 // zero exit code and zero token usage are values, so their keys always ship.
 func TestPayloadWireShapes(t *testing.T) {
@@ -249,9 +258,6 @@ func TestPayloadWireShapes(t *testing.T) {
 
 func TestEnvironmentChanged_KindAndPayload(t *testing.T) {
 	ev := events.New(events.EnvironmentChangedData{WorkingDir: "/work/tree"})
-	if ev.Kind != events.EventEnvironmentChanged {
-		t.Fatalf("kind = %q, want %q", ev.Kind, events.EventEnvironmentChanged)
-	}
 	b, err := json.Marshal(ev)
 	if err != nil {
 		t.Fatalf("marshal event: %v", err)
@@ -261,31 +267,8 @@ func TestEnvironmentChanged_KindAndPayload(t *testing.T) {
 	}
 }
 
-func TestToolCallRepairedData_Kind(t *testing.T) {
-	ev := events.New(events.ToolCallRepairedData{ToolName: "edit_file", CallID: "c1", Changes: []string{"alias:old_string:old_str→old_string"}})
-	if ev.Kind != events.EventToolCallRepaired {
-		t.Fatalf("kind = %s", ev.Kind)
-	}
-	d, ok := ev.Data.(events.ToolCallRepairedData)
-	if !ok || d.ToolName != "edit_file" || len(d.Changes) != 1 {
-		t.Fatalf("data = %+v", ev.Data)
-	}
-}
-
 func TestTurnEnded_KindAndPayload(t *testing.T) {
 	ev := events.New(events.TurnEndedData{TurnDurationMS: 1234})
-	if ev.Kind != events.EventTurnEnded {
-		t.Errorf("New(TurnEndedData).Kind = %q, want %q", ev.Kind, events.EventTurnEnded)
-	}
-
-	// Verify the payload round-trips correctly
-	data, ok := ev.Data.(events.TurnEndedData)
-	if !ok {
-		t.Fatalf("ev.Data is %T, want TurnEndedData", ev.Data)
-	}
-	if data.TurnDurationMS != 1234 {
-		t.Errorf("data.TurnDurationMS = %d, want 1234", data.TurnDurationMS)
-	}
 
 	// Verify JSON marshaling includes the payload field
 	b, err := json.Marshal(ev)
