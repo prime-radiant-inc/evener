@@ -840,6 +840,9 @@ func TestRenderAPILogValidation_ProblemsShowsOffsetLineMessageAndTruncation(t *t
 	if !strings.Contains(out, "1/2") {
 		t.Fatalf("problems render missing truncation footer 1/2:\n%s", out)
 	}
+	if !strings.Contains(out, "not clean: see problems above") {
+		t.Fatalf("problems render missing unclean status line:\n%s", out)
+	}
 }
 
 func TestRenderAPILogValidation_CleanReportShowsCounts(t *testing.T) {
