@@ -49,6 +49,7 @@ import {
   setupUser,
   setWorkingDir,
   waitForPluginPreviewState,
+  workingDir,
 } from "./spawnTestUtils";
 
 installSpawnTestHooks();
@@ -297,7 +298,9 @@ test("a cwd picked for a remote target is not recorded as the controller's picke
       f.on("evener/host/request", (params) => {
         const method = (params as HostRequestParams).method;
         if (method === "evener/projects/recent") return { data: ["/srv/remote-pick"] } as HostForwardedResult;
-        if (method === "evener/path/validate") return { path: "/srv/remote-only", valid: true } as HostForwardedResult;
+        if (method === "evener/path/validate") {
+          return { path: (params as { path?: string }).path ?? "", valid: true } as HostForwardedResult;
+        }
         return routedDiscoveryDefault(method);
       }),
     ),
@@ -320,6 +323,7 @@ test("a cwd picked for a remote target is not recorded as the controller's picke
   await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
   await user.click(confirm);
 
+  expect(workingDir().textContent).toContain("/srv/remote-pick");
   expect(localStorage.getItem(LAST_WORKING_DIR_KEY)).toBeNull();
 });
 
