@@ -1,7 +1,6 @@
 package execenv
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,39 +10,6 @@ import (
 // file mutation whose environment working directory has been deleted must
 // refuse and must not recreate the directory (the "silently writes in the wrong
 // place" failure).
-
-// T3: every mutation entry refuses a relative path under a dead working
-// directory and leaves the deleted directory deleted.
-func TestMutations_RefuseRelativePathUnderDeadWorkingDir(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	env := NewLocalExecutionEnvironment(root)
-	if err := os.RemoveAll(root); err != nil {
-		t.Fatalf("remove working directory: %v", err)
-	}
-
-	cases := []struct {
-		name string
-		call func() error
-	}{
-		{"WriteFileRaw", func() error { return env.WriteFileRaw("nested/file.txt", []byte("x"), 0o644) }},
-		{"WriteFile", func() error { _, err := env.WriteFile("nested/file.txt", "x"); return err }},
-		{"EditFile", func() error { _, err := env.EditFile("nested/file.txt", "a", "b", false); return err }},
-		{"RemovePath", func() error { return env.RemovePath("nested/file.txt") }},
-		{"RenamePath", func() error { return env.RenamePath("a.txt", "nested/b.txt") }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := tc.call()
-			if !errors.Is(err, ErrWorkingDirectoryUnavailable) {
-				t.Fatalf("%s error = %v, want ErrWorkingDirectoryUnavailable", tc.name, err)
-			}
-			if _, statErr := os.Stat(root); !os.IsNotExist(statErr) {
-				t.Fatalf("%s recreated the deleted working directory: stat err = %v", tc.name, statErr)
-			}
-		})
-	}
-}
 
 // An absolute-path mutation is unaffected by a dead working directory.
 func TestMutations_AbsolutePathUnaffectedByDeadWorkingDir(t *testing.T) {

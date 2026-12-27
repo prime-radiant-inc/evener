@@ -150,22 +150,6 @@ func TestFileOpArmParity(t *testing.T) {
 			want: allArmOps(outcomeAllowed),
 		},
 		{
-			// Mutations name the dead working directory; reads and the raw read
-			// do not check for it and just fail on the missing file.
-			name: "off, working directory deleted",
-			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
-				root := realTempDir(t)
-				env := NewLocalExecutionEnvironment(root)
-				if err := os.RemoveAll(root); err != nil {
-					t.Fatal(err)
-				}
-				return env, "target.txt"
-			},
-			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
-				"read": outcomeFailed, "rawRead": outcomeFailed,
-			}),
-		},
-		{
 			name:  "sandboxed read-only",
 			build: sandboxedArm(sandbox.ModeReadOnly),
 			want: armWith(allArmOps(outcomeDenied), map[string]armOutcome{
@@ -192,21 +176,6 @@ func TestFileOpArmParity(t *testing.T) {
 			}),
 		},
 		{
-			// The sandbox root is gone: mutations name the dead anchor; reads skip
-			// that check and fail on the missing file.
-			name: "sandboxed writable, root deleted",
-			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
-				env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
-				if err := os.RemoveAll(worktree); err != nil {
-					t.Fatal(err)
-				}
-				return env, "target.txt"
-			},
-			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
-				"read": outcomeFailed, "rawRead": outcomeFailed,
-			}),
-		},
-		{
 			name:  "granted scratch",
 			build: scratchArm,
 			want:  allArmOps(outcomeAllowed),
@@ -221,6 +190,84 @@ func TestFileOpArmParity(t *testing.T) {
 					if got, want := classifyArm(op.run(env, target)), sc.want[op.name]; got != want {
 						t.Fatalf("%s on %s arm: outcome %d, want %d", op.name, sc.name, got, want)
 					}
+				})
+			}
+		})
+	}
+}
+
+func TestFileOpArmParity_DeletedRootRefuses(t *testing.T) {
+	t.Parallel()
+	scenarios := []armScenario{
+		{
+			// T3: every mutation entry refuses a relative path under a dead working
+			// directory and leaves the deleted directory deleted.
+			// Mutations name the dead working directory; reads and the raw read
+			// do not check for it and just fail on the missing file.
+			name: "off, working directory deleted",
+			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
+				root := realTempDir(t)
+				env := NewLocalExecutionEnvironment(root)
+				if err := os.RemoveAll(root); err != nil {
+					t.Fatal(err)
+				}
+				return env, "target.txt"
+			},
+			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
+				"read": outcomeFailed, "rawRead": outcomeFailed,
+			}),
+		},
+		{
+			// T1b: a root never opened (its descriptor was never captured) must refuse the
+			// same way. Left unfixed, a cold relative RemovePath returns nil — the
+			// best-effort remove treats the missing root as "already gone" and reports
+			// success without doing anything.
+			// The sandbox root is gone: mutations name the dead anchor; reads skip
+			// that check and fail on the missing file.
+			name: "sandboxed writable, root deleted",
+			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
+				env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
+				// No seed write: the sandbox root descriptor is never captured.
+				if err := os.RemoveAll(worktree); err != nil {
+					t.Fatal(err)
+				}
+				return env, "target.txt"
+			},
+			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
+				"read": outcomeFailed, "rawRead": outcomeFailed,
+			}),
+		},
+		{
+			// T1: every relative mutation entry refuses under a dead sandbox root, naming
+			// the recovery, and neither recreates the deleted root nor lands anything.
+			name: "sandboxed writable, root deleted with captured descriptor",
+			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
+				env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
+				// Capture the sandbox root fd the way a real session does: one successful
+				// relative write opens and caches the root descriptor.
+				if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
+					t.Fatalf("seed write (root fd capture): %v", err)
+				}
+				if err := os.RemoveAll(worktree); err != nil {
+					t.Fatalf("remove sandbox root: %v", err)
+				}
+				return env, "nested/file.txt"
+			},
+			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
+				"read": outcomeFailed, "rawRead": outcomeFailed,
+			}),
+		},
+	}
+	for _, sc := range scenarios {
+		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, op := range armOps {
+				t.Run(op.name, func(t *testing.T) {
+					env, target := sc.build(t)
+					if got, want := classifyArm(op.run(env, target)), sc.want[op.name]; got != want {
+						t.Fatalf("%s on %s arm: outcome %d, want %d", op.name, sc.name, got, want)
+					}
+					checkRootAbsent(t, env.RootDir)
 				})
 			}
 		})
