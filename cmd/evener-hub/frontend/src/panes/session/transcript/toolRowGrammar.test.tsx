@@ -9,7 +9,7 @@ import { TranscriptRenderProvider } from "../../../transcriptDisplay/renderConte
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
 import { SUMMARY_ENTITY_JOB, summaryEntityView } from "./entityView.testFixture";
 import { ToolCallItem } from "./ToolCallItem";
-import { statedIntentOf, ToolRow } from "./ToolRow";
+import { statedIntentOf, ToolRow, type ToolRowProps } from "./ToolRow";
 import { registerToolRenderer, toolRendererFor } from "./toolRenderers";
 import { textAround } from "./transcriptTestUtils";
 // The exit-mark tests below drive the REAL shell descriptor (its exitCode()
@@ -42,6 +42,25 @@ function renderTools(node: ReactElement) {
       {node}
     </TranscriptRenderProvider>,
   );
+}
+
+const twoLevelDefaults: ToolRowProps = {
+  summary: "npm test -- src/foo",
+  intent: "Running the foo tests",
+  failed: false,
+  expandable: true,
+  expanded: false,
+  onToggle: () => {},
+  summaryOpen: true,
+  onToggleSummary: () => {},
+};
+
+function twoLevelElement(overrides: Partial<ToolRowProps> = {}): ReactElement {
+  return <ToolRow {...twoLevelDefaults} {...overrides} />;
+}
+
+function renderTwoLevel(overrides: Partial<ToolRowProps> = {}) {
+  return render(twoLevelElement(overrides));
 }
 
 // --- A1: one row grammar, composed not copied -----------------------------
@@ -838,110 +857,71 @@ test("trailingAfter equal to the whole summary (binary read) glues the path's fi
   expect(after).toBe("");
 });
 
-test("a trailingAfter anchor NOT present at all in the summary falls back to the end placement", () => {
-  render(
-    <ToolRow
-      summary="Read a.ts · lines 1-3"
-      intent="Check the source"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      trailing={<button type="button">Open beside</button>}
-      trailingAfter="somewhere/else.ts"
-    />,
-  );
-  expect(screen.queryByTestId("tool-row-trailing")).toBe(null);
-  expect(screen.queryByTestId("tool-row-summary-meta")).toBe(null);
-  // The control still renders, after the whole summary text.
-  const summaryEl = screen.getByTestId("tool-row-summary");
-  expect(summaryEl.contains(screen.getByRole("button", { name: "Open beside" }))).toBe(true);
-  expect(summaryEl.lastElementChild?.contains(screen.getByRole("button", { name: "Open beside" }))).toBe(true);
-});
-
 // The contract is startsWith, not "appears somewhere" - an anchor that IS
 // literally present in the summary but NOT as a from-the-start prefix (e.g.
 // the caller passes only the bare target, mid-string) must fall back too,
 // exactly like an absent anchor. Accepting "present anywhere" is what made
-// indexOf/lastIndexOf substring search ambiguous in the first place.
-test("a trailingAfter anchor that is present but NOT a prefix of the summary also falls back to the end placement", () => {
-  render(
-    <ToolRow
-      summary="Read a.ts · lines 1-3"
-      intent="Check the source"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      trailing={<button type="button">Open beside</button>}
-      trailingAfter="a.ts"
-    />,
-  );
-  expect(screen.queryByTestId("tool-row-trailing")).toBe(null);
-  expect(screen.queryByTestId("tool-row-summary-meta")).toBe(null);
-  const summaryEl = screen.getByTestId("tool-row-summary");
-  expect(summaryEl.lastElementChild?.contains(screen.getByRole("button", { name: "Open beside" }))).toBe(true);
-});
+// indexOf/lastIndexOf substring search ambiguous in the first place. A
+// substring search is ambiguous from EITHER direction - the real target can
+// be the FIRST occurrence of the anchor text with a coincidental match later,
+// or the LAST occurrence with a coincidental match earlier (kata ledger #97).
+const trailingAfterFallbacks = [
+  {
+    name: "the anchor is absent from the summary",
+    summary: "Read a.ts · lines 1-3",
+    trailingAfter: "somewhere/else.ts",
+  },
+  {
+    name: "the anchor is present but not a prefix of the summary",
+    summary: "Read a.ts · lines 1-3",
+    trailingAfter: "a.ts",
+  },
+  // read_file's own summary format always contains the literal word "lines"
+  // in its meta suffix (readLineRange, fsTools.tsx). A file bare-named
+  // "lines" makes the anchor text recur LATER in the string than the real
+  // target, right after "Read ". Must NOT split mid-meta: the control must
+  // not land between the meta's "lines" and "1-25".
+  {
+    name: "a bare anchor that also recurs later in the summary (the meta-suffix collision)",
+    summary: "Read lines · lines 1-25",
+    trailingAfter: "lines",
+  },
+  // From the opposite direction: the real target is the EARLIER occurrence,
+  // and a coincidental match (a backup filename that happens to start with
+  // the same text) recurs later. The split must not anchor on the later,
+  // coincidental match instead of the real, earlier target. Must NOT split
+  // after the coincidental "a.ts" inside "a.ts.bak".
+  {
+    name: "a bare anchor whose real target is the earlier occurrence",
+    summary: "Read a.ts and backed up a.ts.bak · lines 1-3",
+    trailingAfter: "a.ts",
+  },
+];
 
-// --- kata ledger #97: a substring search is ambiguous from EITHER
-// direction - the real target can be the FIRST occurrence of the anchor
-// text with a coincidental match later, or the LAST occurrence with a
-// coincidental match earlier. Both scenarios below use the bare, ambiguous
-// target text a caller might pass and prove the row does not land the
-// control on the WRONG occurrence for either - it safely falls back to the
-// end placement instead, exactly like any other anchor that isn't a real
-// prefix. ---------------------------------------------------------------
-
-// read_file's own summary format always contains the literal word "lines"
-// in its meta suffix (readLineRange, fsTools.tsx). A file bare-named
-// "lines" makes the anchor text recur LATER in the string than the real
-// target, right after "Read ".
-test("an ambiguous bare anchor that also recurs LATER in the summary (the meta-suffix collision) does not land on the later, wrong occurrence", () => {
-  const summary = "Read lines · lines 1-25";
-  render(
-    <ToolRow
-      summary={summary}
-      intent="Check the source"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      trailing={<button type="button">Open beside</button>}
-      trailingAfter="lines"
-    />,
-  );
-  // Must NOT split mid-meta: the control must not land between the meta's
-  // "lines" and "1-25".
-  expect(screen.queryByTestId("tool-row-summary-meta")).toBe(null);
-  expect(screen.queryByTestId("tool-row-trailing")).toBe(null);
-  const summaryEl = screen.getByTestId("tool-row-summary");
-  expect(summaryEl.lastElementChild?.contains(screen.getByRole("button", { name: "Open beside" }))).toBe(true);
-});
-
-// From the opposite direction: the real target is the EARLIER occurrence,
-// and a coincidental match (a backup filename that happens to start with
-// the same text) recurs later. The split must not anchor on the later,
-// coincidental match instead of the real, earlier target.
-test("an ambiguous bare anchor whose real target is the EARLIER occurrence does not land on a later coincidental match", () => {
-  const summary = "Read a.ts and backed up a.ts.bak · lines 1-3";
-  render(
-    <ToolRow
-      summary={summary}
-      intent="Check the source"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      trailing={<button type="button">Open beside</button>}
-      trailingAfter="a.ts"
-    />,
-  );
-  // Must NOT split after the coincidental "a.ts" inside "a.ts.bak".
-  expect(screen.queryByTestId("tool-row-summary-meta")).toBe(null);
-  expect(screen.queryByTestId("tool-row-trailing")).toBe(null);
-  const summaryEl = screen.getByTestId("tool-row-summary");
-  expect(summaryEl.lastElementChild?.contains(screen.getByRole("button", { name: "Open beside" }))).toBe(true);
-});
+test.each(trailingAfterFallbacks)(
+  "a trailingAfter anchor falls back to the end placement when $name",
+  ({ summary, trailingAfter }) => {
+    render(
+      <ToolRow
+        summary={summary}
+        intent="Check the source"
+        failed={false}
+        expandable
+        expanded={false}
+        onToggle={() => {}}
+        trailing={<button type="button">Open beside</button>}
+        trailingAfter={trailingAfter}
+      />,
+    );
+    expect(screen.queryByTestId("tool-row-trailing")).toBe(null);
+    expect(screen.queryByTestId("tool-row-summary-meta")).toBe(null);
+    // The control still renders after the whole summary text.
+    const summaryEl = screen.getByTestId("tool-row-summary");
+    const button = screen.getByRole("button", { name: "Open beside" });
+    expect(summaryEl.contains(button)).toBe(true);
+    expect(summaryEl.lastElementChild?.contains(button)).toBe(true);
+  },
+);
 
 // The affirmative case for both collisions above: when the caller supplies
 // the CORRECT, unambiguous full prefix (what fsTools.tsx's openBesideInline
@@ -1169,15 +1149,13 @@ test("a failed and status-bearing row keeps both names outside the trigger", () 
 // those as "status present" and leaves the disclosure with no accessible
 // name: no aria-label (suppressed) and no descendant name (nothing renders
 // one). The gate must reject nameless status values, not just absent ones.
-test("a null status does not suppress the fallback label - the disclosure is never left unnamed", () => {
-  render(<ToolRow summary="" failed={false} status={null} expandable expanded onToggle={() => {}} />);
-  expect((screen.getByTestId("tool-row-trigger").getAttribute("aria-label") ?? "").trim()).not.toBe("");
-});
-
-test("a false status does not suppress the fallback label - the disclosure is never left unnamed", () => {
-  render(<ToolRow summary="" failed={false} status={false} expandable expanded onToggle={() => {}} />);
-  expect((screen.getByTestId("tool-row-trigger").getAttribute("aria-label") ?? "").trim()).not.toBe("");
-});
+test.each([{ status: null }, { status: false }])(
+  "a $status status does not suppress the fallback label - the disclosure is never left unnamed",
+  ({ status }) => {
+    render(<ToolRow summary="" failed={false} status={status} expandable expanded onToggle={() => {}} />);
+    expect((screen.getByTestId("tool-row-trigger").getAttribute("aria-label") ?? "").trim()).not.toBe("");
+  },
+);
 
 // The mechanism-level ToolRow tests above prove the row CAN linkify a
 // summaryLink; this proves ToolCallItem actually THREADS a descriptor's
@@ -1243,109 +1221,98 @@ test("ToolCallItem renders no transcript button when the descriptor has no openT
 // trigger controlling the body. The opt-in is the prop itself: callers that
 // do not pass onToggleSummary get the legacy single-level behavior exactly.
 
-test("two-level: summaryOpen=false expanded=false renders only the intent button, aria-expanded=false", () => {
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      summaryOpen={false}
-      onToggleSummary={() => {}}
-    />,
-  );
-  const trigger = screen.getByTestId("tool-row-trigger");
-  // The intent button controls the summary, so it reflects summaryOpen.
-  expect(trigger.getAttribute("aria-expanded")).toBe("false");
-  // No summary line and no body chevron render yet.
-  expect(screen.queryByTestId("tool-row-summary")).toBeNull();
-  expect(screen.queryByTestId("tool-row-body-trigger")).toBeNull();
-});
-
-test("two-level: summaryOpen=true expanded=false renders the summary line and body chevron, intent expanded, body collapsed", () => {
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      summaryOpen
-      onToggleSummary={() => {}}
-    />,
-  );
-  const trigger = screen.getByTestId("tool-row-trigger");
-  expect(trigger.getAttribute("aria-expanded")).toBe("true");
-  // The summary line renders...
-  expect(screen.getByTestId("tool-row-summary")).toBeTruthy();
-  // ...and the body chevron renders, collapsed.
-  const bodyTrigger = screen.getByTestId("tool-row-body-trigger");
-  expect(bodyTrigger.getAttribute("aria-expanded")).toBe("false");
-});
-
-test("two-level: summaryOpen=true expanded=true renders summary line and body chevron, both expanded", () => {
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded
-      onToggle={() => {}}
-      summaryOpen
-      onToggleSummary={() => {}}
-    />,
-  );
-  const trigger = screen.getByTestId("tool-row-trigger");
-  expect(trigger.getAttribute("aria-expanded")).toBe("true");
-  const bodyTrigger = screen.getByTestId("tool-row-body-trigger");
-  expect(bodyTrigger.getAttribute("aria-expanded")).toBe("true");
-  expect(screen.getByTestId("tool-row-summary")).toBeTruthy();
-});
-
-test("two-level: summaryOpen=false expanded=true (auto-expand) puts the body chevron on the intent line with data-intent-trailing=true", () => {
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded
-      onToggle={() => {}}
-      summaryOpen={false}
-      onToggleSummary={() => {}}
-    />,
-  );
-  const row = screen.getByTestId("tool-row");
-  // The summary is hidden, so the body chevron shares the intent line.
-  expect(row.getAttribute("data-intent-trailing")).toBe("true");
-  expect(screen.queryByTestId("tool-row-summary")).toBeNull();
-  const bodyTrigger = screen.getByTestId("tool-row-body-trigger");
-  expect(bodyTrigger.getAttribute("aria-expanded")).toBe("true");
-  // The intent button reports summaryOpen=false (summary not visible).
-  const trigger = screen.getByTestId("tool-row-trigger");
-  expect(trigger.getAttribute("aria-expanded")).toBe("false");
-});
+test.each([
+  {
+    name: "both closed renders only the intent button",
+    summaryOpen: false,
+    expanded: false,
+    triggerExpanded: "false",
+    summaryShown: false,
+    bodyTriggerPresent: false,
+    bodyTriggerExpanded: null,
+    bodyTriggerControls: null,
+    dataIntentTrailing: null,
+    dataBodyTriggerIntent: null,
+  },
+  {
+    name: "summary open and body collapsed renders the summary and collapsed body chevron",
+    summaryOpen: true,
+    expanded: false,
+    triggerExpanded: "true",
+    summaryShown: true,
+    bodyTriggerPresent: true,
+    bodyTriggerExpanded: "false",
+    bodyTriggerControls: "body-region-1",
+    dataIntentTrailing: null,
+    dataBodyTriggerIntent: null,
+  },
+  {
+    name: "summary open and body expanded renders both disclosures expanded",
+    summaryOpen: true,
+    expanded: true,
+    triggerExpanded: "true",
+    summaryShown: true,
+    bodyTriggerPresent: true,
+    bodyTriggerExpanded: "true",
+    bodyTriggerControls: "body-region-1",
+    dataIntentTrailing: null,
+    dataBodyTriggerIntent: null,
+  },
+  // The summary is hidden, so the body chevron shares the intent line; the
+  // intent button reports summaryOpen=false (summary not visible).
+  {
+    name: "auto-expanded body with summary collapsed puts the body trigger on the intent line",
+    summaryOpen: false,
+    expanded: true,
+    triggerExpanded: "false",
+    summaryShown: false,
+    bodyTriggerPresent: true,
+    bodyTriggerExpanded: "true",
+    bodyTriggerControls: "body-region-1",
+    dataIntentTrailing: "true",
+    dataBodyTriggerIntent: "true",
+  },
+])(
+  "two-level: $name (summaryOpen=$summaryOpen, expanded=$expanded)",
+  ({
+    summaryOpen,
+    expanded,
+    triggerExpanded,
+    summaryShown,
+    bodyTriggerPresent,
+    bodyTriggerExpanded,
+    bodyTriggerControls,
+    dataIntentTrailing,
+    dataBodyTriggerIntent,
+  }) => {
+    renderTwoLevel({ summaryOpen, expanded, bodyId: "body-region-1" });
+    const trigger = screen.getByTestId("tool-row-trigger");
+    // The intent button controls the summary, so it reflects summaryOpen.
+    expect(trigger.getAttribute("aria-expanded")).toBe(triggerExpanded);
+    const summaryEl = screen.queryByTestId("tool-row-summary");
+    expect(summaryEl !== null).toBe(summaryShown);
+    // The summary line wrapper div carries the region id while it is rendered.
+    const summaryRegionId = summaryEl?.closest("div")?.getAttribute("id") ?? null;
+    expect(Boolean(summaryRegionId)).toBe(summaryShown);
+    expect(trigger.getAttribute("aria-controls")).toBe(summaryRegionId);
+    expect(summaryEl?.parentElement?.getAttribute("id") ?? null).toBe(summaryRegionId);
+    const bodyTrigger = screen.queryByTestId("tool-row-body-trigger");
+    expect(bodyTrigger !== null).toBe(bodyTriggerPresent);
+    expect(bodyTrigger?.getAttribute("aria-expanded") ?? null).toBe(bodyTriggerExpanded);
+    expect(bodyTrigger?.getAttribute("aria-controls") ?? null).toBe(bodyTriggerControls);
+    const row = screen.getByTestId("tool-row");
+    expect(row.getAttribute("data-intent-trailing")).toBe(dataIntentTrailing);
+    expect(row.getAttribute("data-body-trigger-intent")).toBe(dataBodyTriggerIntent);
+    // The intent button still carries the inline chevron (chrome).
+    expect(screen.getByTestId("tool-row-intent").contains(screen.getByTestId("tool-row-chevron"))).toBe(true);
+  },
+);
 
 test("two-level: clicking the intent button calls onToggleSummary, not onToggle", async () => {
   const user = userEvent.setup();
   const onToggle = vi.fn();
   const onToggleSummary = vi.fn();
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={onToggle}
-      summaryOpen={false}
-      onToggleSummary={onToggleSummary}
-    />,
-  );
+  renderTwoLevel({ onToggle, onToggleSummary, summaryOpen: false });
   await user.click(screen.getByTestId("tool-row-trigger"));
   expect(onToggleSummary).toHaveBeenCalledTimes(1);
   expect(onToggle).not.toHaveBeenCalled();
@@ -1355,130 +1322,28 @@ test("two-level: clicking the body chevron calls onToggle, not onToggleSummary",
   const user = userEvent.setup();
   const onToggle = vi.fn();
   const onToggleSummary = vi.fn();
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={onToggle}
-      summaryOpen
-      onToggleSummary={onToggleSummary}
-    />,
-  );
+  renderTwoLevel({ onToggle, onToggleSummary });
   await user.click(screen.getByTestId("tool-row-body-trigger"));
   expect(onToggle).toHaveBeenCalledTimes(1);
   expect(onToggleSummary).not.toHaveBeenCalled();
 });
 
-test("two-level: the intent button controls the summary region via aria-controls", () => {
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      summaryOpen
-      onToggleSummary={() => {}}
-    />,
-  );
-  const trigger = screen.getByTestId("tool-row-trigger");
-  const summaryRegionId = trigger.getAttribute("aria-controls");
-  expect(summaryRegionId).toBeTruthy();
-  // The summary div carries that id.
-  const summaryEl = screen.getByTestId("tool-row-summary");
-  expect(summaryEl.closest("div")?.getAttribute("id")).toBe(summaryRegionId);
-});
-
-test("two-level: the body chevron controls the body region via aria-controls", () => {
-  const bodyId = "body-region-1";
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      bodyId={bodyId}
-      summaryOpen
-      onToggleSummary={() => {}}
-    />,
-  );
-  const bodyTrigger = screen.getByTestId("tool-row-body-trigger");
-  expect(bodyTrigger.getAttribute("aria-controls")).toBe(bodyId);
-});
-
 test("two-level: the body chevron has an accessible name from the summary label", () => {
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      summaryOpen
-      onToggleSummary={() => {}}
-    />,
-  );
+  renderTwoLevel();
   const bodyTrigger = screen.getByTestId("tool-row-body-trigger");
   expect((bodyTrigger.getAttribute("aria-label") ?? "").trim()).not.toBe("");
 });
 
 test("two-level: a failed row's body chevron label starts with 'Failed'", () => {
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      summaryOpen
-      onToggleSummary={() => {}}
-    />,
-  );
+  renderTwoLevel({ failed: true });
   const bodyTrigger = screen.getByTestId("tool-row-body-trigger");
   expect(bodyTrigger.getAttribute("aria-label")).toBe("Failed npm test -- src/foo");
-});
-
-test("two-level: the summary line carries the chevron span inside the intent button, not a separate body chevron, when expanded and summary visible", () => {
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded
-      onToggle={() => {}}
-      summaryOpen
-      onToggleSummary={() => {}}
-    />,
-  );
-  // The intent button still carries the inline chevron (chrome)...
-  expect(screen.getByTestId("tool-row-intent").contains(screen.getByTestId("tool-row-chevron"))).toBe(true);
-  // ...and a separate body-trigger chevron renders too.
-  expect(screen.getByTestId("tool-row-body-trigger")).toBeTruthy();
 });
 
 test("two-level: intent-less rows keep the unchanged overlay pattern - onToggleSummary is ignored", () => {
   const onToggle = vi.fn();
   const onToggleSummary = vi.fn();
-  render(
-    <ToolRow
-      summary="npm test"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={onToggle}
-      summaryOpen
-      onToggleSummary={onToggleSummary}
-    />,
-  );
+  renderTwoLevel({ summary: "npm test", intent: undefined, onToggle, onToggleSummary });
   const trigger = screen.getByTestId("tool-row-trigger");
   // Intent-less rows keep the overlay: one trigger controls the body, aria-expanded=expanded.
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
@@ -1490,17 +1355,7 @@ test("two-level: an intent-less row's overlay trigger calls onToggle, not onTogg
   const user = userEvent.setup();
   const onToggle = vi.fn();
   const onToggleSummary = vi.fn();
-  render(
-    <ToolRow
-      summary="npm test"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={onToggle}
-      summaryOpen
-      onToggleSummary={onToggleSummary}
-    />,
-  );
+  renderTwoLevel({ summary: "npm test", intent: undefined, onToggle, onToggleSummary });
   await user.click(screen.getByTestId("tool-row-trigger"));
   expect(onToggle).toHaveBeenCalledTimes(1);
   expect(onToggleSummary).not.toHaveBeenCalled();
@@ -1509,107 +1364,25 @@ test("two-level: an intent-less row's overlay trigger calls onToggle, not onTogg
 test("two-level: without onToggleSummary, an intent row keeps the legacy single-level behavior", () => {
   // The opt-in is the prop: callers that do not pass onToggleSummary get the
   // old behavior - the intent button controls `expanded` directly.
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-    />,
-  );
+  renderTwoLevel({ onToggleSummary: undefined, summaryOpen: undefined });
   const trigger = screen.getByTestId("tool-row-trigger");
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
   // No separate body chevron renders in the legacy single-level mode.
   expect(screen.queryByTestId("tool-row-body-trigger")).toBeNull();
 });
 
-test("two-level: the summary div gets id={summaryRegionId} when rendered", () => {
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      summaryOpen
-      onToggleSummary={() => {}}
-    />,
-  );
-  const trigger = screen.getByTestId("tool-row-trigger");
-  const summaryRegionId = trigger.getAttribute("aria-controls");
-  expect(summaryRegionId).toBeTruthy();
-  // The summary line wrapper div carries the region id.
-  const summaryLine = screen.getByTestId("tool-row-summary").parentElement;
-  expect(summaryLine?.getAttribute("id")).toBe(summaryRegionId);
-});
-
-test("two-level: when the summary line is collapsed the intent button drops aria-controls (no region to point at)", () => {
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded
-      onToggle={() => {}}
-      summaryOpen={false}
-      onToggleSummary={() => {}}
-    />,
-  );
-  const trigger = screen.getByTestId("tool-row-trigger");
-  // The summary line is not rendered, so no summary region exists to control.
-  expect(trigger.getAttribute("aria-expanded")).toBe("false");
-  expect(trigger.getAttribute("aria-controls")).toBeFalsy();
-});
-
 test("two-level: the body chevron's chevron span rotates with expanded state", () => {
-  const { rerender } = render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      summaryOpen
-      onToggleSummary={() => {}}
-    />,
-  );
+  const { rerender } = renderTwoLevel();
   // The chevron rides inline in the summary, not inside the overlay button.
   const chevron = screen.getByTestId("tool-row-body-chevron");
   expect(chevron.getAttribute("data-open")).toBe("false");
-  rerender(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded
-      onToggle={() => {}}
-      summaryOpen
-      onToggleSummary={() => {}}
-    />,
-  );
+  rerender(twoLevelElement({ expanded: true }));
   const chevronOpen = screen.getByTestId("tool-row-body-chevron");
   expect(chevronOpen.getAttribute("data-open")).toBe("true");
 });
 
 test("two-level: the body chevron rides inline at the end of the summary text, not in the overlay button", () => {
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      summaryOpen
-      onToggleSummary={() => {}}
-    />,
-  );
+  renderTwoLevel();
   // The chevron span is a child of the summary (inline at the end of the
   // text)...
   const summary = screen.getByTestId("tool-row-summary");
@@ -1620,18 +1393,7 @@ test("two-level: the body chevron rides inline at the end of the summary text, n
 });
 
 test("two-level: a summary-less line keeps the body chevron inside the button", () => {
-  render(
-    <ToolRow
-      summary=""
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded={false}
-      onToggle={() => {}}
-      summaryOpen
-      onToggleSummary={() => {}}
-    />,
-  );
+  renderTwoLevel({ summary: "" });
   const bodyTrigger = screen.getByTestId("tool-row-body-trigger");
   expect(bodyTrigger.querySelector("[data-open]")?.getAttribute("data-open")).toBe("false");
   expect(screen.queryByTestId("tool-row-summary")).toBeNull();
@@ -1658,24 +1420,6 @@ test("the intent-only overlay trigger describes itself with the row's status", (
   const status = screen.getByTestId("tool-row-status");
   expect(status.id).not.toBe("");
   expect(trigger.getAttribute("aria-describedby")).toBe(status.id);
-});
-
-test("the body-trigger-on-intent-line row marks itself", () => {
-  render(
-    <ToolRow
-      summary="npm test -- src/foo"
-      intent="Running the foo tests"
-      failed={false}
-      expandable
-      expanded
-      onToggle={() => {}}
-      summaryOpen={false}
-      onToggleSummary={() => {}}
-    />,
-  );
-  const row = screen.getByTestId("tool-row");
-  expect(row.getAttribute("data-intent-trailing")).toBe("true");
-  expect(row.getAttribute("data-body-trigger-intent")).toBe("true");
 });
 
 // --- entity cards on ids inside the summary --------------------------------
