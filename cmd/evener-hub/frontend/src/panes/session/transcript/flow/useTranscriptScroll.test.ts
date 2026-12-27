@@ -1399,16 +1399,6 @@ describe("jumpToBottom landing reliability", () => {
     el.dispatchEvent(new Event("scroll"));
   }
 
-  /** Hides the document as a background tab does, returning the restore. */
-  function hideDocument(): () => void {
-    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-    return () => {
-      Reflect.deleteProperty(document, "visibilityState");
-      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
-    };
-  }
-
   // A nested scroller with only a FEW pixels of room is still a scroller that
   // answers the input. isAtBottom's 4px band is the safe direction on the port
   // (it under-marks), but the unsafe one here: reading "at its limit" lets the
@@ -1493,7 +1483,8 @@ describe("jumpToBottom landing reliability", () => {
     // a non-null handle on the next gesture, returns early, and that marker
     // never gets a clearing frame at all.
     const frames = captureFrames();
-    const restoreVisibility = hideDocument();
+    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
     try {
       const { el, set } = mountAtBottom();
 
@@ -1511,7 +1502,8 @@ describe("jumpToBottom landing reliability", () => {
 
       expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
     } finally {
-      restoreVisibility();
+      Reflect.deleteProperty(document, "visibilityState");
+      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
       frames.restore();
     }
   });
@@ -1849,25 +1841,6 @@ describe("jumpToBottom landing reliability", () => {
       16664,
       false,
     ],
-    // pointerdown lands on the port, but a mouse pointer gets no implicit
-    // capture, so a selection drag released over the composer or another pane
-    // never delivers pointerup here. Tracking "a drag is in progress" from those
-    // two events alone therefore latches on forever, and every later pointermove
-    // over the transcript marks a gesture - which, because a veto marks the
-    // reader away from the bottom, disarms the correction for good.
-    [
-      "a drag released outside the transcript stops marking gestures",
-      PORT_AT_BOTTOM,
-      undefined,
-      ({ el }) => {
-        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
-        // The release happens elsewhere: the port sees no pointerup at all.
-        // A plain move with no button held - the pointer is just passing over.
-        el.dispatchEvent(pointerEvent("pointermove", { ...MOUSE_DRAG, buttons: 0 }));
-      },
-      16664,
-      false,
-    ],
     // Every marker that can fire without the port actually moving is a false-veto
     // path, and a false veto disarms the correction until the reader returns to
     // the bottom. These pin the ones that can be made exact from the event alone.
@@ -2098,26 +2071,6 @@ describe("jumpToBottom landing reliability", () => {
       16577,
       true,
     ],
-    // The drag flag is set for the primary button and read on any move with a
-    // button held, so a secondary drag can pick up a primary drag that was never
-    // ended here. Getting there needs the port to miss the release: press
-    // primary inside it, lose focus with the cursor still and inside (no
-    // pointerup, no pointerleave, no button-free move), release elsewhere, come
-    // back and drag with the right button.
-    [
-      "a secondary-button drag cannot inherit a primary drag the port never saw end",
-      PORT_AT_BOTTOM,
-      undefined,
-      ({ el }) => {
-        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
-        window.dispatchEvent(new Event("blur"));
-        const right: PointerEventInit = { pointerType: "mouse", button: 2, buttons: 2, isPrimary: true };
-        el.dispatchEvent(pointerEvent("pointerdown", right));
-        el.dispatchEvent(pointerEvent("pointermove", { ...right, button: -1 }));
-      },
-      16664,
-      false,
-    ],
     [
       "a right-button drag marks nothing",
       PORT_AT_BOTTOM,
@@ -2126,75 +2079,6 @@ describe("jumpToBottom landing reliability", () => {
         const right: PointerEventInit = { pointerType: "mouse", button: 2, buttons: 2, isPrimary: true };
         el.dispatchEvent(pointerEvent("pointerdown", right));
         el.dispatchEvent(pointerEvent("pointermove", { ...right, button: -1 }));
-      },
-      16664,
-      false,
-    ],
-    [
-      "a new outside touch does not inherit the previous touch after an attached row's touchend",
-      PORT_AT_BOTTOM,
-      undefined,
-      ({ el }) => {
-        const row = el.appendChild(document.createElement("div"));
-        row.dispatchEvent(touchEvent("touchstart", 400));
-        row.dispatchEvent(touchEvent("touchmove", 460));
-        // A scroll event that is not a correction consumes that legitimate mark.
-        el.dispatchEvent(new Event("scroll"));
-        row.dispatchEvent(touchEvent("touchend", 460));
-        el.dispatchEvent(touchEvent("touchmove", 500));
-      },
-      16664,
-      false,
-    ],
-    [
-      "a new outside touch does not inherit the previous touch after a detached row's touchend",
-      PORT_AT_BOTTOM,
-      undefined,
-      ({ el }) => {
-        const row = el.appendChild(document.createElement("div"));
-        row.dispatchEvent(touchEvent("touchstart", 400));
-        row.dispatchEvent(touchEvent("touchmove", 460));
-        // A scroll event that is not a correction consumes that legitimate mark.
-        el.dispatchEvent(new Event("scroll"));
-        row.remove();
-        row.dispatchEvent(touchEvent("touchend", 460));
-        el.dispatchEvent(touchEvent("touchmove", 500));
-      },
-      16664,
-      false,
-    ],
-    [
-      "a new outside touch does not inherit the previous touch after a detached row's touchcancel",
-      PORT_AT_BOTTOM,
-      undefined,
-      ({ el }) => {
-        const row = el.appendChild(document.createElement("div"));
-        row.dispatchEvent(touchEvent("touchstart", 400));
-        row.dispatchEvent(touchEvent("touchmove", 460));
-        // A scroll event that is not a correction consumes that legitimate mark.
-        el.dispatchEvent(new Event("scroll"));
-        row.remove();
-        row.dispatchEvent(touchEvent("touchcancel", 460));
-        el.dispatchEvent(touchEvent("touchmove", 500));
-      },
-      16664,
-      false,
-    ],
-    [
-      "a touch that ends with only a pointer-up delivered does not mark a later start-less move",
-      PORT_AT_BOTTOM,
-      undefined,
-      ({ el }) => {
-        el.dispatchEvent(touchEvent("touchstart", 400));
-        el.dispatchEvent(touchEvent("touchmove", 460));
-        // A touch's start target can leave the tree mid-gesture (VirtualList
-        // unmounts rows under the finger), so its touchend never reaches this
-        // port while the pointer end still can. Without that clear the recorded
-        // Y survives and the next move that reaches this port is fabricated into
-        // a mark.
-        el.dispatchEvent(new Event("scroll"));
-        el.dispatchEvent(pointerEvent("pointerup", { pointerType: "touch", button: 0, buttons: 0, isPrimary: true }));
-        el.dispatchEvent(touchEvent("touchmove", 500));
       },
       16664,
       false,
@@ -2283,6 +2167,107 @@ describe("jumpToBottom landing reliability", () => {
     } finally {
       for (const restore of restores.reverse()) restore();
     }
+  });
+
+  test("a drag released outside the transcript stops marking gestures (roborev low 1)", () => {
+    // pointerdown lands on the port, but a mouse pointer gets no implicit
+    // capture, so a selection drag released over the composer or another pane
+    // never delivers pointerup here. Tracking "a drag is in progress" from those
+    // two events alone therefore latches on forever, and every later pointermove
+    // over the transcript marks a gesture - which, because a veto marks the
+    // reader away from the bottom, disarms the correction for good.
+    const { el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
+    el.scrollTop = 16374;
+
+    act(() => {
+      el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
+      // The release happens elsewhere: the port sees no pointerup at all.
+    });
+
+    act(() => {
+      // A plain move with no button held - the pointer is just passing over.
+      el.dispatchEvent(pointerEvent("pointermove", { ...MOUSE_DRAG, buttons: 0 }));
+      el.scrollTop = 16432;
+      set({ scrollTop: 16432, scrollHeight: 17221 });
+      el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(el.scrollTop).toBe(17221 - 702);
+  });
+
+  test("a secondary-button drag cannot inherit a primary drag the port never saw end", () => {
+    // The drag flag is set for the primary button and read on any move with a
+    // button held, so a secondary drag can pick up a primary drag that was never
+    // ended here. Getting there needs the port to miss the release: press
+    // primary inside it, lose focus with the cursor still and inside (no
+    // pointerup, no pointerleave, no button-free move), release elsewhere, come
+    // back and drag with the right button.
+    const { el, set } = mountAtBottom();
+
+    act(() => {
+      el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
+      window.dispatchEvent(new Event("blur"));
+    });
+
+    act(() => {
+      const right: PointerEventInit = { pointerType: "mouse", button: 2, buttons: 2, isPrimary: true };
+      el.dispatchEvent(pointerEvent("pointerdown", right));
+      el.dispatchEvent(pointerEvent("pointermove", { ...right, button: -1 }));
+      landCorrection(el, set);
+    });
+
+    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+  });
+
+  test.each([
+    { end: "touchend", detached: false },
+    { end: "touchend", detached: true },
+    { end: "touchcancel", detached: true },
+  ])("a new outside touch does not inherit the previous touch after %o", ({ end, detached }) => {
+    const { el, set } = mountAtBottom();
+    const row = el.appendChild(document.createElement("div"));
+
+    act(() => {
+      row.dispatchEvent(touchEvent("touchstart", 400));
+      row.dispatchEvent(touchEvent("touchmove", 460));
+      // A scroll event that is not a correction consumes that legitimate mark.
+      el.dispatchEvent(new Event("scroll"));
+      if (detached) row.remove();
+      row.dispatchEvent(touchEvent(end, 460));
+    });
+
+    act(() => {
+      el.dispatchEvent(touchEvent("touchmove", 500));
+      landCorrection(el, set);
+    });
+
+    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+  });
+
+  test("a touch that ends with only a pointer-up delivered does not mark a later start-less move", () => {
+    const { el, set } = mountAtBottom();
+
+    act(() => {
+      el.dispatchEvent(touchEvent("touchstart", 400));
+      el.dispatchEvent(touchEvent("touchmove", 460));
+      // A touch's start target can leave the tree mid-gesture (VirtualList
+      // unmounts rows under the finger), so its touchend never reaches this
+      // port while the pointer end still can. Without that clear the recorded
+      // Y survives and the next move that reaches this port is fabricated into
+      // a mark.
+      el.dispatchEvent(new Event("scroll"));
+      el.dispatchEvent(pointerEvent("pointerup", { pointerType: "touch", button: 0, buttons: 0, isPrimary: true }));
+    });
+
+    act(() => {
+      el.dispatchEvent(touchEvent("touchmove", 500));
+      landCorrection(el, set);
+    });
+
+    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
   });
 });
 
