@@ -1,46 +1,26 @@
 // Find against the real transcript renderers: thoughts and action rows only
 // become readable once the disclosure holding them opens, so these tests mount
 // the actual rows and prove the counted match lands with its words on screen.
-import {
-  makeTranscriptDisplayConfig,
-  projectThread,
-  type ThreadModel,
-  type TranscriptDisplayConfigV1,
-  type TurnModel,
-} from "@evener/appwire-client";
+import { makeTranscriptDisplayConfig, type TurnModel } from "@evener/appwire-client";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { useMemo, useRef } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
-import type { VirtualListHandle } from "../../../widgets";
-import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
-import { TranscriptBody, transcriptRowsForProjection } from "../transcript/TranscriptBody";
-import { FindBar } from "./FindBar";
-import { FIND_CURRENT_ATTRIBUTE } from "./findMarks";
-import { requestFindInSession, resetFindRequestsForTests } from "./findRequest";
-import { useFindInSession } from "./useFindInSession";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { requestFindInSession } from "./findRequest";
+import {
+  bar,
+  count,
+  currentAnchor,
+  currentRanges,
+  FindRowHarness,
+  installFindHighlights,
+  modelOf,
+  painted,
+  REF,
+  resetFindTestState,
+  restoreFindHighlights,
+  turn,
+} from "./findTestUtils";
 
-const REF = "ref_a";
 const SCOPE = "find-thoughts-and-actions";
-
-class FakeHighlight {
-  readonly ranges: Range[];
-  constructor(...ranges: Range[]) {
-    this.ranges = ranges;
-  }
-}
-
-let registry: Map<string, FakeHighlight>;
-const rangeRect = Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect");
-const painted = (name: string) => (registry.get(name)?.ranges ?? []).map((range) => range.toString());
-
-function turn(items: TurnModel["items"], status: TurnModel["status"] = "completed"): TurnModel {
-  return { id: "t1", status, items };
-}
-
-function modelOf(turns: TurnModel[]): ThreadModel {
-  return { ...makeTranscriptPreviewModel(), ref: REF, turns };
-}
 
 function reasoning(
   id: string,
@@ -128,79 +108,22 @@ function reply(id: string, text: string): TurnModel["items"][number] {
   } as TurnModel["items"][number];
 }
 
-function Harness({ model, config }: { model: ThreadModel; config: TranscriptDisplayConfigV1 }) {
-  const port = useRef<HTMLDivElement>(null);
-  const list = useRef<VirtualListHandle>({
-    scrollToIndex: () => {},
-    getScrollElement: () => port.current,
-    isLayoutCurrent: () => true,
-    getVisibleRange: () => null,
-  });
-  const rows = useMemo(() => transcriptRowsForProjection(projectThread(model, config)), [model, config]);
-  const find = useFindInSession({
-    ref: REF,
-    paneId: "pane_a",
-    rows,
-    listRef: list,
-    ownerDocument: document,
-    jumpToRow: () => {},
-    holdPosition: () => {},
-    releaseHold: () => {},
-    markGesture: () => {},
-    olderPageKey: null,
-    olderLoading: false,
-    olderError: null,
-    olderPermanent: false,
-    findOlder: () => {},
-    cancelFindOlder: () => {},
-    ownsKeyboard: () => true,
-    itemLoaded: () => true,
-    transcriptMounted: true,
-    config,
-    disclosureScope: SCOPE,
-  });
-  return (
-    <>
-      {find.view && <FindBar view={find.view} />}
-      <div ref={port}>
-        <TranscriptBody model={model} config={config} surface="preview" disclosureScope={SCOPE} sessionRef={REF} />
-      </div>
-    </>
-  );
-}
-
-const bar = () => screen.getByTestId("find-bar");
-const count = () => Number(bar().getAttribute("data-find-count"));
-const currentAnchor = () => document.querySelector(`[${FIND_CURRENT_ATTRIBUTE}]`) as HTMLElement | null;
-
 beforeEach(() => {
-  registry = new Map();
-  vi.stubGlobal("Highlight", FakeHighlight);
-  vi.stubGlobal("CSS", { highlights: registry });
-  // jsdom has no Range geometry; a match occupies its anchor's test geometry.
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: function (this: Range) {
-      return this.startContainer.parentElement?.getBoundingClientRect() ?? new DOMRect();
-    },
-  });
-  resetDisclosureStoreForTests();
-  resetFindRequestsForTests();
+  installFindHighlights();
+  resetFindTestState();
 });
 
 afterEach(() => {
   cleanup();
-  vi.unstubAllGlobals();
-  resetDisclosureStoreForTests();
-  if (rangeRect) Object.defineProperty(Range.prototype, "getBoundingClientRect", rangeRect);
-  else Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+  restoreFindHighlights();
+  resetFindTestState();
 });
 
 test("a thought summary match lands with its words visible in the mounted row", async () => {
   const config = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
   const model = modelOf([turn([reasoning("r1", "the **needle** sits here")])]);
   requestFindInSession(REF, { query: "needle sits" });
-  render(<Harness model={model} config={config} />);
+  render(<FindRowHarness model={model} config={config} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("r1"));
@@ -219,7 +142,7 @@ test("a thought is not counted where the chat view hides thinking traces", async
   const config = makeTranscriptDisplayConfig({ kind: "preset", level: "chat" });
   const model = modelOf([turn([reasoning("r1", "a hidden needle", "inProgress")], "inProgress")]);
   requestFindInSession(REF, { query: "needle" });
-  render(<Harness model={model} config={config} />);
+  render(<FindRowHarness model={model} config={config} scope={SCOPE} />);
 
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
   expect(count()).toBe(0);
@@ -230,7 +153,7 @@ test("a streaming thought's unclosed Markdown lands on the words its live row sh
   const config = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
   const model = modelOf([turn([reasoning("r1", "check **the assumptions", "inProgress")], "inProgress")]);
   requestFindInSession(REF, { query: "check the assumptions" });
-  render(<Harness model={model} config={config} />);
+  render(<FindRowHarness model={model} config={config} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("r1"));
@@ -254,7 +177,7 @@ test("a thought a later streaming reply overtook lands on its literal markers", 
   } as TurnModel["items"][number];
   const model = modelOf([turn([reasoning("r1", "check **the assumptions", "inProgress"), reply], "inProgress")]);
   requestFindInSession(REF, { query: "check the assumptions" });
-  render(<Harness model={model} config={config} />);
+  render(<FindRowHarness model={model} config={config} scope={SCOPE} />);
 
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
   expect(count()).toBe(0);
@@ -275,7 +198,7 @@ test("an action row with no stated rationale never matches the projector's fallb
     thinkingOpenByDefault: false,
   });
   const model = modelOf([turn([readFile("c1", "agent/tree.go")])]);
-  render(<Harness model={model} config={config} />);
+  render(<FindRowHarness model={model} config={config} scope={SCOPE} />);
 
   act(() => requestFindInSession(REF, { query: "action" }));
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
@@ -292,7 +215,7 @@ test("a suppressed action row is never counted, because it renders nothing", asy
     thinkingOpenByDefault: false,
   });
   const model = modelOf([turn([taskListView("c1", "view the task list")])]);
-  render(<Harness model={model} config={config} />);
+  render(<FindRowHarness model={model} config={config} scope={SCOPE} />);
 
   act(() => requestFindInSession(REF, { query: "view the task list" }));
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
@@ -308,7 +231,7 @@ test("a delegate's clipped brief lands on the words the intent line shows", asyn
   const clippedOff = "clippedneedle";
   const prompt = `${shown} ${"pad ".repeat(40)}${clippedOff}`;
   const model = modelOf([turn([delegateCall("c1", prompt)])]);
-  render(<Harness model={model} config={config} />);
+  render(<FindRowHarness model={model} config={config} scope={SCOPE} />);
 
   act(() => requestFindInSession(REF, { query: shown }));
   await waitFor(() => expect(count()).toBe(1));
@@ -330,7 +253,7 @@ test("an action rationale match opens the collapsed action group and lands on it
     thinkingOpenByDefault: false,
   });
   const model = modelOf([turn([action("c1", "list the repo"), action("c2", "grep for the needle")])]);
-  render(<Harness model={model} config={config} />);
+  render(<FindRowHarness model={model} config={config} scope={SCOPE} />);
 
   const group = () => screen.getByTestId("intent-group") as HTMLDetailsElement;
   expect(group().open).toBe(false);
@@ -361,7 +284,7 @@ test("a thought inside a collapsed action group is found and opens both folds", 
       action("c2", "grep for the needle"),
     ]),
   ]);
-  render(<Harness model={model} config={config} />);
+  render(<FindRowHarness model={model} config={config} scope={SCOPE} />);
 
   const group = () => screen.getByTestId("intent-group") as HTMLDetailsElement;
   expect(group().open).toBe(false);
@@ -384,9 +307,8 @@ test("a settled compact thought's token heading is not where Find lands", async 
   const model = modelOf([
     turn([reasoning("r1", "counting tokens carefully", "inProgress"), reply("a1", "Answering")], "inProgress"),
   ]);
-  render(<Harness model={model} config={COMPACT} />);
+  render(<FindRowHarness model={model} config={COMPACT} scope={SCOPE} />);
 
-  const currentRanges = () => registry.get("evener-find-current")?.ranges ?? [];
   act(() => requestFindInSession(REF, { query: "tokens" }));
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("r1"));
@@ -406,7 +328,7 @@ test("a redacted thought stays searchable by its neutral label and by its body",
   // A failed turn projects its settled thought as a redacted critical row: the
   // neutral label is the closed heading, the summaries are the unfolded body.
   const model = modelOf([turn([reasoning("r1", "the frobnitz budget")], "failed")]);
-  render(<Harness model={model} config={COMPACT} />);
+  render(<FindRowHarness model={model} config={COMPACT} scope={SCOPE} />);
 
   act(() => requestFindInSession(REF, { query: "frobnitz" }));
   await waitFor(() => expect(count()).toBe(1));

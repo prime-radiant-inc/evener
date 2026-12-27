@@ -10,24 +10,16 @@ import { AgentMarkdown } from "../transcript/messages/AgentMarkdown";
 import { transcriptRowsForProjection } from "../transcript/transcriptRows";
 import { type FindHit, findHits } from "./findHits";
 import { landingScrollTop, markTranscript } from "./findMarks";
-
-class FakeHighlight {
-  readonly ranges: Range[];
-  constructor(...ranges: Range[]) {
-    this.ranges = ranges;
-  }
-}
+import { FakeHighlight, installFindHighlights, painted, restoreFindHighlights } from "./findTestUtils";
 
 let registry: Map<string, FakeHighlight>;
 
 beforeEach(() => {
-  registry = new Map();
-  vi.stubGlobal("Highlight", FakeHighlight);
-  vi.stubGlobal("CSS", { highlights: registry });
+  registry = installFindHighlights({ rangeGeometry: false });
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
+  restoreFindHighlights();
   document.body.innerHTML = "";
 });
 
@@ -45,7 +37,6 @@ function port(entries: Record<string, string>): HTMLElement {
 }
 
 const hit = (key: string): FindHit => ({ key, itemId: key, rowIndex: 0 });
-const painted = (name: string) => (registry.get(name)?.ranges ?? []).map((range) => range.toString());
 
 test("the current entry's words and the other matches are painted separately", () => {
   const el = port({ a: "a Needle and a needle", b: "one needle" });

@@ -2,40 +2,25 @@
 // a folded run of 3+ notices renders only its leader, a scaffold's words sit
 // behind a disclosure, and a warning's words are a quiet line or a chip block.
 // These tests count a match and prove it lands with its words on screen.
-import {
-  type ItemModel,
-  makeTranscriptDisplayConfig,
-  projectThread,
-  type ThreadModel,
-  type TranscriptDisplayConfigV1,
-  type TurnModel,
-  WarningCodeContextBudget,
-} from "@evener/appwire-client";
+import { type ItemModel, makeTranscriptDisplayConfig, WarningCodeContextBudget } from "@evener/appwire-client";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { useMemo, useRef } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
-import type { VirtualListHandle } from "../../../widgets";
-import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
-import { TranscriptBody, transcriptRowsForProjection } from "../transcript/TranscriptBody";
-import { FindBar } from "./FindBar";
-import { FIND_CURRENT_ATTRIBUTE } from "./findMarks";
-import { requestFindInSession, resetFindRequestsForTests } from "./findRequest";
-import { useFindInSession } from "./useFindInSession";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { requestFindInSession } from "./findRequest";
+import {
+  bar,
+  count,
+  currentAnchor,
+  FindRowHarness,
+  installFindHighlights,
+  modelOf,
+  painted,
+  REF,
+  resetFindTestState,
+  restoreFindHighlights,
+  turn,
+} from "./findTestUtils";
 
-const REF = "ref_a";
 const SCOPE = "find-system-notices";
-
-class FakeHighlight {
-  readonly ranges: Range[];
-  constructor(...ranges: Range[]) {
-    this.ranges = ranges;
-  }
-}
-
-let registry: Map<string, FakeHighlight>;
-const rangeRect = Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect");
-const painted = (name: string) => (registry.get(name)?.ranges ?? []).map((range) => range.toString());
 
 function system(id: string, text: string, overrides: Partial<ItemModel> = {}): ItemModel {
   return { id, turnId: "t1", type: "systemMessage", text, status: "completed", ...overrides };
@@ -47,14 +32,6 @@ function hook(id: string, exitCode: number): ItemModel {
 
 function warning(id: string, overrides: Partial<ItemModel> = {}): ItemModel {
   return { id, turnId: "t1", type: "warning", text: "", status: "completed", ...overrides };
-}
-
-function turn(items: ItemModel[]): TurnModel {
-  return { id: "t1", status: "completed", items };
-}
-
-function modelOf(turns: TurnModel[]): ThreadModel {
-  return { ...makeTranscriptPreviewModel(), ref: REF, turns };
 }
 
 const SHOWN = makeTranscriptDisplayConfig(
@@ -70,78 +47,17 @@ const FULL = makeTranscriptDisplayConfig(
   { systemEvents: true, promptEvents: true, roundTimings: true },
 );
 
-function Harness({ model, config }: { model: ThreadModel; config: TranscriptDisplayConfigV1 }) {
-  const port = useRef<HTMLDivElement>(null);
-  const list = useRef<VirtualListHandle>({
-    scrollToIndex: () => {},
-    getScrollElement: () => port.current,
-    isLayoutCurrent: () => true,
-    getVisibleRange: () => null,
-  });
-  const rows = useMemo(() => transcriptRowsForProjection(projectThreadOf(model, config)), [model, config]);
-  const find = useFindInSession({
-    ref: REF,
-    paneId: "pane_a",
-    rows,
-    listRef: list,
-    ownerDocument: document,
-    jumpToRow: () => {},
-    holdPosition: () => {},
-    releaseHold: () => {},
-    markGesture: () => {},
-    olderPageKey: null,
-    olderLoading: false,
-    olderError: null,
-    olderPermanent: false,
-    findOlder: () => {},
-    cancelFindOlder: () => {},
-    ownsKeyboard: () => true,
-    itemLoaded: () => true,
-    transcriptMounted: true,
-    config,
-    disclosureScope: SCOPE,
-  });
-  return (
-    <>
-      {find.view && <FindBar view={find.view} />}
-      <div ref={port}>
-        <TranscriptBody model={model} config={config} surface="preview" disclosureScope={SCOPE} sessionRef={REF} />
-      </div>
-    </>
-  );
-}
-
-// Kept as a local alias so the test harness reads like its sibling; the
-// projection is the same one TranscriptBody would compute.
-function projectThreadOf(model: ThreadModel, config: TranscriptDisplayConfigV1) {
-  return projectThread(model, config);
-}
-
-const bar = () => screen.getByTestId("find-bar");
-const count = () => Number(bar().getAttribute("data-find-count"));
-const currentAnchor = () => document.querySelector(`[${FIND_CURRENT_ATTRIBUTE}]`) as HTMLElement | null;
 const group = () => screen.queryByTestId("system-notice-group") as HTMLDetailsElement | null;
 
 beforeEach(() => {
-  registry = new Map();
-  vi.stubGlobal("Highlight", FakeHighlight);
-  vi.stubGlobal("CSS", { highlights: registry });
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: function (this: Range) {
-      return this.startContainer.parentElement?.getBoundingClientRect() ?? new DOMRect();
-    },
-  });
-  resetDisclosureStoreForTests();
-  resetFindRequestsForTests();
+  installFindHighlights();
+  resetFindTestState();
 });
 
 afterEach(() => {
   cleanup();
-  vi.unstubAllGlobals();
-  resetDisclosureStoreForTests();
-  if (rangeRect) Object.defineProperty(Range.prototype, "getBoundingClientRect", rangeRect);
-  else Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+  restoreFindHighlights();
+  resetFindTestState();
 });
 
 // --- a folded run of 3+ notices ---------------------------------------------
@@ -151,7 +67,7 @@ test("a match in a later member of a folded run lands on the leader, opens the g
     turn([system("a", "first event"), system("b", "second needle event"), system("c", "third event")]),
   ]);
   requestFindInSession(REF, { query: "needle" });
-  render(<Harness model={model} config={SHOWN} />);
+  render(<FindRowHarness model={model} config={SHOWN} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("a"));
@@ -165,7 +81,7 @@ test("a match in a later member of a folded run lands on the leader, opens the g
 test("the group's summary preview is never painted as the matched words", async () => {
   const model = modelOf([turn([system("a", "first alpha"), system("b", "beta"), system("c", "gamma")])]);
   requestFindInSession(REF, { query: "first" });
-  render(<Harness model={model} config={SHOWN} />);
+  render(<FindRowHarness model={model} config={SHOWN} scope={SCOPE} />);
 
   // The preview under the summary also says "first alpha"; only the body copy
   // is a word on the page Find may paint.
@@ -185,7 +101,7 @@ test("a hidden successful hook between notices does not split their run (open fi
     turn([system("a", "alpha needle"), hook("h", 0), system("b", "beta needle"), system("c", "gamma needle")]),
   ]);
   requestFindInSession(REF, { query: "needle" });
-  render(<Harness model={model} config={config} />);
+  render(<FindRowHarness model={model} config={config} scope={SCOPE} />);
 
   // Each member is one match; all land on the leader's single anchor.
   await waitFor(() => expect(count()).toBe(3));
@@ -204,7 +120,7 @@ test("a tool-repair notice absorbed by a folded run lands on the group's words",
   const repair = system("r", "repair needle", { eventKind: "tool_repair" });
   const model = modelOf([turn([system("a", "first event"), repair, system("b", "third event")])]);
   requestFindInSession(REF, { query: "repair needle" });
-  render(<Harness model={model} config={FULL} />);
+  render(<FindRowHarness model={model} config={FULL} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("a"));
@@ -222,7 +138,7 @@ test("a compact hook failure stays standalone and splits the notices around it",
     turn([system("a", "alpha"), system("b", "beta"), hook("f", 1), system("c", "gamma needle"), system("d", "delta")]),
   ]);
   requestFindInSession(REF, { query: "gamma needle" });
-  render(<Harness model={model} config={SHOWN_HOOKS} />);
+  render(<FindRowHarness model={model} config={SHOWN_HOOKS} scope={SCOPE} />);
 
   // The failure splits the run, so gamma is its own row rather than a member
   // of a group led by alpha.
@@ -236,7 +152,7 @@ test("a compact hook failure's own words are searched on its standalone row", as
     turn([system("a", "alpha"), system("b", "beta"), hook("f", 1), system("c", "gamma"), system("d", "delta")]),
   ]);
   requestFindInSession(REF, { query: "permission denied" });
-  render(<Harness model={model} config={SHOWN_HOOKS} />);
+  render(<FindRowHarness model={model} config={SHOWN_HOOKS} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("f"));
@@ -254,7 +170,7 @@ test("an attention warning and a turn error stay standalone and split a run", as
     turn([system("a", "alpha"), system("b", "beta"), attention, failure, system("c", "gamma"), system("d", "delta")]),
   ]);
   requestFindInSession(REF, { query: "2GB" });
-  render(<Harness model={model} config={SHOWN} />);
+  render(<FindRowHarness model={model} config={SHOWN} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("w"));
@@ -271,7 +187,7 @@ test("an attention warning and a turn error stay standalone and split a run", as
 
 test("a scaffold match opens its disclosure and lands on the rendered body, never the heading", async () => {
   const model = modelOf([turn([system("p", "# Notes\n\nA **bold** instruction.\n", { eventKind: "system_prompt" })])]);
-  render(<Harness model={model} config={SHOWN} />);
+  render(<FindRowHarness model={model} config={SHOWN} scope={SCOPE} />);
 
   // The size heading ("System prompt · N chars") is chrome, not words.
   act(() => requestFindInSession(REF, { query: "System prompt" }));
@@ -293,7 +209,7 @@ test("a notes-context disclosure opens even under the expand-all baseline it ign
   // Full starts an open-everything baseline, but notes snapshots ignore it and
   // stay folded until a reader (or Find) opens them explicitly.
   requestFindInSession(REF, { query: "literal needle" });
-  render(<Harness model={model} config={FULL} />);
+  render(<FindRowHarness model={model} config={FULL} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("n"));
@@ -311,7 +227,7 @@ test("a round timings notice matches its dominant-phase headline, not its hover 
   };
   const model = modelOf([turn([system("r", "Round 4 total=5s llm=4s", { eventKind: "round_timings", raw })])]);
   requestFindInSession(REF, { query: "LLM 4s" });
-  render(<Harness model={model} config={SHOWN} />);
+  render(<FindRowHarness model={model} config={SHOWN} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("r"));
@@ -343,7 +259,7 @@ test("an approval decision matches its words without landing on the timestamp", 
     ]),
   ]);
   requestFindInSession(REF, { query: "secret" });
-  render(<Harness model={model} config={SHOWN} />);
+  render(<FindRowHarness model={model} config={SHOWN} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("d"));
@@ -368,7 +284,7 @@ test("an attention warning from a daemon notice matches and paints its block", a
   });
   const model = modelOf([turn([notice])]);
   requestFindInSession(REF, { query: "free 2GB" });
-  render(<Harness model={model} config={SHOWN} />);
+  render(<FindRowHarness model={model} config={SHOWN} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("s"));
@@ -382,7 +298,7 @@ test("an informational warning matches its quiet line and its hidden hint", asyn
   });
   const model = modelOf([turn([quiet])]);
   requestFindInSession(REF, { query: "no action needed" });
-  render(<Harness model={model} config={FULL} />);
+  render(<FindRowHarness model={model} config={FULL} scope={SCOPE} />);
 
   // The hint lives in a VisuallyHidden span, which Find still reads as text.
   await waitFor(() => expect(count()).toBe(1));
@@ -394,7 +310,7 @@ test("an empty warning renders nothing, so it offers no match", async () => {
   const empty = warning("x", { text: "", warning: {} });
   const model = modelOf([turn([empty])]);
   requestFindInSession(REF, { query: "warning" });
-  render(<Harness model={model} config={SHOWN} />);
+  render(<FindRowHarness model={model} config={SHOWN} scope={SCOPE} />);
 
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
   expect(count()).toBe(0);
