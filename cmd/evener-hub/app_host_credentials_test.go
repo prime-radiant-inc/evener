@@ -632,23 +632,20 @@ func TestHostPushCredentials_NeverSendsAGoogleCredentialJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h := newCredentialPushHarness(t, store, true, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{
-				{Name: "key-only", Auth: "bearer"},
-				{Name: "json-to-keyed", Auth: "bearer"},
-				{Name: "json-to-adc", Auth: "gcp-adc"},
-				{Name: "json-truncated", Auth: "bearer"},
-			}}}
-		case appwire.MethodEvenerAuthStatus:
-			return statusReply("none", "rev")
-		case appwire.MethodEvenerAuthApiKeyConditionalSet:
-			return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{Action: appwire.ApiKeyConditionalSetActionAdded, Status: appwire.AuthStatusResponse{Provider: "x", ActiveSource: "store"}}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
+	host := credentialHost{
+		instances: []appwire.InstanceEntry{
+			{Name: "key-only", Auth: "bearer"},
+			{Name: "json-to-keyed", Auth: "bearer"},
+			{Name: "json-to-adc", Auth: "gcp-adc"},
+			{Name: "json-truncated", Auth: "bearer"},
+		},
+		status: credentialStatus("none", "rev"),
+		set: &appwire.ApiKeyConditionalSetResponse{
+			Action: appwire.ApiKeyConditionalSetActionAdded,
+			Status: appwire.AuthStatusResponse{Provider: "x", ActiveSource: "store"},
+		},
+	}
+	h := newCredentialPushHarness(t, store, true, host.handle)
 
 	resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
 	if err != nil {
@@ -760,17 +757,13 @@ func TestHostPushCredentials_ValueKindSkipReasonDescribesWhatWasObserved(t *test
 	if err := store.Set("brace-led", "{sk-brace-led-not-a-document"); err != nil {
 		t.Fatal(err)
 	}
-	h := newCredentialPushHarness(t, store, true, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{
-				{Name: "truncated", Auth: "bearer"},
-				{Name: "brace-led", Auth: "bearer"},
-			}}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
+	host := credentialHost{
+		instances: []appwire.InstanceEntry{
+			{Name: "truncated", Auth: "bearer"},
+			{Name: "brace-led", Auth: "bearer"},
+		},
+	}
+	h := newCredentialPushHarness(t, store, true, host.handle)
 
 	resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
 	if err != nil {
@@ -909,18 +902,14 @@ func TestHostPushCredentials_ServedOverHubRPC(t *testing.T) {
 	}
 	reg := newTestRegistry(t, stateDir, "", store, nil)
 
-	client, calls, _ := newScriptedAdminClient(t, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{{Name: "openai"}}}}
-		case appwire.MethodEvenerAuthStatus:
-			return statusReply("none", "rev-openai")
-		case appwire.MethodEvenerAuthApiKeyConditionalSet:
-			return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{Action: appwire.ApiKeyConditionalSetActionAdded, Status: appwire.AuthStatusResponse{Provider: "openai", ActiveSource: "store"}}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
+	client, calls, _ := newScriptedAdminClient(t, credentialHost{
+		instances: []appwire.InstanceEntry{{Name: "openai"}},
+		status:    credentialStatus("none", "rev-openai"),
+		set: &appwire.ApiKeyConditionalSetResponse{
+			Action: appwire.ApiKeyConditionalSetActionAdded,
+			Status: appwire.AuthStatusResponse{Provider: "openai", ActiveSource: "store"},
+		},
+	}.handle)
 	source := appsource.NewRemoteHubSource("m4", nil, func(context.Context, string) (*appwire.Client, error) {
 		return client, nil
 	})
@@ -979,21 +968,14 @@ func TestHostPushCredentials_ResolvesTheAuthControllersOwnStore(t *testing.T) {
 	providersToml := writeProvidersToml(t, root, bearerInstanceToml)
 	reg := newTestRegistry(t, stateDir, providersToml, store, nil)
 
-	client, calls, _ := newScriptedAdminClient(t, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{{Name: "work-ant"}}}}
-		case appwire.MethodEvenerAuthStatus:
-			return statusReply("none", "rev-work-ant")
-		case appwire.MethodEvenerAuthApiKeyConditionalSet:
-			return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{
-				Action: appwire.ApiKeyConditionalSetActionAdded,
-				Status: appwire.AuthStatusResponse{Provider: "work-ant", ActiveSource: "store"},
-			}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
+	client, calls, _ := newScriptedAdminClient(t, credentialHost{
+		instances: []appwire.InstanceEntry{{Name: "work-ant"}},
+		status:    credentialStatus("none", "rev-work-ant"),
+		set: &appwire.ApiKeyConditionalSetResponse{
+			Action: appwire.ApiKeyConditionalSetActionAdded,
+			Status: appwire.AuthStatusResponse{Provider: "work-ant", ActiveSource: "store"},
+		},
+	}.handle)
 	source := appsource.NewRemoteHubSource("m4", nil, func(context.Context, string) (*appwire.Client, error) {
 		return client, nil
 	})
