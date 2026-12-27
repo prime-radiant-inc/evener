@@ -287,6 +287,40 @@ test("adding an inline server validates the command as kind:command and saves mc
   await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
 });
 
+test.each([
+  {
+    label: "an invalid command shows the inline error and does not save",
+    entry: "search nope",
+    validate: { path: "nope", valid: false, error: "validator-refusal" },
+    expectedError: "validator-refusal",
+    setLayerError: null,
+    setLayerCalls: 0,
+  },
+  {
+    label: "a setLayer failure shows error message",
+    entry: "srv /usr/bin/srv",
+    validate: { path: "/usr/bin/srv", valid: true },
+    expectedError: "persist failed",
+    setLayerError: "persist failed",
+    setLayerCalls: 1,
+  },
+])("adding an inline server: $label", async (row) => {
+  const user = userEvent.setup();
+  const fake = connectMcpClient();
+  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
+  fake.on("evener/path/validate", () => row.validate);
+  const setLayerSpy = vi.fn(() => {
+    if (row.setLayerError !== null) throw new WireError(row.setLayerError, -1);
+    return { effective: {}, layers: {}, provenance: {} };
+  });
+  fake.on("evener/launch/setLayer", setLayerSpy);
+  render(<McpSection />);
+  await launchLayerLoaded();
+  await addInlineServer(user, row.entry);
+  expect(await screen.findByText(row.expectedError)).toBeTruthy();
+  expect(setLayerSpy).toHaveBeenCalledTimes(row.setLayerCalls);
+});
+
 test("an invalid command shows the inline error and does not save", async () => {
   const user = userEvent.setup();
   const fake = connectMcpClient();
@@ -355,6 +389,47 @@ test("a failed save while removing a config file toasts failure", async () => {
   );
   // Assert raw JS error text no longer appears in toast
   expect(getToasts().some((t) => t.text.includes("disk full"))).toBe(false);
+});
+
+// A setLayer failure's error text should appear (friendlyErrorMessage converts
+// WireError).
+test.each([
+  {
+    label: "an invalid path shows error without saving",
+    path: "/bad/path",
+    validate: { path: "", valid: false, error: "validator-refusal" },
+    expectedError: "validator-refusal",
+    setLayerError: null,
+    setLayerCalls: 0,
+  },
+  {
+    label: "a setLayer failure returns error to PathListEditor",
+    path: "/etc/mcp.json",
+    validate: { path: "/etc/mcp.json", valid: true },
+    expectedError: "set-layer-failure",
+    setLayerError: "set-layer-failure",
+    setLayerCalls: 1,
+  },
+])("adding a config file: $label", async (row) => {
+  const user = userEvent.setup();
+  const fake = connectMcpClient();
+  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
+  fake.on("evener/path/validate", () => row.validate);
+  const setLayerSpy = vi.fn(() => {
+    if (row.setLayerError !== null) throw new WireError(row.setLayerError, -1);
+    return { effective: {}, layers: {}, provenance: {} };
+  });
+  fake.on("evener/launch/setLayer", setLayerSpy);
+  fake.on("evener/paths/complete", () => ({ data: [] }));
+  render(<McpSection />);
+  await launchLayerLoaded();
+  await user.click(screen.getByRole("button", { name: /^New config file:/ }));
+  await user.keyboard(row.path);
+  await user.keyboard("{Enter}");
+  const addButtons = screen.getAllByRole("button", { name: "Add" });
+  await user.click(addButtons[0]!);
+  expect(await screen.findByText(row.expectedError)).toBeTruthy();
+  expect(setLayerSpy).toHaveBeenCalledTimes(row.setLayerCalls);
 });
 
 test("adding a config file with invalid path shows error without saving", async () => {
