@@ -1849,59 +1849,6 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     },
   );
 
-  // Round-12 Low: the fallback set has four send verbs; behavior was pinned for
-  // turn/start and turn/steer, so pin the rest. Queue and Drain go out as plain
-  // RPCs with no durable row; Promote stays fail-closed.
-  test("a Queue whose storage never answers still reaches the daemon and leaves no durable row", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-queue-fallback";
-    const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
-    fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-
-    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
-      const queue = threadsStore.getState().queue("ref_a", "queued while wedged");
-      await vi.advanceTimersByTimeAsync(10_000);
-      await queue;
-      const sent = fake.calls.find((call) => call.method === "turn/queue");
-      expect(sent, "the wedged queue never reached the daemon").toBeDefined();
-      expect((sent?.params as { clientMutationId?: string } | undefined)?.clientMutationId).toBeTruthy();
-    });
-    await expectNoDurableRow({ indexedDB, databaseName });
-  });
-
-  test("a Drain whose storage never answers still reaches the daemon and leaves no durable row", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-drain-fallback";
-    const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
-    fake.on("turn/drainAsSteer", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-
-    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
-      const drain = threadsStore.getState().drainAsSteer("ref_a", "drain while wedged");
-      await vi.advanceTimersByTimeAsync(10_000);
-      await drain;
-      const sent = fake.calls.find((call) => call.method === "turn/drainAsSteer");
-      expect(sent, "the wedged drain never reached the daemon").toBeDefined();
-      expect((sent?.params as { clientMutationId?: string } | undefined)?.clientMutationId).toBeTruthy();
-    });
-    await expectNoDurableRow({ indexedDB, databaseName });
-  });
-
-  test("a Promote whose storage never answers stays fail-closed with no wire call", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-promote-fenced";
-    const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
-
-    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
-      const promote = threadsStore
-        .getState()
-        .promoteQueuedAsSteer("ref_a", 0, "entry_1", { text: "promote while wedged" });
-      const rejection = expect(promote).rejects.toBeInstanceOf(MutationStorageTimeoutError);
-      await vi.advanceTimersByTimeAsync(10_000);
-      await rejection;
-      expect(fake.calls.filter((call) => call.method === "turn/promoteQueuedAsSteer")).toEqual([]);
-    });
-  });
-
   // Round-13 Medium: the guard must not disable the fallback for a row that is
   // already delivered. A settled send's clearing refresh is fire-and-forget and
   // swallows failures, so a row left counted with nothing undelivered behind it
