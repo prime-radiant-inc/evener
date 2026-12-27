@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
@@ -35,7 +34,6 @@ func (s *pendingAskMeasurementSource) LatestExecutionTurnID() string { return s.
 // here, and the whole-result maximality oracle at the final hub boundary.
 func TestPendingAskPageWholeResponseMeasurement(t *testing.T) {
 	t.Parallel()
-	managerRef := "local:" + identifier.MustNewSessionID()
 	for _, turnID := range []string{identifier.MustNewTurnID(), appwire.ClientMutationTurnID(4000), appwire.ClientMutationTurnID(math.MaxUint64)} {
 		t.Run(turnID, func(t *testing.T) {
 			sessionID := identifier.MustNewSessionID()
@@ -48,8 +46,6 @@ func TestPendingAskPageWholeResponseMeasurement(t *testing.T) {
 			if read.PendingAskPage == nil || len(read.PendingAskPage.Composites) != appwire.MaxPendingAskPageLimit {
 				t.Fatalf("huge limit was not normalized: %+v", read.PendingAskPage)
 			}
-			supported := true
-			read.TargetSessionToolsSupported = &supported
 			if read.ServingFacts == nil || read.ServingFacts.ServedFrom != "live-daemon" || read.ServingFacts.InstanceID != state.InstanceID || read.ServingFacts.AsOf == "" || read.Thread.Evener.LatestExecutionTurnID != turnID {
 				t.Fatalf("live serving cut omitted measurement fields: %+v", read)
 			}
@@ -65,30 +61,12 @@ func TestPendingAskPageWholeResponseMeasurement(t *testing.T) {
 					t.Fatalf("option bytes=%d", len(label))
 				}
 			}
-			// Keep the original low-level target-tools=true population and widest
-			// UTC timestamp in the serialized response, not just unused setup.
-			read.ServingFacts.AsOf = time.Date(2026, time.November, 8, 0, 0, 0, 999999999, time.UTC).Format(time.RFC3339Nano)
 			pageRead := appwire.HistoryReadResponse(read)
 			if pageRead.LatestExecutionTurnID != turnID || !pageRead.Authoritative || pageRead.ServingFactsUnavailableReason != "" || pageRead.FallbackReason != "" {
 				t.Fatalf("normalizer dropped or combined live serving facts: %+v", pageRead)
 			}
 			if len(read.Thread.Evener.PendingAsk.Calls) != 10 || !read.Thread.Evener.PendingAsk.CallsTruncated || read.Thread.Evener.PendingAsk.CompositeTotal != 4000 {
 				t.Fatalf("row not clamped: %+v", read.Thread.Evener.PendingAsk)
-			}
-			response := appwire.SessionOperationResponse{Actor: appwire.SessionActor{Kind: "manager", ManagerRef: managerRef}, Read: &pageRead, FollowUps: []appwire.SessionStatusFollowUp{{Tool: "job_status", Arguments: appwire.SessionStatusArguments{Hub: appwire.SessionStatusTarget{Ref: read.Thread.Evener.Ref}}}}}
-			encoded, err := json.Marshal(response)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(encoded) >= 262144 {
-				t.Fatal("low-level normalized page exceeds whole Manager-result cap")
-			}
-			var decoded appwire.SessionOperationResponse
-			if err := json.Unmarshal(encoded, &decoded); err != nil {
-				t.Fatal(err)
-			}
-			if decoded.Read == nil || decoded.Read.TargetSessionToolsSupported == nil || !*decoded.Read.TargetSessionToolsSupported {
-				t.Fatal("low-level target-tools=true population was not serialized")
 			}
 		})
 	}

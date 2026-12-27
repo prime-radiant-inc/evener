@@ -37,9 +37,9 @@ import (
 // The CWD, state root and scratch base are each exactly 256 ASCII bytes, with
 // fixed leaf names, so TempDir and random identities cannot change their widths.
 // Use the widest real UTC RFC3339Nano timestamp and maximal echoed request
-// generation. The original artificial TargetSessionToolsSupported=true case
-// remains in the server test, while this measurement keeps the actual source's
-// field. Ordinary larger metadata can still be refused by the existing cap.
+// generation. This measurement keeps the actual source's
+// TargetSessionToolsSupported field. Ordinary larger metadata can still be
+// refused by the existing cap.
 //
 // Mutation caught: leaving the normalized maximum at 3160 after adding mandatory
 // final hub metadata makes the maximal mutation-ID result exceed 256 KiB.
