@@ -8,6 +8,41 @@ import (
 	"testing"
 )
 
+func TestLocate_StateHomeLayout(t *testing.T) {
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	writeSession(t, bucket, sidA)
+
+	got, err := Locate(base, sidA)
+	if err != nil {
+		t.Fatalf("Locate: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"TranscriptPath", got.TranscriptPath, filepath.Join(bucket, "sessions", sidA+".transcript.jsonl")},
+		{"APILogPath", got.APILogPath, filepath.Join(bucket, "sessions", sidA+".api.jsonl")},
+		{"MetaPath", got.MetaPath, filepath.Join(bucket, "sessions", sidA+".meta.json")},
+		// The jobs.jsonl SUBDIR form is the load-bearing §8 correction: it must never be
+		// built by suffixing ".jobs.jsonl" onto the transcript path.
+		{"JobsPath", got.JobsPath, filepath.Join(bucket, "sessions", sidA, "jobs.jsonl")},
+		{"ProjectID", got.ProjectID, hash1},
+		{"TranscriptRef", got.TranscriptRef, "proj:" + hash1 + ":" + sidA},
+		// The client-mutation store is the artifact that proves whether a user's input
+		// reached the daemon, so locate must name it. It sits in a bucket-level
+		// mutations/ dir — a sibling of sessions/, not a file under it.
+		{"MutationsPath", got.MutationsPath, filepath.Join(bucket, "mutations", sidA+".json")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.got != tc.want {
+				t.Errorf("%s = %q, want %q", tc.name, tc.got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLocate_StateHomeLayout_BareID(t *testing.T) {
 	base := t.TempDir()
 	bucket := stateHomeBucket(base, hash1)
