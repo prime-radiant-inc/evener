@@ -23,10 +23,11 @@ For the negative check, use a model without reasoning or listed levels.
    wait for `thread/reasoning-effort/changed`. Compare the updated
    control with a fresh thread read without reloading the page.
 3. With an empty draft and no attachments or chips, type
-   `/reasoning-effort high`, substituting an offered tier. Submit
-   from the composer. Verify the update. Try an unknown value and
-   check that the browser reports the error and retains the draft.
-   Remove the test text.
+   `/reasoning-effort high`. Substitute an offered tier that differs
+   from the one in step 2. Submit from the composer. Check that both
+   the picker and a fresh `thread/read` show the new tier. Try an
+   unknown value and check that the browser reports the error and
+   retains the draft. Remove the test text.
 4. Open the same session in a fresh tab. Wait for hydration. Check
    the model and effort before making another change.
 5. Submit `/reasoning-effort` alone to restore the default. Check
