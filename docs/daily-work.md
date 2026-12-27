@@ -70,9 +70,13 @@ only in the hub's index, try one distinctive word in Find. Choose
 the loaded history.
 
 The hub can return up to 20 past session matches and 20 sessions with
-matching messages. Narrow a broad query with quotes. A new message can
-take time to appear, especially after a restart. If you know the session,
-open it directly.
+matching messages. Use double quotes to narrow **Found in messages** to
+consecutive whole words. **Live** and **Past** can still match the words
+in either order in saved session details. For example, `"search party"`
+can find a session named “Party planning and search notes.”
+
+A new message can take time to appear, especially after a restart. If
+you know the session, open it directly.
 
 ## Answer questions and approvals
 
