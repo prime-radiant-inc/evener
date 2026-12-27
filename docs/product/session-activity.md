@@ -1514,12 +1514,49 @@ sheet mounts its activity rows as another consumer of those same scoped
 summaries. Side-by-side panes retain independent counts while duplicate
 consumers of one ref and scope share the same owner. The Agents tab shares the `subtree` delegate collection on the
 same subtree store that supplies the count, while Jobs and Watches tabs observe
-their own session-scoped collection. A visible page boundary supplies further demand,
-while the shared store retains and retries an interrupted continuation. The
-boundary control reports only a page it asked for: a background refresh of the
-collection changes neither its label nor its disabled state, so a refresh the
-user did not request presents nothing. When a
-collection's last observer leaves, the store drops that collection's read in
+their own session-scoped collection. The
+[collection gate](../../cmd/evener-hub/frontend/src/shell/activitybar/ActivityCollectionGate.tsx)
+shows a placeholder during an incomplete first read. A known positive
+total sets the initial line count, capped at 20. Only a complete,
+empty collection proves that nothing is there. A permanent failure
+with no rows shows an unavailable state.
+
+### Loading Overview lists
+
+[ActivityPageBoundary](../../cmd/evener-hub/frontend/src/shell/activitybar/ActivityPageBoundary.tsx)
+shows a single placeholder line when more pages remain. It uses
+`IntersectionObserver` with a 200px margin. Once the line comes
+into range, the current view can request another page. Replacing
+the rows requires a fresh observation. A pending read, error, or
+permanent failure blocks the request. The shared store owns retries.
+A transient error with rows leaves them visible with an update notice.
+
+[Agents](../../cmd/evener-hub/frontend/src/shell/activitybar/AgentsTab.tsx)
+reads the subtree. It nests active branches by parent and indents
+the first three levels. A settled parent with active descendants
+stays above them as a heading. Its selectable row lives in the
+inactive group. An active parent can also head a group of settled
+children. The top-level inactive count uses the subtree summary's
+total minus active. The count on a parent inside history covers
+its loaded settled descendants.
+
+A closed inactive group stops continuation once the tab can
+show that only history remains. The summary must report a positive
+inactive total and an `activeDelegatePrefix` for the same session
+ID and epoch as the rows. The loaded rows must cover that prefix
+and account for every active delegate. Each active branch must
+lead back to the requested or resolved session. Otherwise keep
+the boundary available. A resumed run can precede the page that
+names its parent. Expanding history restores page demand.
+
+[Jobs](../../cmd/evener-hub/frontend/src/shell/activitybar/JobsTab.tsx)
+uses the session's job summary for its completed total. Its closed
+group leaves the boundary active. A later page can still carry
+a running job. Both history groups omit the number when the
+summary count is unknown. Watches page through the session's
+watches without a history group.
+
+When a collection's last observer leaves, the store drops that collection's read in
 flight and any demand queued or walking behind it, explicit loads included, so
 a store another holder keeps alive takes in no late page for a view that has
 closed. Its retained rows stay, and the next observer reconciles them with a
@@ -1602,21 +1639,34 @@ approval requests retain attention color. Closing history leaves the existing
 visible page boundary active, so current work on later pages remains discoverable.
 Opening output uses the returned job owner and transcript ref in a secondary pane.
 
-The shared
-[task panel](../../cmd/evener-hub/frontend/src/panes/session/chrome/TasksPanel.tsx)
-starts settled done/cancelled task history folded. Current and Remaining task sections
-remain visible. Task details
-remain an explicit disclosure choice.
+### Tasks and timestamps
 
-The browser Tasks tab keeps its settled/total count in the tab label (done
-plus cancelled tasks; the pane's activity chip and each cascade Tasks chip count the
-same) and starts its body with the task groups, without aggregate summary lines
-above them. The
-standalone Tasks pane and Tasks Sheet retain their aggregate headers and trigger
-labels. Loading, unavailable and empty states remain visible; a failed refresh
-retains loaded rows and the existing retry control. Only the sidebar uses the
-compact task presentation; the standalone Tasks Sheet and pane keep their
-existing row appearance.
+The [tab and footer](../../cmd/evener-hub/frontend/src/shell/activitybar/activityTabs.tsx)
+count done and cancelled tasks together. The
+[navigation summary](../../cmd/evener-hub/frontend/src/shell/statusbar/statusScope.ts)
+supplies the counts. With no summary, Tasks shows `0/0` and the
+desktop footer omits its Tasks button. Cascade peeks still offer
+Tasks. Agents, Jobs, and Watches show a dash for unknown counts.
+Links shows a dash for zero or unknown.
+
+[TasksTab](../../cmd/evener-hub/frontend/src/shell/activitybar/TasksTab.tsx)
+uses the summary to size its placeholder while the thread model
+loads. Then the [shared body](../../cmd/evener-hub/frontend/src/panes/session/chrome/TasksPanel.tsx)
+requests the whole list. It refreshes on mount, on a change to the
+model's task aggregate, or on **Try again**. A failed refresh keeps
+the last list and offers a retry. A departed daemon can leave a
+readable, stale list. An unsupported source gets no retry.
+
+A read targets one session. [Native children](../../agent/subagents.go)
+can share their parent's task store under `--share-task-store`.
+Do not sum task totals across sessions to measure progress.
+
+The standalone Tasks pane can show the model's aggregate above
+the list. Overview and cascade peeks start with the groups. The
+first group folds done and cancelled tasks together. Only cancelled
+titles have a line through them. Current and Remaining show the
+latest note when present. A task link can open both the history
+group and the row. A scroll position alone never opens either.
 
 The sidebar's Agents, Jobs, Watches and Tasks put a relative `<time>` beside
 their titles when authoritative timing exists. Running Agents and Jobs use
@@ -1627,9 +1677,12 @@ Watches use their latest delivery, or their armed/creation time when no delivery
 timestamp is retained. A resumed Agent chooses the newer of run start and latest
 activity, so an older run cannot become the current run's timestamp. Missing or
 invalid times are omitted. The source ISO timestamp and its meaning and absolute
-time remain available through the time tooltip. One clock mounted with the
-visible sidebar body refreshes these labels every 30 seconds, including expanded
-Watch details, without adding activity reads or surviving sidebar close.
+time remain available through the time element and its tooltip.
+[ActivityBodyClock](../../cmd/evener-hub/frontend/src/panes/session/chrome/activityTime.tsx)
+updates relative labels every 30 seconds while the document is visible.
+The sidebar passes the time to watch rows and expanded details.
+Task groups and open cascade peeks mount their own clocks. A tick
+requires no activity read.
 
 Agents, Jobs, Watches and Tasks use `var(--space-1)` vertical and
 `var(--space-2)` horizontal row padding. Disclosure rows apply that padding once
@@ -1765,8 +1818,8 @@ Overview control inside its full-screen Overview and has no edge chip; the phone
 header's trailing-panel Overview action remains its Show control. The
 sidebar's Jobs, Watches and Tasks tabs use session-scoped reads on both
 viewports, while About and Links use the shared
-session model on both desktop and mobile (About rendering the calm five-group
-details body with inline-editable Goal, and Links rendering saved session links
+session model on both desktop and mobile (About rendering the details
+body with inline-editable Goal where supported, and Links rendering saved session links
 with recency/grouped organization). The Agents tab and all Agents counts (the desktop pane's activity
 chip, the sidebar's Agents tab label, each cascade scope's Agents chip, the
 Overview action count, and the conversation's liveness line) read the same

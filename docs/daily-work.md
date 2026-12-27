@@ -159,7 +159,22 @@ An approval covers one action. When a sandboxed session's file read or edit reac
 
 ## Follow delegated and background work
 
-An agent can start [delegates, background jobs and watches](concepts.md#delegates-jobs-and-watches). Open **Overview** from the right edge (on a phone, the header icon) to see them, along with the session's goal, usage, settings and task list.
+An agent can start [delegates, background jobs and watches](concepts.md#delegates-jobs-and-watches).
+In the browser, open **Overview** from the right edge or the phone
+header. Type `/status` to go straight to **About** for the session's
+goal, usage, and launch settings.
+
+- **Agents** shows the selected session's descendants. Start at
+  the root session to see the whole team. Use the arrow to expand
+  a branch. Select a row to open the conversation. Expand the
+  inactive group for earlier results.
+- **Jobs** and **Watches** belong to the selected session. To check
+  a child's background jobs, open that child first and check the
+  name above the tabs.
+- **Tasks** counts completed and cancelled tasks together. Expand
+  the history to tell them apart. A line through the title marks a
+  cancellation. A session started with `--share-task-store` can
+  share this list with its children.
 
 A quiet build may still be running. Evener can remind the agent after
 55 minutes without output and once more after another 55 minutes.
