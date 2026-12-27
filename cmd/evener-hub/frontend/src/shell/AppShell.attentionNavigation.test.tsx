@@ -1051,7 +1051,10 @@ test.each([
   await waitFor(() => expect(needsYouPages().every((page) => !page.loading)).toBe(true));
   expect(held.reads).toEqual([{ offset: 0, limit: 50 }]);
   expect(window.location.pathname).toBe("/");
-  if (!modal) return;
+  if (!modal) {
+    expect(workspaceStore.getState().mainPane()?.type).toBe("settings");
+    return;
+  }
   await act(async () => {
     modal.remove();
     await Promise.resolve();

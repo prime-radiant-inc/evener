@@ -229,7 +229,11 @@ test("next retries a failed boundary page and opens its recovered row", async ()
   expect(reads).toEqual([{ offset: 0, limit: 50 }]);
   expect(
     [...navigationStore.getState().resources.values()].some(
-      (resource) => resource.key.kind === "section" && resource.error !== null,
+      (resource) =>
+        resource.key.kind === "section" &&
+        resource.key.section === "needs_you" &&
+        !resource.loading &&
+        resource.error !== null,
     ),
   ).toBe(true);
   // Failure is contained: the shell stays put with no session opened.
@@ -238,6 +242,16 @@ test("next retries a failed boundary page and opens its recovered row", async ()
 
   await controller.next();
 
+  expect(
+    [...navigationStore.getState().resources.values()].some(
+      (resource) =>
+        resource.key.kind === "section" &&
+        resource.key.section === "needs_you" &&
+        !resource.loading &&
+        resource.error === null &&
+        resource.data !== null,
+    ),
+  ).toBe(true);
   expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:recovered" });
   expect(reads).toEqual([
     { offset: 0, limit: 50 },
@@ -777,6 +791,11 @@ test("duplicate next activations share one held page read and make at most one h
   await Promise.all([first, second]);
   expect(pageOffsets).toEqual([0]);
   expect(pageLimits).toEqual([50]);
+  expect(
+    [...navigationStore.getState().resources.values()]
+      .filter((resource) => resource.key.kind === "section" && resource.key.section === "needs_you")
+      .every((resource) => !resource.loading && resource.error === null && resource.data !== null),
+  ).toBe(true);
   expect(window.location.pathname).toBe("/s/local%3Ab");
   const b = workspaceStore
     .getState()
@@ -857,6 +876,16 @@ test("next on a complete empty page navigates nowhere and spends no page read", 
   await controller.next();
 
   expect(reads).toEqual([{ offset: 0, limit: 50 }]);
+  expect(
+    [...navigationStore.getState().resources.values()].some(
+      (resource) =>
+        resource.key.kind === "section" &&
+        resource.key.section === "needs_you" &&
+        resource.key.offset === 0 &&
+        resource.data !== null &&
+        !resource.loading,
+    ),
+  ).toBe(true);
   expect(window.location.pathname).toBe("/");
   expect(workspaceStore.getState().mainPane()?.type).not.toBe("session");
   controller.dispose();
