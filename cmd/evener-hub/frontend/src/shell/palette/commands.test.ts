@@ -426,6 +426,37 @@ test("sessionScopedHandoffMatch never matches an app-global command (those stay 
   expect(sessionScopedHandoffMatch("/theme", [])).toBe(false);
 });
 
+const handoffCatalog: CommandDescriptor[] = [{ name: "review", description: "plugin cmd", source: "plugin" }];
+const qualifiedHandoffCatalog: CommandDescriptor[] = [
+  { name: "custom-cmd", source: "plugin", pluginName: "test", description: "" },
+  { name: "check", source: "plugin", pluginName: "home-tools", description: "" },
+];
+const handoffCases: Array<[string, string, CommandDescriptor[], boolean]> = [
+  ["empty query", "", [], false],
+  ["slash only", "/", [], false],
+  ["whitespace only", "  ", [], false],
+  ["built-in id prefix /clear", "/clear", [], true],
+  ["built-in id prefix /cl", "/cl", [], true],
+  ["built-in id prefix /go", "/go", [], true],
+  ["built-in id with args", "/goal fix the bug", [], true],
+  ["app-global /settings stays palette-native", "/settings", [], false],
+  ["app-global /theme stays palette-native", "/theme", [], false],
+  ["unknown command", "/zzz", [], false],
+  ["plugin catalog name prefix", "/rev", handoffCatalog, true],
+  ["plugin catalog unknown name", "/nomatch", handoffCatalog, false],
+  ["catalog bare prefix", "/custom", qualifiedHandoffCatalog, true],
+  ["catalog name prefix", "/custom-c", qualifiedHandoffCatalog, true],
+  ["qualified catalog invocation", "/test:custom-cmd", qualifiedHandoffCatalog, true],
+  ["qualified catalog invocation prefix", "/test:cus", qualifiedHandoffCatalog, true],
+  ["qualified catalog invocation with args", "/test:custom-cmd arg1", qualifiedHandoffCatalog, true],
+  ["bare path does not match a plugin namespace", "/home", qualifiedHandoffCatalog, false],
+  ["unknown command with catalog", "/nonexistent", [], false],
+];
+
+test.each(handoffCases)("sessionScopedHandoffMatch %s", (_case, query, catalog, expected) => {
+  expect(sessionScopedHandoffMatch(query, catalog)).toBe(expected);
+});
+
 // --- filterCommands (search.js:637-651) ---
 
 test("filterCommands with an empty filter surfaces recents above, excluded from the main list", () => {
