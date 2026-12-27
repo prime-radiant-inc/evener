@@ -86,6 +86,26 @@ async function readyStore(
   return store;
 }
 
+function olderHubClient(): { client: FakeClient; sentCustoms: Record<string, unknown>[] } {
+  const desktop = hubDefault(1, makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }));
+  const mobile = hubDefault(0, makeTranscriptDisplayConfig({ kind: "preset", level: "intent" }));
+  const client = serving(desktop, mobile);
+  const sentCustoms: Record<string, unknown>[] = [];
+  client.on(patchMethod, (params) => {
+    const content = params.config.content as { custom?: Record<string, unknown> };
+    if (content.custom) sentCustoms.push(content.custom);
+    if (content.custom && "thinkingOpenByDefault" in content.custom) {
+      throw new WireError("invalid transcript display patch: unknown field", -32602, {
+        evenerErrorInfo: "invalidParams",
+      });
+    }
+    const appliedConfig = fromWireConfig(params.config);
+    if (appliedConfig === undefined) throw new Error("unexpected malformed patch config");
+    return patchAnswer(params.layout as "desktop" | "mobile", hubDefault(params.expectedRevision + 1, appliedConfig));
+  });
+  return { client, sentCustoms };
+}
+
 test("an older hub that rejects the five-field custom still saves via the four-field payload", async () => {
   // The compatibility table: the client works with an older hub, including
   // the combined update/apply path. A hub predating thinkingOpenByDefault
@@ -253,6 +273,90 @@ test("a superseded custom save does not dispatch the older-hub fallback", async 
   await newer;
   // The retired write settled through the fenced handling; it never retried.
   expect(patches).toBe(2);
+});
+
+test.each([
+  // The compatibility table: the client works with an older hub, including
+  // the combined update/apply path. A hub predating thinkingOpenByDefault
+  // decodes patches with DisallowUnknownFields, so the canonical five-field
+  // custom is rejected there; the store retries with the four-field shape and
+  // reconciles against the payload it actually sent.
+  [
+    "an older hub that rejects the five-field custom still saves via the four-field payload",
+    makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: true,
+      toolCalls: true,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: true,
+    }),
+    (store: TranscriptDisplayStore, config: TranscriptDisplayConfigV1) =>
+      store.getState().patchHubDefault("desktop", config),
+    (saved: HubTranscriptDisplayDefault, store: TranscriptDisplayStore, sentCustoms: Record<string, unknown>[]) => {
+      expect(sentCustoms).toHaveLength(2);
+      expect(sentCustoms[0]).toHaveProperty("thinkingOpenByDefault", true);
+      expect(sentCustoms[1]).not.toHaveProperty("thinkingOpenByDefault");
+      expect(saved.revision).toBe(2);
+      expect(saved.config.content).toEqual({
+        kind: "custom",
+        toolIntent: true,
+        toolCalls: true,
+        reasoning: false,
+        expandByDefault: false,
+        thinkingOpenByDefault: false,
+      });
+      expect(store.getState().hub.desktop?.revision).toBe(2);
+      expect(store.getState().hubErrors.desktop).toBeUndefined();
+      expect(store.getState().writeUncertain).toBe(false);
+    },
+  ],
+  // The equality guard must not skip the fallback: the canonical payload
+  // carries the field regardless of its value, and a pre-field hub rejects
+  // it either way.
+  [
+    "an older hub that rejects a non-divergent custom also saves via the four-field payload",
+    makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: true,
+      toolCalls: true,
+      reasoning: false,
+      expandByDefault: true,
+      thinkingOpenByDefault: true,
+    }),
+    (store: TranscriptDisplayStore, config: TranscriptDisplayConfigV1) =>
+      store.getState().patchHubDefault("desktop", config),
+    (saved: HubTranscriptDisplayDefault, store: TranscriptDisplayStore, sentCustoms: Record<string, unknown>[]) => {
+      expect(sentCustoms).toHaveLength(2);
+      expect(sentCustoms[1]).not.toHaveProperty("thinkingOpenByDefault");
+      expect(saved.revision).toBe(2);
+      expect(store.getState().writeUncertain).toBe(false);
+    },
+  ],
+  [
+    "the checkpointed save path falls back to the four-field payload for an older hub",
+    makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: true,
+      toolCalls: true,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: true,
+    }),
+    (store: TranscriptDisplayStore, config: TranscriptDisplayConfigV1) => store.getState().saveDraft("desktop", config),
+    (saved: HubTranscriptDisplayDefault, store: TranscriptDisplayStore, sentCustoms: Record<string, unknown>[]) => {
+      expect(sentCustoms).toHaveLength(2);
+      expect(sentCustoms[0]).toHaveProperty("thinkingOpenByDefault", true);
+      expect(sentCustoms[1]).not.toHaveProperty("thinkingOpenByDefault");
+      expect(saved.revision).toBe(2);
+      expect(store.getState().draft).toBeNull();
+    },
+  ],
+] as const)("%s", async (_name, config, save, check) => {
+  const { client, sentCustoms } = olderHubClient();
+  const store = await readyStore(client);
+  const saved = await save(store, config);
+  check(saved, store, sentCustoms);
 });
 
 describe("transcript display wire decoders", () => {
