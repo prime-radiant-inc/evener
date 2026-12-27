@@ -73,8 +73,9 @@ The small marks on a working row show the last seven minutes of
 activity, newest on the right. A taller mark means more events.
 One tool result can count several times if it arrives in pieces.
 A shell command can print while it runs without moving the meter.
-Dots mean the meter counted no events in those minutes. If there's
-no recent sample, the phone hides the marks.
+Dots mean the meter counted no events in those minutes. When the
+Board next refreshes the row without a recent sample, it hides
+the marks. If the phone disconnects, the last trace can stay visible.
 
 **Quiet** can appear after three minutes without a conversation
 update. At ten minutes, **May be stuck** moves the session near

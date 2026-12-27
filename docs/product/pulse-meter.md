@@ -99,7 +99,10 @@ polls when it has observers, readers, and a ready connection and
 isn't paused. [ActivityPoll](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/ActivityPoll.swift)
 asks for all sessions on start and every ten seconds. Only the
 latest request can replace the samples. Stopping retires in-flight
-reads. Samples expire after twenty seconds even if polling stops.
+reads. The Board ignores samples at least twenty seconds old when
+it rebuilds a row. Stopping the poll also stops its refresh ticks,
+so a disconnected phone can keep showing the last trace until the
+row refreshes.
 A method-not-found reply disables that poller. Other failures leave
 it free to try again.
 
