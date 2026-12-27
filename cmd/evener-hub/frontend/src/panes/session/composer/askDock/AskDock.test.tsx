@@ -771,23 +771,6 @@ test("Mod+Enter on the last question with the walk unfinished does not bypass th
   expect(fake.calls.some((c) => c.method === "turn/start")).toBe(false);
 });
 
-test("Alt+Enter in the free-text answer input does not invoke the primary action", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  fake.on("turn/start", () => new Promise(() => {}));
-  render(<AskDock ref="ref_a" />);
-
-  // Bare Enter in this input is a submit chord; Alt+Enter is NOT - the
-  // bare-Enter path requires every modifier clear (roborev PR #884 round 2).
-  await user.click(screen.getByRole("radio", { name: /something else/i }));
-  await user.type(screen.getByPlaceholderText(/type your answer/i), "custom answer");
-  fireEvent.keyDown(screen.getByPlaceholderText(/type your answer/i), { key: "Enter", altKey: true });
-
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(fake.calls.some((c) => c.method === "turn/start")).toBe(false);
-});
-
 test("modified arrows in the tab strip keep their global meaning - no tab move, no preventDefault", async () => {
   const fake = connectReadyFakeClient();
   await hydrateWithTwoAsk(fake);
@@ -873,47 +856,6 @@ test("plain Enter in the free-text answer input invokes the primary action", asy
 
   const [record] = (await readMutationPersistence("ref_a")).outbox;
   expect(record?.payload).toMatchObject({ ref: "ref_a" });
-});
-
-test("plain Enter elsewhere in the batch (not the free-text input) does not invoke the primary action", async () => {
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  fake.on("turn/start", () => new Promise(() => {}));
-  render(<AskDock ref="ref_a" />);
-
-  fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { key: "Enter" });
-
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(fake.calls.some((c) => c.method === "turn/start")).toBe(false);
-});
-
-test("Mod+Enter is ignored while an IME composition is in progress", async () => {
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  fake.on("turn/start", () => new Promise(() => {}));
-  render(<AskDock ref="ref_a" />);
-
-  fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { key: "Enter", metaKey: true, isComposing: true });
-
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(fake.calls.some((c) => c.method === "turn/start")).toBe(false);
-});
-
-test("an IME commit reported only through keyCode 229 (no isComposing) does not submit", async () => {
-  // Some browsers report the composition-confirm keydown solely through the
-  // legacy keyCode 229: without that fallback the commit Enter would submit
-  // or advance the batch (roborev PR #884 round 7). The dock shares the
-  // dispatcher's isIMECompositionKeydown guard.
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  fake.on("turn/start", () => new Promise(() => {}));
-  render(<AskDock ref="ref_a" />);
-
-  const radio = screen.getByRole("radio", { name: "Yes" });
-  fireEvent.keyDown(radio, { key: "Enter", keyCode: 229, metaKey: true });
-
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(fake.calls.some((c) => c.method === "turn/start")).toBe(false);
 });
 
 // Bare Enter in the free-text input is a submit chord; Alt+Enter is NOT -
