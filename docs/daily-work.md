@@ -92,6 +92,22 @@ Reread it and run the focused test before making another edit.
 
 A saved conversation doesn't mean its processes still run, so check **Jobs**. **Force shutdown…** interrupts work; keep it for a session that won't respond. See [troubleshooting](troubleshooting.md) if a session won't resume.
 
+### Recover a long log
+
+If a background job produces a long test log, ask the agent to search the saved output
+before running the test again. Give it the full `job_…` ID from the
+background shell result or completion notice.
+
+> Find the first retained line that contains FAIL. Show two lines on
+> each side. Tell me if the beginning of the log is missing. Leave the
+> job alone.
+
+Evener keeps up to 8 MiB per shell job. A short preview can hide lines
+that are still available. Once Evener drops older bytes, it cannot
+recover them from the job. Treat job IDs and logs as private. An agent
+that knows the ID can read retained output across projects that share
+the same local state home.
+
 <a id="fork-to-try-another-direction"></a>
 
 ## Try another direction

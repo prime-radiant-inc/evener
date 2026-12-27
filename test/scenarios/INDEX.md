@@ -311,11 +311,9 @@ shape (refs, snippets, scan stats, window headers, Turn numbering).
   short-job race (a job that finished before any running-filtered list
   is still visible unfiltered), and mid-turn re-orientation before any
   terminal notification has been delivered.
-- `job-nested-visibility.md` — a delegate's nested shell job appears
-  only under `job_list(include_nested=true)`, reads and stops through
-  the single parent-visible `job_id` (routing-if-live, so a confirmed
-  stop rather than `not_controllable`), and its output stays readable
-  after the delegate is finished.
+- `job-nested-visibility.md` — list a delegate's shell with `include_nested`,
+  read its output, stop it through the live owner, and read it again after
+  the delegate reports.
 - `job-notification-semantics.md` — exactly one terminal notification for
   each notification-armed shell job, the `<job-notification>` block's exact
   field set, and fires that land mid-turn queueing to the turn boundary
@@ -391,11 +389,9 @@ shape (refs, snippets, scan stats, window headers, Turn numbering).
   secret.
 - `sidecar-stuckness-read-file-error.md` - stuckness observer wakes
   only on `read_file` errors and reports a missing-input alert.
-- `sidecar-test-triage-shell-frame.md` - test triage observer reads a
-  failure signature out of an `assistant.tool` watch frame; pins that a
-  parent-source observer gets event payloads, never a cross-session
-  read (renamed from `sidecar-test-triage-output-match`, kata
-  `f9gn`).
+- `sidecar-test-triage-shell-frame.md` — diagnose a short foreground
+  failure from an `assistant.tool` frame. A separate local output read
+  needs an exact job ID.
 - `sidecar-feedback-governor-communicate.md` - loop governor reports
   repeated-tool-choice risk from an explicit caller frame.
 - `sidecar-quality-auditor-communicate.md` - quality auditor flags a

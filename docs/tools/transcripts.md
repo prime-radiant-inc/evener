@@ -320,20 +320,39 @@ comprehension, use markdown; for provider forensics, use `evener doctor apilog <
 
 ### Shell `job:` evidence
 
-`read_transcript(transcript_ref="job:<job_id>")` reads shell output only. With
-no explicit operation it returns the bounded markdown view. Set `offset_bytes`
-to read an exact fixed-size raw page in lifetime byte coordinates, following the
-returned continuation. Set `output_match` (and optional `context_lines`) for a
-bounded RE2 search of retained complete lines. A search on a running job defers
-an incomplete EOF fragment; continue from the returned offset only when you
-explicitly need later evidence—never as a completion poll.
+Use the entire `job_…` ID from a shell result or notice. Prefix it with
+`job:` once. For example, replace `JOB_ID` below and pass the object to
+`read_transcript`.
 
-Page and search envelopes report `total_bytes`, `retained_start_bytes`, and
-`job_status`. `output_unavailable` means retention pruned or removed requested
-bytes. For a job, explicit `format:"markdown"` is a neutral no-op in every
-view, including paging and search; every other explicit format is rejected.
-`range` and `expand_turn` remain session-only. Delegate conversations never use `job:`:
-read the session `transcript_ref` carried by the stable `dlg_...` resource.
+```json
+{"transcript_ref":"job:JOB_ID","output_match":"^FAIL","context_lines":2}
+```
+
+- Omit search and offset fields for a bounded markdown view. Check
+  `meta.truncated`. A `dropped_bytes` count in the content tells you
+  how many bytes Evener discarded.
+- Search uses RE2 on retained lines. Inspect `matches`, `total_bytes`,
+  `search_complete`, `skipped_partial_prefix`, and
+  `skipped_oversized_lines`. Stop at `search_complete: true`. Any
+  continuation then points to a running job's unfinished line. Save
+  it for when new output arrives or the job ends.
+- For raw bytes set `offset_bytes` alone alongside the ref. Offsets
+  count from the start of the original stream. Each page covers up to
+  16 KiB. Decode `page.data` using `page.encoding` and read
+  `page.total_bytes` for the size of the stream so far.
+
+Pages and searches include `retained_start_bytes` and `job_status`
+(`running` or `terminal`). For another raw page or an incomplete
+search, repeat the same operation with `continuation.offset_bytes`. Wait for a notification if you need the
+job to finish. Omit `range` and `expand_turn`. The only explicit
+job format, `markdown`, leaves each operation unchanged.
+
+An exact local ref can reach a different session or project under the
+same state home. Read only output the user authorized. A read cannot
+stop a job or subscribe to events. A missing owner journal, ambiguous
+lookup, or pruned output can prevent a read. See
+[local job lookup](../internals/job-control.md#reading-job-output).
+For a delegate, read its session `transcript_ref`.
 
 ### Truncated-result `artifact:` evidence
 
@@ -403,8 +422,9 @@ supplemental section naming its real Turn number.
 
 ## Design invariants
 
-- **Read-only.** No tool mutates a transcript. Both are `ReadOnly:true` and wired in only
-  when state persistence is enabled.
+- **Read-only.** No tool mutates a transcript. Both tools declare `ReadOnly:true`.
+  The registry includes `read_transcript` for job reads even without
+  persistent state. Discovery requires a state directory.
 - **One ref per read.** `find` does corpus discovery and never reads a session;
   `read` consumes one session, shell-job, or artifact ref.
 - **One turn numbering.** What the outline and markdown show is what `range` and `expand_turn`

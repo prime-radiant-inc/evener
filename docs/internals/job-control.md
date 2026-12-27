@@ -299,7 +299,8 @@ This reference contract is not itself the runtime system prompt, but the followi
   and may be woken by: delegates send one only when the parent needs to know
   something or act, never as narration, and finish with
   `communicate` (`next="send_and_end_turn"`).
-- When an observer readiness delegate result includes `watching:true` and `watches`, the observer is watching. Continue with the planned watched action and use the later observer `communicate` (`next="send_and_end_turn"`) as the callback.
+- Ask the observer to send the watch ID after registration succeeds.
+  Wait for that report before starting the action it should observe.
 - After starting a background job, continue useful work or respond to the user. Do not immediately wait, poll `job_list`, or loop on `job_status`.
 - Evener injects typed terminal attention: `<job-notification>` for owner shell
   jobs and `<delegate-notification delegate_id="dlg_..." kind="report">` for direct delegates.
@@ -976,10 +977,17 @@ Practical observer guidance for agents:
 
 - Start the observer with `watch_parent:true` when it needs to observe the parent.
 - Inside the observer, call `job_watch(source:"parent")`; omit trigger fields for the default bounded parent frame stream, or add `events`/`event_filter` for precision.
-- When the readiness delegate result carries `watching:true` and `watches`, treat the observer as watching and perform the planned watched action.
+- The [delegate handle](../../agent/session_tools_delegate.go) says
+  nothing about watch readiness. Have the observer report `watch_id`
+  after `job_watch` succeeds. Wait for that report before acting.
 - Send an update with `communicate` (`next="send_and_continue"`) only when the parent needs to know something or act: it reaches the parent and may wake it.
 - Report the observer result with `communicate` (`next="send_and_end_turn"`). That terminal communicate is the callback to the parent. The parent receives it as that observer delegate's ordinary terminal frame — a `<delegate-notification delegate_id="dlg_..." kind="report">` block carrying the result packet — which arms delegate attention and wakes the parent.
-- Keep observer instructions narrow and frame-driven. Tell the observer what frame fields to read (`watch_id`, `delivery_id`, typed source identity, event kind/status/arguments, and optional excerpt), what action to take, and when to stop.
+- Name the event, the fields to read, the action to take, and when
+  to stop. A [tool frame](../../agent/watch_frame.go) can include
+  `call_id`, arguments, status, and an output or error excerpt.
+  [Stable delivery](../../agent/watch_send_rail.go) strips
+  `delivery_id` lines. Look up delivery IDs with `evener doctor watches`
+  on the source. See the [triage exercise](../../test/scenarios/sidecar-test-triage-shell-frame.md).
 - A watch-origin observer delegate's terminal `communicate` (`next="send_and_end_turn"`) is delivered to the parent as that generation's owner notification; there is no separate observer-callback frame and no suppression of the owner notification. Other typed terminal notifications remain lifecycle confirmations, not additional watch frames. Clear long-lived session watches before continuing a free-form conversation when later acknowledgements should not themselves be observed.
 
 Rules:
@@ -996,7 +1004,10 @@ Rules:
   active until their configured scope ends or the session closes. Restore follows
   the separate journal and restart rules below.
 - A structured terminal shell notification names `read_transcript(transcript_ref="job:<job_id>")`. Delegate attention names `delegate_id` and the child session transcript ref, never a job read. References do not widen list/status/stop/watch scope.
-- `SessionMeta.ObservedBy` is append-only, deduplicated UI metadata for hub auto-open. A worker is never recorded as observing itself; metadata failures never change or delay delivery.
+- `SessionMeta.ObservedBy` can retain historical observer IDs.
+  Doctor reads them for `tree --observers`. Do not infer an active
+  subscription or a right to watch from this list. The job reader
+  needs neither a grant record nor an observer link.
 - The watch journal preserves registration configuration, pending/coalesced send
   deliveries, acknowledgements, and end records. On job-manager restore, pending
   sends are recovered, but active watch registrations end with `runtime_lost`;
@@ -1246,49 +1257,94 @@ Stable delegate example:
 
 ### Reading job output
 
-Shell output is read with the generic transcript reader:
-`read_transcript(transcript_ref="job:<job_id>")`. There is no separate output
-tool. Delegate conversations are read with their session `transcript_ref`; no
-`job:<dlg_...>` or activation-output view exists.
+Pass the full `job:job_…` ref to `read_transcript` to inspect a running
+or finished shell job. Use the delegate's session `transcript_ref` for its
+conversation. A `dlg_…` ID never goes after `job:`.
 
-Canonical target shape:
+| Need | Arguments alongside `transcript_ref` | Result |
+| --- | --- | --- |
+| Check the command and its latest output | None | Markdown with status, reason and command when available, `total_bytes`, any `dropped_bytes`, and bounded output. Check `meta.truncated`. |
+| Read retained bytes | `offset_bytes` | Up to 16 KiB. Decode `page.data` according to `page.encoding` (`utf8` or `base64`). Read the lifetime total from `page.total_bytes`. |
+| Find earlier matches | `output_match` with optional `context_lines` and `offset_bytes` | Bounded RE2 search over lines. Check `total_bytes`, `search_complete`, and any `skipped_oversized_lines`. |
 
-```json
-{
-  "transcript_ref": "job:job_...",
-  "format": "markdown"
-}
-```
+Use `continuation.offset_bytes` to fetch the next raw page or continue
+an incomplete search with the same pattern and context. Stop searching
+when `search_complete` is true. A running job can still supply a
+continuation for an unfinished line. Save that offset until more bytes
+arrive or the job ends. Repeating it immediately can return the same
+offset.
 
-Canonical behavior:
+Check `retained_start_bytes` and `job_status` (`running` or
+`terminal`). Offsets count bytes since the job began. A field such as
+`dropped_bytes: 8192` means the first 8 KiB are gone. Start a raw read at
+8192 in that case. Rendering alone can also shorten a reply without
+discarding any stored bytes. An explicit `format: "markdown"` leaves
+all three operations unchanged. Omit other formats, `range`, and
+`expand_turn` for jobs.
 
-- The read is a snapshot. It never waits, so there is no `max_wait_ms` and no way to turn a read into a wait; terminal notifications and `job_watch` are how conditions reach a caller.
-- With no explicit operation, a `job:` ref returns the bounded markdown view.
-  `offset_bytes` selects a fixed 16 KiB raw page in lifetime coordinates, and
-  `output_match` plus optional `context_lines` performs a bounded RE2 search of
-  retained complete lines. Returned continuations advance either operation.
-- An explicit job `format` other than `markdown` is rejected. Explicit
-  `format:"markdown"` is a neutral no-op in the default, paging, and search
-  views. `range` and `expand_turn` are session-only. Search is retrospective evidence; use
-  `job_watch(output_match=...)` when a future match should wake the owner.
-- Reads are non-consuming and non-acknowledging.
-- The markdown envelope carries `transcript_ref`, `format`, `content_type`, the
-  rendered `content`, and bounded `meta`. Page/search envelopes report
-  `total_bytes`, `retained_start_bytes`, and `job_status`; missing/pruned bytes
-  fail with `output_unavailable`.
-- `content` for a shell job is a `# Shell Job <job_id>` heading, then `- status:`, `- command:`, `- total_bytes:` (the job's lifetime output byte count), `- dropped_bytes:` when bytes were permanently evicted past the retention cap, then the retained output in a fenced block.
-- The window is the tail of retained output, and the envelope is bounded. An oversized render keeps a head and a tail with an elision marker between them (`… N characters elided from this oversized turn; additional output is not available from this transcript view …`) and sets `meta.truncated`. That is a rendering bound, not an eviction — only `- dropped_bytes:` means bytes are gone.
-- The read must work for terminal durable shell jobs after the live runtime is gone, as long as the job record and output file are retained.
+A read takes a snapshot. It neither acknowledges a notification nor
+waits for data. The normal terminal notification tells the owner when
+work finishes. Use `job_watch` with `output_match` to wake on a future
+match when the caller can watch that job. A search of retained bytes
+installs no watch.
 
-An exact `job:` reference reads durable local state. Evener resolves the owner
-encoded in the job ID in the current project first, then searches sibling project
-buckets under the local state home when that layout supports them. A flat state
-directory has no sibling-project search. The owner need not be live or in the
-caller's descendant tree.
+#### Who can read a job
 
-The job journal and output must still be retained. Missing or corrupt records,
-lookup limits, ambiguous sibling matches, and pruned output can prevent a read.
-This read-only lookup does not widen job-control or live-tree enumeration scope.
+Treat the local account and its state home as a shared confidentiality
+boundary. With the exact ID, a session can read retained output from
+another local session, including a parent, sibling, or deeper descendant.
+A structured `job.notification` watch frame carries status and byte
+count. Its `read with:` line gives the reader the job ref. The frame
+does not grant access. Clearing the watch ends future observation and
+leaves the same local read policy in effect.
+
+Keep discovery, supervision, and control separate. Reading an ancestor's
+output does not make its job a valid target for `job_status`, `job_stop`,
+or a live `job_watch`. Permission to watch the `parent` session covers
+session events. It does not authorize an output subscription on each of
+the parent's jobs. An ordinary local ref cannot address a remote store.
+
+#### Resolve a local ref
+
+1. [Validate the job ID](../../identifier/job.go). It has 39 characters
+   made up of `job_`, the owner's 22-character session ID, an underscore,
+   and a random 12-character base62 suffix. Keep the suffix visible when
+   abbreviating jobs from one session. Use the complete ID for lookup.
+   The parser rejects older shapes. It never searches for a replacement
+   ID or migrates stored jobs.
+2. [Find the owner's journal](../../agent/job_transcript_read.go) at
+   `<state-dir>/sessions/<owner>/jobs.jsonl`. Fold the journal and
+   verify the exact ID and owner. A match in the current project wins.
+   A forwarded event elsewhere cannot stand in for the owner's record.
+3. On a miss in a standard project directory, inspect the same owner
+   path in sibling projects, including legacy directory names. A flat
+   state directory has no sibling search. Multiple sibling matches are
+   ambiguous. The reader counts up to 256 directory entries, including
+   the current project and entries it skips. One more entry yields
+   `lookup_limit_exceeded` even with one candidate. A valid match can
+   survive an unreadable sibling. With no match, the first such error
+   takes precedence over a simple miss.
+4. Derive `jobs/<job_id>.log` beside the journal. Ignore any absolute
+   output path in the record. Check for a regular file, refuse symlink
+   substitutions along the protected path, and validate the open file's
+   identity. Keep the state root trusted. The file checks do not isolate
+   processes running under the same account.
+
+The [reader](../../agent/session_tools_transcript.go) flushes pending
+output metadata for a live owner in the same process tree. For another
+process it can see only the published window. The journal reader
+tolerates an incomplete last line without repairing it. For terminal
+jobs, the published total must agree with `output_bytes`. A snapshot
+read that reports a concurrent change reopens once. A second change can
+give `output_changed_during_read`. Missing or pruned bytes can give
+`output_unavailable`. An offset beyond the end is an invalid request.
+
+When changing the reader, test current-project precedence, legacy
+siblings, ambiguous and over-limit searches, a closed owner, and a
+running writer. Exercise pruning and a repeated snapshot race. Pair
+a successful foreign read with a control operation the reader cannot
+perform. Keep the lookup on the exact owner path so the cost stays
+independent of the number of sessions in each project.
 
 ### `job_list`
 
@@ -1554,7 +1610,10 @@ The v1 model-facing tool matrix is:
 | Delegate/subagent session | shell, `job_watch`, `delegate_send`, `job_status`, `job_list`, `job_stop` | Delegates may start shell jobs and watch their own jobs at any allowance. `delegate` is allowance-gated; `job_watch`'s cross-session sources authorize themselves, with the separate `watch_parent:true` grant exposing `job_watch(source="parent")` to observer leaves. Concrete `delegate_id` targets are scoped to the session's **own direct delegates** at every level — a coordinator may message its own worker delegate by `delegate_id`, but not an arbitrary descendant's delegate (which fails `not_controllable`). |
 | Root session, interactive only | `ask_user` | Not a job-control tool, but the same root/delegate split governs it: never available to a non-interactive root (`--non-interactive`, one-shot `evener <prompt>`) or to any delegate/subagent — root-only, hard-enforced; `grant_tools` rejects an explicit attempt to grant it. A one-shot run with `--ask-responder <command>` offers it anyway, for that process only (the session stays non-interactive in what it saves, and sandbox escalation stays off): when its turn ends on pending questions, Evener runs the command with `{"questions": [...]}` as JSON on stdin and resumes with its stdout as the reply, for up to a fixed number of rounds. A responder failure ends the run with the question unanswered. `--ask-responder` refuses `--resume`, `--resume-with` and `--resume-last`. |
 
-Shell job output is not in this matrix because it is not a job tool: `read_transcript` is available to every session, including a leaf delegate, and an exact `job:<job_id>` ref reads any uniquely resolved shell job persisted under the local Evener state home. Delegate conversation history uses the delegate session's `transcript_ref`. This does not widen `job_list`, `job_status`, `job_stop`, `job_watch`, or `delegate_send` scope.
+Sessions with `read_transcript`, including leaf delegates, can
+[read shell output](#reading-job-output) by exact job ID. A child
+cannot recover a reader that its parent lacks. When narrowing a
+delegate's tools, [check which tools remain](../../agent/subagents.go).
 
 While a session is `awaiting` an `ask_user` reply, its autonomous job notifications are held rather than delivered, and drain at the turn boundary that follows the user's reply. When the reply's turn fails instead of completing, the session sends itself the held wake once more, so a notification turn still delivers them; a cancelled turn sends none, and neither does a reply that a hook kept from the model.
 
@@ -1584,20 +1643,11 @@ Notification delivery may have internal delivered/undelivered bookkeeping, but i
 
 ### No `job_read_output`
 
-There is no dedicated job-output tool. A job's output is evidence, and it is read with the same reader as every other piece of evidence: `read_transcript(transcript_ref="job:<job_id>")` (see "Reading job output"). One reader means one resolution chain, so a job that can be listed and a job that can be read cannot drift apart.
-
-What went with the dedicated tool, deliberately:
-
-- **the blocking read.** There was a `max_wait_ms` that waited for new output, terminal state, or a `grep` match. No read blocks now. Completion arrives as a notification; a condition on watched output is `job_watch(output_match=...)`.
-- **a second search surface.** Retained-output RE2 search lives on
-  `read_transcript(output_match=...)`; `job_watch(output_match=...)` remains the
-  trigger-side answer for future bytes.
-- **line-index paging.** `head_lines`/`tail_lines`/`from_line`+`line_count` are
-  gone. Exact continuation uses `offset_bytes` in lifetime byte coordinates.
-- **an opaque `output_status` enum.** Markdown reports total/dropped bytes;
-  page/search envelopes report total and retained-start offsets plus whether the
-  shell is running or terminal. The shell tool's inline result retains its own
-  output-status signal.
+Use [`read_transcript`](#reading-job-output). A job can appear in
+`job_list` after its owner loses the output file. Conversely, you
+can read a job from another local session by ID without finding it in
+your own list. A single reader keeps the same byte offsets and search
+rules for both owner and foreign reads.
 
 ### No `job_kill`
 
@@ -1720,24 +1770,21 @@ overlays in-memory state for currently running work.
 
 ## Output storage
 
-Each job has a bounded output file under the owning session's state directory. The exact path is implementation-specific, but conceptually:
+[Job creation](../../agent/jobs.go) checks the journal for an existing
+ID and creates the output file exclusively. An existing record, log,
+or output sidecar forces another draw. After eight collisions creation
+fails. Preserve old bytes and records in tests for these cases.
 
-```text
-.evener/sessions/<session_id>/jobs/<job_id>.log
-```
+A shell job keeps a window of up to 8 MiB. For a saved session the
+[output store](../../agent/internal/jobstore/output.go) uses
+`<state-dir>/sessions/<owner>/jobs/<job_id>.log` and its `.meta.json`
+sidecar. Use the published bounds when reading. The size of the file
+alone cannot tell you which bytes are visible. Sessions without durable
+state use a [private process directory](../../agent/schema/session_layout.go).
 
-Rules:
-
-- Output is capped per job.
-- Output appends are serialized enough to avoid corruption.
-- The storage layer supports bounded offset/tail/search reads and reports
-  truncation and byte offsets. The model-facing reader exposes a bounded tail by
-  default, exact 16 KiB pages by `offset_bytes`, and bounded retained-line search
-  by `output_match` (see "Reading job output").
-- Output files are retained according to session/job retention policy.
-- A delegate's conversation is read through its own `transcript_ref`; it has no
-  job-output file.
-- Parent-visible nested job output must be readable through the parent's own `job:<job_id>` read, either by mirroring output into the parent job store or by durable routing metadata. This routing is not model-visible.
+A parent uses the same [job ref](#reading-job-output) to read a nested
+shell's output. The bytes stay with the owner. Delegates have a session
+transcript and a separate lifecycle journal.
 
 ## Notifications
 
@@ -2070,7 +2117,13 @@ Rules:
   edge in the delegate tree.
 - A nested shell records the typed shell job or stable delegate that caused it.
 - Parent-visible job lists may include nested jobs when `include_nested=true`. This is the one-hop view: the parent's own store, which holds its owned jobs plus the records forwarded up one level from its direct children.
-- `job_list(include_descendants=true)` walks the live descendant tree at read time instead of one hop. It returns the caller's own jobs plus every live descendant's jobs, reading each descendant's job store independently under its own lock (no lock is held across the recursion). Each row carries `owner_session_id` and a `depth` annotation: `depth` is the live-walk distance to the store the row was surfaced from — `0` for the caller's own store, `1` for a direct child, and so on. The dedupe rule below applies across the whole walk: a forwarded copy of a `job_id` whose owner is reached live during the walk is suppressed in favor of that owner's record (so each job appears once, at its real owner's depth). The walk is live-only: it recurses only into live child sessions. A dead or terminated descendant contributes just the terminal forwarded copy that survives in an ancestor store (at that ancestor's depth); the walk does not reopen the gone session's store to dig deeper — resume the descendant to inspect its subtree. Default `job_list` and `include_nested` semantics are unchanged; `include_descendants` is additive.
+- `job_list(include_descendants=true)` walks live descendants. It
+  reads each store separately and releases the lock before descending.
+  The internal shell row records the owner and the depth of the store
+  that supplied it. A live owner's record replaces forwarded copies.
+  When the owner is gone, a copy can survive at an ancestor's depth.
+  The walk never reopens a dead session's store. The text list shows
+  positive depths and omits owner and parent IDs.
 - Exact `job:<job_id>` reads use durable local-state lookup, including sibling
   project buckets where supported; the owner need not be live. See
   [job-output reads](#reading-job-output). This is broader than
@@ -2108,36 +2161,20 @@ Rules:
   durable disposal condition closed resumability.
 - `job_stop` on a non-direct descendant — a grandchild-or-deeper job the caller neither owns nor reaches through a direct child it owns the job through — fails synchronously with `not_controllable`. The error names the owning descendant session and the caller's direct delegate that controls that subtree, guiding the caller to stop that direct delegate (which cascade-stops the subtree) rather than silently routing a control attempt the caller is not entitled to make.
 
-Shipped nested shell support:
+### Verify a nested shell
 
-- subagents can start shell jobs;
-- those jobs record `parent_delegate_id`, or `parent_job_id` when another shell
-  caused them;
-- the parent can list/output/watch/stop them through the parent-visible `job_id`; delegate conversations are messaged separately through `delegate_id`;
-- nested delegates are stable resources in the same controller tree,
-  allowance-gated by the delegation-allowance amendment.
+[Exercise the parent and child](../../test/scenarios/job-nested-visibility.md)
+in one process with saved state.
 
-Example flow:
-
-```text
-1. Parent creates stable delegate dlg_A.
-2. Delegate dlg_A starts shell job job_B.
-3. Parent sees job_B in job_list(include_nested=true) with parent_delegate_id="dlg_A".
-4. Parent reads shell output with read_transcript(transcript_ref="job:job_B").
-5. Parent stops just job_B with job_stop(job_id="job_B"), or stops the stable
-   subtree with job_stop(job_id="dlg_A").
-6. Stopping dlg_A fences the delegate and recursively stops job_B and all live
-   descendant work before the subtree-stop operation completes.
-```
-
-```mermaid
-flowchart TD
-    StableDelegate -->|starts shell with ParentDelegateID| ChildShellJob
-    ChildShellJob -->|shell event forwarded| ParentVisible
-    ParentVisible -->|read_transcript job:job_id| ParentCanRead
-    ParentVisible -->|job_watch stable dlg or shell job| ParentCanWatch
-    StableDelegate -->|job_stop job_id=dlg recursively fences| ParentCanStop
-```
+1. Start a delegate and have it send the ID of a running background
+   shell job. Use `job_list(include_nested=true)` to find the same ID.
+   Inspect `parent_delegate_id` in the forwarded `job_started` event.
+2. Read the shell output by exact ref. Stop just the shell with
+   `job_stop` using its ID. To stop the whole subtree instead, pass
+   the direct delegate's `dlg_…` ID.
+3. After the owner reports, read the retained output again. Verify the
+   terminal status separately from the bytes. The child receives its
+   shell notification. Its parent receives the delegate report.
 
 ## Observer and sidecar composition
 
@@ -2150,7 +2187,7 @@ Observer sidecars are a v1 Evener composition pattern. Claude Monitor covers onl
 4. The sidecar responds with `communicate` (`next="send_and_end_turn"`) when it has useful commentary or advice.
 5. The caller receives that generation's `<delegate-notification>` frame carrying the observer's result packet, is woken by it, and continues from it. Follow-up `job_list`, `job_status` or `job:` transcript reads are audit/diagnostic evidence after the callback, not the callback mechanism itself.
 
-This makes observer behavior a composition of two primitives:
+The three tools work together.
 
 ```text
 delegate         create observer with watch_parent

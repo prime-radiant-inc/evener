@@ -67,3 +67,26 @@ evener doctor transcript "$session" --state-dir "$staging" --range last:10
 ```
 
 The result is readable history only. It does not recover jobs, delegates, task lists, queues, processes, pending notices, media or provider replay data, and it is not safe to assume the session can resume. A missing tool output says nothing about whether the tool succeeded. Do not install the staged files over live state.
+
+## Recover local shell output
+
+If you have `read_transcript`, copy the full `job:job_…` reference
+from a shell notice or prefix the job ID with `job:`. Never guess a
+suffix. Read only jobs within the user's task. A reference can reach
+another project's logs in the same local state home.
+
+1. Pass `transcript_ref` alone for the command, status, and a bounded
+   view. Check the output block. A word in the command can look like a
+   match even if the command printed nothing.
+2. To find a failure, add `output_match: "FAIL"` and `context_lines: 2`.
+   Follow `continuation.offset_bytes` with the same search until
+   `search_complete` is true. Save any remaining offset for when
+   more output arrives or the job ends. Check for skipped lines.
+   A positive `retained_start_bytes` means earlier bytes are gone.
+3. For raw pages omit the search fields and start `offset_bytes` at
+   the first retained byte. Follow the continuation and decode each
+   page using `page.encoding`. Report gaps before proposing a rerun.
+
+A snapshot never waits for completion. Use the owner's notification.
+The ability to read another session's output confers no right to stop
+its job. For a delegate's conversation use its session `transcript_ref`.
