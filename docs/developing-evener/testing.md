@@ -542,22 +542,14 @@ What each check needs beyond the shared contract:
   state root always survives, since `thread/shutdown` stops the daemon without
   deleting the session.
 
-### Live service coverage and host sandbox parity
+### Host sandbox parity
 
 ~~~sh
-EVENER_E2E_LIVE=1 scripts/coverage/e2e-cover.sh --merge-unit
 EVENER_SEATBELT_LIVE=1 go test ./agent/sandbox/ -run TestSeatbeltLive -count=1 -v
 ~~~
 
-These exercise real binaries and services, or the host Seatbelt backend, beyond
-what deterministic unit coverage reaches. Both are manual and platform-specific,
-and neither is required CI. The first needs provider and network services for the
-live scenario scripts; the second needs macOS Seatbelt.
-
-`EVENER_E2E_LIVE` is not a correctness gate, because the coverage script
-intentionally continues past a failing scenario. A missing platform or service is
-a limitation; a live scenario failure has to be read out of the script's output
-rather than treated as coverage success.
+This exercises the host Seatbelt backend, beyond what deterministic unit coverage
+reaches. It is manual, needs macOS Seatbelt, and is not required CI.
 
 ### Launcher health checks, managed-service restart, and SDD/Kata semantics
 
