@@ -93,13 +93,23 @@ export EVENER_EXAMPLE_MCP_SERVER="$example_dir/echo-server"
 evener mcp status --mcp-config ./docs/examples/extensions/mcp.json
 ```
 
-Look for `name=example transport=stdio status=available`. To test a call, replace `provider/model` with a configured model and run this in the same shell. The model request may cost money.
+Look for `name=example transport=stdio status=available`. This checks
+that Evener found the command. To test a call, replace `provider/model`
+with a configured model and run this in the same shell. The request
+may cost money. Verbose events can contain private data.
 
 ```bash
-evener --model provider/model --mcp-config ./docs/examples/extensions/mcp.json \
+evener --verbose --tool-mode direct --model provider/model --mcp-config ./docs/examples/extensions/mcp.json \
   'Call example__echo with message "extension check", then report the result.'
 ```
 
-Check that the call returned `extension check`. Afterwards, delete the directory in `$example_dir` and run `unset EVENER_EXAMPLE_MCP_SERVER`.
+On standard error, find the JSON event with `kind` set to
+`TOOL_CALL_END` and `data.tool_name` set to `example__echo`.
+Check that `data.output` equals `extension check` and that
+`data.error` is absent. The agent can repeat the message in
+its answer without ever calling the server.
+
+Afterwards, delete the directory in `$example_dir` and run
+`unset EVENER_EXAMPLE_MCP_SERVER`.
 
 Fields, precedence and server states are in the [MCP reference](../internal/bundled/skills/operating-evener/references/mcp.md).
