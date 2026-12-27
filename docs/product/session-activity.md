@@ -1279,10 +1279,14 @@ It follows a visible running job every two seconds, even while
 metadata is missing. A change in recorded state or output can
 also trigger a read.
 
-If the tail request fails, the reader keeps the last good window
-visible. If the response contains an invalid page, the reader
-clears both windows and marks the read as failed. For a finished
-job still on screen, it retries a failed tail read with backoff.
+If a tail request fails, the reader keeps the last good window
+visible. An invalid tail page clears both windows and marks the
+read as failed. An invalid earlier page leaves both windows intact.
+
+Once the reader receives a matching Jobs row that marks the job
+as finished, it stops polling after a successful tail read and
+retries failures with backoff. Until then, a visible reader keeps
+polling every two seconds.
 
 The [job log](../../ios/Packages/EvenerUI/Sources/EvenerUI/Evidence/JobLogView.swift)
 loads earlier output as its upper boundary comes into view. Once the
