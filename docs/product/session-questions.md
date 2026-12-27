@@ -77,6 +77,176 @@ one answered on another device. A restated status, and a frame that carries
 read brings the question the turn asked, and takes away an answered one
 when the turn that took the answer settles.
 
+## Answer a question in the browser
+
+Open the session and scroll to the end of the conversation. The
+form takes the place of the message box. The question stays with
+its context when you scroll. Look for **Question** and the small
+attention dot. A question in earlier history can look similar, but
+only the live form has answer controls.
+
+1. Review the selected options. Evener can preselect a recommendation.
+   Use the radio buttons to pick one option or the checkboxes to pick
+   several. Choosing **Something else…** replaces the selection.
+2. To add a note, enter it before choosing. A single choice can advance
+   to the next unanswered question. Use the numbered tabs to go back.
+   To write your own answer, clear any unwanted note, choose
+   **Something else…**, and type in the same field. Switching modes
+   hides the note and can still send it with the answer.
+3. Use **Next question** to reach the last tab and **Send answers** to
+   submit the group. Check the count and read back what you entered.
+   A preselection counts as an answer. So does selecting **Something
+   else…** with an empty field.
+
+With several questions, the last tab guides you back to any earlier
+gap. Send stays disabled if only the last question lacks an answer.
+With one question, sending without a selection reports it as skipped.
+A note alone leaves the selection empty unless an option was already
+checked.
+
+Use Left and Right Arrow on the tabs. Home and End go to the ends.
+Cmd+Enter or Ctrl+Enter invokes the primary button on form controls.
+Enter in the free-text answer field does too. Links keep their usual
+behavior, and the form ignores Enter during input method composition.
+Escape leaves the form open. If a second group arrives during a send,
+use Alt+Page Down or Alt+Page Up to move between groups. Check the
+conversation before sending again. An earlier reply can clear a new
+question even if the reply never mentioned it.
+
+### Which questions appear
+
+The [session](../../agent/session_tools_ask.go) owns `askPending`.
+The browser uses that flag to decide whether to look for questions.
+[`liveAskQuestions`](../../appwire-client/typescript/deriveAskQuestions.ts)
+then scans the loaded transcript after the last user message, interrupt,
+or user steer other than a human note. It takes completed `ask_user`
+calls without an error. A tool start alone gives no one a question
+to answer.
+
+The web scan uses [recorded arguments](../../appwire-client/typescript/askShared.ts)
+or a compact outline. A late [body read](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/askDockStore.ts)
+can restore details and recommendations. The store can keep an
+already known question across a missing body when the same session
+and call still back it. A pre-tool rewrite can leave
+the recorded arguments different from canonical content. The browser's
+draft key pairs the call ID with a question index. It lacks the turn
+ID used by the server. Neither these keys nor the positional scan
+can establish membership in a fenced set across reused call IDs or
+a partial resolution. Use the server's pending references for that.
+
+The [store](../../appwire-client/typescript/askDock.ts) keeps drafts
+per session and seeds recommendations only for keys without an entry.
+[Reconciliation](../../appwire-client/typescript/reconcileBatches.ts)
+appends new questions in order to the first open group. It freezes
+a sending group and starts another if none is open. Keep edits and
+new arrivals out of the message already in flight.
+
+### What Send does
+
+[`AskDock`](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/AskDock.tsx)
+counts a question as answered when its resolution is non-null. A first
+single-choice selection on the active tab can advance to the next
+unanswered tab. A change to a preselection, a checkbox, or free text
+leaves the reader on that question.
+
+[`composeAskAnswers`](../../appwire-client/typescript/askAnswers.ts)
+numbers each group in tab order. If you take back a send, its questions
+can reappear after newer ones. The formatter quotes each selected
+label separately. The note belongs to the question. Here is one
+message the browser can send.
+
+```text
+[answers]
+1. [Tests] → "Unit", "Browser" — note: "Use the local fixtures."
+2. [Device] → free text: "I have a tablet."
+```
+
+The formatter also understands skip, a request for the agent to decide
+with an optional preference, and acceptance of a stated fallback.
+The live web card offers choices and **Something else…**. A fallback
+in the tool arguments never runs on a timer.
+
+The store ignores clicks on a missing or sending group. It sends
+only that group's text through the [ordinary message sender](../../cmd/evener-hub/frontend/src/stores/threads.ts).
+The request checks the session instance and omits the ask revision
+and boot generation. The [session](../../agent/session_tools_ask.go)
+can therefore clear every question pending when it consumes the reply.
+
+- Enqueueing the answer removes the group locally. Delivery can
+  still fail. Check the [outbox rules](#an-answer-that-is-taken-back)
+  for an answer the hub refuses.
+- If IndexedDB is unavailable or a write fails, an eligible send
+  can go straight to the hub. Success removes the group without
+  leaving an outbox entry. A lost response can leave the form
+  editable even if the answer arrived. Check the transcript before
+  retrying. A second click uses a new mutation ID.
+
+### Keep one answer surface per pane
+
+[`ConversationBody`](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
+mounts the form in the transcript's trailing virtual row on phones
+and desktops. Let the transcript measure the whole row and scroll
+it with the conversation. A separate footer scroller can squeeze
+a tall question out of view. Pinning the form to the window can
+cover another pane. The [composer](../../cmd/evener-hub/frontend/src/panes/session/composer/Composer.tsx)
+hides its editor and staged attachments and makes them inert. This
+protects the draft and keeps hidden controls out of the tab order.
+
+- Use a neutral outlined Card for each group. Reserve the strong
+  attention background for approvals. Give the question the strongest
+  type, and put the native input beside its label. Show selection
+  with the checked control, accent edge, and tint. Number the tabs.
+  A single card needs no separate number.
+- Render the question and its rationale with AgentMarkdown. Keep the
+  option label plain because it becomes part of the reply.
+  [`AskOptionCopy`](../../cmd/evener-hub/frontend/src/panes/session/AskOptionCopy.tsx)
+  places `· recommended` by the label and the description below it.
+  The editable [card](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/AskQuestionCard.tsx)
+  sorts recommendations first. [History](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/askUser.tsx)
+  shares the text hierarchy and keeps the supplied option order.
+- Name the option group and text field from visible question content
+  and accessible labels. One visible pane claims initial focus per
+  activation. Keep the prompt and count announcements outside the
+  virtual row so scrolling cannot repeat them. On local submission,
+  return focus to an available group or the composer.
+
+### Keep the keyboard clear of the form
+
+The [mobile shell](../../cmd/evener-hub/frontend/src/shell/AppShell.module.css)
+fills the layout viewport. Standalone mode uses `100dvh` with a
+`100vh` fallback and reserves the side insets. The [mobile header](../../cmd/evener-hub/frontend/src/shell/mobile/StackHost.module.css)
+allows for the top safe area.
+
+[`useKeyboardInset`](../../cmd/evener-hub/frontend/src/shell/useKeyboardInset.ts)
+subtracts the visual viewport's height and top offset from the shell
+height and clamps the result at zero. It falls back to the document
+height or inner height if needed. Without a visual viewport, the CSS
+fallback is zero. Pinch zoom and a nonpositive height also give zero.
+Viewport scroll and resize and window resize update the root variable.
+Cleanup removes it and the listeners.
+
+The shell reserves this inset at the bottom. The [clearance token](../../cmd/evener-hub/frontend/src/styles/tokens.css)
+subtracts it from the bottom safe area, down to zero, so a dock need
+only reserve the uncovered part. Keep long labels and details wrapping.
+On coarse pointers, tabs and option rows have a 44px target floor.
+The text field uses a 16px minimum on phones and coarse pointers.
+
+### Check a change
+
+From `cmd/evener-hub/frontend` run the focused tests.
+
+```sh
+npm run test:unit -- src/panes/session/composer/askDock/   src/panes/session/transcript/tools/askUser.test.tsx   src/shell/useKeyboardInset.test.tsx
+```
+
+Check a long question in both themes, in a split pane and on a narrow
+screen. Try a recommendation, multiple selections, and a custom answer
+with a prior note. Scroll away and back. Check focus and the draft
+after another question arrives, a send fails, and another client
+answers. Exercise keyboard opening, rotation, and dismissal in Safari
+and as a Home Screen app. A simulated viewport cannot verify physical
+cutouts or the on-screen keyboard.
+
 ## An answer that is taken back
 
 A client stops offering a question once its answer is in the outbox, before
@@ -216,11 +386,12 @@ in its network-work stage, before selecting speech. A clamped row cannot turn a
 still-pending canonical question into empty spoken text. Canonical successful
 result state and recorded origin remain required for voice eligibility.
 
-The shared TypeScript client retains these fields through its existing JSON
-transport. Generated AppWire types describe them; persisted transcript-model
-validators do not decode question or attention payloads. Transport tests cover
-their response, notification and outgoing-page forms without adding a separate
-runtime validation layer.
+The shared TypeScript client transports these fields in JSON.
+The [transcript validators](../../appwire-client/typescript/transcriptValidators.ts)
+check persisted model data, including `askPending`, the captured call
+pairs, and the legacy count. This check cannot tell a client which
+questions still wait on the server. Transport tests cover responses,
+notifications, and outgoing pages.
 
 ## Compaction and recovery
 

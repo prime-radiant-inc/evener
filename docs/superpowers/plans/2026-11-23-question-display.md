@@ -1,14 +1,14 @@
 # Question Display Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> This plan records the implementation work. For the current layout,
+> controls, and checks, see [the web form](../../product/session-questions.md#answer-a-question-in-the-browser).
+> The layoutguard commands below refer to retired fixtures.
 
 **Goal:** Restyle live and historical web questions with the approved neutral frame and clearer question/option hierarchy on desktop and mobile web.
 
 **Architecture:** Keep the existing AskDock state, transcript parsing, and controlled answer components. Change only their presentational markup and CSS, then mirror the typography and option hierarchy in the read-only transcript renderer.
 
 **Tech Stack:** React 19, TypeScript, CSS Modules, Vitest, Testing Library, Chrome layoutguard.
-
-**Spec:** `docs/superpowers/specs/2026-11-23-question-display-design.md`
 
 ## Global Constraints
 
