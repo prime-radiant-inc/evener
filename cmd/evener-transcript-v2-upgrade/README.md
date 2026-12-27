@@ -27,10 +27,23 @@ and report the error outside the conversation.
   retries transient failures. A permanent refusal stops ordinary
   retries. A later successful collection read can prompt a new summary.
 
-On the session's host, replace `SESSION` with the session reference.
-Run `evener doctor locate SESSION` to find the transcript and
-`evener doctor transcript SESSION --format outline` to reproduce the
-error. Inspect the header privately. Require `kind` equal to `header`
+Keep the AppWire reference for the hub check. On the session's host,
+set `session` to the bare session ID for Doctor. Use the service's
+state environment. Doctor ignores the hub's `state_glob`. Set `bucket`
+to the specific directory containing `sessions/`. For the standard
+layout, `bucket` can also be the service's XDG state home. If several
+projects contain this ID, set `session` to `proj:PROJECT:ID` for the
+intended project under `evener/projects`.
+
+```sh
+evener doctor locate "${session:?}" --state-dir "${bucket:?}"
+evener doctor transcript "${session:?}" --state-dir "${bucket:?}" --format outline
+```
+
+Check the path and confirm the format error. A lookup failure alone
+doesn't establish that the file is missing.
+
+Inspect the header privately. Require `kind` equal to `header`
 and `format_version` equal to `1`. A v2 read error needs a separate
 diagnosis.
 
@@ -59,9 +72,15 @@ repairs none of these problems.
    If you already have a matching `evener`, `make build-dev` alone
    builds the converter.
 
+Set `since` to a positive Go duration covering the age of the selected
+file, with time to finish the checks. For example, set `since=168h`
+for a six-day-old transcript. Even an exact file path is subject to
+the cutoff. Widen a batch window only after checking which additional
+files it would include.
+
 ```sh
 make build
-./evener-dev transcript-v2-upgrade --root "${root:?set the copy root}" --since 120h
+./evener-dev transcript-v2-upgrade --root "${root:?set the copy root}" --since "${since:?}"
 ```
 
 The [command](main.go) requires `--root` and accepts no positional
@@ -70,10 +89,11 @@ writes no files. It searches recursively for regular
 `*.transcript.jsonl` files directly inside any directory named
 `sessions`. Even a backup tree inside the root can qualify.
 
-`--since` takes a positive Go duration. The default `120h` covers the
-last five days by file modification time. Each invocation calculates
-a new cutoff. Check the file list and the window before applying.
-Copying without preserving timestamps can bring old sessions into scope.
+Omitting `--since` selects the last `120h` by modification time.
+Each invocation calculates a new cutoff. Copying without preserving
+timestamps can bring old sessions into scope. If the target appears
+in `skipped_old`, increase `since` and repeat the dry run on the same
+file. Repeat the dry run whenever the root or window changes.
 
 | Counter | What it counts |
 | --- | --- |
@@ -99,7 +119,7 @@ Confirm that all writers remain stopped. As the transcript owner,
 apply to the **working copy** after checking `root` again.
 
 ```sh
-./evener-dev transcript-v2-upgrade --root "${root:?set the copy root}" --since 120h --apply
+./evener-dev transcript-v2-upgrade --root "${root:?set the copy root}" --since "${since:?}" --apply
 ```
 
 Expect `upgraded=1` for a single file or one upgrade per eligible
@@ -110,8 +130,9 @@ A second run skips successful replacements by their v2 header.
 
 Compare each `.v1.bak` with the original byte for byte. Set `bucket`
 to the copied directory containing `sessions/` and `session` to the
-ID. A project under `evener/projects` can also select siblings.
-Use `proj:PROJECT:ID` there to disambiguate.
+bare ID for a standalone copy. A project under `evener/projects`
+can also select siblings. Use `proj:PROJECT:ID` only where Doctor
+can discover the named project.
 
 ```sh
 ./evener doctor locate "${session:?set the session}" --state-dir "${bucket:?set the copied bucket}"
@@ -132,8 +153,11 @@ belongs to the account running the converter. Running as root can
 lock the service out. Stop on unexpected results. Keep all backups.
 
 [Check the hub and daemon versions](../../docs/developing-evener/building.md#check-which-executable-runs-sessions)
-before restarting. Verify the session in the browser and through an
-authenticated `thread/read` request with `includeTurns: true`.
+and review pending work before restarting. The hub can restart a
+crashed session and run accepted input. Keep the service stopped
+until the operator approves that possibility. After restart, verify
+the session in the browser and through an authenticated `thread/read`
+request using the original AppWire reference and `includeTurns: true`.
 Check earlier pages if necessary. A readable history alone cannot
 prove the session will resume safely.
 

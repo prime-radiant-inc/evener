@@ -8,13 +8,19 @@ A build leaves installed copies alone.
 
 ## Check which executable runs sessions
 
-Before restarting a service, identify the executable that runs
-`evener hub` and the one it uses to launch local sessions. Compare
-their `--version` output. The [hub](../../cmd/evener-hub/main.go)
-uses `--evener` if set, then looks for `evener` beside its own
-executable, then on the service's `PATH`. A service can still point
-to an older installation after a successful local build. To select
-the local binary explicitly, run `./evener hub --evener "$PWD/evener"`.
+Identify the executable that runs `evener hub` and the one it uses to
+launch local sessions. The [hub](../../cmd/evener-hub/main.go) uses
+`--evener` if set, then looks for `evener` beside its own executable,
+then on the service's `PATH`. To select the local binary explicitly,
+run `./evener hub --evener "$PWD/evener"`.
+
+Run `--version` on both files to check the builds available for the
+next launch. Replacing a file leaves the running process on its
+previous build. To check the serving hub, run `evener hub endpoint --json`
+as the service user with the same environment and configuration.
+Pass `--config PATH` if the service uses a custom file. When `state`
+is `running`, compare `running.backend_git_sha` with the revision of
+the executable selected for new sessions. Check again after a restart.
 
 ## Build both binaries from one checkout
 

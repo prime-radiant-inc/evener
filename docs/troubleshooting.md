@@ -38,12 +38,20 @@ entry 0”, check the saved file on the session's host. A failed read
 doesn't mean the conversation is empty. **Repairing session history**
 means the index is rebuilding. Give it time to finish.
 
+Use the service's state settings on that host. Doctor searches its own
+environment and ignores the hub's `state_glob`. If the service uses a
+different state location, add `--state-dir DIR` to both commands.
+Set `DIR` to the project directory containing `sessions/`. A missing
+result in your shell's default location can mean you searched the
+wrong directory.
+
 ```sh
 evener doctor sessions
 evener doctor transcript SESSION --format outline
 ```
 
-Replace `SESSION` with the reference from the first command. Check
+Replace `SESSION` with the session ID from the first command.
+If it occurs in several projects, use the listed `proj:PROJECT:ID`. Check
 the list of sessions it couldn't read, too. If Doctor reports
 `unsupported transcript format`, keep the original files. Evener
 reads version 2. An operator can
