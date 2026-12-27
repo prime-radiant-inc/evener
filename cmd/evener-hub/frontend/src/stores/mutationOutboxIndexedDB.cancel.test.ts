@@ -51,39 +51,6 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     return new MutationOutboxIndexedDB({ indexedDB, databaseName, createMutationId: idSequence(), ...options });
   }
 
-  test("enqueueInterruptAndCancel cancels every non-attempted row for the ref and commits the interrupt with them", async () => {
-    const storage = store();
-    const queued = await storage.enqueueIntent(intent("queued"));
-    const blocked = await storage.enqueueIntent(intent("blocked"));
-    await storage.markUnknown(blocked.clientMutationId, "blockedUnknown");
-    const inFlight = await storage.enqueueIntent(intent("in flight"));
-    await storage.markAttempted(inFlight.clientMutationId);
-    const attemptedBlocked = await storage.enqueueIntent(intent("attempted blocked"));
-    await storage.markAttempted(attemptedBlocked.clientMutationId);
-    await storage.markUnknown(attemptedBlocked.clientMutationId, "blockedUnknown");
-    const otherRef = await storage.enqueueIntent(intent("other ref", OTHER));
-
-    const interrupt = await storage.enqueueInterruptAndCancel(interruptIntent(TARGET));
-
-    expect(interrupt).toMatchObject({
-      method: "turn/interrupt",
-      state: "submitting",
-      attempted: false,
-      // The ref's sequence continues: the interrupt is the ref's fifth intent.
-      intentSequence: 5,
-    });
-    expect((await storage.getOutbox(queued.clientMutationId))?.state).toBe("canceled");
-    expect((await storage.getOutbox(blocked.clientMutationId))?.state).toBe("canceled");
-    // Attempted rows may be on the wire; cancellation cannot unsend them.
-    expect(await storage.getOutbox(inFlight.clientMutationId)).toMatchObject({ state: "submitting", attempted: true });
-    expect(await storage.getOutbox(attemptedBlocked.clientMutationId)).toMatchObject({
-      state: "blockedUnknown",
-      attempted: true,
-    });
-    expect((await storage.getOutbox(otherRef.clientMutationId))?.state).toBe("submitting");
-    storage.close();
-  });
-
   test("an aborted enqueueInterruptAndCancel commit leaves no interrupt record and no cancellations", async () => {
     const crashing = store({
       beforeCommit(operation) {
@@ -676,19 +643,6 @@ describe("MutationOutboxIndexedDB cancellation", () => {
       "legacy-row",
       after.clientMutationId,
     ]);
-    storage.close();
-  });
-
-  test("a canceled row cannot be marked attempted or reclassified back to blockedUnknown", async () => {
-    const storage = store();
-    const queued = await storage.enqueueIntent(intent("queued"));
-    await storage.cancelUnattempted(TARGET);
-
-    // Cancellation is terminal: only an explicit Retry releases the row, and a
-    // late uncertain-outcome write must not make it reopenable again.
-    expect(await storage.markAttempted(queued.clientMutationId)).toBe(false);
-    expect(await storage.markUnknown(queued.clientMutationId, "blockedUnknown")).toBe(false);
-    expect(await storage.getOutbox(queued.clientMutationId)).toMatchObject({ state: "canceled", attempted: false });
     storage.close();
   });
 

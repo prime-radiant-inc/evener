@@ -107,78 +107,6 @@ describe("MutationOutboxIndexedDB", () => {
     expect(await store.getOutbox(resent!.clientMutationId)).toMatchObject({ originClientId: "tab-b" });
   });
 
-  // #1957: the uniqueness invariant is cross-store, not table-local. The
-  // outbox's `add` rejects a collision within the outbox, but a record that has
-  // moved on to optimistic or recovery still owns its clientMutationId - a
-  // later enqueue that generates the same id must reject too, or a settlement
-  // keyed on the id would retire the older active record.
-  test("enqueueIntent rejects a clientMutationId already held by the optimistic store and rolls back its sequence allocation", async () => {
-    const store = new MutationOutboxIndexedDB({
-      indexedDB,
-      databaseName,
-      createMutationId: () => "mutation-shared",
-      now: () => 1234,
-    });
-    const accepted = await store.enqueueIntent({
-      ...intent("accepted elsewhere"),
-      optimisticDisplay: { input: [{ type: "text", text: "accepted elsewhere" }] },
-    });
-    expect(await store.settleReceipt(accepted.clientMutationId, "pending")).toBe(true);
-    expect(await store.getOptimistic("mutation-shared")).toBeDefined();
-
-    await expect(store.enqueueIntent(intent("collides with the accepted record", "local:b"))).rejects.toThrow();
-
-    // The older accepted record survives untouched, the colliding enqueue left
-    // nothing behind, and the sequence it allocated rolled back with it.
-    expect(await store.getOptimistic("mutation-shared")).toBeDefined();
-    expect(await store.listOutbox("local:b")).toHaveLength(0);
-    const fresh = new MutationOutboxIndexedDB({ indexedDB, databaseName, createMutationId: () => "fresh-id" });
-    expect((await fresh.enqueueIntent(intent("fresh", "local:b"))).intentSequence).toBe(1);
-  });
-
-  test("enqueueIntent rejects a clientMutationId already held by the recovery store and rolls back its sequence allocation", async () => {
-    const store = new MutationOutboxIndexedDB({
-      indexedDB,
-      databaseName,
-      createMutationId: () => "mutation-shared",
-      now: () => 1234,
-    });
-    const refused = await store.enqueueIntent(intent("refused elsewhere"));
-    await store.transferToRecovery(refused.clientMutationId, "rejected", "turn is not active");
-    expect(await store.getRecovery("mutation-shared")).toBeDefined();
-
-    await expect(store.enqueueIntent(intent("collides with the recovery record", "local:b"))).rejects.toThrow();
-
-    expect(await store.getRecovery("mutation-shared")).toMatchObject({ recoveryKind: "rejected" });
-    expect(await store.listOutbox("local:b")).toHaveLength(0);
-    const fresh = new MutationOutboxIndexedDB({ indexedDB, databaseName, createMutationId: () => "fresh-id" });
-    expect((await fresh.enqueueIntent(intent("fresh", "local:b"))).intentSequence).toBe(1);
-  });
-
-  test("enqueueInterruptAndCancel rejects a clientMutationId already active elsewhere and rolls back the whole Stop write", async () => {
-    let nextId = "mutation-waiting";
-    const store = new MutationOutboxIndexedDB({
-      indexedDB,
-      databaseName,
-      createMutationId: () => nextId,
-      now: () => 1234,
-    });
-    const waiting = await store.enqueueIntent(intent("still waiting"));
-    nextId = "mutation-shared";
-    const refused = await store.enqueueIntent(intent("refused elsewhere", "local:elsewhere"));
-    await store.transferToRecovery(refused.clientMutationId, "rejected");
-
-    // The Stop's interrupt would collide with the recovery record's id, so the
-    // whole transaction - the cancel scan, the stop-epoch bump and the sequence
-    // allocation - must roll back rather than half-apply.
-    await expect(store.enqueueInterruptAndCancel(intent("stop"))).rejects.toThrow();
-
-    expect(await store.getOutbox(waiting.clientMutationId)).toMatchObject({ state: "submitting" });
-    expect(await store.listOutbox(TARGET)).toHaveLength(1);
-    const fresh = new MutationOutboxIndexedDB({ indexedDB, databaseName, createMutationId: () => "fresh-id" });
-    expect((await fresh.enqueueIntent(intent("after the failed stop"))).intentSequence).toBe(2);
-  });
-
   test("resendRecovery rejects a clientMutationId already held by the optimistic store and rolls back its sequence allocation", async () => {
     let seedId = "mutation-seeded";
     const seeded = new MutationOutboxIndexedDB({
@@ -408,25 +336,6 @@ describe("MutationOutboxIndexedDB", () => {
     expect(await store.getRecovery(recoveredFirst.clientMutationId)).toBeUndefined();
   });
 
-  // A rejected mutation is rendered to the user as a recovery row. Without the
-  // daemon's reason on the record, that row can say only "this did not happen"
-  // -- which is what kata 2f41 is about: a Steer or Stop that was refused, with
-  // nothing on screen explaining why. The reason has to survive the storage
-  // boundary or no amount of rendering can show it.
-  test("a rejection carries its reason into recovery", async () => {
-    const store = new MutationOutboxIndexedDB({
-      indexedDB,
-      databaseName,
-      createMutationId: idSequence(),
-    });
-    const rejected = await store.enqueueIntent(intent("steer that lost its turn"));
-
-    const recovery = await store.transferToRecovery(rejected.clientMutationId, "rejected", "turn is not active");
-
-    expect(recovery?.recoveryReason).toBe("turn is not active");
-    expect((await store.getRecovery(rejected.clientMutationId))?.recoveryReason).toBe("turn is not active");
-  });
-
   test("a pending receipt atomically hands input display from transport outbox to durable optimistic state", async () => {
     const store = new MutationOutboxIndexedDB({
       indexedDB,
@@ -476,27 +385,11 @@ describe("MutationOutboxIndexedDB", () => {
     expect(await reloaded.getOptimistic(reflectedFirst.clientMutationId)).toBeUndefined();
   });
 
-  test("a pending receipt settles a receipt-only control without creating optimistic display", async () => {
-    const store = new MutationOutboxIndexedDB({
-      indexedDB,
-      databaseName,
-      createMutationId: idSequence(),
-    });
-    const persisted = await store.enqueueIntent({
-      targetRef: TARGET,
-      threadId: "thread-1",
-      method: "turn/interrupt",
-      payload: { ref: TARGET, expectedTurnId: "turn-1" },
-      attachments: [],
-      optimisticDisplay: { method: "turn/interrupt" },
-    });
-
-    expect(await store.settleReceipt(persisted.clientMutationId, "pending")).toBe(true);
-    expect(await store.getOutbox(persisted.clientMutationId)).toBeUndefined();
-    expect(await store.getOptimistic(persisted.clientMutationId)).toBeUndefined();
-  });
-
-  test("a pending receipt keeps an accepted note's copy without an optimistic display", async () => {
+  // The shared conformance suite leaves an explicit null optimisticDisplay
+  // unpinned because the native adapter normalizes it to undefined (tracked
+  // divergence); the web adapter preserves the explicit null on its accepted
+  // copy.
+  test("a pending receipt keeps a note's explicit null optimistic display on the web adapter", async () => {
     const store = new MutationOutboxIndexedDB({ indexedDB, databaseName, createMutationId: idSequence() });
     const persisted = await store.enqueueIntent({
       targetRef: TARGET,
@@ -509,29 +402,8 @@ describe("MutationOutboxIndexedDB", () => {
       // nothing here satisfies the input-array retention shape.
       optimisticDisplay: null,
     });
-
-    // The daemon reports notes/human/set as pending at acceptance
-    // (acceptedClientMutationProjection): accepted, but no authoritative state
-    // describes the write yet. The copy must be kept anyway - it is what
-    // distinguishes accepted-pending from settled-elsewhere in the note
-    // draft's post-retry lookup - and reconcileIdentities settles it once a
-    // read projects the mutation id.
     expect(await store.settleReceipt(persisted.clientMutationId, "pending")).toBe(true);
-    expect(await store.getOutbox(persisted.clientMutationId)).toBeUndefined();
-    expect(await store.getOptimistic(persisted.clientMutationId)).toMatchObject({
-      clientMutationId: persisted.clientMutationId,
-      targetRef: TARGET,
-      method: "notes/human/set",
-      state: "accepted",
-      optimisticDisplay: null,
-    });
-
-    // The kept copy is not permanent: reconciliation settles it exactly like
-    // an accepted turn's copy.
-    expect(await store.settleApplied(persisted.clientMutationId)).toMatchObject({
-      clientMutationId: persisted.clientMutationId,
-    });
-    expect(await store.getOptimistic(persisted.clientMutationId)).toBeUndefined();
+    expect((await store.getOptimistic(persisted.clientMutationId))?.optimisticDisplay).toBeNull();
   });
 
   test("an aborted pending receipt handoff retains the transport owner without an optimistic duplicate", async () => {
