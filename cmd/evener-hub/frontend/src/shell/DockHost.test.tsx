@@ -732,6 +732,7 @@ test("a lone secondary pane has a reachable native close control, and closing it
   const beside = await act(async () => workspaceStore.getState().openPane("doc", { ref: "ref_a" })); // e.g. a file's "Open beside"
   await screen.findByText(/doc pane: ref_a/);
   expect(document.querySelectorAll(".dv-groupview")).toHaveLength(2);
+  expect(screen.getByText(/doc pane: ref_main/)).toBeTruthy();
 
   // The affordance itself: a visible tab, with a close control inside it.
   expect(visibleTabTexts()).toEqual(["Doc ref_a"]);
@@ -758,7 +759,7 @@ test("a lone secondary pane has a reachable native close control, and closing it
 test("the main pane offers no way to close it - it is replaceable, not closeable", async () => {
   workspaceStore.getState().openPane("doc", { ref: "ref_a" });
   render(<DockHost />);
-  await screen.findByText(/doc pane: ref_a/);
+  expect(await screen.findByText(/doc pane: ref_a/)).toBeTruthy();
 
   // No tab bar, therefore no REACHABLE native (x), and no other close control.
   // Counted through the same visible-header filter visibleTabTexts uses, not a
@@ -777,7 +778,7 @@ test("the main pane offers no way to close it - it is replaceable, not closeable
   act(() => {
     workspaceStore.getState().closePane(workspaceStore.getState().mainPane()!.id);
   });
-  await screen.findByText("No session open");
+  expect(await screen.findByText("No session open")).toBeTruthy();
   expect(workspaceStore.getState().mainPane()?.type).toBe("welcome");
 });
 
