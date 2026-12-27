@@ -2736,6 +2736,7 @@ func TestSessionOperationsContinuesCurrentRemoteHubWindow(t *testing.T) {
 			}},
 		})
 	}
+	var retired atomic.Bool
 	remote, _ := newScriptedRemoteHub(t, func(method string, params json.RawMessage) any {
 		switch method {
 		case appwire.MethodInitialize:
@@ -2767,6 +2768,9 @@ func TestSessionOperationsContinuesCurrentRemoteHubWindow(t *testing.T) {
 			}
 			return packed
 		case appwire.MethodThreadTurnsList:
+			if retired.Load() {
+				return appwire.TranscriptItemCursorStale()
+			}
 			var list appwire.ThreadTurnsListParams
 			if err := json.Unmarshal(params, &list); err != nil {
 				return appwire.InternalError(err.Error())
@@ -2813,6 +2817,15 @@ func TestSessionOperationsContinuesCurrentRemoteHubWindow(t *testing.T) {
 		t.Fatalf("continued remote window = %+v, want turns older than %q", continued.Turns, oldestInitial)
 	}
 	requireRetainedCanonicalItems(t, operations, params.Ref, flattenTestItems(continued.Turns.Data))
+
+	// A stale cursor is a decision about this page, not a capability refusal.
+	retired.Store(true)
+	_, err = operations.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Turns: &params})
+	wire := requireWireError(t, err, appwire.CodeInvalidParams)
+	data, ok := appwire.DecodedErrorData(wire.Data)
+	if !ok || data.EvenerErrorInfo != appwire.ErrorTranscriptItemCursorStale {
+		t.Fatalf("retired remote window = %+v, want stale cursor", wire)
+	}
 }
 
 func TestSessionOperationsServesStoppedCurrentRemoteSavedWindowsWithoutDaemonCapability(t *testing.T) {

@@ -259,6 +259,9 @@ func (o *sessionOperations) turns(ctx context.Context, p appwire.ThreadTurnsList
 	}
 	source, err := sourceForThreadWithDeletionFence(ctx, o.cfg, o.sources, p.Ref, p.ThreadID)
 	if p.Cursor == "" {
+		if isTargetDeletedError(err) {
+			return appwire.ThreadTurnsListResponse{}, err
+		}
 		remote, ok := source.(*appsource.RemoteHubSource)
 		if err != nil || !ok {
 			// The read path resolves local history and missing sources.
@@ -356,22 +359,23 @@ func liveTranscriptWindowOwned(
 			}
 			return page, nil
 		}
-		if !continuation && latestWindow && owner != nil && (listErr == nil || isOlderPeerWindowRefusal(listErr)) {
-			// A controller can rebuild a latest window from a legacy read.
-			return owner.turnsFromRead(ctx, params)
-		}
-		if listErr == nil && !continuation && params.TurnWindow == nil {
-			return page, nil
-		}
-		if listErr == nil && !continuation && !latestWindow {
-			return appwire.ThreadTurnsListResponse{}, appwire.WindowUnsupportedOnDaemon()
-		}
-		// A controller-owned continuation of a window this hub rebuilt, or a
-		// latest window, may still be answered from the peer's legacy pages
-		// below. The peer's own refusals of those requests carry no content.
-		if listErr != nil && (!isOlderPeerWindowRefusal(listErr) || !(continuation || latestWindow)) {
+		if listErr != nil && !isOlderPeerWindowRefusal(listErr) {
 			return appwire.ThreadTurnsListResponse{}, listErr
 		}
+		if !continuation {
+			if params.TurnWindow == nil {
+				return page, listErr
+			}
+			// Only a latest window can be rebuilt from a legacy read.
+			if latestWindow && owner != nil {
+				return owner.turnsFromRead(ctx, params)
+			}
+			if listErr != nil {
+				return appwire.ThreadTurnsListResponse{}, listErr
+			}
+			return appwire.ThreadTurnsListResponse{}, appwire.WindowUnsupportedOnDaemon()
+		}
+		// A controller-owned cursor can resume a locally rebuilt window.
 		refusal = listErr
 	}
 	advertised := sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
