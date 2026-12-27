@@ -253,8 +253,16 @@ func TestOutputReadsHeadAndTail(t *testing.T) {
 	}{
 		{name: "head returns all bytes", capBytes: 1024, chunks: []string{"line1\n", "line2\n"}, read: (*OutputStore).Head, maxBytes: 1024, wantData: "line1\nline2\n", wantTotal: 12},
 		{name: "tail returns all bytes", capBytes: 1024, chunks: []string{"line1\n", "line2\n"}, read: (*OutputStore).Tail, maxBytes: 1024, wantData: "line1\nline2\n", wantTotal: 12},
-		{name: "head truncates to first bytes", capBytes: 1 << 20, chunks: []string{"aaaaaXXXXX"}, read: (*OutputStore).Head, maxBytes: 4, wantData: "aaaa", wantTotal: 10, wantTruncated: true},
-		{name: "tail truncates to last bytes", capBytes: 1 << 20, chunks: []string{"aaaaaXXXXX"}, read: (*OutputStore).Tail, maxBytes: 4, wantData: "XXXX", wantTotal: 10, wantTruncated: true},
+		{
+			name: "head truncates to first bytes", capBytes: 1 << 20,
+			chunks: []string{"aaaaaXXXXX"}, // 10 bytes
+			read:   (*OutputStore).Head, maxBytes: 4, wantData: "aaaa", wantTotal: 10, wantTruncated: true,
+		},
+		{
+			name: "tail truncates to last bytes", capBytes: 1 << 20,
+			chunks: []string{"aaaaaXXXXX"}, // 10 bytes
+			read:   (*OutputStore).Tail, maxBytes: 4, wantData: "XXXX", wantTotal: 10, wantTruncated: true,
+		},
 		// Retention pruned the lifetime prefix; Head reads the start of the
 		// retained tail (the earliest still-available bytes), and reports the
 		// pruning as truncation.
@@ -797,19 +805,19 @@ func TestOutputRecoversPendingMetadataAcrossCompaction(t *testing.T) {
 	}{
 		{
 			// The pending compaction keeps only "new\n", so readers already start there.
-			name: "before destructive prune", content: "old\nnew\n",
+			name: "before destructive prune recovers pending metadata", content: "old\nnew\n",
 			finalMeta:   outputMeta{TotalBytes: int64(len("old\n")), RetainedStart: 0, RetainedSHA256: outputBytesSHA256([]byte("old\n"))},
 			pendingMeta: outputMeta{TotalBytes: int64(len("old\nnew\n")), RetainedStart: int64(len("old\n")), RetainedSHA256: outputBytesSHA256([]byte("new\n"))},
 			reopenCap:   int64(len("new\n")), wantStatsTotal: int64(len("old\nnew\n")), wantStatsStart: int64(len("old\n")), wantData: "new\n", wantTotal: int64(len("old\nnew\n")),
 		},
 		{
-			name: "final retained exceeds discarded prefix", content: "bcdefg",
+			name: "final retained exceeds discarded prefix recovers pending metadata", content: "bcdefg",
 			finalMeta:   outputMeta{TotalBytes: int64(len("abcdef")), RetainedStart: int64(len("a")), RetainedSHA256: outputBytesSHA256([]byte("bcdef"))},
 			pendingMeta: outputMeta{TotalBytes: int64(len("abcdefg")), RetainedStart: int64(len("ab")), RetainedSHA256: outputBytesSHA256([]byte("cdefg"))},
 			reopenCap:   int64(len("cdefg")), wantStatsTotal: int64(len("abcdefg")), wantStatsStart: int64(len("ab")), wantData: "cdefg", wantTotal: int64(len("abcdefg")),
 		},
 		{
-			name: "discarded prefix exceeds final retained", content: "bcdefghijkl",
+			name: "discarded prefix exceeds final retained recovers pending metadata", content: "bcdefghijkl",
 			finalMeta:   outputMeta{TotalBytes: int64(len("abcdef")), RetainedStart: int64(len("a")), RetainedSHA256: outputBytesSHA256([]byte("bcdef"))},
 			pendingMeta: outputMeta{TotalBytes: int64(len("abcdefghijkl")), RetainedStart: int64(len("abcdefg")), RetainedSHA256: outputBytesSHA256([]byte("hijkl"))},
 			reopenCap:   int64(len("hijkl")), wantStatsTotal: int64(len("abcdefghijkl")), wantStatsStart: int64(len("abcdefg")), wantData: "hijkl", wantTotal: int64(len("abcdefghijkl")),
@@ -1045,8 +1053,8 @@ func TestOutputGrepLimitLineBytesBoundary(t *testing.T) {
 		content   string
 		wantLines []string
 	}{
-		{name: "exact content with LF", content: line + "\n", wantLines: []string{line}},
-		{name: "exact content with CRLF", content: line + "\r\n", wantLines: []string{line}},
+		{name: "exact content with LF is returned", content: line + "\n", wantLines: []string{line}},
+		{name: "exact content with CRLF is returned", content: line + "\r\n", wantLines: []string{line}},
 		{name: "content beyond the limit is skipped", content: strings.Repeat("x", 64) + "ready\n"},
 	}
 	for _, tt := range tests {
