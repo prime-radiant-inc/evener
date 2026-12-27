@@ -4748,6 +4748,66 @@ describe("host grouping (organize by)", () => {
     }
   });
 
+  const midSessionCases = [
+    {
+      name: "a host branch born mid-session opens itself instead of hiding the rows on screen",
+      sidebarGrouping: "project-host" as const,
+      sectionName: "Projects",
+    },
+    {
+      name: "a host-first copy that gains rows mid-session opens itself instead of hiding them",
+      sidebarGrouping: "host-project" as const,
+      sectionName: "Hosts",
+    },
+  ];
+  test.each(midSessionCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { sidebarGrouping, sectionName }) => {
+      prefsStore.setState({ sidebarGrouping });
+      localStorage.removeItem(EXPANSION_STORAGE_KEY);
+      const local = summary({
+        ref: "local:l1",
+        session_id: "l1",
+        title: "Local row",
+        host_id: "local",
+        state: "active",
+      });
+      installState(
+        [
+          catalogResource([{ key: "p", name: "Project", session_count: 2, sources: ["local", "devbox"] }]),
+          projectResource("p", [local], 1),
+        ],
+        remoteManifest(),
+      );
+      render(<Rail />);
+      const section = sectionRoot(sectionName);
+      // The first copy is the loaded one (host-first pins this hub's copy first).
+      const projectRow = within(section).getAllByText("Project").at(0);
+      if (!projectRow) throw new Error("no project row rendered");
+      fireEvent.click(projectRow);
+      await act(async () => undefined);
+      expect(within(section).getByText("Local row")).toBeTruthy();
+      // The reveal brings the second host's rows: the branch that appears must
+      // open itself instead of hiding the rows already on screen.
+      const loaded = projectResource("p", [
+        local,
+        summary({ ref: "devbox:d1", session_id: "d1", title: "Devbox row", host_id: "devbox", state: "active" }),
+      ]);
+      act(() => {
+        navigationStore.setState((state) => ({
+          resources: new Map([...state.resources, [keyID(loaded.key), loaded]]),
+        }));
+      });
+      await act(async () => undefined);
+      try {
+        expect(within(section).getByText("Local row")).toBeTruthy();
+        expect(within(section).getByText("Devbox row")).toBeTruthy();
+      } finally {
+        localStorage.removeItem(EXPANSION_STORAGE_KEY);
+      }
+    },
+  );
+
   test("a fresh load's data is the at-rest shape: project-first branches stay collapsed", async () => {
     prefsStore.setState({ sidebarGrouping: "project-host" });
     localStorage.removeItem(EXPANSION_STORAGE_KEY);
