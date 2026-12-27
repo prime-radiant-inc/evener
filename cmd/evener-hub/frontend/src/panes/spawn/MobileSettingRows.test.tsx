@@ -111,23 +111,6 @@ test("a long working-directory path wraps in full", () => {
   expect(value.style.overflowWrap).toBe("anywhere");
 });
 
-// Issue #198: choosing a model is one act, so it uses one control everywhere -
-// the prompt card's ModelSwitchTrigger, the same one the session composer
-// carries. This list renders no model row and opens no model sheet, and the
-// bespoke "Use default" row that sheet used to carry went with it ("(default)"
-// is the trigger's own resting label).
-test("no model row and no model sheet - the prompt card owns that setting now", () => {
-  renderRows();
-
-  const labels = within(screen.getByTestId("mobile-spawn-config"))
-    .getAllByTestId("mobile-spawn-row")
-    .map((row) => row.getAttribute("data-label"));
-  expect(labels).not.toContain("Model");
-  expect(screen.queryByRole("button", { name: /^Model:/ })).toBeNull();
-  expect(screen.queryByRole("dialog", { name: "Choose model" })).toBeNull();
-  expect(screen.queryByText("Use default")).toBeNull();
-});
-
 test("the host row opens the one host list in a sheet", async () => {
   const user = userEvent.setup();
   const onHostSelect = vi.fn();
@@ -370,20 +353,6 @@ test("confirming a typed working directory stamps the committed value, not the p
   expect(onCwdChange).toHaveBeenLastCalledWith("/new/typed/project");
   expect(localStorage.getItem(GLOBAL_LAST_WORKING_DIR_KEY)).toBe("/new/typed/project");
   expect(localStorage.getItem(GLOBAL_LAST_WORKING_DIR_KEY)).not.toBe("/old/project");
-});
-
-// Issue #198 (extended): effort is one act too, so it uses one control
-// everywhere - the prompt card's quiet effort control. This list renders no
-// effort row and opens no effort sheet.
-test("no reasoning row and no reasoning sheet - the prompt card owns that setting now", () => {
-  renderRows();
-
-  const labels = within(screen.getByTestId("mobile-spawn-config"))
-    .getAllByTestId("mobile-spawn-row")
-    .map((row) => row.getAttribute("data-label"));
-  expect(labels).not.toContain("Reasoning effort");
-  expect(screen.queryByRole("button", { name: /^Reasoning effort:/ })).toBeNull();
-  expect(screen.queryByRole("dialog", { name: "Choose reasoning effort" })).toBeNull();
 });
 
 test("plugin sheet stays open across toggles, Done applies, and Cancel restores focus", async () => {

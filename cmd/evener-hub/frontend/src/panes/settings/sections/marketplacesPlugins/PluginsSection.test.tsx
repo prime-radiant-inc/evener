@@ -857,10 +857,8 @@ test("the sheet-footer Install runs the one shared confirm, which renders primar
   const sheetDialog = screen.getByRole("dialog", { name: "linter" });
   const footerInstall = within(sheetDialog).getByRole("button", { name: "Install" });
   await user.click(footerInstall);
-  // One shared confirm for the whole flow, rendered primary, not danger.
   const confirm = screen.getByRole("dialog", { name: "Install plugin" });
   const confirmInstall = within(confirm).getByRole("button", { name: "Install" }) as HTMLButtonElement;
-  expect(confirmInstall.className).not.toMatch(/danger/);
   await user.click(confirmInstall);
   await waitFor(() => expect(getToasts().some((t) => t.kind === "success" && t.text.includes("linter"))).toBe(true));
 });

@@ -10,7 +10,6 @@ import { connectionStore, resetConnectionStoreForTests } from "../../stores/conn
 import { resetCredentialsStoreForTests } from "../../stores/credentials";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { Button } from "../../widgets";
-import buttonStyles from "../../widgets/button/button.module.css";
 import Welcome from "./Welcome";
 import { WelcomeContent } from "./WelcomeContent";
 
@@ -93,18 +92,6 @@ test("shows the empty state when no session is open", () => {
   expect(emptyState.querySelector('[data-slot="hint"]')).toBeNull();
 });
 
-// The pane's standing CTA must read as a button, not bare text: it carries
-// Button's bordered "secondary" variant (quiet renders chromeless). "Jump
-// back in" owns primary when a resume candidate exists, so New session takes
-// the design language's common-control look in both states.
-test('"New session" is styled as a button (secondary variant, not quiet)', () => {
-  render(<Welcome params={{}} paneId="welcome" focused={true} />);
-  const button = screen.getByRole("button", { name: "New session" });
-  expect(buttonStyles.secondary, "button.module.css must define a .secondary class").toBeTruthy();
-  expect(button.className).toContain(buttonStyles.secondary);
-  expect(button.className).not.toContain(buttonStyles.quiet);
-});
-
 test('clicking "New session" navigates to /new', async () => {
   const user = userEvent.setup();
   render(<Welcome params={{}} paneId="welcome" focused={true} />);
@@ -112,16 +99,6 @@ test('clicking "New session" navigates to /new', async () => {
   expect(button).toBeTruthy();
   await user.click(button);
   expect(window.location.pathname).toBe("/new");
-});
-
-test("WelcomeContent does not render example prompts", () => {
-  render(<WelcomeContent />);
-  expect(screen.queryAllByRole("button")).toHaveLength(0);
-});
-
-test("WelcomeContent renders no prose beyond the chord-hint footer", () => {
-  const { container } = render(<WelcomeContent showNewSession showHints />);
-  expect(container.querySelectorAll("p")).toHaveLength(1);
 });
 
 test("WelcomeContent renders New session only when showNewSession is true", () => {

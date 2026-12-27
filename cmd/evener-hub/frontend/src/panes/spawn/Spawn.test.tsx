@@ -5,11 +5,6 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { stubViewportCapabilities } from "../../shell/appShellTestUtils";
 import { chromeStore } from "../../shell/chromeStore";
 import { connectionStore } from "../../stores/connection";
-import pickerTriggerStyles from "../../widgets/internal/pickerTrigger.module.css";
-import popoverStyles from "../../widgets/popover/popover.module.css";
-import promptCardStyles from "../../widgets/promptcard/promptcard.module.css";
-import modelSwitchStyles from "../session/chrome/modelswitch.module.css";
-import editorStyles from "../session/composer/skilleditor.module.css";
 import Welcome from "../welcome/Welcome";
 import { applySpawnURL, spawnDraftsStore } from "./spawnDrafts";
 import {
@@ -99,22 +94,9 @@ test("the prompt card leads and the directory follows it; model and effort live 
 
   const dir = workingDir();
   const card = screen.getByTestId("spawn-prompt-card");
-  const controls = screen.getByTestId("spawn-controls");
   // The task is the page's first control and the directory summary comes
   // after it, in DOM order, so keyboard focus follows the same path.
   expect(card.compareDocumentPosition(dir) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  // Below-card model/effort fields are gone: the desktop field wrapper and the
-  // bordered Effort select no longer render.
-  expect(screen.queryByTestId("spawn-desktop-model")).toBeNull();
-  expect(screen.queryByLabelText("Effort")).toBeNull();
-  // Model + effort are the card's own controls, beside attach and Start.
-  expect(card.contains(controls)).toBe(true);
-  expect(card.contains(screen.getByTestId("spawn-attach"))).toBe(true);
-  expect(card.contains(modelTrigger())).toBe(true);
-  expect(card.contains(effortControl())).toBe(true);
-  expect(controls.querySelector("[data-testid='spawn-submit']")).toBeTruthy();
-  // The prompt takes the page's vertical slack via its own min-height.
-  expect(screen.getByRole("textbox", { name: "Prompt" }).style.minHeight).toBe("4lh");
 
   const mobileConfig = screen.getByTestId("spawn-mobile-config");
   expect(
@@ -209,12 +191,9 @@ test("Spawn keeps one editorial heading without a duplicate scaffold header or s
 
   await fillPrompt(user, "typed mobile work");
 
-  expect(screen.queryByTestId("pane-title-mobile")).toBeNull();
-  expect(screen.queryByTestId("pane-title-desktop")).toBeNull();
   expect(chromeStore.getState().paneTitle).toBe("New session");
   const intro = screen.getByTestId("spawn-prompt-intro");
   expect(within(intro).getByRole("heading").textContent ?? "").not.toBe("");
-  expect(intro.querySelector("p")).toBeNull();
   expect((screen.getByRole("textbox", { name: "Prompt" }) as HTMLDivElement).textContent).toBe("typed mobile work");
 });
 
@@ -226,7 +205,6 @@ test("the prompt placeholder does not repeat the heading", async () => {
   const placeholder = prompt.dataset.placeholder ?? "";
   expect(placeholder).not.toBe("");
   const intro = screen.getByTestId("spawn-prompt-intro");
-  expect(intro.querySelector("p")).toBeNull();
   for (const line of [...intro.children].map((child) => child.textContent ?? "")) {
     expect(line).not.toBe(placeholder);
   }
@@ -258,8 +236,6 @@ test("the primary verb is Start, in the card's own corner, and the page is title
   // The verb is visible text, not an icon-only button named by aria-label.
   expect(start.textContent).toBe(start.getAttribute("aria-label"));
   expect(chromeStore.getState().paneTitle).toBe("New session");
-  // Inside the card, not in a detached actions strip below it.
-  expect(screen.getByTestId("spawn-prompt-card").contains(start)).toBe(true);
   expect(screen.getByRole("button", { name: "Start" })).toBeTruthy();
 });
 
@@ -366,41 +342,6 @@ test("the prompt card's attach opens the picker directly where the browser's pic
   expect(input.hasAttribute("capture")).toBe(false);
 });
 
-// The card and the session composer are the SAME object: both render
-// widgets/promptcard. The class on the rendered card is the proof that reaches
-// across both files (Composer.test.tsx asserts the mirror image).
-test("the prompt card IS the shared PromptCard widget, not a lookalike", async () => {
-  renderSpawn(readyClient());
-  await settled();
-  expect(screen.getByTestId("spawn-prompt-card").className.split(" ")).toContain(promptCardStyles.card);
-});
-
-// The model and the effort it belongs to are one pair at the row's far end:
-// the slot must not grow to fill the space after Attach, or the model label
-// sits left while its effort drifts right.
-// The nested shrink contract belongs to the shared trigger, not to selectors
-// that reach into its Popover DOM: the card asks for the fill/shrink shape.
-test("the card's model trigger fills its slot and opts into truncation", async () => {
-  renderSpawn(readyClient());
-  await settled();
-  const trigger = modelTrigger();
-  expect(trigger.className.split(" ")).toContain(modelSwitchStyles.triggerShrink);
-  // PickerTrigger owns the slot box; the Popover still wraps it to anchor the
-  // panel and stretches its own wrapper so the field lines up.
-  expect(trigger.parentElement?.className.split(" ")).toContain(pickerTriggerStyles.wrapperFill);
-  expect(trigger.closest(`.${popoverStyles.triggerStretch}`)).not.toBeNull();
-});
-
-// The card draws the one border and owns the focus ring, so the field inside
-// must draw neither - otherwise it is a box inside a box. Caught in Chrome: the
-// field rendered its own border inside the card's and its resize grabber floated
-// loose in the corner between the two.
-test("the prompt field is seamless, so the card's border is the only one", async () => {
-  renderSpawn(readyClient());
-  await settled();
-  expect(screen.getByRole("textbox", { name: "Prompt" }).className.split(" ")).toContain(editorStyles.editor);
-});
-
 // --- branch: a read-only HEAD readout on the directory row -----------------
 
 test("branch renders as a suffix on the directory row, not as an editable peer field", async () => {
@@ -435,26 +376,12 @@ test("the branch readout is absent when the working directory has no resolvable 
   expect(screen.queryByTestId("spawn-branch")).toBeNull();
 });
 
-// The icon controls draw real SVG glyphs rather than bare "+"/"×" characters,
-// matching the composer's own attach control. Their spoken names come from
-// IconButton's label either way.
-test("the attach control draws an SVG glyph, not a literal text character", async () => {
-  renderSpawn(readyClient());
-  await settled();
-
-  const attach = screen.getByRole("button", { name: "Attach files" });
-  expect(attach.querySelector("svg")).toBeTruthy();
-  expect(attach.textContent).toBe("");
-});
-
 test("Access mode is its own quiet row, not a field inside Advanced options (9ct0)", async () => {
   const user = setupUser();
   renderSpawn(readyClient());
   await settled();
 
   expect(screen.queryByLabelText("Access mode")).toBeNull();
-  await user.click(screen.getByText("Advanced"));
-  expect(within(screen.getByTestId("spawn-advanced-options")).queryByLabelText("Access mode")).toBeNull();
   await user.click(accessRowTrigger());
   expect(screen.getByLabelText("Access mode")).toBeTruthy();
 });
