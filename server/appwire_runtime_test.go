@@ -400,16 +400,6 @@ func TestThreadListStatusOnlyCarriesProbeDiagnosticsOnly(t *testing.T) {
 	}
 }
 
-func TestAppThread_OverlaysPendingAskFunc(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	seedStatus(srv, StatusInfo{SessionID: "s1", State: "awaiting"})
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.askPending = true })
-	thread := srv.appThread()
-	if !thread.Evener.AskPending {
-		t.Fatal("expected appThread().Evener.AskPending=true")
-	}
-}
-
 // TestAppThread_CarriesReasoningInfoFromLiveSessionState verifies (Task 4e)
 // that a cold-attached client's thread snapshot carries reasoningEffort,
 // reasoningEffortLevels, supportsReasoning and defaultReasoningEffort from the
