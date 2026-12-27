@@ -141,6 +141,17 @@ const JOB_DATA = {
   outputBytes: 123,
 };
 
+function modelListResponse(): ModelListResponse {
+  return {
+    data: [
+      { provider: "anthropic", model: "claude-sonnet-4-5" },
+      { provider: "openai", model: "gpt-5.5" },
+    ],
+    diagnostics: [{ provider: "ollama", message: "ollama: connection refused" }],
+    recent: [{ provider: "anthropic", model: "claude-sonnet-4-5" }],
+  };
+}
+
 test.each<{
   name: string;
   method: MethodName;
@@ -191,6 +202,85 @@ test.each<{
   expect(call?.params).toEqual(params);
   expect(result).toEqual(expected);
 });
+
+test.each<{
+  name: string;
+  invoke: (state: ReturnType<typeof threadsStore.getState>) => Promise<unknown>;
+}>([
+  { name: "listTasks", invoke: (state) => state.listTasks("ref_a") },
+  { name: "listJobs", invoke: (state) => state.listJobs("ref_a") },
+  { name: "jobOutput", invoke: (state) => state.jobOutput("ref_a", "job_1") },
+  { name: "jobGet", invoke: (state) => state.jobGet("ref_a", "job_1") },
+  { name: "listModels", invoke: (state) => state.listModels("local") },
+])("$name throws when no client has been connected yet", async ({ invoke }) => {
+  await expect(invoke(threadsStore.getState())).rejects.toThrow(/no client connected/i);
+});
+
+// Issue #195's RCA: the read-only requests are read-only, so they wait out a
+// reconnect (via requireReadyClient, stores/threads.ts) instead of failing with
+// AppwireClient's synchronous "cannot call ... while reconnecting" rejection -
+// contrast with the mutation re-pin tests (setModel, send), which must keep
+// rejecting synchronously.
+test.each<{
+  name: string;
+  method: MethodName;
+  response: unknown;
+  expected: unknown;
+  invoke: (state: ReturnType<typeof threadsStore.getState>) => Promise<unknown>;
+}>([
+  {
+    name: "listTasks",
+    method: "evener/tasks/list",
+    response: { data: TASKS_DATA },
+    expected: TASKS_DATA,
+    invoke: (state) => state.listTasks("ref_a"),
+  },
+  {
+    name: "listJobs",
+    method: "evener/jobs/list",
+    response: { data: JOBS_DATA },
+    expected: JOBS_DATA,
+    invoke: (state) => state.listJobs("ref_a"),
+  },
+  {
+    name: "jobOutput",
+    method: "evener/jobs/output",
+    response: { data: OUTPUT_DATA },
+    expected: OUTPUT_DATA,
+    invoke: (state) => state.jobOutput("ref_a", "job_1"),
+  },
+  {
+    name: "listModels",
+    method: "model/list",
+    response: modelListResponse(),
+    expected: modelListResponse(),
+    invoke: (state) => state.listModels("local"),
+  },
+])(
+  "$name waits out a reconnect instead of rejecting synchronously, then resolves once ready",
+  async ({ method, response, expected, invoke }) => {
+    const fake = connectFakeClient();
+    answerRequests(fake, method, response);
+
+    fake.emitStateChange("reconnecting");
+    const pending = invoke(threadsStore.getState());
+    let settled = false;
+    pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await flushUntil(() => false, 5);
+    expect(settled).toBe(false); // still waiting, not rejected synchronously
+    expect(fake.calls).toHaveLength(0); // never sent while reconnecting
+
+    fake.emitReady();
+    await expect(pending).resolves.toEqual(expected);
+  },
+);
 
 describe("useThreadsStore.listTasks", () => {
   test("propagates a source-backed rejection (actionUnavailable) unchanged, not mapped to ConflictError", async () => {
@@ -355,17 +445,6 @@ describe("useThreadsStore.listJobs / jobOutput", () => {
 // a WireError (even one shaped like a Conflict, which cannot actually occur
 // here) passes through unchanged, same as resolveEscalation above.
 describe("useThreadsStore.listModels", () => {
-  function modelListResponse(): ModelListResponse {
-    return {
-      data: [
-        { provider: "anthropic", model: "claude-sonnet-4-5" },
-        { provider: "openai", model: "gpt-5.5" },
-      ],
-      diagnostics: [{ provider: "ollama", message: "ollama: connection refused" }],
-      recent: [{ provider: "anthropic", model: "claude-sonnet-4-5" }],
-    };
-  }
-
   test("sends model/list with no params and returns the response verbatim", async () => {
     const fake = connectFakeClient();
     fake.on("model/list", () => modelListResponse());
