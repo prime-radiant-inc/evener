@@ -87,8 +87,13 @@ returns up to `maxBytes` of source data, 4 KiB by default and
    zero asks to end at byte zero.
 3. Add `bytesReturned` to `offsetBytes` for the page's exclusive
    end. The log ends at `totalBytes` in this snapshot. A running job
-   can append more even if the two ends match. Check `response.data.job` when present or call `evener/jobs/get`.
-   Once the job finishes, read the latest page again.
+   can append more even if the two ends match. Check
+   `response.data.job` when present or call `evener/jobs/get`.
+4. After the job finishes, read the latest page again. If its
+   `offsetBytes` exceeds your last cached end, page backward until
+   the ranges meet or you reach `retainedStartBytes`. Merge pages
+   by byte offset, counting overlaps once. Mark any gap that remains
+   below the retention floor.
 
 If `jobOutputPrunedBounds(error)` returns bounds, the requested
 end has fallen below the retention floor. Keep useful cached output,
