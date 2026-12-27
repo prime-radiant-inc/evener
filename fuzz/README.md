@@ -263,16 +263,18 @@ third-party packages. It starts with `f.Add` seeds and files outside
 the harvester's 64-hex naming pattern. It tries matching files smallest
 first and keeps each one that adds coverage.
 
-**Review each seed before sharing it.** The default JSON scrubber
+**Review each scrubbed seed before sharing it.** The default JSON scrubber
 replaces most strings with placeholders and numbers with zero. It
 preserves keys and selected values such as `type` and `role`. SSE
 framing also survives. HTTP suffixes go through a separate check for
 known secret formats and can still contain private text. If the sanitizer
 flags a surviving secret, the harvester drops that seed and fails the run.
 
-Use `--keep-values` only on a dedicated capture host. It requires a
-nonempty `EVENER_FUZZ_CAPTURE_ENV`, preserves real values after
-redaction, and enables the sanitizer's entropy check.
+**Keep `--keep-values` output on the capture host. Never share or
+commit it, even after a clean scan.** Use this mode only on a
+dedicated capture host. It requires a nonempty `EVENER_FUZZ_CAPTURE_ENV`,
+preserves real values after redaction, and enables the sanitizer's
+entropy check.
 
 - Pass an explicit `--state-dir` containing only authorized capture
   data. The harvester ignores `--keep-values` for an exact absolute
@@ -304,8 +306,9 @@ these switches.
 ## Secret scanning (gitleaks)
 
 Run `EVENER_GITLEAKS_REQUIRED=1 make secret-scan` from the repository
-root before committing harvested seeds. The scan includes the working
-tree's seed directories. The variable makes a missing scanner an error.
+root before committing seeds harvested with the default scrubber.
+The scan includes the working tree's seed directories. The variable
+makes a missing scanner an error.
 The harvester's own post-write check can skip a missing scanner.
 See [the scan commands](../docs/developing-evener/fuzzing.md#secret-scanning--corpus-harvesting)
 for the corpus-only check.

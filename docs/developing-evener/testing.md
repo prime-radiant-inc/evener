@@ -579,8 +579,18 @@ the first failed step.
 7. `make test-api-package` qualifies the API package.
 
 The recipe creates a temporary file for `$tsv` and removes it on exit.
-To inspect the rows, repeat steps 4 and 5 with `tsv` set to a fresh
-writable file path. A broken measurement fails the check. With a
+To keep the rows for inspection, run these commands together.
+Use the file only after step 4 succeeds and publishes the rows.
+An empty file can pass `--measured` without comparing any timings.
+
+```sh
+tsv=$(mktemp) &&
+  ROOT_FULL=1 EVENER_GATE_TIMING_TSV="$tsv" make test &&
+  test -s "$tsv" &&
+  scripts/gate/test-timing-budget.sh --check --measured "$tsv"
+```
+
+Remove the temporary file when you finish inspecting it. With a
 baseline and a nonempty `CI`, a failing package or named test verdict
 also stops the gate. Otherwise those overruns only warn. Unnamed tests
 over the flat limit always warn.
@@ -1538,16 +1548,26 @@ full rebaseline on a CI-class host records the marker, while a narrowed
 `--modules`/`--no-web` rebaseline never adds it and only preserves one already
 stamped.
 
-A broken measurement is not conditional. `go list` or `go test` exiting nonzero,
-a package `go list` reported that the `go test -json` stream never mentions, or a
-Go package that ran tests with no `CPU` row is nonzero in every mode, and
-`--bless` refuses rather than record a budget from a
-stream that may have stopped early. `--measured` takes an already-measured file,
-so nothing vouches for the packages a bless would record, and `--bless` with it is
-refused for that reason. A bless writes every package it measured and preserves
-the rest of the file, so a narrowed run (`--modules`, `--no-web`, or a frontend
-that is not checked out) refreshes part of the file instead of deleting the
-entries it did not measure.
+When the timing script runs the tests, any of these failures stops it
+in every mode, including `--bless`.
+
+- `go list` or `go test` exits with a nonzero status.
+- A selected package lacks a package-level `pass`, `fail`, or
+  `skip` event in `go test -json`. The runner removes
+  `cmd/evener-fuzzcov` and `cmd/evener-fuzz-harvest` from the
+  `go list` results before this check. A `start` event alone
+  cannot establish that a package finished.
+- A Go package ran tests but has no `CPU` row.
+
+A replay with `--measured` skips the producers and cannot establish
+coverage. Supply complete files from successful runs. The script
+rejects `--bless` with `--measured`.
+
+A narrowed rebaseline updates the packages it measured and
+preserves the other entries. Choosing `--modules` or `--no-web`,
+missing a default module, or lacking the frontend directory
+narrows the run. A full rebaseline also drops obsolete entries
+and records the metric marker.
 
 Enforcement reads the gate's own run, not a second one. When
 `EVENER_GATE_TIMING_TSV` names a file, `make test`'s runner captures the ratchet's
