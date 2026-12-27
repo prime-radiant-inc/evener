@@ -46,14 +46,20 @@ describe("keybindings store: changed reconciliation", () => {
   test("a changed notification rebinds the delta and leaves other bindings untouched (same object identity)", async () => {
     const client = new FakeClient("ready");
     client.on("evener/settings/keybindings/get", () =>
-      payload(3, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]),
+      payload(3, [
+        { action: ACTIONS.paletteOpen, chord: "Control+P" },
+        { action: ACTIONS.composerFocus, chord: "Control+M" },
+      ]),
     );
     await wireClient(client, true);
     const untouched = bindingsFor(keybindingsRegistry, ACTIONS.railToggle);
 
     client.emitNotification({
       method: "evener/settings/keybindings/changed",
-      params: payload(4, [{ action: ACTIONS.paletteOpen, chord: "Control+U" }]),
+      params: payload(4, [
+        { action: ACTIONS.paletteOpen, chord: "Control+U" },
+        { action: ACTIONS.composerFocus, chord: "Control+M" },
+      ]),
     });
 
     const bindings = bindingsFor(keybindingsRegistry, ACTIONS.paletteOpen);
