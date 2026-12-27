@@ -2007,12 +2007,6 @@ func TestHubForkLiveStatusFenceAgreesOnBothIdentities(t *testing.T) {
 	}
 }
 
-// Deletion is terminal for the session a fork would branch, not only for the
-// alias the client named, and a transient discovery failure must not mask
-// either. A stable alias resolving to a deleted current session is the case the
-// alias-only preflight missed: the resolved session's fence was read after the
-// refresh, so a refresh that failed first answered "retry" for a fork that can
-// never succeed. The live-resolved-session row keeps the refresh error where it
 // A deleted target is terminal: the client is told the target is gone and must
 // not retry. Daemon discovery failing is transient and retryable. Refreshing
 // ownership before reading the deletion state let the transient answer mask the
