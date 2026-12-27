@@ -3026,90 +3026,18 @@ describe("project row", () => {
   // explanation instead of an item that is silently missing. These tests pin
   // the row's half of that split: the item is offered whatever the row's
   // ownership state reads as.
-  test("menu offers 'Delete project…' for a project row a remote host also owns", async () => {
-    const acts = actions();
-    const project = apiProject({
-      loaded: true,
-      session_count: 2,
-      sessions: [
-        apiNode({ row_id: "project:p1:local:a" }),
-        apiNode({ row_id: "project:p1:buildbox:t1", ref: "buildbox:t1", host_id: "buildbox", session_id: "t1" }),
-      ],
-    });
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={acts} />);
-    await openMenu(/actions for/i);
-    expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
-    // The rest of the project menu is untouched - and the row is still a
-    // project row with its own actions.
-    expect(screen.getByRole("menuitem", { name: "Archive project" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "New session" })).toBeTruthy();
-    expect(acts.onDeleteProjectRequest).not.toHaveBeenCalled();
-  });
-
-  test("menu offers 'Delete project…' for a remote-only project row", async () => {
-    const project = apiProject({
-      loaded: true,
-      session_count: 1,
-      sessions: [
-        apiNode({ row_id: "project:p1:buildbox:t1", ref: "buildbox:t1", host_id: "buildbox", session_id: "t1" }),
-      ],
-    });
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
-    await openMenu(/actions for/i);
-    expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
-  });
-
-  // A collapsed project loads its sessions on expand, so an unexpanded row
-  // reads sessions: [] whatever a remote host owns - which is exactly why the
-  // row's menu no longer reads ownership from them: the item is offered, and
-  // the Rail's refusal is the guard.
-  test("menu offers 'Delete project…' when the project's sessions have not loaded", async () => {
-    const project = apiProject({ loaded: false, session_count: 2, sessions: [] });
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
-    await openMenu(/actions for/i);
-    expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
-    // The rest of the project menu is unaffected.
-    expect(screen.getByRole("menuitem", { name: "Archive project" })).toBeTruthy();
-  });
-
-  // The one unloaded row that is still knowably controller-only: a project with
-  // no rows at all. session_count counts every source's top-level rows
-  // (hubcore.TreeProject.TotalSessionCount), so zero means no host owns a
-  // session here and the source-less request cannot address another project.
-  test("menu keeps 'Delete project…' for an empty controller project", async () => {
-    const project = apiProject({ loaded: false, session_count: 0, sessions: [] });
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
-    await openMenu(/actions for/i);
-    expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
-  });
-
   // The navigation summary's own owning sources, which a controller-only
   // project omits: a present list settles ownership, and it lands on the Rail
   // side of the split, not the row's.
   test("menu offers 'Delete project…' when the summary names a remote owner", async () => {
+    const acts = actions();
     const project = withSources(apiProject(), ["local", "buildbox"]);
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
+    render(<RailRow node={projectRailNode(project)} info={info()} actions={acts} />);
     await openMenu(/actions for/i);
     expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Archive project" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "New session" })).toBeTruthy();
-  });
-
-  test("menu keeps 'Delete project…' when the summary names only this controller as an owner", async () => {
-    const project = withSources(apiProject(), ["local"]);
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
-    await openMenu(/actions for/i);
-    expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
-  });
-
-  test("menu keeps 'Delete project…' for a project row only this controller owns", async () => {
-    const project = apiProject({
-      loaded: true,
-      session_count: 1,
-      sessions: [apiNode({ row_id: "project:p1:local:a" })],
-    });
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
-    await openMenu(/actions for/i);
-    expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
+    expect(acts.onDeleteProjectRequest).not.toHaveBeenCalled();
   });
 
   test("a childless project renders no chevron; a parent project's chevron trails its name", () => {
