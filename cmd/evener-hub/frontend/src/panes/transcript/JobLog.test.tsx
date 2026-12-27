@@ -163,6 +163,7 @@ describe("JobLog", () => {
       peer.reply(output, HELLO);
     });
     expect((await screen.findByTestId("joblog-content")).textContent).toContain("hello");
+    expect(outputText()).toBe("hello\n");
     expect(screen.queryByTestId("joblog-command")).toBeNull();
   });
 
