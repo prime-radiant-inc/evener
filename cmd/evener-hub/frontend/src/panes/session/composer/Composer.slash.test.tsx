@@ -91,14 +91,6 @@ afterEach(() => {
   resetWorkspaceStoreForTests();
 });
 
-// The former "reserves marked slots for T3/T4" test lived here, pinning the
-// two slots via source-text scraping (comments aren't queryable via the DOM,
-// and there was nothing else there yet to query). Now that the wave
-// integration has actually mounted <AskDock>/<pending stack> in those slots
-// (Composer.integration.test.tsx), a real behavioral DOM-order assertion
-// supersedes it - see that file's "the ask dock renders above the queue
-// strip when both are visible at once" test.
-
 // --- leading-"/" on an empty composer (product decision, SHOULD-FIX) -------
 //
 // "/" at the start of an empty composer used to preventDefault() and open
@@ -253,12 +245,28 @@ test("committing a skill during an IME composition leaves the menu open rather t
   fireEvent.compositionEnd(editor);
 });
 
-test("a trailing slash token opens a completion menu merging session-scoped built-ins with the plugin command catalog", async () => {
+// The slash completion fixtures publish the same command catalog to the
+// command store (the modal palette's source) and as the thread's diagnostics
+// (the composer's source).
+async function mountCatalogComposer(
+  ref: string,
+  overrides: Parameters<typeof mountComposer>[1] = {},
+): Promise<FakeClient> {
   useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
-  const user = userEvent.setup();
-  await mountComposer("ref_slash3", {
-    evener: { ...testThread("ref_slash3").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
+  const thread = testThread(ref);
+  return mountComposer(ref, {
+    ...overrides,
+    evener: {
+      ...thread.evener,
+      diagnostics: { commands: REVIEW_RELEASE_CATALOG },
+      ...(overrides.evener ?? {}),
+    },
   });
+}
+
+test("a trailing slash token opens a completion menu merging session-scoped built-ins with the plugin command catalog", async () => {
+  const user = userEvent.setup();
+  await mountCatalogComposer("ref_slash3");
 
   await user.type(textarea(), "hi /re");
 
@@ -869,11 +877,8 @@ test("a selected skill the catalog no longer reports says so in its tooltip", as
 });
 
 test("a token with no catalog match shows no menu", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  await mountComposer("ref_slash6", {
-    evener: { ...testThread("ref_slash6").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  await mountCatalogComposer("ref_slash6");
 
   await user.type(textarea(), "hi /zzz");
 
@@ -881,11 +886,8 @@ test("a token with no catalog match shows no menu", async () => {
 });
 
 test("ArrowDown/ArrowUp move the highlighted option and wrap at both ends", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  await mountComposer("ref_slash7", {
-    evener: { ...testThread("ref_slash7").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  await mountCatalogComposer("ref_slash7");
   const editor = textarea();
   // jsdom implements no scrollIntoView at all, so useListbox calls it
   // optionally; spy on it to see which row the menu reveals.
@@ -923,11 +925,8 @@ test("ArrowDown/ArrowUp move the highlighted option and wrap at both ends", asyn
 });
 
 test("Tab commits the highlighted option: splices /name<space> at the token start, caret after the space", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  await mountComposer("ref_slash8", {
-    evener: { ...testThread("ref_slash8").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  await mountCatalogComposer("ref_slash8");
   const editor = textarea();
   await user.type(editor, "hi /re");
   // index 0 is the built-in /reasoning-effort, 1 /review, 2 /release.
@@ -972,12 +971,8 @@ test("committing a plugin-sourced catalog entry inserts the QUALIFIED /plugin:na
 });
 
 test("Enter commits the highlighted option and does NOT fall through to the composer's send routing", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  const fake = await mountComposer("ref_slash9", {
-    status: { type: "idle" },
-    evener: { ...testThread("ref_slash9").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  const fake = await mountCatalogComposer("ref_slash9", { status: { type: "idle" } });
   fake.on("turn/start", (params) => ({
     receipt: appliedReceipt(params.clientMutationId, "thread_a"),
     turn: { id: "turn_1", status: "inProgress", itemsView: "" },
@@ -992,11 +987,8 @@ test("Enter commits the highlighted option and does NOT fall through to the comp
 });
 
 test("Escape closes the menu without clearing the draft, and typing further reopens it", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  await mountComposer("ref_slash10", {
-    evener: { ...testThread("ref_slash10").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  await mountCatalogComposer("ref_slash10");
   const editor = textarea();
   await user.type(editor, "hi /re");
   expect(screen.queryByTestId("composer-slash-menu")).not.toBeNull();
@@ -1013,11 +1005,8 @@ test("Escape closes the menu without clearing the draft, and typing further reop
 });
 
 test("blur closes the menu", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  await mountComposer("ref_slash11", {
-    evener: { ...testThread("ref_slash11").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  await mountCatalogComposer("ref_slash11");
   const editor = textarea();
   await user.type(editor, "hi /re");
   expect(screen.queryByTestId("composer-slash-menu")).not.toBeNull();
@@ -1028,11 +1017,8 @@ test("blur closes the menu", async () => {
 });
 
 test("clicking an option commits it without ever blurring the textarea", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();
-  await mountComposer("ref_slash12", {
-    evener: { ...testThread("ref_slash12").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
+  await mountCatalogComposer("ref_slash12");
   const editor = textarea();
   await user.type(editor, "hi /re");
   // index 0 is the built-in /reasoning-effort, 1 /review, 2 /release.
