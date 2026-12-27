@@ -198,90 +198,117 @@ test("typing filters the option list by provider/model substring", async () => {
   expect(screen.getByRole("option", { name: /claude-opus-5/i })).toBeTruthy();
 });
 
-type PickCase = {
-  name: string;
-  model: ThreadModel;
-  reenabledModel?: ThreadModel;
-  query: string;
-  setError?: string;
-  toast?: RegExp;
-  expectClosed?: boolean;
-};
-
-const pickCases: PickCase[] = [
+const pickRows: { name: string; model: ThreadModel }[] = [
   {
     name: "an at-rest session sends thread/model/set and closes the picker",
     model: testModel(),
-    query: "gpt",
-    expectClosed: true,
-  },
-  {
-    name: "a mid-turn pick sends thread/model/set and a failed set surfaces as a toast",
-    model: testModel({ status: { type: "active" }, activeTurnId: "turn_1" }),
-    query: "gpt",
-    setError: "model nope/m-404 is not configured",
-    toast: /nope\/m-404/i,
   },
   {
     name: "a cold exited session sends the same thread/model/set - the hub owns the resume",
     model: testModel({ status: { type: "notLoaded" } }),
-    query: "gpt",
-  },
-  {
-    name: "a failed turn's idle capabilities re-enable model switching without reload",
-    model: testModel({
-      status: { type: "active" },
-      activeTurnId: "turn_failed",
-      capabilities: { ...CAPABILITIES, changeModel: false },
-    }),
-    reenabledModel: testModel({
-      status: { type: "idle" },
-      activeTurnId: undefined,
-      capabilities: { ...CAPABILITIES, changeModel: true },
-    }),
-    query: "gpt-5.5",
   },
 ];
 
-// A pick takes the same wire call and the same success path whatever the
-// session's turn state is: the daemon queues a switch for the turn boundary
+// A pick takes the same wire call and the same success path at rest and from
+// a cold exited session: the daemon queues a switch for the turn boundary
 // (agent/session.go's SetModel queue path), and the hub resumes a cold exited
 // session behind thread/model/set (cmd/evener-hub/app_model.go's
-// setThreadModelWithResume). Only changeModel gates the trigger, and a failed
-// set surfaces as a toast rather than a control the user can't press.
-test.each(pickCases)("$name", async ({ model, reenabledModel, query, setError, toast, expectClosed }) => {
+// setThreadModelWithResume). Only changeModel gates the trigger.
+test.each(pickRows)("$name", async ({ model }) => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   fake.on("model/list", () => modelListResponse());
   let called: unknown;
   fake.on("thread/model/set", (params) => {
     called = params;
-    if (setError) throw new Error(setError);
+    return {};
+  });
+
+  render(<ModelSwitch sessionRef="ref_a" model={model} />);
+  await user.click(trigger());
+  const combobox = await screen.findByRole("combobox");
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
+  await user.clear(combobox);
+  await user.keyboard("gpt");
+  await user.click(await screen.findByRole("option", { name: /gpt-5\.5/i }));
+
+  await waitFor(() => expect(called).toEqual({ ref: "ref_a", modelProvider: "openai", model: "gpt-5.5" }));
+  expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+// A pick made while a turn is running takes the SAME wire call and the SAME
+// success path as an at-rest one: the daemon queues the switch for the turn
+// boundary (agent/session.go's SetModel queue path), so the next turn runs on
+// it. What can still fail - an unresolvable ref, an unknown model - surfaces as
+// a toast, not as a control the user can't press.
+test("a mid-turn pick sends thread/model/set rather than being refused client-side; a failed set surfaces as a toast", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("model/list", () => modelListResponse());
+  let called: unknown;
+  fake.on("thread/model/set", (params) => {
+    called = params;
+    throw new Error("model nope/m-404 is not configured");
+  });
+
+  render(
+    <>
+      <ModelSwitch sessionRef="ref_a" model={testModel({ status: { type: "active" }, activeTurnId: "turn_1" })} />
+      <Toast />
+    </>,
+  );
+  await user.click(trigger());
+  const combobox = await screen.findByRole("combobox");
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
+  await user.clear(combobox);
+  await user.keyboard("gpt");
+  await user.click(screen.getByRole("option", { name: /gpt-5\.5/i }));
+
+  await waitFor(() => expect(called).toEqual({ ref: "ref_a", modelProvider: "openai", model: "gpt-5.5" }));
+  await screen.findByText(/nope\/m-404/i);
+});
+
+test("a failed turn's idle capabilities re-enable model switching without reload", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("model/list", () => modelListResponse());
+  let called: unknown;
+  fake.on("thread/model/set", (params) => {
+    called = params;
     return {};
   });
 
   const view = render(
-    <>
-      <ModelSwitch sessionRef="ref_a" model={model} />
-      {toast && <Toast />}
-    </>,
+    <ModelSwitch
+      sessionRef="ref_a"
+      model={testModel({
+        status: { type: "active" },
+        activeTurnId: "turn_failed",
+        capabilities: { ...CAPABILITIES, changeModel: false },
+      })}
+    />,
   );
-  if (reenabledModel) {
-    expect(trigger().disabled).toBe(true);
-    view.rerender(<ModelSwitch sessionRef="ref_a" model={reenabledModel} />);
-    expect(trigger().disabled).toBe(false);
-  }
+  expect(trigger().disabled).toBe(true);
+
+  view.rerender(
+    <ModelSwitch
+      sessionRef="ref_a"
+      model={testModel({
+        status: { type: "idle" },
+        activeTurnId: undefined,
+        capabilities: { ...CAPABILITIES, changeModel: true },
+      })}
+    />,
+  );
+  expect(trigger().disabled).toBe(false);
 
   await user.click(trigger());
   const combobox = await screen.findByRole("combobox");
   await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
   await user.clear(combobox);
-  await user.keyboard(query);
+  await user.keyboard("gpt-5.5");
   await user.click(await screen.findByRole("option", { name: /gpt-5\.5/i }));
-
   await waitFor(() => expect(called).toEqual({ ref: "ref_a", modelProvider: "openai", model: "gpt-5.5" }));
-  if (toast) await screen.findByText(toast);
-  if (expectClosed) expect(screen.queryByRole("combobox")).toBeNull();
 });
 
 test("a remote session picks its owner's provider after a local picker warmed the catalog", async () => {
