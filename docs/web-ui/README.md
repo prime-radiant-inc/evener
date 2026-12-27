@@ -435,16 +435,20 @@ Job logs have their own reader.
 
 ### Open a conversation
 
-A fresh view normally starts at the end. On departure, the browser
-can [remember the last settled turn](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/useSeenDivider.ts)
-in the live tail. Two tabs can overwrite that record. At the first
+A fresh view normally starts at the end. When a reader changes
+sessions or unmounts, for example when you close an Evener pane,
+the browser can [remember the last settled turn](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/useSeenDivider.ts)
+in the live tail. A tab reload or close can miss that cleanup.
+Two tabs can overwrite the same record. At the first
 usable opening, look for that turn and its successor in the loaded
 history. The successor marks the boundary. **Open at unread replies**
 defaults to off and affects the landing independently of the marker.
 
 With the switch on, a finished successor can take the reader to
 the divider or the first row of that turn. A pending question,
-approval, or retained place away from the end takes precedence.
+sandbox approval, or retained place away from the end takes
+precedence. A pending ACP permission by itself leaves the jump
+eligible.
 If the successor is still running, skip the jump. An active
 reader who scrolls away can follow a new **Failed turn** to its
 row before returning to live work. A single tool error need not
@@ -476,6 +480,10 @@ into the entry. Two exceptions matter.
   A pending restore uses the captured offset for an unchanged
   entry. An entry that starts below the viewport's upper edge
   also keeps its offset. Browser bounds apply.
+
+During a local opening, keep the retained position pending even
+when placeholder rows have appeared. Once the opening settles,
+retry against the accepted rows and committed layout.
 
 Resolve a streaming entry to its recorded key. Prefer a mounted
 member of an expanded group. A closed group can stand in for its

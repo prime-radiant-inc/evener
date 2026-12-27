@@ -64,9 +64,13 @@ For [older pages](../../cmd/evener-hub/frontend/src/widgets/virtuallist/virtuall
 prepend many rows shorter than their estimates. Include a filtered
 zero-height row. Check that measurement stops, that a kept row
 still has its DOM identity and offset, and that later growth
-still updates the list. During a recorded opening, hold the first
-measurements. Verify that a full page restored away from the top
-stays put and a short page resumes filling without an extra event.
+still updates the list.
+
+In the [opening tests](../../cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.measurementOpening.test.tsx),
+hold the first measurements while the saved content loads.
+The overflowing page should make no older-page request before
+or after placement. Check the restored entry and its offset.
+The short page should resume filling without an extra event.
 
 In a browser, stage an image with a draft, read part of a long
 reply, then open and close a secondary agent pane. Try a large

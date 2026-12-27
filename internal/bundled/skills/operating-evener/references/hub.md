@@ -28,8 +28,11 @@ overrides. Avoid editing a remote host's files to change a browser preference.
 ### Check for newer messages
 
 Confirm the session and pane. Two panes showing one session can
-hold different places. **New since your last visit** tracks a
-browser visit. It cannot tell you which messages the user read.
+hold different places. **New since your last visit** uses the
+last finished turn saved when switching sessions or closing a
+pane in Evener. Closing or reloading the browser tab can leave
+that record stale or missing. It cannot tell you what the user
+read.
 If the arrow says **Failed turn**, inspect that turn. The arrow
 can point up. Use the arrow marked **latest**, **needs you**, or
 a count of **new** items to return to live work. The separate

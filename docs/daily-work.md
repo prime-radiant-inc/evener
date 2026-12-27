@@ -135,15 +135,16 @@ It can say **latest**, show a count of **new** items, or say
 the failure first. Read the error before retrying. Once the
 failure is in view, look for the arrow down to the latest reply.
 
-**New since your last visit** marks where this browser last left
-the conversation. You can miss a reply above that marker. For
-example, leaving a long conversation can mark its last finished
-turn even if you were still reading an earlier one.
+When you switch sessions or close a pane in Evener, the browser
+can remember the last finished turn, even if you were reading
+earlier messages. **New since your last visit** marks what comes
+after that turn. Closing or reloading the browser tab can leave
+the marker out of date or missing.
 
 A fresh tab usually opens at the end. Turn on **Open at unread
-replies** to start at the first finished reply after the marker
-when available. A pending question or approval can still take you
-to the end. Returning to a pane you left open can restore your
+replies** to start at the marker if the turn there has finished.
+A pending question or sandbox approval can still take you to
+the end. Returning to a pane you left open can restore your
 place higher up.
 
 ## Answer questions and approvals
