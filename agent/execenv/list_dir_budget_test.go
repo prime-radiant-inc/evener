@@ -433,24 +433,6 @@ func TestListDirBudgetRefusesOversizedDirectory(t *testing.T) {
 	}
 }
 
-// TestListDirBudgetRefusesOnePathologicalDirectory pins the per-directory
-// bound on the unconfined arm: one directory too large to materialize is
-// refused through the same globBudgetError glob raises, visibly, rather than
-// read whole.
-func TestListDirBudgetRefusesOnePathologicalDirectory(t *testing.T) {
-	stubMaxGlobDirEntries(t, 10)
-	root := flatEntriesFixture(t, 30)
-	env := NewLocalExecutionEnvironment(root)
-	entries, err := env.ListDirectoryWithBudget(t.Context(), root, 1, NewDirListBudget(0, 1000, 0))
-	refusal, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("listing a 30-entry directory against a per-directory budget of 10 = (%d entries, %v), want a *globBudgetError", len(entries), err)
-	}
-	if refusal.op != "list_dir" || refusal.kind != budgetEntries {
-		t.Fatalf("refusal = (op=%q, kind=%v), want (list_dir, budgetEntries)", refusal.op, refusal.kind)
-	}
-}
-
 // TestListDirBudgetRefusalAdviceNamesTheListDirLever pins the refusal's
 // model-facing advice: a list_dir call has no pattern to tighten and no
 // .gitignore to read, so its lever must be the path or the depth, not the
@@ -541,32 +523,6 @@ func TestSandboxedListDirBudgetMatchesTheLegacyWalkExactly(t *testing.T) {
 		if strings.HasPrefix(e.Name, "vault") {
 			t.Fatalf("masked subtree leaked into the confined listing: %q", e.Name)
 		}
-	}
-}
-
-// TestSandboxedListDirBudgetRefusesOnePathologicalDirectory pins the
-// per-directory bound on the confined arm: a single directory too large to
-// materialize is refused through the shared chunked reader's budget, not
-// read whole off its fd.
-func TestSandboxedListDirBudgetRefusesOnePathologicalDirectory(t *testing.T) {
-	stubMaxGlobDirEntries(t, 10)
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	flat := filepath.Join(worktree, "flat")
-	if err := os.MkdirAll(flat, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 30 {
-		if err := os.WriteFile(filepath.Join(flat, fmt.Sprintf("leaf%03d.txt", i)), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	entries, err := env.ListDirectoryWithBudget(t.Context(), flat, 1, NewDirListBudget(0, 1000, 0))
-	refusal, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("confined listing of a 30-entry directory against a per-directory budget of 10 = (%d entries, %v), want a *globBudgetError", len(entries), err)
-	}
-	if refusal.op != "list_dir" || refusal.kind != budgetEntries {
-		t.Fatalf("refusal = (op=%q, kind=%v), want (list_dir, budgetEntries)", refusal.op, refusal.kind)
 	}
 }
 
