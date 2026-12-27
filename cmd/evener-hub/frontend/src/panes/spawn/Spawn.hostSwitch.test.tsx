@@ -1396,18 +1396,26 @@ test.each([
 // exists only on the remote reads as missing here, and confirming "Create &
 // start" would create the directory on THIS host before the remote launch still
 // failed on its own cwd. The remote hub validates its own cwd via thread/start.
-test("a remote host submission skips the controller-local directory preflight", async () => {
-  const user = setupUser();
+//
+// The client stages the shared fixture for a remote-only cwd: the controller's
+// local check calls the path a creatable missing directory (left ungated, the
+// preflight opens the Create & start dialog and never reaches thread/start).
+function remoteMissingCwdClient(configure?: (client: FakeClient) => void): FakeClient {
   seedSources([
     { id: "local", label: "Local", kind: "local", online: true },
     { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
   ]);
-  // A cwd the local check calls a creatable missing directory: left ungated, the
-  // preflight opens the Create & start dialog and never reaches thread/start.
-  const fake = readyClient((f) =>
-    f.on("evener/path/validate", ({ path }) => ({ path, valid: false, error: "no such file or directory" })),
-  );
+  const fake = readyClient((client) => {
+    client.on("evener/path/validate", ({ path }) => ({ path, valid: false, error: "no such file or directory" }));
+    configure?.(client);
+  });
   window.history.pushState({}, "", "/new?dir=/remote/only/path");
+  return fake;
+}
+
+test("a remote host submission skips the controller-local directory preflight", async () => {
+  const user = setupUser();
+  const fake = remoteMissingCwdClient();
   renderSpawn(fake);
   await settled();
 
@@ -1483,19 +1491,12 @@ test("a remote host submission is not blocked by missing controller-local provid
 // and rejects a cwd it cannot see).
 test("a remote launch rejected by the selected host surfaces that host's own error", async () => {
   const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient((f) => {
-    // The controller would call this cwd a creatable missing directory...
-    f.on("evener/path/validate", ({ path }) => ({ path, valid: false, error: "no such file or directory" }));
-    // ...and the selected host rejects it as its own cwd failure.
-    f.on("thread/start", () => {
+  const fake = remoteMissingCwdClient((client) => {
+    // The selected host rejects the remote cwd as its own cwd failure.
+    client.on("thread/start", () => {
       throw new WireError("cwd: no such file or directory on buildbox", -32602);
     });
   });
-  window.history.pushState({}, "", "/new?dir=/remote/only/path");
   renderSpawn(fake);
   await settled();
 
