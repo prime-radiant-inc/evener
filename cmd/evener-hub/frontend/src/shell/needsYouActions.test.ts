@@ -1709,6 +1709,29 @@ test("dispose releases each real store, route, window and modal observer subscri
   }
 });
 
+test("creating a controller without subscribing registers no observer or subscription", () => {
+  const navigationSubscribe = vi.spyOn(navigationStore, "subscribe");
+  const workspaceSubscribe = vi.spyOn(workspaceStore, "subscribe");
+  const paletteSubscribe = vi.spyOn(paletteStore, "subscribe");
+  const observeRoute = vi.spyOn(routing, "observeRouteHistory");
+  const addListener = vi.spyOn(window, "addEventListener");
+  const observe = vi.spyOn(MutationObserver.prototype, "observe");
+  const controller = createNeedsYouController({ observeOnSubscribe: true });
+  try {
+    expect(navigationSubscribe).not.toHaveBeenCalled();
+    expect(workspaceSubscribe).not.toHaveBeenCalled();
+    expect(paletteSubscribe).not.toHaveBeenCalled();
+    expect(observeRoute).not.toHaveBeenCalled();
+    expect(addListener.mock.calls.filter(([type]) => type === "popstate")).toEqual([]);
+    expect(observe).not.toHaveBeenCalled();
+    controller.dispose();
+    expect(controller.disposed).toBe(true);
+  } finally {
+    controller.dispose();
+    vi.restoreAllMocks();
+  }
+});
+
 // A cascade can rebind its focused leaf to a different backing session behind
 // identical params (a resume retypes it in place). A pending Next captured before
 // that must not act for the reader that was replaced.
