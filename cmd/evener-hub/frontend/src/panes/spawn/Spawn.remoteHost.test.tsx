@@ -153,7 +153,7 @@ test.each([
   ["after a pane remount", "/new?dir=/tmp/fallback-remount", 1],
 ] as const)(
   "a controller-catalog fallback model is retired when the target becomes remote (%s)",
-  async (remountCase, dir, remounts) => {
+  async (_remountCase, dir, remounts) => {
     const user = setupUser();
     seedSources([
       { id: "local", label: "Local", kind: "local", online: true },
