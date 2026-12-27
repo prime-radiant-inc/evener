@@ -372,10 +372,13 @@ lint-shellcheck: SHELL := /bin/bash
 # xargs gets a sh -c wrapper rather than GNU's -r, which BSD xargs lacks:
 # with no files the wrapper exits without running shellcheck.
 #
-# Try the first shellcheck on PATH, then the one make tools-shellcheck
-# installed in the first GOPATH entry. Use the first that matches the pin.
+# The gate runs the first shellcheck of the pinned version among those on
+# PATH, in PATH order, or, when none is, the one make tools-shellcheck
+# installed in GOPATH/bin. An older version ahead of the pinned one on PATH
+# is passed over. Each candidate is taken as one whole path, so a directory
+# with a space in its name keeps its shellcheck findable.
 lint-shellcheck:
-	$(call run_quiet_lint,set -o pipefail; pin=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); sc=; for cand in shellcheck "$$(go env GOPATH | cut -d: -f1)/bin/shellcheck"; do if command -v "$$cand" >/dev/null 2>&1 && [ "$$("$$cand" --version 2>/dev/null | awk '$$1=="version:" {print $$2; exit}')" = "$$pin" ]; then sc=$$cand; break; fi; done; if [ -z "$$sc" ]; then echo "lint-shellcheck: shellcheck $$pin is neither on PATH nor in GOPATH/bin; run 'make tools-shellcheck'" >&2; exit 1; fi; export sc; shebang='^#![[:blank:]]*/(([^[:blank:]]*/)?(ba|da|k)?sh|usr/bin/env([[:blank:]]+[^[:blank:]]+)*[[:blank:]]+([^[:blank:]]*/)?(ba|da|k)?sh)([[:blank:]]|$$)'; { git ls-files -z -- '*.sh' || exit 1; git ls-files -z -- ':(exclude,glob)**/*.*' || exit 1; } | while IFS= read -r -d '' f; do [ -f "$$f" ] || continue; if [[ "$$f" != *.sh ]]; then IFS= read -r first <"$$f" || [ -n "$$first" ] || continue; grep -q -E "$$shebang" <<<"$$first" || continue; fi; printf '%s\0' "$$f"; done | xargs -0 sh -c '[ "$$#" -gt 0 ] || exit 0; exec "$$sc" --norc -x -P SCRIPTDIR --severity=warning "$$@"' sh)
+	$(call run_quiet_lint,set -o pipefail; pin=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); sc=; while IFS= read -r cand; do if [ -x "$$cand" ] && [ "$$("$$cand" --version 2>/dev/null | awk '$$1=="version:" {print $$2; exit}')" = "$$pin" ]; then sc=$$cand; break; fi; done < <({ type -ap shellcheck 2>/dev/null; printf '%s\n' "$$(go env GOPATH | cut -d: -f1)/bin/shellcheck"; }); if [ -z "$$sc" ]; then echo "lint-shellcheck: shellcheck $$pin is neither on PATH nor in GOPATH/bin; run 'make tools-shellcheck'" >&2; exit 1; fi; export sc; shebang='^#![[:blank:]]*/(([^[:blank:]]*/)?(ba|da|k)?sh|usr/bin/env([[:blank:]]+[^[:blank:]]+)*[[:blank:]]+([^[:blank:]]*/)?(ba|da|k)?sh)([[:blank:]]|$$)'; { git ls-files -z -- '*.sh' || exit 1; git ls-files -z -- ':(exclude,glob)**/*.*' || exit 1; } | while IFS= read -r -d '' f; do [ -f "$$f" ] || continue; if [[ "$$f" != *.sh ]]; then IFS= read -r first <"$$f" || [ -n "$$first" ] || continue; grep -q -E "$$shebang" <<<"$$first" || continue; fi; printf '%s\0' "$$f"; done | xargs -0 sh -c '[ "$$#" -gt 0 ] || exit 0; exec "$$sc" --norc -x -P SCRIPTDIR --severity=warning "$$@"' sh)
 
 # lint-repo-audit holds the repository's own source, scripts and Makefile to
 # the rules that fail on what a change writes rather than on what the code

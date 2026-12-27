@@ -303,8 +303,11 @@ even when empty. Use `0` to disable one.
 - `EVENER_RECORD_APPWIRE=1` records incoming and outgoing WebSocket
   frames in `appwire-frames.jsonl` under the default state root.
 - `EVENER_RECORD_HTTP=1` records hub requests in `hub-http.jsonl`
-  under the hub state root. It copies up to 64 KiB of each body and
-  masks `/auth/` suffixes, the `token` query field, and authorization
+  under the hub state root. The [hub](../cmd/evener-hub/web.go)
+  routes paths starting with `/api/voice/` or `/api/speech/` and the
+  exact path `/api/device-pairing` around the recorder. For other
+  requests, it records up to 64 KiB of the body before authentication.
+  It masks `/auth/` suffixes, the `token` query field, and authorization
   and cookie headers.
 
 Check for `appwire-frames.jsonl` after startup. The frame recorder

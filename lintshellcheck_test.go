@@ -10,6 +10,11 @@ import (
 	"primeradiant.com/evener/gittest"
 )
 
+// fakeShellcheckVersion is a version no shellcheck release reports. Tests
+// that place fake shellcheck binaries pin it, so a shellcheck installed on
+// the machine running the tests can never satisfy the fixture's gate.
+const fakeShellcheckVersion = "9.9.9"
+
 // TestLintShellcheckRejectsWarningDefect proves the lint-shellcheck recipe
 // runs shellcheck at warning severity: a clean tracked script passes and a
 // script with a clear warning-level defect fails the gate.
@@ -112,48 +117,84 @@ func TestLintShellcheckRejectsWarningDefect(t *testing.T) {
 // pinned binary is installed.
 func TestLintShellcheckRefusesAnotherShellcheckVersion(t *testing.T) {
 	fixture, target := lintFixture(t)
-	copyRepositoryFile(t, ".", fixture, ".tool-versions", 0o644)
+	writeTestFile(t, filepath.Join(fixture, ".tool-versions"), []byte("shellcheck "+fakeShellcheckVersion+"\n"), 0o644)
 	writeTestFile(t, filepath.Join(fixture, "scripts", "clean.sh"), []byte("#!/usr/bin/env bash\nprintf '%s\\n' ok\n"), 0o644)
 	gittest.Run(t, fixture, "add", "--", "scripts/clean.sh")
 
-	other := filepath.Join(fixture, "other-shellcheck")
-	if err := os.Mkdir(other, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeTestFile(t, filepath.Join(other, "shellcheck"), []byte("#!/bin/sh\nprintf 'version: 0.0.0\\n'\n"), 0o755)
-	cmd := target("lint-shellcheck")
+	other := writeFakeShellcheck(t, filepath.Join(fixture, "other"), "0.0.0")
+	// A shellcheck installed on this machine stays on PATH behind the other
+	// version; it cannot match a pin no shellcheck release reports.
+	pathEnv := "PATH=" + filepath.Dir(other) + string(os.PathListSeparator) + os.Getenv("PATH")
+	gopathEnv := "GOPATH=" + filepath.Join(fixture, "gopath")
+
 	// A GOPATH without the installer's binary: the gate must refuse the
 	// version on PATH, not fall back to one installed on this machine.
-	cmd.Env = append(cmd.Env, "PATH="+other+string(os.PathListSeparator)+os.Getenv("PATH"), "GOPATH="+filepath.Join(fixture, "gopath"))
+	cmd := target("lint-shellcheck")
+	cmd.Env = append(cmd.Env, pathEnv, gopathEnv)
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("lint-shellcheck ran a shellcheck other than the pinned version:\n%s", out)
 	}
 
 	// make tools-shellcheck installs into GOPATH/bin; the gate uses that
 	// binary when no shellcheck of the pinned version is on PATH.
-	versions, err := os.ReadFile(filepath.Join(fixture, ".tool-versions"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pin string
-	for line := range strings.SplitSeq(string(versions), "\n") {
-		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "shellcheck" {
-			pin = fields[1]
-		}
-	}
-	if pin == "" {
-		t.Fatal(".tool-versions names no shellcheck version")
-	}
-	bin := filepath.Join(fixture, "gopath", "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeTestFile(t, filepath.Join(bin, "shellcheck"), []byte("#!/bin/sh\nprintf 'version: "+pin+"\\n'\n"), 0o755)
+	writeFakeShellcheck(t, filepath.Join(fixture, "gopath", "bin"), fakeShellcheckVersion)
 	cmd = target("lint-shellcheck")
-	cmd.Env = append(cmd.Env, "PATH="+other+string(os.PathListSeparator)+os.Getenv("PATH"), "GOPATH="+filepath.Join(fixture, "gopath"))
+	cmd.Env = append(cmd.Env, pathEnv, gopathEnv)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("lint-shellcheck did not use the pinned shellcheck in GOPATH/bin: %v\n%s", err, out)
 	}
+}
+
+// TestLintShellcheckUsesAPinnedShellcheckLaterOnPath proves the gate runs the
+// first shellcheck of the pinned version on PATH, not only the first one:
+// a PATH with an older version ahead of the pinned one passes.
+func TestLintShellcheckUsesAPinnedShellcheckLaterOnPath(t *testing.T) {
+	fixture, target := lintFixture(t)
+	writeTestFile(t, filepath.Join(fixture, ".tool-versions"), []byte("shellcheck "+fakeShellcheckVersion+"\n"), 0o644)
+	writeTestFile(t, filepath.Join(fixture, "scripts", "clean.sh"), []byte("#!/usr/bin/env bash\nprintf '%s\\n' ok\n"), 0o644)
+	gittest.Run(t, fixture, "add", "--", "scripts/clean.sh")
+
+	older := writeFakeShellcheck(t, filepath.Join(fixture, "older"), "0.0.0")
+	pinned := writeFakeShellcheck(t, filepath.Join(fixture, "pinned"), fakeShellcheckVersion)
+
+	cmd := target("lint-shellcheck")
+	cmd.Env = append(cmd.Env,
+		"PATH="+filepath.Dir(older)+string(os.PathListSeparator)+filepath.Dir(pinned)+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GOPATH="+filepath.Join(fixture, "gopath"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("lint-shellcheck did not run the pinned shellcheck behind an older one on PATH: %v\n%s", err, out)
+	}
+}
+
+// TestLintShellcheckFindsAPinnedShellcheckInADirectoryWithASpace proves the
+// gate takes each shellcheck PATH yields as one whole path: a pinned
+// shellcheck in a directory whose name has a space is run, not reported
+// missing.
+func TestLintShellcheckFindsAPinnedShellcheckInADirectoryWithASpace(t *testing.T) {
+	fixture, target := lintFixture(t)
+	writeTestFile(t, filepath.Join(fixture, ".tool-versions"), []byte("shellcheck "+fakeShellcheckVersion+"\n"), 0o644)
+	writeTestFile(t, filepath.Join(fixture, "scripts", "clean.sh"), []byte("#!/usr/bin/env bash\nprintf '%s\\n' ok\n"), 0o644)
+	gittest.Run(t, fixture, "add", "--", "scripts/clean.sh")
+
+	pinned := writeFakeShellcheck(t, filepath.Join(fixture, "bin dir"), fakeShellcheckVersion)
+
+	cmd := target("lint-shellcheck")
+	cmd.Env = append(cmd.Env,
+		"PATH="+filepath.Dir(pinned)+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GOPATH="+filepath.Join(fixture, "gopath"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("lint-shellcheck did not run the pinned shellcheck in a directory with a space in its name: %v\n%s", err, out)
+	}
+}
+
+// writeFakeShellcheck writes dir/shellcheck as a script that prints
+// version: <version> and exits 0 whatever its arguments, and returns its
+// path.
+func writeFakeShellcheck(t *testing.T, dir, version string) string {
+	t.Helper()
+	path := filepath.Join(dir, "shellcheck")
+	writeTestFile(t, path, []byte("#!/bin/sh\nprintf 'version: "+version+"\\n'\n"), 0o755)
+	return path
 }
 
 // shellcheckVersionOnPath returns the version of the shellcheck on PATH, or

@@ -20,7 +20,7 @@ const deliveryBarrier = "test/alias-barrier"
 // deliveryBarrier, which the caller has already sent.
 func notificationsUntilBarrier(t *testing.T, client *appwire.Client) []appwire.Notification {
 	t.Helper()
-	timer := time.NewTimer(2 * time.Second)
+	timer := time.NewTimer(testwait.Budget(t))
 	defer timer.Stop()
 	var got []appwire.Notification
 	for {
@@ -125,11 +125,7 @@ func openScriptedRelay(t *testing.T, client *appwire.Client, source scriptedRela
 
 func awaitRelaySubscribeCall(t *testing.T, calls <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-calls:
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for relay subscribe call")
-	}
+	testwait.Receive(t, "the relay subscribe call", calls)
 }
 
 func relayDeltaNotification(t *testing.T, threadID, ref, delta string) appwire.Notification {

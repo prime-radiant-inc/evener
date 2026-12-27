@@ -43,9 +43,10 @@ CI runs this target before linting.
 `make lint-shellcheck` checks tracked `.sh` files and extensionless
 files with a recognized shell shebang (`sh`, `bash`, `dash` or `ksh`,
 directly or through `/usr/bin/env`). It skips files missing from the
-working tree. It tries `shellcheck` on `PATH`, then the first
-`GOPATH` entry's `bin/shellcheck`. If neither matches the pin, the
-check fails. The recipe passes `--norc` to ignore local configuration
+working tree. It uses the first `shellcheck` on `PATH` that matches
+the pin, skipping other versions. If none matches, it checks the first
+`GOPATH` entry's `bin/shellcheck`. A missing or wrong version there
+also fails the check. The recipe passes `--norc` to ignore local configuration
 and `-x -P SCRIPTDIR` to follow sourced files relative to the script.
 Warnings and errors fail the check. Info and style findings do not.
 
