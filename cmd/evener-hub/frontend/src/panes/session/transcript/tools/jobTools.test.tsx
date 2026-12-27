@@ -538,6 +538,41 @@ test("job_status: body says a failed run's recorded cause, not its reason code",
   expect(screen.getByText(/Last run failed: provider returned 500/)).toBeTruthy();
 });
 
+// Soft stops are not errors — the diagnostic must not carry the danger class.
+// The reason is a code; the card says it in words (#3327).
+test.each([
+  {
+    label: "exhausted",
+    status: "exhausted",
+    reason: "budget limit reached",
+    text: /Last run exhausted: budget limit reached/,
+  },
+  {
+    label: "stopped",
+    status: "stopped",
+    reason: "stopped_by_parent",
+    text: /Last run stopped: stopped by its coordinator/,
+  },
+  {
+    label: "cancelled",
+    status: "cancelled",
+    reason: "user requested cancel",
+    text: /Last run cancelled: user requested cancel/,
+  },
+])("job_status: body renders $label outcome reason in words without danger text", ({ status, reason, text }) => {
+  const d = toolRendererFor("job_status");
+  const Body = d.body!;
+  const raw = delegateStatusRaw({
+    status: "idle",
+    last_outcome: { status, reason },
+  });
+  render(<Body item={item({ toolName: "job_status", output: JSON.stringify(raw), raw })} live={false} />);
+  const diag = screen.getByTestId("delegate-outcome-reason");
+  expect(diag).toBeTruthy();
+  expect(screen.getByText(text)).toBeTruthy();
+  expect(diag.querySelector("[class]")?.className).not.toMatch(/dangerText/);
+});
+
 test("job_status: body renders exhausted outcome reason without danger text", () => {
   const d = toolRendererFor("job_status");
   const Body = d.body!;
