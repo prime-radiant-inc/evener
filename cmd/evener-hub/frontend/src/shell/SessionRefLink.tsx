@@ -1,6 +1,6 @@
-import { paneToURL } from "../../shell/routing";
-import { openSessionByRef } from "../../shell/sessionPlacement";
-import styles from "./schedulesPane.module.css";
+import { paneToURL } from "./routing";
+import styles from "./SessionRefLink.module.css";
+import { openSessionByRef } from "./sessionPlacement";
 
 export interface SessionRefLinkProps {
   sessionRef: string;
@@ -13,7 +13,7 @@ export function SessionRefLink({ sessionRef, label }: SessionRefLinkProps) {
   const href = paneToURL("session", { ref: trimmed }) ?? undefined;
   return (
     <a
-      className={styles.sessionLink}
+      className={label === undefined ? styles.ref : styles.link}
       href={href}
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {

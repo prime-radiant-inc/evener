@@ -135,23 +135,6 @@
   overflow-wrap: anywhere;
 }
 
-.sessionLink {
-  font-family: var(--font-mono);
-  font-size: var(--font-size-caption);
-  color: var(--accent-ink);
-  text-decoration: none;
-}
-
-.sessionLink:hover {
-  text-decoration: underline;
-}
-
-.sessionLink:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: 2px;
-  border-radius: var(--radius-chip);
-}
-
 .loadMore {
   display: flex;
   justify-content: flex-start;
