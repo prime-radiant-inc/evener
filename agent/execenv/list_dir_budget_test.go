@@ -103,6 +103,17 @@ func writeListDirTree(t *testing.T, root string) {
 	}
 }
 
+// writeListDirFlat writes n leaf%03d.txt files into root, so a per-directory
+// budget shrunk for a test has a directory larger than it.
+func writeListDirFlat(t *testing.T, root string, n int) {
+	t.Helper()
+	for i := range n {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("leaf%03d.txt", i)), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func listDirTreeFixture(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -398,6 +409,27 @@ func TestListDirBudgetConstructorClampsOffsetAndLimit(t *testing.T) {
 			t.Fatalf("NewDirListBudget(offset=%d, limit=%d, charBudget=%d) = (skip=%d, window=%d, charBudget=%d), want (%d, %d, %d)",
 				tc.offset, tc.limit, tc.charBudget, b.skip, b.window, b.charBudget, tc.wantSkip, tc.wantWindow, tc.wantC)
 		}
+	}
+}
+
+// TestListDirBudgetRefusesOversizedDirectory pins the per-directory bound on
+// both arms: one directory too large to materialize is refused through the
+// same globBudgetError glob raises, visibly, rather than read whole.
+func TestListDirBudgetRefusesOversizedDirectory(t *testing.T) {
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			stubMaxGlobDirEntries(t, 10)
+			env, root := arm.build(t)
+			writeListDirFlat(t, root, 30)
+			entries, err := env.ListDirectoryWithBudget(t.Context(), root, 1, NewDirListBudget(0, 1000, 0))
+			refusal, refused := errors.AsType[*globBudgetError](err)
+			if !refused {
+				t.Fatalf("listing a 30-entry directory against a per-directory budget of 10 = (%d entries, %v), want a *globBudgetError", len(entries), err)
+			}
+			if refusal.op != "list_dir" || refusal.kind != budgetEntries {
+				t.Fatalf("refusal = (op=%q, kind=%v), want (list_dir, budgetEntries)", refusal.op, refusal.kind)
+			}
+		})
 	}
 }
 
