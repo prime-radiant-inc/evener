@@ -1,10 +1,13 @@
 package sandbox
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
@@ -22,22 +25,20 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 	t.Helper()
 	base = identifier.ResolveClean(base)
 	// Each case gets projects/group/{repo,lane,symlinked}: a main checkout, its
-	// linked worktree, and a checkout whose .git is a symlink. wide makes
-	// projects writable too.
-	setup := func(t *testing.T, workspace string, wide bool) (ResolvedPolicy, string) {
-		t.Helper()
-		projects, err := os.MkdirTemp(base, "projects-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		repo := filepath.Join(projects, "group", "repo")
+	// linked worktree, and a checkout whose .git is a symlink to real, with
+	// upstream a clone of repo beside the group. Git writes that tree once and
+	// every case gets a copy, as gitLayout does for the other layouts.
+	const templateRoot, gitLink = "/workspace-tree-template", "group/symlinked/.git"
+	tree := gitLayout("workspace tree", func() fstest.MapFS {
+		made := clean(t.TempDir())
+		repo := filepath.Join(made, "group", "repo")
 		if err := os.MkdirAll(repo, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		gittest.Run(t, repo, "init", "-q", "-b", "main")
 		gittest.Run(t, repo, "commit", "-q", "--allow-empty", "-m", "init")
-		gittest.Run(t, repo, "worktree", "add", "-q", filepath.Join(projects, "group", "lane"))
-		symlinked := filepath.Join(projects, "group", "symlinked")
+		gittest.Run(t, repo, "worktree", "add", "-q", filepath.Join(made, "group", "lane"))
+		symlinked := filepath.Join(made, "group", "symlinked")
 		gittest.Run(t, repo, "clone", "-q", repo, symlinked)
 		if err := os.Rename(filepath.Join(symlinked, ".git"), filepath.Join(symlinked, "real")); err != nil {
 			t.Fatal(err)
@@ -45,7 +46,32 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 		if err := os.Symlink("real", filepath.Join(symlinked, ".git")); err != nil {
 			t.Fatal(err)
 		}
-		gittest.Run(t, projects, "clone", "-q", repo, "upstream")
+		gittest.Run(t, made, "clone", "-q", repo, "upstream")
+		// Git records the directory it wrote the tree in; each copy replaces
+		// it. readTree cannot carry the .git link, so setup makes it again.
+		files := readTree(t, made, func(name string) bool { return name != gitLink })
+		for _, file := range files {
+			file.Data = bytes.ReplaceAll(file.Data, []byte(made), []byte(templateRoot))
+		}
+		return files
+	})
+	// wide makes projects writable too.
+	setup := func(t *testing.T, workspace string, wide bool) (ResolvedPolicy, string) {
+		t.Helper()
+		projects, err := os.MkdirTemp(base, "projects-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := make(fstest.MapFS, len(tree))
+		for path, file := range tree {
+			files[path] = &fstest.MapFile{Mode: file.Mode, Data: bytes.ReplaceAll(file.Data, []byte(templateRoot), []byte(projects))}
+		}
+		if err := errors.Join(
+			os.CopyFS(projects, files),
+			os.Symlink("real", filepath.Join(projects, gitLink)),
+		); err != nil {
+			t.Fatal(err)
+		}
 		net := true
 		cwd := filepath.Join(projects, "group", workspace)
 		policy := SandboxPolicy{Mode: mode, Network: &net, ExtraReadRoots: []string{projects}}
@@ -192,10 +218,17 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 		}
 		return false, false
 	}
+	// What git leaves behind is git's own order of work, the same whatever the
+	// mode; the workspace-write run of each shape checks it, and every other run
+	// checks that the operation is refused and the repository keeps working.
+	leftBehind := mode == ModeWorkspaceWrite
 	for _, workspace := range []string{"repo", "lane"} {
 		t.Run("refused/"+workspace+"/worktree add", func(t *testing.T) {
 			rp, cwd := setup(t, workspace, true)
 			refused(t, rp, cwd, "git worktree add -q wt")
+			if !leftBehind {
+				return
+			}
 			if pathExists(filepath.Join(cwd, "wt")) {
 				t.Error("a refused add left a checkout")
 			}
@@ -210,6 +243,9 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 			other := filepath.Join(filepath.Dir(cwd), "other")
 			gittest.Run(t, cwd, "worktree", "add", "-q", other)
 			refused(t, rp, cwd, "git worktree remove ../other")
+			if !leftBehind {
+				return
+			}
 			if pathExists(other) {
 				t.Error("git kept the checkout, which it deletes before the registry entry")
 			}
@@ -226,6 +262,9 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 			other, moved := filepath.Join(filepath.Dir(cwd), "other"), filepath.Join(filepath.Dir(cwd), "moved")
 			gittest.Run(t, cwd, "worktree", "add", "-q", other)
 			refused(t, rp, cwd, "git worktree move ../other ../moved")
+			if !leftBehind {
+				return
+			}
 			// Git moves the checkout before it updates the registry entry.
 			if !pathExists(moved) || pathExists(other) {
 				t.Error("the checkout is not at its new place")
@@ -244,11 +283,13 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 	t.Run("refused/lane/"+absorbSubmodule, func(t *testing.T) {
 		rp, cwd := setup(t, "lane", true)
 		refused(t, rp, cwd, absorb)
-		if !isRealDir(filepath.Join(cwd, "k", ".git")) {
-			t.Error("the submodule's git dir left its place")
-		}
-		if pathExists(filepath.Join(rp.Git.GitDir, "modules", "k")) {
-			t.Error("part of the submodule's git dir was moved")
+		if leftBehind {
+			if !isRealDir(filepath.Join(cwd, "k", ".git")) {
+				t.Error("the submodule's git dir left its place")
+			}
+			if pathExists(filepath.Join(rp.Git.GitDir, "modules", "k")) {
+				t.Error("part of the submodule's git dir was moved")
+			}
 		}
 		if out, ok := run(t, rp, cwd, gitEnv+"cd k && echo x > f && git add f && git commit -qm f && git fsck --no-dangling"); !ok {
 			t.Errorf("the submodule stopped working:\n%s", out)
