@@ -893,6 +893,9 @@ func TestInfraReadRootsMustBeAbsolute(t *testing.T) {
 	if ref.Kind != RefusalDefinitive || ref.Mode != ModeRestricted || !ref.Net {
 		t.Errorf("refusal kind=%v mode=%v net=%v, want definitive restricted refusal with net on", ref.Kind, ref.Mode, ref.Net)
 	}
+	if want := `extra sandbox root "relative/hooks" must be an absolute path`; ref.Reason != want {
+		t.Errorf("refusal reason = %q, want %q", ref.Reason, want)
+	}
 }
 
 // TestResolveWriteBlockedOffConfinesFileTools pins the degraded read-only
@@ -955,6 +958,9 @@ func TestResolveWriteBlockedOffNeedsAnAbsoluteHome(t *testing.T) {
 	if ref.Kind != RefusalDefinitive || ref.Mode != ModeOff || !ref.Net {
 		t.Errorf("refusal kind=%v mode=%v net=%v, want definitive off refusal with net on", ref.Kind, ref.Mode, ref.Net)
 	}
+	if want := `cannot anchor the credential denylist: the session's home directory is not an absolute path; sandboxing without a resolvable home would silently unmask credential directories`; ref.Reason != want {
+		t.Errorf("refusal reason = %q, want %q", ref.Reason, want)
+	}
 	if rp := mustResolve(t, SandboxPolicy{Mode: ModeOff}, homeless, dir); rp.FileToolConfined() {
 		t.Error("plain off must still resolve on a host with no home; it confines nothing")
 	}
@@ -971,6 +977,9 @@ func TestResolveWriteBlockedOffRefusesWhereFileToolsCannotEnforce(t *testing.T) 
 	ref := mustRefuse(t, SandboxPolicy{Mode: ModeOff, WriteBlocked: true}, windowsHost(), dir, "")
 	if ref.Kind != RefusalDefinitive || ref.Mode != ModeOff || !ref.Net {
 		t.Errorf("refusal kind=%v mode=%v net=%v, want definitive off refusal with net on", ref.Kind, ref.Mode, ref.Net)
+	}
+	if want := `a write-blocked sandbox is enforced by the in-process file tools, which have no race-safe primitives on windows; only an unconfined --sandbox off is available there`; ref.Reason != want {
+		t.Errorf("refusal reason = %q, want %q", ref.Reason, want)
 	}
 	// Plain off still resolves everywhere, including Windows: it is today's
 	// behavior with no containment and no enforcement to be missing.
