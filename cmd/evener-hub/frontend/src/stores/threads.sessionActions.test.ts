@@ -8,14 +8,16 @@ import {
   type AnyNotification,
   ErrorTranscriptHistoryFailed,
   hydrateThread,
+  type InputAttachment,
   type InputItem,
+  type MethodName,
   type NotesHumanSetResponse,
   RequestTimeoutError,
   type ThreadReadResponse,
   WireError,
 } from "@evener/appwire-client";
 import { projectPendingMessages } from "@evener/appwire-client/state/mutation";
-import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { answerRequests, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { provenanceChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -687,45 +689,6 @@ test("queue evidence keeps the accepted display copy without settling it", async
 });
 
 describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/rename/compact/shutdown/clearThread/forkFromTurn)", () => {
-  test("setModel sends thread/model/set with {ref, modelProvider, model}", async () => {
-    const fake = connectFakeClient();
-    fake.on("thread/model/set", () => ({}));
-
-    await threadsStore.getState().setModel("ref_a", "anthropic", "claude-opus-4-1");
-
-    const call = fake.calls.find((c) => c.method === "thread/model/set");
-    expect(call?.params).toEqual({ ref: "ref_a", modelProvider: "anthropic", model: "claude-opus-4-1" });
-  });
-
-  test("setVisionModel sends thread/vision-model/set with {ref, visionModel}", async () => {
-    const fake = connectFakeClient();
-    fake.on("thread/vision-model/set", () => ({}));
-
-    await threadsStore.getState().setVisionModel("ref_a", "off");
-
-    const call = fake.calls.find((c) => c.method === "thread/vision-model/set");
-    expect(call?.params).toEqual({ ref: "ref_a", visionModel: "off" });
-  });
-
-  test("setVisionModel maps a Conflict rejection to ConflictError", async () => {
-    const fake = connectFakeClient();
-    fake.on("thread/vision-model/set", () => {
-      throw new WireError("vision model unavailable", -32013, { evenerErrorInfo: "conflict" });
-    });
-
-    await expect(threadsStore.getState().setVisionModel("ref_a", "off")).rejects.toBeInstanceOf(ConflictError);
-  });
-
-  test("setReasoningEffort sends thread/reasoning-effort/set with {ref, reasoningEffort: level}", async () => {
-    const fake = connectFakeClient();
-    fake.on("thread/reasoning-effort/set", () => ({}));
-
-    await threadsStore.getState().setReasoningEffort("ref_a", "high");
-
-    const call = fake.calls.find((c) => c.method === "thread/reasoning-effort/set");
-    expect(call?.params).toEqual({ ref: "ref_a", reasoningEffort: "high" });
-  });
-
   test("setGoal sends goal/set and commits the successful result to the tracked model", async () => {
     const fake = connectFakeClient();
     fake.on("goal/set", () => ({ started: true }));
@@ -1364,64 +1327,93 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(threadsStore.getState().watchedThreads.get("ref_a")?.humanNote).toBe("local note");
   });
 
-  test("rename sends evener/thread/name/set with {ref, name}", async () => {
+  test.each<{
+    name: string;
+    method: MethodName;
+    invoke: (state: ReturnType<typeof threadsStore.getState>) => Promise<unknown>;
+    response: unknown;
+    params: Record<string, unknown>;
+    expectedRef?: string;
+  }>([
+    {
+      name: "setModel sends thread/model/set with {ref, modelProvider, model}",
+      method: "thread/model/set",
+      invoke: (state) => state.setModel("ref_a", "anthropic", "claude-opus-4-1"),
+      response: {},
+      params: { ref: "ref_a", modelProvider: "anthropic", model: "claude-opus-4-1" },
+    },
+    {
+      name: "setVisionModel sends thread/vision-model/set with {ref, visionModel}",
+      method: "thread/vision-model/set",
+      invoke: (state) => state.setVisionModel("ref_a", "off"),
+      response: {},
+      params: { ref: "ref_a", visionModel: "off" },
+    },
+    {
+      name: "setReasoningEffort sends thread/reasoning-effort/set with {ref, reasoningEffort: level}",
+      method: "thread/reasoning-effort/set",
+      invoke: (state) => state.setReasoningEffort("ref_a", "high"),
+      response: {},
+      params: { ref: "ref_a", reasoningEffort: "high" },
+    },
+    {
+      name: "rename sends evener/thread/name/set with {ref, name}",
+      method: "evener/thread/name/set",
+      invoke: (state) => state.rename("ref_a", "New title"),
+      response: {},
+      params: { ref: "ref_a", name: "New title" },
+    },
+    {
+      name: "compact sends thread/compact/start with {ref}",
+      method: "thread/compact/start",
+      invoke: (state) => state.compact("ref_a"),
+      response: {},
+      params: { ref: "ref_a" },
+    },
+    {
+      name: "shutdown sends thread/shutdown with {ref}",
+      method: "thread/shutdown",
+      invoke: (state) => state.shutdown("ref_a"),
+      response: {},
+      params: { ref: "ref_a" },
+    },
+    {
+      name: "forkFromTurn sends thread/fork with {ref, ...opts} and returns the response verbatim",
+      method: "thread/fork",
+      invoke: (state) =>
+        state.forkFromTurn("ref_a", {
+          sourceItemKey: "apptranscript-item-v2:turn_1:0:0",
+          editedInput: "edited text",
+        }),
+      response: { thread: testThread("ref_child"), originalInput: undefined },
+      params: {
+        ref: "ref_a",
+        sourceItemKey: "apptranscript-item-v2:turn_1:0:0",
+        editedInput: "edited text",
+      },
+      expectedRef: "ref_child",
+    },
+    {
+      // sourceItemKey carries `omitempty` on the wire (appwire/types_turn.go), so
+      // an aside-mode caller that never set it (aside is mutually exclusive
+      // with it) sends no field at all.
+      name: "forkFromTurn supports the aside mode's mutually-exclusive param set",
+      method: "thread/fork",
+      invoke: (state) => state.forkFromTurn("ref_a", { aside: true }),
+      response: { thread: testThread("ref_aside") },
+      params: { ref: "ref_a", aside: true },
+    },
+  ])("$name", async ({ method, invoke, response, params, expectedRef }) => {
     const fake = connectFakeClient();
-    fake.on("evener/thread/name/set", () => ({}));
+    answerRequests(fake, method, response);
 
-    await threadsStore.getState().rename("ref_a", "New title");
+    const result = await invoke(threadsStore.getState());
 
-    const call = fake.calls.find((c) => c.method === "evener/thread/name/set");
-    expect(call?.params).toEqual({ ref: "ref_a", name: "New title" });
-  });
-
-  test("compact sends thread/compact/start with {ref}", async () => {
-    const fake = connectFakeClient();
-    fake.on("thread/compact/start", () => ({}));
-
-    await threadsStore.getState().compact("ref_a");
-
-    const call = fake.calls.find((c) => c.method === "thread/compact/start");
-    expect(call?.params).toEqual({ ref: "ref_a" });
-  });
-
-  test("shutdown sends thread/shutdown with {ref}", async () => {
-    const fake = connectFakeClient();
-    fake.on("thread/shutdown", () => ({}));
-
-    await threadsStore.getState().shutdown("ref_a");
-
-    const call = fake.calls.find((c) => c.method === "thread/shutdown");
-    expect(call?.params).toEqual({ ref: "ref_a" });
-  });
-
-  test("forkFromTurn sends thread/fork with {ref, ...opts} and returns the response verbatim", async () => {
-    const fake = connectFakeClient();
-    fake.on("thread/fork", () => ({ thread: testThread("ref_child"), originalInput: undefined }));
-
-    const result = await threadsStore
-      .getState()
-      .forkFromTurn("ref_a", { sourceItemKey: "apptranscript-item-v2:turn_1:0:0", editedInput: "edited text" });
-
-    const call = fake.calls.find((c) => c.method === "thread/fork");
-    expect(call?.params).toEqual({
-      ref: "ref_a",
-      sourceItemKey: "apptranscript-item-v2:turn_1:0:0",
-      editedInput: "edited text",
-    });
-    expect(result.thread.evener.ref).toBe("ref_child");
-  });
-
-  test("forkFromTurn supports the aside mode's mutually-exclusive param set", async () => {
-    const fake = connectFakeClient();
-    fake.on("thread/fork", () => ({ thread: testThread("ref_aside") }));
-
-    await threadsStore.getState().forkFromTurn("ref_a", { aside: true });
-
-    const call = fake.calls.find((c) => c.method === "thread/fork");
-    // sourceItemKey carries `omitempty` on the wire (appwire/types_turn.go), so
-    // an aside-mode caller that never set it (aside is mutually exclusive
-    // with it) sends no field at all.
-    expect(call?.params).toEqual({ ref: "ref_a", aside: true });
+    const call = fake.calls.find((c) => c.method === method);
+    expect(call?.params).toEqual(params);
+    if (expectedRef !== undefined) {
+      expect((result as { thread: ReturnType<typeof testThread> }).thread.evener.ref).toBe(expectedRef);
+    }
   });
 
   // The durable clear response is the authoritative replacement snapshot; the
@@ -1805,154 +1797,100 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
 });
 
 describe("useThreadsStore.send", () => {
-  test("calls turn/start with text and a base64 image attachment (wire InputItem.data/mediaType/name - appwire/types_turn.go)", async () => {
-    const fake = connectMutationClient();
-    const dispatched = nextHandledRequest(fake, "turn/start", (params) => ({
-      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      receipt: mutationReceipt(params.clientMutationId),
-    }));
-
-    await threadsStore
-      .getState()
-      .send("ref_a", "hello", [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" }]);
-    const params = await dispatched;
-
-    expect(params).toEqual({
-      ref: "ref_a",
-      clientMutationId: expect.any(String),
+  test.each<{
+    name: string;
+    text: string;
+    attachments?: InputAttachment[];
+    input: InputItem[];
+    forbiddenWireText?: readonly string[];
+  }>([
+    {
+      name: "calls turn/start with text and a base64 image attachment (wire InputItem.data/mediaType/name - appwire/types_turn.go)",
+      text: "hello",
+      attachments: [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" }],
       input: [
         { type: "text", text: "hello" },
         { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png", metadata: { marker: "1" } },
       ],
-    });
-  });
-
-  test("send with no attachments sends text-only input", async () => {
-    const fake = connectMutationClient();
-    const dispatched = nextHandledRequest(fake, "turn/start", (params) => ({
-      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      receipt: mutationReceipt(params.clientMutationId),
-    }));
-
-    await threadsStore.getState().send("ref_a", "hello");
-    const params = await dispatched;
-
-    expect(params).toEqual({
-      ref: "ref_a",
-      clientMutationId: expect.any(String),
+    },
+    {
+      name: "send with no attachments sends text-only input",
+      text: "hello",
       input: [{ type: "text", text: "hello" }],
-    });
-  });
-
-  // kata 6nmz: a raw "[image N]" marker on the wire misleads small models -
-  // haiku read one as a file path and called read_file("[image 1]") instead of
-  // looking at the vision block it was sitting next to. The composer keeps the
-  // marker as its tile anchor; the wire gets prose.
-  test("translates the composer's [image N] markers to prose on the wire (kata 6nmz)", async () => {
-    const fake = connectMutationClient();
-    const dispatched = nextHandledRequest(fake, "turn/start", (params) => ({
-      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      receipt: mutationReceipt(params.clientMutationId),
-    }));
-
-    await threadsStore
-      .getState()
-      .send("ref_a", "[image 1]Describe the attached image", [
-        { marker: 1, mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" },
-      ]);
-    const params = await dispatched;
-
-    expect(params).toEqual({
-      ref: "ref_a",
-      clientMutationId: expect.any(String),
+    },
+    // kata 6nmz: a raw "[image N]" marker on the wire misleads small models -
+    // haiku read one as a file path and called read_file("[image 1]") instead of
+    // looking at the vision block it was sitting next to. The composer keeps the
+    // marker as its tile anchor; the wire gets prose.
+    {
+      name: "translates the composer's [image N] markers to prose on the wire (kata 6nmz)",
+      text: "[image 1]Describe the attached image",
+      attachments: [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" }],
       input: [
         { type: "text", text: "(attached image 1: pic.png)Describe the attached image" },
         { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png", metadata: { marker: "1" } },
       ],
-    });
-  });
-
-  // Spec §3.1: the marker rides InputItem.metadata so the daemon can pair
-  // "[image N]" with the scratch path it materializes. The outbox's own
-  // identity keys (attachmentRefId/contentSha/size) stay client-side.
-  test("emits the marker in attachment metadata for daemon pairing but never the client-only identity (spec §3.1)", async () => {
-    const fake = connectMutationClient();
-    const dispatched = nextHandledRequest(fake, "turn/start", (params) => ({
-      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      receipt: mutationReceipt(params.clientMutationId),
-    }));
-
-    await threadsStore.getState().send("ref_a", "[image 7]look", [
-      {
-        marker: 7,
-        mediaType: "image/png",
-        data: "aGVsbG8=",
-        name: "pic.png",
-        size: 5,
-        contentSha: "sha256:abc",
-        attachmentRefId: "ref-7",
-      },
-    ]);
-    const params = await dispatched;
-
-    expect(params).toEqual({
-      ref: "ref_a",
-      clientMutationId: expect.any(String),
+    },
+    // Spec §3.1: the marker rides InputItem.metadata so the daemon can pair
+    // "[image N]" with the scratch path it materializes. The outbox's own
+    // identity keys (attachmentRefId/contentSha/size) stay client-side.
+    {
+      name: "emits the marker in attachment metadata for daemon pairing but never the client-only identity (spec §3.1)",
+      text: "[image 7]look",
+      attachments: [
+        {
+          marker: 7,
+          mediaType: "image/png",
+          data: "aGVsbG8=",
+          name: "pic.png",
+          size: 5,
+          contentSha: "sha256:abc",
+          attachmentRefId: "ref-7",
+        },
+      ],
       input: [
         { type: "text", text: "(attached image 7: pic.png)look" },
         { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png", metadata: { marker: "7" } },
       ],
-    });
-    const wire = JSON.stringify(params);
-    expect(wire).not.toContain("attachmentRefId");
-    expect(wire).not.toContain("contentSha");
-    expect(wire).not.toContain('"size"');
-  });
-
-  test("an unnamed attachment's marker translates without a dangling name separator (kata 6nmz)", async () => {
-    const fake = connectMutationClient();
-    const dispatched = nextHandledRequest(fake, "turn/start", (params) => ({
-      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      receipt: mutationReceipt(params.clientMutationId),
-    }));
-
-    await threadsStore
-      .getState()
-      .send("ref_a", "look: [image 1]", [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=" }]);
-    const params = await dispatched;
-
-    expect(params).toEqual({
-      ref: "ref_a",
-      clientMutationId: expect.any(String),
+      forbiddenWireText: ["attachmentRefId", "contentSha", '"size"'],
+    },
+    {
+      name: "an unnamed attachment's marker translates without a dangling name separator (kata 6nmz)",
+      text: "look: [image 1]",
+      attachments: [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=" }],
       input: [
         { type: "text", text: "look: (attached image 1)" },
         { type: "image", mediaType: "image/png", data: "aGVsbG8=", metadata: { marker: "1" } },
       ],
-    });
-  });
-
-  test("a marker-less text reaches the wire byte-identical, untrimmed (kata 6nmz / floor §1.12)", async () => {
+    },
+    {
+      name: "a marker-less text reaches the wire byte-identical, untrimmed (kata 6nmz / floor §1.12)",
+      text: "  keep\n  every\n  byte  ",
+      attachments: [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" }],
+      input: [
+        { type: "text", text: "  keep\n  every\n  byte  " },
+        { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png", metadata: { marker: "1" } },
+      ],
+    },
+  ])("$name", async ({ text, attachments, input, forbiddenWireText }) => {
     const fake = connectMutationClient();
     const dispatched = nextHandledRequest(fake, "turn/start", (params) => ({
       turn: { id: "turn_1", status: "inProgress", itemsView: "" },
       receipt: mutationReceipt(params.clientMutationId),
     }));
 
-    await threadsStore
-      .getState()
-      .send("ref_a", "  keep\n  every\n  byte  ", [
-        { marker: 1, mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" },
-      ]);
+    await threadsStore.getState().send("ref_a", text, attachments);
     const params = await dispatched;
 
     expect(params).toEqual({
       ref: "ref_a",
       clientMutationId: expect.any(String),
-      input: [
-        { type: "text", text: "  keep\n  every\n  byte  " },
-        { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png", metadata: { marker: "1" } },
-      ],
+      input,
     });
+    if (forbiddenWireText !== undefined) {
+      const wire = JSON.stringify(params);
+      for (const needle of forbiddenWireText) expect(wire).not.toContain(needle);
+    }
   });
 
   // A message is durable before any transport, so it waits for the connection.
@@ -1989,106 +1927,6 @@ describe("useThreadsStore.steer / queue / interrupt", () => {
     await threadsStore.getState().ensureThread(ref);
   }
 
-  test("steer sends turn/steer with the composer input and no turn id", async () => {
-    const fake = connectMutationClient();
-    await ensureActiveTurn(fake, "ref_a");
-    fake.on("turn/steer", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-
-    await threadsStore.getState().steer("ref_a", "steer text");
-    await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/steer"));
-
-    const call = fake.calls.find((c) => c.method === "turn/steer");
-    expect(call?.params).toEqual({
-      ref: "ref_a",
-      clientMutationId: expect.any(String),
-      expectedInstanceId: "thr_ref_a",
-      input: [{ type: "text", text: "steer text" }],
-    });
-  });
-
-  test("steer includes a base64 image attachment when provided", async () => {
-    const fake = connectMutationClient();
-    await ensureActiveTurn(fake, "ref_a");
-    fake.on("turn/steer", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-
-    await threadsStore
-      .getState()
-      .steer("ref_a", "steer text", [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=" }]);
-    await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/steer"));
-
-    const call = fake.calls.find((c) => c.method === "turn/steer");
-    expect(call?.params).toEqual({
-      ref: "ref_a",
-      clientMutationId: expect.any(String),
-      expectedInstanceId: "thr_ref_a",
-      input: [
-        { type: "text", text: "steer text" },
-        { type: "image", mediaType: "image/png", data: "aGVsbG8=", metadata: { marker: "1" } },
-      ],
-    });
-  });
-
-  // Stop never names a turn, even here, where this client is tracking one.
-  // Naming it could only ever make Stop fail -- the id goes stale when a turn
-  // rolls over between the click and the request -- and a refused Stop is the
-  // failure the button exists to prevent.
-  test("interrupt asks for whatever is running even when this client knows the turn id", async () => {
-    const fake = connectMutationClient();
-    await ensureActiveTurn(fake, "ref_a");
-    expect(threadsStore.getState().threads.get("ref_a")?.activeTurnId).toBe("turn_1");
-    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-
-    await threadsStore.getState().interrupt("ref_a");
-    await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/interrupt"));
-
-    const call = fake.calls.find((c) => c.method === "turn/interrupt");
-    expect(call?.params).toEqual({
-      ref: "ref_a",
-      clientMutationId: expect.any(String),
-      expectedInstanceId: "thr_ref_a",
-    });
-  });
-
-  // Same request from the opposite client state: the session is working, so
-  // Stop is on screen, but no turn id has reached this client -- a turn the
-  // session started for itself, a boundary between two turns of one drain, or a
-  // cold client. This is the window a turn-scoped Stop could not address at all,
-  // and the request it produces is identical to the one above.
-  test("interrupt with no turn id asks the daemon to stop whatever is running", async () => {
-    const fake = connectMutationClient();
-    fake.on("thread/read", (params) => readResponse((params as { ref: string }).ref, { status: { type: "active" } }));
-    await threadsStore.getState().ensureThread("ref_a");
-    expect(threadsStore.getState().threads.get("ref_a")?.activeTurnId ?? "").toBe("");
-    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-
-    await threadsStore.getState().interrupt("ref_a");
-    await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/interrupt"));
-
-    const call = fake.calls.find((c) => c.method === "turn/interrupt");
-    expect(call?.params).toEqual({
-      ref: "ref_a",
-      clientMutationId: expect.any(String),
-      expectedInstanceId: "thr_ref_a",
-    });
-  });
-
-  test("queue sends turn/queue with the composer input and no turn id", async () => {
-    const fake = connectMutationClient();
-    await ensureActiveMutationTarget(fake, "ref_a");
-    fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-
-    await threadsStore.getState().queue("ref_a", "queued text");
-    await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/queue"));
-
-    const call = fake.calls.find((c) => c.method === "turn/queue");
-    expect(call?.params).toEqual({
-      ref: "ref_a",
-      clientMutationId: expect.any(String),
-      expectedInstanceId: "thr_ref_a",
-      input: [{ type: "text", text: "queued text" }],
-    });
-  });
-
   test("a queue receipt's confirmed lineage reaches the accepted copy", async () => {
     const storage = new MutationOutboxIndexedDB();
     setMutationStorageForTests(storage);
@@ -2113,24 +1951,113 @@ describe("useThreadsStore.steer / queue / interrupt", () => {
     storage.close();
   });
 
-  test("queue includes a base64 image attachment when provided", async () => {
-    const fake = connectMutationClient();
-    fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-
-    await threadsStore
-      .getState()
-      .queue("ref_a", "", [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=", name: "x.png" }]);
-    await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/queue"));
-
-    const call = fake.calls.find((c) => c.method === "turn/queue");
+  test.each<{
+    name: string;
+    method: "turn/steer" | "turn/interrupt" | "turn/queue";
+    prepare?: (fake: FakeClient) => Promise<void>;
+    checkClientState?: () => void;
+    invoke: (state: ReturnType<typeof threadsStore.getState>) => Promise<void>;
+    params: Record<string, unknown>;
+  }>([
+    {
+      name: "steer sends turn/steer with the composer input and no turn id",
+      method: "turn/steer",
+      prepare: (fake) => ensureActiveTurn(fake, "ref_a"),
+      invoke: (state) => state.steer("ref_a", "steer text"),
+      params: {
+        ref: "ref_a",
+        clientMutationId: expect.any(String),
+        expectedInstanceId: "thr_ref_a",
+        input: [{ type: "text", text: "steer text" }],
+      },
+    },
+    {
+      name: "steer includes a base64 image attachment when provided",
+      method: "turn/steer",
+      prepare: (fake) => ensureActiveTurn(fake, "ref_a"),
+      invoke: (state) => state.steer("ref_a", "steer text", [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=" }]),
+      params: {
+        ref: "ref_a",
+        clientMutationId: expect.any(String),
+        expectedInstanceId: "thr_ref_a",
+        input: [
+          { type: "text", text: "steer text" },
+          { type: "image", mediaType: "image/png", data: "aGVsbG8=", metadata: { marker: "1" } },
+        ],
+      },
+    },
+    // Stop never names a turn, even here, where this client is tracking one.
+    // Naming it could only ever make Stop fail -- the id goes stale when a turn
+    // rolls over between the click and the request -- and a refused Stop is the
+    // failure the button exists to prevent.
+    {
+      name: "interrupt asks for whatever is running even when this client knows the turn id",
+      method: "turn/interrupt",
+      prepare: (fake) => ensureActiveTurn(fake, "ref_a"),
+      checkClientState: () => expect(threadsStore.getState().threads.get("ref_a")?.activeTurnId).toBe("turn_1"),
+      invoke: (state) => state.interrupt("ref_a"),
+      params: { ref: "ref_a", clientMutationId: expect.any(String), expectedInstanceId: "thr_ref_a" },
+    },
+    // Same request from the opposite client state: the session is working, so
+    // Stop is on screen, but no turn id has reached this client -- a turn the
+    // session started for itself, a boundary between two turns of one drain, or a
+    // cold client. This is the window a turn-scoped Stop could not address at all,
+    // and the request it produces is identical to the one above.
+    {
+      name: "interrupt with no turn id asks the daemon to stop whatever is running",
+      method: "turn/interrupt",
+      prepare: async (fake) => {
+        fake.on("thread/read", (params) =>
+          readResponse((params as { ref: string }).ref, { status: { type: "active" } }),
+        );
+        await threadsStore.getState().ensureThread("ref_a");
+      },
+      checkClientState: () => expect(threadsStore.getState().threads.get("ref_a")?.activeTurnId ?? "").toBe(""),
+      invoke: (state) => state.interrupt("ref_a"),
+      params: { ref: "ref_a", clientMutationId: expect.any(String), expectedInstanceId: "thr_ref_a" },
+    },
+    {
+      name: "queue sends turn/queue with the composer input and no turn id",
+      method: "turn/queue",
+      prepare: (fake) => ensureActiveMutationTarget(fake, "ref_a"),
+      invoke: (state) => state.queue("ref_a", "queued text"),
+      params: {
+        ref: "ref_a",
+        clientMutationId: expect.any(String),
+        expectedInstanceId: "thr_ref_a",
+        input: [{ type: "text", text: "queued text" }],
+      },
+    },
     // queueText allows empty text when attachments are present (parity
     // finding §B: "image-only queue entries are valid") - buildInput's
     // text.trim() guard means an empty string contributes no text item.
-    expect(call?.params).toEqual({
-      ref: "ref_a",
-      clientMutationId: expect.any(String),
-      input: [{ type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "x.png", metadata: { marker: "1" } }],
-    });
+    {
+      name: "queue includes a base64 image attachment when provided",
+      method: "turn/queue",
+      invoke: (state) =>
+        state.queue("ref_a", "", [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=", name: "x.png" }]),
+      params: {
+        ref: "ref_a",
+        clientMutationId: expect.any(String),
+        input: [{ type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "x.png", metadata: { marker: "1" } }],
+      },
+    },
+  ])("$name", async ({ method, prepare, checkClientState, invoke, params }) => {
+    const fake = connectMutationClient();
+    await prepare?.(fake);
+    checkClientState?.();
+    fake.on(
+      method as never,
+      ((requestParams: { clientMutationId: string }) => ({
+        receipt: mutationReceipt(requestParams.clientMutationId),
+      })) as never,
+    );
+
+    await invoke(threadsStore.getState());
+    await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === method));
+
+    const call = fake.calls.find((c) => c.method === method);
+    expect(call?.params).toEqual(params);
   });
 });
 

@@ -25,7 +25,6 @@ import {
   acquireBackgroundThread,
   discardRecoveryMutation,
   installHydrationRetrySchedulerForTests,
-  installMutationBroadcastChannelForTests,
   installResumeRetrySchedulerForTests,
   notifyReadyForMutationDispatch,
   removeQueuedMutation,
@@ -51,6 +50,7 @@ import {
   flushUntilArrived,
   hydratedFallbackTarget,
   queueIntent,
+  recordOutboxWakeups,
   trackScheduledResumeRetries,
 } from "./threadsStopDurabilityTestUtils";
 
@@ -620,17 +620,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // sibling tabs need the same wake or they keep rendering the row (with its
   // Retry/Discard affordances) until an unrelated event re-projects.
   test("a discarded recovery row broadcasts the cross-tab wakeup", async () => {
-    const wakeups: string[] = [];
-    const uninstallChannel = installMutationBroadcastChannelForTests(() => {
-      const channel = new EventTarget();
-      return Object.assign(channel, {
-        postMessage(message: unknown) {
-          const wakeup = message as { version?: number; targetRef?: string };
-          if (wakeup.version === 1 && typeof wakeup.targetRef === "string") wakeups.push(wakeup.targetRef);
-        },
-        close() {},
-      });
-    });
+    const { refs: wakeups, uninstall: uninstallChannel } = recordOutboxWakeups();
     try {
       const indexedDB = new IDBFactory();
       const databaseName = "evener-mutation-outbox-discard-cross-tab-wakeup";

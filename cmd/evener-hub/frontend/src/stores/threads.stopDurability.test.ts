@@ -7,7 +7,7 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { cleanup } from "@testing-library/react";
 import { IDBDatabase, IDBFactory, IDBKeyRange, IDBVersionChangeEvent } from "fake-indexeddb";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/pendingTurnsStore";
 import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
 import { resetWorkspaceStoreForTests } from "../shell/workspace";
@@ -21,7 +21,6 @@ import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { blockedUpgradeRequest, wedgeDatabaseOpens } from "./testing/stalledIndexedDB";
 import {
   installHydrationRetrySchedulerForTests,
-  installMutationBroadcastChannelForTests,
   notifyReadyForMutationDispatch,
   resetThreadsStoreForTests,
   setMutationStorageForTests,
@@ -40,7 +39,12 @@ import {
   readResponse,
   timeOutDurableEnqueues,
 } from "./threadsSessionActionsTestUtils";
-import { flushUntilArrived, hydratedFallbackTarget, queueIntent } from "./threadsStopDurabilityTestUtils";
+import {
+  flushUntilArrived,
+  hydratedFallbackTarget,
+  queueIntent,
+  recordOutboxWakeups,
+} from "./threadsStopDurabilityTestUtils";
 
 interface ScheduledHydrationRetry {
   attempt: number;
@@ -634,17 +638,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // ref afterward, and a bounded-history reload that drops the delivery item
   // would resurrect the duplicate row for good.
   test("a refused promote landing after its entry's delivery settles immediately", async () => {
-    const wakeups: string[] = [];
-    const uninstallChannel = installMutationBroadcastChannelForTests(() => {
-      const channel = new EventTarget();
-      return Object.assign(channel, {
-        postMessage(message: unknown) {
-          const wakeup = message as { version?: number; targetRef?: string };
-          if (wakeup.version === 1 && typeof wakeup.targetRef === "string") wakeups.push(wakeup.targetRef);
-        },
-        close() {},
-      });
-    });
+    const { refs: wakeups, uninstall: uninstallChannel } = recordOutboxWakeups();
     try {
       const { storage, fake } = await hydratedFallbackTarget({
         indexedDB: new IDBFactory(),
@@ -751,6 +745,8 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // publication must settle the refused promote against the evidence the
   // frame's items carry.
   test("a refused promote settles from a live accepted frame that first shows the delivery", async () => {
+    const { wakeups, uninstall } = recordOutboxWakeups();
+    onTestFinished(uninstall);
     const { storage, fake } = await hydratedFallbackTarget({
       indexedDB: new IDBFactory(),
       databaseName: "evener-mutation-outbox-promote-live-frame-settle",
@@ -808,6 +804,9 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     const unsubscribePersistence = subscribeMutationPersistence((refs) => {
       persistedRefs.push([...refs]);
     });
+    // The press's own enqueue already announced this ref; the retire owes
+    // its OWN broadcast, so count from the settle moment onward.
+    wakeups.length = 0;
     fake.emitNotification({
       method: "history/updated",
       params: {
@@ -835,96 +834,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     expect(transfers.length).toBe(1);
     unsubscribePersistence();
     expect(persistedRefs.some((refs) => refs.includes("ref_a"))).toBe(true);
+    // The cross-tab half of the settle (issue #6520): the tab that retires the
+    // recovery refreshed its own projection through notifyMutationPersistence,
+    // but sibling tabs cache the stale row with nothing local to clear it. The
+    // retire must also announce on the outbox's broadcast channel, so the
+    // siblings' discovery re-projects and drops the stale row.
+    expect(wakeups).toContainEqual({ version: 1, targetRef: "ref_a" });
     storage.close();
-  });
-
-  // The cross-tab half of the settle (issue #6520): the tab that retires the
-  // recovery refreshed its own projection through notifyMutationPersistence,
-  // but sibling tabs cache the stale row with nothing local to clear it. The
-  // retire must also announce on the outbox's broadcast channel, so the
-  // siblings' discovery re-projects and drops the stale row.
-  test("a settle that retires the refused promote broadcasts the cross-tab wakeup", async () => {
-    const wakeups: Array<{ version: number; targetRef: string }> = [];
-    const uninstallChannel = installMutationBroadcastChannelForTests(() => {
-      const channel = new EventTarget();
-      return Object.assign(channel, {
-        postMessage(message: unknown) {
-          const wakeup = message as { version?: number; targetRef?: string };
-          if (wakeup.version === 1 && typeof wakeup.targetRef === "string") {
-            wakeups.push({ version: wakeup.version, targetRef: wakeup.targetRef });
-          }
-        },
-        close() {},
-      });
-    });
-    try {
-      const { storage, fake } = await hydratedFallbackTarget({
-        indexedDB: new IDBFactory(),
-        databaseName: "evener-mutation-outbox-promote-cross-tab-wakeup",
-      });
-      const staleRead = () =>
-        readResponse("ref_a", {
-          turns: [{ id: "turn_1", status: "completed", itemsView: "full", items: [] }],
-          evener: {
-            ref: "ref_a",
-            capabilities: CAPABILITIES,
-            queue: { revision: 8, depth: 0, ids: [] },
-          },
-        });
-      fake.on("thread/read", () => staleRead());
-      await threadsStore.getState().refreshThread("ref_a");
-      await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length === 0);
-      fake.on("turn/promoteQueuedAsSteer", (params) => {
-        throw new WireError("promote: queue index 0 out of range (depth 0)", -32011, {
-          clientMutationId: params.clientMutationId,
-          mutationOutcome: "notAccepted",
-          retryDisposition: "none",
-          cause: "journaledRejection",
-        });
-      });
-      await threadsStore
-        .getState()
-        .promoteQueuedAsSteer("ref_a", 0, "entry_1", { text: "queued message" }, "queue_source");
-      await flushUntilArrived("the refused promote's outbox row to dispatch", async () => {
-        const outbox = await storage.listOutbox("ref_a");
-        return outbox.length === 0;
-      });
-      await flushUntilArrived("the refused promote's recovery to exist", async () => {
-        const recoveries = await storage.listRecovery("ref_a");
-        return recoveries.some((record) => record.method === "turn/promoteQueuedAsSteer");
-      });
-      // The press's own enqueue already announced this ref; the retire owes
-      // its OWN broadcast, so count from the settle moment onward.
-      wakeups.length = 0;
-      fake.emitNotification({
-        method: "history/updated",
-        params: {
-          ref: "ref_a",
-          threadId: "thr_ref_a",
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: "inc-1", length: 1 },
-          items: [
-            {
-              id: "item_delivered",
-              turnId: "turn_1",
-              type: "userMessage",
-              text: "queued message",
-              status: "completed",
-              clientMutationId: "queue_source",
-            },
-          ],
-        },
-      } as Parameters<typeof fake.emitNotification>[0]);
-      await flushUntilArrived("the refused promote's recovery to settle from the frame", async () => {
-        const recoveries = await storage.listRecovery("ref_a");
-        return recoveries.every((record) => record.method !== "turn/promoteQueuedAsSteer");
-      });
-      expect(wakeups).toContainEqual({ version: 1, targetRef: "ref_a" });
-      storage.close();
-    } finally {
-      uninstallChannel();
-    }
   });
 
   // The tracked hydration's own retire. A recovery that lands in the window
@@ -932,17 +848,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // is invisible to the settle publication already ran, so that reconcile is
   // the boundary that retires it - and it owes the same wake.
   test("a tracked hydration that retires the refused promote broadcasts the cross-tab wakeup", async () => {
-    const wakeups: string[] = [];
-    const uninstallChannel = installMutationBroadcastChannelForTests(() => {
-      const channel = new EventTarget();
-      return Object.assign(channel, {
-        postMessage(message: unknown) {
-          const wakeup = message as { version?: number; targetRef?: string };
-          if (wakeup.version === 1 && typeof wakeup.targetRef === "string") wakeups.push(wakeup.targetRef);
-        },
-        close() {},
-      });
-    });
+    const { refs: wakeups, uninstall: uninstallChannel } = recordOutboxWakeups();
     try {
       const { storage, fake } = await hydratedFallbackTarget({
         indexedDB: new IDBFactory(),
