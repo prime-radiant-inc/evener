@@ -281,9 +281,11 @@ test.each(["success", "refused"])(
     } else {
       // The refusal surfaces as an alert on the recovery face while the pane
       // stays unhydrated and the dialog's action remains available for a retry.
-      await waitFor(() =>
-        expect(within(screen.getByTestId("session-loading-recovery")).getByRole("alert")).toBeTruthy(),
-      );
+      await waitFor(() => {
+        const recovery = within(screen.getByTestId("session-loading-recovery"));
+        expect(recovery.getByRole("alert")).toBeTruthy();
+        expect(recovery.getByText(/no direct daemon ownership claim/)).toBeTruthy();
+      });
       expect(threadsStore.getState().threads.has(ref)).toBe(false);
       expect(
         (within(screen.getByRole("dialog")).getByRole("button", { name: "Force shutdown" }) as HTMLButtonElement)
