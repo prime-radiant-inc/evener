@@ -193,17 +193,6 @@ test.each<{
 });
 
 describe("useThreadsStore.listTasks", () => {
-  test("sends evener/tasks/list with {ref} and returns the raw data field, not the response wrapper", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/tasks/list", () => ({ data: TASKS_DATA }));
-
-    const result = await threadsStore.getState().listTasks("ref_a");
-
-    const call = fake.calls.find((c) => c.method === "evener/tasks/list");
-    expect(call?.params).toEqual({ ref: "ref_a" });
-    expect(result).toEqual(TASKS_DATA);
-  });
-
   test("propagates a source-backed rejection (actionUnavailable) unchanged, not mapped to ConflictError", async () => {
     const fake = connectFakeClient();
     // Mirrors a source that omits the capability: appwire.Unavailable(...),
@@ -254,17 +243,6 @@ describe("useThreadsStore.listTasks", () => {
 });
 
 describe("useThreadsStore.listJobs / jobOutput", () => {
-  test("listJobs sends evener/jobs/list with {ref} and returns the raw data field", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/jobs/list", () => ({ data: JOBS_DATA }));
-
-    const result = await threadsStore.getState().listJobs("ref_a");
-
-    const call = fake.calls.find((c) => c.method === "evener/jobs/list");
-    expect(call?.params).toEqual({ ref: "ref_a" });
-    expect(result).toEqual(JOBS_DATA);
-  });
-
   test("listJobs includes continuation only when non-empty and keeps the AppWire method name", async () => {
     const fake = connectFakeClient();
     fake.on("evener/jobs/list", () => ({ data: JOBS_DATA }));
@@ -278,17 +256,6 @@ describe("useThreadsStore.listJobs / jobOutput", () => {
     expect(calls[1]?.params).toEqual({ ref: "ref_a" });
   });
 
-  test("jobOutput sends evener/jobs/output with {ref, jobId} and returns the raw data field", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/jobs/output", () => ({ data: OUTPUT_DATA }));
-
-    const result = await threadsStore.getState().jobOutput("ref_a", "job_1");
-
-    const call = fake.calls.find((c) => c.method === "evener/jobs/output");
-    expect(call?.params).toEqual({ ref: "ref_a", jobId: "job_1" });
-    expect(result).toEqual(OUTPUT_DATA);
-  });
-
   test("jobOutput preserves an explicit zero selector and omits a default page limit", async () => {
     const fake = connectFakeClient();
     fake.on("evener/jobs/output", () => ({ data: OUTPUT_DATA }));
@@ -300,17 +267,6 @@ describe("useThreadsStore.listJobs / jobOutput", () => {
     expect(calls).toHaveLength(2);
     expect(calls[0]?.params).toEqual({ ref: "ref_a", jobId: "job_1", beforeBytes: 64, maxBytes: 256 });
     expect(calls[1]?.params).toEqual({ ref: "ref_a", jobId: "job_1", beforeBytes: 0 });
-  });
-
-  test("jobGet sends evener/jobs/get with {ref, jobId} and returns the raw data field", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/jobs/get", () => ({ data: JOB_DATA }));
-
-    const result = await threadsStore.getState().jobGet("ref_a", "job_1");
-
-    const call = fake.calls.find((c) => c.method === "evener/jobs/get");
-    expect(call?.params).toEqual({ ref: "ref_a", jobId: "job_1" });
-    expect(result).toEqual(JOB_DATA);
   });
 
   test("each job read throws when no client has been connected yet", async () => {
