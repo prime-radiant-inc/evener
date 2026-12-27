@@ -87,6 +87,34 @@ func TestGlob_ScopedDefaultsExcludeDotAndIgnoredPaths(t *testing.T) {
 	}
 }
 
+// TestGlob_IncludeIgnoredRestoresScopedPaths pins both arms' include_ignored
+// behaviour: passing true restores every path the defaults excluded.
+func TestGlob_IncludeIgnoredRestoresScopedPaths(t *testing.T) {
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			env, dir := arm.build(t)
+			writeScopingFixtureAt(t, dir)
+
+			got, err := env.Glob(t.Context(), "**/*", dir, true)
+			if err != nil {
+				t.Fatalf("Glob: %v", err)
+			}
+
+			for _, want := range []string{".git", ".claude", "node_modules", "build.log"} {
+				found := false
+				for _, m := range got {
+					if strings.Contains(m, want) {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("expected include_ignored=true to restore %q, got: %v", want, got)
+				}
+			}
+		})
+	}
+}
+
 func TestGlob_IncludeIgnoredRestoresExcludedPaths(t *testing.T) {
 	dir := writeScopingFixture(t)
 	env := NewLocalExecutionEnvironment(dir)
