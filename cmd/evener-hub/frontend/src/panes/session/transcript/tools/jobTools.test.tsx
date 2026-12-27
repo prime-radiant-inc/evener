@@ -231,18 +231,6 @@ test("job_status: delegate ID is a trigger and the footer remains the single Ope
   expect(screen.getAllByRole("button", { name: /Open/ })).toHaveLength(1);
 });
 
-test("job_status: body shows a running status pill", () => {
-  const d = toolRendererFor("job_status");
-  const Body = d.body!;
-  const raw = delegateStatusRaw();
-  const { container } = render(
-    <Body item={item({ toolName: "job_status", output: JSON.stringify(raw), raw })} live={false} />,
-  );
-  const chip = container.querySelector('[data-kind="running"]');
-  expect(chip).toBeTruthy();
-  expect(chip?.className).toContain("alive");
-});
-
 test("job_status: needs_attention stays plumbing - the lifecycle status leads the pill", () => {
   const d = toolRendererFor("job_status");
   const Body = d.body!;
@@ -254,36 +242,6 @@ test("job_status: needs_attention stays plumbing - the lifecycle status leads th
   // (rationale at delegateLifecycleLabel).
   expect(container.querySelector('[data-kind="running"]')).toBeTruthy();
   expect(screen.queryByText("Needs attention")).toBeNull();
-});
-
-test("job_status: idle status does not receive the alive/running tone", () => {
-  const d = toolRendererFor("job_status");
-  const Body = d.body!;
-  const raw = delegateStatusRaw({ status: "idle", running_for_ms: undefined, quiet_for_ms: undefined });
-  const { container } = render(
-    <Body item={item({ toolName: "job_status", output: JSON.stringify(raw), raw })} live={false} />,
-  );
-  // The idle lifecycle classifies as done: neutral tone, never alive/running.
-  const chip = container.querySelector('[data-kind="done"]');
-  expect(chip).toBeTruthy();
-  expect(chip?.className).not.toContain("alive");
-});
-
-test("job_status: idle delegate with failed last outcome shows danger tone", () => {
-  const d = toolRendererFor("job_status");
-  const Body = d.body!;
-  const raw = delegateStatusRaw({
-    status: "idle",
-    running_for_ms: undefined,
-    quiet_for_ms: undefined,
-    last_outcome: { status: "failed", ended_at: "2026-09-01T14:03:21Z" },
-  });
-  const { container } = render(
-    <Body item={item({ toolName: "job_status", output: JSON.stringify(raw), raw })} live={false} />,
-  );
-  const chip = container.querySelector('[data-kind="failed"]');
-  expect(chip).toBeTruthy();
-  expect(chip?.className).toContain("danger");
 });
 
 test("job_status: meta line separators are decoration", () => {
@@ -304,6 +262,8 @@ test("job_status: meta line separators are decoration", () => {
 // StatusDot cadence, and this card's Chip all come from the same row. A
 // finished delegate is idle with a settled last_outcome, and the settled word
 // is asserted directly so a chip stuck on the lifecycle word fails.
+// An idle lifecycle classifies as done: neutral tone, never alive/running;
+// an idle delegate with a failed last outcome shows the danger tone.
 test.each([
   {
     label: "running",
