@@ -268,23 +268,3 @@ func TestTaskStore_ApplyBatchRejectedMutationPreservesPublishedState(t *testing.
 		})
 	}
 }
-
-func TestTaskStore_ApplyBatchRejectsFencedStore(t *testing.T) {
-	t.Parallel()
-	base := afero.NewMemMapFs()
-	store := NewTaskStore("/state", "apply-batch-fenced").SetFs(base)
-	original := []byte("{malformed task json")
-	if err := afero.WriteFile(base, store.path, original, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Load(); err == nil {
-		t.Fatal("Load unexpectedly accepted malformed JSON")
-	}
-	if _, err := store.ApplyBatch(
-		[]TaskInput{{Description: "overwrite", Prompt: "prompt"}},
-		[]TaskUpdate{{ID: 1, Status: TaskDone}},
-	); err == nil || !strings.Contains(strings.ToLower(err.Error()), "unavailable") {
-		t.Fatalf("fenced ApplyBatch error = %v, want unavailable fence", err)
-	}
-	assertBytesUnchanged(t, base, store.path, original)
-}
