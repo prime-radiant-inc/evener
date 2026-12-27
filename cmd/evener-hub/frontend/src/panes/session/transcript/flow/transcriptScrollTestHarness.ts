@@ -153,7 +153,6 @@ export interface MountScrollOptions
   model: ThreadModel | undefined;
   ref?: string;
   loadOlder?: UseTranscriptScrollOptions["loadOlder"];
-  ownerDocument?: Document;
 }
 
 // Mounts the scroll hook over a fake list handle and injectable measurement
@@ -165,10 +164,9 @@ export function mountScroll({
   model,
   ref = "ref_a",
   loadOlder = vi.fn(() => Promise.resolve()),
-  ownerDocument,
   ...options
 }: MountScrollOptions) {
-  const list = makeListHandle(ownerDocument);
+  const list = makeListHandle();
   const measured = makeMeasure(metrics);
   let current: UseTranscriptScrollOptions = {
     ...options,
