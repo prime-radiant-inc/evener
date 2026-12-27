@@ -593,8 +593,8 @@ test("automatic connection completion does not adopt over a /model choice made w
 });
 
 test.each([
-  ["same-page", () => ownClientId(), "own-echo", "/tmp/own-echo"],
-  ["foreign", () => "another-page", "foreign-generation", "/tmp/foreign-generation"],
+  ["same-page", (): string => ownClientId(), "own-echo", "/tmp/own-echo"],
+  ["foreign", (): string => "another-page", "foreign-generation", "/tmp/foreign-generation"],
 ] as const)(
   "automatic connection completion retires on a %s credential generation change",
   async (_case, originClientId, prompt, dir) => {
