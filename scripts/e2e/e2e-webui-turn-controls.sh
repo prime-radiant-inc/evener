@@ -41,6 +41,7 @@
 set -euo pipefail
 
 SCRIPT_NAME="e2e-webui-turn-controls"
+# shellcheck source=../lib/e2e-lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/e2e-lib.sh"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 

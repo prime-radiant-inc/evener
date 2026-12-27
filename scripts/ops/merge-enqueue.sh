@@ -211,6 +211,7 @@ done
 in_scratch_setup=1
 scratch_dir work merge-enqueue
 in_scratch_setup=""
+# shellcheck disable=SC2154 # work is assigned by scratch_dir
 gh_group_file="$work/gh-group"
 
 if [ -n "$need_build" ]; then

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # gate-root-shards.sh — the gate's decisions about the root module's sharded
 # packages. Sourced by run-module-tests.sh (and by gaterootshards_test.go);
 # sourcing only defines the table and functions.

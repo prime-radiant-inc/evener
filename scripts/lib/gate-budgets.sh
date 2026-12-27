@@ -32,6 +32,7 @@ _gate_budgets_helper_sourced=0
 # helper's problem, not this call's.
 gate_source_helper() {
 	if [ -r "$1" ]; then
+		# shellcheck source=/dev/null
 		. "$1" && _gate_budgets_helper_sourced=1
 	fi
 }

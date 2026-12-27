@@ -56,6 +56,7 @@ GATE_SCRATCH_MIN_KB=${GATE_SCRATCH_MIN_KB:-2097152}
 # would be read by the -p guards as "pass no flag" and widened to go's
 # GOMAXPROCS.
 gate_budgets_lib="$script_dir/../lib/gate-budgets.sh"
+# shellcheck source=../lib/gate-budgets.sh
 if ! . "$gate_budgets_lib"; then
 	printf 'run-module-tests.sh: cannot source %s; refusing to run unbudgeted\n' "$gate_budgets_lib" >&2
 	exit 2
@@ -497,7 +498,7 @@ run_bounded_timeout_diagnostic() {
 # (-modfile=alt.mod, -overlay=overlay.json) resolve against the repository root
 # and disagree with the module directory the enumeration and tests run in.
 run_list_build_flags() {
-	( cd "$repo_root" && GOFLAGS= go run ./cmd/evener-dev/gatebin dev list-build-flags -- ${gate_args[@]+"${gate_args[@]}"} )
+	( cd "$repo_root" && GOFLAGS='' go run ./cmd/evener-dev/gatebin dev list-build-flags -- ${gate_args[@]+"${gate_args[@]}"} )
 }
 
 # run_check_gate_flags runs the shared Go validator from the repository root: it
@@ -507,13 +508,13 @@ run_list_build_flags() {
 # passed as an argument), so the same relative-path concern cannot apply here.
 run_check_gate_flags() {
 	local goflags="$1"
-	( cd "$repo_root" && GOFLAGS= go run ./cmd/evener-dev/gatebin dev check-gate-flags --goflags "$goflags" -- ${gate_args[@]+"${gate_args[@]}"} )
+	( cd "$repo_root" && GOFLAGS='' go run ./cmd/evener-dev/gatebin dev check-gate-flags --goflags "$goflags" -- ${gate_args[@]+"${gate_args[@]}"} )
 }
 
 # run_root_test_flags runs the value-aware short-mode stripper from the
 # repository root, for the root module under ROOT_FULL.
 run_root_test_flags() {
-	( cd "$repo_root" && GOFLAGS= go run ./cmd/evener-dev/gatebin dev root-test-flags -- ${gate_args[@]+"${gate_args[@]}"} )
+	( cd "$repo_root" && GOFLAGS='' go run ./cmd/evener-dev/gatebin dev root-test-flags -- ${gate_args[@]+"${gate_args[@]}"} )
 }
 
 # derive_list_flags sets list_flags to the caller's flags that the `go list`
