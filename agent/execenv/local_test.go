@@ -1007,3 +1007,23 @@ func TestSubagent_WorkingDir_SharesParentPIDTracking(t *testing.T) {
 		t.Fatal("PID stored in child env not visible in parent env — PID tracking is not shared")
 	}
 }
+
+// TestIsLocalEnv covers isLocalEnv (lines 278-280).
+func TestIsLocalEnv(t *testing.T) {
+	if !isLocalEnv(NewLocalExecutionEnvironment(t.TempDir())) {
+		t.Fatal("expected LocalExecutionEnvironment to be local")
+	}
+	if isLocalEnv(nil) {
+		t.Fatal("expected nil env to not be local")
+	}
+}
+
+// TestIsNilExecutionEnvironment covers the nil detection (lines 27-37).
+func TestIsNilExecutionEnvironment(t *testing.T) {
+	if !isNilExecutionEnvironment(nil) {
+		t.Fatal("expected nil to be nil")
+	}
+	if isNilExecutionEnvironment(NewLocalExecutionEnvironment(t.TempDir())) {
+		t.Fatal("expected local env to not be nil")
+	}
+}
