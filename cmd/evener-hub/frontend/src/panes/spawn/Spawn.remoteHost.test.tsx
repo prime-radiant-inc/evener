@@ -1554,12 +1554,16 @@ test("a remote submit writes no controller spawn defaults", async () => {
   // And the controller-wide scalars a local spawn reads are untouched.
   expect(localStorage.getItem("evener-hub.spawn-defaults.global.model")).toBeNull();
   expect(localStorage.getItem("evener-hub.spawn-defaults.global.working_dir")).toBeNull();
-  // A later LOCAL spawn of the same path (a fresh page, so fresh drafts) reads
-  // exactly those persisted defaults: Model is untouched, not the host's.
+  // A later LOCAL spawn of the same path (a fresh page for the same directory,
+  // so fresh drafts) reads exactly those persisted defaults: Model is untouched,
+  // not the host's.
   mounted.unmount();
   resetSpawnDraftsForTests();
+  window.history.pushState({}, "", "/new?dir=/srv/remote-submit");
   renderSpawn(fake);
   await settled();
+  expectWorkingDir("/srv/remote-submit");
+  expect(selectedHost()).toBe(`Host: ${localHostLabel()}`);
   expectModelReadsDefault();
   expect(modelTrigger().textContent).not.toContain("gpt-4o");
 });
