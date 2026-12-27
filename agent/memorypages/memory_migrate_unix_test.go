@@ -7,9 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/agent/internal/agenttest"
 )
 
 // A page that exists but can't be written keeps its description only in the
@@ -76,21 +77,14 @@ func TestMigrateMemoryScopeSkipsAFIFOPage(t *testing.T) {
 	if err := os.WriteFile(index, []byte("- [pipe](x.md) — a fifo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(scope, "x.md"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	agenttest.MkfifoAt(t, filepath.Join(scope, "x.md"))
 
 	ctx := t.Context()
-	done := make(chan error, 1)
-	go func() { done <- MigrateScopeCtx(ctx, env) }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
 	// TRIPWIRE: migration of a FIFO page returns in milliseconds; without a bound a regressed FIFO read would hang the whole test binary.
-	case <-time.After(10 * time.Second):
-		t.Fatal("migration blocked on a FIFO page")
+	if err := agenttest.WithinFIFODeadline(t, 10*time.Second, "MigrateScopeCtx(FIFO page)", func() error {
+		return MigrateScopeCtx(ctx, env)
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(index); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("MEMORY.md still present: %v", err)
@@ -103,21 +97,14 @@ func TestMigrateMemoryScopeSkipsAFIFOPage(t *testing.T) {
 func TestMigrateMemoryScopeSkipsAFIFOIndex(t *testing.T) {
 	t.Parallel()
 	env, scope := newMemoryMigrateScope(t)
-	if err := syscall.Mkfifo(filepath.Join(scope, "MEMORY.md"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	agenttest.MkfifoAt(t, filepath.Join(scope, "MEMORY.md"))
 
 	ctx := t.Context()
-	done := make(chan error, 1)
-	go func() { done <- MigrateScopeCtx(ctx, env) }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
 	// TRIPWIRE: migration past a FIFO index returns in milliseconds; without a bound a regressed FIFO read would hang the whole test binary.
-	case <-time.After(10 * time.Second):
-		t.Fatal("migration blocked on a FIFO index")
+	if err := agenttest.WithinFIFODeadline(t, 10*time.Second, "MigrateScopeCtx(FIFO index)", func() error {
+		return MigrateScopeCtx(ctx, env)
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

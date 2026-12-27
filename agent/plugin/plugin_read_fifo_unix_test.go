@@ -5,11 +5,11 @@ package plugin
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
 )
 
 // fifoDeadline bounds every probe below. A loader read that opens a
@@ -18,33 +18,6 @@ import (
 // hanging the suite. The shape matches the FIFO tripwires in internal/plugins,
 // agent/command, and agent/skill.
 const fifoDeadline = 5 * time.Second
-
-// withinFIFODeadline runs call in its own goroutine and fails the test if it
-// has not returned within fifoDeadline, naming what blocked.
-func withinFIFODeadline[T any](t *testing.T, what string, call func() T) T {
-	t.Helper()
-	done := make(chan T, 1)
-	go func() { done <- call() }()
-	select {
-	case result := <-done:
-		return result
-	case <-time.After(fifoDeadline):
-		t.Fatalf("%s did not return (a FIFO was opened with a blocking open)", what)
-		var zero T
-		return zero
-	}
-}
-
-// mkfifoAt creates a writerless named pipe at path.
-func mkfifoAt(t *testing.T, path string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Mkfifo(path, 0o600); err != nil {
-		t.Fatalf("mkfifo %s: %v", path, err)
-	}
-}
 
 type fifoProbeResult struct {
 	err      error
@@ -93,7 +66,7 @@ func setupFIFOCase(t *testing.T, tc fifoCase) string {
 		dir = makePluginDir(t, tc.pluginName)
 	}
 	loadFixtureFiles(t, dir, tc.files)
-	mkfifoAt(t, filepath.Join(dir, tc.fifo))
+	agenttest.MkfifoAt(t, filepath.Join(dir, tc.fifo))
 	if tc.linkManifest {
 		metaDir := filepath.Join(dir, ".claude-plugin")
 		mustMkdirAll(t, metaDir)
@@ -161,7 +134,7 @@ func TestPluginReadsRefuseFIFOWithoutBlocking(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setupFIFOCase(t, tc)
-			got := withinFIFODeadline(t, tc.what, func() fifoProbeResult { return tc.probe(dir) })
+			got := agenttest.WithinFIFODeadline(t, fifoDeadline, tc.what, func() fifoProbeResult { return tc.probe(dir) })
 			if tc.wantErr && got.err == nil {
 				t.Fatalf("%s: got nil error, want a FIFO read failure", tc.what)
 			}
