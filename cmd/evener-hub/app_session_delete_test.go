@@ -616,59 +616,6 @@ func TestSessionDeleteIsIdempotent(t *testing.T) {
 	}
 }
 
-// TestSessionDeleteRejectsRemoteSource covers the "never offer this for a
-// remote-source thread" safety contract: a non-local ref is refused outright,
-// never routed into local filesystem cleanup.
-func TestSessionDeleteRejectsRemoteSource(t *testing.T) {
-	root := t.TempDir()
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
-	web := NewWebServer(hubcore.WebConfig{StateDir: root, Past: past, Roster: hubcore.NewRosterWithEntries()})
-
-	_, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: "remote:" + webTestSessionID})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
-		t.Fatalf("remote-source delete error = %v, want invalid params", err)
-	}
-}
-
-// TestSessionDeleteRejectsInvalidSessionID guards the "never infer a
-// filesystem path from an unvalidated ID" contract: a well-formed ref
-// (passes the dispatcher's own generic ref syntax, so it reaches this
-// handler) whose session ID is not a real identifier.ValidateSessionID value
-// must be rejected before any path is built from it, not swallowed into a
-// silent no-op.
-func TestSessionDeleteRejectsInvalidSessionID(t *testing.T) {
-	root := t.TempDir()
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
-	web := NewWebServer(hubcore.WebConfig{StateDir: root, Past: past, Roster: hubcore.NewRosterWithEntries()})
-
-	_, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: "local:not-a-real-session-id"})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
-		t.Fatalf("malformed session ID error = %v, want invalid params", err)
-	}
-}
-
-func TestSessionDeleteRejectsMalformedRef(t *testing.T) {
-	web := NewWebServer(hubcore.WebConfig{Past: hubcore.NewPastIndex("")})
-
-	_, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
-		t.Fatalf("empty-ref delete error = %v, want invalid params", err)
-	}
-}
-
-func TestSessionDeleteFailsWithoutPastIndex(t *testing.T) {
-	web := NewWebServer(hubcore.WebConfig{})
-
-	_, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: "local:" + webTestSessionID})
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInternalError {
-		t.Fatalf("missing-past delete error = %v, want internal error", err)
-	}
-}
-
 func TestSessionDeleteRejectsInvalidRequests(t *testing.T) {
 	emptyRootWeb := func(t *testing.T) *WebServer {
 		t.Helper()
