@@ -95,6 +95,43 @@ function delegateEntityViews(id: string) {
 // kept only as a defensive alias for the parity checklist's legacy name and
 // for stored transcripts that still carry such calls.
 
+test.each([
+  {
+    label: "delegate idle",
+    target: "dlg_42",
+    output: JSON.stringify({ id: "dlg_42", type: "delegate", status: "idle" }),
+    summary: "Checked dlg_42 · idle",
+  },
+  {
+    label: "command-outcome status",
+    target: "job_44",
+    output: JSON.stringify({ id: "job_44", type: "shell", status: "command_exited_nonzero" }),
+    summary: "Checked job_44 · Command failed",
+  },
+  {
+    label: "legacy failed record by its reason",
+    target: "job_44",
+    output: JSON.stringify({ id: "job_44", type: "shell", status: "failed", reason: "exit_nonzero" }),
+    summary: "Checked job_44 · Command failed",
+  },
+  {
+    label: "unparseable output",
+    target: "job_43",
+    output: "",
+    summary: "Checked job_43",
+  },
+  {
+    label: "full job id",
+    target: "job_02wMz5TxvEMoJEDTDGOTil_000000000123",
+    output: JSON.stringify({ id: "job_02wMz5TxvEMoJEDTDGOTil_000000000123", type: "shell", status: "running" }),
+    summary: "Checked job_02wMz5TxvEMoJEDTDGOTil_000000000123 · running",
+  },
+])("job_status: summary for $label is $summary", ({ target, output, summary }) => {
+  const d = toolRendererFor("job_status");
+  const args = JSON.stringify({ target });
+  expect(d.summary(item({ toolName: "job_status", argumentsJSON: args, output }))).toBe(summary);
+});
+
 test("job_status: summary reads current target/id and lifecycle status", () => {
   const d = toolRendererFor("job_status");
   const args = JSON.stringify({ target: "dlg_42" });
