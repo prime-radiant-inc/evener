@@ -71,14 +71,16 @@ available to turn it off).
    echo "SID2=$SID2 (via $TFILE2)"
    ```
 3. For **both** sessions, check structural calls, then inspect the first recorded provider
-   request in the session's API log. Steps 1 and 2 turn that log on; it is off by default.
-   List the tool names in the request and confirm the non-interactive prompt section is
+   request that offers tools in the session's API log. Steps 1 and 2 turn that log on; it is
+   off by default. The log can also hold session-naming and model-listing requests, which
+   offer none. List the tool names in the request and confirm the non-interactive prompt section is
    present.
    ```bash
    for sid in "$SID1" "$SID2"; do
      go run ./cmd/evener doctor transcript "$sid" --count ask_user
      APIFILE=$(go run ./cmd/evener doctor locate "$sid" --json | jq -r '.api_log_path')
-     jq -s 'map(select(.kind == "api_attempt"))[0].request.body.data | fromjson
+     jq -s '[.[] | select(.kind == "api_attempt") | .request.body.data | fromjson?
+         | select((.tools // []) != [])][0]
        | {tools: [.tools[] | .name // .function.name],
           non_interactive: (tostring | contains("With no one to ask"))}' "$APIFILE"
    done
