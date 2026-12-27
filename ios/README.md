@@ -525,8 +525,11 @@ The queue can include messages from other devices.
 - **Remove** asks the session to take one message out of its queue.
   Queue actions need a connection and a session that can accept them.
   A shut-down session shows its queue without those controls.
-- A card can show a file's name and size or a photo preview. **Steer
-  now** keeps available previews. A message with attachments or
+- A waiting card can list attachments by name or type and show
+  available file sizes. A held or refused card may show only text
+  or an attachment count. A pending message appears on a card or
+  in the transcript. Only the transcript shows available photo
+  previews. **Steer now** keeps available previews. A message with attachments or
   incomplete input may offer steering and removal without Edit.
   If the hub refuses a promotion, the phone can restore a complete
   saved text and selection copy. A preview alone stays available

@@ -32,10 +32,14 @@ tail -f "$run/fakellm.log"
    Type `Use STEER-ALPHA for this pass.` and click
    `[data-testid="composer-steer"]`. Observe the pending stack and
    transcript, then wait for another model request containing the text.
-3. During another held round, open the keyboard palette (`Cmd+K` or
+3. Watch the browser's outgoing AppWire frames. During another held
+   round, open the keyboard palette (`Cmd+K` or
    `Ctrl+K` by default). Type `/steer Use STEER-BETA now.` and choose
-   **Continue in the composer**. Check the draft and the log. The
-   handoff alone must leave the steer unsent. Submit with **Send**.
+   **Continue in the composer**. Check the draft. Before pressing
+   **Send**, verify that the browser sent no `turn/steer`, `turn/start`,
+   or `turn/queue` for this correction. A quiet provider log alone
+   can't establish that. Press **Send** and check for `turn/steer`
+   carrying `STEER-BETA`.
 4. Check the next rounds for the second correction. Wait for the turn
    to end. Reopen the session and check both entries.
 

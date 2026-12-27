@@ -19,6 +19,8 @@ For the browser check, follow the [setup checklist](../../docs/developing-evener
 Use a fresh disposable hub, one desktop browser profile, and a
 provider that supports `communicate`. Live calls require explicit
 opt-in and test credentials. Keep other work off the hub.
+Keep the page viewport at least 900 CSS pixels wide for the desktop
+sidebar. Undock DevTools if it narrows the page below that width.
 
 ## Steps
 
