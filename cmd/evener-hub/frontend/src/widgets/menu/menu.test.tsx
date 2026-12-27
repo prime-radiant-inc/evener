@@ -674,7 +674,7 @@ import {
   stubPopupLayoutBox,
   stubVisualViewport,
   stubWindowSize,
-} from "./menuTestHarness";
+} from "./menuTestUtils";
 
 function items(overrides?: Partial<Record<string, Partial<MenuItem>>>): MenuItem[] {
   const base: MenuItem[] = [
