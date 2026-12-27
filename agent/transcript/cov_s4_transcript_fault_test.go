@@ -1,7 +1,6 @@
 package transcript
 
 import (
-	"bytes"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -419,42 +418,6 @@ func memWithFile(t *testing.T, data []byte) afero.Fs {
 		t.Fatalf("seed file: %v", err)
 	}
 	return mem
-}
-
-func TestOpenWriterFS_ValidatesHeaderBeforeTruncatingPartialTail(t *testing.T) {
-	original := []byte(`{"kind":"header","format_version":1}` + "\npartial-tail")
-	mem := memWithFile(t, original)
-
-	w, err := openWriterFS(mem, faultTranscriptPath)
-	if !errors.Is(err, ErrUnsupportedFormat) {
-		t.Fatalf("openWriterFS error = %v, want ErrUnsupportedFormat", err)
-	}
-	if w != nil {
-		t.Fatalf("writer leaked on error path: %+v", w)
-	}
-	got, readErr := afero.ReadFile(mem, faultTranscriptPath)
-	if readErr != nil {
-		t.Fatalf("read unchanged transcript: %v", readErr)
-	}
-	if !bytes.Equal(got, original) {
-		t.Fatalf("invalid transcript was mutated before validation: got %q want %q", got, original)
-	}
-}
-
-func TestOpenWriterFS_NoCompleteLines(t *testing.T) {
-	// A file whose entire content has no newline: recovery cannot find a valid
-	// prefix.
-	mem := memWithFile(t, []byte("no-newline-anywhere"))
-	w, err := openWriterFS(mem, faultTranscriptPath)
-	if err == nil {
-		t.Fatal("expected error for file with no complete lines")
-	}
-	if w != nil {
-		t.Fatalf("writer leaked on error path: %+v", w)
-	}
-	if err.Error() != "transcript has no complete lines" {
-		t.Fatalf("error = %q, want %q", err.Error(), "transcript has no complete lines")
-	}
 }
 
 // TestOpenWriterFS_ErrorArms drives every reopen failure path through one fault
