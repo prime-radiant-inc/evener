@@ -4,6 +4,7 @@ import { applyNotification } from "./reducer";
 import { currentRead, textDelta } from "./testing/currentTranscript";
 import { notificationWireItem } from "./testing/notificationWireFixtures";
 import { appendChunk, chunkViewBackingForTests } from "./testing/reducerHooks";
+import { quotaRetry } from "./testing/reducerTestKit";
 import { subagentCallItems } from "./testing/subagentWireFixtures";
 import { toolWireItems } from "./testing/toolWireFixtures";
 import {
@@ -2254,23 +2255,14 @@ describe("current transcript checkpoints", () => {
     const held = hydrateThread(currentRead(ref), ref, 10);
     const waiting = applyNotification(
       held,
-      {
-        method: "evener/thread/modelRetry",
-        params: {
-          threadId: `thr_${ref}`,
-          ref,
-          turnId: "turn_1",
-          attempt: 1,
-          maxAttempts: 0,
-          delayMs: 21_600_000,
-          errorClass: "quota_exceeded",
-          model: "first/model",
-          groupElapsedMs: 5_000,
-          attemptCap: 0,
-          waitStartedAt: 1,
-          resumesAt: firstDeadline,
-        },
-      },
+      quotaRetry({
+        turnId: "turn_1",
+        waitStartedAt: 1,
+        resumesAt: firstDeadline,
+        model: "first/model",
+        threadId: `thr_${ref}`,
+        ref: ref,
+      }),
       11,
     );
     expect(waiting.quotaWaitStartedAt).toBe(1);
@@ -2303,22 +2295,13 @@ describe("current transcript checkpoints", () => {
     const held = hydrateThread(currentRead(ref), ref, 10);
     const waiting = applyNotification(
       held,
-      {
-        method: "evener/thread/modelRetry",
-        params: {
-          threadId: `thr_${ref}`,
-          ref,
-          turnId: "turn_1",
-          attempt: 1,
-          maxAttempts: 0,
-          delayMs: 21_600_000,
-          errorClass: "quota_exceeded",
-          groupElapsedMs: 5_000,
-          attemptCap: 0,
-          waitStartedAt: 3,
-          resumesAt: deadline,
-        },
-      },
+      quotaRetry({
+        turnId: "turn_1",
+        waitStartedAt: 3,
+        resumesAt: deadline,
+        threadId: `thr_${ref}`,
+        ref: ref,
+      }),
       11,
     );
     expect(waiting.quotaWaitStartedAt).toBe(3);

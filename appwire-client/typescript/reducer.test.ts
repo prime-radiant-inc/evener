@@ -3293,21 +3293,11 @@ test("a quota wait's no-delay retry drops the resume instant a read set", () => 
 
   const ended = applyNotification(
     waiting,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 0,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 1,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 1,
+      delayMs: 0,
+    }),
     2000,
   );
 
@@ -3330,23 +3320,7 @@ test("a quota wait's announcement leaves the read's resume instant as it was", (
     "ref_t",
     1000,
   );
-  const announced = applyNotification(
-    waiting,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 21_600_000,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-      },
-    },
-    2000,
-  );
+  const announced = applyNotification(waiting, quotaRetry({}), 2000);
 
   expect(announced.quotaResumesAt).toBe(new Date(resumesAt).toISOString());
 });

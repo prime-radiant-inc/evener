@@ -8,6 +8,7 @@ import {
   CAPABILITIES,
   hydrateWithShaImage,
   positionedFragmentTurn,
+  quotaRetry,
   SHA_IMAGE,
   testEscalation,
   testHydrate,
@@ -1355,23 +1356,12 @@ test("a read carrying a newer stamped wait retires the older wait's retry", () =
   let model = testHydrate({ status: { type: "active" }, evener: { activeTurnId: "turn_1" } });
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 21_600_000,
-        errorClass: "quota_exceeded",
-        model: "first/model",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 1,
-        resumesAt: firstDeadline,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 1,
+      resumesAt: firstDeadline,
+      model: "first/model",
+    }),
     1500,
   );
   expect(model.quotaWaitStartedAt).toBe(1);
@@ -1407,22 +1397,11 @@ test("a wait-free read clears the held stamped wait and records its ended stamp"
   let model = testHydrate({ status: { type: "active" }, evener: { activeTurnId: "turn_1" } });
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 21_600_000,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 4,
-        resumesAt: deadline,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 4,
+      resumesAt: deadline,
+    }),
     1500,
   );
   expect(model.quotaWaitStartedAt).toBe(4);
@@ -1444,42 +1423,21 @@ test("a read still naming an ended wait's stamp does not resurrect it", () => {
   let model = testHydrate({ status: { type: "active" }, evener: { activeTurnId: "turn_1" } });
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 21_600_000,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 5,
-        resumesAt: deadline,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 5,
+      resumesAt: deadline,
+    }),
     1500,
   );
   // The wake ends the wait before the read's response arrives.
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 0,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 5,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 5,
+      delayMs: 0,
+    }),
     1600,
   );
   expect(model.quotaWaitEndedStamp).toBe(5);
@@ -1516,41 +1474,20 @@ function endedQuotaWaitOnBootOne(): ThreadModel {
   );
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 21_600_000,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 5,
-        resumesAt: deadline,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 5,
+      resumesAt: deadline,
+    }),
     1500,
   );
   return applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 0,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 5,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 5,
+      delayMs: 0,
+    }),
     1600,
   );
 }
@@ -1653,23 +1590,12 @@ function liveQuotaWaitOnBootOne(): ThreadModel {
   );
   return applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 21_600_000,
-        errorClass: "quota_exceeded",
-        model: "wait/model",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 1,
-        resumesAt: deadline,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 1,
+      resumesAt: deadline,
+      model: "wait/model",
+    }),
     1500,
   );
 }
@@ -1896,23 +1822,13 @@ test("an equal-stamp read refreshes the deadline and keeps the live chip", () =>
   let model = testHydrate({ status: { type: "active" }, evener: { activeTurnId: "turn_1" } });
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 21_600_000,
-        errorClass: "quota_exceeded",
-        model: "wait/model",
-        groupElapsedMs: 42_000,
-        attemptCap: 0,
-        waitStartedAt: 21,
-        resumesAt: deadline,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 21,
+      resumesAt: deadline,
+      model: "wait/model",
+      groupElapsedMs: 42_000,
+    }),
     1500,
   );
   expect(model.modelRetry?.model).toBe("wait/model");
@@ -1982,22 +1898,11 @@ test("a wait-free read that no longer names the retrying turn retires the leftov
   // The wait starts...
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 21_600_000,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 4,
-        resumesAt: deadline,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 4,
+      resumesAt: deadline,
+    }),
     1500,
   );
   expect(model.quotaWaitStartedAt).toBe(4);
@@ -2005,21 +1910,11 @@ test("a wait-free read that no longer names the retrying turn retires the leftov
   // stamp.
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 0,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 4,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 4,
+      delayMs: 0,
+    }),
     1600,
   );
   expect(model.quotaResumesAt).toBeUndefined();
@@ -2046,43 +1941,22 @@ test("a wait-free read of the same running turn keeps the wake's zero-delay chip
   // The wait starts...
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 21_600_000,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 4,
-        resumesAt: deadline,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 4,
+      resumesAt: deadline,
+    }),
     1500,
   );
   // ...and its wake clears the hold, leaving the progress chip and the ended
   // stamp.
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 0,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 4,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 4,
+      delayMs: 0,
+    }),
     1600,
   );
   expect(model.quotaResumesAt).toBeUndefined();
@@ -2142,43 +2016,22 @@ function modelAwaitingRetriedOutput(start?: ThreadModel): ThreadModel {
   // The wait starts...
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 21_600_000,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 4,
-        resumesAt: deadline,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 4,
+      resumesAt: deadline,
+    }),
     1500,
   );
   // ...and its wake clears the hold, leaving the progress chip and the ended
   // stamp.
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 0,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 4,
-      },
-    },
+    quotaRetry({
+      turnId: "turn_1",
+      waitStartedAt: 4,
+      delayMs: 0,
+    }),
     1600,
   );
   return model;
