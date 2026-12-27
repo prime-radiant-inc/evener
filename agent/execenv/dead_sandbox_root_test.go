@@ -721,8 +721,8 @@ func TestSandboxMutations_MaskedTargetUnderDeadSymlinkSpelledRootKeepsMaskedDeni
 // /alias -> /real/wt, a prior write caches only /real/wt. After deletion and
 // recreation of /real/wt, selecting the uncached alias opens the replacement
 // and reports a live root while the removal uses the stale primary descriptor,
-// which reports success instead of the named recovery. Map iteration is
-// randomized, so the divergence is probed across many calls.
+// which reports success instead of the named recovery. The guard selects the
+// cached primary root, whose descriptor is the unlinked directory.
 func TestSandboxMutations_EquivalentRootsShareTheLivenessAnswer(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()
@@ -757,14 +757,22 @@ func TestSandboxMutations_EquivalentRootsShareTheLivenessAnswer(t *testing.T) {
 	if err := os.MkdirAll(worktree, 0o755); err != nil {
 		t.Fatalf("recreate canonical root: %v", err)
 	}
-	for i := range 200 {
-		err := env.RemovePath("stale.txt")
-		if err == nil {
-			t.Fatalf("iteration %d: remove under the stale primary descriptor reported success, want ErrWorkingDirectoryUnavailable", i)
-		}
-		if !errors.Is(err, ErrWorkingDirectoryUnavailable) {
-			t.Fatalf("iteration %d: remove = %v, want ErrWorkingDirectoryUnavailable", i, err)
-		}
+	sfs := env.sandbox()
+	defer sfs.release()
+	fd, err := sfs.rootFd(worktree)
+	if err != nil {
+		t.Fatalf("cached primary root descriptor: %v", err)
+	}
+	if !fdUnlinked(fd) {
+		t.Fatal("cached primary root descriptor is not the unlinked directory")
+	}
+	root, rel, ok := env.sandboxAnchor(
+		filepath.Join(worktree, "stale.txt"), worktree, "stale.txt", env.Sandbox.FileTool.WriteRoots)
+	if !ok || root != worktree || rel != "stale.txt" {
+		t.Fatalf("guard anchor = %q (rel %q, ok %v), want cached primary root %q", root, rel, ok, worktree)
+	}
+	if err := env.RemovePath("stale.txt"); !errors.Is(err, ErrWorkingDirectoryUnavailable) {
+		t.Fatalf("remove under the stale primary descriptor = %v, want ErrWorkingDirectoryUnavailable", err)
 	}
 	if got, rerr := os.ReadDir(worktree); rerr != nil || len(got) != 0 {
 		t.Fatalf("refused removes touched the recreated root: entries=%v err=%v", got, rerr)
