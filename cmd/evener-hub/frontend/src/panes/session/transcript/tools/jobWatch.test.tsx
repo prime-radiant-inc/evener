@@ -914,7 +914,8 @@ test("a note-only watching row renders the note prose, not the raw Condition gra
       live={false}
     />,
   );
-  const row = screen.getByTestId("job-watch-row").textContent ?? "";
+  const rowEl = screen.getByTestId("job-watch-row");
+  const row = rowEl.textContent ?? "";
   expect(row).toContain("just a note");
   expect(row).not.toContain("note: just a note");
 });
