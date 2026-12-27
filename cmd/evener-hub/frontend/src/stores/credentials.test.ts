@@ -185,25 +185,56 @@ describe("fetch", () => {
 });
 
 describe("mutations returning the updated instance list", () => {
-  test("create() calls evener/instance/create and applies the returned list", async () => {
+  test.each<
+    [
+      string,
+      MethodName,
+      Record<string, unknown>,
+      InstanceListResponse,
+      InstanceEntry[],
+      (state: CredentialsStoreState) => Promise<unknown>,
+    ]
+  >([
+    [
+      "create() calls evener/instance/create and applies the returned list",
+      "evener/instance/create",
+      { name: "work", base: "openai-codex", baseUrl: "", originClientId: "test-tab" },
+      { instances: [ONE_INSTANCE], availableProviders: [] },
+      [ONE_INSTANCE],
+      (state) => state.create({ name: "work", base: "openai-codex", baseUrl: "" }),
+    ],
+    [
+      "edit() calls evener/instance/edit and applies the returned list",
+      "evener/instance/edit",
+      { name: "work", baseUrl: "https://x", originClientId: "test-tab" },
+      LIST_RESPONSE,
+      [ONE_INSTANCE],
+      (state) => state.edit({ name: "work", baseUrl: "https://x" }),
+    ],
+    [
+      "remove() calls evener/instance/remove and applies the returned list",
+      "evener/instance/remove",
+      { name: "work", originClientId: "test-tab" },
+      { instances: [], availableProviders: [] },
+      [],
+      (state) => state.remove("work"),
+    ],
+    [
+      "setDefault() calls evener/instance/setDefault and applies the returned list",
+      "evener/instance/setDefault",
+      { name: "work", originClientId: "test-tab" },
+      LIST_RESPONSE,
+      [ONE_INSTANCE],
+      (state) => state.setDefault("work"),
+    ],
+  ])("%s", async (_name, method, params, response, want, invoke) => {
     const fake = connectReadyFakeClient();
-    const created: InstanceListResponse = { instances: [ONE_INSTANCE], availableProviders: [] };
-    fake.on("evener/instance/create", (params) => {
-      expect(params).toEqual({ name: "work", base: "openai-codex", baseUrl: "", originClientId: "test-tab" });
-      return created;
-    });
-    await credentialsStore.getState().create({ name: "work", base: "openai-codex", baseUrl: "" });
-    expect(credentialsStore.getState().instances).toEqual([ONE_INSTANCE]);
-  });
-
-  test("edit() calls evener/instance/edit and applies the returned list", async () => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/instance/edit", (params) => {
-      expect(params).toEqual({ name: "work", baseUrl: "https://x", originClientId: "test-tab" });
-      return LIST_RESPONSE;
-    });
-    await credentialsStore.getState().edit({ name: "work", baseUrl: "https://x" });
-    expect(credentialsStore.getState().instances).toEqual([ONE_INSTANCE]);
+    fake.on(method, ((received: unknown) => {
+      expect(received).toEqual(params);
+      return response;
+    }) as never);
+    await invoke(credentialsStore.getState());
+    expect(credentialsStore.getState().instances).toEqual(want);
   });
 
   // The listing an edit answers with is only the truth if the store kept it.
@@ -285,26 +316,6 @@ describe("mutations returning the updated instance list", () => {
     fake.on("evener/instance/remove", () => ({ instances: [], availableProviders: [] }));
     expect(await credentialsStore.getState().remove("work")).toBe(true);
     expect(credentialsStore.getState().instances).toEqual([]);
-  });
-
-  test("remove() calls evener/instance/remove and applies the returned list", async () => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/instance/remove", (params) => {
-      expect(params).toEqual({ name: "work", originClientId: "test-tab" });
-      return { instances: [], availableProviders: [] };
-    });
-    await credentialsStore.getState().remove("work");
-    expect(credentialsStore.getState().instances).toEqual([]);
-  });
-
-  test("setDefault() calls evener/instance/setDefault and applies the returned list", async () => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/instance/setDefault", (params) => {
-      expect(params).toEqual({ name: "work", originClientId: "test-tab" });
-      return LIST_RESPONSE;
-    });
-    await credentialsStore.getState().setDefault("work");
-    expect(credentialsStore.getState().instances).toEqual([ONE_INSTANCE]);
   });
 
   test("a mutation failure rejects and does not touch stored instances", async () => {
