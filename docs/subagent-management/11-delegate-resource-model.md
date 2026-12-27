@@ -1027,10 +1027,15 @@ intermediate state: if it needs a packet while still running, FinishGeneration
 appends terminal_prepared and run_finished in one crash-atomic store batch.
 
 An attention run can finish without sending its parent another report.
-Suppose a delegate reports its result and then wakes to read the exit
-status of a shell job. Forcing a second report would turn one task
-into two notifications. Comparing report text would also drop legitimate
-reports from separate runs. Use the lease and the model's decision.
+For example, a [timer watch](../../agent/delegate_own_timer_test.go)
+can wake an idle delegate after it reports. The delegate can handle
+the notice quietly. Comparing text would discard legitimate, identical
+reports from different runs. Use the lease and the model's decision.
+
+A [managed shell](../../agent/subagent_owned_job_drain_test.go) can
+keep the original generation open. Even after the result tool accepts
+a report, the delegate can handle the shell's exit before its parent
+receives that report.
 
 1. An attention trigger starts with an attention-only requirement.
    [Input admission](../../agent/session_lifecycle.go), bound steering,
@@ -1067,9 +1072,14 @@ For other finishes, `FinishGeneration` follows these steps.
 
 1. Reject a stale generation as a no-op.
 2. Resolve stop precedence from current controller state.
-3. Use the required prepared packet when settling. For a non-settling
-   terminal path, create a bounded `terminal_error` packet for the
-   atomic prepare and finish batch.
+3. In `settling`, use the prepared packet. In `running`, keep the
+   supplied packet. For example, a [`SubagentStart`
+   hook](../../agent/subagent_start_hook_test.go) returning `continue: false`
+   can finish the run as `completed` with its stop reason in a `reported`
+   packet. If a required packet is missing, synthesize a `terminal_error`.
+   A completion missing its required packet fails with `missing_terminal`.
+   In the running branch, prepare the packet and finish in one atomic
+   batch. A pending stop takes its own path below.
 4. Append `delegate_run_finished` with outcome, reason, timing, and a private
    delivery ID when owner delivery is required.
 5. For an ordinary finish, return a resumable delegate to idle. For a
@@ -1766,15 +1776,16 @@ the delegate without being settled as its result.
 
 #### Transcript retries and replacement writers
 
-In the [transcript resolver](../../agent/session_attention.go),
-validate each resolution against the same fold that supplies the
-recorded disposition and resume generation. The internal
-`discard-unless-resolved` mode keeps an existing pair and chooses
-`discarded` with generation zero only for a pending item. Never
-serialize the mode. A matching retry renews the durability barrier
-without appending a duplicate. Reject conflicting pairs. Keep these
-markers out of provider history, and preserve tool call and result
-pairs across compaction.
+For IDs a successful root turn covered, the [transcript resolver](../../agent/session_attention.go)
+records `consumed` with resume generation zero. Validate the disposition
+and generation against the same fold. A matching retry renews the
+durability barrier without another record. Reject a conflicting pair.
+Keep these markers out of provider history and preserve tool call and
+result pairs across compaction.
+
+For a child, [Stop cleanup](../../agent/delegate_tree_restore.go)
+resolves the attention row in the delegate journal. It needs no
+resolution marker in the child's transcript.
 
 A retry can repair a partial tail and replace a writer. Under
 `attentionMu`, establish durability, publish the replacement under

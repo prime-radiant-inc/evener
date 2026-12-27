@@ -38,10 +38,10 @@ gives it a task, such as reviewing a change, and checks its report.
 The parent can send more work to a finished delegate if it can resume.
 Check the changes yourself before merging.
 
-A delegate can wake to read a test result and finish quietly. You may
-see another run in **Overview** without a second report. The delegate
-handles that result itself. Check **Needs you** for sessions that need
-your attention.
+An idle delegate can wake when a timer watch fires. If it has nothing
+new to report, it can finish quietly. You may see another run in
+**Overview** without a second report. A delegate that still has a test
+running can stay on its original run until it handles the result.
 
 A **background job** is a shell command, such as a long test run or a dev server, that keeps going while the agent does other things. The agent is woken when it finishes. A job can keep running after the agent answers and after you press **Stop**. Shutting the session down stops it. A process started as **detached** is the exception: it outlives the session, and Evener can't stop it for you.
 
