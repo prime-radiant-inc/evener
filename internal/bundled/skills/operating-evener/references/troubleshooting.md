@@ -4,6 +4,42 @@ Commands for finding out what a session did, and recovering a lost transcript. [
 
 A failed or interrupted call does not show that nothing happened. Check the recorded outcome and the files before repeating anything that writes, spends money or changes a remote host.
 
+## Separate a failed read from a lost connection
+
+Preserve the exact error, the session reference, and the host. Reconnect
+after a connection failure. For a persistent loading screen or
+`transcriptHistoryFailed`, check the session on its host with the
+commands below. A failed read leaves the contents unknown.
+
+Keep the AppWire reference for the hub. Start with the bare ID for
+Doctor. Match the service's state environment. Doctor ignores the
+hub's `state_glob`. For custom storage, pass `--state-dir DIR` with
+the actual project directory containing `sessions/`. Verify the
+path before treating an empty result as missing history.
+
+For `unsupported transcript format`, check the header's `kind` and
+`format_version` privately. Only a version 1 transcript is a candidate
+for [offline conversion](https://github.com/prime-radiant-inc/evener/blob/main/cmd/evener-transcript-v2-upgrade/README.md).
+Match the header's `session_id` with the filename and saved metadata.
+Ask the operator to stop writers and preserve a backup. For one session,
+use the exact copied transcript path as `--root`. Choose `--since`
+to cover the preserved modification time. Repeat the dry run after
+a window change and require one eligible file. Report the dry-run
+counts and errors. Get approval for the exact files before applying
+as the owner.
+
+Set `bucket` to the copied directory containing `sessions/` and `session`
+to the bare ID for a standalone copy. Use `proj:PROJECT:ID` only
+when Doctor can discover that project under `evener/projects`.
+Verify the path before inspecting the converted copy.
+
+```sh
+evener doctor locate "${session:?}" --state-dir "${bucket:?}"
+```
+
+Stop if the path differs from the copy. Pass the same `--state-dir`
+to every check on the copy. Never test a repair by resuming the session.
+
 ## Inspect a saved session
 
 These commands inspect saved state without changing it. Substitute the
