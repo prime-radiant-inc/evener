@@ -3,7 +3,6 @@ package agent
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"errors"
 	"regexp"
 	"testing"
@@ -391,26 +390,6 @@ func TestFinishRetainedSearchLine(t *testing.T) {
 	got = finishRetainedSearchLine(line, longContent)
 	if !got.oversized {
 		t.Fatal("expected oversized for content > maxLineBytes")
-	}
-}
-
-// TestApiLogContextReader covers the context-aware reader.
-func TestApiLogContextReader(t *testing.T) {
-	// Normal read.
-	r := apiLogContextReader{ctx: context.Background(), reader: bytes.NewBufferString("hello")}
-	buf := make([]byte, 5)
-	n, err := r.Read(buf)
-	if err != nil || n != 5 || string(buf) != "hello" {
-		t.Fatalf("Read: n=%d err=%v buf=%q", n, err, buf)
-	}
-
-	// Context canceled.
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	r = apiLogContextReader{ctx: ctx, reader: bytes.NewBufferString("hello")}
-	_, err = r.Read(buf)
-	if err == nil {
-		t.Fatal("expected error for canceled context")
 	}
 }
 

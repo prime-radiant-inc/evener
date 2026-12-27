@@ -34,6 +34,7 @@ func TestDecodeEntryRejectsUnknownFieldsAndTrailingValues(t *testing.T) {
 		{name: "unknown entry field", line: `{"kind":"entry","seq":0,"turn":{"kind":"USER_INPUT"},"unknown":true}`},
 		{name: "unknown turn field", line: `{"kind":"entry","seq":0,"turn":{"kind":"USER_INPUT","unknown":true}}`},
 		{name: "trailing value", line: `{"kind":"entry","seq":0,"turn":{"kind":"USER_INPUT"}} {}`},
+		{name: "multiple JSON values rejected", line: `{"kind":"entry","turn":{}}{"kind":"entry","turn":{}}`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

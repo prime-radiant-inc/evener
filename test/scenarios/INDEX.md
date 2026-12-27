@@ -281,9 +281,9 @@ shape (refs, snippets, scan stats, window headers, Turn numbering).
   range read judges whether the child actually ran the commands it claims
   (the delegation trust-but-verify loop).
 - `transcript-read-jsonl-debug-hatch.md` — `format:"jsonl"` returns bounded
-  semantic NDJSON (one header, then entries); provider attempts require an
-  explicit API-log summary and attempt/body expansion. Asserts the agent picks
-  markdown, not JSONL, when the goal is comprehension.
+  semantic NDJSON (one header, then entries), with no system prompt or provider
+  API records. Asserts the agent picks markdown, not JSONL, when the goal is
+  comprehension.
 - `transcript-find-scope-all-projects.md` — `scope:"all_projects"`
   (with a shared `--state-dir`, distinct `--dir`s) finds a session in a
   different project bucket; default scope misses it, the cross-bucket
