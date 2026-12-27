@@ -683,7 +683,7 @@ test("a discarded create listing retains the created name and reloads instead of
   }));
   await user.click(screen.getByRole("button", { name: "Reload" }));
   expect(await screen.findByRole("button", { name: "Add key" })).toBeTruthy();
-  expect(client.calls.filter((c) => c.method === "evener/instance/create")).toHaveLength(1);
+  expect(createCalls(client)).toHaveLength(1);
 });
 
 test("a retry with the client gone reports no unhandled rejection", async () => {
@@ -2126,7 +2126,7 @@ test("settings saved then key failed repairs the actual named connection without
   client.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
   await user.click(screen.getByRole("button", { name: "Save and test" }));
   await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("azure-team"));
-  expect(client.calls.filter((c) => c.method === "evener/instance/create")).toHaveLength(1);
+  expect(createCalls(client)).toHaveLength(1);
   expect(client.calls.filter((c) => c.method === "evener/auth/apiKey/set").map((c) => c.params)).toEqual([
     {
       provider: "azure-team",
