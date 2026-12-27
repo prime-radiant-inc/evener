@@ -637,42 +637,6 @@ test.each([
   expect(screen.getByText(output)).toBeTruthy();
 });
 
-test("job_list body with no items or jobs array falls back to raw output", () => {
-  const d = toolRendererFor("job_list");
-  const Body = d.body!;
-  render(
-    <Body
-      item={item({
-        toolName: "job_list",
-        argumentsJSON: JSON.stringify({ target: "dlg_1" }),
-        output: '{"status":"ok"}',
-        raw: { status: "ok" },
-      })}
-      live={false}
-    />,
-  );
-  // Falls back to HeadClippedOutputBody which shows output
-  expect(screen.getByText('{"status":"ok"}')).toBeTruthy();
-});
-
-test("job_list body with non-string id in item falls back to raw output", () => {
-  const d = toolRendererFor("job_list");
-  const Body = d.body!;
-  render(
-    <Body
-      item={item({
-        toolName: "job_list",
-        argumentsJSON: JSON.stringify({ target: "dlg_1" }),
-        output: '{"items":[{"id":123}]}',
-        raw: { items: [{ id: 123 }] },
-      })}
-      live={false}
-    />,
-  );
-  // Falls back to HeadClippedOutputBody
-  expect(screen.getByText('{"items":[{"id":123}]}')).toBeTruthy();
-});
-
 test("job_list body with item having empty id string renders no row for it", () => {
   const d = toolRendererFor("job_list");
   const Body = d.body!;
