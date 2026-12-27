@@ -597,7 +597,12 @@ func TestStoreCursorVerifiesPrefixWhenMTimeCannotResolveWrites(t *testing.T) {
 	// land in it.
 	fs := frozenTimeFs{Fs: afero.NewMemMapFs()}
 	const path = "/jobs.jsonl"
-	s := openMemStoreFs(t, fs, path)
+	s, err := openFs(fs, path)
+	if err != nil {
+		t.Fatalf("openFs: %v", err)
+	}
+	s.disableSync = true
+	defer func() { _ = s.Close() }()
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("first append: %v", err)
 	}
@@ -783,8 +788,7 @@ func TestStoreLoadSeesAppendedEventDespiteStaleStat(t *testing.T) {
 	t.Parallel()
 	const path = "/jobs.jsonl"
 	base := afero.NewMemMapFs()
-	stale := &staleSnapshot{}
-	fs := &statHookFs{Fs: base, name: stale.hook}
+	fs := &staleStatFs{Fs: base}
 	s := openMemStoreFs(t, fs, path)
 
 	// Prime the cursor on an empty log, which is the worst case: the cursor holds
@@ -796,7 +800,7 @@ func TestStoreLoadSeesAppendedEventDespiteStaleStat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	stale.info = snapshotInfo(frozen)
+	fs.stale = snapshotInfo(frozen)
 
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
@@ -1033,8 +1037,7 @@ func TestStoreFoldCacheSeesForeignAppendAfterStaleStat(t *testing.T) {
 	t.Parallel()
 	const path = "/jobs.jsonl"
 	base := afero.NewMemMapFs()
-	stale := &staleSnapshot{}
-	fs := &statHookFs{Fs: base, name: stale.hook}
+	fs := &staleStatFs{Fs: base}
 	s := openMemStoreFs(t, fs, path)
 
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
@@ -1063,7 +1066,7 @@ func TestStoreFoldCacheSeesForeignAppendAfterStaleStat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	stale.info = snapshotInfo(frozen)
+	fs.stale = snapshotInfo(frozen)
 	if err := s.Append(incrementalTestEvent(1)); err != nil {
 		t.Fatalf("append under stale stat: %v", err)
 	}
