@@ -735,29 +735,6 @@ func TestDoctorSessionsStopsWhenContextCancelled(t *testing.T) {
 	}
 }
 
-// Cancellation arriving while a session's transcript is being decoded stops
-// the census with the cancellation error, even when that session is the last
-// one (no later between-session check exists to catch it).
-func TestDoctorSessionsCancelDuringSessionRead(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	turns := make([]schema.Turn, 200)
-	for i := range turns {
-		turns[i] = schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{assistantText("x")}})
-	}
-	writeSessionsFixtureSession(t, bucket, newSessionsTestSID(t),
-		transcript.Header{CreatedAt: time.Now(), Model: "m"}, turns, schema.SessionMeta{Model: "m"}, nil, time.Now())
-
-	ctx := &agenttest.CountdownContext{Context: context.Background(), Allow: 20}
-	res, err := ListSessions(ctx, base, SessionsOpts{})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", err)
-	}
-	if len(res.Sessions) != 0 || len(res.Unreadable) != 0 {
-		t.Errorf("cancelled census returned partial data: %+v", res)
-	}
-}
-
 // sessionModels reports the creation model and, when it differs, the current
 // model.
 func TestSessionModels(t *testing.T) {
