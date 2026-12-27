@@ -289,10 +289,13 @@ func TestRgCaptureViewBoundaries(t *testing.T) {
 	cappedStream.WriteString("/base/a.txt\x001:n\n")
 	cappedStream.WriteString("/base/b.txt\x001:n\n")
 	cappedTail := make([]string, 0, 5)
+	// Each record is one byte past the tail slot cap, so its slot is a whole
+	// slot plus the omission text — more bytes than the record it stands for.
 	for i := 1; i <= 5; i++ {
-		rec := fmt.Sprintf("/base/c%d.txt\x001:needle", i) + strings.Repeat("n", 16363)
-		cappedStream.WriteString(rec + "\n")
-		cappedTail = append(cappedTail, rec+"\n[... 1 bytes omitted ...]\n")
+		head := fmt.Sprintf("/base/c%d.txt\x001:needle", i)
+		rec := head + strings.Repeat("n", rgTailSlotBytes+1-len(head)-1) + "\n"
+		cappedStream.WriteString(rec)
+		cappedTail = append(cappedTail, strings.TrimSuffix(rec, "\n")+"\n[... 1 bytes omitted ...]\n")
 	}
 
 	for _, tc := range []struct {
