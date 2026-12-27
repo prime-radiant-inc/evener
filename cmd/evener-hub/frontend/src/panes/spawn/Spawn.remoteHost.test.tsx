@@ -296,7 +296,8 @@ test("a user's explicit model pick is preserved when the target becomes remote",
 
 // The dir-picker's seed (GLOBAL_LAST_WORKING_DIR_KEY) is the CONTROLLER's own
 // browse history: recording a cwd picked while a remote host is selected would
-// open the next LOCAL picker at a path that usually does not exist here.
+// open the next LOCAL picker at a path that usually does not exist here. The
+// controller's own picks keep seeding it.
 test("a cwd picked for a remote target is not recorded as the controller's picker seed", async () => {
   const user = setupUser();
   seedSources([
@@ -309,11 +310,12 @@ test("a cwd picked for a remote target is not recorded as the controller's picke
   // path below is the host's verdict.
   renderSpawn(
     readyClient((f) =>
-      f.on("evener/host/request", (params) =>
-        (params as HostRequestParams).method === "evener/path/validate"
-          ? ({ path: "/srv/remote-only", valid: true } as HostForwardedResult)
-          : routedDiscoveryDefault((params as HostRequestParams).method),
-      ),
+      f.on("evener/host/request", (params) => {
+        const method = (params as HostRequestParams).method;
+        if (method === "evener/projects/recent") return { data: ["/srv/remote-pick"] } as HostForwardedResult;
+        if (method === "evener/path/validate") return { path: "/srv/remote-only", valid: true } as HostForwardedResult;
+        return routedDiscoveryDefault(method);
+      }),
     ),
   );
   await settled();
@@ -326,6 +328,14 @@ test("a cwd picked for a remote target is not recorded as the controller's picke
   await chooseHost("buildbox");
   localStorage.removeItem(LAST_WORKING_DIR_KEY);
   await setWorkingDir(user, "/srv/remote-only");
+
+  // A remote host's recent folder is also a pick on that host.
+  await user.click(openWorkingDir());
+  await user.click(await screen.findByRole("button", { name: "Open recent /srv/remote-pick" }));
+  const confirm = screen.getByRole("button", { name: "Use this folder" });
+  await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
+  await user.click(confirm);
+
   expect(localStorage.getItem(LAST_WORKING_DIR_KEY)).toBeNull();
 });
 
