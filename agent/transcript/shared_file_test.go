@@ -9,9 +9,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/llm"
 )
 
 // Several writers can be open on one transcript file in one process: a
@@ -22,26 +19,6 @@ import (
 // 9391 after a resumed session's writer appended behind two such cold writes.
 
 var sharedFileHeader = Header{SessionID: "shared-file", CreatedAt: time.Unix(0, 0).UTC()}
-
-func newSharedFileTranscript(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	w, err := NewWriterNoSync(path, sharedFileHeader)
-	if err != nil {
-		t.Fatalf("NewWriterNoSync: %v", err)
-	}
-	if _, err := w.Record(steeringTurn("before resume"), RecordOptions{Door: DoorBuffered}); err != nil {
-		t.Fatalf("seed append: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("close seed writer: %v", err)
-	}
-	return path
-}
-
-func steeringTurn(text string) schema.Turn {
-	return schema.NewTurn(schema.TurnSteering, llm.User(text))
-}
 
 func openSharedFileWriter(t *testing.T, path string) *Writer {
 	t.Helper()

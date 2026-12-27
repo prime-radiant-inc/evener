@@ -57,15 +57,6 @@ func corpusTurn(kind schema.TurnKind, text string) schema.Turn {
 	return schema.NewTurn(kind, llm.User(text))
 }
 
-func corpusLine(t *testing.T, seq int, turn schema.Turn) string {
-	t.Helper()
-	encoded, err := json.Marshal(Entry{Kind: "entry", MachineryFlagged: true, Seq: seq, Turn: turn})
-	if err != nil {
-		t.Fatalf("marshal corpus entry: %v", err)
-	}
-	return string(encoded) + "\n"
-}
-
 // corpusLinePreFlag writes an entry the way a build before the machinery flag
 // did, so the resume path's pre-flag inference is exercised too.
 func corpusLinePreFlag(t *testing.T, seq int, turn schema.Turn) string {

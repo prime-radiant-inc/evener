@@ -15,27 +15,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// faultTestHeader returns a minimal valid header. newWriterFS overwrites Kind and
-// FormatVersion, so those are left unset here.
-func faultTestHeader() Header {
-	return Header{
-		SessionID: "fault-cov",
-		CreatedAt: time.Unix(0, 0).UTC(),
-		ProfileID: "openai",
-		Model:     "gpt-5.5",
-	}
-}
-
-// faultPlan builds a 128-byte fault plan that trips a fault on exactly the k-th
-// filesystem operation (index k) and lets every other op succeed. Plan byte 0x01
-// (1 % 4 != 0) means "no fault"; 0x00 (0 % 4 == 0) means "fault", drawing
-// injectable[0] == fault.ErrInjected.
-func faultPlan(k int) []byte {
-	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[k] = 0x00
-	return plan
-}
-
 const faultTranscriptPath = "/session/transcript.jsonl"
 
 // created is how many operations newWriterFS spends on a transcript whose

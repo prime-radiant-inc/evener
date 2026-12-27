@@ -4,22 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
 )
-
-func newRecordWriter(t *testing.T) (*Writer, string) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	w, err := NewWriterNoSync(path, sharedFileHeader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = w.Close() })
-	return w, path
-}
 
 func TestRecordReportsOrdinalSeqAndRecordedLength(t *testing.T) {
 	w, path := newRecordWriter(t)
