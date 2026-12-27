@@ -63,9 +63,12 @@ Failed is red; a pending question, approval, or restart need outranks work and
 shows the amber Needs-you dot, and a warning yields to work unless it also
 carries a question. A Live row uses the three-line reading target on every
 layout: title, its `RailWhy` status line, then quiet metadata with the age once,
-the actual project name, and any host cue. `RailWhy` names a usage-limit wait,
-then running subagents, running job intent or command, and falls back to the
-row's state word when none of those details exists. A Needs-you row keeps its
+the actual project name, and any host cue. `RailWhy` names a usage-limit wait first.
+For working rows it checks running subagents, quiet or stuck hints,
+the root's latest tool intent, then the running job's intent or
+command. Without a fresh [pulse](../product/pulse-meter.md) the row
+can still use its subagent tally and job details. Waiting rows can
+also name armed watches. The state word fills in for missing detail. A Needs-you row keeps its
 attention reason. The idle or ended HoverCard shows `last_message`,
 the opening of the last agent message (including a reply to a background job
 notification), after any question, approval, or failure title.

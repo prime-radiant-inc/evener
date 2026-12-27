@@ -67,6 +67,21 @@ A `+` beside a **Working**, **Waiting**, or **Recent** count means
 more sessions may be available. Scroll to the end of the live
 sessions to load more.
 
+### Read the activity meter
+
+The small marks on a working row show the last seven minutes of
+activity, newest on the right. A taller mark means more events.
+One tool result can count several times if it arrives in pieces.
+A shell command can print while it runs without moving the meter.
+Dots mean the meter counted no events in those minutes. If there's
+no recent sample, the phone hides the marks.
+
+**Quiet** can appear after three minutes without a conversation
+update. At ten minutes, **May be stuck** moves the session near
+the top of **Working**. Check the last message and any running
+jobs before you intervene. The Board withholds these warnings
+while a subagent runs.
+
 ### Work in a session
 
 - Open a session and type to continue it. Tap the compose button on the Board to start one, and check the host and project first.

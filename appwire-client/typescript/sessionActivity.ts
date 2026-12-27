@@ -1,7 +1,5 @@
-// The pulse meter's data (spec 16.4), the Quiet and May be stuck labels
-// (spec 13.1) and the working row's latest tool intent, read from
-// evener/activity/read (server addition S5). Both apps decode the read here
-// and ask quietState which label a working session shows.
+// Decode evener/activity/read for the browser. Keep the quiet thresholds
+// in sync with SessionActivityRules in EvenerKit.
 import { isPlainObject } from "./plainObject";
 import type { SessionActivity } from "./types.gen";
 

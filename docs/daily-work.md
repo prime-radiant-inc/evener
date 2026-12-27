@@ -81,7 +81,13 @@ phone, the app's own Back button can close a cascade first. Keep the
 tab open if you need a staged attachment. Reloading can lose the file
 even if the draft text returns.
 
-The sidebar groups sessions into **Needs you**, **Working**, **Waiting** and **Idle**. A working session that goes silent reads **Quiet**, then **May be stuck**. Press `Cmd+J` (macOS) or `Ctrl+J` (Linux) to jump to the next one that needs you.
+The sidebar groups sessions into **Needs you**, **Working**, **Waiting** and **Idle**. Press `Cmd+J` (macOS) or `Ctrl+J` (Linux) to jump to the next one that needs you.
+
+On a working row, **Quiet** means at least three minutes without a
+conversation update. At ten minutes the row can say **May be stuck**.
+Evener withholds both hints while a subagent runs. A long model
+request can go silent. Open the conversation and check the latest
+tool call and any jobs before stopping work.
 
 ### Find a conversation by what someone said
 
