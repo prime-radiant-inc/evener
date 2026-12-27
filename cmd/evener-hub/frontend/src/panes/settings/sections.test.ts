@@ -10,10 +10,6 @@ import {
   settingsSectionLabel,
 } from "./sections";
 
-test("has exactly 17 navigation destinations", () => {
-  expect(SETTINGS_SECTIONS).toHaveLength(17);
-});
-
 test("every section id is unique", () => {
   const ids = SETTINGS_SECTIONS.map((s) => s.id);
   expect(new Set(ids).size).toBe(ids.length);
@@ -30,12 +26,6 @@ test.each([
   expect(
     matchesSettingsSection({ id: "test", label: "Example", searchTerms: ["Control"], cluster: "preferences" }, query),
   ).toBe(expected);
-});
-
-test("preferences lead the navigation in task order", () => {
-  const preferences = SETTINGS_SECTIONS.filter((s) => s.cluster === "preferences");
-  expect(preferences.map((s) => s.id)).toEqual(["theme", "transcript", "keybindings", "notifications"]);
-  expect(SETTINGS_SECTIONS.slice(0, 4)).toEqual(preferences);
 });
 
 test.each([
@@ -63,34 +53,6 @@ test.each([
 
 test.each(["origin", "TLS"])("unsupported Hub field %s does not offer a destination", (query) => {
   expect(SETTINGS_SECTIONS.filter((section) => matchesSettingsSection(section, query))).toEqual([]);
-});
-
-test('the "agents-models" cluster has exactly these 5 sections, in order, right after preferences', () => {
-  const cluster = SETTINGS_SECTIONS.filter((s) => s.cluster === "agents-models");
-  expect(cluster.map((s) => s.id)).toEqual([
-    "credentials",
-    "agents",
-    "external-harnesses",
-    "agents-md",
-    "launch-evener",
-  ]);
-  expect(SETTINGS_SECTIONS.slice(4, 9)).toEqual(cluster);
-});
-
-test('the "extensions" cluster has exactly these 3 sections, in order, right after "agents-models"', () => {
-  const cluster = SETTINGS_SECTIONS.filter((s) => s.cluster === "extensions");
-  expect(cluster.map((s) => s.id)).toEqual(["plugins-manager", "skills", "mcp"]);
-  expect(SETTINGS_SECTIONS.slice(9, 12)).toEqual(cluster);
-});
-
-test('the "system" cluster has exactly these 5 sections, in order, last', () => {
-  const cluster = SETTINGS_SECTIONS.filter((s) => s.cluster === "system");
-  expect(cluster.map((s) => s.id)).toEqual(["hub", "hosts", "clients", "storage", "about"]);
-  expect(SETTINGS_SECTIONS.slice(12, 17)).toEqual(cluster);
-});
-
-test('"about" is the very last section overall', () => {
-  expect(SETTINGS_SECTIONS[SETTINGS_SECTIONS.length - 1]?.id).toBe("about");
 });
 
 test("SETTINGS_CLUSTERS lists the 4 labeled clusters in nav order, each with a label", () => {

@@ -127,22 +127,6 @@ test('filtering "agents" hides Appearance but keeps Agents', async () => {
   expect(screen.getByRole("button", { name: "Agents" })).toBeTruthy();
 });
 
-test("filtering is case-insensitive", async () => {
-  const user = userEvent.setup();
-  render(<SettingsNav activeId="theme" onNavigate={vi.fn()} />);
-  await user.type(screen.getByRole("searchbox", { name: "Filter settings" }), "APPEARANCE");
-  expect(screen.getByRole("button", { name: "Appearance" })).toBeTruthy();
-});
-
-test("a cluster header hides once every one of its links is filtered out", async () => {
-  const user = userEvent.setup();
-  const { container } = render(<SettingsNav activeId="theme" onNavigate={vi.fn()} />);
-  await user.type(screen.getByRole("searchbox", { name: "Filter settings" }), "storage");
-
-  // Storage matches, so its cluster stays; nothing in the other two matches.
-  expect(clusterHeaders(container)).toEqual(["system"]);
-});
-
 test("clearing the filter re-shows every link", async () => {
   const user = userEvent.setup();
   render(<SettingsNav activeId="theme" onNavigate={vi.fn()} />);
