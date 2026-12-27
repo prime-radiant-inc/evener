@@ -72,8 +72,8 @@ func TestLocalStructuralMainRoot(t *testing.T) {
 	}
 }
 
-// TestLocalStructuralMainRoot_ReadGitFileError covers the ReadFile error path
-// (line 127-128): a .git file that cannot be read returns an error.
+// TestLocalStructuralMainRoot_ReadGitFileError covers the ReadFile error path:
+// a .git file that cannot be read returns an error.
 func TestLocalStructuralMainRoot_ReadGitFileError(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root, cannot test permission errors")

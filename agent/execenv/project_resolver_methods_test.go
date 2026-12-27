@@ -9,7 +9,7 @@ import (
 )
 
 // TestProjectResolver_Abs_AbsolutePath covers the absolute-path fast path
-// in Abs (line 41-42).
+// in Abs.
 func TestProjectResolver_Abs_AbsolutePath(t *testing.T) {
 	env := &fakeExecEnv{workDir: t.TempDir()}
 	r := NewProjectResolver(env)
@@ -23,7 +23,7 @@ func TestProjectResolver_Abs_AbsolutePath(t *testing.T) {
 }
 
 // TestProjectResolver_Abs_RelativePath covers the relative-path resolution
-// in Abs (lines 44-52).
+// in Abs.
 func TestProjectResolver_Abs_RelativePath(t *testing.T) {
 	dir := t.TempDir()
 	env := &fakeExecEnv{workDir: dir}
@@ -39,7 +39,7 @@ func TestProjectResolver_Abs_RelativePath(t *testing.T) {
 }
 
 // TestProjectResolver_EvalSymlinks_NonLocal covers the EvalSymlinks non-local
-// path via pwd -P (lines 70-83).
+// path via pwd -P.
 func TestProjectResolver_EvalSymlinks_NonLocal(t *testing.T) {
 	env := &fakeExecEnv{
 		workDir: t.TempDir(),
@@ -61,7 +61,7 @@ func TestProjectResolver_EvalSymlinks_NonLocal(t *testing.T) {
 }
 
 // TestProjectResolver_EvalSymlinks_NonLocal_ExecError covers the non-local
-// EvalSymlinks path where ExecCommand returns an error (line 73-74).
+// EvalSymlinks path where ExecCommand returns an error.
 func TestProjectResolver_EvalSymlinks_NonLocal_ExecError(t *testing.T) {
 	env := &fakeExecEnv{
 		workDir: t.TempDir(),
@@ -77,7 +77,7 @@ func TestProjectResolver_EvalSymlinks_NonLocal_ExecError(t *testing.T) {
 }
 
 // TestProjectResolver_EvalSymlinks_NonLocal_NonZeroExit covers the non-local
-// EvalSymlinks path where pwd -P exits non-zero (line 76-77).
+// EvalSymlinks path where pwd -P exits non-zero.
 func TestProjectResolver_EvalSymlinks_NonLocal_NonZeroExit(t *testing.T) {
 	env := &fakeExecEnv{
 		workDir: t.TempDir(),
@@ -93,8 +93,8 @@ func TestProjectResolver_EvalSymlinks_NonLocal_NonZeroExit(t *testing.T) {
 }
 
 // TestGitBinaryMainRootStrict_ExecError covers the exec error path in
-// gitBinaryMainRootStrict (line 220-224) using a fake env with a Git entry
-// ancestor so the non-local branch returns an error.
+// gitBinaryMainRootStrict using a fake env with a Git entry ancestor so the
+// non-local branch returns an error.
 func TestGitBinaryMainRootStrict_ExecError(t *testing.T) {
 	dir := t.TempDir()
 	env := &fakeExecEnv{
@@ -115,8 +115,7 @@ func TestGitBinaryMainRootStrict_ExecError(t *testing.T) {
 	}
 }
 
-// TestEnvHasGitEntryAncestor covers the envHasGitEntryAncestor function
-// (lines 103-114).
+// TestEnvHasGitEntryAncestor covers the envHasGitEntryAncestor function.
 func TestEnvHasGitEntryAncestor(t *testing.T) {
 	dir := t.TempDir()
 	// Create a .git entry.
