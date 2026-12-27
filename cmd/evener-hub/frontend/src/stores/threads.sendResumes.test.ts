@@ -1,8 +1,9 @@
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { connectFakeClient } from "../testing/connectionTestUtils";
-import { ALL_CAPABILITIES as CAPABILITIES } from "../threadTestUtils";
+import { ALL_CAPABILITIES as CAPABILITIES, type TestThreadOverrides } from "../threadTestUtils";
 import "fake-indexeddb/auto";
 import type { ThreadReadResponse } from "@evener/appwire-client";
+import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { cleanup, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -84,6 +85,61 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function fencedRead(ref: string, overrides: TestThreadOverrides = {}): ThreadReadResponse {
+  return readResponse(ref, {
+    status: { type: "notLoaded" },
+    evener: {
+      ref,
+      capabilities: { ...CAPABILITIES, send: false },
+      mutationStateAuthoritative: false,
+      resumeRequired: true,
+      queue: { revision: 0 },
+    },
+    ...overrides,
+  });
+}
+
+function resumedRead(ref: string): ThreadReadResponse {
+  return readResponse(ref, {
+    status: { type: "idle" },
+    evener: { ref, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
+  });
+}
+
+function stageIdentityChangingResume(options: {
+  from: string;
+  to: string;
+  toRead?: () => ThreadReadResponse;
+  resume?: () => ThreadReadResponse | Promise<ThreadReadResponse>;
+}): { storage: MutationOutboxIndexedDB; fake: FakeClient } {
+  const { from, to } = options;
+  const toRead = options.toRead ?? (() => resumedRead(to));
+  const resume = options.resume ?? toRead;
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const fake = connectFakeClient("connecting");
+  fake.on("thread/read", (params) => (params.ref === to ? toRead() : fencedRead(from)));
+  fake.on("thread/resume", () => resume());
+  return { storage, fake };
+}
+
+function seedParkedRow(
+  storage: MutationOutboxIndexedDB,
+  ref: string,
+  text: string,
+  method: "turn/start" | "turn/queue" = "turn/start",
+): Promise<{ clientMutationId: string }> {
+  return storage.enqueueIntent({
+    targetRef: ref,
+    threadId: `thr_${ref}`,
+    instanceId: "instance-old",
+    method,
+    payload: { ref, expectedInstanceId: "instance-old", input: [{ type: "text", text }] },
+    attachments: [],
+    optimisticDisplay: { method, input: [{ type: "text", text }] },
+  });
+}
+
 // Recovery resend bypasses the send funnel, but must still drive the resume
 // after its durable write and preserve the resent row through completion.
 test("a recovery resend on a Send-resumes ref parks and drives the resume", async () => {
@@ -91,18 +147,7 @@ test("a recovery resend on a Send-resumes ref parks and drives the resume", asyn
   setMutationStorageForTests(storage);
   const fake = connectMutationClient();
   const ref = "local:resend-fenced";
-  fake.on("thread/read", () =>
-    readResponse(ref, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-    }),
-  );
+  fake.on("thread/read", () => fencedRead(ref));
   await threadsStore.getState().ensureThread(ref);
   expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true);
   const outbox = await storage.enqueueIntent({
@@ -157,18 +202,7 @@ test("a second send while the Send-resumes drive is in flight parks and rides th
   setMutationStorageForTests(storage);
   const fake = connectMutationClient();
   const ref = "local:drive-idempotent";
-  fake.on("thread/read", () =>
-    readResponse(ref, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-    }),
-  );
+  fake.on("thread/read", () => fencedRead(ref));
   await threadsStore.getState().ensureThread(ref);
   await refreshPendingTurnsProjection(ref);
   expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true);
@@ -239,18 +273,7 @@ test("a queued message on a Send-resumes ref parks and drives the resume", async
   setMutationStorageForTests(storage);
   const fake = connectMutationClient();
   const ref = "local:queue-fenced";
-  fake.on("thread/read", () =>
-    readResponse(ref, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-    }),
-  );
+  fake.on("thread/read", () => fencedRead(ref));
   await threadsStore.getState().ensureThread(ref);
   const resumeRequested = nextHandledRequest(fake, "thread/resume", () => new Promise<never>(() => {}));
   await threadsStore.getState().queue(ref, "behind the waiting one");
@@ -271,31 +294,9 @@ test("the parked Send-resumes rows drain in FIFO order after the resume", async 
   const fake = connectFakeClient("connecting");
   const ref = "local:fifo-rows";
   let resumed = false;
-  const fenced = () =>
-    readResponse(ref, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-    });
-  const idle = () =>
-    readResponse(ref, {
-      status: { type: "idle" },
-      evener: { ref, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    });
-  fake.on("thread/read", () => (resumed ? idle() : fenced()));
-  let releaseResume!: () => void;
-  const heldResume = new Promise<ReturnType<typeof idle>>((resolve) => {
-    releaseResume = () => {
-      resumed = true;
-      resolve(idle());
-    };
-  });
-  fake.on("thread/resume", () => heldResume);
+  fake.on("thread/read", () => (resumed ? resumedRead(ref) : fencedRead(ref)));
+  const heldResume = deferred<ThreadReadResponse>();
+  fake.on("thread/resume", () => heldResume.promise);
   const texts: string[] = [];
   fake.on("turn/start", (params) => {
     const input = params.input as Array<{ text?: string }> | undefined;
@@ -311,7 +312,8 @@ test("the parked Send-resumes rows drain in FIFO order after the resume", async 
   await threadsStore.getState().send(ref, "two");
   await flushIndexedDBUntil(() => false);
   expect(texts).toEqual([]);
-  releaseResume();
+  resumed = true;
+  heldResume.resolve(resumedRead(ref));
   await flushIndexedDBUntil(() => texts.length >= 2);
   expect(texts).toEqual(["one", "two"]);
 });
@@ -355,32 +357,10 @@ test("the parked Send-resumes row drains exactly once across the resume tail, a 
   const fake = connectFakeClient("connecting");
   const ref = "local:exactly-once-tails";
   let resumed = false;
-  const fenced = () =>
-    readResponse(ref, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-    });
-  const idle = () =>
-    readResponse(ref, {
-      status: { type: "idle" },
-      evener: { ref, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    });
-  fake.on("thread/read", () => (resumed ? idle() : fenced()));
+  fake.on("thread/read", () => (resumed ? resumedRead(ref) : fencedRead(ref)));
   // The resume is held so the parked window is the one under test.
-  let releaseResume!: () => void;
-  const heldResume = new Promise<ReturnType<typeof idle>>((resolve) => {
-    releaseResume = () => {
-      resumed = true;
-      resolve(idle());
-    };
-  });
-  fake.on("thread/resume", () => heldResume);
+  const heldResume = deferred<ThreadReadResponse>();
+  fake.on("thread/resume", () => heldResume.promise);
   let sends = 0;
   fake.on("turn/start", (params) => {
     sends += 1;
@@ -402,7 +382,8 @@ test("the parked Send-resumes row drains exactly once across the resume tail, a 
   await flushIndexedDBUntil(() => false);
   expect(sends).toBe(0);
   // Release the resume: its refresh tail reconciles the ref and dispatches once.
-  releaseResume();
+  resumed = true;
+  heldResume.resolve(resumedRead(ref));
   await flushIndexedDBUntil(() => sends >= 1);
   expect(sends).toBe(1);
   // Fire both other triggers again: the row is gone, so neither dispatches a
@@ -418,35 +399,17 @@ test("the parked Send-resumes row drains exactly once across the resume tail, a 
 // the drive's first snapshot. The final re-target pass must move it too, or it
 // strands on the dead ref forever.
 test("a send enqueued during a held identity-changing resume follows the resumed ref", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectFakeClient("connecting");
   const fromRef = "local:late-from";
   const toRef = "local:late-to";
-  const fromShape = () =>
-    readResponse(fromRef, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref: fromRef,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-    });
-  const toShape = () =>
-    readResponse(toRef, {
-      status: { type: "idle" },
-      evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    });
+  const { storage, fake } = stageIdentityChangingResume({ from: fromRef, to: toRef });
   // Hold the resumed ref's hydration read, so a second send can land while the
   // drive is between its first snapshot and its final pass.
   let holdToRead = false;
   const hydrationEntered = deferred<void>();
   const hydration = deferred<void>();
   fake.on("thread/read", async (params) => {
-    if (params.ref !== toRef) return fromShape();
-    const response = toShape();
+    if (params.ref !== toRef) return fencedRead(fromRef);
+    const response = resumedRead(toRef);
     if (holdToRead) {
       holdToRead = false;
       hydrationEntered.resolve();
@@ -478,7 +441,7 @@ test("a send enqueued during a held identity-changing resume follows the resumed
   // Release the resume but hold the resumed ref's hydration read, so the drive
   // is in flight when the second send lands.
   holdToRead = true;
-  resume.resolve(toShape());
+  resume.resolve(resumedRead(toRef));
   await hydrationEntered.promise;
   // The first row moved, but the resume owner still fences its destination.
   expect(await storage.listOutbox(toRef)).toMatchObject([
@@ -518,26 +481,9 @@ test("two concurrent resumeSession drives share one thread/resume", async () => 
   const fake = connectFakeClient("connecting");
   const ref = "local:concurrent-resume";
   let resolved = false;
-  const shape = () =>
-    readResponse(ref, {
-      status: { type: resolved ? "idle" : "notLoaded" },
-      evener: {
-        ref,
-        capabilities: resolved ? CAPABILITIES : { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: resolved,
-        resumeRequired: !resolved,
-        queue: { revision: resolved ? 1 : 0 },
-      },
-    });
-  fake.on("thread/read", () => shape());
-  let releaseResume!: () => void;
-  const heldResume = new Promise<ReturnType<typeof shape>>((resolve) => {
-    releaseResume = () => {
-      resolved = true;
-      resolve(shape());
-    };
-  });
-  fake.on("thread/resume", () => heldResume);
+  fake.on("thread/read", () => (resolved ? resumedRead(ref) : fencedRead(ref)));
+  const heldResume = deferred<ThreadReadResponse>();
+  fake.on("thread/resume", () => heldResume.promise);
   fake.emitReady();
   await threadsStore.getState().ensureThread(ref);
   expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true);
@@ -545,7 +491,8 @@ test("two concurrent resumeSession drives share one thread/resume", async () => 
   const second = threadsStore.getState().resumeSession(ref);
   await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "thread/resume"));
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  releaseResume();
+  resolved = true;
+  heldResume.resolve(resumedRead(ref));
   await Promise.all([first, second]);
   // Both callers resolved on the same one drive.
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
@@ -557,49 +504,16 @@ test("two concurrent resumeSession drives share one thread/resume", async () => 
 // condition is what decides this, so a check that only counted outbox rows would
 // leave the optimistic row showing under the dead ref.
 test("an optimistic-only identity change still pins, notifies, and projects under the resumed ref", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectFakeClient("connecting");
   const fromRef = "local:optimistic-from";
   const toRef = "local:optimistic-to";
-  fake.on("thread/read", (params) =>
-    params.ref === toRef
-      ? readResponse(toRef, {
-          status: { type: "idle" },
-          evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-        })
-      : readResponse(fromRef, {
-          status: { type: "notLoaded" },
-          evener: {
-            ref: fromRef,
-            capabilities: { ...CAPABILITIES, send: false },
-            mutationStateAuthoritative: false,
-            resumeRequired: true,
-            queue: { revision: 0 },
-          },
-        }),
-  );
-  fake.on("thread/resume", () =>
-    readResponse(toRef, {
-      status: { type: "idle" },
-      evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    }),
-  );
+  const { storage, fake } = stageIdentityChangingResume({ from: fromRef, to: toRef });
   fake.emitReady();
   await threadsStore.getState().ensureThread(fromRef);
   expect(threadsStore.getState().restartBlockingObligations.has(fromRef)).toBe(true);
   // Seed an accepted-but-unreflected row: settleReceipt moves it out of the
   // outbox into the optimistic store, so the retarget finds ONLY optimistic
   // rows of the old ref.
-  const seeded = await storage.enqueueIntent({
-    targetRef: fromRef,
-    threadId: `thr_${fromRef}`,
-    instanceId: "instance-old",
-    method: "turn/queue",
-    payload: { ref: fromRef, expectedInstanceId: "instance-old", input: [{ type: "text", text: "accepted" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/queue", input: [{ type: "text", text: "accepted" }] },
-  });
+  const seeded = await seedParkedRow(storage, fromRef, "accepted", "turn/queue");
   await storage.settleReceipt(seeded.clientMutationId, "pending");
   expect(await storage.listOutbox(fromRef)).toEqual([]);
   expect(await storage.listOptimistic(fromRef)).toHaveLength(1);
@@ -624,49 +538,16 @@ test("an optimistic-only identity change still pins, notifies, and projects unde
 // of its storage, so the drive must refresh BOTH projections: the destination's
 // shows the rows, and the old ref's re-reads and clears to the honest state.
 test("an identity-changing drive clears the superseded ref's projection", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectFakeClient("connecting");
   const fromRef = "local:projection-from";
   const toRef = "local:projection-to";
-  fake.on("thread/read", (params) =>
-    params.ref === toRef
-      ? readResponse(toRef, {
-          status: { type: "idle" },
-          evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-        })
-      : readResponse(fromRef, {
-          status: { type: "notLoaded" },
-          evener: {
-            ref: fromRef,
-            capabilities: { ...CAPABILITIES, send: false },
-            mutationStateAuthoritative: false,
-            resumeRequired: true,
-            queue: { revision: 0 },
-          },
-        }),
-  );
-  fake.on("thread/resume", () =>
-    readResponse(toRef, {
-      status: { type: "idle" },
-      evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    }),
-  );
+  const { storage, fake } = stageIdentityChangingResume({ from: fromRef, to: toRef });
   // The moved row stays in flight under the destination, so its projection keeps
   // showing it while we assert the old ref's projection cleared.
   fake.on("turn/start", () => new Promise<never>(() => {}));
   fake.emitReady();
   await threadsStore.getState().ensureThread(fromRef);
   expect(threadsStore.getState().restartBlockingObligations.has(fromRef)).toBe(true);
-  await storage.enqueueIntent({
-    targetRef: fromRef,
-    threadId: `thr_${fromRef}`,
-    instanceId: "instance-old",
-    method: "turn/start",
-    payload: { ref: fromRef, expectedInstanceId: "instance-old", input: [{ type: "text", text: "parked" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "parked" }] },
-  });
+  await seedParkedRow(storage, fromRef, "parked");
   await refreshPendingTurnsProjection(fromRef);
   expect(pendingTurnEntries(fromRef)).toHaveLength(1);
   // The drive's persistence notification must name BOTH refs: the destination so
@@ -690,34 +571,9 @@ test("an identity-changing drive clears the superseded ref's projection", async 
 // real pass (up to the cap) is still moved by the scheduled follow-up pass, and
 // every moved row dispatches under the resumed ref.
 test("a row arriving after the drain cap is still moved by the follow-up pass", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectFakeClient("connecting");
   const fromRef = "local:drain-from";
   const toRef = "local:drain-to";
-  fake.on("thread/read", (params) =>
-    params.ref === toRef
-      ? readResponse(toRef, {
-          status: { type: "idle" },
-          evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-        })
-      : readResponse(fromRef, {
-          status: { type: "notLoaded" },
-          evener: {
-            ref: fromRef,
-            capabilities: { ...CAPABILITIES, send: false },
-            mutationStateAuthoritative: false,
-            resumeRequired: true,
-            queue: { revision: 0 },
-          },
-        }),
-  );
-  fake.on("thread/resume", () =>
-    readResponse(toRef, {
-      status: { type: "idle" },
-      evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    }),
-  );
+  const { storage, fake } = stageIdentityChangingResume({ from: fromRef, to: toRef });
   const starts: string[] = [];
   fake.on("turn/start", (params) => {
     starts.push(String(params.ref));
@@ -729,17 +585,7 @@ test("a row arriving after the drain cap is still moved by the follow-up pass", 
   fake.emitReady();
   await threadsStore.getState().ensureThread(fromRef);
   expect(threadsStore.getState().restartBlockingObligations.has(fromRef)).toBe(true);
-  const seedRow = (text: string) =>
-    storage.enqueueIntent({
-      targetRef: fromRef,
-      threadId: `thr_${fromRef}`,
-      instanceId: "instance-old",
-      method: "turn/start",
-      payload: { ref: fromRef, expectedInstanceId: "instance-old", input: [{ type: "text", text }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text }] },
-    });
-  await seedRow("seed");
+  await seedParkedRow(storage, fromRef, "seed");
   // Stage one more arrival AFTER each real pass, so the third pass still moves a
   // row and the in-line cap is reached with the work unfinished.
   let staged = 0;
@@ -753,7 +599,7 @@ test("a row arriving after the drain cap is still moved by the follow-up pass", 
     const moved = await realRetarget.call(this, from, to, identity);
     if (staged < 4) {
       staged += 1;
-      await seedRow(`late ${staged}`);
+      await seedParkedRow(storage, fromRef, `late ${staged}`);
     }
     return moved;
   });
@@ -774,34 +620,9 @@ test("a row arriving after the drain cap is still moved by the follow-up pass", 
 // the trailing pass relies on: the inline passes run before the drive publishes
 // the resumed identity, and the trailing pass runs after that publication.
 test("a row committed after the inline loop's empty pass is moved by the trailing pass", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectFakeClient("connecting");
   const fromRef = "local:converge-from";
   const toRef = "local:converge-to";
-  fake.on("thread/read", (params) =>
-    params.ref === toRef
-      ? readResponse(toRef, {
-          status: { type: "idle" },
-          evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-        })
-      : readResponse(fromRef, {
-          status: { type: "notLoaded" },
-          evener: {
-            ref: fromRef,
-            capabilities: { ...CAPABILITIES, send: false },
-            mutationStateAuthoritative: false,
-            resumeRequired: true,
-            queue: { revision: 0 },
-          },
-        }),
-  );
-  fake.on("thread/resume", () =>
-    readResponse(toRef, {
-      status: { type: "idle" },
-      evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    }),
-  );
+  const { storage, fake } = stageIdentityChangingResume({ from: fromRef, to: toRef });
   const starts: string[] = [];
   fake.on("turn/start", (params) => {
     starts.push(String(params.ref));
@@ -813,17 +634,7 @@ test("a row committed after the inline loop's empty pass is moved by the trailin
   fake.emitReady();
   await threadsStore.getState().ensureThread(fromRef);
   expect(threadsStore.getState().restartBlockingObligations.has(fromRef)).toBe(true);
-  const seedRow = (text: string) =>
-    storage.enqueueIntent({
-      targetRef: fromRef,
-      threadId: `thr_${fromRef}`,
-      instanceId: "instance-old",
-      method: "turn/start",
-      payload: { ref: fromRef, expectedInstanceId: "instance-old", input: [{ type: "text", text }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text }] },
-    });
-  await seedRow("seed");
+  await seedParkedRow(storage, fromRef, "seed");
   // Stage after the first two real passes, then stop, so the next pass finds
   // nothing (the convergence pass); stage the straggler right after that empty
   // pass, inside its own read window.
@@ -841,10 +652,10 @@ test("a row committed after the inline loop's empty pass is moved by the trailin
     const moved = await realRetarget.call(this, from, to, identity);
     realCalls += 1;
     if (realCalls <= 2) {
-      await seedRow(`late ${realCalls}`);
+      await seedParkedRow(storage, fromRef, `late ${realCalls}`);
     } else if (moved.outbox.length === 0 && !stagedAfterEmpty) {
       stagedAfterEmpty = true;
-      await seedRow("straggler");
+      await seedParkedRow(storage, fromRef, "straggler");
     }
     return moved;
   });
@@ -869,58 +680,26 @@ test("a row committed after the inline loop's empty pass is moved by the trailin
 // drive's own compensation the UI says canceled while the moved row still
 // delivers under the resumed ref.
 test("a Stop after the retarget cancels the moved row and never sends it", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectFakeClient("connecting");
   const fromRef = "local:stop-swap-from";
   const toRef = "local:stop-swap-to";
-  const fromShape = () =>
-    readResponse(fromRef, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref: fromRef,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-    });
-  const toFenced = () =>
-    readResponse(toRef, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref: toRef,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-    });
-  const toIdle = () =>
-    readResponse(toRef, {
-      status: { type: "idle" },
-      evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    });
+  const { storage, fake } = stageIdentityChangingResume({ from: fromRef, to: toRef });
   // The first toRef read (ensureThread's) arms its restart obligation, so the
   // moved row's dispatch parks until the held hydration below clears it.
   let toReads = 0;
   let holdToRead = false;
   let toReadHeld = false;
-  let releaseToRead!: () => void;
+  const heldRead = deferred<ThreadReadResponse>();
   fake.on("thread/read", (params) => {
-    if (params.ref !== toRef) return fromShape();
+    if (params.ref !== toRef) return fencedRead(fromRef);
     toReads += 1;
-    if (toReads === 1) return toFenced();
+    if (toReads === 1) return fencedRead(toRef);
     if (holdToRead) {
       holdToRead = false;
       toReadHeld = true;
-      return new Promise<ReturnType<typeof toIdle>>((resolve) => {
-        releaseToRead = () => resolve(toIdle());
-      });
+      return heldRead.promise;
     }
-    return toIdle();
+    return resumedRead(toRef);
   });
-  fake.on("thread/resume", () => toIdle());
   fake.on("thread/shutdown", () => ({}));
   const starts: string[] = [];
   fake.on("turn/start", (params) => {
@@ -934,15 +713,7 @@ test("a Stop after the retarget cancels the moved row and never sends it", async
   await threadsStore.getState().ensureThread(fromRef);
   await threadsStore.getState().ensureThread(toRef);
   expect(threadsStore.getState().restartBlockingObligations.has(fromRef)).toBe(true);
-  const seeded = await storage.enqueueIntent({
-    targetRef: fromRef,
-    threadId: `thr_${fromRef}`,
-    instanceId: "instance-old",
-    method: "turn/start",
-    payload: { ref: fromRef, expectedInstanceId: "instance-old", input: [{ type: "text", text: "parked" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "parked" }] },
-  });
+  const seeded = await seedParkedRow(storage, fromRef, "parked");
   holdToRead = true;
   const drive = threadsStore.getState().resumeSession(fromRef);
   await flushIndexedDBUntil(() => toReadHeld);
@@ -950,7 +721,7 @@ test("a Stop after the retarget cancels the moved row and never sends it", async
   // runs, so only the swap registration can reach it.
   await threadsStore.getState().shutdown(fromRef);
   await flushIndexedDBUntil(() => false);
-  releaseToRead();
+  heldRead.resolve(resumedRead(toRef));
   await drive;
   await flushIndexedDBUntil(() => false);
   expect(starts).toEqual([]);
@@ -967,59 +738,27 @@ test("a Stop after the retarget cancels the moved row and never sends it", async
 // the user's message. Pinned so the failure lands while the moved row is still
 // unattempted - the only state a durable cancel could reach.
 test("a non-stop failure after the retarget preserves the moved rows", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectFakeClient("connecting");
   const fromRef = "local:preserve-from";
   const toRef = "local:preserve-to";
-  const fromShape = () =>
-    readResponse(fromRef, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref: fromRef,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-    });
-  const toFenced = () =>
-    readResponse(toRef, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref: toRef,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-    });
-  const toIdle = () =>
-    readResponse(toRef, {
-      status: { type: "idle" },
-      evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    });
+  const { storage, fake } = stageIdentityChangingResume({ from: fromRef, to: toRef });
   // The first toRef read (ensureThread's) arms its restart obligation, so the
   // moved row's dispatch parks under the resumed ref. The held hydration below is
   // the read that would clear it, and it fails - so the row never dispatches.
   let toReads = 0;
   let holdToRead = false;
   let toReadHeld = false;
-  let rejectToRead!: (error: Error) => void;
+  const heldRead = deferred<ThreadReadResponse>();
   fake.on("thread/read", (params) => {
-    if (params.ref !== toRef) return fromShape();
+    if (params.ref !== toRef) return fencedRead(fromRef);
     toReads += 1;
-    if (toReads === 1) return toFenced();
+    if (toReads === 1) return fencedRead(toRef);
     if (holdToRead) {
       holdToRead = false;
       toReadHeld = true;
-      return new Promise<ReturnType<typeof toIdle>>((_resolve, reject) => {
-        rejectToRead = reject;
-      });
+      return heldRead.promise;
     }
-    return toIdle();
+    return resumedRead(toRef);
   });
-  fake.on("thread/resume", () => toIdle());
   const starts: string[] = [];
   fake.on("turn/start", (params) => {
     starts.push(String(params.ref));
@@ -1032,19 +771,11 @@ test("a non-stop failure after the retarget preserves the moved rows", async () 
   await threadsStore.getState().ensureThread(fromRef);
   await threadsStore.getState().ensureThread(toRef);
   expect(threadsStore.getState().restartBlockingObligations.has(fromRef)).toBe(true);
-  const seeded = await storage.enqueueIntent({
-    targetRef: fromRef,
-    threadId: `thr_${fromRef}`,
-    instanceId: "instance-old",
-    method: "turn/start",
-    payload: { ref: fromRef, expectedInstanceId: "instance-old", input: [{ type: "text", text: "keep me" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "keep me" }] },
-  });
+  const seeded = await seedParkedRow(storage, fromRef, "keep me");
   holdToRead = true;
   const drive = threadsStore.getState().resumeSession(fromRef);
   await flushIndexedDBUntil(() => toReadHeld);
-  rejectToRead(new Error("hydrate failed"));
+  heldRead.reject(new Error("hydrate failed"));
   await drive;
   await flushIndexedDBUntil(() => false);
   // Not canceled and not sent: the preserved row waits, unattempted, under the
@@ -1062,29 +793,9 @@ test("a non-stop failure after the retarget preserves the moved rows", async () 
 // during that pass must still cancel the moved row: the trailing drain's
 // registration is the only thing that can reach it.
 test("a Stop during the trailing drain cancels the row the drain moved", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectFakeClient("connecting");
   const fromRef = "local:drain-stop-from";
   const toRef = "local:drain-stop-to";
-  const fromShape = () =>
-    readResponse(fromRef, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref: fromRef,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-    });
-  const toIdle = () =>
-    readResponse(toRef, {
-      status: { type: "idle" },
-      evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    });
-  fake.on("thread/read", (params) => (params.ref === toRef ? toIdle() : fromShape()));
-  fake.on("thread/resume", () => toIdle());
+  const { storage, fake } = stageIdentityChangingResume({ from: fromRef, to: toRef });
   fake.on("thread/shutdown", () => ({}));
   const starts: string[] = [];
   fake.on("turn/start", (params) => {
@@ -1096,16 +807,6 @@ test("a Stop during the trailing drain cancels the row the drain moved", async (
   });
   fake.emitReady();
   await threadsStore.getState().ensureThread(fromRef);
-  const seedRow = (text: string) =>
-    storage.enqueueIntent({
-      targetRef: fromRef,
-      threadId: `thr_${fromRef}`,
-      instanceId: "instance-old",
-      method: "turn/start",
-      payload: { ref: fromRef, expectedInstanceId: "instance-old", input: [{ type: "text", text }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text }] },
-    });
   // No row for the drive's first retarget or its inline loop: the loop's first
   // pass moves nothing and ends it, so the straggler staged right after that
   // empty pass is moved by the trailing drain alone - after the drive has
@@ -1131,7 +832,7 @@ test("a Stop during the trailing drain cancels the row the drain moved", async (
       await threadsStore.getState().shutdown(fromRef);
     } else if (realCalls === 2 && moved.outbox.length === 0 && !stagedAfterEmpty) {
       stagedAfterEmpty = true;
-      stragglerId = (await seedRow("straggler")).clientMutationId;
+      stragglerId = (await seedParkedRow(storage, fromRef, "straggler")).clientMutationId;
     }
     return moved;
   });
@@ -1166,19 +867,13 @@ async function stageResumeSwapStop(options: {
   followInsideStop?: boolean;
 }): Promise<{ starts: string[]; followed: () => boolean; seededId: string; storage: MutationOutboxIndexedDB }> {
   const { fromRef, toRef } = options;
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectFakeClient("connecting");
-  const toIdle = () =>
-    readResponse(toRef, {
-      status: { type: "idle" },
-      evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    });
   let toFenced = true;
-  fake.on("thread/read", (params) =>
-    params.ref === toRef ? (toFenced ? resumeOnlySnapshot(toRef) : toIdle()) : resumeOnlySnapshot(fromRef),
-  );
-  fake.on("thread/resume", () => resumeOnlySnapshot(toRef));
+  const { storage, fake } = stageIdentityChangingResume({
+    from: fromRef,
+    to: toRef,
+    toRead: () => (toFenced ? resumeOnlySnapshot(toRef) : resumedRead(toRef)),
+    resume: () => resumeOnlySnapshot(toRef),
+  });
   fake.on("thread/shutdown", () => ({}));
   fake.on("evener/thread/forceStop", () => ({}));
   const starts: string[] = [];
@@ -1192,15 +887,7 @@ async function stageResumeSwapStop(options: {
   fake.emitReady();
   await threadsStore.getState().ensureThread(fromRef);
   await threadsStore.getState().ensureThread(toRef);
-  const seeded = await storage.enqueueIntent({
-    targetRef: fromRef,
-    threadId: `thr_${fromRef}`,
-    instanceId: "instance-old",
-    method: "turn/start",
-    payload: { ref: fromRef, expectedInstanceId: "instance-old", input: [{ type: "text", text: "parked" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "parked" }] },
-  });
+  const seeded = await seedParkedRow(storage, fromRef, "parked");
   // Run the drive to completion: it moves the row to the resumed ref, publishes
   // the resumed identity, and its trailing drain converges. No rows remain under
   // the old ref, so the swap registration is the only thing that still holds the
@@ -1320,30 +1007,15 @@ test("a forceStop whose cancellation awaits while the pane follows the identity 
 // first drive's empty pass must NOT settle the second drive's registration, or a
 // subsequent Stop's sweep finds nothing and the moved row survives.
 test("a stale drain pass does not clear a later drive's swap registration", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectFakeClient("connecting");
   const ref = "local:token-from";
   const toRef = "local:token-to";
-  const fenced = (target: string) =>
-    readResponse(target, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref: target,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-      turns: [],
-    });
-  const toIdle = () =>
-    readResponse(toRef, {
-      status: { type: "idle" },
-      evener: { ref: toRef, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    });
-  fake.on("thread/read", (params) => (params.ref === toRef ? fenced(toRef) : fenced(ref)));
-  fake.on("thread/resume", () => toIdle());
+  const { storage, fake } = stageIdentityChangingResume({
+    from: ref,
+    to: toRef,
+    toRead: () => fencedRead(toRef, { turns: [] }),
+    resume: () => resumedRead(toRef),
+  });
+  fake.on("thread/read", (params) => fencedRead(params.ref === toRef ? toRef : ref, { turns: [] }));
   fake.on("thread/shutdown", () => ({}));
   const starts: string[] = [];
   fake.on("turn/start", (params) => {
@@ -1361,14 +1033,8 @@ test("a stale drain pass does not clear a later drive's swap registration", asyn
   let realCalls = 0;
   let firstHeld = false;
   let secondHeld = false;
-  let releaseFirst!: () => void;
-  let releaseSecond!: () => void;
-  const firstGate = new Promise<void>((resolve) => {
-    releaseFirst = resolve;
-  });
-  const secondGate = new Promise<void>((resolve) => {
-    releaseSecond = resolve;
-  });
+  const firstGate = deferred<void>();
+  const secondGate = deferred<void>();
   const realRetarget = MutationOutboxIndexedDB.prototype.retargetOutbox;
   const spy = vi.spyOn(MutationOutboxIndexedDB.prototype, "retargetOutbox").mockImplementation(async function (
     this: MutationOutboxIndexedDB,
@@ -1379,25 +1045,17 @@ test("a stale drain pass does not clear a later drive's swap registration", asyn
     realCalls += 1;
     if (realCalls === 3) {
       firstHeld = true;
-      await firstGate;
+      await firstGate.promise;
     } else if (realCalls === 6) {
       secondHeld = true;
-      await secondGate;
+      await secondGate.promise;
     }
     return realRetarget.call(this, from, to, identity);
   });
   try {
     await threadsStore.getState().resumeSession(ref);
     await flushIndexedDBUntil(() => firstHeld);
-    const late = await storage.enqueueIntent({
-      targetRef: ref,
-      threadId: `thr_${ref}`,
-      instanceId: "instance-old",
-      method: "turn/start",
-      payload: { ref, expectedInstanceId: "instance-old", input: [{ type: "text", text: "late" }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "late" }] },
-    });
+    const late = await seedParkedRow(storage, ref, "late");
     await threadsStore.getState().resumeSession(ref);
     await flushIndexedDBUntil(() => secondHeld);
     // Both drains are held and drive 2 has moved its row onto the resumed ref.
@@ -1405,7 +1063,7 @@ test("a stale drain pass does not clear a later drive's swap registration", asyn
     expect(parked.some((record) => record.clientMutationId === late.clientMutationId)).toBe(true);
     // Release drive 1's empty pass: its settle must leave drive 2's registration
     // (same pair) in place.
-    releaseFirst();
+    firstGate.resolve();
     await flushIndexedDBUntil(() => false);
     await threadsStore.getState().shutdown(ref);
     await flushIndexedDBUntil(() => false);
@@ -1413,8 +1071,8 @@ test("a stale drain pass does not clear a later drive's swap registration", asyn
     const outbox = await storage.listOutbox(toRef);
     expect(outbox.find((record) => record.clientMutationId === late.clientMutationId)?.state).toBe("canceled");
   } finally {
-    releaseFirst();
-    releaseSecond();
+    firstGate.resolve();
+    secondGate.resolve();
     spy.mockRestore();
   }
 });
@@ -1430,24 +1088,8 @@ test("the parked Send-resumes row dispatches exactly once when the resync and re
   let holdRefreshRead = false;
   const hydrationEntered = deferred<void>();
   const hydration = deferred<void>();
-  const fenced = () =>
-    readResponse(ref, {
-      status: { type: "notLoaded" },
-      evener: {
-        ref,
-        capabilities: { ...CAPABILITIES, send: false },
-        mutationStateAuthoritative: false,
-        resumeRequired: true,
-        queue: { revision: 0 },
-      },
-    });
-  const idle = () =>
-    readResponse(ref, {
-      status: { type: "idle" },
-      evener: { ref, capabilities: CAPABILITIES, mutationStateAuthoritative: true, queue: { revision: 1 } },
-    });
   fake.on("thread/read", async () => {
-    const response = resumed ? idle() : fenced();
+    const response = resumed ? resumedRead(ref) : fencedRead(ref);
     if (holdRefreshRead) {
       holdRefreshRead = false;
       hydrationEntered.resolve();
@@ -1460,7 +1102,7 @@ test("the parked Send-resumes row dispatches exactly once when the resync and re
     // The resume's own refresh hydration is the read the driver issues next;
     // hold exactly that one.
     holdRefreshRead = true;
-    return idle();
+    return resumedRead(ref);
   });
   let sends = 0;
   fake.on("turn/start", (params) => {
@@ -1481,7 +1123,7 @@ test("the parked Send-resumes row dispatches exactly once when the resync and re
   // The parked row cannot dispatch while the resume's refresh is held.
   expect(sends).toBe(0);
   // Resync clears the recovery obligation, but not the explicit resume owner.
-  const resyncRead = nextHandledRequest(fake, "thread/read", () => idle());
+  const resyncRead = nextHandledRequest(fake, "thread/read", () => resumedRead(ref));
   fake.emitNotification({ method: "evener/thread/resync", params: { ref, threadId: `thr_${ref}` } });
   await resyncRead;
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(false));
