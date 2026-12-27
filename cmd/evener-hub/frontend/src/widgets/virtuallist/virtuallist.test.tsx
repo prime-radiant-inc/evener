@@ -1,6 +1,6 @@
 import { _resetIOSDetectionForTests, observeElementRect, type Virtualizer } from "@tanstack/react-virtual";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { createRef, type ReactNode, useState } from "react";
+import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   holdReaderFrames,
@@ -1509,15 +1509,50 @@ describe("anchorToEnd", () => {
     }
   });
 
-  // Leaf-block backward partial-row compensation. Rows are
+  // Leaf-block backward partial-row compensation. The default geometry has rows
   // [6000, 1000, 6000, 6000, 6000]; the reader sits at 6100 with row 1
   // crossing the viewport top and its leaf paragraph at the reading line.
-  function installCrossingGeometry(rowHeights: number[]) {
+  type EntryBoxes = Record<string, { top: number; height: number }>;
+  type DefaultEntryBoxes = { p: { top: number; height: number } };
+  type ReadingPoint = NonNullable<ComponentProps<typeof VirtualList>["readingPoint"]>;
+  type CrossingReadingPoint = (element: HTMLElement | undefined) => ReturnType<ReadingPoint>;
+
+  function rowReadingPoint(element: HTMLElement | undefined): ReturnType<ReadingPoint> {
+    if (!element) return undefined;
+    const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+    if (!rowElement) return undefined;
+    const rowRect = rowElement.getBoundingClientRect();
+    return {
+      row: 1,
+      id: "entry-1",
+      offset: rowRect.top - element.getBoundingClientRect().top,
+      offsetInRow: 0,
+      height: rowRect.height,
+      width: element.clientWidth,
+      viewport: element.clientHeight,
+    };
+  }
+
+  function renderTwoLeafRow(index: number) {
+    return (
+      <div data-view-anchor-id={`entry-${index}`}>
+        <div data-message-body="">
+          <p data-first="">first {index}</p>
+          <p data-second="">second {index}</p>
+        </div>
+      </div>
+    );
+  }
+
+  function installCrossingGeometry<Boxes extends EntryBoxes = DefaultEntryBoxes>(
+    rowHeights: number[],
+    entryBoxes: Boxes = { p: { top: 100, height: 40 } } as Boxes,
+  ) {
     const geometry = {
       width: 500,
       viewportHeight: CONTAINER_HEIGHT,
       rowHeights,
-      entryBoxes: { p: { top: 100, height: 40 } },
+      entryBoxes,
     };
     const external = installTranscriptGeometry(
       () => geometry,
@@ -1526,31 +1561,27 @@ describe("anchorToEnd", () => {
     return { geometry, ...external };
   }
 
-  async function renderCrossingRow(
+  async function renderCrossingRow<Boxes extends EntryBoxes = DefaultEntryBoxes>(
     rowHeights: number[],
-    options?: { readingPoint?: boolean; onLayout?(layout: ReaderLayout): void },
+    options?: {
+      entryBoxes?: Boxes;
+      renderRow?: (index: number) => ReactNode;
+      readingPoint?: false | CrossingReadingPoint;
+      ios?: boolean;
+      timers?: boolean;
+      onLayout?(layout: ReaderLayout): void;
+    },
   ) {
-    const { geometry, ...external } = installCrossingGeometry(rowHeights);
+    const fakeTimers = options?.ios === true || options?.timers === true;
+    if (fakeTimers) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = options?.ios ? installIosUserAgent() : undefined;
+    const { geometry, ...external } = installCrossingGeometry<Boxes>(rowHeights, options?.entryBoxes);
     const frames = holdReaderFrames();
     const ref = createRef<VirtualListHandle>();
     let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
     let port: HTMLElement | undefined;
-    const readingPoint = () => {
-      const element = port;
-      if (!element) return undefined;
-      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
-      if (!rowElement) return undefined;
-      const rowRect = rowElement.getBoundingClientRect();
-      return {
-        row: 1,
-        id: "entry-1",
-        offset: rowRect.top - element.getBoundingClientRect().top,
-        offsetInRow: 0,
-        height: rowRect.height,
-        width: element.clientWidth,
-        viewport: element.clientHeight,
-      };
-    };
+    const readingPoint =
+      options?.readingPoint === false ? undefined : () => (options?.readingPoint ?? rowReadingPoint)(port);
     const view = render(
       <VirtualList
         ref={ref}
@@ -1559,20 +1590,23 @@ describe("anchorToEnd", () => {
         count={rowHeights.length}
         estimateSize={() => 96}
         getItemKey={(index) => `row-${index}`}
-        {...(options?.readingPoint === false ? {} : { readingPoint })}
+        {...(readingPoint ? { readingPoint } : {})}
         {...(options?.onLayout ? { onLayout: options.onLayout } : {})}
         onChange={(value) => {
           instance = value;
         }}
-        renderRow={(index) => (
-          <div data-view-anchor-id={`entry-${index}`}>
-            <div data-message-body="">
-              <div>
-                <p>leaf {index}</p>
+        renderRow={
+          options?.renderRow ??
+          ((index) => (
+            <div data-view-anchor-id={`entry-${index}`}>
+              <div data-message-body="">
+                <div>
+                  <p>leaf {index}</p>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          ))
+        }
       />,
     );
     const root = ref.current?.getScrollElement();
@@ -1582,12 +1616,17 @@ describe("anchorToEnd", () => {
       if (!instance) throw new Error("the virtualizer did not mount");
       return instance;
     };
-    try {
-      await act(async () => external.notify());
-    } catch (error) {
+    const restore = () => {
       cleanup();
       external.restore();
       frames.restore();
+      restoreUserAgent?.();
+      if (fakeTimers) vi.useRealTimers();
+    };
+    try {
+      await act(async () => external.notify());
+    } catch (error) {
+      restore();
       throw error;
     }
     const scroll = async (offset: number) => {
@@ -1598,7 +1637,7 @@ describe("anchorToEnd", () => {
     };
     const grow = async (heightDelta: number, leafShift: number, index = 1) => {
       geometry.rowHeights[index] = (geometry.rowHeights[index] ?? 0) + heightDelta;
-      geometry.entryBoxes.p.top += leafShift;
+      (geometry.entryBoxes as DefaultEntryBoxes).p.top += leafShift;
       await act(async () => external.notify((target) => target.dataset.index === String(index)));
     };
     return {
@@ -1610,11 +1649,7 @@ describe("anchorToEnd", () => {
       current,
       scroll,
       grow,
-      restore: () => {
-        cleanup();
-        external.restore();
-        frames.restore();
-      },
+      restore,
     };
   }
 
@@ -1946,6 +1981,58 @@ describe("anchorToEnd", () => {
 
   // The reader can leave the deferred leaf without leaving its row: a row may
   // hold several entries, and a fling can land on an earlier one.
+  test.each([
+    // The reader can leave the deferred leaf without leaving its row: a row may
+    // hold several entries, and a fling can land on an earlier one. The fling
+    // lands on the earlier paragraph, still inside the same row.
+    {
+      name: "a fling that lands on an earlier leaf in the same crossing row",
+      entryBoxes: {
+        "[data-first]": { top: 40, height: 40 },
+        "[data-second]": { top: 140, height: 40 },
+      },
+      restingOffset: 6140,
+      landedOffset: 6040,
+    },
+    // The flick landed inside the preceding paragraph, 20px above the deferred
+    // paragraph's original top and so within one paragraph height of it. The
+    // absolute-distance check treated that line as the deferred paragraph and
+    // moved the viewport by the growth once the flick ended. The flick lands in
+    // the preceding paragraph, still within one leaf height of the deferred
+    // paragraph's recorded top.
+    {
+      name: "a flick into the preceding paragraph within one leaf height",
+      entryBoxes: {
+        "[data-first]": { top: 40, height: 50 },
+        "[data-second]": { top: 100, height: 40 },
+      },
+      restingOffset: 6100,
+      landedOffset: 6080,
+    },
+  ])("$name drops the deferred correction", async ({ entryBoxes, restingOffset, landedOffset }) => {
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000], {
+      entryBoxes,
+      renderRow: renderTwoLeafRow,
+      ios: true,
+    });
+    try {
+      // The reader rests on the second paragraph at the top of the viewport.
+      await scene.scroll(restingOffset);
+      fireEvent.touchStart(scene.root);
+      scene.geometry.rowHeights[1] = (scene.geometry.rowHeights[1] ?? 0) + 100;
+      scene.geometry.entryBoxes["[data-second]"].top += 100;
+      await act(async () => scene.external.notify((target) => target.dataset.index === "1"));
+      expect(scene.root.scrollTop).toBe(restingOffset);
+      await scene.scroll(landedOffset);
+      fireEvent.touchEnd(scene.root);
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(landedOffset);
+      expect(scene.current().scrollOffset).toBe(landedOffset);
+    } finally {
+      scene.restore();
+    }
+  });
+
   test("a fling that lands on an earlier leaf in the same crossing row drops the deferred correction", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const restoreUserAgent = installIosUserAgent();
