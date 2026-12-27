@@ -177,9 +177,11 @@ can therefore clear every question pending when it consumes the reply.
   for an answer the hub refuses.
 - If IndexedDB is unavailable or a write fails, an eligible send
   can go straight to the hub. Success removes the group without
-  leaving an outbox entry. A lost response can leave the form
-  editable even if the answer arrived. Check the transcript before
-  retrying. A second click uses a new mutation ID.
+  leaving an outbox entry. If the response gets lost, the form can
+  stay editable. Check the transcript before retrying. A matching
+  reply confirms delivery. If you see no reply, delivery remains
+  uncertain. The daemon can accept an answer before it appears in
+  the transcript. A second click uses a new mutation ID.
 
 ### Keep one answer surface per pane
 
