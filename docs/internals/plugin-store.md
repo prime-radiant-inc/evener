@@ -41,7 +41,12 @@ See [locks.go](../../internal/plugins/locks.go).
    repository record HEAD and remove the root `.git`. For a sparse clone
    record HEAD and copy the selected subtree from a private sibling.
    For a relative source in a fetched marketplace record the Git tree
-   ID of the selected path and copy from that checkout.
+   ID of the selected path and copy from that checkout. Thus the
+   `gitCommitSha` field can hold a [tree ID](../../internal/plugins/git.go).
+   It doesn't attest to the installed bytes. A branch can advance
+   after review, and a copied link target can change outside the
+   selected tree. [Verify the installed revision](../plugins.md#verify-the-installed-revision)
+   against both the reviewed source and the published files.
 3. A subtree copy skips `.git` entries at every depth, ignoring case.
    A link to a checked-out regular file in the repository outside its
    Git metadata becomes a copy of the file. Recreate other links for

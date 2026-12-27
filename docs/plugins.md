@@ -10,8 +10,9 @@ to use a [sandbox](sandboxing.md).
 
 A marketplace lists plugins. A new store includes
 `claude-plugins-official` and `superpowers-marketplace`. Adding a
-marketplace installs nothing. Opening a catalog or filtering the list
-can download repositories to the selected host.
+marketplace installs nothing. The hub's startup refresh, a manual
+refresh, browsing, filtering, or installing can fetch a catalog
+on the selected host.
 
 1. Open **Settings → Extensions → Plugins**. Choose the host where
    you'll run the session. The number beside **Plugins** counts
@@ -26,7 +27,9 @@ can download repositories to the selected host.
    A plugin can come from a different repository. Check the entry
    and its code [before you install](#review-the-plugin-source).
 4. Choose **Install** and confirm the plugin and marketplace. The same
-   panel now shows the installed plugin's controls.
+   panel now shows the installed plugin's controls. [Verify the
+   installed revision](#verify-the-installed-revision) before starting
+   a session.
 
 ## Review the plugin source
 
@@ -64,7 +67,8 @@ Find the first exact name match under `plugins` in the browse result.
 Evener uses it even if another row has the same name. Inspect its
 `source`, including any repository, subdirectory, branch, tag, or
 commit. Review the files and any commands, hooks, or servers declared
-in the entry itself.
+in the entry itself. For a separate Git repository, record the full
+commit ID you inspected. A branch can advance before Evener fetches it.
 
 If `source.rel` is true, use the marketplace list **after** browsing.
 The first browse can fetch the checkout. Start at that marketplace's
@@ -73,7 +77,10 @@ marketplace's `source.path` first. That gives you the catalog root.
 Read the plugin's `source.path` from there, even when it begins with
 `/`. An omitted path means the root itself. For a catalog in `tools`
 and a plugin at `./format`, inspect `tools/format` in that checkout.
-Check where links and `..` lead. A local catalog can point outside
+For a Git checkout, save the plugin directory's tree ID during review.
+For this example, run `git rev-parse HEAD:tools/format` at the root of
+the reviewed checkout. An automatic refresh can change that checkout
+before installation. Check where links and `..` lead. A local catalog can point outside
 its directory.
 
 For a `directory` source without `rel: true`, insist on an absolute
@@ -95,6 +102,25 @@ prints a warning and stops.
 ```bash
 evener plugin install --yes PLUGIN@MARKETPLACE
 ```
+
+### Verify the installed revision
+
+After installing or upgrading, run `evener plugin list --json` on the
+same host. Find the plugin and marketplace together. Compare the
+installed files at `installPath` with the code you reviewed.
+
+| Source | What to compare with `gitCommitSha` |
+| --- | --- |
+| Separate Git repository, including a subdirectory | The full commit ID you reviewed |
+| Relative path in a fetched marketplace | The tree ID you saved during review |
+| Local folder used in place | This field is empty. Check the path and current files |
+
+If the revision or files differ, review the installed copy before
+using it. To keep it out of a new session, disable it by default and
+exclude it from **New session** and `--enabled-plugins` selections.
+Remove any launch setting or `--plugin-dir` flag that points to the
+same copy. Check the web launch preview. Disabling the plugin leaves
+[automatic upgrades](#control-automatic-upgrades) unchanged.
 
 ## Check what's on
 
@@ -144,8 +170,9 @@ when you already have that revision.
 - Opening the settings page can contact Git remotes to check for
   updates. **Upgrade** appears when the check finds a different
   revision. A missing button can also mean the check failed. Check
-  the source again before upgrading. **Auto-upgrade** lets Evener
-  install changes without your review.
+  the source again before upgrading. [**Auto-upgrade**](#control-automatic-upgrades)
+  lets the marketplace redirect future updates to another repository
+  without your review.
 - Upgrades keep old copies on disk for sessions that still need them.
   **Remove** or `evener plugin remove PLUGIN@MARKETPLACE` uninstalls
   the plugin and can delete the current copy.

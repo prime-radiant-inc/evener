@@ -22,7 +22,11 @@ after the plugin under `.evener/plugins` does not install it.
    Use `evener plugin marketplace browse --json MARKETPLACE` to
    find the entry. If it is missing, report what the catalog lists.
    For fetch failures, report the host and error without credentials.
-3. Review the plugin's source and what can run on load. For a local
+3. Review the plugin's source and what can run on load. For a
+   separate Git source, record the full commit ID you reviewed.
+   For a relative plugin in a fetched catalog, save the plugin
+   directory's Git tree ID during review. The branch or marketplace
+   checkout can change before installation. For a local
    project, a reviewed `--plugin-dir` can serve one launch. Check for an
    existing installation. Reinstalling can reset the user's switches.
    Once the user approves the installation, run
@@ -38,8 +42,13 @@ after the plugin under `.evener/plugins` does not install it.
    Use `evener plugin remove PLUGIN@MARKETPLACE` for removal. Leave
    the registry and cache to Evener.
 6. List again. Report the path, version, revision, enabled state,
-   and automatic upgrade choice when available. Verify the intended
-   selection in a new session. For load failures, run
+   and automatic upgrade choice when available. Before launching,
+   compare `gitCommitSha` with the reviewed commit for a separate
+   Git source or with the saved tree ID for a relative
+   path in a fetched catalog. For an in-place directory, expect an
+   empty revision. Check the files at `installPath` in every case.
+   Stop and report unexpected changes. Verify the intended selection
+   in a new session. For load failures, run
    `evener plugin doctor` on the same host.
 
 ### Check an automatic upgrade
@@ -367,8 +376,8 @@ A branch follows updates on refresh. A tag pins the checkout.
 
 A new store seeds `claude-plugins-official`
 (`anthropics/claude-plugins-official`) and `superpowers-marketplace`
-(`obra/superpowers-marketplace`) as unfetched entries. Browse, install,
-or refresh can fetch them. Removing one leaves it out of the list.
+(`obra/superpowers-marketplace`) as unfetched entries. The hub's
+startup refresh, manual refresh, browse, or install can fetch them. Removing one leaves it out of the list.
 The store defaults to `~/.config/evener/plugins/` under the host
 account. An absolute `XDG_CONFIG_HOME` replaces `~/.config`. Use
 the CLI or Settings to change the store.
