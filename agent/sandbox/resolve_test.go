@@ -828,11 +828,10 @@ type readGrantSource struct {
 // readGrantDeniedCase is one denylist-precedence fixture: a grant configured to
 // name paths the denylist (or default credential mask) covers.
 type readGrantDeniedCase struct {
-	host           HostFacts
-	policy         func(Mode) SandboxPolicy
-	modes          []Mode
-	denied         []string
-	mustStayMasked []string
+	host   HostFacts
+	policy func(Mode) SandboxPolicy
+	modes  []Mode
+	denied []string
 }
 
 // TestSpawnedOnlyReadGrants pins the resolver half of the 2026-08-06 and
@@ -874,12 +873,8 @@ func TestSpawnedOnlyReadGrants(t *testing.T) {
 			// $DEVELOPER_DIR, so it is treated as untrusted input like any other configured
 			// root.
 			//
-			// This row pins denylist precedence over the new grant, in both halves:
-			// the non-removable pseudo-filesystem floor and a user-added secret
-			// directory. Resolve's filterMasked must drop a developer root that is at
-			// or beneath either.
-			//
-			// "/proc" is on the non-removable floor; DenylistRemove must not free it.
+			// Resolve's filterMasked must drop a developer root that is at or beneath a
+			// user-added secret directory.
 			name:    "developer tools grant stays on the spawned layer",
 			layouts: []func(*testing.T) string{mainRepo},
 			setup: func(t *testing.T, cwd string) readGrantSource {
@@ -914,17 +909,15 @@ func TestSpawnedOnlyReadGrants(t *testing.T) {
 					sharedTreeRefused:   []string{"/", "/Applications", home, filepath.Dir(home), os.TempDir(), "relative/not/absolute"},
 					sharedTreeGranted:   []string{cwd},
 					denied: []readGrantDeniedCase{{
-						host: darwinHostWithDeveloperTools("/proc", "/proc/self", inSecret),
+						host: darwinHostWithDeveloperTools(inSecret),
 						policy: func(mode Mode) SandboxPolicy {
 							return SandboxPolicy{
-								Mode:           mode,
-								DenylistAdd:    []string{secretDir},
-								DenylistRemove: []string{"/proc"},
+								Mode:        mode,
+								DenylistAdd: []string{secretDir},
 							}
 						},
-						modes:          []Mode{ModeRestricted},
-						denied:         []string{"/proc", "/proc/self", inSecret},
-						mustStayMasked: []string{"/proc"},
+						modes:  []Mode{ModeRestricted},
+						denied: []string{inSecret},
 					}},
 				}
 			},
@@ -1072,11 +1065,6 @@ func TestSpawnedOnlyReadGrants(t *testing.T) {
 				for _, dc := range src.denied {
 					for _, mode := range dc.modes {
 						denied := mustResolve(t, dc.policy(mode), dc.host, cwd)
-						for _, path := range dc.mustStayMasked {
-							if !slices.Contains(denied.MaskedPaths, path) {
-								t.Fatalf("the pseudo-filesystem floor must be non-removable; masked = %v", denied.MaskedPaths)
-							}
-						}
 						for _, root := range dc.denied {
 							if slices.Contains(denied.Spawned.ReadRoots, root) {
 								t.Errorf("%v: masked grant root %q must be dropped, got roots %v", mode, root, denied.Spawned.ReadRoots)
@@ -1086,6 +1074,40 @@ func TestSpawnedOnlyReadGrants(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDeveloperToolRootsLoseToTheDenylist pins denylist precedence over the new
+// grant, in both halves: the non-removable pseudo-filesystem floor and a
+// user-added secret directory. Resolve's filterMasked must drop a developer root
+// that is at or beneath either.
+func TestDeveloperToolRootsLoseToTheDenylist(t *testing.T) {
+	t.Parallel()
+	cwd := mainRepo(t)
+	secretDir := t.TempDir()
+	inSecret := filepath.Join(secretDir, "Xcode.app")
+	if err := os.MkdirAll(inSecret, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// "/proc" is on the non-removable floor; DenylistRemove must not free it.
+	host := darwinHostWithDeveloperTools("/proc", "/proc/self", inSecret)
+	policy := SandboxPolicy{
+		Mode:           ModeRestricted,
+		DenylistAdd:    []string{secretDir},
+		DenylistRemove: []string{"/proc"},
+	}
+	rp, err := Resolve(policy, host, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if !slices.Contains(rp.MaskedPaths, "/proc") {
+		t.Fatalf("the pseudo-filesystem floor must be non-removable; masked = %v", rp.MaskedPaths)
+	}
+	for _, denied := range []string{"/proc", "/proc/self", inSecret} {
+		if slices.Contains(rp.Spawned.ReadRoots, denied) {
+			t.Errorf("masked developer root %q must be dropped, got roots %v", denied, rp.Spawned.ReadRoots)
+		}
 	}
 }
 
