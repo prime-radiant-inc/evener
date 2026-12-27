@@ -1,10 +1,21 @@
 import { act } from "@testing-library/react";
 import { onTestFinished, vi } from "vitest";
+import type { MenuItem } from "./index";
 
 // jsdom's DOMRect derives the edges from the box, so a scenario states only the
 // four numbers it actually cares about and the arithmetic lives in one place.
 export const box = (left: number, top: number, width: number, height: number): DOMRect =>
   new DOMRect(left, top, width, height);
+
+export function items(overrides?: Partial<Record<string, Partial<MenuItem>>>): MenuItem[] {
+  const base: MenuItem[] = [
+    { id: "rename", label: "Rename", onSelect: vi.fn() },
+    { id: "duplicate", label: "Duplicate", onSelect: vi.fn() },
+    { id: "delete", label: "Delete", onSelect: vi.fn() },
+  ];
+  if (!overrides) return base;
+  return base.map((item) => (overrides[item.id] ? { ...item, ...overrides[item.id] } : item));
+}
 
 type RectSource = DOMRect | (() => DOMRect);
 type NumberSource = number | (() => number);
