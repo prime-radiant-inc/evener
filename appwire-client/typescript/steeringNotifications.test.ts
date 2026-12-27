@@ -804,6 +804,7 @@ watch ended: job_x is terminal (status=completed reason=done output_bytes=10); c
   const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
   expect(n.type).toBe("watch");
   expect(n.title).toBe("Watch ended");
+  expect(n.prose).toContain("condition never matched");
 });
 
 test("a budget auto-clear notice titles Watch auto-cleared, not a trigger", () => {
@@ -935,6 +936,47 @@ Timer fired (every 86400s).
   expect(n.secondary).toBe("every 24h");
 });
 
+const timerBlock = (reason: string, body: string) =>
+  `<job-notification job_id="" event="watch" job_type="watch" status="watch" reason="${reason}" output_bytes="0" watch_id="w9">
+${body}
+</job-notification>`;
+
+test.each([
+  [
+    "an after-timer secondary humanizes the prose duration",
+    timerBlock("after", "Timer fired after 300s.\nNote: check the build"),
+    "after 5m",
+  ],
+  [
+    "a repeat-timer secondary humanizes the prose cadence",
+    timerBlock("repeat", "Timer fired (every 300s)."),
+    "every 5m",
+  ],
+  [
+    "a repeat-timer with a since-last-turn tail still humanizes",
+    timerBlock("repeat", "Timer fired (every 300s), 3 times since your last turn."),
+    "every 5m",
+  ],
+  [
+    "a timer secondary falls back to the raw reason when the prose does not match",
+    timerBlock("after", "Something else entirely."),
+    "after",
+  ],
+  [
+    "an hour-long after-timer humanizes to hours, not minutes",
+    timerBlock("after", "Timer fired after 3600s."),
+    "after 1h",
+  ],
+  [
+    "a day-long repeat-timer humanizes to hours, not minutes",
+    timerBlock("repeat", "Timer fired (every 86400s)."),
+    "every 24h",
+  ],
+])("%s", (_, block, expected) => {
+  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
+  expect(n.secondary).toBe(expected);
+});
+
 // --- teardown generic bodies ---
 // A job-targeted teardown notice's body is ALSO the generic "Job <id> watch."
 // sentence (formatJobNotificationBlock's non-empty-JobID fallthrough covers
@@ -966,6 +1008,7 @@ test("a literal entity sequence in a job-targeted reason decodes exactly once (L
 Job job_a1b2 watch. Output is available through read_transcript if needed.
 </job-notification>`;
   const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
+  expect(n.type).toBe("watch");
   expect(n.prose).toBe("Matched output_match: a &lt; b on job_a1b2.");
   expect(n.prose).not.toContain("<");
 });
@@ -1263,6 +1306,59 @@ Job self completed.
   const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
   expect(n.type).toBe("watch");
   expect(n.title).toBe("Watch fired on this session");
+});
+
+const selfWatchBlock = (
+  reason: string,
+) => `<job-notification job_id="self" event="watch" job_type="watch" status="watch" reason="${reason}" output_bytes="0">
+Job self watch. Output is available through read_transcript if needed.
+</job-notification>`;
+
+const expectProseOnThisSession = (n: ParsedNotification) => {
+  expect(n.prose).toContain("on this session");
+  expect(n.prose).not.toContain("on self");
+};
+
+const expectWatchTitle = (title: string) => (n: ParsedNotification) => {
+  expect(n.type).toBe("watch");
+  expect(n.title).toBe(title);
+};
+
+test.each([
+  [
+    "a self-source fire synthesizes prose on this session, not self",
+    selfWatchBlock("output_match: ready"),
+    expectProseOnThisSession,
+  ],
+  [
+    "a self-source event fire synthesizes prose on this session, not self",
+    selfWatchBlock("event: assistant.tool"),
+    expectProseOnThisSession,
+  ],
+  [
+    "a self-source progress tick synthesizes prose on this session, not self",
+    selfWatchBlock("progress_tick"),
+    expectProseOnThisSession,
+  ],
+  [
+    "a self output_match fire titles this session, not self",
+    selfWatchBlock("output_match: ready"),
+    expectWatchTitle("Output matched on this session"),
+  ],
+  [
+    "a self event fire titles this session, not self",
+    selfWatchBlock("event: job.notification"),
+    expectWatchTitle("Event on this session: job.notification"),
+  ],
+  [
+    "a self watch-fired fallthrough titles this session, not self",
+    `<job-notification job_id="self" event="completed" job_type="shell" status="completed" reason="exit_zero" output_bytes="0" watch_id="watch_09QmWzRtNvxK">
+Job self completed.
+</job-notification>`,
+    expectWatchTitle("Watch fired on this session"),
+  ],
+])("%s", (_, block, check) => {
+  check(notif(notificationsOf(parseSteeringNotifications(block)), 0));
 });
 
 // --- the daemon's own frames (agent/testdata/notificationwire) -------------
@@ -1777,6 +1873,125 @@ test("a plain JSON report with non-string artifacts stays whole", () => {
     ),
   );
   expect(n?.message).toBe(JSON.stringify({ message: "done", data: { rows: 1 }, artifacts: [1] }));
+  expect(n?.structuredResult).toBeUndefined();
+});
+
+const schemaShapePacket = (structuredResult: Record<string, unknown>, name: string, source?: string) =>
+  structuredPacketFrame({
+    kind: "reported",
+    message: JSON.stringify(structuredResult),
+    structured_result: structuredResult,
+    structured_result_valid: true,
+    ...(source ? { structured_result_source: source } : {}),
+    metadata: { outcome: "completed", name },
+  });
+
+test.each([
+  [
+    "a schema result that merely neighbors the envelope's keys stays whole",
+    { message: "Read the fixture.", data: { rows: 3 } },
+    "task3-neighbor",
+    undefined,
+  ],
+  [
+    "a schema result that is the default envelope's exact shape stays whole",
+    { message: "Rebased the branch cleanly.", data: { rebased: "main" }, artifacts: [] },
+    "task3-schema-envelope",
+    "schema",
+  ],
+  [
+    "a marked default-envelope capture widened with a decision stays whole",
+    { decision: "keep_config", message: "Kept the config.", data: { kept: true }, artifacts: [] },
+    "task3-decisions",
+    "default_envelope",
+  ],
+  [
+    "a marked default-envelope capture with no data key stays whole",
+    { plan: "step one" },
+    "task3-plan",
+    "default_envelope",
+  ],
+  [
+    "a schema result whose artifacts are not strings stays whole",
+    { message: "Read.", data: { rows: 1 }, artifacts: [1] },
+    "task12-artifacts",
+    undefined,
+  ],
+])("%s", (_, whole, name, source) => {
+  const [n] = notificationsOf(parseSteeringNotifications(schemaShapePacket(whole, name, source)));
+  expect(n?.structuredResult).toEqual(whole);
+});
+
+const capturedEnvelopePacket = (messageValue: unknown, captured: unknown, name: string) =>
+  structuredPacketFrame({
+    kind: "reported",
+    message: JSON.stringify(messageValue),
+    structured_result: captured,
+    structured_result_valid: true,
+    metadata: { outcome: "completed", name },
+  });
+
+test.each([
+  [
+    "a no-schema delegate's envelope capture reads the envelope's data",
+    {
+      message: "Rebased the branch cleanly.",
+      data: { rebased: "main", conflicts: "none" },
+      artifacts: [],
+    },
+    { message: "Rebased the branch cleanly.", data: { rebased: "main", conflicts: "none" }, artifacts: [] },
+    "task3-rebase",
+    "Rebased the branch cleanly.",
+    { rebased: "main", conflicts: "none" },
+  ],
+  [
+    "a report whose message rode the top level still unwraps",
+    { message: "Rebased and pushed.", data: { rebased: "main" }, artifacts: [] },
+    { message: "", data: { rebased: "main" }, artifacts: [] },
+    "task5-topline",
+    "Rebased and pushed.",
+    { rebased: "main" },
+  ],
+  [
+    "a capture whose message carries whitespace still unwraps",
+    { message: "Rebased with whitespace.\n", data: { rebased: "main" }, artifacts: [] },
+    { message: "Rebased with whitespace.\n", data: { rebased: "main" }, artifacts: [] },
+    "task10-whitespace",
+    undefined,
+    { rebased: "main" },
+  ],
+])("%s", (_, messageValue, captured, name, expectedMessage, expectedResult) => {
+  const [n] = notificationsOf(parseSteeringNotifications(capturedEnvelopePacket(messageValue, captured, name)));
+  if (expectedMessage !== undefined) expect(n?.message).toBe(expectedMessage);
+  expect(n?.structuredResult).toEqual(expectedResult);
+});
+
+const plainReportPacket = (payload: unknown, name: string) =>
+  structuredPacketFrame({
+    kind: "reported",
+    message: JSON.stringify(payload),
+    metadata: { outcome: "completed", name },
+  });
+
+test.each([
+  [
+    "a plain JSON report with extra keys stays whole",
+    { message: "done", data: { rows: 1 }, artifacts: [], details: "kept in full" },
+    "task8-plain",
+  ],
+  [
+    "a plain JSON report with a non-array artifacts stays whole",
+    { message: "done", data: { rows: 1 }, artifacts: "none" },
+    "task11-artifacts",
+  ],
+  [
+    "a plain JSON report with non-string artifacts stays whole",
+    { message: "done", data: { rows: 1 }, artifacts: [1] },
+    "task13-artifacts",
+  ],
+])("%s", (_, payload, name) => {
+  const [n] = notificationsOf(parseSteeringNotifications(plainReportPacket(payload, name)));
+  expect(n?.message).toBe(JSON.stringify(payload));
   expect(n?.structuredResult).toBeUndefined();
 });
 

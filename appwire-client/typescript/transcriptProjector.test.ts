@@ -135,7 +135,13 @@ describe("transcript projector", () => {
     const model = threadWith(item("tool-1", "commandExecution", { description: "Inspect the tree" }));
 
     expect(entriesFor(model, preset("chat"))).toEqual([
-      expect.objectContaining({ kind: "intent", id: "intent:tool-1", rationale: "Inspect the tree" }),
+      expect.objectContaining({
+        kind: "intent",
+        id: "intent:tool-1",
+        sourceItemId: "tool-1",
+        rationale: "Inspect the tree",
+        failed: false,
+      }),
     ]);
     expect(entriesFor(model, preset("intent"))).toEqual([
       expect.objectContaining({ kind: "intent", id: "intent:tool-1", rationale: "Inspect the tree" }),
@@ -335,6 +341,207 @@ describe("transcript projector", () => {
     // the summary from the call's own arguments instead of the neutral text.
     for (const level of ["tools", "activity", "full"] as const) {
       expect(entriesFor(model, preset(level))).toEqual([expect.objectContaining({ kind: "item", id: "blank-tool" })]);
+    }
+  });
+
+  type NoticeFactory = () => ItemModel;
+
+  const informationalNotice: NoticeFactory = () =>
+    item("budget", "warning", {
+      text: "Output allocation reduced for inst/model: requested=100 admitted=50",
+      warning: { title: "Context budget", code: WarningCodeContextBudget },
+    });
+
+  const repairNotice: NoticeFactory = () =>
+    item("repair", "systemMessage", {
+      eventKind: "tool_repair",
+      text: 'Fixed the communicate call: filled the required "message" key.',
+    });
+
+  const pluginCompatibilityNotice =
+    (type: string): NoticeFactory =>
+    () => {
+      const warning = { code: WarningCodePluginCompatibility };
+      return item("compatibility", type, {
+        eventKind: "warning",
+        text: "allowed-tools is preserved as metadata but does not grant or restrict tools",
+        warning,
+        raw: { warning },
+      });
+    };
+
+  const noticeGroups: {
+    label: string;
+    notice: NoticeFactory;
+    hiddenRows: { name: string; notice: NoticeFactory }[];
+  }[] = [
+    {
+      label: "informational warnings",
+      notice: informationalNotice,
+      hiddenRows: [
+        { name: "the context-budget warning item", notice: informationalNotice },
+        { name: "a plugin compatibility advisory through warning", notice: pluginCompatibilityNotice("warning") },
+        {
+          name: "a plugin compatibility advisory through systemMessage",
+          notice: pluginCompatibilityNotice("systemMessage"),
+        },
+        {
+          name: "a delegate-attention restore notice",
+          notice: () =>
+            item("restore", "systemMessage", {
+              eventKind: "warning",
+              description: "Evener error",
+              text: "restore delegate attention: delegate runtime is busy",
+              raw: {
+                warning: {
+                  source: "evener",
+                  title: "Evener error",
+                  code: WarningCodeDelegateAttentionRestore,
+                },
+              },
+            }),
+        },
+        {
+          name: "a coded warning notice",
+          notice: () =>
+            item("budget-notice", "systemMessage", {
+              eventKind: "warning",
+              description: "Context budget",
+              text: "Output allocation reduced for inst/model: requested=100 admitted=50",
+              raw: {
+                warning: {
+                  source: "evener",
+                  title: "Context budget",
+                  hint: "No action needed.",
+                  code: WarningCodeContextBudget,
+                },
+              },
+            }),
+        },
+      ],
+    },
+    {
+      label: "tool-repair notices",
+      notice: repairNotice,
+      hiddenRows: [{ name: "the tool-repair notice", notice: repairNotice }],
+    },
+  ];
+
+  describe.each(noticeGroups)("$label", ({ notice, hiddenRows }) => {
+    test.each(hiddenRows)("$name is hidden at every level but full, critical at full", ({ notice: makeNotice }) => {
+      const created = makeNotice();
+      const model = threadWith(created);
+      for (const level of ["chat", "intent", "tools", "activity"] as const) {
+        expect(entriesFor(model, preset(level))).toEqual([]);
+      }
+      expect(entriesFor(model, preset("full"))).toEqual([
+        expect.objectContaining({ kind: "critical", id: created.id }),
+      ]);
+    });
+
+    test("a hidden notice leaves no visible item or anchor behind", () => {
+      const model = threadWith(notice());
+      const projection = projectThread(model, preset("tools"));
+      expect(projection.turns[0]?.visibleItems).toEqual([]);
+      expect(projection.anchors).toEqual([]);
+    });
+
+    test("a custom vector shows the notice only when it is the full vector", () => {
+      const model = threadWith(notice());
+      expect(
+        entriesFor(model, custom({ toolIntent: false, toolCalls: false, reasoning: true, expandByDefault: false })),
+      ).toEqual([]);
+      expect(
+        entriesFor(model, custom({ toolIntent: true, toolCalls: true, reasoning: true, expandByDefault: false })),
+      ).toEqual([]);
+      expect(
+        entriesFor(model, custom({ toolIntent: true, toolCalls: true, reasoning: true, expandByDefault: true })),
+      ).toEqual([expect.objectContaining({ kind: "critical", id: notice().id })]);
+    });
+
+    test("the terminal fallback does not resurrect the notice where an end cap will render", () => {
+      const failedTurn = {
+        ...BASE_THREAD,
+        turns: [
+          {
+            id: "turn-1",
+            status: "failed",
+            error: { message: "the model call failed" },
+            items: [notice()],
+          },
+        ],
+      } as unknown as ThreadModel;
+      expect(entriesFor(failedTurn, preset("activity"))).toEqual([]);
+      expect(entriesFor(failedTurn, preset("full"))).toEqual([
+        expect.objectContaining({ kind: "critical", id: notice().id }),
+      ]);
+
+      const interruptedTurn = {
+        ...BASE_THREAD,
+        turns: [{ id: "turn-1", status: "interrupted", items: [notice()] }],
+      } as unknown as ThreadModel;
+      expect(entriesFor(interruptedTurn, preset("tools"))).toEqual([
+        expect.objectContaining({ kind: "critical", id: notice().id }),
+      ]);
+    });
+  });
+
+  test("the terminal fallback keeps a malformed-error turn's hidden informational warning visible", () => {
+    for (const malformedError of ["boom", {}, { message: 7 }]) {
+      const malformedTurn = {
+        ...BASE_THREAD,
+        turns: [
+          {
+            id: "turn-1",
+            status: "failed",
+            error: malformedError,
+            items: [informationalNotice()],
+          },
+        ],
+      } as unknown as ThreadModel;
+      expect(entriesFor(malformedTurn, preset("tools"))).toEqual([
+        expect.objectContaining({ kind: "critical", id: "budget" }),
+      ]);
+    }
+  });
+
+  test("the terminal fallback keeps an uncoded actionable warning on a failed turn", () => {
+    const failedActionableTurn = {
+      ...BASE_THREAD,
+      turns: [
+        {
+          id: "turn-1",
+          status: "failed",
+          items: [item("actionable", "warning", { text: "provider degraded" })],
+        },
+      ],
+    } as unknown as ThreadModel;
+    for (const level of ["chat", "intent", "tools", "activity", "full"] as const) {
+      expect(entriesFor(failedActionableTurn, preset(level))).toEqual([
+        expect.objectContaining({ kind: "critical", id: "actionable" }),
+      ]);
+    }
+  });
+
+  test("an uncoded warning notice stays critical at every level", () => {
+    const uncoded = threadWith(
+      item("careful", "systemMessage", {
+        eventKind: "warning",
+        description: "Context budget",
+        text: "Output allocation reduced for inst/model: requested=100 admitted=50",
+        raw: {
+          warning: {
+            source: "evener",
+            title: "Context budget",
+            hint: "No action needed.",
+          },
+        },
+      }),
+    );
+    for (const level of ["chat", "intent", "tools", "activity", "full"] as const) {
+      expect(entriesFor(uncoded, preset(level))).toEqual([
+        expect.objectContaining({ kind: "critical", id: "careful" }),
+      ]);
     }
   });
 

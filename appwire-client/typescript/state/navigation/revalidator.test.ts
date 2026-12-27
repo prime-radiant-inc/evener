@@ -483,7 +483,11 @@ test("newer response does not create a trailing request", async () => {
 test("three or more midflight invalidations create one trailing request", async () => {
   const first = d<NavigationResponse>();
   const second = d<NavigationResponse>();
-  const request = vi.fn((_: AbortSignal) => (request.mock.calls.length === 1 ? first : second).promise);
+  const signals: AbortSignal[] = [];
+  const request = vi.fn((signal: AbortSignal) => {
+    signals.push(signal);
+    return (request.mock.calls.length === 1 ? first : second).promise;
+  });
   const r = new NavigationRevalidator("g");
   const load = r.load(key, request);
   r.invalidate({ kind: "project", projectKey: "p", revision: 2 });
@@ -492,6 +496,7 @@ test("three or more midflight invalidations create one trailing request", async 
   first.resolve({ status: 200, generationID: "g", revision: 1, etag: "a", data: "old" });
   for (let i = 0; i < 5; i++) await Promise.resolve();
   expect(request).toHaveBeenCalledTimes(2);
+  expect(signals[0]?.aborted).toBe(false);
   second.resolve({ status: 200, generationID: "g", revision: 4, etag: "d", data: "new" });
   await load;
   expect(request).toHaveBeenCalledTimes(2);
@@ -521,6 +526,7 @@ test("reset aborts old signal once and keeps fresh loading/error/ETag ownership"
   await oldLoad;
   for (let i = 0; i < 4; i++) await Promise.resolve();
   expect(r.get(key)).toMatchObject({ data: "fresh", loading: false, error: null, etag: "fresh" });
+  expect(signals).toHaveLength(2);
 });
 
 test("valid 304 sends stored validator and retains last-good state", async () => {
@@ -619,6 +625,8 @@ test("generation reset applies targets and a satisfying fresh response needs no 
   });
   expect(request).toHaveBeenCalledTimes(2);
   expect(bases).toEqual([undefined, undefined]);
+  expect(r.get(key)?.targetRevision).toBe(5);
+  expect(r.get(key)?.loading).toBe(true);
   fresh.resolve({ status: 200, generationID: "new", revision: 5, etag: "fresh", data: "fresh" });
   old.resolve({ status: 200, generationID: "old", revision: 99, etag: "old", data: "old" });
   for (let i = 0; i < 7; i++) await Promise.resolve();
