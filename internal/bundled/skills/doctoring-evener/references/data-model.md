@@ -92,8 +92,10 @@ A turn is `schema.Turn{Kind, Message, Timestamp, Usage}`. Examples of
 
 A **tool call** is a content part: `Turn.Message.Content[]` is `[]llm.ContentPart`;
 a call is a part with `Kind == llm.ContentToolCall` and the name at
-`ToolCall.Name` (`llm.ToolCallData.Name`). Tool **results** pair to calls by
-`ToolResult.ToolCallID`, **never by adjacency**.
+`ToolCall.Name` (`llm.ToolCallData.Name`). In the raw record, match
+`ToolResult.ToolCallID` to `ToolCall.ID`. Doctor's `tool_calls` and
+`tool_results` summaries omit those IDs. Adjacency alone cannot
+establish a match.
 
 The session's **result tool** (how the agent "speaks" its answer) follows
 `effectiveResultToolName`: `meta.Config.ResultToolName` if set, else

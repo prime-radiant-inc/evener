@@ -28,10 +28,12 @@ isolate the project, credentials, hooks, or external services.
    context. Review the working directory, hooks, and integrations first.
 2. Set `model` and `question`. Ask about observable options and which one
    fits a concrete task. Use a new private directory for `scratch` and
-   verify sandbox support before starting.
+   verify sandbox support before starting. `--state-dir` moves session
+   history. Native memory still uses the host's state root. Disable it
+   to keep the personal memory index out of the request and API log.
 
    ```sh
-   evener --state-dir "$scratch" --model "$model" \
+   evener --disable-memory --state-dir "$scratch" --model "$model" \
      --sandbox read-only --sandbox-net off --api-log on --timeout 2m \
      --max-rounds 2 "$question"
    ```
@@ -42,7 +44,8 @@ isolate the project, credentials, hooks, or external services.
    --list-sessions`. A `--resume-with` child inherits the parent's saved
    sandbox, network policy, and round limit. Passing the fresh-session
    flags above cannot restrict that child. If you cannot safely reproduce
-   the original permissions, stop at the offline evidence.
+   the original permissions, stop at the offline evidence. Disabling
+   memory cannot erase context already in a saved conversation.
 4. Locate the new session. Compare the reply, transcript, and API report
    with the prediction. Context limits and compaction can change what the
    model sees. A round limit cannot cap spending or guarantee one request.
