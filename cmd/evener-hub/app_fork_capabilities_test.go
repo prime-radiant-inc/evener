@@ -332,18 +332,18 @@ func TestHubForkCapabilityKeepsDaemonPermissionsAndUnknownFields(t *testing.T) {
 		if string(n.Params) != raw {
 			t.Fatalf("missing capability set was fabricated: %s", n.Params)
 		}
-		status := appwire.ThreadStatus{Type: appwire.ThreadStatusRestartRequired}
-		original := appwire.Notification{Method: appwire.NotifyThreadStatusChanged, Params: testRawJSON(t, appwire.ThreadStatusChangedParams{
-			Status: status, Capabilities: &appwire.ThreadCapabilities{ForkFromTurn: true},
-		})}
-		got := stampStatusCapabilities(original, relayCapabilityAnswers{forkFromTurn: true})
-		var params appwire.ThreadStatusChangedParams
-		if err := json.Unmarshal(got.Params, &params); err != nil {
-			t.Fatal(err)
-		}
-		if params.Capabilities == nil || params.Capabilities.ForkFromTurn {
-			t.Fatalf("status %q with recovery fence advertised fork: %+v", status.Type, params.Capabilities)
-		}
+	}
+	status := appwire.ThreadStatus{Type: appwire.ThreadStatusRestartRequired}
+	original = appwire.Notification{Method: appwire.NotifyThreadStatusChanged, Params: testRawJSON(t, appwire.ThreadStatusChangedParams{
+		Status: status, Capabilities: &appwire.ThreadCapabilities{ForkFromTurn: true},
+	})}
+	got = stampStatusCapabilities(original, relayCapabilityAnswers{forkFromTurn: true})
+	var params appwire.ThreadStatusChangedParams
+	if err := json.Unmarshal(got.Params, &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.Capabilities == nil || params.Capabilities.ForkFromTurn {
+		t.Fatalf("status %q with recovery fence advertised fork: %+v", status.Type, params.Capabilities)
 	}
 }
 
