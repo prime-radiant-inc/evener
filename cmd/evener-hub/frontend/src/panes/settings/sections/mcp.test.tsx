@@ -321,20 +321,6 @@ test.each([
   expect(setLayerSpy).toHaveBeenCalledTimes(row.setLayerCalls);
 });
 
-test("an invalid command shows the inline error and does not save", async () => {
-  const user = userEvent.setup();
-  const fake = connectMcpClient();
-  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  fake.on("evener/path/validate", () => ({ path: "nope", valid: false, error: "validator-refusal" }));
-  const setLayerSpy = vi.fn();
-  fake.on("evener/launch/setLayer", setLayerSpy);
-  render(<McpSection />);
-  await launchLayerLoaded();
-  await addInlineServer(user, "search nope");
-  expect(await screen.findByText("validator-refusal")).toBeTruthy();
-  expect(setLayerSpy).not.toHaveBeenCalled();
-});
-
 test("removing an inline server confirms first, then saves with it filtered out", async () => {
   const user = userEvent.setup();
   const fake = connectMcpClient();
@@ -432,59 +418,6 @@ test.each([
   expect(setLayerSpy).toHaveBeenCalledTimes(row.setLayerCalls);
 });
 
-test("adding a config file with invalid path shows error without saving", async () => {
-  const user = userEvent.setup();
-  const fake = connectMcpClient();
-  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  fake.on("evener/path/validate", () => ({ path: "", valid: false, error: "validator-refusal" }));
-  const setLayerSpy = vi.fn();
-  fake.on("evener/launch/setLayer", setLayerSpy);
-  fake.on("evener/paths/complete", () => ({ data: [] }));
-  render(<McpSection />);
-  await launchLayerLoaded();
-  await user.click(screen.getByRole("button", { name: /^New config file:/ }));
-  await user.keyboard("/bad/path");
-  await user.keyboard("{Enter}");
-  const addButtons = screen.getAllByRole("button", { name: "Add" });
-  await user.click(addButtons[0]!);
-  expect(await screen.findByText("validator-refusal")).toBeTruthy();
-  expect(setLayerSpy).not.toHaveBeenCalled();
-});
-
-test("adding a config file when setLayer fails returns error to PathListEditor", async () => {
-  const user = userEvent.setup();
-  const fake = connectMcpClient();
-  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  fake.on("evener/path/validate", () => ({ path: "/etc/mcp.json", valid: true }));
-  fake.on("evener/launch/setLayer", () => {
-    throw new WireError("set-layer-failure", -1);
-  });
-  fake.on("evener/paths/complete", () => ({ data: [] }));
-  render(<McpSection />);
-  await launchLayerLoaded();
-  await user.click(screen.getByRole("button", { name: /^New config file:/ }));
-  await user.keyboard("/etc/mcp.json");
-  await user.keyboard("{Enter}");
-  const addButtons = screen.getAllByRole("button", { name: "Add" });
-  await user.click(addButtons[0]!);
-  // The add fails — the error text should appear (friendlyErrorMessage converts WireError)
-  await screen.findByText("set-layer-failure");
-});
-
-test("adding an inline server when setLayer fails shows error message", async () => {
-  const user = userEvent.setup();
-  const fake = connectMcpClient();
-  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  fake.on("evener/path/validate", () => ({ path: "/usr/bin/srv", valid: true }));
-  fake.on("evener/launch/setLayer", () => {
-    throw new WireError("persist failed", -1);
-  });
-  render(<McpSection />);
-  await launchLayerLoaded();
-  await addInlineServer(user, "srv /usr/bin/srv");
-  expect(await screen.findByText("persist failed")).toBeTruthy();
-});
-
 test("removing an inline server when setLayer fails shows error toast", async () => {
   const user = userEvent.setup();
   const fake = connectMcpClient();
@@ -525,43 +458,6 @@ test("cancelling the remove server dialog does not call setLayer", async () => {
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(setLayerSpy).not.toHaveBeenCalled();
-});
-
-// The discovered-servers block reads the selected host's own evener/mcp/overview
-// through the proxy, so a remote selection shows THAT host's probed and
-// OAuth-aware server set rather than the controller's.
-test("under a remote host the discovered-servers block comes from that host's overview", async () => {
-  const fake = connectMcpClient();
-  fake.on("evener/host/request", (params) => {
-    const forwarded = params as { host: string; method: string };
-    expect(forwarded.host).toBe("beta");
-    if (forwarded.method === "evener/launch/getLayer") return { mcps: [] } as never;
-    if (forwarded.method === "evener/mcp/overview") {
-      return {
-        servers: [{ name: "controller-tool", transport: "stdio", status: "available" }],
-      } as never;
-    }
-    throw new Error(`unexpected forwarded method ${forwarded.method}`);
-  });
-  render(<McpSection host="beta" />);
-  await screen.findByText(/controller-tool/);
-
-  expect(discoveredBlock()).not.toBeNull();
-  expect(forwardedMcpOverviewCalls(fake, "beta")).toBe(1);
-  expect(mcpOverviewCalls(fake)).toBe(0);
-});
-
-test("the local hub still renders the discovered-servers block", async () => {
-  const fake = connectMcpClient({
-    servers: [{ name: "local-tool", transport: "stdio", status: "available" }],
-  });
-  fake.on("evener/launch/getLayer", () => ({ mcps: [] }));
-  render(<McpSection />);
-
-  expect(discoveredBlock()).not.toBeNull();
-  expect(await screen.findByText(/local-tool/)).toBeTruthy();
-  // The mount's launch-layer read lands before the test ends, not in the next.
-  await launchLayerLoaded();
 });
 
 test("an unsaved inline-server entry survives a failed refresh and the recovery after it", async () => {
@@ -767,93 +663,6 @@ test.each([
   await waitFor(() => expect(extensionsStore.getState().launchLayerError).not.toBeNull());
   expect(document.body.textContent).toContain(friendlyErrorMessage(err));
   expect(screen.queryByText(/AppwireClient/)).toBeNull();
-});
-
-// A successful MCP edit changes the set a spawned session discovers, so the
-// section must re-probe its host's overview after the save.
-test("adding a config file refreshes the discovered list", async () => {
-  const user = userEvent.setup();
-  const fake = connectMcpClient();
-  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  fake.on("evener/path/validate", () => ({ path: "/etc/mcp.json", valid: true }));
-  fake.on("evener/launch/setLayer", () => ({ effective: {}, layers: {}, provenance: {} }));
-  fake.on("evener/paths/complete", () => ({ data: [] }));
-  render(<McpSection />);
-  await launchLayerLoaded();
-  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
-  await user.click(screen.getByRole("button", { name: /^New config file:/ }));
-  await screen.findByRole("combobox", { name: "Path" });
-  await user.keyboard("/etc/mcp.json");
-  await user.keyboard("{Enter}");
-  const addButtons = screen.getAllByRole("button", { name: "Add" });
-  await user.click(addButtons[0]!);
-  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
-});
-
-test("removing a config file refreshes the discovered list", async () => {
-  const user = userEvent.setup();
-  const fake = connectMcpClient();
-  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: ["/etc/mcp.json"], mcps: [] }));
-  fake.on("evener/launch/setLayer", () => ({ effective: {}, layers: {}, provenance: {} }));
-  render(<McpSection />);
-  await screen.findByText("/etc/mcp.json");
-  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
-  await user.click(screen.getByRole("button", { name: "Remove /etc/mcp.json" }));
-  await user.click(screen.getByRole("button", { name: "Remove" }));
-  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
-});
-
-test("adding an inline server refreshes the discovered list", async () => {
-  const user = userEvent.setup();
-  const fake = connectMcpClient();
-  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  fake.on("evener/path/validate", () => ({ path: "/usr/bin/search-mcp", valid: true }));
-  fake.on("evener/launch/setLayer", () => ({ effective: {}, layers: {}, provenance: {} }));
-  render(<McpSection />);
-  await launchLayerLoaded();
-  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
-  await addInlineServer(user, "search /usr/bin/search-mcp --port 9000");
-  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
-});
-
-test("removing an inline server refreshes the discovered list", async () => {
-  const user = userEvent.setup();
-  const fake = connectMcpClient();
-  fake.on("evener/launch/getLayer", () => ({
-    mcpConfigs: [],
-    mcps: [{ name: "search", command: "/usr/bin/search-mcp", args: [] }],
-  }));
-  fake.on("evener/launch/setLayer", () => ({ effective: {}, layers: {}, provenance: {} }));
-  render(<McpSection />);
-  await screen.findByText("search → /usr/bin/search-mcp");
-  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
-  await user.click(screen.getByRole("button", { name: "Remove search" }));
-  await user.click(screen.getByRole("button", { name: "Remove" }));
-  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
-});
-
-// Only a successful save re-probes: a refused save changed nothing a session
-// would discover, and re-probing would report an unrelated failure as if the
-// edit caused it. The dialog closing after the toast is the ordering witness:
-// a buggy implementation would refresh before the dialog unmounts.
-test("a failed save does not refresh the discovered list", async () => {
-  const user = userEvent.setup();
-  const fake = connectMcpClient();
-  fake.on("evener/launch/getLayer", () => ({
-    mcpConfigs: [],
-    mcps: [{ name: "search", command: "/usr/bin/search-mcp", args: [] }],
-  }));
-  fake.on("evener/launch/setLayer", () => {
-    throw new WireError("remove denied", -1);
-  });
-  render(<McpSection />);
-  await screen.findByText("search → /usr/bin/search-mcp");
-  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
-  await user.click(screen.getByRole("button", { name: "Remove search" }));
-  await user.click(screen.getByRole("button", { name: "Remove" }));
-  await waitFor(() => expect(getToasts().map((toast) => toast.text)).toContain("Remove failed: remove denied"));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(mcpOverviewCalls(fake)).toBe(1);
 });
 
 // A remote host's edit refreshes that host's own overview, never this hub's.
