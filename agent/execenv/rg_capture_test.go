@@ -478,6 +478,10 @@ func TestGrepRgShowsTheRecordAfterACaptureEndingOnABoundary(t *testing.T) {
 	if res.Truncated {
 		t.Fatal("a capture that left nothing out reported truncation")
 	}
+	_, notes := searchresult.Split(got)
+	if notes != "" {
+		t.Errorf("a complete result carries notes %q, want an empty notes section", notes)
+	}
 	if !strings.Contains(got, "2:b") {
 		t.Fatalf("the record after a cap that ended on a boundary was lost: %q", got)
 	}
