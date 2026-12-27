@@ -23,9 +23,15 @@ what history the provider will receive. API logging saves private request
 and response bodies. A copy of the session directory alone does not
 isolate the project, credentials, hooks, or external services.
 
-1. Preserve the original. For a controlled comparison, start a fresh
-   session in an isolated, disposable project with only the approved
-   context. Review the working directory, hooks, and integrations first.
+1. Preserve the original. Work in a disposable project under a
+   separate test account or isolated environment. Use a clean home
+   and environment with only approved provider settings, credentials,
+   and integrations. Check project instructions, hooks, skills, and
+   plugins before starting. Review the personal `AGENTS.md` too.
+   Evener loads it from the user config root before project instructions.
+   Its contents can reach both the provider and the API log. Use an
+   absolute, private `XDG_CONFIG_HOME` with only approved files under
+   `evener/`. Check provider and credential path overrides separately.
 2. Set `model` and `question`. Ask about observable options and which one
    fits a concrete task. Use a new private directory for `scratch` and
    verify sandbox support before starting. `--state-dir` moves session
