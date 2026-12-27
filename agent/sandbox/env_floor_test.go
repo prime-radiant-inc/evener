@@ -22,8 +22,8 @@ func envValue(env []string, name string) (string, bool) {
 }
 
 const (
-	npmrcSessionTmp = "/tmp/evener-session-xyz"
-	npmrcRedirected = npmrcSessionTmp + "/.evener-cache/npm"
+	floorSessionTmp     = "/tmp/evener-session-xyz"
+	npmConfigRedirected = floorSessionTmp + "/.evener-cache/npm"
 )
 
 // overlayFloorPolicy builds the workspace-write overlay policy the cache-floor
@@ -170,7 +170,7 @@ func TestEnvFloorKeepsRealCacheUnderOverlay(t *testing.T) {
 // npm can find a cache or a config the floor must judge or refuse.
 func TestEnvFloorJudgesNpmrcCaches(t *testing.T) {
 	t.Parallel()
-	tmp := npmrcSessionTmp
+	tmp := floorSessionTmp
 	for _, tc := range []struct {
 		name    string
 		prepare func(t *testing.T) npmrcFloorFixture
@@ -566,7 +566,7 @@ func npmrcFixture(host HostFacts, worktree string, roots ...string) npmrcFloorFi
 		workingDir: worktree,
 		worktree:   worktree,
 		sessionDir: worktree,
-		want:       npmrcRedirected,
+		want:       npmConfigRedirected,
 	}
 }
 
@@ -727,7 +727,7 @@ func TestEnvFloorScratchPreservesSecurityFilters(t *testing.T) {
 func TestEnvFloorRedirectsGoCacheVarsTheOverlayDoesNotServe(t *testing.T) {
 	home := servedHome(t)
 	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{home + "/go/pkg", home + "/.cache"}}
+	policy := overlayFloorPolicy(HostFacts{}, AccessScope{}, home+"/go/pkg", home+"/.cache")
 	out := ApplyEnvFloor([]string{"GOMODCACHE=/work/project/.mod", "GOCACHE=" + home + "/.cache/go-build"}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	if v, _ := envValue(out, "GOMODCACHE"); !strings.HasPrefix(v, tmp+"/") {
 		t.Errorf("an unserved GOMODCACHE must move into the session temp, got %q", v)
@@ -746,7 +746,7 @@ func TestEnvFloorRedirectsResolvedGoCachesTheOverlayDoesNotServe(t *testing.T) {
 	tmp := "/tmp/evener-session-xyz"
 	goEnv := writeGoEnvFile(t, "GOMODCACHE=/work/project/.mod\nGOPATH=/work/project/gopath\n")
 	host := HostFacts{OS: "linux", Home: home, GoModCache: "/work/project/.mod", GoPath: "/work/project/gopath", GoEnvFile: goEnv}
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{home + "/.cache", home + "/go/pkg"}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: host}
+	policy := overlayFloorPolicy(host, AccessScope{Read: ReadAnywhere}, home+"/.cache", home+"/go/pkg")
 	out := ApplyEnvFloor([]string{"HOME=" + home, "GOENV=" + goEnv}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	if v, _ := envValue(out, "GOMODCACHE"); !strings.HasPrefix(v, tmp+"/") {
 		t.Errorf("an unserved go env -w GOMODCACHE must move into the session temp, got %q", v)
@@ -766,7 +766,7 @@ func TestEnvFloorRedirectsGoCachesForAnAlternateGoEnvFile(t *testing.T) {
 	home := servedHome(t)
 	tmp := "/tmp/evener-session-xyz"
 	host := HostFacts{OS: "linux", Home: home, GoEnvFile: home + "/.config/go/env"}
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{home + "/.cache", home + "/go/pkg"}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: host}
+	policy := overlayFloorPolicy(host, AccessScope{Read: ReadAnywhere}, home+"/.cache", home+"/go/pkg")
 	out := ApplyEnvFloor([]string{"HOME=" + home, "GOENV=/work/project/go.env"}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	for _, name := range []string{"GOCACHE", "GOMODCACHE", "GOPATH"} {
 		if v, _ := envValue(out, name); !strings.HasPrefix(v, tmp+"/") {
@@ -788,7 +788,7 @@ func TestEnvFloorJudgesTheChildsOwnCacheLocations(t *testing.T) {
 	home := servedHome(t)
 	tmp := "/tmp/evener-session-xyz"
 	host := HostFacts{OS: "linux", Home: home, XDGCacheHome: home + "/.cache", GoEnvFile: home + "/.config/go/env"}
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{home + "/.cache", home + "/go/pkg", home + "/.npm", home + "/.cargo"}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: host}
+	policy := overlayFloorPolicy(host, AccessScope{Read: ReadAnywhere}, home+"/.cache", home+"/go/pkg", home+"/.npm", home+"/.cargo")
 
 	out := ApplyEnvFloor([]string{"HOME=" + home, "XDG_CACHE_HOME=/work/project/.cache"}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
@@ -824,7 +824,7 @@ func TestEnvFloorJudgesAChildByTheEnvFileNotTheHostsOverrides(t *testing.T) {
 	tmp := "/tmp/evener-session-xyz"
 	goEnv := writeGoEnvFile(t, "GOMODCACHE=/work/project/.mod\n")
 	host := HostFacts{OS: "linux", Home: "/fixture-home/u", GoEnvFile: goEnv, GoModCache: "/fixture-home/u/go/pkg/mod"}
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{"/fixture-home/u/.cache", "/fixture-home/u/go/pkg"}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: host}
+	policy := overlayFloorPolicy(host, AccessScope{Read: ReadAnywhere}, "/fixture-home/u/.cache", "/fixture-home/u/go/pkg")
 	out := ApplyEnvFloor([]string{"HOME=/fixture-home/u", "GOENV=" + goEnv}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	if v, _ := envValue(out, "GOMODCACHE"); !strings.HasPrefix(v, tmp+"/") {
 		t.Errorf("the env file's worktree GOMODCACHE must go to the temp directory, got %q", v)
@@ -845,7 +845,7 @@ func TestEnvFloorRedirectsACacheSymlinkedOutOfItsServedRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{cacheHome}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: home, GoEnvFile: filepath.Join(home, ".config", "go", "env")}}
+	policy := overlayFloorPolicy(HostFacts{OS: "linux", Home: home, GoEnvFile: filepath.Join(home, ".config", "go", "env")}, AccessScope{Read: ReadAnywhere}, cacheHome)
 	out := ApplyEnvFloor([]string{"HOME=" + home}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
 		t.Errorf("a GOCACHE symlinked out of its served root must go to the temp directory, got %q", v)
@@ -889,14 +889,10 @@ func TestEnvFloorRedirectsNpmAndCargoCachesUnderADegradedRoot(t *testing.T) {
 		for _, r := range refused {
 			bad[r] = true
 		}
-		return ResolvedPolicy{
-			Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: roots,
-			Spawned: AccessScope{Read: ReadAnywhere},
-			resolveHost: HostFacts{
-				OS: "linux", Home: home, GoEnvFile: filepath.Join(home, ".config", "go", "env"),
-				OverlayLowerOK: func(r string) bool { return !bad[r] },
-			},
-		}
+		return overlayFloorPolicy(HostFacts{
+			OS: "linux", Home: home, GoEnvFile: filepath.Join(home, ".config", "go", "env"),
+			OverlayLowerOK: func(r string) bool { return !bad[r] },
+		}, AccessScope{Read: ReadAnywhere}, roots...)
 	}
 	out := ApplyEnvFloor([]string{"HOME=" + home}, mk(home+"/.npm", home+"/.cargo"), SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, "")
 	for name, want := range map[string]string{"npm_config_cache": tmp + "/.evener-cache/npm", "CARGO_HOME": tmp + "/.evener-cache/cargo"} {
@@ -931,11 +927,11 @@ func TestEnvFloorLeavesNpmCachesInAPersistentWriteRootAlone(t *testing.T) {
 	home := servedHome(t)
 	tmp := "/tmp/evener-session-xyz"
 	dir := home + "/.npm"
-	policy := ResolvedPolicy{
-		Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{dir},
-		Spawned:     AccessScope{Read: ReadAnywhere, WriteRoots: []string{dir}},
-		resolveHost: HostFacts{OS: "linux", Home: home, OverlayLowerOK: func(string) bool { return false }},
-	}
+	policy := overlayFloorPolicy(
+		HostFacts{OS: "linux", Home: home, OverlayLowerOK: func(string) bool { return false }},
+		AccessScope{Read: ReadAnywhere, WriteRoots: []string{dir}},
+		dir,
+	)
 	out := ApplyEnvFloor([]string{"HOME=" + home}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	if v, ok := envValue(out, "npm_config_cache"); ok {
 		t.Errorf("an npm cache the user made writable on purpose must be left alone, got %q", v)
@@ -950,17 +946,12 @@ func TestEnvFloorRedirectsNpmAndCargoDefaultsWithNoHome(t *testing.T) {
 	overridden := servedHome(t)
 	login := servedHome(t)
 	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{
-		Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay,
-		CacheRoots: []string{overridden + "/.npm", overridden + "/.cargo"},
-		Spawned:    AccessScope{Read: ReadAnywhere},
-		resolveHost: HostFacts{
-			OS: "linux", Home: overridden, LoginHome: login,
-			// The overridden home's roots are healthy; the login home's default
-			// caches are outside every root and must be redirected.
-			OverlayLowerOK: func(string) bool { return true },
-		},
-	}
+	policy := overlayFloorPolicy(HostFacts{
+		OS: "linux", Home: overridden, LoginHome: login,
+		// The overridden home's roots are healthy; the login home's default
+		// caches are outside every root and must be redirected.
+		OverlayLowerOK: func(string) bool { return true },
+	}, AccessScope{Read: ReadAnywhere}, overridden+"/.npm", overridden+"/.cargo")
 	out := ApplyEnvFloor(nil, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	for name, want := range map[string]string{"npm_config_cache": tmp + "/.evener-cache/npm", "CARGO_HOME": tmp + "/.evener-cache/cargo"} {
 		if v, _ := envValue(out, name); v != want {
@@ -983,7 +974,7 @@ func TestEnvFloorRedirectsAGoCacheThatCannotBeADirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{cacheHome}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: home, GoEnvFile: filepath.Join(home, ".config", "go", "env")}}
+	policy := overlayFloorPolicy(HostFacts{OS: "linux", Home: home, GoEnvFile: filepath.Join(home, ".config", "go", "env")}, AccessScope{Read: ReadAnywhere}, cacheHome)
 	for _, gocache := range []string{file, filepath.Join(file, "below")} {
 		out := ApplyEnvFloor([]string{"HOME=" + home, "GOCACHE=" + gocache}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 		if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
@@ -1010,7 +1001,7 @@ func TestEnvFloorJudgesTheGoEnvFileAsItIsAtEachSpawn(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{filepath.Join(home, ".cache"), filepath.Join(home, "go", "pkg")}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: home, GoEnvFile: envFile}}
+	policy := overlayFloorPolicy(HostFacts{OS: "linux", Home: home, GoEnvFile: envFile}, AccessScope{Read: ReadAnywhere}, filepath.Join(home, ".cache"), filepath.Join(home, "go", "pkg"))
 	if _, ok := envValue(ApplyEnvFloor([]string{"HOME=" + home}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir), "GOMODCACHE"); ok {
 		t.Fatalf("a served GOMODCACHE from the go env file must be left alone")
 	}
@@ -1031,6 +1022,155 @@ func writeGoEnvFile(t *testing.T, body string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// A go env file the floor cannot judge (a relative GOENV, one hidden by
+// bwrap's private /tmp, or one under a mask) leaves the settings the spawn's
+// environment does not give unknown, so all three Go cache variables go to the
+// temp directory.
+func TestEnvFloorRedirectsGoCachesForUnjudgedGoEnvFiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T) goEnvFloorFixture
+	}{
+		{
+			// A relative GOENV resolves against the spawn's own directory, which
+			// the floor does not know, so the Go caches go to the temp directory
+			// even when the spelling matches the probe's file. The spawn keeps
+			// reading it: turning it off would drop its other settings (GOPROXY,
+			// GOPRIVATE) and could send private module paths to public services.
+			// A FIFO there would be the session's own doing.
+			name: "relative GOENV redirects Go caches and is kept for the spawn",
+			prepare: func(t *testing.T) goEnvFloorFixture {
+				return goEnvFloorFixture{
+					home:      "/fixture-home/u",
+					envFile:   "go.env",
+					env:       []string{"HOME=/fixture-home/u", "GOENV=go.env"},
+					wantGoEnv: "go.env",
+				}
+			},
+		},
+		{
+			// bwrap gives the spawn a private /tmp, so a go env file under /tmp
+			// (outside the session temp) is not the file the spawn's go reads:
+			// its settings are unknown, and the Go caches go to the temp
+			// directory.
+			name: "go env file in host tmp redirects",
+			prepare: func(t *testing.T) goEnvFloorFixture {
+				home := servedHome(t)
+				envFile := filepath.Join(envFloorTmpDir(t, "evener-goenv-"), "go.env")
+				writeEnvFloorFile(t, envFile, "GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n")
+				return goEnvFloorFixture{
+					home:      home,
+					envFile:   envFile,
+					env:       []string{"HOME=" + home, "GOENV=" + envFile},
+					wantGoEnv: envFile,
+				}
+			},
+		},
+		{
+			// A go env file named outside /tmp but linked into it is hidden from
+			// the spawn by bwrap's private /tmp all the same: its settings are
+			// unknown.
+			name: "go env file linked into host tmp redirects",
+			prepare: func(t *testing.T) goEnvFloorFixture {
+				home := servedHome(t)
+				dir := envFloorTmpDir(t, "evener-goenv-")
+				if !identifier.PathUnder(resolveExistingPrefix(dir), "/tmp") {
+					t.Skip("/tmp is itself a link on this host, which never uses the overlay")
+				}
+				target := filepath.Join(dir, "go.env")
+				writeEnvFloorFile(t, target, "GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n")
+				envFile := filepath.Join(home, ".config", "go", "env")
+				envFloorSymlink(t, target, envFile)
+				return goEnvFloorFixture{
+					home:    home,
+					envFile: envFile,
+					env:     []string{"HOME=" + home, "XDG_CACHE_HOME=/work/project/.cache"},
+				}
+			},
+		},
+		{
+			// A go env file whose link chain passes through a link in /tmp, even
+			// one that leads back out (env -> /tmp/hop -> /var/tmp/real/go.env),
+			// is hidden from the spawn by bwrap's private /tmp too: its settings
+			// are unknown.
+			name: "go env file linked through host tmp redirects",
+			prepare: func(t *testing.T) goEnvFloorFixture {
+				home := servedHome(t)
+				dir := envFloorTmpDir(t, "evener-goenv-hop-")
+				if !identifier.PathUnder(resolveExistingPrefix(dir), "/tmp") {
+					t.Skip("/tmp is itself a link on this host, which never uses the overlay")
+				}
+				target := filepath.Join(overlayFixtureDir(t), "go.env")
+				writeEnvFloorFile(t, target, "GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n")
+				hop := filepath.Join(dir, "hop")
+				envFloorSymlink(t, target, hop)
+				envFile := filepath.Join(home, ".config", "go", "env")
+				envFloorSymlink(t, hop, envFile)
+				return goEnvFloorFixture{
+					home:    home,
+					envFile: envFile,
+					env:     []string{"HOME=" + home, "XDG_CACHE_HOME=/work/project/.cache"},
+				}
+			},
+		},
+		{
+			// A go env file the user masked (a denylist entry over ~/.config/go)
+			// is hidden from the spawn, whose go then falls back to its defaults,
+			// so the floor must not trust the file's settings: its caches go to
+			// the temp directory.
+			name: "masked go env file redirects",
+			prepare: func(t *testing.T) goEnvFloorFixture {
+				home := servedHome(t)
+				envFile := filepath.Join(home, ".config", "go", "env")
+				writeEnvFloorFile(t, envFile, "GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n")
+				return goEnvFloorFixture{
+					home:    home,
+					envFile: envFile,
+					masked:  []string{filepath.Dir(envFile)},
+					env:     []string{"HOME=" + home, "XDG_CACHE_HOME=/work/project/.cache"},
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fx := tc.prepare(t)
+			policy := overlayFloorPolicy(HostFacts{OS: "linux", Home: fx.home, GoEnvFile: fx.envFile}, AccessScope{Read: ReadAnywhere},
+				filepath.Join(fx.home, ".cache"), filepath.Join(fx.home, "go", "pkg"))
+			policy.MaskedPaths = fx.masked
+			out := ApplyEnvFloor(fx.env, policy, SessionDirs{Scratch: "/session-scratch", Tmp: floorSessionTmp}, policy.SessionDir)
+			for _, name := range []string{"GOCACHE", "GOMODCACHE", "GOPATH"} {
+				if v, ok := envValue(out, name); !ok || !strings.HasPrefix(v, floorSessionTmp+"/") {
+					t.Errorf("%s must go to the temp directory for an unjudged go env file, got %q", name, v)
+				}
+			}
+			got, ok := envValue(out, "GOENV")
+			if got != fx.wantGoEnv || ok != (fx.wantGoEnv != "") {
+				t.Errorf("GOENV = %q (present %t), want %q", got, ok, fx.wantGoEnv)
+			}
+		})
+	}
+}
+
+type goEnvFloorFixture struct {
+	home      string
+	envFile   string
+	masked    []string
+	env       []string
+	wantGoEnv string
+}
+
+func envFloorSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A relative GOENV resolves against the spawn's own directory, which the floor
@@ -1056,7 +1196,7 @@ func TestEnvFloorRedirectsACacheWhoseRootWasRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{gocache}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: home}}
+	policy := overlayFloorPolicy(HostFacts{OS: "linux", Home: home}, AccessScope{Read: ReadAnywhere}, gocache)
 	env := []string{"HOME=" + home, "GOENV=off", "GOCACHE=" + gocache}
 	if v, _ := envValue(ApplyEnvFloor(env, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir), "GOCACHE"); v != gocache {
 		t.Fatalf("a served GOCACHE must be left alone, got %q", v)
@@ -1080,6 +1220,66 @@ func servedHome(t *testing.T) string {
 		}
 	}
 	return home
+}
+
+// A cache root holding a persistent write root is not overlaid, so a Go cache
+// anywhere in it (inside the write root, or elsewhere in that cache) is not
+// served and goes to the temp directory. A persistent write root inside a Go
+// cache directory (a writable $HOME/go/pkg/sumdb) keeps $HOME/go/pkg from being
+// overlaid, so GOPATH and the module cache under it go to the temp directory.
+func TestEnvFloorRedirectsGoCachesInCachesHoldingAWritableRoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		writable string
+		env      func(home string) []string
+		wantVars []string
+	}{
+		{
+			name:     "GOCACHE inside a writable root redirects",
+			writable: filepath.Join(".cache", "library"),
+			env: func(home string) []string {
+				return []string{"HOME=" + home, "GOENV=off", "GOCACHE=" + filepath.Join(home, ".cache", "library", "go-build")}
+			},
+			wantVars: []string{"GOCACHE"},
+		},
+		{
+			name:     "GOCACHE elsewhere in a cache holding a writable root redirects",
+			writable: filepath.Join(".cache", "library"),
+			env: func(home string) []string {
+				return []string{"HOME=" + home, "GOENV=off", "GOCACHE=" + filepath.Join(home, ".cache", "go-build")}
+			},
+			wantVars: []string{"GOCACHE"},
+		},
+		{
+			name:     "GOPATH and GOMODCACHE in a cache holding a writable root redirect",
+			writable: filepath.Join("go", "pkg", "sumdb"),
+			env: func(home string) []string {
+				return []string{"HOME=" + home, "GOENV=off"}
+			},
+			wantVars: []string{"GOPATH", "GOMODCACHE"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := servedHome(t)
+			writable := filepath.Join(home, tc.writable)
+			if err := os.MkdirAll(writable, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			facts := HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true, OverlaySupported: true}
+			rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true), ExtraWritableRoots: []string{writable}}, facts, materializeWorkspace(t, MainCheckout))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := ApplyEnvFloor(tc.env(home), rp, SessionDirs{Scratch: "/session-scratch", Tmp: floorSessionTmp}, rp.SessionDir)
+			for _, name := range tc.wantVars {
+				if v, ok := envValue(out, name); !ok || !strings.HasPrefix(v, floorSessionTmp+"/") {
+					t.Errorf("a %s in a cache holding a writable root must go to the temp directory, got %q", name, v)
+				}
+			}
+		})
+	}
 }
 
 // A cache root holding a persistent write root is not overlaid, so a Go cache
