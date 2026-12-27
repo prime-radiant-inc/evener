@@ -1020,50 +1020,66 @@ function expectDownloadAnchor(anchor: HTMLAnchorElement, path: string, name: str
   expect(anchor.getAttribute("download")).toBe(name);
 }
 
-test("a local binary file offers one whole-file download above its content", async () => {
-  ref = "local:document";
-  respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
-  renderDoc("out/blob.bin");
-  expect(await screen.findByTestId("empty-state")).toBeTruthy();
-  const buttons = screen.getAllByRole("button", { name: "Download" });
-  expect(buttons).toHaveLength(1);
-  expect(buttons[0]?.hasAttribute("aria-describedby")).toBe(false);
-  const anchors = captureDownloadAnchors();
+test.each<
+  [string, string | Uint8Array, number, Record<string, string>, string, string, string, string, string, boolean]
+>([
+  [
+    "a local binary file offers one whole-file download above its content",
+    new Uint8Array(2048),
+    200,
+    { "Content-Type": "application/octet-stream" },
+    "local:document",
+    "out/blob.bin",
+    "empty-state",
+    "/work/a/out/blob.bin",
+    "blob.bin",
+    false,
+  ],
+  [
+    "a local truncated file keeps one whole-file download above its preview",
+    `partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`,
+    200,
+    {
+      "X-Doc-Truncated": "true",
+      "X-Doc-Total-Size": `${2 * 1024 * 1024}`,
+    },
+    "local:document",
+    "logs/huge.log",
+    "doc-truncated-notice",
+    "/work/a/logs/huge.log",
+    "huge.log",
+    false,
+  ],
+  [
+    "a host-qualified binary preview downloads through its owning host",
+    new Uint8Array(2048),
+    200,
+    { "Content-Type": "application/octet-stream" },
+    remoteRef,
+    "out/blob.bin",
+    "empty-state",
+    "/work/a/out/blob.bin",
+    "blob.bin",
+    true,
+  ],
+])(
+  "%s",
+  async (_name, body, status, headers, sessionRef, file, expectedTestId, expectedPath, expectedName, describedBy) => {
+    ref = sessionRef;
+    respond(body, status, headers);
+    renderDoc(file);
+    expect(await screen.findByTestId(expectedTestId)).toBeTruthy();
+    const buttons = screen.getAllByRole("button", { name: "Download" });
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]?.hasAttribute("aria-describedby")).toBe(describedBy);
+    const anchors = captureDownloadAnchors();
 
-  fireEvent.click(buttons[0] as HTMLElement);
+    fireEvent.click(buttons[0] as HTMLElement);
 
-  expect(anchors).toHaveLength(1);
-  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/blob.bin", "blob.bin");
-});
-
-test("a local truncated file keeps one whole-file download above its preview", async () => {
-  ref = "local:document";
-  respond(`partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`, 200, {
-    "X-Doc-Truncated": "true",
-    "X-Doc-Total-Size": `${2 * 1024 * 1024}`,
-  });
-  renderDoc("logs/huge.log");
-  expect(await screen.findByTestId("doc-truncated-notice")).toBeTruthy();
-  expect(screen.getAllByRole("button", { name: "Download" })).toHaveLength(1);
-  const anchors = captureDownloadAnchors();
-
-  fireEvent.click(screen.getByRole("button", { name: "Download" }));
-
-  expect(anchors).toHaveLength(1);
-  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/logs/huge.log", "huge.log");
-});
-
-test("a host-qualified binary preview downloads through its owning host", async () => {
-  respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
-  renderDoc("out/blob.bin");
-  expect(await screen.findByTestId("empty-state")).toBeTruthy();
-  const anchors = captureDownloadAnchors();
-
-  fireEvent.click(screen.getByRole("button", { name: "Download" }));
-
-  expect(anchors).toHaveLength(1);
-  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/blob.bin", "blob.bin");
-});
+    expect(anchors).toHaveLength(1);
+    expectDownloadAnchor(anchors[0] as HTMLAnchorElement, expectedPath, expectedName);
+  },
+);
 
 // A remote session's Download depends on the owning host serving whole files.
 // The visible caption is the button's own description, so a touch user reads

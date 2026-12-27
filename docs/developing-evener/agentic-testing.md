@@ -1,13 +1,9 @@
 # Agentic end-to-end testing
 
-This is a practical guide for an AI agent (or human) running an
-end-to-end scenario from `test/scenarios/` against a live `evener hub` +
-`evener` daemon. The scenario files describe *what* to verify; this
-document describes *how* — patterns, recipes, and footguns collected
-from real sessions.
-
-If you are writing a new scenario, see `test/scenarios/README.md` for
-the file structure. This document is the runbook side.
+Use this guide to run a [scenario](../../test/scenarios/README.md) against
+a disposable hub and real Evener daemons. For browser and AppWire checks,
+start at the [setup checklist](#setup-checklist). For a failed assertion,
+see [Debug a session](debugging.md).
 
 ## Memory evidence: deterministic plumbing versus live behavior
 
@@ -156,271 +152,154 @@ checks, not an automatic retry or changed success threshold.
 
 ## Setup checklist
 
-**Never Jesse's real hub, never his port `9180`.** His `evener hub` runs
-there for real, host-wide flock'd at `~/.local/state/evener/hub.lock`, with
-his real auth token, credentials, providers, and session history under
-`~/.config/evener` and `~/.local/state/evener`. A test hub started with a bare `$HOME` and
-the doc's old literal `9180` would frequently fail to bind at all
-(the flock is exclusive) — but if the check below can't tell *whose*
-hub answered, an agent that doesn't notice the failure goes on to spawn
-real sessions, with a real token, against Jesse's live hub.
+Use a fresh Bash shell with `jq` and `curl` at the repository root.
+Use a separate fixture for each scenario unless they share a hub.
+Keep the run directory and all startup output private. The scripts
+print credentials that allow command execution. Disable shell tracing
+and keep this output out of CI logs, chat, and screenshots.
 
-Every artifact below — binaries, `$HOME`, the hub's port — is named from
-a single `mktemp`-generated run directory, never from a fixed string or a
-port a human assigned in a dispatch prompt. Two agents running this
-recipe at the same time, even for the same kata, get disjoint paths and
-disjoint ports by construction; there is no shared prefix to collide on
-and no convention to remember:
+`e2e_isolate_home` points `HOME` at the fixture and clears XDG roots,
+state and run directory overrides, hub connection variables, and
+provider and credential file overrides. It leaves provider API keys
+in the environment. Use a clean environment without personal credentials.
+For a scenario that needs a live account, obtain authorization and
+configure only that account in an isolated fixture. Never switch to a
+personal hub to get around missing credentials.
+
+### Start a disposable hub
+
+For a turn that stays active long enough to test Send, Steer, and Stop,
+use the local scripted provider. From a private terminal, run
 
 ```bash
-# 1. One unique run directory. Everything this recipe creates lives
-#    under it, so nothing here can collide with another concurrent run
-#    (a second scenario, another agent, or Jesse's real hub).
-run=$(mktemp -d -t evener-e2e-XXXXXX)
+scripts/e2e/e2e-webui-turn-controls.sh --hold 5 --rounds 4
+```
 
-# 2. Build fresh binaries from the branch under test, into the run dir —
-#    not a fixed /tmp/evener-hub-test that a second concurrent build would
-#    overwrite mid-run (kata k2rx: this is exactly the shared-tmp-path
-#    collision that clobbered another agent's binaries and providers.toml).
-#
-#    make build-web comes first because the hub SERVES the SPA out of its
-#    own binary: frontend/dist is not tracked (only a one-line
-#    PLACEHOLDER) and webnext.go embeds it at compile time
-#    (`//go:embed all:frontend/dist`), so a bare `go build ./cmd/evener/`
-#    in a fresh checkout or worktree embeds nothing and every page route
-#    answers `503 evener hub web app not built: run 'make build-web' and
-#    rebuild`. /api/* still answers normally, so the first symptom is a
-#    browser step failing minutes in (kata a6k8). frontend/dist is the one
-#    artifact that lands in the worktree instead of under $run — it is an
-#    input to the hub binary, not run state. A card with no browser steps
-#    can skip this line; the make-based builds (make build / build-hub /
-#    build-runtime) already depend on build-web and never need it. A
-#    worktree that symlinks node_modules to the shared install builds
-#    straight through; if web-preflight refuses because that install was
-#    built from a different package-lock.json, see the rebuild matrix
-#    under "Falsification debugging".
-make build-web
-go build -o "$run/evener" ./cmd/evener
-go build -o "$run/evener" ./cmd/evener
+The script builds the web app, then embeds it in the Go executable.
+It starts the provider and hub on separate loopback ports selected by
+the OS. It also creates a project with `NOTES.md`. Select the
+`fake/fake-test-model` model. Each model round pauses for five seconds
+in this example. Use `--background-job` for a session that goes idle
+with a job. The job waits for `release-the-job` in the session's working
+directory. Use `touch "$tmpdir/release-the-job"` for the scratch directory
+below. The script's printed command assumes you chose `$run/workspace`.
 
-# 3. Isolate through the shared helper. A throwaway $HOME keeps hub.lock,
-#    auth-token, and session history off the real ~/.local/state/evener, and
-#    credentials.toml/providers.toml off the real ~/.config/evener —
-#    e2e_isolate_home also clears every variable that can redirect evener
-#    away from it: the XDG roots, the state/run dirs, the hub rendezvous
-#    vars, and EVENER_PROVIDERS_CONFIG/EVENER_CREDENTIALS_CONFIG, which
-#    outrank $HOME/.config/evener. Hand-rolling the unsets is how #2040's
-#    EVENER_PROVIDERS_CONFIG leak happened; the helper cannot drift from the
-#    e2e harnesses' list.
+Both processes stay up after the script returns. Set a deadline for the
+scenario and follow the [cleanup recipe](#cleanup-recipe) even on failure.
+
+### Use another provider
+
+The scripted fixture offers one model. For a model switch, use a
+provider that lists two different model IDs, for example a local
+[Ollama server](../ollama.md) with two tool-capable models. Check
+`/v1/models` on that server first.
+
+Run `make build` before changing homes. In a fresh Bash shell at the
+repository root, follow the [disposable hub isolation rules](testing.md#a-disposable-hub-needs-its-own-home).
+This version copies the executable into the run directory so cleanup
+can check process ownership.
+
+```bash
+set -euo pipefail
+SCRIPT_NAME=manual-hub
+repo_root=$PWD
 . scripts/lib/e2e-lib.sh
+e2e_make_run_dir evener-manual .manual-hub
+readonly owner_run="$run"
+trap '(e2e_stop_run "$owner_run" .manual-hub "$owner_run/hub.pid")' EXIT
+cp ./evener "$run/evener"
 e2e_isolate_home "$run"
+```
 
-# 4. Start the hub with -addr 127.0.0.1:0 — never a hardcoded or
-#    dispatch-assigned port. evener hub binds the listener itself and
-#    reports the address it actually got (kata 68fm: this used to be
-#    the literal string ":0", not a dialable port — "-addr 127.0.0.1:0"
-#    was silently useless before the fix). Binding happens inside the
-#    hub process itself, so there's no separate "probe a free port with a
-#    throwaway socket, then hope nothing grabs it before the real bind"
-#    step and no TOCTOU window — the port the hub logs is the port it is
-#    already listening on. -evener points at the daemon binary the hub
-#    spawns per session.
-"$run/evener" hub -addr 127.0.0.1:0 -evener "$run/evener" 2>"$run/hub.log" &
-HUBPID=$!
-echo "$HUBPID" >"$run/hub.pid"   # so a later shell can kill it by pid, not by pattern
+Configure the test provider in the new `$HOME` if needed. Keep this
+shell open for the whole run. Start the hub, then go straight to
+[Verify the running hub](#verify-the-running-hub).
 
-# 5. Read the real port back from the hub's own startup log line.
-for i in $(seq 1 50); do
-  PORT=$(grep -oE 'listening on 127\.0\.0\.1:[0-9]+' "$run/hub.log" 2>/dev/null | grep -oE '[0-9]+$') || true
-  [ -n "$PORT" ] && break
-  kill -0 "$HUBPID" 2>/dev/null || { echo "hub exited before it started listening:" >&2; cat "$run/hub.log" >&2; exit 1; }
-  sleep 0.1
-done
-[ -n "$PORT" ] || { echo "hub never logged a listening port" >&2; exit 1; }
-HUB=http://127.0.0.1:$PORT
-
-# 6. Confirm THIS hub is the one that answered, not some other process
-#    already on $PORT. Check the backgrounded PID is still alive
-#    before trusting the HTTP response — a dead PID with a 401
-#    anyway means something else is listening at $PORT. (Belt-and-braces
-#    only now that the port itself is kernel-assigned rather than
-#    guessed — kept because a dead PID + something else answering is
-#    still worth distinguishing from a live hub.)
-kill -0 "$HUBPID" || { echo "hub failed to start on $PORT" >&2; exit 1; }
-curl -s -o /dev/null -w "%{http_code}\n" "$HUB/"  # → 401 (auth required; means it answered)
-
-# 7. Grab the auth token from the isolated $HOME. The browser needs it
-#    in the URL query; HTTP and AppWire clients use it as a Bearer
-#    header.
+```bash
+"$run/evener" hub -addr 127.0.0.1:0 -evener "$run/evener" >"$run/hub.log" 2>&1 &
+hub_pid=$!
+printf '%s\n' "$hub_pid" >"$run/hub.pid"
+e2e_wait_for_port "$run/hub.log" "$hub_pid" hub
 TOKEN=$(cat "$HOME/.local/state/evener/auth-token")
 ```
 
 ### Handing this hub to a sibling card
 
-Some cards share one hub on purpose. `ask-web-answer.md` stands one up and
-`ask-restart-rederive.md`, `ask-cross-session-notify.md`,
-`ask-two-clients.md`, `ask-noninteractive-invisible.md`,
-`ask-subagent-invisible.md` say "reuse that
-card's hub if it's still running" rather than each paying for its own hub,
-credential export, and authenticated browser tab. They used to do that by
-**agreeing on a number** — one hand-picked port, written into all six — which
-is exactly the collision domain kata 68fm removed everywhere else: two agents
-running the ask set at the same time contend for one listener, and the loser
-gets a bind failure or, worse, the winner's sessions.
-
-**The thing you hand over is the run directory, not the port.** Everything a
-sibling needs is already under `$run`, and the recipe above already wrote all
-of it down, so the owning card exports one variable and the sibling
-re-derives the rest:
+The owner sets `EVENER_E2E_RUN` to the absolute run directory printed by
+the fixture. Share that path only with trusted sibling scenarios. Each
+sibling runs the following in Bash with `jq` and `curl` installed. The
+owner of a scripted fixture does the same. Exit on any failed check.
 
 ```bash
-# Owning card, once the checklist above has run:
-export EVENER_E2E_RUN="$run"
-
-# Sibling card — works in the owning shell or a fresh one:
-run=${EVENER_E2E_RUN:?run the Pre-state in ask-web-answer.md first, then export EVENER_E2E_RUN}
+set -euo pipefail
+run=${EVENER_E2E_RUN:?set the fixture run directory}
 . scripts/lib/e2e-lib.sh
 e2e_isolate_home "$run"
-PORT=$(grep -oE 'listening on 127\.0\.0\.1:[0-9]+' "$run/hub.log" | grep -oE '[0-9]+$' | tail -1)
-HUB=http://127.0.0.1:$PORT
+kill -0 "$(cat "$run/hub.pid")"
 TOKEN=$(cat "$HOME/.local/state/evener/auth-token")
-HUBPID=$(cat "$run/hub.pid")
-kill -0 "$HUBPID" 2>/dev/null || { echo "that hub is gone — re-run the owning card's Pre-state" >&2; exit 1; }
 ```
 
-No new file and no new vocabulary: `$run/hub.log` is the port's only
-authority (step 5 above reads the same line, and a second copy in a
-`hub.port` file would be a second thing to go stale), and `$run/hub.pid` is
-what lets a shell that never backgrounded the hub still tear it down by pid
-instead of by `pkill -f`. Those are the same two files
-`scripts/e2e/e2e-ratelimited-provider.sh` writes so its `--stop` works from a
-fresh invocation. `tail -1` on the log matters: a hub restarted mid-run
-(rebuild matrix item 2) appends a second `listening on` line and the last one
-is the live one.
+### Verify the running hub
 
-Whoever started the hub owns tearing it down. A sibling card that reused a
-running hub leaves it up; a sibling card that had to start its own (because
-`EVENER_E2E_RUN` was unset) kills it in its own Cleanup, by that pid.
-
-The alternative — make every card self-sufficient and delete the reuse
-language — was considered and rejected. The reuse costs nothing in test
-value (each of these cards spawns its own sessions; none reads state another
-one wrote), and paying for six hub starts, six credential exports and six
-fresh browser authentications buys nothing back. The number was the problem,
-not the sharing.
-
-The hub picks up provider credentials from env (`OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY`) and/or `$HOME/.config/evener/credentials.toml` (the isolated
-one — copy in a scratch `credentials.toml` first if a scenario needs a
-specific provider's stored key; see `credentials-page-displays-sources.md`
-for the pattern). If a scenario needs a specific provider, check
-`./evener <provider> status` first.
-
-Restarting the stack mid-run (e.g. to pick up a rebuilt binary), two
-measured traps:
-
-- **Swap binaries with a fresh inode** (`rm` then `cp`, or `cp` to a
-  temp name and `mv`), never `cp` over the existing file: macOS caches
-  the code signature by inode, and a binary that has already been
-  exec'd gets SIGKILLed on its next exec after an in-place overwrite —
-  surfacing as the hub's opaque `evener launch-check failed: signal:
-  killed`.
-- **Re-export the provider keys in the relaunch shell** (`set -a; .
-  .env; set +a` again): the keys lived only in the original launch
-  shell's environment, and a bare relaunch fails `thread/start` with
-  `provider credentials missing` even though the first hub worked.
-
-OpenAI footgun: an inherited `OPENAI_API_KEY` takes precedence over
-stored OAuth. If `evener openai status` is signed in but a GPT run fails
-with API-key quota, start the test hub with the key cleared:
+A PID alone cannot identify the server. Before sending credentials,
+use the fixture's executable in the same shell to verify the endpoint
+and match its boot ID to the health report.
 
 ```bash
-OPENAI_API_KEY= "$run/evener" hub -addr 127.0.0.1:0 -evener "$run/evener" 2>"$run/hub.log" &
+endpoint=$("$run/evener" hub endpoint --json)
+HUB=$(jq -er --argjson pid "$(cat "$run/hub.pid")" \
+  'select(.state=="running" and .running.pid==$pid) | .running.local_url' <<<"$endpoint")
+PORT=${HUB##*:}
+curl -q --noproxy '*' -fsS --max-time 10 "$HUB/api/health" |
+  jq -e --arg id "$(jq -er .running.boot_id <<<"$endpoint")" '.boot_id==$id'
 ```
 
-This is the one deliberate exception to step 3: a scenario that needs
-an *already signed-in* OpenAI OAuth session has to run with the real
-`$HOME` (OAuth state lives under the normal user state home, not
-somewhere a fresh isolated `$HOME` would have it), so do not export a
-throwaway `$HOME` for that run. It must still always bind `-addr
-127.0.0.1:0` — never port `9180`, as usual. Running with the real
-`$HOME` means this hub *does* share Jesse's real credentials/providers/auth-token/hub.lock
-for the duration of the run (kata `66mb` flagged this as a narrower,
-separate hazard from the port issue; kata `93f5`/`keyb` worked out the
-following two mitigations, which don't require solving the credential
-sharing itself):
-
-- **Check for the flock before you start, don't debug it after.** The
-  host-wide lock at `~/.local/state/evener/hub.lock` is exclusive regardless of any
-  other override, so this hub *cannot start at all* while Jesse's real
-  one already holds it — that failure looks like a hang or a generic
-  bind error, not an obvious "already running" message. Check first:
-  `pgrep -f 'evener.*hub.*:9180'` (matches however the real hub was
-  launched — flag form, bind address, and all — because it keys on the
-  port, not the invocation shape).
-- **Session history does not have to be shared even here.** Exporting
-  `XDG_STATE_HOME` to a scratch directory before starting the hub
-  relocates every session it spawns away from Jesse's real
-  `~/.local/state/evener/projects` (`cmd/evener-hub/config.go`'s
-  `DefaultStateGlob` prefers `XDG_STATE_HOME` over `$HOME/.local/state`
-  when it's set) — with zero effect on the credentials/token/lock paths
-  above, since those are keyed off `$HOME` directly (`DefaultHubStateRoot`),
-  not off `XDG_STATE_HOME`. `rm -rf` the scratch dir in Cleanup.
-  `test/scenarios/web-goal-set-and-complete.md` and
-  `sidecar-approval-broker-communicate.md` use this pattern.
+For browser scenarios also check `web_app_built` on `/api/health`.
+Repeat discovery after any restart.
+The owner stops the hub once every sibling has finished.
 
 ## Testing against a rate-limited provider
 
-Some scenarios need a provider that is ACTUALLY throttling — verifying the
-retry backoff, the honest-liveness "may be stalled" line, or a
-notification for a model-call retry (kata 4zn8, e79v) — for as long as the
-check takes. A real provider will not reliably do that on demand.
-`test/e2e/fake429` is a fake OpenAI-compatible backend that answers
-`/v1/models` normally (so launch-check and model discovery succeed) and
-429s every completion request with a configurable `Retry-After`.
-
-`scripts/e2e/e2e-ratelimited-provider.sh` wraps it around the Setup checklist
-above — same HOME isolation, same kernel-assigned ports, never a real
-provider credential — and points the isolated hub's `providers.toml` at it:
+To test retry and liveness behavior, start this fixture in place of the
+turn controls fixture. Run `make build-web` first if the test needs the
+browser. The rate-limit script compiles Go against the existing web build.
 
 ```bash
 scripts/e2e/e2e-ratelimited-provider.sh --retry-after 5
 ```
 
-prints the run directory and fake429's address.
-Start a session with `model: "ratelimited/fake-model"` through AppWire
-`thread/start` (see "Starting a session via AppWire" below) and every
-completion call it makes will 429. Tear down with
-`scripts/e2e/e2e-ratelimited-provider.sh --stop RUN_DIR`
-(kills fake429 and the hub, removes the run directory).
+Use the same endpoint check with this run's directory. Choose
+`ratelimited/fake-model`. The local provider serves `/v1/models` and
+returns HTTP 429 with `Retry-After` for completion requests. Drive the
+session through AppWire even if the script suggests a REST call.
 
 ## Hermetic workdir per scenario
 
-Every scenario runs in its own scratch directory so reruns don't
-inherit prior state and the spawned session's `working_dir` is
-contained:
+Give each scenario an empty work directory and state directory. In the
+turn controls fixture, copy `"$run/workspace/NOTES.md"` into the work
+directory if the scenario needs it. Write any project `AGENTS.md` before
+starting the session.
 
 ```bash
-tmpdir=$(mktemp -d -t evener-e2e-XXXXX)
+tmpdir=$(mktemp -d "$run/work.XXXXXX")
+state=$(mktemp -d "$run/state.XXXXXX")
 ```
 
-For transcript isolation, pass a per-scenario `EVENER_STATE_DIR` in
-`launch_overrides.env`. This keeps the spawned daemon's sessions and
-logs under one directory while still using the typed AppWire launch path:
-
-```bash
-state=$(mktemp -d -t evener-e2e-state-XXXXX)
-```
-
-If the scenario needs an `AGENTS.md` (see pacing trick below), write
-it before starting. Pass `tmpdir` as `cwd` in the `thread/start` params.
+Pass `tmpdir` as `cwd` and `state` as `launchOverrides.env.EVENER_STATE_DIR`.
+The latter directs session state to the scratch directory. Daemon logs
+remain under the hub's run directory. Keep the same `state` for doctor
+commands on that session.
 
 ## Starting a session via AppWire
 
 The shipped web UI starts sessions with the typed AppWire
 `thread/start` method. For a browser-free scenario, build the method's
 camelCase parameter object and send it over the authenticated AppWire socket
-described in [Driving AppWire directly](#driving-appwire-directly-the-browser-free-lever):
+described in [Driving AppWire directly](#driving-appwire-directly-the-browser-free-lever).
+Set `prompt` and `model` for the scenario. Leave `mutation` unset for
+one attempt. To retry safely, set `mutation` to a unique nonempty ID
+before the first request. Reuse that ID and the same request body for
+every retry of this creation.
 
 ```bash
 params=$(jq -n \
@@ -428,8 +307,10 @@ params=$(jq -n \
   --arg model "$model" \
   --arg cwd "$tmpdir" \
   --arg state "$state" \
+  --arg mutation "${mutation:-}" \
   '{
     harness:"evener",
+    clientMutationId:$mutation,
     cwd:$cwd,
     input:(if $prompt == "" then [] else [{type:"text", text:$prompt}] end),
     model:$model,
@@ -437,40 +318,54 @@ params=$(jq -n \
   }')
 ```
 
-Send `{"id":2,"method":"thread/start","params":<params>}` after
-`initialize`. The response's `result.thread.evener.ref` is the canonical
-session reference; a local session has the form `local:<SID>`.
+Send the resulting object as `params` in a `thread/start` request
+after `initialize`. Use a fresh RPC envelope `id` for each request.
+Save `result.thread.evener.ref`, which takes the form `local:<SID>`
+for a local session. If the initial input produced a turn, also save
+`result.turn.id`. The hub uses a separate mutation ID to start that turn.
 
 ### Polling for state transitions
 
-The state vocabulary is fixed and shared by the web rail and
-AppWire: `idle`, `active`, `awaiting`, `warning`, `errored`,
-`ended`, `notLoaded` (`hubcore.NormalizeState`,
-`cmd/evener-hub/internal/hubcore/tree.go#NormalizeState`, normalizing
-`appwire.ThreadStatus*`, `appwire/types_protocol.go`). A running turn is
-**`active`**, never `processing` — `processing` is not a wire value at
-all, and `test/scenarios/scenario_docs_test.go`'s
-`TestScenarioDocsUseCanonicalActiveState` fails the build on any card
-that writes `state=processing`. Poll by sending `thread/read` on the
-authenticated AppWire socket:
+Poll `thread/read` with a deadline. Compare `result.thread.status.type`
+to the [wire constants](../../appwire/types_protocol.go). The hub maps
+some values to display states. For example, `systemError` becomes
+`errored` and `closed` becomes `ended` in `hubcore.NormalizeState`.
+A running turn reports `active`.
 
 ```json
 {"id":3,"method":"thread/read",
  "params":{"ref":"local:<SID>","includeTurns":false}}
 ```
 
-Read `result.thread.status.type`; repeat until it reaches the state the
-scenario needs. The same response carries
-`result.thread.evener.capabilities` and
-`result.thread.evener.activeTurnId`. The `active` status alone says the
-session is working (`appwire-client/typescript/submitRouting.ts`'s
-`isTurnActive`); the turn id names the open transcript row and is briefly
-absent between the `turn/completed` and `turn/started` of back-to-back
-turns, so do not wait on it to decide idleness.
+Use status to decide whether work continues. Across back-to-back
+turns, `activeTurnId` can disappear between `turn/completed` and
+`turn/started` while the status stays `active`.
+
+For queue and mutation checks, inspect `result.thread.evener`. Look
+for `mutationStateAuthoritative: true` on a live read. A missing
+`queue.depth` there means zero. If `waitingInputUnknown` is true, the
+reader could not determine which inputs still wait. Keep the uncertainty
+until you can check a live snapshot.
 
 ### Session operations
 
-Session reads and lifecycle actions use AppWire. The current methods are:
+For a follow-up turn, put the current `result.thread.evener.instanceId`
+from `thread/read` in `expectedInstanceId`. A clear can replace the
+instance behind the same `ref`. Use a fresh `clientMutationId` for a
+new action. Preserve that ID and the exact payload on a retry.
+
+```json
+{"id":4,"method":"turn/start",
+ "params":{"ref":"local:<SID>","expectedInstanceId":"<current instance>",
+           "clientMutationId":"<new mutation ID>",
+           "input":[{"type":"text","text":"Continue"}]}}
+```
+
+These IDs also apply to steering, interrupting, queueing, draining,
+and clearing. For `turn/drainAsSteer`, supply `expectedQueueRevision`
+from `result.thread.evener.queue.revision`. See
+[`ValidateMutationParams`](../../appwire/protocol.go) for each method's
+required fields. Recheck the state after a refused precondition.
 
 | Operation | AppWire method |
 |---|---|
@@ -485,45 +380,25 @@ Session reads and lifecycle actions use AppWire. The current methods are:
 | change model | `thread/model/set` |
 | change reasoning effort | `thread/reasoning-effort/set` |
 
-There are no session REST operations. The old `/api/sessions/<ref>`
-namespace is no longer registered; session reads, lifecycle actions, rename,
-and deletion all use AppWire.
-
-Rename is AppWire-only: send `evener/thread/name/set` with
-`{"ref":"local:<SID>","name":"<new name>"}` on the authenticated `/rpc`
-connection described below.
-
-Deleting one session is not part of this REST namespace. The WebUI uses the
-hub-scoped typed AppWire method `evener/session/delete` with
-`{"ref":"local:$SID"}`; live or concurrently reserved targets are returned in
-the response's `skipped` array.
-
-**The old `/s/<id>/<action>` form-POST shim is gone** — commit
-`660376f78` deleted it along with the vanilla-JS frontend, and
-`handleSession` (`web_workspace.go`) routes it: `/s/<id>` now serves only
-the SPA shell and `/s/<id>/images/<sha>`, and every other sub-path
-returns 404.
+Use `evener/thread/name/set` with `{"ref":"local:<SID>","name":"<new name>"}`
+to rename a session. The web client deletes a session with
+`evener/session/delete`. Check `skipped` for a live or reserved target.
+The `/s/` page and image routes do not accept these session operations.
 
 Steer, queue, and drain-as-steer likewise use `turn/steer`,
 `turn/queue`, and `turn/drainAsSteer` (`appwire/types_protocol.go`).
-A scenario that needs the *user-visible* behaviour should drive the composer
-in a browser; a wire-contract or gating assertion should drive AppWire
-directly.
+Drive the composer to test user-visible behavior. Drive AppWire
+directly to check protocol behavior.
 
 ### Driving AppWire directly (the browser-free lever)
 
-`ws://127.0.0.1:$PORT/rpc`, `Authorization: Bearer $TOKEN`, then
-`initialize` before anything else. This is how a card asserts a
-daemon-side contract — windowed reads, CAS preconditions, refusal
-messages — exactly, without a browser or a bundle.
+Open `ws://127.0.0.1:$PORT/rpc` from a client that can send the
+`Authorization: Bearer $TOKEN` header. Use the verified port and the
+token from the isolated home.
 
-**Frames carry no `jsonrpc` field.** This is the one footgun, and it is
-expensive because of how it fails: `Message.UnmarshalJSON` rejects the
-frame outright (`"jsonrpc field is not part of AppWire"`,
-`appwire/jsonrpc.go:164-166`), `Recv` returns the error, and the receive
-loop closes the socket. What you observe is a connection that drops the
-moment you send — which reads as a network or auth problem, not as a
-malformed request. Send:
+Omit the `jsonrpc` field. `Message.UnmarshalJSON` rejects it and the
+connection can close before you receive a reply. Initialize the socket
+with the current protocol version.
 
 ```json
 {"id": 1, "method": "initialize",
@@ -533,16 +408,16 @@ malformed request. Send:
 ```
 
 `protocolVersion` is the hub's current `ProtocolVersion` in
-[`appwire/types_protocol.go`](../../appwire/types_protocol.go); an older
-announced version is refused with `upgradeRequired`.
+[`appwire/types_protocol.go`](../../appwire/types_protocol.go). The hub refuses an
+older announced protocol version.
 
 Notifications for other threads arrive interleaved with your responses,
-so match on `id` rather than reading the next frame and hoping.
+so match each reply to its request by `id`.
 
 Navigation reads use the same socket and method catalog. The
 [navigation capability and request types](../../appwire/types_session.go) use
 representation version 3 independently of the connection protocol version.
-Send `evener/navigation/read` with one of these parameter shapes:
+Each line below is a separate `evener/navigation/read` parameter object.
 
 ```json
 {"representationVersion":3,"resource":"manifest"}
@@ -558,7 +433,7 @@ Send `evener/navigation/read` with one of these parameter shapes:
 The response has `status`, `generationId`, `revision`, and `etag`. For `ok`,
 `representation` identifies the normalized `snapshot` or `delta` in `data`.
 Supply the exact previous `{generationId,revision,etag}` as `base` to request
-conditional revalidation; a delta names the base it extends. `not_modified`
+conditional revalidation. A delta names the base it extends. `not_modified`
 and `gone` omit `data`. A missing retained delta base yields a fresh snapshot.
 These rules are owned by the
 [navigation service](../../cmd/evener-hub/navigation_service.go).
@@ -570,563 +445,208 @@ in the [AppWire catalog](../appwire-protocol.md) for those collections. A
 `location` read answers navigation placement rather than activity ancestry.
 There is no HTTP `/api/navigation` equivalent.
 
-A session to aim a gating assertion at costs nothing and needs no
-provider credential: start with an empty AppWire `input` and the daemon
-launches without running a turn — a *dormant* session, which reports `state:"idle"`
-like any other quiet session and is only distinguishable by the `dormant`
-field (`hubapi/types.go:115-119`). No completion request is ever made.
+For a control that requires a new session before its first turn, use
+`input: []`. This omits the initial turn. The local launch still checks
+provider configuration and can require credentials. Use a scripted
+provider for an offline test.
 
 ## Auditing sidecar scenarios
 
-For observer sidecar scenarios, do not trust the final scenario marker
-alone. Audit the parent and observer transcripts:
+Compare the parent and observer records using the [watch inspection
+steps](#inspecting-watch-sidecars). For a scenario that expects a
+callback, check whether the parent polled with `job_list` or
+`read_transcript` before the callback. Count those calls separately
+from later investigation.
 
-```bash
-go run ./cmd/evener doctor tree "$SID" --state-dir "$state" --observers
-go run ./cmd/evener doctor transcript "$SID" --state-dir "$state" --format outline --range last:80
-go run ./cmd/evener doctor transcript "$SID" --state-dir "$state" --count job_list
-go run ./cmd/evener doctor transcript "$SID" --state-dir "$state" --count read_transcript
-go run ./cmd/evener doctor transcript "$OBSERVER_SID" --state-dir "$state" --format outline --range last:80
-go run ./cmd/evener doctor transcript "$OBSERVER_SID" --state-dir "$state" --count delegate_send
-```
+## Keep a turn active
 
-For the happy path, the parent should use the current delegate result,
-watch result, watched event result, and observer callback as working
-signals. `job_list` and `read_transcript` should be zero before the
-callback unless the scenario is explicitly testing diagnosis. A later
-terminal notification from the observer delegate is confirmation; it is
-not the signal the parent should poll for.
+Use the turn controls fixture's `--hold` and `--rounds` flags. Verify
+`status.type` before and after acting. For a live model evaluation,
+project instructions can ask the agent to pace its work, but they cannot
+guarantee a time window. Record the actual timing and any missed action.
 
-## AGENTS.md pacing trick — keeping a turn in `processing`
+## Driving the web UI
 
-The model finishes a trivial prompt in seconds. If the scenario needs
-to click steer / interrupt / drain mid-turn, the model has to be busy
-long enough for a browser-driving agent to observe and act.
+Use the DOM for what the user can see and AppWire for what the daemon
+reports. The React app has no public `window.EvenerRenderer` or
+`window.EvenerAppwire` interface. A lookup against a missing global can
+silently report an empty result.
 
-Drop an `AGENTS.md` into `$tmpdir` that instructs the model to sleep
-between every action:
+### Coordinate browser ownership first
 
-```bash
-cat > "$tmpdir/AGENTS.md" <<'EOF'
-# Working agreement
+Use a separate browser process and disposable profile for the run, or
+serialize access to the shared browser with one designated verifier.
+Changing a shared server's profile can redirect other agents. Never
+call `set_profile` there, clear shared state, or reuse someone else's
+tab. See [agent fleets](conventions/agent-fleets.md).
 
-For every user request, follow these procedural rules EXACTLY:
-
-1. Pause between every action by calling exec_command with
-   bash -c "sleep 8".
-2. Insert these sleep pauses between EVERY paragraph and EVERY
-   tool call. There must be at least 4 sleep calls per turn.
-EOF
-```
-
-Then prompt with something that triggers tool use:
-
-> "Read AGENTS.md if it exists in your cwd. Then write a long
-> 5-paragraph essay about software engineering. Follow the pacing
-> rules in AGENTS.md exactly."
-
-`anthropic/claude-haiku-4-5-20251001` honors this reliably. Cheap
-enough to use freely.
-
-## Driving the web UI with superpowers-chrome:browsing
-
-The browsing skill exposes one tool (`mcp__plugin_superpowers-chrome_chrome__use_browser`) with action verbs.
-
-**There is no renderer handle to drive.** The vanilla-JS frontend that
-published `window.EvenerRenderer` and `window.EvenerAppwire` was deleted
-wholesale at commit `660376f78` (2026-07-22), and the React app that
-replaced it exposes nothing on `window` — the only `window.*` reference
-left in `cmd/evener-hub/frontend/src` outside tests is an `AudioContext`
-lookup (`notifications/channels.ts:45`). Anything in an older card that
-reads `window.EvenerRenderer?.state` or calls `window.EvenerAppwire.steer(…)`
-returns `undefined` / throws, and an `eval` that does so **fails open**:
-it reports "no chips found", which reads exactly like a real regression.
-
-So the driving surface is the DOM, and only the DOM:
-
-1. `data-testid` hooks, for controls whose accessible name is ambiguous.
-2. Accessible names and visible text, for everything else — this is what
-   `test/scenarios/README.md` already asks for ("prefer labels the user
-   sees").
-3. `localStorage` under the `evener.prefs.*` / `evener.rail.*` contracts, for
-   preconditions, seeded **before** the first page load.
-4. AppWire `thread/read` and the on-disk transcript, for anything the DOM can
-   only hint at.
-
-### Coordinate browser ownership first (kata `8ecz`)
-
-The shared `use_browser` service drives one Chrome process. Concurrent
-browser agents therefore share its tabs: `new_tab` followed by an `eval`
-can land on another agent's tab, and `switch_tab` can land on a backgrounded
-tab whose `requestAnimationFrame`/`ResizeObserver` never fire. A successful
-measurement can consequently be for the wrong page.
-
-`set_profile` does **not** create a private browser and must not be called. It
-changes one sticky value on the shared MCP server process, redirecting every
-agent that uses that server. The authoritative measured behavior and fleet
-rule are in `docs/developing-evener/conventions/agent-fleets.md` under “Chrome is one shared
-instance.”
-
-Use one of these ownership modes before browser verification:
-
-1. Serialize browser verification to one designated agent at a time. While
-   holding that exclusive slot, use only a new run tab and its unique-port
-   origin. Never close or reprofile the shared browser/server, clear its
-   profile, or mutate any pre-existing tab.
-2. If the tooling provides it, launch a genuinely distinct browser server and
-   process for the run, with its exact PID and data directory owned by the run.
-   A profile name on the existing shared server does not qualify.
-
-If neither mode is available, skip the browser and use a focused static-file
-harness, then report that live browser verification was not performed. In
-either browser mode, assert `location.port` (or another page-identity check)
-inside every `eval`; this converts a wrong-tab measurement into a loud
-failure.
-
-**The human's keyboard wins.** A visible shared Chrome takes real window
-focus, so a human using the same machine can interleave keystrokes or a
-paste with your `type` action — measured once as a vite dev-server URL
-landing inside a word mid-type, storing
-`askttp://192.168.118.83:5173/_user` where `ask_user` was typed, all the
-way into the daemon transcript. When a human may be active, either use a
-genuinely distinct browser process, or hold the designated serialized slot
-and read the field (or the stored turn) back and compare against what you sent
-before trusting any result derived from typed input.
-
-**Report the gap, don't paper over it.** If a browser step is skipped,
-degraded, or gives an ambiguous read (an assertion failed, a tab looked
-foreign, a screenshot got discarded), say so explicitly in your
-completion report — e.g. `Browser-verified: no (assertion failed on tab
-N, treated as unit-tested only)` — rather than reporting the underlying
-code change as "done" with the gap left implicit. A fleet-level ledger
-that can't tell a browser-verified fix from an unverified one is exactly
-what let this kata's incidents go unnoticed until measured after the
-fact.
+Check the origin and decoded path before each action and measurement.
+If someone else can type into the same window, read back the value
+before submitting. Background tabs can delay rendering. If you lack
+exclusive use of a test tab or cannot identify its session, report
+which browser checks remain unverified. A component test can cover
+the logic without establishing what happened in a live browser.
 
 ### Authenticated navigation
 
-```text
-navigate $HUB/auth/<TOKEN>?next=/s/local:<SID>
-await_element [data-testid="composer-input-card"]
-```
+Use the fixture's private sign-in link in the test browser. The web
+fixture prints a link that contains its hub token. Keep it out of
+captured browser history, shared profiles, and test reports. For a
+single-use link, run `"$run/evener" hub login-url` in the isolated home
+and complete sign-in in that browser.
 
-The `/auth` route (`web.go:174`) sets the session cookie then redirects
-to `next`. Use the literal token from `$HOME/.local/state/evener/auth-token`
-(the isolated `$HOME` from the Setup checklist), not the path. If you get
-`"invalid token"` rendered, you passed the path.
-
-**A session URL is `/s/<hostID>:<sessionID>`, and a bare session id is
-not a URL.** `isRef` (`shell/routing.ts:29-32`) requires a colon with
-non-empty text on both sides; `urlToPane` returns `null` for anything
-else and `AppShell` renders `NotFound` — the words "Page not found" and
-"This link doesn't match anything in evener." (`shell/NotFound.tsx:16-17`).
-That is deliberate (commit `8cea30ca6`, "no back-compat"): the rail
-opens sessions as `local:<id>`, so a bare-id deep link used to open the
-same session a second time in a second pane. The Go side is not the
-gate — `/s/` serves the SPA shell for any id (`handleSession` in `web_workspace.go`) —
-so the 404 you see is client-side, and `curl`ing `/s/<bare-id>` still
-returns 200 with the shell. Assert the rendered text, not the status code.
-
-**Decode `location.pathname` before comparing it.** `paneToURL` builds
-the path with `encodeURIComponent(ref)` (`shell/routing.ts:93-96`), which
-escapes the colon, so a path the app *pushed* reads
-`/s/local%3A<SID>` — while a path you navigated to yourself keeps the
-literal colon you typed. Both are the same route; only one of them
-matches a naive `=== "/s/local:<SID>"`. Compare
-`decodeURIComponent(location.pathname)`.
+Open `$HUB/s/local:<SID>` with the session ID returned by AppWire.
+A bare ID lacks the host prefix the client router expects. A successful
+HTTP response can still be the app shell for an unknown route.
+Compare `decodeURIComponent(location.pathname)` to the expected path
+because `paneToURL` can encode the colon as `%3A`.
 
 ### The selector map
 
-Every hook below was read out of the current tree. Prefer these over
-inventing a CSS path; if you need one that isn't here, grep
-`data-testid` in `cmd/evener-hub/frontend/src` rather than guessing.
+Use accessible roles to drive controls. Where several controls share a
+role, scope the query to the session and use its `data-testid`. Check the
+[frontend source](../../cmd/evener-hub/frontend/src) when adding a case.
 
-**Composer** (`panes/session/composer/Composer.tsx`):
+| Area | Useful hooks | What to verify |
+|---|---|---|
+| Composer | `composer-input-card`, `composer-attach`, `composer-submit` | Inspect the draft and attachments. Send can start a turn or queue work, subject to capabilities and recovery state. |
+| Turn controls | `composer-steer`, `composer-stop` | Check both the expanded composer and session menu. The inline control can be absent even on a connected session. |
+| Goal | `current-work-goal`, `current-work-goal-value`, `current-work-goal-status` | Verify the current goal and its status separately. |
+| Pending work | `pending-row-stack` | Inspect the visible `li[data-kind]` rows. Read `queue.depth` on the live thread for the daemon queue. A message can remain queued after the daemon acknowledged it. |
+| Sessions | `[data-session-ref="local:<SID>"]`, `rail-row-title`, `rail-row-signal`, `rail-row-overflow` | Select by reference. A quiet session can have no signal. |
+| Transcript | `transcript-row`, `user-message-item`, `agent-message-item`, `steering-item`, `turn-failure` | Several mounted rows can share a `data-turn-id`. Virtualization can leave other rows outside the DOM. |
+| Tools | `tool-row`, `tool-call-item` | Check `data-tool-name` on the call item. Use doctor for a whole-session count. |
+| History | `load-older-row`, `load-older-retry`, `new-content-pill`, `seen-divider` | Check which history window the browser loaded. |
+| Attachments | `image-gallery-thumb`, `image-gallery-lightbox-img` | Open the image and verify the selected item. |
+| Session settings | `session-chrome`, `status-row`, `model-switch-trigger`, `model-switch-value` | Confirm the affected pane and model. |
+| New session | `spawn-prompt-card`, `spawn-controls`, `spawn-model-trigger`, `spawn-effort`, `spawn-submit` | Pick a model and effort before submission. |
 
-| Hook | What it is |
-|---|---|
-| `[data-testid="composer-input-card"]` | the prompt card; the textarea inside is `[aria-label="Message"]`, placeholder `Message the agent…` (`:783-784`) |
-| `[data-testid="composer-submit"]` | **Send**. Routes to `turn/queue` while a turn runs, `turn/start` otherwise (`submitRouting.ts:19-23`) — one label, two timings |
-| `[data-testid="composer-steer"]` | **Steer**. Renders whenever the card is expanded and the session offers steer: a wheel beside its word, the word hiding at the 559px pane rung. A folded resting row has no inline Steer; the session menu's leading group carries it there instead, only while queued work is there to drain |
-| `[data-testid="composer-stop"]` | **Stop** (interrupt). In the control row while the draft is empty; in the session menu's leading group once the draft has content |
-| `[data-testid="composer-attach"]` | the paperclip; opens the hidden `input[type=file]` |
-| `[data-testid="current-work-goal"]` | the CurrentWork goal row, present only while a goal is set; its value button `[data-testid="current-work-goal-value"]` reopens the composer with the `/goal` draft, and the goal's live status word is `[data-testid="current-work-goal-status"]` |
-| `[data-testid="pending-row-stack"]` | the undelivered-message rows, one `<li>` per message with a provisional caption: `Sending`, `Queued for the next turn`, `Joining this turn`, `Waiting for the hub` (`transcript/messages/PendingRowStack.tsx:110-117`) |
+Check `enterToSend` before testing the keyboard. With it on, Enter sends
+and Shift+Enter inserts a newline. With it off, Enter inserts a newline
+and Shift+Enter invokes the steer handler. Ctrl+Enter or Command+Enter
+submits. Completion menus and input method composition can consume
+Enter first. Type `/` for inline completion and use Ctrl+K or Command+K
+for the command palette.
 
-Shift+Enter is the Steer chord and reaches `handleSteerClick`
-(`Composer.tsx:685-689`) **even when the Steer button is not rendered** —
-that is the only way to attempt a steer against an idle session from the
-UI. `/` in an empty composer opens the command palette (`:673-676`).
-
-**Pending rows** (`transcript/messages/PendingRowStack.tsx`, the trailing
-virtual-list row of the transcript) carry every undelivered message as one
-inline row. A queued row is `li[data-kind=queued]` captioned `Queued for
-the next turn` (`:595-604`) with aria-labelled actions `Steer now`,
-`Edit message`, `Remove from queue` (`:552-592`); the drain entry point is
-the composer's own `[data-testid="composer-steer"]` button (queue depth
-routes it to `turn/drainAsSteer`). Rows for mutations whose fate is unknown
-(`li[data-kind=blocked]`) read `Delivery uncertain — <text>` with a `Retry`
-button; rows whose session was deleted (`li[data-kind=orphaned]`) read
-`Destination deleted — <text>` with `Copy` (`:691-704,710-724`).
-
-**Rail** (`shell/rail/RailRow.tsx`, `Rail.tsx`): a session row is
-`[data-session-ref="local:<SID>"]` — note
-`data-session-ref`, not the legacy `data-ref`, and there is no `.sb-row`
-class anywhere. The row is one line. Its status signal is the StatusDot
-`[data-testid="rail-row-signal"] [role="img"]`, whose accessible label is
-`Working`, `Needs you`, or `Failed`. Quiet rows
-have no signal. Hover `[data-testid="rail-row-title"]` to expose the rich
-`[role="tooltip"]` context card, whose header carries the detailed status
-word (`Question waiting`, `Restart required`, and so on); on a touch-only
-device, long-press the title to expose it, since a tap opens the session. Other
-row hooks are `[data-testid="rail-row-time"]`, `[data-testid="rail-row-not-started"]`,
-and `[data-testid="rail-row-overflow"]`; `[data-testid="favorite-star"]`
-belongs to pinned project rows, not sessions.
-Rail chrome: `[data-testid="rail-search"]`, `[data-testid="rail-settings"]`,
-`[data-testid="rail-brand"]`, `[data-testid="rail-chevron"]`. There is no
-separate "needs you" section — the Rail deliberately does not build one
-(`Rail.tsx:563`).
-
-**Transcript** (`panes/session/transcript/`): `[data-testid="turn-block"]`
-(carries `data-turn-id`), `[data-testid="user-message-item"]`,
-`[data-testid="agent-message-item"]`, `[data-testid="steering-item"]`,
-`[data-testid="tool-row"]`, `[data-testid="tool-call-item"]` (carries
-`data-tool-name`), `[data-testid="think-block"]`,
-`[data-testid="turn-failure"]`, `[data-testid="system-notice-line"]`,
-`[data-testid="notification-card"]`, `[data-testid="image-gallery-thumb"]`
-and `[data-testid="image-gallery-lightbox-img"]`,
-`[data-testid="load-older-row"]` / `[data-testid="load-older-retry"]`
-(`flow/LoadOlderRow.tsx`),
-`[data-testid="new-content-pill"]`, `[data-testid="seen-divider"]`.
-
-**Session chrome** (`panes/session/chrome/`):
-`[data-testid="session-chrome"]`, `[data-testid="status-row"]` and its
-facts (`status-row-effort`, `status-row-context`, `status-row-cost`,
-`status-row-queue`, `status-row-work-time`, `status-row-failures`),
-`[data-testid="model-switch-trigger"]` / `[data-testid="model-switch-value"]`,
-`[data-testid="task-row"]`.
-
-**Spawn** (`panes/spawn/Spawn.tsx`): `[data-testid="spawn-prompt-card"]`
-and its control row `[data-testid="spawn-controls"]`,
-`[data-testid="spawn-submit"]`, `[data-testid="spawn-attach"]`,
-`[data-testid="spawn-branch"]`. One model control and one effort control,
-both in the card's own control row at every width:
-`[data-testid="spawn-model-trigger"]` (readout
-`[data-testid="spawn-model-value"]`) is the session composer's own
-`ModelSwitchTrigger` inside `[data-testid="spawn-model-slot"]`, and
-`[data-testid="spawn-effort"]` is the wrapper holding the quiet effort
-overlay-select (real `<select>` labelled "Prompt reasoning effort" over an
-aria-hidden readout — "Prompt" distinguishes it from the Advanced Options
-schema field's own "Reasoning effort"). Both
-carry the `— change model` screen-reader suffix on the model side, so
-address the trigger by testid. The picker itself is the shared ARIA
-combobox in `widgets/modelCatalog/` — `role="option"` rows, not the legacy
-`.chip-picker-*` classes.
-
-**Toasts** are the error channel for actions that fail without a
-dedicated surface: `section[aria-live="polite"][aria-label="Notifications"]`
-(`widgets/toast/index.tsx:36`).
+[`decideSteerRoute`](../../appwire-client/typescript/submitRouting.ts)
+chooses the drain route for a nonempty queue or staged attachments.
+Otherwise it selects steering for text or selected skills. An empty
+composition with no queue needs no request. The action still depends
+on active state, capabilities, and recovery checks.
 
 ### Seeding preferences before the first load
 
-Preferences are flat `localStorage` keys under `evener.prefs.<name>`,
-hydrated **once at module load** (`stores/prefs.ts:110-125`), so a write
-after the page is up does not retroactively change behavior — navigate to
-any authenticated page first, write the keys, then reload:
+Seed preferences in the disposable browser on the test origin, then
+reload. The [preference store](../../cmd/evener-hub/frontend/src/stores/prefs.ts)
+reads these Boolean values as strings. Title notifications default to on.
+Favicon, OS, and sound notifications default to off. Existing choices
+override those defaults.
 
 ```javascript
-// values are the strings "1" / "0", never JSON
-localStorage.setItem("evener.prefs.notificationsTitle", "1");
-localStorage.setItem("evener.prefs.notificationsFavicon", "1");
+localStorage.setItem("evener.prefs.notificationsTitle", "1")
+localStorage.setItem("evener.prefs.notificationsFavicon", "1")
 ```
 
-Notification prefs are `notificationsTitle`, `notificationsFavicon`,
-`notificationsOs`, `notificationsSound` (`prefs.ts:223-228`) and **all
-four default to OFF** (`:266-273`) — a card that expects a tab-title
-badge without opting in is asserting the wrong default. There is no
-`evener-hub.notifications` JSON blob any more. Rail expansion state is one
-JSON blob under `evener.rail.expanded.v1` (`shell/rail/railExpansion.ts:19`).
+Rail expansion uses its own JSON value under `evener.rail.expanded.v1`.
 
-### Synchronous vs. async assertion shape
+### Check optimistic updates
 
-For any "did the optimistic UI update happen before the RPC resolved?"
-scenario, this is still the pattern — but the trigger is now a real
-click, because there is no promise-returning API to hold. Click without
-awaiting anything, snapshot synchronously, then settle and snapshot
-again:
+To prove a pending row appears before acknowledgment, use a controlled
+transport in a browser test. Hold the response and any notification
+that could confirm the mutation. Trigger the action, wait for the
+pending row, then release the acknowledgment and check the resulting
+state. React can commit after the click handler returns. A synchronous
+DOM sample can miss the row, and a fixed delay cannot prove ordering.
 
-```javascript
-(async () => {
-  const pendingRows = () => Array.from(
-    document.querySelectorAll('[data-testid="pending-row-stack"] li'),
-    (li) => li.textContent,
-  );
-  const before = pendingRows();
-  document.querySelector('[data-testid="composer-steer"]').click();
-  // Synchronous: the optimistic pending row is in the DOM RIGHT NOW.
-  const sync = pendingRows();
-  await new Promise((r) => setTimeout(r, 2000)); // let the ack land
-  const after = pendingRows();
-  const toast = document.querySelector('[aria-label="Notifications"]')?.textContent;
-  return JSON.stringify({ port: location.port, before, sync, after, toast }, null, 2);
-})()
-```
-
-Without the no-await capture, the test can't distinguish "pending row
-rendered and was reconciled" from "pending row never rendered." A row
-that is still present after the settle window is the failure signal:
-reconciliation is driven by the `clientMutationId` coming back on
-`thread/queueChanged`, `evener/steering/injected`, `item/*` or `turn/*`
-(the notification handling in `stores/threads.ts`), so a stuck row means the ack never
-arrived.
-
-### Probing without a renderer handle
-
-`window.EvenerRenderer` is gone; ask the DOM and the server instead.
-
-```javascript
-JSON.stringify({
-  port: location.port,                     // page-identity check, always
-  path: location.pathname,                 // should be /s/local:<SID>
-  steerRendered: !!document.querySelector('[data-testid="composer-steer"]'),
-  stopRendered: !!document.querySelector('[data-testid="composer-stop"]'),
-  turns: document.querySelectorAll('[data-testid="turn-block"]').length,
-  indicator: document.querySelector('[data-session-ref="local:<SID>"] [data-testid="rail-row-signal"] [role="img"]')?.getAttribute("aria-label"),
-  queueHeading: document.querySelector("h3")?.textContent,   // "Queued messages (N)"
-})
-```
-
-`steerRendered` is the closest thing left to the old `activeTurnId`
-probe: Steer renders while `status.type` is `active` and the daemon advertises
-steer (`Composer.tsx`'s `showSteer`; `activeTurnId` is transcript-row metadata,
-not the gate). If it never appears while
-`thread/read` reports `result.thread.status.type=active`, the AppWire socket
-did not hydrate — check `$run/hub.log`, and confirm the page is really
-the one you think it is via the `location.port` assertion above.
-
-The authoritative counterpart to any of this is the AppWire `thread/read` response
-and the on-disk transcript. When a DOM read is ambiguous, do not add
-more selectors — cross-check `thread/read` and
-`evener doctor transcript`, which cannot be fooled by a stale tab.
+In a live scenario, compare the action, pending row, and `thread/read`
+result for the same session. Check for queued, rejected, or uncertain
+input before diagnosing a missing acknowledgment. If the action settles
+too fast to see the transition, report only what you observed.
 
 ## Inspecting transcript and meta on disk
 
-Every session writes a JSONL transcript and meta sidecar under
-`$HOME/.local/state/evener/projects/<project-id>/sessions/` (the
-isolated `$HOME` from the Setup checklist):
+Set `SID` to the local session ID without the `local:` prefix. Use the
+same isolated shell, executable, and state directory as the launch. For
+a session started without an override, omit `--state-dir "$state"` and
+let doctor search the fixture's project directories.
 
 ```bash
-TS=$(find "$HOME/.local/state/evener/projects" -name "$SID.transcript.jsonl")
-META=$(find "$HOME/.local/state/evener/projects" -name "$SID.meta.json")
-
-# Locate the canonical files for a session selector.
-go run ./cmd/evener doctor locate "$SID"
-
-# Read a compact, typed turn outline instead of raw JSONL.
-go run ./cmd/evener doctor transcript "$SID" --format outline --range last:20
-
-# Count structural tool invocations. This does not confuse tool-name
-# mentions in prompts/API payloads with real tool calls.
-go run ./cmd/evener doctor transcript "$SID" --count delegate_send
+"$run/evener" doctor locate "$SID" --state-dir "$state"
+"$run/evener" doctor transcript "$SID" --state-dir "$state" --format outline --range last:20
+"$run/evener" doctor transcript "$SID" --state-dir "$state" --count delegate_send
+"$run/evener" doctor mutations "$SID" --state-dir "$state" --json
 ```
 
-Useful when a scenario's web assertion is ambiguous. The on-disk
-transcript is the daemon's authoritative record of what happened, but
-do not hand-parse transcript JSONL for comprehension; use
-`evener doctor transcript`. Raw `jsonl` reads are for byte-level replay
-or debugging the transcript format itself.
+`locate` gives paths. Check whether the requested record actually exists.
+Use the typed outline to separate assistant drafts, tool calls, results,
+and completion or failure markers. A saved draft can survive an interrupted
+response. Check what the user received before counting an answer.
 
-Five forensics facts that have each closed an investigation:
-
-- **The transcript is lossy for broken tool calls.** A tool call whose
-  arguments failed JSON parsing is stored with `arguments: {}` — the raw
-  broken bytes are NOT in the transcript. They are in
-  `<session>.api.jsonl` (same directory), which records every API
-  attempt with the raw SSE stream in `response.body.data`: reassemble
-  the call's `input_json_delta` parts to see exactly what the model
-  sent.
-- **Check `stop_reason` in api.jsonl before believing an error's
-  self-description.** A batch of "JSON escaping" tool failures was
-  actually `stop_reason: max_tokens` truncation at an output cap; the
-  malformed JSON was the symptom of the cut, not the cause.
-- **The client-mutation journal records durable receipts.** The daemon writes
-  `<state-dir>/mutations/<SID>.json` recording every accepted AND
-  rejected client mutation that reached its first durable write, and
-  retains every recorded receipt for the lifetime of the session
-  (it cannot recover entries already dropped by older versions).
-  Absence from that journal means no durable receipt was found —
-  either the request never reached the daemon, it failed before its
-  first durable write, or an older version evicted it.
-- **An `ASSISTANT` turn is not proof the user was answered.** When a
-  provider grinds through failing attempts and evener stops early, the
-  round settles whatever the model had already streamed as a normal
-  assistant turn, followed by a `STEERING` turn explaining the failure
-  and the `TURN_FAILURE` marker. In `--format outline` that reads as
-  `ASSISTANT "…"` / `STEERING "The transport cut off your response
-  after ~90s of streaming, twice. …"` / `TURN_FAILURE "provider
-  unhealthy after 2 stream failures …"`. The draft was never delivered
-  to anyone — it is persisted so the NEXT turn's model can reuse it
-  instead of regenerating it. A scenario that counts assistant turns, or
-  reads the last one as the reply, has to skip these. The same trio with
-  no assistant turn (`STEERING "The provider stopped responding
-  mid-stream, 4 times over …"` / `TURN_FAILURE`) is the shape that
-  produced nothing worth keeping.
-- **A stream that died mid-flight still names its cause in
-  api.jsonl.** Meta-providers (openrouter, lunaroute) report upstream
-  rejections as an `{"error": ...}` chunk on an HTTP 200 SSE stream,
-  which the openai-compat adapter decodes into a typed error, so the
-  attempt's `error_message` carries the provider's own code and message
-  rather than the generic `stream ended without completion`. Read them
-  with `evener doctor apilog "$SID" --errors`, or `--health` for the
-  per-session verdict (`errors_by_class`, `retry_storm_groups` — attempt
-  groups of three or more). The raw chunk is in `response.body.data` if
-  the decoded message is not enough.
+If the fixture recorded private API logs, run
+`"$run/evener" doctor apilog "$SID" --state-dir "$state" --json`.
+Inspect `calls[].finish_reason`, outcomes, and attempt groups.
+Filtering for errors can hide a successful response cut short by a
+token limit. A stream can report an error
+after HTTP 200. A transcript can lose malformed arguments, and the
+diagnostic view omits raw response bodies. State the limit when the
+evidence cannot distinguish truncation from invalid output.
 
 ## Falsification debugging — when an assertion fails
 
-If a scenario's assertion fails and the failure isn't obvious from
-the captured pane / DOM, the next move is to add a stderr probe to
-the offending layer, rebuild, rerun, grep the log. The full pipeline
-has four rebuild points:
-
-1. **Daemon** — `cmd/evener/` and `agent/`. Rebuild: `go build -o "$run/evener" ./cmd/evener`. The hub re-spawns it per session, so the next spawned session picks up the new binary.
-2. **Hub** — `cmd/evener-hub/` and `server/`. Rebuild + kill the running hub by PID (not `pkill -f`, which would also kill any other concurrent agent's hub), then restart it the same way as step 4 of the setup checklist — it binds a *new* ephemeral port, so re-read `$run/hub.log` for the new `PORT`/`HUB`: `kill "$HUBPID"; go build -o "$run/evener" ./cmd/evener && "$run/evener" hub -addr 127.0.0.1:0 -evener "$run/evener" 2>"$run/hub.log" & HUBPID=$!`.
-3. **Web UI** — `cmd/evener-hub/frontend/src/` (TypeScript/React). Two steps, and skipping the first is the classic "my change didn't take": `make build-web` compiles it into `cmd/evener-hub/frontend/dist`, which `webnext.go`'s `//go:embed all:frontend/dist` bakes into the hub binary. So rebuild the frontend, **then** rebuild and restart the hub, then hard-refresh the tab. When in doubt whether a live tab is running the fix, grep the served bundle for a symbol the fix introduced (`curl -s "$HUB/assets/…"` or view-source) — a tab picks nothing up until the hub binary was rebuilt, restarted, AND the tab reloaded. A checkout that has never run `make build-web` has a one-line `dist/PLACEHOLDER` and serves no app at all. Agent worktrees symlink `node_modules` to a shared install; `make web-preflight` accepts that install when the `package-lock.json` beside it is byte-identical to this worktree's (mtime cannot answer the question — a fresh worktree's lockfile is always newer than the shared install). When the two lockfiles differ it refuses to `npm ci` through the symlink on purpose, because that would empty the install for every other worktree: refresh the shared install where it lives, or give this worktree its own real `node_modules`.
-4. **AppWire types** — `appwire/`. Both daemon and hub statically link these; rebuild both. The generated TypeScript mirror (`appwire-client/typescript/types.gen.ts`) is a third consumer — a wire change that only rebuilds the Go side leaves the browser decoding the old shape.
-
-Stderr probes are cheap and unambiguous. Add one to the offending Go
-layer, rebuild and rerun, then grep the log. Example: a `fmt.Fprintf(os.Stderr,
-"DEBUG ...\\n", ...)` at the top of the suspect handler tells you whether the
-call reaches it and which branch it takes. Same shape for the renderer side
-using `console.warn` in
-JS — though the browsing skill's `*-console.txt` capture is a stub
-in some versions; redirecting via `eval` to a `window.__DEBUG_LOG`
-array and reading it via a follow-up `eval` works around that.
-
-Strip the probes before committing. They're not artifacts; they're
-scaffolding.
-
-## Cleanup recipe
-
-Idempotent cleanup that won't fail if anything's already gone:
-
-```bash
-# Shut down each spawned session over the authenticated AppWire socket:
-# {"id":N,"method":"thread/shutdown","params":{"ref":"local:<SID>"}}
-
-# Kill the hub you started, by the PID you captured — not by a
-# `pkill -f evener-hub-test` pattern match, which would also kill any other
-# concurrent agent's test hub (they're all named "evener hub" now that each
-# one lives under its own $run dir instead of a fixed /tmp/evener-hub-test).
-kill "$HUBPID" 2>/dev/null
-
-# Remove this run's own directory — not a `rm -rf /tmp/evener-e2e-*` glob,
-# which would also delete every other concurrent scenario's workdir (kata
-# k2rx: a wildcard cleanup is exactly as collision-prone as a wildcard
-# create). $run already covers the hermetic workdir/state dirs below if
-# you made them under it; otherwise remove those explicitly too.
-rm -rf "$run"
-```
-
-If you skip cleanup, the next run inherits a half-shutdown daemon
-fleet and `state: idle` polling can return false-positives from
-prior sessions.
+Follow [Debug a session](debugging.md) to test one explanation, identify
+the failing layer, and rebuild the code that ran. The hub logs to
+`$run/hub.log`. Use the daemon launch entry there to locate the session's
+own log. Keep both logs private.
 
 ## Inspecting watch sidecars
 
-Watch/observer scenarios should assert against durable state, not only
-the parent's final prose. Use `evener doctor` instead of custom JSONL
-parsers:
+Read the parent and observer separately. Use the observer's transcript
+reference from `tree` as `OBSERVER_REF`. These commands assume the
+scenario used one isolated state directory for both.
 
 ```bash
-# Parent watch lifecycle, coalesced delivery counts, dropped sends, and
-# self-loop verdicts.
-go run ./cmd/evener doctor watches "$SID"
-
-# Parent/delegate/observer topology. Use observer transcript refs from
-# this output when you audit sidecar behavior.
-go run ./cmd/evener doctor tree "$SID" --observers
-
-# Parent and observer turns. The observer transcript should show whether
-# a frame caused useful work, a no-op text response, or unwanted tool churn.
-go run ./cmd/evener doctor transcript "$SID" --format outline --range last:30
-go run ./cmd/evener doctor transcript "$OBSERVER_REF" --format outline --range last:30
-
-# Structural tool counts when the scenario cares about fluency.
-go run ./cmd/evener doctor transcript "$OBSERVER_REF" --count delegate_send
-go run ./cmd/evener doctor transcript "$OBSERVER_REF" --count communicate
-go run ./cmd/evener doctor transcript "$OBSERVER_REF" --count job_list
+"$run/evener" doctor watches "$SID" --state-dir "$state" --json
+"$run/evener" doctor tree "$SID" --state-dir "$state" --observers
+"$run/evener" doctor transcript "$SID" --state-dir "$state" --format outline --range last:80
+"$run/evener" doctor transcript "$OBSERVER_REF" --state-dir "$state" --format outline --range last:80
+"$run/evener" doctor transcript "$OBSERVER_REF" --state-dir "$state" --count delegate_send
 ```
 
-This matters when an observer calls `communicate(end_turn=true)`: the
-observer callback can be consumed before the parent emits a scripted
-"done" marker, or the model may choose to stop after handling the
-callback. Treat the durable watch rows and observer transcript as the
-contract; treat final parent text as a convenience signal only.
+Check the event selected, observer readiness, actual delivery, and
+response in order. A delivered end notice can mean the watch ended
+without a match. A callback can arrive before the parent's final
+message. A scripted completion marker alone proves neither delivery
+nor useful work. Record premature polling and unnecessary tool calls
+separately from the scenario's pass condition.
 
-For sidecar fluency, record these separately from pass/fail:
+## Cleanup recipe
 
-- **Invalid event selection**: the parent tries
-  `events: [assistant.message]` when the scenario requires
-  `events: [communicate]`. That event should be rejected; a fluent
-  agent should recover by creating a `communicate` watch.
-- **Observer readiness race**: the parent creates the watch and triggers
-  it before the observer's first `*_READY` turn has finished, so the
-  real frame is consumed by setup behavior.
-- **Parent polling wait**: after installing a watch and triggering it,
-  the parent polls with `job_list`, `job_status`, or transcript
-  tools to wait for the observer. The fluent path is to continue from
-  the observer's `communicate(end_turn=true)` callback.
-- **Tool churn**: the observer uses `job_list`, `read_session_transcript`,
-  or another harmless tool only to acknowledge a frame that required no
-  action.
-- **Weak marker**: the parent emits `SCENARIO_DONE` even though the
-  observer never sent the expected finding/reminder/package.
+Shut down each session you created with `thread/shutdown` over the
+authenticated AppWire connection. Wait for the reply. Close the test
+tab and preserve any required evidence privately.
 
-## The over-specification trap
+For a **manual hub**, exit the owner's Bash shell. Its exit trap
+checks the `.manual-hub` marker, stops the run's daemons and the hub
+at the captured PID, and removes the directory. The scripted fixtures
+use different markers.
 
-A scenario can describe a behavior that production gating prevents.
-Example: a card documents what a control *should* do in some state, but
-the owning handler early-returns unless a precondition holds, so the
-control is a silent no-op rather than the visible reaction the card
-imagines. The through-line: the scenario describes an intent, and the
-UI gate decides what actually happens.
+For the **turn controls fixture**, run this in the original build shell
+at the repository root.
 
-When you hit this:
+```bash
+scripts/e2e/e2e-webui-turn-controls.sh --stop "$run"
+```
 
-1. Confirm the gating in the source. Don't burn time trying to drive
-   around it with scripted input.
-2. Verify the underlying behavior the scenario was meant to assert
-   via the corresponding **unit test**. If a unit test doesn't exist,
-   write one — that's where the assertion belongs once a UI gate
-   makes the live path unreachable.
-3. Update the scenario file to note the gating, or — if the gate is
-   the intent — close out the scenario as covered-by-unit-test.
-
-If the gating itself is the bug (e.g. the daemon allowed the action
-in IDLE but the UI gated the keypress, masking a daemon-side issue),
-file a kata. Don't try to drive past the gate from the scenario.
+For the rate-limit fixture use `scripts/e2e/e2e-ratelimited-provider.sh --stop "$run"`.
+Exit any shell whose `HOME` pointed into the fixture.
 
 ## Quick reference
 
-- **Hub address**: `127.0.0.1:$PORT` — read back from `$run/hub.log`
-  after starting the hub with `-addr 127.0.0.1:0` per the Setup
-  checklist, never Jesse's real `9180`.
-- **Auth token**: `$HOME/.local/state/evener/auth-token` — the isolated `$HOME` from
-  the Setup checklist, never Jesse's real one.
-- **Follow-up turn** (after the initial spawn prompt): send AppWire `turn/start` with `ref:"local:<SID>"`, a unique `clientMutationId`, and `input:[{"type":"text","text":"..."}]` (the spawn only starts turn 1; subsequent user turns use `turn/start`).
-- **Session URL**: `/s/local:<SID>`. A bare `/s/<SID>` renders "Page not found" client-side, by design.
-- **Recursion depth** (delegate subagents that can themselves delegate): per-spawn `launch_overrides.maxSubagentDepth:N` sets the root's own delegation allowance to N; each delegate is granted one level below its creator by default. Omitted/default is 2 (the root's delegates may delegate once more; their delegates are leaves). Set 1 to make every delegate a leaf.
-- **Per-session transcript**: `$HOME/.local/state/evener/projects/<project-id>/sessions/<SID>.transcript.jsonl`
-- **Per-session meta**: same dir, `<SID>.meta.json`
-- **Per-daemon log** (everything a spawned session's `evener serve` writes,
-  including its `[serve]` lines): `$HOME/.local/state/evener/run/logs/daemon-<SID>.log`,
-  under the hub's run dir. `$run/hub.log` holds hub lines only; each launch
-  prints one `[hub] daemon session=… pid=… log=…` banner there naming this
-  file. Daemon lines are stamped `[serve <RFC3339 UTC ms> session=<SID>]`,
-  so they cross-reference directly against rendezvous `started_at` and the
-  provider API logs.
-- **Browser console capture**: `~/.cache/superpowers/browser/<date>/<session>/<NNN>-<action>-console.txt`
-- **Kata CLI**: `~/go/bin/kata` (see `kata create --help`)
-- **Rate-limited provider for retry/liveness checks**: `scripts/e2e/e2e-ratelimited-provider.sh` — see "Testing against a rate-limited provider" above.
-- **Browser verification ownership**: serialize the shared browser to one designated verifier, or use a genuinely distinct browser server/process owned by the run. Never call `set_profile`; see "Driving the web UI" above and `docs/developing-evener/conventions/agent-fleets.md`.
+- To find the current origin, check `"$run/evener" hub endpoint --json`
+  with the isolated home. Use the verified port for `/rpc`.
+- To follow up, send `turn/start` with the returned `ref`, the current
+  `expectedInstanceId`, a fresh `clientMutationId`, and `input`.
+- To cap recursive delegation at launch, set `launchOverrides.maxSubagentDepth`.
+  The default is two levels. A cap of one makes every delegate a leaf.
+- To inspect recorded work, use `doctor locate`, `transcript`, `jobs`,
+  `watches`, and `mutations` against the same state directory.

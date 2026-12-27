@@ -36,7 +36,7 @@ process_descendants() {
 # and honouring the grace for every pid ever seen, then KILL all of them. The
 # parent is signalled last so its children stay discoverable while it lives.
 stop_process_tree() {
-	local pid="$1" p pass found grace alive seen termed deadline
+	local pid="$1" p found grace alive seen termed deadline
 	seen=""
 	termed=""
 	grace=${EVENER_STOP_TREE_GRACE_SECONDS:-5}
@@ -72,7 +72,7 @@ stop_process_tree() {
 	# is still alive is found here, before the parent's death can reparent it
 	# out of view. The passes are bounded, so a pid cannot sit around long
 	# enough to be reused under us.
-	for pass in 1 2 3 4 5; do
+	for _ in 1 2 3 4 5; do
 		found=""
 		for p in $seen; do
 			found="$found $(process_descendants "$p")"
@@ -127,6 +127,7 @@ stop_command() {
 enumeration_argv() {
 	local flag
 	printf '%s\n' go list
+	# shellcheck disable=SC2154 # list_flags is populated by the gate script calling enumeration_argv
 	for flag in ${list_flags[@]+"${list_flags[@]}"}; do
 		printf '%s\n' "$flag"
 	done
@@ -160,7 +161,7 @@ run_enumeration() {
 # the caller's GOFLAGS.
 run_bounded_build() {
 	local bound="$1" what="$2" module="$3" log_file="$4" output="$5" dir="$6" target="$7"
-	( cd "$dir" && GOFLAGS= run_bounded "$bound" "$what" "$module" "$log_file" go build -o "$output" "$target" )
+	( cd "$dir" && GOFLAGS='' run_bounded "$bound" "$what" "$module" "$log_file" go build -o "$output" "$target" )
 }
 
 # run_bounded <bound> <what> <module> <log-file> <cmd...> — run cmd in the

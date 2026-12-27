@@ -460,11 +460,6 @@ afterEach(() => {
   setLastPopstateWasTrustedForTests(false); // defensive: no test should leak this into the next
 });
 
-test("falls back to opening welcome when nothing is focused at mount", async () => {
-  render(<StackHost />);
-  await findStackedEmptyState("welcome");
-});
-
 test("opens the mobile panel when nothing is focused", async () => {
   render(<StackHost />);
   // Welcome pane mounts behind the panel; the panel opens over it

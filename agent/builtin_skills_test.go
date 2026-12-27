@@ -128,15 +128,9 @@ func TestEmbeddedSkills_UseSkillWithProjectSkill(t *testing.T) {
 
 	var skillResultContent string
 	f := newFakeAdapter("anthropic", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(skill) }, func(req llm.Request) llm.Response {
-		for _, msg := range req.Messages {
-			for _, part := range msg.Content {
-				if part.Kind == llm.ContentToolResult {
-					if content, ok := part.ToolResult.Content.(string); ok {
-						if strings.Contains(content, "Skill body content") {
-							skillResultContent = content
-						}
-					}
-				}
+		if tr := findToolResult(req, "s1"); tr != nil {
+			if content, ok := tr.Content.(string); ok && strings.Contains(content, "Skill body content") {
+				skillResultContent = content
 			}
 		}
 		return agenttest.ToolCallResponse(comm)
@@ -169,12 +163,8 @@ func TestEmbeddedSkills_UseSkillUnknownReturnsError(t *testing.T) {
 
 	var skillResultIsError bool
 	f := newFakeAdapter("anthropic", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(skill) }, func(req llm.Request) llm.Response {
-		for _, msg := range req.Messages {
-			for _, part := range msg.Content {
-				if part.Kind == llm.ContentToolResult && part.ToolResult != nil {
-					skillResultIsError = part.ToolResult.IsError
-				}
-			}
+		if tr := findToolResult(req, "s1"); tr != nil {
+			skillResultIsError = tr.IsError
 		}
 		return agenttest.ToolCallResponse(comm)
 	})
@@ -279,14 +269,10 @@ func TestBundledGuideSkills_CapabilityGatedInPromptAndUseSkill(t *testing.T) {
 			capableClient.Register(newFakeAdapter("anthropic",
 				func(llm.Request) llm.Response { return agenttest.ToolCallResponse(capableCall) },
 				func(req llm.Request) llm.Response {
-					for _, msg := range req.Messages {
-						for _, part := range msg.Content {
-							if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == "cap-s1" {
-								capableSawError = part.ToolResult.IsError
-								if s, ok := part.ToolResult.Content.(string); ok {
-									capableBody = s
-								}
-							}
+					if tr := findToolResult(req, "cap-s1"); tr != nil {
+						capableSawError = tr.IsError
+						if s, ok := tr.Content.(string); ok {
+							capableBody = s
 						}
 					}
 					return agenttest.ToolCallResponse(capableComm)
@@ -313,12 +299,8 @@ func TestBundledGuideSkills_CapabilityGatedInPromptAndUseSkill(t *testing.T) {
 			f := newFakeAdapter("anthropic",
 				func(llm.Request) llm.Response { return agenttest.ToolCallResponse(call) },
 				func(req llm.Request) llm.Response {
-					for _, msg := range req.Messages {
-						for _, part := range msg.Content {
-							if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == "s1" {
-								sawError = part.ToolResult.IsError
-							}
-						}
+					if tr := findToolResult(req, "s1"); tr != nil {
+						sawError = tr.IsError
 					}
 					return agenttest.ToolCallResponse(comm)
 				},
@@ -356,12 +338,8 @@ func TestBundledGuideSkills_DisposeOnlyWorktreeExcludesUsingWorktrees(t *testing
 	f := newFakeAdapter("anthropic",
 		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(call) },
 		func(req llm.Request) llm.Response {
-			for _, msg := range req.Messages {
-				for _, part := range msg.Content {
-					if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == "s1" {
-						sawError = part.ToolResult.IsError
-					}
-				}
+			if tr := findToolResult(req, "s1"); tr != nil {
+				sawError = tr.IsError
 			}
 			return agenttest.ToolCallResponse(comm)
 		},

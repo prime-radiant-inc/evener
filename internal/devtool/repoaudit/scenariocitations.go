@@ -530,15 +530,11 @@ func scenarioSourceLineCount(cache map[string]int, path string) (int, error) {
 	return count, nil
 }
 
-// scenarioMinBareLineAnchors is the floor on how many bare `:NNN` anchors the
-// audit below must actually read. A corpus audit is green both when the corpus
-// is clean and when its needle stopped matching, and only a floor tells the two
-// apart; the corpus carried 97 resolvable bare anchors when this landed, so the
-// floor sat at 90, just below that. Lowered to 80 when the legacy TUI was
-// removed: deleting the `tui-*` cards (2026-10-16) dropped 14 cards and their
-// anchors, leaving 84. Raise it as the corpus grows; lower it again only with a
-// reason, and say why here.
-const scenarioMinBareLineAnchors = 80
+// A broken matcher and a clean corpus can both produce zero findings.
+// The cards and the testing guide name controls and symbols in place
+// of twelve bare anchors. Allow for the two more replaced in the browser
+// answer scenario. Keep the floor in step with changes to the corpus.
+const scenarioMinBareLineAnchors = 68
 
 // scenarioBareLineAnchorsResolve reads the citation shape the rest of this
 // file cannot see: a `:NNN` anchor with the path left implicit. It resolves

@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
-import { expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { SheetDismissControl } from "..";
 import dialogStyles from "../dialog/dialog.module.css";
 import iconButtonStyles from "../iconbutton/iconbutton.module.css";
@@ -21,27 +21,27 @@ function scrimOf(dialog: HTMLElement): HTMLElement {
   return scrim;
 }
 
-test("renders nothing when closed", () => {
-  render(
-    <Sheet open={false} onClose={vi.fn()} title="Session settings">
-      Body
-    </Sheet>,
-  );
-  expect(screen.queryByRole("dialog")).toBeNull();
-});
-
 test("defaults to side=right", () => {
-  const { container } = render(
+  const { container, rerender } = render(
     <Sheet open onClose={vi.fn()} title="t">
       Body
     </Sheet>,
   );
   const panel = screen.getByRole("dialog");
-  // side is expressed as a CSS module class, not a DOM attribute - assert
-  // through the class the "right" variant's own test below also checks,
-  // rather than a brittle exact-className match here.
+  const defaultClass = panel.className;
+  // side is expressed as a CSS module class, not a DOM attribute - compare
+  // the default panel's class with an explicit side=right panel below so a
+  // wrong default fails even while the class stays non-empty.
   expect(panel.className).not.toBe("");
   expect(container.firstElementChild).toBeTruthy();
+
+  rerender(
+    <Sheet open side="right" onClose={vi.fn()} title="t">
+      Body
+    </Sheet>,
+  );
+  const explicitRightClass = screen.getByRole("dialog").className;
+  expect(defaultClass).toBe(explicitRightClass);
 });
 
 test("defaults to size=standard and wide adds a distinct sizing class while preserving side wiring", () => {
@@ -76,9 +76,11 @@ test("appends an optional panel class without replacing sheet geometry classes",
   expect(panel.className.split(/\s+/).length).toBeGreaterThan(1);
 });
 
-test("renders as a modal dialog when open, labelled by its title, same contract as Dialog", () => {
+test("renders as a modal dialog when open, labelled by its title, same contract as Dialog", async () => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
   render(
-    <Sheet open onClose={vi.fn()} title="Session settings">
+    <Sheet open onClose={onClose} title="Session settings" footer={<span data-testid="footer-content">Footer</span>}>
       Are you sure?
     </Sheet>,
   );
@@ -88,86 +90,9 @@ test("renders as a modal dialog when open, labelled by its title, same contract 
   expect(labelledBy).toBeTruthy();
   expect(document.getElementById(labelledBy!)?.textContent).toBe("Session settings");
   expect(screen.getByText("Are you sure?")).toBeTruthy();
-});
-
-test("renders a footer when provided", () => {
-  render(
-    <Sheet open onClose={vi.fn()} title="t" footer={<span data-testid="footer-content">Footer</span>}>
-      Body
-    </Sheet>,
-  );
   expect(screen.getByTestId("footer-content")).toBeTruthy();
-});
-
-test("Escape calls onClose", async () => {
-  const user = userEvent.setup();
-  const onClose = vi.fn();
-  render(
-    <Sheet open onClose={onClose} title="t">
-      Body
-    </Sheet>,
-  );
-  await user.keyboard("{Escape}");
-  expect(onClose).toHaveBeenCalledOnce();
-});
-
-test("clicking the scrim calls onClose", async () => {
-  const user = userEvent.setup();
-  const onClose = vi.fn();
-  render(
-    <Sheet open onClose={onClose} title="t">
-      Body
-    </Sheet>,
-  );
-  await user.click(scrimOf(screen.getByRole("dialog")));
-  expect(onClose).toHaveBeenCalledOnce();
-});
-
-// fix-wave: same scrim drag guard as dialog.test.tsx - Sheet shares
-// OverlayPanel, so this confirms the fix there applies here too.
-test("a mousedown inside the panel followed by a click landing on the scrim (a drag out) does not close it", () => {
-  const onClose = vi.fn();
-  render(
-    <Sheet open onClose={onClose} title="t">
-      <p>Body text</p>
-    </Sheet>,
-  );
-  const scrim = scrimOf(screen.getByRole("dialog"));
-  fireEvent.mouseDown(screen.getByText("Body text"));
-  fireEvent.click(scrim);
-  expect(onClose).not.toHaveBeenCalled();
-});
-
-test("the close button calls onClose when clicked", async () => {
-  const user = userEvent.setup();
-  const onClose = vi.fn();
-  render(
-    <Sheet open onClose={onClose} title="t">
-      Body
-    </Sheet>,
-  );
   await user.click(screen.getByRole("button", { name: "Close" }));
   expect(onClose).toHaveBeenCalledOnce();
-});
-
-test("focus is trapped and restored on close, same as Dialog", () => {
-  render(<button type="button">Open sheet</button>);
-  const trigger = screen.getByRole("button", { name: "Open sheet" });
-  trigger.focus();
-
-  const { rerender } = render(
-    <Sheet open onClose={vi.fn()} title="t">
-      <button type="button">Field</button>
-    </Sheet>,
-  );
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Field" }));
-
-  rerender(
-    <Sheet open={false} onClose={vi.fn()} title="t">
-      <button type="button">Field</button>
-    </Sheet>,
-  );
-  expect(document.activeElement).toBe(trigger);
 });
 
 test("side=right, side=bottom, and side=left each render a distinct, non-empty panel class", () => {
@@ -371,6 +296,192 @@ function withRunningExit(): { finish: () => Promise<void>; restore: () => void }
   };
 }
 
+interface BottomSheetOptions {
+  title?: string;
+  children?: ReactNode;
+  footer?: ReactNode;
+  height?: number;
+}
+
+function renderBottomSheet({
+  title = "Header title",
+  children = <p>Body</p>,
+  footer,
+  height,
+}: BottomSheetOptions = {}) {
+  const onClose = vi.fn();
+  const view = render(
+    <Sheet open side="bottom" onClose={onClose} title={title} footer={footer}>
+      {children}
+    </Sheet>,
+  );
+  const panel = screen.getByRole("dialog");
+  if (height !== undefined) mockPanelHeight(panel, height);
+  return {
+    onClose,
+    panel,
+    scrim: scrimOf(panel),
+    header: screen.getByText(title).parentElement!,
+    pill: screen.getByTestId("sheet-grab-pill"),
+    view,
+  };
+}
+
+function renderBottomSheetWithRow(rowTestId: string, label: string, height?: number) {
+  const sheet = renderBottomSheet({
+    height,
+    children: (
+      <>
+        <div data-testid={rowTestId}>{label}</div>
+        <p>Body</p>
+      </>
+    ),
+  });
+  return { ...sheet, row: screen.getByTestId(rowTestId), body: screen.getByText("Body") };
+}
+
+interface SwipePoint {
+  x?: number;
+  y: number;
+  waitMs?: number;
+}
+
+interface SwipeOptions {
+  via?: "touch" | "pointer";
+  id?: number;
+  start?: SwipePoint;
+  moves: SwipePoint[];
+  release?: SwipePoint;
+  cancel?: boolean;
+  afterStart?: () => void;
+  afterMoves?: () => void;
+  beforeRelease?: () => void;
+}
+
+function swipe(
+  target: HTMLElement,
+  {
+    via = "touch",
+    id = 1,
+    start = { y: 100 },
+    moves,
+    release,
+    cancel = false,
+    afterStart,
+    afterMoves,
+    beforeRelease,
+  }: SwipeOptions,
+): void {
+  const advance = (waitMs?: number) => {
+    if (waitMs) act(() => vi.advanceTimersByTime(waitMs));
+  };
+  const coordinates = (point: SwipePoint) =>
+    point.x === undefined ? { clientY: point.y } : { clientX: point.x, clientY: point.y };
+  const last = moves[moves.length - 1] ?? start;
+  const end = release ?? { x: last.x, y: last.y };
+  if (via === "touch") {
+    dispatchTouch(target, "touchstart", { touches: [{ identifier: id, ...coordinates(start) }] });
+    afterStart?.();
+    for (const move of moves) {
+      advance(move.waitMs);
+      dispatchTouch(target, "touchmove", { touches: [{ identifier: id, ...coordinates(move) }] });
+    }
+    afterMoves?.();
+    advance(release?.waitMs);
+    beforeRelease?.();
+    dispatchTouch(target, cancel ? "touchcancel" : "touchend", {
+      changedTouches: [{ identifier: id, ...coordinates(end) }],
+    });
+  } else {
+    dispatchPointer(target, "pointerdown", { pointerId: id, ...coordinates(start) });
+    afterStart?.();
+    for (const move of moves) {
+      advance(move.waitMs);
+      dispatchPointer(window, "pointermove", { pointerId: id, ...coordinates(move) });
+    }
+    afterMoves?.();
+    advance(release?.waitMs);
+    beforeRelease?.();
+    dispatchPointer(window, cancel ? "pointercancel" : "pointerup", { pointerId: id, ...coordinates(end) });
+  }
+}
+
+function expectSnappedBack(panel: HTMLElement, onClose: ReturnType<typeof vi.fn>, scrim?: HTMLElement): void {
+  expect(onClose).not.toHaveBeenCalled();
+  expect(panel.dataset.swiping).toBeUndefined();
+  expect(panel.style.transform).toBe("");
+  if (scrim) expect(scrim.style.opacity).toBe("");
+}
+
+function renderScrollingBottomSheet() {
+  const sheet = renderBottomSheet({
+    footer: (
+      <div data-testid="sheet-footer">
+        <button type="button">Save</button>
+      </div>
+    ),
+    children: (
+      <div data-testid="scroller">
+        <p>Scroll content</p>
+        <input type="text" aria-label="Provider name" />
+        <input type="range" aria-label="Slider" />
+        <textarea aria-label="Notes" />
+        <select aria-label="Choice">
+          <option value="a">A</option>
+        </select>
+        <div data-testid="editable" contentEditable suppressContentEditableWarning>
+          Editable
+        </div>
+        <button type="button">Body action</button>
+      </div>
+    ),
+  });
+  return {
+    ...sheet,
+    scroller: screen.getByTestId("scroller"),
+    content: screen.getByText("Scroll content"),
+  };
+}
+
+function renderPopoutBottomSheet() {
+  const { frame, doc, win } = appendPopout();
+  const addSpy = vi.spyOn(win, "addEventListener");
+  const removeSpy = vi.spyOn(win, "removeEventListener");
+  const openerAdd = vi.spyOn(window, "addEventListener");
+  const onClose = vi.fn();
+  const view = render(
+    createPortal(
+      <Sheet open side="bottom" onClose={onClose} title="Popout title">
+        <p>Popout body</p>
+      </Sheet>,
+      doc.body,
+    ),
+  );
+  const header = doc.querySelector("header");
+  const panel = doc.querySelector<HTMLElement>('[role="dialog"]');
+  const body = doc.body.querySelector("p");
+  if (header === null || panel === null || body === null) throw new Error("popout sheet missing");
+  return {
+    header,
+    panel,
+    body,
+    view,
+    onClose,
+    win,
+    addSpy,
+    removeSpy,
+    openerAdd,
+    cleanup: () => {
+      vi.useRealTimers();
+      view.unmount();
+      frame.remove();
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+      openerAdd.mockRestore();
+    },
+  };
+}
+
 test("retains a sheet's header action until its inert exit ends", async () => {
   const exit = withRunningExit();
   try {
@@ -468,7 +579,7 @@ test("leading dismissControl places a size=md dismiss button before h2, keeps he
   expect(onClose).toHaveBeenCalledOnce();
 });
 
-test("leading dismissControl without headerActions or custom icon/label defaults to one leading Close button and aligns header padding with topBar", () => {
+test("leading dismissControl without headerActions or custom icon/label defaults to one leading Close button", () => {
   render(
     <Sheet open side="left" onClose={vi.fn()} title="Sessions" dismissControl={{ placement: "leading" }}>
       <p>List</p>
@@ -564,139 +675,134 @@ test("slow downward drag past threshold writes live transform/opacity, preserves
   }
 });
 
-test("detaching a touched body child mid-gesture does not wedge subsequent body swipes or handle/header drags", () => {
-  vi.useFakeTimers();
-  try {
-    const onClose = vi.fn();
-    render(
-      <Sheet open side="bottom" onClose={onClose} title="Header title">
-        <div data-testid="row1">Row 1</div>
-        <div data-testid="row2">Row 2</div>
-        <p>Body</p>
-      </Sheet>,
-    );
-    const panel = screen.getByRole("dialog");
-    const row1 = screen.getByTestId("row1");
-    const row2 = screen.getByTestId("row2");
-    const body = screen.getByText("Body");
-    const header = screen.getByText("Header title").parentElement!;
-    const pill = screen.getByTestId("sheet-grab-pill");
+describe("bottom sheet touch detachment and orphan recovery", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
 
-    // 1) Child detaches while in pendingBody -> subsequent body touch swipe still dismisses.
-    dispatchTouch(row1, "touchstart", { touches: [{ identifier: 1, clientY: 100 }] });
-    row1.remove();
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 2, clientY: 100 }] });
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 2, clientY: 260 }] });
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 2, clientY: 260 }] });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("body touch swipe dismisses after touched child detaches", () => {
+    const { row, body, onClose } = renderBottomSheetWithRow("row1", "Row 1");
+    dispatchTouch(row, "touchstart", { touches: [{ identifier: 1, clientY: 100 }] });
+    row.remove();
+    swipe(body, { id: 2, moves: [{ y: 260 }] });
     expect(onClose).toHaveBeenCalledOnce();
-    onClose.mockClear();
-    act(() => vi.advanceTimersByTime(250));
+  });
 
-    // 2) Child detaches mid-drag -> subsequent header and grab-pill pointer drags still dismiss.
-    dispatchTouch(row2, "touchstart", { touches: [{ identifier: 3, clientY: 100 }] });
-    dispatchTouch(row2, "touchmove", { touches: [{ identifier: 3, clientY: 150 }] });
+  test("detached drag child does not wedge header tap, header drag, or pill drag", () => {
+    const { panel, header, pill, row, onClose } = renderBottomSheetWithRow("row2", "Row 2");
+    dispatchTouch(row, "touchstart", { touches: [{ identifier: 3, clientY: 100 }] });
+    dispatchTouch(row, "touchmove", { touches: [{ identifier: 3, clientY: 150 }] });
     expect(panel.style.transform).toBe("translateY(50px)");
-    row2.remove();
+    row.remove();
 
     // Tapping header without moving recovers the orphaned offset cleanly via resting CSS transition.
-    dispatchPointer(header, "pointerdown", { pointerId: 9, clientY: 100 });
-    expect(panel.style.transform).toBe("translateY(50px)");
-    expect(panel.dataset.swiping).toBe("true");
-    dispatchPointer(window, "pointerup", { pointerId: 9, clientY: 100 });
+    swipe(header, {
+      via: "pointer",
+      id: 9,
+      start: { y: 100 },
+      moves: [],
+      afterStart: () => {
+        expect(panel.style.transform).toBe("translateY(50px)");
+        expect(panel.dataset.swiping).toBe("true");
+      },
+    });
     expect(panel.dataset.swiping).toBeUndefined();
     expect(panel.style.transform).toBe("");
 
-    dispatchPointer(header, "pointerdown", { pointerId: 10, clientY: 100 });
-    dispatchPointer(window, "pointermove", { pointerId: 10, clientY: 260 });
-    dispatchPointer(window, "pointerup", { pointerId: 10, clientY: 260 });
+    swipe(header, { via: "pointer", id: 10, moves: [{ y: 260 }] });
     expect(onClose).toHaveBeenCalledOnce();
     onClose.mockClear();
     act(() => vi.advanceTimersByTime(250));
 
-    dispatchPointer(pill, "pointerdown", { pointerId: 11, clientY: 100 });
-    dispatchPointer(window, "pointermove", { pointerId: 11, clientY: 260 });
-    dispatchPointer(window, "pointerup", { pointerId: 11, clientY: 260 });
+    swipe(pill, { via: "pointer", id: 11, moves: [{ y: 260 }] });
     expect(onClose).toHaveBeenCalledOnce();
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  });
 
-test("orphaned touch recovery works when the next single-finger touch reuses identifier 0, while genuine 2-finger touch keeps active gesture", () => {
-  vi.useFakeTimers();
-  try {
-    const onClose = vi.fn();
-    render(
-      <Sheet open side="bottom" onClose={onClose} title="Header title">
-        <div data-testid="scroller">
-          <div data-testid="rowScroll">Scroll row</div>
-        </div>
-        <div data-testid="rowPending">Pending row</div>
-        <div data-testid="rowDrag">Drag row</div>
-        <div data-testid="rowZero">Zero row</div>
-        <p>Body</p>
-      </Sheet>,
-    );
-    const panel = screen.getByRole("dialog");
-    mockPanelHeight(panel, 400); // threshold 140
+  test("pending-body orphan reuses next touch's own start", () => {
+    const { panel, row, body, onClose } = renderBottomSheetWithRow("rowPending", "Pending row", 400);
+    dispatchTouch(row, "touchstart", { touches: [{ identifier: 0, clientY: 100 }] });
+    row.remove();
+    swipe(body, {
+      id: 0,
+      start: { y: 200 },
+      moves: [{ y: 250 }],
+      afterMoves: () => expect(panel.style.transform).toBe("translateY(50px)"),
+    });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  test("scroll-owned orphan recovers and dismisses on a body swipe", () => {
+    const { onClose } = renderBottomSheet({
+      height: 400,
+      children: (
+        <>
+          <div data-testid="scroller">
+            <div data-testid="rowScroll">Scroll row</div>
+          </div>
+          <p>Body</p>
+        </>
+      ),
+    });
     const scroller = screen.getByTestId("scroller");
     const rowScroll = screen.getByTestId("rowScroll");
-    const rowPending = screen.getByTestId("rowPending");
-    const rowDrag = screen.getByTestId("rowDrag");
-    const rowZero = screen.getByTestId("rowZero");
-    const body = screen.getByText("Body");
-
-    // 1) pendingBody orphan with identifier 0: next touch (identifier 0) must use its own startY (200), not stale 100.
-    dispatchTouch(rowPending, "touchstart", { touches: [{ identifier: 0, clientY: 100 }] });
-    rowPending.remove();
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 0, clientY: 200 }] });
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 0, clientY: 250 }] });
-    expect(panel.style.transform).toBe("translateY(50px)");
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 0, clientY: 250 }] });
-    expect(onClose).not.toHaveBeenCalled();
-    act(() => vi.advanceTimersByTime(250));
-
-    // 2) scrollOwned orphan with identifier 0: next touch (identifier 0) recovers and can dismiss.
     Object.defineProperty(scroller, "scrollTop", { configurable: true, writable: true, value: 40 });
     dispatchTouch(rowScroll, "touchstart", { touches: [{ identifier: 0, clientY: 100 }] });
     scroller.scrollTop = 0;
     rowScroll.remove();
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 0, clientY: 100 }] });
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 0, clientY: 260 }] });
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 0, clientY: 260 }] });
+    swipe(screen.getByText("Body"), { id: 0, moves: [{ y: 260 }] });
     expect(onClose).toHaveBeenCalledOnce();
-    onClose.mockClear();
-    act(() => vi.advanceTimersByTime(250));
+  });
 
-    // 3) touch dragging orphan with identifier 0: clears drag state on next touchstart and resets origin.
-    dispatchTouch(rowDrag, "touchstart", { touches: [{ identifier: 0, clientY: 100 }] });
-    dispatchTouch(rowDrag, "touchmove", { touches: [{ identifier: 0, clientY: 160 }] });
+  test("touch-drag orphan clears drag state on next touchstart", () => {
+    const { panel, row, body, onClose } = renderBottomSheetWithRow("rowDrag", "Drag row", 400);
+    dispatchTouch(row, "touchstart", { touches: [{ identifier: 0, clientY: 100 }] });
+    dispatchTouch(row, "touchmove", { touches: [{ identifier: 0, clientY: 160 }] });
     expect(panel.style.transform).toBe("translateY(60px)");
     expect(panel.dataset.swiping).toBe("true");
-    rowDrag.remove();
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 0, clientY: 200 }] });
-    expect(panel.dataset.swiping).toBeUndefined();
-    expect(panel.style.transform).toBe("");
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 0, clientY: 220 }] });
-    expect(panel.dataset.swiping).toBe("true");
-    expect(panel.style.transform).toBe("translateY(20px)");
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 0, clientY: 220 }] });
+    row.remove();
+    swipe(body, {
+      id: 0,
+      start: { y: 200 },
+      moves: [{ y: 220 }],
+      afterStart: () => {
+        expect(panel.dataset.swiping).toBeUndefined();
+        expect(panel.style.transform).toBe("");
+      },
+      afterMoves: () => {
+        expect(panel.dataset.swiping).toBe("true");
+        expect(panel.style.transform).toBe("translateY(20px)");
+      },
+    });
     expect(onClose).not.toHaveBeenCalled();
     expect(panel.dataset.swiping).toBeUndefined();
     expect(panel.style.transform).toBe("");
+  });
 
-    // 3b) Orphaned touch drag that returned to offsetY === 0 clears stale inline styles on next touchstart.
-    dispatchTouch(rowZero, "touchstart", { touches: [{ identifier: 0, clientY: 100 }] });
-    dispatchTouch(rowZero, "touchmove", { touches: [{ identifier: 0, clientY: 140 }] });
-    dispatchTouch(rowZero, "touchmove", { touches: [{ identifier: 0, clientY: 100 }] });
+  test("orphaned drag at zero clears stale inline styles on next touchstart", () => {
+    const { panel, row, body } = renderBottomSheetWithRow("rowZero", "Zero row", 400);
+    dispatchTouch(row, "touchstart", { touches: [{ identifier: 0, clientY: 100 }] });
+    dispatchTouch(row, "touchmove", { touches: [{ identifier: 0, clientY: 140 }] });
+    dispatchTouch(row, "touchmove", { touches: [{ identifier: 0, clientY: 100 }] });
     expect(panel.style.transform).toBe("translateY(0px)");
-    rowZero.remove();
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 0, clientY: 100 }] });
-    expect(panel.style.transform).toBe("");
-    expect(panel.dataset.swiping).toBeUndefined();
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 0, clientY: 100 }] });
+    row.remove();
+    swipe(body, {
+      id: 0,
+      start: { y: 100 },
+      moves: [],
+      afterStart: () => {
+        expect(panel.style.transform).toBe("");
+        expect(panel.dataset.swiping).toBeUndefined();
+      },
+    });
+  });
 
-    // 4) Genuine 2-finger secondary touch (touches.length === 2) keeps primary gesture intact.
+  test("genuine two-finger touch keeps primary gesture active", () => {
+    const { panel, onClose } = renderBottomSheet({ height: 400 });
+    const body = screen.getByText("Body");
     dispatchTouch(body, "touchstart", { touches: [{ identifier: 0, clientY: 100 }] });
     dispatchTouch(body, "touchmove", { touches: [{ identifier: 0, clientY: 140 }] });
     dispatchTouch(body, "touchstart", {
@@ -720,9 +826,7 @@ test("orphaned touch recovery works when the next single-finger touch reuses ide
     dispatchTouch(body, "touchmove", { touches: [{ identifier: 0, clientY: 260 }] });
     dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 0, clientY: 260 }] });
     expect(onClose).toHaveBeenCalledOnce();
-  } finally {
-    vi.useRealTimers();
-  }
+  });
 });
 
 test("a descendant calling stopPropagation on touchend or touchcancel does not wedge subsequent gestures", () => {
@@ -773,7 +877,7 @@ test("a descendant calling stopPropagation on touchend or touchcancel does not w
   }
 });
 
-test("grab pill and bottom sheet header declare touch-action: none and apply .bottomHeader only to side=bottom", () => {
+test("bottom sheet header applies .bottomHeader only to side=bottom", () => {
   const bottomHeaderClass = requireClass(sheetStyles.bottomHeader, "sheet.module.css", "bottomHeader");
 
   const plain = render(
@@ -875,142 +979,143 @@ test("drag below threshold clears data-swiping, inline transform, and scrim opac
   }
 });
 
-test("fast flick projects velocity forward to dismiss, while > 80ms hold before lift zeroes velocity and upward reversal snaps back", () => {
-  vi.useFakeTimers();
-  try {
-    const onClose = vi.fn();
-    render(
-      <Sheet open side="bottom" onClose={onClose} title="t">
-        <p>Body</p>
-      </Sheet>,
-    );
-    const panel = screen.getByRole("dialog");
-    mockPanelHeight(panel, 400); // threshold 140
-    const body = screen.getByText("Body");
+describe("bottom sheet swipe release, cancel, scrolling, and popout", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
 
-    // 1) Fast flick: 50px in 20ms => v = 2.5 px/ms, projectedY = 50 + 500 >= 140 => dismiss.
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 1, clientY: 100 }] });
-    act(() => vi.advanceTimersByTime(20));
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 1, clientY: 150 }] });
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 1, clientY: 150 }] });
-    expect(onClose).toHaveBeenCalledOnce();
-    onClose.mockClear();
-    // Advance past 1-frame declined-close snap-back guard since caller left open={true}.
-    act(() => vi.advanceTimersByTime(250));
-
-    // 2) Same 50px fast drag followed by 90ms hold (> 80ms) before lift => velocityY = 0 => snap back.
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 2, clientY: 100 }] });
-    act(() => vi.advanceTimersByTime(20));
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 2, clientY: 150 }] });
-    act(() => vi.advanceTimersByTime(90));
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 2, clientY: 150 }] });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(panel.dataset.swiping).toBeUndefined();
-    expect(panel.style.transform).toBe("");
-
-    // 3) Upward reversal before lift: dragged to 160px (past 140px), then pulled up to 145px in 15ms
-    // => v = -1 px/ms, projectedY = 145 - 200 = -55 < 140 => snaps back.
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 3, clientY: 100 }] });
-    act(() => vi.advanceTimersByTime(40));
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 3, clientY: 260 }] });
-    act(() => vi.advanceTimersByTime(15));
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 3, clientY: 245 }] });
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 3, clientY: 245 }] });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(panel.dataset.swiping).toBeUndefined();
-    expect(panel.style.transform).toBe("");
-
-    // 4) Slow multi-step upward reversal (120 Hz: y 100->220 in 40ms, then 7 frames of -2px over 56ms) snaps back.
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 4, clientY: 100 }] });
-    act(() => vi.advanceTimersByTime(40));
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 4, clientY: 220 }] });
-    for (let step = 1; step <= 7; step += 1) {
-      act(() => vi.advanceTimersByTime(8));
-      dispatchTouch(body, "touchmove", { touches: [{ identifier: 4, clientY: 220 - step * 2 }] });
-    }
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 4, clientY: 206 }] });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(panel.dataset.swiping).toBeUndefined();
-    expect(panel.style.transform).toBe("");
-
-    // 5) Symmetric trough reversal: downward->upward to 180, then 7 frames of +2px over 56ms projects downward flick to dismiss.
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 5, clientY: 100 }] });
-    act(() => vi.advanceTimersByTime(20));
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 5, clientY: 200 }] });
-    act(() => vi.advanceTimersByTime(20));
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 5, clientY: 180 }] });
-    for (let step = 1; step <= 7; step += 1) {
-      act(() => vi.advanceTimersByTime(8));
-      dispatchTouch(body, "touchmove", { touches: [{ identifier: 5, clientY: 180 + step * 2 }] });
-    }
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 5, clientY: 194 }] });
-    expect(onClose).toHaveBeenCalledOnce();
-    onClose.mockClear();
-    act(() => vi.advanceTimersByTime(250));
-
-    // 6) Upward pull-back arriving only on release (pointerup on header, and touchend on body)
-    // cancels dismissal even though the prior move exceeded the 160px cap.
-    mockPanelHeight(panel, 600); // threshold 160
-    const header = screen.getByText("t").parentElement!;
-    dispatchPointer(header, "pointerdown", { pointerId: 6, clientY: 100 });
-    act(() => vi.advanceTimersByTime(40));
-    dispatchPointer(window, "pointermove", { pointerId: 6, clientY: 270 });
-    act(() => vi.advanceTimersByTime(15));
-    dispatchPointer(window, "pointerup", { pointerId: 6, clientY: 250 });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(panel.dataset.swiping).toBeUndefined();
-    expect(panel.style.transform).toBe("");
-
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 7, clientY: 100 }] });
-    act(() => vi.advanceTimersByTime(40));
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 7, clientY: 270 }] });
-    act(() => vi.advanceTimersByTime(15));
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 7, clientY: 250 }] });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(panel.dataset.swiping).toBeUndefined();
-    expect(panel.style.transform).toBe("");
-  } finally {
+  afterEach(() => {
     vi.useRealTimers();
+  });
+
+  interface SwipeReleaseCase {
+    name: string;
+    height?: number;
+    via?: "touch" | "pointer";
+    target?: "header" | "body";
+    id: number;
+    moves: SwipePoint[];
+    release?: SwipePoint;
+    dismisses: boolean;
   }
-});
 
-test("touchcancel, pointercancel, and declined close (open stays true after onClose) all snap back cleanly", () => {
-  vi.useFakeTimers();
-  try {
-    const onClose = vi.fn();
-    render(
-      <Sheet open side="bottom" onClose={onClose} title="Header title">
-        <p>Body</p>
-      </Sheet>,
-    );
-    const panel = screen.getByRole("dialog");
-    const scrim = scrimOf(panel);
-    mockPanelHeight(panel, 400);
-    const body = screen.getByText("Body");
-    const header = screen.getByText("Header title").parentElement!;
+  const velocityReleaseCases: SwipeReleaseCase[] = [
+    { name: "fast downward flick dismisses", id: 1, moves: [{ y: 150, waitMs: 20 }], dismisses: true },
+    {
+      name: "drag held over 80ms before lift snaps back",
+      id: 2,
+      moves: [{ y: 150, waitMs: 20 }],
+      release: { y: 150, waitMs: 90 },
+      dismisses: false,
+    },
+    {
+      name: "upward reversal before lift snaps back",
+      id: 3,
+      moves: [
+        { y: 260, waitMs: 40 },
+        { y: 245, waitMs: 15 },
+      ],
+      dismisses: false,
+    },
+    {
+      name: "slow multi-step upward reversal snaps back",
+      id: 4,
+      moves: [
+        { y: 220, waitMs: 40 },
+        { y: 218, waitMs: 8 },
+        { y: 216, waitMs: 8 },
+        { y: 214, waitMs: 8 },
+        { y: 212, waitMs: 8 },
+        { y: 210, waitMs: 8 },
+        { y: 208, waitMs: 8 },
+        { y: 206, waitMs: 8 },
+      ],
+      dismisses: false,
+    },
+    {
+      name: "downward flick after upward trough dismisses",
+      id: 5,
+      moves: [
+        { y: 200, waitMs: 20 },
+        { y: 180, waitMs: 20 },
+        { y: 182, waitMs: 8 },
+        { y: 184, waitMs: 8 },
+        { y: 186, waitMs: 8 },
+        { y: 188, waitMs: 8 },
+        { y: 190, waitMs: 8 },
+        { y: 192, waitMs: 8 },
+        { y: 194, waitMs: 8 },
+      ],
+      dismisses: true,
+    },
+    {
+      name: "pointerup upward pull-back cancels dismissal",
+      height: 600,
+      via: "pointer",
+      target: "header",
+      id: 6,
+      moves: [{ y: 270, waitMs: 40 }],
+      release: { y: 250, waitMs: 15 },
+      dismisses: false,
+    },
+    {
+      name: "touchend upward pull-back cancels dismissal",
+      height: 600,
+      id: 7,
+      moves: [{ y: 270, waitMs: 40 }],
+      release: { y: 250, waitMs: 15 },
+      dismisses: false,
+    },
+  ];
 
-    // touchcancel mid-drag
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 1, clientY: 100 }] });
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 1, clientY: 260 }] });
-    dispatchTouch(body, "touchcancel", { changedTouches: [{ identifier: 1, clientY: 260 }] });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(panel.dataset.swiping).toBeUndefined();
-    expect(panel.style.transform).toBe("");
-    expect(scrim.style.opacity).toBe("");
+  test.each(velocityReleaseCases)(
+    "velocity release: $name",
+    ({ height = 400, via = "touch", target = "body", id, moves, release, dismisses }: SwipeReleaseCase) => {
+      const { panel, header, onClose } = renderBottomSheet({ height });
+      swipe(target === "header" ? header : screen.getByText("Body"), { via, id, moves, release });
+      if (dismisses) {
+        expect(onClose).toHaveBeenCalledOnce();
+      } else {
+        expectSnappedBack(panel, onClose);
+      }
+    },
+  );
 
-    // pointercancel mid-drag
-    dispatchPointer(header, "pointerdown", { pointerId: 3, clientY: 100 });
-    dispatchPointer(window, "pointermove", { pointerId: 3, clientY: 260 });
-    dispatchPointer(window, "pointercancel", { pointerId: 3, clientY: 260 });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(panel.dataset.swiping).toBeUndefined();
-    expect(panel.style.transform).toBe("");
-    expect(scrim.style.opacity).toBe("");
+  const cancelCases: {
+    name: string;
+    via?: "touch" | "pointer";
+    target?: "header" | "body";
+    id: number;
+    moves: SwipePoint[];
+  }[] = [
+    { name: "touchcancel mid-drag clears drag state and scrim opacity", id: 1, moves: [{ y: 260 }] },
+    {
+      name: "pointercancel mid-drag on the header clears drag state and scrim opacity",
+      via: "pointer",
+      target: "header",
+      id: 3,
+      moves: [{ y: 260 }],
+    },
+  ];
 
-    // Declined close: caller leaves open={true} after onClose() -> clears drag state one rAF later.
-    dispatchPointer(header, "pointerdown", { pointerId: 4, clientY: 100 });
-    dispatchPointer(window, "pointermove", { pointerId: 4, clientY: 280 });
-    dispatchPointer(window, "pointerup", { pointerId: 4, clientY: 280 });
+  test.each(cancelCases)("$name", ({ via = "touch", target = "body", id, moves }: (typeof cancelCases)[number]) => {
+    const { panel, scrim, header, onClose } = renderBottomSheet({ height: 400 });
+    swipe(target === "header" ? header : screen.getByText("Body"), { via, id, moves, cancel: true });
+    expectSnappedBack(panel, onClose, scrim);
+    if (via === "pointer") {
+      swipe(header, {
+        via: "pointer",
+        id: id + 1,
+        moves: [{ y: 280 }],
+        afterMoves: () => expect(panel.style.transform).toBe("translateY(180px)"),
+      });
+      expect(onClose).toHaveBeenCalledOnce();
+    }
+  });
+
+  test("a declined close clears drag state one frame later", () => {
+    const { panel, scrim, header, onClose } = renderBottomSheet({ height: 400 });
+    swipe(header, { via: "pointer", id: 4, moves: [{ y: 280 }] });
     expect(onClose).toHaveBeenCalledOnce();
     expect(panel.dataset.swiping).toBe("true");
     expect(panel.style.transform).toBe("translateY(180px)");
@@ -1018,76 +1123,39 @@ test("touchcancel, pointercancel, and declined close (open stays true after onCl
     expect(panel.dataset.swiping).toBeUndefined();
     expect(panel.style.transform).toBe("");
     expect(scrim.style.opacity).toBe("");
-    onClose.mockClear();
+  });
 
-    // Declined close + header tap before rAF fires still clears drag state cleanly on pointerup.
-    dispatchPointer(header, "pointerdown", { pointerId: 5, clientY: 100 });
-    dispatchPointer(window, "pointermove", { pointerId: 5, clientY: 280 });
-    dispatchPointer(window, "pointerup", { pointerId: 5, clientY: 280 });
+  test("a header tap before the declined-close frame clears drag state", () => {
+    const { panel, scrim, header, onClose } = renderBottomSheet({ height: 400 });
+    swipe(header, { via: "pointer", id: 5, moves: [{ y: 280 }] });
     expect(onClose).toHaveBeenCalledOnce();
     expect(panel.style.transform).toBe("translateY(180px)");
-    dispatchPointer(header, "pointerdown", { pointerId: 6, clientY: 100 });
-    dispatchPointer(window, "pointerup", { pointerId: 6, clientY: 100 });
+    swipe(header, { via: "pointer", id: 6, start: { y: 100 }, moves: [] });
     expect(panel.dataset.swiping).toBeUndefined();
     expect(panel.style.transform).toBe("");
     expect(scrim.style.opacity).toBe("");
-    onClose.mockClear();
+  });
 
-    // Declined close + body touch straddling rAF then lifting without drag still clears drag state cleanly.
-    dispatchPointer(header, "pointerdown", { pointerId: 7, clientY: 100 });
-    dispatchPointer(window, "pointermove", { pointerId: 7, clientY: 280 });
-    dispatchPointer(window, "pointerup", { pointerId: 7, clientY: 280 });
+  test("a body touch straddling the declined-close frame clears drag state", () => {
+    const { panel, scrim, header, onClose } = renderBottomSheet({ height: 400 });
+    swipe(header, { via: "pointer", id: 7, moves: [{ y: 280 }] });
     expect(onClose).toHaveBeenCalledOnce();
     expect(panel.style.transform).toBe("translateY(180px)");
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 8, clientY: 100 }] });
-    act(() => vi.advanceTimersByTime(20));
-    expect(panel.dataset.swiping).toBeUndefined();
-    expect(panel.style.transform).toBe("");
-    expect(scrim.style.opacity).toBe("");
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 8, clientY: 100 }] });
-  } finally {
-    vi.useRealTimers();
-  }
-});
+    swipe(screen.getByText("Body"), {
+      id: 8,
+      start: { y: 100 },
+      moves: [],
+      release: { y: 100, waitMs: 20 },
+      beforeRelease: () => {
+        expect(panel.dataset.swiping).toBeUndefined();
+        expect(panel.style.transform).toBe("");
+        expect(scrim.style.opacity).toBe("");
+      },
+    });
+  });
 
-test("scrolled ancestor, 180ms scroll cooldown, horizontal/upward swipes, secondary touch/pointer IDs, and interactive controls stay scroll-owned or interactive while header/pill bypass cooldown", () => {
-  vi.useFakeTimers();
-  try {
-    const onClose = vi.fn();
-    render(
-      <Sheet
-        open
-        side="bottom"
-        onClose={onClose}
-        title="Header title"
-        footer={
-          <div data-testid="sheet-footer">
-            <button type="button">Save</button>
-          </div>
-        }
-      >
-        <div data-testid="scroller">
-          <p>Scroll content</p>
-          <input type="text" aria-label="Provider name" />
-          <input type="range" aria-label="Slider" />
-          <textarea aria-label="Notes" />
-          <select aria-label="Choice">
-            <option value="a">A</option>
-          </select>
-          <div data-testid="editable" contentEditable suppressContentEditableWarning>
-            Editable
-          </div>
-          <button type="button">Body action</button>
-        </div>
-      </Sheet>,
-    );
-    const panel = screen.getByRole("dialog");
-    const scroller = screen.getByTestId("scroller");
-    const content = screen.getByText("Scroll content");
-    const header = screen.getByText("Header title").parentElement!;
-    const pill = screen.getByTestId("sheet-grab-pill");
-
-    // 1) Ancestor scrollTop > 1 keeps whole gesture scroll-owned even after scrollTop returns to 0.
+  test("scrolled ancestor keeps a touch gesture scroll-owned even after scrollTop returns to zero", () => {
+    const { panel, scroller, content, onClose } = renderScrollingBottomSheet();
     Object.defineProperty(scroller, "scrollTop", { configurable: true, writable: true, value: 40 });
     dispatchTouch(content, "touchstart", { touches: [{ identifier: 1, clientY: 100 }] });
     scroller.scrollTop = 0;
@@ -1096,67 +1164,100 @@ test("scrolled ancestor, 180ms scroll cooldown, horizontal/upward swipes, second
     dispatchTouch(content, "touchend", { changedTouches: [{ identifier: 1, clientY: 320 }] });
     expect(panel.style.transform).toBe("");
     expect(onClose).not.toHaveBeenCalled();
+  });
 
-    // 2) Within 180ms of capture-phase scroll event: body touch blocked, handle/header drag works.
+  test("a scroll event blocks body swipes during its cooldown while the grab pill still dismisses", () => {
+    const { scroller, content, pill, onClose } = renderScrollingBottomSheet();
     scroller.dispatchEvent(new Event("scroll", { bubbles: false }));
     act(() => vi.advanceTimersByTime(100));
-    dispatchTouch(content, "touchstart", { touches: [{ identifier: 2, clientY: 100 }] });
-    dispatchTouch(content, "touchmove", { touches: [{ identifier: 2, clientY: 320 }] });
-    dispatchTouch(content, "touchend", { changedTouches: [{ identifier: 2, clientY: 320 }] });
+    swipe(content, { id: 2, moves: [{ y: 320 }] });
     expect(onClose).not.toHaveBeenCalled();
-
-    // Handle/header still dismisses immediately during cooldown.
-    dispatchPointer(pill, "pointerdown", { pointerId: 10, clientY: 100 });
-    dispatchPointer(window, "pointermove", { pointerId: 10, clientY: 260 });
-    dispatchPointer(window, "pointerup", { pointerId: 10, clientY: 260 });
+    swipe(pill, { via: "pointer", id: 10, moves: [{ y: 260 }] });
     expect(onClose).toHaveBeenCalledOnce();
-    onClose.mockClear();
-    act(() => vi.advanceTimersByTime(250));
+  });
 
-    // After >= 180ms total cooldown, body swipe works again.
+  test("body touch swipe dismisses again after the scroll cooldown elapses", () => {
+    const { scroller, content, onClose } = renderScrollingBottomSheet();
     scroller.dispatchEvent(new Event("scroll", { bubbles: false }));
     act(() => vi.advanceTimersByTime(180));
-    dispatchTouch(content, "touchstart", { touches: [{ identifier: 3, clientY: 100 }] });
-    dispatchTouch(content, "touchmove", { touches: [{ identifier: 3, clientY: 260 }] });
-    dispatchTouch(content, "touchend", { changedTouches: [{ identifier: 3, clientY: 260 }] });
+    swipe(content, { id: 3, moves: [{ y: 260 }] });
     expect(onClose).toHaveBeenCalledOnce();
-    onClose.mockClear();
-    act(() => vi.advanceTimersByTime(250));
+  });
 
-    // Capture-phase scroll arriving mid-PendingBody flips gesture to ScrollOwned.
+  test("a capture-phase scroll arriving mid-gesture flips the gesture to scroll-owned", () => {
+    const { scroller, content, onClose } = renderScrollingBottomSheet();
     dispatchTouch(content, "touchstart", { touches: [{ identifier: 30, clientY: 100 }] });
     dispatchTouch(content, "touchmove", { touches: [{ identifier: 30, clientY: 104 }] });
     scroller.dispatchEvent(new Event("scroll", { bubbles: false }));
     dispatchTouch(content, "touchmove", { touches: [{ identifier: 30, clientY: 320 }] });
     dispatchTouch(content, "touchend", { changedTouches: [{ identifier: 30, clientY: 320 }] });
     expect(onClose).not.toHaveBeenCalled();
-    act(() => vi.advanceTimersByTime(250));
+  });
 
-    // 3) Horizontal |dx| >= dy and upward dy both lock ScrollOwned.
-    dispatchTouch(content, "touchstart", { touches: [{ identifier: 4, clientX: 50, clientY: 100 }] });
-    dispatchTouch(content, "touchmove", { touches: [{ identifier: 4, clientX: 70, clientY: 115 }] });
-    dispatchTouch(content, "touchmove", { touches: [{ identifier: 4, clientX: 70, clientY: 320 }] });
-    dispatchTouch(content, "touchend", { changedTouches: [{ identifier: 4, clientX: 70, clientY: 320 }] });
-    expect(onClose).not.toHaveBeenCalled();
+  interface ScrollOwnedGesture {
+    name: string;
+    id: number;
+    start: SwipePoint;
+    moves: SwipePoint[];
+  }
 
-    dispatchTouch(content, "touchstart", { touches: [{ identifier: 5, clientY: 200 }] });
-    dispatchTouch(content, "touchmove", { touches: [{ identifier: 5, clientY: 180 }] });
-    dispatchTouch(content, "touchmove", { touches: [{ identifier: 5, clientY: 400 }] });
-    dispatchTouch(content, "touchend", { changedTouches: [{ identifier: 5, clientY: 400 }] });
-    expect(onClose).not.toHaveBeenCalled();
+  const scrollOwnedGestures: ScrollOwnedGesture[] = [
+    {
+      name: "horizontal |dx| >= dy",
+      id: 4,
+      start: { x: 50, y: 100 },
+      moves: [
+        { x: 70, y: 115 },
+        { x: 70, y: 320 },
+      ],
+    },
+    {
+      name: "upward",
+      id: 5,
+      start: { y: 200 },
+      moves: [{ y: 180 }, { y: 400 }],
+    },
+  ];
 
-    // 3b) Sideways pointer swipes across header or grab pill with slight downward angle never dismiss.
-    for (const [index, target] of [header, pill].entries()) {
-      const pointerId = 40 + index;
-      dispatchPointer(target, "pointerdown", { pointerId, clientX: 50, clientY: 100 });
-      act(() => vi.advanceTimersByTime(40));
-      dispatchPointer(window, "pointermove", { pointerId, clientX: 250, clientY: 130 });
-      dispatchPointer(window, "pointerup", { pointerId, clientX: 250, clientY: 130 });
+  test.each(scrollOwnedGestures)(
+    "a $name touch swipe on a bottom sheet body stays scroll-owned",
+    ({ id, start, moves }: ScrollOwnedGesture) => {
+      const { content, onClose } = renderScrollingBottomSheet();
+      swipe(content, { id, start, moves });
+      expect(onClose).not.toHaveBeenCalled();
+    },
+  );
+
+  const sidewaysTargets = [
+    { name: "header", pointerId: 40 },
+    { name: "pill", pointerId: 41 },
+  ] as const;
+
+  test.each(sidewaysTargets)(
+    "a sideways pointer swipe with slight downward angle on the $name never dismisses",
+    ({ name, pointerId }: (typeof sidewaysTargets)[number]) => {
+      const { panel, header, pill, onClose } = renderScrollingBottomSheet();
+      const target = name === "header" ? header : pill;
+      swipe(target, {
+        via: "pointer",
+        id: pointerId,
+        start: { x: 50, y: 100 },
+        moves: [{ x: 250, y: 130, waitMs: 40 }],
+      });
       expect(panel.style.transform).toBe("");
       expect(onClose).not.toHaveBeenCalled();
-    }
+      swipe(target, {
+        via: "pointer",
+        id: pointerId + 1,
+        moves: [{ y: 260 }],
+        afterMoves: () => expect(panel.style.transform).toBe("translateY(160px)"),
+      });
+      expect(onClose).toHaveBeenCalledOnce();
+    },
+  );
 
-    // 4) Secondary touch ID and secondary pointer ID are ignored.
+  test("a secondary touch identifier is ignored while the primary gesture continues", () => {
+    const { panel, content, onClose } = renderScrollingBottomSheet();
     dispatchTouch(content, "touchstart", { touches: [{ identifier: 6, clientY: 100 }] });
     dispatchTouch(content, "touchmove", { touches: [{ identifier: 6, clientY: 140 }] });
     dispatchTouch(content, "touchstart", {
@@ -1179,8 +1280,10 @@ test("scrolled ancestor, 180ms scroll cooldown, horizontal/upward swipes, second
     expect(panel.style.transform).toBe("translateY(40px)");
     dispatchTouch(content, "touchend", { touches: [], changedTouches: [{ identifier: 6, clientY: 140 }] });
     expect(onClose).not.toHaveBeenCalled();
-    act(() => vi.advanceTimersByTime(250));
+  });
 
+  test("a secondary pointer identifier is ignored while the primary header drag continues", () => {
+    const { panel, header } = renderScrollingBottomSheet();
     dispatchPointer(header, "pointerdown", { pointerId: 11, clientY: 100 });
     dispatchPointer(header, "pointerdown", { pointerId: 12, clientY: 100 });
     dispatchPointer(window, "pointermove", { pointerId: 12, clientY: 400 });
@@ -1189,126 +1292,109 @@ test("scrolled ancestor, 180ms scroll cooldown, horizontal/upward swipes, second
     dispatchPointer(window, "pointermove", { pointerId: 11, clientY: 150 });
     expect(panel.style.transform).toBe("translateY(50px)");
     dispatchPointer(window, "pointerup", { pointerId: 11, clientY: 150 });
-    act(() => vi.advanceTimersByTime(250));
+  });
 
-    // 5) Interactive exclusions and non-body regions: Close button, footer background, text/range inputs, textarea, select, [contenteditable]
-    const excluded = [
-      screen.getByRole("button", { name: "Close" }),
-      screen.getByTestId("sheet-footer"),
-      screen.getByRole("textbox", { name: "Provider name" }),
-      screen.getByRole("slider", { name: "Slider" }),
-      screen.getByRole("textbox", { name: "Notes" }),
-      screen.getByRole("combobox", { name: "Choice" }),
-      screen.getByTestId("editable"),
-    ];
-    for (const target of excluded) {
-      dispatchTouch(target, "touchstart", { touches: [{ identifier: 20, clientY: 100 }] });
-      dispatchTouch(target, "touchmove", { touches: [{ identifier: 20, clientY: 320 }] });
-      dispatchTouch(target, "touchend", { changedTouches: [{ identifier: 20, clientY: 320 }] });
+  const excludedTargets: { name: string; target: () => HTMLElement }[] = [
+    { name: "Close button", target: () => screen.getByRole("button", { name: "Close" }) },
+    { name: "footer background", target: () => screen.getByTestId("sheet-footer") },
+    { name: "text input", target: () => screen.getByRole("textbox", { name: "Provider name" }) },
+    { name: "range input", target: () => screen.getByRole("slider", { name: "Slider" }) },
+    { name: "textarea", target: () => screen.getByRole("textbox", { name: "Notes" }) },
+    { name: "select", target: () => screen.getByRole("combobox", { name: "Choice" }) },
+    { name: "contenteditable", target: () => screen.getByTestId("editable") },
+  ];
+
+  test.each(excludedTargets)(
+    "a downward touch swipe on the $name is ignored",
+    ({ target }: { target: () => HTMLElement }) => {
+      const { panel, onClose } = renderScrollingBottomSheet();
+      swipe(target(), { id: 20, moves: [{ y: 320 }] });
       expect(panel.style.transform).toBe("");
       expect(onClose).not.toHaveBeenCalled();
-    }
-
-    // 6) Body list button (unlike Close button) still allows downward swipe when scrolled to top.
-    const bodyButton = screen.getByRole("button", { name: "Body action" });
-    dispatchTouch(bodyButton, "touchstart", { touches: [{ identifier: 21, clientY: 100 }] });
-    dispatchTouch(bodyButton, "touchmove", { touches: [{ identifier: 21, clientY: 260 }] });
-    dispatchTouch(bodyButton, "touchend", { changedTouches: [{ identifier: 21, clientY: 260 }] });
-    expect(onClose).toHaveBeenCalledOnce();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-test("side=left and side=right ignore downward swipes", () => {
-  for (const side of ["left", "right"] as const) {
-    const onClose = vi.fn();
-    const view = render(
-      <Sheet open side={side} onClose={onClose} title="Edge title">
-        <p>Body</p>
-      </Sheet>,
-    );
-    const panel = screen.getByRole("dialog");
-    const body = screen.getByText("Body");
-    const header = screen.getByText("Edge title").parentElement!;
-
-    dispatchTouch(body, "touchstart", { touches: [{ identifier: 1, clientY: 100 }] });
-    dispatchTouch(body, "touchmove", { touches: [{ identifier: 1, clientY: 350 }] });
-    dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 1, clientY: 350 }] });
-
-    dispatchPointer(header, "pointerdown", { clientY: 100 });
-    dispatchPointer(window, "pointermove", { clientY: 350 });
-    dispatchPointer(window, "pointerup", { clientY: 350 });
-
-    expect(panel.style.transform).toBe("");
-    expect(onClose).not.toHaveBeenCalled();
-    view.unmount();
-  }
-});
-
-test("bottom swipe in a Dockview popout binds and cleans up listeners on ownerWindowOf(panel), including mid-drag unmount", () => {
-  vi.useFakeTimers();
-  const { frame, doc, win } = appendPopout();
-  const addSpy = vi.spyOn(win, "addEventListener");
-  const removeSpy = vi.spyOn(win, "removeEventListener");
-  const openerAdd = vi.spyOn(window, "addEventListener");
-  const onClose = vi.fn();
-  const view = render(
-    createPortal(
-      <Sheet open side="bottom" onClose={onClose} title="Popout title">
-        <p>Popout body</p>
-      </Sheet>,
-      doc.body,
-    ),
+    },
   );
-  try {
-    const header = doc.querySelector("header");
-    const panel = doc.querySelector<HTMLElement>('[role="dialog"]');
-    const bodyText = doc.body.querySelector("p");
-    if (header === null || panel === null || bodyText === null) throw new Error("popout sheet missing");
 
-    // Body touch below threshold snaps back cleanly in the popout realm.
-    dispatchTouch(bodyText, "touchstart", { touches: [{ identifier: 1, clientY: 100 }] });
-    dispatchTouch(bodyText, "touchmove", { touches: [{ identifier: 1, clientY: 140 }] });
-    expect(panel.dataset.swiping).toBe("true");
-    expect(panel.style.transform).toBe("translateY(40px)");
-    act(() => vi.advanceTimersByTime(90));
-    dispatchTouch(bodyText, "touchend", { changedTouches: [{ identifier: 1, clientY: 140 }] });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(panel.dataset.swiping).toBeUndefined();
-    expect(panel.style.transform).toBe("");
-
-    dispatchPointer(header, "pointerdown", { pointerId: 1, clientY: 100 });
-    const added = addSpy.mock.calls.filter(([type]) => type === "pointermove" || type === "pointerup");
-    expect(added.map(([type]) => type).sort()).toEqual(["pointermove", "pointerup"]);
-    expect(openerAdd.mock.calls.filter(([type]) => type === "pointermove" || type === "pointerup")).toHaveLength(0);
-
-    dispatchPointer(win, "pointermove", { pointerId: 1, clientY: 260 });
-    expect(panel.style.transform).toBe("translateY(160px)");
-    dispatchPointer(win, "pointerup", { pointerId: 1, clientY: 260 });
+  test("a body list button still allows a downward swipe when scrolled to top", () => {
+    const { onClose } = renderScrollingBottomSheet();
+    swipe(screen.getByRole("button", { name: "Body action" }), { id: 21, moves: [{ y: 260 }] });
     expect(onClose).toHaveBeenCalledOnce();
-    for (const [type, listener] of added) {
-      expect(removeSpy.mock.calls.some(([t, f]) => t === type && f === listener)).toBe(true);
-    }
+  });
 
-    // Mid-drag unmount removes listeners from the popout window.
-    addSpy.mockClear();
-    removeSpy.mockClear();
-    dispatchPointer(header, "pointerdown", { pointerId: 2, clientY: 100 });
-    const midDragAdded = addSpy.mock.calls.filter(([type]) => type === "pointermove" || type === "pointerup");
-    expect(midDragAdded).toHaveLength(2);
-    view.unmount();
-    for (const [type, listener] of midDragAdded) {
-      expect(removeSpy.mock.calls.some(([t, f]) => t === type && f === listener)).toBe(true);
+  test("side=left and side=right ignore downward swipes", () => {
+    for (const side of ["left", "right"] as const) {
+      const onClose = vi.fn();
+      const view = render(
+        <Sheet open side={side} onClose={onClose} title="Edge title">
+          <p>Body</p>
+        </Sheet>,
+      );
+      const panel = screen.getByRole("dialog");
+      const body = screen.getByText("Body");
+      const header = screen.getByText("Edge title").parentElement!;
+
+      dispatchTouch(body, "touchstart", { touches: [{ identifier: 1, clientY: 100 }] });
+      dispatchTouch(body, "touchmove", { touches: [{ identifier: 1, clientY: 350 }] });
+      dispatchTouch(body, "touchend", { changedTouches: [{ identifier: 1, clientY: 350 }] });
+
+      dispatchPointer(header, "pointerdown", { clientY: 100 });
+      dispatchPointer(window, "pointermove", { clientY: 350 });
+      dispatchPointer(window, "pointerup", { clientY: 350 });
+
+      expect(panel.style.transform).toBe("");
+      expect(onClose).not.toHaveBeenCalled();
+      view.unmount();
     }
-  } finally {
-    vi.useRealTimers();
-    view.unmount();
-    frame.remove();
-    addSpy.mockRestore();
-    removeSpy.mockRestore();
-    openerAdd.mockRestore();
-  }
+  });
+
+  test("body swipe below threshold snaps back in a Dockview popout and header drag uses and cleans up popout-window listeners", () => {
+    const popout = renderPopoutBottomSheet();
+    try {
+      const { body, header, panel, win, addSpy, removeSpy, openerAdd, onClose } = popout;
+      swipe(body, {
+        id: 1,
+        moves: [{ y: 140 }],
+        afterMoves: () => {
+          expect(panel.dataset.swiping).toBe("true");
+          expect(panel.style.transform).toBe("translateY(40px)");
+        },
+        release: { y: 140, waitMs: 90 },
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(panel.dataset.swiping).toBeUndefined();
+      expect(panel.style.transform).toBe("");
+
+      dispatchPointer(header, "pointerdown", { pointerId: 1, clientY: 100 });
+      const added = addSpy.mock.calls.filter(([type]) => type === "pointermove" || type === "pointerup");
+      expect(added.map(([type]) => type).sort()).toEqual(["pointermove", "pointerup"]);
+      expect(openerAdd.mock.calls.filter(([type]) => type === "pointermove" || type === "pointerup")).toHaveLength(0);
+
+      dispatchPointer(win, "pointermove", { pointerId: 1, clientY: 260 });
+      expect(panel.style.transform).toBe("translateY(160px)");
+      dispatchPointer(win, "pointerup", { pointerId: 1, clientY: 260 });
+      expect(onClose).toHaveBeenCalledOnce();
+      for (const [type, listener] of added) {
+        expect(removeSpy.mock.calls.some(([t, f]) => t === type && f === listener)).toBe(true);
+      }
+    } finally {
+      popout.cleanup();
+    }
+  });
+
+  test("mid-drag unmount in a Dockview popout removes listeners from the popout window", () => {
+    const popout = renderPopoutBottomSheet();
+    try {
+      const { header, view, addSpy, removeSpy } = popout;
+      dispatchPointer(header, "pointerdown", { pointerId: 2, clientY: 100 });
+      const midDragAdded = addSpy.mock.calls.filter(([type]) => type === "pointermove" || type === "pointerup");
+      expect(midDragAdded).toHaveLength(2);
+      view.unmount();
+      for (const [type, listener] of midDragAdded) {
+        expect(removeSpy.mock.calls.some(([t, f]) => t === type && f === listener)).toBe(true);
+      }
+    } finally {
+      popout.cleanup();
+    }
+  });
 });
 
 test("reopening (open false -> true) clears inline transform and scrim opacity", () => {

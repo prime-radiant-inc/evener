@@ -15,7 +15,6 @@
 // and two live panes never share a seat.
 
 import { act, screen } from "@testing-library/react";
-import type { DockviewApi } from "dockview-core";
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, describe, expect, test } from "vitest";
 import { mountComposerWithHandle, seedRejectedRecovery } from "../panes/session/composer/composerTestUtils";
@@ -36,10 +35,10 @@ import { openTopLevelSession } from "./sessionPlacement";
 import {
   carryComposerSeatForPlacement,
   type OpenPaneRecord,
-  registerDockviewApi,
   resetWorkspaceStoreForTests,
   workspaceStore,
 } from "./workspace";
+import { restorePanels } from "./workspaceTestUtils";
 import "./AppShell"; // side effect: boot-time pane registrations restoreLayout needs
 
 const sessionPane = (
@@ -69,51 +68,6 @@ function placedSeatFor(ref: string): string | undefined {
 
 function seatOfPane(id: string): string | undefined {
   return workspaceStore.getState().panes.find((pane) => pane.id === id)?.composerSeatId;
-}
-
-// The unit-test dockview double from paneRestore.test.ts, for the
-// desktop-restore cells.
-class FakeDockviewApi {
-  panels: Array<{ id: string; params: unknown }> = [];
-  activePanel: { id: string } | undefined = undefined;
-  cleared = false;
-  serialized: unknown = { fake: "layout" };
-  fromJSONBehavior: (data: unknown) => void = () => {};
-
-  toJSON(): unknown {
-    return this.serialized;
-  }
-
-  fromJSON(data: unknown): void {
-    this.fromJSONBehavior(data);
-  }
-
-  clear(): void {
-    this.cleared = true;
-    this.panels = [];
-    this.activePanel = undefined;
-  }
-
-  removePanel(panel: { id: string }): void {
-    this.panels = this.panels.filter((p) => p.id !== panel.id);
-    if (this.activePanel?.id === panel.id) this.activePanel = undefined;
-  }
-}
-
-function asDockviewApi(fake: FakeDockviewApi): DockviewApi {
-  return fake as unknown as DockviewApi;
-}
-
-function restorePanels(panels: Record<string, unknown>): void {
-  const fake = new FakeDockviewApi();
-  fake.fromJSONBehavior = (data) => {
-    const layout = data as { panels?: Record<string, { params?: unknown }> };
-    fake.panels = Object.entries(layout.panels ?? {}).map(([id, panel]) => ({ id, params: panel.params }));
-    const first = Object.keys(layout.panels ?? {})[0];
-    fake.activePanel = first === undefined ? undefined : { id: first };
-  };
-  registerDockviewApi(asDockviewApi(fake));
-  expect(workspaceStore.getState().restoreLayout({ panels })).toBe(true);
 }
 
 const sessionPanel = (id: string, ref: string) => ({

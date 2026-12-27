@@ -55,7 +55,7 @@ done
 [ -n "$crasher" ] || { echo "fuzz-bisect: --crasher is required" >&2; exit 2; }
 [ -n "$good" ]    || { echo "fuzz-bisect: --good is required" >&2; exit 2; }
 [ -f "$crasher" ] || { echo "fuzz-bisect: crasher file not found: $crasher" >&2; exit 2; }
-if ! head -n1 "$crasher" | grep -q '^go test fuzz v1'; then
+if ! grep -q '^go test fuzz v1' < <(head -n1 "$crasher"); then
 	echo "fuzz-bisect: --crasher is not a Go fuzz corpus file (expected a 'go test fuzz v1' header)" >&2
 	exit 2
 fi
@@ -78,6 +78,7 @@ seed_dir="$repo_root/$module/${pkg#./}/testdata/fuzz/$name"
 source "$(dirname "$0")/../lib/scratch-lib.sh" || exit 1
 scratch_dir scratch fuzz-bisect
 trap scratch_rm EXIT
+# shellcheck disable=SC2154 # scratch is assigned by scratch_dir
 cp "$crasher" "$scratch/crasher" || exit 1
 probe="$scratch/probe.sh"
 cat >"$probe" <<'PROBE' || exit 1

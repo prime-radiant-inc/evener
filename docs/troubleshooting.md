@@ -30,6 +30,34 @@ A health reply only means the hub is running. `providers list` shows what's conf
 | Lost browser or phone | [Sign it out](evener-hub.md#cut-off-a-lost-browser). |
 | Leaked token | [Replace the token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). |
 
+### A transcript won't load
+
+After a disconnect, reconnect to the same session. If you still see
+**Loading transcript** or a message such as “thread history failed at
+entry 0”, check the saved file on the session's host. A failed read
+doesn't mean the conversation is empty. **Repairing session history**
+means the index is rebuilding. Give it time to finish.
+
+Use the service's state settings on that host. Doctor searches its own
+environment and ignores the hub's `state_glob`. If the service uses a
+different state location, add `--state-dir DIR` to both commands.
+Set `DIR` to the project directory containing `sessions/`. A missing
+result in your shell's default location can mean you searched the
+wrong directory.
+
+```sh
+evener doctor sessions
+evener doctor transcript SESSION --format outline
+```
+
+Replace `SESSION` with the session ID from the first command.
+If it occurs in several projects, use the listed `proj:PROJECT:ID`. Check
+the list of sessions it couldn't read, too. If Doctor reports
+`unsupported transcript format`, keep the original files. Evener
+reads version 2. An operator can
+[check for version 1 and convert a private copy](../cmd/evener-transcript-v2-upgrade/README.md).
+If the file is missing, follow [A transcript is gone](#a-transcript-is-gone).
+
 ## Providers and models
 
 | What you see | Fix |
@@ -76,7 +104,48 @@ evener doctor transcript SESSION --format outline
 evener doctor apilog SESSION --errors
 ```
 
-Take `SESSION` from the first command. The API log is empty unless `api_log` was on. The output can contain private code, so read it before you share it.
+Replace `SESSION` with a [session selector](cli.md#doctor-session-selectors)
+from the first command. Check the output for private information before sharing it.
+
+### Check a missing reply
+
+Run `evener doctor mutations SESSION --json`. Find the receipt in `journal`.
+If Evener rejected the request, read the rejection message.
+
+- For the first message in a local `thread/start`, match the returned
+  `result.turn.id` to `stable_turn_id` when available. Check only entries
+  whose `method` is `turn/start`. A Stop can mention the same turn.
+  The hub assigns the first input its own mutation ID.
+- For a direct turn request, match `params.clientMutationId` to
+  `client_mutation_id`. If you have a browser outbox record, use
+  `payload.clientMutationId` when nonempty. Otherwise use the row's
+  `clientMutationId`. Retrying an unchanged message can give it a new
+  row while keeping the original request ID.
+
+Look for the same `client_mutation_id` in `input_queue` for messages
+waiting their turn and in `pending_executions` for unfinished work.
+After **Stop**, `queue_held` means the queue is paused. If `steering_held`
+is true, pending steering waits for you to resume it.
+
+A missing receipt leaves the outcome open. The request may never have arrived,
+the daemon may have failed before saving it, or an older version may have
+discarded the record. Check the conversation, files, and any external service
+before you send the request again.
+
+### Check provider attempts
+
+Evener leaves API logging off by default. An empty or missing log tells you
+nothing about how many requests reached the provider. If you need a new
+recording, review what the task will send first. Logs may contain private
+request and response bodies, including in separate delegate files. Enable
+`api_log` for a new session or use `--api-log on` for a one-shot run.
+Repeating a request can incur charges.
+
+Run `evener doctor apilog SESSION --summary` for totals. Use `--errors` to
+inspect failed attempts and `--health` to see retries and unsettled groups.
+Several attempts can belong to one model call. An interrupted stream can
+leave the provider's outcome unknown. Use `--validate` to check the file
+itself. It reports an incomplete last line separately from corrupt records.
 
 ## Check that a backup restores
 
@@ -106,7 +175,23 @@ It passes if your session is listed with nothing unreadable, the transcript show
 
 ## A transcript is gone
 
-Restore it from a backup. If you have none but kept an AgentsView `sessions.db` archive and the session's `.meta.json`, `evener doctor reconstruct` can rebuild a readable copy, though not a resumable session. Copy both files first and follow the [troubleshooting reference](../internal/bundled/skills/operating-evener/references/troubleshooting.md).
+Keep the session stopped. Resuming with only the metadata can create
+an empty transcript. First [check your backup](#check-that-a-backup-restores).
+Preserve any surviving files before you restore anything.
+
+If you have no usable backup, you may still be able to read a copy.
+You need an AgentsView `sessions.db` archive of the conversation and
+the original root session's `.meta.json`. The hub's `index.db` won't
+work. Evener refuses forked or delegated histories.
+
+Follow the [reconstruction guide](../cmd/evener-doctor/RECONSTRUCTION.md)
+to run `evener doctor reconstruct` on private copies. It writes a new
+folder. Check `report.json` for missing tool outputs and compare the
+archive's end time with the last work you remember. The archive may
+end early. A readable transcript gives you no assurance that it's
+safe to resume the session. Check the actual files and any external
+changes before repeating work. Keep the copy offline. Restarting
+the hub can run work that a crashed session already accepted.
 
 ## Report a problem
 

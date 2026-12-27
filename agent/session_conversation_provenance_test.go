@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -143,15 +142,6 @@ func runConversationRequestRace(t *testing.T, incorporate bool) {
 	if outputs != 2 {
 		t.Fatalf("durable communicate outputs = %d, want 2", outputs)
 	}
-}
-
-func conversationRequestContains(req llm.Request, sentinel string) bool {
-	for _, message := range req.Messages {
-		if message.Role == llm.RoleUser && strings.Contains(message.Text(), sentinel) {
-			return true
-		}
-	}
-	return false
 }
 
 type conversationRetryAdapter struct {

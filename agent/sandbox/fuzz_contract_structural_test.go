@@ -94,40 +94,6 @@ func writeStructuralFile(t testing.TB, path, content string) {
 	}
 }
 
-// structuralReRootLanes creates the linked-worktree shape that ReRoot operates
-// on. The parent main checkout and both lanes are siblings under one temp root;
-// all git metadata is materialized directly, not through an external command.
-func structuralReRootLanes(t testing.TB) (main, laneA, laneB string) {
-	t.Helper()
-	root := identifier.ResolveClean(t.TempDir())
-	main = filepath.Join(root, "main")
-	laneA = filepath.Join(root, "lane-a")
-	laneB = filepath.Join(root, "lane-b")
-	common := filepath.Join(main, ".git")
-	for _, dir := range []string{
-		filepath.Join(common, "objects"),
-		filepath.Join(common, "refs"),
-		filepath.Join(common, "logs"),
-		filepath.Join(common, "hooks"),
-		filepath.Join(common, "worktrees", "lane-a"),
-		filepath.Join(common, "worktrees", "lane-b"),
-		laneA,
-		laneB,
-	} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatalf("mkdir structural re-root fixture %q: %v", dir, err)
-		}
-	}
-	writeStructuralFile(t, filepath.Join(common, "HEAD"), "ref: refs/heads/main\n")
-	writeStructuralFile(t, filepath.Join(common, "config"), "[core]\nrepositoryformatversion = 0\n")
-	for _, lane := range []string{laneA, laneB} {
-		entry := filepath.Join(common, "worktrees", filepath.Base(lane))
-		writeStructuralFile(t, filepath.Join(lane, ".git"), "gitdir: "+entry+"\n")
-		writeStructuralFile(t, filepath.Join(entry, "gitdir"), filepath.Join(lane, ".git")+"\n")
-	}
-	return main, laneA, laneB
-}
-
 func FuzzSandboxStructuralContract(f *testing.F) {
 	for _, seed := range []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 255} {
 		f.Add(seed)

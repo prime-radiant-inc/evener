@@ -8,26 +8,20 @@ import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import { type IDBDatabase, IDBFactory, IDBKeyRange, IDBVersionChangeEvent } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import {
-  refreshPendingTurnsProjection,
-  resetPendingTurnsStoreForTests,
-} from "../panes/session/composer/queue/pendingTurnsStore";
+import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/pendingTurnsStore";
 import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
 import { resetWorkspaceStoreForTests } from "../shell/workspace";
-import { connectionStore, resetConnectionStoreForTests } from "./connection";
+import { resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
-import type { MutationOutboxRecord } from "./mutationOutbox";
+import type { MutationIntent, MutationOutboxRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
 import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { holdNextWriteTransaction, wedgeDatabaseOpens } from "./testing/stalledIndexedDB";
 import {
-  acquireBackgroundThread,
   discardRecoveryMutation,
   installHydrationRetrySchedulerForTests,
-  installResumeRetrySchedulerForTests,
   notifyReadyForMutationDispatch,
-  removeQueuedMutation,
   resendRecoveryMutation,
   resetThreadsStoreForTests,
   resumeStopBaseline,
@@ -47,11 +41,12 @@ import {
   readResponse,
 } from "./threadsSessionActionsTestUtils";
 import {
+  expectNoDurableRow,
   flushUntilArrived,
   hydratedFallbackTarget,
   queueIntent,
   recordOutboxWakeups,
-  trackScheduledResumeRetries,
+  withWedgedStorage,
 } from "./threadsStopDurabilityTestUtils";
 
 interface ScheduledHydrationRetry {
@@ -119,6 +114,47 @@ function versionedReadResponse(
   };
 }
 
+type BlockedUnknownRowStaging = {
+  indexedDB: IDBFactory;
+  databaseName: string;
+  storage: MutationOutboxIndexedDB;
+  fake: FakeClient;
+  ours: string;
+};
+
+// The lost-response preamble shared by the guard-registration tests: the
+// queued send commits and registers its row, its reply carries no receipt so
+// the dispatcher parks the row delivery-uncertain without settling it, and the
+// guard holds its id until the test's mint or settle seam runs.
+async function stageBlockedUnknownRow(databaseName: string): Promise<BlockedUnknownRowStaging> {
+  const indexedDB = new IDBFactory();
+  const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName });
+  setMutationStorageForTests(storage);
+  const fake = connectMutationClient();
+  await ensureActiveMutationTarget(fake, "ref_a");
+  await nextMacrotask();
+  onTurnStart(fake);
+  fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  fake.on("turn/queue", () => ({}) as TurnQueueResponse);
+  await threadsStore.getState().queue("ref_a", "ours");
+  for (let i = 0; i < 10; i += 1) await nextMacrotask();
+  const rows = await storage.listOutbox("ref_a");
+  expect(rows).toHaveLength(1);
+  const ours = rows[0]!.clientMutationId;
+  await storage.markUnknown(ours, "blockedUnknown");
+  return { indexedDB, databaseName, storage, fake, ours };
+}
+
+function interruptAndCancelIntent(ref: string): MutationIntent {
+  return {
+    targetRef: ref,
+    method: "turn/interrupt",
+    payload: { ref },
+    attachments: [],
+    optimisticDisplay: { method: "turn/interrupt" },
+  };
+}
+
 // docs/design/stop-cancellation-outbox.md §9 items 2-4: the durability
 // integrations only a full store can express. Units 1-3 pinned the storage
 // transitions, the Stop paths, and the dispatcher's race guards in isolation;
@@ -167,18 +203,12 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
 
     // Storage wedges. Nothing undelivered is left, so the send must dispatch
     // rather than fail closed behind a row that never reached the daemon.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "after the stop");
       await vi.advanceTimersByTimeAsync(11_000);
       await send;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // RoboRev round-4 M2: the Retry mint settles the blockedUnknown predecessor
@@ -192,37 +222,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // must resolve the predecessor's registration synchronously - the same
   // shape the resend path gives the recovery row it consumes.
   test("a minted wire pair does not keep the predecessor's id refusing the fallback", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-mint-resolves-predecessor-id";
-    const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    setMutationStorageForTests(storage);
-    const fake = connectMutationClient();
-    await ensureActiveMutationTarget(fake, "ref_a");
-    await nextMacrotask();
-    onTurnStart(fake);
-    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-    // The queued send commits and registers its row; its attempt's response
-    // carries no receipt (a lost response), so the dispatcher parks the row
-    // without settling it and the guard holds its id.
-    // A lost response: the reply carries no receipt, so the dispatcher
-    // parks the row delivery-uncertain instead of settling it.
-    fake.on("turn/queue", () => ({}) as TurnQueueResponse);
-    await threadsStore.getState().queue("ref_a", "ours");
-    for (let i = 0; i < 10; i += 1) await nextMacrotask();
-    const rows = await storage.listOutbox("ref_a");
-    expect(rows).toHaveLength(1);
-    const ours = rows[0]!.clientMutationId;
-    await storage.markUnknown(ours, "blockedUnknown");
+    const { indexedDB, databaseName, storage, fake, ours } = await stageBlockedUnknownRow(
+      "evener-mutation-outbox-mint-resolves-predecessor-id",
+    );
     // A first Stop crosses the row: the reconcile fence holds the attempted
     // row delivery-uncertain, so the retry's own resync cannot requeue it -
     // only the user's explicit Retry, whose mint is the seam under test.
-    await storage.enqueueInterruptAndCancel({
-      targetRef: "ref_a",
-      method: "turn/interrupt",
-      payload: { ref: "ref_a" },
-      attachments: [],
-      optimisticDisplay: { method: "turn/interrupt" },
-    });
+    await storage.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_a"));
     // The Stop's own interrupt row is real undelivered work while it sits
     // submitting - and the parked blockedUnknown head keeps it from ever
     // dispatching - so settle it directly (its in-band delivery), keeping
@@ -258,13 +264,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     await mintReached.promise;
     const tabB = new MutationOutboxIndexedDB({ indexedDB, databaseName });
     try {
-      await tabB.enqueueInterruptAndCancel({
-        targetRef: "ref_a",
-        method: "turn/interrupt",
-        payload: { ref: "ref_a" },
-        attachments: [],
-        optimisticDisplay: { method: "turn/interrupt" },
-      });
+      await tabB.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_a"));
     } finally {
       tabB.close();
     }
@@ -307,25 +307,9 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // publish every key it retires and register its successor, exactly like
   // the explicit Retry wrapper above.
   test("an automatic requeue's mint clears the predecessor's registration before the pin refresh can", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-automatic-mint-clears-predecessor";
-    const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    setMutationStorageForTests(storage);
-    const fake = connectMutationClient();
-    await ensureActiveMutationTarget(fake, "ref_a");
-    await nextMacrotask();
-    onTurnStart(fake);
-    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-    // A lost response: the reply carries no receipt, so the dispatcher parks
-    // the row delivery-uncertain instead of settling it. The queued send
-    // commits and registers its row, so the guard holds its id.
-    fake.on("turn/queue", () => ({}) as TurnQueueResponse);
-    await threadsStore.getState().queue("ref_a", "ours");
-    for (let i = 0; i < 10; i += 1) await nextMacrotask();
-    const rows = await storage.listOutbox("ref_a");
-    expect(rows).toHaveLength(1);
-    const ours = rows[0]!.clientMutationId;
-    await storage.markUnknown(ours, "blockedUnknown");
+    const { indexedDB, databaseName, storage, fake, ours } = await stageBlockedUnknownRow(
+      "evener-mutation-outbox-automatic-mint-clears-predecessor",
+    );
     // The automatic reconcile: an authoritative read that names no ids
     // proves the parked row absent, so the mint arm supersedes the
     // predecessor and queues a fresh row under the inherited wire id. The
@@ -350,13 +334,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     let openSpy: ReturnType<typeof wedgeDatabaseOpens> | undefined;
     const wedgeEngaged = deferred<void>();
     const stopThenWedge = async () => {
-      await storage.enqueueInterruptAndCancel({
-        targetRef: "ref_a",
-        method: "turn/interrupt",
-        payload: { ref: "ref_a" },
-        attachments: [],
-        optimisticDisplay: { method: "turn/interrupt" },
-      });
+      await storage.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_a"));
       storage.close();
       openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
       wedgeEngaged.resolve();
@@ -438,32 +416,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // work left. The wrapper must clear every retired sibling id
   // synchronously, the same shape the resend wrapper gives retiredIds.
   test("a settlement that retires wire siblings clears their in-memory delivery registrations", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-settle-clears-sibling-registrations";
-    const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    setMutationStorageForTests(storage);
-    const fake = connectMutationClient();
-    await ensureActiveMutationTarget(fake, "ref_a");
-    await nextMacrotask();
-    onTurnStart(fake);
-    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-    fake.on("turn/queue", () => ({}) as TurnQueueResponse);
-    await threadsStore.getState().queue("ref_a", "ours");
-    for (let i = 0; i < 10; i += 1) await nextMacrotask();
-    const rows = await storage.listOutbox("ref_a");
-    expect(rows).toHaveLength(1);
-    const ours = rows[0]!.clientMutationId;
-    await storage.markUnknown(ours, "blockedUnknown");
+    const { indexedDB, databaseName, storage, fake, ours } = await stageBlockedUnknownRow(
+      "evener-mutation-outbox-settle-clears-sibling-registrations",
+    );
     // A first Stop crosses the row so the explicit Retry's mint arm runs (the
     // resync's own automatic requeue cannot reach it); the Stop's interrupt
     // rows park behind the blockedUnknown head and are settled directly.
-    await storage.enqueueInterruptAndCancel({
-      targetRef: "ref_a",
-      method: "turn/interrupt",
-      payload: { ref: "ref_a" },
-      attachments: [],
-      optimisticDisplay: { method: "turn/interrupt" },
-    });
+    await storage.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_a"));
     const interrupts = (await storage.listOutbox("ref_a")).filter((record) => record.method === "turn/interrupt");
     for (const interrupt of interrupts)
       expect(await storage.settleReceipt(interrupt.clientMutationId, "reflected")).toBe(true);
@@ -483,10 +442,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // Storage hiccups before any pin refresh can recompute the guard: the
     // fallback send must proceed on the in-memory registrations alone, and
     // B's retired id must not keep the ref armed.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       let failure: unknown;
       const sendOutcome = threadsStore
         .getState()
@@ -501,10 +457,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       await sendOutcome;
       expect(failure).toBeUndefined();
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // Round-6 review M:817 - when the wire's own row is long gone, the
@@ -514,22 +467,9 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // the settlement that deleted it, and a following persistence read that
   // fails keeps the fallback guard armed on a row that no longer exists.
   test("a settlement by fallback subject clears the replacement's in-memory registration", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-settle-fallback-clears-registration";
-    const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    setMutationStorageForTests(storage);
-    const fake = connectMutationClient();
-    await ensureActiveMutationTarget(fake, "ref_a");
-    await nextMacrotask();
-    onTurnStart(fake);
-    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-    fake.on("turn/queue", () => ({}) as TurnQueueResponse);
-    await threadsStore.getState().queue("ref_a", "ours");
-    for (let i = 0; i < 10; i += 1) await nextMacrotask();
-    const rows = await storage.listOutbox("ref_a");
-    expect(rows).toHaveLength(1);
-    const ours = rows[0]!.clientMutationId;
-    await storage.markUnknown(ours, "blockedUnknown");
+    const { indexedDB, databaseName, storage, fake, ours } = await stageBlockedUnknownRow(
+      "evener-mutation-outbox-settle-fallback-clears-registration",
+    );
     // The blocked row's pre-daemon refusal moves it into recovery; the
     // recovery's byte-identical resend (the runtime's own path, which
     // registers the fresh row undelivered) consumes it, so the wire's
@@ -550,10 +490,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // Storage hiccups before any pin refresh can recompute the guard: the
     // fallback send must proceed on in-memory registrations alone, and the
     // deleted subject's id must not keep the ref armed.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       let failure: unknown;
       const sendOutcome = threadsStore
         .getState()
@@ -568,10 +505,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       await sendOutcome;
       expect(failure).toBeUndefined();
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // A recovery row leaves the outbox with its id still registered; discarding
@@ -602,18 +536,12 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     expect(await discardRecoveryMutation(row.clientMutationId, "ref_a")).toBe(true);
 
     // Storage wedges; the row's id must not refuse the fallback.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "after the discard");
       await vi.advanceTimersByTimeAsync(11_000);
       await send;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // The discard deletes a shared recovery row the same way a retire does, so
@@ -657,19 +585,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     ]);
 
     // Storage wedges; the row the read seeded still refuses the fallback.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "after the reload");
       const rejection = expect(send).rejects.toBeInstanceOf(MutationStorageTimeoutError);
       await vi.advanceTimersByTimeAsync(11_000);
       await rejection;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // The rebuilt guard's delivery rule, and the settled case's cause: the settle
@@ -710,19 +632,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
 
     // Storage wedges; with the id resolved by the settle, B may take the
     // fallback even though no read ever succeeded after the settle.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "B");
       await vi.advanceTimersByTimeAsync(11_000);
       await send;
       // A's settled dispatch plus B's fallback.
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(2);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // The rebuilt guard's failed-read rule: a read that fails proves nothing, so
@@ -761,19 +677,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     for (let i = 0; i < 10; i += 1) await nextMacrotask();
     expect(attempted).toBe(true);
 
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "after the reload");
       const rejection = expect(send).rejects.toBeInstanceOf(MutationStorageTimeoutError);
       await vi.advanceTimersByTimeAsync(11_000);
       await rejection;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // The fallback discards the RPC response. What projects the turn, then? The
@@ -797,18 +707,12 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     await threadsStore.getState().ensureThread("ref_a");
     onTurnStart(fake);
 
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "hello");
       await vi.advanceTimersByTimeAsync(10_000);
       await send;
       expect(fake.calls.some((call) => call.method === "turn/start")).toBe(true);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
     // Nothing is left stuck optimistic: the fallback wrote no durable or
     // optimistic row for this send.
     const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
@@ -898,103 +802,95 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     expect(enqueueAttempts).toBe(1);
   });
 
-  // A Stop is the one durable write that must NOT take the direct fallback.
-  // Its enqueue is enqueueInterruptAndCancel: the ref's cancelable rows turn
-  // "canceled" in the same transaction that writes the turn/interrupt record,
-  // both land or neither does. A fallback that dispatched turn/interrupt while
-  // writing no cancels would interrupt the turn and leave the queued messages
-  // the click was cancelling still queued - to be dispatched later, exactly
-  // what the click meant to stop. So a Stop whose storage never answers must
-  // fail closed: nothing reaches the daemon and nothing is durably written.
-  test("a Stop whose storage never answers stays fail-closed: no interrupt reaches the daemon and no durable row is written", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-stop-wedged";
-    // Hydrate on working storage first, exactly like the send case: the
-    // runtime's connection opens here, so it is the Stop that meets the wedge.
-    const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
-    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  // The direct fallback answers only the composer's four send verbs. Stop,
+  // Clear, a note save and Promote keep their own durable contracts and stay
+  // fail-closed: nothing reaches the daemon and nothing is durably written.
+  type Actions = ReturnType<typeof threadsStore.getState>;
+  test.each<{
+    verb: string;
+    databaseName: string;
+    advanceMs: number;
+    wireMethod: string;
+    register: (fake: FakeClient) => void;
+    invoke: (actions: Actions) => Promise<unknown>;
+  }>([
+    {
+      // A Stop's enqueue is enqueueInterruptAndCancel: the ref's cancelable
+      // rows turn "canceled" in the same transaction that writes the
+      // turn/interrupt record, both land or neither does. A fallback that
+      // dispatched turn/interrupt while writing no cancels would interrupt the
+      // turn and leave the queued messages the click was cancelling still
+      // queued. Both enqueue attempts end on their own watchdog before the
+      // failure.
+      verb: "a Stop",
+      databaseName: "evener-mutation-outbox-stop-wedged",
+      advanceMs: 21_000,
+      wireMethod: "turn/interrupt",
+      register: (fake) => {
+        fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+      },
+      invoke: (actions) => actions.interrupt("ref_a"),
+    },
+    {
+      // A fallback clear would skip applyClearResponse, leaving stale local
+      // state until the next read. The click-time capture read is the clear's
+      // first storage call; its watchdog ends the attempt.
+      verb: "a Clear",
+      databaseName: "evener-mutation-outbox-clear-wedged",
+      advanceMs: 11_000,
+      wireMethod: "thread/clear",
+      register: (fake) => {
+        fake.on("thread/clear", (params) => clearResponse(params, testThread("ref_a")));
+      },
+      invoke: (actions) => actions.clearThread("ref_a"),
+    },
+    {
+      // A fallback note would never fire setHumanNote's onCommitted, so the
+      // note panel never marks the draft saved.
+      verb: "a note save",
+      databaseName: "evener-mutation-outbox-note-wedged",
+      advanceMs: 11_000,
+      wireMethod: "notes/human/set",
+      register: (fake) => {
+        fake.on("notes/human/set", (params) => ({
+          note: "a note",
+          receipt: mutationReceipt(params.clientMutationId),
+        }));
+      },
+      invoke: (actions) => actions.setHumanNote("ref_a", "a note"),
+    },
+    {
+      // turn/promoteQueuedAsSteer is a queue action, not a composer send.
+      verb: "a Promote",
+      databaseName: "evener-mutation-outbox-promote-fenced",
+      advanceMs: 10_000,
+      wireMethod: "turn/promoteQueuedAsSteer",
+      register: () => {},
+      invoke: (actions) => actions.promoteQueuedAsSteer("ref_a", 0, "entry_1", { text: "promote while wedged" }),
+    },
+  ])(
+    "$verb whose storage never answers stays fail-closed: no $wireMethod reaches the daemon and no durable row is written",
+    async ({ databaseName, advanceMs, wireMethod, register, invoke }) => {
+      const indexedDB = new IDBFactory();
+      // Hydrate on working storage first, exactly like the send case: the
+      // runtime's connection opens here, so it is the verb that meets the
+      // wedge.
+      const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
+      register(fake);
 
-    // Retire the connection, then make the factory's next open never answer.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
-      const stop = threadsStore.getState().interrupt("ref_a");
-      const rejection = expect(stop).rejects.toBeInstanceOf(MutationStorageTimeoutError);
-      // Both enqueue attempts end on their own watchdog before the failure.
-      await vi.advanceTimersByTimeAsync(21_000);
-      await rejection;
-      // Stop must not fall back: the interrupt never reaches the daemon.
-      expect(fake.calls.filter((call) => call.method === "turn/interrupt")).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
-    // ...and no durable row was written for it.
-    const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    expect(await reader.listOutbox("ref_a")).toEqual([]);
-    reader.close();
-  });
-
-  // thread/clear and notes/human/set carry their own durable contracts and must
-  // NOT take the direct fallback: a fallback clear would skip applyClearResponse
-  // (leaving stale local state until the next read) and a fallback note would
-  // never fire setHumanNote's onCommitted (so the note panel never marks the
-  // draft saved). Only the composer's four send verbs fall back; both of these
-  // stay fail-closed.
-  test("a Clear whose storage never answers stays fail-closed: no thread/clear reaches the daemon and no durable row is written", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-clear-wedged";
-    const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
-    fake.on("thread/clear", (params) => clearResponse(params, testThread("ref_a")));
-
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
-      const clear = threadsStore.getState().clearThread("ref_a");
-      const rejection = expect(clear).rejects.toBeInstanceOf(MutationStorageTimeoutError);
-      // The click-time capture read is the clear's first storage call; its
-      // watchdog ends the attempt.
-      await vi.advanceTimersByTimeAsync(11_000);
-      await rejection;
-      // The clear must not fall back: it never reaches the daemon.
-      expect(fake.calls.filter((call) => call.method === "thread/clear")).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
-    // ...and no durable row was written for it.
-    const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    expect(await reader.listOutbox("ref_a")).toEqual([]);
-    reader.close();
-  });
-
-  test("a note save whose storage never answers stays fail-closed: no notes/human/set reaches the daemon and no durable row is written", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-note-wedged";
-    const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
-    fake.on("notes/human/set", (params) => ({ note: "a note", receipt: mutationReceipt(params.clientMutationId) }));
-
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
-      const save = threadsStore.getState().setHumanNote("ref_a", "a note");
-      const rejection = expect(save).rejects.toBeInstanceOf(MutationStorageTimeoutError);
-      await vi.advanceTimersByTimeAsync(11_000);
-      await rejection;
-      // The note save must not fall back: it never reaches the daemon.
-      expect(fake.calls.filter((call) => call.method === "notes/human/set")).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
-    // ...and no durable row was written for it.
-    const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    expect(await reader.listOutbox("ref_a")).toEqual([]);
-    reader.close();
-  });
+      // Retire the connection, then make the factory's next open never answer.
+      await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
+        const pending = invoke(threadsStore.getState());
+        const rejection = expect(pending).rejects.toBeInstanceOf(MutationStorageTimeoutError);
+        await vi.advanceTimersByTimeAsync(advanceMs);
+        await rejection;
+        // The verb must not fall back: the wire call never reaches the daemon.
+        expect(fake.calls.filter((call) => call.method === wireMethod)).toEqual([]);
+      });
+      // ...and no durable row was written for it.
+      await expectNoDurableRow({ indexedDB, databaseName });
+    },
+  );
 
   // §4's stop barrier is the click's OWN storage observation. When the durable
   // write times out, the enqueue retries it - but the retry must reuse the
@@ -1099,13 +995,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // premise - and its epoch bump is the one trace the release must catch.
     const tabB = new MutationOutboxIndexedDB();
     try {
-      const interrupt = await tabB.enqueueInterruptAndCancel({
-        targetRef: "ref_a",
-        method: "turn/interrupt",
-        payload: { ref: "ref_a" },
-        attachments: [],
-        optimisticDisplay: { method: "turn/interrupt" },
-      });
+      const interrupt = await tabB.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_a"));
       expect((await tabB.getOutbox(canceled.clientMutationId))?.state).toBe("canceled");
 
       // The mint finally issues - after the Stop, the finding's order. A
@@ -1195,13 +1085,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // The warm tab's Stop commits while the cold tab's connection is still
     // opening, before the capture read resolves. No yield precedes it: this
     // is exactly the queue position the click-time request has to own.
-    await tabB.enqueueInterruptAndCancel({
-      targetRef: "ref_a",
-      method: "turn/interrupt",
-      payload: { ref: "ref_a" },
-      attachments: [],
-      optimisticDisplay: { method: "turn/interrupt" },
-    });
+    await tabB.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_a"));
     expect(await retry).toBe(true);
     // The Stop's own cancel scan skipped the canceled row, so the capture's
     // commit-order compare is the only fence that can still catch it — and
@@ -1272,13 +1156,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // reconcile fence holds it - no automatic path reopens it.
     await storage.markAttempted(clientMutationId);
     await storage.markUnknown(clientMutationId, "blockedUnknown");
-    await storage.enqueueInterruptAndCancel({
-      targetRef: "ref_b",
-      method: "turn/interrupt",
-      payload: { ref: "ref_b" },
-      attachments: [],
-      optimisticDisplay: { method: "turn/interrupt" },
-    });
+    await storage.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_b"));
     expect((await storage.getOutbox(clientMutationId))?.state).toBe("blockedUnknown");
     expect(await storage.restoreProvenAbsent("ref_a", new Set())).not.toContain(clientMutationId);
 
@@ -1323,13 +1201,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     const clientMutationId = seeded.clientMutationId;
 
     // A Stop on the still-displayed ref_b cancels the unattempted resend.
-    await storage.enqueueInterruptAndCancel({
-      targetRef: "ref_b",
-      method: "turn/interrupt",
-      payload: { ref: "ref_b" },
-      attachments: [],
-      optimisticDisplay: { method: "turn/interrupt" },
-    });
+    await storage.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_b"));
     expect((await storage.getOutbox(clientMutationId))?.state).toBe("canceled");
 
     // The mint seam: the retry has read the row, captured its pair, and
@@ -1351,13 +1223,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // epoch's bump is the one trace the release must catch.
     const tabB = new MutationOutboxIndexedDB();
     try {
-      await tabB.enqueueInterruptAndCancel({
-        targetRef: "ref_b",
-        method: "turn/interrupt",
-        payload: { ref: "ref_b" },
-        attachments: [],
-        optimisticDisplay: { method: "turn/interrupt" },
-      });
+      await tabB.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_b"));
 
       // The mint finally issues - after the Stop, the finding's order. The
       // displayed half of the capture compare catches it: nothing absorbs
@@ -2253,1440 +2119,4 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     threadsStore.getState().releaseThread("ref_gone");
     expect(threadsStore.getState().threads.has("ref_gone")).toBe(false);
   });
-});
-
-// A drive that never reached the hub - no ready client - checked nothing: the
-// failure publishes, but no second request goes out.
-test("a resume failure that never reached the hub sends no second request", async ({ onTestFinished }) => {
-  const restoreResumeScheduler = installResumeRetrySchedulerForTests(() => () => undefined);
-  onTestFinished(restoreResumeScheduler);
-  const ref = "local:uncertain-unreached-resume";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const row = await storage.enqueueIntent({
-    targetRef: ref,
-    threadId: `thr_${ref}`,
-    method: "turn/queue",
-    payload: { ref, input: [{ type: "text", text: "fate unknown" }] },
-    attachments: [],
-    optimisticDisplay: { text: "fate unknown" },
-  });
-  await storage.markAttempted(row.clientMutationId);
-  await storage.markUnknown(row.clientMutationId, "blockedUnknown");
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => {
-    const response = readResponse(ref);
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  await threadsStore.getState().ensureThread(ref);
-  await refreshPendingTurnsProjection(ref);
-  await flushIndexedDBUntil(() => false);
-  // With the hub reachable, the drive's resume request goes out and the hub
-  // refuses it.
-  fake.on("thread/resume", () => {
-    throw new Error("rendezvous timed out");
-  });
-  await threadsStore.getState().resumeSession(ref);
-  // The hub-reachable failure published.
-  expect(threadsStore.getState().resumeFailures.has(ref)).toBe(true);
-  // Then, with no ready client, a later drive fails before any request goes out,
-  // and no second resume request exists.
-  connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
-  await threadsStore.getState().resumeSession(ref);
-  expect(threadsStore.getState().resumeFailures.has(ref)).toBe(true);
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-});
-
-// A drive whose client died mid-reconnect - after readiness, before any resume
-// request left - issued nothing: the connection's death is not a retry.
-test("a resume drive whose reconnect dies before its request issues nothing", async ({ onTestFinished }) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:dead-reconnect-counts-nothing";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const row = await storage.enqueueIntent({
-    targetRef: ref,
-    threadId: `thr_${ref}`,
-    method: "turn/queue",
-    payload: { ref, input: [{ type: "text", text: "fate unknown" }] },
-    attachments: [],
-    optimisticDisplay: { text: "fate unknown" },
-  });
-  await storage.markAttempted(row.clientMutationId);
-  await storage.markUnknown(row.clientMutationId, "blockedUnknown");
-  let releaseHeldPreCapture!: () => void;
-  const heldPreCapture = new Promise<void>((resolve) => {
-    releaseHeldPreCapture = resolve;
-  });
-  let epochReads = 0;
-  const realReadStopEpoch = storage.readStopEpoch.bind(storage);
-  storage.readStopEpoch = async (targetRef: string) => {
-    epochReads += 1;
-    const value = await realReadStopEpoch(targetRef);
-    if (epochReads === 1) await heldPreCapture;
-    return value;
-  };
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  // The press drive begins and parks on its pre-capture read, ready and
-  // inside the client's resume: releasing lets it into the fake's reconnect
-  // stand-in, and the close staged in that same turn rejects it there,
-  // before its request - the hub never hears anything.
-  const drive = threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(epochReads).toBe(1));
-  // Release the pre-capture read and let exactly the drive's microtask chain
-  // reach the fake's one-microtask reconnect stand-in - past the call-time
-  // state check, before the post-await closure check - then close the client
-  // inside that window, as a dead reconnect would.
-  releaseHeldPreCapture();
-  await null;
-  await null;
-  act(() => {
-    fake.close();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await drive;
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
-});
-
-// The armed retry must also honor a Stop this page never saw: another tab's
-// force-stop bumps the ref's DURABLE stop epoch - the same write that cancels
-// the parked rows - not this page's Stop generations, so the fire-time
-// page-local checks alone would re-drive the resume and restart the daemon
-// the other tab's user just stopped. The armed retry carries the epoch it
-// was armed under and retires when it moved.
-test("a durable Stop from outside this page retires the pending resume retry", async ({ onTestFinished }) => {
-  const scheduledResumeRetries: { attempt: number; fire: () => void; cancelled: boolean }[] = [];
-  const restoreResumeScheduler = installResumeRetrySchedulerForTests((attempt, retry) => {
-    const scheduled = { attempt, fire: retry, cancelled: false };
-    scheduledResumeRetries.push(scheduled);
-    return () => {
-      scheduled.cancelled = true;
-    };
-  });
-  onTestFinished(restoreResumeScheduler);
-  const ref = "local:cross-tab-stop-epoch";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    throw new Error("rendezvous timed out");
-  });
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true);
-  // Another tab force-stops the session: its cancellation write bumps the
-  // durable stop epoch in the shared store, invisible to this page's Stop
-  // generations.
-  const otherTab = new MutationOutboxIndexedDB();
-  await otherTab.cancelUnattempted(ref);
-  otherTab.close();
-  // The fired retry finds the epoch moved and retires without re-driving: no
-  // second resume reaches the hub and no replacement retry is armed. The
-  // entry's cancel handle was already consumed by the fire itself, so the
-  // retirement is observed through what does not happen next - settled through
-  // the epoch read the fire performs and, had it driven, the failure and
-  // re-arm that would follow.
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  expect(scheduledResumeRetries).toHaveLength(1);
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-});
-
-// A Stop from another tab can land WHILE a resume attempt is in flight - the
-// force-stop kills the daemon the resume reaches, so the attempt fails as a
-// plain transport failure and the page-local baselines are unmoved. The armed
-// retry must carry the epoch from BEFORE the attempt: one armed with the
-// post-Stop epoch adopts that Stop as its baseline and, once the stop drain
-// settles, restarts the session the other tab's user stopped.
-test("a durable Stop from outside this page mid-attempt retires the armed retry at fire", async ({
-  onTestFinished,
-}) => {
-  const scheduledResumeRetries: { attempt: number; fire: () => void; cancelled: boolean }[] = [];
-  const restoreResumeScheduler = installResumeRetrySchedulerForTests((attempt, retry) => {
-    const scheduled = { attempt, fire: retry, cancelled: false };
-    scheduledResumeRetries.push(scheduled);
-    return () => {
-      scheduled.cancelled = true;
-    };
-  });
-  onTestFinished(restoreResumeScheduler);
-  const ref = "local:mid-attempt-cross-tab-stop";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  let rejectResume!: (error: Error) => void;
-  const heldResume = new Promise<ThreadReadResponse>((_, reject) => {
-    rejectResume = reject;
-  });
-  fake.on("thread/resume", () => heldResume);
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  const drive = threadsStore.getState().resumeSession(ref);
-  // The attempt's resume RPC is on the wire, so the attempt (and the durable
-  // epoch it must capture) has fully begun.
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1));
-  // Another tab force-stops the session: the cancellation write bumps the
-  // durable stop epoch; this page's Stop generations are unmoved.
-  const otherTab = new MutationOutboxIndexedDB();
-  await otherTab.cancelUnattempted(ref);
-  otherTab.close();
-  // The Stop killed the daemon the resume reached: the attempt fails as a
-  // plain transport failure, and the failure arms the paced retry.
-  rejectResume(new Error("connection reset by peer"));
-  await drive;
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // The armed retry carries the attempt's pre-Stop epoch: firing it finds the
-  // epoch moved and retires without re-driving, so no second resume reaches
-  // the hub and no replacement retry is armed.
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  expect(scheduledResumeRetries).toHaveLength(1);
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-});
-
-// A Stop can land while a fired retry's epoch read is still pending: the read
-// opened its transaction before the Stop's cancellation write, so it resolves
-// with the pre-Stop snapshot and the epoch comparison alone passes. The fire
-// must re-decide at the point it acquires the drive - the entry may already be
-// retired, or a newer owner may have replaced it - or it waits out the Stop's
-// drain and resumes the session the user just stopped.
-test("a force-stop landing while the fired retry's epoch read is pending retires it without driving", async ({
-  onTestFinished,
-}) => {
-  const scheduledResumeRetries: { attempt: number; fire: () => void; cancelled: boolean }[] = [];
-  const restoreResumeScheduler = installResumeRetrySchedulerForTests((attempt, retry) => {
-    const scheduled = { attempt, fire: retry, cancelled: false };
-    scheduledResumeRetries.push(scheduled);
-    return () => {
-      scheduled.cancelled = true;
-    };
-  });
-  onTestFinished(restoreResumeScheduler);
-  const ref = "local:fire-read-racing-stop";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    throw new Error("rendezvous timed out");
-  });
-  fake.on("evener/thread/forceStop", () => ({}));
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // Fire and force-stop in the same synchronous block: the fire's epoch read
-  // issues its transaction first, so the read resolves with the pre-Stop
-  // snapshot while the Stop retires the armed retry and bumps the page's
-  // own generations.
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-    void threadsStore.getState().forceStop(ref);
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  // The fire consumed the entry's cancel handle before the Stop ran, so
-  // retirement is observed through what does not happen: the fired wake does
-  // not wait out the stop drain and drive a second resume.
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-});
-
-// A fired retry whose drive cannot even begin - the hub is gone, so the
-// readiness check throws before the attempt captures anything - must re-arm
-// carrying the SAME durable fence the fired entry was armed with. An arm with
-// no fence drops the epoch comparison for the whole backoff chain, so a
-// force-stop from another tab during that window would be ignored and the next
-// retry, once the hub is back, restarts the session the user stopped.
-test("a disconnected retry's re-arm keeps the durable fence for a later foreign Stop", async ({ onTestFinished }) => {
-  const scheduledResumeRetries: { attempt: number; fire: () => void; cancelled: boolean }[] = [];
-  const restoreResumeScheduler = installResumeRetrySchedulerForTests((attempt, retry) => {
-    const scheduled = { attempt, fire: retry, cancelled: false };
-    scheduledResumeRetries.push(scheduled);
-    return () => {
-      scheduled.cancelled = true;
-    };
-  });
-  onTestFinished(restoreResumeScheduler);
-  const ref = "local:offline-retry-keeps-fence";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const readFenced = (target: FakeClient) => {
-    target.on("thread/read", () => {
-      const response = readResponse(ref, { status: { type: "notLoaded" } });
-      response.thread.evener.resumeRequired = true;
-      response.thread.evener.mutationStateAuthoritative = false;
-      return response;
-    });
-    target.on("thread/resume", () => {
-      throw new Error("rendezvous timed out");
-    });
-  };
-  const first = connectMutationClient();
-  readFenced(first);
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // The hub goes away: the fired retry's drive fails the readiness check
-  // before the attempt captures anything, and its re-arm inherits the fired
-  // entry's durable fence.
-  first.close();
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await flushMicrotasks();
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(2));
-  // Another tab force-stops the session while this page is still offline.
-  const otherTab = new MutationOutboxIndexedDB();
-  await otherTab.cancelUnattempted(ref);
-  otherTab.close();
-  // The hub is back; the next retry fires and the inherited fence must find
-  // the bumped epoch and retire without re-driving the stopped session.
-  const second = connectMutationClient();
-  readFenced(second);
-  act(() => {
-    scheduledResumeRetries[1]?.fire();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  expect(second.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
-  expect(first.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-});
-
-// The FIRST drive can fail before it ever reaches the hub: no ready client,
-// so the attempt throws at the readiness check having issued nothing. That
-// failure still arms the retry owner, and the arm must carry the ref's
-// durable stop fence read from storage even though the drive never connected
-// - an arm with no fence can never mismatch at fire, so a force-stop another
-// tab lands while this page waits would be invisible, and the retry would
-// re-drive the resume once connectivity returns, restarting the session the
-// other tab stopped.
-test("a drive that never reached the hub still arms with the durable fence", async ({ onTestFinished }) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:offline-first-arm-keeps-fence";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    throw new Error("rendezvous timed out");
-  });
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  // The hub is unreachable before the first drive ever begins: the drive
-  // fails the readiness check without issuing anything, and its failure arms
-  // the retry owner.
-  fake.close();
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // Another tab force-stops the session while this page is still offline.
-  const otherTab = new MutationOutboxIndexedDB();
-  await otherTab.cancelUnattempted(ref);
-  otherTab.close();
-  // Connectivity returns and the retry fires: the arm's fence must find the
-  // bumped epoch and retire without re-driving the stopped session.
-  const back = connectMutationClient();
-  back.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  back.on("thread/resume", () => {
-    throw new Error("rendezvous timed out");
-  });
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  expect(back.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
-  // The fired entry retired without re-arming: a re-drive's failure would
-  // have scheduled a second entry.
-  expect(scheduledResumeRetries).toHaveLength(1);
-});
-
-// A press can join a drive a Stop is about to cancel, and which way the
-// pressed work goes depends on the order of the two: a press that arrived
-// AFTER the Stop is fresh intent - the user pressed Send on an already-stopped
-// session, asking for a resume of its own - so its row must not park forever
-// just because it rode the doomed drive; a press that arrived BEFORE the Stop
-// was superseded by it and stays canceled.
-test("a Send pressed after the Stop that canceled the in-flight drive starts its own drive", async ({
-  onTestFinished,
-}) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:post-stop-press-restarts";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  let resumeAttempts = 0;
-  let releaseHeldResume!: (response: ThreadReadResponse) => void;
-  const heldResume = new Promise<ThreadReadResponse>((resolve) => {
-    releaseHeldResume = resolve;
-  });
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    resumeAttempts += 1;
-    if (resumeAttempts === 1) throw new Error("rendezvous timed out");
-    return heldResume;
-  });
-  fake.on("thread/shutdown", () => ({}));
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  // The first press fails at the hub and arms the paced retry.
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // The retry's drive is in flight, holding its resume RPC on the wire.
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await waitFor(() => expect(resumeAttempts).toBe(2));
-  // The user force-stops the session while that drive is still in flight.
-  await act(async () => {
-    await threadsStore.getState().shutdown(ref);
-  });
-  // Then presses Send: the press joins the doomed in-flight drive.
-  const joined = threadsStore.getState().resumeSession(ref);
-  // The held RPC answers; the drive meets the Stop at its fence and cancels.
-  await act(async () => {
-    releaseHeldResume(readResponse(ref, { status: { type: "idle" } }));
-  });
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await joined;
-  // The post-Stop press is fresh intent: its own drive starts once the
-  // canceled one settles, and asks the hub to resume again.
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  expect(resumeAttempts).toBe(3);
-  // The press's own drive landed, and its success retires the canceled
-  // drive's failure record: nothing of the press stays parked or toasting.
-  expect(threadsStore.getState().resumeFailures.has(ref)).toBe(false);
-});
-
-test("a Send pressed before the Stop that canceled the drive stays canceled", async ({ onTestFinished }) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:pre-stop-press-stays-canceled";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  let resumeAttempts = 0;
-  let releaseHeldResume!: (response: ThreadReadResponse) => void;
-  const heldResume = new Promise<ThreadReadResponse>((resolve) => {
-    releaseHeldResume = resolve;
-  });
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    resumeAttempts += 1;
-    if (resumeAttempts === 1) throw new Error("rendezvous timed out");
-    return heldResume;
-  });
-  fake.on("thread/shutdown", () => ({}));
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await waitFor(() => expect(resumeAttempts).toBe(2));
-  // The press joins FIRST; the user's Stop is the later, superseding word.
-  const joined = threadsStore.getState().resumeSession(ref);
-  await act(async () => {
-    await threadsStore.getState().shutdown(ref);
-  });
-  await act(async () => {
-    releaseHeldResume(readResponse(ref, { status: { type: "idle" } }));
-  });
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await joined;
-  // No drive of its own starts: the press stays canceled with the drive it
-  // joined, and no third resume request exists.
-  expect(resumeAttempts).toBe(2);
-  expect(scheduledResumeRetries).toHaveLength(1);
-});
-
-// The drive a post-Stop press joins can abort BEFORE its resume ever
-// answers: the Stop trips one of the drive's own fences - the page-local
-// baseline or a durable epoch re-read - so the drive never adopts an
-// identity and its catch sees no resumed ref. That must not strand the
-// press either: the join still arrived after the Stop, so the press is
-// still fresh intent and its own drive still starts.
-test("a Send pressed after the Stop that aborted the drive before its request starts its own drive", async ({
-  onTestFinished,
-}) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:post-stop-press-aborted-drive";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  let resumeAttempts = 0;
-  // The epoch reads this scenario rides on, in order: the first press's
-  // pre-capture read, the fire's re-check, the fired drive's pre-capture,
-  // and the fired drive's reconnect-hook revalidation - the fourth is held so
-  // the Stop and the press can land while the drive is mid-hook, before its
-  // request and before any resume answer could name an identity.
-  let epochReads = 0;
-  let releaseHeldEpochRead!: () => void;
-  const heldEpochRead = new Promise<void>((resolve) => {
-    releaseHeldEpochRead = resolve;
-  });
-  const realReadStopEpoch = storage.readStopEpoch.bind(storage);
-  storage.readStopEpoch = async (targetRef: string) => {
-    epochReads += 1;
-    const value = await realReadStopEpoch(targetRef);
-    if (epochReads === 4) await heldEpochRead;
-    return value;
-  };
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    resumeAttempts += 1;
-    throw new Error("rendezvous timed out");
-  });
-  fake.on("thread/shutdown", () => ({}));
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  // The first press fails at the hub and arms the paced retry.
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // The fired drive reaches its hook's revalidation read and holds there.
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await waitFor(() => expect(epochReads).toBe(4));
-  // The user force-stops - the generations move - and then presses Send,
-  // which joins the still-in-flight drive after the Stop.
-  act(() => {
-    void threadsStore.getState().shutdown(ref);
-  });
-  const joined = threadsStore.getState().resumeSession(ref);
-  // The held read resolves with its pre-Stop snapshot, so the hook's own
-  // comparison passes; the page-local fence re-check that follows is what
-  // meets the Stop. The drive aborts having never issued its request or
-  // adopted any identity.
-  await act(async () => {
-    releaseHeldEpochRead();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await joined;
-  // The press's own drive issues the request the aborted drive never did.
-  expect(resumeAttempts).toBe(2);
-  // Await its failure's arm so this test ends with the whole catch tail
-  // settled rather than leaving the next test to observe it.
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(2));
-});
-
-// The join-survival snapshot is page-local, but a Stop from ANOTHER tab
-// leaves this page's generations untouched: it is visible only in the ref's
-// durable epoch. A press that joined BEFORE such a foreign Stop must not be
-// mistaken for fresh intent - the Stop is the user's last word - or the
-// restart would resume the session the other tab just stopped.
-test("a Send pressed before a foreign Stop that canceled the drive stays canceled", async ({ onTestFinished }) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:pre-foreign-stop-press-stays-canceled";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  let resumeAttempts = 0;
-  let releaseHeldPreCapture!: () => void;
-  const heldPreCapture = new Promise<void>((resolve) => {
-    releaseHeldPreCapture = resolve;
-  });
-  let epochReads = 0;
-  const realReadStopEpoch = storage.readStopEpoch.bind(storage);
-  storage.readStopEpoch = async (targetRef: string) => {
-    epochReads += 1;
-    const value = await realReadStopEpoch(targetRef);
-    if (epochReads === 3) await heldPreCapture;
-    return value;
-  };
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    resumeAttempts += 1;
-    throw new Error("rendezvous timed out");
-  });
-  fake.on("thread/shutdown", () => ({}));
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  // The first press fails at the hub and arms the paced retry.
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // The fired drive parks on its pre-capture epoch read; a press joins the
-  // in-flight drive while it holds.
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await waitFor(() => expect(epochReads).toBe(3));
-  const joined = threadsStore.getState().resumeSession(ref);
-  // Another tab force-stops: the durable epoch moves, this page's own Stop
-  // generations do not.
-  const otherTab = new MutationOutboxIndexedDB();
-  await otherTab.cancelUnattempted(ref);
-  otherTab.close();
-  // The drive wakes, meets the foreign Stop at its hook's durable
-  // revalidation, and aborts without ever issuing its request.
-  await act(async () => {
-    releaseHeldPreCapture();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await joined;
-  // No drive of the press's own starts: the press joined before the Stop and
-  // is superseded by it, whatever the page's own generations say.
-  expect(resumeAttempts).toBe(1);
-});
-
-// The fired retry of an identity-changing arm carries the resumed identity's
-// fences, but a press joining it BEFORE adoption snapshots only the original
-// ref. A Stop on the inherited identity then cancels the drive before any
-// resume answer - and the press must not read as fresh intent through the
-// original ref's untouched fences: the Stop on that identity was the user's
-// last word.
-test("a Send pressed before a Stop on the inherited identity stays canceled", async ({ onTestFinished }) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:pre-inherited-stop-press-stays-canceled";
-  const resumedRef = "local:pre-inherited-stop-press-stays-canceled-2";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  const { rejectHydration } = stageResumedIdentityFailure(fake, ref, resumedRef);
-  fake.on("thread/shutdown", () => ({}));
-  await threadsStore.getState().ensureThread(ref);
-  await threadsStore.getState().ensureThread(resumedRef);
-  const owner = acquireBackgroundThread(resumedRef);
-  await owner.ready;
-  await flushIndexedDBUntil(() => false);
-  const drive = threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1));
-  rejectHydration(new Error("connection reset by peer"));
-  await drive;
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // The fired drive parks on its pre-request read of the INHERITED identity's
-  // epoch (the fire's own re-check reads both refs first); the press joins it
-  // there, before it could adopt the inherited identity.
-  let releaseHeldResumedRead!: () => void;
-  const heldResumedRead = new Promise<void>((resolve) => {
-    releaseHeldResumedRead = resolve;
-  });
-  let epochReads = 0;
-  const realReadStopEpoch = storage.readStopEpoch.bind(storage);
-  storage.readStopEpoch = async (targetRef: string) => {
-    epochReads += 1;
-    const value = await realReadStopEpoch(targetRef);
-    if (epochReads === 4) await heldResumedRead;
-    return value;
-  };
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await waitFor(() => expect(epochReads).toBe(4));
-  const joined = threadsStore.getState().resumeSession(ref);
-  // The user shuts the INHERITED session down from another pane of this page.
-  await threadsStore.getState().shutdown(resumedRef);
-  await act(async () => {
-    releaseHeldResumedRead();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await joined;
-  // No drive of the press's own starts: the Stop on the inherited identity
-  // supersedes it.
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  await owner.release();
-});
-
-// A joined Send survives a durable Stop only when its snapshots agree with
-// the reads that decide the restart. Those reads are awaited, and a Stop this
-// page lands while they are in flight moves only the generations - computing
-// the generation comparison BEFORE them misses it, and the restart drive
-// captures the newer Stop as its own baseline and resumes over it.
-test("a same-page Stop during the surviving join's epoch reads keeps the press canceled", async ({
-  onTestFinished,
-}) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:join-epoch-window-stop";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    throw new Error("rendezvous timed out");
-  });
-  fake.on("thread/shutdown", () => ({}));
-  let epochReads = 0;
-  let releasePreCapture!: (epoch: number) => void;
-  let releaseRevalidate!: () => Promise<void>;
-  let releaseCatchRead!: (epoch: number) => void;
-  const realReadStopEpoch = storage.readStopEpoch.bind(storage);
-  storage.readStopEpoch = async (targetRef: string) => {
-    epochReads += 1;
-    if (epochReads === 3) {
-      // The fired attempt's pre-capture, parked while another tab
-      // force-stops: it resolves with its pre-Stop snapshot.
-      return new Promise<number>((resolve) => {
-        releasePreCapture = resolve;
-      });
-    }
-    if (epochReads === 4) {
-      // The attempt's beforeRequest revalidation read, parked: the press
-      // joins the drive while it is in flight.
-      return new Promise<number>((resolve) => {
-        releaseRevalidate = async () => resolve(await realReadStopEpoch(targetRef));
-      });
-    }
-    if (epochReads === 6) {
-      // The restart decision's own read, parked: the user force-stops this
-      // page's session while it is in flight.
-      return new Promise<number>((resolve) => {
-        releaseCatchRead = resolve;
-      });
-    }
-    return realReadStopEpoch(targetRef);
-  };
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await waitFor(() => expect(epochReads).toBe(3));
-  const otherTab = new MutationOutboxIndexedDB();
-  await otherTab.cancelUnattempted(ref);
-  otherTab.close();
-  // The pre-capture resolves with its pre-Stop snapshot, so the fired
-  // attempt's own revalidation is the check that finds the other tab's Stop.
-  act(() => {
-    releasePreCapture(0);
-  });
-  await waitFor(() => expect(epochReads).toBe(4));
-  // The Send pressed before the restart decision joins the doomed drive; its
-  // snapshot reads the durable epoch the other tab's Stop already wrote.
-  const joined = threadsStore.getState().resumeSession(ref);
-  await act(async () => {
-    await releaseRevalidate();
-  });
-  await waitFor(() => expect(epochReads).toBe(6));
-  // The user force-stops the same session from this page while the restart
-  // decision's epoch reads are in flight: the generations move now, the
-  // durable write lands later.
-  const preStopEpoch = await realReadStopEpoch(ref);
-  await threadsStore.getState().shutdown(ref);
-  act(() => {
-    releaseCatchRead(preStopEpoch);
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await joined;
-  // The joined press no longer restarts anything: the page's Stop is the
-  // user's last word, and the restart would have captured it as its baseline.
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-});
-
-// The fire-time comparison reads the epoch, and the attempt it wakes reads it
-// AGAIN before its request goes out. A Stop from another tab can land between
-// those two reads: the fire's snapshot predates the bump and passes, and an
-// attempt that adopts the bumped value as its own baseline never sees the
-// Stop - it proceeds to resume the session the user stopped, and its re-arm
-// would keep that Stop as the baseline for every retry after it.
-test("a foreign Stop between the fire's read and the attempt's read aborts the attempt", async ({ onTestFinished }) => {
-  const scheduledResumeRetries: { attempt: number; fire: () => void; cancelled: boolean }[] = [];
-  const restoreResumeScheduler = installResumeRetrySchedulerForTests((attempt, retry) => {
-    const scheduled = { attempt, fire: retry, cancelled: false };
-    scheduledResumeRetries.push(scheduled);
-    return () => {
-      scheduled.cancelled = true;
-    };
-  });
-  onTestFinished(restoreResumeScheduler);
-  const ref = "local:two-read-window-stop";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    throw new Error("rendezvous timed out");
-  });
-  // Hold the FIRED retry's own epoch read - the second read the store makes
-  // (the first is the failing attempt's capture): another tab force-stops
-  // while it is in flight, so its snapshot predates the bump and the
-  // fire-time comparison passes against the armed epoch.
-  const realReadStopEpoch = storage.readStopEpoch.bind(storage);
-  let epochReads = 0;
-  let releaseFireRead!: (epoch: number) => void;
-  storage.readStopEpoch = async (targetRef: string) => {
-    epochReads += 1;
-    if (epochReads !== 2) return realReadStopEpoch(targetRef);
-    return new Promise<number>((resolve) => {
-      releaseFireRead = resolve;
-    });
-  };
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await waitFor(() => expect(epochReads).toBe(2));
-  // The other tab force-stops while the fire's read is still in flight.
-  const otherTab = new MutationOutboxIndexedDB();
-  await otherTab.cancelUnattempted(ref);
-  otherTab.close();
-  // The fire's read resolves with the pre-Stop snapshot, so the comparison
-  // passes and the attempt begins - and its OWN read must find the bump and
-  // abort instead of adopting it.
-  releaseFireRead(0);
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  expect(scheduledResumeRetries).toHaveLength(1);
-});
-
-// The reconnect resumeThread itself forces is one more window the attempt's
-// own reads cannot see: the replacement connection is being admitted after
-// the attempt's epoch read already passed, and a Stop from another tab can
-// land inside it. That Stop moves only the DURABLE epoch - this page's Stop
-// generations cannot see another tab - and a connection admitted after the
-// Stop passes the hub's freshness guard, so the request would restart the
-// session the other tab's user just stopped. The resume's own hook runs in
-// exactly that gap, after the reconnect settles and before the request: the
-// revalidation there cancels the attempt before anything reaches the hub.
-test("a foreign Stop landing inside the attempt's reconnect aborts the attempt before its request", async ({
-  onTestFinished,
-}) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:reconnect-window-stop";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    throw new Error("rendezvous timed out");
-  });
-  // The other tab force-stops INSIDE the second resumeThread call - the
-  // automatic attempt's, after its own epoch read, while the replacement
-  // connection that call forces is being admitted, before its request. The
-  // first call is the press that armed the retry and must not see any bump.
-  const realResume = fake.resumeThread.bind(fake);
-  let resumeCalls = 0;
-  fake.resumeThread = async (targetRef: string, options?: { beforeRequest?: () => void | Promise<void> }) => {
-    resumeCalls += 1;
-    if (resumeCalls === 2) {
-      const otherTab = new MutationOutboxIndexedDB();
-      await otherTab.cancelUnattempted(targetRef);
-      otherTab.close();
-    }
-    return realResume(targetRef, options);
-  };
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  // The attempt's request was the Stop's to cancel: no second resume reaches
-  // the hub, no replacement retry is armed, and the surfaced failure records
-  // the Stop - so nothing will re-drive the session the other tab stopped.
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  expect(scheduledResumeRetries).toHaveLength(1);
-  expect(threadsStore.getState().resumeFailures.get(ref)?.stopCanceled).toBe(true);
-});
-
-// An automatic attempt's own epoch read can fail - the durable store wedged
-// mid-read - and that failure is not a Stop: treating the unread epoch as
-// "moved past the fence" cancels the attempt, arms nothing, and strands the
-// session even once storage recovers. The unread attempt keeps the inherited
-// fence, drives, and re-arms.
-test("an automatic attempt whose own epoch read fails keeps the inherited fence and the retry chain", async ({
-  onTestFinished,
-}) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:unread-attempt-keeps-retry";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    throw new Error("rendezvous timed out");
-  });
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // The FIRED attempt's own epoch read fails: the store is momentarily
-  // unreadable. That is not a Stop - the attempt must drive and re-arm
-  // carrying the inherited fence, not cancel itself stranded.
-  const realReadStopEpoch = storage.readStopEpoch.bind(storage);
-  let epochReads = 0;
-  storage.readStopEpoch = async (targetRef: string) => {
-    epochReads += 1;
-    if (epochReads === 2) throw new Error("storage wedged mid-read");
-    return realReadStopEpoch(targetRef);
-  };
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(2);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(2));
-});
-
-// An identity-changing resume arms its retry under the ORIGINAL ref while the
-// user's work moved to the resumed one, so a Stop naming the resumed ref must
-// still retire that retry: a shutdown from another pane of this page moves the
-// resumed identity's page-local Stop generation, and without the retirement
-// the fired retry re-drives the original alias and restarts the session the
-// user shut down.
-function stageResumedIdentityFailure(
-  fake: FakeClient,
-  ref: string,
-  resumedRef: string,
-): {
-  rejectHydration: (error: Error) => void;
-} {
-  let resumedReads = 0;
-  let rejectHeldRead!: (error: Error) => void;
-  const heldRead = new Promise<ThreadReadResponse>((_, reject) => {
-    rejectHeldRead = reject;
-  });
-  fake.on("thread/read", (params) => {
-    if (params.ref === resumedRef) {
-      // The resumed identity's first read is its own ensure; the second is the
-      // resume drive's hydration, held on the wire so the failure lands after
-      // the drive has adopted the identity.
-      resumedReads += 1;
-      if (resumedReads === 1) return readResponse(resumedRef, { status: { type: "idle" } });
-      return heldRead;
-    }
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => readResponse(resumedRef, { status: { type: "idle" } }));
-  return { rejectHydration: rejectHeldRead };
-}
-
-test("a shutdown of the resumed identity after the arm retires the armed retry", async ({ onTestFinished }) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:resumed-shutdown-retires-retry";
-  const resumedRef = "local:resumed-shutdown-retires-retry-2";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  const { rejectHydration } = stageResumedIdentityFailure(fake, ref, resumedRef);
-  fake.on("thread/shutdown", () => ({}));
-  await threadsStore.getState().ensureThread(ref);
-  // The resumed identity is already tracked and owned, so the drive's
-  // hydration of it genuinely runs - and is the read the failure lands on.
-  await threadsStore.getState().ensureThread(resumedRef);
-  const owner = acquireBackgroundThread(resumedRef);
-  await owner.ready;
-  await flushIndexedDBUntil(() => false);
-  const drive = threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1));
-  rejectHydration(new Error("connection reset by peer"));
-  await drive;
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // The user shuts the RESUMED session down from another pane of this page.
-  await threadsStore.getState().shutdown(resumedRef);
-  expect(scheduledResumeRetries[0]?.cancelled).toBe(true);
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  await owner.release();
-});
-
-// The same retirement must hold for a Stop this page never sees: another
-// tab's force-stop of the resumed identity bumps only that ref's durable stop
-// epoch, so the armed retry's fire-time comparison over the resumed fence is
-// the only thing that can catch it.
-test("a durable Stop of the resumed identity from another tab retires the armed retry", async ({ onTestFinished }) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:resumed-foreign-stop-retires-retry";
-  const resumedRef = "local:resumed-foreign-stop-retires-retry-2";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  const { rejectHydration } = stageResumedIdentityFailure(fake, ref, resumedRef);
-  await threadsStore.getState().ensureThread(ref);
-  await threadsStore.getState().ensureThread(resumedRef);
-  const owner = acquireBackgroundThread(resumedRef);
-  await owner.ready;
-  await flushIndexedDBUntil(() => false);
-  const drive = threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1));
-  rejectHydration(new Error("connection reset by peer"));
-  await drive;
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // Another tab force-stops the RESUMED identity: its cancellation write bumps
-  // the resumed ref's durable stop epoch, invisible to this page entirely.
-  const otherTab = new MutationOutboxIndexedDB();
-  await otherTab.cancelUnattempted(resumedRef);
-  otherTab.close();
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  await owner.release();
-});
-
-// The fire-time comparison reads the resumed identity's epoch, and the attempt
-// it wakes reads it again at adoption: a Stop of the resumed identity from
-// another tab can land between those two reads. The attempt must find the bump
-// and abort instead of adopting it as its own baseline.
-test("a foreign Stop of the resumed identity between the fire's read and its adoption aborts the attempt", async ({
-  onTestFinished,
-}) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:resumed-two-read-window-stop";
-  const resumedRef = "local:resumed-two-read-window-stop-2";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  const { rejectHydration } = stageResumedIdentityFailure(fake, ref, resumedRef);
-  await threadsStore.getState().ensureThread(ref);
-  await threadsStore.getState().ensureThread(resumedRef);
-  const owner = acquireBackgroundThread(resumedRef);
-  await owner.ready;
-  await flushIndexedDBUntil(() => false);
-  const drive = threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1));
-  rejectHydration(new Error("connection reset by peer"));
-  await drive;
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // Hold the fire's read of the RESUMED identity's epoch while another tab
-  // force-stops the resumed identity.
-  const realReadStopEpoch = storage.readStopEpoch.bind(storage);
-  let resumedEpochReads = 0;
-  let releaseFireRead!: (epoch: number) => void;
-  storage.readStopEpoch = async (targetRef: string) => {
-    if (targetRef !== resumedRef) return realReadStopEpoch(targetRef);
-    resumedEpochReads += 1;
-    // The wrapper installs after the failing attempt's own adoption capture,
-    // so the FIRST read it sees is the fire's own check - the one to hold
-    // while the other tab force-stops - and the attempt's pre-request check
-    // reads after the bump.
-    if (resumedEpochReads !== 1) return realReadStopEpoch(targetRef);
-    return new Promise<number>((resolve) => {
-      releaseFireRead = resolve;
-    });
-  };
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await waitFor(() => expect(resumedEpochReads).toBe(1));
-  const otherTab = new MutationOutboxIndexedDB();
-  await otherTab.cancelUnattempted(resumedRef);
-  otherTab.close();
-  // The fire's read resolves with the pre-Stop snapshot, so its comparison
-  // passes and the attempt begins - and its OWN adoption read must find the
-  // bump and abort instead of adopting it.
-  releaseFireRead(0);
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  await owner.release();
-});
-
-// An automatic attempt that fails before any resume answer - the hub went
-// away, so the readiness check throws before adoption - re-arms with the
-// fences it carried, not none: the resumed identity its inherited arm named
-// is still the identity a Stop must fence. Dropping the inherited resumed
-// fence at re-arm would leave a later Stop of that identity invisible, and
-// the next retry would restart the session the user stopped.
-test("an offline re-arm keeps the resumed identity's fence for a later foreign Stop", async ({ onTestFinished }) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:offline-rearm-keeps-resumed-fence";
-  const resumedRef = "local:offline-rearm-keeps-resumed-fence-2";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  const { rejectHydration } = stageResumedIdentityFailure(fake, ref, resumedRef);
-  await threadsStore.getState().ensureThread(ref);
-  await threadsStore.getState().ensureThread(resumedRef);
-  const owner = acquireBackgroundThread(resumedRef);
-  await owner.ready;
-  await flushIndexedDBUntil(() => false);
-  const drive = threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1));
-  rejectHydration(new Error("connection reset by peer"));
-  await drive;
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // The hub goes away: the fired retry's drive fails the readiness check
-  // before it can adopt anything, and its re-arm must keep the resumed fence
-  // the fired entry carried.
-  fake.close();
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await flushMicrotasks();
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(2));
-  // Another tab force-stops the RESUMED identity while this page is offline.
-  const otherTab = new MutationOutboxIndexedDB();
-  await otherTab.cancelUnattempted(resumedRef);
-  otherTab.close();
-  // The hub is back; the next retry fires and the inherited resumed fence
-  // must find the bumped epoch and retire without re-driving.
-  const second = connectMutationClient();
-  second.on("thread/resume", () => {
-    throw new Error("rendezvous timed out");
-  });
-  act(() => {
-    scheduledResumeRetries[1]?.fire();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  expect(second.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
-  expect(scheduledResumeRetries).toHaveLength(2);
-  await owner.release();
-});
-
-// The revalidation hook runs the page-local fence before its durable reads
-// and must run it again after them: a same-page shutdown can commit while
-// the hook's epoch read is in flight, and a read snapshotted before the
-// Stop's own durable write passes the epoch comparison. Without the second
-// check the request follows the shutdown and restarts the daemon the user
-// just stopped.
-test("a same-page shutdown landing during the reconnect revalidation aborts the attempt before its request", async ({
-  onTestFinished,
-}) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:shutdown-during-revalidation";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    throw new Error("rendezvous timed out");
-  });
-  fake.on("thread/shutdown", () => ({}));
-  // Hold the HOOK's own read of the ref's epoch - the fourth read the store
-  // makes (the press's capture, the fire's check, the attempt's capture,
-  // then this one) - while the page's own shutdown commits.
-  const realReadStopEpoch = storage.readStopEpoch.bind(storage);
-  let epochReads = 0;
-  let releaseHookRead!: (epoch: number) => void;
-  storage.readStopEpoch = async (targetRef: string) => {
-    epochReads += 1;
-    if (epochReads !== 4) return realReadStopEpoch(targetRef);
-    return new Promise<number>((resolve) => {
-      releaseHookRead = resolve;
-    });
-  };
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await waitFor(() => expect(epochReads).toBe(4));
-  // The user shuts the session down from this page while the hook's read is
-  // still in flight; the read resolves with its pre-Stop snapshot, so the
-  // epoch comparison alone cannot see the Stop.
-  await threadsStore.getState().shutdown(ref);
-  releaseHookRead(0);
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  // The shutdown's own generation is the evidence: the attempt's request was
-  // the Stop's to cancel, so no second resume reaches the hub.
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  expect(scheduledResumeRetries).toHaveLength(1);
-  expect(threadsStore.getState().resumeFailures.get(ref)?.stopCanceled).toBe(true);
-});
-
-// An automatic attempt that adopts the SAME resumed identity it inherited can
-// have its adoption epoch read fail - the store wedged mid-read - and an
-// unread store is not a Stop: the arm this attempt leaves must keep the
-// inherited identity's KNOWN epoch rather than replace it with unread, or a
-// later Stop from another tab finds no fence to compare at the next fire and
-// the retry restarts the session it stopped.
-test("an adoption whose epoch read fails keeps the inherited resumed epoch for the arm", async ({ onTestFinished }) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:unread-adoption-keeps-epoch";
-  const resumedRef = "local:unread-adoption-keeps-epoch-2";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  const { rejectHydration } = stageResumedIdentityFailure(fake, ref, resumedRef);
-  await threadsStore.getState().ensureThread(ref);
-  await threadsStore.getState().ensureThread(resumedRef);
-  const owner = acquireBackgroundThread(resumedRef);
-  await owner.ready;
-  await flushIndexedDBUntil(() => false);
-  const drive = threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1));
-  rejectHydration(new Error("connection reset by peer"));
-  await drive;
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // The fired attempt adopts the same resumed identity, but its ADOPTION
-  // epoch read fails: the store is momentarily unreadable. The reads this
-  // wrapper sees for that identity, in order, are the fire's own check, the
-  // attempt's pre-request check, the reconnect hook's revalidation, then
-  // the adoption capture - the one that fails.
-  const realReadStopEpoch = storage.readStopEpoch.bind(storage);
-  let resumedEpochReads = 0;
-  storage.readStopEpoch = async (targetRef: string) => {
-    if (targetRef !== resumedRef) return realReadStopEpoch(targetRef);
-    resumedEpochReads += 1;
-    if (resumedEpochReads !== 4) return realReadStopEpoch(targetRef);
-    throw new Error("storage wedged mid-read");
-  };
-  act(() => {
-    scheduledResumeRetries[0]?.fire();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  // The attempt drove, adopted, and failed at its hydration: the arm it
-  // leaves carried the inherited resumed epoch.
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(2));
-  // Another tab force-stops the resumed identity. The re-armed entry must
-  // find the bump through its carried epoch and retire without re-driving.
-  const otherTab = new MutationOutboxIndexedDB();
-  await otherTab.cancelUnattempted(resumedRef);
-  otherTab.close();
-  act(() => {
-    scheduledResumeRetries[1]?.fire();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  // The press and the attempt each drove once (2); the re-armed entry found
-  // the bump through its carried epoch and retired without a third.
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(2);
-  await owner.release();
-});
-
-// A press that arrives while an older backoff stands brings this page's live
-// intent: its failure must arm with ITS OWN fences, superseding the standing
-// entry - or the old arm's pre-Stop epoch retires the new Send's recovery at
-// the next fire and the pressed row waits for another user action.
-test("a press that fails while an older backoff stands supersedes its fences", async ({ onTestFinished }) => {
-  const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:press-supersedes-stale-arm";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => {
-    const response = readResponse(ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = true;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => {
-    throw new Error("rendezvous timed out");
-  });
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(1));
-  // Another tab force-stops while the first backoff stands.
-  const otherTab = new MutationOutboxIndexedDB();
-  await otherTab.cancelUnattempted(ref);
-  otherTab.close();
-  // The user presses again: the press adopts the bumped epoch as its own
-  // baseline and fails at the hub, so its arm must supersede the stale one.
-  await threadsStore.getState().resumeSession(ref);
-  await waitFor(() => expect(scheduledResumeRetries).toHaveLength(2));
-  act(() => {
-    scheduledResumeRetries[scheduledResumeRetries.length - 1]?.fire();
-  });
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  // The press's own fences held: each press drove once (2), and the next
-  // fire re-drove the resume (3) instead of retiring on the old pre-Stop
-  // epoch.
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(3);
-});
-
-// The complaint this answers: an uncertain message sat at the head with no way
-// to clear it. It is local work like any other row, so Remove reaches it and the
-// ref can send again.
-test("removing an uncertain head frees the ref again", async ({ onTestFinished }) => {
-  trackScheduledResumeRetries(onTestFinished);
-  const ref = "local:remove-uncertain";
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
-  fake.on("thread/read", () => readResponse(ref, { status: { type: "idle" } }));
-  fake.on("turn/start", (params) => ({
-    receipt: {
-      clientMutationId: params.clientMutationId,
-      threadId: `thr_${ref}`,
-      disposition: "applied",
-      projectionState: "notProjected",
-    },
-    turn: { id: "turn_after_remove", status: "inProgress", itemsView: "" },
-  }));
-  await threadsStore.getState().ensureThread(ref);
-  await flushIndexedDBUntil(() => false);
-  const blocked = await storage.enqueueIntent({
-    targetRef: ref,
-    threadId: `thr_${ref}`,
-    method: "turn/start",
-    payload: { ref, input: [{ type: "text", text: "uncertain" }] },
-    attachments: [],
-    optimisticDisplay: { text: "uncertain" },
-  });
-  await storage.markAttempted(blocked.clientMutationId);
-  await storage.markUnknown(blocked.clientMutationId, "blockedUnknown");
-
-  expect(await removeQueuedMutation(blocked.clientMutationId, ref)).toBe(true);
-  expect(await storage.getOutbox(blocked.clientMutationId)).toBeUndefined();
-
-  // The ref is free again: the next press goes out.
-  const sentTexts = () =>
-    fake.calls
-      .filter((call) => call.method === "turn/start")
-      .map((call) => (call.params as { input?: Array<{ text?: string }> }).input?.[0]?.text);
-  await threadsStore.getState().send(ref, "after");
-  await flushIndexedDBUntil(() => false);
-  await flushMicrotasks();
-  await flushIndexedDBUntil(() => false);
-  expect(sentTexts()).toContain("after");
 });

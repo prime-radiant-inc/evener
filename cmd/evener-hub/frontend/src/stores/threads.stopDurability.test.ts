@@ -18,7 +18,7 @@ import type { MutationOutboxRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB, MutationStorageError, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
 import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
-import { blockedUpgradeRequest, wedgeDatabaseOpens } from "./testing/stalledIndexedDB";
+import { blockedUpgradeRequest } from "./testing/stalledIndexedDB";
 import {
   installHydrationRetrySchedulerForTests,
   notifyReadyForMutationDispatch,
@@ -40,10 +40,12 @@ import {
   timeOutDurableEnqueues,
 } from "./threadsSessionActionsTestUtils";
 import {
+  expectNoDurableRow,
   flushUntilArrived,
   hydratedFallbackTarget,
   queueIntent,
   recordOutboxWakeups,
+  withWedgedStorage,
 } from "./threadsStopDurabilityTestUtils";
 
 interface ScheduledHydrationRetry {
@@ -205,13 +207,12 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // Hold the interrupt's RPC on the wire: the Stop is already durably
     // canceled (the click committed), tab A's dispatch of the interrupt is
     // parked, and tab B wakes and runs its scan in that window.
-    let releaseInterrupt!: () => void;
+    const releaseInterrupt = deferred<void>();
     let interruptOnWire = false;
-    clientA.on("turn/interrupt", (params) => {
+    clientA.on("turn/interrupt", async (params) => {
       interruptOnWire = true;
-      return new Promise((resolve) => {
-        releaseInterrupt = () => resolve({ receipt: mutationReceipt(params.clientMutationId) });
-      });
+      await releaseInterrupt.promise;
+      return { receipt: mutationReceipt(params.clientMutationId) };
     });
 
     await threadsStore.getState().interrupt("ref_a");
@@ -241,7 +242,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // Tab A's interrupt settles, and its own store-level reconciliation over
     // the same shared rows (the wakeup's targeted resync) cannot resurrect
     // them either.
-    releaseInterrupt();
+    releaseInterrupt.resolve();
     await flushUntilArrived("the interrupt record to settle out of the outbox", async () =>
       (await tabA.listOutbox("ref_a")).every((record) => record.method !== "turn/interrupt"),
     );
@@ -510,10 +511,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
 
     // Retire the connection, then make the factory's next open never answer:
     // storage is wedged for every call the send makes.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "sent while storage is wedged");
       // The click-time capture's open never answers; the watchdog is the only
       // thing that ends it, and the send must survive it.
@@ -525,14 +523,9 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       const sentParams = sent?.params as { clientMutationId?: string; input?: unknown } | undefined;
       expect(sentParams?.clientMutationId).toBeTruthy();
       expect(sentParams?.input).toBeDefined();
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
     // No durable row was written for it: the durable store holds nothing.
-    const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    expect(await reader.listOutbox("ref_a")).toEqual([]);
-    reader.close();
+    await expectNoDurableRow({ indexedDB, databaseName });
   });
 
   // An outbox schema bug fails the send closed: it never goes out without its
@@ -1071,10 +1064,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
 
     // Retire the connection, then make the factory's next open never answer:
     // storage is wedged for every call the send makes.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "retried while storage is wedged");
       // The capture's open never answers; the watchdog ends it and the send
       // takes the direct-dispatch fallback, whose first RPC then fails. The
@@ -1087,13 +1077,8 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       const ids = sent.map((call) => (call.params as { clientMutationId?: string }).clientMutationId);
       expect(ids[0]).toBeTruthy();
       expect(ids[1]).toBe(ids[0]);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
-    const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    expect(await reader.listOutbox("ref_a")).toEqual([]);
-    reader.close();
+    });
+    await expectNoDurableRow({ indexedDB, databaseName });
   });
 
   // A settled WireError is the daemon's own answer, so it is surfaced at once:
@@ -1107,19 +1092,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       throw new WireError("turn is not active", -32013, { evenerErrorInfo: "conflict" });
     });
 
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "refused while storage is wedged");
       const rejection = expect(send).rejects.toBeInstanceOf(ConflictError);
       await vi.advanceTimersByTimeAsync(10_000);
       await rejection;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // The wedge this fallback exists for also fails the ref's reconciliation
@@ -1138,10 +1117,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // Retire the connection and wedge every open on the outbox database, then
     // fail a reconciliation through it: its outbox read meets the same
     // never-answering open the send's capture will.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       void threadsStore
         .getState()
         .refreshThread("ref_a")
@@ -1169,14 +1145,9 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       const sentParams = sent?.params as { clientMutationId?: string; input?: unknown } | undefined;
       expect(sentParams?.clientMutationId).toBeTruthy();
       expect(sentParams?.input).toBeDefined();
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
     // The wedged enqueue left no durable row, and neither did the fallback.
-    const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    expect(await reader.listOutbox("ref_a")).toEqual([]);
-    reader.close();
+    await expectNoDurableRow({ indexedDB, databaseName });
   });
 
   // A wedged reconcile read never settles, so the ref can sit in
@@ -1340,10 +1311,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
     onTurnStart(fake);
 
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       // The send goes out first: its capture read parks on the wedge, and the
       // shared open's watchdog ends it at +10s.
       const send = threadsStore.getState().send("ref_a", "sent while the wedged reconcile is still pending");
@@ -1365,13 +1333,8 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       // The reconcile's own rejection still records the ref afterwards - the
       // attempt was never stolen from it.
       expect(threadsStore.getState().mutationReconciliationStorageBlocked.has("ref_a")).toBe(true);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
-    const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    expect(await reader.listOutbox("ref_a")).toEqual([]);
-    reader.close();
+    });
+    await expectNoDurableRow({ indexedDB, databaseName });
   });
 
   // The fence this split must not widen: a GENUINE reconciliation failure (a
@@ -1410,19 +1373,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       throw new WireError("bad params", -32602);
     });
 
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "refused while storage is wedged");
       const rejection = expect(send).rejects.toBeInstanceOf(WireError);
       await vi.advanceTimersByTimeAsync(10_000);
       await rejection;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // The ready wait is bounded: a client stuck "reconnecting" past the bound
@@ -1437,10 +1394,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       throw new Error("AppwireClient: socket closed");
     });
 
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "stuck reconnecting while storage is wedged");
       const rejection = expect(send).rejects.toThrow("AppwireClient: socket closed");
       // Reach the fallback; its first RPC fails with the client reconnecting.
@@ -1450,10 +1404,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       await vi.advanceTimersByTimeAsync(10_000);
       await rejection;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // The retry is bounded: a transport failure on both attempts is surfaced
@@ -1466,19 +1417,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       throw new Error("FakeClient: socket closed");
     });
 
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "failed twice while storage is wedged");
       const rejection = expect(send).rejects.toThrow("FakeClient: socket closed");
       await vi.advanceTimersByTimeAsync(10_000);
       await rejection;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(2);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // A dropped connection leaves the client "reconnecting", where a retry fired
@@ -1502,10 +1447,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       };
     });
 
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "reconnecting while storage is wedged");
       // Reach the fallback; its first RPC fails with the client reconnecting,
       // so the send now waits for readiness instead of issuing a doomed retry.
@@ -1518,13 +1460,8 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       expect(sent).toHaveLength(2);
       const ids = sent.map((call) => (call.params as { clientMutationId?: string }).clientMutationId);
       expect(ids[1]).toBe(ids[0]);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
-    const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    expect(await reader.listOutbox("ref_a")).toEqual([]);
-    reader.close();
+    });
+    await expectNoDurableRow({ indexedDB, databaseName });
   });
 
   // A manual retry (ConnectionBanner) can swap in a fresh, already-ready client
@@ -1548,10 +1485,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       receipt: mutationReceipt(params.clientMutationId),
     }));
 
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "rewired while storage is wedged");
       await vi.advanceTimersByTimeAsync(10_000);
       await send;
@@ -1563,13 +1497,8 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       const retriedId = (retriedCalls[0]?.params as { clientMutationId?: string } | undefined)?.clientMutationId;
       expect(firstId).toBeTruthy();
       expect(retriedId).toBe(firstId);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
-    const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    expect(await reader.listOutbox("ref_a")).toEqual([]);
-    reader.close();
+    });
+    await expectNoDurableRow({ indexedDB, databaseName });
   });
 
   // A manual retry can wire a replacement that is itself still connecting. A
@@ -1590,10 +1519,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       receipt: mutationReceipt(params.clientMutationId),
     }));
 
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "replaced while storage is wedged");
       // Reach the fallback; its first RPC dies with a connecting replacement
       // wired, so the send now waits for that replacement to be ready.
@@ -1609,13 +1535,8 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       const retriedId = (retriedCalls[0]?.params as { clientMutationId?: string } | undefined)?.clientMutationId;
       expect(firstId).toBeTruthy();
       expect(retriedId).toBe(firstId);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
-    const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    expect(await reader.listOutbox("ref_a")).toEqual([]);
-    reader.close();
+    });
+    await expectNoDurableRow({ indexedDB, databaseName });
   });
 
   // The fallback is not the ref's durable FIFO head. The dispatcher sends only
@@ -1636,20 +1557,14 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     expect((await storage.listOutbox("ref_a")).filter((record) => record.method === "turn/queue")).toHaveLength(1);
 
     // Storage wedges for B's enqueue.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const sendB = threadsStore.getState().send("ref_a", "B");
       const rejection = expect(sendB).rejects.toBeInstanceOf(MutationStorageTimeoutError);
       await vi.advanceTimersByTimeAsync(11_000);
       await rejection;
       // B must not reach the daemon ahead of A's undelivered queued send.
       expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
     // A is untouched by B's refusal.
     const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
     expect((await reader.listOutbox("ref_a")).filter((record) => record.method === "turn/queue")).toHaveLength(1);
@@ -1716,18 +1631,12 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     expect((await storage.listOutbox("ref_a")).map((record) => record.state)).toEqual(["canceled"]);
 
     // Storage wedges; the send must still reach the daemon.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "after the stop");
       await vi.advanceTimersByTimeAsync(10_000);
       await send;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // Round-12 Medium: the commit-time re-arm must read the hydrated-replay gate
@@ -1744,20 +1653,14 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     onTurnStart(fake);
 
     const realEnqueue = storage.enqueueIntent.bind(storage);
-    let releaseWrite: () => void = () => {};
-    const writeGate = new Promise<void>((resolve) => {
-      releaseWrite = resolve;
-    });
-    let writeReached: () => void = () => {};
-    const reached = new Promise<void>((resolve) => {
-      writeReached = resolve;
-    });
+    const releaseWrite = deferred<void>();
+    const reached = deferred<void>();
     let held = false;
     storage.enqueueIntent = async (intent, barrier) => {
       if (!held) {
         held = true;
-        writeReached();
-        await writeGate;
+        reached.resolve();
+        await releaseWrite.promise;
       }
       return realEnqueue(intent, barrier);
     };
@@ -1775,13 +1678,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       armedAtCommit = dispatchTargets.mock.calls.length > before;
     });
     try {
-      await reached;
+      await reached.promise;
       // A refresh during the in-flight write leaves a hydration in flight across
       // the commit (its own resync is still reconciling), so the replay gate is
       // closed at the commit.
       await threadsStore.getState().refreshThread("ref_a");
       await nextMacrotask();
-      releaseWrite();
+      releaseWrite.resolve();
       await send;
     } finally {
       unsubscribe();
@@ -1812,25 +1715,16 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     onTurnStart(fake);
 
     let aAttempts = 0;
-    let releaseA: () => void = () => {};
-    const aGate = new Promise<void>((resolve) => {
-      releaseA = resolve;
-    });
-    let bStarted: () => void = () => {};
-    const bReached = new Promise<void>((resolve) => {
-      bStarted = resolve;
-    });
-    let releaseB: () => void = () => {};
-    const bGate = new Promise<void>((resolve) => {
-      releaseB = resolve;
-    });
+    const releaseA = deferred<void>();
+    const bReached = deferred<void>();
+    const releaseB = deferred<void>();
     storage.enqueueIntent = async (intent) => {
       if (intent.composerText === "A") {
         aAttempts += 1;
-        if (aAttempts === 1) await aGate;
+        if (aAttempts === 1) await releaseA.promise;
       } else {
-        bStarted();
-        await bGate;
+        bReached.resolve();
+        await releaseB.promise;
       }
       throw new MutationStorageTimeoutError();
     };
@@ -1839,13 +1733,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     const sendA = threadsStore.getState().send("ref_a", "A");
     await flushUntil(() => aAttempts === 1);
     const sendB = threadsStore.getState().send("ref_a", "B");
-    await bReached;
-    releaseA();
+    await bReached.promise;
+    releaseA.resolve();
     // A's fallback refuses (B is in flight), so it must leave the arm.
     await expect(sendA).rejects.toBeInstanceOf(MutationStorageTimeoutError);
     // B's fallback runs with nothing in flight and no undelivered work: it
     // dispatches directly and must drop the now-idle arm.
-    releaseB();
+    releaseB.resolve();
     await sendB;
     // The ref is idle, so the arm must be gone: the scheduler acts only on
     // armed refs, and it must not be asked to dispatch ref_a.
@@ -1888,80 +1782,56 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     expect(await storage.listOutbox("ref_a")).toEqual([]);
   });
 
-  // Round-12 Low: the fallback set has four send verbs; behavior was pinned for
-  // turn/start and turn/steer, so pin the rest. Queue and Drain go out as plain
-  // RPCs with no durable row; Promote stays fail-closed.
-  test("a Queue whose storage never answers still reaches the daemon and leaves no durable row", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-queue-fallback";
-    const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
-    fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  // The fallback set has four send verbs; behavior was pinned for turn/start
+  // and turn/steer, so pin the rest here. Queue and Drain go out as plain RPCs
+  // with no durable row; Promote stays fail-closed in the fail-closed verb
+  // table in threads.stopRetry.test.ts.
+  test.each<{
+    verb: string;
+    databaseName: string;
+    wireMethod: string;
+    missingMessage: string;
+    register: (fake: FakeClient) => void;
+    invoke: (actions: Actions) => Promise<unknown>;
+  }>([
+    {
+      verb: "a Queue",
+      databaseName: "evener-mutation-outbox-queue-fallback",
+      wireMethod: "turn/queue",
+      missingMessage: "the wedged queue never reached the daemon",
+      register: (fake) => {
+        fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+      },
+      invoke: (actions) => actions.queue("ref_a", "queued while wedged"),
+    },
+    {
+      verb: "a Drain",
+      databaseName: "evener-mutation-outbox-drain-fallback",
+      wireMethod: "turn/drainAsSteer",
+      missingMessage: "the wedged drain never reached the daemon",
+      register: (fake) => {
+        fake.on("turn/drainAsSteer", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+      },
+      invoke: (actions) => actions.drainAsSteer("ref_a", "drain while wedged"),
+    },
+  ])(
+    "$verb whose storage never answers still reaches the daemon and leaves no durable row",
+    async ({ databaseName, wireMethod, missingMessage, register, invoke }) => {
+      const indexedDB = new IDBFactory();
+      const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
+      register(fake);
 
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
-      const queue = threadsStore.getState().queue("ref_a", "queued while wedged");
-      await vi.advanceTimersByTimeAsync(10_000);
-      await queue;
-      const sent = fake.calls.find((call) => call.method === "turn/queue");
-      expect(sent, "the wedged queue never reached the daemon").toBeDefined();
-      expect((sent?.params as { clientMutationId?: string } | undefined)?.clientMutationId).toBeTruthy();
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
-    const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    expect(await reader.listOutbox("ref_a")).toEqual([]);
-    reader.close();
-  });
-
-  test("a Drain whose storage never answers still reaches the daemon and leaves no durable row", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-drain-fallback";
-    const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
-    fake.on("turn/drainAsSteer", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
-      const drain = threadsStore.getState().drainAsSteer("ref_a", "drain while wedged");
-      await vi.advanceTimersByTimeAsync(10_000);
-      await drain;
-      const sent = fake.calls.find((call) => call.method === "turn/drainAsSteer");
-      expect(sent, "the wedged drain never reached the daemon").toBeDefined();
-      expect((sent?.params as { clientMutationId?: string } | undefined)?.clientMutationId).toBeTruthy();
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
-    const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    expect(await reader.listOutbox("ref_a")).toEqual([]);
-    reader.close();
-  });
-
-  test("a Promote whose storage never answers stays fail-closed with no wire call", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-promote-fenced";
-    const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
-
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
-      const promote = threadsStore
-        .getState()
-        .promoteQueuedAsSteer("ref_a", 0, "entry_1", { text: "promote while wedged" });
-      const rejection = expect(promote).rejects.toBeInstanceOf(MutationStorageTimeoutError);
-      await vi.advanceTimersByTimeAsync(10_000);
-      await rejection;
-      expect(fake.calls.filter((call) => call.method === "turn/promoteQueuedAsSteer")).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
-  });
+      await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
+        const pending = invoke(threadsStore.getState());
+        await vi.advanceTimersByTimeAsync(10_000);
+        await pending;
+        const sent = fake.calls.find((call) => call.method === wireMethod);
+        expect(sent, missingMessage).toBeDefined();
+        expect((sent?.params as { clientMutationId?: string } | undefined)?.clientMutationId).toBeTruthy();
+      });
+      await expectNoDurableRow({ indexedDB, databaseName });
+    },
+  );
 
   // Round-13 Medium: the guard must not disable the fallback for a row that is
   // already delivered. A settled send's clearing refresh is fire-and-forget and
@@ -2002,19 +1872,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     expect(settled).toBe(true);
 
     // Storage wedges; the next send must still take the fallback.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "B");
       await vi.advanceTimersByTimeAsync(10_000);
       await send;
       // A's settled dispatch plus B's fallback dispatch.
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(2);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // Follow-up Medium: the round-13 clearing refresh deleted the marker
@@ -2041,21 +1905,15 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // projection's read also reads recovery rows, so arming the hold on the
     // recovery read lets the projection's optimistic read through and parks
     // the refresh's.
-    let rejectRead: (error: unknown) => void = () => {};
-    const readGate = new Promise<never>((_resolve, reject) => {
-      rejectRead = reject;
-    });
-    let readReached: () => void = () => {};
-    const reached = new Promise<void>((resolve) => {
-      readReached = resolve;
-    });
+    const readGate = deferred<never>();
+    const reached = deferred<void>();
     const realListOptimistic = storage.listOptimistic.bind(storage);
     let holdNextRead = false;
     storage.listOptimistic = (ref) => {
       if (holdNextRead) {
         holdNextRead = false;
-        readReached();
-        return readGate;
+        reached.resolve();
+        return readGate.promise;
       }
       return realListOptimistic(ref);
     };
@@ -2081,7 +1939,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     await threadsStore.getState().send("ref_a", "A");
     const probe = new MutationOutboxIndexedDB({ indexedDB, databaseName });
     for (let i = 0; i < 80 && !settled; i += 1) await probe.listOutbox();
-    await reached;
+    await reached.promise;
     expect(settled).toBe(true);
 
     // B's durable commit lands while that read is still parked: it marks the
@@ -2095,26 +1953,20 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // The parked, now-stale read rejects (the same failure a wedged storage
     // produces). It must NOT clear the marker B's commit wrote, and the wedge
     // follows before any later successful read could mask a clear.
-    rejectRead(new MutationStorageTimeoutError());
+    readGate.reject(new MutationStorageTimeoutError());
     await nextMacrotask();
     probe.close();
 
     // Storage wedges; B is still undelivered, so C must fail closed rather
     // than reach the daemon ahead of it.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const sendC = threadsStore.getState().send("ref_a", "C");
       const rejection = expect(sendC).rejects.toBeInstanceOf(MutationStorageTimeoutError);
       await vi.advanceTimersByTimeAsync(11_000);
       await rejection;
       // A's settled turn/start only: C refused, so it dispatched nothing.
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // Reviewers' Medium, PR #3397, direction one. The failed-read clear may fail
@@ -2156,19 +2008,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
 
     // Storage wedges; the next send must fail closed rather than reach the
     // daemon ahead of A.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "B");
       const rejection = expect(send).rejects.toBeInstanceOf(MutationStorageTimeoutError);
       await vi.advanceTimersByTimeAsync(11_000);
       await rejection;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // A partially failed read proves nothing either, so it changes nothing: the
@@ -2197,19 +2043,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     for (let i = 0; i < 10; i += 1) await probe.listOutbox("ref_a");
     expect((await probe.listOutbox("ref_a")).some((record) => record.method === "turn/queue")).toBe(true);
 
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "B");
       const rejection = expect(send).rejects.toBeInstanceOf(MutationStorageTimeoutError);
       await vi.advanceTimersByTimeAsync(11_000);
       await rejection;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // A settle is a truth-changing event like a commit, so it must invalidate an
@@ -2227,10 +2067,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     onTurnStart(fake);
     // The refresh's outbox read parks on a gate; listOptimistic stays real, so
     // the read's Promise.all waits on the outbox half alone.
-    let releaseRead: (rows: MutationOutboxRecord[]) => void = () => {};
-    const readGate = new Promise<MutationOutboxRecord[]>((resolve) => {
-      releaseRead = resolve;
-    });
+    const readGate = deferred<MutationOutboxRecord[]>();
     let parked = false;
     const realListOutbox = storage.listOutbox.bind(storage);
     const realMarkAttempted = storage.markAttempted.bind(storage);
@@ -2238,7 +2075,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       const marked = await realMarkAttempted(id);
       if (!parked) {
         parked = true;
-        storage.listOutbox = () => readGate;
+        storage.listOutbox = () => readGate.promise;
       }
       return marked;
     };
@@ -2255,25 +2092,19 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     expect(await storage.settleReceipt(snapshot[0]!.clientMutationId, "pending")).toBe(true);
     // Let the parked read land with its pre-settlement snapshot, then stop
     // stubbing reads so nothing later re-serves it.
-    releaseRead(snapshot);
+    readGate.resolve(snapshot);
     storage.listOutbox = realListOutbox;
     for (let i = 0; i < 10; i += 1) await probe.listOutbox("ref_a");
     probe.close();
 
     // Storage wedges; the delivered row must not refuse the fallback.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "B");
       await vi.advanceTimersByTimeAsync(11_000);
       await send;
       // B's fallback dispatched: the settled id was not restored.
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   // The rule is unconditional: ANY change to a ref's durable outbox state
@@ -2288,10 +2119,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     held: () => number;
     restore: () => void;
   } {
-    let releaseRead: (rows: MutationOutboxRecord[]) => void = () => {};
-    const readGate = new Promise<MutationOutboxRecord[]>((resolve) => {
-      releaseRead = resolve;
-    });
+    const readGate = deferred<MutationOutboxRecord[]>();
     const realOutbox = storage.listOutbox.bind(storage);
     const realNextDispatchable = storage.nextDispatchable.bind(storage);
     let armed = false;
@@ -2306,10 +2134,10 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     storage.listOutbox = (ref) => {
       if (!armed) return realOutbox(ref);
       held += 1;
-      return readGate;
+      return readGate.promise;
     };
     return {
-      release: releaseRead,
+      release: readGate.resolve,
       held: () => held,
       restore: () => {
         storage.listOutbox = realOutbox;
@@ -2353,18 +2181,12 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
 
     // Every later read fails from here, so only the parked read's snapshot can
     // decide the guard - and it must not reinstate the row the change resolved.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "after the settle");
       await vi.advanceTimersByTimeAsync(11_000);
       await send;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 
   test("a cancel that lands during a parked read is not undone by its snapshot", async () => {
@@ -2402,18 +2224,12 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
 
     // Every later read fails from here, so only the parked read's snapshot can
     // decide the guard - and it must not reinstate the row the change resolved.
-    storage.close();
-    const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
+    await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
       const send = threadsStore.getState().send("ref_a", "after the stop");
       await vi.advanceTimersByTimeAsync(11_000);
       await send;
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      openSpy.mockRestore();
-    }
+    });
   });
 });
 

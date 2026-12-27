@@ -32,6 +32,8 @@ import {
 } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import { PaneScaffold, Toast } from "../../widgets";
+import { resetToastStoreForTests } from "../../widgets/toast/store";
+import { toastKinds } from "../../widgets/toast/toastTestUtils";
 import ReadOnlyTranscript from "../transcript/testing/CommittedTranscript";
 import { resumeCascadeScope } from "../zoom/actions";
 import { ConversationBody, type ConversationSeat } from "./ConversationBody";
@@ -117,6 +119,27 @@ function readOnlyEntityThread(ref: string, text: string): ThreadReadResponse {
   });
 }
 
+// A subagent read whose parent owns it: no mutation authority, and an
+// instanceId unless `instanceId: null` models a parent-served delegate read
+// that predates instance ids.
+function retainedChildRead(
+  ref: string,
+  { status = "active", instanceId = "parent-instance" }: { status?: string; instanceId?: string | null } = {},
+): ThreadReadResponse {
+  return readResponse(ref, {
+    status: { type: status },
+    evener: {
+      ref,
+      capabilities: CAPABILITIES,
+      kind: "subagent",
+      parentRef: "local:parent",
+      ...(instanceId === null ? {} : { instanceId }),
+      mutationStateAuthoritative: false,
+      queue: { revision: 1 },
+    },
+  });
+}
+
 // jsdom performs no real layout (every element's offsetHeight is 0, no
 // ResizeObserver) - VirtualList's own test suite stubs this for the exact
 // same reason (see widgets/virtuallist/virtuallist.test.tsx's file-level
@@ -148,6 +171,7 @@ beforeEach(() => {
   resetThreadsStoreForTests();
   resetTranscriptPagingForTests();
   resetAskDockStoreForTests();
+  resetToastStoreForTests();
   resetNavigationStoreForTests();
   resetActivitySidebarStoreForTests();
   resetMobileViewportForTests();
@@ -255,7 +279,14 @@ test.each(["success", "refused"])(
       // The dialog closes only when the complete refresh promise settles.
       expect(screen.queryByRole("dialog")).toBeNull();
     } else {
-      expect(await screen.findByText(/no direct daemon ownership claim/)).toBeTruthy();
+      // The refusal surfaces as an alert on the recovery face while the pane
+      // stays unhydrated and the dialog's action remains available for a retry.
+      await waitFor(() => {
+        const recovery = within(screen.getByTestId("session-loading-recovery"));
+        expect(recovery.getByRole("alert")).toBeTruthy();
+        expect(recovery.getByText(/no direct daemon ownership claim/)).toBeTruthy();
+      });
+      expect(threadsStore.getState().threads.has(ref)).toBe(false);
       expect(
         (within(screen.getByRole("dialog")).getByRole("button", { name: "Force shutdown" }) as HTMLButtonElement)
           .disabled,
@@ -312,7 +343,7 @@ test.each(["success", "refused"])("hydrated restart recovery works without navig
   ]);
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
   if (outcome === "refused") {
-    expect(await screen.findByText("Couldn't force shutdown session: no direct daemon ownership claim")).toBeTruthy();
+    await waitFor(() => expect(toastKinds()).toContain("error"));
     expect(
       (within(screen.getByRole("dialog")).getByRole("button", { name: "Force shutdown" }) as HTMLButtonElement)
         .disabled,
@@ -339,47 +370,6 @@ test.each(["success", "refused"])("hydrated restart recovery works without navig
       { method: "thread/resume", params: { ref } },
     ]);
   }
-});
-
-test("confirmed force stop refreshes the session and surfaces the Send face", async ({ onTestFinished }) => {
-  onTestFinished(stubSessionSlots);
-  vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
-  const fake = connectReadyFakeClient();
-  const ref = "local:force-stop-resume";
-  setNavigationTitle(ref, "Force stop recovery");
-  let status = "restartRequired";
-  fake.on("thread/read", ({ requestGeneration }) => ({
-    ...versionedReadResponse(ref, { status: { type: status } }),
-    requestGeneration,
-  }));
-  fake.on("evener/thread/forceStop", () => {
-    status = "notLoaded";
-    return {};
-  });
-  fake.on("thread/resume", () => {
-    status = "idle";
-    return readResponse(ref, { status: { type: status } });
-  });
-  render(
-    <ClientProvider client={fake}>
-      <SessionChromeModule.SessionChrome ref={ref} />
-      <Session params={{ ref }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /session actions/i }));
-  await user.click(screen.getByRole("menuitem", { name: "Force shutdown…" }));
-  await confirmForceStop(user);
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
-  // R09: the recovered session offers Send on the Send-resumes face; the send
-  // drives the resume - no standalone Resume control.
-  expect(sendResumesModel(ref)).toBe(true);
-  await resumeViaSend(ref);
-  await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("idle"));
-  expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toHaveLength(1);
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toEqual([
-    { method: "thread/resume", params: { ref } },
-  ]);
 });
 
 test.each(["notLoaded", "active", "idle"])(
@@ -673,68 +663,44 @@ test("a saved thread shows its last harness failure beside Resume harness", asyn
 // Every descendant read carries mutationStateAuthoritative=false. The child
 // belongs to its parent agent, so the footer routes there instead of mounting
 // a composer the session cannot accept; it is not a red error alert.
-test.each(["active", "idle"])(
-  "a retained %s child with nothing uncertain has no composer and no owner alert",
-  async (status) => {
-    vi.mocked(ComposerModule.Composer).mockRestore();
-    const fake = connectReadyFakeClient();
-    fake.on("thread/read", () =>
-      readResponse("local:quiet-child", {
-        status: { type: status },
-        evener: {
-          ref: "local:quiet-child",
-          capabilities: CAPABILITIES,
-          kind: "subagent",
-          parentRef: "local:parent",
-          instanceId: "parent-instance",
-          mutationStateAuthoritative: false,
-          queue: { revision: 1 },
-        },
-      }),
-    );
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "local:quiet-child" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
-    await waitFor(() => expect(threadsStore.getState().threads.has("local:quiet-child")).toBe(true));
-    await flushPendingTurnsProjectionForTests();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByTestId("composer-form")).toBeNull();
-    expect(screen.queryByRole("textbox")).toBeNull();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Open parent" }));
-    await waitFor(() =>
-      expect(urlToPane(window.location.pathname)).toMatchObject({ type: "session", params: { ref: "local:parent" } }),
-    );
+test.each([
+  {
+    name: "a retained active child with nothing uncertain has no composer and no owner alert",
+    ref: "local:quiet-child",
+    status: "active",
+    instanceId: "parent-instance",
   },
-);
-
-test("a parent-served delegate without instanceId keeps the handoff", async () => {
+  {
+    name: "a retained idle child with nothing uncertain has no composer and no owner alert",
+    ref: "local:quiet-child",
+    status: "idle",
+    instanceId: "parent-instance",
+  },
+  {
+    name: "a parent-served delegate without instanceId keeps the handoff",
+    ref: "local:legacy-child",
+    status: "active",
+    instanceId: null,
+  },
+] as const)("$name", async ({ ref, status, instanceId }) => {
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("local:legacy-child", {
-      status: { type: "active" },
-      evener: {
-        ref: "local:legacy-child",
-        capabilities: CAPABILITIES,
-        kind: "subagent",
-        parentRef: "local:parent",
-        mutationStateAuthoritative: false,
-        queue: { revision: 1 },
-      },
-    }),
-  );
+  fake.on("thread/read", () => retainedChildRead(ref, { status, instanceId }));
   render(
     <ClientProvider client={fake}>
-      <Session params={{ ref: "local:legacy-child" }} paneId="p1" focused={true} />
+      <Session params={{ ref }} paneId="p1" focused={true} />
     </ClientProvider>,
   );
-  await waitFor(() => expect(threadsStore.getState().threads.has("local:legacy-child")).toBe(true));
+  await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
   await flushPendingTurnsProjectionForTests();
+  expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByTestId("composer-form")).toBeNull();
-  expect(screen.getByRole("button", { name: "Open parent" })).toBeTruthy();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Open parent" }));
+  await waitFor(() =>
+    expect(urlToPane(window.location.pathname)).toMatchObject({ type: "session", params: { ref: "local:parent" } }),
+  );
 });
 
 test.each(["active", "idle"])("retained %s child preserves uncertainty until its owner releases it", async (status) => {
@@ -822,20 +788,7 @@ test("a retained child keeps Verbosity reachable while the handoff replaces its 
   vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("local:quiet-child", {
-      status: { type: "active" },
-      evener: {
-        ref: "local:quiet-child",
-        capabilities: CAPABILITIES,
-        kind: "subagent",
-        parentRef: "local:parent",
-        instanceId: "parent-instance",
-        mutationStateAuthoritative: false,
-        queue: { revision: 1 },
-      },
-    }),
-  );
+  fake.on("thread/read", () => retainedChildRead("local:quiet-child"));
   render(
     <ClientProvider client={fake}>
       <Session params={{ ref: "local:quiet-child" }} paneId="p1" focused={true} />
@@ -854,20 +807,7 @@ test("a retained child keeps Verbosity reachable while the handoff replaces its 
 test("Open parent focuses an existing parent pane while the address bar already names it", async () => {
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("local:quiet-child", {
-      status: { type: "active" },
-      evener: {
-        ref: "local:quiet-child",
-        capabilities: CAPABILITIES,
-        kind: "subagent",
-        parentRef: "local:parent",
-        instanceId: "parent-instance",
-        mutationStateAuthoritative: false,
-        queue: { revision: 1 },
-      },
-    }),
-  );
+  fake.on("thread/read", () => retainedChildRead("local:quiet-child"));
   const parentPane = workspaceStore.getState().openPane("session", { ref: "local:parent" }, { slot: "main" });
   const childPane = workspaceStore.getState().openPane("session", { ref: "local:quiet-child" }, { slot: "secondary" });
   workspaceStore.getState().focusPane(childPane);

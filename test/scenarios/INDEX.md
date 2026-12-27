@@ -86,10 +86,8 @@ the area they exercise.
 - `web-thread-clear-replaces-session.md` — web command-palette clear replaces
   the live instance while preserving the stable session ref and keeping the
   pane usable for a new turn (issue `#139`).
-- `status-vocabulary-roundtrip.md` — the attainable needs-you and
-  question-waiting states read the same across the web rail and the
-  session title HoverCard; a deterministic gate pins
-  the whole `hubapi.StateWord` vocabulary (Track A §1-2).
+- [Status labels](status-vocabulary-roundtrip.md) compares question
+  forms and reply requests in AppWire, the sidebar, and hover cards.
 
 ## Compaction (the `compact` tool)
 
@@ -152,11 +150,9 @@ the Past index's Recent list.
 
 ## Goal engine (`/goal`)
 
-- `web-goal-set-and-complete.md` — set a `/goal` from the ⌘K palette
-  and watch it drive to completion: appwire `goal/set` accepted (A6
-  capability gate), status pill `goal <status> · <N> turns`, the
-  compact continuation marker rendered as a "Goal" systemMessage (B6,
-  not the full prompt), and the terminal report.
+- `web-goal-set-and-complete.md` sets a goal from the desktop
+  palette. Compare the goal row, compact continuation marker,
+  AppWire state, and actual file contents.
 
 ## Shared notes
 
@@ -311,11 +307,9 @@ shape (refs, snippets, scan stats, window headers, Turn numbering).
   short-job race (a job that finished before any running-filtered list
   is still visible unfiltered), and mid-turn re-orientation before any
   terminal notification has been delivered.
-- `job-nested-visibility.md` — a delegate's nested shell job appears
-  only under `job_list(include_nested=true)`, reads and stops through
-  the single parent-visible `job_id` (routing-if-live, so a confirmed
-  stop rather than `not_controllable`), and its output stays readable
-  after the delegate is finished.
+- `job-nested-visibility.md` — list a delegate's shell with `include_nested`,
+  read its output, stop it through the live owner, and read it again after
+  the delegate reports.
 - `job-notification-semantics.md` — exactly one terminal notification for
   each notification-armed shell job, the `<job-notification>` block's exact
   field set, and fires that land mid-turn queueing to the turn boundary
@@ -377,8 +371,8 @@ shape (refs, snippets, scan stats, window headers, Turn numbering).
   (`target`/`send` deleted from the schema at `9d0d777c6`, so it dies in
   JSON-schema validation), and the closest legal observer variant
   survives a tool-heavy turn.
-- `sidecar-approval-broker-communicate.md` - approval broker watches
-  caller `communicate` frames and packages an explicit approval packet.
+- `sidecar-approval-broker-communicate.md` checks a parent watch
+  and a simulated decision in the observer's report.
 - `sidecar-drift-detector-communicate.md` - drift detector flags a
   scope-change signal without waking on ordinary assistant turns.
 - `sidecar-artifact-freshness-communicate.md` - artifact freshness
@@ -391,11 +385,9 @@ shape (refs, snippets, scan stats, window headers, Turn numbering).
   secret.
 - `sidecar-stuckness-read-file-error.md` - stuckness observer wakes
   only on `read_file` errors and reports a missing-input alert.
-- `sidecar-test-triage-shell-frame.md` - test triage observer reads a
-  failure signature out of an `assistant.tool` watch frame; pins that a
-  parent-source observer gets event payloads, never a cross-session
-  read (renamed from `sidecar-test-triage-output-match`, kata
-  `f9gn`).
+- `sidecar-test-triage-shell-frame.md` — diagnose a short foreground
+  failure from an `assistant.tool` frame. A separate local output read
+  needs an exact job ID.
 - `sidecar-feedback-governor-communicate.md` - loop governor reports
   repeated-tool-choice risk from an explicit caller frame.
 - `sidecar-quality-auditor-communicate.md` - quality auditor flags a
@@ -498,9 +490,9 @@ should replace it with.
 
 ## Regression sweep (older surfaces)
 
-- `credentials-page-displays-sources.md` — `/credentials` shows
-  correct effective source per provider with env/file shadow
-  badges.
+- `credentials-page-displays-sources.md` checks how a stored dummy
+  key takes precedence over an environment variable. Compare the
+  instance listing and the credential layers in Settings.
 - `search-finds-content-across-sessions.md` — the web palette finds a
   reply, combines metadata and message hits, and opens the right session.
 

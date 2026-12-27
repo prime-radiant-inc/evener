@@ -96,7 +96,25 @@ An agent can start [delegates, background jobs and watches](concepts.md#delegate
 
 Open a delegate's conversation or a job's output when a summary leaves a gap. A task list is the agent's plan, and a ticked item proves nothing. To stop a whole effort, say whether that includes delegates and detached processes. A detached process survives even a shutdown, so agree how to stop it before you ask for one.
 
-Click a file link in the conversation to read it beside the chat. Expand important tool calls and read their exit status and output.
+Expand important tool calls and check their exit status and output.
+
+## Inspect and download a file
+
+Expand a successful `write_file` call to see what the agent submitted at
+that point. **Copy source** copies the recorded text even if the preview
+cuts it short. An empty file has its own label. If the call has no recorded
+source, you see only the result.
+
+Click a file link in the conversation. On a tool row, you can also click
+the **Open** icon when it appears beside the file. A screen reader announces
+**Open beside** and the path. The pane reads the current file on the
+session's host. Later edits can make it differ from the transcript. For
+Markdown, **Raw** and **Rendered** show two views of the same preview.
+
+Choose **Download** to fetch the whole file, including anything beyond the
+512 KiB text preview. Changing views has no effect on the download. If a
+remote download fails, check the connection to the session's host and its
+Evener version. On an iPhone, use [Save or share](native-app.md#save-or-share-a-file-from-a-session).
 
 ## Review before accepting
 
@@ -117,6 +135,13 @@ Which test failed before the repair and passed after it? Separate checks you
 ran from checks you only recommend. List changes outside the requested files.
 ```
 
+If a tool shows only part of a result, ask the agent to recover the
+missing lines before it repeats the action. A `Full output: artifact:…`
+reference lets it read what the tool returned while the original
+session is still running. Ask for a short, redacted extract if you
+need to keep the evidence. A session can shut down or retire while
+idle. Reopening the conversation won't restore that temporary copy.
+
 Commit after review. If you want the agent to deploy, publish or merge, say so.
 
 <a id="return-after-a-break"></a>
@@ -131,6 +156,22 @@ Reread it and run the focused test before making another edit.
 ```
 
 A saved conversation doesn't mean its processes still run, so check **Jobs**. **Force shutdown…** interrupts work; keep it for a session that won't respond. See [troubleshooting](troubleshooting.md) if a session won't resume.
+
+### Recover a long log
+
+If a background job produces a long test log, ask the agent to search the saved output
+before running the test again. Give it the full `job_…` ID from the
+background shell result or completion notice.
+
+> Find the first retained line that contains FAIL. Show two lines on
+> each side. Tell me if the beginning of the log is missing. Leave the
+> job alone.
+
+Evener keeps up to 8 MiB per shell job. A short preview can hide lines
+that are still available. Once Evener drops older bytes, it cannot
+recover them from the job. Treat job IDs and logs as private. An agent
+that knows the ID can read retained output across projects that share
+the same local state home.
 
 <a id="fork-to-try-another-direction"></a>
 

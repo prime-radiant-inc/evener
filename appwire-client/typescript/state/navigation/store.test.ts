@@ -13,7 +13,12 @@ import {
   store,
 } from "../../testing/navigationStore";
 import { navigationInvalidatedNotification } from "../../testing/notifications";
-import type { NavigationReadParams, NavigationReadResponse, NavigationSnapshot } from "../../types.gen";
+import type {
+  InitializeResponse,
+  NavigationReadParams,
+  NavigationReadResponse,
+  NavigationSnapshot,
+} from "../../types.gen";
 import {
   findSessionNode,
   selectDisplaySources,
@@ -69,14 +74,40 @@ test("navigation reads use the typed AppWire method and structured resource para
 });
 
 test.each([
-  ["absent", null, "error"],
-  ["v1", { version: 1, generationId: generation, sequence: 0 }, "error"],
-  ["v3", capability(), "v3"],
-  ["unsupported", capability(generation, 2), "error"],
-] as const)("capability %s selects mode", async (_name, cap, mode) => {
-  store.init(new FakeClient("ready"), cap);
+  ["absent selects error with no manifest reads", null, "error", [], true, "navigation capability not available"],
+  [
+    "v1 selects error with no manifest reads",
+    { version: 1, generationId: generation, sequence: 0 },
+    "error",
+    [],
+    true,
+    "navigation server does not advertise representation v3",
+  ],
+  [
+    "v3 selects v3 with one manifest read",
+    capability(),
+    "v3",
+    [{ method: "evener/navigation/read", params: { resource: "manifest", representationVersion: 3 } }],
+    false,
+    null,
+  ],
+  [
+    "unsupported selects error with no manifest reads",
+    capability(generation, 2),
+    "error",
+    [],
+    true,
+    "unsupported navigation capability version 2",
+  ],
+] as const)("capability %s", async (_name, cap, mode, expectedCalls, manifestNull, protocolError) => {
+  const client = new FakeClient("ready");
+  client.on("evener/navigation/read", (params) => wireSnapshot(params, emptyManifest()));
+  store.init(client, cap);
   await flush();
   expect(store.getState().mode).toBe(mode);
+  expect(client.calls).toEqual(expectedCalls);
+  expect(store.getState().manifest === null).toBe(manifestNull);
+  expect(store.getState().protocolError?.message ?? null).toBe(protocolError);
 });
 
 test("manifest is read first, count-zero resources are skipped, and defaults are exact", async () => {
@@ -1697,4 +1728,36 @@ test("navigation reads require the advertised version 3 representation", async (
   await flush();
   expect(store.getState().protocolError).toBeNull();
   expect(client.calls[0]?.params).toMatchObject({ representationVersion: 3 });
+});
+
+test("a stale client's attention notification cannot mutate the active generation", async () => {
+  let releaseOld!: (value: InitializeResponse) => void;
+  const old = new FakeClient("ready");
+  old.scriptConnect(
+    () =>
+      new Promise<InitializeResponse>((resolve) => {
+        releaseOld = resolve;
+      }),
+  );
+  const active = new FakeClient("ready");
+  store.init(old);
+  store.init(active, capability("active"));
+  await flush();
+  expect(store.getState().clientGenerationID).toBe("active");
+
+  releaseOld({
+    ...initialize(capability("stale")),
+    serverInfo: { name: "old", version: "1" },
+    sourceId: "old",
+  });
+  old.emitNotification({
+    method: "evener/attention/changed",
+    params: {
+      changed: [{ threadId: "stale", title: "stale", project: "", level: "error", askPending: false, prevLevel: "" }],
+      summary: { needsYou: 0, error: 9, working: 0 },
+    },
+  });
+  await flush();
+  expect(store.getState().clientGenerationID).toBe("active");
+  expect(store.getState().attention.summary).toBeNull();
 });

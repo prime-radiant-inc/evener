@@ -27,4 +27,16 @@ Evener is an agentic coding studio that runs on your own machines. Its agent rea
 
 Building a client? See [integrations](integrations.md), the [AppWire protocol](appwire-protocol.md) and [device pairing](device-pairing.md). Exact file formats are under **Reference** in the sidebar.
 
+## Using the guide from an agent
+
+Start with [the Markdown index](https://evener.org/llms.txt). Follow its links
+to complete chapters, including the [CLI reference](cli.md) and [AppWire
+catalog](appwire-protocol.md). The index follows `main`. Check
+`evener --version` and the installed command's help before relying on a flag.
+
+If you run inside Evener and need to change its settings, start with the
+[operating skill](../internal/bundled/skills/operating-evener/SKILL.md).
+Confirm which machine runs the session before editing files. For scripts,
+[check the result](automation.md#capture-one-result) before reporting success.
+
 Changing Evener's code? See [internals](internals/README.md) and [developing Evener](developing-evener/README.md).

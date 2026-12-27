@@ -11,8 +11,7 @@ import (
 	apilog "primeradiant.com/evener/llm/apilog"
 )
 
-// APIAttemptSink durably appends canonical provider attempts and their group
-// settlements.
+// APIAttemptSink receives provider attempts and their group settlements.
 type APIAttemptSink interface {
 	AppendAttempt(context.Context, apilog.APIAttemptRecord) error
 	AppendSettlement(context.Context, apilog.APIAttemptGroupSettlement) error
@@ -348,11 +347,10 @@ func (a *APIAttempt) Complete(result APIAttemptResult) {
 	})
 }
 
-// SettleResult settles the group from the outer logical call result. When the
-// call made transport attempts, their terminal outcome remains authoritative;
-// a caller cancellation overrides it because the caller owns that terminal
-// boundary. A pre-transport failure is recorded as a zero-attempt transport
-// failure.
+// SettleResult records success for a nil error. On error, cancellation
+// or run-budget exhaustion takes precedence over the last attempt's outcome.
+// Without an attempt outcome, other errors map to transport failure.
+// Only groups with a bound sink can emit a settlement.
 func (g *APIAttemptGroup) SettleResult(ctx context.Context, err error) {
 	outcome := apilog.AttemptSuccess
 	useFinalAttemptOutcome := false
@@ -375,7 +373,7 @@ func apiAttemptGroupFromContext(ctx context.Context) *APIAttemptGroup {
 }
 
 // WaitForPriorAPIAttempts waits for attempts already started in the context's
-// logical group to finish durable persistence.
+// logical group to finish their append. The file may still need a sync.
 func WaitForPriorAPIAttempts(ctx context.Context) {
 	if group := apiAttemptGroupFromContext(ctx); group != nil {
 		group.pendingAttempts.Wait()

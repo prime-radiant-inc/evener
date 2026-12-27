@@ -18,13 +18,7 @@ import (
 // A hook whose sandbox does not match its policy is refused: the refusal reaches
 // Run's caller, the hook never runs, and its launcher is reaped.
 func TestHookRefusedAtAdmissionRunsNothingAndReapsTheLauncher(t *testing.T) {
-	if testing.Short() {
-		t.Skip("real-bwrap integration test skipped under -short")
-	}
-	facts := sandbox.RealProber{}.Probe()
-	if facts.OS != "linux" || !facts.BwrapCapable || facts.BwrapPath == "" {
-		t.Skip("bwrap not capable on this host")
-	}
+	facts := sandboxtest.RealBwrap(t)
 	facts.Home = t.TempDir()
 	cwd := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
 	extra, err := filepath.EvalSymlinks(t.TempDir())

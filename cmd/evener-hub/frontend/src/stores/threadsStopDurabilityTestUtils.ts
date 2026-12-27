@@ -1,8 +1,10 @@
 import "fake-indexeddb/auto";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import type { IDBFactory } from "fake-indexeddb";
+import { expect, vi } from "vitest";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { pumpIndexedDBUntil } from "./testing/indexedDBPump";
+import { wedgeDatabaseOpens } from "./testing/stalledIndexedDB";
 import {
   installMutationBroadcastChannelForTests,
   installResumeRetrySchedulerForTests,
@@ -84,4 +86,43 @@ export async function hydratedFallbackTarget({
   const fake = connectMutationClient();
   await ensureActiveMutationTarget(fake, "ref_a");
   return { storage, fake };
+}
+
+// Retire the adapter's connection, wedge every open of its database, and run
+// `body` under fake timers: only the timer types the watchdog deadlines and
+// retry delays use are faked. Timers and the open spy are always restored.
+export async function withWedgedStorage(
+  {
+    storage,
+    indexedDB,
+    databaseName,
+  }: { storage: MutationOutboxIndexedDB; indexedDB: IDBFactory; databaseName: string },
+  body: () => Promise<void>,
+): Promise<void> {
+  storage.close();
+  const openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  try {
+    await body();
+  } finally {
+    vi.useRealTimers();
+    openSpy.mockRestore();
+  }
+}
+
+// Reopen the database once the wedge is lifted and prove the ref has no
+// durable outbox row.
+export async function expectNoDurableRow({
+  indexedDB,
+  databaseName,
+}: {
+  indexedDB: IDBFactory;
+  databaseName: string;
+}): Promise<void> {
+  const reader = new MutationOutboxIndexedDB({ indexedDB, databaseName });
+  try {
+    expect(await reader.listOutbox("ref_a")).toEqual([]);
+  } finally {
+    reader.close();
+  }
 }

@@ -30,6 +30,7 @@ import { LONG_PRESS_MS } from "../../widgets/hovercard";
 import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { Tree, type TreeRowInfo } from "../../widgets/tree";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
+import { sessionSummary, settledResource } from "../needsYouTestUtils";
 import { registerPaneForTests } from "../paneRegistry";
 import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY, SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
@@ -68,23 +69,16 @@ const generation = "generation_test";
 type LoadPinCatalogPages = (force?: boolean) => Promise<void>;
 
 function seedPinCatalogForPicker(): void {
-  const resource: ResourceState = {
-    key: pinKey,
-    data: {
+  const resource: ResourceState = settledResource(
+    pinKey,
+    {
       generation_id: generation,
       revision: 1,
       pin_sections: [{ id: "sec_1", name: "Client", count: 0 }],
       remaining: 0,
     },
-    loadedRevision: 1,
-    targetRevision: 1,
-    forceToken: 0,
-    etag: "a",
-    loading: false,
-    stale: false,
-    error: null,
-    generationID: generation,
-  };
+    { targetRevision: 1, etag: "a" },
+  );
   navigationStore.setState({ mode: "v3", resources: new Map([[keyID(resource.key), resource]]) });
   navigationStore.setState({ loadPinCatalogPages: vi.fn(async () => undefined) as LoadPinCatalogPages });
 }
@@ -96,19 +90,10 @@ function seedSources(
   sources: NavigationManifest["sources"],
   overrides: Partial<ResourceState<NavigationManifest>> = {},
 ): void {
-  const resource: ResourceState<NavigationManifest> = {
-    key: { kind: "manifest" },
-    data: manifest({ sources }),
-    loadedRevision: 1,
-    targetRevision: null,
-    forceToken: 0,
-    etag: "e",
-    loading: false,
-    stale: false,
-    error: null,
+  const resource: ResourceState<NavigationManifest> = settledResource({ kind: "manifest" }, manifest({ sources }), {
     generationID: generation,
     ...overrides,
-  };
+  });
   navigationStore.setState({ manifest: resource });
 }
 
@@ -206,16 +191,8 @@ afterEach(() => {
 
 function apiNode(overrides: Partial<RailSession> = {}): RailSession {
   return {
+    ...sessionSummary<Omit<RailSession, "row_id">>({ title: "Fix flaky test" }),
     row_id: "project:p1:local:a",
-    ref: "local:a",
-    host_id: "local",
-    session_id: "a",
-    title: "Fix flaky test",
-    project: "Proj",
-    state: "idle",
-    kind: "session",
-    live: true,
-    children: [],
     ...overrides,
   };
 }
@@ -2254,25 +2231,6 @@ describe("session row", () => {
     expect(screen.getByRole("menuitem", { name: "Unarchive" })).toBeTruthy();
   });
 
-  // Archive is a decision about a TOP-LEVEL row, and only a top-level row can
-  // act on it: the server stores one archive decision per session id, and a
-  // nested row has no independent existence in the tree its parent isn't
-  // already deciding for. hubcore's nodeKind (internal/hubcore/tree.go) names
-  // the two kinds that are never top-level - "subagent" (nested under its
-  // parent) and "fork" (a snapshotted original nested under the branch that
-  // superseded it) - so `kind` is the whole test, at any depth.
-  for (const kind of ["subagent", "fork"]) {
-    test(`menu omits Archive on a ${kind} row - only top-level sessions are archivable`, async () => {
-      render(<RailRow node={sessionRailNode(apiNode({ kind, tier: "current" }))} info={info()} actions={actions()} />);
-      // The unified menu is on every session row (the pane items are always
-      // meaningful), so the trigger is always there - what the row loses is
-      // the organization group.
-      await openMenu(/actions for/i);
-      expect(screen.queryByRole("menuitem", { name: "Archive" })).toBeNull();
-      expect(screen.queryByRole("menuitem", { name: "Unarchive" })).toBeNull();
-    });
-  }
-
   // Delete (kata n15j) is a decision about a TOP-LEVEL LOCAL session: it
   // targets a stable local session ref (identifier.ValidateSessionID via
   // cmd/evener-hub/app_session_delete.go), so it is offered unconditionally
@@ -2299,27 +2257,43 @@ describe("session row", () => {
     expect(screen.queryByRole("menuitem", { name: "Delete…" })).toBeNull();
   });
 
+  // Archive is a decision about a TOP-LEVEL row, and only a top-level row can
+  // act on it: the server stores one archive decision per session id, and a
+  // nested row has no independent existence in the tree its parent isn't
+  // already deciding for. hubcore's nodeKind (internal/hubcore/tree.go) names
+  // the two kinds that are never top-level - "subagent" (nested under its
+  // parent) and "fork" (a snapshotted original nested under the branch that
+  // superseded it) - so `kind` is the whole test, at any depth.
   // Delete is scoped like Archive: only a top-level row names a real,
-  // independently deletable session (see the Archive loop's own comment
-  // above for why these two kinds are never top-level).
-  for (const kind of ["subagent", "fork"]) {
-    test(`menu omits Delete on a ${kind} row - only top-level sessions are deletable`, async () => {
-      render(<RailRow node={sessionRailNode(apiNode({ kind, host_id: "local" }))} info={info()} actions={actions()} />);
-      await openMenu(/actions for/i);
-      expect(screen.queryByRole("menuitem", { name: "Delete…" })).toBeNull();
-    });
-  }
-
+  // independently deletable session.
   // Favorite is scoped for the same reason as Archive: session rows use the
   // separate session-pin action.
-  for (const kind of ["subagent", "fork"]) {
-    test(`menu omits pin and unpin on a ${kind} row`, async () => {
-      render(<RailRow node={sessionRailNode(apiNode({ kind }))} info={info()} actions={actions()} />);
+  const nestedRowOmissionCases = [
+    { name: "menu omits Archive, Unarchive, Delete…, and pin items on a subagent row", kind: "subagent" },
+    { name: "menu omits Archive, Unarchive, Delete…, and pin items on a fork row", kind: "fork" },
+  ] as const;
+  test.each(nestedRowOmissionCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { kind }) => {
+      render(
+        <RailRow
+          node={sessionRailNode(apiNode({ kind, state: "ended", live: false, host_id: "local" }))}
+          info={info()}
+          actions={actions()}
+        />,
+      );
+      // The unified menu is on every session row (the pane items are always
+      // meaningful), so the trigger is always there - what the row loses is
+      // the organization group.
       await openMenu(/actions for/i);
+      expect(screen.getAllByRole("menuitem").map((el) => el.textContent)).toEqual(["Overview", "Rename", "Shut down"]);
+      expect(screen.queryByRole("menuitem", { name: "Archive" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Unarchive" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Delete…" })).toBeNull();
       expect(screen.queryByRole("menuitem", { name: "Pin this session…" })).toBeNull();
       expect(screen.queryByRole("menuitem", { name: "Unpin" })).toBeNull();
-    });
-  }
+    },
+  );
 
   // With pin, archive and delete gone, a subagent's unified menu is down to
   // the items that are always meaningful: the pane group, Rename (disabled -
@@ -2574,220 +2548,6 @@ describe("project row", () => {
     window.history.replaceState({}, "", "/");
   });
 
-  // A host-first copy's + button must launch on the host the copy nests
-  // under, or every host's copy silently spawns on this hub.
-  test("a project copy's New-session button prefills the copy's host", async () => {
-    seedSources([
-      { id: "local", label: "this host", kind: "local", online: true },
-      { id: "devbox", label: "devbox", kind: "appwire", online: true },
-    ]);
-    render(
-      <RailRow
-        node={
-          {
-            ...projectRailNode(apiProject({ working_dir: "/repo/next" })),
-            id: "projectnode:p1@devbox",
-            spawnHost: "devbox",
-          } as ProjectRailNode
-        }
-        info={info({ hasChildren: true })}
-        actions={actions()}
-      />,
-    );
-    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fnext&host=devbox");
-    window.history.replaceState({}, "", "/");
-    // The copy's own menu makes the same host claim.
-    const user = await openMenu(/actions for/i);
-    await user.click(screen.getByRole("menuitem", { name: "New session" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fnext&host=devbox");
-    window.history.replaceState({}, "", "/");
-  });
-
-  test.each([undefined, "local"])(
-    "a coalesced project's local launch (host %s) uses the local member's working_dir",
-    async (host) => {
-      seedSources([
-        { id: "local", label: "this host", kind: "local", online: true },
-        { id: "devbox", label: "devbox", kind: "appwire", online: true },
-      ]);
-      const base = projectRailNode(
-        apiProject({
-          working_dir: "/repo/fallback",
-          members: [
-            { key: "local-key", source: "local", working_dir: "/repo/local" },
-            { key: "devbox-key", source: "devbox", working_dir: "/repo/devbox" },
-          ],
-        }),
-      );
-      render(
-        <RailRow
-          node={(host === undefined ? base : { ...base, spawnHost: host }) as ProjectRailNode}
-          info={info({ hasChildren: true })}
-          actions={actions()}
-        />,
-      );
-      await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
-      expect(`${window.location.pathname}${window.location.search}`).toBe(
-        host === undefined ? "/new?dir=%2Frepo%2Flocal" : "/new?dir=%2Frepo%2Flocal&host=local",
-      );
-      window.history.replaceState({}, "", "/");
-    },
-  );
-
-  test("a coalesced project's remote host copy launches with that member's working_dir", async () => {
-    seedSources([
-      { id: "local", label: "this host", kind: "local", online: true },
-      { id: "devbox", label: "devbox", kind: "appwire", online: true },
-    ]);
-    render(
-      <RailRow
-        node={
-          {
-            ...projectRailNode(
-              apiProject({
-                working_dir: "/repo/fallback",
-                members: [
-                  { key: "local-key", source: "local", working_dir: "/repo/local" },
-                  { key: "devbox-key", source: "devbox", working_dir: "/repo/devbox" },
-                ],
-              }),
-            ),
-            id: "projectnode:p1@devbox",
-            spawnHost: "devbox",
-          } as ProjectRailNode
-        }
-        info={info({ hasChildren: true })}
-        actions={actions()}
-      />,
-    );
-    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fdevbox&host=devbox");
-    window.history.replaceState({}, "", "/");
-
-    const user = await openMenu(/actions for/i);
-    await user.click(screen.getByRole("menuitem", { name: "New session" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fdevbox&host=devbox");
-    window.history.replaceState({}, "", "/");
-
-    const settings = await openMenu(/actions for/i);
-    await settings.click(screen.getByRole("menuitem", { name: "Project settings" }));
-    expect(window.location.pathname).toBe("/settings/project");
-    const params = new URLSearchParams(window.location.search);
-    expect(params.get("cwd")).toBe("/repo/devbox");
-    expect(params.get("host")).toBe("devbox");
-    window.history.replaceState({}, "", "/");
-  });
-
-  test("a coalesced project's local launch uses the member matching the row's working_dir", async () => {
-    seedSources([{ id: "local", label: "this host", kind: "local", online: true }]);
-    render(
-      <RailRow
-        node={
-          {
-            ...projectRailNode(
-              apiProject({
-                working_dir: "/repo/local-z",
-                members: [
-                  { key: "local-a", source: "local", working_dir: "/repo/local-a" },
-                  { key: "local-z", source: "local", working_dir: "/repo/local-z" },
-                ],
-              }),
-            ),
-            spawnHost: "local",
-          } as ProjectRailNode
-        }
-        info={info({ hasChildren: true })}
-        actions={actions()}
-      />,
-    );
-    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Flocal-z&host=local");
-    window.history.replaceState({}, "", "/");
-  });
-
-  test("a coalesced project does not borrow another host's working_dir when its selected member has none", async () => {
-    seedSources([
-      { id: "local", label: "this host", kind: "local", online: true },
-      { id: "devbox", label: "devbox", kind: "appwire", online: true },
-    ]);
-    render(
-      <RailRow
-        node={
-          {
-            ...projectRailNode(
-              apiProject({
-                working_dir: "/repo/local",
-                members: [
-                  { key: "local-key", source: "local", working_dir: "/repo/local" },
-                  { key: "devbox-key", source: "devbox" },
-                ],
-              }),
-            ),
-            spawnHost: "devbox",
-          } as ProjectRailNode
-        }
-        info={info({ hasChildren: true })}
-        actions={actions()}
-      />,
-    );
-    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?host=devbox");
-    window.history.replaceState({}, "", "/");
-  });
-
-  // The Spawn picker refuses an offline host; the copy's own affordances
-  // must not offer a launch that would silently fall back to this hub with
-  // the remote working_dir.
-  test("an offline host copy offers no New-session launch", async () => {
-    seedSources([
-      { id: "local", label: "this host", kind: "local", online: true },
-      { id: "ci-runner", label: "ci-runner", kind: "appwire", online: false },
-    ]);
-    const offlineCopy = {
-      ...projectRailNode(apiProject()),
-      id: "projectnode:p1@ci-runner",
-      spawnHost: "ci-runner",
-    } as ProjectRailNode;
-    render(<RailRow node={offlineCopy} info={info({ hasChildren: true })} actions={actions()} />);
-    expect(screen.queryByRole("button", { name: "New session in Proj" })).toBeNull();
-    await openMenu(/actions for/i);
-    expect(screen.queryByRole("menuitem", { name: "New session" })).toBeNull();
-  });
-
-  // A host the manifest no longer names must not offer a launch either:
-  // Spawn's settled list would refuse the prefilled host and silently start
-  // the session on this hub, with the remote working_dir. The display
-  // default (unknown reads online) is for chips, not launch decisions.
-  test("a copy whose host the manifest no longer names offers no New-session launch", async () => {
-    seedSources([{ id: "local", label: "this host", kind: "local", online: true }]);
-    const removedCopy = {
-      ...projectRailNode(apiProject()),
-      id: "projectnode:p1@devbox",
-      spawnHost: "devbox",
-    } as ProjectRailNode;
-    render(<RailRow node={removedCopy} info={info({ hasChildren: true })} actions={actions()} />);
-    expect(screen.queryByRole("button", { name: "New session in Proj" })).toBeNull();
-    await openMenu(/actions for/i);
-    expect(screen.queryByRole("menuitem", { name: "New session" })).toBeNull();
-  });
-
-  // A local copy's + must claim its host too: the same project's copies
-  // share one working_dir, so the draft's last-chosen host (say devbox)
-  // must not survive a launch from this hub's copy.
-  test("a local copy's New-session button names this hub, not the draft's last choice", async () => {
-    seedSources([{ id: "local", label: "this host", kind: "local", online: true }]);
-    const localCopy = {
-      ...projectRailNode(apiProject({ working_dir: "/repo/next" })),
-      id: "projectnode:p1@local",
-      spawnHost: "local",
-    } as ProjectRailNode;
-    render(<RailRow node={localCopy} info={info({ hasChildren: true })} actions={actions()} />);
-    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
-    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fnext&host=local");
-    window.history.replaceState({}, "", "/");
-  });
-
   test("a local copy's launch survives a manifest in flight (this hub is always launchable)", () => {
     seedSources([], { loading: true });
     const localCopy = {
@@ -2798,6 +2558,165 @@ describe("project row", () => {
     render(<RailRow node={localCopy} info={info({ hasChildren: true })} actions={actions()} />);
     expect(screen.getByRole("button", { name: "New session in Proj" })).toBeTruthy();
   });
+
+  const localSource = { id: "local", label: "this host", kind: "local" as const, online: true };
+  const localOnly = [localSource];
+  const bothHosts = [localSource, { id: "devbox", label: "devbox", kind: "appwire" as const, online: true }];
+  const coalescedProject = apiProject({
+    working_dir: "/repo/fallback",
+    members: [
+      { key: "local-key", source: "local", working_dir: "/repo/local" },
+      { key: "devbox-key", source: "devbox", working_dir: "/repo/devbox" },
+    ],
+  });
+  const launchButtonCases = [
+    // A coalesced project's local launch uses the local member's working_dir,
+    // whether the row has no host or names this hub.
+    {
+      name: "a coalesced project's local launch (host undefined) uses the local member's working_dir",
+      sources: bothHosts,
+      project: coalescedProject,
+      nodeId: "projectnode:p1",
+      spawnHost: undefined,
+      expectedUrl: "/new?dir=%2Frepo%2Flocal",
+    },
+    {
+      name: "a coalesced project's local launch (host local) uses the local member's working_dir",
+      sources: bothHosts,
+      project: coalescedProject,
+      nodeId: "projectnode:p1",
+      spawnHost: "local",
+      expectedUrl: "/new?dir=%2Frepo%2Flocal&host=local",
+    },
+    {
+      name: "a coalesced project's local launch uses the member matching the row's working_dir",
+      sources: localOnly,
+      project: apiProject({
+        working_dir: "/repo/local-z",
+        members: [
+          { key: "local-a", source: "local", working_dir: "/repo/local-a" },
+          { key: "local-z", source: "local", working_dir: "/repo/local-z" },
+        ],
+      }),
+      nodeId: "projectnode:p1",
+      spawnHost: "local",
+      expectedUrl: "/new?dir=%2Frepo%2Flocal-z&host=local",
+    },
+    {
+      name: "a coalesced project does not borrow another host's working_dir when its selected member has none",
+      sources: bothHosts,
+      project: apiProject({
+        working_dir: "/repo/local",
+        members: [
+          { key: "local-key", source: "local", working_dir: "/repo/local" },
+          { key: "devbox-key", source: "devbox" },
+        ],
+      }),
+      nodeId: "projectnode:p1",
+      spawnHost: "devbox",
+      expectedUrl: "/new?host=devbox",
+    },
+    // A local copy's + must claim its host too: the same project's copies
+    // share one working_dir, so the draft's last-chosen host (say devbox)
+    // must not survive a launch from this hub's copy.
+    {
+      name: "a local copy's New-session button names this hub, not the draft's last choice",
+      sources: localOnly,
+      project: apiProject({ working_dir: "/repo/next" }),
+      nodeId: "projectnode:p1@local",
+      spawnHost: "local",
+      expectedUrl: "/new?dir=%2Frepo%2Fnext&host=local",
+    },
+  ];
+  test.each(launchButtonCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { sources, project, nodeId, spawnHost, expectedUrl }) => {
+      seedSources(sources);
+      const node = { ...projectRailNode(project), id: nodeId, spawnHost } as ProjectRailNode;
+      render(<RailRow node={node} info={info({ hasChildren: true })} actions={actions()} />);
+      await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
+      expect(`${window.location.pathname}${window.location.search}`).toBe(expectedUrl);
+      window.history.replaceState({}, "", "/");
+    },
+  );
+
+  // A host-first copy's + button must launch on the host the copy nests
+  // under, or every host's copy silently spawns on this hub.
+  const launchMenuCases = [
+    {
+      name: "a project copy's New-session button prefills the copy's host",
+      sources: bothHosts,
+      project: apiProject({ working_dir: "/repo/next" }),
+      nodeId: "projectnode:p1@devbox",
+      spawnHost: "devbox",
+      expectedUrl: "/new?dir=%2Frepo%2Fnext&host=devbox",
+      expectedSettings: { cwd: "/repo/next", host: "devbox" },
+    },
+    {
+      name: "a coalesced project's remote host copy launches with that member's working_dir",
+      sources: bothHosts,
+      project: coalescedProject,
+      nodeId: "projectnode:p1@devbox",
+      spawnHost: "devbox",
+      expectedUrl: "/new?dir=%2Frepo%2Fdevbox&host=devbox",
+      expectedSettings: { cwd: "/repo/devbox", host: "devbox" },
+    },
+  ];
+  test.each(launchMenuCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { sources, project, nodeId, spawnHost, expectedUrl, expectedSettings }) => {
+      seedSources(sources);
+      const node = { ...projectRailNode(project), id: nodeId, spawnHost } as ProjectRailNode;
+      render(<RailRow node={node} info={info({ hasChildren: true })} actions={actions()} />);
+      await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
+      expect(`${window.location.pathname}${window.location.search}`).toBe(expectedUrl);
+      window.history.replaceState({}, "", "/");
+      const menuUser = await openMenu(/actions for/i);
+      await menuUser.click(screen.getByRole("menuitem", { name: "New session" }));
+      expect(`${window.location.pathname}${window.location.search}`).toBe(expectedUrl);
+      window.history.replaceState({}, "", "/");
+      const settings = await openMenu(/actions for/i);
+      await settings.click(screen.getByRole("menuitem", { name: "Project settings" }));
+      expect(window.location.pathname).toBe("/settings/project");
+      const params = new URLSearchParams(window.location.search);
+      expect(params.get("cwd")).toBe(expectedSettings.cwd);
+      expect(params.get("host")).toBe(expectedSettings.host);
+      window.history.replaceState({}, "", "/");
+    },
+  );
+
+  // The Spawn picker refuses an offline host; the copy's own affordances
+  // must not offer a launch that would silently fall back to this hub with
+  // the remote working_dir. A host the manifest no longer names must not
+  // offer a launch either: Spawn's settled list would refuse the prefilled
+  // host and silently start the session on this hub, with the remote
+  // working_dir. The display default (unknown reads online) is for chips,
+  // not launch decisions.
+  const launchAbsentCases = [
+    {
+      name: "an offline host copy offers no New-session launch",
+      sources: [localSource, { id: "ci-runner", label: "ci-runner", kind: "appwire" as const, online: false }],
+      nodeId: "projectnode:p1@ci-runner",
+      spawnHost: "ci-runner",
+    },
+    {
+      name: "a copy whose host the manifest no longer names offers no New-session launch",
+      sources: localOnly,
+      nodeId: "projectnode:p1@devbox",
+      spawnHost: "devbox",
+    },
+  ];
+  test.each(launchAbsentCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { sources, nodeId, spawnHost }) => {
+      seedSources(sources);
+      const node = { ...projectRailNode(apiProject()), id: nodeId, spawnHost } as ProjectRailNode;
+      render(<RailRow node={node} info={info({ hasChildren: true })} actions={actions()} />);
+      expect(screen.queryByRole("button", { name: "New session in Proj" })).toBeNull();
+      await openMenu(/actions for/i);
+      expect(screen.queryByRole("menuitem", { name: "New session" })).toBeNull();
+    },
+  );
 
   test("changed TreeRowInfo and actions identities still invoke the project RailRow and replace handlers", async () => {
     const observer = vi.fn();

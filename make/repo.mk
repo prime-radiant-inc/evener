@@ -1,12 +1,13 @@
-.PHONY: tools tools-golangci tools-gitleaks hooks generate clean docs-check refresh-model-catalog help
+.PHONY: tools tools-golangci tools-gitleaks tools-shellcheck hooks generate clean docs-check refresh-model-catalog help
 
 # tools installs the CI-pinned lint/scanner versions from .tool-versions, so
 # a local `make lint` runs exactly what CI runs.
-## Install the CI-pinned golangci-lint and gitleaks versions from
+## Install the CI-pinned golangci-lint, gitleaks and shellcheck versions from
 ## .tool-versions, so a local make lint runs exactly what CI runs.
 tools:
 	@$(MAKE) --no-print-directory tools-golangci
 	@$(MAKE) --no-print-directory tools-gitleaks
+	@$(MAKE) --no-print-directory tools-shellcheck
 
 ## Install the CI-pinned golangci-lint version from .tool-versions.
 # Install through the Go module proxy and build with the go.work toolchain: the
@@ -35,6 +36,31 @@ tools-gitleaks:
 	done; \
 	echo "tools-gitleaks: gitleaks install failed after 4 attempts" >&2; exit 1
 
+## Install the CI-pinned shellcheck version from .tool-versions.
+# Shellcheck's release tarballs are named by OS and architecture
+# (x86_64/aarch64). The tool runs on the host, so the asset follows Go's
+# host OS and architecture rather than a cross-build GOOS/GOARCH. Download to a TMPDIR scratch file, extract the binary
+# into GOPATH/bin, confirm it runs, and retry transient download failures
+# like tools-golangci.
+tools-shellcheck:
+	@set -eu; \
+	shellcheck=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); \
+	if [ -z "$$shellcheck" ]; then echo "tools-shellcheck: .tool-versions has no shellcheck line" >&2; exit 1; fi; \
+	goos=$$(go env GOHOSTOS); \
+	case "$$goos" in linux|darwin) ;; *) echo "tools-shellcheck: unsupported OS $$goos" >&2; exit 1 ;; esac; \
+	hostarch=$$(go env GOHOSTARCH); \
+	case "$$hostarch" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) echo "tools-shellcheck: unsupported architecture $$hostarch" >&2; exit 1 ;; esac; \
+	gopath=$$(go env GOPATH); gopath=$${gopath%%:*}; \
+	mkdir -p "$$gopath/bin"; \
+	attempt=0; for delay in 3 10 30 0; do attempt=$$((attempt+1)); \
+		archive=$$(mktemp "$${TMPDIR:-/tmp}/evener-shellcheck.XXXXXX") || exit 1; \
+		if curl -fsSL -o "$$archive" "https://github.com/koalaman/shellcheck/releases/download/v$$shellcheck/shellcheck-v$$shellcheck.$$goos.$$arch.tar.xz" && tar -xf "$$archive" --strip-components=1 -C "$$gopath/bin" "shellcheck-v$$shellcheck/shellcheck" && "$$gopath/bin/shellcheck" --version >/dev/null; then rm -f "$$archive"; exit 0; fi; \
+		rm -f "$$archive"; \
+		echo "tools-shellcheck: attempt $$attempt of 4 failed" >&2; \
+		if [ "$$delay" -gt 0 ]; then echo "tools-shellcheck: retrying in $${delay}s" >&2; sleep "$$delay"; fi; \
+	done; \
+	echo "tools-shellcheck: shellcheck install failed after 4 attempts" >&2; exit 1
+
 # hooks points this clone's git at scripts/hooks, whose pre-commit formats the
 # staged TypeScript with each tree's own Biome. scripts/hooks/install.sh refuses
 # to bypass a hook that is already installed.
@@ -55,20 +81,13 @@ hooks:
 refresh-model-catalog:
 	@scripts/ops/refresh-model-catalog.sh
 
-# generate runs the packages that carry `go generate` directives. appwire
-# produces the AppWire protocol reference and the frontend TypeScript
-# declarations from the catalog in appwire/protocol.go; internal/maketargetsdoc
-# produces the per-family target tables inside docs/developing-evener/'s marked
-# regions from the `##` annotations in these make/*.mk files;
-# internal/knobtable produces docs/developing-evener/config-knobs.md from the
-# envvars registry and the hub.toml decoder; internal/devtool/gatesurface
-# produces scripts/lib/gate-surface-lib.sh from the Go definition of the gate's
-# test-selection surface. lint-generated runs this target and diffs all of those
-# outputs, so both are gated for staleness by the required lint gate.
-## Run the appwire, maketargetsdoc and knobtable `go generate` directives:
-## the AppWire protocol reference and frontend TypeScript declarations from
-## appwire/protocol.go, the per-family make-target tables in
-## docs/developing-evener/, and the configuration knob table.
+# lint-generated runs this target and compares the paths listed in
+# make/linting.mk with HEAD. Check scripts/lib/gate-surface-lib.sh
+# separately. TestShellLibMatchesGeneration compares the working copy
+# with the Go definition in internal/devtool/gatesurface.
+## Regenerate the AppWire reference, TypeScript and Swift bindings, TypeScript
+## reasoning effort data, Make target tables, configuration reference, and
+## gate selection script.
 generate:
 	go generate ./appwire/...
 	go generate ./internal/effortts/...
@@ -87,10 +106,9 @@ clean:
 # install is refused through a symlinked node_modules for the same reason the
 # frontend preflights are: npm ci deletes the existing tree before installing.
 ## Build and validate the public documentation site.
-## proves: Every page in docs-site/publication.json parses with one H1, its
-##   local links and fragments resolve, published assets exist, committed
-##   tutorial evidence matches its manifest, and VitePress renders the site.
-##   Local links across the repository's non-archived Markdown resolve too.
+## proves: Each guide chapter has one H1. The publisher checks local links in
+##   maintained Markdown, validates tutorial evidence, builds the site and demo,
+##   and checks rendered links, assets, and page and export membership.
 ## trigger: Local pre-merge via make merge-approval-gate; CI's Documentation
 ##   workflow runs the same check plus tutorial tours and browser checks.
 ## requires: Node 22, npm, Python 3, the docs-site and frontend installs (the

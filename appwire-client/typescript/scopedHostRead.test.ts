@@ -129,6 +129,105 @@ describe("scoped host read store", () => {
     await settle();
     expect(listener).toHaveBeenCalled();
   });
+
+  test("coalesces an input change before the debounce elapses and reads once", async () => {
+    vi.useFakeTimers();
+    let resolve!: (value: string) => void;
+    const read = vi.fn(() => new Promise<string>((done) => (resolve = done)));
+    const store = createScopedHostReadStore<string>();
+    store.start(inputs({ cwd: "/one", read }))();
+    const second = inputs({ cwd: "/two", read });
+    const stop = store.start(second);
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(store.view(second)).toEqual({ status: "loading" });
+    resolve("answer");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.view(second)).toEqual({ status: "ready", response: "answer" });
+    stop();
+  });
+
+  test("drops a late answer to a superseded request and reports the new answer", async () => {
+    vi.useFakeTimers();
+    let resolveFirst!: (value: string) => void;
+    let resolveSecond!: (value: string) => void;
+    const first = inputs({
+      inputKey: "k1",
+      read: () => new Promise<string>((done) => (resolveFirst = done)),
+    });
+    const second = inputs({
+      inputKey: "k2",
+      read: () => new Promise<string>((done) => (resolveSecond = done)),
+    });
+    const store = createScopedHostReadStore<string>();
+    const stopFirst = store.start(first);
+    await settle();
+    stopFirst();
+    const stopSecond = store.start(second);
+    await settle();
+    resolveFirst("stale");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.view(second)).toEqual({ status: "loading" });
+    resolveSecond("answer");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.view(second)).toEqual({ status: "ready", response: "answer" });
+    stopSecond();
+  });
+
+  test("replaces the kept response when a same-scope refresh answers", async () => {
+    vi.useFakeTimers();
+    const store = createScopedHostReadStore<string>();
+    const first = inputs({ read: async () => "first" });
+    store.start(first);
+    await settle();
+    expect(store.view(first)).toEqual({ status: "ready", response: "first" });
+    const refreshed = inputs({ inputKey: "k2", read: async () => "second" });
+    const stop = store.start(refreshed);
+    expect(store.view(refreshed)).toEqual({ status: "loading", response: "first" });
+    await settle();
+    expect(store.view(refreshed)).toEqual({ status: "ready", response: "second" });
+    stop();
+  });
+
+  test("a changed scope drops the previous response and reports the new request's error", async () => {
+    vi.useFakeTimers();
+    const store = createScopedHostReadStore<string>();
+    const first = inputs({ read: async () => "first" });
+    store.start(first);
+    await settle();
+    expect(store.view(first)).toEqual({ status: "ready", response: "first" });
+    const changed = inputs({
+      cwd: "/b",
+      read: async () => {
+        throw new Error("down");
+      },
+    });
+    const stop = store.start(changed);
+    expect(store.view(changed)).toEqual({ status: "loading" });
+    await settle();
+    expect(store.view(changed)).toEqual({ status: "error", message: "down" });
+    stop();
+  });
+
+  test("reports a read error and retry recovers with a fresh answer", async () => {
+    vi.useFakeTimers();
+    const store = createScopedHostReadStore<string>();
+    const failing = inputs({
+      read: async () => {
+        throw new Error("down");
+      },
+    });
+    store.start(failing);
+    await settle();
+    expect(store.view(failing)).toEqual({ status: "error", message: "down" });
+    store.retry();
+    expect(store.view(failing)).toEqual({ status: "loading" });
+    const recovering = inputs({ read: async () => "recovered" });
+    const stop = store.start(recovering);
+    await settle();
+    expect(store.view(recovering)).toEqual({ status: "ready", response: "recovered" });
+    stop();
+  });
 });
 
 describe("pluginPreviewReadInputs", () => {
@@ -146,6 +245,16 @@ describe("pluginPreviewReadInputs", () => {
       { cwd: "/a" },
       { cwd: "/a", launchOverrides: { enabledPlugins: ["p"] } },
     ]);
+  });
+
+  test("changes the input key when overrides or the plugin revision change", () => {
+    const fake = new FakeClient("ready");
+    const base = { client: fake, cwd: "/a", launchOverrides: {}, pluginRevision: 0 };
+    expect(pluginPreviewReadInputs(base).inputKey).toBe("{}\u00000");
+    expect(pluginPreviewReadInputs({ ...base, launchOverrides: { enabledPlugins: ["p"] } }).inputKey).toBe(
+      '{"enabledPlugins":["p"]}\u00000',
+    );
+    expect(pluginPreviewReadInputs({ ...base, pluginRevision: 1 }).inputKey).toBe("{}\u00001");
   });
 });
 

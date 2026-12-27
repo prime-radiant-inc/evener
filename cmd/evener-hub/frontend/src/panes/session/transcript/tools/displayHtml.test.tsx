@@ -97,11 +97,19 @@ const localTree = (visible = true) => (
     <DocTab visible={visible} />
   </SnapshotWorkspace>
 );
-const interactiveFetch = () => {
-  const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
+const interactiveResponse = () => new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } });
+// Stubs fetch for one response (repeated on later calls) or a sequence whose
+// last response repeats; with no response, fetch is a bare spy expected never
+// to be called.
+const stubFetch = (...responses: Response[]) => {
+  const fetch = vi.fn();
+  for (const response of responses.slice(0, -1)) fetch.mockResolvedValueOnce(response);
+  const last = responses.at(-1);
+  if (last !== undefined) fetch.mockResolvedValue(last);
   vi.stubGlobal("fetch", fetch);
   return fetch;
 };
+const interactiveFetch = () => stubFetch(interactiveResponse());
 const rowTree = (row?: ItemModel, session = true) => (
   <SnapshotWorkspace>
     {session && (
@@ -195,8 +203,7 @@ const restored = {
 } as SnapshotParams;
 
 test("a restored snapshot reads its encoded owner and display, never its path or a file address", async () => {
-  const fetch = vi.fn().mockResolvedValue(new Response("<p>restored</p>"));
-  vi.stubGlobal("fetch", fetch);
+  const fetch = stubFetch(new Response("<p>restored</p>"));
   const view = render(<SnapshotPane params={restored} />);
   expect((await screen.findByText("<p>restored</p>")).tagName).toBe("PRE");
   expect(fetch).toHaveBeenCalledWith(
@@ -217,8 +224,7 @@ test.each([
   { field: "traversal display id", params: { ...restored, displayID: "../other" } },
   { field: "short display id", params: { ...restored, displayID: "a".repeat(63) } },
 ])("a restored snapshot with $field is unavailable and never requests a display", async ({ params }) => {
-  const fetch = vi.fn();
-  vi.stubGlobal("fetch", fetch);
+  const fetch = stubFetch();
   render(<SnapshotPane params={params as unknown as SnapshotParams} />);
   await waitFor(() => expect(screen.getByTestId("empty-state").getAttribute("data-reason")).toBe("unavailable"));
   expect(fetch).not.toHaveBeenCalled();
@@ -230,16 +236,14 @@ test.each([
   { serving: hydratedServing("remote:next"), resolved: "remote:next" },
   { serving: undefined, resolved: "remote:work" },
 ])("a mounted workspace routes through its resolved serving session ($serving)", async ({ serving, resolved }) => {
-  const fetch = vi.fn().mockResolvedValue(inertSource(resolved));
-  vi.stubGlobal("fetch", fetch);
+  const fetch = stubFetch(inertSource(resolved));
   render(workspaceTree(serving));
   expect(await screen.findByText(`source:${resolved}`)).toBeTruthy();
   expect(fetch).toHaveBeenCalledWith(displayUrl(resolved), expect.objectContaining({ credentials: "same-origin" }));
 });
 
 test("a mounted display re-routes when the workspace resolves a newer serving session", async () => {
-  const fetch = vi.fn().mockResolvedValueOnce(inertSource("remote:s3")).mockResolvedValue(inertSource("remote:next"));
-  vi.stubGlobal("fetch", fetch);
+  const fetch = stubFetch(inertSource("remote:s3"), inertSource("remote:next"));
   const view = render(workspaceTree(hydratedServing("remote:s3")));
   await screen.findByText("source:remote:s3");
   view.rerender(workspaceTree(hydratedServing("remote:next")));
@@ -252,8 +256,7 @@ test("a mounted display re-routes when the workspace resolves a newer serving se
 
 test("the qualified owning session supplies inert source", async () => {
   const source = "<b>fixture source</b>";
-  const fetch = vi.fn().mockResolvedValue(new Response(source));
-  vi.stubGlobal("fetch", fetch);
+  const fetch = stubFetch(new Response(source));
   const Body = toolRendererFor("display_html").body!;
   const view = render(<Body item={item} sessionRef="remote:s" live={false} />);
   expect((await screen.findByText(source)).tagName).toBe("PRE");
@@ -265,8 +268,7 @@ test("the qualified owning session supplies inert source", async () => {
 });
 
 test("failed calls and invalid handles never request a snapshot", () => {
-  const fetch = vi.fn();
-  vi.stubGlobal("fetch", fetch);
+  const fetch = stubFetch();
   const Body = toolRendererFor("display_html").body!;
   const view = render(<Body item={{ ...item, status: "failed" }} sessionRef="remote:s" live={false} />);
   view.rerender(<Body item={{ ...item, raw: { version: 1, display_id: ".." } }} sessionRef="remote:s" live={false} />);
@@ -274,8 +276,7 @@ test("failed calls and invalid handles never request a snapshot", () => {
 });
 
 test("opening a snapshot shows the same live frame in one real document tab", async () => {
-  const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
-  vi.stubGlobal("fetch", fetch);
+  const fetch = interactiveFetch();
   const view = render(
     <SnapshotWorkspace>
       <SnapshotSession sessionRef="remote:work">
@@ -293,11 +294,7 @@ test("opening a snapshot shows the same live frame in one real document tab", as
       <DocTab />
     </SnapshotWorkspace>,
   );
-  const frame = await waitFor(() => {
-    const preview = view.container.querySelector("iframe");
-    if (!preview) throw new Error("Waiting for the inline viewer");
-    return preview;
-  });
+  const frame = await inlineFrame(view);
   const open = view.container.querySelector("[data-open-shell] button");
   expect(open).toBeTruthy();
   fireEvent.click(open!);
@@ -324,8 +321,7 @@ test("opening a snapshot shows the same live frame in one real document tab", as
 test("a second revision and a recycled row leave the open app in its tab", async () => {
   const old = "<script>first()</script>";
   const newer = "<div>second</div>";
-  const fetch = vi.fn().mockResolvedValueOnce(new Response(old)).mockResolvedValueOnce(new Response(newer));
-  vi.stubGlobal("fetch", fetch);
+  const fetch = stubFetch(new Response(old), new Response(newer));
   const next = { ...item, id: "next", raw: { version: 1, display_id: "b".repeat(64) } };
   const tree = (row?: ItemModel) => (
     <SnapshotWorkspace>
@@ -357,10 +353,7 @@ test("a second revision and a recycled row leave the open app in its tab", async
 });
 
 test("an enabled response selects the trusted viewer", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockResolvedValue(new Response("<p>ignored source</p>", { headers: { "X-Evener-HTML-Interactive": "1" } })),
-  );
+  stubFetch(new Response("<p>ignored source</p>", { headers: { "X-Evener-HTML-Interactive": "1" } }));
   const Body = toolRendererFor("display_html").body!;
   const view = render(<Body item={item} sessionRef="remote:s" live={false} />);
   await waitFor(() =>
@@ -374,10 +367,7 @@ test("an enabled response selects the trusted viewer", async () => {
 test("closing the tab returns focus and scroll to the opener without a reload", async () => {
   const restore = stubAtomicMoves();
   try {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
-    );
+    const fetch = interactiveFetch();
     const view = render(
       <SnapshotWorkspace>
         <SnapshotSession sessionRef="local:s">
@@ -391,11 +381,7 @@ test("closing the tab returns focus and scroll to the opener without a reload", 
         <DocTab />
       </SnapshotWorkspace>,
     );
-    const frame = await waitFor(() => {
-      const preview = view.container.querySelector("iframe");
-      if (!preview?.contentWindow) throw new Error("Waiting for the viewer");
-      return preview;
-    });
+    const frame = await inlineFrame(view);
     const open = view.container.querySelector("[data-open-shell] button")!;
     const port = screen.getByTestId("port");
     fireEvent.click(open);
@@ -419,27 +405,16 @@ test("closing the tab returns focus and scroll to the opener without a reload", 
 });
 
 test("without atomic moves the live frame floats over the tab and keeps its window", async () => {
-  const prior = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
-  const popover = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover");
-  Reflect.deleteProperty(Element.prototype, "moveBefore");
-  Object.defineProperty(HTMLElement.prototype, "showPopover", { configurable: true, value: vi.fn() });
-  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  const restore = stubFallbackBrowser();
   try {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
-    );
+    interactiveFetch();
     const view = render(
       <SnapshotWorkspace>
         <SnapshotSession sessionRef="local:s">{rowView("local:s", item)}</SnapshotSession>
         <DocTab />
       </SnapshotWorkspace>,
     );
-    const frame = await waitFor(() => {
-      const preview = view.container.querySelector("iframe");
-      if (!preview?.contentWindow) throw new Error("Waiting for the viewer");
-      return preview;
-    });
+    const frame = await inlineFrame(view);
     const original = frame.contentWindow;
     fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
     await waitFor(() => expect(docs()).toHaveLength(1));
@@ -447,10 +422,7 @@ test("without atomic moves the live frame floats over the tab and keeps its wind
     expect(vi.mocked(HTMLElement.prototype.showPopover)).toHaveBeenCalled();
     expect(frame.contentWindow).toBe(original);
   } finally {
-    if (prior) Object.defineProperty(Element.prototype, "moveBefore", prior);
-    else Reflect.deleteProperty(Element.prototype, "moveBefore");
-    if (popover) Object.defineProperty(HTMLElement.prototype, "showPopover", popover);
-    else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+    restore();
   }
 });
 
@@ -458,8 +430,7 @@ test("a chat that unmounts while its app is open keeps the document frame connec
   vi.mocked(useIsMobile).mockReturnValue(true);
   const restore = stubAtomicMoves();
   try {
-    const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
-    vi.stubGlobal("fetch", fetch);
+    const fetch = interactiveFetch();
     const tree = (chat: boolean) => (
       <SnapshotWorkspace>
         <SnapshotSession sessionRef="local:s">{chat && rowView("local:s", item)}</SnapshotSession>
@@ -467,11 +438,7 @@ test("a chat that unmounts while its app is open keeps the document frame connec
       </SnapshotWorkspace>
     );
     const view = render(tree(true));
-    const frame = await waitFor(() => {
-      const preview = view.container.querySelector("iframe");
-      if (!preview?.contentWindow) throw new Error("Waiting for the viewer");
-      return preview;
-    });
+    const frame = await inlineFrame(view);
     fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
     await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
     view.rerender(tree(false));
@@ -485,16 +452,9 @@ test("a chat that unmounts while its app is open keeps the document frame connec
 });
 
 test("clearing the serving owner retires the predecessor's tab and reads the new owner", async () => {
-  const move = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
-  Object.defineProperty(Element.prototype, "moveBefore", {
-    configurable: true,
-    value: function moveBefore(this: Element, node: Node, child: Node | null) {
-      return child ? this.insertBefore(node, child) : this.appendChild(node);
-    },
-  });
+  const restore = stubAtomicMoves();
   try {
-    const fetch = vi.fn().mockResolvedValueOnce(inertSource("remote:s3")).mockResolvedValue(inertSource("remote:next"));
-    vi.stubGlobal("fetch", fetch);
+    const fetch = stubFetch(inertSource("remote:s3"), inertSource("remote:next"));
     const view = render(ownerTree(hydratedServing("remote:s3"), item));
     const conversation = screen.getByTestId("conversation");
     const source = await screen.findByText("source:remote:s3");
@@ -509,14 +469,12 @@ test("clearing the serving owner retires the predecessor's tab and reads the new
     expect(conversation.isConnected).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(2);
   } finally {
-    if (move) Object.defineProperty(Element.prototype, "moveBefore", move);
-    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+    restore();
   }
 });
 
 test("clearing the serving owner closes the tab of a dropped row", async () => {
-  const fetch = vi.fn().mockResolvedValueOnce(inertSource("remote:s3"));
-  vi.stubGlobal("fetch", fetch);
+  const fetch = stubFetch(inertSource("remote:s3"));
   const view = render(ownerTree(hydratedServing("remote:s3"), item));
   const conversation = screen.getByTestId("conversation");
   const source = await screen.findByText("source:remote:s3");
@@ -535,16 +493,9 @@ test("clearing the serving owner closes the tab of a dropped row", async () => {
 });
 
 test("a deleted conversation retires its snapshot tab", async () => {
-  const prior = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
-  Object.defineProperty(Element.prototype, "moveBefore", {
-    configurable: true,
-    value: function moveBefore(this: Element, node: Node, child: Node | null) {
-      return child ? this.insertBefore(node, child) : this.appendChild(node);
-    },
-  });
+  const restore = stubAtomicMoves();
   try {
-    const fetch = vi.fn().mockResolvedValue(inertSource("remote:s3"));
-    vi.stubGlobal("fetch", fetch);
+    const fetch = stubFetch(inertSource("remote:s3"));
     const view = render(ownerTree(hydratedServing("remote:s3"), item));
     const source = await screen.findByText("source:remote:s3");
     fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
@@ -563,8 +514,7 @@ test("a deleted conversation retires its snapshot tab", async () => {
     expect(screen.queryByText("source:remote:s3")).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
   } finally {
-    if (prior) Object.defineProperty(Element.prototype, "moveBefore", prior);
-    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+    restore();
   }
 });
 
@@ -572,14 +522,9 @@ test("a tab Dockview detaches before unmount keeps the same live frame", async (
   const restore = stubAtomicMoves();
   const mutate = stubDockviewMutations();
   try {
-    const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
-    vi.stubGlobal("fetch", fetch);
+    const fetch = interactiveFetch();
     const view = render(localTree());
-    const frame = await waitFor(() => {
-      const preview = view.container.querySelector("iframe");
-      if (!preview?.contentWindow) throw new Error("Waiting for the viewer");
-      return preview;
-    });
+    const frame = await inlineFrame(view);
     fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
     await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
     const tab = screen.getByTestId("doc-tab");
@@ -605,16 +550,9 @@ test("a layout move restores the frame into its surviving tab", async () => {
   const restore = stubAtomicMoves();
   const mutate = stubDockviewMutations();
   try {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
-    );
+    interactiveFetch();
     const view = render(localTree());
-    const frame = await waitFor(() => {
-      const preview = view.container.querySelector("iframe");
-      if (!preview) throw new Error("Waiting for the viewer");
-      return preview;
-    });
+    const frame = await inlineFrame(view);
     fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
     await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
     const tab = screen.getByTestId("doc-tab");
@@ -633,14 +571,9 @@ test("a layout move restores the frame into its surviving tab", async () => {
 test("a tab visibility flip leaves the frame in its tab", async () => {
   const restore = stubAtomicMoves();
   try {
-    const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
-    vi.stubGlobal("fetch", fetch);
+    const fetch = interactiveFetch();
     const view = render(localTree());
-    const frame = await waitFor(() => {
-      const preview = view.container.querySelector("iframe");
-      if (!preview) throw new Error("Waiting for the viewer");
-      return preview;
-    });
+    const frame = await inlineFrame(view);
     fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
     await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
     const tab = screen.getByTestId("doc-tab");
@@ -655,10 +588,7 @@ test("a tab visibility flip leaves the frame in its tab", async () => {
 });
 
 test("an inline app does not take focus when it mounts", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
-  );
+  interactiveFetch();
   const view = render(localTree());
   const open = await waitFor(() => {
     const button = view.container.querySelector<HTMLElement>("[data-open-shell] button");
@@ -671,12 +601,9 @@ test("an inline app does not take focus when it mounts", async () => {
 test("without atomic moves closing the tab releases the inline row height", async () => {
   const restore = stubFallbackBrowser();
   try {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
-    );
+    interactiveFetch();
     const view = render(localTree());
-    await waitFor(() => expect(view.container.querySelector("iframe")).toBeTruthy());
+    await inlineFrame(view);
     fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
     await waitFor(() => expect(docs()).toHaveLength(1));
     const held = await waitFor(() => {
@@ -696,16 +623,9 @@ test("without atomic moves closing the tab releases the inline row height", asyn
 test("without atomic moves a hidden tab's frame does not float over the visible one", async () => {
   const restore = stubFallbackBrowser();
   try {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
-    );
+    interactiveFetch();
     const view = render(localTree());
-    const frame = await waitFor(() => {
-      const preview = view.container.querySelector("iframe");
-      if (!preview) throw new Error("Waiting for the viewer");
-      return preview;
-    });
+    const frame = await inlineFrame(view);
     fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
     const overlay = frame.parentElement;
     if (!overlay) throw new Error("Waiting for the floating frame");
@@ -818,11 +738,7 @@ test("collapsing and reopening the row keeps the running app in its slot", async
 });
 
 test("reopening the row retries a failed inline read in place", async () => {
-  const fetch = vi
-    .fn()
-    .mockResolvedValueOnce(new Response(null, { status: 503 }))
-    .mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
-  vi.stubGlobal("fetch", fetch);
+  const fetch = stubFetch(new Response(null, { status: 503 }), interactiveResponse());
   const view = render(localTree());
   await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
   await act(async () => {});
@@ -834,10 +750,7 @@ test("reopening the row retries a failed inline read in place", async () => {
 });
 
 test("a confirmed delete closes an open snapshot after its origin pane is gone", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
-  );
+  interactiveFetch();
   const childPane = "pane_child_test";
   const params: SnapshotParams = {
     kind: "snapshot",
@@ -863,11 +776,7 @@ test("a confirmed delete closes an open snapshot after its origin pane is gone",
   );
   act(() => openSnapshotBeside(params, childPane));
   expect(docs()).toHaveLength(1);
-  const frame = await waitFor(() => {
-    const preview = view.container.querySelector("iframe");
-    if (!preview) throw new Error("Waiting for the viewer");
-    return preview;
-  });
+  const frame = await inlineFrame(view);
   // Closing the origin pane leaves the document and its loaded frame running.
   act(() => workspaceStore.getState().closePane(childPane));
   expect(docs()).toHaveLength(1);

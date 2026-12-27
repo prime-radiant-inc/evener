@@ -133,6 +133,15 @@ Assert what the copy is for instead:
 When the text really is the contract (an enum token, a wire field, a CLI flag,
 a file format), assert it through its structured form, as above. When it is
 copy a person reads, review it in the diff and test the behavior around it.
+The `test-hygiene-ratchets` check of `make lint-repo-audit` holds the test
+files to the number of assertions that match a string literal against an
+`Error()` result or a command's captured output (the bytes its `Output` or
+`CombinedOutput` call returned) they carry today, whether through
+`strings.Contains`, `HasPrefix`, `HasSuffix` or `EqualFold` with a string
+literal, or a name the file binds to one, as the match argument, or through
+a comparison with a string literal, so a new assertion over prose fails the
+lint; a match that cannot move yet raises the pinned count in
+`internal/devtool/repoaudit/testhygiene.go` with its reason in the commit.
 
 ### Permission-Injection Tests Probe POSIX Enforcement
 
@@ -250,7 +259,12 @@ Pick the first of these that fits:
 
 Never use a fixed `time.Sleep` to wait for work to happen. Wait on the
 condition the work changes with `testwait.Until`, or run the test under
-`testing/synctest` so a sleep advances a fake clock.
+`testing/synctest` so a sleep advances a fake clock. The
+`test-hygiene-ratchets` check of `make lint-repo-audit` holds the test files
+to the number of wall-clock waits they carry today (`time.Sleep`, or a bare
+`<-time.After`, outside a `synctest.Test` body): a new one
+fails the lint, and a wait that cannot move raises the pinned count in
+`internal/devtool/repoaudit/testhygiene.go` with its reason in the commit.
 
 ## Agent Tests Run in Parallel by Default
 
@@ -619,12 +633,25 @@ required aggregate job passes only when every part does:
 | `web` | `web-unit` (`make test-web WEB_PART=`) | `checks` (typecheck, lint and the script tests) and `k/5`, vitest's own shards |
 | | `web-browser` (`make test-web-browser`) | |
 | `tests` | `tests-parts` (`ROOT_FULL=1 WEB=0 make test TEST_SCOPE=root TEST_ROOT_PART=`) | `hub-1/2`, `hub-2/2`, `cli`, `repo`, `index`, `internal`, `rest` |
-| | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1`, `agent-2` |
+| | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1` to `agent-3` |
 | | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages`) | `nonroot-rest` (the agent module's subpackages and every other module) |
 | | `hub-integration` (`make test-hub-integration`) | |
 | `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/8` to `hub-8/8`, `cli`, `repo`, `index-1/2`, `index-2/2`, `internal`, `rest` |
 | `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/6` to `6/6`, `subpackages` |
 | | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
+
+`EVENER_TEST_REAL_BWRAP_REQUIRED=1` fails a test that needs bubblewrap and would
+skip. CI sets it wherever it installs bubblewrap for the agent module's tests:
+
+- `tests / agent-1` to `tests / agent-3` set it for the gate itself, because the
+  main agent package's tests of a sandboxed session run under `-short`. They skip
+  with `sandboxtest.SkipWithoutBwrap`.
+- `tests / nonroot-rest` sets it for a step after the gate, which runs
+  `agent/sandbox`, `agent/execenv`, `agent/internal/hooks` and
+  `agent/internal/mcp` in full. Those tests skip under `-short`; outside
+  `agent/sandbox`, gate one with `sandboxtest.RealBwrap`. The tests in
+  `needsOverlayBwrap` (`agent/sandbox/bwrap_integration_test.go`) may still skip,
+  because the runners' bubblewrap has no overlay support.
 
 `static-build` runs as the build, the vet and the
 `GOOS=windows` vet, `lint-golangci` as three package sets for each of its host
@@ -1914,6 +1941,13 @@ When adding a runtime env var:
 - Document it in `docs/developing-evener/environment.md`.
 - Keep live-test opt-in gates explicit; a provider credential alone must not make a
   default test issue network requests.
+
+A fuzz target body runs once per seed and iteration, so a `Setenv("HOME", ...)`
+inside it forks a config home per iteration that a child `go` command may still
+be writing into when the next iteration removes it. Point HOME once per test
+binary or once per fuzz run outside the target body, through the package's shared
+isolate helper; the `test-hygiene-ratchets` check of `make lint-repo-audit`
+holds the target bodies that fork HOME to the number they carry today.
 
 ## Test File Layout
 

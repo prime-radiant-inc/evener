@@ -1,4 +1,4 @@
-import { buildWatchRows } from "@evener/appwire-client";
+import { buildWatchRows, type SessionDelegate } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, type RenderResult, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
@@ -29,80 +29,6 @@ const dot = (view: RenderResult) => {
   return node;
 };
 
-test("a fresh running delegate shows the alive dot", () => {
-  const view = render(
-    <AgentRow now={NOW} sub={activityDelegate({ latestActivityAt: new Date(Date.now() - 5_000).toISOString() })} />,
-  );
-  const fresh = dot(view);
-  expect(fresh.getAttribute("data-state")).toBe("fresh");
-  expect(fresh.getAttribute("data-shape")).toBe("dot");
-  expect(fresh.className).toContain("alive");
-  // The working spinner, so an active row reads as active.
-  expect(fresh.className).toContain("working");
-  // The dot stays the one labeled image; its wording is not this suite's
-  // oracle, but its name must not be empty.
-  expect(screen.getByRole("img").getAttribute("aria-label")).toMatch(/\S/);
-});
-
-// The web keeps an open run's working ring until terminal settlement. A >20s
-// tool call, reasoning turn or child wait is still active work, so the shared
-// quiet state renders as fresh here instead of dimming the row.
-test("an open delegate past the quiet threshold keeps its working dot", () => {
-  const view = render(
-    <AgentRow now={NOW} sub={activityDelegate({ latestActivityAt: new Date(NOW - 5 * 60_000).toISOString() })} />,
-  );
-  const alive = dot(view);
-  expect(alive.getAttribute("data-state")).toBe("fresh");
-  expect(alive.getAttribute("data-shape")).toBe("dot");
-  expect(alive.className).toContain("alive");
-  expect(alive.className).toContain("working");
-});
-
-test("an open delegate's working dot survives timer advances past the threshold", () => {
-  vi.useFakeTimers();
-  const now = Date.now();
-  const view = render(
-    <AgentRow
-      now={NOW}
-      sub={activityDelegate({
-        runStartedAt: new Date(now).toISOString(),
-        latestActivityAt: new Date(now).toISOString(),
-      })}
-    />,
-  );
-  expect(dot(view).getAttribute("data-state")).toBe("fresh");
-  act(() => {
-    vi.advanceTimersByTime(20_001);
-  });
-  const alive = dot(view);
-  expect(alive.getAttribute("data-state")).toBe("fresh");
-  expect(alive.getAttribute("data-shape")).toBe("dot");
-  expect(alive.className).toContain("alive");
-  expect(alive.className).toContain("working");
-  act(() => {
-    vi.advanceTimersByTime(60_000);
-  });
-  expect(dot(view).getAttribute("data-state")).toBe("fresh");
-  expect(dot(view).className).toContain("working");
-});
-
-test("a delegate whose activity anchor runs ahead of the clock keeps its working dot", () => {
-  vi.useFakeTimers();
-  const now = Date.now();
-  const view = render(
-    <AgentRow now={NOW} sub={activityDelegate({ latestActivityAt: new Date(now + 30_000).toISOString() })} />,
-  );
-  expect(dot(view).getAttribute("data-state")).toBe("fresh");
-  act(() => {
-    vi.advanceTimersByTime(55_000);
-  });
-  const alive = dot(view);
-  expect(alive.getAttribute("data-state")).toBe("fresh");
-  expect(alive.getAttribute("data-shape")).toBe("dot");
-  expect(alive.className).toContain("alive");
-  expect(alive.className).toContain("working");
-});
-
 test("a delegate awaiting input keeps the attention dot", () => {
   const view = render(
     <AgentRow
@@ -114,20 +40,6 @@ test("a delegate awaiting input keeps the attention dot", () => {
   expect(attention.getAttribute("data-state")).toBe("attention");
   expect(attention.getAttribute("data-shape")).toBe("dot");
   expect(attention.className).toContain("attention");
-});
-
-test("a failed delegate shows the danger dot", () => {
-  const view = render(
-    <AgentRow
-      now={NOW}
-      sub={activityDelegate({ terminal: true, outcome: "failed", status: "failed", error: "read error" })}
-    />,
-  );
-  const failed = dot(view);
-  expect(failed.getAttribute("data-state")).toBe("failed");
-  // The diamond shape, so failure never depends on hue alone.
-  expect(failed.getAttribute("data-shape")).toBe("diamond");
-  expect(failed.className).toContain("danger");
 });
 
 test("a settled delegate shows no dot at all", () => {
@@ -146,18 +58,6 @@ test("stable delegate row uses authoritative phase and lifecycle without fabrica
   expect(screen.getByText("inspect")).toBeTruthy();
   expect(screen.queryByText(/agents|jobs/)).toBeNull();
 });
-test("ended delegate preserves the supplied failed outcome", () => {
-  const view = render(
-    <AgentRow
-      now={NOW}
-      sub={activityDelegate({ terminal: true, outcome: "failed", status: "failed", error: "read error" })}
-    />,
-  );
-  const row = screen.getByRole("img", { name: "Failed" }).closest("[aria-description]");
-  expect(row?.getAttribute("aria-description")).toBe("failed");
-  expect(view.container.querySelector("[data-activity-meta]")?.getAttribute("data-failed")).toBe("true");
-});
-
 test.each([
   { status: "completed", outcome: "success" },
   { status: "command_exited_nonzero", outcome: "failure" },
@@ -518,4 +418,80 @@ test("AgentRow with trailingAction splits row selection from the trailing toggle
   expect(onDrill).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("coord").closest("button")!);
   expect(onDrill).toHaveBeenCalledOnce();
+});
+
+const freshRows: Array<{
+  name: string;
+  delegate: (now: number) => SessionDelegate;
+  advances: number[];
+}> = [
+  {
+    name: "a fresh running delegate shows the alive dot",
+    delegate: (now) => activityDelegate({ latestActivityAt: new Date(now - 5_000).toISOString() }),
+    advances: [],
+  },
+  {
+    // The web keeps an open run's working ring until terminal settlement. A >20s
+    // tool call, reasoning turn or child wait is still active work, so the shared
+    // quiet state renders as fresh here instead of dimming the row.
+    name: "an open delegate past the quiet threshold keeps its working dot",
+    delegate: () => activityDelegate({ latestActivityAt: new Date(NOW - 5 * 60_000).toISOString() }),
+    advances: [],
+  },
+  {
+    name: "an open delegate's working dot survives timer advances past the threshold",
+    delegate: (now) =>
+      activityDelegate({
+        runStartedAt: new Date(now).toISOString(),
+        latestActivityAt: new Date(now).toISOString(),
+      }),
+    advances: [20_001, 60_000],
+  },
+  {
+    name: "a delegate whose activity anchor runs ahead of the clock keeps its working dot",
+    delegate: (now) => activityDelegate({ latestActivityAt: new Date(now + 30_000).toISOString() }),
+    advances: [55_000],
+  },
+];
+
+test.each(freshRows)("$name", ({ delegate, advances }) => {
+  vi.useFakeTimers();
+  const now = Date.now();
+  const view = render(<AgentRow now={NOW} sub={delegate(now)} />);
+  const fresh = dot(view);
+  expect(fresh.getAttribute("data-state")).toBe("fresh");
+  expect(fresh.getAttribute("data-shape")).toBe("dot");
+  expect(fresh.className).toContain("alive");
+  // The working spinner, so an active row reads as active.
+  expect(fresh.className).toContain("working");
+  // The dot stays the one labeled image; its wording is not this suite's
+  // oracle, but its name must not be empty.
+  expect(screen.getByRole("img").getAttribute("aria-label")).toMatch(/\S/);
+  for (const advance of advances) {
+    act(() => {
+      vi.advanceTimersByTime(advance);
+    });
+    const alive = dot(view);
+    expect(alive.getAttribute("data-state")).toBe("fresh");
+    expect(alive.getAttribute("data-shape")).toBe("dot");
+    expect(alive.className).toContain("alive");
+    expect(alive.className).toContain("working");
+  }
+});
+
+test("a failed delegate shows the danger dot and preserves its failed outcome", () => {
+  const view = render(
+    <AgentRow
+      now={NOW}
+      sub={activityDelegate({ terminal: true, outcome: "failed", status: "failed", error: "read error" })}
+    />,
+  );
+  const failed = dot(view);
+  expect(failed.getAttribute("data-state")).toBe("failed");
+  // The diamond shape, so failure never depends on hue alone.
+  expect(failed.getAttribute("data-shape")).toBe("diamond");
+  expect(failed.className).toContain("danger");
+  const row = screen.getByRole("img", { name: "Failed" }).closest("[aria-description]");
+  expect(row?.getAttribute("aria-description")).toBe("failed");
+  expect(view.container.querySelector("[data-activity-meta]")?.getAttribute("data-failed")).toBe("true");
 });

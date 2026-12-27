@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -850,16 +849,4 @@ func TestPluginAgentModelListingAttributionThroughTurn(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 	assertSessionAPILogAttributed(t, stateDir, sess.ID())
-}
-
-// requestToolResult returns req's tool result content for callID.
-func requestToolResult(req llm.Request, callID string) string {
-	for _, message := range req.Messages {
-		for _, part := range message.Content {
-			if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
-				return fmt.Sprint(part.ToolResult.Content)
-			}
-		}
-	}
-	return ""
 }

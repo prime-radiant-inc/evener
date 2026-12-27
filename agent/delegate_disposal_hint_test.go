@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -305,17 +304,6 @@ func TestDelegateDisposalHint_UsesImmediateParentToolCapability(t *testing.T) {
 			}
 		})
 	}
-}
-
-func toolResultTextForCall(req llm.Request, callID string) string {
-	for _, message := range req.Messages {
-		for _, part := range message.Content {
-			if part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
-				return fmt.Sprint(part.ToolResult.Content)
-			}
-		}
-	}
-	return ""
 }
 
 func TestDisposalHint_StableOwnedDelegateDistinguishesDirtyWorktree(t *testing.T) {

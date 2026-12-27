@@ -37,15 +37,6 @@ func communicateWithDefaultOutput(message string) llm.Response {
 	})
 }
 
-func requestContainsText(req llm.Request, want string) bool {
-	for _, message := range req.Messages {
-		if strings.Contains(message.Text(), want) {
-			return true
-		}
-	}
-	return false
-}
-
 func wrapCommunicateResponse(resp llm.Response) llm.Response {
 	text := strings.TrimSpace(resp.Text())
 	if text == "" || len(resp.ToolCalls()) > 0 {
