@@ -13,83 +13,6 @@ import (
 	gitignore "github.com/sabhiram/go-gitignore"
 )
 
-// TestIgnoreSet_Matches_NilSet covers the nil-set path (line 99-100).
-func TestIgnoreSet_Matches_NilSet(t *testing.T) {
-	t.Parallel()
-	var s *ignoreSet
-	if s.matches("foo.txt", false) {
-		t.Fatal("expected false for nil set")
-	}
-	if s.matches("foo/", true) {
-		t.Fatal("expected false for nil set (dir)")
-	}
-}
-
-// TestIgnoreSet_Matches_DotDir covers matching with rel == "." (line 106-107).
-func TestIgnoreSet_Matches_DotDir(t *testing.T) {
-	t.Parallel()
-	set := loadIgnoreSetFromLines(t, ".", "*.tmp")
-	if !set.matches("file.tmp", false) {
-		t.Fatal("expected file.tmp to be ignored")
-	}
-	if set.matches("file.go", false) {
-		t.Fatal("expected file.go NOT to be ignored")
-	}
-}
-
-// TestIgnoreSet_Matches_PathEqualsDir covers relPath == id.rel (line 108-109).
-func TestIgnoreSet_Matches_PathEqualsDir(t *testing.T) {
-	t.Parallel()
-	content := "*.log\n"
-	fsys := fstest.MapFS{
-		"sub":            {Mode: os.ModeDir | 0o755},
-		"sub/.gitignore": {Data: []byte(content)},
-	}
-	set, err := loadIgnoreSet(t.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// "sub" == id.rel, so rel becomes "." — "*.log" won't match "."
-	if set.matches("sub", false) {
-		t.Fatal("expected sub (file) NOT to be ignored")
-	}
-	// sub/file.log should be ignored because rel becomes "file.log"
-	if !set.matches("sub/file.log", false) {
-		t.Fatal("expected sub/file.log to be ignored")
-	}
-}
-
-// TestIgnoreSet_Matches_PrefixMatch covers the prefix match path (line 110-111).
-func TestIgnoreSet_Matches_PrefixMatch(t *testing.T) {
-	t.Parallel()
-	set := loadIgnoreSetFromLines(t, "sub", "build/")
-	if !set.matches("sub/build/", true) {
-		t.Fatal("expected sub/build/ to be ignored (dir)")
-	}
-	if !set.matches("sub/build/out.txt", false) {
-		t.Fatal("expected sub/build/out.txt to be ignored")
-	}
-}
-
-// TestIgnoreSet_Matches_DefaultContinue covers the default-continue path
-// (line 112-113) where relPath doesn't match any dir prefix.
-func TestIgnoreSet_Matches_DefaultContinue(t *testing.T) {
-	t.Parallel()
-	set := loadIgnoreSetFromLines(t, "sub", "*.log")
-	if set.matches("other/file.txt", false) {
-		t.Fatal("expected other/file.txt NOT to be ignored")
-	}
-}
-
-// TestIgnoreSet_Matches_IsDir covers the isDir trailing-slash append (line 115-116).
-func TestIgnoreSet_Matches_IsDir(t *testing.T) {
-	t.Parallel()
-	set := loadIgnoreSetFromLines(t, ".", "node_modules/")
-	if !set.matches("node_modules", true) {
-		t.Fatal("expected node_modules dir to be ignored")
-	}
-}
-
 func TestIgnoreSet_Matches(t *testing.T) {
 	t.Parallel()
 	pathEqualsDirFS := fstest.MapFS{
@@ -135,12 +58,14 @@ func TestIgnoreSet_Matches(t *testing.T) {
 			want: false,
 		},
 		// TestIgnoreSet_Matches_PathEqualsDir covers relPath == id.rel (line 108-109).
+		// "sub" == id.rel, so rel becomes "." — "*.log" won't match "."
 		{
 			name: "directory's own path is not ignored",
 			set:  pathEqualsDirSet,
 			path: "sub",
 			want: false,
 		},
+		// sub/file.log should be ignored because rel becomes "file.log"
 		{
 			name: "file under directory matches its rules",
 			set:  pathEqualsDirSet,
