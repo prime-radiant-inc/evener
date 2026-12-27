@@ -34,6 +34,16 @@ type relayReadOutcome struct {
 	err  error
 }
 
+// closeGateIfOpen closes gate when it is still open, so test cleanup can
+// release a gate without double-closing it after the normal path.
+func closeGateIfOpen(gate chan struct{}) {
+	select {
+	case <-gate:
+	default:
+		close(gate)
+	}
+}
+
 // newTestRelay builds a relay over a fresh app server named serverName with cfg
 // and an empty source registry.
 func newTestRelay(t *testing.T, serverName string, cfg hubcore.WebConfig) *hubRelay {
@@ -111,6 +121,7 @@ func TestHubRelayStopDuringInitializationCancelsSharedHandleAndAllowsFreshStart(
 	testwait.Receive(t, "the concurrent initializer to join the shared relay handle", waiterJoined)
 
 	relays.stopRelay("codex:" + threadID)
+	t.Cleanup(func() { closeGateIfOpen(releaseInitializer) })
 	if err := testwait.Receive(t, "the initialization waiter to unblock", startResults); !errors.Is(err, context.Canceled) {
 		t.Fatalf("shared stop error=%v, want context canceled", err)
 	}
@@ -253,6 +264,7 @@ func TestHubRelayPostStopCommandWaitsForFreshGeneration(t *testing.T) {
 	restoreWait := installObserveHubRelayWait(func() { close(postStopDeferred) })
 	t.Cleanup(restoreWait)
 	postStopResult := startRelayRead(context.Background(), t, relays, source, relayKey)
+	t.Cleanup(func() { closeGateIfOpen(releaseOldRead) })
 	testwait.Receive(t, "the post-stop command to defer behind the stopped generation", postStopDeferred)
 	if got := relays.relayCommandCount(relayKey); got != 1 {
 		close(releaseOldRead)
@@ -542,6 +554,7 @@ func TestHubRelayCanonicalStopRetainsBusyPublishedHandleUntilFreshGeneration(t *
 	restoreWait := installObserveHubRelayWait(func() { deferredOnce.Do(func() { close(deferred) }) })
 	t.Cleanup(restoreWait)
 	postStopResult := startRelayRead(t.Context(), t, relays, source, relayKey)
+	t.Cleanup(func() { closeGateIfOpen(releaseBusy) })
 	testwait.Receive(t, "the post-canonical-stop command to defer behind the busy handle", deferred)
 	if got := oldLease.readCallCount(); got != 2 {
 		close(releaseBusy)
@@ -631,6 +644,10 @@ func TestHubRelayCanonicalStopRetainsOverlappingPendingStates(t *testing.T) {
 	restoreWait := installObserveHubRelayWait(func() { deferredOnce.Do(func() { close(deferred) }) })
 	t.Cleanup(restoreWait)
 	postStop := startRelayRead(t.Context(), t, relays, source, relayA)
+	t.Cleanup(func() {
+		closeGateIfOpen(gates[relayA].release)
+		closeGateIfOpen(gates[relayB].release)
+	})
 	testwait.Receive(t, "the post-stop command to defer behind overlapping pending canonical states", deferred)
 
 	close(gates[relayA].release)
@@ -863,6 +880,7 @@ func TestHubRelayCanonicalStopRetainsInitializingHandleUntilListenCancellationRe
 	restoreWait := installObserveHubRelayWait(func() { waitOnce.Do(func() { close(waiting) }) })
 	t.Cleanup(restoreWait)
 	later := f.read()
+	t.Cleanup(func() { closeGateIfOpen(f.oldLease.releaseListen) })
 	testwait.Receive(t, "the post-stop join to wait for initializing Listen termination", waiting)
 	close(f.oldLease.releaseListen)
 	first := <-initial
@@ -1132,6 +1150,7 @@ func TestHubRelayStopImmediatelyAfterReadinessAllowsFreshStart(t *testing.T) {
 	}
 	freshNotifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: freshNotifications}
+	t.Cleanup(func() { closeGateIfOpen(releaseReady) })
 	if err := testwait.Receive(t, "the fresh relay to become ready", freshResult); err != nil {
 		t.Fatalf("fresh start after ready stop: %v", err)
 	}
