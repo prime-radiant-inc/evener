@@ -324,23 +324,32 @@ losing the conversation that made the evidence relevant.
   is set, hover-underlined label rows (with Open beside for local files), and a
   sticky bottom destination bar (`pointer-events: none`) that reveals the full
   wrapped URL on hover or keyboard focus instead of stacking multi-line URLs
-  under every row. About presents five pill-free, hairline-divided groups:
+  under every row. About omits empty groups. Its sections can include
   inline-editable Goal (with a quiet empty row when the session supports goals,
-  explicit Save/Clear/Cancel without blur-save, and zero text shift when
-  converting to edit), Usage (circular ring `Meter` plus a 2×2 metric grid),
-  Workspace (wrapping click-to-copy Directory, Project, Branch, and Host with
-  state shown only when offline), Session (the single `StatusDot` on State,
-  Model with inline reasoning effort, wrapping click-to-copy Session ID, Role,
-  Started, Updated), and a collapsed Launch settings Disclosure. Its body
+  explicit Set goal or Save, Clear for an existing goal, and Cancel),
+  Activity (subagent and task progress, running jobs, and watches),
+  Usage, Timing (Started, Updated, and work time), Workspace (repository
+  and branch, copyable directory, distinct project, and host), Session
+  (State with `StatusDot`, model and effort, copyable session ID, and
+  role for managers), and a collapsed Launch settings disclosure. Its body
   scrolls vertically while the page stays fixed. Phone controls retain the tap
   floor.
-- **Keep Overview's activity lists on one loading and spacing contract.** Agents,
-  Jobs and Watches page automatically at their visible boundary, with a static
-  Skeleton rather than a Load more control. Their inactive/completed folds show
-  direct-session summary totals independently of downloaded rows; an unknown
-  total stays unnumbered. Tasks sizes its initial Skeleton from the authoritative
-  task total. All four lists share the body's padding and the same compact row
-  gap, and Agents/Jobs history uses the same Disclosure treatment.
+- **Keep Overview lists compact.** Agents, Jobs, and Watches fetch more
+  rows as the reader approaches the static `Skeleton`. Agents can
+  pause at a closed history group once only settled runs remain.
+  The top-level history counts come from the subtree summary for
+  Agents and the session summary for Jobs. Leave an unknown total
+  unnumbered. Tasks loads the whole list. All four lists share the
+  body padding and `--space-1` row gap. See [loading Overview lists](../product/session-activity.md#loading-overview-lists).
+
+  Check long names and intents together on a narrow screen. Try a
+  short name beside a 200-character intent at 360, 390, and 430 CSS
+  pixels, with larger text and several nested branches. Check both
+  themes. Keep the name recognizable and the time readable.
+  Try the center and edges of the disclosure button. It should fold
+  the branch without opening a conversation. Check keyboard focus
+  and the touch target in a real browser. The old Activity tree
+  used a separate Open button and a different layout.
 - **Preserve useful saved placements.** Workspace restore omits retired Activity
   panes through its unknown-pane handling. Registered panes keep their bodies and
   reachable tabs; valid session routes win before Welcome. Overview restores its

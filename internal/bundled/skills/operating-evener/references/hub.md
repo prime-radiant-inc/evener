@@ -183,6 +183,15 @@ and watches in **Overview**. A turn can finish while a managed job runs
 or a watch waits for an event. Don't send a reminder just to wake the
 agent. A job or watch alone can leave the row without a working indicator.
 
+Check the session named in the browser's **Overview**. **Agents**
+includes descendants at every depth. **Jobs** and **Watches** cover
+only the selected session. Check the child's recorded shell call
+for a foreground command and its Jobs tab for background work,
+including a command that moved to the background. An incomplete
+list can grow as you scroll.
+Read the command's exit status before reporting success. A Tasks
+count includes cancellations.
+
 Distinguish **Waiting** from **Waiting for you**. The latter asks for a
 reply. Check the hub's Needs you queue separately. A warning can put a
 session in that queue even while the web sidebar shows it under Working.

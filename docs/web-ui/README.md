@@ -508,25 +508,37 @@ for what Back restores and how phone toolbar Back chooses its destination.
 
 ## Session Overview
 
-Ordinary sessions open **Overview** from the desktop sidebar toggle or footer
-counters and from the touch header or Duo edge-gutter `Overview` control; rail
-row menus and embedded cascade column menus also offer **Overview** (ordinary
-session composers omit Overview from `Session actions` at every viewport height
-because the header and sidebar own inspection). Opening Overview targets the
-intended session and retains that session's category choice.
-The categories are About, Links, Agents, Jobs, Watches and Tasks. About shows session
-details through the shared Details renderer and adds no footer counter; Links lists saved
-session links with Recent/Grouped filtering and local-file Open beside.
+Use **Show Overview** on desktop, the header button on a phone,
+or the edge control on Duo. You can also open Overview from a rail
+row or an embedded cascade column's menu. The ordinary composer's
+session menu leaves inspection to the header and sidebar.
 
-`/status` opens About and keeps it open on repeated use. Its completion reads
-“Show session details in Overview” and remains searchable by details and info.
-Saved standalone Details panes remain available. `/tasks` retains its existing
-standalone pane toggle. Footer counters still focus their owning pane
-before selecting their category. A checked cascade-menu Overview action
-closes that session's sidebar; the rail action opens the requested session.
-Desktop toggle placement, compact-desktop sizing and rail yield, and mobile or
-Duo edge-gutter Overview presentation follow
-[Cross-platform shell navigation](design-system.md#13-cross-platform-shell-navigation-and-chrome).
+After you dismiss Overview, a session you haven't inspected starts
+on **About**. Switch to a new session while Overview is open and it
+keeps the current tab. A return visit can restore the session's own
+tab and open or closed state. Submit `/status` to select About even if
+Overview is already open. The desktop footer opens the tab you
+select and focuses its pane first.
+
+| Tab | What to look for |
+| --- | --- |
+| About | Check the goal, usage, workspace, session, and launch settings. Where goal editing is available, choose **Set goal** for a new goal, **Save** for an edit, or **Clear** to remove it. Leaving the field won't save an edit. |
+| Links | Filter saved links, switch between Recent and Grouped, or open a local file beside the conversation. |
+| Agents | Compare active subagents with the total at every depth. Expand inactive branches for finished runs. |
+| Jobs | Check running and total background jobs in this session. Expand completed jobs to find failures too. |
+| Watches | Compare armed watches with the total in this session. Expand a watch to check its conditions and deliveries. |
+| Tasks | Compare completed and cancelled tasks together with the session total. A task can have notes. Expand it to read them. |
+
+Scroll to fetch more agents, jobs, and watches. The totals can
+include rows you haven't loaded yet. Expand inactive agents to
+fetch older branches. If a session has four tasks, one done and
+one cancelled, **Tasks** shows `2/4`. It can show `0/0` before
+a task summary arrives.
+
+`/tasks` toggles a separate Tasks pane. Saved Details panes still
+open. A checked cascade menu item closes that session's Overview.
+The rail action opens the requested session. See
+[sidebar sizing and placement](design-system.md#13-cross-platform-shell-navigation-and-chrome).
 
 Phones use the same sidebar as a full-screen surface. Opening transfers focus
 inside after the menu closes, and Tab stays inside until dismissal. Closing
