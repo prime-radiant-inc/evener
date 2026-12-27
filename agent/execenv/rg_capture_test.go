@@ -530,7 +530,7 @@ func TestGrepRgDisclosesWhenTheTailRecordIsCapped(t *testing.T) {
 	if noteLines[2] == "" || isStandaloneNoteLine(noteLines[2]) {
 		t.Errorf("capped-tail header = %q, want a prose header before the cut records", noteLines[2])
 	}
-	for i := 0; i < rgTailRecords; i++ {
+	for i := range rgTailRecords {
 		if line := noteLines[3+2*i]; line != prefix {
 			t.Errorf("capped tail record %d prefix line = %q, want %q", i, line, prefix)
 		}
