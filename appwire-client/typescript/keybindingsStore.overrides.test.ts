@@ -239,12 +239,16 @@ describe("keybindings store: patch", () => {
   // error is not hub-sourced - no PATCH leaves, hubError and conflict stay
   // null, and rawOverrides and the registry are untouched.
   test.each<[string, KeybindingsRule[], KeybindingsRule[], string | RegExp]>([
+    // palette.open's default (Control+[Meta]+K with its twin) overlaps a
+    // strict Control+K claim by another action.
     [
       "a chord conflicting with a live binding",
       [],
       [{ action: ACTIONS.composerFocus, chord: "Control+K" }],
       `chord "Control+K" in scope "global" is already bound by "Open the command palette" (${ACTIONS.paletteOpen})`,
     ],
+    // Control+W is on the every-platform reserved list (the browser never
+    // delivers it to the page).
     [
       "a platform-reserved chord",
       [],
@@ -257,6 +261,8 @@ describe("keybindings store: patch", () => {
       [{ action: "no.such.action", chord: "Control+M" }],
       'unknown keybinding action "no.such.action"',
     ],
+    // The editor submits the FULL desired rule set; two rules claiming the
+    // same chord must not reach the hub at all.
     [
       "a conflicting rule inside a larger payload",
       [],
@@ -266,6 +272,8 @@ describe("keybindings store: patch", () => {
       ],
       "already bound by",
     ],
+    // palette.open's default overlaps a strict Control+K claim: a NEW
+    // warning, not one the raw set already produces.
     [
       "a conflict the edit introduces beside a preserved invalid rule",
       [{ action: "no.such.action", chord: "Control+P" }],
@@ -280,7 +288,7 @@ describe("keybindings store: patch", () => {
       [{ action: "no.such.action", chord: "Control+P" }],
       [
         { action: "no.such.action", chord: "Control+P" },
-        { action: ACTIONS.railToggle, chord: "Control+W" },
+        { action: ACTIONS.railToggle, chord: "Control+W" }, // reserved on this platform
       ],
       'chord "Control+W" is reserved',
     ],
