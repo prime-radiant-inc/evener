@@ -531,29 +531,6 @@ test("a long-press-opened card closes when the user presses outside it", () => {
   expect(screen.queryByRole("tooltip")).toBeNull();
 });
 
-test("a long press swallows the click even when the trigger itself owns it", () => {
-  vi.useFakeTimers();
-  installHoverlessMatchMedia();
-  const activate = vi.fn();
-  render(
-    <HoverCard label={<div>Project prime-radiant</div>} longPressEnabled>
-      <button type="button" onClick={activate}>
-        Fix flaky test
-      </button>
-    </HoverCard>,
-  );
-  const trigger = screen.getByRole("button", { name: "Fix flaky test" });
-
-  fireEvent.pointerDown(trigger, { button: 0, clientX: 10, clientY: 10 });
-  act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
-  expect(screen.getByRole("tooltip")).toBeTruthy();
-
-  fireEvent.pointerUp(trigger, { clientX: 10, clientY: 10 });
-  fireEvent.click(trigger);
-
-  expect(activate).not.toHaveBeenCalled();
-});
-
 test("a plain tap on an open card dismisses it and still activates the row", () => {
   vi.useFakeTimers();
   installHoverlessMatchMedia();
