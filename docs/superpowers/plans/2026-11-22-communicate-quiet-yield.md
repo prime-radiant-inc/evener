@@ -1,14 +1,9 @@
 # `communicate` Quiet Yield, `end_reason` Removal, and Root Bare-Text Fallback Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
-**Goal:** Unify `communicate` across all agent roles onto `(message?, end_turn?: bool = true, output?)` where `communicate({})` quietly ends a turn without sending anything, delete `end_reason` / `waiting_on_work` / `needs_response` so `ask_user` alone owns `SessionAwaiting`, and add a Claude `--brief`-style bare-text fallback on untyped root `EntryUserInput` turns.
-
-**Architecture:** `DefCommunicateNamed` exposes one 3-property schema (`strict: false`) everywhere; `WithCommunicateOutputSchema` and `WithAllowedDecisions` splice `properties.output` without force-requiring `"output"` at the top level so progress updates (`end_turn: false`) and quiet yields (`communicate({})`) pass schema validation while final replies (`end_turn: true` with non-empty `message`) enforce required structured output in the handler. Quiet yields record `communicate_quiet: true` in `ToolResult.ToolState`, suppressing `TurnCommunicate` emission, `apptranscript` reload rendering, `assistant.tool` / wildcard watch firing, and pre-drain subagent missing-report nudges while enforcing the dead-wait guard (`s.hasWakeableWork()` on roots, `s.treeHasOutstandingWork()` on report-owing subagents). `armAwaitingAtSettle` shrinks to `len(s.askPending) > 0`, and untyped root `EntryUserInput` `FinishReasonStop` prose settles through the same `Stop`-hook + accepted-reply completion path as `communicate({"message": ...})`.
-
-**Tech Stack:** Go (`agent`, `agent/internal/tool`, `agent/provider`, `agent/doctor`, `internal/apptranscript`, `cmd/evener`), Go templates (`agent/prompts/system.md.tmpl`), Markdown product docs (`docs/product/`).
-
-**Spec:** `docs/superpowers/specs/2026-11-22-communicate-quiet-yield-design.md`
+This historical plan uses an obsolete call shape. For the live tool,
+wake checks, transcript records, and test guidance, see [Session
+replies](../../product/session-replies.md). The current tool requires
+`content` and uses `next`. An empty call fails validation.
 
 ## Global Constraints
 

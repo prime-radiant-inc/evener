@@ -258,21 +258,13 @@ func (s *Session) hasPendingStableSteering() bool {
 	return s != nil && s.owningDelegateID != "" && s.delegateController != nil && s.delegateController.generationOwesSteering(s.owningDelegateID)
 }
 
-// pendingDelegateUpdateAttentionIDs lists the updates from this session's own
-// delegates that no turn has consumed and an automatic drive may still
-// present. A delegate run parked in its finalization drain reads this to run
-// a turn for them: a parent waiting on its delegates is idle, and an update
-// wakes an idle parent, so a delegate's mid-work question is not hidden
-// until that delegate finishes. The list is the automatic drive's own, so a
-// row a user's stop holds out of the drives is owed no drain turn either —
-// the drain's turn presents exactly what a drive presents, and a held row is
-// filtered from every leased request, so a turn run for it would neither
-// present nor consume it and the drain would never fall quiet; the row waits
-// for its hold's release. A child's report waits for the generation's end,
-// where the next attention generation takes it with everything else pending.
-// The root's attention has its own rail, so this is always empty there. A
-// failed transcript read reads as no update: the drain keeps waiting, and the
-// generation's end still delivers the attention.
+// pendingDelegateUpdateAttentionIDs selects child notifications that can
+// start a turn in the coordinator's drain. Before the coordinator reports,
+// it takes both reports and updates. Afterward it takes only updates.
+// A leased request cannot present or consume a held row, so the drain
+// uses the automatic drive's list to exclude those rows. The root has
+// its own attention path. A read error leaves attention for a later check
+// or the end of the generation.
 func (s *Session) pendingDelegateUpdateAttentionIDs() []string {
 	if s == nil || s.owningDelegateID == "" {
 		return nil
@@ -340,9 +332,8 @@ func (s *Session) autonomyInFlight() bool {
 // communicate to refuse a quiet yield only when nothing can wake it. Producers
 // are read before queues, with notifications last among queue terms, so a
 // retirement-to-enqueue handoff cannot fall between reads. Detached processes,
-// Stop-held steering, and daemon nudges never count; watch and emission terms
-// overcount on purpose because refusing too little is safe. See the spec for
-// the full source list.
+// Stop-held steering, and daemon nudges never count. Watch and emission
+// checks allow a possible wake even when the receiver is uncertain.
 func (s *Session) hasWakeableWork() bool {
 	if len(sessionRunningJobIDs(s)) > 0 {
 		return true

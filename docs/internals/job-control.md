@@ -102,9 +102,10 @@ background job cannot outlive it).
 A Manager's session history, snapshot, and live history updates expose recorded
 `communicate` messages with `observation` metadata. `endTurn` and `endReason`
 describe the recorded request, not proof that the request ended the run.
-`terminalAccepted` is present only when the matching tool result says whether
-terminal arbitration accepted it. A missing value means **unknown**, not false;
-another concurrent terminal call may have won. `causalKnown` is true for newly
+Read `terminalAccepted` for the verdict. The matching terminal tool
+result can establish it. If the reply awaits a Stop hook, check the
+execution's completion evidence. Accepted tool-free prose carries its
+own verdict. A missing verdict means unknown. `causalKnown` is true for newly
 recorded messages even when their causal chain is empty. An older unstamped
 message has `causalKnown: false`: it remains readable without invented ancestry.
 When present, `causal` uses the original bounded watch keys and chain, including
@@ -116,9 +117,13 @@ In a [Manager session](../automation.md#manager-sessions), call
 ["communicate"], "completion": true})` to watch the target's recorded observations
 through the Manager's own hub. `status`, `question`, `approval`, and `communicate`
 are supported event selectors; omit `events` to watch only completion.
-Completion means the watched turn was **accepted as ended**. Targets that do
-not offer an end reason, including delegates and headless sessions, complete
-the watch when their accepted terminal end turn arrives with an empty reason.
+A [completion watch](../../agent/job_watch_hub.go) needs known causal
+provenance, `terminalAccepted: true`, `endTurn: true`, and an empty
+reason or `done`. An accepted final reply can qualify even with unrelated
+work running. Requests for an answer and historical `waiting_on_work` or
+`needs_response` records don't count. A quiet wait supplies no such
+message. See [session replies](../product/session-replies.md).
+
 An active or question-pending watch
 binds the authoritative active turn and retains it across reconnect, even when
 later work is active. A fresh idle watch may catch up with the latest recorded
@@ -282,22 +287,19 @@ This reference contract is not itself the runtime system prompt, but the followi
   by default; use `fork_context=true` only when the assignment requires the
   parent's full context and history. It returns `dlg_...`,
   child/session transcript metadata, status, and resumability—never `job_...`.
-- Use `delegate_send` for follow-up: a running delegate is steered; an idle,
-  resumable delegate starts its next private run through the same call.
-- Use `delegate_send(to=<delegate_id>)` for follow-up on a durable child
-  conversation; it reaches only your own delegates. A delegate reaches its
-  parent only through `communicate`: `next="send_and_continue"` for an update,
-  `next="send_and_end_turn"` (default) for its report or a readiness line before
-  a watch frame, and `next="log_quietly_and_end_turn"` with a brief one-line wait note when yielding quietly.
-  Interactive root sessions with a human partner also expose a fourth mode,
-  `next="send_and_await_answer"`, which ends the turn and pauses awaiting a
-  free-form answer or partner action (refused in delegates and non-interactive
-  sessions, and it does not accept `output`).
+- Use `delegate_send(to=<delegate_id>)` to steer your running delegate
+  or start another run of an idle, resumable one. To reach your own
+  parent, use the result tool. Send updates with `send_and_continue`.
+  Use `log_quietly_and_end_turn` with a short note to wait for work you
+  can drain. See [session replies](../product/session-replies.md) for the
+  separate free-form answer request available to a persistent root.
   `delegate_send` rejects `caller`, `job_id`, `transcript_ref`, and
   unsupported runtime aliases.
-- A delegate's `communicate` (`next="send_and_continue"`) is an update its parent receives
-  and may be woken by: delegates send one only when the parent needs to know
-  something or act, never as narration, and finish with
+- Send an update only when the parent needs to know something or act.
+  Check the delivery status. `delivered` reached the parent transcript,
+  `queued` awaits delivery, and `not_delivered` leaves the message in
+  your transcript alone. An inline delegate can send progress directly
+  to its cell. To send the report itself, call
   `communicate` (`next="send_and_end_turn"`).
 - Ask the observer to send the watch ID after registration succeeds.
   Wait for that report before starting the action it should observe.
@@ -976,8 +978,21 @@ Observer/sidecar pattern:
 Observer sidecars are composition, not a separate model-facing observer tool.
 Use `delegate_send(to=<delegate_id>)` for parent-to-child follow-up and
 `communicate` (`next="send_and_continue"`) for a non-terminal update to the parent.
-Use `communicate` (`next="send_and_end_turn"`) for an observer's readiness line, its
-completion, final results, or the one line naming work it waits on.
+An update makes no terminal claim. Stop can still accept an earlier reply
+and end the turn before the observer installs its watch. Have the parent
+wait for a readiness report with the registered `watch_id`. Send the
+observer's final report with `next="send_and_end_turn"`.
+
+A wait on a running job uses
+`log_quietly_and_end_turn`. That note stays in the observer's history.
+
+A [communicate frame](../../agent/watch_frame.go) carries the message
+excerpt, `end_turn`, and the truncation flag. Treat `end_turn` as the
+sender's request. Only the Manager observation can tell you whether
+the terminal message won. A successful quiet yield produces no
+communicate frame. Both `assistant.tool` and `*` skip the successful
+quiet result. The `assistant.tool` counter stays put. A failed tool
+call can still match.
 
 Practical observer guidance for agents:
 

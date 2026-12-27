@@ -19,6 +19,8 @@ changes; keep implementation history in Git and pull requests.
 - [ACP harnesses](acp-harnesses.md): register a runtime on its workspace host,
   qualify the installation, give its sessions Evener's MCP tools, and recover a
   foreign thread.
+- [Session replies](session-replies.md) covers updates, final reports,
+  quiet waits, and what can wake each kind of session.
 - [Session activity](session-activity.md): scoped delegate, job and watch reads,
   navigation boundaries, pagination and shared recovery ownership.
 - [Attention navigation](attention-navigation.md): the Needs-you tier's
