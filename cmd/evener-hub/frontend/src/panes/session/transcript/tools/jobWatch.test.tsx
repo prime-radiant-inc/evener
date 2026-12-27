@@ -19,6 +19,9 @@ import { requireClass } from "../../../../widgets/internal/requireClass";
 import { toolRendererFor } from "../toolRenderers";
 import "../tools";
 import "./jobWatch";
+import { watchBody } from "./toolTestUtils";
+
+type WatchArgs = Record<string, unknown> | "";
 
 const CARD_CLASS = {
   card: requireClass(cardStyles.card, "card.module.css", "card"),
@@ -34,8 +37,13 @@ function item(overrides: Partial<ItemModel> = {}): ItemModel {
   return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
 }
 
-function watchItem(args: Record<string, unknown>, raw: unknown, output = ""): ItemModel {
-  return item({ toolName: "job_watch", argumentsJSON: JSON.stringify(args), raw, output });
+function watchItem(args: WatchArgs, raw: unknown, output = ""): ItemModel {
+  return item({
+    toolName: "job_watch",
+    argumentsJSON: typeof args === "string" ? args : JSON.stringify(args),
+    raw,
+    output,
+  });
 }
 
 function rowControl(row: HTMLElement): HTMLElement {
@@ -59,6 +67,1122 @@ const TIMER_RAW = {
   replaced_existing: false,
   fired: false,
 };
+
+const CONDITION_RAW = {
+  watch_id: "watch_09QmWzRtNvxK",
+  source: "job_a1b2",
+  watching: true,
+  output_match: "ready|done",
+  events: ["job.notification"],
+  progress_interval_ms: 120000,
+  replaced_existing: false,
+  fired: false,
+};
+
+const LIST_RAW = {
+  watches: [
+    {
+      watch_id: "watch_034KEfjYFbfoUaPeHJcLXY",
+      source: "self",
+      watching: true,
+      condition: "after_seconds: 300",
+    },
+    {
+      watch_id: "watch_09QmWzRtNvxK",
+      source: "job_a1b2",
+      watching: true,
+      condition: "output_match: ready|done; progress_interval_ms: 120000",
+    },
+  ],
+  recent_watches: [{ watch_id: "watch_51BdeNpV2sSr", watching: false, end_reason: "budget_exhausted" }],
+  count: 2,
+};
+
+const INSPECT_RAW = {
+  watch_id: "watch_09QmWzRtNvxK",
+  source: "job_a1b2",
+  watching: true,
+  condition: "output_match: ready|done; progress_interval_ms: 120000",
+  deliveries: 3,
+  created_at: "2026-09-06T09:41:00-07:00",
+};
+
+interface SummaryCase {
+  name: string;
+  args: WatchArgs;
+  raw: unknown;
+  summary: string;
+}
+
+interface TextCase {
+  name: string;
+  args: WatchArgs;
+  raw: unknown;
+  contains?: string[];
+  missing?: string[];
+  notMatch?: RegExp[];
+}
+
+interface HasBodyCase {
+  name: string;
+  args: WatchArgs;
+  raw: unknown;
+  hasBody: boolean;
+}
+
+interface EmptyBodyCase {
+  name: string;
+  args: WatchArgs;
+  raw: unknown;
+}
+
+interface FallbackCase {
+  name: string;
+  args: WatchArgs;
+  raw: unknown;
+  output: string;
+}
+
+const summaryCases: SummaryCase[] = [
+  {
+    name: "create timer summary humanizes after_seconds and heads the note",
+    args: { operation: "create" },
+    raw: TIMER_RAW,
+    summary: "Remind me in 5m · Check CI34049074976 current published ec738c514a…",
+  },
+  {
+    name: "list summary counts active and ended watches",
+    args: { operation: "list" },
+    raw: LIST_RAW,
+    summary: "Listed watches (2 active · 1 ended)",
+  },
+  {
+    name: "inspect summary names the id, watching state and deliveries used",
+    args: { operation: "inspect", watch_id: "watch_09QmWzRtNvxK" },
+    raw: INSPECT_RAW,
+    summary: "Inspected watch_09QmWzRtNvxK · watching · 3 deliveries",
+  },
+  {
+    name: "clear summary names the cleared watch id",
+    args: { operation: "clear", watch_id: "watch_034KEfjYFbfoUaPeHJcLXY" },
+    raw: { watch_id: "watch_034KEfjYFbfoUaPeHJcLXY", source: "", watching: false },
+    summary: "Cleared watch_034KEfjYFbfoUaPeHJcLXY",
+  },
+  {
+    name: "progress-only create summary names the heartbeat",
+    args: { operation: "create" },
+    raw: {
+      watch_id: "watch_hb",
+      source: "job_a1b2",
+      watching: true,
+      progress_interval_ms: 120000,
+      replaced_existing: false,
+      fired: false,
+    },
+    summary: "Watch job_a1b2 · every 2m",
+  },
+  {
+    name: "inspect summary of a pending watch reads pending",
+    args: { operation: "inspect", watch_id: "watch_p" },
+    raw: { watch_id: "watch_p", source: "job_a1b2", watching: false },
+    summary: "Inspected watch_p · pending",
+  },
+  {
+    name: "inspect summary of an ended watch reads ended",
+    args: { operation: "inspect", watch_id: "watch_e" },
+    raw: { watch_id: "watch_e", source: "job_a1b2", watching: false, end_reason: "budget_exhausted" },
+    summary: "Inspected watch_e · ended",
+  },
+  {
+    name: "inspect summary of a missing watch reads not found",
+    args: { operation: "inspect", watch_id: "watch_m" },
+    raw: { watch_id: "watch_m", watching: false },
+    summary: "Inspected watch_m · not found",
+  },
+  {
+    name: "list summary counts a pending watch",
+    args: { operation: "list" },
+    raw: { watches: [{ watch_id: "watch_p", source: "job_a1b2", watching: false }], count: 1 },
+    summary: "Listed watches (0 active · 1 pending)",
+  },
+  {
+    name: "inspect summary with no id falls back to the operation verb",
+    args: { operation: "inspect" },
+    raw: { source: "job_a1b2", watching: true },
+    summary: "job_watch: inspect",
+  },
+  {
+    name: "list summary counts a live row with an end_reason as ended",
+    args: { operation: "list" },
+    raw: { watches: [{ watch_id: "watch_e", source: "job_a1b2", watching: false, end_reason: "cleared" }], count: 1 },
+    summary: "Listed watches (0 active · 1 ended)",
+  },
+  {
+    name: "a 1500ms heartbeat summary keeps sub-second precision",
+    args: { operation: "create" },
+    raw: {
+      watch_id: "watch_ms",
+      source: "job_a1b2",
+      watching: true,
+      progress_interval_ms: 1500,
+      replaced_existing: false,
+      fired: false,
+    },
+    summary: "Watch job_a1b2 · every 1.5s",
+  },
+  {
+    name: "a 59500ms heartbeat rounds to one minute",
+    args: { operation: "create" },
+    raw: { watch_id: "w", source: "job_a1b2", watching: true, progress_interval_ms: 59500 },
+    summary: "Watch job_a1b2 · every 1m",
+  },
+  {
+    name: "a 119999ms heartbeat rounds to two minutes",
+    args: { operation: "create" },
+    raw: { watch_id: "w", source: "job_a1b2", watching: true, progress_interval_ms: 119999 },
+    summary: "Watch job_a1b2 · every 2m",
+  },
+  {
+    name: "self source condition summary reads as this session",
+    args: { operation: "create" },
+    raw: { watch_id: "w", source: "self", watching: true, output_match: "ready" },
+    summary: "Watch this session for “ready”",
+  },
+  {
+    name: "note-only create summary heads the note",
+    args: { operation: "create" },
+    raw: {
+      watch_id: "watch_noteonly",
+      source: "job_a1b2",
+      watching: true,
+      note: "keep an eye on the flaky shard",
+      replaced_existing: false,
+      fired: false,
+    },
+    summary: "Watch job_a1b2 · keep an eye on the flaky shard",
+  },
+  {
+    name: "conditionless noteless create summary names only the source",
+    args: { operation: "create" },
+    raw: { watch_id: "watch_bare", source: "self", watching: true },
+    summary: "Watch this session",
+  },
+  {
+    name: "arg-less legacy inspect-miss summary reads not found",
+    args: "",
+    raw: { watch_id: "watch_m", watching: false },
+    summary: "Inspected watch_m · not found",
+  },
+  {
+    name: "arg-less pending inspect summary reads pending",
+    args: "",
+    raw: { watch_id: "watch_p", source: "job_a1b2", watching: false },
+    summary: "Inspected watch_p · pending",
+  },
+];
+
+test.each(summaryCases)("$name", ({ args, raw, summary }) => {
+  expect(toolRendererFor("job_watch").summary(watchItem(args, raw))).toBe(summary);
+});
+
+const summaryTextCases: TextCase[] = [
+  {
+    name: "create condition summary names source, pattern and cadence without raw milliseconds",
+    args: { operation: "create" },
+    raw: CONDITION_RAW,
+    contains: ["job_a1b2", "ready|done", "every 2m"],
+    missing: ["120000"],
+  },
+  {
+    name: "event-filter create summary names the watched source",
+    args: { operation: "create" },
+    raw: {
+      watch_id: "watch_ev1",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["assistant.tool"],
+      event_filter: { status: "error" },
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["dlg_7Hk2"],
+  },
+  {
+    name: "clear summary still reads Cleared for a short watch id",
+    args: { operation: "clear", watch_id: "watch_short" },
+    raw: { watch_id: "watch_short", source: "", watching: false },
+    contains: ["Cleared"],
+  },
+  {
+    name: "terminal catch-up summary names the ended job and outcome",
+    args: { operation: "create" },
+    raw: { source: "job_a1b2", watching: false, terminal_catchup: true, fired: false, status: "completed" },
+    contains: ["job_a1b2", "ended", "completed"],
+  },
+  {
+    name: "a 60-second timer summary reads as one minute",
+    args: { operation: "create" },
+    raw: { ...TIMER_RAW, after_seconds: 60, note: "ping" },
+    contains: ["in 1m"],
+  },
+  {
+    name: "a 45-second timer summary stays in seconds",
+    args: { operation: "create" },
+    raw: { ...TIMER_RAW, after_seconds: 45, note: "ping" },
+    contains: ["in 45s"],
+  },
+  {
+    name: "a 90-second timer summary keeps leftover seconds",
+    args: { operation: "create" },
+    raw: { ...TIMER_RAW, after_seconds: 90, note: "ping" },
+    contains: ["in 1m30s"],
+  },
+  {
+    name: "a 90-second repeating timer summary keeps leftover seconds",
+    args: { operation: "create" },
+    raw: { ...TIMER_RAW, after_seconds: undefined, repeat_seconds: 90 },
+    contains: ["every 1m30s"],
+  },
+  {
+    name: "create filter with every throttle summarizes the throttle",
+    args: { operation: "create", source: "dlg_7Hk2", events: ["communicate"], every: 3 },
+    raw: {
+      watch_id: "watch_ev3",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["communicate"],
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["(every 3)"],
+  },
+  {
+    name: "create filter with successful outcome names successful tool calls",
+    args: { operation: "create", source: "dlg_7Hk2" },
+    raw: {
+      watch_id: "watch_ok",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["assistant.tool"],
+      event_filter: { tool_name: "read_file", status: "ok" },
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["successful tool calls"],
+  },
+  {
+    name: "combined pattern and heartbeat create summary names both",
+    args: { operation: "create" },
+    raw: {
+      watch_id: "watch_combo",
+      source: "job_a1b2",
+      watching: true,
+      output_match: "ready|done",
+      progress_interval_ms: 120000,
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["ready|done", "every 2m"],
+  },
+  {
+    name: "wildcard events create summary reads as any event",
+    args: { operation: "create", source: "dlg_7Hk2", events: ["*"] },
+    raw: {
+      watch_id: "watch_wc",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["*"],
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["any event"],
+    missing: ["for *"],
+    notMatch: [/wakes on \*/],
+  },
+  {
+    name: "arg-less send-branch catch-up summary reads as a catch-up, not a clear",
+    args: "",
+    raw: {
+      watch_id: "watch_cu",
+      source: "job_a1b2",
+      watching: false,
+      terminal_catchup: true,
+      fired: true,
+      status: "completed",
+    },
+    contains: ["completed"],
+    missing: ["Cleared"],
+  },
+  {
+    name: "every:1 create args summarize as unthrottled",
+    args: { operation: "create", source: "dlg_7Hk2", events: ["communicate"], every: 1 },
+    raw: {
+      watch_id: "watch_ev1",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["communicate"],
+      replaced_existing: false,
+      fired: false,
+    },
+    missing: ["(every 1)"],
+  },
+  {
+    name: "arg-less clear with create markers still summarizes as cleared",
+    args: "",
+    raw: { watch_id: "watch_c", source: "", watching: false, replaced_existing: false, fired: false },
+    contains: ["Cleared"],
+  },
+];
+
+test.each(summaryTextCases)("$name", ({ args, raw, contains = [], missing = [], notMatch = [] }) => {
+  const summary = toolRendererFor("job_watch").summary(watchItem(args, raw));
+  for (const text of contains) expect(summary).toContain(text);
+  for (const text of missing) expect(summary).not.toContain(text);
+  for (const pattern of notMatch) expect(summary).not.toMatch(pattern);
+});
+
+const createBodyCases: TextCase[] = [
+  {
+    name: "single-watch create body never shows the watch id",
+    args: { operation: "create" },
+    raw: TIMER_RAW,
+    missing: ["watch_034KEfjYFbfoUaPeHJcLXY"],
+  },
+  {
+    name: "create condition body humanizes the sentence without raw field names",
+    args: { operation: "create" },
+    raw: CONDITION_RAW,
+    contains: ["job_a1b2", "ready|done", "every 2m"],
+    missing: ["progress_interval_ms", "output_match:"],
+  },
+  {
+    name: "event-filter create body names the source and outcome",
+    args: { operation: "create" },
+    raw: {
+      watch_id: "watch_ev1",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["assistant.tool"],
+      event_filter: { status: "error" },
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["dlg_7Hk2", "error"],
+  },
+  {
+    name: "every throttle appears in the create sentence",
+    args: { operation: "create", source: "dlg_7Hk2", events: ["communicate"], every: 3 },
+    raw: {
+      watch_id: "watch_ev3",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["communicate"],
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["(every 3)"],
+  },
+  {
+    name: "successful-calls filter body names the outcome and tool",
+    args: { operation: "create", source: "dlg_7Hk2" },
+    raw: {
+      watch_id: "watch_ok",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["assistant.tool"],
+      event_filter: { tool_name: "read_file", status: "ok" },
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["ok", "read_file"],
+  },
+  {
+    name: "filter condition every throttle renders in the create sentence",
+    args: { operation: "create", source: "dlg_7Hk2", events: ["assistant.tool"], every: 3 },
+    raw: {
+      watch_id: "watch_f",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["assistant.tool"],
+      event_filter: { tool_name: "read_file", status: "error" },
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["(every 3)"],
+  },
+  {
+    name: "tool-only filter create body reads matching with the tool named",
+    args: { operation: "create", source: "dlg_7Hk2" },
+    raw: {
+      watch_id: "watch_toolonly",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["assistant.tool"],
+      event_filter: { tool_name: "read_file" },
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["matching", "read_file"],
+  },
+  {
+    name: "combined pattern and heartbeat create body names both",
+    args: { operation: "create" },
+    raw: {
+      watch_id: "watch_combo",
+      source: "job_a1b2",
+      watching: true,
+      output_match: "ready|done",
+      progress_interval_ms: 120000,
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["ready|done", "every 2m"],
+  },
+  {
+    name: "combined pattern and heartbeat create sentence has no doubled comma",
+    args: { operation: "create", source: "job_a1b2" },
+    raw: {
+      watch_id: "watch_combo",
+      source: "job_a1b2",
+      watching: true,
+      output_match: "ready",
+      progress_interval_ms: 120000,
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["heartbeat every 2m"],
+    missing: [", ,"],
+  },
+  {
+    name: "filter sentence joins its clauses with spaces, not commas",
+    args: { operation: "create", source: "dlg_7Hk2", events: ["assistant.tool"], every: 3 },
+    raw: {
+      watch_id: "watch_f",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["assistant.tool"],
+      event_filter: { tool_name: "read_file", status: "error" },
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["makes a tool call on read_file ending in error (assistant.tool) (every 3)"],
+  },
+  {
+    name: "condition create body renders the note beside the sentence",
+    args: { operation: "create", source: "job_a1b2" },
+    raw: {
+      watch_id: "watch_n",
+      source: "job_a1b2",
+      watching: true,
+      output_match: "ready",
+      note: "check the build",
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["ready", "check the build"],
+  },
+  {
+    name: "every:1 create body renders unthrottled",
+    args: { operation: "create", source: "dlg_7Hk2", events: ["communicate"], every: 1 },
+    raw: {
+      watch_id: "watch_ev1",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["communicate"],
+      replaced_existing: false,
+      fired: false,
+    },
+    missing: ["(every 1)"],
+  },
+  {
+    name: "wildcard events create body reads as any event",
+    args: { operation: "create", source: "dlg_7Hk2", events: ["*"] },
+    raw: {
+      watch_id: "watch_wc",
+      source: "dlg_7Hk2",
+      watching: true,
+      events: ["*"],
+      replaced_existing: false,
+      fired: false,
+    },
+    contains: ["any event"],
+    missing: ["wakes on *"],
+  },
+];
+
+test.each(createBodyCases)("$name", ({ args, raw, contains = [], missing = [], notMatch = [] }) => {
+  const body = watchBody(args, raw);
+  for (const text of contains) expect(body).toContain(text);
+  for (const text of missing) expect(body).not.toContain(text);
+  for (const pattern of notMatch) expect(body).not.toMatch(pattern);
+});
+
+const inspectBodyCases: TextCase[] = [
+  {
+    name: "inspect body names the source, pattern and deliveries",
+    args: { operation: "inspect", watch_id: "watch_09QmWzRtNvxK" },
+    raw: INSPECT_RAW,
+    contains: ["job_a1b2", "ready|done", "3 deliveries"],
+  },
+  {
+    name: "inspect body humanizes the embedded heartbeat",
+    args: { operation: "inspect", watch_id: "watch_09QmWzRtNvxK" },
+    raw: INSPECT_RAW,
+    contains: ["every 2m"],
+    missing: ["120000"],
+  },
+  {
+    name: "inspect body renders embedded events, throttle and filter in words",
+    args: { operation: "inspect", watch_id: "watch_ev" },
+    raw: {
+      watch_id: "watch_ev",
+      source: "dlg_7Hk2",
+      watching: true,
+      condition: "events: [assistant.tool] every 3 where tool_name=read_file, status=error",
+    },
+    contains: ["dlg_7Hk2", "assistant.tool"],
+    missing: ["events: [assistant.tool]", "where tool_name="],
+  },
+  {
+    name: "inspect body humanizes a repeating timer condition",
+    args: { operation: "inspect", watch_id: "watch_rep" },
+    raw: { watch_id: "watch_rep", source: "self", watching: true, condition: "repeat_seconds: 300" },
+    contains: ["every 5m"],
+    missing: ["repeat_seconds"],
+  },
+  {
+    name: "inspect body keeps a semicolon-bearing output pattern whole",
+    args: { operation: "inspect", watch_id: "watch_semi" },
+    raw: {
+      watch_id: "watch_semi",
+      source: "job_a1b2",
+      watching: true,
+      condition: "output_match: a;b; progress_interval_ms: 120000",
+      deliveries: 0,
+      created_at: "2026-09-06T09:41:00-07:00",
+    },
+    contains: ["a;b", "every 2m"],
+  },
+  {
+    name: "inspect body renders a filter condition's every throttle",
+    args: { operation: "inspect", watch_id: "watch_f" },
+    raw: {
+      watch_id: "watch_f",
+      source: "dlg_7Hk2",
+      watching: true,
+      condition: "events: [assistant.tool] every 3 where tool_name=read_file, status=error",
+    },
+    contains: ["(every 3)"],
+  },
+  {
+    name: "inspect body of a missing watch names no source",
+    args: { operation: "inspect", watch_id: "watch_m" },
+    raw: { watch_id: "watch_m", watching: false },
+    contains: ["not found"],
+    missing: ["this session"],
+  },
+  {
+    name: "inspect body of a pending watch reads pending, never ended",
+    args: { operation: "inspect", watch_id: "watch_p" },
+    raw: { watch_id: "watch_p", source: "job_a1b2", watching: false },
+    contains: ["pending"],
+    missing: ["ended"],
+  },
+  {
+    name: "combined pattern and heartbeat inspect body names both",
+    args: { operation: "inspect", watch_id: "watch_combo" },
+    raw: {
+      watch_id: "watch_combo",
+      source: "job_a1b2",
+      watching: true,
+      condition: "output_match: ready|done; progress_interval_ms: 120000",
+      deliveries: 1,
+      created_at: "2026-09-06T09:41:00-07:00",
+    },
+    contains: ["ready|done", "every 2m"],
+  },
+  {
+    name: "composite inspect body names events and filter beside the pattern",
+    args: { operation: "inspect", watch_id: "watch_combo" },
+    raw: {
+      watch_id: "watch_combo",
+      source: "job_a1b2",
+      watching: true,
+      condition: "output_match: ready; events: [assistant.tool] every 3 where tool_name=read_file, status=error",
+      deliveries: 1,
+      created_at: "2026-09-06T09:41:00-07:00",
+    },
+    contains: ["ready", "assistant.tool", "read_file", "(every 3)"],
+  },
+  {
+    name: "inspect body renders the embedded note",
+    args: { operation: "inspect", watch_id: "watch_n" },
+    raw: {
+      watch_id: "watch_n",
+      source: "job_a1b2",
+      watching: true,
+      condition: "output_match: ready; note: check the build",
+    },
+    contains: ["ready", "check the build"],
+  },
+  {
+    name: "inspect body keeps a multiline output pattern whole",
+    args: { operation: "inspect", watch_id: "watch_ml" },
+    raw: {
+      watch_id: "watch_ml",
+      source: "job_a1b2",
+      watching: true,
+      condition: "output_match: line1\nline2; progress_interval_ms: 120000",
+    },
+    contains: ["line1", "line2", "every 2m"],
+  },
+  {
+    name: "inspect body keeps a structured note with delimiter text whole",
+    args: { operation: "inspect", watch_id: "watch_n" },
+    raw: {
+      watch_id: "watch_n",
+      source: "job_a1b2",
+      watching: true,
+      condition:
+        "output_match: p; note: check the build; events: [assistant.tool] every 3 where tool_name=read_file, status=error",
+      note: "check; events: [other]",
+    },
+    contains: ["assistant.tool", "read_file", "(every 3)", "check; events: [other]"],
+    missing: ["for other"],
+  },
+  {
+    name: "inspect body parses a legacy note-before-events condition",
+    args: { operation: "inspect", watch_id: "watch_l" },
+    raw: {
+      watch_id: "watch_l",
+      source: "job_a1b2",
+      watching: true,
+      condition: "output_match: ready; note: check; events: [assistant.tool]",
+    },
+    contains: ["ready", "assistant.tool", "check"],
+  },
+  {
+    name: "one-shot timer inspect body reads Remind me, not Reminds in",
+    args: { operation: "inspect", watch_id: "watch_one" },
+    raw: { watch_id: "watch_one", source: "self", watching: true, condition: "after_seconds: 300" },
+    contains: ["Remind me in 5m"],
+    missing: ["Reminds in"],
+  },
+  {
+    name: "repeating timer inspect body keeps Reminds every",
+    args: { operation: "inspect", watch_id: "watch_rep" },
+    raw: { watch_id: "watch_rep", source: "self", watching: true, condition: "repeat_seconds: 300" },
+    contains: ["Reminds every 5m"],
+  },
+  {
+    name: "pending inspect body renders the trigger and details",
+    args: { operation: "inspect", watch_id: "watch_p" },
+    raw: {
+      watch_id: "watch_p",
+      source: "job_a1b2",
+      watching: false,
+      condition: "output_match: ready|done",
+      deliveries: 3,
+      created_at: "2026-09-06T09:41:00-07:00",
+      note: "check the build",
+    },
+    contains: ["pending", "ready|done", "3 deliveries", "created Sep 6", "check the build"],
+    missing: ["ended"],
+  },
+  {
+    name: "ended timer inspect body renders its cadence beside the end reason",
+    args: { operation: "inspect", watch_id: "watch_et" },
+    raw: {
+      watch_id: "watch_et",
+      source: "self",
+      watching: false,
+      condition: "repeat_seconds: 300",
+      end_reason: "fired",
+    },
+    contains: ["ended", "fired", "Reminds every 5m"],
+  },
+  {
+    name: "ended inspect body names the end reason in words",
+    args: { operation: "inspect", watch_id: "watch_b" },
+    raw: { watch_id: "watch_b", source: "job_a1b2", watching: false, end_reason: "budget_exhausted" },
+    contains: ["matched 50 times (budget exhausted)"],
+    missing: ["budget_exhausted"],
+  },
+  {
+    name: "structured note delimiter text invents no triggers in inspect",
+    args: { operation: "inspect", watch_id: "watch_delim" },
+    raw: {
+      watch_id: "watch_delim",
+      source: "job_a1b2",
+      watching: true,
+      condition: "output_match: ready; note: check; events: [communicate]",
+      note: "check; events: [communicate]",
+    },
+    contains: ["ready", "check; events: [communicate]"],
+    missing: ["wakes on communicate", "Watches job_a1b2: communicate"],
+  },
+  {
+    name: "legacy string-only note keeps the fallback parse",
+    args: { operation: "inspect", watch_id: "watch_legacy" },
+    raw: {
+      watch_id: "watch_legacy",
+      source: "job_a1b2",
+      watching: true,
+      condition: "output_match: ready; note: check; events: [communicate]",
+    },
+    contains: ["ready", "communicate", "check"],
+  },
+  {
+    name: "arg-less legacy inspect-miss body reads not found",
+    args: "",
+    raw: { watch_id: "watch_m", watching: false },
+    contains: ["not found"],
+  },
+  {
+    name: "arg-less pending inspect body reads pending, not clear",
+    args: "",
+    raw: { watch_id: "watch_p", source: "job_a1b2", watching: false },
+    contains: ["pending"],
+    missing: ["Cleared"],
+  },
+];
+
+test.each(inspectBodyCases)("$name", ({ args, raw, contains = [], missing = [], notMatch = [] }) => {
+  const body = watchBody(args, raw);
+  for (const text of contains) expect(body).toContain(text);
+  for (const text of missing) expect(body).not.toContain(text);
+  for (const pattern of notMatch) expect(body).not.toMatch(pattern);
+});
+
+const listBodyCases: TextCase[] = [
+  {
+    name: "pending list row chips pending",
+    args: { operation: "list" },
+    raw: { watches: [{ watch_id: "watch_p", source: "job_a1b2", watching: false }], count: 1 },
+    contains: ["pending"],
+  },
+  {
+    name: "live row with an end_reason chips ended",
+    args: { operation: "list" },
+    raw: { watches: [{ watch_id: "watch_e", source: "job_a1b2", watching: false, end_reason: "cleared" }], count: 1 },
+    contains: ["ended"],
+  },
+  {
+    name: "list rows humanize repeating timers and event conditions",
+    args: { operation: "list" },
+    raw: {
+      watches: [
+        { watch_id: "watch_rep", source: "self", watching: true, condition: "repeat_seconds: 90" },
+        {
+          watch_id: "watch_ev",
+          source: "dlg_7Hk2",
+          watching: true,
+          condition: "events: [assistant.tool] every 3 where tool_name=read_file, status=error",
+        },
+      ],
+      count: 2,
+    },
+    contains: ["every 1m30s"],
+    missing: ["repeat_seconds", "where tool_name="],
+  },
+  {
+    name: "list rows keep a semicolon-bearing pattern whole",
+    args: { operation: "list" },
+    raw: {
+      watches: [
+        {
+          watch_id: "watch_semi",
+          source: "job_a1b2",
+          watching: true,
+          condition: "output_match: a;b; progress_interval_ms: 120000",
+        },
+      ],
+      count: 1,
+    },
+    contains: ["a;b", "every 2m"],
+  },
+  {
+    name: "list rows render a filter condition's every throttle",
+    args: { operation: "list" },
+    raw: {
+      watches: [
+        {
+          watch_id: "watch_f",
+          source: "dlg_7Hk2",
+          watching: true,
+          condition: "events: [assistant.tool] every 3 where tool_name=read_file, status=error",
+        },
+      ],
+      count: 1,
+    },
+    contains: ["(every 3)"],
+  },
+  {
+    name: "list rows name the tool for both filter outcomes",
+    args: { operation: "list" },
+    raw: {
+      watches: [
+        {
+          watch_id: "watch_ok",
+          source: "dlg_7Hk2",
+          watching: true,
+          condition: "events: [assistant.tool] where tool_name=read_file, status=ok",
+        },
+        {
+          watch_id: "watch_err",
+          source: "dlg_7Hk2",
+          watching: true,
+          condition: "events: [assistant.tool] where tool_name=read_file, status=error",
+        },
+      ],
+      count: 2,
+    },
+    contains: ["successful tool calls on read_file", "failed tool calls on read_file"],
+  },
+  {
+    name: "list rows name end reasons in words",
+    args: { operation: "list" },
+    raw: {
+      watches: [
+        { watch_id: "watch_b", source: "job_a1b2", watching: false, end_reason: "budget_exhausted" },
+        { watch_id: "watch_t", source: "job_a1b2", watching: false, end_reason: "auto_removed_terminal" },
+        { watch_id: "watch_r", source: "job_a1b2", watching: false, end_reason: "replaced" },
+        { watch_id: "watch_x", source: "job_a1b2", watching: false, end_reason: "mystery_future_id" },
+      ],
+    },
+    contains: [
+      "matched 50 times (budget exhausted)",
+      "watched job finished before it could fire",
+      "replaced by a newer watch",
+      "mystery_future_id",
+    ],
+    missing: ["budget_exhausted", "auto_removed_terminal"],
+  },
+  {
+    name: "self source list row reads as this session, never self",
+    args: { operation: "list" },
+    raw: { watches: [{ watch_id: "w", source: "self", watching: true, condition: "after_seconds: 300" }], count: 1 },
+    notMatch: [/(^|\s)self(\s|$)/],
+  },
+  {
+    name: "structured note delimiter text invents no triggers in list rows",
+    args: { operation: "list" },
+    raw: {
+      watches: [
+        {
+          watch_id: "watch_delim",
+          source: "job_a1b2",
+          watching: true,
+          condition: "output_match: ready; note: check; events: [communicate]",
+          note: "check; events: [communicate]",
+        },
+      ],
+      count: 1,
+    },
+    contains: ["ready"],
+    missing: ["communicate"],
+  },
+];
+
+test.each(listBodyCases)("$name", ({ args, raw, contains = [], missing = [], notMatch = [] }) => {
+  const body = watchBody(args, raw);
+  for (const text of contains) expect(body).toContain(text);
+  for (const text of missing) expect(body).not.toContain(text);
+  for (const pattern of notMatch) expect(body).not.toMatch(pattern);
+});
+
+const expandedRowCases: TextCase[] = [
+  {
+    name: "composite row detail names events and filter beside the pattern",
+    args: { operation: "list" },
+    raw: {
+      watches: [
+        {
+          watch_id: "watch_combo",
+          source: "job_a1b2",
+          watching: true,
+          condition: "output_match: ready; events: [assistant.tool] every 3 where tool_name=read_file, status=error",
+        },
+      ],
+      count: 1,
+    },
+    contains: ["ready", "assistant.tool", "read_file", "(every 3)"],
+  },
+  {
+    name: "row detail names the embedded note",
+    args: { operation: "list" },
+    raw: {
+      watches: [
+        {
+          watch_id: "watch_n",
+          source: "job_a1b2",
+          watching: true,
+          condition: "output_match: ready; note: check the build",
+        },
+      ],
+      count: 1,
+    },
+    contains: ["ready", "check the build"],
+  },
+  {
+    name: "expanded one-shot timer row names the embedded note",
+    args: { operation: "list" },
+    raw: {
+      watches: [
+        {
+          watch_id: "watch_t",
+          source: "self",
+          watching: true,
+          condition: "after_seconds: 300; note: check the build",
+        },
+      ],
+      count: 1,
+    },
+    contains: ["check the build"],
+  },
+  {
+    name: "expanded repeating timer row names the embedded note",
+    args: { operation: "list" },
+    raw: {
+      watches: [
+        {
+          watch_id: "watch_t",
+          source: "self",
+          watching: true,
+          condition: "repeat_seconds: 300; note: check the build",
+        },
+      ],
+      count: 1,
+    },
+    contains: ["check the build"],
+  },
+  {
+    name: "one-shot row detail reads Remind me, not Reminds in",
+    args: { operation: "list" },
+    raw: { watches: [{ watch_id: "watch_one", source: "self", watching: true, condition: "after_seconds: 300" }] },
+    contains: ["Remind me in 5m"],
+    missing: ["Reminds in"],
+  },
+];
+
+test.each(expandedRowCases)("$name", async ({ args, raw, contains = [], missing = [] }) => {
+  const user = userEvent.setup();
+  const Body = toolRendererFor("job_watch").body!;
+  render(<Body item={watchItem(args, raw)} live={false} />);
+  await user.click(rowControl(screen.getByTestId("job-watch-row")));
+  const detail = screen.getByTestId("job-watch-row-detail").textContent ?? "";
+  for (const text of contains) expect(detail).toContain(text);
+  for (const text of missing) expect(detail).not.toContain(text);
+});
+
+const hasBodyCases: HasBodyCase[] = [
+  {
+    name: "clear results are not expandable",
+    args: { operation: "clear", watch_id: "w" },
+    raw: { watch_id: "w", source: "", watching: false },
+    hasBody: false,
+  },
+  {
+    name: "terminal catch-up results are not expandable",
+    args: { operation: "create" },
+    raw: { source: "job_a1b2", watching: false, terminal_catchup: true, fired: false, status: "completed" },
+    hasBody: false,
+  },
+  {
+    name: "timer note create stays expandable",
+    args: { operation: "create" },
+    raw: TIMER_RAW,
+    hasBody: true,
+  },
+  {
+    name: "arg-less legacy inspect-miss has a body",
+    args: "",
+    raw: { watch_id: "watch_m", watching: false },
+    hasBody: true,
+  },
+  {
+    name: "arg-less clear with create markers has no body",
+    args: "",
+    raw: { watch_id: "watch_c", source: "", watching: false, replaced_existing: false, fired: false },
+    hasBody: false,
+  },
+  {
+    name: "arg-less pending inspect has a body",
+    args: "",
+    raw: { watch_id: "watch_p", source: "job_a1b2", watching: false },
+    hasBody: true,
+  },
+  {
+    name: "conditionless noteless create has no body",
+    args: { operation: "create" },
+    raw: { watch_id: "watch_bare", source: "self", watching: true },
+    hasBody: false,
+  },
+];
+
+test.each(hasBodyCases)("$name", ({ args, raw, hasBody }) => {
+  expect(toolRendererFor("job_watch").hasBody?.(watchItem(args, raw))).toBe(hasBody);
+});
+
+const emptyBodyCases: EmptyBodyCase[] = [
+  {
+    name: "clear body is empty",
+    args: { operation: "clear", watch_id: "watch_034KEfjYFbfoUaPeHJcLXY" },
+    raw: { watch_id: "watch_034KEfjYFbfoUaPeHJcLXY", source: "", watching: false },
+  },
+  {
+    name: "terminal catch-up body is empty",
+    args: { operation: "create" },
+    raw: { source: "job_a1b2", watching: false, terminal_catchup: true, fired: false, status: "completed" },
+  },
+  {
+    name: "sourceless-condition create renders no body card",
+    args: { operation: "create" },
+    raw: { watch_id: "watch_bare", source: "self", watching: true },
+  },
+  {
+    name: "arg-less send-branch catch-up body is empty",
+    args: "",
+    raw: {
+      watch_id: "watch_cu",
+      source: "job_a1b2",
+      watching: false,
+      terminal_catchup: true,
+      fired: true,
+      status: "completed",
+    },
+  },
+];
+
+test.each(emptyBodyCases)("$name", ({ args, raw }) => {
+  const Body = toolRendererFor("job_watch").body!;
+  const { container } = render(<Body item={watchItem(args, raw)} live={false} />);
+  expect(container.textContent?.trim() ?? "").toBe("");
+});
+
+const fallbackCases: FallbackCase[] = [
+  {
+    name: "absent structured state falls back to the raw footer",
+    args: { operation: "create" },
+    raw: undefined,
+    output: "[watching self · watch_id watch_legacy · after 300s note: hello]",
+  },
+  {
+    name: "unrecognized object raw falls back to the raw footer",
+    args: { operation: "create" },
+    raw: {},
+    output: "[watching self · something the future invented]",
+  },
+];
+
+test.each(fallbackCases)("$name", ({ args, raw, output }) => {
+  const d = toolRendererFor("job_watch");
+  const Body = d.body!;
+  render(<Body item={watchItem(args, raw, output)} live={false} />);
+  expect(screen.getByText(output)).toBeTruthy();
+  expect(screen.queryByTestId("job-watch-body")).toBeNull();
+  expect(d.summary(watchItem(args, raw))).toBe("job_watch: create");
+});
 
 // Each recorded job_watch call (agent/testdata/toolwire), as its row's line.
 test.each<[ToolWireCall, string]>([
@@ -139,17 +1263,6 @@ test("the body adopts the outlined Card with its surface padding removed", () =>
 
 // --- §B: create condition watch -------------------------------------------
 
-const CONDITION_RAW = {
-  watch_id: "watch_09QmWzRtNvxK",
-  source: "job_a1b2",
-  watching: true,
-  output_match: "ready|done",
-  events: ["job.notification"],
-  progress_interval_ms: 120000,
-  replaced_existing: false,
-  fired: false,
-};
-
 test("create condition summary humanizes progress_interval_ms and names the pattern", () => {
   const d = toolRendererFor("job_watch");
   expect(d.summary(watchItem({ operation: "create" }, CONDITION_RAW))).toContain("job_a1b2");
@@ -190,25 +1303,6 @@ test("event-filter watches name the failing tool-call shape", () => {
 });
 
 // --- §C: list + inspect ----------------------------------------------------
-
-const LIST_RAW = {
-  watches: [
-    {
-      watch_id: "watch_034KEfjYFbfoUaPeHJcLXY",
-      source: "self",
-      watching: true,
-      condition: "after_seconds: 300",
-    },
-    {
-      watch_id: "watch_09QmWzRtNvxK",
-      source: "job_a1b2",
-      watching: true,
-      condition: "output_match: ready|done; progress_interval_ms: 120000",
-    },
-  ],
-  recent_watches: [{ watch_id: "watch_51BdeNpV2sSr", watching: false, end_reason: "budget_exhausted" }],
-  count: 2,
-};
 
 test("list summary counts active vs ended watches", () => {
   const d = toolRendererFor("job_watch");
@@ -332,16 +1426,11 @@ test("list rows are disclosures that expand the row's detail sentence (RoboRev P
   expect(detail).toContain("ready|done");
   await user.click(rowControl(rows[1]!));
   expect(screen.queryByTestId("job-watch-row-detail")).toBeNull();
+  expect(rows[2]!.textContent ?? "").toContain("ended");
+  // Clicking the ended row opens nothing.
+  await user.click(rows[2]!);
+  expect(screen.queryByTestId("job-watch-row-detail")).toBeNull();
 });
-
-const INSPECT_RAW = {
-  watch_id: "watch_09QmWzRtNvxK",
-  source: "job_a1b2",
-  watching: true,
-  condition: "output_match: ready|done; progress_interval_ms: 120000",
-  deliveries: 3,
-  created_at: "2026-09-06T09:41:00-07:00",
-};
 
 test("inspect summary names the id, watching state, and deliveries used", () => {
   const d = toolRendererFor("job_watch");
@@ -918,6 +2007,7 @@ test("a note-only watching row renders the note prose, not the raw Condition gra
   const row = rowEl.textContent ?? "";
   expect(row).toContain("just a note");
   expect(row).not.toContain("note: just a note");
+  expect(rowEl.querySelector("summary")).toBeNull();
 });
 
 test("a note-only watching row prefers the structured note field verbatim", () => {
