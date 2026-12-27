@@ -366,3 +366,34 @@ func TestSandboxedDefaultDirRefusesReadOnlyExternalAndSymlinkedLanes(t *testing.
 		}
 	})
 }
+
+// REAL bwrap: when a delegate worktree is created through an absolute
+// worktree_dir that is itself a symlink to an external directory (the holder
+// project directory underneath it is a real directory), dispose and close-time
+// retirement must grant the resolved holder path so openLinkedWorktree matches
+// git's resolved gitdir pointer.
+func TestSandboxedSymlinkedWorktreeDirBaseDisposesDelegateLane(t *testing.T) {
+	// Serial: newSandboxedWorktreeRepo adjusts the process-wide close pass budget.
+	ctx := context.Background()
+	r, outside := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
+	target := filepath.Join(outside, "real-wt-base")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatalf("mkdir target: %v", err)
+	}
+	linkBase := filepath.Join(outside, "link-wt-base")
+	if err := os.Symlink(target, linkBase); err != nil {
+		t.Fatalf("symlink base: %v", err)
+	}
+	r.s.cfg.WorktreeDir = linkBase
+	id, lane, _ := r.seedStableIsolationLane(t)
+	if _, err := r.s.worktreeDispose(ctx, id, disposeOptions{}); err != nil {
+		t.Fatalf("dispose via symlinked worktree_dir base: %v", err)
+	}
+	if _, err := os.Lstat(lane); !os.IsNotExist(err) {
+		t.Fatalf("lane still exists at %s (lstat err=%v)", lane, err)
+	}
+	resolvedLane := filepath.Join(target, filepath.Base(filepath.Dir(lane)), filepath.Base(lane))
+	if _, err := os.Lstat(resolvedLane); !os.IsNotExist(err) {
+		t.Fatalf("resolved lane still exists at %s (lstat err=%v)", resolvedLane, err)
+	}
+}

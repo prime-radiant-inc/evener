@@ -42,7 +42,8 @@ func (s *Session) managedLaneHolder(mainRoot, metaDir, lanePath string, sc workt
 	recordsDir := canonicalOrClean(filepath.Dir(metaDir))
 	recordsRoot := filepath.Dir(recordsDir)
 	project := identifier.Project{ID: filepath.Base(recordsDir), CanonicalPath: canonicalOrClean(mainRoot)}
-	if !s.isTrustedWorktreeHolder(holder, recordsRoot, recordsDir, project) {
+	holder, ok = s.trustedWorktreeHolder(holder, recordsRoot, recordsDir, project)
+	if !ok {
 		return "", "", false
 	}
 	return cleanLane, holder, true
@@ -80,13 +81,16 @@ func (s *Session) worktreeRemovalControlForHolder(control *execenv.LocalExecutio
 	return borrowWorktreeRemovalControl(control, mainRoot, holder)
 }
 
-// isTrustedWorktreeHolder reports whether holder names one of the project's
+// trustedWorktreeHolder reports whether holder names one of the project's
 // trusted managed worktree directories (the default state-root holder, the
 // legacy records directory, or the configured absolute worktree_dir outside
-// the main checkout), without following a symlink at holder itself.
-func (s *Session) isTrustedWorktreeHolder(holder, recordsRoot, recordsDir string, project identifier.Project) bool {
+// the main checkout), without following a symlink at holder itself, and
+// returns its resolved-parent path so descriptor-safe removal matches git's
+// resolved gitdir pointer even when the configured worktree_dir base is a
+// symlink.
+func (s *Session) trustedWorktreeHolder(holder, recordsRoot, recordsDir string, project identifier.Project) (string, bool) {
 	if fi, err := os.Lstat(holder); err == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
-		return false
+		return "", false
 	}
 	holderKey := filepath.Join(canonicalOrClean(filepath.Dir(holder)), filepath.Base(holder))
 	defaultDir, _ := worktreeCreationDir(recordsRoot, project, "")
@@ -105,10 +109,10 @@ func (s *Session) isTrustedWorktreeHolder(holder, recordsRoot, recordsDir string
 			continue
 		}
 		if holderKey == filepath.Join(canonicalOrClean(filepath.Dir(c)), filepath.Base(c)) {
-			return true
+			return holderKey, true
 		}
 	}
-	return false
+	return "", false
 }
 
 func borrowWorktreeRemovalControl(control *execenv.LocalExecutionEnvironment, mainRoot, holder string) (*execenv.LocalExecutionEnvironment, func()) {
