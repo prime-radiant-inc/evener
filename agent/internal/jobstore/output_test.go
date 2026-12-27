@@ -278,6 +278,24 @@ func TestOutputReadsHeadAndTail(t *testing.T) {
 	}
 }
 
+func TestOutputHeadAndTailRejectNegativeLimit(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		read func(*OutputStore, int) ([]byte, int64, bool, error)
+	}{
+		{name: "head rejects a negative limit", read: (*OutputStore).Head},
+		{name: "tail rejects a negative limit", read: (*OutputStore).Tail},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := newOutput(t, 1<<20, "abc")
+			_, _, _, err := tt.read(o, -1)
+			if !errors.Is(err, ErrInvalidLimit) {
+				t.Fatalf("read(-1) err = %v, want ErrInvalidLimit", err)
+			}
+		})
+	}
+}
+
 func TestOutputHeadRejectsNegativeLimit(t *testing.T) {
 	o := newOutput(t, 1<<20, "abc")
 
