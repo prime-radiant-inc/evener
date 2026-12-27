@@ -3164,6 +3164,124 @@ describe("the error anchor (failed turn)", () => {
 
     expect(result.current.pillArrowDirection).toBe("down"); // Anchor is below visible range
   });
+
+  // Wire-true siblings (review finding): the failed-turn rows below construct t2
+  // already-failed-with-an-item in one step. The REAL turn/completed EventError
+  // path settles with a BARE stamp instead - itemsView:"", no items array (see
+  // reducer.test.ts's own failed-turn coverage) - so itemCount never grows
+  // because of the failing turn itself, either at all (the bare-stamp rows) or
+  // at the moment it actually fails (the streamed-item test above, which
+  // streams a real item first). Both must still anchor.
+  test.each([
+    [
+      "a failed turn appended while scrolled away becomes the error anchor",
+      SCROLLED_AWAY,
+      turn("t2", ["i2"], { status: "failed" }),
+      true,
+      1,
+    ],
+    [
+      "a turn carrying an error object (status not necessarily 'failed') also anchors",
+      SCROLLED_AWAY,
+      turn("t2", ["i2"], { error: { message: "rate limited" } }),
+      true,
+      1,
+    ],
+    [
+      "a turn that fails via a bare stamp (itemsView:'', no items ever - the real wire's EventError shape) still becomes the error anchor",
+      SCROLLED_AWAY,
+      { id: "t2", status: "failed", items: [], error: { message: "boom" } },
+      true,
+      0,
+    ],
+    [
+      "a failed turn arriving while the reader is at the bottom never creates an anchor",
+      AT_BOTTOM,
+      turn("t2", ["i2"], { status: "failed" }),
+      false,
+      0,
+    ],
+    [
+      "a bare-stamp failure (no item growth at all) arriving at the bottom still never anchors",
+      AT_BOTTOM,
+      { id: "t2", status: "failed", items: [], error: { message: "boom" } },
+      false,
+      0,
+    ],
+  ] as [string, ScrollMetrics, TurnModel, boolean, number][])(
+    "%s",
+    (_name, metrics, failedTurn, expectedPillError, expectedPillCount) => {
+      const { result, rerender } = mountScroll({ metrics, model: model([turn("t1", ["i1"])]) });
+
+      rerender({ model: model([turn("t1", ["i1"]), failedTurn]) });
+
+      expect(result.current.pillError).toBe(expectedPillError);
+      expect(result.current.pillCount).toBe(expectedPillCount);
+    },
+  );
+
+  test.each([
+    // No error anchor: the pill's jump heads toward unseen content below.
+    [
+      "the pill's arrow points down when there is no error anchor",
+      turn("t2", ["i2"]),
+      { startIndex: 0, endIndex: 0 },
+      false,
+      false,
+      "down",
+    ],
+    [
+      // Scroll so the visible range is far below the anchor (index 1).
+      "the pill's arrow points up when the error anchor is above the visible range",
+      turn("t2", ["i2"], { status: "failed" }),
+      { startIndex: 5, endIndex: 9 },
+      true,
+      true,
+      "up",
+    ],
+    [
+      // Scroll so the visible range includes the anchor (index 1).
+      "the pill's arrow points down when the error anchor is within or below the visible range",
+      turn("t2", ["i2"], { status: "failed" }),
+      { startIndex: 1, endIndex: 1 },
+      true,
+      false,
+      "down",
+    ],
+    [
+      // Scroll so the visible range is above the anchor (index 1).
+      "the pill's arrow points down when the error anchor is below the visible range",
+      turn("t2", ["i2"], { status: "failed" }),
+      { startIndex: 0, endIndex: 0 },
+      true,
+      true,
+      "down",
+    ],
+  ] as [string, TurnModel, { startIndex: number; endIndex: number }, boolean, boolean, "up" | "down"][])(
+    "%s",
+    (_name, turnAfter, range, expectedInitialPillError, expectedFinalPillError, expectedArrow) => {
+      const { result, rerender, el, setVisibleRange } = mountScroll({
+        metrics: SCROLLED_AWAY,
+        model: model([turn("t1", ["i1"])]),
+        loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+      });
+
+      rerender({ model: model([turn("t1", ["i1"]), turnAfter]) });
+      expect(result.current.pillCount).toBe(1);
+      expect(result.current.pillError).toBe(expectedInitialPillError);
+      // Initially no visible range, so the arrow still points down.
+      expect(result.current.pillArrowDirection).toBe("down");
+
+      act(() => {
+        setVisibleRange(range);
+        el.dispatchEvent(new Event("scroll"));
+      });
+
+      expect(result.current.pillError).toBe(expectedFinalPillError);
+      expect(result.current.pillCount).toBe(1);
+      expect(result.current.pillArrowDirection).toBe(expectedArrow);
+    },
+  );
 });
 
 describe("the needs-you upgrade", () => {
