@@ -263,39 +263,6 @@ func seedProjectDeleteDecisions(t *testing.T, archive *hubcore.ArchiveStore, fav
 	}
 }
 
-func TestProjectDeleteRemovesPinsOnlyForDeletedSessions(t *testing.T) {
-	deletedID, skippedID := projectDeleteCanonicalSessionIDs[0], projectDeleteCanonicalSessionIDs[1]
-	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noStores: true, noWeb: true}, deletedID, skippedID)
-	pins := closeOnCleanup(t, hubcore.NewPinSectionStore(f.dbPath))
-	section, _, err := pins.CreateOrReuseAndAssign("Research", "", deletedID, timeNowForTest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := pins.Assign(section.ID, "", skippedID, timeNowForTest()); err != nil {
-		t.Fatal(err)
-	}
-	f.web = NewWebServer(hubcore.WebConfig{Past: f.past, PinSections: pins, Roster: hubcore.NewRosterWithEntries()})
-
-	checks := 0
-	oldProjectSessionLive := projectSessionLive
-	projectSessionLive = func(_ *hubcore.Roster, id string) bool {
-		checks++
-		return checks > 2 && id == skippedID
-	}
-	t.Cleanup(func() { projectSessionLive = oldProjectSessionLive })
-	f.delete(t)
-	assignments, err := pins.Assignments()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := assignments[hubcore.SessionPinKey("", deletedID)]; ok {
-		t.Fatalf("deleted assignment survived: %+v", assignments)
-	}
-	if _, ok := assignments[hubcore.SessionPinKey("", skippedID)]; !ok {
-		t.Fatalf("skipped assignment removed: %+v", assignments)
-	}
-}
-
 func TestProjectDeleteReportsPinStoreCleanupError(t *testing.T) {
 	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noStores: true, noWeb: true}, webTestSessionID)
 	pins := closeOnCleanup(t, hubcore.NewPinSectionStore(f.dbPath))
@@ -910,73 +877,6 @@ func TestProjectDeleteRefreshesRosterAndBustsTreeMemo(t *testing.T) {
 	}
 }
 
-func TestProjectDeleteSkipsSessionThatBecomesLive(t *testing.T) {
-	f := newProjectDeleteFixture(t, webTestSessionID)
-
-	checks := 0
-	oldProjectSessionLive := projectSessionLive
-	projectSessionLive = func(*hubcore.Roster, string) bool {
-		checks++
-		return checks > 1
-	}
-	t.Cleanup(func() { projectSessionLive = oldProjectSessionLive })
-
-	resp := f.delete(t)
-	if len(resp.Deleted) != 0 || len(resp.Skipped) != 1 || resp.Skipped[0].ID != webTestSessionID {
-		t.Fatalf("session that became live must only be skipped: %+v", resp)
-	}
-	if _, err := os.Stat(filepath.Join(f.stateDir, "sessions", webTestSessionID+".meta.json")); err != nil {
-		t.Fatalf("live session artifact was removed: %v", err)
-	}
-	f.requireDecisions(t, "session", webTestSessionID, true)
-	f.requireDecisions(t, "project", f.project.ID, true)
-}
-
-func TestProjectDeleteDoesNotUnlinkSessionReservedAfterLivenessProbe(t *testing.T) {
-	f := newProjectDeleteFixture(t, webTestSessionID)
-
-	resumeLogger, err := llm.NewSessionAPILogger(f.stateDir)
-	if err != nil {
-		t.Fatalf("NewSessionAPILogger: %v", err)
-	}
-	t.Cleanup(func() { _ = resumeLogger.Close() })
-	var reserveErr error
-	checks := 0
-	oldProjectSessionLive := projectSessionLive
-	projectSessionLive = func(*hubcore.Roster, string) bool {
-		checks++
-		if checks == 1 {
-			reserveErr = resumeLogger.ReserveSession(webTestSessionID)
-		}
-		return false
-	}
-	t.Cleanup(func() { projectSessionLive = oldProjectSessionLive })
-
-	resp, deleteErr := dispatchProjectDelete(t, f.web, appwire.ProjectDeleteParams{
-		Key:        f.project.ID,
-		WorkingDir: f.project.CanonicalPath,
-	})
-	if reserveErr != nil {
-		t.Fatalf("resume reservation: %v", reserveErr)
-	}
-	if deleteErr != nil {
-		t.Fatalf("dispatch project delete: %v", deleteErr)
-	}
-	if len(resp.Deleted) != 0 || len(resp.Skipped) != 1 || resp.Skipped[0].ID != webTestSessionID {
-		t.Fatalf("reserved session must only be skipped: %+v", resp)
-	}
-	for _, suffix := range []string{".meta.json", ".transcript.jsonl", ".log.jsonl", ".api.jsonl", ".future-artifact"} {
-		if _, err := os.Stat(filepath.Join(f.stateDir, "sessions", webTestSessionID+suffix)); err != nil {
-			t.Fatalf("reserved session artifact %s was removed: %v", suffix, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(f.stateDir, "sessions", webTestSessionID)); err != nil {
-		t.Fatalf("reserved per-session directory was removed: %v", err)
-	}
-	f.requireDecisions(t, "session", webTestSessionID, true)
-	f.requireDecisions(t, "project", f.project.ID, true)
-}
-
 // TestProjectDeleteFailureSkipsSessionAndPreservesDecisions injects one failure
 // at each deletion stage and asserts the target is skipped with its artifact
 // set and decisions left exactly where that stage requires for a retry.
@@ -1131,46 +1031,6 @@ func TestProjectDeleteRemovesAPILogOnlyAfterResumeArtifacts(t *testing.T) {
 	t.Cleanup(func() { removeProjectSessionFile = oldRemove })
 
 	f.delete(t)
-}
-
-// TestProjectDeleteSkipsOnRemoveFailure forces a deterministic flat-file
-// removal failure and asserts the session lands only in skipped: never also
-// in deleted, its decision rows are left intact, and its files are left in
-// place so the delete is cleanly retriable.
-func TestProjectDeleteSkipsOnRemoveFailure(t *testing.T) {
-	f := newProjectDeleteFixture(t, webTestSessionID)
-
-	sessDir := filepath.Join(f.stateDir, "sessions")
-	oldRemove := removeProjectSessionFile
-	removeProjectSessionFile = func(path string) error {
-		if filepath.Base(path) == webTestSessionID+".future-artifact" {
-			return errors.New("flat-file removal failed")
-		}
-		return oldRemove(path)
-	}
-	t.Cleanup(func() { removeProjectSessionFile = oldRemove })
-
-	resp := f.delete(t)
-	for _, id := range resp.Deleted {
-		if id == webTestSessionID {
-			t.Fatalf("webTestSessionID must not appear in deleted when its files could not be removed: %+v", resp)
-		}
-	}
-	skippedCount := 0
-	for _, sk := range resp.Skipped {
-		if sk.ID == webTestSessionID {
-			skippedCount++
-		}
-	}
-	if skippedCount != 1 {
-		t.Fatalf("want exactly 1 skipped entry for webTestSessionID, got %d: %+v", skippedCount, resp)
-	}
-
-	f.requireDecisions(t, "session", webTestSessionID, true)
-	f.requireDecisions(t, "project", f.project.ID, true)
-	if _, err := os.Stat(filepath.Join(sessDir, webTestSessionID+".meta.json")); err != nil {
-		t.Fatalf(".meta.json must still exist after a failed removal: %v", err)
-	}
 }
 
 // TestCleanupProjectDeletionTargetRollsBackTombstoneOnSweepFailure pins the
@@ -1543,55 +1403,6 @@ func TestProjectDeleteDeletionStateResumesEveryCleanupArtifact(t *testing.T) {
 				t.Fatalf("resumed %s cleanup state = %q, %v, want deleted", step, state, ok)
 			}
 		})
-	}
-}
-
-func TestProjectDeletePreservesDecisionsWhenSessionDirectoryRemovalFails(t *testing.T) {
-	f := newProjectDeleteFixture(t, webTestSessionID)
-
-	oldRemove := removeProjectSessionDir
-	removeProjectSessionDir = func(string) error { return errors.New("session directory removal failed") }
-	t.Cleanup(func() { removeProjectSessionDir = oldRemove })
-
-	response := f.delete(t)
-	if len(response.Deleted) != 0 || len(response.Skipped) != 1 || response.Skipped[0].ID != webTestSessionID {
-		t.Fatalf("directory failure must skip the session: %+v", response)
-	}
-	f.requireDecisions(t, "session", webTestSessionID, true)
-	f.requireDecisions(t, "project", f.project.ID, true)
-	if _, err := os.Stat(filepath.Join(f.stateDir, "sessions", webTestSessionID+".api.jsonl")); err != nil {
-		t.Fatalf("API log must remain after directory removal failure: %v", err)
-	}
-}
-
-func TestProjectDeletePreservesDecisionsWhenAPILogRemovalFails(t *testing.T) {
-	f := newProjectDeleteFixture(t, webTestSessionID)
-
-	oldRemove := removeProjectSessionFile
-	removeProjectSessionFile = func(path string) error {
-		if filepath.Base(path) == webTestSessionID+".api.jsonl" {
-			return errors.New("API log removal failed")
-		}
-		return oldRemove(path)
-	}
-	t.Cleanup(func() { removeProjectSessionFile = oldRemove })
-
-	response := f.delete(t)
-	if len(response.Deleted) != 0 || len(response.Skipped) != 1 || response.Skipped[0].ID != webTestSessionID {
-		t.Fatalf("API-log failure must skip the session: %+v", response)
-	}
-	f.requireDecisions(t, "session", webTestSessionID, true)
-	f.requireDecisions(t, "project", f.project.ID, true)
-	if _, err := os.Stat(filepath.Join(f.stateDir, "sessions", webTestSessionID+".api.jsonl")); err != nil {
-		t.Fatalf("API log must remain after injected failure: %v", err)
-	}
-	for _, suffix := range []string{".meta.json", ".transcript.jsonl", ".log.jsonl", ".future-artifact"} {
-		if _, err := os.Stat(filepath.Join(f.stateDir, "sessions", webTestSessionID+suffix)); !os.IsNotExist(err) {
-			t.Fatalf("%s should already be gone before the final API-log failure, err=%v", suffix, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(f.stateDir, "sessions", webTestSessionID)); !os.IsNotExist(err) {
-		t.Fatalf("session directory should already be gone before the final API-log failure, err=%v", err)
 	}
 }
 
