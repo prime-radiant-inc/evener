@@ -1975,17 +1975,85 @@ func TestRunAudit_ExplicitSessionsHonorCancellation(t *testing.T) {
 func TestParseRunbookRejectsAnInvalidCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, check string
+		name            string
+		runbookName     string
+		content         string
+		wantErrContains []string
 	}{
-		{"missing title", "  - severity: high\n    category: timeout\n    metric: jobs.run_timeout\n    op: \">=\"\n    value: 5\n"},
-		{"invalid suggested_fix", "  - title: x\n    severity: high\n    category: timeout\n    suggested_fix: unknown\n    metric: jobs.run_timeout\n    op: \">=\"\n    value: 5\n"},
-		{"missing metric", "  - title: x\n    severity: high\n    category: timeout\n    op: \">=\"\n    value: 5\n"},
-		{"both metric and all", "  - title: x\n    severity: high\n    category: timeout\n    metric: jobs.run_timeout\n    op: \">=\"\n    value: 5\n    all:\n      - metric: longest_identical_run.length\n        op: \">=\"\n        value: 3\n"},
-		{"all condition missing metric", "  - title: x\n    severity: high\n    category: timeout\n    all:\n      - op: \">=\"\n        value: 3\n"},
+		{name: "missing title", runbookName: "bad", content: "## CLASSIFY\n```yaml\naudit:\n  - severity: high\n    category: timeout\n    metric: jobs.run_timeout\n    op: \">=\"\n    value: 5\n```\n"},
+		{name: "invalid suggested_fix", runbookName: "bad", content: "## CLASSIFY\n```yaml\naudit:\n  - title: x\n    severity: high\n    category: timeout\n    suggested_fix: unknown\n    metric: jobs.run_timeout\n    op: \">=\"\n    value: 5\n```\n"},
+		{name: "missing metric", runbookName: "bad", content: "## CLASSIFY\n```yaml\naudit:\n  - title: x\n    severity: high\n    category: timeout\n    op: \">=\"\n    value: 5\n```\n"},
+		{name: "both metric and all", runbookName: "bad", content: "## CLASSIFY\n```yaml\naudit:\n  - title: x\n    severity: high\n    category: timeout\n    metric: jobs.run_timeout\n    op: \">=\"\n    value: 5\n    all:\n      - metric: longest_identical_run.length\n        op: \">=\"\n        value: 3\n```\n"},
+		{name: "all condition missing metric", runbookName: "bad", content: "## CLASSIFY\n```yaml\naudit:\n  - title: x\n    severity: high\n    category: timeout\n    all:\n      - op: \">=\"\n        value: 3\n```\n"},
+		{name: "missing category", runbookName: "bad", content: "## CLASSIFY\n```yaml\naudit:\n  - title: x\n    severity: high\n    metric: jobs.run_timeout\n    op: \">=\"\n    value: 5\n```\n"},
+		{name: "invalid severity", runbookName: "bad", content: "## CLASSIFY\n```yaml\naudit:\n  - title: x\n    severity: extreme\n    category: timeout\n    metric: jobs.run_timeout\n    op: \">=\"\n    value: 5\n```\n"},
+		{name: "invalid op", runbookName: "bad", content: "## CLASSIFY\n```yaml\naudit:\n  - title: x\n    severity: high\n    category: timeout\n    metric: jobs.run_timeout\n    op: \"~=\"\n    value: 5\n```\n"},
+		{
+			// auditSignature keys on (category, title), so two checks sharing
+			// that pair would silently collapse into one Finding at audit
+			// time -- the second check's tripped sessions merging into the
+			// first's evidence and freezing the wrong severity. That must be
+			// caught at parse time instead.
+			name:        "duplicate category and title",
+			runbookName: "dup",
+			content: "## CLASSIFY\n```yaml\naudit:\n" +
+				"  - title: \"Run-timeout jobs wasting budget\"\n" +
+				"    severity: high\n" +
+				"    category: timeout\n" +
+				"    metric: jobs.run_timeout\n" +
+				"    op: \">=\"\n" +
+				"    value: 5\n" +
+				"  - title: \"Run-timeout jobs wasting budget\"\n" +
+				"    severity: medium\n" +
+				"    category: timeout\n" +
+				"    metric: jobs.other_reason\n" +
+				"    op: \">=\"\n" +
+				"    value: 1\n" +
+				"```\n",
+			wantErrContains: []string{"duplicate", "Run-timeout jobs wasting budget", "timeout", "high", "medium"},
+		},
+		{
+			// An audit: block must live inside CLASSIFY, per
+			// writing-runbooks.md -- one placed elsewhere (e.g. under INSPECT)
+			// must be caught loudly, not silently accepted.
+			name:        "audit block outside classify",
+			runbookName: "misplaced",
+			content: "## INSPECT\n```yaml\naudit:\n" +
+				"  - title: x\n" +
+				"    severity: high\n" +
+				"    category: timeout\n" +
+				"    metric: jobs.run_timeout\n" +
+				"    op: \">=\"\n" +
+				"    value: 5\n" +
+				"```\n",
+			wantErrContains: []string{"CLASSIFY"},
+		},
+		{
+			// inClassify starts false, so an audit: block appearing before
+			// any "## " heading at all must error rather than accept a block
+			// with no section context.
+			name:        "audit block with no heading",
+			runbookName: "no-heading",
+			content: "```yaml\n" +
+				"audit:\n" +
+				"  - title: x\n" +
+				"    severity: high\n" +
+				"    category: timeout\n" +
+				"    metric: jobs.run_timeout\n" +
+				"    op: \">=\"\n" +
+				"    value: 5\n" +
+				"```\n",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ParseRunbook("bad", []byte("## CLASSIFY\n```yaml\naudit:\n"+tc.check+"```\n")); err == nil {
+			_, err := ParseRunbook(tc.runbookName, []byte(tc.content))
+			if err == nil {
 				t.Fatal("ParseRunbook accepted the invalid check")
+			}
+			for _, want := range tc.wantErrContains {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error should mention %q, got: %v", want, err)
+				}
 			}
 		})
 	}
