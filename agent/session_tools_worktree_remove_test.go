@@ -358,6 +358,40 @@ func TestWorktreeRemove_BasicDispositionMatrix(t *testing.T) {
 	})
 }
 
+// TestWorktreeRemove_UntrackedDirtyRefusal covers the refusal to remove a lane
+// holding an untracked file without force_dirty; the scripted model derives
+// untracked dirtiness from the lane's real directory.
+func TestWorktreeRemove_UntrackedDirtyRefusal(t *testing.T) {
+	t.Parallel()
+	sr := newScriptedLaneRepo(t)
+	r := sr.wt()
+	res, err := r.create(t, map[string]any{"name": "dirty-lane"})
+	if err != nil {
+		t.Fatalf("create dirty-lane: %v", err)
+	}
+	dirtyPath := res["path"].(string)
+	if err := os.WriteFile(filepath.Join(dirtyPath, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+		t.Fatalf("write dirty-lane dirty file: %v", err)
+	}
+	before := r.s.currentEnv().WorkingDirectory()
+	_, err = r.removeOp(t, map[string]any{"name": "dirty-lane"})
+	if err == nil {
+		t.Fatal("expected remove of dirty-lane without force to error")
+	}
+	if !strings.Contains(err.Error(), "has uncommitted changes") {
+		t.Errorf("dirty-lane error = %q, want it to explain uncommitted changes", err.Error())
+	}
+	if !strings.Contains(err.Error(), "dirty.txt") {
+		t.Errorf("dirty-lane error must list the offending file, got: %v", err)
+	}
+	if got := r.s.currentEnv().WorkingDirectory(); got != before {
+		t.Errorf("env changed on a refused dirty-lane remove: got %q, want unchanged %q", got, before)
+	}
+	if _, statErr := os.Stat(dirtyPath); statErr != nil {
+		t.Errorf("dirty-lane removed despite the refusal: %v", statErr)
+	}
+}
+
 // --- 4: delete_branch on a merged branch deletes with -D after the gate ---
 
 // REAL git: the gate's MERGED verdict comes from real ancestry after a real
