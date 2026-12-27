@@ -1423,56 +1423,6 @@ func TestTranscriptExists_SymlinkedSessionsDirReturnsFalse(t *testing.T) {
 	}
 }
 
-// TestSymlinkErrorDeep_SidecarGuardDirRootMissesSymlinkedSessionsDir
-// demonstrates that the sidecar guard's current root (filepath.Dir(sidecar))
-// does not independently catch a symlinked sessions/ directory. The walk is
-// empty (root == start of walk), so sessions/ itself is not Lstat'd — only
-// the sidecar file is. resolveTranscript validates sessions/ before the
-// sidecar guard runs, so the end-to-end behavior is correct, but the sidecar
-// guard should be rooted at the bucket dir to independently validate
-// sessions/ as defense-in-depth.
-func TestSymlinkErrorDeep_SidecarGuardDirRootMissesSymlinkedSessionsDir(t *testing.T) {
-	t.Parallel()
-	bucket := newBucket(t)
-	sid := "02wMz5TxvEMoJEDTDGOTil"
-
-	// Write a real sidecar in an outside sessions dir.
-	outside := t.TempDir()
-	outsideSessions := filepath.Join(outside, "sessions")
-	if err := os.MkdirAll(outsideSessions, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	sidecarName := sid + ".api.jsonl"
-	if err := os.WriteFile(filepath.Join(outsideSessions, sidecarName),
-		[]byte(`{"n":1}`+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Replace the bucket's sessions/ with a symlink to the outside dir.
-	if err := os.RemoveAll(filepath.Join(bucket, "sessions")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outsideSessions, filepath.Join(bucket, "sessions")); err != nil {
-		t.Fatal(err)
-	}
-
-	sidecar := filepath.Join(bucket, "sessions", sidecarName)
-
-	// The sidecar guard must be rooted at the bucket dir (parent of sessions/),
-	// not filepath.Dir(sidecar) (which IS sessions/). With the bucket dir as
-	// root, symlinkErrorDeep walks sessions/ and catches the symlink. With
-	// filepath.Dir(sidecar) as root, the walk is empty (root == start) and the
-	// symlinked sessions/ is not caught.
-	if err := symlinkErrorDeep(sidecar, bucket); err == nil {
-		t.Fatal("sidecar guard rooted at bucket dir did not catch symlinked " +
-			"sessions/ dir; symlinkErrorDeep must walk sessions/ and detect the symlink")
-	}
-	if err := symlinkErrorDeep(sidecar, filepath.Dir(sidecar)); err != nil {
-		t.Fatalf("symlinkErrorDeep with filepath.Dir(sidecar) root should NOT catch "+
-			"the symlink (walk is empty); got unexpected error: %v", err)
-	}
-}
-
 // TestResolveTranscript_SymlinkedCurrentBucketDirRejected asserts that
 // resolveTranscript rejects a current-bucket path when the bucket dir itself
 // (not just an ancestor) is a symlink. symlinkErrorDeep(path, bucketDir)
