@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
@@ -119,9 +120,31 @@ func TestNewDerivesCorrectKind(t *testing.T) {
 			Phase:       "load",
 			Status:      "started",
 		}, events.EventCodeCallActivity},
+		{"SessionActivityChanged", events.SessionActivityChangedData{ThreadID: "parent", SessionID: "parent", Ref: "local:parent", Resources: []appwire.SessionActivityResource{appwire.SessionActivityResourceSummary, appwire.SessionActivityResourceWatches}}, events.EventSessionActivityChanged},
+		{"SessionNameChanged", events.SessionNameChangedData{Name: "new name", Source: "user"}, events.EventSessionNameChanged},
+		{"ModelChanged", events.ModelChangedData{OldProvider: "old-provider", OldModel: "old-model", NewProvider: "new-provider", NewModel: "new-model", ReasoningEffortLevels: []string{"low", "high"}, SupportsReasoning: true, MarkerText: "model changed"}, events.EventModelChanged},
+		{"NextModelChanged", events.NextModelChangedData{Provider: "openai", Model: "gpt-queued", ReasoningEffortLevels: []string{"low", "high"}, SupportsReasoning: true}, events.EventNextModelChanged},
+		{"ReasoningEffortChanged", events.ReasoningEffortChangedData{ReasoningEffort: "high"}, events.EventReasoningEffortChanged},
+		{"SandboxEscalationRequested", events.SandboxEscalationRequestedData{EscalationID: "esc_1", Mode: "workspace-write", Tool: "write_file", Kind: "write", DeniedPath: "/outside/file", Command: "write", OutputSoFar: "partial", PartiallyRan: true}, events.EventSandboxEscalationRequested},
+		{"SandboxEscalationResolved", events.SandboxEscalationResolvedData{EscalationID: "esc_1"}, events.EventSandboxEscalationResolved},
+		{"RoundStarted", events.RoundStartedData{RoundID: "r_1"}, events.EventRoundStarted},
+		{"RoundEnded", events.RoundEndedData{RoundID: "r_1"}, events.EventRoundEnded},
+		{"ExecutionStarted", events.ExecutionStartedData{TurnID: "t_1"}, events.EventExecutionStarted},
+		{"ExecutionEnded", events.ExecutionEndedData{TurnID: "t_1", Status: "completed"}, events.EventExecutionEnded},
+		// A notification turn announces itself through this event and nothing
+		// else, so a mismatched binding routes the one thing that makes such a
+		// turn addressable as some other event entirely.
+		{"TurnStarted", events.TurnStartedData{}, events.EventTurnStarted},
+		{"TurnEnded", events.TurnEndedData{TurnDurationMS: 1234}, events.EventTurnEnded},
+		{"ToolCallRepaired", events.ToolCallRepairedData{ToolName: "edit_file", CallID: "c1", Changes: []string{"alias:old_string:old_str→old_string"}}, events.EventToolCallRepaired},
+		{"NotesUpdated", events.NotesUpdatedData{}, events.EventNotesUpdated},
+		{"UrlsUpdated", events.UrlsUpdatedData{}, events.EventUrlsUpdated},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if got := events.KindOf(tt.data); got != tt.wantKind {
+				t.Errorf("KindOf(%T) = %q, want %q", tt.data, got, tt.wantKind)
+			}
 			ev := events.New(tt.data)
 			if ev.Kind != tt.wantKind {
 				t.Errorf("New(%T).Kind = %q, want %q", tt.data, ev.Kind, tt.wantKind)
@@ -180,6 +203,15 @@ func TestEventKindWireStrings(t *testing.T) {
 	}
 }
 
+// The notes, URLs and goal kinds are distinct wire tokens: clients key on them
+// by string, so two constants sharing a value would alias one stream entry
+// onto another.
+func TestNotesEventKinds(t *testing.T) {
+	if events.EventNotesUpdated == events.EventUrlsUpdated || events.EventNotesUpdated == events.EventGoalUpdated {
+		t.Fatalf("note event kinds collide: %q %q", events.EventNotesUpdated, events.EventUrlsUpdated)
+	}
+}
+
 // TestPayloadWireShapes pins the JSON keys clients read from each payload. A
 // zero exit code and zero token usage are values, so their keys always ship.
 func TestPayloadWireShapes(t *testing.T) {
@@ -224,11 +256,8 @@ func TestPayloadWireShapes(t *testing.T) {
 	}
 }
 
-func TestEnvironmentChanged_KindAndPayload(t *testing.T) {
+func TestEnvironmentChangedDataMarshalsWorkingDir(t *testing.T) {
 	ev := events.New(events.EnvironmentChangedData{WorkingDir: "/work/tree"})
-	if ev.Kind != events.EventEnvironmentChanged {
-		t.Fatalf("kind = %q, want %q", ev.Kind, events.EventEnvironmentChanged)
-	}
 	b, err := json.Marshal(ev)
 	if err != nil {
 		t.Fatalf("marshal event: %v", err)
@@ -238,31 +267,8 @@ func TestEnvironmentChanged_KindAndPayload(t *testing.T) {
 	}
 }
 
-func TestToolCallRepairedData_Kind(t *testing.T) {
-	ev := events.New(events.ToolCallRepairedData{ToolName: "edit_file", CallID: "c1", Changes: []string{"alias:old_string:old_str→old_string"}})
-	if ev.Kind != events.EventToolCallRepaired {
-		t.Fatalf("kind = %s", ev.Kind)
-	}
-	d, ok := ev.Data.(events.ToolCallRepairedData)
-	if !ok || d.ToolName != "edit_file" || len(d.Changes) != 1 {
-		t.Fatalf("data = %+v", ev.Data)
-	}
-}
-
-func TestTurnEnded_KindAndPayload(t *testing.T) {
+func TestTurnEndedDataMarshalsTurnDurationMS(t *testing.T) {
 	ev := events.New(events.TurnEndedData{TurnDurationMS: 1234})
-	if ev.Kind != events.EventTurnEnded {
-		t.Errorf("New(TurnEndedData).Kind = %q, want %q", ev.Kind, events.EventTurnEnded)
-	}
-
-	// Verify the payload round-trips correctly
-	data, ok := ev.Data.(events.TurnEndedData)
-	if !ok {
-		t.Fatalf("ev.Data is %T, want TurnEndedData", ev.Data)
-	}
-	if data.TurnDurationMS != 1234 {
-		t.Errorf("data.TurnDurationMS = %d, want 1234", data.TurnDurationMS)
-	}
 
 	// Verify JSON marshaling includes the payload field
 	b, err := json.Marshal(ev)
