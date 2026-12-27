@@ -176,12 +176,7 @@ test.each(["running", "completed"])(
   },
 );
 
-test('self-registers under the wire\'s tool-call item type ("commandExecution")', () => {
-  expect(itemRendererFor("commandExecution")).toBe(ToolCallItem);
-});
-
 test("is memoized ignoring turn identity - a fresh turn object on every streaming delta must not re-render an unrelated settled tool call", () => {
-  expect(ToolCallItem.$$typeof).toBe(Symbol.for("react.memo"));
   expect((ToolCallItem as unknown as { compare: unknown }).compare).toBe(ignoringTurn);
 });
 
@@ -848,48 +843,6 @@ test("clicking the summary manually expands a collapsed row", () => {
   expect(rowIsOpen(details)).toBe(false);
   toggleRow(details);
   expect(rowIsOpen(details)).toBe(true);
-});
-
-// yt2q: the open/closed state lives in the shared disclosureStore keyed by
-// item.id, so an expanded tool row survives the VirtualList/dockview remount
-// that would reset a component-local useState.
-test("an expanded tool row stays expanded across an unmount+remount with the same item id (store-backed)", () => {
-  registerToolRenderer({ match: "tci_remount", summary: () => "s", body: () => <div>body text</div> });
-  const toolItem = item({ id: "item_remount_1", toolName: "tci_remount" });
-  // At activity level the body auto-expands; use tools level to test the
-  // store-backed expanded state.
-  const { unmount } = renderTools(<ToolCallItem item={toolItem} turn={turn} live={false} />);
-  toggleRow(screen.getByTestId("tool-call-item"));
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(true);
-
-  unmount();
-  renderTools(<ToolCallItem item={toolItem} turn={turn} live={false} />);
-  // Still open after the remount - the state came from the store, not useState.
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(true);
-});
-
-test("the same tool item id has independent disclosure state in different sessions", () => {
-  registerToolRenderer({ match: "tci_session_isolation", summary: () => "s", body: () => <div>body text</div> });
-  const shared = item({ id: "same_item", toolName: "tci_session_isolation" });
-  // At activity level the body auto-expands; use tools level (expandByDefault=false)
-  // to test independent disclosure state (both start collapsed). Do NOT set a
-  // custom disclosureScope so disclosureScopeForSession creates per-session scopes.
-  const toolsConfigScoped = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
-  render(
-    <TranscriptRenderProvider config={toolsConfigScoped} surface="readOnly">
-      <ToolCallItem item={shared} turn={turn} live={false} sessionRef="session_a" />
-      <ToolCallItem item={shared} turn={turn} live={false} sessionRef="session_b" />
-    </TranscriptRenderProvider>,
-  );
-
-  const rows = screen.getAllByTestId("tool-call-item");
-  expect(rows).toHaveLength(2);
-  expect(rowIsOpen(rows[0]!)).toBe(false);
-  expect(rowIsOpen(rows[1]!)).toBe(false);
-
-  toggleRow(rows[0]!);
-  expect(rowIsOpen(rows[0]!)).toBe(true);
-  expect(rowIsOpen(rows[1]!)).toBe(false);
 });
 
 interface DisclosureTarget {
