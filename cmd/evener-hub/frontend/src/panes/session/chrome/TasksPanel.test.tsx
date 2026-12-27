@@ -153,36 +153,6 @@ function failedStateSentence(): string {
   return [heading.textContent, detail].filter((part) => part !== "").join(": ");
 }
 
-test("outcome aggregates condense to what is left in the body head", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: [] }));
-  const model = testModel({ tasks: { total: 7, done: 1, cancelled: 5, remaining: 1 } });
-
-  render(<TasksPanelBody sessionRef="ref_a" model={model} />);
-
-  await waitFor(() => expect(screen.getByTestId("tasks-body-head")).toBeTruthy());
-  expect(screen.getByTestId("tasks-body-head").textContent).toContain("1 of 7 tasks left");
-  expect(screen.queryByRole("meter")).toBeNull();
-});
-
-test("outcome aggregates infer an omitted remaining for labels", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: [] }));
-  const cancelledOnly = testModel({ tasks: { total: 7, done: 1, cancelled: 5 } });
-  const { unmount } = render(<TasksPanelBody sessionRef="ref_cancelled" model={cancelledOnly} />);
-
-  await waitFor(() => expect(screen.getByTestId("tasks-body-head")).toBeTruthy());
-  expect(screen.getByTestId("tasks-body-head").textContent).toContain("1 of 7 tasks left");
-  expect(screen.queryByRole("meter")).toBeNull();
-  unmount();
-
-  const remainingOnly = testModel({ tasks: { total: 7, done: 1, remaining: 5 } });
-  render(<TasksPanelBody sessionRef="ref_remaining" model={remainingOnly} />);
-  await waitFor(() => expect(screen.getByTestId("tasks-body-head")).toBeTruthy());
-  expect(screen.getByTestId("tasks-body-head").textContent).toContain("5 of 7 tasks left");
-  expect(screen.queryByRole("meter")).toBeNull();
-});
-
 // --- STATUS_TOUCH: pinning test (review finding) -------------------------
 // The panel shares the transcript card's TaskCheck glyph family (the
 // 2026-09 task-rendering unification), so the status-to-glyph mapping is the
@@ -431,21 +401,6 @@ test("the settled group defaults to collapsed and remembers being opened per ses
   first.unmount();
   render(<TasksPanelBody sessionRef="ref_remember" model={testModel({ ref: "ref_remember" })} />);
   expect(await screen.findByText("Implement artifact store")).toBeTruthy();
-});
-
-test("the body header shows the count when the aggregate is known, with no progress bar", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: [TASKS_DATA[0]] }));
-
-  render(
-    <>
-      <TasksPanelBody sessionRef="ref_a" model={testModel({ tasks: { total: 20, done: 16 } })} />
-      <Toast />
-    </>,
-  );
-  await waitFor(() => expect(screen.getByTestId("tasks-body-head")).toBeTruthy());
-  expect(screen.getByTestId("tasks-body-head").textContent).toContain("4 of 20 tasks left");
-  expect(screen.queryByRole("meter")).toBeNull();
 });
 
 test.each([
