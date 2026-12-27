@@ -218,7 +218,7 @@ func (rp *ResolvedPolicy) ControlPolicy(mainRepoRoot string, worktreeDirs ...str
 	if err := refuseWritableState(*out, out.resolveHost); err != nil {
 		return nil, err
 	}
-	out.fileToolRootsAt = recordRoots(out.fileToolRootsAt, fileGrants...)
+	out.fileToolRootsAt = recordRoots(out.fileToolRootsAt, &pathReads{}, fileGrants...)
 	return out, nil
 }
 
@@ -269,7 +269,7 @@ func (rp ResolvedPolicy) WithSessionScratch(dir string) ResolvedPolicy {
 		rp.FileTool.ReadRoots = filterMasked(
 			dedupeRoots(append(append([]string{}, rp.FileTool.ReadRoots...), dir)), rp)
 	}
-	rp.fileToolRootsAt = recordRoots(rp.fileToolRootsAt, dir)
+	rp.fileToolRootsAt = recordRoots(rp.fileToolRootsAt, &pathReads{}, dir)
 	return rp
 }
 

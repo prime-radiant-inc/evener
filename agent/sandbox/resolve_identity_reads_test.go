@@ -17,10 +17,14 @@ import (
 // of them per pair, and those reads were the larger part of what resolving a
 // policy costs, which is what the test suite's CPU budget measures.
 func TestResolveDoesNotRereadPaths(t *testing.T) {
-	home := t.TempDir()
+	home := canonicalTempDir(t)
 	cache := filepath.Join(home, ".config", "evener", "plugins", "cache")
 	skills := filepath.Join(home, ".config", "evener", "skills")
-	for _, dir := range []string{filepath.Join(cache, "mkt", "plugin", "abc"), filepath.Join(skills, "mine")} {
+	// A granted read root outside every mask, and a directory the user
+	// denylists: both name paths the rest of this fixture does not.
+	notes := filepath.Join(home, "notes")
+	private := filepath.Join(home, ".private")
+	for _, dir := range []string{filepath.Join(cache, "mkt", "plugin", "abc"), filepath.Join(skills, "mine"), notes, private} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -44,18 +48,29 @@ func TestResolveDoesNotRereadPaths(t *testing.T) {
 	facts := bwrapFacts(home)
 	facts.EvenerContentRoots = []string{cache, skills}
 	facts.EvenerManagedContentRoots = []string{cache}
-	if _, err := Resolve(SandboxPolicy{Mode: ModeRestricted, Network: new(true)}, facts, materializeWorkspace(t, MainCheckout)); err != nil {
+	policy := SandboxPolicy{
+		Mode: ModeRestricted, Network: new(true),
+		ExtraReadRoots: []string{notes}, DenylistAdd: []string{".private"},
+	}
+	rp, err := Resolve(policy, facts, materializeWorkspace(t, MainCheckout))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Contains(rp.FileTool.ReadRoots, notes) || !rp.Masks(filepath.Join(private, "token")) {
+		t.Fatalf("the fixture must grant the extra read root and mask the denylisted directory: reads %v", rp.FileTool.ReadRoots)
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	// A path's identity is read once per resolution. The judgments of one
-	// resolution that resolve a path each walk from the root, so the
-	// most-read path, the home directory, is walked about 28 times.
-	// Rereading either per mask and content root took that past 60.
+	// A path's identity is read once per resolution. Its symlinks are also
+	// resolved once per resolution: every judgment shares one walk. What
+	// remains is the walk's own shape. It reads a path before it consults what
+	// it resolved above, and a path not created yet is asked for again at its
+	// parent, so the home directory is read once more for each missing direct
+	// child of it that a mask, cache root or record names (12 here); every
+	// other path is read once or twice.
 	const mostIdentityReadsAllowed = 1
-	const mostLinkReadsAllowed = 30
+	const mostLinkReadsAllowed = 12
 	for _, kind := range []struct {
 		name  string
 		tally map[string]int
