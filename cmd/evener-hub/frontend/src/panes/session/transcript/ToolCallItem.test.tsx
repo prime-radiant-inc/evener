@@ -37,7 +37,7 @@ import { BodyHydrationProvider, hydrateThreadModel } from "./bodyHydration";
 import { SUMMARY_ENTITY_JOB, summaryEntityView } from "./entityView.testFixture";
 import { ToolCallItem } from "./ToolCallItem";
 import itemStyles from "./toolcallitem.module.css";
-import { registerToolRenderer, type ToolRenderProps } from "./toolRenderers";
+import { registerToolRenderer, type ToolRendererDescriptor, type ToolRenderProps } from "./toolRenderers";
 import { ignoringTurn, itemRendererFor } from "./types";
 import "./tools/shellTool"; // registers the real "shell" descriptor (its exitCode() feeds the inline exit mark)
 import "./tools/fsTools"; // registers the real "read_file" (openBesidePath) + grep/list_dir/glob (opt-out)
@@ -1338,6 +1338,156 @@ test("an empty-string error is not a failure (the wire only stamps failed when e
   expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe(null);
   expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(false);
 });
+
+type FailureExitMarkRow = [
+  name: string,
+  descriptor: ToolRendererDescriptor,
+  overrides: Partial<ItemModel>,
+  renderRow: (node: ReactElement) => unknown,
+  failed: "true" | null,
+  failureGlyph: boolean,
+  exitMark: boolean,
+  exitTone: "attention" | null,
+  open: boolean,
+];
+
+const failureExitMarkRows: FailureExitMarkRow[] = [
+  [
+    "an errored tool row earns a failure marker in its summary",
+    { match: "tci_err_glyph", summary: () => "did a thing" },
+    { toolName: "tci_err_glyph", error: "nope" },
+    render,
+    "true",
+    true,
+    false,
+    null,
+    true,
+  ],
+  [
+    "a clean tool call earns NO failure marker and stays collapsed (success recedes)",
+    { match: "tci_ok_glyph", summary: () => "did a thing", body: () => <div>b</div> },
+    { toolName: "tci_ok_glyph" },
+    // At activity level the body auto-expands; use tools level to verify a
+    // clean call stays collapsed.
+    renderTools,
+    null,
+    false,
+    false,
+    null,
+    false,
+  ],
+  [
+    "a descriptor's own failed() predicate marks the row even with no wire error (nonzero shell exit)",
+    {
+      match: "tci_descriptor_failed",
+      summary: () => "s",
+      failed: (it) => it.exitCode === 1,
+    },
+    { toolName: "tci_descriptor_failed", exitCode: 1 },
+    render,
+    "true",
+    true,
+    false,
+    null,
+    true,
+  ],
+  [
+    'honest status:"failed" corroborates a failure even with no error text',
+    { match: "tci_status_failed", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_status_failed", status: "failed" },
+    // The honest status marks the row; it does not open it.
+    renderTools,
+    "true",
+    true,
+    false,
+    null,
+    false,
+  ],
+  [
+    "an interrupted tool call is a failure, exactly as the transcript projector classifies it",
+    { match: "tci_interrupted", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_interrupted", status: "interrupted" },
+    render,
+    "true",
+    true,
+    false,
+    null,
+    true,
+  ],
+  [
+    "a whitespace-only error is not a failure (the shared predicate trims before it decides)",
+    { match: "tci_blank_err", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_blank_err", error: "  \n " },
+    renderTools,
+    null,
+    false,
+    false,
+    null,
+    false,
+  ],
+  [
+    "a nonzero exit code alone is not a failure even for a descriptor with no exitCode() hook",
+    { match: "tci_exit_code", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_exit_code", exitCode: 2 },
+    render,
+    null,
+    false,
+    true,
+    "attention",
+    true,
+  ],
+  [
+    "an error text still fails a call with a nonzero exit, and the row shows no exit mark",
+    { match: "tci_exit_err", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_exit_err", error: "boom", exitCode: 3 },
+    render,
+    "true",
+    true,
+    false,
+    null,
+    true,
+  ],
+  [
+    "a zero exit gets no exit mark",
+    { match: "tci_exit_zero", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_exit_zero", exitCode: 0 },
+    render,
+    null,
+    false,
+    false,
+    null,
+    true,
+  ],
+  [
+    "an empty-string error is not a failure (the wire only stamps failed when error is non-empty)",
+    { match: "tci_empty_err", summary: () => "s", body: () => <div>b</div> },
+    { toolName: "tci_empty_err", error: "" },
+    // At activity level the body auto-expands; use tools level to verify a
+    // non-failed row stays collapsed.
+    renderTools,
+    null,
+    false,
+    false,
+    null,
+    false,
+  ],
+];
+
+test.each(failureExitMarkRows)(
+  "%s",
+  (_name, descriptor, overrides, renderRow, failed, failureGlyph, exitMark, exitTone, open) => {
+    registerToolRenderer(descriptor);
+    renderRow(<ToolCallItem item={item(overrides)} turn={turn} live={false} />);
+    const row = screen.getByTestId("tool-call-item");
+    expect(row.getAttribute("data-failed")).toBe(failed);
+    expect(screen.queryByTestId("failure-glyph") !== null).toBe(failureGlyph);
+    expect(screen.queryByTestId("tool-row-exit") !== null).toBe(exitMark);
+    expect(screen.queryByTestId("tool-row-exit")?.querySelector("svg")?.getAttribute("data-tone") ?? null).toBe(
+      exitTone,
+    );
+    expect(rowIsOpen(row)).toBe(open);
+  },
+);
 
 // --- failures settle collapsed, like any other row -------------------------
 // A real execution failure/denial and a self-corrected preval-only bounce are
