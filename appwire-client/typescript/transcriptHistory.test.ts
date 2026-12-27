@@ -1979,13 +1979,13 @@ test("a wait-free read of the same running turn keeps the wake's zero-delay chip
 
 // The retrying turn as a read reports it: the pre-wake steer the client
 // already holds, plus whatever the read carries now.
-function retryReadTurn(
-  items: Array<{
-    id: string;
-    type: "userMessage" | "agentMessage" | "reasoning" | "commandExecution" | "steering";
-    version?: number;
-  }>,
-): Turn {
+type RetryReadItem = {
+  id: string;
+  type: "userMessage" | "agentMessage" | "reasoning" | "commandExecution" | "steering";
+  version?: number;
+};
+
+function retryReadTurn(items: RetryReadItem[]): Turn {
   return {
     id: "turn_1",
     status: "active",
@@ -2068,6 +2068,213 @@ function savedFallbackRead(turns: Turn[]) {
     asOf: "2026-11-08T00:00:01Z",
   };
 }
+
+type PostWakeReadRow = {
+  name: string;
+  entryPoint: "applyReadResponse" | "applyReadModel";
+  heldItems: RetryReadItem[];
+  heldV6?: boolean;
+  pruneHeld?: boolean;
+  fallback?: "applyReadResponse" | "applyReadModel";
+  fallbackAdoptsOutput?: boolean;
+  readItems: RetryReadItem[];
+  outcome: "retired" | "kept";
+  checkResumesAt?: boolean;
+  checkReceipt?: boolean;
+};
+
+const postWakeReadRows: PostWakeReadRow[] = [
+  {
+    name: "a wait-free read that shows post-wake model output in the retrying turn retires the zero-delay chip",
+    entryPoint: "applyReadResponse",
+    heldItems: [{ id: "item_user", type: "userMessage" }],
+    readItems: [
+      { id: "item_user", type: "userMessage" },
+      { id: "item_out", type: "agentMessage", version: 6 },
+    ],
+    outcome: "retired",
+    checkResumesAt: true,
+  },
+  {
+    name: "a wait-free read that re-issues a model-output item at a higher version retires the zero-delay chip",
+    entryPoint: "applyReadResponse",
+    heldItems: [
+      { id: "item_user", type: "userMessage" },
+      { id: "item_out", type: "agentMessage", version: 3 },
+    ],
+    readItems: [
+      { id: "item_user", type: "userMessage" },
+      { id: "item_out", type: "agentMessage", version: 6 },
+    ],
+    outcome: "retired",
+  },
+  {
+    name: "a pruned background model keeps the zero-delay chip when the read restores an already-recorded row",
+    entryPoint: "applyReadResponse",
+    heldItems: [
+      { id: "item_user", type: "userMessage" },
+      { id: "item_out", type: "agentMessage", version: 3 },
+    ],
+    heldV6: true,
+    pruneHeld: true,
+    readItems: [
+      { id: "item_user", type: "userMessage" },
+      { id: "item_out", type: "agentMessage", version: 3 },
+    ],
+    outcome: "kept",
+  },
+  {
+    name: "applyReadModel retires the zero-delay chip when the hydrated read shows new model output",
+    entryPoint: "applyReadModel",
+    heldItems: [{ id: "item_user", type: "userMessage" }],
+    readItems: [
+      { id: "item_user", type: "userMessage" },
+      { id: "item_out", type: "agentMessage", version: 6 },
+    ],
+    outcome: "retired",
+  },
+  {
+    name: "a saved-index fallback read cannot consume the post-wake output a later live read retires the chip with",
+    entryPoint: "applyReadResponse",
+    heldItems: [{ id: "item_user", type: "userMessage" }],
+    fallback: "applyReadResponse",
+    fallbackAdoptsOutput: true,
+    readItems: [
+      { id: "item_user", type: "userMessage" },
+      { id: "item_out", type: "agentMessage", version: 6 },
+    ],
+    outcome: "retired",
+  },
+  {
+    name: "applyReadModel keeps the post-wake output evidence across a saved-index fallback merge",
+    entryPoint: "applyReadModel",
+    heldItems: [{ id: "item_user", type: "userMessage" }],
+    heldV6: true,
+    fallback: "applyReadModel",
+    readItems: [
+      { id: "item_user", type: "userMessage" },
+      { id: "item_out", type: "agentMessage", version: 6 },
+    ],
+    outcome: "retired",
+  },
+  {
+    name: "a wait-free read that shows only already-held items in the retrying turn keeps the zero-delay chip",
+    entryPoint: "applyReadResponse",
+    heldItems: [{ id: "item_user", type: "userMessage" }],
+    readItems: [{ id: "item_user", type: "userMessage" }],
+    outcome: "kept",
+    checkReceipt: true,
+  },
+  {
+    name: "a wait-free read that adds only a user steer to the retrying turn keeps the zero-delay chip",
+    entryPoint: "applyReadResponse",
+    heldItems: [{ id: "item_user", type: "userMessage" }],
+    readItems: [
+      { id: "item_user", type: "userMessage" },
+      { id: "item_steer", type: "steering" },
+    ],
+    outcome: "kept",
+    checkReceipt: true,
+  },
+];
+
+test.each(postWakeReadRows)("$name", (row) => {
+  const held = row.heldV6
+    ? hydrateThread(
+        {
+          thread: testThread({
+            status: { type: "active" },
+            evener: { activeTurnId: "turn_1" },
+            turns: [retryReadTurn(row.heldItems)],
+          }),
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: "inc-1", length: 1 },
+        },
+        "ref_t",
+        1000,
+      )
+    : testHydrate({
+        status: { type: "active" },
+        evener: { activeTurnId: "turn_1" },
+        turns: [retryReadTurn(row.heldItems)],
+      });
+  let model = modelAwaitingRetriedOutput(held);
+  if (row.pruneHeld) {
+    model = pruneBackgroundHistoryBodies(model);
+    // The pruned display hides the row; recorded history still holds it.
+    expect(model.turns.flatMap((turn) => turn.items).map((item) => item.id)).not.toContain("item_out");
+    expect(model.history?.turns.flatMap((turn) => turn.items).map((item) => item.id)).toContain("item_out");
+  }
+
+  const readThread = () =>
+    testThread({
+      status: { type: "active" },
+      evener: { activeTurnId: "turn_1" },
+      turns: [retryReadTurn(row.readItems)],
+    });
+  let after: ThreadModel;
+  if (row.fallback) {
+    const afterFallback =
+      row.fallback === "applyReadResponse"
+        ? applyReadResponse(model, savedFallbackRead([retriedOutputTurn()]), 2000)
+        : applyReadModel(model, hydrateThread(savedFallbackRead([retriedOutputTurn()]), "ref_t", 2000));
+    // The saved read may not retire the live wait's chip...
+    expect(afterFallback.modelRetry?.delayMs).toBe(0);
+    if (row.fallbackAdoptsOutput) {
+      // ...but its merge did adopt the post-wake output into held history.
+      expect(afterFallback.history?.turns.flatMap((turn) => turn.items).map((item) => item.id)).toContain("item_out");
+    }
+
+    const liveRead = liveReadOfRetriedOutput();
+    after =
+      row.entryPoint === "applyReadResponse"
+        ? applyReadResponse(afterFallback, { thread: liveRead }, 3000)
+        : applyReadModel(
+            afterFallback,
+            hydrateThread(
+              {
+                thread: liveRead,
+                bootGeneration: "1",
+                epoch: 1,
+                snapshot: { incarnation: "inc-1", length: 1 },
+              },
+              "ref_t",
+              3000,
+            ),
+          );
+  } else if (row.entryPoint === "applyReadResponse") {
+    after = applyReadResponse(model, { thread: readThread() }, 2000);
+  } else {
+    after = applyReadModel(
+      model,
+      hydrateThread(
+        {
+          thread: readThread(),
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: "inc-1", length: 1 },
+        },
+        "ref_t",
+        2000,
+      ),
+    );
+  }
+
+  expect(after.quotaWaitEndedStamp).toBe(4);
+  if (row.outcome === "retired") {
+    expect(after.modelRetry).toBeUndefined();
+    if (row.checkResumesAt) {
+      expect(after.quotaResumesAt).toBeUndefined();
+    }
+  } else {
+    expect(after.modelRetry?.delayMs).toBe(0);
+    if (row.checkReceipt) {
+      expect(after.modelRetry?.attempt).toBe(1);
+      expect(after.modelRetry?.receivedAt).toBe(1600);
+    }
+  }
+});
 
 // The wake's zero-delay chip is the retry's PROGRESS state, so the read stops
 // being "not news" as soon as it carries model output the client does not
