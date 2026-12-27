@@ -864,17 +864,31 @@ func TestSpawnedOnlyReadGrants(t *testing.T) {
 		setup   func(t *testing.T, cwd string) readGrantSource
 	}{
 		{
-			// A restricted session's spawned processes may read the developer
-			// toolchain while the model's file tools stay confined to the worktree.
+			// The resolver half of the 2026-08-06 ruling: a restricted session's SPAWNED
+			// processes may read the developer toolchain (macOS ships git as an xcrun shim
+			// that execs the real binary out of it), while the model's file tools stay
+			// confined to the worktree.
 			//
-			// The grant reuses the RootGuard: a developer directory that names the
-			// home directory, an ancestor of it, the worktree, a temp root, or a
-			// one-component path is refused outright. Such a value would hand a
-			// spawned process a whole multi-tenant tree, and the denylist could not
-			// catch it — filterMasked drops roots at or BENEATH a masked path, and
-			// these sit ABOVE them. The value is host-derived but not host-fixed:
-			// `xcode-select -p` honours $DEVELOPER_DIR, so it is treated as
-			// untrusted input like any other configured root.
+			// This row pins the READ-ONLY half of the ruling: adding developer roots must
+			// leave both layers' write roots byte-identical.
+			//
+			// The other modes' spawned layer already reads anywhere-minus-the-denylist, so
+			// this grant must add nothing there (a stray root list would turn ReadAnywhere
+			// into a roots-only surface for a backend that consults ReadRoots). The list is
+			// not empty by mode alone: the session's InfraReadRoots (#6208) ride in
+			// Spawned.ReadRoots in these modes too, but this policy configures none, so it
+			// must still resolve empty.
+			//
+			// This row proves the grant reuses the RootGuard: a developer directory that
+			// names the home directory, an ancestor of it, the worktree, a temp root, or a
+			// one-component path is refused outright. Such a value would hand a spawned
+			// process a whole multi-tenant tree, and the denylist could not catch it —
+			// filterMasked drops roots at or BENEATH a masked path, and these sit ABOVE
+			// them.
+			//
+			// The value is host-derived but not host-fixed: `xcode-select -p` honours
+			// $DEVELOPER_DIR, so it is treated as untrusted input like any other configured
+			// root.
 			//
 			// Resolve's filterMasked must drop a developer root that is at or
 			// beneath a user-added secret directory.
@@ -923,26 +937,45 @@ func TestSpawnedOnlyReadGrants(t *testing.T) {
 			},
 		},
 		{
-			// A restricted session's spawned processes may read the user's global
-			// git config, while the model's file tools stay confined to the
-			// worktree — the model gains no browse grant over anything in the home
-			// directory. Both the GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM overrides
-			// reach the spawned layer (git must read the file the environment
-			// names) and neither reaches the file tools.
+			// The resolver half of the 2026-08-07 ruling: a restricted session's SPAWNED
+			// processes may read the user's global git config (git fatals on a
+			// present-but-unreadable one), while the model's file tools stay confined to
+			// the worktree — the model gains no browse grant over anything in the home
+			// directory.
 			//
-			// The grant reuses the RootGuard: a configured config path that names
-			// the home directory, an ancestor of it, or a one-component path is
-			// refused outright rather than granted. Such a value would hand a
-			// spawned process a whole multi-tenant tree, and the denylist could not
-			// catch it — filterMasked drops roots at or BENEATH a masked path, and
-			// these sit ABOVE them.
+			// This row pins the resolver half of the GIT_CONFIG_GLOBAL/GIT_CONFIG_SYSTEM
+			// fix: both overrides reach the spawned layer (git must read the file the
+			// environment names) and neither reaches the file tools, which stay confined
+			// to the worktree.
 			//
-			// The denylist precedence keeps the grant safe: a global config file the
-			// denylist covers never survives as a read root. The live counterpart
-			// (TestSeatbeltLiveGitCredentialsStayMasked) proves the same thing
-			// against the real kernel for ~/.git-credentials, the file a readable
-			// `credential.helper` line points at. The env-named system file is
-			// subject to the same denylist precedence as the global files.
+			// This row pins the READ-ONLY half of the ruling: the grant must leave both
+			// layers' write roots and the protected git surfaces byte-identical. The
+			// anti-hook-planting argument in docs/internals/sandbox-internals.md
+			// rests on config being unWRITABLE, not on it being unreadable.
+			//
+			// The other modes' spawned layer already reads anywhere-minus-the-denylist, so
+			// this grant must add nothing there (a stray root list would turn ReadAnywhere
+			// into a roots-only surface for a backend that consults ReadRoots). The list is
+			// not empty by mode alone: the session's InfraReadRoots (#6208) ride in
+			// Spawned.ReadRoots in these modes too, but this policy configures none, so it
+			// must still resolve empty.
+			//
+			// This row proves the grant reuses the RootGuard: a configured config path
+			// that names the home directory, an ancestor of it, or a one-component path
+			// is refused outright rather than granted. Such a value would hand a spawned
+			// process a whole multi-tenant tree, and the denylist could not catch it —
+			// filterMasked drops roots at or BENEATH a masked path, and these sit ABOVE
+			// them.
+			//
+			// This row pins the precedence that keeps the grant safe: a global config file
+			// the denylist covers never survives as a read root. The live counterpart
+			// (TestSeatbeltLiveGitCredentialsStayMasked) proves the same thing against the
+			// real kernel for ~/.git-credentials, the file a readable `credential.helper`
+			// line points at.
+			//
+			// This case pins that the env-named system file is subject to the same
+			// denylist precedence as the global files: a denylisted entry never survives
+			// as a spawned read root.
 			name:    "global git configuration grant stays on the spawned layer",
 			layouts: []func(*testing.T) string{mainRepo},
 			setup: func(t *testing.T, cwd string) readGrantSource {
