@@ -381,9 +381,10 @@ lint-shellcheck: SHELL := /bin/bash
 ##   do not.
 ## trigger: Required CI (via make lint); local pre-merge. Included in make
 ##   lint-changed's quick checks.
-## requires: shellcheck 0.12.0. Locally, a missing binary fails with a hint to
-##   run make tools-shellcheck; CI installs that pinned version before the gate.
-## fails-when: shellcheck is not installed or is not the pinned version,
+## requires: shellcheck 0.12.0, on PATH or installed by make tools-shellcheck
+##   in GOPATH/bin. Locally, a missing binary fails with a hint to run that
+##   target; CI installs the pinned version before the gate.
+## fails-when: no shellcheck of the pinned version is installed,
 ##   tracked files cannot be enumerated, or shellcheck reports an error or
 ##   warning in any tracked shell script.
 #
@@ -391,9 +392,15 @@ lint-shellcheck: SHELL := /bin/bash
 # file; git grep takes the extensionless file set as an exclude pathspec
 # instead of through xargs for the same reason. Its exit 1 is "no such
 # file"; any other status is an enumeration failure and fails the gate.
-# A tracked script deleted from the working tree is left out, as shellcheck
-# cannot read it; the shebang match follows env and its options to the
-# interpreter (env -S bash -e).
+# The gate runs the first shellcheck of the pinned version on PATH or, when
+# none is, the one make tools-shellcheck installed in GOPATH/bin.
+#
+# Both lists come from git NUL-delimited, so a path with a space stays one
+# file. A tracked script deleted from the working tree is left out, as
+# shellcheck cannot read it. An extensionless file is a shell script only
+# when its first line carries a shell shebang, directly or through env and
+# its options (env -S bash -e); a data file that holds one further down is
+# not.
 #
 # shellcheck runs with --norc, so a developer's .shellcheckrc cannot disable
 # a check the gate holds; the repository's inline directives still apply.
@@ -404,7 +411,7 @@ lint-shellcheck: SHELL := /bin/bash
 # it is the version .tool-versions pins: another version reports another
 # set of warnings than CI's.
 lint-shellcheck:
-	$(call run_quiet_lint,set -o pipefail; if ! command -v shellcheck >/dev/null 2>&1; then echo "lint-shellcheck: shellcheck not installed; run 'make tools-shellcheck'" >&2; exit 1; fi; pin=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); have=$$(shellcheck --version | awk '$$1=="version:" {print $$2; exit}'); if [ "$$have" != "$$pin" ]; then echo "lint-shellcheck: shellcheck $$have is on PATH but .tool-versions pins $$pin; run 'make tools-shellcheck'" >&2; exit 1; fi; { git ls-files -z -- '*.sh' || exit 1; git grep -I -l -z -E '^#! */(([^ ]*/)?(ba|da|k)?sh|usr/bin/env( +[^ ]+)* +([^ ]*/)?(ba|da|k)?sh)( |$$)' -- ':(exclude,glob)**/*.*' || [ $$? -eq 1 ]; } | while IFS= read -r -d '' f; do if [ -f "$$f" ]; then printf '%s\0' "$$f"; fi; done | xargs -0 sh -c '[ "$$#" -gt 0 ] || exit 0; exec shellcheck --norc -x -P SCRIPTDIR --severity=warning "$$@"' sh)
+	$(call run_quiet_lint,set -o pipefail; pin=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); sc=; for cand in shellcheck "$$(go env GOPATH)/bin/shellcheck"; do if command -v "$$cand" >/dev/null 2>&1 && [ "$$("$$cand" --version 2>/dev/null | awk '$$1=="version:" {print $$2; exit}')" = "$$pin" ]; then sc=$$cand; break; fi; done; if [ -z "$$sc" ]; then echo "lint-shellcheck: shellcheck $$pin is neither on PATH nor in GOPATH/bin; run 'make tools-shellcheck'" >&2; exit 1; fi; export sc; shebang='^#! */(([^ ]*/)?(ba|da|k)?sh|usr/bin/env( +[^ ]+)* +([^ ]*/)?(ba|da|k)?sh)( |$$)'; { git ls-files -z -- '*.sh' || exit 1; git ls-files -z -- ':(exclude,glob)**/*.*' || exit 1; } | while IFS= read -r -d '' f; do [ -f "$$f" ] || continue; if [[ "$$f" != *.sh ]]; then IFS= read -r first <"$$f" || [ -n "$$first" ] || continue; grep -q -E "$$shebang" <<<"$$first" || continue; fi; printf '%s\0' "$$f"; done | xargs -0 sh -c '[ "$$#" -gt 0 ] || exit 0; exec "$$sc" --norc -x -P SCRIPTDIR --severity=warning "$$@"' sh)
 
 # lint-repo-audit holds the repository's own source, scripts and Makefile to
 # the rules that fail on what a change writes rather than on what the code

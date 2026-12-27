@@ -81,6 +81,15 @@ func TestLintShellcheckRejectsWarningDefect(t *testing.T) {
 		t.Fatalf("lint-shellcheck failed on a tracked script deleted from the working tree: %v\n%s", err, out)
 	}
 
+	// Only the first line classifies an extensionless file: a data file that
+	// happens to contain a shell shebang further down is not a shell script.
+	embedder := []byte("# example scripts to try later\n#!/bin/bash\nif [ \"$undefined_value\" = yes ]; then echo ok; fi\n")
+	writeTestFile(t, filepath.Join(fixture, "scripts", "embedder"), embedder, 0o644)
+	gittest.Run(t, fixture, "add", "--", "scripts/embedder")
+	if out, err := target("lint-shellcheck").CombinedOutput(); err != nil {
+		t.Fatalf("lint-shellcheck treated an extensionless data file as a shell script: %v\n%s", err, out)
+	}
+
 	// A path with a space reaches shellcheck as one file, so a defect in it
 	// fails the gate instead of slipping past a split lookup.
 	writeTestFile(t, filepath.Join(fixture, "scripts", "bad script"), hook, 0o644)
@@ -109,6 +118,32 @@ func TestLintShellcheckRefusesAnotherShellcheckVersion(t *testing.T) {
 	cmd.Env = append(cmd.Env, "PATH="+other+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("lint-shellcheck ran a shellcheck other than the pinned version:\n%s", out)
+	}
+
+	// make tools-shellcheck installs into GOPATH/bin; the gate uses that
+	// binary when no shellcheck of the pinned version is on PATH.
+	versions, err := os.ReadFile(filepath.Join(fixture, ".tool-versions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pin string
+	for line := range strings.SplitSeq(string(versions), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "shellcheck" {
+			pin = fields[1]
+		}
+	}
+	if pin == "" {
+		t.Fatal(".tool-versions names no shellcheck version")
+	}
+	bin := filepath.Join(fixture, "gopath", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(bin, "shellcheck"), []byte("#!/bin/sh\nprintf 'version: "+pin+"\\n'\n"), 0o755)
+	cmd = target("lint-shellcheck")
+	cmd.Env = append(cmd.Env, "PATH="+other+string(os.PathListSeparator)+os.Getenv("PATH"), "GOPATH="+filepath.Join(fixture, "gopath"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("lint-shellcheck did not use the pinned shellcheck in GOPATH/bin: %v\n%s", err, out)
 	}
 }
 
