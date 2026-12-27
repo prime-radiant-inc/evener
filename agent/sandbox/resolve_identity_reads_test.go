@@ -50,12 +50,15 @@ func TestResolveDoesNotRereadPaths(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	// A path's identity is read once per resolution. The judgments of one
-	// resolution that resolve a path each walk from the root, so the
-	// most-read path, the home directory, is walked about 28 times.
-	// Rereading either per mask and content root took that past 60.
+	// A path's identity is read once per resolution. Its symlinks are also
+	// resolved once per resolution: every judgment shares one walk. What
+	// remains is the walk's own shape. It reads a path before it consults what
+	// it resolved above, and a path not created yet is asked for again at its
+	// parent, so the home directory is read once more for each missing direct
+	// child of it that a mask, cache root or record names (12 here); every
+	// other path is read once or twice.
 	const mostIdentityReadsAllowed = 1
-	const mostLinkReadsAllowed = 30
+	const mostLinkReadsAllowed = 12
 	for _, kind := range []struct {
 		name  string
 		tally map[string]int

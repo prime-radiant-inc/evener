@@ -620,7 +620,7 @@ func TestCacheRootsFollowTheHostGoSettings(t *testing.T) {
 		{"explicit caches", HostFacts{Home: home, GoModCache: "/custom/modcache", GoCache: "/custom/gocache"}, []string{"/custom/modcache", "/custom/gocache"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			roots := cacheRootsForSession(ModeWorkspaceWrite, tc.host, "/work/project", "/work/project")
+			roots := cacheRootsForSession(ModeWorkspaceWrite, tc.host, "/work/project", "/work/project", &pathReads{})
 			for _, want := range tc.want {
 				if !slices.Contains(roots, want) {
 					t.Errorf("cache roots %v must include %q", roots, want)
@@ -628,7 +628,7 @@ func TestCacheRootsFollowTheHostGoSettings(t *testing.T) {
 			}
 		})
 	}
-	if roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: home, GoModCache: "relative"}, "/work/project", "/work/project"); slices.Contains(roots, "relative") {
+	if roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: home, GoModCache: "relative"}, "/work/project", "/work/project", &pathReads{}); slices.Contains(roots, "relative") {
 		t.Errorf("a relative GOMODCACHE must not become a cache root: %v", roots)
 	}
 }
@@ -636,7 +636,7 @@ func TestCacheRootsFollowTheHostGoSettings(t *testing.T) {
 // Go's default GOCACHE is under $XDG_CACHE_HOME when that is set, so the
 // overlay serves $XDG_CACHE_HOME in place of ~/.cache.
 func TestCacheRootsFollowXDGCacheHome(t *testing.T) {
-	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester", XDGCacheHome: "/xdg/cache"}, "/work/project", "/work/project")
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester", XDGCacheHome: "/xdg/cache"}, "/work/project", "/work/project", &pathReads{})
 	// ~/.cache stays served too, for tools that write it whatever XDG says.
 	if !slices.Contains(roots, "/xdg/cache") || !slices.Contains(roots, "/fixture-home/tester/.cache") {
 		t.Errorf("cache roots %v must serve XDG_CACHE_HOME alongside ~/.cache", roots)
@@ -652,20 +652,20 @@ func TestCacheRootsFollowXDGCacheHome(t *testing.T) {
 // own cwd, contributes nothing — the go command's rule for its cache settings.
 func TestCacheRootsFollowNpmAndCargoSettings(t *testing.T) {
 	home := "/fixture-home/tester"
-	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: home, CargoHome: "/custom/cargo", NpmConfigCache: "/custom/npm"}, "/work/project", "/work/project")
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: home, CargoHome: "/custom/cargo", NpmConfigCache: "/custom/npm"}, "/work/project", "/work/project", &pathReads{})
 	for _, want := range []string{"/custom/cargo", "/custom/npm", filepath.Join(home, ".cargo"), filepath.Join(home, ".npm")} {
 		if !slices.Contains(roots, want) {
 			t.Errorf("cache roots %v must include %q", roots, want)
 		}
 	}
 	// Control: unset values leave the $HOME defaults as the only npm/cargo roots.
-	plain := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: home}, "/work/project", "/work/project")
+	plain := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: home}, "/work/project", "/work/project", &pathReads{})
 	for _, want := range []string{filepath.Join(home, ".cargo"), filepath.Join(home, ".npm")} {
 		if !slices.Contains(plain, want) {
 			t.Errorf("cache roots %v must include the $HOME default %q", plain, want)
 		}
 	}
-	rel := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: home, CargoHome: "relative/cargo", NpmConfigCache: "relative/npm"}, "/work/project", "/work/project")
+	rel := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: home, CargoHome: "relative/cargo", NpmConfigCache: "relative/npm"}, "/work/project", "/work/project", &pathReads{})
 	if !slices.Equal(rel, plain) {
 		t.Errorf("a relative npm_config_cache or CARGO_HOME must add no cache root: %v, want %v", rel, plain)
 	}
@@ -680,7 +680,7 @@ func TestCacheRootsFollowTheProjectNpmrc(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache="+cacheDir+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree, worktree)
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree, worktree, &pathReads{})
 	if !slices.Contains(roots, cacheDir) {
 		t.Errorf("cache roots %v must serve the project .npmrc cache", roots)
 	}
@@ -689,7 +689,7 @@ func TestCacheRootsFollowTheProjectNpmrc(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache="+missing+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	roots = cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree, worktree)
+	roots = cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree, worktree, &pathReads{})
 	if slices.Contains(roots, missing) {
 		t.Errorf("a project .npmrc cache that does not exist must not be served: %v", roots)
 	}
@@ -700,7 +700,7 @@ func TestCacheRootsFollowTheProjectNpmrc(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache=./.npm\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	plain := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree, worktree)
+	plain := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester"}, worktree, worktree, &pathReads{})
 	if slices.Contains(plain, "./.npm") || slices.Contains(plain, filepath.Join(worktree, ".npm")) {
 		t.Errorf("a relative project npmrc cache must add no root: %v", plain)
 	}
@@ -747,7 +747,7 @@ func TestCacheRootsFollowProbedNpmrcCaches(t *testing.T) {
 		Home:           "/fixture-home/tester",
 		NpmConfigCache: "/from/env/npm",
 		NpmrcCaches:    []string{"/from/user/npm", "/from/global/npm"},
-	}, "/work/project", "/work/project")
+	}, "/work/project", "/work/project", &pathReads{})
 	for _, want := range []string{"/from/env/npm", "/from/user/npm", "/from/global/npm"} {
 		if !slices.Contains(roots, want) {
 			t.Errorf("cache roots %v must include %q", roots, want)
@@ -796,7 +796,7 @@ func TestCacheRootsNeverCoverTheWorktree(t *testing.T) {
 		{Home: "/fixture-home/tester", GoModCache: worktree + "/.cache/mod"},
 		{Home: "/fixture-home/tester", GoPath: worktree + "/gopath"},
 	} {
-		for _, r := range cacheRootsForSession(ModeWorkspaceWrite, host, worktree, worktree) {
+		for _, r := range cacheRootsForSession(ModeWorkspaceWrite, host, worktree, worktree, &pathReads{}) {
 			if identifier.PathUnder(worktree, r) || identifier.PathUnder(r, worktree) || r == host.Home {
 				t.Errorf("cache root %q covers the worktree %q or home (host %+v)", r, worktree, host)
 			}
@@ -1054,7 +1054,7 @@ func TestCacheRootsNeverCoverTheWorktreeThroughASymlink(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(worktree, "mod"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester", GoModCache: filepath.Join(link, "mod")}, worktree, worktree)
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester", GoModCache: filepath.Join(link, "mod")}, worktree, worktree, &pathReads{})
 	if slices.Contains(roots, filepath.Join(link, "mod")) {
 		t.Errorf("a cache root resolving inside the worktree must be dropped: %v", roots)
 	}
@@ -1070,7 +1070,7 @@ func TestCacheRootsNeverCoverTheWorktreeThroughAMissingPathsSymlinkedParent(t *t
 		t.Fatal(err)
 	}
 	missing := filepath.Join(link, "not", "yet", "modcache")
-	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester", GoModCache: missing}, worktree, worktree)
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{Home: "/fixture-home/tester", GoModCache: missing}, worktree, worktree, &pathReads{})
 	if slices.Contains(roots, missing) {
 		t.Errorf("a missing cache root whose parent resolves inside the worktree must be dropped: %v", roots)
 	}
@@ -1149,7 +1149,7 @@ func TestCacheRootsLeaveOutALinkSpelledInsideAPrivateMount(t *testing.T) {
 	if err := os.Symlink(store, link); err != nil {
 		t.Fatal(err)
 	}
-	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{OS: "linux", Home: "/fixture-home/tester", XDGCacheHome: link}, "/work/project", "/work/project")
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{OS: "linux", Home: "/fixture-home/tester", XDGCacheHome: link}, "/work/project", "/work/project", &pathReads{})
 	if slices.Contains(roots, link) {
 		t.Errorf("a cache root reached through a link under /tmp must not be overlaid: %v", roots)
 	}
@@ -1178,7 +1178,7 @@ func TestCacheRootsLeaveOutALinkChainThroughAPrivateMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	xdg := filepath.Join(front, "cache")
-	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{OS: "linux", Home: "/fixture-home/tester", XDGCacheHome: xdg}, "/work/project", "/work/project")
+	roots := cacheRootsForSession(ModeWorkspaceWrite, HostFacts{OS: "linux", Home: "/fixture-home/tester", XDGCacheHome: xdg}, "/work/project", "/work/project", &pathReads{})
 	if slices.Contains(roots, xdg) {
 		t.Errorf("a cache root whose resolution passes through a link in /tmp must not be overlaid: %v", roots)
 	}
