@@ -8,38 +8,32 @@ import (
 	"testing"
 )
 
-// TestSignalHandlerNonSyscallSignal covers the path where a non-syscall
-// signal is received by the signal handler goroutine (line 202-203). We send
-// a custom signal type through the channel.
+// A non-syscall os.Signal sent through the runner's signal channel must be
+// treated as SIGTERM: the handler interrupts the running shard and stops
+// launching more.
 func TestSignalHandlerNonSyscallSignal(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	t.Setenv("GOWORK", "off")
+	t.Setenv("SHARD_FIXTURE_SLOW", "1")
 	isolateToolchainEnv(t)
 
 	signals := make(chan os.Signal, 2)
 	var stdout, stderr bytes.Buffer
 	cfg := shardsConfig{
 		label: "agent", envPrefix: "AGENT", pkgDir: fixtureModule(t),
-		count:    2,
-		parallel: 1,
-		noSurvey: true,
-		cacheDir: filepath.Join(t.TempDir(), "cache"),
-		stdout:   &stdout,
-		stderr:   &stderr,
-		signals:  signals,
+		count:       2,
+		parallel:    1,
+		concurrency: 1,
+		cacheDir:    filepath.Join(t.TempDir(), "cache"),
+		stdout:      &stdout,
+		stderr:      &stderr,
+		signals:     signals,
 	}
-	// Send a non-syscall signal before starting the run, so the handler
-	// processes it. The run will still proceed but the signal handler will
-	// convert it to SIGTERM.
-	done := make(chan int, 1)
-	go func() {
-		done <- runShards(cfg)
-	}()
-	// Send a non-syscall signal type
-	signals <- fakeSignal{}
-	// Wait for the run to complete (the signal will cause interruption)
-	rc := <-done
+	// The survey isolates the slow fixture in the first shard; when the second
+	// shard waits for a slot, the first is known to be running.
+	cfg.slotWait = func() { signals <- fakeSignal{} }
+	rc := runShards(cfg)
 	if rc != 143 && rc != 0 {
 		t.Fatalf("rc = %d, want 143 (signal processed) or 0 (run completed first)", rc)
 	}
