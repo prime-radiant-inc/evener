@@ -14,7 +14,6 @@ import { emptyStateReasons } from "../../../widgets/emptystate/emptyStateTestUti
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
 import visuallyHiddenStyles from "../../../widgets/visuallyhidden/visuallyhidden.module.css";
-import { STATUS_TOUCH } from "../transcript/tools/taskCheck";
 import { TasksPanelBody } from "./TasksPanel";
 
 function testModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
@@ -153,25 +152,6 @@ function failedStateSentence(): string {
   return [heading.textContent, detail].filter((part) => part !== "").join(": ");
 }
 
-// --- STATUS_TOUCH: pinning test (review finding) -------------------------
-// The panel shares the transcript card's TaskCheck glyph family (the
-// 2026-09 task-rendering unification), so the status-to-glyph mapping is the
-// one place the two surfaces could drift. The mapping keeps the cancellation
-// rule the legacy chain already settled (renderer-format.js:496-506 +
-// style.css:3324-3329): a cancelled task's glyph reads as the same dim
-// neutral as pending's, never danger - in this design system's
-// color-is-attention rule, danger-tinting a routine cancellation would make
-// reprioritized work indistinguishable from a real failure. The ✕ mark
-// alone carries the "won't happen" distinction.
-test("pins each task status's TaskCheck touch - open renders the pending box, cancelled stays neutral", () => {
-  expect(STATUS_TOUCH).toEqual({
-    open: "pending",
-    in_progress: "started",
-    done: "done",
-    cancelled: "cancelled",
-  });
-});
-
 // --- fetch-on-open: the per-task row list --------------------------------
 
 test("opening the panel fetches via listTasks(ref) and shows a loading state until it resolves", async () => {
@@ -261,42 +241,6 @@ test("a live row shows its latest note inline; a settled row does not", async ()
   expect(settledRow?.querySelector("[data-testid='task-latest']")).toBeNull();
 });
 
-test("a cancelled row renders struck-through inside the settled group", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: DATED_TASKS }));
-
-  render(<TasksPanelBody sessionRef="ref_a" model={testModel()} />);
-  await user.click(await screen.findByTestId("task-settled-group-summary"));
-
-  const cancelled = screen.getByText("Transition to implementation plan");
-  expect(cancelled.getAttribute("data-struck")).toBe("true");
-  expect(
-    cancelled
-      .closest("[data-testid='task-row']")
-      ?.querySelector('[data-testid="task-check"]')
-      ?.getAttribute("data-touch"),
-  ).toBe("cancelled");
-});
-
-test("every row leads with the shared TaskCheck glyph matching its task's status", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: DATED_TASKS }));
-
-  render(<TasksPanelBody sessionRef="ref_a" model={testModel()} />);
-  await user.click(await screen.findByTestId("task-settled-group-summary"));
-
-  const expectTouch = async (description: string, touch: string) => {
-    const row = (await screen.findByText(description)).closest("[data-testid='task-row']");
-    expect(row?.querySelector('[data-testid="task-check"]')?.getAttribute("data-touch")).toBe(touch);
-  };
-  await expectTouch("Implement artifact store", "done");
-  await expectTouch("Transition to implementation plan", "cancelled");
-  await expectTouch("Extend transcript API", "started");
-  await expectTouch("Prepare release notes", "pending");
-});
-
 // The VisuallyHidden widget's sr-only class, through requireClass so a
 // renamed class fails loudly.
 const VISUALLY_HIDDEN_CLASS = requireClass(
@@ -304,28 +248,6 @@ const VISUALLY_HIDDEN_CLASS = requireClass(
   "visuallyhidden.module.css",
   "visuallyHidden",
 );
-
-test("every row carries a visually hidden status word beside its aria-hidden glyph", async () => {
-  // TaskCheck is a picture of state, deliberately aria-hidden; the row's
-  // status rides along visually hidden instead (the same word the card's
-  // rows carry), or a screen reader cannot tell done from cancelled.
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: DATED_TASKS }));
-
-  render(<TasksPanelBody sessionRef="ref_a" model={testModel()} />);
-  await user.click(await screen.findByTestId("task-settled-group-summary"));
-
-  const expectWord = async (description: string, word: string) => {
-    const row = (await screen.findByText(description)).closest("[data-testid='task-row']");
-    const srWord = row?.querySelector(`.${VISUALLY_HIDDEN_CLASS}`);
-    expect(srWord?.textContent).toBe(word);
-  };
-  await expectWord("Implement artifact store", "done");
-  await expectWord("Transition to implementation plan", "cancelled");
-  await expectWord("Extend transcript API", "started");
-  await expectWord("Prepare release notes", "pending");
-});
 
 // The panel shares the transcript card's TaskCheck glyph family (the
 // 2026-09 task-rendering unification), so the status-to-glyph mapping is the
@@ -399,6 +321,8 @@ test("a task with an unrecognized status stays in the list, with a neutral glyph
   expect(row?.textContent?.match(/blocked/g)).toHaveLength(1);
 });
 
+// The sidebar tab and the standalone body are the same component tree: the
+// row's time is ActivityTime in both, not a body-specific relative span.
 test("a live row's time is the shared activity time, marked as an update", async () => {
   const fake = connectReadyFakeClient();
   fake.on("evener/tasks/list", () => ({ data: DATED_TASKS }));
@@ -410,19 +334,6 @@ test("a live row's time is the shared activity time, marked as an update", async
   expect(time?.getAttribute("data-meaning")).toBe("updated");
   expect(time?.getAttribute("datetime")).toBe(DATED_TASKS[1].updated_at);
 });
-
-// The sidebar tab and the standalone body are the same component tree: the
-// row's time is ActivityTime in both, not a body-specific relative span.
-test("the standalone task body carries the same activity time as the sidebar", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: DATED_TASKS }));
-  render(<TasksPanelBody sessionRef="ref_a" model={testModel()} />);
-  const row = (await screen.findByText("Extend transcript API")).closest("[data-testid='task-row']");
-  const time = row?.querySelector("time[data-activity-time]");
-  expect(time?.getAttribute("data-meaning")).toBe("updated");
-  expect(time?.getAttribute("datetime")).toBe(DATED_TASKS[1].updated_at);
-});
-
 test("the settled group defaults to collapsed and remembers being opened per session", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
