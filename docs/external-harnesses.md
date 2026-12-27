@@ -166,13 +166,16 @@ before sharing. It can include your account, paths, and output
 from the agent, including secrets Evener didn't recognize.
 
 To compare the host service with your shell, run Doctor on the
-host under the same account. For example, to check Codex, run
+host under the service account. Match its home directory and
+`XDG_STATE_HOME`, even if the service leaves that variable unset.
+Keep your shell's `PATH` for the comparison. To check Codex, run
 
 ```sh
 evener doctor harnesses --harness codex
 ```
 
-Check the selected agent and connector paths. If another copy of
+Verify that the printed state root matches the service's before
+you compare agent and connector paths. If another copy of
 the program appears earlier on the service's `PATH`, changing your
 shell alone won't help. Omit `--harness codex` to inspect every
 profile. For Pi in Full mode, Doctor can run `pi --version` in

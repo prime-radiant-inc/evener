@@ -140,7 +140,7 @@ func NextStep(d Diagnostic) string {
 	case ClassHarnessError, ClassExited:
 		return report
 	case ClassTimedOut:
-		return "check the harness output and host load. Confirm whether the session exists before retrying"
+		return "check the harness output and host load. If the start outcome is unknown, check for an existing session before retrying"
 	}
 	return report + ". Check the launch outcome before retrying"
 }

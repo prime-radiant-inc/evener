@@ -246,14 +246,16 @@ open read-only with a failure report.
 
 ### Compare the host and your shell
 
-Use the account that runs the service. For example, to inspect
-Codex, run
+Use the service account and match its home directory and
+`XDG_STATE_HOME`. If the service leaves the variable unset, unset
+it for Doctor too. Keep your shell's `PATH`. To inspect Codex, run
 
 ```sh
 evener doctor harnesses --harness codex --json
 ```
 
-Check `registered`, `launchable`, and `resolution` before
+Verify that `root` names the service's state root. Then check
+`registered`, `launchable`, and `resolution` before
 `last_failure`. An older error alone cannot prevent launch.
 Look for `shell_differs` if a command works in your terminal.
 Compare the selected connector, configured command, agent,

@@ -124,6 +124,8 @@ probe errors can quote settings or program output. Keep those
 details private. The full report can include
 harness output and secrets. Ask the operator to inspect
 `evener doctor harnesses --harness codex` privately on the host.
+Match the service account, home directory and `XDG_STATE_HOME`,
+then verify the state root in the report.
 A missing record can mean the host refused a launch before any
 harness ran. Check the action that failed.
 

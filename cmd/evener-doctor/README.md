@@ -91,9 +91,10 @@ or a verified effect establishes it.
 ## Check an external harness
 
 Run `evener doctor harnesses --harness pi --json` on the host under
-the account that runs the service. Omit the filter to see every
-profile, including disabled ones. Check `root` and each row in
-`profiles`.
+the service account. Match its home directory and `XDG_STATE_HOME`
+(including an unset variable), keeping your shell's `PATH`. Verify
+that `root` matches the service's state root before reading `profiles`.
+Omit the filter to see every profile, including disabled ones.
 
 - `registered` says whether the profile is enabled. `launchable`
   checks installation and launch blocks separately. For Pi in
