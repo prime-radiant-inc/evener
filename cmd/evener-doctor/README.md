@@ -81,9 +81,12 @@ path. Folding once per child can make an otherwise small query expensive.
 
 A `transcript --count` report distinguishes recorded direct requests
 (`calls`) from retained nested requests (`nested_code_calls`). A hook can
-block a request. Check the corresponding results before concluding that
-it ran. Read `transcript SESSION --json` without `--count` and inspect
-`code_calls[].omitted_calls` on the turns for gaps in nested evidence.
+block a request. Use `transcript SESSION --json` without `--count`.
+For direct requests, check the corresponding result for a refusal or
+error. For nested requests, `code_calls[].tool_names` lists retained names
+and `omitted_calls` signals gaps. The `run_code` result describes the
+whole cell. Leave each nested outcome unconfirmed unless saved output
+or a verified effect establishes it.
 
 For Pi in full MCP mode, `harnesses` can invoke
 [`pi --version`](../../internal/acpprofile/version.go) in a temporary

@@ -40,8 +40,9 @@ Use `evener doctor SUBCOMMAND -h` to check flags. See the [CLI reference](https:
 
 For a missing reply, run `evener doctor mutations SESSION --json`.
 For the first input in a local `thread/start`, match `result.turn.id`
-to `stable_turn_id` when available. The hub assigns the first turn a
-separate mutation ID. For direct turn requests, match
+to `stable_turn_id` when available. Use only `journal` entries whose
+`method` is `turn/start`. The hub assigns the first input its own
+mutation ID. For direct turn requests, match
 `params.clientMutationId` to `client_mutation_id`. In a browser outbox row,
 use `payload.clientMutationId` when nonempty. Otherwise use the row's
 `clientMutationId`.

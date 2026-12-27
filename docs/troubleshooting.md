@@ -85,8 +85,9 @@ Run `evener doctor mutations SESSION --json`. Find the receipt in `journal`.
 If Evener rejected the request, read the rejection message.
 
 - For the first message in a local `thread/start`, match the returned
-  `result.turn.id` to `stable_turn_id` when available. The hub gives
-  the first turn its own ID separate from the session creation request.
+  `result.turn.id` to `stable_turn_id` when available. Check only entries
+  whose `method` is `turn/start`. A Stop can mention the same turn.
+  The hub assigns the first input its own mutation ID.
 - For a direct turn request, match `params.clientMutationId` to
   `client_mutation_id`. If you have a browser outbox record, use
   `payload.clientMutationId` when nonempty. Otherwise use the row's

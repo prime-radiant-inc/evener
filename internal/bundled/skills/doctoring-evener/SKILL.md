@@ -74,13 +74,16 @@ arguments, consult the tool's schema.
 ## Check what a report proves
 
 - **Repetition.** Check `calls` and `nested_code_calls` for recorded
-  requests. Check the results for execution and `code_calls[].omitted_calls`
-  in the turn summaries for gaps in nested evidence. A partial
-  response can preserve repeated calls as text. If a turn ends in an
-  ellipsis, use `range: "last:1"` for the final turn or a specific range
-  and `full_text: true` to lift the 200-byte preview limit.
+  requests. Check results for direct calls. A `run_code` result covers
+  the cell. Check `code_calls[].omitted_calls` for gaps. Report nested
+  outcomes only when saved output or a verified effect establishes
+  them. A partial response can preserve repeated calls as text.
+  If a turn ends in an ellipsis, select a narrow range (`range: "last:1"`
+  for the final turn) and set `full_text: true` to lift the 200-byte
+  preview limit.
 - **Missing input.** For the first message in a local `thread/start`, match
-  `result.turn.id` to `stable_turn_id` if available. The creation ID
+  `result.turn.id` to `stable_turn_id` if available. Consider only
+  journal entries whose `method` is `turn/start`. The creation ID
   belongs to the hub. For direct turn requests, look up the sent
   `params.clientMutationId` under `client_mutation_id`.
   In a browser outbox row, use a nonempty `payload.clientMutationId`

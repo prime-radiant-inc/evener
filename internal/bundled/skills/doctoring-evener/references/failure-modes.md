@@ -24,13 +24,17 @@ Use `transcript` with `count: "delegate_send"` or the tool name in question.
 requests inside `run_code` and can be absent at zero. A pre-tool hook can
 block a recorded request. `mentions_assistant_text` counts prose alone.
 
-Read the turns without `count`. Compare the request's arguments with
-the result's `name`, `content_preview`, and `is_error` flag when present.
-Doctor omits the call IDs from `tool_calls` and `tool_results`. If several
-requests look alike and you cannot tell which produced a result, report
-that uncertainty. A positive `code_calls[].omitted_calls` means Doctor
-cannot show all nested requests. A zero count cannot exclude an omitted
-request.
+Read the turns without `count`.
+
+- For a direct request, compare its arguments with the result's `name`,
+  `content_preview`, and `is_error` when present. Look for a refusal.
+  Doctor omits the call IDs from `tool_calls` and `tool_results`. Report
+  any ambiguity when several requests look alike.
+- For a nested request, check `code_calls[].tool_names`. A positive
+  `omitted_calls` means a zero count cannot rule out a request.
+  The result of `run_code` covers the whole cell. Even a successful cell
+  can contain a failed request. Report a nested outcome only if saved
+  output or an independently verified effect establishes it.
 
 If a result seems to be missing, check the configured result tool and the
 actual turn. A result can use a name other than `communicate`. A saved

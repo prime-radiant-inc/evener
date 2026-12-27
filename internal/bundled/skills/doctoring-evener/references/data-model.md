@@ -106,9 +106,13 @@ Use `transcript` with `count` to distinguish direct requests (`calls`),
 retained requests inside `run_code` (`nested_code_calls`), and occurrences in assistant prose
 (`mentions_assistant_text`). Doctor prefers the exact resolved name to an
 alias when both could match. It handles the result tool separately.
-Read the turn summaries without `count` to check `code_calls[].omitted_calls`
-for missing nested evidence. Check corresponding results for execution.
-A hook can block a request after the model issued it.
+For a direct request, check the corresponding result. A hook can block
+a request after the model issued it. For a nested request, read the
+turn summaries without `count`. In `code_calls`, check `tool_names` and
+`omitted_calls` for retained names and gaps. Each `status` and the
+`run_code` result describe the cell. Doctor omits individual nested
+outcomes. Seek saved output or a verifiable effect before reporting
+that a nested tool ran.
 
 ## The API log (`apilog.APILogRecord`)
 
@@ -238,8 +242,10 @@ only pairs a request with its reply.
 
 For local `thread/start`, the hub uses the caller's `clientMutationId`
 for session creation. It assigns a separate mutation ID to the initial
-input. Match the returned `result.turn.id` to `stable_turn_id` if present.
-An empty input starts no turn.
+input. In `journal`, select entries with `method` equal to `turn/start`.
+Match the returned `result.turn.id` to `stable_turn_id` if present.
+A `turn/interrupt` receipt can name the same turn. An empty input
+starts no turn.
 
 For `turn/start` and other direct turn requests, match the sent
 `params.clientMutationId` to `client_mutation_id`. For a browser
