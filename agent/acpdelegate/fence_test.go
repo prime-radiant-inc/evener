@@ -455,6 +455,7 @@ func nextClose(t *testing.T, d *gatedStopDriver, want string) {
 
 // TestStopChildSerializesDifferentTargetsInRequestOrder: stops run in request order.
 func TestStopChildSerializesDifferentTargetsInRequestOrder(t *testing.T) {
+	t.Parallel()
 	c, d := newFenceTest(t)
 	first := startGated(t, c, d, "req-fence-first")
 	second := startGated(t, c, d, "req-fence-second")
@@ -492,6 +493,7 @@ func TestStopChildSerializesDifferentTargetsInRequestOrder(t *testing.T) {
 
 // TestStopChildHoldsConcurrencySlotUntilSettled: a stopping run holds its slot.
 func TestStopChildHoldsConcurrencySlotUntilSettled(t *testing.T) {
+	t.Parallel()
 	d := newGatedStopDriver()
 	d.cancelHolds = true
 	c := newStopTestController(t, d)
@@ -525,6 +527,7 @@ func TestStopChildHoldsConcurrencySlotUntilSettled(t *testing.T) {
 
 // TestStopChildFencesSendsToAQueuedTarget: a queued stop target refuses sends.
 func TestStopChildFencesSendsToAQueuedTarget(t *testing.T) {
+	t.Parallel()
 	c, d := newFenceTest(t)
 	running := startGated(t, c, d, "req-fence-send-running")
 	queued := startGated(t, c, d, "req-fence-send-queued")
@@ -557,6 +560,7 @@ func TestStopChildFencesSendsToAQueuedTarget(t *testing.T) {
 
 // TestStopChildJoinsTheQueuedPlanForTheSameTarget: a repeat stop joins one plan.
 func TestStopChildJoinsTheQueuedPlanForTheSameTarget(t *testing.T) {
+	t.Parallel()
 	c, d, child := startFencedChild(t, "req-fence-dedup")
 
 	if stop, err := c.StopChild(context.Background(), child.ChildID, 0); err != nil || stop.Outcome != StopOutcomeRequested {
@@ -597,6 +601,7 @@ func TestStopChildJoinsTheQueuedPlanForTheSameTarget(t *testing.T) {
 
 // TestShutdownChildrenFencesEveryLifecycleVerb: shutdown fences every verb.
 func TestShutdownChildrenFencesEveryLifecycleVerb(t *testing.T) {
+	t.Parallel()
 	c, _, child := startFencedChild(t, "req-fence-latch")
 
 	c.BeginShutdown()
@@ -625,6 +630,7 @@ func TestShutdownChildrenFencesEveryLifecycleVerb(t *testing.T) {
 
 // TestShutdownChildrenRepeatsAsANoOp: a repeated drain closes nothing again.
 func TestShutdownChildrenRepeatsAsANoOp(t *testing.T) {
+	t.Parallel()
 	c, d := newFenceTest(t)
 	running := startGated(t, c, d, "req-fence-repeat-running")
 	idle := startGated(t, c, d, "req-fence-repeat-idle")
@@ -651,6 +657,7 @@ func TestShutdownChildrenRepeatsAsANoOp(t *testing.T) {
 
 // TestStopChildSettlesTheStoppingRun: the stop settlement keeps the captured report.
 func TestStopChildSettlesTheStoppingRun(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, requestID string
 		ending          *Ending
@@ -699,6 +706,7 @@ func TestStopChildSettlesTheStoppingRun(t *testing.T) {
 
 // TestShutdownChildrenPreservesTheCapturedReport: shutdown keeps the captured work.
 func TestShutdownChildrenPreservesTheCapturedReport(t *testing.T) {
+	t.Parallel()
 	c, d, child := startFencedChild(t, "req-fence-shutdown-captured")
 	d.setEnding(child.ChildID, Ending{
 		Status:    OutcomeCancelled,
@@ -730,6 +738,7 @@ func TestShutdownChildrenPreservesTheCapturedReport(t *testing.T) {
 
 // TestStopChildRetriesTeardownAfterTheCloseFails: a retry completes the fence.
 func TestStopChildRetriesTeardownAfterTheCloseFails(t *testing.T) {
+	t.Parallel()
 	c, d, child := startFencedChild(t, "req-fence-teardown-retry")
 	d.setEnding(child.ChildID, Ending{
 		Status:    OutcomeCancelled,
@@ -781,6 +790,7 @@ func TestStopChildRetriesTeardownAfterTheCloseFails(t *testing.T) {
 
 // TestSendRefusesAChildWhoseTeardownFailed: a failed teardown refuses follow-ups.
 func TestSendRefusesAChildWhoseTeardownFailed(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, requestID string
 		settleFirst     bool
@@ -828,6 +838,7 @@ func TestSendRefusesAChildWhoseTeardownFailed(t *testing.T) {
 
 // TestStopChildRetriesAGenTwoTeardownAfterRepeatedCloseFailures: only the fence retries.
 func TestStopChildRetriesAGenTwoTeardownAfterRepeatedCloseFailures(t *testing.T) {
+	t.Parallel()
 	c, d, child := startFencedChild(t, "req-fence-gen-two-retry")
 	settleChild(t, c, d, child.ChildID)
 
@@ -886,6 +897,7 @@ func TestStopChildRetriesAGenTwoTeardownAfterRepeatedCloseFailures(t *testing.T)
 
 // TestShutdownChildrenCompletesAFailedTeardownFence: shutdown completes the fence.
 func TestShutdownChildrenCompletesAFailedTeardownFence(t *testing.T) {
+	t.Parallel()
 	c, d, child := startFencedChild(t, "req-fence-shutdown-failed")
 	failTeardown(t, c, d, child.ChildID)
 	requestSeq, resumable, live := pendingStopState(c, child.ChildID)
@@ -901,6 +913,7 @@ func TestShutdownChildrenCompletesAFailedTeardownFence(t *testing.T) {
 
 // TestStopChildClosesAChildTheControllerDoesNotReportLive: the driver owns close.
 func TestStopChildClosesAChildTheControllerDoesNotReportLive(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, requestID string
 		stale           bool
@@ -955,6 +968,7 @@ func TestStopChildClosesAChildTheControllerDoesNotReportLive(t *testing.T) {
 
 // TestStopChildClearsAStaleCloseFailureAfterTheChildExits: retry clears the failure.
 func TestStopChildClearsAStaleCloseFailureAfterTheChildExits(t *testing.T) {
+	t.Parallel()
 	c, d, child := startFencedChild(t, "req-fence-stale-close")
 	settleChild(t, c, d, child.ChildID)
 	failTeardown(t, c, d, child.ChildID)
@@ -978,6 +992,7 @@ func TestStopChildClearsAStaleCloseFailureAfterTheChildExits(t *testing.T) {
 
 // TestRetireSpentChildLeavesAPendingStopAlone: retirement leaves the fence alone.
 func TestRetireSpentChildLeavesAPendingStopAlone(t *testing.T) {
+	t.Parallel()
 	c, d, child := startFencedChild(t, "req-fence-spent-retire")
 	settleChild(t, c, d, child.ChildID)
 
@@ -1005,6 +1020,7 @@ func TestRetireSpentChildLeavesAPendingStopAlone(t *testing.T) {
 
 // TestStopChildClosesADisjointChildWhileAnotherStopPends: fences are per child.
 func TestStopChildClosesADisjointChildWhileAnotherStopPends(t *testing.T) {
+	t.Parallel()
 	c, d := newFenceTest(t)
 	first := startGated(t, c, d, "req-fence-disjoint-first")
 	second := startGated(t, c, d, "req-fence-disjoint-second")
@@ -1038,6 +1054,7 @@ func TestStopChildClosesADisjointChildWhileAnotherStopPends(t *testing.T) {
 
 // TestStopRunRefusesAChildWhosePermanentStopIsPending: run stops answer child_closed.
 func TestStopRunRefusesAChildWhosePermanentStopIsPending(t *testing.T) {
+	t.Parallel()
 	c, d, child := startFencedChild(t, "req-stop-pending-run-stop")
 
 	queued, err := c.StopChild(context.Background(), child.ChildID, 0)
@@ -1067,6 +1084,7 @@ func TestStopRunRefusesAChildWhosePermanentStopIsPending(t *testing.T) {
 
 // TestStopRunAnswersCancelRequestedForARunningChild: cancel_requested replays.
 func TestStopRunAnswersCancelRequestedForARunningChild(t *testing.T) {
+	t.Parallel()
 	c, _, child := startFencedChild(t, "req-stop-run-status")
 
 	request := StopRequest{
