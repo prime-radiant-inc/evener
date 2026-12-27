@@ -938,37 +938,21 @@ test.each(openRouterRows)("$outcome", async ({ effective, expected }) => {
 
 test("an explicit full-ID fast-cheap override is qualified to the primary instance", async () => {
   const user = setupUser();
-  const fake = readyClient((client) => {
-    client.on("evener/instance/list", () => ({
-      instances: [
-        { ...hubInstance("anthropic"), name: "openrouter", providerId: "openrouter", disabled: false },
-        { ...hubInstance("anthropic"), disabled: true },
-      ] satisfies InstanceEntry[],
-      availableProviders: [],
-    }));
-    client.on("model/list", () => ({
-      data: [
-        { provider: "openrouter", model: "anthropic/claude-opus-5", displayName: "OpenRouter Claude Opus" },
-        { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "Anthropic Claude", instanceDisabled: true },
-      ],
-    }));
-    client.on("evener/launch/resolve", () => ({
-      effective: { model: "openrouter/anthropic/claude-opus-5" },
-      layers: {},
-      provenance: {},
-    }));
-    client.on("evener/launch/schema", () => ({
-      options: [
-        {
-          field: "fastCheapModel",
-          wireField: "fastCheapModel",
-          label: "Fast cheap model",
-          group: "model",
-          kind: "modelPicker",
-          perLaunch: true,
-        } satisfies LaunchOption,
-      ],
-    }));
+  const fake = openRouterClient({
+    effective: { model: "openrouter/anthropic/claude-opus-5" },
+    configure: (client) =>
+      client.on("evener/launch/schema", () => ({
+        options: [
+          {
+            field: "fastCheapModel",
+            wireField: "fastCheapModel",
+            label: "Fast cheap model",
+            group: "model",
+            kind: "modelPicker",
+            perLaunch: true,
+          } satisfies LaunchOption,
+        ],
+      })),
   });
   renderSpawn(fake);
   await settled();
