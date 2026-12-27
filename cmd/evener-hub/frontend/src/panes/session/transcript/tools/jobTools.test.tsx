@@ -1319,6 +1319,26 @@ test.each([
   expect(screen.getByTestId("delegate-send-response").textContent).toContain(`[${footer}]`);
 });
 
+test.each([
+  { label: "watching field", footer: "delegate_id dlg_1 · some action · running in background · watching" },
+  {
+    label: "started_job_id and watching and running",
+    footer: "delegate_id dlg_1 · some action · started_job_id job_42 · running in background · watching",
+  },
+])("delegate_send footer with $label parses", ({ footer }) => {
+  const d = toolRendererFor("delegate_send");
+  const output = `Started delegate\n[${footer}]`;
+  const toolItem = item({ toolName: "delegate_send", argumentsJSON: "{}", output });
+  expect(d.summary(toolItem)).toBe("Sent a message to a delegate · running");
+
+  const Body = d.body!;
+  render(<Body item={toolItem} live={false} />);
+  const response = screen.getByTestId("delegate-send-response");
+  expect(response.textContent).toContain("Started delegate");
+  expect(response.textContent).not.toContain("delegate_id dlg_1");
+  expect(response.textContent).not.toContain("started_job_id job_42");
+});
+
 test("delegate_send footer with watching field parses correctly", () => {
   const d = toolRendererFor("delegate_send");
   const output = "Started delegate\n[delegate_id dlg_1 · some action · running in background · watching]";
