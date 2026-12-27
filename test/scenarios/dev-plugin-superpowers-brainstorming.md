@@ -67,8 +67,15 @@ Read `result.thread.evener.ref`. Call `thread/read` with this `ref`
 and `includeTurns: false`. Match the returned reference. Under
 `result.thread.evener.diagnostics`, require `superpowers` in `plugins`
 and the same named skill and description in `skills`. Fail if the
-live inventory is absent or disagrees. If you could only check the
-draft, report the live check as untested.
+live inventory is absent or disagrees.
+
+Start a second thread with the same parameters except for
+`"enabledPlugins":[]`. Require a different reference. Read that
+thread by its own reference and match it again. Require both
+inventory arrays. Neither `superpowers` in `plugins` nor
+`superpowers:brainstorming` in `skills` should appear. This catches
+workers that ignore the selection and load the default set.
+If you could only check the draft, report the live checks as untested.
 
 To check compatibility with a particular Superpowers release, repeat
 in a fresh environment with a reviewed local checkout. Record the
@@ -79,7 +86,7 @@ discovery. This test never asks a model to perform brainstorming.
 
 ## Cleanup
 
-Send `thread/shutdown` for the test reference. Stop the isolated hub
+Send `thread/shutdown` for each test reference. Stop the isolated hub
 and the scripted provider. Dispose of the temporary fixture and test
 environment together once no session needs them. Keep any borrowed
 checkout intact.
