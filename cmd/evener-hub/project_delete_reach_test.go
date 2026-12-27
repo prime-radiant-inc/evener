@@ -105,44 +105,35 @@ func (f reachFixture) deleteProjectA(t *testing.T) appwire.ProjectDeleteResponse
 	return resp
 }
 
-func TestProjectDeleteReachesSubagentFromAnotherDirectory(t *testing.T) {
-	f := newReachFixture(t)
-	f.deleteProjectA(t)
-	if f.metaExists(f.stateB, f.roamingChild) {
-		t.Fatal("subagent that ran from another directory was leaked by its project's delete")
-	}
-	if f.metaExists(f.stateA, f.rootA) {
-		t.Fatal("project root survived")
-	}
-}
-
-func TestProjectDeleteKeepsOrphanSubagentInProjectDirectory(t *testing.T) {
-	f := newReachFixture(t)
-	f.deleteProjectA(t)
-	if f.metaExists(f.stateA, f.orphanA) {
-		t.Fatal("orphan subagent in the project directory survived")
-	}
-}
-
-func TestProjectDeleteLeavesOtherProjectsRootAndSubagent(t *testing.T) {
-	f := newReachFixture(t)
-	f.deleteProjectA(t)
-	for _, id := range []string{f.rootB, f.childB} {
-		if !f.metaExists(f.stateB, id) {
-			t.Fatalf("session %s of another project was deleted", id)
-		}
-	}
-}
-
-func TestProjectDeleteReportsExactlyTheReachSet(t *testing.T) {
+func TestProjectDeleteReachesExactlyProjectSessionsAcrossDirectories(t *testing.T) {
 	f := newReachFixture(t)
 	resp := f.deleteProjectA(t)
-	want := []string{f.rootA, f.roamingChild, f.orphanA}
-	got := append([]string(nil), resp.Deleted...)
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("deleted = %v, want %v", got, want)
+	t.Run("deleted response lists exactly the reached sessions", func(t *testing.T) {
+		want := []string{f.rootA, f.roamingChild, f.orphanA}
+		got := append([]string(nil), resp.Deleted...)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("deleted = %v, want %v", got, want)
+		}
+	})
+	for _, tc := range []struct {
+		name     string
+		stateDir string
+		id       string
+		want     bool
+	}{
+		{"root in project A", f.stateA, f.rootA, false},
+		{"subagent that ran from project B's directory", f.stateB, f.roamingChild, false},
+		{"orphan subagent in project A's directory", f.stateA, f.orphanA, false},
+		{"root of project B", f.stateB, f.rootB, true},
+		{"subagent of project B", f.stateB, f.childB, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := f.metaExists(tc.stateDir, tc.id); got != tc.want {
+				t.Fatalf("%s: meta exists = %v, want %v", tc.name, got, tc.want)
+			}
+		})
 	}
 }
 
