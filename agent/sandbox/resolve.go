@@ -655,6 +655,9 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		resolveInputs:       policy,
 		resolveHost:         host,
 	}
+	if backend == BackendSeatbelt {
+		rp.Git.ProtectedPaths = slices.DeleteFunc(slices.Clone(layout.ProtectedPaths), func(p string) bool { return slices.Contains(layout.otherConfigs, p) })
+	}
 	rp.extraRootsAt = extraRootsAt
 	rp.FileTool, rp.Spawned = scopesFor(chosen, host, layout, worktree)
 	rp.configMasks = configMasks
@@ -931,10 +934,7 @@ func (rp ResolvedPolicy) outsideReadOnlyRegistries(names []string) []string {
 func (rp ResolvedPolicy) GitSurfacesHolding(path string) []string {
 	surfaces := slices.Concat(rp.Git.ProtectedPaths, rp.Git.otherConfigs)
 	for _, link := range rp.Git.links {
-		beneath := false
-		for d := filepath.Dir(path); d != filepath.Dir(d) && !beneath; d = filepath.Dir(d) {
-			beneath = strings.EqualFold(d, link.entry)
-		}
+		beneath := len(path) > len(link.entry) && strings.EqualFold(path[:len(link.entry)+1], link.entry+"/")
 		if beneath && !link.gitDir && isRealDir(link.place) {
 			surfaces = slices.DeleteFunc(surfaces, func(p string) bool { return p == link.entry })
 		}
@@ -946,16 +946,13 @@ func (rp ResolvedPolicy) GitSurfacesHolding(path string) []string {
 // has the same length however many linked worktrees there are. On bubblewrap a
 // read-only registry stands for the names in it. On Seatbelt a worktrees
 // directory stands for the config files of every linked worktree in it: the
-// profile denies those files by one rule for the whole directory, and denies
-// the place any that is a link leads to (denySection), so the places other
-// worktrees' links lead to are not named. A link that is a config file in the
-// session's own entry is named beside the directory.
+// profile denies those files by one rule for the whole directory. A link that is
+// a config file in the session's own entry is named beside the directory.
 func (rp ResolvedPolicy) spawnNames() []string {
 	if rp.Backend != BackendSeatbelt {
 		return append(rp.outsideReadOnlyRegistries(rp.protectedNames()), rp.readOnlyRegistries()...)
 	}
 	roots, others := worktreeConfigRoots(rp.protectedNames())
-	others = slices.DeleteFunc(others, func(p string) bool { return slices.Contains(rp.Git.otherConfigs, p) })
 	for _, link := range rp.Git.links {
 		if _, ofWorktree := worktreeConfigSurface(link.entry); ofWorktree && filepath.Dir(link.entry) == rp.Git.GitDir {
 			others = append(others, link.entry)
