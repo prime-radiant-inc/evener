@@ -338,10 +338,11 @@ func TestGrepRgDisclosesWhenTheTailRecordIsCapped(t *testing.T) {
 	stream := record + strings.Repeat(huge, rgTailRecords)
 	env := rgFakeRgEnv(t, root, rgStreamFixture(t, t.TempDir(), "rg", []byte(stream)))
 
-	got, err := env.Grep(context.Background(), "x", file, "", false, 100, "content")
+	res, err := env.GrepStructured(context.Background(), "x", file, "", false, 100, "content")
 	if err != nil {
-		t.Fatalf("Grep: %v", err)
+		t.Fatalf("GrepStructured: %v", err)
 	}
+	got := res.Text
 	if !strings.Contains(got, "retained-output cap") {
 		t.Fatalf("a truncated search disclosed nothing: %q", got)
 	}
@@ -468,10 +469,11 @@ func TestGrepRgShowsTheRecordAfterACaptureEndingOnABoundary(t *testing.T) {
 	}
 	env := rgFakeRgEnv(t, root, rgStreamFixture(t, t.TempDir(), "rg", []byte("1:a\n2:b\n")))
 
-	got, err := env.Grep(context.Background(), "a", file, "", false, 100, "content")
+	res, err := env.GrepStructured(context.Background(), "a", file, "", false, 100, "content")
 	if err != nil {
-		t.Fatalf("Grep: %v", err)
+		t.Fatalf("GrepStructured: %v", err)
 	}
+	got := res.Text
 	if !strings.Contains(got, "2:b") {
 		t.Fatalf("the record after a cap that ended on a boundary was lost: %q", got)
 	}
@@ -596,10 +598,11 @@ func TestGrepRgDisclosesACutSlotWhenNothingWasOmitted(t *testing.T) {
 	stubGrepRetainedBytes(t, len(short))
 	env := rgFakeRgEnv(t, root, rgStreamFixture(t, t.TempDir(), "rg", []byte(short+huge)))
 
-	got, err := env.Grep(context.Background(), "n", file, "", false, 100, "content")
+	res, err := env.GrepStructured(context.Background(), "n", file, "", false, 100, "content")
 	if err != nil {
-		t.Fatalf("Grep: %v", err)
+		t.Fatalf("GrepStructured: %v", err)
 	}
+	got := res.Text
 	entries, notes := searchresult.Split(got)
 	if !strings.Contains(notes, fmt.Sprintf("%d-byte slot", rgTailSlotBytes)) {
 		t.Fatalf("a cut tail slot was not disclosed: entries=%q notes=%q", entries, notes)
