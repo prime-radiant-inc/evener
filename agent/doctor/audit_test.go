@@ -1673,13 +1673,12 @@ func TestRunAudit_EvidenceRefBudget(t *testing.T) {
 				}
 			}
 			if tc.wantDescLocations > 0 {
-				idx := strings.Index(desc, "not reproducible: ")
-				if idx < 0 {
+				_, nonReproPart, ok := strings.Cut(desc, "not reproducible: ")
+				if !ok {
 					t.Fatalf("Description %q missing non-reproducible section", desc)
 				}
-				nonReproPart := desc[idx+len("not reproducible: "):]
-				if cut := strings.Index(nonReproPart, "; "); cut >= 0 {
-					nonReproPart = nonReproPart[:cut]
+				if before, _, cut := strings.Cut(nonReproPart, "; "); cut {
+					nonReproPart = before
 				}
 				nonReproPart = strings.TrimSuffix(nonReproPart, " (bucket name shell-unsafe, bare id ambiguous across buckets)")
 				entries := strings.Split(nonReproPart, ", ")
