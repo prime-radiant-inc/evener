@@ -8,7 +8,6 @@
 // docs/superpowers/specs/2026-11-29-whiteboard-update-renderer-design.md.
 
 import {
-  type ItemModel,
   makeTranscriptDisplayConfig,
   TOOL_BODY_MAX_CHARS,
   type TurnModel,
@@ -21,19 +20,11 @@ import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderCo
 import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
 import "./notesTools";
-
-function item(overrides: Partial<ItemModel> = {}): ItemModel {
-  return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
-}
-
-function renderBody(overrides: Partial<ItemModel>) {
-  const Body = toolRendererFor("notes_agent_set").body!;
-  return render(<Body item={item({ toolName: "notes_agent_set", ...overrides })} live={false} />);
-}
+import { renderToolBody, toolItem } from "./toolTestUtils";
 
 test("keeps the shared step words and pins the pencil without folding runs", () => {
   const d = toolRendererFor("notes_agent_set");
-  const call = item({
+  const call = toolItem({
     toolName: "notes_agent_set",
     argumentsJSON: JSON.stringify({ note: "Drain first." }),
   });
@@ -45,7 +36,7 @@ test("keeps the shared step words and pins the pencil without folding runs", () 
 
 test("renders the stored whiteboard with its line breaks, not the argument JSON or confirmation", () => {
   const note = "Fixing the importer for the reporting team.\nNow: checking the exporter.\nNext: report back.";
-  renderBody({
+  renderToolBody("notes_agent_set", {
     argumentsJSON: JSON.stringify({ note: "older argument copy\nNow: elsewhere." }),
     output: "Agent note recorded.",
     raw: { agentNote: note },
@@ -59,54 +50,51 @@ test("keeps the registry's repetition nudge after the routine confirmation", () 
   const note = "Mission.\nNow: working.";
   const nudge =
     "You have now made this same call and received the identical result 2 times in a row. Repeating it will not change the answer.";
-  const item = {
+  const step = toolItem({
     toolName: "notes_agent_set",
     argumentsJSON: JSON.stringify({ note }),
     output: `Agent note recorded.\n\n${nudge}`,
     raw: { agentNote: note },
-  };
+  });
 
-  renderBody(item);
+  renderToolBody("notes_agent_set", step);
   expect(screen.getByTestId("whiteboard-note").textContent).toBe(note);
   expect(document.body.textContent).toContain(nudge);
   expect(document.body.textContent).not.toContain("Agent note recorded.");
 
   // The painted diagnostic is what the body searches, so Find counts it.
-  const searchable = toolRendererFor("notes_agent_set").bodyTexts?.({
-    id: "item_1",
-    turnId: "turn_1",
-    type: "commandExecution",
-    text: "",
-    ...item,
-  } as ItemModel);
+  const searchable = toolRendererFor("notes_agent_set").bodyTexts?.(step);
   expect(searchable).toContain(nudge);
 });
 
 test("falls back to the note argument while the stored note is absent", () => {
   const note = "Mission.\nNow: working.\nNext: done.";
-  renderBody({ argumentsJSON: JSON.stringify({ note }) });
+  renderToolBody("notes_agent_set", { argumentsJSON: JSON.stringify({ note }) });
   expect(screen.getByTestId("whiteboard-note").textContent).toBe(note);
 });
 
 test("an unrelated raw state does not hide the argument note", () => {
   const note = "Mission.\nNow: working.";
-  renderBody({ argumentsJSON: JSON.stringify({ note }), raw: { something: true } });
+  renderToolBody("notes_agent_set", { argumentsJSON: JSON.stringify({ note }), raw: { something: true } });
   expect(screen.getByTestId("whiteboard-note").textContent).toBe(note);
 
   // A differently-shaped state (the note nested, not top-level) is no state at all.
-  renderBody({ argumentsJSON: JSON.stringify({ note }), raw: { state: { agentNote: "nested" } } });
+  renderToolBody("notes_agent_set", {
+    argumentsJSON: JSON.stringify({ note }),
+    raw: { state: { agentNote: "nested" } },
+  });
   expect(screen.getAllByTestId("whiteboard-note").at(-1)?.textContent).toBe(note);
 });
 
 test("a result-only item renders the stored note without the call's arguments", () => {
   const note = "Mission.\nNow: the call item is on an earlier page.";
-  renderBody({ raw: { agentNote: note } });
+  renderToolBody("notes_agent_set", { raw: { agentNote: note } });
   expect(screen.getByTestId("whiteboard-note").textContent).toBe(note);
 });
 
 test("a whitespace-only note is the clearing value, as the server normalizes it", () => {
   const d = toolRendererFor("notes_agent_set");
-  const blank = item({
+  const blank = toolItem({
     toolName: "notes_agent_set",
     argumentsJSON: JSON.stringify({ note: "   " }),
     raw: { agentNote: "" },
@@ -116,31 +104,30 @@ test("a whitespace-only note is the clearing value, as the server normalizes it"
 
 test("a cleared whiteboard renders no body", () => {
   const d = toolRendererFor("notes_agent_set");
-  const cleared = item({
+  const cleared = toolItem({
     toolName: "notes_agent_set",
     argumentsJSON: JSON.stringify({ note: "" }),
     output: "Agent note recorded.",
     raw: { agentNote: "" },
   });
   expect(d.hasBody!(cleared)).toBe(false);
-  const Body = d.body!;
-  const { container } = render(<Body item={cleared} live={false} />);
+  const { container } = renderToolBody("notes_agent_set", cleared);
   expect(container.textContent).toBe("");
 
   // The recorded clearing call (agent/testdata/toolwire/calls.json) is the
   // same shape the daemon sends: raw state carries the normalized empty note.
   const wired = toolWireStep("call_notes_agent_set");
   expect(d.hasBody!(wired)).toBe(false);
-  expect(render(<Body item={wired} live={false} />).container.textContent).toBe("");
+  expect(renderToolBody("notes_agent_set", wired).container.textContent).toBe("");
 
   // Clearing the note leaves a body only when another argument block paints.
-  const clearWithIntent = item({
+  const clearWithIntent = toolItem({
     toolName: "notes_agent_set",
     argumentsJSON: JSON.stringify({ note: "", intent: "Fresh start." }),
     raw: { agentNote: "" },
   });
   expect(d.hasBody!(clearWithIntent)).toBe(true);
-  const clearedView = render(<Body item={clearWithIntent} live={false} />);
+  const clearedView = renderToolBody("notes_agent_set", clearWithIntent);
   expect(within(clearedView.container).getByText("Fresh start.")).toBeTruthy();
   expect(within(clearedView.container).queryByTestId("whiteboard-note")).toBeNull();
 });
@@ -154,13 +141,13 @@ test("a failed call paints the arguments it asked to store, as the phone does", 
   const note = "Drain first.";
   const argumentsJSON = JSON.stringify({ note });
   const d = toolRendererFor("notes_agent_set");
-  const failed = item({
+  const failed = toolItem({
     toolName: "notes_agent_set",
     argumentsJSON,
     error: "invalid arguments: additional properties not allowed",
   });
   expect(d.hasBody!(failed)).toBe(true);
-  const { container } = renderBody({
+  const { container } = renderToolBody("notes_agent_set", {
     argumentsJSON,
     error: "invalid arguments: additional properties not allowed",
   });
@@ -171,18 +158,18 @@ test("a failed call paints the arguments it asked to store, as the phone does", 
 
 test("malformed arguments keep their raw text visible", () => {
   const rawText = '{"note":"unterminated';
-  renderBody({ argumentsJSON: rawText });
+  renderToolBody("notes_agent_set", { argumentsJSON: rawText });
   expect(screen.getByText(rawText)).toBeTruthy();
 });
 
 test("a wrong-typed note lands in the leftover argument block instead of vanishing", () => {
-  renderBody({ argumentsJSON: JSON.stringify({ note: 42 }) });
+  renderToolBody("notes_agent_set", { argumentsJSON: JSON.stringify({ note: 42 }) });
   expect(screen.getByText(/"note": 42/)).toBeTruthy();
 });
 
 test("an intent equal to the row's stated intent is not repeated in the body", () => {
   const statedIntent = "Updating the whiteboard.";
-  const { container } = renderBody({
+  const { container } = renderToolBody("notes_agent_set", {
     description: statedIntent,
     argumentsJSON: JSON.stringify({ note: "Mission.", intent: statedIntent }),
   });
@@ -190,7 +177,7 @@ test("an intent equal to the row's stated intent is not repeated in the body", (
 });
 
 test("an intent that differs from the row's stated intent renders in the body", () => {
-  renderBody({
+  renderToolBody("notes_agent_set", {
     description: "Row words.",
     argumentsJSON: JSON.stringify({ note: "Mission.", intent: "Different reasons." }),
   });
@@ -198,20 +185,22 @@ test("an intent that differs from the row's stated intent renders in the body", 
 });
 
 test("an intent on a row with no stated intent renders in the body", () => {
-  renderBody({ argumentsJSON: JSON.stringify({ note: "Mission.", intent: "Only in the body." }) });
+  renderToolBody("notes_agent_set", {
+    argumentsJSON: JSON.stringify({ note: "Mission.", intent: "Only in the body." }),
+  });
   expect(screen.getByText("Only in the body.")).toBeTruthy();
 });
 
 test("clips a note longer than the shared body budget", () => {
   const note = "x".repeat(TOOL_BODY_MAX_CHARS + 10);
-  renderBody({ argumentsJSON: JSON.stringify({ note }) });
+  renderToolBody("notes_agent_set", { argumentsJSON: JSON.stringify({ note }) });
   expect(screen.getByTestId("whiteboard-note").textContent).toBe(`${"x".repeat(TOOL_BODY_MAX_CHARS)}…`);
 });
 
 test("renders through the real tool row: shared summary and the whiteboard body", () => {
   const turn: TurnModel = { id: "turn_1", status: "inProgress", items: [] };
   const note = "PR #1 merged.\nNow: waiting on #2.\nNext: report.";
-  const call = item({
+  const call = toolItem({
     id: "item_wb",
     toolName: "notes_agent_set",
     argumentsJSON: JSON.stringify({ note }),
