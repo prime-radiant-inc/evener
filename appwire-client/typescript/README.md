@@ -295,9 +295,11 @@ its callback returns `false` to stop the walk early.
 `jobOutputPrunedBounds(error)` extracts the structured `jobOutputPruned`
 floor and total from error code `-32014`.
 
-Fixtures use the same six-field contract. The codec owns validation and
-decoding; each application owns its read cadence, retained windows and recovery.
-The [output guide](../../docs/product/session-activity.md#job-output-pages)
+A page can also carry `job`. Read that optional metadata from
+`response.data.job`. The codec returns only the page fields and
+the decoded bytes. Each application chooses when to read, how
+much to keep, and how to resume.
+The [output guide](https://github.com/prime-radiant-inc/evener/blob/main/docs/product/session-activity.md#job-output-pages)
 defines snapshot selection, floor/EOF semantics and the current protocol.
 
 ## Session attention
@@ -305,7 +307,7 @@ defines snapshot selection, floor/EOF semantics and the current protocol.
 Use `attentionState(wireState, facts)` to classify a raw `ThreadStatus.type`
 or a normalized navigation state. `normalizeWireState` maps `closed` to
 `ended` and `systemError` to `errored`. `approvalWaiting` mirrors
-`hubapi.ApprovalWaiting`. See [the shared cases](../../testdata/attention).
+`hubapi.ApprovalWaiting`. See [the shared cases](https://github.com/prime-radiant-inc/evener/tree/main/testdata/attention).
 `attentionNeedsYou` excludes failures. The Needs you band includes them.
 
 For navigation rows, `boardState` uses `wakeFacts(row)`. A true
@@ -316,7 +318,7 @@ carries a question, approval, or awaited reply.
 
 Keep `Band` and `LiveBands` compatible with three-band consumers.
 `liveBands` puts `waiting` rows after `working` rows in Working, newest
-turn end first among waits. The [web rail](../../docs/product/attention-navigation.md#live-bands-on-the-rail)
+turn end first among waits. The [web rail](https://github.com/prime-radiant-inc/evener/blob/main/docs/product/attention-navigation.md#live-bands-on-the-rail)
 splits out Waiting before it sorts each group. The iPhone Board implements
 the classification in Swift. Waiting needs no new wire state or alert.
 A Waiting row on the web shows a working indicator only when its
@@ -454,7 +456,7 @@ That owner coalesces collection demand and reads. Separate store instances
 share wire subscription membership through leases; they do not share a second
 collection cache or RPC registry.
 
-The [session activity guide](../../docs/product/session-activity.md) describes
+The [session activity guide](https://github.com/prime-radiant-inc/evener/blob/main/docs/product/session-activity.md) describes
 current browser and native binding lifetimes, collection demand and navigation
 ownership. Keep those consumers on the same subscription lease as their
 transcripts; importing the activity store alone does not migrate an application's
@@ -783,7 +785,7 @@ an Authorization header, adapt `clientFromEnvironment` to the authenticated
 `@evener/appwire-client/pairing` owns temporary device invitation encoding,
 comparison fingerprints, claim requests and encrypted credential decoding.
 It is a separate subpath so ordinary AppWire consumers do not load NaCl. See
-[the device pairing protocol](../../docs/device-pairing.md) for the wire contract.
+[the device pairing protocol](https://github.com/prime-radiant-inc/evener/blob/main/docs/device-pairing.md) for the wire contract.
 
 `@evener/appwire-client/hubOrigin` exports `parseHubOrigin(raw)` and
 `hubRPCURL(origin)` for HTTP(S) hub origins and their root `/rpc` WebSocket

@@ -186,6 +186,37 @@ Open a delegate's conversation or a job's output when a summary leaves a gap. A 
 
 Expand important tool calls and check their exit status and output.
 
+### Read a job log
+
+In the browser, select **Jobs** in **Overview**. This list covers
+the session you're reading. If a delegate ran the command, open that
+delegate first. Expand the completed jobs count to find finished
+work, including failures.
+
+Select the job to open its log. Scroll up to read earlier output.
+**Jump to latest** returns to the end. **Refresh** asks for the
+latest bytes, and **Copy job ID** gives you the full identifier.
+
+For a preview in the conversation, open the action count in
+**Chat**. Expand the shell action if the command is hidden,
+then expand the command summary. The arrow leaving a square
+(**Open job log**) opens the log even if the job has yet to
+produce output.
+
+If you use **Chat**, switch to **Intent** or a more detailed
+preset to see completion notices. If several quiet turns share a
+row, expand the **quiet yields** count first. Expand the notice
+for the reason and any recorded exit code. **Job cancelled** can
+show `-1` after an intentional stop.
+For **Job stopped**, check whether the command reached a runtime
+limit or the session lost its runtime.
+
+A long foreground command can move into **Jobs**. A short command
+can leave a long log without appearing there. Look for an excerpt
+and a `job:` reference in the tool call. Ask the agent to read
+the rest with `read_transcript`. Detached processes have no job log.
+See [Read a job on iPhone](native-app.md#read-a-job-on-iphone).
+
 ## Inspect and download a file
 
 Expand a successful `write_file` call to see what the agent submitted at
@@ -275,8 +306,12 @@ A saved conversation doesn't mean its processes still run, so check **Jobs**. **
 
 ### Check a shell command
 
-In the browser, expand the shell call to see the command above
-its output. A small cross beside a command can mean it returned a
+In the browser's **Chat** view, open the action count first.
+If you see only the agent's reason for running the command,
+expand that action. Open the command summary to see the command
+and any output.
+
+A small cross beside a command can mean it returned a
 nonzero exit code. For example, `grep` returns 1 when it finds
 no matches. Check the command's purpose and output before deciding
 whether the agent needs to try again.

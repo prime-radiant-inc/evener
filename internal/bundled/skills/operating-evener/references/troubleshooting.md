@@ -248,6 +248,17 @@ code. A nonzero exit can be expected, as with `grep` and no matches.
 
 ## Recover local shell output
 
+Check the session that ran the command. **Jobs** lists its
+background work. A completed foreground command can have retained
+output without appearing there. Look for the full job ID in the
+shell result, a notice, or the job list. Ask the user for the ID
+only if the evidence is missing or fits several jobs.
+
+An immediate `job_stop` receipt can say `cancelled` while the
+process is still stopping. Check for a terminal record or completion
+notice. A cancelled job can end with exit `-1`. For `stopped`,
+check the reason before attributing the interruption.
+
 If you have `read_transcript`, copy the full `job:job_…` reference
 from a shell notice or prefix the job ID with `job:`. Never guess a
 suffix. Read only jobs within the user's task. A reference can reach

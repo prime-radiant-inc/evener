@@ -301,7 +301,7 @@ extension WireMethod where Params == JobsListParams, Result == JobsListResponse 
 }
 
 extension WireMethod where Params == JobsOutputParams, Result == JobsOutputResponse {
-    /// Reads a byte tail of one job's output. Hub-served for exited sessions via the persisted jobs.jsonl fallback.
+    /// Reads a page of job output up to the exclusive byte offset beforeBytes. Omit beforeBytes for the latest page. The hub can read saved output for an exited local session.
     public static var evenerJobsOutput: WireMethod<JobsOutputParams, JobsOutputResponse> { WireMethod<JobsOutputParams, JobsOutputResponse>("evener/jobs/output") }
 }
 
