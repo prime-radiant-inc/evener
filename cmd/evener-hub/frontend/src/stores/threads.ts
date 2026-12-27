@@ -8634,6 +8634,7 @@ function consumeQueueRows(
     if (disappeared.size === 0) return false;
   } else if (consumed.length === 0) return false;
   const consumedIds = new Set(consumed);
+  const actors = new Map(previous.pendingMutations?.map((mutation) => [mutation.clientMutationId, mutation.actor]));
   let entry = consumedQueueRows.get(ref);
   let added = false;
   for (let index = 0; index < (queue.ids?.length ?? 0); index += 1) {
@@ -8658,6 +8659,7 @@ function consumeQueueRows(
     entry.rows.set(entryId, {
       entryId,
       clientMutationId: clientMutationId ?? "",
+      actor: queue.actors?.[index] ?? (clientMutationId ? actors.get(clientMutationId) : undefined),
       text: queued.text,
       textComplete: queued.fullText !== undefined,
       imageCount: queued.imageCount,

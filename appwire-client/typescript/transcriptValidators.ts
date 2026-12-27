@@ -453,6 +453,8 @@ function validQueue(value: unknown): boolean {
   if (!isRecord(value) || !hasOnlyKeys(value, WIRE_FIELD_KEYS.QueueState)) return false;
   if (!isNonNegativeInteger(value.revision)) return false;
   if (value.depth !== undefined && !isNonNegativeInteger(value.depth)) return false;
+  if (value.actors !== undefined && (!Array.isArray(value.actors) || !value.actors.every(validSessionActor)))
+    return false;
   for (const key of ["preview", "ids", "clientMutationIds", "texts"]) {
     if (
       value[key] !== undefined &&

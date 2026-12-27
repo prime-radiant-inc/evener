@@ -494,6 +494,7 @@ func (w *acpWorker) publishQueueLocked(consumed ...string) {
 		IDs:               queue.IDs,
 		ClientMutationIDs: queue.ClientMutationIDs,
 		Texts:             queue.Texts,
+		Actors:            queue.Actors,
 		SkillNames:        queue.SkillNames,
 		CommandNames:      queue.CommandNames,
 		Mentions:          queue.Mentions,

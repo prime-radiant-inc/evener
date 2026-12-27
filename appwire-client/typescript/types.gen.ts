@@ -4288,6 +4288,11 @@ export interface QueueState {
   clientMutationIds?: string[];
   texts?: string[];
   /**
+   * Actors names the sender at each queue position when any entry came
+   * from a Manager. The queue can arrive before PendingMutations.
+   */
+  actors?: SessionActor[];
+  /**
    * SkillNames is FIFO-aligned with Preview and carries each entry's
    * canonical skill selections (empty slice for an entry with none), so
    * editing or returning a queued entry restores its chips instead of
@@ -8155,7 +8160,7 @@ export const WIRE_FIELD_KEYS = {
   InputMention: ["kind", "name", "offset"],
   OutputImage: ["source", "name", "mediaType", "size", "url", "sha", "path"],
   AttachedFile: ["name", "mediaType", "size", "sha", "path", "marker"],
-  QueueState: ["depth", "revision", "preview", "ids", "clientMutationIds", "texts", "skillNames", "commandNames", "mentions", "imageCounts", "fileCounts"],
+  QueueState: ["depth", "revision", "preview", "ids", "clientMutationIds", "texts", "actors", "skillNames", "commandNames", "mentions", "imageCounts", "fileCounts"],
   EvenerUsage: ["inputTokens", "outputTokens", "cacheReadTokens", "totalTokens"],
   EvenerDelegateInfo: ["runGeneration", "delegateId", "ownerSessionId", "logicalOwnerSessionId", "rootSessionId", "childSessionId", "childRef", "transcriptRef", "parentDelegateId", "type", "lifecycle", "phase", "status", "outcome", "reason", "error", "terminal", "resumable", "needsAttention", "notResumableReason", "projectionRevision", "reportPreview", "reportPreviewTruncated", "task", "description", "agentType", "requestedModel", "resolvedProfileId", "resolvedModel", "model", "reasoningEffort", "originTurnId", "originToolCallId", "originItemId", "runStartedAt", "runEndedAt", "latestActivityAt", "drainHeldByJobs", "runningJobCount", "oldestRunningJobStartedAt", "drainHeldBySubagents", "runningSubagentCount", "holdSequence", "latestIntent", "runningForMs", "quietForMs", "durationMs", "packetKind", "message", "structuredResult", "structuredResultValid", "structuredResultReason", "warnings", "diagnostics", "exhaustionBudget", "exhaustionLimit", "exhaustionResumable", "delegationAllowance", "parentWatchGranted", "usage", "worktree"],
   JobActivityWorktree: ["path", "branch", "headSha", "ahead", "dirty"],

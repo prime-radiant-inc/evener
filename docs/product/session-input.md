@@ -204,6 +204,10 @@ daemon runs.
 
 Every client holds the same set of waiting inputs, whether it was open when they
 changed or opens later. The browser and the iPhone show all of them.
+The browser names the sending Manager session from the first preview through
+delivery. For a Manager local to a remote hub, the controller shows that host's
+name in place of `local`. When a turn takes a queued message, it keeps the
+original sender.
 The daemon keeps the accepted inputs no turn has recorded, a steer a Stop parked
 among them, in the thread's `pendingMutations`. A read returns that set, and
 `thread/pending-mutations/changed` gives subscribers the whole new set after it
@@ -213,8 +217,9 @@ earlier read gave it for the same image; one that has none shows the image
 without a preview until its next read, which the iPhone asks for as soon as the
 queue names the message. An input a turn took leaves the set only after
 `history/updated` has shown it in the transcript, so it is never missing from
-both. The queue's own frame can arrive before the set moves. Until it does, a
-client keeps showing a message that left the queue, as on its way, unless the
+both. The queue's own frame can arrive first, so a queue that includes Manager
+input names the sender at each position. Until the set moves, a client keeps
+showing a message that left the queue, as on its way, unless the
 daemon has named its input as retired: someone removed it. A steer that takes
 waiting messages is then one message with every word it brings.
 
@@ -270,8 +275,8 @@ the user's reply: it settles no question or approval and runs no command.
 | Stopped by the user | After the user's next message, steer or queue action |
 | Archived, crashed or stopping | Refused, and the sender is told why |
 
-Unread messages are left out of `pendingMutations`, which clients show as the
-user's own unsent input. Clear is refused while one is unread, because its
+Unread peer messages stay out of `pendingMutations`, which tracks input from
+the user and Managers. Clear is refused while one is unread, because its
 sender has been told it was delivered.
 
 The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,

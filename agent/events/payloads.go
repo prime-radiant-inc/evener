@@ -564,12 +564,13 @@ const (
 // the composer — the preview line alone would silently truncate multi-line
 // messages.
 type QueueChangedData struct {
-	Depth             int      `json:"depth"`
-	Revision          uint64   `json:"revision"`
-	Preview           []string `json:"preview,omitempty"`
-	IDs               []string `json:"ids,omitempty"`
-	ClientMutationIDs []string `json:"client_mutation_ids,omitempty"`
-	Texts             []string `json:"texts,omitempty"`
+	Depth             int                    `json:"depth"`
+	Revision          uint64                 `json:"revision"`
+	Preview           []string               `json:"preview,omitempty"`
+	IDs               []string               `json:"ids,omitempty"`
+	ClientMutationIDs []string               `json:"client_mutation_ids,omitempty"`
+	Texts             []string               `json:"texts,omitempty"`
+	Actors            []appwire.SessionActor `json:"actors,omitempty"`
 	// SkillNames is FIFO-aligned with Preview and carries each entry's
 	// canonical skill selections (empty slice for an entry with none), so
 	// editing or returning a queued entry can restore its chips — a queued

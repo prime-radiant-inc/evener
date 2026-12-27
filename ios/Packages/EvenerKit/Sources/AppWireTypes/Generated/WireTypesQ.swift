@@ -9,6 +9,9 @@ public struct QueueState: Codable, Hashable, Sendable {
     public var ids: [String]
     public var clientMutationIds: [String]
     public var texts: [String]
+    /// Actors names the sender at each queue position when any entry came
+    /// from a Manager. The queue can arrive before PendingMutations.
+    public var actors: [SessionActor]
     /// SkillNames is FIFO-aligned with Preview and carries each entry's
     /// canonical skill selections (empty slice for an entry with none), so
     /// editing or returning a queued entry restores its chips instead of
@@ -41,6 +44,7 @@ public struct QueueState: Codable, Hashable, Sendable {
         ids: [String] = [],
         clientMutationIds: [String] = [],
         texts: [String] = [],
+        actors: [SessionActor] = [],
         skillNames: [[String]] = [],
         commandNames: [[String]] = [],
         mentions: [[InputMention]] = [],
@@ -53,6 +57,7 @@ public struct QueueState: Codable, Hashable, Sendable {
         self.ids = ids
         self.clientMutationIds = clientMutationIds
         self.texts = texts
+        self.actors = actors
         self.skillNames = skillNames
         self.commandNames = commandNames
         self.mentions = mentions
@@ -67,6 +72,7 @@ public struct QueueState: Codable, Hashable, Sendable {
         case ids
         case clientMutationIds
         case texts
+        case actors
         case skillNames
         case commandNames
         case mentions
@@ -86,6 +92,7 @@ public struct QueueState: Codable, Hashable, Sendable {
         self.ids = try container.decodeIfPresent([String].self, forKey: .ids) ?? []
         self.clientMutationIds = try container.decodeIfPresent([String].self, forKey: .clientMutationIds) ?? []
         self.texts = try container.decodeIfPresent([String].self, forKey: .texts) ?? []
+        self.actors = try container.decodeIfPresent([SessionActor].self, forKey: .actors) ?? []
         self.skillNames = try container.decodeIfPresent([[String]?].self, forKey: .skillNames)?.map { $0 ?? [] } ?? []
         self.commandNames = try container.decodeIfPresent([[String]?].self, forKey: .commandNames)?.map { $0 ?? [] } ?? []
         self.mentions = try container.decodeIfPresent([[InputMention]?].self, forKey: .mentions)?.map { $0 ?? [] } ?? []
@@ -110,6 +117,9 @@ public struct QueueState: Codable, Hashable, Sendable {
         }
         if !self.texts.isEmpty {
             try container.encode(self.texts, forKey: .texts)
+        }
+        if !self.actors.isEmpty {
+            try container.encode(self.actors, forKey: .actors)
         }
         if !self.skillNames.isEmpty {
             try container.encode(self.skillNames, forKey: .skillNames)

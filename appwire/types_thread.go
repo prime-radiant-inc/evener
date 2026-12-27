@@ -479,6 +479,9 @@ type QueueState struct {
 	IDs               []string `json:"ids,omitempty"`
 	ClientMutationIDs []string `json:"clientMutationIds,omitempty"`
 	Texts             []string `json:"texts,omitempty"`
+	// Actors names the sender at each queue position when any entry came
+	// from a Manager. The queue can arrive before PendingMutations.
+	Actors []SessionActor `json:"actors,omitempty"`
 	// SkillNames is FIFO-aligned with Preview and carries each entry's
 	// canonical skill selections (empty slice for an entry with none), so
 	// editing or returning a queued entry restores its chips instead of

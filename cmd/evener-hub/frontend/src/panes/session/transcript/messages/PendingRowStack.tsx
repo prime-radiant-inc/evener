@@ -10,7 +10,6 @@ import {
   formatElapsed,
   hasForeignHarness,
   type ItemFile,
-  type ItemImage,
   type ItemModel,
   isTurnActive,
   SHUT_DOWN_STATUSES,
@@ -228,17 +227,17 @@ const GLYPH_EDIT = <span aria-hidden="true">✎</span>;
 const GLYPH_REMOVE = <span aria-hidden="true">✕</span>;
 const GLYPH_STEER = <span aria-hidden="true">⇧</span>;
 
-// The provisional bubble every pending family starts from; only the text and
-// the gallery bytes differ between a queue entry, a durable record and the
-// merged projection row that owns it.
-function pendingItem(id: string, text: string, images?: ItemImage[], files?: readonly PendingMessageFile[]): ItemModel {
+// The merged message owns the sender and attachments even when a queue entry
+// or durable record supplies the row's id and preview.
+function pendingItem(id: string, text: string, { actor, images, files }: PendingMessage): ItemModel {
   const itemFiles = itemFilesOf(files);
   return {
     id,
     turnId: "",
     type: "userMessage",
+    actor,
     text,
-    ...(images !== undefined && images.length > 0 ? { images } : {}),
+    ...(images.length > 0 ? { images } : {}),
     ...(itemFiles.length > 0 ? { files: itemFiles } : {}),
   };
 }
@@ -706,7 +705,7 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(message.id, message.displayText || "[queued messages]", message.images, message.files)}
+        item={pendingItem(message.id, message.displayText || "[queued messages]", message)}
         provisional={pendingMessageCaption(message, turnActive, now, hubRefused, foreignHarness)}
         busy={hubRefused}
       />
@@ -857,8 +856,7 @@ export function PendingRowStack({
             : [fullText !== undefined && fullText.trim() !== "" ? fullText : previewText, namedMarkers]
                 .filter(Boolean)
                 .join(" "),
-          mergedRow.images,
-          mergedRow.files,
+          mergedRow,
         )}
         provisional={pendingMessageCaption(mergedRow, turnActive, now, false, foreignHarness)}
         footer={actions}
@@ -885,12 +883,7 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(
-          record.clientMutationId,
-          recordPreview(record) || "[queued messages]",
-          message.images,
-          message.files,
-        )}
+        item={pendingItem(record.clientMutationId, recordPreview(record) || "[queued messages]", message)}
         provisional={hubRefused ? "Waiting for the hub" : "Waiting to send"}
         footer={actions}
         kind="waiting"
@@ -934,7 +927,7 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(record.clientMutationId, text, message.images, message.files)}
+        item={pendingItem(record.clientMutationId, text, message)}
         provisional={label}
         footer={
           <>
@@ -966,7 +959,7 @@ export function PendingRowStack({
       renderById.set(message.id, () => (
         <PendingRow
           key={message.displayId ?? message.id}
-          item={pendingItem(record.clientMutationId, recordPreview(record), message.images, message.files)}
+          item={pendingItem(record.clientMutationId, recordPreview(record), message)}
           provisional="Destination deleted"
           footer={
             <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleCopy(record)}>
@@ -985,7 +978,7 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(record.clientMutationId, recoveryPreview(record), message.images, message.files)}
+        item={pendingItem(record.clientMutationId, recoveryPreview(record), message)}
         provisional={
           unansweredClear || editUnanswered
             ? "Delivery uncertain"
@@ -1048,7 +1041,7 @@ export function PendingRowStack({
         ) : (
           <PendingRow
             key={displayId}
-            item={pendingItem(message.id, message.displayText, message.images, message.files)}
+            item={pendingItem(message.id, message.displayText, message)}
             provisional={pendingMessageCaption(
               message,
               turnActive,
