@@ -3,7 +3,11 @@ import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import type { IDBFactory } from "fake-indexeddb";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { pumpIndexedDBUntil } from "./testing/indexedDBPump";
-import { installResumeRetrySchedulerForTests, setMutationStorageForTests } from "./threads";
+import {
+  installMutationBroadcastChannelForTests,
+  installResumeRetrySchedulerForTests,
+  setMutationStorageForTests,
+} from "./threads";
 import { connectMutationClient, ensureActiveMutationTarget } from "./threadsSessionActionsTestUtils";
 export async function flushUntilArrived(what: string, arrived: () => boolean | Promise<boolean>, maxTurns = 60) {
   if (!(await pumpIndexedDBUntil({ until: arrived, turns: maxTurns }))) {
@@ -20,6 +24,33 @@ export function queueIntent(text: string) {
     attachments: [],
     optimisticDisplay: null,
   };
+}
+
+// Records the outbox's cross-tab wakeups on a scripted broadcast channel.
+// `refs` preserves the wire's targetRef strings for tests that only count
+// wakes; `wakeups` keeps the full wakeup objects for tests that pin their
+// version and target.
+export function recordOutboxWakeups(): {
+  refs: string[];
+  wakeups: Array<{ version: number; targetRef: string }>;
+  uninstall: () => void;
+} {
+  const refs: string[] = [];
+  const wakeups: Array<{ version: number; targetRef: string }> = [];
+  const uninstall = installMutationBroadcastChannelForTests(() => {
+    const channel = new EventTarget();
+    return Object.assign(channel, {
+      postMessage(message: unknown) {
+        const wakeup = message as { version?: number; targetRef?: string };
+        if (wakeup.version === 1 && typeof wakeup.targetRef === "string") {
+          wakeups.push({ version: wakeup.version, targetRef: wakeup.targetRef });
+          refs.push(wakeup.targetRef);
+        }
+      },
+      close() {},
+    });
+  });
+  return { refs, wakeups, uninstall };
 }
 
 // Every armed-retry test stages the same scheduler: capture each scheduled
