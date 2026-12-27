@@ -42,11 +42,11 @@ func rgFakeRgEnv(t *testing.T, root, rg string) *LocalExecutionEnvironment {
 	return env
 }
 
-// TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail is the round-8 HIGH's
-// shape: a single-file content search whose output is far past the retention
-// budget. The capture must bound the stream by construction, disclose the
-// omission, and still show how the match stream ends — the model reads the
-// first lines and the last records, never megabytes.
+// TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail drives a single-file
+// content search whose output is far past the retention budget. The capture
+// must bound the stream by construction, disclose the omission, and still show
+// how the match stream ends — the model reads the first lines and the last
+// records, never megabytes.
 func TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	stubGrepRetainedBytes(t, 512)
@@ -458,10 +458,9 @@ func TestRgCaptureAccountsRetainedSourceBytes(t *testing.T) {
 	}
 }
 
-// TestGrepRgDisclosesWhenTheTailRecordIsCapped is MEDIUM 1's user-visible half:
-// Grep discloses only when the omitted count is positive, so the negative
-// count above made a search that dropped records report itself as complete —
-// the exact defect class this PR exists to close.
+// TestGrepRgDisclosesWhenTheTailRecordIsCapped: a search that omitted stream
+// bytes reports itself as truncated and keeps the tail's last five capped
+// records, even when the capped slots' text outweighs the bytes dropped.
 func TestGrepRgDisclosesWhenTheTailRecordIsCapped(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	root := t.TempDir()
@@ -730,9 +729,9 @@ func TestRgCaptureReportsACutSlotWithNothingOmitted(t *testing.T) {
 	}
 }
 
-// TestGrepRgDisclosesACutSlotWhenNothingWasOmitted is MEDIUM 1 as the model sees
-// it: gating both notes on the omission alone lost the tail of a capture that cut
-// a record at its slot bound and omitted nothing — silent truncation.
+// TestGrepRgDisclosesACutSlotWhenNothingWasOmitted: a capture that cut a tail
+// record at its slot bound without omitting stream bytes reports truncation,
+// keeps that record's prefix in the note, and keeps the slot out of the rows.
 func TestGrepRgDisclosesACutSlotWhenNothingWasOmitted(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	root := t.TempDir()
