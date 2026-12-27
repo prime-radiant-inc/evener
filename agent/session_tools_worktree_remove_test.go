@@ -32,8 +32,9 @@ import (
 //   - TestWorktreeRemove_BasicDispositionMatrix (the clean and force-dirty
 //     arms) — clean proves real git deregistration and its porcelain registry;
 //     force_dirty proves evener passes git's own force flag, which the scripted
-//     remove ignores. Its untracked-dirty refusal arm runs on the scripted
-//     boundary because the model derives untracked dirtiness from disk.
+//     remove ignores.
+//   - TestWorktreeRemove_UntrackedDirtyRefusal — real git reports the untracked
+//     file in its status output, and the refusal names it.
 //   - TestWorktreeRemove_ForceDoesNotDiscardUncommitted — the dirty edit is to
 //     a tracked file; the scripted model derives only untracked dirtiness, so
 //     modified tracked files remain unmodeled and belong on real git.
@@ -329,12 +330,11 @@ func TestWorktreeRemove_BasicDispositionMatrix(t *testing.T) {
 }
 
 // TestWorktreeRemove_UntrackedDirtyRefusal covers the refusal to remove a lane
-// holding an untracked file without force_dirty; the scripted model derives
-// untracked dirtiness from the lane's real directory.
+// holding an untracked file without force_dirty; real git reports the
+// untracked file in its status output.
 func TestWorktreeRemove_UntrackedDirtyRefusal(t *testing.T) {
 	t.Parallel()
-	sr := newScriptedLaneRepo(t)
-	r := sr.wt()
+	r := newWorktreeRepo(t)
 	res, err := r.create(t, map[string]any{"name": "dirty-lane"})
 	if err != nil {
 		t.Fatalf("create dirty-lane: %v", err)
