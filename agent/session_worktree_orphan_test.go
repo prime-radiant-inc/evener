@@ -113,6 +113,221 @@ func (r *wtRepo) delegateLane(t *testing.T, name, dlg, parentSID string) string 
 	return res.Path
 }
 
+// TestWorktreeSweep_OrphanArmEligibility covers which delegate lanes the
+// orphaned-delegate reclaim arm may release or collect. Each row prepares one
+// lane and parent evidence, runs the arm, and checks the reported bucket, the
+// lane's lock, and its worktree and branch.
+func TestWorktreeSweep_OrphanArmEligibility(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name            string
+		lane            string
+		delegateID      string
+		parentSessionID func(*wtRepo) string
+		setup           func(t *testing.T, r *wtRepo, lanePath, parentSessionID, delegateID string)
+		orphanedDays    float64
+		wantBucket      string
+		wantLocked      bool
+		wantWorktree    bool
+		wantBranch      bool
+	}{
+		{
+			// A stale parent that crashed without clean-closing is the residue
+			// the arm exists for: its delegate is still resumable in its store,
+			// but the session has been inactive past the threshold, so its
+			// disposal lifecycle will not run before the operator judges it
+			// abandoned. An unchanged lane of that parent is fully reclaimable:
+			// released and collected in one pass.
+			name:            "unchanged stale parent lane collected",
+			lane:            "orphan-unchanged",
+			delegateID:      "dlg_034foreignstale000000",
+			parentSessionID: func(*wtRepo) string { return "034foreignstale0000000000000" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, "", time.Now().Add(-30*24*time.Hour))
+			},
+			orphanedDays: 7,
+			wantBucket:   "removed",
+		},
+		{
+			// The unlock is the deliverable for an orphan holding work: the
+			// branch stays, the worktree stays, but the lock goes, so the lane
+			// is visible to the merge and force paths that were the only
+			// cleanup before — and to a later prune once its work lands.
+			name:            "unmerged stale parent lane unlocked and kept",
+			lane:            "orphan-unmerged",
+			delegateID:      "dlg_034foreignstale000001",
+			parentSessionID: func(*wtRepo) string { return "034foreignstale0000000000001" },
+			setup: func(t *testing.T, r *wtRepo, lanePath, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, "", time.Now().Add(-30*24*time.Hour))
+				// Unmerged work: a commit only this branch carries.
+				commitInWorktree(t, lanePath, "unmerged.txt", "work the gates must keep", "unmerged work")
+			},
+			orphanedDays: 7,
+			wantBucket:   "unlocked",
+			wantWorktree: true,
+			wantBranch:   true,
+		},
+		{
+			// A parent active inside the threshold is not judged abandoned: its
+			// lane keeps its lock whatever the flag says.
+			name:            "active parent lane spared",
+			lane:            "orphan-active-parent",
+			delegateID:      "dlg_034foreignlive000000",
+			parentSessionID: func(*wtRepo) string { return "034foreignlive0000000000000" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, "", time.Now())
+			},
+			orphanedDays: 7,
+			wantBucket:   "skipped",
+			wantLocked:   true,
+			wantWorktree: true,
+			wantBranch:   true,
+		},
+		{
+			// A delegate whose own store closed its resumability is dead
+			// regardless of activity: its disposal lifecycle already ran, and
+			// only the lane's lock lagged behind it.
+			name:            "store-dead delegate lane collected",
+			lane:            "orphan-store-dead",
+			delegateID:      "dlg_034foreigndead000000",
+			parentSessionID: func(*wtRepo) string { return "034foreigndead0000000000000" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, stableWorktreeDisposalReason, time.Now())
+			},
+			orphanedDays: 7,
+			wantBucket:   "removed",
+		},
+		{
+			// Without the flag the locked-lane rule stays absolute: today's
+			// behavior.
+			name:            "flag off lane skipped",
+			lane:            "orphan-flag-off",
+			delegateID:      "dlg_034foreignstale000002",
+			parentSessionID: func(*wtRepo) string { return "034foreignstale0000000000002" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, "", time.Now().Add(-30*24*time.Hour))
+			},
+			orphanedDays: 0,
+			wantBucket:   "skipped",
+			wantLocked:   true,
+			wantWorktree: true,
+			wantBranch:   true,
+		},
+		{
+			// This session's own delegates are not the arm's business: their
+			// disposer can still act, through the dispose operation that exists
+			// for exactly that.
+			name:            "own session delegate lane skipped",
+			lane:            "own-delegate-lane",
+			delegateID:      "dlg_034ownsdlginflagtest0",
+			parentSessionID: func(r *wtRepo) string { return r.s.id },
+			setup:           func(*testing.T, *wtRepo, string, string, string) {},
+			orphanedDays:    7,
+			wantBucket:      "skipped",
+			wantLocked:      true,
+			wantWorktree:    true,
+			wantBranch:      true,
+		},
+		{
+			// The marker and the sidecar must name the same delegate: a lane
+			// whose provenance disagrees with the lock the plan was made around
+			// stays locked.
+			name:            "sidecar mismatch lane skipped",
+			lane:            "orphan-mismatch",
+			delegateID:      "dlg_034foreignstale000003",
+			parentSessionID: func(*wtRepo) string { return "034foreignstale0000000000003" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, "", time.Now().Add(-30*24*time.Hour))
+				// Someone rewrote the sidecar to name a different delegate.
+				metaDir := r.metaDir(t, r.canonicalMain(t))
+				if err := worktree.UpdateSidecar(metaDir, "orphan-mismatch", func(sc *worktree.Sidecar) {
+					sc.DelegateID = "dlg_034somebodyelse00000"
+				}); err != nil {
+					t.Fatalf("rewrite sidecar: %v", err)
+				}
+			},
+			orphanedDays: 7,
+			wantBucket:   "skipped",
+			wantLocked:   true,
+			wantWorktree: true,
+			wantBranch:   true,
+		},
+		{
+			// A turn-budget-exhausted delegate is not disposal residue.
+			// Exhaustion also closes resumability, but without the
+			// quiescence-checked isolation disposal — the exhaustion path does
+			// not drain the lane's shells — so an active parent's lane keeps
+			// its lock even with the arm on: only the recorded isolation
+			// disposal proves the parent's disposal lifecycle ran.
+			name:            "turn-exhausted delegate lane skipped",
+			lane:            "orphan-turn-exhausted",
+			delegateID:      "dlg_034foreignlive000001",
+			parentSessionID: func(*wtRepo) string { return "034foreignlive0000000000001" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, "turn_budget_exhausted", time.Now())
+			},
+			orphanedDays: 7,
+			wantBucket:   "skipped",
+			wantLocked:   true,
+			wantWorktree: true,
+			wantBranch:   true,
+		},
+		{
+			// A nested delegate's lifecycle authority is its tree root's
+			// journal, not its immediate parent's: the arm resolves the root
+			// before reading, so a root-disposed delegate's lane is reclaimable
+			// even while its immediate parent's transcript is fresh.
+			name:            "nested parent journal resolved and lane collected",
+			lane:            "orphan-nested",
+			delegateID:      "dlg_034foreignnest000000",
+			parentSessionID: func(*wtRepo) string { return "034foreignnest0000000000000" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				const rootSessionID = "034foreignroot0000000000000"
+				// The immediate parent's meta names the tree root whose journal
+				// holds the delegate; the parent's own transcript stays fresh,
+				// so only the store can settle the lane.
+				if err := schema.SaveSessionMeta(r.stateDir, schema.SessionMeta{ID: parentSessionID, JobTreeRootSessionID: rootSessionID}); err != nil {
+					t.Fatalf("save parent meta: %v", err)
+				}
+				seedOrphanParent(t, r, parentSessionID, delegateID, "", time.Now())
+				seedOrphanParent(t, r, rootSessionID, delegateID, stableWorktreeDisposalReason, time.Now())
+			},
+			orphanedDays: 7,
+			wantBucket:   "removed",
+		},
+	}
+
+	for _, row := range tests {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			parentSessionID := row.parentSessionID(r)
+			lanePath := r.delegateLane(t, row.lane, row.delegateID, parentSessionID)
+			row.setup(t, r, lanePath, parentSessionID, row.delegateID)
+
+			out, err := r.sweepOpArgs(t, map[string]any{"orphaned_delegate_days": row.orphanedDays})
+			if err != nil {
+				t.Fatalf("prune: %v", err)
+			}
+			for _, bucket := range []string{"removed", "unlocked", "skipped"} {
+				entry := findSweepEntry(t, sweepEntries(t, out, bucket), row.lane)
+				if got, want := entry != nil, bucket == row.wantBucket; got != want {
+					t.Errorf("lane in %s bucket = %v, want %v: %+v", bucket, got, want, out)
+				}
+			}
+			if _, locked, reason := r.laneLocked(t, lanePath); locked != row.wantLocked {
+				t.Errorf("lane locked = %v, want %v (marker %q)", locked, row.wantLocked, reason)
+			}
+			if _, statErr := os.Stat(lanePath); (statErr == nil) != row.wantWorktree {
+				t.Errorf("lane worktree exists = %v, want %v (err %v)", statErr == nil, row.wantWorktree, statErr)
+			}
+			if got := branchExistsInRepo(t, r.mainRoot, row.lane); got != row.wantBranch {
+				t.Errorf("lane branch exists = %v, want %v", got, row.wantBranch)
+			}
+		})
+	}
+}
+
 // A stale parent that crashed without clean-closing is the residue the arm
 // exists for: its delegate is still resumable in its store, but the session
 // has been inactive past the threshold, so its disposal lifecycle will not
