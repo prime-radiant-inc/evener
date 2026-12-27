@@ -166,8 +166,10 @@ Updates for the same `WatchSendKey` coalesce. `UpdateSeq` determines which
 frame survives. `FoldWatchSends` keeps pending state. Doctor also reads the
 terminal events and groups them by delivery ID. A settled delivery has one
 of three outcomes — delivered, dropped, or evicted. Inspect the reason on a
-drop. Check `still_pending` separately. An end notice can explain why a
-watch ended without firing. It contributes to `end_notices` only.
+drop. Check `still_pending` separately. Rows with `end_notice: true` in
+`deliveries` report that a watch ended. Even a delivered notice can mean
+the watch never matched. Doctor counts these rows in `end_notices` and
+excludes them from `distinct_deliveries`, `delivered`, `dropped`, and `evicted`.
 
 A watch has a typed public source: `self`, a granted `parent`, a concrete shell
 `job_...`, or a stable delegate `dlg_...`. The watch journal remains the sole
@@ -221,9 +223,14 @@ recorded depth and reasons.
 
 ## Client requests and queued input
 
-Use `mutations` to inspect `<bucket>/mutations/<SID>.json`. Match the
-client outbox entry to `journal` by `client_mutation_id`. Doctor sorts the
-journal by ID. Use the stored states to interpret each request.
+Use `mutations` to inspect `<bucket>/mutations/<SID>.json`. Look up the ID
+sent on the wire in `journal` under `client_mutation_id`. For a browser
+outbox row, use `payload.clientMutationId` if it holds a nonempty string.
+Otherwise use the row's `clientMutationId`. Retrying an unchanged message
+after uncertain delivery can create a new row that still sends the old
+ID. The daemon can replay the original receipt under that ID.
+
+Doctor sorts the journal by ID. Check each request's stored state.
 
 - Check `method`, `operation_state`, `execution_state`, `projection_state`,
   and any `stable_turn_id`. A refusal can include `rejection_code` and

@@ -10,7 +10,7 @@ It cannot show what a process is doing now.
 | --- | --- |
 | A watch reacts to its own messages | Use `self_loops: true`. A positive `runaway_drops` count confirms the depth limit stopped a send. A prior self-influenced delivery alone is normal. |
 | More pending lines than settled deliveries | Inspect `still_pending` and `distinct_deliveries`. Several updates can coalesce into a single delivery. |
-| A message never arrived | Inspect `deliveries` for the terminal outcome and reason. Compare `delivered`, `dropped`, and `evicted`. A separate `end_notices` count can explain a watch that ended without firing. |
+| A message never arrived | Inspect `deliveries` for the terminal outcome and reason. Compare `delivered`, `dropped`, and `evicted`. Exclude `end_notice: true` rows when checking for a match. Even a delivered end notice counts toward `end_notices` only in this comparison. |
 | A shell watch never matched | Check its condition, the target's timing and output, and `target_job_missing`. Use `jobs` with `job_id` for the full record. |
 | The wrong session appears to own the watch | Check `receiver_session_id` and `receiver_delegate_id`. A receiver can register on another session's manager. |
 

@@ -36,8 +36,10 @@ start that external software.
 Use `evener doctor SUBCOMMAND -h` to check flags. See the [CLI reference](https://evener.org/docs/cli.html) for command scope.
 
 For a missing reply, run `evener doctor mutations SESSION --json`. Match
-`client_mutation_id` against the client outbox and check for a rejection,
-queued input, or pending execution. Check `queue_held` and `steering_held`
+`client_mutation_id` to the ID sent on the wire. In a browser outbox row,
+use `payload.clientMutationId` when nonempty. Otherwise use the row's
+`clientMutationId`. Look for a rejection, queued input, or pending
+execution. Check `queue_held` and `steering_held`
 after a stop. Without a durable receipt, delivery remains uncertain. Verify
 the effect before retrying.
 

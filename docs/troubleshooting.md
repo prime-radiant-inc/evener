@@ -81,9 +81,13 @@ from the first command. Check the output for private information before sharing 
 
 ### Check a missing reply
 
-Run `evener doctor mutations SESSION --json`. If you have the client mutation
-ID (`clientMutationId`), look for it in `journal` under `client_mutation_id`. Check for a rejection,
-a queued message, or work still in progress. After **Stop**, `queue_held` or
+Run `evener doctor mutations SESSION --json`. Look in `journal` for the
+`client_mutation_id` the client sent. If you have a browser outbox record,
+use `payload.clientMutationId` when nonempty. Otherwise use the row's
+`clientMutationId`. Retrying an unchanged message can give it a new row
+while keeping the original request ID.
+
+Check for a rejection, a queued message, or work still in progress. After **Stop**, `queue_held` or
 `steering_held` can explain why a message is waiting.
 
 A missing receipt leaves the outcome open. The request may never have arrived,

@@ -74,7 +74,9 @@ arguments, consult the tool's schema.
   response can preserve repeated calls as text. If a turn ends in an
   ellipsis, use `range: "last:1"` for the final turn or a specific range
   and `full_text: true` to lift the 200-byte preview limit.
-- **Missing input.** Match `client_mutation_id` to the client's outbox.
+- **Missing input.** Match `client_mutation_id` to the ID the client sent.
+  In a browser outbox row, use a nonempty `payload.clientMutationId`
+  first, then fall back to the row's `clientMutationId`.
   A missing receipt leaves delivery uncertain. Inspect the transcript and
   effects before suggesting a retry.
 - **Empty response.** `apilog` with `health: true` reads recorded counts.
