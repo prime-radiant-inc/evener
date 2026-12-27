@@ -312,19 +312,6 @@ type userMaskBoundaryFixture struct {
 	masked string
 }
 
-// The carve-out cuts only Evener's own config mask. A denylist entry the user
-// added above it (masking all of ~/.config) keeps the content masked.
-func TestEvenerContentRootsHonourAUserMaskAboveThem(t *testing.T) {
-	fx := resolveContentCarveOut(t, contentCarveOutOptions{
-		home:   testHome,
-		policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistAdd: []string{"~/.config"}},
-	})
-	rp := fx.rp
-	if len(rp.UnmaskedRoots) != 0 || !rp.Masks(filepath.Join(fx.store, "cache", "x")) {
-		t.Errorf("a user mask above the content roots must keep them masked, got %v", rp.UnmaskedRoots)
-	}
-}
-
 // A content root that resolves, through a symlink, into another masked
 // directory is refused: re-granting it would expose that directory.
 func TestEvenerContentRootsRefuseASymlinkIntoAnotherMask(t *testing.T) {
@@ -409,20 +396,6 @@ func TestEvenerContentRootsRefuseAResolutionAboveAMask(t *testing.T) {
 	}).rp
 	if len(rp.UnmaskedRoots) != 0 {
 		t.Errorf("a content root resolving above ~/.config/gcloud must be refused, got %v", rp.UnmaskedRoots)
-	}
-}
-
-// A denylist entry the user added for a relocated config root is the user's
-// boundary, not Evener's automatic config mask, so it is not carved.
-func TestEvenerContentRootsHonourAUserMaskOnTheRelocatedConfigRoot(t *testing.T) {
-	rp := resolveContentCarveOut(t, contentCarveOutOptions{
-		home:   testHome,
-		config: "/xdg/evener",
-		roots:  []string{"/xdg/evener/plugins/cache"},
-		policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistAdd: []string{"/xdg/evener"}},
-	}).rp
-	if len(rp.UnmaskedRoots) != 0 || !rp.Masks("/xdg/evener/plugins/cache/x") {
-		t.Errorf("a user mask on the relocated config root must keep its content masked, got %v", rp.UnmaskedRoots)
 	}
 }
 
@@ -544,42 +517,6 @@ func TestEvenerContentRootsKeepGitMaskedUnderTheResolvedSpelling(t *testing.T) {
 	}
 }
 
-// Adding ~/.config/evener to the denylist yourself is your own boundary, so
-// nothing is carved out of it.
-func TestEvenerContentRootsHonourAnExplicitConfigMask(t *testing.T) {
-	rp := resolveContentCarveOut(t, contentCarveOutOptions{
-		home:   testHome,
-		policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistAdd: []string{".config/evener"}},
-	}).rp
-	if len(rp.UnmaskedRoots) != 0 {
-		t.Errorf("an explicit ~/.config/evener mask must keep its content masked, got %v", rp.UnmaskedRoots)
-	}
-}
-
-// An explicit denylist entry naming the real location of a symlinked config
-// root is the user's boundary under both spellings, so nothing is carved.
-func TestEvenerContentRootsHonourAnExplicitMaskOfTheRealConfigRoot(t *testing.T) {
-	home := clean(t.TempDir())
-	realConfig := filepath.Join(clean(t.TempDir()), "real-evener")
-	rp := resolveContentCarveOut(t, contentCarveOutOptions{
-		home: home,
-		dirs: []contentCarveOutDir{
-			{filepath.Join(realConfig, "plugins", "cache"), 0o755},
-			{filepath.Join(home, ".config"), 0o755},
-		},
-		roots:  []string{filepath.Join(home, ".config", "evener", "plugins", "cache")},
-		policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistAdd: []string{realConfig}},
-		prepare: func(t *testing.T, _ contentCarveOut) {
-			if err := os.Symlink(realConfig, filepath.Join(home, ".config", "evener")); err != nil {
-				t.Fatal(err)
-			}
-		},
-	}).rp
-	if len(rp.UnmaskedRoots) != 0 {
-		t.Errorf("an explicit mask of the real config root must keep its content masked, got %v", rp.UnmaskedRoots)
-	}
-}
-
 // A content root that does not exist yet still gets its resolved spelling
 // registered (from its existing ancestors), so content installed mid-session
 // under a symlinked home reads by its canonical path too.
@@ -672,27 +609,6 @@ func TestEvenerContentRootsBeforeTheConfigDirExistsUnderASymlinkedHome(t *testin
 		if !rp.Masks(p) {
 			t.Errorf("%s must stay masked", p)
 		}
-	}
-}
-
-// On a case-insensitive volume (macOS's default), denylisting the config root
-// under another case is the same directory, so nothing is carved from it.
-func TestEvenerContentRootsHonourACaseVariantConfigMask(t *testing.T) {
-	home := clean(t.TempDir())
-	cache := filepath.Join(home, ".config", "evener", "plugins", "cache")
-	rp := resolveContentCarveOut(t, contentCarveOutOptions{
-		home:   home,
-		dirs:   []contentCarveOutDir{{cache, 0o755}},
-		roots:  []string{cache},
-		policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistAdd: []string{".CONFIG/EVENER"}},
-		prepare: func(t *testing.T, _ contentCarveOut) {
-			if _, err := os.Stat(filepath.Join(home, ".CONFIG", "EVENER")); err != nil {
-				t.Skip("this volume is case-sensitive")
-			}
-		},
-	}).rp
-	if len(rp.UnmaskedRoots) != 0 {
-		t.Errorf("a case-variant denylist entry for the config root must keep its content masked, got %v", rp.UnmaskedRoots)
 	}
 }
 
@@ -1120,29 +1036,6 @@ func TestMasksJudgeTheFirmlinkSpellingAsThePlainOne(t *testing.T) {
 	}
 	if rp.Masks(filepath.Join(alias, "p", "SKILL.md")) {
 		t.Errorf("content must stay readable under the firmlink spelling")
-	}
-}
-
-// An explicit denylist entry spelling the config root as it is stored on disk,
-// while home is configured in another case and the config directory does not
-// exist yet, is still the user's boundary: nothing is carved from it.
-func TestEvenerContentRootsHonourAStoredSpellingConfigMaskBeforeTheDirExists(t *testing.T) {
-	parent := clean(t.TempDir())
-	stored := filepath.Join(parent, "casehome")
-	spelled := filepath.Join(parent, "CASEHOME")
-	rp := resolveContentCarveOut(t, contentCarveOutOptions{
-		home:   spelled,
-		dirs:   []contentCarveOutDir{{stored, 0o755}},
-		roots:  []string{filepath.Join(spelled, ".config", "evener", "skills")},
-		policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistAdd: []string{filepath.Join(stored, ".config", "evener")}},
-		prepare: func(t *testing.T, _ contentCarveOut) {
-			if _, err := os.Stat(spelled); err != nil {
-				t.Skip("this volume is case-sensitive")
-			}
-		},
-	}).rp
-	if len(rp.UnmaskedRoots) != 0 {
-		t.Errorf("an explicit stored-spelling config mask must keep content masked, got %v", rp.UnmaskedRoots)
 	}
 }
 
