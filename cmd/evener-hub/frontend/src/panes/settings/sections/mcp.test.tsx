@@ -73,6 +73,7 @@ afterEach(() => {
 
 test("fetches the host MCP overview on mount", async () => {
   const fake = connectMcpClient();
+  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
   const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   await waitFor(() =>
@@ -86,12 +87,13 @@ test("fetches the host MCP overview on mount", async () => {
 });
 
 test("renders discovered servers from the host overview data with a status per row", async () => {
-  connectMcpClient({
+  const fake = connectMcpClient({
     servers: [
       { name: "local-tool", transport: "stdio", status: "available" },
       { name: "remote-api", transport: "http", status: "unreachable", error: "probe-error-from-hub" },
     ],
   });
+  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
   const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   expect(await screen.findByText(/local-tool/)).toBeTruthy();
@@ -105,7 +107,8 @@ test("renders discovered servers from the host overview data with a status per r
 });
 
 test("shows the discovered-servers empty state", async () => {
-  connectMcpClient();
+  const fake = connectMcpClient();
+  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
   const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   expect(await screen.findByTestId("mcp-discovered-empty")).toBeTruthy();
@@ -115,7 +118,8 @@ test("shows the discovered-servers empty state", async () => {
 });
 
 test("headings compose the shared settings heading recipe at pane-title and body sizes", async () => {
-  connectMcpClient();
+  const fake = connectMcpClient();
+  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
   const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   await screen.findByTestId("mcp-discovered-empty");
@@ -134,6 +138,7 @@ test("shows a loading state for discovered servers before the overview resolves"
   const overviewRequest = deferred<SettingsMCPOverview>();
   const fake = connectReadyFakeClient();
   fake.on("evener/mcp/overview", () => overviewRequest.promise);
+  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
   const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   expect(screen.getAllByRole("status", { name: "Loading" }).length).toBeGreaterThan(0);
@@ -146,10 +151,11 @@ test("shows a loading state for discovered servers before the overview resolves"
 });
 
 test("a top-level diagnostic keeps the discovered servers and shows the message", async () => {
-  connectMcpClient({
+  const fake = connectMcpClient({
     error: "MCP config /home/me/.config/evener/mcp.json: parsing failed",
     servers: [{ name: "local-tool", transport: "stdio", status: "available" }],
   });
+  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
   const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   expect((await screen.findByRole("alert")).textContent).toContain("parsing failed");
@@ -161,7 +167,8 @@ test("a top-level diagnostic keeps the discovered servers and shows the message"
 });
 
 test("a top-level diagnostic with no servers shows the message and no empty state", async () => {
-  connectMcpClient({ error: "probe timed out" });
+  const fake = connectMcpClient({ error: "probe timed out" });
+  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
   const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   expect((await screen.findByRole("alert")).textContent).toContain("probe timed out");
@@ -614,9 +621,10 @@ test("saves stay refused while a recovery refresh is still in flight, and resume
 // full in its own wrapping notice under the row, never as the row's meta.
 test("a discovered server's probe error is shown in full beneath its row", async () => {
   const longError = `dial unix /run/mcp/${"deep/".repeat(30)}server.sock: connect: no such file or directory`;
-  connectMcpClient({
+  const fake = connectMcpClient({
     servers: [{ name: "broken-tool", transport: "stdio", status: "error", error: longError }],
   });
+  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
   const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   await screen.findByText(/broken-tool/);
@@ -633,9 +641,10 @@ test("a discovered server's probe error is shown in full beneath its row", async
 // cannot measure.
 test("a discovered server's transport sits apart from a long name, and the full name is rendered", async () => {
   const longName = `team-shared-${"knowledge-".repeat(8)}server`;
-  connectMcpClient({
+  const fake = connectMcpClient({
     servers: [{ name: longName, transport: "streamable-http", status: "available" }],
   });
+  fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
   const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   await screen.findByText(longName);
