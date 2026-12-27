@@ -112,14 +112,26 @@ the CLI can run `pi --version` in a temporary directory that Evener
 removes afterward. This leaves saved session records alone. Check that
 the executable is trusted before requesting the report.
 
-For launch failures use `doctor_evener` with command `harnesses`. It names the failure class and next step, and says when a
-shell resolves a different connector, agent or `PATH` than the recorded failure.
-It omits the Detail tier (stderr tail, the `PATH` the harness received, peer
-error, Evener's error text), which `evener doctor harnesses [--harness <id>]`
-prints when you run it through your own shell on the host that runs the harness.
-Ask the operator to review that private output locally if necessary.
-`evener harness check ID` opens a live session under the operator's
-account in a disposable directory. See `docs/product/acp-harnesses.md`.
+Use `doctor_evener` with `{"command":"harnesses","harness":"codex"}`
+for one profile. Omit `harness` to list all. Check registration,
+current launch readiness, and the time and directory of the last
+failure separately. A stale failure cannot block launch. The
+comparison uses the tool process's environment. It can differ
+from the hub service and the user's shell.
+
+The saved failure summary includes paths. Current registry and Pi
+probe errors can quote settings or program output. Keep those
+details private. The full report can include
+harness output and secrets. Ask the operator to inspect
+`evener doctor harnesses --harness codex` privately on the host.
+A missing record can mean the host refused a launch before any
+harness ran. Check the action that failed.
+
+`evener harness check codex` runs the executable with the caller's
+environment and skips hub sandbox admission. Use it only when
+authorized to open a live session. It leaves the host's failure
+record alone. A successful check cannot establish model access or
+confirm what happened to an earlier launch.
 
 ## The Finding contract (in brief)
 

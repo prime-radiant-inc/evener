@@ -112,14 +112,14 @@ func NextStep(d Diagnostic) string {
 		id = d.ID
 	}
 	doctor := "evener doctor harnesses --harness " + id
-	check := "evener harness check " + id + " or " + doctor
+	report := "inspect the diagnostics for this failure if available. Compare the latest record on the host with " + doctor
 	switch d.Class {
 	case ClassSandboxRefused:
-		return "this host or project requires Evener's sandbox for launches, and an ACP harness cannot run under it; change the host's or project's launch configuration to allow external harnesses, or use a native session"
+		return "use a native session to keep the sandbox this host or project requires"
 	case ClassRegistryUnreadable:
 		return "fix the harness registry file on the host (" + doctor + " shows the registry error), then check the harness again"
 	case ClassNotEnabled:
-		return "enable the harness in Settings, External harnesses"
+		return "check the profile ID on the host. Enable the harness in Settings or restore its manual entry"
 	case ClassProgramMissing:
 		if r.Missing == nil {
 			return "install the missing program on the host"
@@ -130,21 +130,19 @@ func NextStep(d Diagnostic) string {
 		}
 		return step + "; the hub resolves programs on its service's PATH, which can differ from your shell's"
 	case ClassConnectorUnavailable:
-		return "use the connector action in Settings, External harnesses (Install connector, Repair, or Remove)"
+		return "open External harnesses in Settings and check the connector. Review any repair warning before removing files"
 	case ClassSpawnFailed:
 		return "check that the harness command exists and is executable on the host"
 	case ClassLoginRequired:
 		return "sign in to the harness on the host that runs it"
 	case ClassProtocolMismatch:
 		return "update the harness or its connector to a version that speaks a supported ACP protocol"
-	case ClassHarnessError:
-		return "run " + check + " on the host for the harness's own error"
+	case ClassHarnessError, ClassExited:
+		return report
 	case ClassTimedOut:
-		return "the harness did not answer in time; check its output and the host's load, then retry"
-	case ClassExited:
-		return "the harness exited on its own; run " + check + " on the host for its output"
+		return "check the harness output and host load. Confirm whether the session exists before retrying"
 	}
-	return "run " + check + " on the host for the full error, then retry"
+	return report + ". Check the launch outcome before retrying"
 }
 
 func indent(text, prefix string) string {

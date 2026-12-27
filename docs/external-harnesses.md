@@ -21,9 +21,10 @@ Do this on the machine that holds your project.
    Check **New session** on that host.
 5. Sign in with the vendor on the host as the account running the
    hub. Evener leaves sign-in to you.
-6. Select **Check connection**. It opens and closes a disposable
-   session without sending a prompt. You can still need to sign in
-   or choose a model before the first turn.
+6. Select **Check connection** or, after a sign-in request,
+   **Check again**. This opens and closes a disposable session
+   without sending a prompt. You can still need to sign in or
+   choose a model before the first turn.
 
 | Agent | Install | Sign in |
 | --- | --- | --- |
@@ -41,6 +42,10 @@ Review the package list before you decide.
 
 ### Hide a harness or repair a connector
 
+Before changing the installation, save any [failure report](#diagnose-launch-failures)
+you need. A successful connection check, **Stop offering**, or **Remove**
+clears the latest failure. A failed check can replace it.
+
 **Stop offering** hides a managed harness from **New session**.
 Running sessions and saved history stay intact. Enable the harness
 again if you need to resume a stopped session.
@@ -53,7 +58,12 @@ connector files, check again after repair.
 **Remove** deletes the harness's entire Evener-managed directory,
 including files left by an older installation. It keeps the enabled
 selection, saved sessions, and software you installed elsewhere.
-To replace a damaged connector or an old Pi launcher, first check
+
+OpenCode and Antigravity can have leftovers from an older bundle.
+If you remove them, verify that the hub can find `opencode` or
+`agy` on its service `PATH`. Both run without a connector.
+
+Before replacing a Claude, Codex, or Pi connector, check
 that the host can reinstall it. Evener offers connectors for macOS
 and Linux on Intel/AMD 64-bit and ARM64. Check the Linux requirement
 for Claude above. **Remove** can appear even on an unsupported host.
@@ -63,9 +73,10 @@ for Claude above. **Remove** can appear even on an unsupported host.
    the agent running. If the harness can't resume, shutdown ends
    the conversation permanently. You can still read the transcript.
 2. Review the files, confirm **Remove**, and choose **Install connector**.
-3. Restore any missing agent or Node installation. If you want to
-   offer the harness and it's disabled, select **Enable**. Then
-   choose **Check connection**.
+3. Restore any missing agent or Node installation. To keep the
+   harness disabled, wait for file verification and check for
+   repair warnings. To use the harness, select **Enable** if
+   needed, then **Check connection** or **Check again**.
 
 ## Start and use a session
 
@@ -136,18 +147,39 @@ and tasks stay visible.
 
 ## If a harness won't start
 
-Evener shows a diagnostic where the start failed and under **Settings → Agent setup → External harnesses**. Expand it and use **Copy diagnostics**.
+Start with the message where the launch failed. Check which host
+and account ran it. Expand **Diagnostics** for details when available.
+Inspect it before changing hosts or harnesses. On iPhone you can
+select text in the report. Changing either selection clears it.
+In the browser, you can see it again by restoring both choices
+in the same open draft before another start.
 
-In a terminal on the host, as the account that runs the hub:
+In the browser, open **Settings → Agent setup → External harnesses**
+on the same host. Look for **Latest failed launch** and expand
+**Harness output**. Check the time and directory. A different
+session can replace this report, and a failure before launch
+can leave an older report in place. Save any evidence you need
+before another connection check clears or replaces it.
+
+**Copy diagnostics** copies the full report. Review it privately
+before sharing. It can include your account, paths, and output
+from the agent, including secrets Evener didn't recognize.
+
+To compare the host service with your shell, run Doctor on the
+host under the same account. For example, to check Codex, run
 
 ```sh
-evener doctor harnesses
+evener doctor harnesses --harness codex
 ```
 
-The report flags missing programs and compares your shell's `PATH` with
-the one recorded at the last launch failure. For Pi in full MCP mode,
-the check can run `pi --version` in a temporary directory that Evener
-removes afterward. It leaves saved sessions alone. See also
-[Troubleshooting](troubleshooting.md).
+Check the selected agent and connector paths. If another copy of
+the program appears earlier on the service's `PATH`, changing your
+shell alone won't help. Omit `--harness codex` to inspect every
+profile. For Pi in Full mode, Doctor can run `pi --version` in
+a temporary directory. It leaves saved sessions alone.
+
+If the failure followed a lost connection, check **New session**
+and your session list before starting again. A timeout can leave
+the outcome unknown. See also [Troubleshooting](troubleshooting.md).
 
 Editing the registry yourself? See the [external harness reference](../internal/bundled/skills/operating-evener/references/external-harnesses.md).

@@ -35,7 +35,11 @@ agent or Node.
    status, and registration. Wait for verification. If installation
    finished, proceed to **Enable** when requested. Never infer
    failure from a missing reply.
-4. Distinguish a failed check from a sign-in request during a turn.
+4. Before checking, disabling, or removing a harness, ask the user
+   to keep any needed evidence privately. A check can clear or
+   replace the profile record. **Check again** after a repair can
+   inspect files even when the profile is disabled.
+   Distinguish a failed check from a sign-in request during a turn.
    A successful check can leave that request visible. Have the user
    sign in with the vendor on the host. A real turn can cost money.
 5. **Stop offering** keeps the files and running sessions.
@@ -44,7 +48,9 @@ agent or Node.
    Before removal, get explicit permission, verify that the host
    supports reinstallation, and check for running sessions and
    children. Shutting down a harness without resume support ends
-   that conversation. After reinstalling, restore missing programs.
+   that conversation. Reinstall connectors only for Claude, Codex,
+   and Pi. Check the service `PATH` for OpenCode and Antigravity.
+   Restore missing programs and check verification results.
    Enable a disabled harness only on request.
 
 ## Registry file

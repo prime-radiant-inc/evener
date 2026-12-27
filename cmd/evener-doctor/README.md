@@ -77,7 +77,7 @@ path. Folding once per child can make an otherwise small query expensive.
 | `tree <sel>` | Parent ↔ delegate/observer session tree across buckets. | `--depth N`, `--observers` |
 | `turnids` | Find persisted `turn_<digits>` IDs that can collide with entry positions on reseed. New reservations use `turn_m<digits>`. Review unreadable sessions separately. | `--since`, `--bucket`, `--all` |
 | `lifecycle` | The product's declared state machines (no selector, no state root): every state with its class, terminality and resting polarity, the initial state, and the legal transitions. Reads the same declaration the daemon and the generated client catalog use, so an agent can ask what state means and what may follow it without guessing from a transcript. | `--json` |
-| `harnesses` | ACP harness launch readiness for the host state root (no selector, no `--state-dir`: `EVENER_STATE_DIR` never moves it). For every profile: registered, launchable (installed and not launch-blocked), what Evener resolved (connector, agent path, shadowed candidates, what is missing), and the latest recorded launch failure. `shell_differs` marks a failure recorded under a different connector, agent path or `PATH` than this shell resolves, so the failure may not reproduce here. A damaged failure record shows as `record_error` and the other profiles still report. Exits 1 when any registered profile is not launchable or the registry cannot be read (reported with that file's path and the reason); a recorded failure alone never changes the exit code. The `doctor_evener` tool returns the same report, each failure keeping its class and `next_step`, without stderr, peer errors, Evener's `error` text, `PATH`, account or env names. | `--harness <id>`, `--json` (snake_case keys: `root`, `profiles[].id`, `registered`, `launchable`, `resolution`, `last_failure`, `record_error`, `shell_differs`) |
+| `harnesses` | Compare current ACP readiness with the last recorded failure under the host account's state root. Takes no session selector or `--state-dir`. `EVENER_STATE_DIR` does not move these records. | `--harness <id>`, `--json` |
 
 A `transcript --count` report distinguishes recorded direct requests
 (`calls`) from retained nested requests (`nested_code_calls`). A hook can
@@ -88,11 +88,37 @@ and `omitted_calls` signals gaps. The `run_code` result describes the
 whole cell. Leave each nested outcome unconfirmed unless saved output
 or a verified effect establishes it.
 
-For Pi in full MCP mode, `harnesses` can invoke
-[`pi --version`](../../internal/acpprofile/version.go) in a temporary
-directory that Evener removes afterward. Both the CLI and the agent tool
-use this probe. The probe leaves saved sessions intact. The separate
-`evener harness check ID` opens a live session in a disposable directory.
+## Check an external harness
+
+Run `evener doctor harnesses --harness pi --json` on the host under
+the account that runs the service. Omit the filter to see every
+profile, including disabled ones. Check `root` and each row in
+`profiles`.
+
+- `registered` says whether the profile is enabled. `launchable`
+  checks installation and launch blocks separately. For Pi in
+  Full mode, Doctor can run [`pi --version`](../../internal/acpprofile/version.go)
+  in a temporary directory. See `mcp_mode` and `full_mode_error`.
+  Both the CLI and the agent tool use this probe.
+- `resolution` names the connector, agent, command, shadowed
+  candidates, and any missing program. `shell_differs` compares
+  connector, command, agent path, and normalized `PATH` with a
+  recorded failure. Check the service environment if they differ.
+- `last_failure` can predate a repair. A damaged record yields
+  `record_error` and leaves other profiles visible. The CLI report
+  can contain private output. The `doctor_evener` tool keeps the
+  paths, class, and `next_step` in `last_failure`. From that record
+  it omits stderr, peer errors, Evener's error text, `PATH`, account,
+  and declared variable names. Treat current errors as private too.
+  A registry error can quote configuration. A `full_mode_error` can
+  include a `PI_ACP_PI_BIN` setting or output from the version probe.
+
+Exit 1 covers an unreadable registry, an unknown profile filter,
+or a registered profile in the report that cannot launch.
+A past failure alone leaves the exit code unchanged. Doctor leaves
+saved sessions intact. The separate `evener harness check ID` opens
+a live session without hub sandbox admission. See
+[harness diagnostics](../../docs/internals/acp-diagnostics.md).
 
 ## Check provider attempts
 
