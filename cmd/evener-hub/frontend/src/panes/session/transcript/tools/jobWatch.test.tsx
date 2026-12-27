@@ -150,6 +150,8 @@ const summaryCases: SummaryCase[] = [
     summary: "Inspected watch_09QmWzRtNvxK · watching · 3 deliveries",
   },
   {
+    // The id renders whole (no clip): the summary quotes the same id the entity
+    // card keys off, so the row can attach the card to it.
     name: "clear summary names the cleared watch id",
     args: { operation: "clear", watch_id: "watch_034KEfjYFbfoUaPeHJcLXY" },
     raw: { watch_id: "watch_034KEfjYFbfoUaPeHJcLXY", source: "", watching: false },
@@ -169,6 +171,13 @@ const summaryCases: SummaryCase[] = [
     summary: "Watch job_a1b2 · every 2m",
   },
   {
+    // The producer's inspect grammar (agent/session_tools_jobs.go
+    // formatJobWatchInspect) is three-way: watching; end_reason set (ended);
+    // source set without end_reason (pending — a detached watch still holding
+    // frames); neither (not found). "ended" for all three misreports pending
+    // watches and invents an ending for missing ones.
+    // Detached pending: source present, no end_reason — the terminal-flush rail
+    // still holds its frames, so it is not ended.
     name: "inspect summary of a pending watch reads pending",
     args: { operation: "inspect", watch_id: "watch_p" },
     raw: { watch_id: "watch_p", source: "job_a1b2", watching: false },
@@ -199,12 +208,16 @@ const summaryCases: SummaryCase[] = [
     summary: "job_watch: inspect",
   },
   {
+    // A live row carrying an end_reason is ended, not pending — the summary
+    // agrees with the row chip.
     name: "list summary counts a live row with an end_reason as ended",
     args: { operation: "list" },
     raw: { watches: [{ watch_id: "watch_e", source: "job_a1b2", watching: false, end_reason: "cleared" }], count: 1 },
     summary: "Listed watches (0 active · 1 ended)",
   },
   {
+    // progress_interval_ms is milliseconds: 1500ms reads "every 1.5s", not
+    // "every 2s", and rounding never produces a 60s carry ("every 1m60s").
     name: "a 1500ms heartbeat summary keeps sub-second precision",
     args: { operation: "create" },
     raw: {
@@ -230,6 +243,8 @@ const summaryCases: SummaryCase[] = [
     summary: "Watch job_a1b2 · every 2m",
   },
   {
+    // Condition summaries name their source; timers never render one (their
+    // summary is cadence + note head), so this row uses a condition shape.
     name: "self source condition summary reads as this session",
     args: { operation: "create" },
     raw: { watch_id: "w", source: "self", watching: true, output_match: "ready" },
@@ -261,6 +276,10 @@ const summaryCases: SummaryCase[] = [
     summary: "Inspected watch_m · not found",
   },
   {
+    // A pending inspect carries watching:false + source with no end_reason (a
+    // detached watch on the terminal-flush rail) — and no replaced_existing /
+    // fired markers, which only create/clear results carry. Source alone must
+    // never infer a clear.
     name: "arg-less pending inspect summary reads pending",
     args: "",
     raw: { watch_id: "watch_p", source: "job_a1b2", watching: false },
@@ -358,6 +377,9 @@ const summaryTextCases: TextCase[] = [
     contains: ["successful tool calls"],
   },
   {
+    // output_match + progress_interval_ms combine freely on a concrete job
+    // (only timer fields are mutually exclusive with conditions). The summary
+    // names both the pattern and the heartbeat.
     name: "combined pattern and heartbeat create summary names both",
     args: { operation: "create" },
     raw: {
@@ -387,6 +409,9 @@ const summaryTextCases: TextCase[] = [
     notMatch: [/wakes on \*/],
   },
   {
+    // A send-branch terminal catch-up raw carries watch_id + watching:false +
+    // terminal_catchup:true. Without operation args it must read as a
+    // catch-up (terminal outcome), never as "Cleared …".
     name: "arg-less send-branch catch-up summary reads as a catch-up, not a clear",
     args: "",
     raw: {
@@ -401,6 +426,9 @@ const summaryTextCases: TextCase[] = [
     missing: ["Cleared"],
   },
   {
+    // The backend normalizes every==1 to unset; the renderer must too, or the
+    // same watch describes itself as throttled in create but unthrottled
+    // everywhere else.
     name: "every:1 create args summarize as unthrottled",
     args: { operation: "create", source: "dlg_7Hk2", events: ["communicate"], every: 1 },
     raw: {
@@ -498,6 +526,9 @@ const createBodyCases: TextCase[] = [
     contains: ["(every 3)"],
   },
   {
+    // A tool-only filter reads "makes a tool call matching on <tool>"; a bare
+    // filter with neither tool nor status cannot reach this sentence, so one
+    // matching path covers it.
     name: "tool-only filter create body reads matching with the tool named",
     args: { operation: "create", source: "dlg_7Hk2" },
     raw: {
@@ -512,6 +543,9 @@ const createBodyCases: TextCase[] = [
     contains: ["matching", "read_file"],
   },
   {
+    // output_match + progress_interval_ms combine freely on a concrete job
+    // (only timer fields are mutually exclusive with conditions). The create
+    // body names both the pattern and the heartbeat.
     name: "combined pattern and heartbeat create body names both",
     args: { operation: "create" },
     raw: {
@@ -526,6 +560,8 @@ const createBodyCases: TextCase[] = [
     contains: ["ready|done", "every 2m"],
   },
   {
+    // Clause nodes carry no separators of their own — joining inserts them, so
+    // a combined pattern and heartbeat sentence has no doubled comma.
     name: "combined pattern and heartbeat create sentence has no doubled comma",
     args: { operation: "create", source: "job_a1b2" },
     raw: {
@@ -555,6 +591,8 @@ const createBodyCases: TextCase[] = [
     contains: ["makes a tool call on read_file ending in error (assistant.tool) (every 3)"],
   },
   {
+    // Any watch can carry a note (backend #995); the structured card renders
+    // it beside the condition sentence, not dropping it.
     name: "condition create body renders the note beside the sentence",
     args: { operation: "create", source: "job_a1b2" },
     raw: {
@@ -569,6 +607,9 @@ const createBodyCases: TextCase[] = [
     contains: ["ready", "check the build"],
   },
   {
+    // The backend normalizes every==1 to unset; the renderer must too, or the
+    // same watch describes itself as throttled in create but unthrottled
+    // everywhere else.
     name: "every:1 create body renders unthrottled",
     args: { operation: "create", source: "dlg_7Hk2", events: ["communicate"], every: 1 },
     raw: {
@@ -638,6 +679,8 @@ const inspectBodyCases: TextCase[] = [
     missing: ["repeat_seconds"],
   },
   {
+    // output_match is caller-supplied and unbounded, so it may itself contain
+    // "; " — only semicolons introducing a recognized field may split.
     name: "inspect body keeps a semicolon-bearing output pattern whole",
     args: { operation: "inspect", watch_id: "watch_semi" },
     raw: {
@@ -676,6 +719,9 @@ const inspectBodyCases: TextCase[] = [
     missing: ["ended"],
   },
   {
+    // output_match + progress_interval_ms combine freely on a concrete job
+    // (only timer fields are mutually exclusive with conditions). The inspect
+    // body names both the pattern and the heartbeat.
     name: "combined pattern and heartbeat inspect body names both",
     args: { operation: "inspect", watch_id: "watch_combo" },
     raw: {
@@ -689,6 +735,9 @@ const inspectBodyCases: TextCase[] = [
     contains: ["ready|done", "every 2m"],
   },
   {
+    // A watch combining output_match with events/filter/every names every
+    // armed clause in the inspect body and the expanded row detail — not just
+    // the pattern and heartbeat.
     name: "composite inspect body names events and filter beside the pattern",
     args: { operation: "inspect", watch_id: "watch_combo" },
     raw: {
@@ -702,6 +751,8 @@ const inspectBodyCases: TextCase[] = [
     contains: ["ready", "assistant.tool", "read_file", "(every 3)"],
   },
   {
+    // Any watch can carry a note (backend #995); the structured card renders
+    // it beside the condition sentence, not dropping it.
     name: "inspect body renders the embedded note",
     args: { operation: "inspect", watch_id: "watch_n" },
     raw: {
@@ -724,6 +775,10 @@ const inspectBodyCases: TextCase[] = [
     contains: ["line1", "line2", "every 2m"],
   },
   {
+    // The raw carries the note in its own field beside the Condition string:
+    // free prose that itself contains "; events: [...]" renders verbatim
+    // instead of truncating at the delimiter. The trigger clauses still parse
+    // from the Condition string beside it.
     name: "inspect body keeps a structured note with delimiter text whole",
     args: { operation: "inspect", watch_id: "watch_n" },
     raw: {
@@ -738,7 +793,10 @@ const inspectBodyCases: TextCase[] = [
     missing: ["for other"],
   },
   {
-    name: "inspect body parses a legacy note-before-events condition",
+    // Stored frames predate the structured note field and use the legacy
+    // ordering "output_match: …; note: …; events: […]" — the parser must not
+    // discard the trigger clauses after the note.
+    name: "inspect body parses a legacy note-before-events condition into ready, assistant.tool and check",
     args: { operation: "inspect", watch_id: "watch_l" },
     raw: {
       watch_id: "watch_l",
@@ -749,6 +807,9 @@ const inspectBodyCases: TextCase[] = [
     contains: ["ready", "assistant.tool", "check"],
   },
   {
+    // humanizeSeconds returns "in …" phrases; the one-shot inspect and row
+    // detail renderers read "Remind me …", not "Reminds in …", while repeating
+    // timers keep "Reminds every …".
     name: "one-shot timer inspect body reads Remind me, not Reminds in",
     args: { operation: "inspect", watch_id: "watch_one" },
     raw: { watch_id: "watch_one", source: "self", watching: true, condition: "after_seconds: 300" },
@@ -762,6 +823,9 @@ const inspectBodyCases: TextCase[] = [
     contains: ["Reminds every 5m"],
   },
   {
+    // A pending inspect raw carries the same detail fields as any other
+    // inspect (condition, note, deliveries, created_at). The body renders the
+    // pending state together with them, not a bare "is pending.".
     name: "pending inspect body renders the trigger and details",
     args: { operation: "inspect", watch_id: "watch_p" },
     raw: {
@@ -789,6 +853,10 @@ const inspectBodyCases: TextCase[] = [
     contains: ["ended", "fired", "Reminds every 5m"],
   },
   {
+    // A structured note is verbatim prose that may itself contain
+    // delimiter-looking text ("; events: […]"). Parsing the flattened
+    // condition without removing that exact note: clause invents triggers the
+    // watch never armed.
     name: "structured note delimiter text invents no triggers in inspect",
     args: { operation: "inspect", watch_id: "watch_delim" },
     raw: {
@@ -802,7 +870,10 @@ const inspectBodyCases: TextCase[] = [
     missing: ["wakes on communicate", "Watches job_a1b2: communicate"],
   },
   {
-    name: "legacy string-only note keeps the fallback parse",
+    // Stored frames predate the structured note field: with no structured
+    // value the parser keeps its current behavior — the events clause beside
+    // the note clause still renders.
+    name: "inspect body renders a legacy string-only note as ready, communicate and check",
     args: { operation: "inspect", watch_id: "watch_legacy" },
     raw: {
       watch_id: "watch_legacy",
@@ -819,6 +890,7 @@ const inspectBodyCases: TextCase[] = [
     contains: ["not found"],
   },
   {
+    // Source alone must never infer a clear.
     name: "arg-less pending inspect body reads pending, not clear",
     args: "",
     raw: { watch_id: "watch_p", source: "job_a1b2", watching: false },
@@ -842,6 +914,8 @@ const listBodyCases: TextCase[] = [
     contains: ["pending"],
   },
   {
+    // A live row carrying an end_reason is ended, not pending — the summary
+    // agrees with the row chip.
     name: "live row with an end_reason chips ended",
     args: { operation: "list" },
     raw: { watches: [{ watch_id: "watch_e", source: "job_a1b2", watching: false, end_reason: "cleared" }], count: 1 },
@@ -866,6 +940,8 @@ const listBodyCases: TextCase[] = [
     missing: ["repeat_seconds", "where tool_name="],
   },
   {
+    // output_match is caller-supplied and unbounded, so it may itself contain
+    // "; " — only semicolons introducing a recognized field may split.
     name: "list rows keep a semicolon-bearing pattern whole",
     args: { operation: "list" },
     raw: {
@@ -926,6 +1002,10 @@ const listBodyCases: TextCase[] = [
     notMatch: [/(^|\s)self(\s|$)/],
   },
   {
+    // A structured note is verbatim prose that may itself contain
+    // delimiter-looking text ("; events: […]"). Parsing the flattened
+    // condition without removing that exact note: clause invents triggers the
+    // watch never armed.
     name: "structured note delimiter text invents no triggers in list rows",
     args: { operation: "list" },
     raw: {
@@ -954,6 +1034,9 @@ test.each(listBodyCases)("$name", ({ args, raw, contains = [], missing = [], not
 
 const expandedRowCases: TextCase[] = [
   {
+    // A watch combining output_match with events/filter/every names every
+    // armed clause in the inspect body and the expanded row detail — not just
+    // the pattern and heartbeat.
     name: "composite row detail names events and filter beside the pattern",
     args: { operation: "list" },
     raw: {
@@ -970,6 +1053,8 @@ const expandedRowCases: TextCase[] = [
     contains: ["ready", "assistant.tool", "read_file", "(every 3)"],
   },
   {
+    // Any watch can carry a note (backend #995); the structured card renders
+    // it beside the condition sentence, not dropping it.
     name: "row detail names the embedded note",
     args: { operation: "list" },
     raw: {
@@ -1018,6 +1103,9 @@ const expandedRowCases: TextCase[] = [
     contains: ["check the build"],
   },
   {
+    // humanizeSeconds returns "in …" phrases; the one-shot inspect and row
+    // detail renderers read "Remind me …", not "Reminds in …", while repeating
+    // timers keep "Reminds every …".
     name: "one-shot row detail reads Remind me, not Reminds in",
     args: { operation: "list" },
     raw: { watches: [{ watch_id: "watch_one", source: "self", watching: true, condition: "after_seconds: 300" }] },
@@ -1036,6 +1124,8 @@ test.each(expandedRowCases)("$name", async ({ args, raw, contains = [], missing 
   for (const text of missing) expect(detail).not.toContain(text);
 });
 
+// Clear and terminal catch-up results render nothing in the body, so those
+// rows offer no disclosure that opens to nothing.
 const hasBodyCases: HasBodyCase[] = [
   {
     name: "clear results are not expandable",
@@ -1068,12 +1158,16 @@ const hasBodyCases: HasBodyCase[] = [
     hasBody: false,
   },
   {
+    // Source alone must never infer a clear.
     name: "arg-less pending inspect has a body",
     args: "",
     raw: { watch_id: "watch_p", source: "job_a1b2", watching: false },
     hasBody: true,
   },
   {
+    // A recognized create with only a source (no timer, no condition) has no
+    // sentence to render — the summary ("Watch this session") IS the rendering,
+    // so the body is null, not an empty bordered card.
     name: "conditionless noteless create has no body",
     args: { operation: "create" },
     raw: { watch_id: "watch_bare", source: "self", watching: true },
@@ -1097,11 +1191,17 @@ const emptyBodyCases: EmptyBodyCase[] = [
     raw: { source: "job_a1b2", watching: false, terminal_catchup: true, fired: false, status: "completed" },
   },
   {
+    // A recognized create with only a source (no timer, no condition) has no
+    // sentence to render — the summary ("Watch this session") IS the rendering,
+    // so the body is null, not an empty bordered card.
     name: "sourceless-condition create renders no body card",
     args: { operation: "create" },
     raw: { watch_id: "watch_bare", source: "self", watching: true },
   },
   {
+    // A send-branch terminal catch-up raw carries watch_id + watching:false +
+    // terminal_catchup:true. Without operation args it must read as a
+    // catch-up (terminal outcome), never as "Cleared …".
     name: "arg-less send-branch catch-up body is empty",
     args: "",
     raw: {
@@ -1123,12 +1223,16 @@ test.each(emptyBodyCases)("$name", ({ args, raw }) => {
 
 const fallbackCases: FallbackCase[] = [
   {
+    // The summary still degrades to the operation verb, never a bare name.
     name: "absent structured state falls back to the raw footer",
     args: { operation: "create" },
     raw: undefined,
     output: "[watching self · watch_id watch_legacy · after 300s note: hello]",
   },
   {
+    // An unrecognized object raw ({} or a legacy/future shape) falls back to
+    // the raw footer text — never an empty card with a "Watch this session"
+    // summary that invents state.
     name: "unrecognized object raw falls back to the raw footer",
     args: { operation: "create" },
     raw: {},
@@ -1293,6 +1397,8 @@ test("detail-bearing watch IDs are embedded triggers and the row remains the dis
   expect(screen.getByTestId("job-watch-row-detail").textContent).toContain("ready");
 });
 
+// A row that cannot expand must not be a focusable <button> with a no-op
+// onClick: ended rows have no detail sentence.
 test("list rows are disclosures only when they have a detail sentence", async () => {
   const user = userEvent.setup();
   const d = toolRendererFor("job_watch");
@@ -1364,6 +1470,9 @@ test("every list row form expands a detail sentence and no expandable row is a n
 // the raw Condition grammar ("note: just a note · this session"): it names
 // the note prose (structured field verbatim, else the parsed note: clause),
 // and falls back to the bare source when there is no note at all.
+// A row that cannot expand must not be a focusable <button> with a no-op
+// onClick: watching rows whose condition parses to nothing have no detail
+// sentence.
 
 test("a note-only watching row renders the note prose, not the raw Condition grammar", () => {
   const d = toolRendererFor("job_watch");
