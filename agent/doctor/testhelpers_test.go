@@ -22,6 +22,9 @@ const (
 	hash2 = "Project-two-0123456789"
 )
 
+// sidC is a third session id, for sweeps that span two buckets.
+const sidC = "02wMz5TxvEMoJEDTDGOTin"
+
 // foldCopy returns a shallow copy of turn stamped as a compaction replay copy
 // of original ordinal ord.
 func foldCopy(turn schema.Turn, ord uint64) schema.Turn {
