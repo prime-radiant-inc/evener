@@ -298,54 +298,46 @@ test("changing the top-level Effort clears a standing Advanced-options effort ov
 
 // The reverse order stays intact: an Advanced override set AFTER the
 // top-level control is the user's newest intent and still wins at submit.
-type OverrideUser = ReturnType<typeof setupUser>;
-test.each([
-  {
-    outcome: "an Advanced-options model override set after the top-level Model still wins",
-    createClient: modelOverrideClient,
-    setTopLevel: async (user: OverrideUser, fake: FakeClient) => {
-      await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
-      await pickModel(user, "claude-sonnet-4-5", "anthropic/claude-sonnet-4-5");
-    },
-    setAdvanced: async (user: OverrideUser) => {
-      await user.click(screen.getByText("Advanced"));
-      const advancedPickers = screen.getAllByRole("button", { name: /change model/i });
-      await user.click(advancedPickers[advancedPickers.length - 1]!);
-      const advancedCombo = await screen.findByRole("combobox", { name: "Model" });
-      await user.type(advancedCombo, "gpt-5");
-      await user.click(await screen.findByText("openai/gpt-5"));
-    },
-    prompt: "override wins",
-    expected: { model: "openai/gpt-5" },
-  },
-  {
-    outcome: "an Advanced-options effort override set after the top-level Effort still wins",
-    createClient: effortOverrideClient,
-    setTopLevel: async (_user: OverrideUser, _fake: FakeClient) => {
-      fireEvent.change(effortControl(), { target: { value: "low" } });
-    },
-    setAdvanced: async (user: OverrideUser) => {
-      await user.click(screen.getByText("Advanced"));
-      await user.selectOptions(screen.getByLabelText("Reasoning effort"), "high");
-    },
-    prompt: "effort override wins",
-    expected: { reasoningEffort: "high" },
-  },
-])("$outcome", async ({ createClient, setTopLevel, setAdvanced, prompt, expected }) => {
+test("an Advanced-options model override set after the top-level Model still wins (roborev)", async () => {
   const user = setupUser();
-  const fake = createClient();
+  const fake = modelOverrideClient();
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
+
+  await pickModel(user, "claude-sonnet-4-5", "anthropic/claude-sonnet-4-5");
+
+  await user.click(screen.getByText("Advanced"));
+  const advancedPickers = screen.getAllByRole("button", { name: /change model/i });
+  await user.click(advancedPickers[advancedPickers.length - 1]!);
+  const advancedCombo = await screen.findByRole("combobox", { name: "Model" });
+  await user.type(advancedCombo, "gpt-5");
+  await user.click(await screen.findByText("openai/gpt-5"));
+
+  await fillPrompt(user, "override wins");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((c) => c.method === "thread/start")).toBe(true));
+  const params = fake.calls.find((c) => c.method === "thread/start")?.params as ThreadStartParams;
+  expect(params.model).toBe("openai/gpt-5");
+});
+
+test("an Advanced-options effort override set after the top-level Effort still wins (roborev)", async () => {
+  const user = setupUser();
+  const fake = effortOverrideClient();
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
 
-  await setTopLevel(user, fake);
-  await setAdvanced(user);
+  fireEvent.change(effortControl(), { target: { value: "low" } });
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Reasoning effort"), "high");
 
-  await fillPrompt(user, prompt);
+  await fillPrompt(user, "effort override wins");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((c) => c.method === "thread/start")).toBe(true));
   const params = fake.calls.find((c) => c.method === "thread/start")?.params as ThreadStartParams;
-  expect(params).toMatchObject(expected);
+  expect(params.reasoningEffort).toBe("high");
 });
 
 // --- resolved-default labels -------------------------------------------------
