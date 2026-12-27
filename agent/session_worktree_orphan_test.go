@@ -1384,8 +1384,8 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testin
 	case <-entered:
 	case outcome := <-sendOutcome:
 		t.Fatalf("the long turn's send returned before it started: %+v", outcome.result)
-	// TRIPWIRE: the scripted wedge turn starts in-process in milliseconds; 10s only fires on a genuine hang.
-	case <-time.After(10 * time.Second):
+	// TRIPWIRE: the scripted wedge turn starts in-process in milliseconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	case <-time.After(testwait.Budget(t)):
 		delegateSub := root.subagents.get(fixture.childID)
 		var running, driving, subClosed bool
 		present := delegateSub != nil
@@ -1463,8 +1463,8 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testin
 				t.Fatalf("apply the long turn's acknowledgment: %v", err)
 			}
 		}
-	// TRIPWIRE: the released wedge returns and the run settles within seconds; 10s only fires on a genuine hang.
-	case <-time.After(10 * time.Second):
+	// TRIPWIRE: the released wedge returns and the run settles within seconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the long turn never finished after release")
 	}
 }
@@ -1675,9 +1675,10 @@ func (l *sharedDescendantLane) releaseSeededAnnounceHold(t *testing.T) {
 	select {
 	case <-done:
 	// TRIPWIRE: the tail finishes within a couple of drain passes of the
-	// release; the bound only fires on a genuine hang, absorbing a loaded
-	// shard's stretched finalize tails and git retries.
-	case <-time.After(15 * time.Second):
+	// release; testwait.Budget is the shared hang ceiling and only fires on
+	// a genuine hang, absorbing a loaded shard's stretched finalize tails
+	// and git retries.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatalf("the delegate's finalize tail never finished after the seeded announce release")
 	}
 	// The delivery cannot land inside a fixture-window run, so the retained
@@ -2145,9 +2146,10 @@ func TestDelegateAttentionUserStopsRunWithoutReArmingTheReport(t *testing.T) {
 	select {
 	case <-delegateDone:
 	// TRIPWIRE: the tail finishes within a couple of drain passes of the
-	// release; 15s only fires on a genuine hang, absorbing a loaded shard's
-	// stretched finalize tails and git retries.
-	case <-time.After(15 * time.Second):
+	// release; testwait.Budget is the shared hang ceiling and only fires on
+	// a genuine hang, absorbing a loaded shard's stretched finalize tails
+	// and git retries.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatalf("the delegate's finalize tail never finished after the seeded announce release")
 	}
 	if pending, pendErr := lane.delegateSess.pendingDelegateAttentionIDs(); pendErr != nil || len(pending) == 0 {
@@ -2311,8 +2313,8 @@ func TestWorktreeSweep_OrphanArmSparesLaneThroughSilentToolCall(t *testing.T) {
 				t.Fatalf("apply the silent turn's acknowledgment: %v", err)
 			}
 		}
-	// TRIPWIRE: the released silent turn settles within seconds; 10s only fires on a genuine hang.
-	case <-time.After(10 * time.Second):
+	// TRIPWIRE: the released silent turn settles within seconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the silent turn never finished after release")
 	}
 }
@@ -2470,8 +2472,8 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileCoordinatorDrainsForDescendant(t 
 				t.Fatalf("apply the coordinator's acknowledgment: %v", err)
 			}
 		}
-	// TRIPWIRE: the drain completes within seconds of the descendant's release; 10s only fires on a genuine hang.
-	case <-time.After(10 * time.Second):
+	// TRIPWIRE: the drain completes within seconds of the descendant's release; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the coordinator never settled after the descendant finished")
 	}
 }
@@ -2917,8 +2919,8 @@ func TestWorktreeSweep_OrphanArmSparesLiveOwnerWhileWakeRuns(t *testing.T) {
 		if !drove {
 			t.Fatal("the tree's own notification wake did not drive its turn")
 		}
-	// TRIPWIRE: the scripted drive launches in-process in milliseconds; 10s only fires on a genuine hang.
-	case <-time.After(10 * time.Second):
+	// TRIPWIRE: the scripted drive launches in-process in milliseconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the notification drive never reported its handoff")
 	}
 	testwait.Until(t, "the wake's drive turn to finish", func() bool {

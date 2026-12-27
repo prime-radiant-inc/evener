@@ -7,13 +7,13 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -520,10 +520,11 @@ func TestDrainJobTreeDoesNotHangWithAHeldSteer(t *testing.T) {
 	}
 
 	// TRIPWIRE: this test awaits the real completion signal (done, below) --
-	// the bound is a hang guard only, sized well above the sub-millisecond
-	// work this session actually has (no managed jobs, no delegates), so it
-	// fires only if DrainJobTree genuinely wedges.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// testwait.Budget is the shared hang ceiling: a hang guard only, sitting
+	// well above the sub-millisecond work this session actually has (no
+	// managed jobs, no delegates), so it fires only if DrainJobTree genuinely
+	// wedges.
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer cancel()
 	done := make(chan struct{})
 	var result string

@@ -1088,9 +1088,9 @@ func TestDrainDoesNotExcuseFiredReadinessWatch(t *testing.T) {
 	if !fired || !live {
 		t.Fatalf("attach lifecycle did not fire and retain watch: fired=%v live=%v", fired, live)
 	}
-	// TRIPWIRE: notification delivery is synchronous; 5s only fires if the
-	// real session turn wedges.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// TRIPWIRE: notification delivery is synchronous; testwait.Budget is the
+	// shared hang ceiling and only fires if the real session turn wedges.
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer cancel()
 	if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 		t.Fatalf("deliver fired readiness notification: %v", err)
