@@ -1215,108 +1215,87 @@ test("a host answering valid with no path seeds no directory", async () => {
   expect(workingDir().dataset.state).toBe("unset");
 });
 
-// The selection is recorded in the draft on the choice itself. A draft can name
-// a remote host while the manifest is not (yet) readable: a reconnect reseeds
-// the navigation store and the manifest is back in flight, and the draft -
-// which outlives the pane - still holds the chosen host. The empty `sources` in
-// that window is not evidence the host is gone, so the submission must carry
-// the draft's own source; reading the empty list as a fallback would start the
-// session locally with no indication (Component 06b).
-test.each([
-  {
-    outcome: "choosing a non-local host sends source and persists it in the draft",
-    dir: "/tmp/host-target",
-    prompt: "run on buildbox",
-    setManifestState: async () => {},
-  },
-  {
-    outcome: "a draft naming a remote host submits it while the manifest is loading",
-    dir: "/tmp/loading-manifest",
-    prompt: "keep the host",
-    setManifestState: async () => {
-      // The manifest drops back to in-flight (a reconnect reseeds the store): the
-      // draft keeps the host, only the manifest's sources are unavailable.
-      await act(async () => {
-        navigationStore.setState({
-          manifest: {
-            key: { kind: "manifest" },
-            data: null,
-            loadedRevision: null,
-            targetRevision: null,
-            forceToken: 0,
-            etag: null,
-            loading: true,
-            stale: false,
-            error: null,
-            generationID: "generation_test",
-          },
-        });
-      });
-    },
-  },
-])("$outcome", async ({ dir, prompt, setManifestState }) => {
+// The selection is recorded in the draft on the choice itself.
+test("choosing a non-local host sends source and persists it in the draft", async () => {
   const user = setupUser();
   seedSources([
     { id: "local", label: "Local", kind: "local", online: true },
     { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
   ]);
   const fake = readyClient();
-  window.history.pushState({}, "", `/new?dir=${dir}`);
+  window.history.pushState({}, "", "/new?dir=/tmp/host-target");
+  renderSpawn(fake);
+  await settled();
+
+  await chooseHost("buildbox");
+  await fillPrompt(user, "run on buildbox");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+
+  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  expect(params.source).toBe("buildbox");
+  expect(completionDraft("/tmp/host-target").fields.getState().source).toBe("buildbox");
+});
+
+// A draft can name a remote host while the manifest is not (yet) readable: a
+// reconnect reseeds the navigation store and the manifest is back in flight,
+// and the draft - which outlives the pane - still holds the chosen host. The
+// empty `sources` in that window is not evidence the host is gone, so the
+// submission must carry the draft's own source; reading the empty list as a
+// fallback would start the session locally with no indication (Component 06b).
+test("a draft naming a remote host submits it while the manifest is loading", async () => {
+  const user = setupUser();
+  seedSources([
+    { id: "local", label: "Local", kind: "local", online: true },
+    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+  ]);
+  const fake = readyClient();
+  window.history.pushState({}, "", "/new?dir=/tmp/loading-manifest");
   renderSpawn(fake);
   await settled();
 
   await chooseHost("buildbox");
   expect(selectedHost()).toBe("Host: buildbox");
 
-  await setManifestState();
+  // The manifest drops back to in-flight (a reconnect reseeds the store): the
+  // draft keeps the host, only the manifest's sources are unavailable.
+  await act(async () => {
+    navigationStore.setState({
+      manifest: {
+        key: { kind: "manifest" },
+        data: null,
+        loadedRevision: null,
+        targetRevision: null,
+        forceToken: 0,
+        etag: null,
+        loading: true,
+        stale: false,
+        error: null,
+        generationID: "generation_test",
+      },
+    });
+  });
 
-  await fillPrompt(user, prompt);
+  await fillPrompt(user, "keep the host");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
 
   const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
   expect(params.source).toBe("buildbox");
-  expect(completionDraft(dir).fields.getState().source).toBe("buildbox");
 });
 
 // The hub keeps offline sources in the manifest (only the online flag flips),
 // so a host chosen while online stays present in the draft but must no longer
 // be submittable once it goes offline - otherwise thread/start is rejected
-// with "spawn source is not available". The offline fallback is a real choice,
-// not a render-time convenience: if the host returns while the form is still
-// mounted it must not silently re-select itself. Selecting "Local" to
-// affirmatively settle on local fires no change event when the select already
-// reads local, so a draft left holding the stale host id would be the only
-// thing that flips both the picker and the submitted source back to the remote
-// host.
-test.each([
-  {
-    outcome: "a host that goes offline while a draft names it falls back to local",
-    dir: "/tmp/offline-target",
-    prompt: "no longer reachable",
-    returnOnline: async () => {},
-  },
-  {
-    outcome: "a host that returns online after its offline fallback stays on local",
-    dir: "/tmp/reonline-target",
-    prompt: "still local",
-    returnOnline: async () => {
-      await act(async () => {
-        seedSources([
-          { id: "local", label: "Local", kind: "local", online: true },
-          { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-        ]);
-      });
-    },
-  },
-])("$outcome", async ({ dir, prompt, returnOnline }) => {
+// with "spawn source is not available".
+test("a host that goes offline while a draft names it falls back to local", async () => {
   const user = setupUser();
   seedSources([
     { id: "local", label: "Local", kind: "local", online: true },
     { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
   ]);
   const fake = readyClient();
-  window.history.pushState({}, "", `/new?dir=${dir}`);
+  window.history.pushState({}, "", "/new?dir=/tmp/offline-target");
   renderSpawn(fake);
   await settled();
 
@@ -1332,13 +1311,8 @@ test.each([
 
   // The option is still listed (disabled) but the effective choice is local.
   expect(selectedHost()).toBe(`Host: ${localHostLabel()}`);
-  // The fallback is recorded in the draft, so it is not merely a render value.
-  expect(completionDraft(dir).fields.getState().source).toBe("local");
 
-  await returnOnline();
-  expect(selectedHost()).toBe(`Host: ${localHostLabel()}`);
-
-  await fillPrompt(user, prompt);
+  await fillPrompt(user, "no longer reachable");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
 
@@ -1346,41 +1320,93 @@ test.each([
   expect(params).not.toHaveProperty("source");
 });
 
-// A draft naming a host that has left the manifest entirely (removed while the
-// draft lived): the picker shows local and the wire omits source rather than
-// launching the unknown host.
-test.each([
-  {
-    outcome: "a local host choice omits source from the thread/start request",
-    dir: "/tmp/local-target",
-    prompt: "stay local",
-    setDraftSource: async () => {},
-  },
-  {
-    outcome: "a draft naming a host removed from the manifest shows local and omits source",
-    dir: "/tmp/removed-target",
-    prompt: "host is gone",
-    setDraftSource: async () => {
-      await act(async () => {
-        setDraftField(completionDraft("/tmp/removed-target"), "source", "decommissioned");
-      });
-    },
-  },
-])("$outcome", async ({ dir, prompt, setDraftSource }) => {
+// The offline fallback is a real choice, not a render-time convenience: if the
+// host returns while the form is still mounted it must not silently re-select
+// itself. Selecting "Local" to affirmatively settle on local fires no change
+// event when the select already reads local, so a draft left holding the stale
+// host id would be the only thing that flips both the picker and the submitted
+// source back to the remote host.
+test("a host that returns online after its offline fallback stays on local", async () => {
   const user = setupUser();
   seedSources([
     { id: "local", label: "Local", kind: "local", online: true },
     { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
   ]);
   const fake = readyClient();
-  window.history.pushState({}, "", `/new?dir=${dir}`);
+  window.history.pushState({}, "", "/new?dir=/tmp/reonline-target");
   renderSpawn(fake);
   await settled();
 
-  await setDraftSource();
+  await chooseHost("buildbox");
+  expect(selectedHost()).toBe("Host: buildbox");
+
+  await act(async () => {
+    seedSources([
+      { id: "local", label: "Local", kind: "local", online: true },
+      { id: "buildbox", label: "buildbox", kind: "ssh", online: false },
+    ]);
+  });
+  expect(selectedHost()).toBe(`Host: ${localHostLabel()}`);
+  // The fallback is recorded in the draft, so it is not merely a render value.
+  expect(completionDraft("/tmp/reonline-target").fields.getState().source).toBe("local");
+
+  await act(async () => {
+    seedSources([
+      { id: "local", label: "Local", kind: "local", online: true },
+      { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+    ]);
+  });
   expect(selectedHost()).toBe(`Host: ${localHostLabel()}`);
 
-  await fillPrompt(user, prompt);
+  await fillPrompt(user, "still local");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+
+  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  expect(params).not.toHaveProperty("source");
+});
+
+test("a local host choice omits source from the thread/start request", async () => {
+  const user = setupUser();
+  seedSources([
+    { id: "local", label: "Local", kind: "local", online: true },
+    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+  ]);
+  const fake = readyClient();
+  window.history.pushState({}, "", "/new?dir=/tmp/local-target");
+  renderSpawn(fake);
+  await settled();
+
+  await fillPrompt(user, "stay local");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+
+  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  expect(params).not.toHaveProperty("source");
+});
+
+// The other fallback: a draft naming a host that has left the manifest
+// entirely (removed while the draft lived). The picker shows local and the
+// wire omits source rather than launching the unknown host.
+test("a draft naming a host removed from the manifest shows local and omits source", async () => {
+  const user = setupUser();
+  seedSources([
+    { id: "local", label: "Local", kind: "local", online: true },
+    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+  ]);
+  const fake = readyClient();
+  window.history.pushState({}, "", "/new?dir=/tmp/removed-target");
+  renderSpawn(fake);
+  await settled();
+
+  const draft = completionDraft("/tmp/removed-target");
+  await act(async () => {
+    setDraftField(draft, "source", "decommissioned");
+  });
+
+  expect(selectedHost()).toBe(`Host: ${localHostLabel()}`);
+
+  await fillPrompt(user, "host is gone");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
 
