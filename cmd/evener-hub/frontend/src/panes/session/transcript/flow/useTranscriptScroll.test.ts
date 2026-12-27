@@ -27,13 +27,7 @@ import {
 } from "./transcriptViewRegistry";
 import { useTranscriptScroll } from "./useTranscriptScroll";
 import { useTranscriptViewRegistration } from "./useTranscriptViewRegistration";
-import {
-  captureElementView,
-  captureTopAnchor,
-  captureTranscriptFocus,
-  restoreTopAnchor,
-  type ViewAnchorPosition,
-} from "./viewAnchor";
+import { captureElementView, captureTranscriptFocus, type ViewAnchorPosition } from "./viewAnchor";
 
 // A genuine reader wheel that moves the transcript UP, and the scroll event it
 // produces: the hook's real wheel handler records the gesture's starting offset
@@ -1378,168 +1372,81 @@ describe("jumpToBottom landing reliability", () => {
     expect(result.current.pillVisible).toBe(false);
   });
 
-  // The window round 1's geometry-only classifier left open (roborev, medium, on
-  // 448e8a4): a native scroll event can coalesce the reader's own upward delta
-  // with a virtualizer correction that EXCEEDS it, so the event's net geometry -
-  // more content, offset advanced - is byte-identical to a pure correction.
-  // Geometry cannot tell those apart at all; only the input that produced the
-  // event can, which is why the classifier now takes a reader gesture in the
-  // same frame as a veto.
-  test("an upward gesture coalesced with a larger forward correction leaves the reader where they scrolled", () => {
-    const { result, el, set } = mountScroll({
-      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+  // --- a gesture that cannot move the port is not a gesture ---------------
+  //
+  // Over-marking is the harmful direction: one false veto records the reader as
+  // away from the bottom, which disarms the correction until they return there.
+  // These cover input that reaches the port but moves nothing - it is already at
+  // that limit, or an independently scrollable descendant consumes it.
+  const PORT_AT_BOTTOM: ScrollMetrics = { scrollTop: 16519, scrollHeight: 17221, clientHeight: 702 };
+  const PORT_AFTER_GROWTH: ScrollMetrics = { scrollTop: 16577, scrollHeight: 17366, clientHeight: 702 };
+  const TRUE_BOTTOM_AFTER_GROWTH = PORT_AFTER_GROWTH.scrollHeight - PORT_AFTER_GROWTH.clientHeight;
+  const FITS_AT_BOTH_LIMITS: ScrollMetrics = { scrollTop: 0, scrollHeight: 702, clientHeight: 702 };
+
+  function mountAtBottom(start: ScrollMetrics = PORT_AT_BOTTOM) {
+    const { result, el, set, rerender } = mountScroll({
+      metrics: start,
       model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
     });
-    el.scrollTop = 16374;
-    expect(result.current.pillVisible).toBe(false);
+    definePort(el, start);
+    return { el, set, result, rerender };
+  }
 
-    act(() => {
-      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
-      // The DOM and the measurement seam move TOGETHER, as they do in a
-      // browser: by the time the listener runs, the event's net offset is
-      // already committed. The veto's job is not to restore the pre-event
-      // offset - nothing can, the reader is where the event left them - it is
-      // to leave that offset alone instead of pinning it to the bottom.
-      el.scrollTop = 16432;
-      set({ scrollTop: 16432, scrollHeight: 17221 });
-      el.dispatchEvent(new Event("scroll"));
-    });
+  /** The late measurement correction the gesture markers must not veto. */
+  function landCorrection(el: HTMLElement, set: (m: Partial<ScrollMetrics>) => void) {
+    definePort(el, PORT_AFTER_GROWTH);
+    set(PORT_AFTER_GROWTH);
+    el.dispatchEvent(new Event("scroll"));
+  }
 
-    expect(el.scrollTop).toBe(16432);
-    expect(el.scrollTop).not.toBe(17221 - 702);
-    expect(result.current.pillVisible).toBe(true);
-  });
+  // A nested scroller with only a FEW pixels of room is still a scroller that
+  // answers the input. isAtBottom's 4px band is the safe direction on the port
+  // (it under-marks), but the unsafe one here: reading "at its limit" lets the
+  // walk pass, the port marks, the nested scroller eats the wheel, and the port
+  // never moves - the false veto the predicate's own comment rules out.
+  //
+  // Reachable only downward, and only in this PR's own scenario: the port clause
+  // needs room below the port, which means content grew there since the last
+  // scroll event while wasAtBottom is still true.
+  const NESTED_3PX_FROM_ITS_BOTTOM: ScrollMetrics = { scrollTop: 1597, scrollHeight: 2000, clientHeight: 400 };
 
-  test.each([
-    [
-      "a touch drag",
-      (el: HTMLElement) => {
-        el.dispatchEvent(touchEvent("touchstart", 400));
-        el.dispatchEvent(touchEvent("touchmove", 460));
-      },
-    ],
-    [
-      "a pointer drag",
-      (el: HTMLElement) => {
-        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
-        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
-      },
-    ],
-  ])("%s in the same frame vetoes the correction re-pin too", (_label, gesture) => {
-    const { result, el, set } = mountScroll({
-      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
-      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-    });
-    el.scrollTop = 16374;
+  /** Content measured in below the port, with no scroll event yet. */
+  function growBelow(el: HTMLElement, set: (m: Partial<ScrollMetrics>) => void) {
+    const grown = { ...PORT_AT_BOTTOM, scrollHeight: PORT_AFTER_GROWTH.scrollHeight };
+    definePort(el, grown);
+    set(grown);
+  }
 
-    act(() => {
-      gesture(el);
-      el.scrollTop = 16432;
-      set({ scrollTop: 16432, scrollHeight: 17221 });
-      el.dispatchEvent(new Event("scroll"));
-    });
+  // Native autoscroll keeps scrolling the port while the pointer sits still, so
+  // there are no further pointermoves to mark and the one from the initial move
+  // has long expired. These run that expiry explicitly through the frame stub
+  // rather than waiting on a real frame.
+  function holdButtonThenLetTheMarkExpire(el: HTMLElement, down: PointerEventInit, drag: PointerEventInit) {
+    const frames = captureFrames();
+    const forMove = frames.scheduledBy(() =>
+      act(() => {
+        el.dispatchEvent(pointerEvent("pointerdown", down));
+        el.dispatchEvent(pointerEvent("pointermove", drag));
+      }),
+    );
+    act(() => frames.run(forMove));
+    frames.restore();
+  }
 
-    expect(el.scrollTop).toBe(16432);
-    expect(result.current.pillVisible).toBe(true);
-  });
-
-  test("a transcript scroll action routed through markGesture vetoes the correction re-pin", () => {
-    // The app's own Alt+Arrow scroll chords are dispatched from `window` by
-    // useTranscriptScrollKeys, which then writes scrollTop directly - a port
-    // listener never sees them (roborev medium 1 on f998582). So the marker is
-    // exposed and called at the source instead of inferred from key names.
-    const { result, el, set } = mountScroll({
-      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
-      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-    });
-    el.scrollTop = 16374;
-
-    act(() => {
-      result.current.markGesture();
-      el.scrollTop = 16432;
-      set({ scrollTop: 16432, scrollHeight: 17221 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(el.scrollTop).toBe(16432);
-    expect(result.current.pillVisible).toBe(true);
-  });
-
-  test("Space on a focused control inside the transcript is not a scroll - the correction still re-pins", () => {
-    // roborev medium 2 on f998582. Space activates a focused button and types a
-    // space in the ask dock's input (the port's own trailing row); neither
-    // scrolls the transcript. A veto here is a FALSE veto, and a false veto is
-    // not neutral - the fall-through marks the reader away from the bottom, so
-    // every later correction fails the at-bottom clause and the strand this PR
-    // fixes comes back for good.
-    const { el, set } = mountScroll({
-      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
-      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-    });
-    const input = document.createElement("input");
-    el.appendChild(input);
-    el.scrollTop = 16374;
-
-    act(() => {
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
-      el.scrollTop = 16432;
-      set({ scrollTop: 16432, scrollHeight: 17221 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(el.scrollTop).toBe(17221 - 702);
-  });
-
-  test("a bare click is not a gesture - the correction still re-pins", () => {
-    // The veto must stay narrow: a pointerdown with no movement - a click, or
-    // the start of a text selection - leaves the mount fix working. A veto that
-    // fired on it would put the strand back. (Keystrokes are no longer part of
-    // this: the port has no keydown listener at all since the marker moved to
-    // useTranscriptScrollKeys, which the Space test above pins.)
-    const { el, set } = mountScroll({
-      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
-      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-    });
-    el.scrollTop = 16374;
-
+  // A pointer drag marks without producing any scroll event of its own - the
+  // least exact marker, deliberately kept - and the clearing frame does not run
+  // while the document is hidden. So a marker set just before the tab goes away
+  // survives until the first scroll event after return, which after content grew
+  // meanwhile is the measurement correction it then vetoes.
+  //
+  // requestAnimationFrame is stubbed to never fire, which is what a hidden
+  // document does to it.
+  function dragMarksWhileFramesAreStalled(el: HTMLElement) {
     act(() => {
       el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
-      el.scrollTop = 16432;
-      set({ scrollTop: 16432, scrollHeight: 17221 });
-      el.dispatchEvent(new Event("scroll"));
+      el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
     });
-
-    expect(el.scrollTop).toBe(17221 - 702);
-  });
-
-  test("a drag released outside the transcript stops marking gestures (roborev low 1)", () => {
-    // pointerdown lands on the port, but a mouse pointer gets no implicit
-    // capture, so a selection drag released over the composer or another pane
-    // never delivers pointerup here. Tracking "a drag is in progress" from those
-    // two events alone therefore latches on forever, and every later pointermove
-    // over the transcript marks a gesture - which, because a veto marks the
-    // reader away from the bottom, disarms the correction for good.
-    const { el, set } = mountScroll({
-      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
-      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-    });
-    el.scrollTop = 16374;
-
-    act(() => {
-      el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
-      // The release happens elsewhere: the port sees no pointerup at all.
-    });
-
-    act(() => {
-      // A plain move with no button held - the pointer is just passing over.
-      el.dispatchEvent(pointerEvent("pointermove", { ...MOUSE_DRAG, buttons: 0 }));
-      el.scrollTop = 16432;
-      set({ scrollTop: 16432, scrollHeight: 17221 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(el.scrollTop).toBe(17221 - 702);
-  });
+  }
 
   test("a stalled animation frame cannot leave a gesture vetoing later corrections (roborev low 2)", () => {
     // requestAnimationFrame does not run in a hidden tab, so the frame-boundary
@@ -1567,342 +1474,6 @@ describe("jumpToBottom landing reliability", () => {
 
       expect(el.scrollTop).toBe(17221 - 702);
     } finally {
-      raf.mockRestore();
-    }
-  });
-
-  // Every marker that can fire without the port actually moving is a false-veto
-  // path, and a false veto disarms the correction until the reader returns to
-  // the bottom. These pin the ones that can be made exact from the event alone.
-  test.each([
-    ["a horizontal wheel", (el: HTMLElement) => el.dispatchEvent(new WheelEvent("wheel", { deltaX: -120, deltaY: 0 }))],
-    [
-      "a sideways touch drag",
-      (el: HTMLElement) => {
-        el.dispatchEvent(touchEvent("touchstart", 400));
-        el.dispatchEvent(touchEvent("touchmove", 400));
-      },
-    ],
-    [
-      // The drag began on the transcript and left it; a later move with a
-      // button still held is someone else's drag passing over, not this
-      // transcript being scrolled.
-      "a drag that left the transcript",
-      (el: HTMLElement) => {
-        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
-        el.dispatchEvent(pointerEvent("pointerleave", MOUSE_DRAG));
-        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
-      },
-    ],
-  ])("%s does not scroll the transcript - the correction still re-pins", (_label, notAScroll) => {
-    const { el, set } = mountScroll({
-      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
-      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-    });
-    el.scrollTop = 16374;
-
-    act(() => {
-      notAScroll(el);
-      el.scrollTop = 16432;
-      set({ scrollTop: 16432, scrollHeight: 17221 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(el.scrollTop).toBe(17221 - 702);
-  });
-
-  // --- a gesture that cannot move the port is not a gesture ---------------
-  //
-  // Over-marking is the harmful direction: one false veto records the reader as
-  // away from the bottom, which disarms the correction until they return there.
-  // These cover input that reaches the port but moves nothing - it is already at
-  // that limit, or an independently scrollable descendant consumes it.
-  const PORT_AT_BOTTOM: ScrollMetrics = { scrollTop: 16519, scrollHeight: 17221, clientHeight: 702 };
-  const PORT_AFTER_GROWTH: ScrollMetrics = { scrollTop: 16577, scrollHeight: 17366, clientHeight: 702 };
-  const TRUE_BOTTOM_AFTER_GROWTH = PORT_AFTER_GROWTH.scrollHeight - PORT_AFTER_GROWTH.clientHeight;
-
-  function mountAtBottom(start: ScrollMetrics = PORT_AT_BOTTOM) {
-    const { result, el, set } = mountScroll({
-      metrics: start,
-      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-    });
-    definePort(el, start);
-    return { el, set, result };
-  }
-
-  /** The late measurement correction the gesture markers must not veto. */
-  function landCorrection(el: HTMLElement, set: (m: Partial<ScrollMetrics>) => void) {
-    definePort(el, PORT_AFTER_GROWTH);
-    set(PORT_AFTER_GROWTH);
-    el.dispatchEvent(new Event("scroll"));
-  }
-
-  test("a wheel into the bottom the port is already at marks nothing", () => {
-    const { el, set } = mountAtBottom();
-
-    act(() => {
-      el.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true }));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("a wheel into the top the port is already at marks nothing", () => {
-    // A transcript that exactly fits its port is at BOTH limits at once, which
-    // is the only way to be at the top with the correction still armed: a
-    // scrollable port sitting at the top is not at the bottom, so wasAtBottom is
-    // already false and nothing could be vetoed there anyway.
-    const fits: ScrollMetrics = { scrollTop: 0, scrollHeight: 702, clientHeight: 702 };
-    const { el, set } = mountAtBottom(fits);
-
-    act(() => {
-      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("a wheel a nested scroller can still answer marks nothing", () => {
-    const { el, set } = mountAtBottom();
-    const inner = nestedScroller(el, { scrollTop: 500, scrollHeight: 2000, clientHeight: 400 });
-
-    act(() => {
-      inner.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  // A nested scroller with only a FEW pixels of room is still a scroller that
-  // answers the input. isAtBottom's 4px band is the safe direction on the port
-  // (it under-marks), but the unsafe one here: reading "at its limit" lets the
-  // walk pass, the port marks, the nested scroller eats the wheel, and the port
-  // never moves - the false veto the predicate's own comment rules out.
-  //
-  // Reachable only downward, and only in this PR's own scenario: the port clause
-  // needs room below the port, which means content grew there since the last
-  // scroll event while wasAtBottom is still true.
-  const NESTED_3PX_FROM_ITS_BOTTOM: ScrollMetrics = { scrollTop: 1597, scrollHeight: 2000, clientHeight: 400 };
-
-  /** Content measured in below the port, with no scroll event yet. */
-  function growBelow(el: HTMLElement, set: (m: Partial<ScrollMetrics>) => void) {
-    const grown = { ...PORT_AT_BOTTOM, scrollHeight: PORT_AFTER_GROWTH.scrollHeight };
-    definePort(el, grown);
-    set(grown);
-  }
-
-  test("a wheel a nested scroller can still answer by 3px marks nothing", () => {
-    const { el, set } = mountAtBottom();
-    const inner = nestedScroller(el, NESTED_3PX_FROM_ITS_BOTTOM);
-
-    act(() => {
-      growBelow(el, set);
-      inner.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true }));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("a finger a nested scroller can still answer by 3px marks nothing", () => {
-    const { el, set } = mountAtBottom();
-    const inner = nestedScroller(el, NESTED_3PX_FROM_ITS_BOTTOM);
-
-    act(() => {
-      growBelow(el, set);
-      // Finger moving UP pushes content down: the same direction as the wheel above.
-      inner.dispatchEvent(touchEvent("touchstart", 460));
-      inner.dispatchEvent(touchEvent("touchmove", 400));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("a wheel over a nested scroller at its OWN limit reaches the port and marks", () => {
-    // The suppression must stay narrow: a nested scroller that cannot move in
-    // this direction passes the input on, and that really is a reader scroll.
-    const { el, set, result } = mountAtBottom();
-    const inner = nestedScroller(el, { scrollTop: 0, scrollHeight: 2000, clientHeight: 400 });
-
-    act(() => {
-      inner.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(PORT_AFTER_GROWTH.scrollTop);
-    expect(result.current.pillVisible).toBe(true);
-  });
-
-  test("a finger swiping into the bottom the port is already at marks nothing", () => {
-    const { el, set } = mountAtBottom();
-
-    act(() => {
-      // Finger moving UP pushes content down: scrollTop would increase.
-      el.dispatchEvent(touchEvent("touchstart", 460));
-      el.dispatchEvent(touchEvent("touchmove", 400));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("a finger a nested scroller can still answer marks nothing", () => {
-    const { el, set } = mountAtBottom();
-    const inner = nestedScroller(el, { scrollTop: 500, scrollHeight: 2000, clientHeight: 400 });
-
-    act(() => {
-      inner.dispatchEvent(touchEvent("touchstart", 400));
-      inner.dispatchEvent(touchEvent("touchmove", 460));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("a horizontal swipe delivered as BOTH touch and pointer events marks nothing", () => {
-    // A finger produces both streams. The touch path ignores sideways movement;
-    // the pointer path must not adopt the same finger as a drag and mark it.
-    const { el, set } = mountAtBottom();
-    const finger: PointerEventInit = { pointerType: "touch", button: 0, buttons: 1, isPrimary: true };
-
-    act(() => {
-      el.dispatchEvent(touchEvent("touchstart", 400));
-      el.dispatchEvent(pointerEvent("pointerdown", finger));
-      el.dispatchEvent(touchEvent("touchmove", 400));
-      el.dispatchEvent(pointerEvent("pointermove", { ...finger, button: -1 }));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("a middle-button autoscroll marks, so a correction does not snap the reader back", () => {
-    // Middle-button autoscroll produces a STREAM of scroll events, so leaving it
-    // unmarked is not a one-frame cost: every correction that lands while the
-    // reader is autoscrolling re-pins over them.
-    const { el, set, result } = mountAtBottom();
-
-    act(() => {
-      el.dispatchEvent(pointerEvent("pointerdown", MIDDLE_DOWN));
-      el.dispatchEvent(pointerEvent("pointermove", MIDDLE_DRAG));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(PORT_AFTER_GROWTH.scrollTop);
-    expect(result.current.pillVisible).toBe(true);
-  });
-
-  // Native autoscroll keeps scrolling the port while the pointer sits still, so
-  // there are no further pointermoves to mark and the one from the initial move
-  // has long expired. These run that expiry explicitly through the frame stub
-  // rather than waiting on a real frame.
-  function holdButtonThenLetTheMarkExpire(el: HTMLElement, down: PointerEventInit, drag: PointerEventInit) {
-    const frames = captureFrames();
-    const forMove = frames.scheduledBy(() =>
-      act(() => {
-        el.dispatchEvent(pointerEvent("pointerdown", down));
-        el.dispatchEvent(pointerEvent("pointermove", drag));
-      }),
-    );
-    act(() => frames.run(forMove));
-    frames.restore();
-  }
-
-  test("a held middle button keeps vetoing while the pointer sits still", () => {
-    const { el, set, result } = mountAtBottom();
-
-    holdButtonThenLetTheMarkExpire(el, MIDDLE_DOWN, MIDDLE_DRAG);
-    act(() => landCorrection(el, set));
-
-    expect(el.scrollTop).toBe(PORT_AFTER_GROWTH.scrollTop);
-    expect(result.current.pillVisible).toBe(true);
-  });
-
-  test("a held PRIMARY button is not a standing veto - the correction still re-pins", () => {
-    // A selection drag holds the primary button for as long as the reader is
-    // choosing text, and it scrolls nothing while they pause.
-    const { el, set } = mountAtBottom();
-
-    holdButtonThenLetTheMarkExpire(el, MOUSE_DOWN, MOUSE_DRAG);
-    act(() => landCorrection(el, set));
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("releasing the middle button ends the standing veto", () => {
-    const { el, set } = mountAtBottom();
-
-    holdButtonThenLetTheMarkExpire(el, MIDDLE_DOWN, MIDDLE_DRAG);
-    act(() => el.dispatchEvent(pointerEvent("pointerup", { ...MIDDLE_DRAG, button: 1, buttons: 0 })));
-    act(() => landCorrection(el, set));
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("the window losing focus ends the standing veto", () => {
-    // The release lands wherever focus went, so the port never sees pointerup.
-    // Nothing else bounds this state, and every correction vetoed meanwhile
-    // disarms the re-pin until the reader returns to the bottom.
-    const { el, set } = mountAtBottom();
-
-    holdButtonThenLetTheMarkExpire(el, MIDDLE_DOWN, MIDDLE_DRAG);
-    act(() => window.dispatchEvent(new Event("blur")));
-    act(() => landCorrection(el, set));
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("the document becoming hidden ends the standing veto", () => {
-    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-    try {
-      const { el, set } = mountAtBottom();
-
-      holdButtonThenLetTheMarkExpire(el, MIDDLE_DOWN, MIDDLE_DRAG);
-      act(() => document.dispatchEvent(new Event("visibilitychange")));
-      act(() => landCorrection(el, set));
-
-      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-    } finally {
-      Reflect.deleteProperty(document, "visibilityState");
-      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
-    }
-  });
-
-  // A pointer drag marks without producing any scroll event of its own - the
-  // least exact marker, deliberately kept - and the clearing frame does not run
-  // while the document is hidden. So a marker set just before the tab goes away
-  // survives until the first scroll event after return, which after content grew
-  // meanwhile is the measurement correction it then vetoes.
-  //
-  // requestAnimationFrame is stubbed to never fire, which is what a hidden
-  // document does to it.
-  function dragMarksWhileFramesAreStalled(el: HTMLElement) {
-    act(() => {
-      el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
-      el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
-    });
-  }
-
-  test("a marker pending when the document goes hidden does not veto the correction after return", () => {
-    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
-    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-    try {
-      const { el, set } = mountAtBottom();
-
-      dragMarksWhileFramesAreStalled(el);
-      act(() => document.dispatchEvent(new Event("visibilitychange")));
-      act(() => landCorrection(el, set));
-
-      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-    } finally {
-      Reflect.deleteProperty(document, "visibilityState");
-      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
       raf.mockRestore();
     }
   });
@@ -1937,6 +1508,42 @@ describe("jumpToBottom landing reliability", () => {
     }
   });
 
+  test("the document becoming hidden ends the standing veto", () => {
+    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      const { el, set } = mountAtBottom();
+
+      holdButtonThenLetTheMarkExpire(el, MIDDLE_DOWN, MIDDLE_DRAG);
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      act(() => landCorrection(el, set));
+
+      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
+    }
+  });
+
+  test("a marker pending when the document goes hidden does not veto the correction after return", () => {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      const { el, set } = mountAtBottom();
+
+      dragMarksWhileFramesAreStalled(el);
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      act(() => landCorrection(el, set));
+
+      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
+      raf.mockRestore();
+    }
+  });
+
   test("a visibilitychange back to visible leaves a pending marker alone", () => {
     // The counterpart of the standing-veto control below: the marker's clear is
     // for the hidden edge too, not for any visibilitychange.
@@ -1955,90 +1562,640 @@ describe("jumpToBottom landing reliability", () => {
     }
   });
 
-  test("a visibilitychange back to visible does NOT end the standing veto", () => {
-    // The clear is for the hidden edge only: a tab coming back to the front
-    // while the reader still holds the button is still an autoscroll.
-    const { el, set, result } = mountAtBottom();
+  // --- a session switch is nobody's gesture -------------------------------
+  //
+  // A marker exists to veto the event its own gesture caused. The first scroll
+  // event a newly-opened session gets is its mount's scroll-to-end - the most
+  // consequential one it will ever get, and the one this PR exists to land at
+  // the true bottom. No gesture aimed at the previous transcript can be
+  // responsible for it, so a switch must not leave a marker standing.
+  //
+  // requestAnimationFrame is stubbed out in these: the clearing frame not having
+  // run is exactly the reachable window (a wheel and a sidebar click in one
+  // frame, or a wheel just as the tab is hidden, where rAF does not run at all).
+  function mountSwitchable() {
+    const { rerender, el, set } = mountScroll({
+      metrics: PORT_AT_BOTTOM,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
+    definePort(el, PORT_AT_BOTTOM);
+    return { el, set, rerender };
+  }
 
-    holdButtonThenLetTheMarkExpire(el, MIDDLE_DOWN, MIDDLE_DRAG);
-    act(() => document.dispatchEvent(new Event("visibilitychange")));
-    act(() => landCorrection(el, set));
+  test.each([
+    ["a wheel", (el: HTMLElement) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }))],
+    [
+      "a finger",
+      (el: HTMLElement) => {
+        el.dispatchEvent(touchEvent("touchstart", 400));
+        el.dispatchEvent(touchEvent("touchmove", 460));
+      },
+    ],
+    [
+      "a mouse drag",
+      (el: HTMLElement) => {
+        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
+        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
+      },
+    ],
+  ])("%s left pending by a session switch does not veto the new session's correction", (_label, gesture) => {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    try {
+      const { el, set, rerender } = mountSwitchable();
 
-    expect(el.scrollTop).toBe(PORT_AFTER_GROWTH.scrollTop);
+      act(() => gesture(el));
+      act(() => rerender({ ref: "ref_b" }));
+      act(() => landCorrection(el, set));
+
+      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+    } finally {
+      raf.mockRestore();
+    }
+  });
+
+  test("a session switch ends a drag in progress, so a later move marks nothing", () => {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    try {
+      const { el, set, rerender } = mountSwitchable();
+
+      act(() => el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN)));
+      act(() => rerender({ ref: "ref_b" }));
+      act(() => {
+        // The button is still down, but this drag belongs to the session that
+        // is no longer on screen.
+        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
+        landCorrection(el, set);
+      });
+
+      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+    } finally {
+      raf.mockRestore();
+    }
+  });
+
+  test("a session switch forgets the touch position, so a move with no start marks nothing", () => {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    try {
+      const { el, set, rerender } = mountSwitchable();
+
+      act(() => el.dispatchEvent(touchEvent("touchstart", 400)));
+      act(() => rerender({ ref: "ref_b" }));
+      act(() => {
+        el.dispatchEvent(touchEvent("touchmove", 460));
+        landCorrection(el, set);
+      });
+
+      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+    } finally {
+      raf.mockRestore();
+    }
+  });
+
+  // The no-op stub the cases above use never schedules a frame, so it cannot see
+  // the other half of the switch's cleanup: cancelling the old session's
+  // clearing frame AND nulling its handle, so the new session's first gesture
+  // can schedule a frame of its own. Without the null, markGesture sees a
+  // non-null handle, returns early, and session B's marker is never cleared at
+  // all - a permanently pending veto, the failure this PR exists to prevent.
+  // So this case uses captureFrames, which keeps the callbacks.
+
+  test("a session switch cancels the old clearing frame and lets the new session schedule its own", () => {
+    const frames = captureFrames();
+    try {
+      const { el, set, rerender } = mountSwitchable();
+      const wheelUp = () => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+
+      const forA = frames.scheduledBy(() => act(() => wheelUp()));
+      expect(forA).toHaveLength(1);
+
+      act(() => rerender({ ref: "ref_b" }));
+      expect(frames.cancelled).toContain(forA[0]);
+
+      // The handle was nulled too, so this gesture gets a frame of its own.
+      const forB = frames.scheduledBy(() => act(() => wheelUp()));
+      expect(forB).toHaveLength(1);
+
+      act(() => frames.run(forB));
+      act(() => landCorrection(el, set));
+
+      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+    } finally {
+      frames.restore();
+    }
+  });
+
+  test("a reader scrolling back while content is still measuring in keeps their position and gets the pill", () => {
+    // The same growth, but the offset moved BACKWARDS - only the reader moves a
+    // transcript away from the bottom, so this must not be re-pinned. This is
+    // the discriminator the correction above turns on; without it the correction
+    // would fire on any scroll-away that happened to carry grown geometry.
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
+    el.scrollTop = 12000;
+
+    act(() => {
+      set({ scrollTop: 12000, scrollHeight: 17221 });
+      el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(el.scrollTop).toBe(12000);
     expect(result.current.pillVisible).toBe(true);
   });
 
-  test("a move that no longer carries the middle button ends the standing veto", () => {
-    // The release can arrive as a plain move whose buttons have dropped the
-    // middle bit, with no pointerup on the port at all.
-    const { el, set } = mountAtBottom();
-
-    holdButtonThenLetTheMarkExpire(el, MIDDLE_DOWN, MIDDLE_DRAG);
-    act(() => el.dispatchEvent(pointerEvent("pointermove", { ...MIDDLE_DRAG, buttons: 0 })));
-    act(() => landCorrection(el, set));
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("a ctrl-wheel is zoom, not a scroll - the correction still re-pins", () => {
-    // Browser zoom, and what a macOS trackpad pinch arrives as. It never moves
-    // the port, so marking it is pure over-marking.
-    const { el, set } = mountAtBottom();
+  test("a scroll port that changed size is not a content correction - the reader keeps the pill", () => {
+    // The correction above reads "more content in the same box". A clientHeight
+    // that moved means the box itself changed (a resized pane, or geometry
+    // measured for the first time), which this must not silently re-pin away
+    // from: the reader ends up away from the bottom and needs the offer.
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
+    el.scrollTop = 16374;
 
     act(() => {
-      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, ctrlKey: true, bubbles: true }));
-      landCorrection(el, set);
+      set({ scrollHeight: 17221, clientHeight: 400 });
+      el.dispatchEvent(new Event("scroll"));
     });
 
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+    expect(el.scrollTop).toBe(16374);
+    expect(result.current.pillVisible).toBe(true);
   });
 
-  test("a shift-wheel is horizontal - the correction still re-pins", () => {
+  test("the error-anchor jump does NOT pin to the bottom - it lands on the failed turn", () => {
+    const { result, rerender, el } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    expect(result.current.pillError).toBe(true);
+
+    act(() => result.current.jumpToBottom());
+
+    expect(el.scrollTop).toBe(0);
+  });
+
+  test("an upward gesture coalesced with a larger forward correction leaves the reader where they scrolled", () => {
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
+    el.scrollTop = 16374;
+    expect(result.current.pillVisible).toBe(false);
+
+    act(() => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+      // The DOM and the measurement seam move TOGETHER, as they do in a
+      // browser: by the time the listener runs, the event's net offset is
+      // already committed. The veto's job is not to restore the pre-event
+      // offset - nothing can, the reader is where the event left them - it is
+      // to leave that offset alone instead of pinning it to the bottom.
+      el.scrollTop = 16432;
+      set({ scrollTop: 16432, scrollHeight: 17221 });
+      el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(el.scrollTop).toBe(16432);
+    expect(el.scrollTop).not.toBe(17221 - 702);
+    expect(result.current.pillVisible).toBe(true);
+  });
+
+  type MountedScroll = ReturnType<typeof mountAtBottom>;
+  type GestureInput = MountedScroll & { target: HTMLElement };
+  type GestureRow = [
+    name: string,
+    start: ScrollMetrics,
+    prepare: ((mounted: MountedScroll, cleanup: (restore: () => void) => void) => HTMLElement | undefined) | undefined,
+    input: (context: GestureInput) => void,
+    expectedScrollTop: number,
+    expectedPillVisible: boolean,
+  ];
+
+  // Every reader gesture lands, then the late measurement correction arrives.
+  // A gesture that marks leaves the port at the event's own offset (16577)
+  // with the pill; one that does not marks nothing and the correction re-pins
+  // to the true bottom (17366 - 702 = 16664). Each row pins its own branch in
+  // useReaderGestures.ts.
+  test.each([
+    [
+      "a touch drag in the same frame vetoes the correction re-pin too",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(touchEvent("touchstart", 400));
+        el.dispatchEvent(touchEvent("touchmove", 460));
+      },
+      16577,
+      true,
+    ],
+    [
+      "a pointer drag in the same frame vetoes the correction re-pin too",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
+        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
+      },
+      16577,
+      true,
+    ],
+    // The app's own Alt+Arrow scroll chords are dispatched from `window` by
+    // useTranscriptScrollKeys, which then writes scrollTop directly - a port
+    // listener never sees them (roborev medium 1 on f998582). So the marker is
+    // exposed and called at the source instead of inferred from key names.
+    [
+      "a transcript scroll action routed through markGesture vetoes the correction re-pin",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ result }) => result.current.markGesture(),
+      16577,
+      true,
+    ],
+    // roborev medium 2 on f998582. Space activates a focused button and types a
+    // space in the ask dock's input (the port's own trailing row); neither
+    // scrolls the transcript. A veto here is a FALSE veto, and a false veto is
+    // not neutral - the fall-through marks the reader away from the bottom, so
+    // every later correction fails the at-bottom clause and the strand this PR
+    // fixes comes back for good.
+    [
+      "Space on a focused control inside the transcript is not a scroll - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        const input = document.createElement("input");
+        mounted.el.appendChild(input);
+        return input;
+      },
+      ({ target }) => target.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })),
+      16664,
+      false,
+    ],
+    // The veto must stay narrow: a pointerdown with no movement - a click, or
+    // the start of a text selection - leaves the mount fix working. A veto that
+    // fired on it would put the strand back. (Keystrokes are no longer part of
+    // this: the port has no keydown listener at all since the marker moved to
+    // useTranscriptScrollKeys, which the Space test above pins.)
+    [
+      "a bare click is not a gesture - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN)),
+      16664,
+      false,
+    ],
+    // Every marker that can fire without the port actually moving is a false-veto
+    // path, and a false veto disarms the correction until the reader returns to
+    // the bottom. These pin the ones that can be made exact from the event alone.
+    [
+      "a horizontal wheel does not scroll the transcript - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => el.dispatchEvent(new WheelEvent("wheel", { deltaX: -120, deltaY: 0 })),
+      16664,
+      false,
+    ],
+    [
+      "a sideways touch drag does not scroll the transcript - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(touchEvent("touchstart", 400));
+        el.dispatchEvent(touchEvent("touchmove", 400));
+      },
+      16664,
+      false,
+    ],
+    // The drag began on the transcript and left it; a later move with a
+    // button still held is someone else's drag passing over, not this
+    // transcript being scrolled.
+    [
+      "a drag that left the transcript does not scroll the transcript - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
+        el.dispatchEvent(pointerEvent("pointerleave", MOUSE_DRAG));
+        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
+      },
+      16664,
+      false,
+    ],
+    [
+      "a wheel into the bottom the port is already at marks nothing",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true })),
+      16664,
+      false,
+    ],
+    // A transcript that exactly fits its port is at BOTH limits at once, which
+    // is the only way to be at the top with the correction still armed: a
+    // scrollable port sitting at the top is not at the bottom, so wasAtBottom is
+    // already false and nothing could be vetoed there anyway.
+    [
+      "a wheel into the top the port is already at marks nothing",
+      FITS_AT_BOTH_LIMITS,
+      undefined,
+      ({ el }) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })),
+      16664,
+      false,
+    ],
+    [
+      "a wheel a nested scroller can still answer marks nothing",
+      PORT_AT_BOTTOM,
+      (mounted) => nestedScroller(mounted.el, { scrollTop: 500, scrollHeight: 2000, clientHeight: 400 }),
+      ({ target }) => target.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })),
+      16664,
+      false,
+    ],
+    [
+      "a wheel a nested scroller can still answer by 3px marks nothing",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        growBelow(mounted.el, mounted.set);
+        return nestedScroller(mounted.el, NESTED_3PX_FROM_ITS_BOTTOM);
+      },
+      ({ target }) => target.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true })),
+      16664,
+      false,
+    ],
+    [
+      "a finger a nested scroller can still answer by 3px marks nothing",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        growBelow(mounted.el, mounted.set);
+        return nestedScroller(mounted.el, NESTED_3PX_FROM_ITS_BOTTOM);
+      },
+      ({ target }) => {
+        // Finger moving UP pushes content down: the same direction as the wheel above.
+        target.dispatchEvent(touchEvent("touchstart", 460));
+        target.dispatchEvent(touchEvent("touchmove", 400));
+      },
+      16664,
+      false,
+    ],
+    // The suppression must stay narrow: a nested scroller that cannot move in
+    // this direction passes the input on, and that really is a reader scroll.
+    [
+      "a wheel over a nested scroller at its OWN limit reaches the port and marks",
+      PORT_AT_BOTTOM,
+      (mounted) => nestedScroller(mounted.el, { scrollTop: 0, scrollHeight: 2000, clientHeight: 400 }),
+      ({ target }) => target.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })),
+      16577,
+      true,
+    ],
+    [
+      "a finger swiping into the bottom the port is already at marks nothing",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        // Finger moving UP pushes content down: scrollTop would increase.
+        el.dispatchEvent(touchEvent("touchstart", 460));
+        el.dispatchEvent(touchEvent("touchmove", 400));
+      },
+      16664,
+      false,
+    ],
+    [
+      "a finger a nested scroller can still answer marks nothing",
+      PORT_AT_BOTTOM,
+      (mounted) => nestedScroller(mounted.el, { scrollTop: 500, scrollHeight: 2000, clientHeight: 400 }),
+      ({ target }) => {
+        target.dispatchEvent(touchEvent("touchstart", 400));
+        target.dispatchEvent(touchEvent("touchmove", 460));
+      },
+      16664,
+      false,
+    ],
+    // A finger produces both streams. The touch path ignores sideways movement;
+    // the pointer path must not adopt the same finger as a drag and mark it.
+    [
+      "a horizontal swipe delivered as BOTH touch and pointer events marks nothing",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        const finger: PointerEventInit = { pointerType: "touch", button: 0, buttons: 1, isPrimary: true };
+        el.dispatchEvent(touchEvent("touchstart", 400));
+        el.dispatchEvent(pointerEvent("pointerdown", finger));
+        el.dispatchEvent(touchEvent("touchmove", 400));
+        el.dispatchEvent(pointerEvent("pointermove", { ...finger, button: -1 }));
+      },
+      16664,
+      false,
+    ],
+    // Middle-button autoscroll produces a STREAM of scroll events, so leaving it
+    // unmarked is not a one-frame cost: every correction that lands while the
+    // reader is autoscrolling re-pins over them.
+    [
+      "a middle-button autoscroll marks, so a correction does not snap the reader back",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(pointerEvent("pointerdown", MIDDLE_DOWN));
+        el.dispatchEvent(pointerEvent("pointermove", MIDDLE_DRAG));
+      },
+      16577,
+      true,
+    ],
+    [
+      "a held middle button keeps vetoing while the pointer sits still",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
+        return undefined;
+      },
+      () => {},
+      16577,
+      true,
+    ],
+    // A selection drag holds the primary button for as long as the reader is
+    // choosing text, and it scrolls nothing while they pause.
+    [
+      "a held PRIMARY button is not a standing veto - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MOUSE_DOWN, MOUSE_DRAG);
+        return undefined;
+      },
+      () => {},
+      16664,
+      false,
+    ],
+    // Browser zoom, and what a macOS trackpad pinch arrives as. It never moves
+    // the port, so marking it is pure over-marking.
+    [
+      "a ctrl-wheel is zoom, not a scroll - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, ctrlKey: true, bubbles: true })),
+      16664,
+      false,
+    ],
     // Shift+wheel scrolls horizontally, and engines differ on how they say so:
     // some zero deltaY and fill deltaX, others keep a non-zero deltaY with
     // shiftKey set. The port is overflow-x:clip (virtuallist.module.css), so
     // horizontal input moves it in neither case.
-    const { el, set } = mountAtBottom();
-
-    act(() => {
-      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, shiftKey: true, bubbles: true }));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("a wheel a descendant already claimed does not reach the port - the correction still re-pins", () => {
-    const { el, set } = mountAtBottom();
+    [
+      "a shift-wheel is horizontal - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, shiftKey: true, bubbles: true })),
+      16664,
+      false,
+    ],
     // A plain child, deliberately not a scroller: the nested walk must not be
     // what saves this, or the test would pass for the wrong reason.
-    const child = document.createElement("div");
-    el.appendChild(child);
-    child.addEventListener("wheel", (event) => event.preventDefault());
-
-    act(() => {
-      child.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("the same wheel from the same child, unclaimed, DOES mark", () => {
+    [
+      "a wheel a descendant already claimed does not reach the port - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        const child = document.createElement("div");
+        el.appendChild(child);
+        child.addEventListener("wheel", (event) => event.preventDefault());
+        child.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }));
+      },
+      16664,
+      false,
+    ],
     // The sibling of the case above, and what makes its point self-verifying:
     // the child is not a scroller, so the nested walk is not what suppressed
     // that one - preventDefault was.
-    const { el, set, result } = mountAtBottom();
-    const child = document.createElement("div");
-    el.appendChild(child);
+    [
+      "the same wheel from the same child, unclaimed, DOES mark",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        const child = document.createElement("div");
+        el.appendChild(child);
+        child.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }));
+      },
+      16577,
+      true,
+    ],
+    [
+      "a right-button drag marks nothing",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        const right: PointerEventInit = { pointerType: "mouse", button: 2, buttons: 2, isPrimary: true };
+        el.dispatchEvent(pointerEvent("pointerdown", right));
+        el.dispatchEvent(pointerEvent("pointermove", { ...right, button: -1 }));
+      },
+      16664,
+      false,
+    ],
+  ] as GestureRow[])("%s", (_name, start, prepare, input, expectedScrollTop, expectedPillVisible) => {
+    const mounted = mountAtBottom(start);
+    const restores: (() => void)[] = [];
+    try {
+      const target = prepare?.(mounted, (restore) => restores.push(restore)) ?? mounted.el;
+      act(() => {
+        input({ ...mounted, target });
+        landCorrection(mounted.el, mounted.set);
+      });
+      expect(mounted.el.scrollTop).toBe(expectedScrollTop);
+      expect(mounted.result.current.pillVisible).toBe(expectedPillVisible);
+    } finally {
+      for (const restore of restores.reverse()) restore();
+    }
+  });
+
+  test.each([
+    [
+      "releasing the middle button ends the standing veto",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
+        return undefined;
+      },
+      ({ el }) => el.dispatchEvent(pointerEvent("pointerup", { ...MIDDLE_DRAG, button: 1, buttons: 0 })),
+      16664,
+      false,
+    ],
+    // The release lands wherever focus went, so the port never sees pointerup.
+    // Nothing else bounds this state, and every correction vetoed meanwhile
+    // disarms the re-pin until the reader returns to the bottom.
+    [
+      "the window losing focus ends the standing veto",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
+        return undefined;
+      },
+      () => window.dispatchEvent(new Event("blur")),
+      16664,
+      false,
+    ],
+    // The clear is for the hidden edge only: a tab coming back to the front
+    // while the reader still holds the button is still an autoscroll.
+    [
+      "a visibilitychange back to visible does NOT end the standing veto",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
+        return undefined;
+      },
+      () => document.dispatchEvent(new Event("visibilitychange")),
+      16577,
+      true,
+    ],
+    // The release can arrive as a plain move whose buttons have dropped the
+    // middle bit, with no pointerup on the port at all.
+    [
+      "a move that no longer carries the middle button ends the standing veto",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
+        return undefined;
+      },
+      ({ el }) => el.dispatchEvent(pointerEvent("pointermove", { ...MIDDLE_DRAG, buttons: 0 })),
+      16664,
+      false,
+    ],
+  ] as GestureRow[])("%s", (_name, start, prepare, input, expectedScrollTop, expectedPillVisible) => {
+    const mounted = mountAtBottom(start);
+    const restores: (() => void)[] = [];
+    try {
+      const target = prepare?.(mounted, (restore) => restores.push(restore)) ?? mounted.el;
+      act(() => {
+        input({ ...mounted, target });
+      });
+      act(() => {
+        landCorrection(mounted.el, mounted.set);
+      });
+      expect(mounted.el.scrollTop).toBe(expectedScrollTop);
+      expect(mounted.result.current.pillVisible).toBe(expectedPillVisible);
+    } finally {
+      for (const restore of restores.reverse()) restore();
+    }
+  });
+
+  test("a drag released outside the transcript stops marking gestures (roborev low 1)", () => {
+    // pointerdown lands on the port, but a mouse pointer gets no implicit
+    // capture, so a selection drag released over the composer or another pane
+    // never delivers pointerup here. Tracking "a drag is in progress" from those
+    // two events alone therefore latches on forever, and every later pointermove
+    // over the transcript marks a gesture - which, because a veto marks the
+    // reader away from the bottom, disarms the correction for good.
+    const { el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
+    el.scrollTop = 16374;
 
     act(() => {
-      child.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }));
-      landCorrection(el, set);
+      el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
+      // The release happens elsewhere: the port sees no pointerup at all.
     });
 
-    expect(el.scrollTop).toBe(PORT_AFTER_GROWTH.scrollTop);
-    expect(result.current.pillVisible).toBe(true);
+    act(() => {
+      // A plain move with no button held - the pointer is just passing over.
+      el.dispatchEvent(pointerEvent("pointermove", { ...MOUSE_DRAG, buttons: 0 }));
+      el.scrollTop = 16432;
+      set({ scrollTop: 16432, scrollHeight: 17221 });
+      el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(el.scrollTop).toBe(17221 - 702);
   });
 
   test("a secondary-button drag cannot inherit a primary drag the port never saw end", () => {
@@ -2057,19 +2214,6 @@ describe("jumpToBottom landing reliability", () => {
 
     act(() => {
       const right: PointerEventInit = { pointerType: "mouse", button: 2, buttons: 2, isPrimary: true };
-      el.dispatchEvent(pointerEvent("pointerdown", right));
-      el.dispatchEvent(pointerEvent("pointermove", { ...right, button: -1 }));
-      landCorrection(el, set);
-    });
-
-    expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  test("a right-button drag marks nothing", () => {
-    const { el, set } = mountAtBottom();
-    const right: PointerEventInit = { pointerType: "mouse", button: 2, buttons: 2, isPrimary: true };
-
-    act(() => {
       el.dispatchEvent(pointerEvent("pointerdown", right));
       el.dispatchEvent(pointerEvent("pointermove", { ...right, button: -1 }));
       landCorrection(el, set);
@@ -2124,178 +2268,6 @@ describe("jumpToBottom landing reliability", () => {
     });
 
     expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-  });
-
-  // --- a session switch is nobody's gesture -------------------------------
-  //
-  // A marker exists to veto the event its own gesture caused. The first scroll
-  // event a newly-opened session gets is its mount's scroll-to-end - the most
-  // consequential one it will ever get, and the one this PR exists to land at
-  // the true bottom. No gesture aimed at the previous transcript can be
-  // responsible for it, so a switch must not leave a marker standing.
-  //
-  // requestAnimationFrame is stubbed out in these: the clearing frame not having
-  // run is exactly the reachable window (a wheel and a sidebar click in one
-  // frame, or a wheel just as the tab is hidden, where rAF does not run at all).
-  function mountSwitchable() {
-    const { rerender, el, set } = mountScroll({
-      metrics: PORT_AT_BOTTOM,
-      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-    });
-    definePort(el, PORT_AT_BOTTOM);
-    return { el, set, rerender };
-  }
-
-  test.each([
-    ["a wheel", (el: HTMLElement) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }))],
-    [
-      "a finger",
-      (el: HTMLElement) => {
-        el.dispatchEvent(touchEvent("touchstart", 400));
-        el.dispatchEvent(touchEvent("touchmove", 460));
-      },
-    ],
-    [
-      "a mouse drag",
-      (el: HTMLElement) => {
-        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
-        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
-      },
-    ],
-  ])("%s left pending by a session switch does not veto the new session's correction", (_label, gesture) => {
-    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
-    try {
-      const { el, set, rerender } = mountSwitchable();
-
-      act(() => gesture(el));
-      act(() => rerender({ ref: "ref_b" }));
-      act(() => landCorrection(el, set));
-
-      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-    } finally {
-      raf.mockRestore();
-    }
-  });
-
-  // The no-op stub the cases above use never schedules a frame, so it cannot see
-  // the other half of the switch's cleanup: cancelling the old session's
-  // clearing frame AND nulling its handle, so the new session's first gesture
-  // can schedule a frame of its own. Without the null, markGesture sees a
-  // non-null handle, returns early, and session B's marker is never cleared at
-  // all - a permanently pending veto, the failure this PR exists to prevent.
-  // So this case uses captureFrames, which keeps the callbacks.
-
-  test("a session switch cancels the old clearing frame and lets the new session schedule its own", () => {
-    const frames = captureFrames();
-    try {
-      const { el, set, rerender } = mountSwitchable();
-      const wheelUp = () => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
-
-      const forA = frames.scheduledBy(() => act(() => wheelUp()));
-      expect(forA).toHaveLength(1);
-
-      act(() => rerender({ ref: "ref_b" }));
-      expect(frames.cancelled).toContain(forA[0]);
-
-      // The handle was nulled too, so this gesture gets a frame of its own.
-      const forB = frames.scheduledBy(() => act(() => wheelUp()));
-      expect(forB).toHaveLength(1);
-
-      act(() => frames.run(forB));
-      act(() => landCorrection(el, set));
-
-      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-    } finally {
-      frames.restore();
-    }
-  });
-
-  test("a session switch ends a drag in progress, so a later move marks nothing", () => {
-    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
-    try {
-      const { el, set, rerender } = mountSwitchable();
-
-      act(() => el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN)));
-      act(() => rerender({ ref: "ref_b" }));
-      act(() => {
-        // The button is still down, but this drag belongs to the session that
-        // is no longer on screen.
-        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
-        landCorrection(el, set);
-      });
-
-      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-    } finally {
-      raf.mockRestore();
-    }
-  });
-
-  test("a session switch forgets the touch position, so a move with no start marks nothing", () => {
-    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
-    try {
-      const { el, set, rerender } = mountSwitchable();
-
-      act(() => el.dispatchEvent(touchEvent("touchstart", 400)));
-      act(() => rerender({ ref: "ref_b" }));
-      act(() => {
-        el.dispatchEvent(touchEvent("touchmove", 460));
-        landCorrection(el, set);
-      });
-
-      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-    } finally {
-      raf.mockRestore();
-    }
-  });
-
-  test("a reader scrolling back while content is still measuring in keeps their position and gets the pill", () => {
-    // The same growth, but the offset moved BACKWARDS - only the reader moves a
-    // transcript away from the bottom, so this must not be re-pinned. This is
-    // the discriminator the correction above turns on; without it the correction
-    // would fire on any scroll-away that happened to carry grown geometry.
-    const { result, el, set } = mountScroll({
-      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
-      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-    });
-    el.scrollTop = 12000;
-
-    act(() => {
-      set({ scrollTop: 12000, scrollHeight: 17221 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(el.scrollTop).toBe(12000);
-    expect(result.current.pillVisible).toBe(true);
-  });
-
-  test("a scroll port that changed size is not a content correction - the reader keeps the pill", () => {
-    // The correction above reads "more content in the same box". A clientHeight
-    // that moved means the box itself changed (a resized pane, or geometry
-    // measured for the first time), which this must not silently re-pin away
-    // from: the reader ends up away from the bottom and needs the offer.
-    const { result, el, set } = mountScroll({
-      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
-      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-    });
-    el.scrollTop = 16374;
-
-    act(() => {
-      set({ scrollHeight: 17221, clientHeight: 400 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(el.scrollTop).toBe(16374);
-    expect(result.current.pillVisible).toBe(true);
-  });
-
-  test("the error-anchor jump does NOT pin to the bottom - it lands on the failed turn", () => {
-    const { result, rerender, el } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-    expect(result.current.pillError).toBe(true);
-
-    act(() => result.current.jumpToBottom());
-
-    expect(el.scrollTop).toBe(0);
   });
 });
 
@@ -2679,6 +2651,50 @@ describe("late content growth with no scroll event", () => {
   });
 });
 
+// The virtualizer renders rows at `data-index`, and the failed turn's end cap
+// carries `data-turn-error`. jsdom performs no layout, so the rects are
+// defined outright: the port's box is the viewport the reader sees.
+function placeErrorRow(row: HTMLElement, cap: HTMLElement, top: number, bottom: number): void {
+  const rect = new DOMRect(0, top, 100, bottom - top);
+  Object.defineProperty(row, "getBoundingClientRect", { configurable: true, value: () => rect });
+  Object.defineProperty(cap, "getBoundingClientRect", { configurable: true, value: () => rect });
+}
+
+function mountErrorRow(el: HTMLDivElement, top: number, bottom: number): { row: HTMLDivElement; cap: HTMLDivElement } {
+  const row = document.createElement("div");
+  row.setAttribute("data-index", "1");
+  const cap = document.createElement("div");
+  cap.setAttribute("data-turn-error", "");
+  row.appendChild(cap);
+  el.appendChild(row);
+  placeErrorRow(row, cap, top, bottom);
+  return { row, cap };
+}
+
+function mountViewport(el: HTMLDivElement): void {
+  Object.defineProperty(el, "getBoundingClientRect", {
+    configurable: true,
+    value: () => new DOMRect(0, 0, 300, 500),
+  });
+}
+
+function anchored(handle: ReturnType<typeof makeListHandle>) {
+  const seam = makeMeasure(SCROLLED_AWAY);
+  const rendered = renderHook(
+    ({ m }) =>
+      useTranscriptScroll({
+        ref: "ref_a",
+        model: m,
+        listRef: handle.ref,
+        loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+        measure: seam.measure,
+      }),
+    { initialProps: { m: model([turn("t1", ["i1"])]) } },
+  );
+  rendered.rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+  return { ...rendered, set: seam.set };
+}
+
 // The error anchor (contracts-transcript-scroll-liveness.md §5, lines
 // 113-114): a failed turn arriving while the reader is scrolled away is
 // remembered so the pill can point at it and jump straight there, instead
@@ -2743,35 +2759,6 @@ describe("the error anchor (failed turn)", () => {
     expect(result.current.pillError).toBe(true);
   });
 
-  test("a failed turn appended while scrolled away becomes the error anchor", () => {
-    const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-
-    expect(result.current.pillError).toBe(true);
-  });
-
-  // Wire-true siblings (review finding): the test above constructs t2
-  // already-failed-with-an-item in one step. The REAL turn/completed
-  // EventError path settles with a BARE stamp instead - itemsView:"", no
-  // items array (see reducer.test.ts's own failed-turn coverage) - so
-  // itemCount never grows because of the failing turn itself, either at
-  // all (this first test) or at the moment it actually fails (the second,
-  // which streams a real item first). Both must still anchor.
-  test("a turn that fails via a bare stamp (itemsView:'', no items ever - the real wire's EventError shape) still becomes the error anchor", () => {
-    const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
-
-    rerender({
-      model: model([turn("t1", ["i1"]), { id: "t2", status: "failed", items: [], error: { message: "boom" } }]),
-    });
-
-    expect(result.current.pillError).toBe(true);
-    // No items ever attached to t2 - count stays 0, the failure alone is
-    // the news (NewContentPill's own render gate handles this - see its
-    // test file).
-    expect(result.current.pillCount).toBe(0);
-  });
-
   test("a turn that streamed an item earlier, then settles via a bare failed stamp (no NEW items at the settle itself), still becomes the error anchor", () => {
     const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
 
@@ -2794,33 +2781,6 @@ describe("the error anchor (failed turn)", () => {
     });
 
     expect(result.current.pillError).toBe(true);
-  });
-
-  test("a turn carrying an error object (status not necessarily 'failed') also anchors", () => {
-    const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { error: { message: "rate limited" } })]) });
-
-    expect(result.current.pillError).toBe(true);
-  });
-
-  test("a failed turn arriving while the reader is at the bottom never creates an anchor", () => {
-    const { result, rerender } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-
-    expect(result.current.pillError).toBe(false);
-    expect(result.current.pillCount).toBe(0);
-  });
-
-  test("a bare-stamp failure (no item growth at all) arriving at the bottom still never anchors", () => {
-    const { result, rerender } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
-
-    rerender({
-      model: model([turn("t1", ["i1"]), { id: "t2", status: "failed", items: [], error: { message: "boom" } }]),
-    });
-
-    expect(result.current.pillError).toBe(false);
   });
 
   test("the FIRST failed turn is remembered; a later failure does not overwrite the active anchor", () => {
@@ -3014,17 +2974,15 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("clicking with an active error anchor jumps to the failed turn's index (align start), not the bottom, clears the count, and keeps the anchor until the failed row actually reaches the viewport", () => {
-    const { result, rerender, el, scrollToIndex, setVisibleRange } = mountScroll({
-      metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-    });
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    const handle = makeListHandle();
+    mountViewport(handle.el);
+    const { result } = anchored(handle);
     expect(result.current.pillError).toBe(true);
-    scrollToIndex.mockClear();
+    handle.scrollToIndex.mockClear();
 
     act(() => result.current.jumpToBottom());
 
-    expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "start" });
+    expect(handle.scrollToIndex).toHaveBeenCalledWith(1, { align: "start" });
     // Not seen yet: the click only asked to go there. The anchor stays, so
     // the pill still offers the jump until the landing's own geometry says
     // the failed row is in view.
@@ -3035,8 +2993,9 @@ describe("the error anchor (failed turn)", () => {
     expect(result.current.pillVisible).toBe(true);
 
     act(() => {
-      setVisibleRange({ startIndex: 1, endIndex: 1 }); // t2 (index 1) now on screen
-      el.dispatchEvent(new Event("scroll"));
+      mountErrorRow(handle.el, 100, 140);
+      handle.setVisibleRange({ startIndex: 1, endIndex: 1 }); // t2 (index 1) now on screen
+      handle.el.dispatchEvent(new Event("scroll"));
     });
     expect(result.current.pillError).toBe(false);
   });
@@ -3081,7 +3040,10 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("a scroll that does not cover the anchor's index leaves it set", () => {
-    // See the loadOlder comment in the previous test - same reason.
+    // SCROLLED_AWAY's scrollTop (0) is also near-top, so the dispatched
+    // scroll below fires the existing loadOlder call too - mockResolvedValue
+    // (matching the "near-top triggers loadOlder" describe block's own
+    // idiom) so its .catch(() => {}) has a real promise to attach to.
     const { result, rerender, el, setVisibleRange } = mountScroll({
       metrics: SCROLLED_AWAY,
       model: model([turn("t1", ["i1"])]),
@@ -3095,60 +3057,20 @@ describe("the error anchor (failed turn)", () => {
     });
 
     expect(result.current.pillError).toBe(true);
-  });
-
-  test("the pill's arrow points down when there is no error anchor", () => {
-    const { result, rerender, el, setVisibleRange } = mountScroll({
-      metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-    });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
-    expect(result.current.pillCount).toBe(1);
-    expect(result.current.pillError).toBe(false); // No error anchor
-
-    act(() => {
-      setVisibleRange({ startIndex: 0, endIndex: 0 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillArrowDirection).toBe("down");
-  });
-
-  test("the pill's arrow points up when the error anchor is above the visible range", () => {
-    const { result, rerender, el, setVisibleRange } = mountScroll({
-      metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-    });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-    expect(result.current.pillError).toBe(true);
-    expect(result.current.pillArrowDirection).toBe("down"); // Initially no visible range
-
-    // Scroll so the visible range is far below the anchor (index 1)
-    act(() => {
-      setVisibleRange({ startIndex: 5, endIndex: 9 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
     expect(result.current.pillArrowDirection).toBe("up"); // Anchor (index 1) is above visible range
   });
 
   test("the arrow stops pointing up once the landing brings the failed row into view and the anchor clears", () => {
-    const { result, rerender, el, setVisibleRange } = mountScroll({
-      metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-    });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    const handle = makeListHandle();
+    mountViewport(handle.el);
+    const { row, cap } = mountErrorRow(handle.el, -200, -160);
+    const { result } = anchored(handle);
     expect(result.current.pillError).toBe(true);
 
     // Scroll so the anchor (index 1) is above the visible range: arrow up.
     act(() => {
-      setVisibleRange({ startIndex: 5, endIndex: 9 });
-      el.dispatchEvent(new Event("scroll"));
+      handle.setVisibleRange({ startIndex: 5, endIndex: 9 });
+      handle.el.dispatchEvent(new Event("scroll"));
     });
     expect(result.current.pillArrowDirection).toBe("up");
 
@@ -3163,8 +3085,9 @@ describe("the error anchor (failed turn)", () => {
     // resolved and the pill's next jump heads DOWN to the bottom - the arrow
     // must not stay stale at "up".
     act(() => {
-      setVisibleRange({ startIndex: 1, endIndex: 1 });
-      el.dispatchEvent(new Event("scroll"));
+      placeErrorRow(row, cap, 100, 140);
+      handle.setVisibleRange({ startIndex: 1, endIndex: 1 });
+      handle.el.dispatchEvent(new Event("scroll"));
     });
     expect(result.current.pillError).toBe(false);
     expect(result.current.pillArrowDirection).toBe("down");
@@ -3206,6 +3129,150 @@ describe("the error anchor (failed turn)", () => {
     });
 
     expect(result.current.pillArrowDirection).toBe("down"); // Anchor is below visible range
+  });
+
+  // Wire-true siblings (review finding): the failed-turn rows below construct t2
+  // already-failed-with-an-item in one step. The REAL turn/completed EventError
+  // path settles with a BARE stamp instead - itemsView:"", no items array (see
+  // reducer.test.ts's own failed-turn coverage) - so itemCount never grows
+  // because of the failing turn itself, either at all (the bare-stamp rows) or
+  // at the moment it actually fails (the streamed-item test above, which
+  // streams a real item first). Both must still anchor.
+  test.each([
+    [
+      "a failed turn appended while scrolled away becomes the error anchor",
+      SCROLLED_AWAY,
+      turn("t2", ["i2"], { status: "failed" }),
+      true,
+      1,
+    ],
+    [
+      "a turn carrying an error object (status not necessarily 'failed') also anchors",
+      SCROLLED_AWAY,
+      turn("t2", ["i2"], { error: { message: "rate limited" } }),
+      true,
+      1,
+    ],
+    [
+      // No items ever attached to t2 - count stays 0, the failure alone is
+      // the news (NewContentPill's own render gate handles this - see its
+      // test file).
+      "a turn that fails via a bare stamp (itemsView:'', no items ever - the real wire's EventError shape) still becomes the error anchor",
+      SCROLLED_AWAY,
+      { id: "t2", status: "failed", items: [], error: { message: "boom" } },
+      true,
+      0,
+    ],
+    [
+      "a failed turn arriving while the reader is at the bottom never creates an anchor",
+      AT_BOTTOM,
+      turn("t2", ["i2"], { status: "failed" }),
+      false,
+      0,
+    ],
+    [
+      "a bare-stamp failure (no item growth at all) arriving at the bottom still never anchors",
+      AT_BOTTOM,
+      { id: "t2", status: "failed", items: [], error: { message: "boom" } },
+      false,
+      0,
+    ],
+  ] as [string, ScrollMetrics, TurnModel, boolean, number][])(
+    "%s",
+    (_name, metrics, failedTurn, expectedPillError, expectedPillCount) => {
+      const { result, rerender } = mountScroll({ metrics, model: model([turn("t1", ["i1"])]) });
+
+      rerender({ model: model([turn("t1", ["i1"]), failedTurn]) });
+
+      expect(result.current.pillError).toBe(expectedPillError);
+      expect(result.current.pillCount).toBe(expectedPillCount);
+    },
+  );
+
+  test.each([
+    // No error anchor: the pill's jump heads toward unseen content below.
+    [
+      "the pill's arrow points down when there is no error anchor",
+      turn("t2", ["i2"]),
+      undefined,
+      { startIndex: 0, endIndex: 0 },
+      false,
+      false,
+      "down",
+    ],
+    [
+      // Rows exist, but the anchor's own row (index 1) is unmounted; the
+      // visible range is far below it.
+      "the pill's arrow points up when the error anchor is above the visible range",
+      turn("t2", ["i2"], { status: "failed" }),
+      (el: HTMLDivElement) => {
+        const other = document.createElement("div");
+        other.setAttribute("data-index", "5");
+        el.appendChild(other);
+      },
+      { startIndex: 5, endIndex: 9 },
+      true,
+      true,
+      "up",
+    ],
+    [
+      // The failed row's error cap is inside the viewport: the anchor resolves,
+      // but the failed turn's own item is still unseen content below.
+      "the pill's arrow points down when the error anchor is within or below the visible range",
+      turn("t2", ["i2"], { status: "failed" }),
+      (el: HTMLDivElement) => {
+        mountErrorRow(el, 100, 140);
+      },
+      { startIndex: 1, endIndex: 1 },
+      true,
+      false,
+      "down",
+    ],
+    [
+      // The virtualizer reports the row as rendered (it is in the overscan),
+      // which the old range check took as "seen".
+      "the pill's arrow points down when the error anchor is below the visible range",
+      turn("t2", ["i2"], { status: "failed" }),
+      (el: HTMLDivElement) => {
+        mountErrorRow(el, 600, 640);
+      },
+      { startIndex: 1, endIndex: 1 },
+      true,
+      true,
+      "down",
+    ],
+  ] as [
+    string,
+    TurnModel,
+    ((el: HTMLDivElement) => void) | undefined,
+    { startIndex: number; endIndex: number },
+    boolean,
+    boolean,
+    "up" | "down",
+  ][])("%s", (_name, turnAfter, prepare, range, expectedInitialPillError, expectedFinalPillError, expectedArrow) => {
+    const { result, rerender, el, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+    });
+
+    rerender({ model: model([turn("t1", ["i1"]), turnAfter]) });
+    expect(result.current.pillCount).toBe(1);
+    expect(result.current.pillError).toBe(expectedInitialPillError);
+    // Initially no visible range, so the arrow still points down.
+    expect(result.current.pillArrowDirection).toBe("down");
+
+    mountViewport(el);
+    prepare?.(el);
+
+    act(() => {
+      setVisibleRange(range);
+      el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(result.current.pillError).toBe(expectedFinalPillError);
+    expect(result.current.pillCount).toBe(1);
+    expect(result.current.pillArrowDirection).toBe(expectedArrow);
   });
 });
 
@@ -4207,103 +4274,6 @@ describe("same-ref remount (model undefined -> defined on the same ref)", () => 
 });
 
 describe("view-mode anchor preservation", () => {
-  test("exact and nearest restoration stay within transformed row indexes", () => {
-    const transformedAnchors: ViewAnchorPosition[] = [
-      { id: "tool-1", sourceIndex: 1, index: 0, offset: 0, isMessage: false },
-      { id: "agent-2", sourceIndex: 2, index: 0, offset: 0, isMessage: true },
-      { id: "agent-4", sourceIndex: 4, index: 1, offset: 0, isMessage: true },
-    ];
-    const firstAnchor = transformedAnchors[0];
-    if (!firstAnchor) throw new Error("missing transformed test anchor");
-
-    expect(restoreTopAnchor(captureTopAnchor(firstAnchor), transformedAnchors)).toEqual({
-      id: "tool-1",
-      index: 0,
-      offset: 0,
-    });
-    expect(
-      restoreTopAnchor(
-        captureTopAnchor({ id: "hidden", sourceIndex: 3, index: 0, offset: 18, isMessage: false }),
-        transformedAnchors,
-      ),
-    ).toEqual({ id: "agent-2", index: 0, offset: 18 });
-    expect(transformedAnchors.every((anchor) => anchor.index >= 0 && anchor.index < 2)).toBe(true);
-  });
-
-  test("an anchor captured on a call that has since folded restores to its run row", () => {
-    // roborev on PR #947: only the first folded entry's id used to map to the
-    // run; the second and third had no anchor to restore to.
-    const positions: ViewAnchorPosition[] = [
-      { id: "run:a", sourceIndex: 0, index: 0, offset: 0, isMessage: false, members: ["a", "b", "c"] },
-      { id: "agent-4", sourceIndex: 4, index: 1, offset: 0, isMessage: true },
-    ];
-    expect(
-      restoreTopAnchor(
-        captureTopAnchor({ id: "b", sourceIndex: 1, index: 0, offset: 12, isMessage: false }),
-        positions,
-      ),
-    ).toEqual({ id: "run:a", index: 0, offset: 12 });
-  });
-
-  // roborev on PR #947 (round seven): one source item wears a different id
-  // per view - intent:<id> in Intent, <id> in Tools/Full, run:<id> once it
-  // folds - so a restore across a view change has to match by source
-  // identity (with the source index agreeing), not by the literal id.
-  test("a position captured on an intent proxy restores to the same source item in a tool-call view", () => {
-    const positions: ViewAnchorPosition[] = [
-      { id: "a", sourceIndex: 0, index: 0, offset: 0, isMessage: false },
-      { id: "b", sourceIndex: 1, index: 1, offset: 0, isMessage: false },
-      { id: "agent-4", sourceIndex: 4, index: 2, offset: 0, isMessage: true },
-    ];
-    expect(
-      restoreTopAnchor(
-        captureTopAnchor({ id: "intent:b", sourceIndex: 1, index: 0, offset: 7, isMessage: false }),
-        positions,
-      ),
-    ).toEqual({ id: "b", index: 1, offset: 7 });
-  });
-
-  test("a position captured on an intent proxy restores to the folded run that now holds its source item", () => {
-    const positions: ViewAnchorPosition[] = [
-      { id: "run:a", sourceIndex: 0, index: 0, offset: 0, isMessage: false, members: ["a", "b", "c"] },
-      { id: "agent-4", sourceIndex: 4, index: 1, offset: 0, isMessage: true },
-    ];
-    expect(
-      restoreTopAnchor(
-        captureTopAnchor({ id: "intent:b", sourceIndex: 1, index: 0, offset: 7, isMessage: false }),
-        positions,
-      ),
-    ).toEqual({ id: "run:a", index: 0, offset: 7 });
-  });
-
-  test("a tool-call view position restores to its intent proxy in Intent view", () => {
-    const positions: ViewAnchorPosition[] = [
-      { id: "intent:b", sourceIndex: 1, index: 3, offset: 0, isMessage: false },
-      { id: "agent-4", sourceIndex: 4, index: 4, offset: 0, isMessage: true },
-    ];
-    expect(
-      restoreTopAnchor(captureTopAnchor({ id: "b", sourceIndex: 1, index: 0, offset: 7, isMessage: false }), positions),
-    ).toEqual({ id: "intent:b", index: 3, offset: 7 });
-  });
-
-  test("the same identity at a different source index is another item: the nearest message wins instead", () => {
-    const positions: ViewAnchorPosition[] = [
-      { id: "agent-0", sourceIndex: 0, index: 0, offset: 0, isMessage: true },
-      { id: "intent:b", sourceIndex: 5, index: 1, offset: 0, isMessage: false },
-    ];
-    expect(
-      restoreTopAnchor(captureTopAnchor({ id: "b", sourceIndex: 1, index: 0, offset: 7, isMessage: false }), positions),
-    ).toEqual({ id: "agent-0", index: 0, offset: 7 });
-  });
-
-  test("captures and restores the same stable entry and viewport offset", () => {
-    const anchor = captureTopAnchor({ id: "turn-4", sourceIndex: 4, index: 4, offset: 18, isMessage: true });
-
-    expect(restoreTopAnchor(anchor, [{ id: "turn-4", sourceIndex: 4, index: 2, offset: 18, isMessage: true }])).toEqual(
-      { id: "turn-4", index: 2, offset: 18 },
-    );
-  });
-
   test("captures the stable row crossing the viewport top, not the first rendered overscan row", () => {
     let positions: ViewAnchorPosition[] = [
       { id: "overscan-1", sourceIndex: 1, index: 1, offset: -220, height: 80, isMessage: true },
@@ -4324,35 +4294,6 @@ describe("view-mode anchor preservation", () => {
     rerender({ viewKey: "intent" });
 
     expect(ref.current?.getScrollElement()?.scrollTop).toBe(448);
-  });
-
-  test("falls forward when the following user or agent entry is the nearest surviving message", () => {
-    const anchor = captureTopAnchor({ id: "tool-4", sourceIndex: 4, index: 4, offset: 18, isMessage: false });
-
-    expect(
-      restoreTopAnchor(anchor, [
-        { id: "user-2", sourceIndex: 2, index: 1, offset: 70, isMessage: true },
-        { id: "agent-5", sourceIndex: 5, index: 2, offset: -30, isMessage: true },
-      ]),
-    ).toEqual({ id: "agent-5", index: 2, offset: 18 });
-  });
-
-  test("a hidden anchor falls back to the preceding message when it is closer than the following message", () => {
-    const anchor = captureTopAnchor({
-      id: "tool-9",
-      sourceIndex: 9,
-      index: 9,
-      offset: 18,
-      height: 40,
-      isMessage: false,
-    });
-
-    expect(
-      restoreTopAnchor(anchor, [
-        { id: "user-8", sourceIndex: 8, index: 3, offset: 70, height: 40, isMessage: true },
-        { id: "agent-12", sourceIndex: 12, index: 4, offset: -30, height: 40, isMessage: true },
-      ]),
-    ).toEqual({ id: "user-8", index: 3, offset: 18 });
   });
 
   test("a mode switch restores the stable entry after hidden tool rows change the list height", () => {
@@ -5408,80 +5349,6 @@ describe("gated upward lookahead", () => {
 });
 
 describe("the error anchor's viewport intersection", () => {
-  // The virtualizer renders rows at `data-index`, and the failed turn's end cap
-  // carries `data-turn-error`. jsdom performs no layout, so the rects are
-  // defined outright: the port's box is the viewport the reader sees.
-  function mountErrorRow(el: HTMLDivElement, top: number, bottom: number): void {
-    const row = document.createElement("div");
-    row.setAttribute("data-index", "1");
-    const cap = document.createElement("div");
-    cap.setAttribute("data-turn-error", "");
-    row.appendChild(cap);
-    el.appendChild(row);
-    const rect = new DOMRect(0, top, 100, bottom - top);
-    Object.defineProperty(row, "getBoundingClientRect", { configurable: true, value: () => rect });
-    Object.defineProperty(cap, "getBoundingClientRect", { configurable: true, value: () => rect });
-  }
-
-  function mountViewport(el: HTMLDivElement): void {
-    Object.defineProperty(el, "getBoundingClientRect", {
-      configurable: true,
-      value: () => new DOMRect(0, 0, 300, 500),
-    });
-  }
-
-  function anchored(handle: ReturnType<typeof makeListHandle>) {
-    const seam = makeMeasure(SCROLLED_AWAY);
-    const rendered = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: handle.ref,
-          loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-          measure: seam.measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
-    rendered.rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-    return { ...rendered, set: seam.set };
-  }
-
-  test("a failed row inside the virtualizer's overscan but below the viewport does not resolve the anchor", () => {
-    const handle = makeListHandle();
-    mountViewport(handle.el);
-    mountErrorRow(handle.el, 600, 640); // rendered, far below the port's box
-    const { result, set } = anchored(handle);
-
-    act(() => {
-      // The virtualizer reports the row as rendered (it is in the overscan),
-      // which the old range check took as "seen".
-      handle.setVisibleRange({ startIndex: 1, endIndex: 1 });
-      set({ scrollTop: 0 });
-      handle.el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillError).toBe(true);
-    expect(result.current.pillArrowDirection).toBe("down");
-  });
-
-  test("the anchor resolves once its error cap is actually inside the viewport", () => {
-    const handle = makeListHandle();
-    mountViewport(handle.el);
-    mountErrorRow(handle.el, 100, 140);
-    const { result } = anchored(handle);
-
-    act(() => {
-      handle.setVisibleRange({ startIndex: 1, endIndex: 1 });
-      handle.el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillError).toBe(false);
-    // Only the anchor cleared: the failed turn's own item is still unseen
-    // content below the reader.
-    expect(result.current.pillCount).toBe(1);
-  });
-
   test("reaching the bottom with the failed row above clears the count but not the anchor", () => {
     const handle = makeListHandle();
     mountViewport(handle.el);
@@ -5505,23 +5372,6 @@ describe("the error anchor's viewport intersection", () => {
     expect(result.current.pillArrowDirection).toBe("up");
   });
 
-  test("an unmounted failed row above the visible range points the arrow up", () => {
-    const handle = makeListHandle();
-    mountViewport(handle.el);
-    const other = document.createElement("div");
-    other.setAttribute("data-index", "5");
-    handle.el.appendChild(other); // rows exist; the anchor's row does not
-    const { result } = anchored(handle);
-
-    act(() => {
-      handle.setVisibleRange({ startIndex: 5, endIndex: 9 });
-      handle.el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillError).toBe(true);
-    expect(result.current.pillArrowDirection).toBe("up");
-  });
-
   test("jumping to an unmounted failed row resolves the anchor once committed layout mounts its cap inside the viewport", () => {
     const handle = makeListHandle();
     mountViewport(handle.el);
@@ -5539,7 +5389,7 @@ describe("the error anchor's viewport intersection", () => {
     expect(result.current.pillError).toBe(true);
 
     // Row 1 mounts offscreen first: a committed layout must keep the anchor active.
-    mountErrorRow(handle.el, 600, 640);
+    const { row, cap } = mountErrorRow(handle.el, 600, 640);
     const committedLayout = { isCurrent: () => true } as unknown as CommittedVirtualListLayout;
     act(() => {
       handle.setVisibleRange({ startIndex: 1, endIndex: 1 });
@@ -5550,12 +5400,7 @@ describe("the error anchor's viewport intersection", () => {
 
     // Once the destination row is inside the viewport, a non-current layout waits
     // and the committed layout clears the error anchor with no second scroll event.
-    const row = handle.el.querySelector<HTMLElement>('[data-index="1"]');
-    const cap = row?.querySelector<HTMLElement>("[data-turn-error]");
-    if (!row || !cap) throw new Error("expected mounted error row and cap");
-    const visibleRect = new DOMRect(0, 100, 100, 40);
-    Object.defineProperty(row, "getBoundingClientRect", { configurable: true, value: () => visibleRect });
-    Object.defineProperty(cap, "getBoundingClientRect", { configurable: true, value: () => visibleRect });
+    placeErrorRow(row, cap, 100, 140);
 
     const pendingLayout = { isCurrent: () => false } as unknown as CommittedVirtualListLayout;
     act(() => {
