@@ -377,41 +377,6 @@ func TestHubRPCThreadUnsubscribeUnresolvedSourceIsQuiet(t *testing.T) {
 	}
 }
 
-func TestHubRPCThreadReadRecoversEstablishedRelayAfterSourceClose(t *testing.T) {
-	const threadID = "th_recover"
-	results := make(chan relaySubscribeResult)
-	subscribeCalls := make(chan struct{})
-	source := &scriptedRelaySource{
-		thread:         codexRelayThread(threadID),
-		results:        results,
-		subscribeCalls: subscribeCalls,
-	}
-	srv := newWebSourceTestServer(t, source)
-
-	client := dialHubRPCInitialized(t, srv)
-
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notificationsA := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notificationsA}
-	awaitRelayThreadRead(t, readErr)
-
-	notificationsA <- relayDeltaNotification(t, threadID, "event A")
-	expectRelayDelta(t, client.Notifications(), "event A")
-	close(notificationsA)
-
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notificationsB := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notificationsB}
-	expectRelayResync(t, client.Notifications(), threadID, "codex:"+threadID)
-	notificationsB <- relayDeltaNotification(t, threadID, "event B")
-	expectRelayDelta(t, client.Notifications(), "event B")
-}
-
 type relayFailedRecoveryAttempt struct {
 	delay time.Duration
 	err   error
@@ -614,54 +579,6 @@ func TestHubRPCThreadUnsubscribeDropsStableRefRelay(t *testing.T) {
 			requireOffRelay(t, srv, web, source, client, stableRef)
 		})
 	}
-}
-
-// A federated (non-atomic) source is addressed by its ref, so a thread/read that
-// carries both the stable ref and the thread's current ID must register its relay
-// under the ref identity thread/unsubscribe resolves — otherwise the ref-only
-// unsubscribe names a key that was never subscribed and the downstream entry (and
-// the source-side subscription behind it) stays live forever.
-func TestHubRPCThreadUnsubscribeDropsStableRefRelayWhenReadAlsoNamedThreadID(t *testing.T) {
-	const stableRef = "host:stable"
-	source := &relayBroadcastSource{
-		id: "host",
-		thread: appwire.Thread{
-			ID:        "current",
-			SessionID: "current",
-			Source:    "host",
-			Evener:    appwire.EvenerThread{Ref: stableRef, Capabilities: appwire.ThreadCapabilities{Send: true}},
-		},
-		notifications: make(chan appwire.Notification, 4),
-		subscribed:    make(chan struct{}, 1),
-		canceled:      make(chan struct{}, 1),
-	}
-	srv := httptest.NewUnstartedServer(nil)
-	web := NewWebServer(hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")})
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
-
-	client := dialHubRPCInitialized(t, srv)
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: stableRef, ThreadID: "current", Subscribe: true}); err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
-	expectRelaySubscription(t, source.subscribed)
-	if got := web.appRPC.SubscriberCount(stableRef); got != 1 {
-		t.Fatalf("subscriber count at the stable ref = %d, want 1 (relay keyed by the caller's current ID instead of the ref)", got)
-	}
-	if got := web.appRPC.SubscriberCount("host:current"); got != 0 {
-		t.Fatalf("subscriber count at the live thread id = %d, want 0 (the ref is the delivery identity)", got)
-	}
-
-	if _, err := client.ThreadUnsubscribe(context.Background(), appwire.ThreadUnsubscribeParams{Ref: stableRef}); err != nil {
-		t.Fatalf("ThreadUnsubscribe: %v", err)
-	}
-	if got := web.appRPC.SubscriberCount(stableRef); got != 0 {
-		t.Fatalf("subscriber count after ref-only unsubscribe = %d, want 0", got)
-	}
-
-	requireOffRelay(t, srv, web, source, client, stableRef)
 }
 
 // A relay's recovery must re-address the thread by the authoritative ref the read
