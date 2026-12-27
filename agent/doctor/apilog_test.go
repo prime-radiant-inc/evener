@@ -1147,6 +1147,47 @@ func TestAPIHealthVerdict(t *testing.T) {
 	if strings.Count(human, "\n") != 2 {
 		t.Fatalf("verdict must be a summary line plus one footnote line, got:\n%s", human)
 	}
+
+	// An explicit error_class=="quota_exceeded" overrides the 429 or 402
+	// status that would otherwise read as retryable. That is the value the
+	// transport layer records for a quota-exhausted 429
+	// (explicitAPIAttemptErrorClass classifies from the adapter's typed
+	// error), so this bucket counts real traffic rather than standing
+	// reserved for a future fix.
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{name: "429 explicit quota_exceeded", status: http.StatusTooManyRequests},
+		{name: "402 explicit quota_exceeded", status: http.StatusPaymentRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			bucket := stateHomeBucket(base, hash1)
+			attempt := apiHealthAttempt("ag_quota", 1, apilog.AttemptProviderReject)
+			attempt.ErrorClass = llm.KindQuotaExceeded.String()
+			attempt.ErrorMessage = "quota exceeded"
+			attempt.Response = &apilog.APIAttemptResponse{
+				StatusCode: intp(tc.status),
+				Body:       apilog.EncodeBody([]byte("{}")),
+			}
+			writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt, doctorSettlement(attempt, 1)}, schema.SessionMeta{})
+
+			res, err := APIHealth(context.Background(), base, sidA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.ErrorsByClass[apiErrorClassQuota] != 1 {
+				t.Fatalf("quota errors = %d, want 1 (explicit error_class=quota_exceeded overrides status %d)", res.ErrorsByClass[apiErrorClassQuota], tc.status)
+			}
+			if res.ErrorsByClass[apiErrorClassRetryable] != 0 {
+				t.Fatalf("retryable errors = %d, want 0", res.ErrorsByClass[apiErrorClassRetryable])
+			}
+			if res.ErrorsByClass[apiErrorClassPermanent] != 0 {
+				t.Fatalf("permanent errors = %d, want 0", res.ErrorsByClass[apiErrorClassPermanent])
+			}
+		})
+	}
 }
 
 // TestAPIHealthRecordedEmptyCountsCompactZeroResponses exercises the
