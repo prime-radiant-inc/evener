@@ -2235,6 +2235,7 @@ describe("the form", () => {
     // Draft equals landed: clean, no replacement error.
     expect(refusalShown("instance-replaced")).toBe(false);
     expect(saveButton().disabled).toBe(true);
+    expect(fake.calls.filter((c) => c.method === "evener/instance/edit")).toHaveLength(1);
 
     await user.clear(field("Base URL"));
     await fill(user, field("Base URL"), "https://gw.example.test/v1");
