@@ -292,6 +292,9 @@ for the background queue.
    notifications across the read's snapshot boundary and publishes the model.
    For an agent-started session, the shared client validates the opening
    input's `agentRef` and `agentSessionId` and keeps the task text verbatim.
+   For remote sessions, the hub qualifies `agentRef` with the source ID in
+   pending mutations, live updates and history reads. It leaves the sending
+   instance's `agentSessionId` unchanged.
    The transcript identifies the starting agent in the speaker header,
    separate from the task body.
    The [model-only frame](history-content.md#request-only-frame-escaping)

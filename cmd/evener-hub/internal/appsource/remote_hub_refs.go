@@ -544,10 +544,14 @@ func (s *RemoteHubSource) translateRawItemActor(raw json.RawMessage) json.RawMes
 		return raw
 	}
 	var kind, ref string
-	if json.Unmarshal(actor["kind"], &kind) != nil || kind != "manager" || json.Unmarshal(actor["managerRef"], &ref) != nil {
+	if json.Unmarshal(actor["kind"], &kind) != nil || (kind != "manager" && kind != "agent") {
 		return raw
 	}
-	actor["managerRef"], _ = json.Marshal(s.fromRemoteNestedRef(ref))
+	field := kind + "Ref"
+	if json.Unmarshal(actor[field], &ref) != nil {
+		return raw
+	}
+	actor[field], _ = json.Marshal(s.fromRemoteNestedRef(ref))
 	fields["actor"], _ = json.Marshal(actor)
 	encoded, _ := json.Marshal(fields)
 	return encoded
@@ -626,7 +630,7 @@ func (s *RemoteHubSource) translateThreadRaw(raw json.RawMessage, forwarded appw
 		}
 		// Pending steering input entries carry the same "actor" object as a
 		// transcript item, so the per-entry rewriter that projects item actors
-		// applies unchanged: only actor.managerRef moves, unknown fields stay.
+		// applies unchanged: only the actor's ref moves, unknown fields stay.
 		if rawMutations, ok := evenerFields["pendingMutations"]; ok && len(rawMutations) > 0 {
 			evenerFields["pendingMutations"] = s.rewriteRawArray(rawMutations, s.translateRawItemActor)
 		}
