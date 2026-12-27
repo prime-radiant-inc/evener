@@ -308,7 +308,7 @@ This reference contract is not itself the runtime system prompt, but the followi
   jobs and `<delegate-notification delegate_id="dlg_..." kind="report">` for direct delegates.
   Your delegates handle their own children's attention.
 - Use `job_watch` when a condition should notify the watcher. `source` is typed:
-  `self`, granted `parent`, a stable `dlg_...`, or a visible shell `job_...`.
+  `self`, granted `parent`, a native `dlg_...`, or a visible shell `job_...`.
   Delivery is implicit to the creating session. Use output/progress triggers for
   shell sources and event filters for session/delegate sources.
 - Use `job_status(job_id=...)` for metadata-only orientation. A shell target
@@ -929,8 +929,8 @@ Sources:
 | Source | Meaning | Authorization |
 | --- | --- | --- |
 | `self` | This session's public events | Always allowed, subject to loop guards |
-| `parent` | Immediate parent session's public events | Only inside a child created with `delegate(watch_parent:true)` |
-| `dlg_...` | A stable direct delegate's bounded public events | Allowed when the delegate is controllable by this session; binds its current generation and ends with it, recreate for the next run |
+| `parent` | Immediate parent session's public events | Only inside a native child created with `delegate(watch_parent:true)` |
+| `dlg_...` | A running direct native delegate's bounded public events | Allowed when the delegate is controllable by this session; binds its current generation and ends with it, recreate for the next run |
 | `job_...` | A shell job's output or progress | Allowed when the job is owned by this session or a live descendant session |
 
 A background shell normally notifies its owner when it finishes.
@@ -938,9 +938,18 @@ A background shell normally notifies its owner when it finishes.
 to an ancestor without waking that ancestor. Reading a transcript
 creates no watch.
 
-To observe another session's shell completions, select an
-authorized `parent` or `dlg_...` source and include
-`job.notification` in `events`. Check the job ID in the frame.
+Ask the owner to relay results. For an ACP child, use its report
+or [read retained output](#reading-job-output) by job ID. Only
+[native delegate relationships](../../agent/delegate_tree_watch.go)
+support `parent` and `dlg_...` watches.
+
+To observe shell completions on either session source, include
+`job.notification` in `events`. Recheck your target after registration
+and on every signal, even when the frame names another job.
+The watch skips earlier events and [keys pending frames by
+session](../../agent/watch_fire.go). A later completion can
+replace one you haven't received yet.
+
 A [concrete shell source](../../agent/watch_config.go) rejects
 `events`. Use `output_match` or `progress_interval_ms` for that
 job. A [Manager hub watch](#manager-observation-evidence)

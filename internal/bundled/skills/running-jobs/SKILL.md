@@ -43,10 +43,12 @@ can mean buffering. `job_stop` retains output. Search the `job:` ref
 with `read_transcript(transcript_ref, output_match=<regex>, context_lines=5)`
 or, in code mode, `tools.read_transcript({transcript_ref, output_match, context_lines})`.
 
-Reading output creates no watch. The owner normally gets the completion
-notice. Reading final status as owner can consume it. For another session's
-completions, watch `events: ["job.notification"]` on an authorized `parent`
-or direct delegate. Check the job ID in the frame.
+Reading output creates no watch. The owner's final status read can
+consume the completion notice. Ask the owner to relay results. For
+ACP children use the report or retained `job:` output. With native
+delegates, watch `events: ["job.notification"]` on a granted `parent`
+or running direct delegate. Recheck your job after registration and
+on any signal. A later completion can replace an earlier frame.
 
 Keep requested services running. Stop unneeded helpers. In one-shot runs,
 use `job_watch(operation="create", source=<job_id>, progress_interval_ms=180000)`

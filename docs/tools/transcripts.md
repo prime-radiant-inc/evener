@@ -339,11 +339,15 @@ Omit `range` and `expand_turn`. The only explicit job format,
 
 For `job_status: terminal`, read the retained output directly.
 For `running`, Evener normally notifies the owner at completion.
-If another session owns the job, arrange for the owner to relay
-the result or watch `job.notification` on that session if allowed.
-A session watch does not replay earlier completions. Check once
-after registration in case the job already finished. A shell job
-ID accepts output and progress watches only. Avoid polling.
+Ask another owner to relay the result. For an ACP child, use its
+report or the retained `job:` output. A native delegate with
+`watch_parent` can watch its parent for `job.notification`. A parent
+can watch a running direct native delegate for the same event.
+
+Check your job after registration and on each signal, even if the
+frame names a different job. Session watches skip past events and
+can replace a pending frame with a later one. A shell job ID
+accepts output and progress watches only. Avoid polling.
 
 An exact local ref can reach a different session or project under the
 same state home. Read only output the user authorized. A read cannot
