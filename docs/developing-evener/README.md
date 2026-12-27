@@ -44,6 +44,8 @@ Keep those references current when changing the behavior they describe.
   knob nothing reads is visible.
 - **[worktrees.md](worktrees.md)** — the `manage_worktree` tool and delegate
   worktree isolation: what a worktree is for here and how it's cleaned up.
+- **[debugging.md](debugging.md)** — choose evidence for a symptom, test a
+  suspected cause, and rebuild the affected clients and services.
 - **[agentic-testing.md](agentic-testing.md)** — the practical guide for
   running a `test/scenarios/` card against a live `evener hub` + `evener`:
   hermetic workdirs, the setup checklist, and recipes for common scenario
@@ -51,8 +53,8 @@ Keep those references current when changing the behavior they describe.
 - **[agent-test-serial-prefix.md](agent-test-serial-prefix.md)** — measured
   cost of the `agent` package's serial-prefix tests and why most of that
   time is stuck rather than parallelizable.
-- **[performance-profiling.md](performance-profiling.md)** — tools for
-  measuring and optimizing evener's per-round framework overhead.
+- **[performance-profiling.md](performance-profiling.md)** — measure round times,
+  capture profiles, and compare heap growth across turns.
 - **[memory-efficiency.md](memory-efficiency.md)** — how to bound retained
   heap, peak memory, and allocation churn: cache and queue budgets, reference
   versus payload retention, Go slice and conversion traps, web client

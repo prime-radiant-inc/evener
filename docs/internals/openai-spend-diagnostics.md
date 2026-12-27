@@ -1,75 +1,78 @@
-# OpenAI Spend Diagnostics
+# OpenAI spend diagnostics
 
-Evener records OpenAI provider attempts in the canonical private per-session API log:
-`<state-dir>/sessions/<session-id>.api.jsonl`. Semantic transcripts do not contain
-provider attempt records or bodies. Use `evener doctor apilog` so selectors and project
-buckets resolve through Evener's own state model.
+Use `evener doctor apilog` to see which attempts consumed tokens and
+whether retries or changes to the prompt explain a spike. Check the
+provider's billing records for the actual charge.
 
-## Quick Audit
+## Quick audit
 
-Run a per-session summary:
+Evener leaves API logging off by default. For a controlled reproduction,
+start the session with `--api-log on` only if you can store provider
+requests and responses privately. Protect the session's `.api.jsonl`
+file. The transcript cannot supply missing provider records.
+
+Set `session` to the session ID or transcript reference. If the run used
+a custom state directory, pass the same `--state-dir` to each command.
 
 ```sh
-evener doctor apilog <selector> --summary
+evener doctor apilog "$session" --summary
+evener doctor apilog "$session" --json
+evener doctor apilog "$session" --cache-spikes --threshold 50000 --json
+evener doctor apilog "$session" --health
 ```
 
-Look for large uncached prompt spikes:
+1. Check the summary for calls, errors, empty responses, token counts,
+   and average latency. Each retry counts as another attempt. Use
+   `--health` to count groups with at least three recorded attempts.
+2. Check `calls` for large uncached inputs. The threshold includes the
+   boundary and defaults to 50,000 tokens. An attempt with no recorded
+   input count cannot match. The first request may fill a cold cache.
+   For repeated spikes, compare tool output volume, changes to the prompt
+   prefix, compaction, and switches of model or endpoint.
+3. In the unfiltered JSON, group attempts by `attempt_group_id` and
+   check `finish_reason` when present. A settlement records the outcome
+   of the outer call. A missing final count (`-` in text) can mean
+   `unsettled` at clean EOF or `unknown_outside_range` if the log ends
+   partway through a record. Recheck a live session before drawing
+   conclusions.
 
-```sh
-evener doctor apilog <selector> --cache-spikes --threshold 50000
-```
+The detail view keeps the latest 100 matching attempts. Check
+`matching_calls` and `calls_truncated` before counting rows. The separate
+`settlements` list keeps up to 100 recent records regardless of the
+attempt filter. Totals cover **all recorded attempts** in the session,
+even when the filter matches none. `--summary` shortens text output only.
 
-`<selector>` may be a session ID or transcript ref. Add `--state-dir <path>` when
-inspecting an override/scratch state root.
+## Read the token counts
 
-## Metric Interpretation
+The [Responses adapter](../../llm/providers/responses/response.go)
+subtracts cached tokens from the provider's input count once, with a
+floor of zero. Suppose the provider reports 80,000 input tokens, 60,000
+cached tokens, 1,000 output tokens, and 81,000 total tokens.
 
-`input_tokens` in JSON output (`in_tok` in the human table) is Evener's normalized
-uncached input count. The OpenAI adapter has already subtracted the provider's
-cached-token subset. `uncached_input_tokens` in JSON (`uncached` in the human
-table) is the same normalized value and is what `--cache-spikes` compares with
-the threshold; it does not subtract cache reads a second time.
+| JSON field | Value | Meaning |
+|---|---:|---|
+| `input_tokens` and `uncached_input_tokens` | 20,000 | The same new input, shown as `in_tok` and `uncached`. This attempt falls below the default spike threshold. |
+| `cache_read_tokens` | 60,000 | Input served from the prompt cache. |
+| `output_tokens` | 1,000 | Output reported by the provider. |
+| `totals.total_tokens` for this attempt alone | 81,000 | The recorded total can include cached input. Summing normalized input and output would give 21,000. |
 
-`cache_read_tokens` is the number of prompt tokens served from provider prompt
-cache (`cache_read` in the summary). It is reported separately from
-`input_tokens`. Cache reads are still billable on OpenAI, but they are expected
-to be cheaper than uncached prompt input. A rising cache-read count usually
-means the session is reusing stable prompt prefix content.
+Doctor sums each available counter independently. A missing counter
+leaves a gap in the evidence. JSON totals also include `cache_write_tokens`
+and `cache_write_1h_tokens` when the log supplies them.
 
-The summary prints calls, empty responses, errors, normalized input tokens,
-output tokens, cache-read tokens, `total`, and average latency. Here `total` is
-Evener's normalized input-plus-output total; it does not add cache-read tokens.
-The command does not calculate cache-write totals or a cache-hit percentage.
+## Check the cache key and retention separately
 
-The detailed human table prints one row per provider attempt. It includes the
-attempt and group IDs, attempt index, provider/model, outcome, settlement state,
-settlement-derived final attempt count, latency, token counts, text length, and
-tool-call count. A `-` final-attempt count means no count was established: a
-clean EOF is `unsettled`, while a partial tail is `unknown_outside_range`.
+For a nonblank session ID, `Session.applyModelRequestMetadata` fills
+a blank `prompt_cache_key` with `evener-session-<session-id>` and a blank
+`prompt_cache_retention` with `24h`. It preserves explicit values at this
+stage.
 
-`--cache-spikes` filters that same attempt table to rows whose normalized
-uncached input meets or exceeds the threshold. These are candidates for context
-churn. A spike can be expected on the first call of a session or after major
-context changes, but repeated spikes in the same session usually deserve a look
-at transcript growth, changing system/developer prompt content, tool-result
-bulk, or missing cache-key continuity.
+[`llm.ShapeRequest`](../../llm/registry_shape.go) then checks the
+resolved model and endpoint's capabilities for **each** field. It can
+drop either field, even an explicit value. For example, a fallback can
+keep the key and drop retention. Check the resolved capabilities on
+each attempt before inferring what reached the provider. A stable key
+alone cannot guarantee a cache hit.
 
-## OpenAI Prompt Cache Defaults
-
-Evener applies conservative OpenAI prompt-cache defaults at the session request
-boundary:
-
-- OpenAI requests for allowlisted model families receive a stable per-session
-  `prompt_cache_key` of `evener-session-<session-id>` when the request does not
-  already set one.
-- OpenAI requests for those same allowlisted model families receive
-  `prompt_cache_retention=24h` when the request does not already set retention.
-- Explicit `prompt_cache_key` values are preserved. Explicit
-  `prompt_cache_retention` values are preserved for public API-key transport.
-- The allowlist is intentionally conservative: `gpt-5*` and `gpt-4.1*` model
-  families.
-- OAuth-backed ChatGPT/Codex transport omits `prompt_cache_retention` on the
-  wire because that backend rejects the public Responses API field.
-
-The intent is to keep long agent sessions on a stable cache namespace without
-changing callers that already selected explicit prompt-cache behavior.
+See the [session request tests](../../agent/session_openai_prompt_cache_test.go)
+and [doctor command reference](../../cmd/evener-doctor/README.md).
