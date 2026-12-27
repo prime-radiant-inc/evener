@@ -7,29 +7,13 @@ import {
   positionedFragmentTurn,
   SHA_IMAGE,
   testHydrate,
-  testThread,
+  testHydrateOlder,
   toolModelTurn,
+  toolWireTurn,
+  wireTurn,
 } from "./testing/reducerTestKit";
-import { hydrateThread, mergeOlderItemPage, prependOlderTurns } from "./transcriptHistory";
-import type { ThreadItem, ThreadTurnsListResponse, Turn } from "./types.gen";
-
-function toolWireTurn(turnId: string, itemId: string, callId: string, overrides: Partial<ThreadItem> = {}): Turn {
-  return {
-    id: turnId,
-    status: "completed",
-    itemsView: "full",
-    items: [
-      {
-        id: itemId,
-        turnId,
-        type: "commandExecution",
-        toolName: "shell",
-        callId,
-        ...overrides,
-      },
-    ],
-  };
-}
+import { mergeOlderItemPage, prependOlderTurns } from "./transcriptHistory";
+import type { ThreadTurnsListResponse } from "./types.gen";
 
 function countIdentityReadsForMerge(count: number, includeTool: boolean): number {
   let reads = 0;
@@ -121,29 +105,24 @@ test("a sha+bytes image with no known session keeps the data-URI (unknown-sessio
   const wireModel = { ...model, imageSessionId: "", threadId: "" };
   const page: ThreadTurnsListResponse = {
     data: [
-      {
-        id: "turn_0",
-        status: "completed",
-        itemsView: "full",
-        items: [
-          {
-            type: "userMessage",
-            id: "item_paged",
-            turnId: "turn_0",
-            text: "older",
-            status: "completed",
-            images: [
-              {
-                type: "image",
-                name: "photo.png",
-                mediaType: "image/png",
-                data: "iVBORw0KGgo=",
-                metadata: { sha: SHA_IMAGE },
-              },
-            ],
-          },
-        ],
-      },
+      wireTurn("turn_0", [
+        {
+          type: "userMessage",
+          id: "item_paged",
+          turnId: "turn_0",
+          text: "older",
+          status: "completed",
+          images: [
+            {
+              type: "image",
+              name: "photo.png",
+              mediaType: "image/png",
+              data: "iVBORw0KGgo=",
+              metadata: { sha: SHA_IMAGE },
+            },
+          ],
+        },
+      ]),
     ],
     nextCursor: undefined,
   };
@@ -154,14 +133,10 @@ test("a sha+bytes image with no known session keeps the data-URI (unknown-sessio
 });
 
 test("prependOlderTurns keeps order and advances olderCursor", () => {
-  const thread = testThread({ turns: [{ id: "turn_2", status: "completed", itemsView: "full", items: [] }] });
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
+  const model = testHydrateOlder({ turns: [wireTurn("turn_2", [])] });
 
   const resp: ThreadTurnsListResponse = {
-    data: [
-      { id: "turn_0", status: "completed", itemsView: "full", items: [] },
-      { id: "turn_1", status: "completed", itemsView: "full", items: [] },
-    ],
+    data: [wireTurn("turn_0", []), wireTurn("turn_1", [])],
     nextCursor: "cursor_0",
   };
   const result = prependOlderTurns(model, resp);
@@ -172,8 +147,7 @@ test("prependOlderTurns keeps order and advances olderCursor", () => {
 });
 
 test("a page that names no successor cursor names the frontier exhausted", () => {
-  const thread = testThread({ turns: [{ id: "turn_2", status: "completed", itemsView: "full", items: [] }] });
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
+  const model = testHydrateOlder({ turns: [wireTurn("turn_2", [])] });
 
   const result = prependOlderTurns(model, { data: [], nextCursor: undefined } as unknown as ThreadTurnsListResponse);
 
@@ -188,8 +162,7 @@ test("a page that names no successor cursor names the frontier exhausted", () =>
 // a nil slice marshals as JSON `null`, not `[]`) must not crash and must
 // behave as "an empty page" rather than losing the turns already in model.
 test("prependOlderTurns tolerates a wire-nullable data array (treats it as an empty page)", () => {
-  const thread = testThread({ turns: [{ id: "turn_2", status: "completed", itemsView: "full", items: [] }] });
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
+  const model = testHydrateOlder({ turns: [wireTurn("turn_2", [])] });
 
   const resp = { nextCursor: "cursor_0" } as unknown as ThreadTurnsListResponse;
   const result = prependOlderTurns(model, resp);
@@ -306,18 +279,14 @@ test("mergeOlderItemPage preserves an older empty metadata turn beside an unrela
 
   const merged = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "older-empty",
-        status: "completed",
-        itemsView: "full",
+      wireTurn("older-empty", [], {
         startedAt: 10,
         completedAt: 20,
         durationMs: 10,
         usage: { inputTokens: 3 },
         cost: "0.03",
         error: { message: "older turn error" },
-        items: [],
-      },
+      }),
     ],
   });
 
@@ -335,18 +304,14 @@ test("mergeOlderItemPage preserves an older empty metadata turn beside an unrela
 test("mergeOlderItemPage preserves a fresh empty metadata turn beside an unrelated older result", () => {
   const model = testHydrate({
     turns: [
-      {
-        id: "fresh-empty",
-        status: "completed",
-        itemsView: "full",
-        items: [],
+      wireTurn("fresh-empty", [], {
         startedAt: 30,
         completedAt: 40,
         durationMs: 10,
         usage: { outputTokens: 4 },
         cost: "0.04",
         error: { message: "fresh turn error" },
-      },
+      }),
     ],
   });
 
@@ -372,17 +337,9 @@ test("mergeOlderItemPage preserves metadata on a consumed result-only turn", () 
 
   const merged = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "older-result",
-        status: "completed",
-        itemsView: "full",
-        startedAt: 50,
-        completedAt: 60,
-        durationMs: 10,
-        usage: { inputTokens: 5 },
-        cost: "0.05",
-        error: { message: "consumed turn error" },
-        items: [
+      wireTurn(
+        "older-result",
+        [
           {
             id: "item_tool_result_0_0",
             turnId: "older-result",
@@ -393,7 +350,15 @@ test("mergeOlderItemPage preserves metadata on a consumed result-only turn", () 
             status: "completed",
           },
         ],
-      },
+        {
+          startedAt: 50,
+          completedAt: 60,
+          durationMs: 10,
+          usage: { inputTokens: 5 },
+          cost: "0.05",
+          error: { message: "consumed turn error" },
+        },
+      ),
     ],
   });
 
@@ -893,36 +858,31 @@ test("mergeOlderItemPage keeps normalized fresh traversal when an older bridge j
     }),
   ];
 
-  const bridge = {
-    id: "old-bridge",
-    status: "completed" as const,
-    itemsView: "full" as const,
-    items: [
-      {
-        id: "item_tool_1_0",
-        turnId: "old-bridge",
-        type: "commandExecution",
-        callId: "call-order-bridge",
-        position: { entry: 1, item: 0 },
-      },
-      {
-        id: "item_tool_result_3_0",
-        turnId: "old-bridge",
-        type: "commandExecution",
-        callId: "call-order-bridge",
-        position: { entry: 1, item: 2 },
-        output: "older late",
-      },
-      {
-        id: "item_tool_result_2_0",
-        turnId: "old-bridge",
-        type: "commandExecution",
-        callId: "call-order-bridge",
-        position: { entry: 1, item: 1 },
-        output: "older early",
-      },
-    ],
-  };
+  const bridge = wireTurn("old-bridge", [
+    {
+      id: "item_tool_1_0",
+      turnId: "old-bridge",
+      type: "commandExecution",
+      callId: "call-order-bridge",
+      position: { entry: 1, item: 0 },
+    },
+    {
+      id: "item_tool_result_3_0",
+      turnId: "old-bridge",
+      type: "commandExecution",
+      callId: "call-order-bridge",
+      position: { entry: 1, item: 2 },
+      output: "older late",
+    },
+    {
+      id: "item_tool_result_2_0",
+      turnId: "old-bridge",
+      type: "commandExecution",
+      callId: "call-order-bridge",
+      position: { entry: 1, item: 1 },
+      output: "older early",
+    },
+  ]);
 
   const merged = mergeOlderItemPage(model, { data: [bridge] });
   expect(merged.turns.flatMap((turn) => turn.items).find((item) => item.callId === "call-order-bridge")).toMatchObject({
@@ -1057,11 +1017,9 @@ test("mergeOlderItemPage retains a warning-only run after a collapsed anchor", (
   const model = testHydrate({
     turns: [fragmentTurn("fresh-f", ["a", "c"])],
   });
-  const warning = {
-    id: "old-b",
-    status: "completed" as const,
-    itemsView: "fragment" as const,
-    items: [
+  const warning = wireTurn(
+    "old-b",
+    [
       {
         id: "warning-b",
         turnId: "old-b",
@@ -1070,7 +1028,8 @@ test("mergeOlderItemPage retains a warning-only run after a collapsed anchor", (
         status: "completed" as const,
       },
     ],
-  };
+    { itemsView: "fragment" },
+  );
 
   const result = mergeOlderItemPage(model, {
     data: [positionedFragmentTurn("old-a", [["a", 1]]), warning, positionedFragmentTurn("old-c", [["c", 3]])],
@@ -1089,11 +1048,9 @@ test("mergeOlderItemPage places an unpositioned warning run with its next positi
       positionedFragmentTurn("fresh-c", [["c", 4]]),
     ],
   });
-  const warning = {
-    id: "old-warning",
-    status: "completed" as const,
-    itemsView: "fragment" as const,
-    items: [
+  const warning = wireTurn(
+    "old-warning",
+    [
       {
         id: "warning-item",
         turnId: "old-warning",
@@ -1102,7 +1059,8 @@ test("mergeOlderItemPage places an unpositioned warning run with its next positi
         status: "completed" as const,
       },
     ],
-  };
+    { itemsView: "fragment" },
+  );
 
   const result = mergeOlderItemPage(model, {
     data: [
@@ -1209,36 +1167,30 @@ test("mergeOlderItemPage uses the earliest compatible successor anchor", () => {
 });
 
 test("mergeOlderItemPage merges shared turns and transcript items in position order with current precedence", () => {
-  const thread = testThread({
+  const model = testHydrateOlder({
     turns: [
-      {
-        id: "live-turn",
-        status: "completed",
-        itemsView: "full",
-        items: [
-          {
-            id: "live-k1",
-            transcriptKey: "k1",
-            position: { entry: 2, item: 1 },
-            turnId: "live-turn",
-            type: "agentMessage",
-            text: "new text",
-            status: "completed",
-          },
-          {
-            id: "live-k2",
-            transcriptKey: "k2",
-            position: { entry: 3, item: 1 },
-            turnId: "live-turn",
-            type: "agentMessage",
-            text: "current-only",
-            status: "completed",
-          },
-        ],
-      },
+      wireTurn("live-turn", [
+        {
+          id: "live-k1",
+          transcriptKey: "k1",
+          position: { entry: 2, item: 1 },
+          turnId: "live-turn",
+          type: "agentMessage",
+          text: "new text",
+          status: "completed",
+        },
+        {
+          id: "live-k2",
+          transcriptKey: "k2",
+          position: { entry: 3, item: 1 },
+          turnId: "live-turn",
+          type: "agentMessage",
+          text: "current-only",
+          status: "completed",
+        },
+      ]),
     ],
   });
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
   const current = model.turns[0];
   if (!current) throw new Error("expected current turn");
   const currentItem = current.items[0];
@@ -1250,11 +1202,9 @@ test("mergeOlderItemPage merges shared turns and transcript items in position or
 
   const result = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "historical-turn",
-        status: "inProgress",
-        itemsView: "full",
-        items: [
+      wireTurn(
+        "historical-turn",
+        [
           {
             id: "old-k0",
             transcriptKey: "k0",
@@ -1276,7 +1226,8 @@ test("mergeOlderItemPage merges shared turns and transcript items in position or
             status: "inProgress",
           },
         ],
-      },
+        { status: "inProgress" },
+      ),
     ],
     nextCursor: "cursor_0",
   });
@@ -1298,13 +1249,11 @@ test("mergeOlderItemPage merges shared turns and transcript items in position or
 });
 
 test("mergeOlderItemPage preserves older settled payload and usage when the current same-key fragment omits them", () => {
-  const thread = testThread({
+  const model = testHydrateOlder({
     turns: [
-      {
-        id: "shared-turn",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "shared-turn",
+        [
           {
             id: "current-item",
             transcriptKey: "shared-key",
@@ -1315,19 +1264,15 @@ test("mergeOlderItemPage preserves older settled payload and usage when the curr
             status: "completed",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
   });
-
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
   const result = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "shared-turn",
-        status: "completed",
-        usage: { inputTokens: 11, outputTokens: 7, totalTokens: 18 },
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "shared-turn",
+        [
           {
             id: "older-item",
             transcriptKey: "shared-key",
@@ -1342,7 +1287,8 @@ test("mergeOlderItemPage preserves older settled payload and usage when the curr
             status: "completed",
           },
         ],
-      },
+        { usage: { inputTokens: 11, outputTokens: 7, totalTokens: 18 }, itemsView: "fragment" },
+      ),
     ],
   });
 
@@ -1363,61 +1309,49 @@ test.each([
   ["explicit empty text remains empty", "", ""],
   ["explicit nonempty text remains the newer text", "newer text", "newer text"],
 ])("mergeOlderItemPage preserves same-key text presence semantics: %s", (_case, newerText, expectedText) => {
-  const model = hydrateThread(
-    {
-      thread: testThread({
-        turns: [
+  const model = testHydrate({
+    turns: [
+      wireTurn(
+        "shared-turn",
+        [
           {
-            id: "shared-turn",
-            status: "completed",
-            itemsView: "fragment",
-            items: [
-              {
-                id: "newer-item",
-                transcriptKey: "shared-key",
-                position: { entry: 2, item: 0 },
-                turnId: "shared-turn",
-                type: "agentMessage",
-                ...(newerText === undefined ? {} : { text: newerText }),
-                status: "completed",
-              },
-              {
-                id: "newer-after",
-                transcriptKey: "after-key",
-                position: { entry: 2, item: 1 },
-                turnId: "shared-turn",
-                type: "agentMessage",
-                text: "after",
-                status: "completed",
-              },
-            ],
-          },
-        ],
-      }),
-    },
-    "ref_t",
-    1000,
-  );
-
-  const result = mergeOlderItemPage(model, {
-    data: [
-      {
-        id: "shared-turn",
-        status: "completed",
-        itemsView: "full",
-        items: [
-          {
-            id: "settled-item",
+            id: "newer-item",
             transcriptKey: "shared-key",
             position: { entry: 2, item: 0 },
             turnId: "shared-turn",
             type: "agentMessage",
-            text: "settled text",
-            output: "settled output",
+            ...(newerText === undefined ? {} : { text: newerText }),
+            status: "completed",
+          },
+          {
+            id: "newer-after",
+            transcriptKey: "after-key",
+            position: { entry: 2, item: 1 },
+            turnId: "shared-turn",
+            type: "agentMessage",
+            text: "after",
             status: "completed",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
+    ],
+  });
+
+  const result = mergeOlderItemPage(model, {
+    data: [
+      wireTurn("shared-turn", [
+        {
+          id: "settled-item",
+          transcriptKey: "shared-key",
+          position: { entry: 2, item: 0 },
+          turnId: "shared-turn",
+          type: "agentMessage",
+          text: "settled text",
+          output: "settled output",
+          status: "completed",
+        },
+      ]),
     ],
     nextCursor: "cursor_0",
   });
@@ -1433,39 +1367,27 @@ test.each([
 });
 
 test("mergeOlderItemPage keeps omitted text absent across repeated same-key merges", () => {
-  const model = hydrateThread(
-    {
-      thread: testThread({
-        turns: [
-          {
-            id: "shared-turn",
-            status: "completed",
-            itemsView: "fragment",
-            items: [{ id: "newer-item", transcriptKey: "shared-key", turnId: "shared-turn", type: "agentMessage" }],
-          },
-        ],
-      }),
-    },
-    "ref_t",
-    1000,
-  );
+  const model = testHydrate({
+    turns: [
+      wireTurn(
+        "shared-turn",
+        [{ id: "newer-item", transcriptKey: "shared-key", turnId: "shared-turn", type: "agentMessage" }],
+        { itemsView: "fragment" },
+      ),
+    ],
+  });
   const page = {
     data: [
-      {
-        id: "shared-turn",
-        status: "completed" as const,
-        itemsView: "full" as const,
-        items: [
-          {
-            id: "settled-item",
-            transcriptKey: "shared-key",
-            turnId: "shared-turn",
-            type: "agentMessage" as const,
-            text: "settled text",
-            status: "completed" as const,
-          },
-        ],
-      },
+      wireTurn("shared-turn", [
+        {
+          id: "settled-item",
+          transcriptKey: "shared-key",
+          turnId: "shared-turn",
+          type: "agentMessage" as const,
+          text: "settled text",
+          status: "completed" as const,
+        },
+      ]),
     ],
     nextCursor: "cursor_0",
   };
@@ -1479,47 +1401,33 @@ test("mergeOlderItemPage keeps omitted text absent across repeated same-key merg
 });
 
 test("an even older omitted fragment does not erase an older provided text", () => {
-  const model = hydrateThread(
-    {
-      thread: testThread({
-        turns: [
-          {
-            id: "shared-turn",
-            status: "completed",
-            itemsView: "fragment",
-            items: [{ id: "newer-item", transcriptKey: "shared-key", turnId: "shared-turn", type: "agentMessage" }],
-          },
-        ],
-      }),
-    },
-    "ref_t",
-    1000,
-  );
+  const model = testHydrate({
+    turns: [
+      wireTurn(
+        "shared-turn",
+        [{ id: "newer-item", transcriptKey: "shared-key", turnId: "shared-turn", type: "agentMessage" }],
+        { itemsView: "fragment" },
+      ),
+    ],
+  });
   const provided = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "shared-turn",
-        status: "completed",
-        itemsView: "full",
-        items: [
-          {
-            id: "provided-item",
-            transcriptKey: "shared-key",
-            turnId: "shared-turn",
-            type: "agentMessage",
-            text: "A",
-          },
-        ],
-      },
+      wireTurn("shared-turn", [
+        {
+          id: "provided-item",
+          transcriptKey: "shared-key",
+          turnId: "shared-turn",
+          type: "agentMessage",
+          text: "A",
+        },
+      ]),
     ],
   });
   const result = mergeOlderItemPage(provided, {
     data: [
-      {
-        id: "shared-turn",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "shared-turn",
+        [
           {
             id: "omitted-item",
             transcriptKey: "shared-key",
@@ -1527,7 +1435,8 @@ test("an even older omitted fragment does not erase an older provided text", () 
             type: "agentMessage",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
   });
 
@@ -1535,13 +1444,11 @@ test("an even older omitted fragment does not erase an older provided text", () 
 });
 
 test("mergeOlderItemPage retains the older status when an equal-rank newer item omits status", () => {
-  const thread = testThread({
+  const model = testHydrateOlder({
     turns: [
-      {
-        id: "shared-turn",
-        status: "inProgress",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "shared-turn",
+        [
           {
             id: "newer-item",
             transcriptKey: "shared-key",
@@ -1551,18 +1458,15 @@ test("mergeOlderItemPage retains the older status when an equal-rank newer item 
             text: "newer text without status",
           },
         ],
-      },
+        { itemsView: "fragment", status: "inProgress" },
+      ),
     ],
   });
-
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
   const result = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "shared-turn",
-        status: "inProgress",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "shared-turn",
+        [
           {
             id: "older-item",
             transcriptKey: "shared-key",
@@ -1573,7 +1477,8 @@ test("mergeOlderItemPage retains the older status when an equal-rank newer item 
             status: "inProgress",
           },
         ],
-      },
+        { itemsView: "fragment", status: "inProgress" },
+      ),
     ],
   });
 
@@ -1581,13 +1486,11 @@ test("mergeOlderItemPage retains the older status when an equal-rank newer item 
 });
 
 test("mergeOlderItemPage retains older identity when a newer matching item omits it", () => {
-  const thread = testThread({
+  const model = testHydrateOlder({
     turns: [
-      {
-        id: "shared-turn",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "shared-turn",
+        [
           {
             id: "same-id",
             transcriptKey: "",
@@ -1596,17 +1499,15 @@ test("mergeOlderItemPage retains older identity when a newer matching item omits
             text: "newer unkeyed",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
   });
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
   const result = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "shared-turn",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "shared-turn",
+        [
           {
             id: "same-id",
             transcriptKey: "older-key",
@@ -1616,7 +1517,8 @@ test("mergeOlderItemPage retains older identity when a newer matching item omits
             text: "older keyed",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
   });
   expect(result.turns[0]?.items).toHaveLength(1);
@@ -1629,13 +1531,11 @@ test("mergeOlderItemPage retains older identity when a newer matching item omits
 });
 
 test("mergeOlderItemPage lets newer defined identity replace older identity", () => {
-  const thread = testThread({
+  const model = testHydrateOlder({
     turns: [
-      {
-        id: "shared-turn",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "shared-turn",
+        [
           {
             id: "same-id",
             transcriptKey: "newer-key",
@@ -1645,17 +1545,15 @@ test("mergeOlderItemPage lets newer defined identity replace older identity", ()
             text: "newer keyed",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
   });
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
   const result = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "shared-turn",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "shared-turn",
+        [
           {
             id: "same-id",
             turnId: "shared-turn",
@@ -1663,7 +1561,8 @@ test("mergeOlderItemPage lets newer defined identity replace older identity", ()
             text: "older unkeyed",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
   });
   expect(result.turns[0]?.items).toHaveLength(1);
@@ -1683,13 +1582,11 @@ test("mergeOlderItemPage lets newer defined identity replace older identity", ()
 // and the alias folds into the first (earliest) group it matched, keeping
 // its fresh text under that group's key.
 test("mergeOlderItemPage keeps conflicting transcript keys apart when a keyless alias bridges them", () => {
-  const thread = testThread({
+  const model = testHydrateOlder({
     turns: [
-      {
-        id: "turn-U",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "turn-U",
+        [
           {
             id: "shared-id",
             turnId: "turn-U",
@@ -1698,18 +1595,15 @@ test("mergeOlderItemPage keeps conflicting transcript keys apart when a keyless 
             status: "completed",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
   });
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
   const result = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "turn-A",
-        status: "completed",
-        usage: { inputTokens: 10 },
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "turn-A",
+        [
           {
             id: "shared-id",
             transcriptKey: "key-a",
@@ -1719,13 +1613,11 @@ test("mergeOlderItemPage keeps conflicting transcript keys apart when a keyless 
             status: "completed",
           },
         ],
-      },
-      {
-        id: "turn-B",
-        status: "completed",
-        usage: { inputTokens: 20 },
-        itemsView: "fragment",
-        items: [
+        { usage: { inputTokens: 10 }, itemsView: "fragment" },
+      ),
+      wireTurn(
+        "turn-B",
+        [
           {
             id: "shared-id",
             transcriptKey: "key-b",
@@ -1735,7 +1627,8 @@ test("mergeOlderItemPage keeps conflicting transcript keys apart when a keyless 
             status: "completed",
           },
         ],
-      },
+        { usage: { inputTokens: 20 }, itemsView: "fragment" },
+      ),
     ],
     nextCursor: "cursor_0",
   });
@@ -1763,13 +1656,11 @@ test("mergeOlderItemPage keeps conflicting transcript keys apart when a keyless 
 // re-introduces the bridge; the guard must check each candidate against the
 // group as it grows, so `key-a` and `key-b` still never share a turn.
 test("mergeOlderItemPage keeps two mutually conflicting keys apart when a keyless alias touches a neutral third turn", () => {
-  const thread = testThread({
+  const model = testHydrateOlder({
     turns: [
-      {
-        id: "turn-F",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "turn-F",
+        [
           {
             id: "w",
             transcriptKey: "key-w",
@@ -1786,17 +1677,15 @@ test("mergeOlderItemPage keeps two mutually conflicting keys apart when a keyles
             status: "completed",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
   });
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
   const result = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "turn-T",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "turn-T",
+        [
           {
             id: "w",
             transcriptKey: "key-w",
@@ -1806,12 +1695,11 @@ test("mergeOlderItemPage keeps two mutually conflicting keys apart when a keyles
             status: "completed",
           },
         ],
-      },
-      {
-        id: "turn-A",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+        { itemsView: "fragment" },
+      ),
+      wireTurn(
+        "turn-A",
+        [
           {
             id: "z",
             transcriptKey: "key-a",
@@ -1821,12 +1709,11 @@ test("mergeOlderItemPage keeps two mutually conflicting keys apart when a keyles
             status: "completed",
           },
         ],
-      },
-      {
-        id: "turn-B",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+        { itemsView: "fragment" },
+      ),
+      wireTurn(
+        "turn-B",
+        [
           {
             id: "z",
             transcriptKey: "key-b",
@@ -1836,7 +1723,8 @@ test("mergeOlderItemPage keeps two mutually conflicting keys apart when a keyles
             status: "completed",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
     nextCursor: "cursor_0",
   });
@@ -1854,14 +1742,12 @@ test("mergeOlderItemPage keeps two mutually conflicting keys apart when a keyles
 // fragment must be checked against the group it is about to join, so the two
 // keys still never share a turn.
 test("mergeOlderItemPage keeps conflicting keys apart when the keyless alias arrives before them", () => {
-  const model = hydrateThread({ thread: testThread({ turns: [] }), olderCursor: "cursor_1" }, "ref_t", 1000);
+  const model = testHydrateOlder({ turns: [] });
   const result = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "turn-K",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "turn-K",
+        [
           {
             id: "shared-id",
             turnId: "turn-K",
@@ -1870,12 +1756,11 @@ test("mergeOlderItemPage keeps conflicting keys apart when the keyless alias arr
             status: "completed",
           },
         ],
-      },
-      {
-        id: "turn-A",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+        { itemsView: "fragment" },
+      ),
+      wireTurn(
+        "turn-A",
+        [
           {
             id: "shared-id",
             transcriptKey: "key-a",
@@ -1885,12 +1770,11 @@ test("mergeOlderItemPage keeps conflicting keys apart when the keyless alias arr
             status: "completed",
           },
         ],
-      },
-      {
-        id: "turn-B",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+        { itemsView: "fragment" },
+      ),
+      wireTurn(
+        "turn-B",
+        [
           {
             id: "shared-id",
             transcriptKey: "key-b",
@@ -1900,7 +1784,8 @@ test("mergeOlderItemPage keeps conflicting keys apart when the keyless alias arr
             status: "completed",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
     nextCursor: "cursor_0",
   });
@@ -1915,11 +1800,9 @@ test("mergeOlderItemPage keeps conflicting keys apart when the keyless alias arr
 test("mergeOlderItemPage folds an alias into a later compatible turn instead of leaving a duplicate", () => {
   const model = testHydrate({
     turns: [
-      {
-        id: "turn-F",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "turn-F",
+        [
           { id: "a", turnId: "turn-F", type: "agentMessage", text: "fresh a", status: "completed" },
           { id: "b", turnId: "turn-F", type: "agentMessage", text: "fresh b", status: "completed" },
           {
@@ -1931,16 +1814,15 @@ test("mergeOlderItemPage folds an alias into a later compatible turn instead of 
             status: "completed",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
   });
   const result = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "turn-G0",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "turn-G0",
+        [
           { id: "a", turnId: "turn-G0", type: "agentMessage", text: "older a", status: "completed" },
           {
             id: "p",
@@ -1951,13 +1833,13 @@ test("mergeOlderItemPage folds an alias into a later compatible turn instead of 
             status: "completed",
           },
         ],
-      },
-      {
-        id: "turn-G1",
-        status: "completed",
-        itemsView: "fragment",
-        items: [{ id: "b", turnId: "turn-G1", type: "agentMessage", text: "older b", status: "completed" }],
-      },
+        { itemsView: "fragment" },
+      ),
+      wireTurn(
+        "turn-G1",
+        [{ id: "b", turnId: "turn-G1", type: "agentMessage", text: "older b", status: "completed" }],
+        { itemsView: "fragment" },
+      ),
     ],
     nextCursor: "cursor_0",
   });
@@ -1972,13 +1854,11 @@ test("mergeOlderItemPage folds an alias into a later compatible turn instead of 
 });
 
 test("mergeOlderItemPage position-orders the final items when pages arrive out of chronology", () => {
-  const thread = testThread({
+  const model = testHydrateOlder({
     turns: [
-      {
-        id: "shared-turn",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "shared-turn",
+        [
           {
             id: "current-earlier",
             transcriptKey: "key-1",
@@ -1988,18 +1868,15 @@ test("mergeOlderItemPage position-orders the final items when pages arrive out o
             text: "current earlier position",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
   });
-
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
   const result = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "shared-turn",
-        status: "completed",
-        itemsView: "fragment",
-        items: [
+      wireTurn(
+        "shared-turn",
+        [
           {
             id: "arrived-later",
             transcriptKey: "key-3",
@@ -2009,7 +1886,8 @@ test("mergeOlderItemPage position-orders the final items when pages arrive out o
             text: "later position arrived on older request",
           },
         ],
-      },
+        { itemsView: "fragment" },
+      ),
     ],
   });
 
@@ -2018,46 +1896,36 @@ test("mergeOlderItemPage position-orders the final items when pages arrive out o
 
 test("mergeOlderItemPage preserves unmatched results and folds a result-only turn only after its call arrives", () => {
   const model = testHydrate();
-  const resultOnly = {
-    id: "result-turn",
-    status: "completed",
-    itemsView: "full",
-    items: [
-      {
-        id: "item_tool_result_orphan",
-        transcriptKey: "result-key",
-        position: { entry: 1, item: 1 },
-        turnId: "result-turn",
-        type: "commandExecution",
-        callId: "orphan-call",
-        output: "orphan output",
-        status: "completed",
-      },
-    ],
-  };
+  const resultOnly = wireTurn("result-turn", [
+    {
+      id: "item_tool_result_orphan",
+      transcriptKey: "result-key",
+      position: { entry: 1, item: 1 },
+      turnId: "result-turn",
+      type: "commandExecution",
+      callId: "orphan-call",
+      output: "orphan output",
+      status: "completed",
+    },
+  ]);
   const visible = mergeOlderItemPage(model, { data: [resultOnly], nextCursor: "cursor_0" });
   expect(visible.turns).toHaveLength(1);
   expect(visible.turns[0]?.items[0]?.output).toBe("orphan output");
 
   const withCall = mergeOlderItemPage(visible, {
     data: [
-      {
-        id: "call-turn",
-        status: "completed",
-        itemsView: "full",
-        items: [
-          {
-            id: "item_tool_call_orphan",
-            transcriptKey: "call-key",
-            position: { entry: 0, item: 1 },
-            turnId: "call-turn",
-            type: "commandExecution",
-            callId: "orphan-call",
-            argumentsJson: "{}",
-            status: "inProgress",
-          },
-        ],
-      },
+      wireTurn("call-turn", [
+        {
+          id: "item_tool_call_orphan",
+          transcriptKey: "call-key",
+          position: { entry: 0, item: 1 },
+          turnId: "call-turn",
+          type: "commandExecution",
+          callId: "orphan-call",
+          argumentsJson: "{}",
+          status: "inProgress",
+        },
+      ]),
     ],
     nextCursor: "cursor_done",
   });
@@ -2076,49 +1944,38 @@ test("mergeOlderItemPage preserves unmatched results and folds a result-only tur
 // absent field still means "this frame says nothing", where the other side's
 // list is the only one anybody has.
 test("an explicit empty outputImages list removes the images an older page still carries", () => {
-  const thread = testThread({
+  const model = testHydrateOlder({
     turns: [
-      {
-        id: "turn_1",
-        status: "completed",
-        itemsView: "full",
-        items: [
-          {
-            id: "live-k0",
-            transcriptKey: "k0",
-            position: { entry: 1, item: 1 },
-            turnId: "turn_1",
-            type: "commandExecution",
-            callId: "call_1",
-            outputImages: [],
-            status: "completed",
-          },
-        ],
-      },
+      wireTurn("turn_1", [
+        {
+          id: "live-k0",
+          transcriptKey: "k0",
+          position: { entry: 1, item: 1 },
+          turnId: "turn_1",
+          type: "commandExecution",
+          callId: "call_1",
+          outputImages: [],
+          status: "completed",
+        },
+      ]),
     ],
   });
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
   expect(itemAt(turnAt(model, 0), 0).outputImages).toEqual([]);
 
   const merged = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "turn_1",
-        status: "completed",
-        itemsView: "full",
-        items: [
-          {
-            id: "old-k0",
-            transcriptKey: "k0",
-            position: { entry: 1, item: 1 },
-            turnId: "turn_1",
-            type: "commandExecution",
-            callId: "call_1",
-            outputImages: [{ url: "stale-image", source: "tool-result" }],
-            status: "completed",
-          },
-        ],
-      },
+      wireTurn("turn_1", [
+        {
+          id: "old-k0",
+          transcriptKey: "k0",
+          position: { entry: 1, item: 1 },
+          turnId: "turn_1",
+          type: "commandExecution",
+          callId: "call_1",
+          outputImages: [{ url: "stale-image", source: "tool-result" }],
+          status: "completed",
+        },
+      ]),
     ],
     nextCursor: "cursor_0",
   });
@@ -2126,48 +1983,37 @@ test("an explicit empty outputImages list removes the images an older page still
 });
 
 test("an absent outputImages field keeps the images the other page carries", () => {
-  const thread = testThread({
+  const model = testHydrateOlder({
     turns: [
-      {
-        id: "turn_1",
-        status: "completed",
-        itemsView: "full",
-        items: [
-          {
-            id: "live-k0",
-            transcriptKey: "k0",
-            position: { entry: 1, item: 1 },
-            turnId: "turn_1",
-            type: "commandExecution",
-            callId: "call_1",
-            status: "completed",
-          },
-        ],
-      },
+      wireTurn("turn_1", [
+        {
+          id: "live-k0",
+          transcriptKey: "k0",
+          position: { entry: 1, item: 1 },
+          turnId: "turn_1",
+          type: "commandExecution",
+          callId: "call_1",
+          status: "completed",
+        },
+      ]),
     ],
   });
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
   expect(itemAt(turnAt(model, 0), 0).outputImages).toBeUndefined();
 
   const merged = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "turn_1",
-        status: "completed",
-        itemsView: "full",
-        items: [
-          {
-            id: "old-k0",
-            transcriptKey: "k0",
-            position: { entry: 1, item: 1 },
-            turnId: "turn_1",
-            type: "commandExecution",
-            callId: "call_1",
-            outputImages: [{ url: "kept-image", source: "tool-result" }],
-            status: "completed",
-          },
-        ],
-      },
+      wireTurn("turn_1", [
+        {
+          id: "old-k0",
+          transcriptKey: "k0",
+          position: { entry: 1, item: 1 },
+          turnId: "turn_1",
+          type: "commandExecution",
+          callId: "call_1",
+          outputImages: [{ url: "kept-image", source: "tool-result" }],
+          status: "completed",
+        },
+      ]),
     ],
     nextCursor: "cursor_0",
   });
@@ -2176,48 +2022,37 @@ test("an absent outputImages field keeps the images the other page carries", () 
 
 // Output images: see appwire.MergeOutputImages; input images: see appwire.MergeInputImages.
 test("an empty input images list never erases the images an older page carries", () => {
-  const thread = testThread({
+  const model = testHydrateOlder({
     turns: [
-      {
-        id: "turn_1",
-        status: "completed",
-        itemsView: "full",
-        items: [
-          {
-            id: "live-k0",
-            transcriptKey: "k0",
-            position: { entry: 1, item: 1 },
-            turnId: "turn_1",
-            type: "userMessage",
-            text: "look at this",
-            images: [],
-            status: "completed",
-          },
-        ],
-      },
+      wireTurn("turn_1", [
+        {
+          id: "live-k0",
+          transcriptKey: "k0",
+          position: { entry: 1, item: 1 },
+          turnId: "turn_1",
+          type: "userMessage",
+          text: "look at this",
+          images: [],
+          status: "completed",
+        },
+      ]),
     ],
   });
-  const model = hydrateThread({ thread, olderCursor: "cursor_1" }, thread.evener.ref, 1000);
 
   const merged = mergeOlderItemPage(model, {
     data: [
-      {
-        id: "turn_1",
-        status: "completed",
-        itemsView: "full",
-        items: [
-          {
-            id: "old-k0",
-            transcriptKey: "k0",
-            position: { entry: 1, item: 1 },
-            turnId: "turn_1",
-            type: "userMessage",
-            text: "look at this",
-            images: [{ type: "image", mediaType: "image/png", data: "aGk=", name: "shot.png" }],
-            status: "completed",
-          },
-        ],
-      },
+      wireTurn("turn_1", [
+        {
+          id: "old-k0",
+          transcriptKey: "k0",
+          position: { entry: 1, item: 1 },
+          turnId: "turn_1",
+          type: "userMessage",
+          text: "look at this",
+          images: [{ type: "image", mediaType: "image/png", data: "aGk=", name: "shot.png" }],
+          status: "completed",
+        },
+      ]),
     ],
     nextCursor: "cursor_0",
   });
@@ -2230,15 +2065,10 @@ test("prependOlderTurns keeps an unmatched item in the turn", () => {
   // This exercises the items.push(item) path in mergeToolCallsByCallId
   // when an item from the older turn has no tool call/result pattern.
   // The response uses ThreadTurnsListResponse with .data as wire turns.
-  const wireTurn = {
-    id: "old_turn",
-    status: "completed" as const,
-    itemsView: "full",
-    items: [{ id: "old_item", type: "message", text: "old message" }],
-  };
+  const oldTurn = wireTurn("old_turn", [{ id: "old_item", type: "message", text: "old message" }]);
   const currentTurn: TurnModel = { id: "current", status: "completed", items: [] };
   const model = testHydrate();
-  const result = prependOlderTurns({ ...model, turns: [currentTurn] }, { data: [wireTurn], nextCursor: undefined });
+  const result = prependOlderTurns({ ...model, turns: [currentTurn] }, { data: [oldTurn], nextCursor: undefined });
   expect(result.turns.map((turn) => turn.id)).toEqual(["old_turn", "current"]);
   expect(result.turns[0]).toMatchObject({
     id: "old_turn",
