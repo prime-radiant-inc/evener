@@ -2732,6 +2732,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	// their durable paths (agent/attachment_persist.go).
 	images = s.persistInputImages(images)
 
+	var taskActor *schema.SessionActor
 	if queuedIdentity.ClientMutationID == "" {
 		if !preseededInput {
 			turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
@@ -2764,6 +2765,9 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
 		turn.StableTurnID = queuedIdentity.StableTurnID
 		setInputAuthor(&turn, s.clientMutationActor(queuedIdentity.ClientMutationID))
+		if isAgentAuthoredInput(turn) {
+			taskActor = turn.Actor
+		}
 		turn.Files = cloneAttachedFiles(queuedIdentity.Files)
 		if skillInput != nil {
 			turn.SkillState = &schema.SkillTurnState{Input: skillInput}
@@ -2870,10 +2874,10 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		} else {
 			// Naming is a model call, so it waits for the hook's verdict: a
 			// stopped prompt must not reach the naming provider either.
-			s.launchInitialPromptNamerUnlessStopped(input)
+			s.launchInitialPromptNamerUnlessStopped(input, taskActor)
 		}
 	} else {
-		s.launchInitialPromptNamerUnlessStopped(input)
+		s.launchInitialPromptNamerUnlessStopped(input, taskActor)
 	}
 
 	// Drain any pending steering messages before the first LLM call (spec 2.5).
@@ -2885,14 +2889,14 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 // is already recorded for it. A SessionStart continue:false is recorded during
 // session init and consumed by the turn loop after this function returns, so
 // waiting on UserPromptSubmit's verdict alone would still name a stopped prompt.
-func (s *Session) launchInitialPromptNamerUnlessStopped(input string) {
+func (s *Session) launchInitialPromptNamerUnlessStopped(input string, taskActor *schema.SessionActor) {
 	s.mu.Lock()
 	stopped := s.sessionStartHookStop != "" || s.promptHookStop != ""
 	s.mu.Unlock()
 	if stopped {
 		return
 	}
-	s.launchInitialPromptNamer(s.sessionCtx, input)
+	s.launchInitialPromptNamer(s.sessionCtx, input, taskActor)
 }
 
 // goalContinuationMarker is the compact fallback text surfaced for a goal

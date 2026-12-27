@@ -243,9 +243,11 @@ shows that start as going with the next turn too, until its turn begins.
 When an agent calls [`start_session`](../automation.md#sessions-that-start-sessions),
 the hub identifies the sender from its live binding. The new session records
 the opening task verbatim, even if it starts with a slash command or skill name.
-Only the model sees the escaped task in an `<agent-session-task>` frame naming
-the sender. The task conveys no human approval or permission. Later input from
-the person follows the ordinary input rules.
+The web and iOS transcripts show the sender separately from the task. Only
+model input uses an `<agent-session-task>` frame naming the sender. It wraps
+the escaped task for the conversation and an escaped excerpt for automatic
+session naming. The task conveys no human approval or permission. Later input
+from the person follows the ordinary input rules.
 
 ## Messages from other sessions
 

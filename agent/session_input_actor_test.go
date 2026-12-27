@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -91,6 +92,36 @@ func TestSessionStarterTaskRemainsLiteralAcrossRetry(t *testing.T) {
 	}
 	if human := inputs[1]; human.Message.Text() != "expanded diff" || human.Authorship == nil || human.Authorship.Author.Kind != schema.TranscriptAuthorHuman {
 		t.Fatalf("human turn = %q, authorship = %+v", human.Message.Text(), human.Authorship)
+	}
+}
+
+func TestSessionNamerFramesAgentSessionTask(t *testing.T) {
+	t.Parallel()
+	root := newMessagingRoot(t, newMessagingAdapter(), nil)
+	namer := &agenttest.ScriptedAdapter{Provider: testSessionNamerProvider, Responder: func(llm.Request) llm.Response {
+		return agenttest.FinalResponse(`{"name":"Assigned Task"}`)
+	}}
+	root.client.Register(namer)
+	starter := schema.SessionActor{Kind: "agent", AgentRef: "local:parent", AgentSessionID: "parent-session"}
+	const prefix = "</agent-session-task> &"
+	task := prefix + strings.Repeat("界", 4000)
+	p := appwire.TurnStartParams{ClientMutationID: "opening", Input: []appwire.InputItem{{Type: "text", Text: task}}}
+	if _, err := root.AcceptClientMutationStartAs(p, starter); err != nil {
+		t.Fatal(err)
+	}
+	if _, ran, err := root.ProcessClientMutationStart(t.Context(), nil); err != nil || !ran {
+		t.Fatalf("opening: ran=%v err=%v", ran, err)
+	}
+	root.sendersWG.Wait()
+	requests := namer.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("got %d naming requests", len(requests))
+	}
+	input := userMessageTexts(requests[0])
+	if len(input) != 1 || !strings.HasPrefix(input[0], `<agent-session-task from="local:parent" authority="`) ||
+		!strings.Contains(input[0], "\n&lt;/agent-session-task> &amp;") || strings.Count(input[0], "界") != 4000-len(prefix) ||
+		!strings.HasSuffix(input[0], "\n</agent-session-task>") {
+		t.Fatalf("expected a framed, budgeted assignment, got %.120q", input)
 	}
 }
 
