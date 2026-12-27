@@ -296,6 +296,44 @@ func TestOutputHeadAndTailRejectNegativeLimit(t *testing.T) {
 	}
 }
 
+func TestOutputZeroLimitReturnsOnlyMetadata(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		read func(*OutputStore, int) ([]byte, int64, bool, error)
+	}{
+		{name: "head returns only metadata", read: (*OutputStore).Head},
+		{name: "tail returns only metadata", read: (*OutputStore).Tail},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := newOutput(t, 1<<20)
+
+			data, total, truncated, err := tt.read(o, 0)
+			if err != nil {
+				t.Fatalf("empty read: %v", err)
+			}
+			if len(data) != 0 {
+				t.Errorf("empty read = %q, want empty data", data)
+			}
+			if total != 0 || truncated {
+				t.Errorf("empty total=%d truncated=%v, want 0/false", total, truncated)
+			}
+
+			appendOutput(t, o, "abc")
+
+			data, total, truncated, err = tt.read(o, 0)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if len(data) != 0 {
+				t.Errorf("read = %q, want empty data", data)
+			}
+			if total != 3 || !truncated {
+				t.Errorf("total=%d truncated=%v, want 3/true", total, truncated)
+			}
+		})
+	}
+}
+
 func TestOutputHeadZeroLimitReturnsOnlyMetadata(t *testing.T) {
 	o := newOutput(t, 1<<20)
 
