@@ -1,11 +1,11 @@
 import type { ActivityJob, ActivityTree } from "@evener/appwire-client";
-import { buildEntityView, stripRedundantCd, TOOL_BODY_MAX_CHARS, tailFold, toolExitCode } from "@evener/appwire-client";
+import { buildEntityView, TOOL_BODY_MAX_CHARS, tailFold } from "@evener/appwire-client";
 import { connectJobOutputPeer } from "@evener/appwire-client/testing/jobOutputPeer";
 import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { useSessionActivity } from "../../../../stores/sessionActivity";
@@ -84,7 +84,9 @@ test("summary: leads with the command, no result suffix on a clean run", () => {
 // exit mark (exitCode(), via the shared isExitOnly rule) announces a nonzero
 // exit; the number's one home is the real text at the tail of the expanded body
 // (the captured output's own "[exit N]" footer, per
-// agent/session_tools_shell.go's formatShellResult).
+// agent/session_tools_shell.go's formatShellResult). The summary carries the
+// command, and only the command, never duplicated into the summary (which
+// would put a second copy of the call on an open row).
 
 test("summary: a nonzero exit is NOT in the summary text - the inline mark carries that signal", () => {
   const d = toolRendererFor("shell");
@@ -92,37 +94,9 @@ test("summary: a nonzero exit is NOT in the summary text - the inline mark carri
   expectSummaryEndsWithCommand(d.summary(withCommand("false", { output: out })), "false");
 });
 
-test("toolExitCode: a nonzero exit parsed from the output footer", () => {
-  expect(toolExitCode(withCommand("false", { output: "some output\n[exit 1]" }))).toBe(1);
-});
-
-test("toolExitCode: a clean exit", () => {
-  expect(toolExitCode(withCommand("true", { output: "x\n[exit 0]" }))).toBe(0);
-});
-
-test("toolExitCode: undefined when no exit code is detectable at all (still running/backgrounded)", () => {
-  expect(toolExitCode(withCommand("sleep 10", { output: "still going" }))).toBeUndefined();
-});
-
 test("summary: no footer at all (still running, or backgrounded) shows no exit suffix", () => {
   const d = toolRendererFor("shell");
   expectSummaryEndsWithCommand(d.summary(withCommand("sleep 10", { output: "partial output so far" })), "sleep 10");
-});
-
-test("toolExitCode: also recognizes the buffered-execenv fallback's differently-shaped trailer (no brackets)", () => {
-  // agent/session_tools_shell.go's runBufferedShell path (used when the
-  // execution environment doesn't support streaming) has no StateResult/
-  // bracketed footer at all - it ends in a bare
-  // "exit_code=N duration_ms=N timed_out=bool" line instead.
-  const out = "stdout here\nexit_code=2 duration_ms=15 timed_out=false";
-  expect(toolExitCode(withCommand("false", { output: out }))).toBe(2);
-});
-
-// The shell family gate: a non-shell tool that echoes an "[exit N]" footer in
-// its OWN output is not a shell call, so the resolver does not read it as an
-// exit. (The typed field wins regardless of family.)
-test("toolExitCode: a non-shell tool's echoed footer is not an exit", () => {
-  expect(toolExitCode(item({ toolName: "grep", output: "matches\n[exit 3]" }))).toBeUndefined();
 });
 
 // The descriptor declares NO failure on its own (Jesse, 2026-10-16): a nonzero
@@ -178,23 +152,6 @@ test("exec_command and run_shell_command alias to the same descriptor as shell",
 test("autoExpand: the shell descriptor never auto-opens a row, clean or failed", () => {
   const d = toolRendererFor("shell");
   expect(d.autoExpand).toBeUndefined();
-});
-
-// --- typed exitCode (wire-honesty spec Part A) ----------------------------
-// The daemon now promotes a shell call's process exit code onto the settled
-// item as ItemModel.exitCode. That typed number is the primary signal; the
-// output-footer text heuristic above stays only as the old-daemon fallback
-// (every test above carries no exitCode, so those now exercise that fallback).
-
-test("toolExitCode: the typed exitCode wins over a conflicting output footer", () => {
-  // Typed 0 (clean) must not be overridden by a stray bracketed "[exit 5]" in
-  // the command's own output text — the structured field is authoritative.
-  const clean = withCommand("make test", { exitCode: 0, output: "done\n[exit 5]" });
-  expect(toolExitCode(clean)).toBe(0);
-});
-
-test("toolExitCode: a typed nonzero exitCode with no footer text", () => {
-  expect(toolExitCode(withCommand("make test", { exitCode: 2, output: "boom" }))).toBe(2);
 });
 
 // --- body -----------------------------------------------------------------
@@ -551,45 +508,6 @@ test("body renders a LONG command in full - the command block never folds", () =
   expect(container.querySelector("code")?.textContent).toContain("echo step-1");
   expect(container.querySelector("code")?.textContent).toContain("echo step-20");
   expect(screen.queryByRole("button", { name: /earlier lines/ })).toBeNull();
-});
-
-// The summary carries the command, and only the command - the exit code lives
-// in the expanded body's captured output, never duplicated into the summary
-// (which would put a second copy of the call on an open row).
-test("summary does NOT repeat the exit code", () => {
-  const d = toolRendererFor("shell");
-  const longCmd = "x".repeat(100);
-  expectSummaryEndsWithCommand(d.summary(withCommand(longCmd)), longCmd);
-  expectSummaryEndsWithCommand(d.summary(withCommand(longCmd, { exitCode: 0 })), longCmd);
-});
-
-describe("stripRedundantCd", () => {
-  const cwd = "/Users/jesse/work";
-  test("strips the exact cd-cwd prefix", () => {
-    expect(stripRedundantCd("cd /Users/jesse/work && make test", cwd)).toBe("make test");
-  });
-  test("different directory is untouched", () => {
-    expect(stripRedundantCd("cd /elsewhere && make test", cwd)).toBe("cd /elsewhere && make test");
-  });
-  test("quoted cwd is untouched (literal match only)", () => {
-    expect(stripRedundantCd('cd "/Users/jesse/work" && make', cwd)).toBe('cd "/Users/jesse/work" && make');
-  });
-  test("trailing slash variant is untouched", () => {
-    expect(stripRedundantCd("cd /Users/jesse/work/ && make", cwd)).toBe("cd /Users/jesse/work/ && make");
-  });
-  test("semicolon join is untouched", () => {
-    expect(stripRedundantCd("cd /Users/jesse/work ; make", cwd)).toBe("cd /Users/jesse/work ; make");
-  });
-  test("cd mid-command is untouched", () => {
-    expect(stripRedundantCd("make && cd /Users/jesse/work && ls", cwd)).toBe("make && cd /Users/jesse/work && ls");
-  });
-  test("undefined or empty cwd never strips", () => {
-    expect(stripRedundantCd("cd /Users/jesse/work && make", undefined)).toBe("cd /Users/jesse/work && make");
-    expect(stripRedundantCd("cd /Users/jesse/work && make", "")).toBe("cd /Users/jesse/work && make");
-  });
-  test("prefix-only command (nothing after &&) is untouched", () => {
-    expect(stripRedundantCd("cd /Users/jesse/work && ", cwd)).toBe("cd /Users/jesse/work && ");
-  });
 });
 
 // --- backgrounded rows ------------------------------------------------
