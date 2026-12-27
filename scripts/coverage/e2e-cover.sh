@@ -34,7 +34,7 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		--merge-unit) merge_unit=true; shift ;;
 		--html) html_out="$2"; shift 2 ;;
-		-h|--help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		-h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
 		*) echo "unknown flag: $1" >&2; exit 2 ;;
 	esac
 done
