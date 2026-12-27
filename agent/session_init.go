@@ -3168,12 +3168,9 @@ func skillDiagnosticWarning(d skill.Diagnostic) events.WarningData {
 	return warning
 }
 
-// commandUnenforcedFieldWarnings builds one diagnostic per plugin command that
-// declares a model or allowed-tools override in its frontmatter. Neither seam
-// exists yet (design §14): both fields are parsed and stored on plugin.Command,
-// but the expander does not enforce them, so a command naming them still runs
-// with the session's default model and full tool access. Warned once per
-// command at load time, not per invocation.
+// commandUnenforcedFieldWarnings warns at load time about each plugin
+// command that requests a model or tool restriction. These fields leave
+// the session's model and tool permissions unchanged.
 func commandUnenforcedFieldWarnings(p plugin.Instance) []events.WarningData {
 	names := slices.Sorted(maps.Keys(p.Commands))
 

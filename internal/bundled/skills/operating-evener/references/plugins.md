@@ -37,9 +37,28 @@ Formats for the parts: `use_skill(skill_name="operating-evener", doc="references
 
 ## Commands in plugins
 
-A plugin command differs from a project command: it substitutes arguments, runs `` !`cmd` `` spans in the session environment with the session's permissions (10 second timeout), and inlines `@file` references. An `@file` path is relative to the working directory and must resolve inside it.
+Review the command file, including code blocks. Verify the exact
+`plugin:name` key in the session before typing `/plugin:name`.
+A missing key or a bare `/name` can select a different source.
+Give the file a simple name without whitespace or colons. A later
+file with the same basename can replace it.
 
-Run one as `/plugin:name`. The bare `/name` works when no project or user command and no other plugin has that name.
+- Evener finds directives in the original template. It substitutes
+  `$ARGUMENTS` and `$1` through `$9` only outside those directives.
+  A shell span cannot take command arguments through those placeholders.
+- `` !`cmd` `` runs in the session's working directory with a ten-second
+  timeout. Evener inserts captured stdout and strips trailing newlines.
+  Empty output can mean failure. Verify the result separately.
+- `@file` reads relative to the session's working directory. Absolute
+  paths and links that lead outside it are refused. Review included
+  files separately. Expansion reads directly, skipping the file tool's
+  sandbox and denylist checks. Check for refusal,
+  read-error, binary-file, and truncation markers. Each inclusion or
+  shell result contributes at most 30,000 bytes plus a truncation marker.
+- These actions happen during expansion. A tool allowlist in command
+  frontmatter cannot prevent them. Keep secrets out of files and output.
+  If a selected command reports an uncertain outcome, check for effects
+  before resending. A fresh submission can run it again.
 
 ## Delegate roles
 

@@ -366,10 +366,10 @@ plain `@path` text on the wire without a separate structured input item:
   Completion adds a separating space whenever the text that follows would
   otherwise join the name, including at the end of the input; punctuation or
   whitespace that already bounds the reference is left as typed. Choosing a
-  user or plugin command creates a command chip, not a skill chip. Built-in
-  controls keep their existing completion and invocation behavior. The launcher
-  reads the catalog for its selected host, directory, harness and plugins;
-  the session composer filters plugin commands to that session's inventory.
+  project, user, or plugin command creates a command chip. Built-in
+  controls keep their own invocation rules. The launcher reads the
+  catalog for its selected host, directory, harness, and plugins.
+  The session composer uses the owning session's command inventory.
   A chip is one unit: it is deleted with Backspace or Delete (never edited
   letter by letter), typing a name character directly against it separates the
   two rather than dissolving the selection, and undo and redo treat the chip
@@ -423,8 +423,9 @@ cannot select or recursively invoke another command.
 
 Expansion keeps the command's source rules: project and user-global templates
 substitute arguments as inert text, while plugin templates use their existing
-shell and file expansion. A leading **typed** `/name args` keeps its argument
-behavior. Plain typed or pasted inline mentions remain prose. Command and skill
+shell and file expansion. A leading typed `/name args` supplies arguments
+only when the user message has no structured skill or command selections.
+Plain typed or pasted inline mentions remain prose. Command and skill
 selections with the same spelling still request their own distinct behavior.
 The daemon's `commandInput` capability gates the command kind independently of
 `skillInput`; refusal keeps the composed request available for correction.
@@ -548,20 +549,146 @@ After the reload carriers and obligations (or the reminder notification) are
 durably recorded, the consumed receipts are removed by publication identity —
 touching no other pending operation — and the snapshot save plus the
 transcript receipt reconciliation keep a restart from repeating delivery.
+
 ## Slash command inventory in clients
 
-- The web UI opens inline completion when you type `/` in either composer.
-  Mod+K opens the separate command palette. Selecting a command in inline
-  completion stages an atomic empty-argument invocation. Leaving a leading
-  `/name args` as typed text retains normal command parsing; unmatched inline
-  mentions are prose. The launcher reserves its built-in invocation names.
-- Live inline completion uses the owning session's loaded command inventory,
-  including project commands for its cwd, host and harness. `thread/read` exposes
-  that path-free inventory as `thread.evener.diagnostics.commands`; absent or
-  empty inventory never borrows controller commands. Switching sessions replaces
-  the offered rows. The separate Mod+K palette retains controller-wide discovery,
-  while the launcher discovers the target before creation.
-- Standalone skills are not command-file entries in the command catalog, but an
-  exact `/skill-name` token is recognized by the session when that skill is
-  loaded and activates the skill body. Skill names and descriptions are shown
-  in the model's skill catalog.
+| Surface | Source of commands |
+| --- | --- |
+| Web launcher | [`evener/spawn/slashCatalog`](../../cmd/evener-hub/app_spawn_slashcatalog.go) uses the target host, directory, harness, and proposed plugin selection. A non-Evener harness gets an empty catalog here. |
+| Live session | [`DetailedStatus`](../../agent/status.go) returns the loaded winners in `thread/read` under `thread.evener.diagnostics.commands`. A client switching threads must replace this list. An absent inventory is no reason to borrow another session's commands. |
+| Web command palette (Mod+K) | [`evener/command/list`](../../cmd/evener-hub/app_rpc.go) uses hub plugin defaults and user commands. There is no project directory. A session command can hand off to the composer. |
+
+A [`CommandDescriptor`](../../appwire/types_auth_commands.go)
+reports the bare `name`, `source`, optional `pluginName`, description,
+and argument hint. Preserve `pluginName` for an exact selection.
+Both hub catalogs discard command discovery warnings. Check session
+startup for diagnostics.
+
+[Inline completion](../../appwire-client/typescript/slashCompletion.ts)
+combines available built-ins, commands, and user-invocable available
+skills. In the web editor Tab, Enter, or a click can commit a menu
+choice. Escape dismisses the menu. An explicit command selection
+uses its canonical name and empty arguments. See
+[the persistence rules](#explicit-command-selections) before changing
+how selected commands run or retry.
+
+The launcher reserves `goal`, `model`, and `reasoning-effort`.
+The [session composer](../../cmd/evener-hub/frontend/src/panes/session/composer/useBuiltinSubmission.ts)
+checks typed built-ins on drafts without attachments or selections.
+[`matchBuiltinInvocation`](../../appwire-client/typescript/builtinInvocation.ts)
+requires the slash at the start and an exact built-in ID. An argless
+built-in with extra nonblank text misses that check. The
+[palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
+can activate a highlighted global match or offer a handoff for a
+session prefix. In command-filter mode it can forward unmatched
+slash text to the focused session. Check the active mode and client
+before tracing an invocation in Go.
+
+### Loading the command map
+
+[Session initialization](../../agent/session_init.go) combines loaded
+plugins with [`DiscoverEvenerWideCommands`](../../agent/plugin/evenerwide.go)
+even when no plugin directories were supplied. To load edits, start a
+new session or restore into a new worker. Refreshing the browser or
+changing the workspace in a live session leaves the map intact. A
+queued command name alone does not preserve the old template.
+
+1. Scan `commands/` under [the config root](../../envvars/userdirs/userdirs.go)
+   unless `EVENER_NO_USER_SKILLS=1`. Skip this source if no root
+   resolves. A nil environment or empty working directory stops here.
+2. Resolve working-directory links when possible. Walk from the Git
+   root down to that directory. Without a Git root scan only that
+   directory. Each `.evener/commands/` contributes immediate `.md`
+   files. Later successfully parsed entries silently replace earlier
+   ones.
+3. Ignore missing directories. Warn on unreadable directories and
+   skip unreadable or malformed files. Reject empty basenames, Unicode
+   whitespace, and colons in project and user names. The colon rule
+   protects qualified plugin keys. Warn about shell spans in these
+   sources even though they remain inert.
+4. [Plugin discovery](../../agent/plugin/commands.go) also scans
+   immediate `commands/*.md` files. A manifest `commands` path or
+   string elements in an array can add files and directories. These
+   entries lack the bare-name checks above. The last valid file for
+   `plugin:name` wins. An individual read or parse failure goes into
+   `SkippedComponents`. A directory read error can fail the plugin.
+5. `ParseCommand` accepts bare Markdown. Use the basename without
+   `.md` even when YAML supplies `name`. It reads string `description`,
+   `argument-hint`, and `model`, plus string elements in an
+   `allowed-tools` list. Nonempty model or tool declarations parsed
+   this way prompt compatibility warnings. Neither controls execution.
+
+### Typed commands and expansion
+
+The [input path](../../agent/session_lifecycle.go) checks
+`EntryUserInput`, including a queued user input consumed as a new
+turn. Synthetic notifications and goal continuations skip it.
+[Structured selections](../../agent/session_skill_activation.go)
+own the entire input when present, so a leading slash in accompanying
+prose cannot trigger a second command. A steering message appended
+to a running turn has [its own selection path](../../agent/session_queue.go).
+
+A [new delegate](../../agent/delegate_create.go) and a delegate
+[restarted by `delegate_send`](../../agent/delegate_send.go) also
+[run the assignment as `EntryUserInput`](../../agent/subagents.go).
+A leading slash can expand a command. The child already has the
+assignment in history. If expansion changes the text, the check in
+`delegateInputWasPreseeded` misses and the child can append a second
+user turn. Introduce literal slash examples with prose.
+
+[`expandSlashCommand`](../../agent/session_slash_command.go) trims
+outer whitespace, skips whitespace after the slash, and splits at
+the next Unicode whitespace. [`ResolveCommand`](../../agent/plugin/commands.go)
+tries an exact key first. A bare project or user key therefore beats
+a plugin suffix. One matching suffix works. Multiple matches fail
+with sorted qualified candidates. Even a name containing a colon
+gets this fallback. If `a:b` is missing, `/a:b` can match `c:a:b`
+from plugin `c` and file `a:b.md`. Structured command selections
+require exact keys. Only a typed command miss reaches skill
+resolution. Unknown names can pass through as ordinary text. A known
+command replaces the input with its expansion. A successful skill
+activation keeps the original text and adds typed context.
+
+Project and user templates can come from a checkout the operator
+has never reviewed. [`ExpandArgs`](../../agent/command/expand.go)
+only substitutes arguments over the whole body. Shell spans and
+file mentions remain text, including any substitutions inside them.
+The text can still instruct the model.
+
+Both expanders replace `$ARGUMENTS` first, then substitute `$1`
+through `$9` at a word boundary. The second pass can affect text
+inserted by the first. `$10` remains literal. `shellSplit` handles
+single and double quotes, backslash escapes, and space, tab, or
+newline separators. An unmatched opening quote groups the remaining
+text and disappears. Missing positions become empty.
+
+Only plugin templates use `Expand`. It scans the original Markdown
+once, including fenced code. Arguments substitute between directives.
+Inserted arguments, file contents, and stdout cannot open another
+directive. Check the template before running it. Expansion precedes
+the model's tool calls and the user-input hook for a typed command.
+
+- `` !`cmd` `` calls `ExecCommand` in the current session environment
+  with a 10,000 ms timeout. Only captured stdout survives, with
+  trailing line feeds removed. A failure can still supply text.
+- `@file` starts at the beginning of the body or after a space, tab,
+  line break, carriage return, or opening parenthesis. Trailing
+  punctuation listed in `pathTrailingPunctuation` stays in the text.
+  The reader checks locality, resolves symlinks, and opens the file
+  under the resolved working directory via `os.Root`. This direct read
+  skips the [file tool's sandbox and denylist checks](../../agent/execenv/local_files.go).
+  The reader applies the [whole-file limit](../../agent/execenv/read_capped.go) of 128 MiB.
+  Refusals, read errors, and NUL-containing files yield inline markers.
+- Each directive contributes up to 30,000 bytes of content, cut at
+  a rune boundary, plus a marker on truncation. If `Expand` itself
+  returns an error, the typed route emits a warning and leaves the
+  original input unexpanded. Explicit selections can fail the input.
+
+Exercise [discovery](../../agent/plugin/evenerwide_test.go),
+[ambiguity](../../agent/plugin/commands_test.go),
+[expansion](../../agent/command/expand_test.go), and
+[session routing](../../agent/session_slash_command_test.go) together.
+Check the [launch catalog](../../cmd/evener-hub/app_spawn_slashcatalog_test.go)
+and [hub catalog](../../cmd/evener-hub/app_command_list_test.go)
+separately. Retain cases with zero plugins and with a project
+command shadowing a user file and a plugin suffix.
