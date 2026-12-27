@@ -566,95 +566,34 @@ func (e *slowWriteExecEnv) WriteFile(path, content string) (string, error) {
 }
 
 func TestCodeMode_RealQuickJSWorkerShellReturnNotDoubleSerialized(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("OS code-worker sandbox supported on linux/darwin only")
-	}
+	requireRealCodeWorker(t)
 	t.Parallel()
-
-	exePath, err := os.Executable()
-	if err != nil {
-		t.Fatalf("os.Executable: %v", err)
-	}
-	workerCmd := []string{exePath, "_code-worker"}
 
 	stateDir := t.TempDir()
 	workDir := t.TempDir()
 
-	findToolResult := func(msgs []llm.Message, callID string) string {
-		for _, msg := range slices.Backward(msgs) {
-			for _, p := range msg.Content {
-				if p.ToolResult != nil && p.ToolResult.ToolCallID == callID {
-					if s, ok := p.ToolResult.Content.(string); ok {
-						return s
-					}
-				}
-			}
-		}
-		return ""
-	}
+	cell1Code := `const r = await tools.shell({ command: "awk 'BEGIN { for (i=0;i<100;i++) printf \"%0100d\\n\", i }'", intent: "Generating 10 KiB shell output" }); return { same: r.stdout === r.output, len: r.output.length, enumStdout: Object.keys(r).includes('stdout'), serializedHasStdout: JSON.stringify(r).includes('"stdout"') };`
+	cell2Code := `return await tools.shell({ command: "awk 'BEGIN { for (i=0;i<100;i++) printf \"%0100d\\n\", i }'", intent: "Returning 10 KiB shell result directly" });`
 	var cell1Result, cell2Result string
 	prov := &scriptedProvider{
 		name: "openai",
 		steps: []func(llm.Request) llm.Response{
-			func(req llm.Request) llm.Response {
-				return llm.Response{
-					Provider: "openai",
-					Model:    req.Model,
-					Message: llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{{
-							Kind: llm.ContentToolCall,
-							ToolCall: &llm.ToolCallData{
-								ID:        "rc-sh-check",
-								Name:      "run_code",
-								Type:      "function",
-								Arguments: json.RawMessage(`{"code":"const r = await tools.shell({ command: \"awk 'BEGIN { for (i=0;i<100;i++) printf \\\"%0100d\\\\n\\\", i }'\", intent: \"Generating 10 KiB shell output\" }); return { same: r.stdout === r.output, len: r.output.length, enumStdout: Object.keys(r).includes('stdout'), serializedHasStdout: JSON.stringify(r).includes('\"stdout\"') };","intent":"Checking tools.shell stdout alias non-enumerability"}`),
-							},
-						}},
-					},
-					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
-				}
+			func(llm.Request) llm.Response {
+				return scriptedToolCalls(scriptedRunCodeCall("rc-sh-check", cell1Code, "Checking tools.shell stdout alias non-enumerability"))
 			},
 			func(req llm.Request) llm.Response {
-				cell1Result = findToolResult(req.Messages, "rc-sh-check")
-				return llm.Response{
-					Provider: "openai",
-					Model:    req.Model,
-					Message: llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{{
-							Kind: llm.ContentToolCall,
-							ToolCall: &llm.ToolCallData{
-								ID:        "rc-sh-ret",
-								Name:      "run_code",
-								Type:      "function",
-								Arguments: json.RawMessage(`{"code":"return await tools.shell({ command: \"awk 'BEGIN { for (i=0;i<100;i++) printf \\\"%0100d\\\\n\\\", i }'\", intent: \"Returning 10 KiB shell result directly\" });","intent":"Returning 10 KiB tools.shell result from run_code"}`),
-							},
-						}},
-					},
-					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
-				}
+				cell1Result = toolResultTextForCall(req.Messages, "rc-sh-check")
+				return scriptedToolCalls(scriptedRunCodeCall("rc-sh-ret", cell2Code, "Returning 10 KiB tools.shell result from run_code"))
 			},
 			func(req llm.Request) llm.Response {
-				cell2Result = findToolResult(req.Messages, "rc-sh-ret")
+				cell2Result = toolResultTextForCall(req.Messages, "rc-sh-ret")
 				return scriptedCommunicate("done")
 			},
 		},
 	}
 
-	client := llm.NewClient()
-	client.Register(prov)
-	profile := provider.NewOpenAIProfile("gpt-test")
-
-	sess, err := agent.NewSession(client, profile, execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{
-		StateDir:          stateDir,
-		CodeMode:          true,
-		CodeWorkerCommand: workerCmd,
-		ForceRealIO:       true,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	client, profile := realWorkerClient(prov)
+	sess := newRealWorkerSession(t, client, profile, execenv.NewLocalExecutionEnvironment(workDir), stateDir)
 	defer sess.Close()
 
 	if _, err := sess.ProcessInput(context.Background(), "run shell via run_code", nil); err != nil {
