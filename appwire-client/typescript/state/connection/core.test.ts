@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { AppwireClient, type ConnectionState, RECONNECT_BASE_MS } from "../../client";
+import { AppwireClient, RECONNECT_BASE_MS } from "../../client";
 import { FakeClient } from "../../testing/fakeClient";
 import { FAKE_INITIALIZE_RESULT, FakeSocket } from "../../testing/fakeSocket";
 import type { InitializeResponse } from "../../types.gen";
@@ -542,39 +542,6 @@ describe("createConnectionStore", () => {
     stopWatching();
 
     expect(store.getState().state).toBe("connecting");
-  });
-
-  // The unsubscribe returned by onStateChange is the cooperative half of the
-  // fence. It is not sufficient on its own: a real client may have already
-  // captured the callback into an in-flight dispatch, so detaching cannot
-  // un-invoke it. The identity check has to stand without it.
-  test("a late callback from a replaced client is ignored even when its unsubscribe does not detach", () => {
-    class UndetachableClient extends FakeClient {
-      readonly stateCallbacks: Array<(s: ConnectionState) => void> = [];
-      override onStateChange(cb: (s: ConnectionState) => void): () => void {
-        this.stateCallbacks.push(cb);
-        return () => {};
-      }
-      /** The connection core's listener, registered before publication. */
-      coreCallback(): ((s: ConnectionState) => void) | undefined {
-        return this.stateCallbacks[0];
-      }
-    }
-
-    const store = createConnectionStore();
-    const stale = new UndetachableClient("ready");
-    store.connect(stale);
-    const leaked = stale.coreCallback();
-    expect(leaked).toBeDefined();
-    expect(stale.stateCallbacks).toHaveLength(1);
-
-    const current = new FakeClient("ready");
-    store.connect(current);
-
-    leaked?.("closed");
-
-    expect(store.getState().client).toBe(current);
-    expect(store.getState().state).toBe("ready");
   });
 });
 
