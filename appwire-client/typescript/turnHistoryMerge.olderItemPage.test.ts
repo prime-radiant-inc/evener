@@ -13,7 +13,7 @@ import {
   wireTurn,
 } from "./testing/reducerTestKit";
 import { mergeOlderItemPage, prependOlderTurns } from "./transcriptHistory";
-import type { ThreadTurnsListResponse, Turn } from "./types.gen";
+import type { ThreadItem, ThreadTurnsListResponse, Turn } from "./types.gen";
 
 function countIdentityReadsForMerge(count: number, includeTool: boolean): number {
   let reads = 0;
@@ -1494,6 +1494,73 @@ test("mergeOlderItemPage retains the older status when an equal-rank newer item 
   });
 
   expect(result.turns[0]?.items[0]).toMatchObject({ text: "newer text without status", status: "inProgress" });
+});
+
+type IdentityPrecedenceRow = {
+  name: string;
+  newerItem: ThreadItem;
+  olderItem: ThreadItem;
+  expected: Record<string, unknown>;
+};
+
+const identityPrecedenceRows: IdentityPrecedenceRow[] = [
+  {
+    name: "mergeOlderItemPage retains older identity when a newer matching item omits it",
+    newerItem: {
+      id: "same-id",
+      transcriptKey: "",
+      turnId: "shared-turn",
+      type: "agentMessage",
+      text: "newer unkeyed",
+    },
+    olderItem: {
+      id: "same-id",
+      transcriptKey: "older-key",
+      position: { entry: 1, item: 0 },
+      turnId: "shared-turn",
+      type: "agentMessage",
+      text: "older keyed",
+    },
+    expected: {
+      id: "same-id",
+      text: "newer unkeyed",
+      transcriptKey: "older-key",
+      position: { entry: 1, item: 0 },
+    },
+  },
+  {
+    name: "mergeOlderItemPage lets newer defined identity replace older identity",
+    newerItem: {
+      id: "same-id",
+      transcriptKey: "newer-key",
+      position: { entry: 2, item: 0 },
+      turnId: "shared-turn",
+      type: "agentMessage",
+      text: "newer keyed",
+    },
+    olderItem: {
+      id: "same-id",
+      turnId: "shared-turn",
+      type: "agentMessage",
+      text: "older unkeyed",
+    },
+    expected: {
+      transcriptKey: "newer-key",
+      position: { entry: 2, item: 0 },
+      text: "newer keyed",
+    },
+  },
+];
+
+test.each(identityPrecedenceRows)("$name", (row) => {
+  const model = testHydrateOlder({
+    turns: [wireTurn("shared-turn", [row.newerItem], { itemsView: "fragment" })],
+  });
+  const result = mergeOlderItemPage(model, {
+    data: [wireTurn("shared-turn", [row.olderItem], { itemsView: "fragment" })],
+  });
+  expect(result.turns[0]?.items).toHaveLength(1);
+  expect(result.turns[0]?.items[0]).toMatchObject(row.expected);
 });
 
 test("mergeOlderItemPage retains older identity when a newer matching item omits it", () => {
