@@ -138,18 +138,20 @@ export function notAcceptedError(clientMutationId: string): WireError {
 
 // `intent` overrides the record's method and input; the default is a turn/start
 // carrying `text`, and a drain rejected with nothing queued carries no input.
+// `intent.unattributed` leaves the row without a thread id and without a
+// composition owner stamp.
 export async function seedRejectedRecovery(
   storage: MutationOutboxIndexedDB,
   ref: string,
   text: string,
-  intent: { method?: string; input?: unknown[] } = {},
+  intent: { method?: string; input?: unknown[]; unattributed?: boolean } = {},
   ownerId?: string | null,
 ) {
   const method = intent.method ?? "turn/start";
   const input = intent.input ?? [{ type: "text", text }];
   const outbox = await storage.enqueueIntent({
     targetRef: ref,
-    threadId: "thread_a",
+    ...(intent.unattributed ? {} : { threadId: "thread_a" }),
     method,
     payload: { ref, input },
     attachments: [],
@@ -157,7 +159,7 @@ export async function seedRejectedRecovery(
   });
   const recovered = await storage.transferToRecovery(outbox.clientMutationId, "rejected");
   if (!recovered) throw new Error("failed to seed recovery");
-  return stampRecoveryOwner(storage, recovered, ownerId);
+  return intent.unattributed ? recovered : stampRecoveryOwner(storage, recovered, ownerId);
 }
 
 // Shaped exactly as composerMutationIntent writes a real submit: the payload

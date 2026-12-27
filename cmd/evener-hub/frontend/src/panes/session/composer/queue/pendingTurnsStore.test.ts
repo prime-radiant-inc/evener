@@ -114,7 +114,7 @@ async function connectSkillCapable(): Promise<FakeClient> {
 // assert against the projection while a read is in flight. `first` holds the
 // first matching read only; `count` holds that many and resolves `reached`
 // once the last has started; otherwise every matching read is held and
-// `reached` resolves on the first.
+// `reached` resolves once the first held request's success event has arrived.
 function holdStoreReads(store: "recovery" | "outbox", options: { first?: boolean; count?: number } = {}) {
   const getAll = IDBObjectStore.prototype.getAll;
   const limit = options.first ? 1 : (options.count ?? Number.POSITIVE_INFINITY);
@@ -129,7 +129,10 @@ function holdStoreReads(store: "recovery" | "outbox", options: { first?: boolean
     if (this.name === store && holds.length < limit) {
       const hold = holdIndexedDBEvent(request, "success");
       holds.push(hold);
-      if (holds.length === announceAt) announce?.();
+      if (holds.length === announceAt) {
+        if (options.count === undefined) void hold.reached.then(() => announce?.());
+        else announce?.();
+      }
     }
     return request;
   });

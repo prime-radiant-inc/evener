@@ -148,7 +148,8 @@ test("detached command-only recovery persists instead of being discarded", async
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
   const input = [{ type: "command" as const, name: "same" }];
-  const recovery = await seedRejectedRecovery(storage, "root", "", { input });
+  // A send the daemon rejected, as the durable recovery row a composer offers.
+  const recovery = await seedRejectedRecovery(storage, "root", "", { input, unattributed: true });
   writeComposerDraft("root", { text: "", skillNames: [], commandNames: ["same"], mentions: [] });
   const source = createTestComposerSource("root");
   source.setActiveRecoveryId(recovery);
@@ -175,7 +176,8 @@ test("the displayed composer activates a recovery record associated by displayed
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
   const input = [{ type: "text" as const, text: "retargeted" }];
-  const original = await seedRejectedRecovery(storage, "root", "retargeted");
+  // A send the daemon rejected, as the durable recovery row a composer offers.
+  const original = await seedRejectedRecovery(storage, "root", "retargeted", { unattributed: true });
   await storage.retargetOutbox("root", "ref_b", { threadId: "thr_ref_b" });
   const sent = await storage.resendRecoveryResult(
     original.clientMutationId,
@@ -219,7 +221,8 @@ test("the displayed composer activates a recovery record associated by displayed
 test("an autosave finishing after goal replacement cannot restore the retired lease", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const recovery = await seedRejectedRecovery(storage, "root", "recovered");
+  // A send the daemon rejected, as the durable recovery row a composer offers.
+  const recovery = await seedRejectedRecovery(storage, "root", "recovered", { unattributed: true });
   const source = createTestComposerSource("root");
   await source.activateRecovery(recovery);
 
@@ -388,7 +391,8 @@ test("a stale recovery refusal preserves image-bearing work under a fresh owner"
 test("failed source draft write cannot acquire another source's revision token", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const original = await seedRejectedRecovery(storage, "root", "recovered");
+  // A send the daemon rejected, as the durable recovery row a composer offers.
+  const original = await seedRejectedRecovery(storage, "root", "recovered", { unattributed: true });
   const sourceA = createTestComposerSource("root");
   const sourceB = createTestComposerSource("root");
   sourceB.persistDraft("C");
@@ -419,7 +423,8 @@ test("failed source draft write cannot acquire another source's revision token",
 test("rebound composer adopts and consumes the exact persisted draft revision once", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const queued = await seedRejectedRecovery(storage, "root", "B");
+  // A send the daemon rejected, as the durable recovery row a composer offers.
+  const queued = await seedRejectedRecovery(storage, "root", "B", { unattributed: true });
 
   // The pane source exists before another owner writes the persisted draft.
   const source = createTestComposerSource("root");
@@ -610,7 +615,8 @@ test("an owning reader never adopts its own staged anchor", () => {
 test("rebound legacy draft is merged without claiming a missing revision", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const queued = await seedRejectedRecovery(storage, "root", "B");
+  // A send the daemon rejected, as the durable recovery row a composer offers.
+  const queued = await seedRejectedRecovery(storage, "root", "B", { unattributed: true });
   const source = createTestComposerSource("root");
   const detachInitialEditor = source.bindEditor({ read: () => source.editor.read(), write: () => {} });
   detachInitialEditor();
