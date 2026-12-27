@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// FuzzFc2BuildRipgrepArgs drives buildRipgrepArgs — the pure ripgrep
-// argument-vector core lifted out of Grep — over adversarial output modes, glob
-// filters, patterns, and directories. Oracles (beyond never-panic):
+// FuzzFc2BuildRipgrepArgs drives buildRipgrepArgsWithFilters — the pure
+// ripgrep argument-vector core lifted out of Grep — over adversarial output
+// modes, glob filters, patterns, and directories. Oracles (beyond never-panic):
 //   - determinism;
 //   - the fixed no-heading / no-color / line-buffered prefix is always the first four args;
 //   - exactly one output-mode flag is present, at index 4, matching outputMode;
@@ -32,9 +32,13 @@ func FuzzFc2BuildRipgrepArgs(f *testing.F) {
 	f.Add("content", false, "", "--font-size-body", "/root", 1)
 
 	f.Fuzz(func(t *testing.T, outputMode string, caseInsensitive bool, globFilter, pattern, dir string, contextLines int) {
-		args := buildRipgrepArgs(outputMode, caseInsensitive, globFilter, pattern, dir, contextLines)
+		filters := []string(nil)
+		if strings.TrimSpace(globFilter) != "" {
+			filters = []string{globFilter}
+		}
+		args := buildRipgrepArgsWithFilters(outputMode, caseInsensitive, filters, pattern, dir, contextLines)
 
-		args2 := buildRipgrepArgs(outputMode, caseInsensitive, globFilter, pattern, dir, contextLines)
+		args2 := buildRipgrepArgsWithFilters(outputMode, caseInsensitive, filters, pattern, dir, contextLines)
 		if len(args) != len(args2) {
 			t.Fatalf("non-deterministic length: %d vs %d", len(args), len(args2))
 		}

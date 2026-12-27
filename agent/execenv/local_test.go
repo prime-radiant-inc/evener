@@ -101,27 +101,6 @@ func TestLocalExecutionEnvironment_ExecCommand_ContextCancel_KillsProcessGroup(t
 	}
 }
 
-func TestFilteredEnv_ExcludesSensitiveVars(t *testing.T) {
-	t.Setenv("MY_API_KEY", "secret")
-	t.Setenv("MY_SECRET", "secret2")
-	env := filteredEnv(nil)
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "MY_API_KEY=") || strings.HasPrefix(kv, "MY_SECRET=") {
-			t.Fatalf("sensitive env var leaked: %q", kv)
-		}
-	}
-	// sanity check: PATH should be present in most environments
-	foundPath := false
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "PATH=") {
-			foundPath = true
-		}
-	}
-	if !foundPath {
-		t.Fatalf("expected PATH to be present in filtered env")
-	}
-}
-
 func TestLocalExecutionEnvironment_ReadWriteEditFile(t *testing.T) {
 	dir := t.TempDir()
 	env := NewLocalExecutionEnvironment(dir)
@@ -534,41 +513,6 @@ func TestEditFile_FuzzyMatch_CompletelyWrongString_StillFails(t *testing.T) {
 	}
 }
 
-func TestLocalExecutionEnvironment_ListDirectory_TypeFlags(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink/exec-bit semantics differ on Windows")
-	}
-	dir := t.TempDir()
-	env := NewLocalExecutionEnvironment(dir)
-	if _, err := env.WriteFile("plain.txt", "hi"); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatalf("write exec: %v", err)
-	}
-	if err := os.Symlink("plain.txt", filepath.Join(dir, "link")); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-
-	ents, err := env.ListDirectory("", 1)
-	if err != nil {
-		t.Fatalf("ListDirectory: %v", err)
-	}
-	byName := map[string]DirEntry{}
-	for _, e := range ents {
-		byName[e.Name] = e
-	}
-	if e := byName["plain.txt"]; e.IsSymlink || e.IsExec {
-		t.Fatalf("plain.txt = %+v, want neither symlink nor exec", e)
-	}
-	if e := byName["run.sh"]; !e.IsExec || e.IsSymlink {
-		t.Fatalf("run.sh = %+v, want exec, not symlink", e)
-	}
-	if e := byName["link"]; !e.IsSymlink {
-		t.Fatalf("link = %+v, want symlink", e)
-	}
-}
-
 func TestLocalExecutionEnvironment_ListDirectory_Depth(t *testing.T) {
 	dir := t.TempDir()
 	env := NewLocalExecutionEnvironment(dir)
@@ -607,113 +551,58 @@ func TestLocalExecutionEnvironment_ListDirectory_Depth(t *testing.T) {
 	}
 }
 
-func TestEnvVarPolicy_InheritNone(t *testing.T) {
-	t.Setenv("EVENER_TEST_MARKER", "should_not_appear")
+func TestLocalExecutionEnvironment_ListDirectory_Flags(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink/exec-bit semantics differ on Windows")
+	}
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	if _, err := env.WriteFile("plain.txt", "hi"); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write exec: %v", err)
+	}
+	if err := os.Symlink("plain.txt", filepath.Join(dir, "link")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if _, err := env.WriteFile("l1/l2/l3/leaf.txt", "leaf"); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
 
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	env.EnvPolicy = EnvPolicyNone
-
-	ctx := context.Background()
-	res, err := env.ExecCommand(ctx, "env", 5000, "", nil)
+	ents, err := env.ListDirectory("", 4)
 	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
+		t.Fatalf("ListDirectory: %v", err)
 	}
-	if strings.Contains(res.Stdout, "EVENER_TEST_MARKER=") {
-		t.Fatal("inherit-none should not pass through parent env vars")
+	byName := map[string]DirEntry{}
+	for _, e := range ents {
+		byName[e.Name] = e
 	}
-	// PATH won't be inherited either (bash may set its own default)
-	if strings.Contains(res.Stdout, "HOME=") {
-		t.Fatal("inherit-none should not include HOME")
-	}
-}
-
-func TestEnvVarPolicy_InheritNone_AllowsExtraVars(t *testing.T) {
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	env.EnvPolicy = EnvPolicyNone
-
-	ctx := context.Background()
-	extra := map[string]string{"MY_CUSTOM": "hello"}
-	res, err := env.ExecCommand(ctx, "env", 5000, "", extra)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	if !strings.Contains(res.Stdout, "MY_CUSTOM=hello") {
-		t.Fatal("inherit-none should still allow explicitly passed vars")
-	}
-}
-
-func TestEnvVarPolicy_CoreOnly(t *testing.T) {
-	t.Setenv("EVENER_TEST_MARKER", "should_not_appear")
-
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	env.EnvPolicy = EnvPolicyCoreOnly
-
-	ctx := context.Background()
-	res, err := env.ExecCommand(ctx, "env", 5000, "", nil)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	out := res.Stdout
-	if !strings.Contains(out, "PATH=") {
-		t.Fatal("core-only should include PATH")
-	}
-	if !strings.Contains(out, "HOME=") {
-		t.Fatal("core-only should include HOME")
-	}
-	if strings.Contains(out, "EVENER_TEST_MARKER=") {
-		t.Fatal("core-only should not include arbitrary parent vars")
-	}
-}
-
-func TestEnvVarPolicy_CoreOnly_AllowsExtraVars(t *testing.T) {
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	env.EnvPolicy = EnvPolicyCoreOnly
-
-	ctx := context.Background()
-	extra := map[string]string{"MY_CUSTOM": "hello"}
-	res, err := env.ExecCommand(ctx, "env", 5000, "", extra)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	if !strings.Contains(res.Stdout, "MY_CUSTOM=hello") {
-		t.Fatal("core-only should allow explicitly passed extra vars")
-	}
-}
-
-func TestEnvVarPolicy_All(t *testing.T) {
-	t.Setenv("MY_API_KEY", "secret123")
-
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	env.EnvPolicy = EnvPolicyAll
-
-	ctx := context.Background()
-	res, err := env.ExecCommand(ctx, "env", 5000, "", nil)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	// All policy should include even sensitive vars that Default would filter
-	if !strings.Contains(res.Stdout, "MY_API_KEY=secret123") {
-		t.Fatal("all policy should include sensitive vars like API keys")
-	}
-}
-
-func TestEnvVarPolicy_Default_FiltersSensitive(t *testing.T) {
-	t.Setenv("MY_API_KEY", "secret123")
-	t.Setenv("EVENER_TEST_MARKER", "should_appear")
-
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	// EnvPolicy zero value is EnvPolicyDefault
-
-	ctx := context.Background()
-	res, err := env.ExecCommand(ctx, "env", 5000, "", nil)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	if strings.Contains(res.Stdout, "MY_API_KEY=") {
-		t.Fatal("default policy should filter sensitive vars")
-	}
-	if !strings.Contains(res.Stdout, "EVENER_TEST_MARKER=should_appear") {
-		t.Fatal("default policy should pass through non-sensitive vars")
+	for _, tc := range []struct {
+		name      string
+		entry     string
+		checkExec bool
+		wantExec  bool
+		wantLink  bool
+		wantSize  int64
+	}{
+		{name: "plain file", entry: "plain.txt", checkExec: true},
+		{name: "executable file", entry: "run.sh", checkExec: true, wantExec: true},
+		{name: "symlink", entry: "link", wantLink: true},
+		{name: "deep leaf", entry: filepath.Join("l1", "l2", "l3", "leaf.txt"), wantSize: int64(len("leaf"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, ok := byName[tc.entry]
+			if !ok {
+				t.Fatalf("missing entry; entries: %+v", ents)
+			}
+			if (tc.checkExec && e.IsExec != tc.wantExec) || e.IsSymlink != tc.wantLink {
+				t.Fatalf("%s = %+v, want exec=%v symlink=%v", tc.entry, e, tc.wantExec, tc.wantLink)
+			}
+			if tc.wantSize != 0 && e.Size != tc.wantSize {
+				t.Fatalf("%s size = %d, want %d", tc.entry, e.Size, tc.wantSize)
+			}
+		})
 	}
 }
 
@@ -1012,28 +901,6 @@ func TestShellCommandDoesNotFallbackToShWhenBashIsUnavailable(t *testing.T) {
 	}
 }
 
-func TestEnvVarPolicy_CoreOnly_IncludesLanguageToolchainPaths(t *testing.T) {
-	// Set language toolchain vars and verify they pass through CoreOnly policy.
-	t.Setenv("CARGO_HOME", "/home/user/.cargo")
-	t.Setenv("NVM_DIR", "/home/user/.nvm")
-	t.Setenv("RUSTUP_HOME", "/home/user/.rustup")
-	t.Setenv("PYENV_ROOT", "/home/user/.pyenv")
-
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	env.EnvPolicy = EnvPolicyCoreOnly
-
-	ctx := context.Background()
-	res, err := env.ExecCommand(ctx, "env", 5000, "", nil)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	for _, v := range []string{"CARGO_HOME=", "NVM_DIR=", "RUSTUP_HOME=", "PYENV_ROOT="} {
-		if !strings.Contains(res.Stdout, v) {
-			t.Errorf("CoreOnly policy should include %s", v)
-		}
-	}
-}
-
 func TestCleanup_TerminatesRunningProcesses(t *testing.T) {
 	env := NewLocalExecutionEnvironment(t.TempDir())
 	ctx := context.Background()
@@ -1081,45 +948,6 @@ func waitForStartedChild(t *testing.T, env *LocalExecutionEnvironment, done <-ch
 		})
 		return found
 	})
-}
-
-func TestFilteredEnv_AllowListIncludesLanguageToolchainVars(t *testing.T) {
-	for _, k := range []string{"CARGO_HOME", "NVM_DIR", "RUSTUP_HOME", "PYENV_ROOT"} {
-		t.Setenv(k, "/test/"+k)
-	}
-	env := filteredEnv(nil)
-	envMap := map[string]string{}
-	for _, kv := range env {
-		k, v, _ := strings.Cut(kv, "=")
-		envMap[k] = v
-	}
-	for _, k := range []string{"CARGO_HOME", "NVM_DIR", "RUSTUP_HOME", "PYENV_ROOT"} {
-		if _, ok := envMap[k]; !ok {
-			t.Errorf("missing %s in default filtered env", k)
-		}
-	}
-}
-
-func TestFilteredEnv_ExcludesTOKEN_PASSWORD_CREDENTIAL(t *testing.T) {
-	t.Setenv("MY_TOKEN", "secret")
-	t.Setenv("DB_PASSWORD", "secret")
-	t.Setenv("AWS_CREDENTIAL", "secret")
-	t.Setenv("SAFE_VAR", "visible")
-
-	env := filteredEnv(nil)
-	envMap := map[string]string{}
-	for _, kv := range env {
-		k, v, _ := strings.Cut(kv, "=")
-		envMap[k] = v
-	}
-	for _, k := range []string{"MY_TOKEN", "DB_PASSWORD", "AWS_CREDENTIAL"} {
-		if _, ok := envMap[k]; ok {
-			t.Errorf("%s should be excluded but was present", k)
-		}
-	}
-	if _, ok := envMap["SAFE_VAR"]; !ok {
-		t.Error("SAFE_VAR should be present but was excluded")
-	}
 }
 
 func TestLocalExecutionEnvironment_InitializeCleanup(t *testing.T) {

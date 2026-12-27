@@ -717,7 +717,7 @@ func TestPeerTurnsContinuationRetainsOnlyTheNamedThread(t *testing.T) {
 		{name: "named replacement", threadID: coldReplacementThreadID, marker: coldReplacementMarker},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			page, err := continueLiveTranscriptWindowOwned(t.Context(), peerSource, appwire.ThreadTurnsListParams{
+			page, err := liveTranscriptWindowOwned(t.Context(), peerSource, appwire.ThreadTurnsListParams{
 				Ref: ref, ThreadID: tc.threadID,
 				TurnWindow:        &appwire.ThreadTurnWindow{Latest: 19},
 				WindowBudgetBytes: 16 << 10,

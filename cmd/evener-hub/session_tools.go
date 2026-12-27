@@ -996,17 +996,17 @@ const liveReadRetryBudget = 2 * time.Second
 // silently (see savedFallbackAnswers). Each attempt acquires the relay again,
 // so a dropped daemon connection reconnects; the caller's ownership recovery
 // still runs once the attempts or the budget are spent.
-func liveThreadRead(
+func liveThreadRead[T any](
 	ctx context.Context,
 	relays *hubRelay,
 	source appsource.Source,
 	params appwire.ThreadReadParams,
-	liveOnly bool,
-	read func(context.Context) (*hubThreadReadResult, error),
-) (*hubThreadReadResult, error) {
+	read func(context.Context) (T, error),
+) (T, error) {
 	if !savedFallbackAnswers(source, params) {
 		return read(ctx)
 	}
+	var zero T
 	started := time.Now()
 	var err error
 	for attempt := range liveReadAttempts {
@@ -1017,7 +1017,7 @@ func liveThreadRead(
 				break
 			}
 			if waitErr := relays.retryClock.Wait(ctx, min(liveReadRetryDelay, remaining)); waitErr != nil {
-				return nil, waitErr
+				return zero, waitErr
 			}
 		}
 		if attempt > 0 {
@@ -1033,23 +1033,23 @@ func liveThreadRead(
 			return read, nil
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return zero, ctx.Err()
 		}
-		if liveOnly && err != nil && errors.Is(readErr, context.DeadlineExceeded) {
+		if params.LiveOnly && err != nil && errors.Is(readErr, context.DeadlineExceeded) {
 			// The retry attempt died on the budget while the previous attempt's
 			// failure was retryable. Keep that failure: the caller's context is
 			// still live, and replacing it with DeadlineExceeded would turn a
 			// transient outage into a terminal one. A terminal verdict that
 			// happened to land as the deadline fired is not a budget death and
 			// is returned below.
-			return nil, err
+			return zero, err
 		}
 		err = readErr
 		if !retryableLiveReadFailure(err) {
-			return nil, readErr
+			return zero, readErr
 		}
 	}
-	return nil, err
+	return zero, err
 }
 
 // liveReadDaemonless reports a successful read answered from persisted history
@@ -1498,17 +1498,13 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	// source: older daemons and remote hubs decode thread/read params strictly.
 	sourceParams := params
 	sourceParams.LiveOnly = false
-	hubCompatibility := params.TurnWindow != nil && !sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
-	remoteSavedWindowAttempt := false
+	// A remote hub owns saved windows even when there is no live daemon.
+	// Its roster matters only for deciding whether to rebuild a refused page.
+	_, remoteHub := source.(*appsource.RemoteHubSource)
+	remoteWindowRequest := remoteHub && params.TurnWindow != nil
+	hubCompatibility := params.TurnWindow != nil && !remoteHub && !sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
 	if hubCompatibility {
-		if _, ok := source.(*appsource.RemoteHubSource); ok {
-			// A stopped remote session has no live daemon to advertise the window
-			// capability, but its owning hub can still serve the saved window.
-			// Ask it for every selector form and pass its typed failure through
-			// unchanged, instead of rebuilding the window here.
-			hubCompatibility = false
-			remoteSavedWindowAttempt = true
-		} else if params.TurnWindow.Latest <= 0 {
+		if params.TurnWindow.Latest <= 0 {
 			if daemon, ok := source.(*appsource.LocalDaemonSource); ok {
 				_, admissionErr := daemon.ResolveSubscriptionAdmission(params)
 				if isDeadSessionError(admissionErr) {
@@ -1529,10 +1525,8 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			}
 			return appwire.ThreadReadResponse{}, appwire.WindowUnsupportedOnDaemon()
 		}
-		if hubCompatibility {
-			sourceParams.ThreadWindowParams = appwire.ThreadWindowParams{}
-			sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
-		}
+		sourceParams.ThreadWindowParams = appwire.ThreadWindowParams{}
+		sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
 	}
 	readSource := func(readCtx context.Context, target appsource.Source, readParams appwire.ThreadReadParams) (*hubThreadReadResult, error) {
 		if directSnapshot {
@@ -1560,11 +1554,13 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		return relays.readThreadWithSubscription(readCtx, target, readParams, capture)
 	}
 	readStart := relays.beginRead(ctx, source, sourceParams)
-	read, err := liveThreadRead(ctx, relays, source, sourceParams, params.LiveOnly, func(readCtx context.Context) (*hubThreadReadResult, error) {
+	read, err := liveThreadRead(ctx, relays, source, params, func(readCtx context.Context) (*hubThreadReadResult, error) {
 		return readSource(readCtx, source, sourceParams)
 	})
-	if remoteSavedWindowAttempt && params.TurnWindow.Latest > 0 &&
-		((err != nil && isOlderPeerWindowRefusal(err)) || (err == nil && read.response.Window == nil)) {
+	remoteNeedsCompatibility := remoteWindowRequest &&
+		((params.TurnWindow.Latest > 0 && isOlderPeerWindowRefusal(err)) || (err == nil && read.response.Window == nil)) &&
+		!sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
+	if remoteNeedsCompatibility && params.TurnWindow.Latest > 0 {
 		// An older remote hub cannot serve window fields for a live session.
 		// Rebuild the latest window from its legacy pages, exactly as a local
 		// older daemon's latest window is rebuilt; non-latest reads keep the
@@ -1573,7 +1569,6 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			read.finish(false)
 			read = nil
 		}
-		remoteSavedWindowAttempt = false
 		hubCompatibility = true
 		sourceParams.ThreadWindowParams = appwire.ThreadWindowParams{}
 		sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
@@ -1727,7 +1722,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		read.response.ServingFacts = resp.ServingFacts
 	}
 	var compatibilityCandidates *transcriptItemCandidateResult
-	if remoteSavedWindowAttempt && resp.Window == nil {
+	if remoteNeedsCompatibility && !hubCompatibility && resp.Window == nil {
 		read.finish(false)
 		return appwire.ThreadReadResponse{}, appwire.WindowUnsupportedOnDaemon()
 	}

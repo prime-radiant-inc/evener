@@ -93,7 +93,8 @@ type GitLayout struct {
 
 	// otherConfigs are the places the linked config files of other linked
 	// worktrees lead through and to. The file tools write none of them. A
-	// Seatbelt profile denies them as it finds them (linkedWorktreeConfigs).
+	// Seatbelt profile denies them as it finds them (linkedWorktreeConfigs), so
+	// there ProtectedPaths has none; bubblewrap mounts those listed there too.
 	otherConfigs []string
 
 	// narrowedFrom is the repository's worktree root when WorktreeRoot is only a
@@ -168,26 +169,24 @@ func changedGitLinkRefusal(rp ResolvedPolicy, link gitLink) error {
 }
 
 // protectReadThrough protects paths, which git reads the repository through, and
-// records those that are links. A protected surface that is a link to a folder
-// (.git/hooks) has that folder protected as well.
+// records those that are links.
 func (l *GitLayout) protectReadThrough(paths []string) {
-	surfaces, known := slices.Clone(l.ProtectedPaths), len(l.links)
 	for _, p := range paths {
+		l.recordLinks(p)
 		l.ProtectedPaths = appendUnique(l.ProtectedPaths, p)
-	}
-	l.recordLinks(paths)
-	for _, link := range l.links[known:] {
-		if slices.Contains(surfaces, link.entry) && isRealDir(link.place) {
-			l.ProtectedPaths = appendUnique(l.ProtectedPaths, link.place)
-		}
 	}
 }
 
-// recordLinks records those of paths that are links.
-func (l *GitLayout) recordLinks(paths []string) {
+// recordLinks records those of paths that are links. One that is already a
+// protected surface and leads to a folder (.git/hooks) has that folder protected.
+func (l *GitLayout) recordLinks(paths ...string) {
 	for _, p := range paths {
 		if target, err := os.Readlink(p); err == nil && l.linkAt(p) == (gitLink{}) {
-			l.links = append(l.links, gitLink{entry: p, target: target, place: physicalLanding(p)})
+			place := physicalLanding(p)
+			l.links = append(l.links, gitLink{entry: p, target: target, place: place})
+			if slices.Contains(l.ProtectedPaths, p) && isRealDir(place) {
+				l.ProtectedPaths = appendUnique(l.ProtectedPaths, place)
+			}
 		}
 	}
 }
@@ -742,7 +741,7 @@ func withIncludeProtections(l GitLayout, extraWritable ...string) (GitLayout, er
 	l.protectReadThrough(slices.Concat(own, others))
 	// A file the session's own git reads is protected as such.
 	l.otherConfigs = slices.DeleteFunc(dedupeRoots(l.otherConfigs), func(p string) bool { return slices.Contains(own, p) })
-	l.recordLinks(l.otherConfigs)
+	l.recordLinks(l.otherConfigs...)
 	// Adding include targets can, in pathological cases, overlap a writable git-
 	// metadata path; keep the two sets disjoint.
 	l.WritablePaths = removeProtectedFromWritable(l.WritablePaths, l.ProtectedPaths)

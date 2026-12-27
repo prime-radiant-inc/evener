@@ -218,7 +218,9 @@ descendant's fenced cached-row install emits no notification, so subscribers
 keep their last full row until a full read or later `ThreadStarted`; addressed
 metadata reads see the installed frontier immediately.
 **S06** owns live/fallback branch selection and forwards remote facts
-without guessing from a roster. **S05** owns the versioned history methods,
+without guessing from a roster. It routes [message windows](history-content.md#manager-bounded-transcript-reads)
+to the owning hub, which selects the requested turns from live or saved history.
+**S05** owns the versioned history methods,
 frozen legacy shapes, per-connection typed-method-not-found degradation and
 shared client validation, range replacement and fallback accumulation.
 Status/history freshness remains a caller comparison, not a derived server

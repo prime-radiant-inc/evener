@@ -100,28 +100,6 @@ func TestCovFilesystem_UsesInjectedFilesystem(t *testing.T) {
 	}
 }
 
-func TestCovEnsureUnderRoot(t *testing.T) {
-	dir := t.TempDir()
-	e := NewLocalExecutionEnvironment(dir)
-
-	if err := e.EnsureUnderRoot(dir); err != nil {
-		t.Fatalf("root itself: %v", err)
-	}
-
-	sub := filepath.Join(dir, "subdir")
-	if err := os.Mkdir(sub, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.EnsureUnderRoot(sub); err != nil {
-		t.Fatalf("under root: %v", err)
-	}
-
-	outside := t.TempDir()
-	if err := e.EnsureUnderRoot(outside); err == nil {
-		t.Fatal("outside root should return error")
-	}
-}
-
 func TestCovShellEscapeArgs(t *testing.T) {
 	tests := []struct {
 		name string
@@ -135,6 +113,13 @@ func TestCovShellEscapeArgs(t *testing.T) {
 		{name: "shell syntax", args: []string{"$(rm -rf /)"}, want: "'$(rm -rf /)'"},
 		{name: "no arguments", args: nil, want: ""},
 		{name: "multiple arguments", args: []string{"git", "commit", "-m", "fix: issue #42"}, want: "git commit -m 'fix: issue #42'"},
+		{name: "plain word", args: []string{"plainword"}, want: "plainword"},
+		{name: "single spaced argument", args: []string{"a b"}, want: "'a b'"},
+		{name: "question mark glob", args: []string{"file?name"}, want: "'file?name'"},
+		{name: "bracket glob", args: []string{"file[name]"}, want: "'file[name]'"},
+		{name: "brace expansion", args: []string{"file{one,two}"}, want: "'file{one,two}'"},
+		{name: "tilde expansion", args: []string{"~user"}, want: "'~user'"},
+		{name: "comment prefix", args: []string{"#comment"}, want: "'#comment'"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

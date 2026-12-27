@@ -137,16 +137,7 @@ func SeatbeltPolicy(rp ResolvedPolicy, dirs SessionDirs, canon Canonicalizer) (s
 	if canon == nil {
 		canon = identityCanon
 	}
-	// Writable roots and session directories were canonicalized when the session
-	// started (Resolve, NewWrapper). They are named as recorded, never by where
-	// a link put in their place since then leads.
-	recorded := slices.Concat(rp.spawnedWritesAt(), dirs.List())
-	ps := &paramSet{canon: func(p string) string {
-		if slices.Contains(recorded, p) {
-			return p
-		}
-		return canon(p)
-	}}
+	ps := &paramSet{canon: canon}
 
 	readKeys := readRootKeys(rp, dirs, ps)
 	gitReadKeys := linkedGitReadKeys(rp, ps)
@@ -213,13 +204,13 @@ func pinSection(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) string {
 	}
 	// The git paths are already canonical, except that .git itself may be a
 	// symlink, and then it is the link that keeps its place.
-	pinned := rp.Git.pinnedPaths()
+	pinned := slices.Concat(rp.Git.pinnedPaths(), chosenWriteRoots(rp), sessionDirs)
 	if slices.Contains(rp.Spawned.WriteRoots, rp.Git.GitDir) {
 		// A submodule's, whose place pinnedPaths leaves to its superproject:
 		// granted whole here, it holds protected names.
 		pinned = append(pinned, rp.Git.GitDir)
 	}
-	for _, dir := range slices.Concat(chosenWriteRoots(rp), sessionDirs, pinnedDirs(names, slices.Concat(rp.Spawned.WriteRoots, sessionDirs))) {
+	for _, dir := range pinnedDirs(names, slices.Concat(rp.Spawned.WriteRoots, sessionDirs)) {
 		pinned = append(pinned, ps.canon(dir))
 	}
 	slices.Sort(pinned)
@@ -235,18 +226,20 @@ func pinSection(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) string {
 	return "(deny file-write-unlink" + literals.String() + ")"
 }
 
-// paramSet allocates uniquely-keyed -D dir params, applying the canonicalizer to
-// each path exactly once as it is defined so callers never handle raw paths.
+// paramSet allocates uniquely-keyed -D dir params. A path is canonicalized once.
+// Writable roots and session directories were when the session started (Resolve,
+// NewWrapper): they are named as recorded, never by where a link put in their
+// place since then leads.
 type paramSet struct {
 	params []DirParam
 	canon  Canonicalizer
 }
 
-// define records a KEY=canon(path) param and returns the key for reference in
-// the policy text. Keys are generated (uppercase, digits, underscore) so they
+// define records a KEY=path param for a canonical path and returns the key for
+// reference in the policy text. Keys are generated (uppercase, digits, underscore) so they
 // are always safe to quote directly — no path text ever becomes a key.
 func (ps *paramSet) define(key, path string) string {
-	ps.params = append(ps.params, DirParam{Key: key, Path: ps.canon(path)})
+	ps.params = append(ps.params, DirParam{Key: key, Path: path})
 	return key
 }
 
@@ -258,10 +251,15 @@ func readRootKeys(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) []string {
 	if rp.Spawned.Read == ReadAnywhere {
 		return []string{ps.define("READABLE_ROOT_0", "/")}
 	}
-	roots := dedupeRoots(slices.Concat(rp.Spawned.ReadRoots, dirs.List()))
+	roots, recorded := dedupeRoots(slices.Concat(rp.Spawned.ReadRoots, dirs.List())), slices.Concat(rp.spawnedWritesAt(), dirs.List())
 	keys := make([]string, 0, len(roots))
 	for i, root := range roots {
-		keys = append(keys, ps.defineRead(fmt.Sprintf("READABLE_ROOT_%d", i), root)...)
+		key := fmt.Sprintf("READABLE_ROOT_%d", i)
+		if slices.Contains(recorded, root) {
+			keys = append(keys, ps.define(key, root))
+		} else {
+			keys = append(keys, ps.defineRead(key, root)...)
+		}
 	}
 	return keys
 }
@@ -296,11 +294,10 @@ func linkedGitReadKeys(rp ResolvedPolicy, ps *paramSet) []string {
 // SPELLING alias, never extra reach — the read-side counterpart of the firmlink
 // alias defineBothSpellings emits, for the same reason.
 func (ps *paramSet) defineRead(key, root string) []string {
-	keys := []string{ps.define(key, root)}
-	if literal := filepath.Clean(root); ps.canon(root) != literal {
-		linkKey := key + "_LINK"
-		ps.params = append(ps.params, DirParam{Key: linkKey, Path: literal})
-		keys = append(keys, linkKey)
+	canonical := ps.canon(root)
+	keys := []string{ps.define(key, canonical)}
+	if literal := filepath.Clean(root); canonical != literal {
+		keys = append(keys, ps.define(key+"_LINK", literal))
 	}
 	return keys
 }
@@ -386,16 +383,11 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 	// A link is denied at its own place.
 	denyLink := func(p string) { deny(filepath.Join(ps.canon(filepath.Dir(p)), filepath.Base(p))) }
 	for _, p := range others {
-		if slices.Contains(rp.Git.otherConfigs, p) {
-			continue // denied below, by the links that lead there now
+		if rp.Git.linkAt(p) != (gitLink{}) {
+			denyLink(p) // where it leads is a path of its own
+		} else {
+			deny(ps.canon(p))
 		}
-		if link := rp.Git.linkAt(p); link != (gitLink{}) {
-			denyLink(p)
-			if isRealDir(link.place) {
-				continue // writable, but for the protected paths in it
-			}
-		}
-		deny(ps.canon(p))
 	}
 	// Seed the common git dir's worktrees root even when the checkout had no
 	// linked worktrees at Resolve time: the first worktree created during the
@@ -663,12 +655,9 @@ func (ps *paramSet) defineBothSpellings(key, path string) []string {
 // defineCanonicalBothSpellings is defineBothSpellings for a path already
 // canonicalized, so the param names exactly the path the caller validated.
 func (ps *paramSet) defineCanonicalBothSpellings(key, canonical string) []string {
-	ps.params = append(ps.params, DirParam{Key: key, Path: canonical})
-	keys := []string{key}
+	keys := []string{ps.define(key, canonical)}
 	if alias := firmlinkAlias(canonical); alias != canonical {
-		aliasKey := key + "_ALIAS"
-		ps.params = append(ps.params, DirParam{Key: aliasKey, Path: alias})
-		keys = append(keys, aliasKey)
+		keys = append(keys, ps.define(key+"_ALIAS", alias))
 	}
 	return keys
 }
