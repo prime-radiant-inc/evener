@@ -23,6 +23,7 @@ import (
 // as the legacy "user_prompt" alias, with the same value. A Claude-style hook
 // reads "prompt"; before this fix evener sent only "user_prompt" (Fix 5).
 func TestInput_PromptFieldMarshalsAlongsideUserPrompt(t *testing.T) {
+	t.Parallel()
 	in := Input{
 		HookEventName: "UserPromptSubmit",
 		Prompt:        "do the thing",
@@ -47,6 +48,7 @@ func TestInput_PromptFieldMarshalsAlongsideUserPrompt(t *testing.T) {
 // --- Task 8: Command Hook Execution ---
 
 func TestExecuteCommandHook(t *testing.T) {
+	t.Parallel()
 	hook := plugin.RegisteredHook{
 		Type:      "command",
 		Command:   "cat",
@@ -77,6 +79,7 @@ func TestExecuteCommandHook(t *testing.T) {
 }
 
 func TestExecuteCommandHook_Timeout(t *testing.T) {
+	t.Parallel()
 	hook := plugin.RegisteredHook{
 		Type:      "command",
 		Command:   "sleep 60",
@@ -98,6 +101,7 @@ func TestExecuteCommandHook_Timeout(t *testing.T) {
 }
 
 func TestExecuteCommandHook_ExitCode2(t *testing.T) {
+	t.Parallel()
 	hook := plugin.RegisteredHook{
 		Type:      "command",
 		Command:   "exit 2",
@@ -120,6 +124,7 @@ func TestExecuteCommandHook_ExitCode2(t *testing.T) {
 }
 
 func TestExecuteCommandHook_Environment(t *testing.T) {
+	t.Parallel()
 	hook := plugin.RegisteredHook{
 		Type:      "command",
 		Command:   "echo CLAUDE_PLUGIN=$CLAUDE_PLUGIN_ROOT PLUGIN=$PLUGIN_ROOT PROJECT=$CLAUDE_PROJECT_DIR",
@@ -151,6 +156,7 @@ func TestExecuteCommandHook_Environment(t *testing.T) {
 // tree, so a relative path or a git command it runs resolves against the
 // session's working directory, never evener's own process directory.
 func TestExecuteCommandHookRunsInTheSessionDirectory(t *testing.T) {
+	t.Parallel()
 	session, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -170,6 +176,7 @@ func TestExecuteCommandHookRunsInTheSessionDirectory(t *testing.T) {
 // are still present. CLAUDE_CODE_REMOTE is intentionally not set here.
 // Tier: CLAUDE_EFFORT = claude-compatible-subset; PLUGIN_ROOT = evener-native.
 func TestExecuteCommandHook_OfficialEnv(t *testing.T) {
+	t.Parallel()
 	hook := plugin.RegisteredHook{
 		Type:      "command",
 		Timeout:   5,
@@ -233,6 +240,7 @@ func (m *mockPromptHookClient) Generate(ctx context.Context, req llm.Request) (l
 }
 
 func TestSubstituteHookVariables(t *testing.T) {
+	t.Parallel()
 	input := Input{
 		ToolName:   "Write",
 		ToolInput:  map[string]any{"file": "test.go", "content": "hello"},
@@ -262,6 +270,7 @@ func TestSubstituteHookVariables(t *testing.T) {
 }
 
 func TestSubstituteHookVariables_EmptyValues(t *testing.T) {
+	t.Parallel()
 	input := Input{} // all zero values
 
 	prompt := "Tool: $TOOL_NAME, Input: $TOOL_INPUT, Result: $TOOL_RESULT, Prompt: $USER_PROMPT"
@@ -282,6 +291,7 @@ func TestSubstituteHookVariables_EmptyValues(t *testing.T) {
 }
 
 func TestExecutePromptHook(t *testing.T) {
+	t.Parallel()
 	client := &mockPromptHookClient{response: "approve"}
 	hook := plugin.RegisteredHook{
 		Type:    "prompt",
@@ -312,6 +322,7 @@ func TestExecutePromptHook(t *testing.T) {
 }
 
 func TestExecutePromptHook_UsesHookModel(t *testing.T) {
+	t.Parallel()
 	client := &mockPromptHookClient{response: "ok"}
 	hook := plugin.RegisteredHook{
 		Type:   "prompt",
@@ -352,6 +363,7 @@ func (r *rendezvousHookRuntime) Run(_ context.Context, invocation commandHookInv
 }
 
 func TestHookRunner_ParallelExecution(t *testing.T) {
+	t.Parallel()
 	runner := newRunner(nil, "")
 	runtime := &rendezvousHookRuntime{}
 	runtime.started.Add(2)
@@ -367,6 +379,7 @@ func TestHookRunner_ParallelExecution(t *testing.T) {
 }
 
 func TestHookRunner_SessionStartUsesExplicitKind(t *testing.T) {
+	t.Parallel()
 	runner := newRunner(nil, "")
 	runner.Add(plugin.HookSessionStart, plugin.RegisteredHook{
 		Matcher: "startup|clear|compact",
@@ -392,6 +405,7 @@ func TestHookRunner_SessionStartUsesExplicitKind(t *testing.T) {
 }
 
 func TestHookRunner_NoHooks(t *testing.T) {
+	t.Parallel()
 	runner := newRunner(nil, "")
 	input := Input{
 		CWD:           "/tmp",
@@ -419,6 +433,7 @@ func TestHookRunner_NoHooks(t *testing.T) {
 }
 
 func TestHookRunner_ToolNameMapping(t *testing.T) {
+	t.Parallel()
 	runner := newRunner(nil, "")
 	// Register a hook that matches Claude name "Write"
 	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{
@@ -451,6 +466,7 @@ func TestHookRunner_ToolNameMapping(t *testing.T) {
 // --- Task 11: Hook Output Parsing ---
 
 func TestParseHookOutput_PlainText(t *testing.T) {
+	t.Parallel()
 	result := parseHookOutput("some plain text output", 0, nil)
 	if result.SystemMessage != "some plain text output" {
 		t.Errorf("SystemMessage = %q, want %q", result.SystemMessage, "some plain text output")
@@ -470,6 +486,7 @@ func TestParseHookOutput_PlainText(t *testing.T) {
 }
 
 func TestParseHookOutput_StructuredJSON(t *testing.T) {
+	t.Parallel()
 	output := `{"continue": false, "suppressOutput": true, "systemMessage": "pausing"}`
 	result := parseHookOutput(output, 0, nil)
 	if result.Continue {
@@ -484,6 +501,7 @@ func TestParseHookOutput_StructuredJSON(t *testing.T) {
 }
 
 func TestParseHookOutput_PermissionDecisionAllow(t *testing.T) {
+	t.Parallel()
 	o := parseHookOutput(`{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"looks fine"}}`, 0, nil)
 	if o.PermissionDecision != "allow" {
 		t.Fatalf("PermissionDecision = %q, want allow", o.PermissionDecision)
@@ -494,6 +512,7 @@ func TestParseHookOutput_PermissionDecisionAllow(t *testing.T) {
 }
 
 func TestParseHookOutput_DeprecatedTopLevelDecision(t *testing.T) {
+	t.Parallel()
 	approve := parseHookOutput(`{"decision":"approve","reason":"ok"}`, 0, nil)
 	if approve.PermissionDecision != "allow" {
 		t.Fatalf("approve -> PermissionDecision = %q, want allow", approve.PermissionDecision)
@@ -508,6 +527,7 @@ func TestParseHookOutput_DeprecatedTopLevelDecision(t *testing.T) {
 }
 
 func TestParseHookOutput_SystemMessageIsJSONField(t *testing.T) {
+	t.Parallel()
 	plain := parseHookOutput("hello", 0, nil)
 	if plain.SystemMessageIsJSONField {
 		t.Fatal("plain stdout must have SystemMessageIsJSONField=false")
@@ -523,6 +543,7 @@ func TestParseHookOutput_SystemMessageIsJSONField(t *testing.T) {
 }
 
 func TestParseHookOutput_StopBlock(t *testing.T) {
+	t.Parallel()
 	output := `{"decision": "block", "reason": "not ready to stop"}`
 	result := parseHookOutput(output, 0, nil)
 	if !result.Blocked {
@@ -534,6 +555,7 @@ func TestParseHookOutput_StopBlock(t *testing.T) {
 }
 
 func TestParseHookOutput_UpdatedInput(t *testing.T) {
+	t.Parallel()
 	output := `{"hookSpecificOutput":{"updatedInput":{"file_path":"/safe/path","content":"sanitized"}}}`
 	result := parseHookOutput(output, 0, nil)
 	if result.UpdatedInput == nil {
@@ -548,6 +570,7 @@ func TestParseHookOutput_UpdatedInput(t *testing.T) {
 }
 
 func TestParseHookOutput_EmptyOutput(t *testing.T) {
+	t.Parallel()
 	result := parseHookOutput("", 0, nil)
 	if result.SystemMessage != "" {
 		t.Errorf("SystemMessage = %q, want empty", result.SystemMessage)
@@ -565,6 +588,7 @@ func TestParseHookOutput_EmptyOutput(t *testing.T) {
 
 // Verify Input JSON marshaling is correct.
 func TestHookInput_JSON(t *testing.T) {
+	t.Parallel()
 	input := Input{
 		SessionID:     "s1",
 		CWD:           "/tmp",
@@ -592,6 +616,7 @@ func TestHookInput_JSON(t *testing.T) {
 // --- Task 17: Runner event callback ---
 
 func TestHookRunner_EmitsHookEvents(t *testing.T) {
+	t.Parallel()
 	runner := newRunner(nil, "")
 	runner.Add(plugin.HookSessionStart, plugin.RegisteredHook{
 		Matcher:    "*",
@@ -667,6 +692,7 @@ func TestHookRunner_EmitsHookEvents(t *testing.T) {
 // TestMatchHooks_NegativeMatcherCoverage covers the 07-spec acceptance cases:
 // pipe-list non-tool, MCP regex-vs-exact, and invalid-regex skip (no panic).
 func TestMatchHooks_NegativeMatcherCoverage(t *testing.T) {
+	t.Parallel()
 	// Pipe-list: "startup|clear|compact" must not match "resume".
 	r := newRunner(nil, "")
 	r.Add(plugin.HookSessionStart, plugin.RegisteredHook{
@@ -726,6 +752,7 @@ func TestMatchHooks_NegativeMatcherCoverage(t *testing.T) {
 // nothing. The matcher string is the only matcher-derived data exposed; no
 // payload is leaked.
 func TestMatchHooks_InvalidMatcherEmitsWarning(t *testing.T) {
+	t.Parallel()
 	r := newRunner(nil, "")
 	r.Add(plugin.HookPreToolUse, plugin.RegisteredHook{
 		Matcher:    "(", // invalid regex
@@ -771,6 +798,7 @@ func TestMatchHooks_InvalidMatcherEmitsWarning(t *testing.T) {
 // exit code 2 → IsError=true with stdout as SystemMessage, and hookSpecificOutput.additionalContext
 // is routed into AdditionalContext (separate from SystemMessage).
 func TestParseHookOutput_CurrentContracts_Characterization(t *testing.T) {
+	t.Parallel()
 	if o := parseHookOutput("boom", 2, nil); !o.IsError || o.SystemMessage != "boom" {
 		t.Fatalf("exit2 contract drifted: %+v", o)
 	}
@@ -786,6 +814,7 @@ func TestParseHookOutput_CurrentContracts_Characterization(t *testing.T) {
 // --- Task 4: exec-form args + explicit shell selection ---
 
 func TestExecuteCommandHook_ExecFormArgs(t *testing.T) {
+	t.Parallel()
 	hook := plugin.RegisteredHook{Type: "command", Command: "printf", Args: []string{"%s", "a b c"}, Timeout: 5, PluginDir: "/tmp"}
 	res, err := executeCommandHook(context.Background(), hook, Input{CWD: "/tmp", HookEventName: "PreToolUse"}, newSystemCommandHookRuntime())
 	if err != nil {
@@ -797,6 +826,7 @@ func TestExecuteCommandHook_ExecFormArgs(t *testing.T) {
 }
 
 func TestExecuteCommandHook_ExecForm_NoShellExpansion(t *testing.T) {
+	t.Parallel()
 	// In exec form, $HOME must NOT be expanded by a shell.
 	hook := plugin.RegisteredHook{Type: "command", Command: "printf", Args: []string{"%s", "$HOME"}, Timeout: 5, PluginDir: "/tmp"}
 	res, _ := executeCommandHook(context.Background(), hook, Input{CWD: "/tmp", HookEventName: "X"}, newSystemCommandHookRuntime())
@@ -806,6 +836,7 @@ func TestExecuteCommandHook_ExecForm_NoShellExpansion(t *testing.T) {
 }
 
 func TestExecuteCommandHook_UnknownShellRejected(t *testing.T) {
+	t.Parallel()
 	hook := plugin.RegisteredHook{Type: "command", Command: "echo x", Shell: "fish", Timeout: 5, PluginDir: "/tmp"}
 	_, err := executeCommandHook(context.Background(), hook, Input{CWD: "/tmp", HookEventName: "X"}, newSystemCommandHookRuntime())
 	if err == nil {
@@ -816,6 +847,7 @@ func TestExecuteCommandHook_UnknownShellRejected(t *testing.T) {
 // TestHookInput_OfficialFields verifies that the new official Claude-compatible input
 // fields serialize with the correct JSON tags and that legacy aliases are preserved.
 func TestHookInput_OfficialFields(t *testing.T) {
+	t.Parallel()
 	b, _ := json.Marshal(Input{
 		SessionID: "s", CWD: "/w", HookEventName: "PreToolUse", ToolName: "Bash",
 		TranscriptPath: "/t.jsonl", PermissionMode: "default", ToolUseID: "call-1",
@@ -832,6 +864,7 @@ func TestHookInput_OfficialFields(t *testing.T) {
 // TestParseHookOutput_AdditionalContextSeparate verifies that additionalContext from
 // hookSpecificOutput is routed into AdditionalContext (not folded into SystemMessage).
 func TestParseHookOutput_AdditionalContextSeparate(t *testing.T) {
+	t.Parallel()
 	o := parseHookOutput(`{"systemMessage":"user-visible","hookSpecificOutput":{"additionalContext":"model-ctx"}}`, 0, nil)
 	if o.SystemMessage != "user-visible" {
 		t.Fatalf("systemMessage=%q", o.SystemMessage)
@@ -850,6 +883,7 @@ func TestParseHookOutput_AdditionalContextSeparate(t *testing.T) {
 // TestHookInput_CurrentWireShape_Characterization locks the JSON field names present
 // today. Later tasks may ADD fields but must never remove or rename these.
 func TestHookInput_CurrentWireShape_Characterization(t *testing.T) {
+	t.Parallel()
 	b, _ := json.Marshal(Input{SessionID: "s", CWD: "/w", HookEventName: "PreToolUse", ToolName: "Write"})
 	for _, want := range []string{`"session_id":"s"`, `"cwd":"/w"`, `"hook_event_name":"PreToolUse"`, `"tool_name":"Write"`} {
 		if !strings.Contains(string(b), want) {
@@ -867,6 +901,7 @@ func TestHookInput_CurrentWireShape_Characterization(t *testing.T) {
 // --- Claude hook lifecycle compat: shared input layer ---
 
 func TestInput_EffortSerializesAsLevelObject(t *testing.T) {
+	t.Parallel()
 	b, err := json.Marshal(Input{Effort: &Effort{Level: "high"}})
 	if err != nil {
 		t.Fatal(err)
@@ -882,6 +917,7 @@ func TestInput_EffortSerializesAsLevelObject(t *testing.T) {
 }
 
 func TestInput_EffortAbsentWhenUnset(t *testing.T) {
+	t.Parallel()
 	b, _ := json.Marshal(Input{})
 	var m map[string]any
 	_ = json.Unmarshal(b, &m)
@@ -893,6 +929,7 @@ func TestInput_EffortAbsentWhenUnset(t *testing.T) {
 // TestInput_EventFieldsJSONNames pins the Claude field names the later event
 // tasks fill. A rename here silently breaks every hook that reads them.
 func TestInput_EventFieldsJSONNames(t *testing.T) {
+	t.Parallel()
 	zero := false
 	var dur int64
 	b, err := json.Marshal(Input{
@@ -944,6 +981,7 @@ func TestInput_EventFieldsJSONNames(t *testing.T) {
 // TestHonorsContinue names the five events where Claude discards
 // continue/stopReason, and proves every other event honors it.
 func TestHonorsContinue(t *testing.T) {
+	t.Parallel()
 	for _, event := range []plugin.HookEvent{
 		plugin.HookStopFailure, plugin.HookNotification, plugin.HookPreCompact,
 		plugin.HookPostCompact, plugin.HookSessionEnd,
@@ -967,6 +1005,7 @@ func TestHonorsContinue(t *testing.T) {
 // the error name: a hook matched on "rate_limit" fires for a rate limit and not
 // for another name.
 func TestRunStopFailureFor_MatchesErrorName(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "failure-ran")
 	r := newRunner(nil, "")
 	r.Add(plugin.HookStopFailure, plugin.RegisteredHook{
@@ -1000,6 +1039,7 @@ func zeroRunResult(r RunResult) bool {
 // tool_calls array carries each call's Claude tool name, id, and the
 // model-facing tool_response, and an exit-2 hook blocks the round.
 func TestRunPostToolBatch_ToolCallsMarshal(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	capture := filepath.Join(dir, "batch-input.json")
 	r := newRunner(nil, "")
@@ -1062,6 +1102,7 @@ func TestRunPostToolBatch_ToolCallsMarshal(t *testing.T) {
 // TestRunPostToolBatch_EmitsHookLifecycleEvents keeps the HOOK_START/HOOK_END
 // announcements on the bypass path; runMatched owns them for every event.
 func TestRunPostToolBatch_EmitsHookLifecycleEvents(t *testing.T) {
+	t.Parallel()
 	r := newRunner(nil, "")
 	r.Add(plugin.HookPostToolBatch, plugin.RegisteredHook{Type: "command", Timeout: 5, Command: "true"})
 	var starts, ends int
@@ -1087,6 +1128,7 @@ func TestRunPostToolBatch_EmitsHookLifecycleEvents(t *testing.T) {
 // the same way PreCompact does, so a hook pair with one matcher stays
 // consistent.
 func TestRunPostCompactFor_MatchesTrigger(t *testing.T) {
+	t.Parallel()
 	r := newRunner(nil, "")
 	var runs int
 	r.Add(plugin.HookPostCompact, plugin.RegisteredHook{Matcher: "^manual$", Type: "command", Timeout: 5,
@@ -1191,6 +1233,7 @@ func dispatchHooks(t *testing.T, r *Runner, event plugin.HookEvent, input Input,
 }
 
 func TestRunResultHookOutcomes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		event  plugin.HookEvent
@@ -1541,6 +1584,7 @@ func TestRunResultHookOutcomes(t *testing.T) {
 }
 
 func TestRunPostToolBatchHookOutcomes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		matcher string
@@ -1601,6 +1645,7 @@ func TestRunPostToolBatchHookOutcomes(t *testing.T) {
 }
 
 func TestRunPreToolUseHookOutcomes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		hooks []eventHook
@@ -1755,6 +1800,7 @@ func TestRunPreToolUseHookOutcomes(t *testing.T) {
 }
 
 func TestRunStopHookOutcomes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		event  plugin.HookEvent
@@ -1820,6 +1866,7 @@ type matchTargetCount struct {
 }
 
 func TestMatchHooks_TargetCounts(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		hook    plugin.RegisteredHook
@@ -1854,6 +1901,7 @@ func TestMatchHooks_TargetCounts(t *testing.T) {
 }
 
 func TestRunSubagentStartFor_AgentTypeMatcher(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		hook        plugin.RegisteredHook
@@ -1905,6 +1953,7 @@ type triggerExpectation struct {
 }
 
 func TestRunPreCompactFor_TriggerMatcher(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		hook     plugin.RegisteredHook
@@ -1942,6 +1991,7 @@ type markerHook struct {
 }
 
 func TestHookMatcherTargets(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		event      plugin.HookEvent
@@ -2064,6 +2114,7 @@ func TestHookMatcherTargets(t *testing.T) {
 }
 
 func TestSupportedSummaryRunnableHooks(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		hooks []eventHook
@@ -2141,6 +2192,7 @@ func TestSupportedSummaryRunnableHooks(t *testing.T) {
 }
 
 func TestValidateMatcherDiagnostics(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		hooks       []eventHook
@@ -2202,6 +2254,7 @@ func TestValidateMatcherDiagnostics(t *testing.T) {
 }
 
 func TestParseHookOutput_PermissionDecisionDeny(t *testing.T) {
+	t.Parallel()
 	o := parseHookOutput(`{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"dangerous operation"}}`, 0, nil)
 	if o.PermissionDecision != "deny" {
 		t.Fatalf("PermissionDecision = %q, want deny", o.PermissionDecision)
