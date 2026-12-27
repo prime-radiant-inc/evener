@@ -342,6 +342,25 @@ test("SessionGoalReadOnlyGroup clamps a long objective only when asked", () => {
   expect(classesOf(screen.getByTestId("session-details-goal"))).not.toContain(rawStyles.goalReadOnlyClamp);
 });
 
+test("SessionUsageGroup renders nothing when a session has neither context nor metrics", () => {
+  const { container } = render(
+    <SessionUsageGroup
+      model={usageModel({
+        status: { type: "ended" },
+        contextWindow: 0,
+        contextUsed: 0,
+        contextPressure: 0,
+        usage: null,
+        cost: null,
+        workMillis: 0,
+        turns: [],
+      })}
+    />,
+  );
+  expect(container.childElementCount).toBe(0);
+  expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
+});
+
 test("SessionUsageGroup summaryOnly keeps the context ring and drops the accounting grid", () => {
   const { rerender, container } = render(<SessionUsageGroup model={usageModel()} summaryOnly />);
   const region = screen.getByRole("region", { name: "Usage" });
