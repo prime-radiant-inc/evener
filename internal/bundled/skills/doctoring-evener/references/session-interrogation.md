@@ -47,9 +47,26 @@ isolate the project, credentials, hooks, or external services.
 3. If the experiment specifically requires the prior conversation, use a
    consistent private copy of the state directory in a separate, isolated
    environment. Identify the parent with `evener --state-dir "$copy"
-   --list-sessions`. A `--resume-with` child inherits the parent's saved
-   sandbox, network policy, and round limit. The flags `--sandbox`,
-   `--sandbox-net`, and `--max-rounds` cannot tighten those settings.
+   --list-sessions`. Review the conversation and saved launch prompt
+   privately before authorizing a replay. A `--resume-with` child can
+   reuse the original personal and project instructions even with a clean
+   config directory.
+
+   - Check `launch_system_prompt` in `sessions/<id>.meta.json` and
+     `system_prompt` in the header of `sessions/<id>.transcript.jsonl`.
+     A valid saved metadata prompt takes precedence. Doctor's transcript
+     report omits the launch prompt.
+   - Inspect the parent's saved configuration and the files it names.
+     Check `mcp_inline` and `mcp_config_files` for servers that Evener
+     could start or contact on restore.
+   - A child can inherit a Code Mode workspace. `run_code` can read
+     saved values that never appeared in the conversation.
+
+   Stick to offline evidence unless the user approves those integrations
+   and the data that might reach the provider and log. The child also
+   inherits the parent's saved sandbox, network policy, and round limit.
+   The flags `--sandbox`, `--sandbox-net`, and `--max-rounds` cannot
+   tighten those settings.
    If you cannot safely reproduce the original permissions, stop at
    the offline evidence. Keep `--timeout` (here `2m`) and `--disable-memory`.
    Both apply to the child. Disabling memory leaves context already
@@ -58,8 +75,10 @@ isolate the project, credentials, hooks, or external services.
    with the prediction. Context limits and compaction can change what the
    model sees. A round limit cannot cap spending or guarantee one request.
 
-For example, if a model never uses an optional command after an edit,
-first check whether Evener offered the option. Then compare a task with
-one immediate check to a task with several related edits and one final
-test. Count actual calls in each trial. The result can support a hypothesis
-about task structure. Report the model's explanation separately.
+For example, if the model rarely uses file search, check which tools
+Evener offered. In one fresh trial, ask the model to read a named file
+and find a setting. In another, ask it to find the same setting without
+naming the file. Keep the project, model, tools, and sandbox settings
+the same. Compare the first tool choice. Mark any trial that hits the round
+limit as incomplete. Report any explanation separately from the calls
+you observed.
