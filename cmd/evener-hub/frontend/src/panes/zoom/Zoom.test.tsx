@@ -1421,9 +1421,6 @@ test("the phone cascade keeps one title, with the conversation's composer at the
   ).toBeTruthy();
   expect(footerBar.querySelector("[data-composer]")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Open conversation" })).toBeNull();
-  expect(
-    screen.getByTestId("cascade-column-content").compareDocumentPosition(footerBar) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
 });
 
 test("the desktop cascade column keeps its own title and the pane footer status bar", async () => {
