@@ -35,7 +35,7 @@ func countTestHygieneSites(root string) (testHygieneCounts, error) {
 	}
 	pathsByDir := map[string][]string{}
 	for _, rel := range rels {
-		if !strings.HasSuffix(rel, "_test.go") || strings.Contains(rel, "/testdata/") {
+		if !strings.HasSuffix(rel, "_test.go") || knobtable.UnderTestdata(rel) {
 			continue
 		}
 		path := filepath.Join(root, filepath.FromSlash(rel))

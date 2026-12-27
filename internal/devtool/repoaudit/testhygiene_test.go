@@ -235,12 +235,14 @@ func TestHygieneCountsLeaveOutGitIgnoredTestTrees(t *testing.T) {
 		".gitignore":             "inspo/\n",
 		"pkg/sleepy_test.go":     sleepy,
 		"inspo/pkg/copy_test.go": sleepy,
+		"testdata/top_test.go":   sleepy,
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A reference checkout under an ignored tree is not one of the
-	// repository's tests, so only the tracked-tree sleep counts.
+	// A reference checkout under an ignored tree and a fixture under
+	// testdata are not the repository's tests, so only the tracked-tree
+	// sleep counts.
 	if got := counts.realSleep; got != 1 {
 		t.Fatalf("real sleeps = %d, want 1", got)
 	}

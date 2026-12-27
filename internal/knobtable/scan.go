@@ -54,7 +54,7 @@ func repoFiles(root string, pathspecs ...string) ([]string, error) {
 	}
 	var out []string
 	for _, rel := range rels {
-		if !strings.HasSuffix(rel, "_test.go") && !underTestdata(rel) {
+		if !strings.HasSuffix(rel, "_test.go") && !UnderTestdata(rel) {
 			out = append(out, rel)
 		}
 	}
@@ -78,9 +78,9 @@ func scanGoSources(root string) ([]goSource, error) {
 	return out, nil
 }
 
-// underTestdata reports whether rel is inside a testdata directory, whose Go
+// UnderTestdata reports whether rel is inside a testdata directory, whose Go
 // files the build never compiles.
-func underTestdata(rel string) bool {
+func UnderTestdata(rel string) bool {
 	return strings.HasPrefix(rel, "testdata/") || strings.Contains(rel, "/testdata/")
 }
 
