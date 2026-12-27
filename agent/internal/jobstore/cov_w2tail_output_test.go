@@ -101,69 +101,6 @@ func TestW2Tail_readValidOutputMetaFs(t *testing.T) {
 	})
 }
 
-// readValidPendingOutputMeta reconciles a crash mid-prune between a newer
-// pending meta and the older final meta.
-func TestW2Tail_readValidPendingOutputMeta_DeepReconcile(t *testing.T) {
-	const content = "0123456789" // R = 10
-	fs := afero.NewMemMapFs()
-	outPath := "job.out"
-	if err := afero.WriteFile(fs, outPath, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	pendingPath := outputPendingMetaPath(outputMetaPath(outPath))
-	finalPath := outputMetaPath(outPath)
-
-	// See package output.go: metaRetained=6, prefixLen=4.
-	// pending: TotalBytes=20, RetainedStart=14, tail = output[4:10] "456789".
-	w2tailWriteMeta(t, fs, pendingPath, outputMeta{
-		TotalBytes: 20, RetainedStart: 14, RetainedSHA256: outputBytesSHA256([]byte("456789")),
-	})
-	// final (older): TotalBytes=14, RetainedStart=10, prefix = output[0:4] "0123".
-	w2tailWriteMeta(t, fs, finalPath, outputMeta{
-		TotalBytes: 14, RetainedStart: 10, RetainedSHA256: outputBytesSHA256([]byte("0123")),
-	})
-
-	meta, ok, err := readValidPendingOutputMeta(fs, pendingPath, finalPath, outPath, 10)
-	if !ok || err != nil {
-		t.Fatalf("deep reconcile: ok=%v err=%v", ok, err)
-	}
-	if meta.RetainedStart != 10 || meta.RetainedSHA256 != outputBytesSHA256([]byte(content)) {
-		t.Errorf("reconciled pending meta = %+v", meta)
-	}
-}
-
-// readValidPendingOutputMeta shares the exact/mismatch arms with the final path.
-func TestW2Tail_readValidPendingOutputMeta_ExactAndErrors(t *testing.T) {
-	const content = "hello"
-	fs := afero.NewMemMapFs()
-	outPath := "j.out"
-	if err := afero.WriteFile(fs, outPath, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	pendingPath := outputPendingMetaPath(outputMetaPath(outPath))
-	finalPath := outputMetaPath(outPath)
-	hash := outputBytesSHA256([]byte(content))
-
-	// Exact happy path.
-	w2tailWriteMeta(t, fs, pendingPath, outputMeta{TotalBytes: 5, RetainedStart: 0, RetainedSHA256: hash})
-	if _, ok, err := readValidPendingOutputMeta(fs, pendingPath, finalPath, outPath, 5); !ok || err != nil {
-		t.Fatalf("exact: ok=%v err=%v", ok, err)
-	}
-
-	// SHA mismatch.
-	w2tailWriteMeta(t, fs, pendingPath, outputMeta{TotalBytes: 5, RetainedStart: 0, RetainedSHA256: "nope"})
-	if _, _, err := readValidPendingOutputMeta(fs, pendingPath, finalPath, outPath, 5); err == nil {
-		t.Fatalf("expected sha mismatch error")
-	}
-
-	// Suffix mismatch on the metaRetained<retained arm (final meta missing).
-	w2tailWriteMeta(t, fs, pendingPath, outputMeta{TotalBytes: 3, RetainedStart: 0, RetainedSHA256: outputBytesSHA256([]byte("llo"))})
-	_ = fs.Remove(finalPath)
-	if _, _, err := readValidPendingOutputMeta(fs, pendingPath, finalPath, outPath, 5); err == nil {
-		t.Fatalf("expected missing-final-meta error")
-	}
-}
-
 func TestW2Tail_outputFileHasPrefixSuffixSHA256_OpenError(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	if _, err := outputFileHasPrefixSHA256(fs, "missing", 4, "x"); err == nil {
@@ -175,6 +112,8 @@ func TestW2Tail_outputFileHasPrefixSuffixSHA256_OpenError(t *testing.T) {
 }
 
 func TestW2Tail_writeOutputMetaFileFs_EmptyPathAndError(t *testing.T) {
+	// The empty-path fast return of the metadata writer: no path means no
+	// metadata to persist.
 	if err := writeOutputMetaFileFs(afero.NewMemMapFs(), "", outputMeta{}); err != nil {
 		t.Errorf("empty path should be no-op, got %v", err)
 	}

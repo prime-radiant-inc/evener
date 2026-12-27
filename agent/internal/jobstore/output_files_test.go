@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
-
-	"github.com/spf13/afero"
 )
 
 // TestOutputRetainedStartReportsPrunedPrefix pins RetainedStart: after the cap
@@ -107,13 +105,5 @@ func TestOutputMetaRejectsNegativeRetainedStart(t *testing.T) {
 	}
 	if _, _, err := OutputFileStats(path); err == nil {
 		t.Fatal("OutputFileStats with negative retained_start succeeded, want mismatch")
-	}
-}
-
-// TestWriteOutputMetaFileEmptyPathNoop pins the empty-path fast return of the
-// metadata writer: no path means no metadata to persist.
-func TestWriteOutputMetaFileEmptyPathNoop(t *testing.T) {
-	if err := writeOutputMetaFileFs(afero.NewMemMapFs(), "", outputMeta{TotalBytes: 1}); err != nil {
-		t.Fatalf("writeOutputMetaFileFs empty path = %v, want nil", err)
 	}
 }
