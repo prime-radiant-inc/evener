@@ -5,15 +5,18 @@ work. For shell scripting, start with [Automation](../automation.md). For client
 requests, start with [Integrations](../integrations.md): model-facing tools and
 AppWire methods are different interfaces.
 
-This is the exact contract for the shipped runtime on main. The detailed
-sections below preserve tool parameters, ownership rules and terminal outcomes.
+Unless a section says otherwise, the wake and delivery rules here
+describe persistent native sessions. A [hosted ACP child](acp-children.md)
+has no automatic wake. If a shell job remains pending, the child
+should give the parent its ID and status. A [later child run](../../cmd/evener/serve_acp_delegates.go)
+can receive queued notices at prompt start.
 
 ## Choose a lifetime
 
 | Need | Choose | Completion and cleanup |
 | --- | --- | --- |
 | A short shell command | Foreground shell mode | Waits inline, but long work can promote to a managed job. Inspect the returned status and exit code. |
-| Work while the agent continues | Background shell mode | Returns a `job_...` ID. Completion notifies the owner. Session close stops managed processes. |
+| Work while the agent continues | Background shell mode | Returns a `job_...` ID. Completion normally notifies the owner. Session close stops managed processes. |
 | A service that must survive the session | Detached shell mode, where the environment supports it | Returns a PID, not a managed job. The caller owns logs and shutdown. No job notifications or Evener stop control. A sandboxed session with a wrapper cannot detach: use a session-owned background job there, and expect the process to stop with the session. |
 | Another agent's conversation | `delegate` | Returns a stable `dlg_...` ID. A completed run leaves the delegate idle and available for another message. |
 
