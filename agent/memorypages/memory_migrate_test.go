@@ -28,6 +28,21 @@ func newMemoryMigrateScope(t *testing.T) (*execenv.LocalExecutionEnvironment, st
 	return env, filepath.Join(root, "memory")
 }
 
+// writeScope writes each body into scope at its slash-separated relative path,
+// creating parent directories, and fails the test on the first error.
+func writeScope(t *testing.T, scope string, files map[string]string) {
+	t.Helper()
+	for rel, body := range files {
+		path := filepath.Join(scope, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // yaml.v3 quotes what needs quoting and never wraps a long value.
 func TestMemoryYAMLFieldRoundTrips(t *testing.T) {
 	t.Parallel()
