@@ -346,7 +346,9 @@ test("a file share whose second file fails after admission is never acknowledged
   vi.spyOn(AttachmentHydration, "snapshotBlob").mockImplementation(async (source, mediaType) =>
     (source as File).name === "bad.txt" ? Promise.reject(new Error("unreadable")) : realSnapshotBlob(source, mediaType),
   );
-  onTestFinished(() => vi.restoreAllMocks());
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
   const { fake } = await mountComposerWithHandle(
     "local:one",
     {
