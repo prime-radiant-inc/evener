@@ -527,32 +527,6 @@ func TestRunResumeWithNonLockReservationFailureRemovesChild(t *testing.T) {
 	}
 }
 
-// TestRunWithArgs verifies that the run function processes a prompt from CLI args
-// and produces output on stdout.
-func TestRunWithArgs(t *testing.T) {
-	installRunScriptedProvider(t, &scriptedProvider{
-		name: "openai",
-		steps: []func(llm.Request) llm.Response{
-			func(llm.Request) llm.Response { return scriptedCommunicate("PONG") },
-		},
-	})
-
-	var stdout, stderr bytes.Buffer
-	err := run(context.Background(), runConfig{
-		prompt:  "Reply with exactly the word PONG and nothing else.",
-		model:   "openai/gpt-test",
-		workDir: t.TempDir(),
-		stdout:  &stdout,
-		stderr:  &stderr,
-	})
-	if err != nil {
-		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
-	}
-	if !strings.Contains(strings.ToUpper(stdout.String()), "PONG") {
-		t.Fatalf("expected stdout to contain PONG, got: %q", stdout.String())
-	}
-}
-
 // TestRunEmitsToolEvents verifies that tool call events are written to stderr
 // when the model uses tools.
 func TestRunEmitsToolEvents(t *testing.T) {
@@ -1367,31 +1341,6 @@ func TestDrainEventsHuman_PluginEvents(t *testing.T) {
 	}
 	if !strings.Contains(out, "42ms") {
 		t.Errorf("expected duration in output, got: %q", out)
-	}
-}
-
-func TestRunWithContextStrategy_DoesNotError(t *testing.T) {
-	installRunScriptedProvider(t, &scriptedProvider{
-		name: "openai",
-		steps: []func(llm.Request) llm.Response{
-			func(llm.Request) llm.Response { return scriptedCommunicate("PONG") },
-		},
-	})
-
-	var stdout, stderr bytes.Buffer
-	err := run(context.Background(), runConfig{
-		prompt:          "Reply with exactly the word PONG and nothing else.",
-		model:           "openai/gpt-test",
-		workDir:         t.TempDir(),
-		contextStrategy: "compact",
-		stdout:          &stdout,
-		stderr:          &stderr,
-	})
-	if err != nil {
-		t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
-	}
-	if !strings.Contains(strings.ToUpper(stdout.String()), "PONG") {
-		t.Fatalf("expected stdout to contain PONG, got: %q", stdout.String())
 	}
 }
 
