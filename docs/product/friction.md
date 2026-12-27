@@ -1167,7 +1167,7 @@ first-connect failure unregistered; [RetryFailed](../../agent/internal/mcp/manag
 redials it and reports the recovery.
 [retryFailedMCP](../../agent/session_init.go#L2719) applies the tool policy and
 rebuilds the caches, and the round loop calls it before each round's request.
-`TestIntgMCP_NewManager_SiblingSurvivesFailure` is a useful isolation control;
+`TestNewManager_SiblingSurvivesFailure` is a useful isolation control;
 the recovery itself is covered by the session-level tests against the stdio
 fixture server's failing first start.
 
