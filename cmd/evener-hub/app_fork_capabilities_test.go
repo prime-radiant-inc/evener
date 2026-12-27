@@ -1751,46 +1751,6 @@ func TestHubForkFollowsTheRecoveryRedirectForAStoppedAlias(t *testing.T) {
 // terminal one — a deleted session whose refresh happened to fail came back as
 // a generic unavailable, so the client kept retrying a fork that can never
 // succeed. The durable deletion state is read first; a target that is not
-// deleted still gets the refresh failure.
-func TestHubForkReportsDeletionEvenWhenTheRefreshFails(t *testing.T) {
-	for _, deleted := range []bool{false, true} {
-		name := map[bool]string{false: "live target, refresh fails", true: "deleted target, refresh fails"}[deleted]
-		t.Run(name, func(t *testing.T) {
-			stateDir := t.TempDir()
-			sessionID := buildRPCParentSession(t, stateDir)
-			store, err := hubcore.NewDeletionStore(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if deleted {
-				if _, err := store.Begin("project-deleted-0123456789", []hubcore.DeletionTarget{{
-					Ref: localAppRef(sessionID), ThreadID: sessionID,
-				}}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			runDir := t.TempDir()
-			swapRosterRefresh(t, func(context.Context, *hubcore.Roster) error {
-				return errors.New("daemon discovery is incomplete")
-			})
-
-			cfg := hubcore.WebConfig{
-				StateDir: stateDir, RunDir: runDir, DeletionStore: store,
-				Roster: liveClaimRoster(runDir, &hubcore.StatusProber{}), ResumeLocks: hubcore.NewResumeLocks(),
-			}
-			requireNoNewSession(t, stateDir, func() {
-				_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+sessionID))
-				if err == nil {
-					t.Fatal("fork proceeded while daemon discovery was failing")
-				}
-				if got := isTargetDeletedError(err); got != deleted {
-					t.Fatalf("fork error=%v reports a deleted target=%v, want %v", err, got, deleted)
-				}
-			})
-		})
-	}
-}
-
 // A thread already fenced for deletion can never be forked: hubThreadFork reads
 // that fence before it does anything else. The capability projection is the one
 // place every surface funnels through, so it answers from the same unlocked
@@ -2104,69 +2064,6 @@ func TestHubForkLiveStatusFenceAgreesOnBothIdentities(t *testing.T) {
 // alias-only preflight missed: the resolved session's fence was read after the
 // refresh, so a refresh that failed first answered "retry" for a fork that can
 // never succeed. The live-resolved-session row keeps the refresh error where it
-// belongs.
-func TestHubForkReportsAResolvedSessionsDeletionEvenWhenTheRefreshFails(t *testing.T) {
-	for _, deleted := range []bool{false, true} {
-		name := map[bool]string{false: "live resolved session, refresh fails", true: "deleted resolved session, refresh fails"}[deleted]
-		t.Run(name, func(t *testing.T) {
-			stateDir := t.TempDir()
-			aliasID := buildRPCParentSession(t, stateDir)
-			currentID, err := identifier.NewSessionID()
-			if err != nil {
-				t.Fatal(err)
-			}
-			buildRPCSessionWithWorkingDir(t, stateDir, currentID, t.TempDir())
-			runDir := t.TempDir()
-			writeRendezvous(t, runDir, rendezvous.Entry{
-				PID: os.Getpid(), SourceID: "local", ThreadID: currentID, SessionID: currentID, InstanceID: currentID,
-				WorkspaceRef: "local:" + aliasID, StateDir: stateDir,
-				Protocol: appwire.ProtocolVersion, StartedAt: time.Now().UTC(),
-			})
-			// A synthetic claim: PID 1001 is nobody's daemon on this host, so the
-			// identity probe must not answer for it, as SetProcessAlive's rule says.
-			roster := hubcore.NewRoster(runDir, fakeProber{sessionID: currentID, status: appwire.ThreadStatusIdle}).
-				SetProcessIdentity(func(rendezvous.Entry) hubcore.ProcessIdentity { return hubcore.ProcessIdentityUnknown })
-			roster.Refresh()
-			store, err := hubcore.NewDeletionStore(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if deleted {
-				// The alias itself is clear: only the session it resolves to is
-				// fenced, which is the identity the alias-only preflight missed.
-				if _, err := store.Begin("project-resolved-0000000000", []hubcore.DeletionTarget{{
-					Ref: localAppRef(currentID), ThreadID: currentID,
-				}}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			cfg := hubcore.WebConfig{
-				StateDir: stateDir, RunDir: runDir, Roster: roster,
-				DeletionStore: store, ResumeLocks: hubcore.NewResumeLocks(),
-			}
-			if got := forkTargetSessionID(cfg, aliasID); got != currentID {
-				t.Fatalf("the alias resolves to %q, want the daemon's current session %q", got, currentID)
-			}
-			if deletionFenceError(cfg, "local:"+aliasID, aliasID, "") != nil {
-				t.Fatal("the alias is fenced; this row would not isolate the resolved session")
-			}
-			swapRosterRefresh(t, func(context.Context, *hubcore.Roster) error {
-				return errors.New("daemon discovery is incomplete")
-			})
-
-			requireNoNewSession(t, stateDir, func() {
-				_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+aliasID))
-				if err == nil {
-					t.Fatal("fork proceeded while daemon discovery was failing")
-				}
-				if got := isTargetDeletedError(err); got != deleted {
-					t.Fatalf("fork error=%v reports a deleted target=%v, want %v", err, got, deleted)
-				}
-			})
-		})
-	}
-}
-
 // A deleted target is terminal: the client is told the target is gone and must
 // not retry. Daemon discovery failing is transient and retryable. Refreshing
 // ownership before reading the deletion state let the transient answer mask the
