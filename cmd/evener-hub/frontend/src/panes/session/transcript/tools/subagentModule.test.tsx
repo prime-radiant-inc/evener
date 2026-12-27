@@ -186,23 +186,6 @@ test.each([
   expect(d.summary(delegateItem({ description: "Testing delegation", argumentsJSON: args }))).toBe(summary);
 });
 
-test("delegate: summary is the human description", () => {
-  const d = toolRendererFor("delegate");
-  const args = JSON.stringify({ prompt: "Run the full test suite and report back" });
-  expect(d.summary(delegateItem({ description: "Testing delegation", argumentsJSON: args }))).toBe(
-    "Testing delegation",
-  );
-});
-
-test("delegate: delegated task text is not used for the row summary", () => {
-  const d = toolRendererFor("delegate");
-  const longTask = "x".repeat(100);
-  const args = JSON.stringify({ prompt: longTask });
-  expect(d.summary(delegateItem({ description: "Testing delegation", argumentsJSON: args }))).toBe(
-    "Testing delegation",
-  );
-});
-
 test("two delegate ToolCallItems each retain their own card and open action", () => {
   const turn: TurnModel = { id: "turn_two_delegates", status: "completed", items: [] };
   const first = delegateItem({
