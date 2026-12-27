@@ -1811,7 +1811,6 @@ test.each(openBesideRefusalRows)("%s", (_name, mount, trailingWrapper) => {
 });
 
 test("clicking Open beside does not toggle the row open (the summary's own toggle is not fired)", () => {
-  resetThreadsStoreForTests();
   const source = seedSourceThread("ref_a", "/home/proj");
   // At activity level the body auto-expands; use tools level to verify the
   // row starts collapsed and Open beside does not toggle it.
@@ -1843,7 +1842,6 @@ test("clicking Open beside does not toggle the row open (the summary's own toggl
 // the verb and the line range, so the control rides INLINE between the file
 // name and the range it opens - not off at the end of the line.
 test("a read_file card's Open beside control rides inline between the file name and the line range", () => {
-  resetThreadsStoreForTests();
   const source = seedSourceThread("ref_a", "/home/proj");
   // At activity level the body auto-expands (no head/tail split); use tools
   // level to test the collapsed summary's trailingAfter placement.
@@ -1897,7 +1895,6 @@ const intentReadFileRow = item({
 });
 
 test("an intent-bearing read_file row at intent level withholds Open beside", () => {
-  resetThreadsStoreForTests();
   const source = seedSourceThread("ref_a", "/home/proj");
   renderIntentLevel(<ToolCallItem item={intentReadFileRow} turn={turn} live={false} sessionRef="ref_a" />, source);
   // Only the intent line survives at this level: no summary, no affordance.
@@ -1910,7 +1907,6 @@ test("an intent-bearing read_file row at intent level withholds Open beside", ()
 // The contrast that makes the rule precise: the same row at tools level shows
 // its summary line, so the affordance rides it as before.
 test("the same read_file row at tools level still shows Open beside on its summary line", () => {
-  resetThreadsStoreForTests();
   const source = seedSourceThread("ref_a", "/home/proj");
   renderTools(<ToolCallItem item={intentReadFileRow} turn={turn} live={false} sessionRef="ref_a" />, source);
   expect(screen.getByTestId("tool-row-summary").textContent).toContain("Read /home/proj/src/a.ts");
@@ -1934,7 +1930,6 @@ test("the same read_file row at tools level still shows Open beside on its summa
 // the Open conversation control on the intent line ("visible folded or not"), so
 // the intent-level gate must not swallow it (the phone editorial gate needs it).
 test("a delegate card at intent level keeps its Open conversation control", () => {
-  resetThreadsStoreForTests();
   const card = item({
     toolName: "delegate",
     description: "Inspect the independent child",
@@ -1953,7 +1948,6 @@ test("a delegate card at intent level keeps its Open conversation control", () =
 // An image read auto-expands its body, so the tool (its picture) is visible
 // even with the summary line collapsed: the Open beside control stays.
 test("an auto-expanded image read at intent level keeps Open beside", () => {
-  resetThreadsStoreForTests();
   const source = seedSourceThread("ref_a", "/home/proj");
   renderIntentLevel(
     <ToolCallItem
