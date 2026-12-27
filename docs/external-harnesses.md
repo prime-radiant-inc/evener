@@ -105,6 +105,9 @@ no read-only guarantee. Avoid assigning two agents edits to the
 same files.
 
 Open **Agents** in the parent session to inspect the child's work.
+For charges, check usage or billing for the provider account the
+child used, if the provider offers it.
+
 A parent can start four children over the session's lifetime and
 run two at once. Each child can take one follow-up. If it needs
 an interactive approval, you won't get a prompt on its behalf.

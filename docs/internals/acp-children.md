@@ -176,6 +176,15 @@ need cleanup. Settle abandoned runs as failed with `unavailable`,
 complete stranded stops, and close children that lack recorded
 resume support or a vendor ID.
 
+If a permanent stop reached the journal before the crash and
+the run was still open, check both records. `delegate_read`
+reports the abandoned run as `failed` with reason `unavailable`.
+The [journal reader](../../agent/internal/delegatestore/fold.go)
+applies the pending stop to that finish. The child’s latest
+outcome in the Agents data is `stopped` with reason
+`stopped_by_parent`. Check for the stop completion event to
+confirm that recovery finished.
+
 For a stale **Agents** view, check descendant transcript updates
 and the parent's delegate and activity events. Live counts can
 precede the saved list. Verify the child's own harness and ancestry.
