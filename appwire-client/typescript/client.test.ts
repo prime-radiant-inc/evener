@@ -1303,23 +1303,14 @@ function createResumeClient() {
 
 test.each(["success", "failure"])("long-running Resume preserves its late %s and transport health", async (outcome) => {
   const { requestSent, sockets, client } = createResumeClient();
-  let settled = false;
   try {
     const connecting = client.connect();
     const primary = socketAt(sockets, 0);
     primary.open();
     await connecting;
     const resumed = client.resumeThread("local:owner");
-    const observed = resumed.then(
-      (result) => {
-        settled = true;
-        return result;
-      },
-      (error: unknown) => {
-        settled = true;
-        return error;
-      },
-    );
+    const settled = trackSettled(resumed);
+    const observed = resumed.catch((error: unknown) => error);
     const replacement = socketAt(sockets, 1);
     replacement.open();
     const request = await requestSent;
@@ -1331,10 +1322,10 @@ test.each(["success", "failure"])("long-running Resume preserves its late %s and
     // Advance the existing ordinary RPC deadline, not a guessed restore budget.
     await vi.advanceTimersByTimeAsync(30_000);
     await ordinaryRejected;
-    expect(settled).toBe(false);
+    expect(settled()).toBe(false);
     expect(client.state).toBe("ready");
     await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
-    expect(settled).toBe(false);
+    expect(settled()).toBe(false);
     expect(sentFrames(replacement).some((frame) => frame.method === "ping")).toBe(true);
     await expect(client.resumeThread("local:owner")).rejects.toThrow();
     expect(sentFrames(replacement).filter((frame) => frame.method === "thread/resume")).toHaveLength(1);
@@ -1349,7 +1340,7 @@ test.each(["success", "failure"])("long-running Resume preserves its late %s and
       expect(error).toBeInstanceOf(WireError);
       expect(error).toMatchObject(failure);
     }
-    expect(settled).toBe(true);
+    expect(settled()).toBe(true);
     expect(sockets).toHaveLength(2);
   } finally {
     client.close();
@@ -1401,20 +1392,11 @@ test("a Resume the hub never answers is bounded by a large finite cap and can be
 test("thread/start outlives the ordinary 30s RPC deadline and resolves when the hub replies", async () => {
   const socket = new FakeSocket({ autoInitialize: true });
   const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: () => socket });
-  let settled = false;
   try {
     await connectReady(socket, client);
     const started = client.request("thread/start", { cwd: "/tmp/slow-start" });
-    const observed = started.then(
-      (result) => {
-        settled = true;
-        return result;
-      },
-      (error: unknown) => {
-        settled = true;
-        return error;
-      },
-    );
+    const settled = trackSettled(started);
+    const observed = started.catch((error: unknown) => error);
     const startFrame = sentFrames(socket).find((frame) => frame.method === "thread/start");
     expect(startFrame?.id).toBeTypeOf("number");
     const ordinary = client.request("thread/list", {});
@@ -1424,11 +1406,11 @@ test("thread/start outlives the ordinary 30s RPC deadline and resolves when the 
     // across heartbeats so a slow spawn finishes cleanly.
     await vi.advanceTimersByTimeAsync(30_000);
     await ordinaryRejected;
-    expect(settled).toBe(false);
+    expect(settled()).toBe(false);
     expect(client.state).toBe("ready");
 
     await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
-    expect(settled).toBe(false);
+    expect(settled()).toBe(false);
     expect(sentFrames(socket).some((frame) => frame.method === "ping")).toBe(true);
 
     const payload = { thread: wireThread("local:slow-ok"), turn: { id: "turn_1", status: "inProgress" } };
@@ -1734,22 +1716,13 @@ test.each(["close", "disconnect", "heartbeat loss"])(
       primary.open();
       await connecting;
       const resumed = client.resumeThread("local:owner");
-      let settled = false;
-      const observed = resumed.then(
-        (value) => {
-          settled = true;
-          return value;
-        },
-        (error: unknown) => {
-          settled = true;
-          return error;
-        },
-      );
+      const settled = trackSettled(resumed);
+      const observed = resumed.catch((error: unknown) => error);
       const replacement = socketAt(sockets, 1);
       replacement.open();
       const request = await requestSent;
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(settled).toBe(false);
+      expect(settled()).toBe(false);
       if (outcome === "close") client.close();
       else if (outcome === "disconnect") replacement.closeFromServer(1006);
       else {
