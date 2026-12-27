@@ -1,94 +1,98 @@
-import type { EvenerDelegateInfo, ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { createElement, Fragment } from "react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
-import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
-import { ToolCallItem } from "../ToolCallItem";
-import { resetSubagentModuleStoreForTests } from "./subagentModuleStore";
-import "./subagentModule";
+import {
+  classifyJobStatus,
+  removeSubagentRow,
+  resetSubagentModuleStoreForTests,
+  resolveRowKey,
+  type SubagentRow,
+  turnScopeKey,
+  upsertSubagentRow,
+  useSubagentRow,
+} from "./subagentModuleStore";
 
 afterEach(() => {
   cleanup();
-  resetThreadsStoreForTests();
   resetSubagentModuleStoreForTests();
-  resetDisclosureStoreForTests();
 });
 
-test("a completed launch can have a running child owned by the current stable projection", () => {
-  threadsStore.setState({
-    threads: new Map([
-      [
-        "parent",
-        {
-          delegates: [{ delegateId: "dlg_current", status: "running", outcome: "completed", terminal: false }],
-        } as ThreadModel,
-      ],
-    ]),
+function makeRow(rowKey: string, overrides: Partial<SubagentRow> = {}): SubagentRow {
+  return {
+    rowKey,
+    resultPreview: "",
+    ...overrides,
+  };
+}
+
+test("removeSubagentRow removes only the requested row", () => {
+  const scopeKey = turnScopeKey("session_a", "turn_1");
+  const first = renderHook(() => useSubagentRow(scopeKey, "dlg:first"));
+  const second = renderHook(() => useSubagentRow(scopeKey, "dlg:second"));
+
+  act(() => {
+    upsertSubagentRow(scopeKey, makeRow("dlg:first", { resultPreview: "first" }));
+    upsertSubagentRow(scopeKey, makeRow("dlg:second", { resultPreview: "second" }));
   });
-  const turn: TurnModel = { id: "current", status: "completed", items: [] };
-  const item: ItemModel = {
-    id: "launch",
-    turnId: turn.id,
-    type: "commandExecution",
-    toolName: "delegate",
-    text: "",
-    status: "completed",
-    output: JSON.stringify({ delegate_id: "dlg_current", status: "completed" }),
-  };
-  render(createElement(ToolCallItem, { item, turn, live: false, sessionRef: "parent" }));
-  expect(screen.getByTestId("subagent-row").dataset.kind).toBe("running");
-  expect(screen.getByRole("img", { name: "Working" })).toBeTruthy();
+  expect(first.result.current?.resultPreview).toBe("first");
+  expect(second.result.current?.resultPreview).toBe("second");
+
+  act(() => removeSubagentRow(scopeKey, "dlg:first"));
+  expect(first.result.current).toBeUndefined();
+  expect(second.result.current).toEqual(makeRow("dlg:second", { resultPreview: "second" }));
 });
 
-test("delegate cards with the same ids read stable status only from their own session", () => {
-  const done = {
-    delegateId: "dlg_shared",
-    status: "idle",
-    outcome: "completed",
-    terminal: true,
-    projectionRevision: 1,
-  } as EvenerDelegateInfo;
-  const failed = {
-    delegateId: "dlg_shared",
-    status: "idle",
-    outcome: "failed",
-    terminal: true,
-    projectionRevision: 1,
-  } as EvenerDelegateInfo;
-  threadsStore.setState((state) => ({
-    threads: new Map(state.threads)
-      .set("session_a", { delegates: [done] } as ThreadModel)
-      .set("session_b", { delegates: [failed] } as ThreadModel),
-  }));
+test("removing an unknown row preserves the existing row", () => {
+  const scopeKey = turnScopeKey("session_a", "turn_1");
+  const existing = renderHook(() => useSubagentRow(scopeKey, "dlg:existing"));
+  const row = makeRow("dlg:existing", { resultPreview: "complete" });
 
-  const turn: TurnModel = { id: "turn_shared", status: "completed", items: [] };
-  const delegate: ItemModel = {
-    id: "item_a",
-    turnId: turn.id,
-    type: "commandExecution",
-    toolName: "delegate",
-    callId: "call_a",
-    text: "",
-    description: "Shared delegate",
-    argumentsJSON: JSON.stringify({ prompt: "shared task" }),
-    output: JSON.stringify({ delegate_id: "dlg_shared", status: "running" }),
-  };
-  render(
-    createElement(
-      Fragment,
-      null,
-      createElement(ToolCallItem, { item: delegate, turn, live: false, sessionRef: "session_a" }),
-      createElement(ToolCallItem, {
-        item: { ...delegate, id: "item_b", callId: "call_b" },
-        turn,
-        live: false,
-        sessionRef: "session_b",
-      }),
-    ),
+  act(() => upsertSubagentRow(scopeKey, row));
+  act(() => removeSubagentRow(scopeKey, "dlg:missing"));
+
+  expect(existing.result.current).toBe(row);
+});
+
+// The command-outcome statuses are failures too: the run's supervised
+// command broke, so the row must read as failed, never unknown.
+// 3zf8: cancelled/stopped must not fold into "done" (nor "failed" - nothing
+// broke) - they get their own distinct kind so a deliberately-killed child
+// never renders byte-identical to one that finished cleanly.
+test.each([
+  { label: "failed", status: "failed", kind: "failed" },
+  { label: "errored", status: "errored", kind: "failed" },
+  { label: "error", status: "error", kind: "failed" },
+  { label: "exhausted", status: "exhausted", kind: "failed" },
+  { label: "command_exited_nonzero", status: "command_exited_nonzero", kind: "failed" },
+  { label: "command_killed", status: "command_killed", kind: "failed" },
+  { label: "completed", status: "completed", kind: "done" },
+  { label: "done", status: "done", kind: "done" },
+  { label: "succeeded", status: "succeeded", kind: "done" },
+  { label: "cancelled", status: "cancelled", kind: "stopped" },
+  { label: "stopped", status: "stopped", kind: "stopped" },
+  { label: "unknown", status: "unknown", kind: "unknown" },
+  { label: "unrecognized-status", status: "unrecognized-status", kind: "unknown" },
+  { label: "running", status: "running", kind: "running" },
+  { label: "undefined", status: undefined, kind: "unknown" },
+  { label: "empty string", status: "", kind: "unknown" },
+])("classifyJobStatus maps $label to $kind", ({ status, kind }) => {
+  expect(classifyJobStatus(status)).toBe(kind);
+});
+
+test("resolveRowKey gives durable identities precedence over call identities", () => {
+  expect(resolveRowKey("dlg_1", "fallback")).toBe("dlg:dlg_1");
+  expect(resolveRowKey(undefined, "call_1")).toBe("call:call_1");
+});
+
+test("upsertSubagentRow migrates a call-keyed placeholder to its durable delegate key", () => {
+  const scopeKey = turnScopeKey("session_a", "turn_1");
+  const placeholder = renderHook(() => useSubagentRow(scopeKey, "call:call_1"));
+  const durable = renderHook(() => useSubagentRow(scopeKey, "dlg:dlg_1"));
+
+  act(() => upsertSubagentRow(scopeKey, makeRow("call:call_1", { resultPreview: "starting" })));
+  act(() =>
+    upsertSubagentRow(scopeKey, makeRow("dlg:dlg_1", { delegateId: "dlg_1", resultPreview: "running" }), "call:call_1"),
   );
 
-  const [cardA, cardB] = screen.getAllByTestId("subagent-row");
-  expect(within(cardA!).getByText("Status: done")).toBeTruthy();
-  expect(within(cardB!).getByText("Status: failed")).toBeTruthy();
+  expect(placeholder.result.current).toBeUndefined();
+  expect(durable.result.current).toEqual(makeRow("dlg:dlg_1", { delegateId: "dlg_1", resultPreview: "running" }));
 });

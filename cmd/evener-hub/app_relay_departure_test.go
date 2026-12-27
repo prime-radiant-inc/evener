@@ -8,7 +8,52 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appserver"
 )
+
+// relayRetirementFixture holds the setup shared by the relay retirement
+// tests: a remote thread and source, the config that reports its retirement,
+// and the captured relay. Each test sets its own idle interval and chooses
+// whether it seeds a subscriber or installs an extra lifecycle hook.
+type relayRetirementFixture struct {
+	thread  appwire.Thread
+	source  *exactRPCSource
+	cfg     hubcore.WebConfig
+	relays  *hubRelay
+	retired chan struct{}
+}
+
+// newRelayRetirementFixture sets the relay idle interval for the test and
+// builds the source, config and retirement signal the departure and backstop
+// tests share.
+func newRelayRetirementFixture(t *testing.T, interval time.Duration) *relayRetirementFixture {
+	t.Helper()
+	setRelayIdleInterval(t, interval)
+	thread := appwire.Thread{ID: "thread", SessionID: "session", Source: "remote", Evener: appwire.EvenerThread{Ref: "remote:thread"}}
+	source := &exactRPCSource{scriptedAppSource: &scriptedAppSource{id: "remote", thread: thread}, canceled: make(chan struct{})}
+	retired := make(chan struct{})
+	var once bool
+	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir()}
+	cfg.RelayHooks.AfterIdleDelete = func(gotThreadID string) {
+		if gotThreadID == "thread" && !once {
+			once = true
+			close(retired)
+		}
+	}
+	return &relayRetirementFixture{thread: thread, source: source, cfg: cfg, retired: retired}
+}
+
+// startServer registers the fixture's source, captures the hub's relay and
+// returns the app server built from the fixture's config.
+func (f *relayRetirementFixture) startServer(t *testing.T) *appserver.Server {
+	t.Helper()
+	sources := appsource.NewRegistry()
+	sources.Add(f.source)
+	capture := captureHubRelay(t)
+	server := newHubAppServer(f.cfg, sources)
+	f.relays = capture()
+	return server
+}
 
 // TestHubRelayRetiresOnItsLastSubscribersDeparture pins prompt retirement: the
 // backstop poll is an hour away here, so only the subscription registry's
@@ -33,30 +78,10 @@ import (
 // happen after startRelay returns, and by then the supervisor already holds the
 // channel that close ends.
 func TestHubRelayRetiresOnItsLastSubscribersDeparture(t *testing.T) {
-	previousInterval := hubRelayIdleInterval
-	hubRelayIdleInterval = time.Hour
-	t.Cleanup(func() { hubRelayIdleInterval = previousInterval })
-
-	thread := appwire.Thread{ID: "thread", SessionID: "session", Source: "remote", Evener: appwire.EvenerThread{Ref: "remote:thread"}}
-	source := &exactRPCSource{scriptedAppSource: &scriptedAppSource{id: "remote", thread: thread}, canceled: make(chan struct{})}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir()}
-	retired := make(chan struct{})
-	var once bool
-	cfg.RelayHooks.AfterIdleDelete = func(gotThreadID string) {
-		if gotThreadID == "thread" && !once {
-			once = true
-			close(retired)
-		}
-	}
-	var relays *hubRelay
-	observeHubRelay = func(got *hubRelay) { relays = got }
-	server := newHubAppServer(cfg, sources)
-	observeHubRelay = nil
+	fixture := newRelayRetirementFixture(t, time.Hour)
+	server := fixture.startServer(t)
 	client := seedSubscriptionClient(t, server, "remote:thread")
-	if err := relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, thread); err != nil {
+	if err := fixture.relays.startRelay(context.Background(), fixture.source, appwire.ThreadReadParams{}, fixture.thread); err != nil {
 		t.Fatalf("startRelay: %v", err)
 	}
 
@@ -69,7 +94,7 @@ func TestHubRelayRetiresOnItsLastSubscribersDeparture(t *testing.T) {
 	}
 
 	select {
-	case <-retired:
+	case <-fixture.retired:
 	case <-time.After(relayDepartureHangGuard):
 		t.Fatal("the relay never retired after its last subscriber departed, with the backstop poll an hour away: retirement still waits for the tick instead of the departure")
 	}
@@ -93,48 +118,51 @@ const relayDepartureHangGuard = 30 * time.Second
 // launchRelaySupervisor starts the supervisor goroutine: the exact window in
 // which no supervisor exists yet to read the channel.
 func TestHubRelaySeesADepartureThatLandsWhileItIsStarting(t *testing.T) {
-	previousInterval := hubRelayIdleInterval
-	hubRelayIdleInterval = time.Hour
-	t.Cleanup(func() { hubRelayIdleInterval = previousInterval })
+	fixture := newRelayRetirementFixture(t, time.Hour)
 
-	thread := appwire.Thread{ID: "thread", SessionID: "session", Source: "remote", Evener: appwire.EvenerThread{Ref: "remote:thread"}}
-	source := &exactRPCSource{scriptedAppSource: &scriptedAppSource{id: "remote", thread: thread}, canceled: make(chan struct{})}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-
-	retired := make(chan struct{})
-	var once bool
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir()}
-	cfg.RelayHooks.AfterIdleDelete = func(gotThreadID string) {
-		if gotThreadID == "thread" && !once {
-			once = true
-			close(retired)
-		}
-	}
 	// The hook must be installed before the server is built: newHubAppServer
 	// takes its config by value, so a hook assigned afterwards never reaches
 	// the relay. It closes over a variable instead, so the subscriber it
 	// depends on can be created after the server.
 	depart := func() {}
-	cfg.RelayHooks.AfterReady = func(gotThreadID string) {
+	fixture.cfg.RelayHooks.AfterReady = func(gotThreadID string) {
 		if gotThreadID != "thread" {
 			return
 		}
 		depart()
 	}
-	var relays *hubRelay
-	observeHubRelay = func(got *hubRelay) { relays = got }
-	client := seedSubscriptionClient(t, newHubAppServer(cfg, sources), "remote:thread")
-	observeHubRelay = nil
+	client := seedSubscriptionClient(t, fixture.startServer(t), "remote:thread")
 	depart = func() { _ = client.Close() }
 
-	if err := relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, thread); err != nil {
+	if err := fixture.relays.startRelay(context.Background(), fixture.source, appwire.ThreadReadParams{}, fixture.thread); err != nil {
 		t.Fatalf("startRelay: %v", err)
 	}
 
 	select {
-	case <-retired:
+	case <-fixture.retired:
 	case <-time.After(relayDepartureHangGuard):
 		t.Fatal("the relay never retired though its only subscriber departed while the relay was starting: the supervisor captured the departure channel after that departure had already closed it, so it waits on the replacement and only the backstop poll, an hour away here, would ever end it")
+	}
+}
+
+// TestHubRelayBackstopRetiresAnIdleThread covers the safety net #6423 keeps on
+// purpose: prompt retirement rides the registry's departure signal, and the
+// ticker is what still ends a relay whose departure never signalled. The
+// interval is short here and the subscriber is dropped without going through
+// the signal's paths, so the poll is the only thing that can retire it.
+func TestHubRelayBackstopRetiresAnIdleThread(t *testing.T) {
+	fixture := newRelayRetirementFixture(t, 20*time.Millisecond)
+	fixture.startServer(t)
+
+	// Start the relay with no subscriber at all: nothing first subscribed and
+	// nothing departs, so no departure signal ever fires and only the backstop
+	// poll can see the thread idle.
+	if err := fixture.relays.startRelay(context.Background(), fixture.source, appwire.ThreadReadParams{}, fixture.thread); err != nil {
+		t.Fatalf("startRelay: %v", err)
+	}
+	select {
+	case <-fixture.retired:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a relay with no subscriber was never retired by the backstop poll: a departure the signal missed would leak the relay")
 	}
 }

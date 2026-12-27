@@ -14,7 +14,6 @@ import { emptyStateReasons } from "../../../widgets/emptystate/emptyStateTestUti
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
 import visuallyHiddenStyles from "../../../widgets/visuallyhidden/visuallyhidden.module.css";
-import { STATUS_TOUCH } from "../transcript/tools/taskCheck";
 import { TasksPanelBody } from "./TasksPanel";
 
 function testModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
@@ -153,55 +152,6 @@ function failedStateSentence(): string {
   return [heading.textContent, detail].filter((part) => part !== "").join(": ");
 }
 
-test("outcome aggregates condense to what is left in the body head", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: [] }));
-  const model = testModel({ tasks: { total: 7, done: 1, cancelled: 5, remaining: 1 } });
-
-  render(<TasksPanelBody sessionRef="ref_a" model={model} />);
-
-  await waitFor(() => expect(screen.getByTestId("tasks-body-head")).toBeTruthy());
-  expect(screen.getByTestId("tasks-body-head").textContent).toContain("1 of 7 tasks left");
-  expect(screen.queryByRole("meter")).toBeNull();
-});
-
-test("outcome aggregates infer an omitted remaining for labels", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: [] }));
-  const cancelledOnly = testModel({ tasks: { total: 7, done: 1, cancelled: 5 } });
-  const { unmount } = render(<TasksPanelBody sessionRef="ref_cancelled" model={cancelledOnly} />);
-
-  await waitFor(() => expect(screen.getByTestId("tasks-body-head")).toBeTruthy());
-  expect(screen.getByTestId("tasks-body-head").textContent).toContain("1 of 7 tasks left");
-  expect(screen.queryByRole("meter")).toBeNull();
-  unmount();
-
-  const remainingOnly = testModel({ tasks: { total: 7, done: 1, remaining: 5 } });
-  render(<TasksPanelBody sessionRef="ref_remaining" model={remainingOnly} />);
-  await waitFor(() => expect(screen.getByTestId("tasks-body-head")).toBeTruthy());
-  expect(screen.getByTestId("tasks-body-head").textContent).toContain("5 of 7 tasks left");
-  expect(screen.queryByRole("meter")).toBeNull();
-});
-
-// --- STATUS_TOUCH: pinning test (review finding) -------------------------
-// The panel shares the transcript card's TaskCheck glyph family (the
-// 2026-09 task-rendering unification), so the status-to-glyph mapping is the
-// one place the two surfaces could drift. The mapping keeps the cancellation
-// rule the legacy chain already settled (renderer-format.js:496-506 +
-// style.css:3324-3329): a cancelled task's glyph reads as the same dim
-// neutral as pending's, never danger - in this design system's
-// color-is-attention rule, danger-tinting a routine cancellation would make
-// reprioritized work indistinguishable from a real failure. The ✕ mark
-// alone carries the "won't happen" distinction.
-test("pins each task status's TaskCheck touch - open renders the pending box, cancelled stays neutral", () => {
-  expect(STATUS_TOUCH).toEqual({
-    open: "pending",
-    in_progress: "started",
-    done: "done",
-    cancelled: "cancelled",
-  });
-});
-
 // --- fetch-on-open: the per-task row list --------------------------------
 
 test("opening the panel fetches via listTasks(ref) and shows a loading state until it resolves", async () => {
@@ -291,42 +241,6 @@ test("a live row shows its latest note inline; a settled row does not", async ()
   expect(settledRow?.querySelector("[data-testid='task-latest']")).toBeNull();
 });
 
-test("a cancelled row renders struck-through inside the settled group", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: DATED_TASKS }));
-
-  render(<TasksPanelBody sessionRef="ref_a" model={testModel()} />);
-  await user.click(await screen.findByTestId("task-settled-group-summary"));
-
-  const cancelled = screen.getByText("Transition to implementation plan");
-  expect(cancelled.getAttribute("data-struck")).toBe("true");
-  expect(
-    cancelled
-      .closest("[data-testid='task-row']")
-      ?.querySelector('[data-testid="task-check"]')
-      ?.getAttribute("data-touch"),
-  ).toBe("cancelled");
-});
-
-test("every row leads with the shared TaskCheck glyph matching its task's status", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: DATED_TASKS }));
-
-  render(<TasksPanelBody sessionRef="ref_a" model={testModel()} />);
-  await user.click(await screen.findByTestId("task-settled-group-summary"));
-
-  const expectTouch = async (description: string, touch: string) => {
-    const row = (await screen.findByText(description)).closest("[data-testid='task-row']");
-    expect(row?.querySelector('[data-testid="task-check"]')?.getAttribute("data-touch")).toBe(touch);
-  };
-  await expectTouch("Implement artifact store", "done");
-  await expectTouch("Transition to implementation plan", "cancelled");
-  await expectTouch("Extend transcript API", "started");
-  await expectTouch("Prepare release notes", "pending");
-});
-
 // The VisuallyHidden widget's sr-only class, through requireClass so a
 // renamed class fails loudly.
 const VISUALLY_HIDDEN_CLASS = requireClass(
@@ -335,27 +249,41 @@ const VISUALLY_HIDDEN_CLASS = requireClass(
   "visuallyHidden",
 );
 
-test("every row carries a visually hidden status word beside its aria-hidden glyph", async () => {
-  // TaskCheck is a picture of state, deliberately aria-hidden; the row's
-  // status rides along visually hidden instead (the same word the card's
-  // rows carry), or a screen reader cannot tell done from cancelled.
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: DATED_TASKS }));
+// The panel shares the transcript card's TaskCheck glyph family (the
+// 2026-09 task-rendering unification), so the status-to-glyph mapping is the
+// one place the two surfaces could drift. The mapping keeps the cancellation
+// rule the legacy chain already settled (renderer-format.js:496-506 +
+// style.css:3324-3329): a cancelled task's glyph reads as the same dim
+// neutral as pending's, never danger - in this design system's
+// color-is-attention rule, danger-tinting a routine cancellation would make
+// reprioritized work indistinguishable from a real failure. The ✕ mark
+// alone carries the "won't happen" distinction.
+test.each([
+  { description: "Implement artifact store", touch: "done", statusWord: "done", struck: null },
+  { description: "Extend transcript API", touch: "started", statusWord: "started", struck: null },
+  { description: "Transition to implementation plan", touch: "cancelled", statusWord: "cancelled", struck: "true" },
+  { description: "Prepare release notes", touch: "pending", statusWord: "pending", struck: null },
+])(
+  'row "$description" shows $touch touch, "$statusWord" status word, and struck=$struck',
+  async ({ description, touch, statusWord, struck }) => {
+    // TaskCheck is a picture of state, deliberately aria-hidden; the row's
+    // status rides along visually hidden instead (the same word the card's
+    // rows carry), or a screen reader cannot tell done from cancelled.
+    const user = userEvent.setup();
+    const fake = connectReadyFakeClient();
+    fake.on("evener/tasks/list", () => ({ data: DATED_TASKS }));
 
-  render(<TasksPanelBody sessionRef="ref_a" model={testModel()} />);
-  await user.click(await screen.findByTestId("task-settled-group-summary"));
+    render(<TasksPanelBody sessionRef="ref_a" model={testModel()} />);
+    await user.click(await screen.findByTestId("task-settled-group-summary"));
 
-  const expectWord = async (description: string, word: string) => {
-    const row = (await screen.findByText(description)).closest("[data-testid='task-row']");
+    const descriptionNode = await screen.findByText(description);
+    const row = descriptionNode.closest("[data-testid='task-row']");
+    expect(row?.querySelector('[data-testid="task-check"]')?.getAttribute("data-touch")).toBe(touch);
     const srWord = row?.querySelector(`.${VISUALLY_HIDDEN_CLASS}`);
-    expect(srWord?.textContent).toBe(word);
-  };
-  await expectWord("Implement artifact store", "done");
-  await expectWord("Transition to implementation plan", "cancelled");
-  await expectWord("Extend transcript API", "started");
-  await expectWord("Prepare release notes", "pending");
-});
+    expect(srWord?.textContent).toBe(statusWord);
+    expect(descriptionNode.getAttribute("data-struck")).toBe(struck);
+  },
+);
 
 test("a task with an unrecognized status stays in the list, with a neutral glyph and its raw status word", async () => {
   // A newer daemon can mint a status this client has no glyph or word for.
@@ -393,6 +321,8 @@ test("a task with an unrecognized status stays in the list, with a neutral glyph
   expect(row?.textContent?.match(/blocked/g)).toHaveLength(1);
 });
 
+// The sidebar tab and the standalone body are the same component tree: the
+// row's time is ActivityTime in both, not a body-specific relative span.
 test("a live row's time is the shared activity time, marked as an update", async () => {
   const fake = connectReadyFakeClient();
   fake.on("evener/tasks/list", () => ({ data: DATED_TASKS }));
@@ -404,19 +334,6 @@ test("a live row's time is the shared activity time, marked as an update", async
   expect(time?.getAttribute("data-meaning")).toBe("updated");
   expect(time?.getAttribute("datetime")).toBe(DATED_TASKS[1].updated_at);
 });
-
-// The sidebar tab and the standalone body are the same component tree: the
-// row's time is ActivityTime in both, not a body-specific relative span.
-test("the standalone task body carries the same activity time as the sidebar", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: DATED_TASKS }));
-  render(<TasksPanelBody sessionRef="ref_a" model={testModel()} />);
-  const row = (await screen.findByText("Extend transcript API")).closest("[data-testid='task-row']");
-  const time = row?.querySelector("time[data-activity-time]");
-  expect(time?.getAttribute("data-meaning")).toBe("updated");
-  expect(time?.getAttribute("datetime")).toBe(DATED_TASKS[1].updated_at);
-});
-
 test("the settled group defaults to collapsed and remembers being opened per session", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
@@ -433,18 +350,44 @@ test("the settled group defaults to collapsed and remembers being opened per ses
   expect(await screen.findByText("Implement artifact store")).toBeTruthy();
 });
 
-test("the body header shows the count when the aggregate is known, with no progress bar", async () => {
+test.each([
+  {
+    sessionRef: "ref_a",
+    name: "total 7, done 1, cancelled 5, remaining 1",
+    listed: [] as Task[],
+    tasks: { total: 7, done: 1, cancelled: 5, remaining: 1 },
+    label: "1 of 7 tasks left",
+  },
+  {
+    sessionRef: "ref_cancelled",
+    name: "total 7, done 1, cancelled 5 with remaining omitted",
+    listed: [] as Task[],
+    tasks: { total: 7, done: 1, cancelled: 5 },
+    label: "1 of 7 tasks left",
+  },
+  {
+    sessionRef: "ref_remaining",
+    name: "total 7, done 1, remaining 5 with cancelled omitted",
+    listed: [] as Task[],
+    tasks: { total: 7, done: 1, remaining: 5 },
+    label: "5 of 7 tasks left",
+  },
+  {
+    sessionRef: "ref_a",
+    name: "total 20, done 16 with a listed task",
+    listed: [TASKS_DATA[0]],
+    tasks: { total: 20, done: 16 },
+    label: "4 of 20 tasks left",
+  },
+])('task body head shows "$label" for $name with no progress bar', async ({ sessionRef, listed, tasks, label }) => {
   const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: [TASKS_DATA[0]] }));
+  fake.on("evener/tasks/list", () => ({ data: listed }));
+  const model = testModel({ tasks });
 
-  render(
-    <>
-      <TasksPanelBody sessionRef="ref_a" model={testModel({ tasks: { total: 20, done: 16 } })} />
-      <Toast />
-    </>,
-  );
+  render(<TasksPanelBody sessionRef={sessionRef} model={model} />);
+
   await waitFor(() => expect(screen.getByTestId("tasks-body-head")).toBeTruthy());
-  expect(screen.getByTestId("tasks-body-head").textContent).toContain("4 of 20 tasks left");
+  expect(screen.getByTestId("tasks-body-head").textContent).toContain(label);
   expect(screen.queryByRole("meter")).toBeNull();
 });
 
