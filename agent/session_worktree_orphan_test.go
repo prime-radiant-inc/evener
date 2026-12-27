@@ -1311,13 +1311,7 @@ func spawnRetainedDelegateLane(t *testing.T, r *wtRepo, laneName, standInDlg, st
 	}
 	// Acknowledge the report the way the parent's delegate_send does, or the
 	// finished generation never finalizes and no later start is admitted.
-	plans, err := first.commit.Complete(true)
-	if err != nil {
-		t.Fatalf("acknowledge the first turn: %v", err)
-	}
-	if err := root.executeDelegateMutationPlans(plans); err != nil {
-		t.Fatalf("apply the first turn's acknowledgment: %v", err)
-	}
+	settleSendDelivery(t, root, first)
 	return fixture, root, lanePath
 }
 
@@ -1428,24 +1422,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testin
 
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the lane.
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "active-delegate-lane") != nil {
-		t.Fatalf("an active delegate's lane was reclaimed mid-activity: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "active-delegate-lane") != nil {
-		t.Fatalf("an active delegate's lane was released by the orphan arm: %+v", out)
-	}
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatalf("the active delegate's lane lost its lock: %q", reason)
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != fixture.meta.ID {
-		t.Fatalf("the active delegate's lane lock = %q, want the delegate marker naming its parent session", reason)
-	}
+	requireLaneSpared(t, r, "active-delegate-lane", lanePath, fixture)
 
 	// The turn finishes cleanly once released.
 	close(release)
@@ -1454,15 +1431,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testin
 		if outcome.result.Err != nil {
 			t.Fatalf("the long turn failed after the prune: %v", outcome.result.Err)
 		}
-		if outcome.commit != nil {
-			plans, err := outcome.commit.Complete(true)
-			if err != nil {
-				t.Fatalf("acknowledge the long turn: %v", err)
-			}
-			if err := root.executeDelegateMutationPlans(plans); err != nil {
-				t.Fatalf("apply the long turn's acknowledgment: %v", err)
-			}
-		}
+		settleSendDelivery(t, root, outcome)
 	// TRIPWIRE: the released wedge returns and the run settles within seconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
 	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the long turn never finished after release")
@@ -1623,24 +1592,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileRetainedChildNotifies(t *testing.
 
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the lane.
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "active-notify-lane") != nil {
-		t.Fatalf("an active notification turn's lane was reclaimed mid-activity: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "active-notify-lane") != nil {
-		t.Fatalf("an active notification turn's lane was released by the orphan arm: %+v", out)
-	}
-	_, locked, reason := r.laneLocked(t, lane.lanePath)
-	if !locked {
-		t.Fatalf("the active notification turn's lane lost its lock: %q", reason)
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != lane.fixture.delegateID || m.SessionID != lane.fixture.meta.ID {
-		t.Fatalf("the active notification turn's lane lock = %q, want the lane-owning delegate's marker naming its parent session", reason)
-	}
+	requireLaneSpared(t, r, "active-notify-lane", lane.lanePath, lane.fixture)
 
 	// The wedged turn settles cleanly once released: the run flag clears at
 	// the settle, so waiting on it proves the turn finished, not just that a
@@ -2276,24 +2228,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneThroughSilentToolCall(t *testing.T) {
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the lane while
 	// the command is still running.
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "silent-tool-lane") != nil {
-		t.Fatalf("a silent live tool call's lane was reclaimed mid-activity: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "silent-tool-lane") != nil {
-		t.Fatalf("a silent live tool call's lane was released by the orphan arm: %+v", out)
-	}
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatalf("the silent tool call's lane lost its lock: %q", reason)
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != fixture.meta.ID {
-		t.Fatalf("the silent tool call's lane lock = %q, want the delegate marker naming its parent session", reason)
-	}
+	requireLaneSpared(t, r, "silent-tool-lane", lanePath, fixture)
 
 	// The blocked command finishes and the turn settles cleanly.
 	if err := os.WriteFile(release, nil, 0o644); err != nil {
@@ -2304,15 +2239,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneThroughSilentToolCall(t *testing.T) {
 		if outcome.result.Err != nil {
 			t.Fatalf("the silent turn failed after the prune: %v", outcome.result.Err)
 		}
-		if outcome.commit != nil {
-			plans, err := outcome.commit.Complete(true)
-			if err != nil {
-				t.Fatalf("acknowledge the silent turn: %v", err)
-			}
-			if err := root.executeDelegateMutationPlans(plans); err != nil {
-				t.Fatalf("apply the silent turn's acknowledgment: %v", err)
-			}
-		}
+		settleSendDelivery(t, root, outcome)
 	// TRIPWIRE: the released silent turn settles within seconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
 	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the silent turn never finished after release")
@@ -2434,24 +2361,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileCoordinatorDrainsForDescendant(t 
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the lane while
 	// the generation still awaits the descendant.
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "drain-wait-lane") != nil {
-		t.Fatalf("a coordinator awaiting its descendant had its lane reclaimed: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "drain-wait-lane") != nil {
-		t.Fatalf("a coordinator awaiting its descendant had its lane released: %+v", out)
-	}
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatalf("the coordinator's lane lost its lock: %q", reason)
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != fixture.meta.ID {
-		t.Fatalf("the coordinator's lane lock = %q, want the delegate marker naming its parent session", reason)
-	}
+	requireLaneSpared(t, r, "drain-wait-lane", lanePath, fixture)
 
 	// The descendant finishes, the drain completes, and the coordinator
 	// settles cleanly.
@@ -2463,15 +2373,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileCoordinatorDrainsForDescendant(t 
 		if outcome.result.Err != nil {
 			t.Fatalf("the coordinator failed after the prune: %v", outcome.result.Err)
 		}
-		if outcome.commit != nil {
-			plans, err := outcome.commit.Complete(true)
-			if err != nil {
-				t.Fatalf("acknowledge the coordinator: %v", err)
-			}
-			if err := root.executeDelegateMutationPlans(plans); err != nil {
-				t.Fatalf("apply the coordinator's acknowledgment: %v", err)
-			}
-		}
+		settleSendDelivery(t, root, outcome)
 	// TRIPWIRE: the drain completes within seconds of the descendant's release; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
 	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the coordinator never settled after the descendant finished")
@@ -2583,15 +2485,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileWokenDescendantWorks(t *testing.T
 		if outcome.result.Err != nil {
 			t.Fatalf("the coordinator's turn failed: %v; %s", outcome.result.Err, dumpState())
 		}
-		if outcome.commit != nil {
-			plans, err := outcome.commit.Complete(true)
-			if err != nil {
-				t.Fatalf("acknowledge the coordinator: %v", err)
-			}
-			if err := root.executeDelegateMutationPlans(plans); err != nil {
-				t.Fatalf("apply the coordinator's acknowledgment: %v", err)
-			}
-		}
+		settleSendDelivery(t, root, outcome)
 	// TRIPWIRE: the whole scripted sequence settles in seconds, and 70s sits above the send's own 60s budget so the send's error surfaces first; only a genuine hang reaches this arm.
 	case <-time.After(70 * time.Second):
 		t.Fatalf("the coordinator never settled; %s", dumpState())
@@ -2710,24 +2604,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileWokenDescendantWorks(t *testing.T
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the settled
 	// coordinator's lane while its descendant works.
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "woken-descendant-lane") != nil {
-		t.Fatalf("a settled coordinator's lane was reclaimed while its descendant worked: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "woken-descendant-lane") != nil {
-		t.Fatalf("a settled coordinator's lane was released while its descendant worked: %+v", out)
-	}
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatalf("the coordinator's lane lost its lock: %q", reason)
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != fixture.meta.ID {
-		t.Fatalf("the coordinator's lane lock = %q, want the delegate marker naming its parent session", reason)
-	}
+	requireLaneSpared(t, r, "woken-descendant-lane", lanePath, fixture)
 
 	// The woken turn finishes cleanly once released.
 	if err := os.WriteFile(releaseB, nil, 0o644); err != nil {
@@ -2988,13 +2865,7 @@ func TestRefreshActivityEvidenceLeavesFreshTranscriptAlone(t *testing.T) {
 	if first.result.Err != nil || first.commit == nil {
 		t.Fatalf("first send: %+v", first.result)
 	}
-	plans, err := first.commit.Complete(true)
-	if err != nil {
-		t.Fatalf("acknowledge the first turn: %v", err)
-	}
-	if err := root.executeDelegateMutationPlans(plans); err != nil {
-		t.Fatalf("apply the first turn's acknowledgment: %v", err)
-	}
+	settleSendDelivery(t, root, first)
 
 	transcript := schema.SessionTranscriptPath(fixture.stateDir, fixture.meta.ID)
 	stale := time.Now().Add(-30 * 24 * time.Hour)
@@ -3067,24 +2938,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileSettledJobRuns(t *testing.T) {
 	// A foreign session's prune — armed with a threshold the backdate
 	// crosses but the refresh does not — must not release or collect the
 	// lane while the job is still running.
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "settled-job-lane") != nil {
-		t.Fatalf("a settled child's running job had its lane reclaimed mid-activity: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "settled-job-lane") != nil {
-		t.Fatalf("a settled child's running job had its lane released by the orphan arm: %+v", out)
-	}
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatalf("the settled child's job lane lost its lock: %q", reason)
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != fixture.meta.ID {
-		t.Fatalf("the settled child's job lane lock = %q, want the delegate marker naming its parent session", reason)
-	}
+	requireLaneSpared(t, r, "settled-job-lane", lanePath, fixture)
 
 	// The last job ends and the hold is released with it — no ticker
 	// outlives the last running job.
@@ -3235,13 +3089,7 @@ func TestDiscardedShellResultReleasesEvidenceHold(t *testing.T) {
 	if second.result.Err != nil || second.commit == nil {
 		t.Fatalf("the small-command send: %+v", second.result)
 	}
-	plans, err := second.commit.Complete(true)
-	if err != nil {
-		t.Fatalf("acknowledge the small-command turn: %v", err)
-	}
-	if err := root.executeDelegateMutationPlans(plans); err != nil {
-		t.Fatalf("apply the small-command turn's acknowledgment: %v", err)
-	}
+	settleSendDelivery(t, root, second)
 	sub := root.subagents.get(fixture.childID)
 	if sub == nil || sub.sess == nil {
 		t.Fatalf("delegate %s is not retained", fixture.childID)
