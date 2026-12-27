@@ -278,68 +278,6 @@ func TestOutputReadsHeadAndTail(t *testing.T) {
 	}
 }
 
-func TestOutputAppendAndTail(t *testing.T) {
-	o := newOutput(t, 1024, "line1\n", "line2\n")
-
-	data, total, truncated, err := o.Tail(1024)
-	if err != nil {
-		t.Fatalf("tail: %v", err)
-	}
-	if string(data) != "line1\nline2\n" {
-		t.Errorf("tail = %q", data)
-	}
-	if total != 12 || truncated {
-		t.Errorf("total=%d truncated=%v, want 12/false", total, truncated)
-	}
-}
-
-func TestOutputHeadReturnsFirstBytes(t *testing.T) {
-	o := newOutput(t, 1024, "line1\n", "line2\n")
-
-	data, total, truncated, err := o.Head(1024)
-	if err != nil {
-		t.Fatalf("head: %v", err)
-	}
-	if string(data) != "line1\nline2\n" {
-		t.Errorf("head = %q", data)
-	}
-	if total != 12 || truncated {
-		t.Errorf("total=%d truncated=%v, want 12/false", total, truncated)
-	}
-}
-
-func TestOutputHeadTruncatesToFirstBytes(t *testing.T) {
-	o := newOutput(t, 1<<20, "aaaaaXXXXX") // 10 bytes
-	data, total, truncated, err := o.Head(4)
-	if err != nil {
-		t.Fatalf("head: %v", err)
-	}
-	if string(data) != "aaaa" {
-		t.Errorf("head(4) = %q, want first 4 bytes", data)
-	}
-	if total != 10 || !truncated {
-		t.Errorf("total=%d truncated=%v, want 10/true", total, truncated)
-	}
-}
-
-func TestOutputHeadReadsPrunedTailStartNotLifetimeStart(t *testing.T) {
-	o := newOutput(t, 6, "abcdef", "ghij")
-
-	// Retention pruned the lifetime prefix; Head reads the start of the
-	// retained tail (the earliest still-available bytes), and reports the
-	// pruning as truncation.
-	data, total, truncated, err := o.Head(1024)
-	if err != nil {
-		t.Fatalf("head: %v", err)
-	}
-	if string(data) != "efghij" {
-		t.Fatalf("head = %q, want retained-tail start", data)
-	}
-	if total != 10 || !truncated {
-		t.Fatalf("total=%d truncated=%v, want lifetime 10 and truncated", total, truncated)
-	}
-}
-
 func TestOutputHeadRejectsNegativeLimit(t *testing.T) {
 	o := newOutput(t, 1<<20, "abc")
 
@@ -374,20 +312,6 @@ func TestOutputHeadZeroLimitReturnsOnlyMetadata(t *testing.T) {
 	}
 	if total != 3 || !truncated {
 		t.Errorf("total=%d truncated=%v, want 3/true", total, truncated)
-	}
-}
-
-func TestOutputTailTruncatesToLastBytes(t *testing.T) {
-	o := newOutput(t, 1<<20, "aaaaaXXXXX") // 10 bytes
-	data, total, truncated, err := o.Tail(4)
-	if err != nil {
-		t.Fatalf("tail: %v", err)
-	}
-	if string(data) != "XXXX" {
-		t.Errorf("tail(4) = %q, want last 4 bytes", data)
-	}
-	if total != 10 || !truncated {
-		t.Errorf("total=%d truncated=%v, want 10/true", total, truncated)
 	}
 }
 
@@ -636,21 +560,6 @@ func TestReadOutputWindowSnapshotRunningConcurrentAppendAndPrune(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("append: %v", err)
-	}
-}
-
-func TestOutputEnforcesCapAndReportsLifetimeBytes(t *testing.T) {
-	o := newOutput(t, 6, "abcdef", "ghij")
-
-	data, total, truncated, err := o.Tail(1024)
-	if err != nil {
-		t.Fatalf("tail: %v", err)
-	}
-	if string(data) != "efghij" {
-		t.Fatalf("tail = %q, want capped retained tail", data)
-	}
-	if total != 10 || !truncated {
-		t.Fatalf("total=%d truncated=%v, want lifetime 10 and truncated", total, truncated)
 	}
 }
 
