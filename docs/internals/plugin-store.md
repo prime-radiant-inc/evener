@@ -58,9 +58,9 @@ See [locks.go](../../internal/plugins/locks.go).
    installation, apply manifest fallback where supported and validate
    before publishing. A failure leaves the prior selection intact.
 6. Publish under `cache/<marketplace>/<plugin>/<revision>`. Use the
-   revision ID if available and unoccupied. Reinstalling an occupied
-   revision, returning to an older one, or publishing without an ID
-   gets a fresh `revision-*` sibling. Never replace a published tree.
+   revision ID if its destination is free in that marketplace. If
+   the destination exists or the revision has no ID, reserve a fresh
+   `revision-*` sibling. Never replace a published tree.
    On a cross-device rename, first make an exact copy in a marked
    `.publish-*` sibling and rename that into place. A subsequent
    publication there can reclaim abandoned marked copies.
