@@ -1020,6 +1020,7 @@ test("an errored tool row at tools level stays collapsed, then opens on the read
   renderTools(<ToolCallItem item={item({ toolName: "tci_err_expand", error: "boom" })} turn={turn} live={false} />);
   const details = screen.getByTestId("tool-call-item");
   expect(details.getAttribute("data-failed")).toBe("true");
+  expect(screen.getByTestId("failure-glyph")).toBeTruthy();
   expect(rowIsOpen(details)).toBe(false);
   expandRow();
   expect(rowIsOpen(details)).toBe(true);
