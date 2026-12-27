@@ -111,6 +111,7 @@ func TestHubRelayStopDuringInitializationCancelsSharedHandleAndAllowsFreshStart(
 	go func() {
 		startResults <- relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread)
 	}()
+	t.Cleanup(func() { closeGateIfOpen(releaseInitializer) })
 	testwait.Receive(t, "the initial relay placeholder", placeholderPublished)
 	waiterJoined := make(chan struct{}, 1)
 	restoreWait := installObserveHubRelayWait(func() { waiterJoined <- struct{}{} })
@@ -121,7 +122,6 @@ func TestHubRelayStopDuringInitializationCancelsSharedHandleAndAllowsFreshStart(
 	testwait.Receive(t, "the concurrent initializer to join the shared relay handle", waiterJoined)
 
 	relays.stopRelay("codex:" + threadID)
-	t.Cleanup(func() { closeGateIfOpen(releaseInitializer) })
 	if err := testwait.Receive(t, "the initialization waiter to unblock", startResults); !errors.Is(err, context.Canceled) {
 		t.Fatalf("shared stop error=%v, want context canceled", err)
 	}
@@ -1064,6 +1064,7 @@ func TestHubRelayStoppedInitializerRejectsSuccessfulSubscribeAndLeavesReplacemen
 	go func() {
 		oldResult <- relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread)
 	}()
+	t.Cleanup(func() { closeGateIfOpen(source.releaseInitial) })
 	testwait.Receive(t, "the initial SubscribeThread to start", source.initialStarted)
 	relays.stopRelay("codex:" + threadID)
 	testwait.Receive(t, "the stopped initializer's source context to cancel", source.initialCanceled)
@@ -1201,6 +1202,7 @@ func TestHubRelayStopBeforeLaunchCommitPreventsSupervisorAndAllowsFreshStart(t *
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	oldNotifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: oldNotifications}
+	t.Cleanup(func() { closeGateIfOpen(releaseLaunch) })
 	testwait.Receive(t, "the old initializer to reach the pre-launch boundary", launchBoundary)
 
 	relays.stopRelay("codex:" + threadID)
