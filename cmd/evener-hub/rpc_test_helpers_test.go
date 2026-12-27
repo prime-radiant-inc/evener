@@ -258,11 +258,7 @@ func seedPastProjectState(t testing.TB, slug, sessionID string, meta schema.Sess
 // onChange hook or add sources after startup) call startHubRPCTestServer.
 func newWebSourceTestServer(t *testing.T, sources ...appsource.Source) *httptest.Server {
 	t.Helper()
-	srv, web := startHubRPCTestServer(t, hubcore.WebConfig{Past: hubcore.NewPastIndex("")})
-	for _, source := range sources {
-		web.sources.Add(source)
-	}
-	t.Cleanup(srv.Close)
+	srv, _ := startRelayTestHub(t, hubcore.WebConfig{Past: hubcore.NewPastIndex("")}, sources...)
 	return srv
 }
 

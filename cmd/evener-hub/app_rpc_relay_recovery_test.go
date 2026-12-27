@@ -303,9 +303,7 @@ func TestHubRPCThreadUnsubscribeDropsDownstreamSubscription(t *testing.T) {
 		canceled:      make(chan struct{}, 1),
 	}
 	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, web := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
 	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true}); err != nil {
@@ -394,9 +392,7 @@ func TestHubRelayRecoveryEmitsThreadResyncBeforeReplacementNotifications(t *test
 			}
 			cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 			cfg.RelayHooks.RetryWait = retryClock.Wait
-			srv, web := startHubRPCTestServer(t, cfg)
-			web.sources.Add(source)
-			defer srv.Close()
+			srv, _ := startRelayTestHub(t, cfg, source)
 
 			client := dialHubRPCInitialized(t, srv)
 
@@ -441,9 +437,7 @@ func TestHubRelayRecoveryDoesNotDuplicateSourceResync(t *testing.T) {
 		subscribeCalls: subscribeCalls,
 	}
 	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
 
@@ -505,9 +499,7 @@ func TestHubRPCThreadUnsubscribeDropsStableRefRelay(t *testing.T) {
 				canceled:      make(chan struct{}, 1),
 			}
 			cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
-			srv, web := startHubRPCTestServer(t, cfg)
-			web.sources.Add(source)
-			defer srv.Close()
+			srv, web := startRelayTestHub(t, cfg, source)
 
 			client := dialHubRPCInitialized(t, srv)
 			if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: stableRef, ThreadID: tc.readThreadID, Subscribe: true}); err != nil {
@@ -557,9 +549,7 @@ func TestHubRelayRecoveryUsesAuthoritativeRefNotStaleThreadID(t *testing.T) {
 		Evener:    appwire.EvenerThread{Ref: stableRef, Capabilities: appwire.ThreadCapabilities{Send: true}},
 	}
 	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
 
@@ -636,9 +626,7 @@ func TestHubRPCThreadReadRelayRecoveryBackoffAndReset(t *testing.T) {
 	}
 	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.RetryWait = retryClock.Wait
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
 	notificationsA := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
@@ -789,9 +777,7 @@ func TestHubRelayGivesUpOnARunningTurnAfterRepeatedRedialFailures(t *testing.T) 
 	cfg.RelayHooks.RetryWait = retryClock.Wait
 	logged := &logCapture{notify: make(chan struct{}, 16)}
 	cfg.Log = logged.logger()
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, web := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
 	notifications := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
@@ -878,9 +864,7 @@ func TestHubRelayGivesUpAnchorsAtHistoryStartWhenNothingWasForwarded(t *testing.
 	cfg.RelayHooks.RetryWait = retryClock.Wait
 	logged := &logCapture{notify: make(chan struct{}, 16)}
 	cfg.Log = logged.logger()
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
 	notifications := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
@@ -927,9 +911,7 @@ func TestHubRelayNoSyntheticFailureWithoutActiveTurn(t *testing.T) {
 	}
 	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.RetryWait = retryClock.Wait
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, web := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
 	notifications := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
@@ -960,9 +942,7 @@ func TestHubRPCThreadReadRecoveryBacksOffUnusableChannelsWithoutDroppingFirstNot
 	}
 	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.RetryWait = retryClock.Wait
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
 	established := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
@@ -1017,9 +997,7 @@ func TestHubRPCThreadReadClientCloseCancelsRelayRecoveryWait(t *testing.T) {
 			afterIdleOnce.Do(func() { close(afterIdleDelete) })
 		}
 	}
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPC(t, srv)
 	mustInitializeHubClient(t, client)
@@ -1078,9 +1056,7 @@ func TestHubRPCThreadReadClientCloseCancelsBlockingRecoverySubscribe(t *testing.
 			deleteOnce.Do(func() { close(afterIdleDelete) })
 		}
 	}
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPC(t, srv)
 	mustInitializeHubClient(t, client)
@@ -1126,9 +1102,7 @@ func TestHubRPCThreadReadRereadJoinsRelayRecovery(t *testing.T) {
 	}
 	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.RetryWait = retryClock.Wait
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
 	notificationsA := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
@@ -1200,10 +1174,7 @@ func TestHubRPCThreadReadReplacementStopsOldRelayRecovery(t *testing.T) {
 			close(afterIdleDelete)
 		}
 	}
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(oldSource)
-	web.sources.Add(newSource)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, oldSource, newSource)
 
 	client := dialHubRPCInitialized(t, srv)
 	oldNotifications := openScriptedRelay(t, client, oldSource, appwire.ThreadReadParams{Ref: "codex-a:" + oldThreadID, Subscribe: true, ReplaceSubscription: true})
@@ -1358,9 +1329,7 @@ func TestHubRPCThreadReadRetiresRelayWhenClientDisconnects(t *testing.T) {
 		canceled: make(chan struct{}),
 	}
 	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPC(t, srv)
 	mustInitializeHubClient(t, client)
@@ -1397,9 +1366,7 @@ func TestHubRPCThreadReadKeepsRelayWhenSubscriberArrivesDuringIdleRetirement(t *
 		idleOnce.Do(func() { close(idleReached) })
 		<-releaseIdle
 	}
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client1 := dialHubRPC(t, srv)
 	mustInitializeHubClient(t, client1)
@@ -1461,9 +1428,7 @@ func TestHubRPCThreadReadSerializesRereadRegistrationAgainstIdleRetirement(t *te
 			idleOnce.Do(func() { close(idleReached) })
 		}
 	}
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client1 := dialHubRPC(t, srv)
 	mustInitializeHubClient(t, client1)
@@ -1523,9 +1488,7 @@ func TestHubRPCThreadReadKeepsReplacementRelayTrackedAfterIdleCleanup(t *testing
 		<-releaseCleanup
 		cleanupOnce.Do(func() { close(cleanupDone) })
 	}
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client1 := dialHubRPC(t, srv)
 	mustInitializeHubClient(t, client1)
@@ -1576,9 +1539,7 @@ func TestHubRPCThreadReadPropagatesInFlightRelaySubscribeFailure(t *testing.T) {
 	restoreWait := installObserveHubRelayWait(func() { waiterJoined <- struct{}{} })
 	t.Cleanup(restoreWait)
 	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
-	srv, web := startHubRPCTestServer(t, cfg)
-	web.sources.Add(source)
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client1 := dialHubRPC(t, srv)
 	defer client1.Close()
