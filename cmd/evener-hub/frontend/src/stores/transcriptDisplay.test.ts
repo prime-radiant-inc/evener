@@ -74,6 +74,12 @@ function viewSnapshot(id: string): CapturedTranscriptView {
   };
 }
 
+async function connectSupportedHub(client: FakeClient): Promise<void> {
+  connectionStore.getState().connect(client);
+  connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
+  await transcriptDisplayStore.getState().refreshHubDefaults();
+}
+
 beforeEach(() => {
   // The default BroadcastChannel factory is deliberately inert in test mode.
   // These cases that install a fake channel exercise its production attempt.
@@ -296,9 +302,7 @@ describe("effective transcript display state", () => {
       responses.push({ resolve, reject });
       return promise;
     });
-    connectionStore.getState().connect(client);
-    connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-    await transcriptDisplayStore.getState().refreshHubDefaults();
+    await connectSupportedHub(client);
     const stale = transcriptDisplayStore.getState().patchHubDefault("desktop", staleApplied);
     const newest = transcriptDisplayStore.getState().patchHubDefault("desktop", newestCanonical);
     await expect.poll(() => responses).toHaveLength(2);
@@ -319,41 +323,70 @@ describe("effective transcript display state", () => {
     expect(transcriptDisplayStore.getState().drafts.desktop).toBeUndefined();
   });
 
-  test("rejects every malformed PATCH success without changing hub state or clearing the draft", async () => {
-    const client = new FakeClient("ready");
-    const confirmed = preset("tools");
-    const requested = preset("activity");
-    let response = { layout: "mobile", revision: 2, config: toWireConfig(requested) } as TranscriptDisplayPatchResponse;
-    client.on("evener/settings/transcriptDisplay/get", () => ({
-      desktop: { revision: 1, config: toWireConfig(confirmed) },
-      mobile: { revision: 1, config: toWireConfig(shippedMobileConfig) },
-    }));
-    client.on("evener/settings/transcriptDisplay/patch", () => response);
-    connectionStore.getState().connect(client);
-    connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-    await transcriptDisplayStore.getState().refreshHubDefaults();
+  describe("rejects every malformed PATCH success without changing hub state or clearing the draft", () => {
+    test.each([
+      ["a wrong layout", { layout: "mobile", revision: 2, config: toWireConfig(preset("activity")) }],
+      ["a negative revision", { layout: "desktop", revision: -1, config: toWireConfig(preset("activity")) }],
+      ["a fractional revision", { layout: "desktop", revision: 1.5, config: toWireConfig(preset("activity")) }],
+      [
+        "an unsafe integer revision",
+        { layout: "desktop", revision: Number.MAX_SAFE_INTEGER + 1, config: toWireConfig(preset("activity")) },
+      ],
+      ["revision 0", { layout: "desktop", revision: 0, config: toWireConfig(preset("activity")) }],
+      ["revision 3", { layout: "desktop", revision: 3, config: toWireConfig(preset("activity")) }],
+      [
+        "an extra top-level key",
+        { layout: "desktop", revision: 2, config: toWireConfig(preset("activity")), extra: true },
+      ],
+      ["a missing config", { layout: "desktop", revision: 2 }],
+      [
+        "an invalid preset",
+        {
+          layout: "desktop",
+          revision: 2,
+          config: { ...toWireConfig(preset("activity")), content: { kind: "preset", level: "wat" } },
+        },
+      ],
+      ["null", null],
+      ["a string", "not an object"],
+    ] as Array<[string, unknown]>)("%s", async (_name, response) => {
+      const client = new FakeClient("ready");
+      const confirmed = preset("tools");
+      const requested = preset("activity");
+      client.on("evener/settings/transcriptDisplay/get", () => ({
+        desktop: { revision: 1, config: toWireConfig(confirmed) },
+        mobile: { revision: 1, config: toWireConfig(shippedMobileConfig) },
+      }));
+      client.on("evener/settings/transcriptDisplay/patch", () => response as TranscriptDisplayPatchResponse);
+      await connectSupportedHub(client);
 
-    const invalidResponses: unknown[] = [
-      { layout: "mobile", revision: 2, config: toWireConfig(requested) },
-      { layout: "desktop", revision: -1, config: toWireConfig(requested) },
-      { layout: "desktop", revision: 1.5, config: toWireConfig(requested) },
-      { layout: "desktop", revision: Number.MAX_SAFE_INTEGER + 1, config: toWireConfig(requested) },
-      { layout: "desktop", revision: 0, config: toWireConfig(requested) },
-      { layout: "desktop", revision: 3, config: toWireConfig(requested) },
-      { layout: "desktop", revision: 2, config: toWireConfig(requested), extra: true },
-      { layout: "desktop", revision: 2 },
-      { layout: "desktop", revision: 2, config: { version: 1, content: { kind: "preset", level: "wat" } } },
-      null,
-      "not an object",
-    ];
-    for (const invalid of invalidResponses) {
-      response = invalid as TranscriptDisplayPatchResponse;
       await expect(transcriptDisplayStore.getState().patchHubDefault("desktop", requested)).rejects.toThrow(
         "malformed",
       );
       expect(transcriptDisplayStore.getState().hub.desktop).toEqual({ revision: 1, config: confirmed });
       expect(transcriptDisplayStore.getState().drafts.desktop).toEqual(requested);
-    }
+    });
+  });
+
+  test("recovers after a malformed PATCH success and commits the following canonical replies", async () => {
+    const client = new FakeClient("ready");
+    const confirmed = preset("tools");
+    let response: unknown = {
+      layout: "desktop",
+      revision: 2,
+      config: toWireConfig(preset("activity")),
+      extra: true,
+    };
+    client.on("evener/settings/transcriptDisplay/get", () => ({
+      desktop: { revision: 1, config: toWireConfig(confirmed) },
+      mobile: { revision: 1, config: toWireConfig(shippedMobileConfig) },
+    }));
+    client.on("evener/settings/transcriptDisplay/patch", () => response as TranscriptDisplayPatchResponse);
+    await connectSupportedHub(client);
+
+    await expect(transcriptDisplayStore.getState().patchHubDefault("desktop", preset("activity"))).rejects.toThrow(
+      "malformed",
+    );
 
     response = { layout: "desktop", revision: 1, config: toWireConfig(confirmed) };
     await transcriptDisplayStore.getState().patchHubDefault("desktop", confirmed);
@@ -380,9 +413,7 @@ describe("effective transcript display state", () => {
       responses.push(response);
       return response.promise;
     });
-    connectionStore.getState().connect(client);
-    connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-    await transcriptDisplayStore.getState().refreshHubDefaults();
+    await connectSupportedHub(client);
     const fenced = transcriptDisplayStore.getState().patchHubDefault("desktop", firstDraft);
     const active = transcriptDisplayStore.getState().patchHubDefault("desktop", newestDraft);
     await expect.poll(() => responses).toHaveLength(2);
@@ -407,9 +438,7 @@ describe("effective transcript display state", () => {
       revision: 2,
       config: toWireConfig(preset("activity")),
     }));
-    connectionStore.getState().connect(client);
-    connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-    await transcriptDisplayStore.getState().refreshHubDefaults();
+    await connectSupportedHub(client);
     await expect(transcriptDisplayStore.getState().patchHubDefault("desktop", requested)).rejects.toThrow("malformed");
     expect(transcriptDisplayStore.getState().hub.desktop).toEqual({ revision: 1, config: confirmed });
     expect(transcriptDisplayStore.getState().drafts.desktop).toEqual(requested);
@@ -433,9 +462,7 @@ describe("effective transcript display state", () => {
       client.on("evener/settings/transcriptDisplay/patch", (params) =>
         params.layout === "desktop" ? desktopResponse.promise : mobileResponse,
       );
-      connectionStore.getState().connect(client);
-      connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-      await transcriptDisplayStore.getState().refreshHubDefaults();
+      await connectSupportedHub(client);
       const desktopPatch = transcriptDisplayStore.getState().patchHubDefault("desktop", desktop);
       const mobilePatch = transcriptDisplayStore.getState().patchHubDefault("mobile", mobile);
       if (order === "desktop-first") {
@@ -485,6 +512,7 @@ describe("effective transcript display state", () => {
     await second;
     expect(revision).toBe(2);
     expect(transcriptDisplayStore.getState().hub.desktop?.config).toEqual(preset("activity"));
+    expect(transcriptDisplayStore.getState().effective("desktop")).toEqual(preset("activity"));
   });
 
   test("ignores a deferred refresh and notification after the active client closes", async () => {
@@ -680,9 +708,7 @@ test("preserves an explicit Tools-equivalent Custom through local and hub persis
     desktop: { revision: 1, config: toWireConfig(custom) },
     mobile: { revision: 1, config: toWireConfig(shippedMobileConfig) },
   }));
-  connectionStore.getState().connect(client);
-  connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-  await transcriptDisplayStore.getState().refreshHubDefaults();
+  await connectSupportedHub(client);
   expect(transcriptDisplayStore.getState().hub.desktop?.config.content.kind).toBe("custom");
 
   client.on("evener/settings/transcriptDisplay/patch", () => ({
