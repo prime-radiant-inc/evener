@@ -32,6 +32,44 @@ import (
 	daemonserver "primeradiant.com/evener/server"
 )
 
+func forkInput(ref string) appwire.ThreadForkParams {
+	return appwire.ThreadForkParams{
+		Ref: ref, SourceItemKey: "apptranscript-item-v2:t_1:0:0", EditedInput: "forked input",
+	}
+}
+
+func requireNoNewSession(t *testing.T, stateDir string, fn func()) {
+	t.Helper()
+	before, err := schema.ListSessionMetas(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn()
+	after, err := schema.ListSessionMetas(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("refused fork still branched a child: %d metadata records became %d", len(before), len(after))
+	}
+}
+
+func swapRosterRefresh(t *testing.T, fn any) {
+	t.Helper()
+	switch replacement := fn.(type) {
+	case func(context.Context, *hubcore.Roster) error:
+		previous := hubRosterRefresh
+		hubRosterRefresh = replacement
+		t.Cleanup(func() { hubRosterRefresh = previous })
+	case func(*hubcore.Roster) []hubcore.LiveEntry:
+		previous := hubRosterList
+		hubRosterList = replacement
+		t.Cleanup(func() { hubRosterList = previous })
+	default:
+		t.Fatalf("unsupported roster seam %T", fn)
+	}
+}
+
 func TestHubForkCapabilityReadAndStatusMatchHubOwnership(t *testing.T) {
 	const sessionID = "hub-fork-capability"
 	const ref = "local:" + sessionID
