@@ -369,6 +369,7 @@ test("successive snapshots can change askPending until a status frame makes it a
   await lease.read({ includeTurns: true });
   expect(lease.metadata?.()?.askPending).toBe(true);
   client.emitNotification(statusFrame({ type: "awaiting" }, { askPending: false }));
+  expect(lease.metadata?.()?.askPending).toBe(false);
   await lease.read({ includeTurns: true });
   expect(lease.metadata?.()?.askPending).toBe(false);
   lease.release();
@@ -388,7 +389,9 @@ test("a status frame's status survives the initial snapshot", async () => {
   const lease = acquireThreadSubscription(client, activityRef);
   const ensuring = lease.ensure();
   await entered.promise;
+  expect(lease.metadata?.()).toBeNull();
   client.emitNotification(statusFrame({ type: "awaiting" }, { askPending: true }));
+  expect(lease.metadata?.()).toBeNull();
   initial.resolve(idle);
   await ensuring;
   expect(lease.metadata?.()?.status.type).toBe("awaiting");
@@ -689,6 +692,7 @@ test("a late old subscribe cannot publish metadata after reconnect", async () =>
   await lease.ensure();
   late.resolve(threadFixture());
   await prior;
+  await lease.ensure();
   expect(lease.metadata?.()?.sessionId).toBe("replacement-session");
   expect(callsTo(client, "thread/read")).toBe(2);
   lease.release();
