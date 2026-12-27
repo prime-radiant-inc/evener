@@ -66,16 +66,20 @@ function leftOf(element: HTMLElement): number {
   return Number.parseFloat(value);
 }
 
+function renderTimeline(deliveryTimes: string[], deliveries = deliveryTimes.length): void {
+  render(
+    <ActivityWatchDetail
+      row={row({ cadence: [{ kind: "every", seconds: 600 }], deliveries, deliveryTimes })}
+      now={NOW}
+    />,
+  );
+}
+
 describe("ActivityWatchDetail timeline", () => {
   const INSTANTS = ["2026-08-05T13:00:00Z", "2026-08-05T14:00:00Z", "2026-08-05T15:00:00Z"];
 
   test("draws one dot per supplied instant with non-decreasing positions inside the rail", () => {
-    render(
-      <ActivityWatchDetail
-        row={row({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 3, deliveryTimes: INSTANTS })}
-        now={NOW}
-      />,
-    );
+    renderTimeline(INSTANTS);
     const dots = screen.getAllByTestId("watch-timeline-dot");
     expect(dots).toHaveLength(3);
     const positions = dots.map((dot) => leftOf(dot));
@@ -92,16 +96,7 @@ describe("ActivityWatchDetail timeline", () => {
   test("clamps a newest delivery in the span's final percent below the now marker", () => {
     // now=15:00:12 with earliest=13:00 puts a delivery one second before now at
     // ~99.99% of the span, which would sit under the now marker without a clamp.
-    render(
-      <ActivityWatchDetail
-        row={row({
-          cadence: [{ kind: "every", seconds: 600 }],
-          deliveries: 2,
-          deliveryTimes: ["2026-08-05T13:00:00Z", "2026-08-05T15:00:11Z"],
-        })}
-        now={NOW}
-      />,
-    );
+    renderTimeline(["2026-08-05T13:00:00Z", "2026-08-05T15:00:11Z"]);
     const newest = screen.getAllByTestId("watch-timeline-dot")[1] as HTMLElement;
     expect(leftOf(newest)).toBe(98);
     expect(leftOf(newest)).toBeLessThan(leftOf(screen.getByTestId("watch-timeline-now")));
@@ -111,16 +106,7 @@ describe("ActivityWatchDetail timeline", () => {
     // A browser clock behind the daemon's instants put every instant after
     // `now` at the same clamped position: two distinct deliveries drew as one
     // dot, and the far-right now marker claimed to sit after both of them.
-    render(
-      <ActivityWatchDetail
-        row={row({
-          cadence: [{ kind: "every", seconds: 600 }],
-          deliveries: 3,
-          deliveryTimes: ["2026-08-05T14:00:00Z", "2026-08-05T15:50:00Z", "2026-08-05T15:55:00Z"],
-        })}
-        now={NOW}
-      />,
-    );
+    renderTimeline(["2026-08-05T14:00:00Z", "2026-08-05T15:50:00Z", "2026-08-05T15:55:00Z"]);
     const positions = screen.getAllByTestId("watch-timeline-dot").map(leftOf);
     for (const position of positions) {
       expect(position).toBeGreaterThanOrEqual(0);
@@ -141,16 +127,7 @@ describe("ActivityWatchDetail timeline", () => {
     // span ran backwards: the now marker collapsed onto the left edge with the
     // deliveries ahead of it, and the labels described a range running from a
     // future instant to a past one.
-    render(
-      <ActivityWatchDetail
-        row={row({
-          cadence: [{ kind: "every", seconds: 600 }],
-          deliveries: 2,
-          deliveryTimes: ["2026-08-05T15:10:00Z", "2026-08-05T15:20:00Z"],
-        })}
-        now={NOW}
-      />,
-    );
+    renderTimeline(["2026-08-05T15:10:00Z", "2026-08-05T15:20:00Z"]);
     const positions = screen.getAllByTestId("watch-timeline-dot").map(leftOf);
     const marker = leftOf(screen.getByTestId("watch-timeline-now"));
     for (const position of positions) {
@@ -166,16 +143,7 @@ describe("ActivityWatchDetail timeline", () => {
   test("a single instant that IS the browser clock draws apart from the marker", () => {
     // The zero-span case: one retained instant equal to `now`. Both the dot and
     // the marker collapsed onto the left edge before, drawing two facts as one.
-    render(
-      <ActivityWatchDetail
-        row={row({
-          cadence: [{ kind: "every", seconds: 600 }],
-          deliveries: 1,
-          deliveryTimes: [new Date(NOW).toISOString()],
-        })}
-        now={NOW}
-      />,
-    );
+    renderTimeline([new Date(NOW).toISOString()]);
     const dot = leftOf(screen.getAllByTestId("watch-timeline-dot")[0] as HTMLElement);
     expect(dot).toBeLessThan(leftOf(screen.getByTestId("watch-timeline-now")));
   });
@@ -184,16 +152,7 @@ describe("ActivityWatchDetail timeline", () => {
     // `now` equals the earliest retained instant, with newer deliveries ahead of
     // the clock. The marker belongs at the rail's left edge there, so the left
     // label is the one that says "now"; the right end is the newest delivery.
-    render(
-      <ActivityWatchDetail
-        row={row({
-          cadence: [{ kind: "every", seconds: 600 }],
-          deliveries: 2,
-          deliveryTimes: [new Date(NOW).toISOString(), "2026-08-05T15:20:00Z"],
-        })}
-        now={NOW}
-      />,
-    );
+    renderTimeline([new Date(NOW).toISOString(), "2026-08-05T15:20:00Z"]);
     const nowClock = formatClockTime(new Date(NOW).toISOString());
     expect(screen.getByTestId("watch-timeline-start").textContent).toBe(`now ${nowClock}`);
     expect(screen.getByTestId("watch-timeline-end").textContent).toBe(formatClockTime("2026-08-05T15:20:00Z"));
@@ -207,16 +166,7 @@ describe("ActivityWatchDetail timeline", () => {
     // `now`, so neither label may claim it, and the marker's own instant is
     // still described because the marks themselves are hidden from assistive
     // tech.
-    render(
-      <ActivityWatchDetail
-        row={row({
-          cadence: [{ kind: "every", seconds: 600 }],
-          deliveries: 3,
-          deliveryTimes: ["2026-08-05T14:00:00Z", "2026-08-05T15:50:00Z", "2026-08-05T15:55:00Z"],
-        })}
-        now={NOW}
-      />,
-    );
+    renderTimeline(["2026-08-05T14:00:00Z", "2026-08-05T15:50:00Z", "2026-08-05T15:55:00Z"]);
     expect(screen.getByTestId("watch-timeline-start").textContent).toBe(formatClockTime("2026-08-05T14:00:00Z"));
     expect(screen.getByTestId("watch-timeline-end").textContent).toBe(formatClockTime("2026-08-05T15:55:00Z"));
     const nowClock = formatClockTime(new Date(NOW).toISOString());
@@ -227,22 +177,40 @@ describe("ActivityWatchDetail timeline", () => {
     expect(marker).toBeLessThan(positions[1] as number);
   });
 
+  test("keeps instants ahead of the browser clock distinct and labels a marker between the ends", () => {
+    // A browser clock behind the daemon's instants put every instant after
+    // `now` at the same clamped position: two distinct deliveries drew as one
+    // dot, and the far-right now marker claimed to sit after both of them.
+    renderTimeline(["2026-08-05T14:00:00Z", "2026-08-05T15:50:00Z", "2026-08-05T15:55:00Z"]);
+    const positions = screen.getAllByTestId("watch-timeline-dot").map(leftOf);
+    for (const position of positions) {
+      expect(position).toBeGreaterThanOrEqual(0);
+      expect(position).toBeLessThanOrEqual(98);
+    }
+    expect(positions[0]).toBeLessThan(positions[1] as number);
+    expect(positions[1]).toBeLessThan(positions[2] as number);
+    // now (15:00:12) falls between the earliest instant and the two ahead of
+    // it, so the marker belongs between them, not pinned to the far right.
+    const marker = leftOf(screen.getByTestId("watch-timeline-now"));
+    expect(marker).toBeGreaterThan(positions[0] as number);
+    expect(marker).toBeLessThan(positions[1] as number);
+    // The rail spans earliest -> newest with the marker somewhere inside.
+    // Neither end IS `now`, so neither label may claim it, and the marker's own
+    // instant is still described because the marks themselves are hidden from
+    // assistive tech.
+    expect(screen.getByTestId("watch-timeline-start").textContent).toBe(formatClockTime("2026-08-05T14:00:00Z"));
+    expect(screen.getByTestId("watch-timeline-end").textContent).toBe(formatClockTime("2026-08-05T15:55:00Z"));
+    const nowClock = formatClockTime(new Date(NOW).toISOString());
+    expect(screen.getByTestId("watch-timeline-rail").getAttribute("aria-label")).toContain(`now ${nowClock}`);
+  });
+
   test("keeps two instants apart even when both sit inside a stretched rail's headroom", () => {
     // The two newest deliveries are within the reserved last 2% of a rail that
     // already reaches past `now`. Clamping them into that reserve would still
     // merge two real deliveries into one dot; the stretched rail scales
     // instead, so the positions stay distinct and the newest still stops at the
     // headroom.
-    render(
-      <ActivityWatchDetail
-        row={row({
-          cadence: [{ kind: "every", seconds: 600 }],
-          deliveries: 3,
-          deliveryTimes: ["2026-08-05T14:00:00Z", "2026-08-05T15:50:00Z", "2026-08-05T15:50:01Z"],
-        })}
-        now={NOW}
-      />,
-    );
+    renderTimeline(["2026-08-05T14:00:00Z", "2026-08-05T15:50:00Z", "2026-08-05T15:50:01Z"]);
     const positions = screen.getAllByTestId("watch-timeline-dot").map(leftOf);
     expect(positions[0]).toBeLessThan(positions[1] as number);
     expect(positions[1]).toBeLessThan(positions[2] as number);
@@ -253,12 +221,7 @@ describe("ActivityWatchDetail timeline", () => {
     const same = "2026-08-05T15:00:11Z";
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      render(
-        <ActivityWatchDetail
-          row={row({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 2, deliveryTimes: [same, same] })}
-          now={NOW}
-        />,
-      );
+      renderTimeline([same, same]);
       expect(screen.getAllByTestId("watch-timeline-dot")).toHaveLength(2);
       // A millisecond-only key would collide and make React warn about two
       // children with the same key. The composite key keeps both real dots.
@@ -274,12 +237,7 @@ describe("ActivityWatchDetail timeline", () => {
     // against: a dot that lands exactly on the clock must not bury it, or the
     // rail reads as having no marker at all. The dot is wider than the marker's
     // bar, so it stays legible around it.
-    render(
-      <ActivityWatchDetail
-        row={row({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 3, deliveryTimes: INSTANTS })}
-        now={NOW}
-      />,
-    );
+    renderTimeline(INSTANTS);
     const rail = screen.getByTestId("watch-timeline-rail");
     const order = Array.from(rail.children);
     const markerIndex = order.indexOf(screen.getByTestId("watch-timeline-now"));
@@ -290,12 +248,7 @@ describe("ActivityWatchDetail timeline", () => {
   });
 
   test("draws a now marker at the right end and hides the marks from assistive tech", () => {
-    render(
-      <ActivityWatchDetail
-        row={row({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 3, deliveryTimes: INSTANTS })}
-        now={NOW}
-      />,
-    );
+    renderTimeline(INSTANTS);
     const marker = screen.getByTestId("watch-timeline-now");
     expect(leftOf(marker)).toBe(100);
     expect(marker.getAttribute("aria-hidden")).toBe("true");
@@ -308,12 +261,7 @@ describe("ActivityWatchDetail timeline", () => {
   });
 
   test("labels the rail with the earliest retained instant and now, both local HH:MM", () => {
-    render(
-      <ActivityWatchDetail
-        row={row({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 3, deliveryTimes: INSTANTS })}
-        now={NOW}
-      />,
-    );
+    renderTimeline(INSTANTS);
     expect(screen.getByTestId("watch-timeline-start").textContent).toBe(formatClockTime(INSTANTS[0]));
     expect(screen.getByTestId("watch-timeline-end").textContent).toBe(
       `now ${formatClockTime(new Date(NOW).toISOString())}`,
@@ -321,12 +269,7 @@ describe("ActivityWatchDetail timeline", () => {
   });
 
   test("caps the caption when deliveries exceed the retained instants", () => {
-    render(
-      <ActivityWatchDetail
-        row={row({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 214, deliveryTimes: INSTANTS })}
-        now={NOW}
-      />,
-    );
+    renderTimeline(INSTANTS, 214);
     const caption = screen.getByTestId("watch-timeline-caption");
     expect(caption.getAttribute("data-state")).toBe("partial");
     expect(caption.textContent).toContain(String(INSTANTS.length));
@@ -334,12 +277,7 @@ describe("ActivityWatchDetail timeline", () => {
   });
 
   test("shows deliveries without claiming the inspected session received them when the count fits inside the ring", () => {
-    render(
-      <ActivityWatchDetail
-        row={row({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 3, deliveryTimes: INSTANTS })}
-        now={NOW}
-      />,
-    );
+    renderTimeline(INSTANTS);
     expect(screen.getByTestId("watch-timeline-caption").getAttribute("data-state")).toBe("complete");
   });
 
@@ -406,12 +344,7 @@ describe("ActivityWatchDetail timeline", () => {
   });
 
   test("the timeline text never mentions drops or a next fire", () => {
-    render(
-      <ActivityWatchDetail
-        row={row({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 214, deliveryTimes: INSTANTS })}
-        now={NOW}
-      />,
-    );
+    renderTimeline(INSTANTS, 214);
     const text = document.body.textContent ?? "";
     expect(text).not.toMatch(/dropped/i);
     expect(text).not.toMatch(/\bnext\b/i);
