@@ -286,203 +286,6 @@ test("a provider named like an Object.prototype member is not popular and gets n
   expect(screen.queryByRole("link")).toBeNull();
 });
 
-test("device authorization survives its own delayed listing refresh and proceeds to a real check", async () => {
-  const { user, client, connected } = setup();
-  await choose(user, "OpenAI Codex");
-  client.on("evener/auth/device/start", () => ({
-    provider: "openai-codex",
-    flowId: "device",
-    userCode: "CODE",
-    verificationUrl: "https://auth.example",
-    intervalSeconds: 1,
-  }));
-  client.on("evener/auth/device/poll", () => ({ provider: "openai-codex", state: "authorized" }));
-  client.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-  vi.useFakeTimers();
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  });
-  const pending = deferred<InstanceListResponse>();
-  client.on("evener/instance/list", () => pending.promise);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1000);
-  });
-  client.on("evener/instance/list", () => savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true }));
-  await act(async () => {
-    pending.resolve(savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true }));
-    await pending.promise;
-  });
-  vi.useRealTimers();
-  await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("openai-codex"));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(client.calls.filter((call) => call.method === "evener/auth/test")).toEqual([
-    {
-      method: "evener/auth/test",
-      params: { provider: "openai-codex", expectedEndpointFingerprint: "fp-openai-codex" },
-    },
-  ]);
-});
-
-test("redirect authorization survives its own delayed listing refresh and proceeds to a real check", async () => {
-  const { user, client, connected } = setup();
-  await choose(user, "OpenAI Codex");
-  client.on("evener/auth/device/start", () => ({
-    provider: "openai-codex",
-    fallback: true,
-    flowId: "redirect",
-    userCode: "",
-    verificationUrl: "",
-    intervalSeconds: 5,
-  }));
-  client.on("evener/auth/login/start", () => ({
-    provider: "openai-codex",
-    flowId: "redirect",
-    url: "https://auth.example/authorize",
-  }));
-  client.on("evener/auth/login/complete", () => ({
-    status: {
-      provider: "openai-codex",
-      supported: true,
-      signedIn: true,
-      activeSource: "oauth",
-      hasStoredOAuth: true,
-    },
-  }));
-  vi.spyOn(window, "open").mockReturnValue(null);
-  await user.click(screen.getByRole("button", { name: "Sign in" }));
-  const refresh = deferred<InstanceListResponse>();
-  let reads = 0;
-  client.on("evener/instance/list", () => {
-    reads += 1;
-    return reads === 1
-      ? refresh.promise
-      : savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true, configRevision: "rev-oauth" });
-  });
-  await enterText(user, screen.getByLabelText("Redirect URL"), "https://auth.example/callback?code=1");
-  await user.click(screen.getByRole("button", { name: "Finish" }));
-  expect(reads).toBe(1);
-
-  client.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-  await act(async () => {
-    refresh.resolve(
-      savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true, configRevision: "rev-oauth" }),
-    );
-    await refresh.promise;
-  });
-
-  await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("openai-codex"));
-  expect(client.calls.filter((call) => call.method === "evener/auth/test")).toEqual([
-    {
-      method: "evener/auth/test",
-      params: { provider: "openai-codex", expectedEndpointFingerprint: "fp-openai-codex" },
-    },
-  ]);
-  expect(screen.queryByRole("dialog")).toBeNull();
-});
-
-test("device authorization interrupted by reconnect still completes automatically", async () => {
-  const { user, client, connected } = setup();
-  await choose(user, "OpenAI Codex");
-  client.on("evener/auth/device/start", () => ({
-    provider: "openai-codex",
-    flowId: "device",
-    userCode: "CODE",
-    verificationUrl: "https://auth.example",
-    intervalSeconds: 1,
-  }));
-  client.on("evener/auth/device/poll", () => ({ provider: "openai-codex", state: "authorized" }));
-  client.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-  vi.useFakeTimers();
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  });
-  // Hold the child's first post-authorization read: the authorization has
-  // already been confirmed when this read is out.
-  const held = deferred<InstanceListResponse>();
-  client.on("evener/instance/list", () => held.promise);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1000);
-  });
-
-  // Transport reconnects to the SAME destination, without cancelling.
-  await act(async () => {
-    client.emitStateChange("reconnecting");
-  });
-  await act(async () => {
-    client.emitStateChange("ready");
-  });
-  await act(async () => {
-    held.resolve(savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true }));
-    await held.promise;
-  });
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1000);
-  });
-  vi.useRealTimers();
-
-  await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("openai-codex"));
-  expect(client.calls.filter((call) => call.method === "evener/auth/device/start")).toHaveLength(1);
-  expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(1);
-  expect(reasonShown("changed")).toBe(false);
-  expect(screen.queryByRole("dialog")).toBeNull();
-});
-
-test("redirect authorization interrupted by reconnect still completes automatically", async () => {
-  const { user, client, connected } = setup();
-  await choose(user, "OpenAI Codex");
-  client.on("evener/auth/device/start", () => ({
-    provider: "openai-codex",
-    fallback: true,
-    flowId: "redirect",
-    userCode: "",
-    verificationUrl: "",
-    intervalSeconds: 5,
-  }));
-  client.on("evener/auth/login/start", () => ({
-    provider: "openai-codex",
-    flowId: "redirect",
-    url: "https://auth.example/authorize",
-  }));
-  client.on("evener/auth/login/complete", () => ({
-    status: {
-      provider: "openai-codex",
-      supported: true,
-      signedIn: true,
-      activeSource: "oauth",
-      hasStoredOAuth: true,
-    },
-  }));
-  client.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-  vi.spyOn(window, "open").mockReturnValue(null);
-  await user.click(screen.getByRole("button", { name: "Sign in" }));
-  const held = deferred<InstanceListResponse>();
-  client.on("evener/instance/list", () => held.promise);
-  await enterText(user, screen.getByLabelText("Redirect URL"), "https://auth.example/callback?code=1");
-  await user.click(screen.getByRole("button", { name: "Finish" }));
-
-  vi.useFakeTimers();
-  await act(async () => {
-    client.emitStateChange("reconnecting");
-  });
-  await act(async () => {
-    client.emitStateChange("ready");
-  });
-  await act(async () => {
-    held.resolve(savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true }));
-    await held.promise;
-  });
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1000);
-  });
-  vi.useRealTimers();
-
-  await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("openai-codex"));
-  expect(client.calls.filter((call) => call.method === "evener/auth/login/complete")).toHaveLength(1);
-  expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(1);
-  expect(reasonShown("changed")).toBe(false);
-  expect(screen.queryByRole("dialog")).toBeNull();
-});
-
 test.each(["device", "redirect"] as const)(
   "%s authorization survives its own delayed listing refresh and proceeds to a real check",
   async (flow) => {
@@ -1860,32 +1663,6 @@ test("unmounting clears the scheduled retry", async () => {
   expect(mounted.client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(attempts);
 });
 
-test("switching provider clears the scheduled retry belonging to the old target", async () => {
-  const { user, client, connected } = setup();
-  scriptSave(client);
-  const first = deferred<{ provider: string; status: string; message: string }>();
-  client.on("evener/auth/test", () => first.promise);
-  await choose(user);
-  await enterText(user, screen.getByLabelText("API key"), "fixture-key");
-  await user.click(screen.getByRole("button", { name: "Save and test" }));
-  await screen.findByRole("button", { name: "Testing…" });
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-  await act(async () => {
-    first.resolve({ provider: "anthropic", status: "endpoint_failure", message: "" });
-    await first.promise;
-  });
-  const attempts = client.calls.filter((call) => call.method === "evener/auth/test").length;
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Change provider" }));
-  });
-  client.on("evener/instance/list", () => ({ instances: [], availableProviders: structuredClone(catalogue) }));
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(60000);
-  });
-  expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(attempts);
-  expect(connected).not.toHaveBeenCalled();
-});
-
 test("a scheduled retry survives reconnect and re-anchors with the recovered client", async () => {
   const { user, client, connected } = setup();
   scriptSave(client);
@@ -2191,90 +1968,6 @@ test("a check shows one progress state instead of sign-in plus a competing check
   expect(await screen.findByRole("button", { name: "Test again" })).toHaveProperty("disabled", false);
 });
 
-test("manual retry after redirect sign-in keeps the OAuth source and does not review unchanged access", async () => {
-  const { user, client, connected } = setup();
-  await choose(user, "OpenAI Codex");
-  client.on("evener/auth/device/start", () => ({
-    provider: "openai-codex",
-    fallback: true,
-    flowId: "redirect",
-    userCode: "",
-    verificationUrl: "",
-    intervalSeconds: 5,
-  }));
-  client.on("evener/auth/login/start", () => ({
-    provider: "openai-codex",
-    flowId: "redirect",
-    url: "https://auth.example/authorize",
-  }));
-  client.on("evener/auth/login/complete", () => ({
-    status: {
-      provider: "openai-codex",
-      supported: true,
-      signedIn: true,
-      activeSource: "oauth",
-      hasStoredOAuth: true,
-    },
-  }));
-  client.on("evener/instance/list", () =>
-    savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true, configRevision: "rev-oauth" }),
-  );
-  let probes = 0;
-  client.on("evener/auth/test", ({ provider }) => {
-    probes += 1;
-    return { provider, status: probes === 1 ? "endpoint_failure" : "success", message: "" };
-  });
-  vi.spyOn(window, "open").mockReturnValue(null);
-  await user.click(screen.getByRole("button", { name: "Sign in" }));
-  await enterText(user, screen.getByLabelText("Redirect URL"), "https://auth.example/callback?code=1");
-  await user.click(screen.getByRole("button", { name: "Finish" }));
-  expect(await alertReason()).toBe("check-failed");
-  expect(screen.getByRole("button", { name: /^Close, access stays saved$/i })).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Test again" }));
-  await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("openai-codex"));
-  expect(screen.queryByTestId("access-review")).toBeNull();
-  expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(2);
-  expect(client.calls.filter((call) => call.method === "evener/auth/device/start")).toHaveLength(1);
-});
-
-test("manual retry after device sign-in keeps the OAuth source and does not review unchanged access", async () => {
-  const { user, client, connected } = setup();
-  await choose(user, "OpenAI Codex");
-  client.on("evener/auth/device/start", () => ({
-    provider: "openai-codex",
-    flowId: "device",
-    userCode: "CODE",
-    verificationUrl: "https://auth.example",
-    intervalSeconds: 1,
-  }));
-  client.on("evener/auth/device/poll", () => ({ provider: "openai-codex", state: "authorized" }));
-  client.on("evener/instance/list", () =>
-    savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true, configRevision: "rev-oauth" }),
-  );
-  let probes = 0;
-  client.on("evener/auth/test", ({ provider }) => {
-    probes += 1;
-    return { provider, status: probes === 1 ? "endpoint_failure" : "success", message: "" };
-  });
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  });
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1000);
-  });
-  expect(reasonShown("check-failed")).toBe(true);
-  expect(screen.getByRole("button", { name: /^Close, access stays saved$/i })).toBeTruthy();
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Test again" }));
-    await vi.advanceTimersByTimeAsync(0);
-  });
-  expect(connected).toHaveBeenCalledExactlyOnceWith("openai-codex");
-  expect(screen.queryByTestId("access-review")).toBeNull();
-  expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(2);
-  expect(client.calls.filter((call) => call.method === "evener/auth/device/start")).toHaveLength(1);
-});
-
 test.each(["redirect", "device"] as const)(
   "manual retry after %s sign-in keeps the OAuth source and does not review unchanged access",
   async (flow) => {
@@ -2349,21 +2042,6 @@ test("cancelling OAuth drops a late authorization result", async () => {
   expect(connected).not.toHaveBeenCalled();
 });
 
-test("dismissal stays available while a check is in flight", async () => {
-  const { user, client, close } = setup();
-  scriptSave(client);
-  const pending = deferred<{ provider: string; status: string; message: string }>();
-  client.on("evener/auth/test", () => pending.promise);
-  await choose(user);
-  await enterText(user, screen.getByLabelText("API key"), "fixture-key");
-  await user.click(screen.getByRole("button", { name: "Save and test" }));
-  await user.click(screen.getByRole("button", { name: /^Close, access stays saved$/i }));
-  expect(close).toHaveBeenCalledTimes(1);
-  await act(async () => {
-    pending.resolve({ provider: "anthropic", status: "success", message: "" });
-    await pending.promise;
-  });
-});
 test("saved access survives a failed check and dismissal, then reopens without another save", async () => {
   const first = setup();
   scriptSave(first.client);
@@ -3138,22 +2816,6 @@ test("a confirming listing with another Codex client version is not accepted as 
   await user.click(screen.getByRole("button", { name: "Save settings" }));
 
   await waitFor(() => expect(reasonShown("endpoint-changed")).toBe(true));
-});
-
-// A write whose confirming read fails is not confirmed, so the card keeps the
-// editor and its draft and reports the failure instead of closing optimistically.
-// While the confirmation is owed, no mutation control is offered: the only
-// action is a read-only reload.
-test("an unconfirmed editor create keeps the draft and reports the failure", async () => {
-  const { client } = setup();
-  await unconfirmedEndpointCreate(client, "https://proxy.example/v1");
-
-  expect(screen.getByLabelText("Endpoint URL")).toHaveProperty("value", "https://proxy.example/v1");
-  expect(screen.getByRole("button", { name: "Reload connection" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
-  expect(screen.queryByRole("button", { name: "Save and test" })).toBeNull();
-  expect(createCalls(client)).toHaveLength(1);
-  expect(editCalls(client)).toHaveLength(0);
 });
 
 // A write whose confirming read fails is not confirmed, so the card keeps the
@@ -4062,38 +3724,6 @@ test("a previous draft does not match a created row with no fingerprints on eith
 // unmarked direction is pinned by "a notification refresh invalidates a pending
 // check and a completed result", which ends with a plain fetch() clearing a
 // completed result.
-test("the flow's own recovery read carries its commitment and leaves the flow usable", async () => {
-  const { user, client } = setup(fingerprintList("fp-2024"));
-  await choose(user, "Anthropic");
-  await enterText(user, screen.getByLabelText("API key"), "sk-ant-draft");
-  client.on("evener/auth/apiKey/set", () => {
-    throw new WireError(
-      "anthropic no longer resolves to the endpoint this form was opened on: review its destination and enter the credential again",
-      -32013,
-      { evenerErrorInfo: ErrorEndpointConflict },
-    );
-  });
-  client.on("evener/instance/list", () => structuredClone(fingerprintList("fp-2025")));
-  const before = credentialsStore.getState().selfRefresh;
-
-  await user.click(screen.getByRole("button", { name: "Save and test" }));
-
-  expect(await alertReason()).toBe("endpoint-changed");
-  expect(credentialsStore.getState().selfRefresh).toBeGreaterThan(before);
-  // Nothing is left mid-flight by the read that no longer resets the flow.
-  expect(await screen.findByRole("button", { name: "Save and test" })).toHaveProperty("disabled", false);
-});
-
-// The read a flow performs as its own work has to be marked as this client's,
-// or the invalidation watch reads the transition it brings as someone else's
-// change and resets the operation that asked for it. The endpoint-refusal
-// recovery is that read at its most exposed: it runs while the flow is busy, and
-// the refusal it just reported is the outcome the user is owed. An unmarked read
-// there (credentialsStore.fetch(), as the flow used before) advances nothing and
-// lets the watch reset the flow; a marked one keeps the flow's own outcome. The
-// unmarked direction is pinned by "a notification refresh invalidates a pending
-// check and a completed result", which ends with a plain fetch() clearing a
-// completed result.
 test("the hub's endpoint refusal re-anchors the flow instead of saving to the moved destination", async () => {
   const { user, client } = setup(fingerprintList("fp-2024"));
   await choose(user, "Anthropic");
@@ -4124,28 +3754,6 @@ test("the hub's endpoint refusal re-anchors the flow instead of saving to the mo
   expect(credentialsStore.getState().selfRefresh).toBeGreaterThan(before);
   // Nothing is left mid-flight by the read that no longer resets the flow.
   expect(await screen.findByRole("button", { name: "Save and test" })).toHaveProperty("disabled", false);
-});
-
-// The probe must carry the destination this flow reviewed, so the hub can
-// compare it where the request lands. Without the fingerprint on the wire the
-// probe would only name the instance, and a name re-pointed between the refresh
-// above and the call could send the stored credential to an endpoint the user
-// never saw.
-test("the check asserts the reviewed endpoint", async () => {
-  const { user, client, connected } = setup(fingerprintList("fp-reviewed"));
-  await choose(user, "Anthropic");
-  await enterText(user, screen.getByLabelText("API key"), "sk-ant-draft");
-  // The post-save listing carries the same destination as the baseline, so the
-  // flow goes straight to the check rather than pausing on the review step.
-  scriptSave(client, savedList("anthropic", { endpointFingerprint: "fp-reviewed" }));
-
-  await user.click(screen.getByRole("button", { name: "Save and test" }));
-
-  await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("anthropic"));
-  expect(client.calls.find((call) => call.method === "evener/auth/test")?.params).toEqual({
-    provider: "anthropic",
-    expectedEndpointFingerprint: "fp-reviewed",
-  });
 });
 
 test("a destination the hub cannot fingerprint refuses the check without a probe", async () => {
@@ -4628,47 +4236,6 @@ test("an unconfirmed create keeps its name and offers reload", async () => {
   expect(await alertReason()).toBe("reload-failed");
   expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
   expect(createCalls(client)).toHaveLength(1);
-});
-
-test("starting an endpoint save drops the previous unsupported result", async () => {
-  const { user, client } = setup(savedList());
-  client.on("evener/auth/test", ({ provider }) => ({ provider, status: "unsupported", message: "" }));
-  await choose(user);
-  await user.click(screen.getByRole("button", { name: "Test again" }));
-  expect(await screen.findByRole("button", { name: "Continue without verification" })).toBeTruthy();
-  const save = deferred<InstanceListResponse>();
-  client.on("evener/instance/edit", () => save.promise);
-  await user.click(screen.getByRole("button", { name: "Edit" }));
-  const field = screen.getByLabelText("Endpoint URL");
-  await user.clear(field);
-  await enterText(user, field, "https://moved.example/v1");
-
-  await user.click(screen.getByRole("button", { name: "Save" }));
-
-  expect(screen.queryByRole("button", { name: "Continue without verification" })).toBeNull();
-  await act(async () => {
-    save.resolve(savedList("anthropic", { baseUrl: "https://moved.example/v1" }));
-    await save.promise;
-  });
-});
-
-test("starting a settings save drops the previous unsupported result", async () => {
-  const { user, client } = setup(savedList());
-  client.on("evener/auth/test", ({ provider }) => ({ provider, status: "unsupported", message: "" }));
-  await choose(user);
-  await user.click(screen.getByRole("button", { name: "Test again" }));
-  expect(await screen.findByRole("button", { name: "Continue without verification" })).toBeTruthy();
-  const save = deferred<InstanceListResponse>();
-  client.on("evener/instance/edit", () => save.promise);
-  await user.click(screen.getByText("All connection settings"));
-
-  await user.click(screen.getByRole("button", { name: "Save settings" }));
-
-  expect(screen.queryByRole("button", { name: "Continue without verification" })).toBeNull();
-  await act(async () => {
-    save.resolve(savedList());
-    await save.promise;
-  });
 });
 
 test.each(["endpoint", "settings"] as const)(
