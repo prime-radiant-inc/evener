@@ -3658,6 +3658,51 @@ describe("resource-backed Rail", () => {
       getToasts().some((toast) => /Archive state not updated everywhere: host-a did not answer/.test(toast.text)),
     ).toBe(true);
   });
+  const partialFanOutCases = [
+    {
+      name: "asks every owner of a merged project favorite and warns about the one that failed",
+      method: "evener/favorite/set",
+      error: "host-a favorite store unreachable",
+      menuItem: "Add to pinned",
+      expectedCalls: [
+        { kind: "project", id: "p", favorited: true },
+        { kind: "project", id: "p", favorited: true, source: "host-a" },
+      ],
+      expectedToast: /Favorite not updated everywhere: host-a did not answer/,
+    },
+    {
+      name: "warns about the owner a merged project archive could not reach",
+      method: "evener/archive/set",
+      error: "host-a archive store unreachable",
+      menuItem: "Archive project",
+      expectedCalls: [
+        { kind: "project", id: "p", archived: true },
+        { kind: "project", id: "p", archived: true, source: "host-a" },
+      ],
+      expectedToast: /Archive state not updated everywhere: host-a did not answer/,
+    },
+  ];
+  test.each(partialFanOutCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { method, error, menuItem, expectedCalls, expectedToast }) => {
+      installState([catalogResource([{ key: "p", name: "Merged", session_count: 2, sources: ["local", "host-a"] }])]);
+      navigationStore.setState({ applyNavigationMutation: vi.fn().mockResolvedValue(undefined) });
+      const client = new FakeClient();
+      client.on(method as "evener/favorite/set", (params) => {
+        if (params.source === "host-a") throw new Error(error);
+        return { ok: true, navigation: { generation_id: "g1", targets: [] } };
+      });
+      connectionStore.getState().connect(client);
+      render(<Rail />, client);
+      fireEvent.click(screen.getByRole("button", { name: /actions for merged/i }));
+      fireEvent.click(screen.getByRole("menuitem", { name: menuItem }));
+      await act(async () => undefined);
+      // A partial fan-out commits the owners that answered and names the failed owner instead.
+      expect(client.calls.map((call) => call.params)).toEqual(expectedCalls);
+      expect(getToasts().some((toast) => expectedToast.test(toast.text))).toBe(true);
+      expect(getToasts().some((toast) => /Couldn't update (favorite|archive state)/.test(toast.text))).toBe(false);
+    },
+  );
   test("a coalesced project row favorites and archives each member key with its own source", async () => {
     installState([
       catalogResource([
