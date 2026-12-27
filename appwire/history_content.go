@@ -188,6 +188,11 @@ func (p ThreadWindowParams) IncludesItem(item ThreadItem) bool {
 	if !slices.Contains(p.ItemTypes, "messages") {
 		return false
 	}
+	return item.IsMessage()
+}
+
+// IsMessage includes human steering alongside user and agent messages.
+func (item ThreadItem) IsMessage() bool {
 	return item.Type == "userMessage" || item.Type == "agentMessage" || (item.Type == "steering" && item.Source == "user")
 }
 

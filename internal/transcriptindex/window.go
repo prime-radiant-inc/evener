@@ -476,7 +476,7 @@ func (x *Index) span(r *reader, lo, hi uint64) ([]appitempaging.TranscriptItemCa
 			return nil, x.fail(err)
 		}
 		turn := stamped.turn
-		item, err := r.item(record, turn.ID)
+		item, err := r.windowItem(record, turn.ID)
 		if err != nil {
 			return nil, x.fail(err)
 		}
@@ -856,10 +856,11 @@ func newReader(x *Index) *reader {
 // reader projects one read's items, decoding each entry, projecting each
 // contributor and stamping each turn once.
 type reader struct {
-	x           *Index
-	entries     map[int64]*schema.Turn
-	projections map[projectionKey]projection
-	turns       map[uint32]stampedTurn
+	messagesOnly bool
+	x            *Index
+	entries      map[int64]*schema.Turn
+	projections  map[projectionKey]projection
+	turns        map[uint32]stampedTurn
 }
 
 // stampedTurn is a turn stamped from its summary, and the turn's model.
@@ -993,6 +994,18 @@ func (r *reader) turn(slot uint32) (stampedTurn, error) {
 	stamped := stampedTurn{turn: turn, model: model, count: record.ItemCount}
 	r.turns[slot] = stamped
 	return stamped, nil
+}
+
+// windowItem can classify large excluded items from their stored outlines.
+// A message always comes from the journal, even if it has a short preview.
+func (r *reader) windowItem(record itemRecord, turnID string) (appwire.ThreadItem, error) {
+	if r.messagesOnly && record.Outline.Len > 0 {
+		outline, err := r.x.outlineItem(r, record, turnID)
+		if err != nil || !outline.IsMessage() {
+			return outline, err
+		}
+	}
+	return r.item(record, turnID)
 }
 
 // item projects one item from its contributor entries: the opener's item at

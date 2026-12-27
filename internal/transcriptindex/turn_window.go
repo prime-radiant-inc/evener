@@ -31,11 +31,12 @@ func (e *TurnNotFoundError) Error() string {
 // turns with no projected items. Candidates keeps projected items in transcript
 // order. Frontier describes all turns available at the same snapshot.
 type ResolvedTurnWindow struct {
-	TurnIDs     []string
-	Candidates  []appitempaging.TranscriptItemCandidate
-	Frontier    TurnFrontier
-	Incarnation string
-	Length      int64
+	TurnIDs               []string
+	Candidates            []appitempaging.TranscriptItemCandidate
+	Frontier              TurnFrontier
+	LatestExecutionTurnID string
+	Incarnation           string
+	Length                int64
 }
 
 // ResolveTurnWindow resolves a Manager turn selector against the
@@ -43,6 +44,16 @@ type ResolvedTurnWindow struct {
 // before windows exclude their named boundary. Since returns the oldest unseen
 // turns first; every result stays in transcript order.
 func (x *Index) ResolveTurnWindow(selector appwire.ThreadTurnWindow) (ResolvedTurnWindow, error) {
+	return x.readTurnWindow(selector, false)
+}
+
+// ResolveMessageWindow keeps the positions and types of excluded items so the
+// Hub can account for every omission and resume at the same item boundaries.
+func (s *Snapshot) ResolveMessageWindow(selector appwire.ThreadTurnWindow) (ResolvedTurnWindow, error) {
+	return s.index.readTurnWindow(selector, true)
+}
+
+func (x *Index) readTurnWindow(selector appwire.ThreadTurnWindow, messagesOnly bool) (ResolvedTurnWindow, error) {
 	if err := appwire.ValidateThreadWindowParams(appwire.ThreadWindowParams{TurnWindow: &selector}, 0); err != nil {
 		return ResolvedTurnWindow{}, err
 	}
@@ -52,7 +63,11 @@ func (x *Index) ResolveTurnWindow(selector appwire.ThreadTurnWindow) (ResolvedTu
 	var resolved ResolvedTurnWindow
 	_, err := x.readWindow(func(r *reader) (Window, error) {
 		var err error
+		r.messagesOnly = messagesOnly
 		resolved, err = x.resolveTurnWindow(r, selector)
+		if err == nil {
+			resolved.LatestExecutionTurnID, err = x.latestExecutionTurnID()
+		}
 		return Window{}, err
 	})
 	return resolved, err
@@ -115,6 +130,18 @@ func (x *Index) resolveTurnWindow(r *reader, selector appwire.ThreadTurnWindow) 
 		result.Candidates[len(result.Candidates)-1].HasLaterItems = true
 	}
 	result.Candidates = append(result.Candidates, selectedFlush...)
+	if r.messagesOnly {
+		// Include the prelude and unpaired communicate items, which have no index record.
+		for i := range result.Candidates {
+			item := &result.Candidates[i].Item
+			if !item.IsMessage() {
+				*item = appwire.ThreadItem{
+					Type: item.Type, Source: item.Source, ID: item.ID, TurnID: item.TurnID,
+					TranscriptKey: item.TranscriptKey, Version: item.Version, Position: item.Position,
+				}
+			}
+		}
+	}
 	return result, nil
 }
 
