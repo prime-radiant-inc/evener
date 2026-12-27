@@ -174,13 +174,18 @@ did before these fields existed.
 
 For the client recap, see [`findAnswerReply`](../../appwire-client/typescript/askShared.ts).
 The recap uses turn links and headers, even when the wire supplies
-`resolvedAskCalls`. A linked reply can answer a lone call in prose.
-If another call succeeded in that turn, the linked reply must start
-with `[answers]` and answer at least one header from this call. If
-any answered header from this call also appears in a sibling, the
-reply is ambiguous. The client keeps looking. It can fall back to
-the first unlinked `[answers]` user message before a link to another
-turn. Read the full reply for notes that the recap can omit.
+`resolvedAskCalls`. A linked reply can answer the turn's only
+successful `ask_user` call in prose. Other tools and rejected calls
+don't count as siblings. With several successful `ask_user` calls,
+the linked reply must start with `[answers]` and answer at least
+one header from this call. If a sibling shares any answered header
+from this call, the client keeps looking.
+
+The search remembers the first unlinked user message that starts
+with `[answers]`. A matching linked reply takes precedence. If
+the search reaches a reply linked only to other turns or runs out
+of items, it falls back to the remembered message. Read the full
+reply for notes that the recap can omit.
 
 A [message from another session](session-input.md#messages-from-other-sessions)
 never settles a question. It waits for the turn that carries the answer.

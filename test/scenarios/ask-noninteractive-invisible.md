@@ -15,15 +15,31 @@ go test -count=1 ./cmd/evener -run '^Test(RunServeNonInteractiveFlagReachesTheSe
 ```
 
 For an authorized provider check, use the isolated hub and shell in
-[the web scenario](ask-web-answer.md#pre-state). Follow its AppWire
-steps with a fresh working directory, adding `nonInteractive: true`
-and `launchOverrides: {apiLog: true}` to `thread/start` parameters.
-Use the prompt below for both sessions. Run the one-shot command in
-a different working directory. Use only disposable test data. These
-runs record private provider traffic.
+[the web scenario](ask-web-answer.md#pre-state). Use only disposable
+test data. Both sessions record private provider traffic.
+
+Follow **only step 1** of [the web check](ask-web-answer.md#steps).
+Initialize the socket and use the request below in place of that
+step's `thread/start`. Choose an unused ID. Save the session
+reference and ID from the reply.
 
 ```bash
 prompt='If you can call ask_user, ask whether to use SQLite or Postgres. Otherwise describe your choice. Do not change files.'
+wd=$(mktemp -d "$run/served.XXXXXX")
+jq -n --arg cwd "$wd" --arg model "$model" --arg text "$prompt" \
+  '{id:2,method:"thread/start",params:{harness:"evener",cwd:$cwd,model:$model,
+    nonInteractive:true,launchOverrides:{apiLog:true},input:[{type:"text",text:$text}]}}'
+```
+
+Read `thread/read` with `ref` and `includeTurns: true`. Allow two
+minutes for a completed response and `result.thread.status.type`
+of `idle`. Check that `result.thread.evener.askPending` is absent or
+false and the transcript contains no successful `ask_user` call.
+Report a timeout or provider failure as inconclusive.
+
+Run the one-shot command in another fresh directory in the same shell.
+
+```bash
 wd=$(mktemp -d "$run/headless.XXXXXX")
 "$run/evener" --model "$model" --dir "$wd" --api-log on "$prompt"
 ```
