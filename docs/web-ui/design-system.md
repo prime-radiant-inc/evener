@@ -508,55 +508,63 @@ and literal control sequences split at the cut to catch lost styling.
 
 ## Agent cascade
 
-Desktop Agents rows open or reuse a read-only cascade in the secondary pane group.
-Keep the original center conversation mounted with its composer and reading position.
-The origin conversation never renders in the cascade — no column and no spine —
-so a first drill shows only the subagent's conversation, and that lone column
-fills the pane. Keep the selected child and immediate parent readable above the
-removed origin; earlier ancestors become live 52px spines, and the spines are
-the breadcrumb: an ordinary desktop secondary inspector omits its scaffold
-header row (no title, no Return button) and has no separate path nav, while
-horizontal tabs truncate long titles so the active tab's close button stays
-reachable in narrow groups. When the desktop host hides the tab strip (a
-`/thread/{ref}` single-pane route, a main-slot inspector, or a saved legacy
-in-place cascade), the pane retains its in-pane Return action. The parent is
-400px wide. The leaf flexes with a 440px minimum. Narrow desktop surfaces
-scroll horizontally and reveal the selected leaf instead of squeezing either
-reader. Parent and leaf transcript scrollers remain independent, desktop leaf
-columns omit per-column activity controls and readable parent columns place
-their compact peeks in their header so the pane's bottom status bar is the
-single bottom activity strip (mobile columns keep their single bottom activity
-strip since the pane status bar is desktop-only), and the pane body hosting
-the spines and columns never scrolls as a unit.
+Desktop Agents rows open or reuse a cascade in the secondary pane group.
+Each readable column hosts a live conversation. Keep its composer and
+controls with the session they address.
+Keep the main conversation mounted with its composer and reading
+position. Omit the origin from both the columns and the narrow
+ancestor strips (spines). Selecting a direct child of the root
+gives that child the full pane. Selecting a deeper descendant
+can show two conversations immediately. Keep the child and its
+parent readable. Give each earlier ancestor a 52px spine.
 
-Only ancestor spines use the session list's
-[StatusDot](../../cmd/evener-hub/frontend/src/widgets/statusdot/index.tsx):
-a turning alive ring for active work, an amber dot for attention and a red diamond
-for failure. Idle and ended states have no glyph. Under reduced motion the ring
-is the static working dot. Each spine maps its own raw runtime status through
-`cadenceStateForStatus`: `systemError` means failure and `closed` means ended;
-unknown values remain quiet. Hover and visually hidden text preserve the runtime
-label, including unknown states, rather than replacing it with the indicator's
-family label. Readable parent and leaf columns keep their full status labels.
-Counts, focus and activity ownership remain unchanged.
+The footer breadcrumbs and ancestor spines let the reader go
+back. An ordinary secondary inspector relies on the tab strip
+for its title and close button. Truncate long tab titles so
+the button stays reachable. Keep the in-pane Return action when
+the desktop host hides the strip, as on a `/thread/{ref}` route,
+in a main-slot inspector, or in a saved in-place cascade.
+
+Give the parent 400px and the leaf at least 440px. On narrower
+desktops, let the track scroll horizontally to reveal the leaf.
+Each reader scrolls vertically on its own. The parent carries
+compact activity controls in its header. The leaf relies on the
+pane's bottom status bar. On mobile the column carries its own
+bottom controls.
+
+On a spine, use the
+[status dot](../../cmd/evener-hub/frontend/src/widgets/statusdot/index.tsx)
+as decoration. A working ring turns unless the reader prefers
+reduced motion. Attention uses an amber dot and failure a red
+diamond. A session at rest usually has no mark.
+[`cadenceStateFor`](../../cmd/evener-hub/frontend/src/shell/sessionStatus.ts)
+combines runtime state with pending requests. For example, a bare
+`awaiting` can have no glyph. An `awaiting` session with a question
+needs the reader's attention. Preserve the exact runtime label on
+hover and for screen readers. A second name on the glyph can
+make one active session sound like two different states.
+Readable columns keep the visible status text.
 
 Ancestor controls open a scoped peek. Keyboard activation of a delegate replaces
 the path after that ancestor. Tasks remains inside the peek. One Escape closes
 only the topmost peek; the path and sidebar survive. Parent text selection never
 retargets the selected-leaf footer or sidebar.
 
-Only explicit drill, pop or return gestures animate geometry. Reconnect, status
-and late ancestry updates preserve geometry and focus. Reduced motion makes
+Animate column changes on a deliberate drill or pop. Late ancestry
+can change the columns without moving focus or starting an animation.
+When the reader scrolls away from the selected column, a resize must
+respect that choice. At the right edge, follow the selected column
+as the track or its columns resize. Reduced motion makes
 geometry changes immediate. Unknown ancestry stays visible rather than inventing
 a root or discarding the retained path.
 
 Closing the inspector tab on desktop (or tapping Back on the phone) closes only
-the inspector and focuses its exact surviving source lifetime.
+the inspector and focuses its original pane if still available and unparked.
 A session source receives editor focus without moving its reader. A retired source
 is never recreated or replaced by a reused pane ID. Existing saved cascades without
 separated-inspection intent retain their recorded return behavior through phone
 Back or the desktop legacy in-pane Return action. Saved intent preserves the selected
-ref, edges, read-only source and origin locator without serializing transcript
+ref, edges, source descriptor and origin locator without serializing transcript
 payloads or image bytes. At the existing phone breakpoint, a saved cascade shows its selected live
 conversation with its composer, runtime state, and single bottom activity strip
 (using the phone top bar's Back button to dismiss); ordinary Agents activation keeps transcript

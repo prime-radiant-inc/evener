@@ -1327,9 +1327,25 @@ panel, tab, group and lifetime. A main center source remains
 mounted with its composer and reader. A secondary source follows the group's
 normal inactive-tab mounting rules while retaining its work.
 
-Further drills reuse that source's inspector and select the actual returned
-child ref. Drilling from an ancestor replaces only the path after that owner.
-Navigation children remain fork relationships, not delegate ancestry.
+[Entry](../../cmd/evener-hub/frontend/src/panes/zoom/actions.ts)
+starts with the focused pane or the pane that opened the peek.
+A matching session pane gets its own inspector. Two panes for
+the same session can have independent inspectors. With no match,
+Evener can open an inspector without a return target. [Transcript links and buttons](../../cmd/evener-hub/frontend/src/panes/session/transcript/openTranscript.tsx)
+open live sessions or job logs. [Jobs rows](../../cmd/evener-hub/frontend/src/shell/activitybar/JobsTab.tsx)
+open a log directly through the workspace.
+
+A row can supply a whole chain of delegates. Follow each step's
+owner, child ref, and delegate ID. Drilling again from the source
+reuses its inspector. A drill within the inspector can start at the
+deepest matching owner and replace the rest of the branch.
+
+[Path resolution](../../cmd/evener-hub/frontend/src/panes/zoom/intent.ts)
+uses the selected session's activity context. With unknown ancestry,
+show only the validated chain ending at the selected ref, or just
+that ref. Once ancestry is known, use the returned ancestors in order.
+Matching delegate IDs let the reader retain the requested owner
+aliases. A fork in the navigation list establishes no such edge.
 
 Cascade and sidebar breadcrumbs use the same reconciled requested path. When
 authoritative delegation proves a saved source alias occupies an ancestor
@@ -1353,9 +1369,9 @@ than showing children the replacement did not produce. The pop that follows
 lands the selection on the origin itself, which never renders: closing the
 inspector tab on desktop or tapping Back on the phone returns to the source
 conversation, and the phone — which renders the selected leaf alone — never
-substitutes an ancestor column under the selected conversation's name. The first
-drill shows only the subagent's conversation, and that lone column fills the
-pane like an ordinary session pane. Deeper drills keep the selected session
+substitutes an ancestor column under the selected conversation's name. A first drill from the root to a direct
+child shows only that child's conversation. The lone column fills
+the pane. Deeper drills keep the selected session
 and its immediate parent as readable columns above the removed origin, with
 earlier ancestors as live compact spines. Closing the origin pane retires that
 association and restores the full rendered path. Each readable scope has an
@@ -1385,26 +1401,25 @@ pane's bottom status bar remains the single bottom activity strip while each
 column's header and composer stay fixed around its internally scrolling
 transcript; the pane body hosting the spines and columns never scrolls as a
 unit. On the phone, where the pane status bar is absent, the column's own
-activity controls render below its footer. About is available in Overview and
-has no cascade chip.
+activity controls render below its footer. About and Links have
+no cascade chips.
 
-Ancestor spines reuse the session list's compact indicators: a gray spinner for
-active work, an amber dot for attention and a red diamond for failure. Idle and
-ended scopes have no glyph. Each spine uses its own runtime metadata from the
-existing activity binding, while the list retains its navigation-summary
-arbitration. Runtime status uses the wire vocabulary: `systemError` selects failure
-and `closed` selects ended. Navigation summaries normalize those values to
-`errored` and `ended` before selecting the same indicator families. The exact
-runtime label, including unknown states, remains available on hover and to screen
-readers. Readable columns keep their full status labels.
+Each [spine](../../cmd/evener-hub/frontend/src/panes/zoom/ActivityPeek.tsx)
+maps its runtime and pending question, answer, and approval facts
+through [`cadenceStateFor`](../../cmd/evener-hub/frontend/src/shell/sessionStatus.ts).
+It uses the session list's indicator shapes. The exact runtime
+label, including an unknown state, stays available on hover and
+to screen readers. An `awaiting` runtime with a pending question can carry an
+attention dot even without a navigation row. The glyph itself is decorative.
+Reading the status should give one state name.
 
-Columns and spines share the existing summary and additive subscription leases
-by client and requested ref. An ancestor peek observes only that ancestor's
-chosen direct collection; Tasks stays inside the peek. Closing it releases its
-collection demand. Reconnect recovers the observed page extent without dropping
-useful rows. An empty incomplete page remains progress, not proof of no delegates.
-Unknown ancestry and runtime metadata stay explicit. Late metadata and status
-changes do not move focus or animate column geometry.
+Columns and spines share summary and subscription leases by client
+and requested ref. A peek mounts the chosen tab for that ancestor.
+Agents reads its subtree. Jobs and Watches use the session. Tasks
+uses the scoped thread and task list. Closing a peek releases its
+own demand. An open conversation or sidebar may still need the
+same data. Reconnect recovers the observed page extent. An empty
+incomplete page still needs its continuation.
 
 A proven missing or deleted readable scope shows its explanation inside that
 column. Healthy parents, tab close (or mobile Back, and legacy in-place Return
@@ -1415,8 +1430,9 @@ and activity recovery owners, so a recovered child becomes readable in place.
 
 Closing the secondary inspector tab on desktop — or tapping Back in the phone
 top bar — closes only the inspector and focuses its exact surviving original
-pane. For a session source it also requests keyboard focus in the original
-editor. Closing or replacing the source retires that association; closing the
+pane when it remains available. A parked pane receives no focus.
+For a session source the return action also requests keyboard focus
+in the original editor. Closing or replacing the source retires that association; closing the
 inspector then leaves no recreated source and does not adopt a reused pane ID.
 Existing saved cascades without separated-inspection intent retain their
 recorded source return through mobile Back or `returnFromAgentCascade`.
@@ -1443,9 +1459,15 @@ reflow clamp leaves an away reader's intent intact. A reader already following
 the end retains that intent through passive measurement corrections in the same
 viewport. Newly measurable viewports still require true-end admission. Existing
 true-end growth and viewport-shrink corrections remain active. End following, older-page
-prepend and history recovery keep their existing owners. Inspection does not
-submit or replay input. An explicit Open conversation opens or focuses an
-ordinary independent session pane. Unrelated panes keep their identity and placement.
+prepend and history recovery keep their existing owners. Opening the inspector never submits or replays input.
+A [column](../../cmd/evener-hub/frontend/src/panes/zoom/CascadeColumn.tsx)
+embeds the live conversation with its usual session controls.
+The [composer](../../cmd/evener-hub/frontend/src/panes/session/composer/retainedComposer.ts)
+belongs to the pane lifetime and the requested ref. It can survive
+a collapse to a spine. Mounting a column leaves its editor unfocused.
+On desktop only the last rendered column registers for pane
+keyboard scrolling. The selected ref can name a hidden origin.
+A resume can replace a conversation in place without changing the URL.
 
 Mounted same-ref composers keep their own text and selection. Image paste and
 removal apply to the editor receiving the gesture and can persist that edit.
@@ -1489,13 +1511,53 @@ phone top bar's Back control closes a new inspector and leaves its original
 source useful (or restores a legacy saved source). The phone's cascade chrome
 stays single-layer: the mobile top bar carries the selected conversation's
 name and Back dismissal control, the column's own title stays desktop-only, and
-the column's runtime state and live conversation composer sit in the column's
-bottom bar above its activity controls. The pane footer's status bar and scope crumbs are
+the column's runtime state and composer sit above its activity controls.
+A managed child can show **Open parent** in place of the composer. The pane footer's status bar and scope crumbs are
 desktop-only on the cascade: the column's own controls below the transcript
 carry the activity, so the phone never stacks a second chips row at the pane
 bottom.
 The column's own activity controls reserve the home-indicator band on the
 phone, with the same safe-area clearance the composer dock uses.
+
+### Check a cascade change
+
+Use the [action tests](../../cmd/evener-hub/frontend/src/panes/zoom/actions.test.ts)
+for inspector reuse, parked origins, and return after a source
+vanishes. Use the [path tests](../../cmd/evener-hub/frontend/src/panes/zoom/intent.test.ts)
+for aliases and incomplete ancestry. Exercise simultaneous resumes,
+missing children, and independent reading positions in the
+[mounted tests](../../cmd/evener-hub/frontend/src/panes/zoom/Zoom.test.tsx).
+A session and a job log take different routes through the workspace.
+
+Use a test session with a chain of six descendants. Native roots
+default to two levels. To build a deeper tree, start the root
+with `--max-subagent-depth 6` and grant each child the remaining
+depth. In a desktop browser, stage an image and start a draft in
+the root. Open a direct child, then two more generations. Expect one
+ancestor strip and two readable columns. Once the layout settles,
+scroll the columns independently.
+
+To check a draft, choose a column with an editable composer and
+at least two more generations below it. If both columns show
+**Open parent**, use another branch for this check. Leave a draft
+in the composer. Open descendants until that column becomes a
+strip, then select the strip. Verify the text and recipient
+without sending.
+
+Continue to the sixth generation. Expect four strips and two
+columns while the root stays open. Closing the inspector should keep the
+original draft and attachment. A reload can lose staged bytes.
+
+To check [peeks](../../cmd/evener-hub/frontend/src/panes/zoom/ActivityPeek.test.tsx),
+keep a parent active while its child runs. Inspect an active
+ancestor's accessibility tree, then let it settle. Confirm that the
+indicator has no second name, stays still under reduced motion, and
+changes without moving focus. An active row can sit above a closed
+history group. Expand the group and any nested branches before
+looking for an older run. Scroll to bring the next page into range.
+Try Escape with a peek and Overview both open. Only the peek should
+close. To check demand release, use an ancestor whose collection has
+no other reader.
 
 See [design-system geometry](../web-ui/design-system.md#agent-cascade) for the
 presentation contract and [web-testing.md](../developing-evener/web-testing.md)

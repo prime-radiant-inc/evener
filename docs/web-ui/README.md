@@ -426,8 +426,7 @@ title consult loaded navigation only when the live name is missing.
 If neither has a name, an inactive pane keeps its saved
 label. Changing the pane's type or session ref retires the old title hint.
 Hydrated panes can publish their own tab titles without extra resource reads.
-The cascade tab keeps its registered selected-leaf title; its whole-view heading
-does not replace that label on remount.
+The cascade tab keeps the selected conversation's title on remount.
 
 ## Transcript reading position
 
@@ -552,8 +551,30 @@ returns to the intended parent's visible breadcrumb outside Overview without
 navigating or creating a pane. Desktop Overview remains nonmodal.
 
 Once a navigation location confirms the already open parent, the shell ends
-route deferral. Opening a read-only child keeps that child focused while the
-address bar retains the parent URL on both phone and desktop.
+route deferral. Opening a child can keep that child focused while
+the address bar retains the parent URL on both phone and desktop.
+
+### Follow a chain of agents
+
+On desktop, choose **Agents** and select a direct child of the root.
+Its conversation opens beside the main pane. If you started in a
+secondary tab, the inspector can share that tab group. Select a
+grandchild to see both generations in the inspector. Each column
+scrolls separately. Earlier ancestors appear as narrow strips.
+
+- Choose an ancestor's strip or its name in the footer to go back
+  to it. Use its counters to inspect work without leaving the
+  current branch. Selecting a different child there replaces the
+  rest of the path.
+- Before sending, check the name of the conversation above the
+  message box. If Evener says the owning session still holds the
+  child, go to the owner to request a follow-up.
+- Close the tab to return to the original pane. If the tab strip is
+  hidden, use **Return to previous view** where offered.
+
+In a phone browser, selecting an agent opens its conversation.
+If you narrow a desktop workspace with a cascade open, the phone
+layout shows only the selected conversation. Use **Back** to leave.
 
 ## Workspace geometry
 
