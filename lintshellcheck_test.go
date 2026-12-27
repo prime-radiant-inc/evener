@@ -96,7 +96,7 @@ func shellcheckVersionOnPath(t *testing.T) string {
 	if err != nil {
 		t.Skipf("shellcheck --version failed (%v), so the gate cannot be exercised", err)
 	}
-	for _, line := range strings.Split(string(version), "\n") {
+	for line := range strings.SplitSeq(string(version), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && fields[0] == "version:" {
 			return fields[1]
