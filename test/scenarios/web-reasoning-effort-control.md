@@ -46,7 +46,10 @@ For the negative check, use a model without reasoning or listed levels.
   visual readout. Use the labelled select for accessibility checks.
 - With the default selected, the closed control can display the
   resolved tier. `none` is a separate setting. Its label depends on
-  whether the model lists it. See the [effort helpers](../../appwire-client/typescript/reasoningEffort.ts).
+  whether the model lists it.
+- To trace a mismatch in `appwire-client/typescript/reasoningEffort.ts`,
+  compare the closed readout (`:39-41`) with the option values
+  (`:73-76`) and the fallback list (`:80-83`).
 - With reasoning off and no levels, the effort control is absent.
   The command has no valid choices.
 

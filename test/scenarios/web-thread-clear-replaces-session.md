@@ -56,6 +56,7 @@ scripts/e2e/e2e-webui-turn-controls.sh --stop "$run"
 ## Sharp edges
 
 Run this only on the disposable session. A busy session can refuse
-the action. Check [the server's clear decision](../../server/appwire_thread_clear.go)
-before diagnosing a replacement failure. The fake provider log retains
+the action. In `server/appwire_thread_clear.go`, check the reasons for
+refusal (`:222-228`) before diagnosing a replacement failure. Compare
+the receipt's instance ID (`:230-243`) with the fresh thread read. The fake provider log retains
 the earlier request even after the browser clears the transcript.

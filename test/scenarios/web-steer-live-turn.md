@@ -71,7 +71,9 @@ check status and capability. `activeTurnId` describes the transcript
 row. If the turn ends too soon, start another and repeat the affected
 step. A typed `/steer` against an idle session should report a refusal.
 
-A queue or staged attachment can send the button down the drain path.
-See [queue and drain](web-queue-then-drain-as-steer.md). Shift+Enter
+If the wrong method runs, inspect `appwire-client/typescript/submitRouting.ts`.
+The route (`:40-50`) selects drain for a queue or staged attachment.
+Check permission to steer (`:194-196`) separately from permission to
+drain (`:198-204`). See [queue and drain](web-queue-then-drain-as-steer.md). Shift+Enter
 invokes the button action when Enter to send is off and no menu or
 input method consumes the key. With Enter to send on it adds a newline.
