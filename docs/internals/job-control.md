@@ -442,13 +442,18 @@ or `idle`; its prior generation is summarized separately in `last_outcome` with
 | --- | --- | --- | --- | --- |
 | `running` | shell or delegate status | A shell has a live or believed-live process, or a delegate is running, settling, or stopping. Stop cleanup can outlast the run. | `stop_pending`, `foreground_timeout` for shell | progress/match as configured |
 | `idle` | delegate status | Delegate phase is `idle` or `closed`. Check `resumable` separately. | See `last_outcome` | none by lifecycle alone |
-| `completed` | shell status or delegate `last_outcome` | Work ended normally. | `exit_zero` for shell, `attention_consumed_without_report` for quiet delegate completion. Empty delegate reasons are omitted. | terminal notification, except for a delegate that finishes quietly without a report |
+| `completed` | shell status or delegate `last_outcome` | Work ended normally. | `exit_zero` for shell, `attention_consumed_without_report` for quiet delegate completion. Empty delegate reasons are omitted. | Shell notification if armed. A delegate can queue a report, return it inline, or finish quietly without one. |
 | `failed` | shell status or delegate `last_outcome` | For a shell, the job system's own machinery failed (launch, supervision, reaping, finalization); for a delegate `last_outcome`, the delegate's run itself failed. | `start_failed`, `wait_failed`, `finalize_failed`, `forward_failed`, `missing_terminal`, `terminal_error`, `runtime_lost` as applicable | typed terminal attention |
 | `command_exited_nonzero` | shell status | The supervised command exited nonzero. The job machinery launched, supervised, and reaped it fine — the COMMAND is what failed. | `exit_nonzero` | typed terminal attention |
 | `command_killed` | shell status | The supervised command died on a signal. | `killed_by_signal: SIGNAL` | typed terminal attention |
 | `exhausted` | delegate `last_outcome` | A delegate generation reached its turn, tool-round, or server-continuation budget. | `turn_budget_exhausted`, `tool_round_budget_exhausted`, `server_continuation_budget_exhausted` | delegate terminal packet |
 | `cancelled` | shell status or delegate `last_outcome` | Evener confirmed a shell stop or the delegate run was cancelled. | `stopped_by_parent` for a shell, `cancelled` for a cancelled delegate | typed terminal attention |
 | `stopped` | shell status or delegate `last_outcome` | A shell ended without a confirmed result or the parent stopped a delegate run. | `runtime_lost`, `cancelled`, or `run_timeout` for a shell, `stopped_by_parent` for a delegate | typed terminal attention |
+
+The attention column describes queued delivery. An inline result
+returned to a waiter, such as `delegate_send` within `max_wait_ms`,
+causes no separate wake. A foreground shell that returns inline
+also needs no completion notice.
 
 Validation, lookup, and routing errors are synchronous tool errors and create
 neither a shell JobRecord nor a delegate generation. Canonical codes include
@@ -985,7 +990,9 @@ Practical observer guidance for agents:
 
 Rules:
 
-- Every notification-armed shell job and every direct delegate terminal packet emits its own typed owner attention, subject to durable duplicate suppression. `job_watch` is unrelated to that terminal notification.
+- A notification-armed shell job or a queued delegate packet supplies
+  typed owner attention, subject to duplicate suppression. An inline
+  result goes to its waiter. Neither delivery requires `job_watch`.
 - `job_watch` only adds extra notifications or frames while the watched source is active/visible.
 - For an already-terminal owned concrete shell job, two pure watch shapes support terminal catch-up instead of installing a live watch: an `output_match`-only `job_watch` (no `events`, `every`, or `progress_interval_ms`) performs a one-shot catch-up scan of retained output (the same windowed scan and window bound as a live watch's attach scan), returning `terminal_catchup=true`, `watching=false`, `fired=true` with a frame/notification on a match or `fired=false` on none, the terminal `status`/`reason`, and `transcript_ref`; a pure `progress_interval_ms` `job_watch` (no `output_match`, `events`, `every`, `event_filter`, or timer fields) returns a non-error terminal catch-up with `terminal_catchup=true`, `watching=false`, `fired=false`, the terminal `status`/`reason`, and `transcript_ref`, without emitting a progress tick. Finalizing jobs, forbidden nested-owned terminal jobs, and any other condition or mixed trigger shape on a terminal target still fail synchronously with `target_terminal`. Unknown or no-longer-retained concrete job targets still fail synchronously with `target_not_found`.
 - `job_watch(operation="clear", watch_id=...)` does not stop the watched job. Clearing is by `watch_id`, is idempotent, and returns a no-op success (`watching:false`) when the watch is already inactive, unknown, or was auto-removed because the source reached terminal state. The caller never has to reconstruct the original source/condition identity.
