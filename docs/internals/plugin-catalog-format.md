@@ -38,8 +38,27 @@ join its own subdirectory first. Check containment against the
 repository and exclude Git metadata. Keep that distinction when
 validating links or deciding whether a source needs publication.
 
-Use `ref` for a branch or tag. A `sha` pins a commit. The
-[Git helpers](../../internal/plugins/git.go) check out a whole
+Put `ref` (branch or tag) and `sha` (commit) inside the Git source
+object. For example, replace the sample SHA below with a commit in
+the plugin repository.
+
+```json
+{
+  "name": "check",
+  "source": {
+    "source": "github",
+    "repo": "team/check",
+    "ref": "main",
+    "sha": "0123456789abcdef0123456789abcdef01234567"
+  }
+}
+```
+
+A relative entry follows the marketplace checkout. To pin that
+entry in a Git marketplace, pin the marketplace itself. Adding
+`ref` or `sha` beside a relative source string has no effect.
+
+The [Git helpers](../../internal/plugins/git.go) check out a whole
 repository's `ref` before a supplied `sha`. Sparse checkout selects
 the `sha` directly when both are set. Git gets a two-minute deadline
 per invocation if the caller supplied none. Evener disables terminal

@@ -64,14 +64,23 @@ authenticated browser session. Keep the shell for the second commit.
 3. Turn **Enabled by default** off. Check that `kit` leaves the
    default selection in `evener plugin list --effective --json`
    and stays in the ordinary list. Turn it back on and check again.
-   Leave **Auto-upgrade** off.
-4. Run `write_kit_revision 2`. Under **Manage** for `docs`, choose
-   **Refresh**. Reload the browser and reopen the plugin settings to
-   trigger a fresh update check. Wait for `evener/plugin/checkUpdates`
-   and the subsequent list read. Open the installed plugin.
-5. Check that the sheet still shows `v1`. Choose **Upgrade**. Reread
-   both lists and inspect both manifest files on disk.
-6. Choose **Remove** on the plugin and confirm. Verify the ordinary
+   Now leave **Enabled by default** off and turn **Auto-upgrade** on.
+   Confirm `enabled: false` and `autoUpgrade: true` in the ordinary list.
+4. Read `docs.installLocation` from `evener plugin marketplace list --json`.
+   Set `clone` to that path. Run `write_kit_revision 2`. Confirm that
+   `git -C "$clone" rev-parse HEAD:kit` still reports the old tree.
+   Under **Manage** for `docs`, choose **Refresh** and wait for completion.
+5. Before reloading or reopening settings, compare
+   `git -C "$clone" rev-parse HEAD:kit` with
+   `git -C "$catalog" rev-parse HEAD:kit`. Both must report the new
+   tree. Verify that `evener plugin list --json` still reports the
+   old `gitCommitSha` and `installPath`. Opening settings can refresh
+   the clone independently and hide a failed manual refresh.
+6. Reload the browser and reopen the plugin settings. Wait for
+   `evener/plugin/checkUpdates` and the subsequent list read. Open the
+   installed plugin. Check that the sheet still shows `v1`. Choose
+   **Upgrade**. Reread both lists and inspect both manifests on disk.
+7. Choose **Remove** on the plugin and confirm. Verify the ordinary
    list is empty and the catalog still offers `kit`. Remove the
    marketplace under **Manage** and confirm. Check that
    `evener plugin marketplace list --json` no longer includes `docs`.
@@ -80,9 +89,10 @@ authenticated browser session. Keep the shell for the second commit.
 
 A new installation starts enabled with automatic upgrades off. The
 default list follows each toggle. Refresh alone leaves the installation
-at version `1`. The explicit upgrade preserves both switches and
-advances the revision to the new `HEAD:kit`. Check the browser label
-`v2`. The old manifest must still say `"version":"1"` and the one at
+at version `1`. The explicit upgrade advances the revision to the new
+`HEAD:kit`. Check the browser label `v2`, **Enabled by default** off,
+and **Auto-upgrade** on. The effective list must still omit `kit`.
+The old manifest must still say `"version":"1"` and the one at
 the new path must say `"version":"2"`. A success toast with an
 unchanged revision fails the test. Removal must leave the original
 fixture repository intact.
