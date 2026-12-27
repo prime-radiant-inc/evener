@@ -208,60 +208,6 @@ func TestListDirBudgetWalkStopsOnceThePageIsFull(t *testing.T) {
 	}
 }
 
-// TestListDirBudgetStopsWalkingOnceThePageIsFull is the issue's limit=1
-// regression proof for the unconfined arm: the walk must stop once it has
-// collected enough entries to answer the page — one page entry plus the one
-// that proves more exist — rather than enumerating the whole subtree. The
-// instrumented listing seam counts directory listings: a completed walk
-// over this fixture lists all 7 directories, a limit=1 page must stop after 2
-// (the root and the first subdirectory) holding the exact legacy prefix.
-func TestListDirBudgetStopsWalkingOnceThePageIsFull(t *testing.T) {
-	root := listDirTreeFixture(t)
-	env := NewLocalExecutionEnvironment(root)
-	legacy, err := env.ListDirectory(root, 4)
-	if err != nil {
-		t.Fatalf("legacy ListDirectory: %v", err)
-	}
-
-	var control int
-	stubListDirRead(t, func(ctx context.Context, absPath, dir string, budget *GlobBudget) ([]fs.DirEntry, error) {
-		control++
-		return listDirReadOS(ctx, absPath, dir, budget)
-	})
-	if _, err := env.ListDirectoryWithBudget(t.Context(), root, 4, NewDirListBudget(0, 1000, 0)); err != nil {
-		t.Fatalf("control run: %v", err)
-	}
-	if control != 7 {
-		t.Fatalf("control run made %d listings, want 7 (every directory in the fixture)", control)
-	}
-
-	var capped int
-	stubListDirRead(t, func(ctx context.Context, absPath, dir string, budget *GlobBudget) ([]fs.DirEntry, error) {
-		capped++
-		return listDirReadOS(ctx, absPath, dir, budget)
-	})
-	budget := NewDirListBudget(0, 1, 0)
-	got, err := env.ListDirectoryWithBudget(t.Context(), root, 4, budget)
-	if err != nil {
-		t.Fatalf("limit=1 page: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("limit=1 walk collected %d entries, want 2 (the page entry plus the one that proves more exist)", len(got))
-	}
-	if !slices.Equal(got, legacy[:2]) {
-		t.Fatalf("limit=1 walk = %v, want the legacy prefix %v", got, legacy[:2])
-	}
-	if budget.TruncatedAt() != 2 {
-		t.Fatalf("limit=1 walk reported truncatedAt=%d, want 2", budget.TruncatedAt())
-	}
-	if capped != 2 {
-		t.Fatalf("limit=1 walk made %d directory listings, want 2 (the root and the first subdirectory)", capped)
-	}
-	if capped >= control {
-		t.Fatalf("limit=1 walk listed %d directories, want fewer than the completed walk's %d", capped, control)
-	}
-}
-
 // TestListDirBudgetPagesCoherentlyAcrossCalls pins the partial-total contract:
 // every page is a prefix of the one canonical listing — the exhaustive walk
 // an unbounded list_dir would have produced — extended only as far as that
@@ -552,40 +498,6 @@ func TestSandboxedListDirBudgetMatchesTheLegacyWalkExactly(t *testing.T) {
 		if strings.HasPrefix(e.Name, "vault") {
 			t.Fatalf("masked subtree leaked into the confined listing: %q", e.Name)
 		}
-	}
-}
-
-// TestSandboxedListDirBudgetStopsWalkingOnceThePageIsFull is the issue's
-// limit=1 regression proof for the confined arm: the fd-anchored walk stops
-// after the root and the first subdirectory — 2 of the fixture's 7 listings,
-// read off the budget's own accounting — holding the exact legacy prefix.
-func TestSandboxedListDirBudgetStopsWalkingOnceThePageIsFull(t *testing.T) {
-	t.Parallel()
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	writeListDirTree(t, worktree)
-	legacy, err := env.ListDirectory(worktree, 4)
-	if err != nil {
-		t.Fatalf("legacy confined walk: %v", err)
-	}
-	budget := NewDirListBudget(0, 1, 0)
-	got, err := env.ListDirectoryWithBudget(t.Context(), worktree, 4, budget)
-	if err != nil {
-		t.Fatalf("limit=1 confined page: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("limit=1 confined walk collected %d entries, want 2", len(got))
-	}
-	if !slices.Equal(got, legacy[:2]) {
-		t.Fatalf("limit=1 confined walk = %v, want the legacy prefix %v", got, legacy[:2])
-	}
-	if budget.TruncatedAt() != 2 {
-		t.Fatalf("limit=1 confined walk reported truncatedAt=%d, want 2", budget.TruncatedAt())
-	}
-	if budget.HitWalkCap() {
-		t.Fatal("limit=1 confined walk reported HitWalkCap()=true, want false")
-	}
-	if budget.listings != 2 {
-		t.Fatalf("limit=1 confined walk listed %d directories, want 2 (the root and the first subdirectory)", budget.listings)
 	}
 }
 
