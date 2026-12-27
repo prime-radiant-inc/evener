@@ -94,6 +94,28 @@ test("no matches announces an empty state and clearing restores destination orde
   const onNavigate = vi.fn();
   const { container } = render(<SettingsNav activeId={null} onNavigate={onNavigate} />);
   const filter = screen.getByRole("searchbox");
+  for (const button of screen.getAllByRole("button")) await user.click(button);
+  const orderBeforeFiltering = onNavigate.mock.calls.map(([id]) => id);
+  onNavigate.mockClear();
+  expect(orderBeforeFiltering).toEqual([
+    "theme",
+    "transcript",
+    "keybindings",
+    "notifications",
+    "credentials",
+    "agents",
+    "external-harnesses",
+    "agents-md",
+    "launch-evener",
+    "plugins-manager",
+    "skills",
+    "mcp",
+    "hub",
+    "hosts",
+    "clients",
+    "storage",
+    "about",
+  ]);
   await user.type(filter, "no-such-control");
   expect(screen.queryAllByRole("button")).toHaveLength(0);
   expect(clusterHeaders(container)).toEqual([]);
