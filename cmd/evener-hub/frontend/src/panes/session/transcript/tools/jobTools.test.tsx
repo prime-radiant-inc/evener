@@ -1197,6 +1197,50 @@ test("delegate_send: an update a wait carried renders as an earlier update", () 
   expect(within(earlier!).getByTestId("user-bubble").textContent).toBe("Which table?");
 });
 
+test.each([
+  {
+    label: "canonical raw output with trailing metadata",
+    output:
+      'Exact response\n[delegate_id dlg_abc123 · delivered · completed]\nstructured_result (valid=true): {"ok":true}',
+    raw: { output: "Exact response", status: "completed", action: "delivered" },
+    response: "Exact response",
+  },
+  {
+    label: "malformed raw output",
+    output: "formatted response\n[delegate_id dlg_abc123 · delivered · completed]",
+    raw: { output: "raw response" },
+    response: "formatted response",
+  },
+  {
+    label: "whitespace-only canonical output",
+    output: "formatted response\n[delegate_id dlg_abc123 · delivered · completed]",
+    raw: { action: "delivered", running_in_background: false, output: " \n\t" },
+    response: "formatted response",
+  },
+  {
+    label: "unrecognized output",
+    output: "historical result without a recognized footer",
+    raw: undefined,
+    response: "historical result without a recognized footer",
+  },
+  {
+    label: "footer-like content without separator-delimited fields",
+    output: "[delegate_id this is response text]",
+    raw: undefined,
+    response: "[delegate_id this is response text]",
+  },
+  {
+    label: "complete delegate footer",
+    output: "reply from historical data\n[delegate_id dlg_abc123 · delivered · completed]",
+    raw: undefined,
+    response: "reply from historical data",
+  },
+])("delegate_send: response text for $label is $response", ({ output, raw, response }) => {
+  renderDelegateSendBody({ output, raw });
+  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(response);
+  expect(screen.queryByText(/structured_result/)).toBeNull();
+});
+
 test("delegate_send: canonical raw output preserves the delegate response when formatted output has trailing metadata", () => {
   renderDelegateSendBody({
     output:
