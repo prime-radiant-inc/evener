@@ -828,34 +828,18 @@ type readGrantSource struct {
 // readGrantDeniedCase is one denylist-precedence fixture: a grant configured to
 // name paths the denylist (or default credential mask) covers.
 type readGrantDeniedCase struct {
-	host   HostFacts
-	policy func(Mode) SandboxPolicy
-	modes  []Mode
-	denied []string
+	host           HostFacts
+	policy         func(Mode) SandboxPolicy
+	modes          []Mode
+	denied         []string
+	mustStayMasked []string
 }
 
 // TestSpawnedOnlyReadGrants pins the resolver half of the 2026-08-06 and
-// 2026-08-07 rulings: a restricted session's spawned processes may read the
-// developer toolchain (macOS ships git as an xcrun shim that execs the real
-// binary out of it), the user's global git config (git fatals on a
-// present-but-unreadable one), and the session's hook/MCP-server paths. Those
-// grants never reach the model's file tools, which stay confined to the
-// worktree — the model gains no browse grant over anything in the home
-// directory or the plugin cache — and never become a write root in any mode.
-//
-// The read-only half of the rulings: adding a grant leaves both layers' write
-// roots, the protected git surfaces, the file-tool read surface and the
-// denylist byte-identical. The anti-hook-planting argument in
-// docs/internals/sandbox-internals.md rests on config being unWRITABLE, not on
-// it being unreadable.
-//
-// The other modes' spawned layer already reads anywhere-minus-the-denylist, so
-// the developer-tool and git-config grants add nothing there (a stray root list
-// would turn ReadAnywhere into a roots-only surface for a backend that consults
-// ReadRoots). The list is not empty by mode alone: the session's InfraReadRoots
-// (#6208) ride in Spawned.ReadRoots in these modes too, because a root under
-// /tmp is shadowed by the backend's private mount and only a ReadRoots entry
-// re-binds it; the infrastructure row expects its root there in every mode.
+// 2026-08-07 rulings for the developer-tool and global-git-config grants: each
+// row resolves its policy without and with the grant and checks the read-only
+// surface, restricted-mode read roots, shared-tree refusal and denylist
+// precedence.
 func TestSpawnedOnlyReadGrants(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -890,8 +874,12 @@ func TestSpawnedOnlyReadGrants(t *testing.T) {
 			// $DEVELOPER_DIR, so it is treated as untrusted input like any other configured
 			// root.
 			//
-			// Resolve's filterMasked must drop a developer root that is at or
-			// beneath a user-added secret directory.
+			// This row pins denylist precedence over the new grant, in both halves:
+			// the non-removable pseudo-filesystem floor and a user-added secret
+			// directory. Resolve's filterMasked must drop a developer root that is at
+			// or beneath either.
+			//
+			// "/proc" is on the non-removable floor; DenylistRemove must not free it.
 			name:    "developer tools grant stays on the spawned layer",
 			layouts: []func(*testing.T) string{mainRepo},
 			setup: func(t *testing.T, cwd string) readGrantSource {
@@ -926,12 +914,17 @@ func TestSpawnedOnlyReadGrants(t *testing.T) {
 					sharedTreeRefused:   []string{"/", "/Applications", home, filepath.Dir(home), os.TempDir(), "relative/not/absolute"},
 					sharedTreeGranted:   []string{cwd},
 					denied: []readGrantDeniedCase{{
-						host: darwinHostWithDeveloperTools(inSecret),
+						host: darwinHostWithDeveloperTools("/proc", "/proc/self", inSecret),
 						policy: func(mode Mode) SandboxPolicy {
-							return SandboxPolicy{Mode: mode, DenylistAdd: []string{secretDir}}
+							return SandboxPolicy{
+								Mode:           mode,
+								DenylistAdd:    []string{secretDir},
+								DenylistRemove: []string{"/proc"},
+							}
 						},
-						modes:  []Mode{ModeRestricted},
-						denied: []string{inSecret},
+						modes:          []Mode{ModeRestricted},
+						denied:         []string{"/proc", "/proc/self", inSecret},
+						mustStayMasked: []string{"/proc"},
 					}},
 				}
 			},
@@ -1030,60 +1023,6 @@ func TestSpawnedOnlyReadGrants(t *testing.T) {
 				}
 			},
 		},
-		{
-			// The session's hook/MCP paths join the SPAWNED read surface (which is
-			// what execs a hook script), and nothing else. They never reach the
-			// file-tool layer — the model must not gain a browse grant over the
-			// plugin cache just because a hook lives there — and never a write root
-			// in any mode. The spawned layer must carry the root explicitly in
-			// EVERY mode: reading anywhere is not enough, because the bwrap
-			// backends mount a private /tmp that shadows infra roots living there
-			// (#6208).
-			//
-			// Adding the session's hook/MCP paths changes NOTHING about what a
-			// session may write, in any mode or layout.
-			//
-			// The credential denylist is authoritative over the infrastructure
-			// grant, not the other way round: a hook or MCP server configured to
-			// live at (or under) a denylisted path does not get that path back.
-			name:    "infrastructure roots grant stays on the spawned layer",
-			layouts: []func(*testing.T) string{mainRepo, linkedWorktreeRepo},
-			setup: func(t *testing.T, cwd string) readGrantSource {
-				infra := clean(t.TempDir())
-				home := bwrapHost().Home
-				return readGrantSource{
-					bareHost:  bwrapHost(),
-					grantHost: bwrapHost(),
-					barePolicy: func(mode Mode) SandboxPolicy {
-						return SandboxPolicy{Mode: mode, Network: new(true)}
-					},
-					grantPolicy: func(mode Mode) SandboxPolicy {
-						return SandboxPolicy{Mode: mode, Network: new(true), InfraReadRoots: []string{infra}}
-					},
-					roots:               []string{infra},
-					unrestrictedSpawned: []string{infra},
-					sharedTreeHost:      bwrapHost(),
-					sharedTreePolicy:    SandboxPolicy{Mode: ModeRestricted, Network: new(true), InfraReadRoots: []string{infra}},
-					sharedTreeRefused:   nil,
-					sharedTreeGranted:   []string{infra},
-					denied: []readGrantDeniedCase{{
-						host: bwrapHost(),
-						policy: func(mode Mode) SandboxPolicy {
-							return SandboxPolicy{
-								Mode:    mode,
-								Network: new(true),
-								InfraReadRoots: []string{
-									filepath.Join(home, ".ssh"),
-									filepath.Join(home, ".ssh", "nested"),
-								},
-							}
-						},
-						modes:  []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted},
-						denied: []string{filepath.Join(home, ".ssh"), filepath.Join(home, ".ssh", "nested")},
-					}},
-				}
-			},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, layout := range tc.layouts {
@@ -1133,6 +1072,11 @@ func TestSpawnedOnlyReadGrants(t *testing.T) {
 				for _, dc := range src.denied {
 					for _, mode := range dc.modes {
 						denied := mustResolve(t, dc.policy(mode), dc.host, cwd)
+						for _, path := range dc.mustStayMasked {
+							if !slices.Contains(denied.MaskedPaths, path) {
+								t.Fatalf("the pseudo-filesystem floor must be non-removable; masked = %v", denied.MaskedPaths)
+							}
+						}
 						for _, root := range dc.denied {
 							if slices.Contains(denied.Spawned.ReadRoots, root) {
 								t.Errorf("%v: masked grant root %q must be dropped, got roots %v", mode, root, denied.Spawned.ReadRoots)
@@ -1221,42 +1165,71 @@ func TestResolveWithoutOptionalReadGrantsStillStarts(t *testing.T) {
 	}
 }
 
-// TestDeveloperToolRootsLoseToTheNonRemovableProcFloor pins the non-removable
-// pseudo-filesystem floor half of the developer-root denylist precedence:
-// "/proc" is on the non-removable floor; DenylistRemove must not free it, and
-// Resolve's filterMasked must drop a developer root at or beneath it.
-func TestDeveloperToolRootsLoseToTheNonRemovableProcFloor(t *testing.T) {
-	t.Parallel()
-	cwd := mainRepo(t)
-	host := darwinHostWithDeveloperTools("/proc", "/proc/self")
-	policy := SandboxPolicy{
-		Mode:           ModeRestricted,
-		DenylistRemove: []string{"/proc"},
+// TestInfraReadRootsJoinTheSpawnedReadLayerOnly pins the shape of the
+// 2026-08-06 ruling's grant: the session's hook/MCP paths join the SPAWNED read
+// surface (which is what execs a hook script), and nothing else. They never
+// reach the file-tool layer — the model must not gain a browse grant over the
+// plugin cache just because a hook lives there — and never a write root in any
+// mode.
+//
+// This test is the write-surface proof for the ruling: adding the session's
+// hook/MCP paths changes NOTHING about what a session may write, in any mode or
+// layout.
+//
+// This test pins the floor: a hook or MCP server configured to live at (or
+// under) a denylisted path does not get that path back. The credential denylist
+// is authoritative over the infrastructure grant, not the other way round.
+func TestInfraReadRootsJoinTheSpawnedReadLayerOnly(t *testing.T) {
+	root := mainRepo(t)
+	infra := clean(t.TempDir())
+	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+		t.Run(mode.String(), func(t *testing.T) {
+			pol := SandboxPolicy{Mode: mode, Network: new(true), InfraReadRoots: []string{infra}}
+			rp := mustResolve(t, pol, bwrapHost(), root)
+
+			if slices.Contains(rp.FileTool.ReadRoots, infra) {
+				t.Errorf("a hook/MCP path must not become a FILE-TOOL read root: %v", rp.FileTool.ReadRoots)
+			}
+			for _, w := range slices.Concat(rp.FileTool.WriteRoots, rp.Spawned.WriteRoots) {
+				if w == infra {
+					t.Errorf("a hook/MCP path must never become a write root: %v / %v", rp.FileTool.WriteRoots, rp.Spawned.WriteRoots)
+				}
+			}
+			// The spawned layer must carry the root explicitly in EVERY mode:
+			// reading anywhere is not enough, because the bwrap backends mount
+			// a private /tmp that shadows infra roots living there (#6208).
+			if !slices.Contains(rp.Spawned.ReadRoots, infra) {
+				t.Errorf("a hook/MCP path must be a spawned read root in every mode (reading anywhere does not survive the private /tmp), got roots %v", rp.Spawned.ReadRoots)
+			}
+		})
 	}
-	rp, err := Resolve(policy, host, cwd)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	if !slices.Contains(rp.MaskedPaths, "/proc") {
-		t.Fatalf("the pseudo-filesystem floor must be non-removable; masked = %v", rp.MaskedPaths)
-	}
-	for _, denied := range []string{"/proc", "/proc/self"} {
-		if slices.Contains(rp.Spawned.ReadRoots, denied) {
-			t.Errorf("masked developer root %q must be dropped, got roots %v", denied, rp.Spawned.ReadRoots)
+
+	infra = clean(t.TempDir())
+	for _, layout := range []func(*testing.T) string{mainRepo, linkedWorktreeRepo} {
+		root := layout(t)
+		for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+			base := mustResolve(t, SandboxPolicy{Mode: mode, Network: new(true)}, bwrapHost(), root)
+			with := mustResolve(t, SandboxPolicy{Mode: mode, Network: new(true), InfraReadRoots: []string{infra}}, bwrapHost(), root)
+			if !slices.Equal(base.FileTool.WriteRoots, with.FileTool.WriteRoots) {
+				t.Errorf("%v: file-tool write roots changed: %v -> %v", mode, base.FileTool.WriteRoots, with.FileTool.WriteRoots)
+			}
+			if !slices.Equal(base.Spawned.WriteRoots, with.Spawned.WriteRoots) {
+				t.Errorf("%v: spawned write roots changed: %v -> %v", mode, base.Spawned.WriteRoots, with.Spawned.WriteRoots)
+			}
+			if !slices.Equal(base.Git.ProtectedPaths, with.Git.ProtectedPaths) {
+				t.Errorf("%v: git protected paths changed: %v -> %v", mode, base.Git.ProtectedPaths, with.Git.ProtectedPaths)
+			}
 		}
 	}
-}
 
-// TestInfraReadRootsNeverUnmaskTheNonRemovableProcFloor pins the floor half of
-// the infrastructure-grant denylist precedence: a hook or MCP server configured
-// to live at (or under) a non-removable pseudo-filesystem path does not get that
-// path back. The credential denylist is authoritative over the infrastructure
-// grant, not the other way round.
-func TestInfraReadRootsNeverUnmaskTheNonRemovableProcFloor(t *testing.T) {
-	t.Parallel()
-	root := mainRepo(t)
+	root = mainRepo(t)
 	host := bwrapHost()
-	for _, masked := range []string{"/proc", "/proc/self"} {
+	for _, masked := range []string{
+		filepath.Join(host.Home, ".ssh"),           // a default credential dir
+		filepath.Join(host.Home, ".ssh", "nested"), // beneath one
+		"/proc", // the non-removable pseudo-fs floor
+		"/proc/self",
+	} {
 		for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
 			pol := SandboxPolicy{Mode: mode, Network: new(true), InfraReadRoots: []string{masked}}
 			rp := mustResolve(t, pol, host, root)
