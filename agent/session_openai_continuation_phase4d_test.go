@@ -264,6 +264,7 @@ func TestSession_OpenAIResponsesContinuationRegistryClientV2AnchorCutover(t *tes
 			defer sess.Close()
 			drainEvents(sess)
 
+			// TRIPWIRE: in-process httptest server with a scripted response, no real network I/O; only fires on a genuine hang.
 			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "real openai first user marker", nil); err != nil {
 				t.Fatalf("first ProcessInput: %v", err)

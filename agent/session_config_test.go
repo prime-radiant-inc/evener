@@ -469,6 +469,7 @@ func TestSession_ToolLoop_ExecutesToolsAndContinues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
+	// TRIPWIRE: the adapter is scripted in-process, but write_file performs a real file write to disk (verified below via os.ReadFile); only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "write a file", nil)
 	if err != nil {
