@@ -95,9 +95,9 @@ func TestTryAcquireBusyRendersTheHolderClasses(t *testing.T) {
 	if !errors.As(err, &busy) {
 		t.Fatalf("second busy try-acquire = %T (%v), want *hostops.BusyError", err, err)
 	}
-	wantHolder := hostops.Holder{Kind: hostops.HolderPlan}
-	if busy.Holder != wantHolder {
-		t.Fatalf("busy holder = %+v, want %+v with no operation reference", busy.Holder, wantHolder)
+	wantBusy := hostops.Busy(host.Name, hostops.Holder{Kind: hostops.HolderPlan})
+	if busy.Host != wantBusy.Host || busy.Holder != wantBusy.Holder {
+		t.Fatalf("busy error = %+v, want the plan form %+v", *busy, *wantBusy)
 	}
 	plan()
 }

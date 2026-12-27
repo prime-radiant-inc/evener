@@ -874,8 +874,8 @@ func TestTombstoneValidationBoundsOversizedFields(t *testing.T) {
 }
 
 // TestOpenRefusesAnOversizedTombstone pins the same rule at the load: a store
-// file carrying an oversized tombstone is refused, the refusal wrapping the
-// invalid-record sentinel for that tombstone.
+// file carrying an oversized tombstone is refused, the refusal naming the
+// field.
 func TestOpenRefusesAnOversizedTombstone(t *testing.T) {
 	body := `{"version":1,"sequence":1,"allocatorHighWaterMark":1,"compactSeq":1,"records":[],"tombstones":[` +
 		`{"id":"00000000000000000001","clientOperationId":"op-1","host":"` + strings.Repeat("h", MaxHostNameBytes+1) +
