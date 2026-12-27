@@ -1542,10 +1542,18 @@ describe("resource-backed Rail", () => {
 
   test("renders New session as a sticky floating action inside .body in both rail-scroll and parent-scroll modes, dismissing mobile chrome on click", () => {
     installState([sectionResource("live", [summary({ title: "Live resource" })])]);
-    const { unmount } = render(<Rail scrollOwner="rail" />);
+    const { container, unmount } = render(<Rail scrollOwner="rail" />);
 
     const button = screen.getByRole("button", { name: "New session" });
     expect(button.getAttribute("data-testid")).toBe("rail-new-session");
+    const body = container.querySelector(`.${railStyles.body}`);
+    const row = container.querySelector(`.${railStyles.newSessionRow}`);
+    expect(body).not.toBeNull();
+    expect(row).not.toBeNull();
+    expect(body?.contains(button)).toBe(true);
+    expect(row?.contains(button)).toBe(true);
+    expect(body?.lastElementChild).toBe(row);
+    expect(container.querySelector(`.${railStyles.header}`)?.contains(button)).toBe(false);
 
     try {
       fireEvent.click(button);
@@ -1555,8 +1563,9 @@ describe("resource-backed Rail", () => {
     }
     unmount();
 
-    // Mobile drawer (scrollOwner="parent") dismisses the drawer before
-    // navigating to /new.
+    // Mobile drawer (scrollOwner="parent") floats the same sticky FAB inside
+    // .body so it overlays the session list without an external Sheet footer,
+    // and dismisses the drawer before navigating to /new.
     const onDismiss = vi.fn();
     const drawerRender = render(
       <NavigationChromeProvider value={onDismiss}>
@@ -1564,6 +1573,8 @@ describe("resource-backed Rail", () => {
       </NavigationChromeProvider>,
     );
     const drawerButton = screen.getByTestId("rail-new-session");
+    const drawerBody = drawerRender.container.querySelector(`.${railStyles.body}`);
+    expect(drawerBody?.contains(drawerButton)).toBe(true);
     try {
       fireEvent.click(drawerButton);
       expect(onDismiss).toHaveBeenCalledOnce();
