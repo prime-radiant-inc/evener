@@ -164,6 +164,10 @@ func TestEnvFloorJudgesNpmrcCaches(t *testing.T) {
 		name    string
 		prepare func(t *testing.T) npmrcFloorFixture
 	}{
+		// npm can reach a cache only through .npmrc. If the overlay cannot serve it
+		// (a project cache that does not exist yet, or one whose overlay probe fails),
+		// the per-spawn floor must redirect npm_config_cache into the session temp;
+		// otherwise npm writes into read-only storage (#4542 review).
 		{
 			name: "missing project npmrc cache redirects",
 			prepare: func(t *testing.T) npmrcFloorFixture {
@@ -721,6 +725,8 @@ func TestEnvFloorRedirectsGoCacheVarsTheOverlayDoesNotServe(t *testing.T) {
 	if v, _ := envValue(out, "GOMODCACHE"); !strings.HasPrefix(v, tmp+"/") {
 		t.Errorf("an unserved GOMODCACHE must move into the session temp, got %q", v)
 	}
+	// With an overlay cache strategy the real cache paths the overlay serves stay
+	// (bwrap overlays them read-real/write-private); the floor must not redirect.
 	if v, _ := envValue(out, "GOCACHE"); v != home+"/.cache/go-build" {
 		t.Errorf("a served GOCACHE must keep its real path, got %q", v)
 	}
