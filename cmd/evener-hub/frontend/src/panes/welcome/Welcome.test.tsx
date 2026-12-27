@@ -93,11 +93,6 @@ test("shows the empty state when no session is open", () => {
   expect(emptyState.querySelector('[data-slot="hint"]')).toBeNull();
 });
 
-test('offers a "New session" action', () => {
-  render(<Welcome params={{}} paneId="welcome" focused={true} />);
-  expect(screen.getByRole("button", { name: "New session" })).toBeTruthy();
-});
-
 // The pane's standing CTA must read as a button, not bare text: it carries
 // Button's bordered "secondary" variant (quiet renders chromeless). "Jump
 // back in" owns primary when a resume candidate exists, so New session takes
