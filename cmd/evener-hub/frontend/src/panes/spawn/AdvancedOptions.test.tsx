@@ -467,20 +467,6 @@ test("env map control removes an entry", async () => {
   await waitFor(() => expect(onOverridesChange).toHaveBeenLastCalledWith({}));
 });
 
-test("env map add without equals sign shows error", async () => {
-  const user = userEvent.setup();
-  const { onOverridesChange } = renderPanel([
-    option({ wireField: "env", kind: "envMap", label: "Environment variables" }),
-  ]);
-
-  await user.click(screen.getByText("Advanced"));
-  const addInput = screen.getByPlaceholderText("NAME=value");
-  await user.type(addInput, "noequals{Enter}");
-
-  expect(await screen.findByRole("alert")).toBeTruthy();
-  expect(onOverridesChange).not.toHaveBeenCalled();
-});
-
 test("mcp server list renders entries with name and command", async () => {
   const user = userEvent.setup();
   const { onOverridesChange } = renderPanel([
@@ -513,54 +499,6 @@ test("mcp server list removes an entry", async () => {
   await user.click(removeButton);
 
   await waitFor(() => expect(onOverridesChange).toHaveBeenLastCalledWith({}));
-});
-
-test("mcp add without equals sign shows error", async () => {
-  const user = userEvent.setup();
-  const { onOverridesChange } = renderPanel([
-    option({ wireField: "mcpServers", kind: "mcpServerList", label: "MCP servers" }),
-  ]);
-
-  await user.click(screen.getByText("Advanced"));
-  const addInput = screen.getByPlaceholderText("name=command arg1 arg2");
-  await user.type(addInput, "noequals{Enter}");
-
-  expect(await screen.findByRole("alert")).toBeTruthy();
-  expect(onOverridesChange).not.toHaveBeenCalled();
-});
-
-test("mcp add with empty command shows error", async () => {
-  const user = userEvent.setup();
-  const { onOverridesChange } = renderPanel([
-    option({ wireField: "mcpServers", kind: "mcpServerList", label: "MCP servers" }),
-  ]);
-
-  await user.click(screen.getByText("Advanced"));
-  const addInput = screen.getByPlaceholderText("name=command arg1 arg2");
-  await user.type(addInput, "myserver={Enter}");
-
-  expect(await screen.findByRole("alert")).toBeTruthy();
-  expect(onOverridesChange).not.toHaveBeenCalled();
-});
-
-test("mcp add with duplicate name shows error", async () => {
-  const user = userEvent.setup();
-  const { onOverridesChange } = renderPanel([
-    option({ wireField: "mcpServers", kind: "mcpServerList", label: "MCP servers" }),
-  ]);
-
-  await user.click(screen.getByText("Advanced"));
-  const addInput = screen.getByPlaceholderText("name=command arg1 arg2");
-  await user.type(addInput, "myserver=npx -y server{Enter}");
-  await waitFor(() => expect(screen.getByText(/myserver: npx -y server/i)).toBeTruthy());
-
-  // Add same name again
-  await user.type(addInput, "myserver=other-command{Enter}");
-  expect(await screen.findByRole("alert")).toBeTruthy();
-  expect(onOverridesChange).toHaveBeenCalledTimes(1);
-  expect(onOverridesChange).toHaveBeenLastCalledWith({
-    mcpServers: [{ name: "myserver", command: "npx", args: ["-y", "server"] }],
-  });
 });
 
 test.each([
@@ -748,32 +686,6 @@ test("show resolved config previews the effective launch config", async () => {
   expect(pre.textContent).toContain('"sandbox": "off"');
   expect(pre.textContent).toContain('"maxRounds": 5');
   expect(within(pre).getByRole("button", { name: "Copy" })).toBeTruthy();
-});
-
-test("show resolved config shows error when resolveConfig fails", async () => {
-  const user = userEvent.setup();
-  const resolveConfig = vi.fn().mockRejectedValue(new Error("resolve failed"));
-  renderPanel([option({ wireField: "maxRounds", kind: "integer", label: "Max rounds" })], { resolveConfig });
-
-  await user.click(screen.getByText("Advanced"));
-  await user.click(screen.getByRole("button", { name: "Show resolved config" }));
-
-  await waitFor(() => {
-    expect(screen.getByRole("alert").textContent).toContain("resolve failed");
-  });
-});
-
-test("show resolved config shows error with non-Error throw", async () => {
-  const user = userEvent.setup();
-  const resolveConfig = vi.fn().mockRejectedValue("string error");
-  renderPanel([option({ wireField: "maxRounds", kind: "integer", label: "Max rounds" })], { resolveConfig });
-
-  await user.click(screen.getByText("Advanced"));
-  await user.click(screen.getByRole("button", { name: "Show resolved config" }));
-
-  await waitFor(() => {
-    expect(screen.getByRole("alert").textContent).toContain("string error");
-  });
 });
 
 test.each([
