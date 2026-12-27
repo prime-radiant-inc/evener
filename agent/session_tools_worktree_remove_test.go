@@ -29,16 +29,21 @@ import (
 // through wtRepo's shared operation helpers). These stay on real git because
 // their subject IS git's observable behavior:
 //
-//   - TestWorktreeRemove_BasicDispositionMatrix, ...ForceDoesNotDiscardUncommitted
-//     — real dirty detection and git's own refusal to discard uncommitted work.
-//     The scripted model reports every tree CLEAN, so a converted dirty gate
-//     would invert silently while still passing.
+//   - TestWorktreeRemove_BasicDispositionMatrix (the clean and force-dirty
+//     arms) — clean proves real git deregistration and its porcelain registry;
+//     force_dirty proves evener passes git's own force flag, which the scripted
+//     remove ignores.
+//   - TestWorktreeRemove_UntrackedDirtyRefusal — real git reports the untracked
+//     file in its status output, and the refusal names it.
+//   - TestWorktreeRemove_ForceDoesNotDiscardUncommitted — the dirty edit is to
+//     a tracked file; the scripted model derives only untracked dirtiness, so
+//     modified tracked files remain unmodeled and belong on real git.
 //   - TestWorktreeRemove_DeleteBranchMergedDeletesAfterGate,
 //     ...DeleteBranchUnmergedRefusesEvidenceSidecarKept,
 //     ...DeleteBranchMergeTargetUnknownRefusesWithEvidence,
 //     ...DetachedHeadReviewRefusesNeverInvokesLowercaseD — real ancestry. The
-//     model's `merge-base --is-ancestor` always succeeds, so every lane reads as
-//     merged and both verdicts of the gate would stop being distinguishable.
+//     scripted model has no commit graph and refuses `merge-base --is-ancestor`
+//     and `cherry` verdicts as unmodeled, so the real merge gate needs real git.
 //   - TestWorktreeRemove_BranchCheckedOutElsewhereSurfacesLocation — git's own
 //     one-checkout-per-branch rule and the location it reports
 //   - TestWorktreeRemove_OwnMarkerCrashResidueAutoUnlocksAndProceeds — the proof
@@ -97,6 +102,19 @@ func TestWorktreeRemove_NotInGitRepo(t *testing.T) {
 	_, err := s.worktreeRemove(context.Background(), "x", false, false, false)
 	if err == nil || !strings.Contains(err.Error(), "not in a git repository") {
 		t.Fatalf("remove outside a git repo: err = %v, want the not-in-a-git-repository error", err)
+	}
+}
+
+// TestWorktreeRemove_DispatchRequiresName covers the manage_worktree tool
+// dispatch layer's own "name is required" guard for the "remove" operation,
+// mirroring TestWorktreeCreate_RejectsInvalidName's empty-name case for
+// create but for remove's own case arm.
+func TestWorktreeRemove_DispatchRequiresName(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+	_, err := r.removeOp(t, map[string]any{"name": ""})
+	if err == nil || !strings.Contains(err.Error(), "name is required") {
+		t.Fatalf("remove with empty name: err = %v, want it to contain %q", err, "name is required")
 	}
 }
 
@@ -192,9 +210,57 @@ func TestWorktreeRemove_DirtyCheckErrorsWhenStatusFails(t *testing.T) {
 	}
 }
 
-// REAL git: the clean arm proves git really deregistered the worktree, and both
-// dirty arms turn on real dirty detection — the scripted model reports every tree
-// clean, so a converted dirty refusal would invert while still passing.
+// TestWorktreeRemove_UnmanagedProvenanceRefused covers remove targets that
+// resolve to no managed sidecar record and are refused before any removal.
+func TestWorktreeRemove_UnmanagedProvenanceRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		args     map[string]any
+		arrange  func(t *testing.T, r *wtRepo)
+		wantText string
+	}{
+		{
+			name: "nonexistent lane",
+			args: map[string]any{"name": "never-created"},
+		},
+		{
+			name: "target escapes managed dir through symlink",
+			args: map[string]any{"name": "escape", "force": true},
+			arrange: func(t *testing.T, r *wtRepo) {
+				canonicalMain := r.canonicalMain(t)
+				target := r.managedPath(t, canonicalMain, "escape")
+				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+					t.Fatalf("mkdir managed dir: %v", err)
+				}
+				outside := t.TempDir()
+				if err := os.Symlink(outside, target); err != nil {
+					t.Fatalf("symlink escape: %v", err)
+				}
+			},
+			wantText: "is not a managed worktree",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newScriptedLaneRepo(t).wt()
+			if tc.arrange != nil {
+				tc.arrange(t, r)
+			}
+			_, err := r.removeOp(t, tc.args)
+			if err == nil {
+				t.Fatalf("remove of %s: expected an error", tc.name)
+			}
+			if tc.wantText != "" && !strings.Contains(err.Error(), tc.wantText) {
+				t.Errorf("error = %q, want it to contain %q", err.Error(), tc.wantText)
+			}
+		})
+	}
+}
+
+// REAL git: the clean arm proves git really deregistered the worktree, and the
+// force_dirty arm proves evener actually passes git's force flag — the scripted
+// model's remove ignores force, so a converted force case would pass without it.
 func TestWorktreeRemove_BasicDispositionMatrix(t *testing.T) {
 	t.Run("clean", func(t *testing.T) {
 		t.Parallel()
@@ -243,36 +309,6 @@ func TestWorktreeRemove_BasicDispositionMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("dirty refusal", func(t *testing.T) {
-		t.Parallel()
-		r := newWorktreeRepo(t)
-		res, err := r.create(t, map[string]any{"name": "dirty-lane"})
-		if err != nil {
-			t.Fatalf("create dirty-lane: %v", err)
-		}
-		dirtyPath := res["path"].(string)
-		if err := os.WriteFile(filepath.Join(dirtyPath, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
-			t.Fatalf("write dirty-lane dirty file: %v", err)
-		}
-		before := r.s.currentEnv().WorkingDirectory()
-		_, err = r.removeOp(t, map[string]any{"name": "dirty-lane"})
-		if err == nil {
-			t.Fatal("expected remove of dirty-lane without force to error")
-		}
-		if !strings.Contains(err.Error(), "has uncommitted changes") {
-			t.Errorf("dirty-lane error = %q, want it to explain uncommitted changes", err.Error())
-		}
-		if !strings.Contains(err.Error(), "dirty.txt") {
-			t.Errorf("dirty-lane error must list the offending file, got: %v", err)
-		}
-		if got := r.s.currentEnv().WorkingDirectory(); got != before {
-			t.Errorf("env changed on a refused dirty-lane remove: got %q, want unchanged %q", got, before)
-		}
-		if _, statErr := os.Stat(dirtyPath); statErr != nil {
-			t.Errorf("dirty-lane removed despite the refusal: %v", statErr)
-		}
-	})
-
 	t.Run("force dirty", func(t *testing.T) {
 		t.Parallel()
 		r := newWorktreeRepo(t)
@@ -291,6 +327,39 @@ func TestWorktreeRemove_BasicDispositionMatrix(t *testing.T) {
 			t.Errorf("force-dirty-lane worktree dir survived remove: err=%v", statErr)
 		}
 	})
+}
+
+// TestWorktreeRemove_UntrackedDirtyRefusal covers the refusal to remove a lane
+// holding an untracked file without force_dirty; real git reports the
+// untracked file in its status output.
+func TestWorktreeRemove_UntrackedDirtyRefusal(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	res, err := r.create(t, map[string]any{"name": "dirty-lane"})
+	if err != nil {
+		t.Fatalf("create dirty-lane: %v", err)
+	}
+	dirtyPath := res["path"].(string)
+	if err := os.WriteFile(filepath.Join(dirtyPath, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+		t.Fatalf("write dirty-lane dirty file: %v", err)
+	}
+	before := r.s.currentEnv().WorkingDirectory()
+	_, err = r.removeOp(t, map[string]any{"name": "dirty-lane"})
+	if err == nil {
+		t.Fatal("expected remove of dirty-lane without force to error")
+	}
+	if !strings.Contains(err.Error(), "has uncommitted changes") {
+		t.Errorf("dirty-lane error = %q, want it to explain uncommitted changes", err.Error())
+	}
+	if !strings.Contains(err.Error(), "dirty.txt") {
+		t.Errorf("dirty-lane error must list the offending file, got: %v", err)
+	}
+	if got := r.s.currentEnv().WorkingDirectory(); got != before {
+		t.Errorf("env changed on a refused dirty-lane remove: got %q, want unchanged %q", got, before)
+	}
+	if _, statErr := os.Stat(dirtyPath); statErr != nil {
+		t.Errorf("dirty-lane removed despite the refusal: %v", statErr)
+	}
 }
 
 // --- 4: delete_branch on a merged branch deletes with -D after the gate ---
@@ -475,9 +544,9 @@ func TestWorktreeRemove_MarkSidecarRemovedFailsOnPermissionDenied(t *testing.T) 
 
 // --- 5: delete_branch on an unmerged branch refuses with evidence, keeps the branch and sidecar ---
 
-// REAL git: the refusal needs a genuinely UNMERGED tip. The scripted model's
-// `merge-base --is-ancestor` always succeeds, so every lane reads as merged and
-// this assertion would invert while still passing.
+// REAL git: the refusal needs a genuinely UNMERGED tip. The scripted model has
+// no commit graph and refuses `merge-base --is-ancestor` and `cherry` verdicts
+// as unmodeled, so this ancestry arm stays on real git.
 func TestWorktreeRemove_DeleteBranchUnmergedRefusesEvidenceSidecarKept(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
@@ -637,6 +706,9 @@ func TestWorktreeRemove_ForeignLockRefusesRegardlessOfForce(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), foreignReason) {
 		t.Errorf("error must name the foreign lock reason %q, got: %v", foreignReason, err)
+	}
+	if !strings.Contains(err.Error(), "force does not override a lock") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "force does not override a lock")
 	}
 	if _, statErr := os.Stat(path); statErr != nil {
 		t.Errorf("worktree removed despite the foreign-lock refusal: %v", statErr)
@@ -804,6 +876,12 @@ func TestWorktreeRemove_RemoveCurrentNoSafeRestoreEnvRefuses(t *testing.T) {
 	if !strings.Contains(err.Error(), "restore") {
 		t.Errorf("error should explain the missing restore env, got: %v", err)
 	}
+	if !strings.Contains(err.Error(), "no safe restore env") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "no safe restore env")
+	}
+	if !strings.Contains(err.Error(), "refusing to remove the active root") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "refusing to remove the active root")
+	}
 	if _, statErr := os.Stat(launchPath); statErr != nil {
 		t.Errorf("launch worktree removed despite the refusal: %v", statErr)
 	}
@@ -902,6 +980,9 @@ func TestWorktreeRemove_LiveWorkGuardRefusesViaStub(t *testing.T) {
 	if !strings.Contains(err.Error(), "job_abc123") {
 		t.Errorf("error should surface the live-work evidence, got: %v", err)
 	}
+	if !strings.Contains(err.Error(), "live work under") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "live work under")
+	}
 	if _, statErr := os.Stat(path); statErr != nil {
 		t.Errorf("worktree removed despite the live-work guard: %v", statErr)
 	}
@@ -944,9 +1025,9 @@ func TestWorktreeRemove_CrossCreatorUnlockedLaneProceeds(t *testing.T) {
 // still refused (needs force_dirty), so forcing past a provenance refusal
 // cannot silently discard an edit. The live S5 eval caught exactly this loss.
 //
-// REAL git: the whole test turns on real dirty detection. The scripted model
-// reports every tree clean, so the force refusal would silently stop firing while
-// the test still "passed".
+// REAL git: the scripted model derives only untracked dirtiness; the edit here is
+// to a tracked file, whose modified status it leaves unmodeled, so real git is
+// needed to prove the refusal fires.
 func TestWorktreeRemove_ForceDoesNotDiscardUncommitted(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
