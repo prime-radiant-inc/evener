@@ -2464,6 +2464,22 @@ test.each(["session", "explicit settings route"])(
   },
 );
 
+test.each([
+  { name: "falls back to opening welcome when localStorage has nothing saved", saved: undefined },
+  {
+    name: "falls back to opening welcome when localStorage contains malformed JSON",
+    saved: "{not valid json",
+  },
+  {
+    name: "falls back to opening welcome when localStorage contains structurally-invalid dockview JSON",
+    saved: JSON.stringify({ nonsense: true }),
+  },
+])("$name", async ({ saved }) => {
+  if (saved !== undefined) localStorage.setItem(LAYOUT_KEY, saved);
+  render(<DockHost />);
+  expect(await screen.findByText("No session open")).toBeTruthy();
+});
+
 test("falls back to opening welcome when localStorage has nothing saved", async () => {
   render(<DockHost />);
   expect(await screen.findByText("No session open")).toBeTruthy();
