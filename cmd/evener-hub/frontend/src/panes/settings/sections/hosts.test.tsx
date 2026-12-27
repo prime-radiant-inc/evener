@@ -1479,6 +1479,35 @@ test("a replacement failure starts its Technical details collapsed and an identi
   expect(disclosure().open).toBe(true);
 });
 
+test("a legacy raw operation message folds behind Technical details without a structured diagnostic", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const fake = connectReadyFakeClient();
+    const raw = 'command "uname -s": run failed: exit status 255: Host key verification failed.';
+    fake.on("evener/host/operations", () => ({
+      operations: [operationRecord({ state: "failed", result: { ok: false, message: raw } })],
+    }));
+    const { betaSheet } = await startDeploy(fake);
+    await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
+
+    await waitFor(() =>
+      expect(within(betaSheet).getByRole("alert").textContent).toContain("Host key verification failed."),
+    );
+    expect(listRowFor("beta").textContent).toContain("Host key verification failed.");
+    expect(listRowFor("beta").textContent).not.toContain("exit status");
+    const operationDisclosure = betaSheet.querySelector(
+      '[data-testid="host-operation-diagnostic:beta"]',
+    ) as HTMLDetailsElement;
+    expect(operationDisclosure.open).toBe(false);
+    expect(betaSheet.querySelector("pre code")).toBeNull();
+
+    fireEvent.click(operationDisclosure.querySelector("summary")!);
+    await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(raw));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a replayed operation renders its past terminal outcome, never a fresh Deploying row", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
