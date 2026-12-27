@@ -87,6 +87,210 @@ func TestDeployBuildsPushesAtomicallyAndCleansStaging(t *testing.T) {
 	}
 }
 
+func TestDeployTargetResolution(t *testing.T) {
+	const (
+		defaultExe  = "/home/dev/.local/bin/evener"
+		pathExe     = "/usr/local/bin/evener"
+		symlinkExe  = "/opt/evener/1.2.3/evener"
+		quotedDir   = "/opt/my evener/bin;rm"
+		quotedExe   = "/opt/my evener/bin;rm/evener"
+		optExe      = "/opt/evener/bin/evener"
+		evenerBuild = "x"
+	)
+	buildCalled := false
+	for _, tc := range []struct {
+		name          string
+		host          hostreg.Host
+		opts          Options
+		preflight     Preflight
+		deployTarget  bool
+		setup         func(t *testing.T, f *pushDeployHost)
+		wantTarget    string
+		wantPush      string
+		wantPushBytes int64
+		wantErr       bool
+		wantErrText   string
+		check         func(t *testing.T, f *pushDeployHost, got string, err error)
+	}{
+		{
+			name:         "configured evener_path under a non-default directory",
+			host:         hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/current/evener"},
+			preflight:    Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"},
+			deployTarget: true,
+			wantTarget:   "/opt/evener/current/evener",
+		},
+		{
+			name:         "default resolution with no evener_path",
+			host:         hostreg.Host{Name: "beta", SSH: "beta.example"},
+			preflight:    Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"},
+			deployTarget: true,
+			setup: func(t *testing.T, f *pushDeployHost) {
+				f.resolved[defaultExe] = defaultExe
+				f.answer(opCommandLookup, func([]string) ([]byte, error) { return []byte(defaultExe + "\n"), nil })
+			},
+			wantTarget: defaultExe,
+		},
+		{
+			name:      "empty evener_path resolves the remote PATH evener",
+			host:      hostreg.Host{Name: "alpha", SSH: "alpha.example"},
+			opts:      Options{BuildBinary: writeTestBinary(evenerBuild)},
+			preflight: Preflight{OS: "linux", Arch: "amd64"},
+			setup: func(t *testing.T, f *pushDeployHost) {
+				f.resolved[defaultExe] = defaultExe
+				f.answer(opCommandLookup, func([]string) ([]byte, error) {
+					return []byte(defaultExe + "\n"), nil
+				})
+			},
+			wantPush:      defaultExe,
+			wantPushBytes: int64(len(evenerBuild)),
+		},
+		{
+			name:      "configured target with spaces and shell metacharacters is quoted",
+			host:      hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: quotedExe},
+			opts:      Options{BuildBinary: writeTestBinary(evenerBuild)},
+			preflight: Preflight{OS: "linux", Arch: "amd64"},
+			setup: func(t *testing.T, f *pushDeployHost) {
+				f.answer(opResolveExec, func([]string) ([]byte, error) { return []byte(quotedExe + "\n"), nil })
+			},
+			check: func(t *testing.T, f *pushDeployHost, _ string, _ error) {
+				testDirRemote := strings.Join(f.dirProbe, " ")
+				pushRemote := f.pushCommand()
+				if !strings.Contains(testDirRemote, "test -d "+shellquote.RemoteWord(quotedDir)) {
+					t.Fatalf("test -d does not quote the path with a space: %q", testDirRemote)
+				}
+				wantPush := pushBinaryRemote(quotedExe, int64(len(evenerBuild)))
+				if !strings.Contains(pushRemote, wantPush) {
+					t.Fatalf("push does not quote the paths:\n got %q\nwant it to contain %q", pushRemote, wantPush)
+				}
+			},
+		},
+		{
+			name:          "symlinked evener_path pushes to the resolved executable",
+			host:          hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: pathExe},
+			opts:          Options{BuildBinary: writeTestBinary(evenerBuild)},
+			preflight:     Preflight{OS: "linux", Arch: "amd64"},
+			setup:         func(t *testing.T, f *pushDeployHost) { f.resolved[pathExe] = symlinkExe },
+			wantPush:      symlinkExe,
+			wantPushBytes: int64(len(evenerBuild)),
+			check: func(t *testing.T, f *pushDeployHost, _ string, _ error) {
+				pushRemote := f.pushCommand()
+				if strings.Contains(pushRemote, shellquote.RemoteWord(pathExe)) {
+					t.Fatalf("push replaces the symlink %q instead of its target: %q", pathExe, pushRemote)
+				}
+			},
+		},
+		{
+			name: "missing configured target directory fails before building",
+			host: hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/nope/bin/evener"},
+			opts: Options{BuildBinary: func(context.Context, string, string, string) error {
+				buildCalled = true
+				return nil
+			}},
+			preflight: Preflight{OS: "linux", Arch: "amd64"},
+			setup: func(t *testing.T, f *pushDeployHost) {
+				f.answer(opInstallDirProbe, func([]string) ([]byte, error) {
+					return []byte("test: /nope/bin: No such file or directory\n"), errors.New("exit status 1")
+				})
+			},
+			wantErr:     true,
+			wantErrText: "/nope/bin",
+			check: func(t *testing.T, _ *pushDeployHost, _ string, _ error) {
+				if buildCalled {
+					t.Fatal("build ran despite missing target directory")
+				}
+			},
+		},
+		{
+			name:         "multiline command -v output is refused before resolving",
+			host:         hostreg.Host{Name: "alpha", SSH: "alpha.example"},
+			deployTarget: true,
+			setup: func(t *testing.T, f *pushDeployHost) {
+				f.answer(opCommandLookup, func([]string) ([]byte, error) {
+					return []byte("/usr/local/bin/evener\nnote: wrapper\n"), nil
+				})
+			},
+			wantErr: true,
+			check: func(t *testing.T, f *pushDeployHost, got string, err error) {
+				if got != "" || f.resolves != 0 {
+					t.Fatalf("ambiguous path reached resolver: target=%q err=%v resolver=%q", got, err, strings.Join(f.resolve, " "))
+				}
+			},
+		},
+		{
+			name:      "push creates a missing configured evener_path target",
+			host:      hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: optExe},
+			opts:      Options{BuildBinary: writeTestBinary(evenerBuild)},
+			preflight: Preflight{OS: "linux", Arch: "amd64"},
+			setup: func(t *testing.T, f *pushDeployHost) {
+				f.answer(opResolveExec, func([]string) ([]byte, error) { return nil, exitStatus(t, 1) })
+				f.answer(opCreateTarget, func([]string) ([]byte, error) { return []byte(optExe + "\n"), nil })
+			},
+			wantPush:      optExe,
+			wantPushBytes: int64(len(evenerBuild)),
+		},
+		{
+			name:      "fresh host falls back to the installer default target",
+			host:      hostreg.Host{Name: "alpha", SSH: "alpha.example"},
+			opts:      Options{BuildBinary: writeStageBinary},
+			preflight: Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"},
+			setup: func(t *testing.T, f *pushDeployHost) {
+				f.answer(opCommandLookup, func([]string) ([]byte, error) {
+					return []byte(evenerPathMissingMarker + "\n"), nil
+				})
+				f.answer(opMakeDir, func([]string) ([]byte, error) { return nil, nil })
+				f.answer(opResolveExec, func([]string) ([]byte, error) { return nil, exitStatus(t, 1) })
+				f.answer(opCreateTarget, func([]string) ([]byte, error) { return []byte(defaultExe + "\n"), nil })
+			},
+			wantTarget:    defaultExe,
+			wantPush:      defaultExe,
+			wantPushBytes: int64(len("staged-binary")),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buildCalled = false
+			f := newPushDeployHost(t, tc.host, tc.opts)
+			if tc.setup != nil {
+				tc.setup(t, f)
+			}
+			var got string
+			var err error
+			if tc.deployTarget {
+				got, err = f.m.deployTarget(context.Background(), tc.host, tc.preflight)
+			} else {
+				got, err = f.m.deploy(context.Background(), tc.host, tc.preflight, nil, nil)
+			}
+			if tc.wantErr {
+				if !errors.Is(err, ErrDeploy) {
+					t.Fatalf("err = %v, want ErrDeploy", err)
+				}
+			} else if err != nil {
+				t.Fatalf("deploy: %v", err)
+			}
+			if tc.wantErrText != "" && !strings.Contains(err.Error(), tc.wantErrText) {
+				t.Fatalf("error does not name the missing directory: %v", err)
+			}
+			if tc.wantTarget != "" && got != tc.wantTarget {
+				t.Fatalf("deploy target = %q, want %q", got, tc.wantTarget)
+			}
+			if tc.wantPush != "" {
+				wantPush := pushBinaryRemote(tc.wantPush, tc.wantPushBytes)
+				if !strings.Contains(f.pushCommand(), wantPush) {
+					t.Fatalf("push = %q, want it to contain %q", f.pushCommand(), wantPush)
+				}
+			}
+			if tc.check != nil {
+				tc.check(t, f, got, err)
+			}
+		})
+	}
+}
+
+func writeTestBinary(body string) func(context.Context, string, string, string) error {
+	return func(_ context.Context, _, _, out string) error {
+		return os.WriteFile(out, []byte(body), 0o755)
+	}
+}
+
 // TestDeployTargetDirectoryMissingFailsClearly covers a non-empty evener_path
 // whose directory does not exist: a clear ErrDeploy, and no build.
 func TestDeployTargetDirectoryMissingFailsClearly(t *testing.T) {
