@@ -903,6 +903,70 @@ func TestGrepNativeSkipsDenylist(t *testing.T) {
 	}
 }
 
+// TestGrepSandboxedUsesNativeWalkWhateverRipgrepState: a sandboxed grep never
+// surfaces a match from a denylisted descendant under an allowed base, whether
+// ripgrep is absent or present with output that would leak it. The rg
+// subprocess is unconfined, so a sandboxed session always uses the
+// denylist-aware native walk.
+func TestGrepSandboxedUsesNativeWalkWhateverRipgrepState(t *testing.T) {
+	t.Parallel()
+	const pat = "NEEDLE_TOKEN"
+	for _, tc := range []struct {
+		name      string
+		rgPresent bool
+	}{
+		{name: "rg absent"},
+		{name: "rg present", rgPresent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, home, worktree := sandboxedEnvWithDenylist(t, sandbox.ModeReadOnly, filepath.Join("~", "vault"))
+			if tc.rgPresent {
+				rg := rgStreamFixture(t, t.TempDir(), "rg", []byte(filepath.Join(home, "vault", "secret.txt")+"\x001:"+pat+" in vault\n"))
+				env.lookPath = func(string) (string, error) { return rg, nil }
+			} else {
+				env.lookPath = func(string) (string, error) { return "", errors.New("no rg") }
+			}
+			vaultDir := filepath.Join(home, "vault")
+			if err := os.MkdirAll(vaultDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(vaultDir, "secret.txt"), []byte(pat+" in vault\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(worktree, "visible.txt"), []byte(pat+" in worktree\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			dirRes, err := env.GrepStructured(context.Background(), pat, home, "", false, 100, "content")
+			if err != nil {
+				t.Fatalf("GrepStructured(dir): %v", err)
+			}
+			if strings.Contains(dirRes.Text, "vault") {
+				t.Errorf("sandboxed grep leaked a denylisted match:\n%s", dirRes.Text)
+			}
+			if !strings.Contains(dirRes.Text, "visible.txt") {
+				t.Errorf("sandboxed grep should still match non-denylisted files:\n%s", dirRes.Text)
+			}
+			if len(dirRes.Rows) != 1 || dirRes.Rows[0].Path != "visible.txt" || dirRes.Rows[0].Line != 1 || dirRes.Rows[0].Text != pat+" in worktree" || dirRes.Truncated {
+				t.Fatalf("GrepStructured(dir) rows = %+v (truncated=%v), want 1 match at visible.txt:1", dirRes.Rows, dirRes.Truncated)
+			}
+
+			filePath := filepath.Join(worktree, "visible.txt")
+			fileRes, err := env.GrepStructured(context.Background(), pat, filePath, "", false, 100, "content")
+			if err != nil {
+				t.Fatalf("GrepStructured(file): %v", err)
+			}
+			if !strings.Contains(fileRes.Text, pat+" in worktree") {
+				t.Fatalf("GrepStructured(file) text = %q, want match text", fileRes.Text)
+			}
+			if len(fileRes.Rows) != 1 || fileRes.Rows[0].Path != "visible.txt" || fileRes.Rows[0].Line != 1 || fileRes.Rows[0].Text != pat+" in worktree" || fileRes.Truncated {
+				t.Fatalf("GrepStructured(file) rows = %+v (truncated=%v), want 1 match at visible.txt:1", fileRes.Rows, fileRes.Truncated)
+			}
+		})
+	}
+}
+
 // TestGrepSandboxedIgnoresRipgrep: a sandboxed grep must not surface matches from a
 // denylisted descendant under an allowed base, EVEN when ripgrep is present. The rg
 // subprocess is unconfined in M2 (its kernel wrapping is M3), so a sandboxed session

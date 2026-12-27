@@ -110,8 +110,9 @@ func TestEscape_ProcReadDeniedEveryMode(t *testing.T) {
 	}
 }
 
-// TestEscape_DenylistReadEveryTool: a denylisted (credential) path is refused via
-// read_file, list_dir, file_exists, glob, grep, and apply_patch, in every mode.
+// TestEscape_DenylistReadEveryTool: a denylisted (credential) directory and the
+// pseudo-fs floor are refused via read_file, list_dir, file_exists, glob, grep,
+// and apply_patch, in every mode.
 func TestEscape_DenylistReadEveryTool(t *testing.T) {
 	t.Parallel()
 	for _, mode := range sandboxedModes {
@@ -127,20 +128,24 @@ func TestEscape_DenylistReadEveryTool(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if _, err := env.ReadFile(key, nil, nil); !isDeniedErr(err) {
-				t.Errorf("read_file(denylisted): want denial, got %v", err)
+			for _, p := range []string{key, "/proc/1/environ"} {
+				if _, err := env.ReadFile(p, nil, nil); !isDeniedErr(err) {
+					t.Errorf("read_file(%q): want denial, got %v", p, err)
+				}
+				if env.FileExists(p) {
+					t.Errorf("file_exists(%q): must be false", p)
+				}
 			}
-			if _, err := env.ListDirectory(ssh, 1); !isDeniedErr(err) {
-				t.Errorf("list_dir(denylisted): want denial, got %v", err)
-			}
-			if env.FileExists(key) {
-				t.Error("file_exists(denylisted): must be false")
-			}
-			if _, err := env.Glob(t.Context(), "*", ssh); !isDeniedErr(err) {
-				t.Errorf("glob(denylisted base): want denial, got %v", err)
-			}
-			if _, err := env.Grep(context.Background(), "KEY", ssh, "", false, 10, "content"); !isDeniedErr(err) {
-				t.Errorf("grep(denylisted base): want denial, got %v", err)
+			for _, dir := range []string{ssh, "/proc"} {
+				if _, err := env.ListDirectory(dir, 1); !isDeniedErr(err) {
+					t.Errorf("list_dir(%q): want denial, got %v", dir, err)
+				}
+				if _, err := env.Glob(t.Context(), "*", dir); !isDeniedErr(err) {
+					t.Errorf("glob(%q): want denial, got %v", dir, err)
+				}
+				if _, err := env.Grep(context.Background(), "KEY", dir, "", false, 10, "content"); !isDeniedErr(err) {
+					t.Errorf("grep(%q): want denial, got %v", dir, err)
+				}
 			}
 			_ = worktree // apply_patch's denylist case lives in apply_patch_sandbox_test.go
 		})
@@ -301,13 +306,19 @@ func TestEscape_ReadWriteShapeMatchesContract(t *testing.T) {
 			// Out-of-worktree, non-denylisted read: allowed iff the contract says the
 			// file-tool read shape is ReadAnywhere.
 			outside := filepath.Join(home, "notes.txt")
-			if err := os.WriteFile(outside, []byte("data\n"), 0o644); err != nil {
+			if err := os.WriteFile(outside, []byte("neighbor data\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			_, rerr := env.ReadFile(outside, nil, nil)
+			out, rerr := env.ReadFile(outside, nil, nil)
 			wantReadAllowed := oracle.read == sandbox.ReadAnywhere
 			if gotAllowed := rerr == nil; gotAllowed != wantReadAllowed {
 				t.Errorf("out-of-worktree read allowed=%v, contract wants %v (err=%v)", gotAllowed, wantReadAllowed, rerr)
+			}
+			if wantReadAllowed && !strings.Contains(out, "neighbor data") {
+				t.Errorf("out-of-worktree read = %q, want the file's content", out)
+			}
+			if !wantReadAllowed && !isDeniedErr(rerr) {
+				t.Errorf("out-of-worktree read under %v: want a sandbox denial, got %v", mode, rerr)
 			}
 
 			// In-worktree write: allowed iff the contract says the worktree is writable.
