@@ -87,6 +87,9 @@ type armScenario struct {
 	name  string
 	build func(t *testing.T) (env *LocalExecutionEnvironment, target string)
 	want  map[string]armOutcome
+	// check runs the scenario's further state assertion after the outcome,
+	// when the base test made one.
+	check func(t *testing.T, env *LocalExecutionEnvironment)
 }
 
 func writeArmFixture(t *testing.T, path string) {
@@ -150,6 +153,8 @@ func TestFileOpArmParity(t *testing.T) {
 			want: allArmOps(outcomeAllowed),
 		},
 		{
+			// T3: every mutation entry refuses a relative path under a dead working
+			// directory and leaves the deleted directory deleted.
 			// Mutations name the dead working directory; reads and the raw read
 			// do not check for it and just fail on the missing file.
 			name: "off, working directory deleted",
@@ -164,6 +169,7 @@ func TestFileOpArmParity(t *testing.T) {
 			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
 				"read": outcomeFailed, "rawRead": outcomeFailed,
 			}),
+			check: func(t *testing.T, env *LocalExecutionEnvironment) { checkRootAbsent(t, env.RootDir) },
 		},
 		{
 			name:  "sandboxed read-only",
@@ -192,6 +198,10 @@ func TestFileOpArmParity(t *testing.T) {
 			}),
 		},
 		{
+			// T1b: a root never opened (its descriptor was never captured) must refuse the
+			// same way. Left unfixed, a cold relative RemovePath returns nil — the
+			// best-effort remove treats the missing root as "already gone" and reports
+			// success without doing anything.
 			// The sandbox root is gone: mutations name the dead anchor; reads skip
 			// that check and fail on the missing file.
 			name: "sandboxed writable, root deleted",
@@ -205,6 +215,28 @@ func TestFileOpArmParity(t *testing.T) {
 			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
 				"read": outcomeFailed, "rawRead": outcomeFailed,
 			}),
+			check: func(t *testing.T, env *LocalExecutionEnvironment) { checkRootAbsent(t, env.RootDir) },
+		},
+		{
+			// T1: every relative mutation entry refuses under a dead sandbox root, naming
+			// the recovery, and neither recreates the deleted root nor lands anything.
+			name: "sandboxed writable, root deleted with captured descriptor",
+			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
+				env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
+				// Capture the sandbox root fd the way a real session does: one successful
+				// relative write opens and caches the root descriptor.
+				if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
+					t.Fatalf("seed write (root fd capture): %v", err)
+				}
+				if err := os.RemoveAll(worktree); err != nil {
+					t.Fatalf("remove sandbox root: %v", err)
+				}
+				return env, "nested/file.txt"
+			},
+			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
+				"read": outcomeFailed, "rawRead": outcomeFailed,
+			}),
+			check: func(t *testing.T, env *LocalExecutionEnvironment) { checkRootAbsent(t, env.RootDir) },
 		},
 		{
 			name:  "granted scratch",
@@ -220,6 +252,9 @@ func TestFileOpArmParity(t *testing.T) {
 					env, target := sc.build(t)
 					if got, want := classifyArm(op.run(env, target)), sc.want[op.name]; got != want {
 						t.Fatalf("%s on %s arm: outcome %d, want %d", op.name, sc.name, got, want)
+					}
+					if sc.check != nil {
+						sc.check(t, env)
 					}
 				})
 			}
