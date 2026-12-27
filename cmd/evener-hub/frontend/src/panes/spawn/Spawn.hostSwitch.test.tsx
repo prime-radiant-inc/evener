@@ -352,27 +352,6 @@ test("no host picker renders when the manifest has only local", async () => {
   expect(screen.queryByTestId("spawn-host-summary")).toBeNull();
 });
 
-test("choosing a non-local host sends source and persists it in the draft", async () => {
-  const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient();
-  window.history.pushState({}, "", "/new?dir=/tmp/host-target");
-  renderSpawn(fake);
-  await settled();
-
-  await chooseHost("buildbox");
-  await fillPrompt(user, "run on buildbox");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
-  expect(params.source).toBe("buildbox");
-  expect(completionDraft("/tmp/host-target").fields.getState().source).toBe("buildbox");
-});
-
 // A Memory Off is consent, not preference: the host-switch reconciliation
 // may drop a preference the new host never heard of, but silently re-enabling
 // memory the person turned off is the one drop this pane must not make. The
@@ -1236,23 +1215,26 @@ test("a host answering valid with no path seeds no directory", async () => {
   expect(workingDir().dataset.state).toBe("unset");
 });
 
-test("a local host choice omits source from the thread/start request", async () => {
+// The selection is recorded in the draft on the choice itself.
+test("choosing a non-local host sends source and persists it in the draft", async () => {
   const user = setupUser();
   seedSources([
     { id: "local", label: "Local", kind: "local", online: true },
     { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
   ]);
   const fake = readyClient();
-  window.history.pushState({}, "", "/new?dir=/tmp/local-target");
+  window.history.pushState({}, "", "/new?dir=/tmp/host-target");
   renderSpawn(fake);
   await settled();
 
-  await fillPrompt(user, "stay local");
+  await chooseHost("buildbox");
+  await fillPrompt(user, "run on buildbox");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
 
   const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
-  expect(params).not.toHaveProperty("source");
+  expect(params.source).toBe("buildbox");
+  expect(completionDraft("/tmp/host-target").fields.getState().source).toBe("buildbox");
 });
 
 // A draft can name a remote host while the manifest is not (yet) readable: a
@@ -1384,6 +1366,25 @@ test("a host that returns online after its offline fallback stays on local", asy
   expect(params).not.toHaveProperty("source");
 });
 
+test("a local host choice omits source from the thread/start request", async () => {
+  const user = setupUser();
+  seedSources([
+    { id: "local", label: "Local", kind: "local", online: true },
+    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+  ]);
+  const fake = readyClient();
+  window.history.pushState({}, "", "/new?dir=/tmp/local-target");
+  renderSpawn(fake);
+  await settled();
+
+  await fillPrompt(user, "stay local");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+
+  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  expect(params).not.toHaveProperty("source");
+});
+
 // The other fallback: a draft naming a host that has left the manifest
 // entirely (removed while the draft lived). The picker shows local and the
 // wire omits source rather than launching the unknown host.
@@ -1421,18 +1422,26 @@ test("a draft naming a host removed from the manifest shows local and omits sour
 // exists only on the remote reads as missing here, and confirming "Create &
 // start" would create the directory on THIS host before the remote launch still
 // failed on its own cwd. The remote hub validates its own cwd via thread/start.
-test("a remote host submission skips the controller-local directory preflight", async () => {
-  const user = setupUser();
+//
+// The client stages the shared fixture for a remote-only cwd: the controller's
+// local check calls the path a creatable missing directory (left ungated, the
+// preflight opens the Create & start dialog and never reaches thread/start).
+function remoteMissingCwdClient(configure?: (client: FakeClient) => void): FakeClient {
   seedSources([
     { id: "local", label: "Local", kind: "local", online: true },
     { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
   ]);
-  // A cwd the local check calls a creatable missing directory: left ungated, the
-  // preflight opens the Create & start dialog and never reaches thread/start.
-  const fake = readyClient((f) =>
-    f.on("evener/path/validate", ({ path }) => ({ path, valid: false, error: "no such file or directory" })),
-  );
+  const fake = readyClient((client) => {
+    client.on("evener/path/validate", ({ path }) => ({ path, valid: false, error: "no such file or directory" }));
+    configure?.(client);
+  });
   window.history.pushState({}, "", "/new?dir=/remote/only/path");
+  return fake;
+}
+
+test("a remote host submission skips the controller-local directory preflight", async () => {
+  const user = setupUser();
+  const fake = remoteMissingCwdClient();
   renderSpawn(fake);
   await settled();
 
@@ -1508,19 +1517,12 @@ test("a remote host submission is not blocked by missing controller-local provid
 // and rejects a cwd it cannot see).
 test("a remote launch rejected by the selected host surfaces that host's own error", async () => {
   const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient((f) => {
-    // The controller would call this cwd a creatable missing directory...
-    f.on("evener/path/validate", ({ path }) => ({ path, valid: false, error: "no such file or directory" }));
-    // ...and the selected host rejects it as its own cwd failure.
-    f.on("thread/start", () => {
+  const fake = remoteMissingCwdClient((client) => {
+    // The selected host rejects the remote cwd as its own cwd failure.
+    client.on("thread/start", () => {
       throw new WireError("cwd: no such file or directory on buildbox", -32602);
     });
   });
-  window.history.pushState({}, "", "/new?dir=/remote/only/path");
   renderSpawn(fake);
   await settled();
 
@@ -1649,56 +1651,32 @@ test("a remote host submission is not blocked by controller-local plugin issues"
 // model ladder) belong to THIS controller. A value supported only by the
 // selected host must not be refused locally - the value rides thread/start and
 // the remote hub validates it.
-test("a remote host does not pre-validate /model against the controller catalog", async () => {
+test.each([
+  ["/model buildbox-only/model-x", "/tmp/remote-model", { modelProvider: "buildbox-only", model: "model-x" }],
+  ["/reasoning-effort ultra", "/tmp/remote-effort", { reasoningEffort: "ultra" }],
+] as const)("a remote host does not pre-validate the %s slash value", async (command, dir, expected) => {
   const user = setupUser();
   seedSources([
     { id: "local", label: "Local", kind: "local", online: true },
     { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
   ]);
   const fake = readyClient();
-  window.history.pushState({}, "", "/new?dir=/tmp/remote-model");
+  window.history.pushState({}, "", `/new?dir=${dir}`);
   renderSpawn(fake);
   await settled();
 
   await chooseHost("buildbox");
-  // A model absent from the controller's catalog: a local target would toast
-  // `unknown value` and never reach thread/start.
-  await user.type(promptField(), "/model buildbox-only/model-x");
+  // A value outside the controller's catalog or ladder: a local target would
+  // toast `unknown value` and never reach thread/start.
+  await user.type(promptField(), command);
   await user.keyboard("{Escape}");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
 
   const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
   expect(params.source).toBe("buildbox");
-  expect(params.modelProvider).toBe("buildbox-only");
-  expect(params.model).toBe("model-x");
+  expect(params).toMatchObject(expected);
   // The builtin is consumed, not forwarded as a literal first turn.
-  expect(params.input).toEqual([]);
-  expect(getToasts()).toEqual([]);
-});
-
-test("a remote host does not pre-validate /reasoning-effort against the controller ladder", async () => {
-  const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient();
-  window.history.pushState({}, "", "/new?dir=/tmp/remote-effort");
-  renderSpawn(fake);
-  await settled();
-
-  await chooseHost("buildbox");
-  // A level outside the controller's ladder: a local target would toast
-  // `unknown value` and never reach thread/start.
-  await user.type(promptField(), "/reasoning-effort ultra");
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
-  expect(params.source).toBe("buildbox");
-  expect(params.reasoningEffort).toBe("ultra");
   expect(params.input).toEqual([]);
   expect(getToasts()).toEqual([]);
 });

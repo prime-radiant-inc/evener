@@ -1,6 +1,13 @@
 import "../session/testing/editorGeometry";
-import type { HostRequestParams, InstanceEntry, LaunchOption, ThreadStartResponse } from "@evener/appwire-client";
+import type {
+  HostRequestParams,
+  InstanceEntry,
+  LaunchConfigLayer,
+  LaunchOption,
+  ThreadStartResponse,
+} from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
+import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { hubInstance } from "@evener/appwire-client/testing/hubWireFixtures";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
@@ -357,37 +364,6 @@ test("an Advanced model decision drives display and effort metadata", async () =
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({ model: "openai/gpt-5" });
 });
 
-test("a slash model decision drives display and effort metadata", async () => {
-  const user = setupUser();
-  const fake = availabilityClient();
-  fake.on("evener/instance/list", () => ({
-    instances: [
-      { ...hubInstance("openai"), disabled: false },
-      { ...hubInstance("anthropic"), disabled: false },
-    ],
-    availableProviders: [],
-  }));
-  fake.on("model/list", () => ({
-    data: [
-      { provider: "openai", model: "gpt-5", supportsReasoning: true, reasoningEffortLevels: ["low"] },
-      { provider: "anthropic", model: "claude-sonnet-4-5", supportsReasoning: true, reasoningEffortLevels: ["high"] },
-    ],
-  }));
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
-  renderSpawn(fake);
-  await settled();
-  await setWorkingDir(user, "/tmp/project");
-  await act(() => vi.advanceTimersByTimeAsync(300));
-  await settled();
-  await fillPrompt(user, "/model openai/gpt-5");
-  await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
-  expect(effortOptionValues()).toEqual(["", "low", "none"]);
-});
-
 test("a slash model preserves the draft effort for the restored model", async () => {
   const user = setupUser();
   const fake = availabilityClient();
@@ -417,6 +393,7 @@ test("a slash model preserves the draft effort for the restored model", async ()
   await user.selectOptions(effortSelect(), "high");
   await fillPrompt(user, "/model openai/gpt-5");
   await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
+  expect(effortOptionValues()).toEqual(["", "low", "none"]);
   expect(effortSelect().value).toBe("");
   expect(completionDraft("/tmp/project").fields.getState().reasoningEffort).toBe("high");
   await waitForStartReady();
@@ -821,9 +798,14 @@ test("an excluded inherited fallback is filtered while the valid primary launche
   });
 });
 
-test("an inherited full-ID fallback stays when the primary instance serves it", async () => {
-  const user = setupUser();
-  const fake = readyClient((client) => {
+// The openrouter primary serves the full-ID model (anthropic/claude-opus-5)
+// while the disabled anthropic instance stays in the list, so a full-ID
+// inherited model resolves through that primary.
+function openRouterClient(options: {
+  effective: LaunchConfigLayer;
+  configure?: (client: FakeClient) => void;
+}): FakeClient {
+  return readyClient((client) => {
     client.on("evener/instance/list", () => ({
       instances: [
         { ...hubInstance("anthropic"), name: "openrouter", providerId: "openrouter", disabled: false },
@@ -838,50 +820,39 @@ test("an inherited full-ID fallback stays when the primary instance serves it", 
       ],
     }));
     client.on("evener/launch/resolve", () => ({
-      effective: {
-        model: "openrouter/anthropic/claude-opus-5",
-        modelFallbacks: ["anthropic/claude-opus-5", "anthropic/claude-sonnet-4-5"],
-      },
+      effective: options.effective,
       layers: {},
       provenance: {},
     }));
+    options.configure?.(client);
   });
-  renderSpawn(fake);
-  await settled();
-  await setWorkingDir(user, "/tmp/project");
-  await waitFor(() => expect(modelValue().textContent).toContain("openrouter/anthropic/claude-opus-5"));
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
-    launchOverrides: { modelFallbacks: ["anthropic/claude-opus-5"] },
-  });
-});
+}
 
-test("an inherited full-ID fast-cheap model is qualified to the primary instance", async () => {
+const openRouterRows: Array<{
+  outcome: string;
+  effective: LaunchConfigLayer;
+  expected: Record<string, unknown>;
+}> = [
+  {
+    outcome: "an inherited full-ID fallback stays when the primary instance serves it",
+    effective: {
+      model: "openrouter/anthropic/claude-opus-5",
+      modelFallbacks: ["anthropic/claude-opus-5", "anthropic/claude-sonnet-4-5"],
+    },
+    expected: { modelFallbacks: ["anthropic/claude-opus-5"] },
+  },
+  {
+    outcome: "an inherited full-ID fast-cheap model is qualified to the primary instance",
+    effective: {
+      model: "openrouter/anthropic/claude-opus-5",
+      fastCheapModel: "anthropic/claude-opus-5",
+    },
+    expected: { fastCheapModel: "openrouter/anthropic/claude-opus-5" },
+  },
+];
+test.each(openRouterRows)("$outcome", async ({ effective, expected }) => {
   const user = setupUser();
-  const fake = readyClient((client) => {
-    client.on("evener/instance/list", () => ({
-      instances: [
-        { ...hubInstance("anthropic"), name: "openrouter", providerId: "openrouter", disabled: false },
-        { ...hubInstance("anthropic"), disabled: true },
-      ] satisfies InstanceEntry[],
-      availableProviders: [],
-    }));
-    client.on("model/list", () => ({
-      data: [
-        { provider: "openrouter", model: "anthropic/claude-opus-5", displayName: "OpenRouter Claude Opus" },
-        { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "Anthropic Claude", instanceDisabled: true },
-      ],
-    }));
-    client.on("evener/launch/resolve", () => ({
-      effective: {
-        model: "openrouter/anthropic/claude-opus-5",
-        fastCheapModel: "anthropic/claude-opus-5",
-      },
-      layers: {},
-      provenance: {},
-    }));
-  });
+  const fake = openRouterClient({ effective });
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -889,43 +860,27 @@ test("an inherited full-ID fast-cheap model is qualified to the primary instance
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
-    launchOverrides: { fastCheapModel: "openrouter/anthropic/claude-opus-5" },
+    launchOverrides: expected,
   });
 });
 
 test("an explicit full-ID fast-cheap override is qualified to the primary instance", async () => {
   const user = setupUser();
-  const fake = readyClient((client) => {
-    client.on("evener/instance/list", () => ({
-      instances: [
-        { ...hubInstance("anthropic"), name: "openrouter", providerId: "openrouter", disabled: false },
-        { ...hubInstance("anthropic"), disabled: true },
-      ] satisfies InstanceEntry[],
-      availableProviders: [],
-    }));
-    client.on("model/list", () => ({
-      data: [
-        { provider: "openrouter", model: "anthropic/claude-opus-5", displayName: "OpenRouter Claude Opus" },
-        { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "Anthropic Claude", instanceDisabled: true },
-      ],
-    }));
-    client.on("evener/launch/resolve", () => ({
-      effective: { model: "openrouter/anthropic/claude-opus-5" },
-      layers: {},
-      provenance: {},
-    }));
-    client.on("evener/launch/schema", () => ({
-      options: [
-        {
-          field: "fastCheapModel",
-          wireField: "fastCheapModel",
-          label: "Fast cheap model",
-          group: "model",
-          kind: "modelPicker",
-          perLaunch: true,
-        } satisfies LaunchOption,
-      ],
-    }));
+  const fake = openRouterClient({
+    effective: { model: "openrouter/anthropic/claude-opus-5" },
+    configure: (client) =>
+      client.on("evener/launch/schema", () => ({
+        options: [
+          {
+            field: "fastCheapModel",
+            wireField: "fastCheapModel",
+            label: "Fast cheap model",
+            group: "model",
+            kind: "modelPicker",
+            perLaunch: true,
+          } satisfies LaunchOption,
+        ],
+      })),
   });
   renderSpawn(fake);
   await settled();

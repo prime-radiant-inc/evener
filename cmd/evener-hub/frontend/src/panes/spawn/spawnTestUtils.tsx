@@ -475,42 +475,21 @@ export function readyClient(configure?: (fake: FakeClient) => void): FakeClient 
   if (initialize !== null) {
     fake.scriptHandshake({ ...initialize, features: { ...initialize.features, fileInput: true } });
   }
-  fake.on("evener/instance/list", () => ({
-    instances: [
-      {
-        name: "anthropic",
-        providerId: "anthropic",
-        protocol: "anthropic",
-        auth: "bearer",
-        implicit: false,
-        isDefault: true,
-        activeSource: "store",
-        hasStoredOAuth: false,
-        credentialRequired: true,
-      },
-    ],
-    availableProviders: [],
-  }));
-  fake.on("evener/harnesses/list", () => ({
-    data: [
-      { id: "evener", label: "evener", kind: "evener", fileInput: true },
-      { id: "external", label: "external", kind: "external", fileInput: true },
-    ],
-  }));
-  fake.on("evener/launch/schema", () => ({ options: [] }));
-  fake.on("model/list", () => ({
-    data: modelListScript.override ?? [
-      { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "anthropic/claude-sonnet-4-5" },
-      { provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" },
-    ],
-  }));
-  fake.on("evener/projects/recent", () => ({ data: [] }));
-  fake.on("evener/paths/complete", () => ({ data: [] }));
-  fake.on("evener/path/validate", () => ({ path: "", valid: true }));
+  for (const method of [
+    "evener/instance/list",
+    "evener/harnesses/list",
+    "evener/launch/schema",
+    "model/list",
+    "evener/projects/recent",
+    "evener/paths/complete",
+    "evener/path/validate",
+    "evener/git/head",
+    "evener/plugin/preview",
+    "evener/spawn/slashCatalog",
+  ] as const) {
+    fake.on(method, (() => routedDiscoveryDefault(method)) as never);
+  }
   fake.on("evener/dirs/create", ({ path }) => ({ path, created: true }));
-  fake.on("evener/git/head", () => ({ head: "main" }));
-  fake.on("evener/plugin/preview", () => ({ plugins: [] }));
-  fake.on("evener/spawn/slashCatalog", () => ({ commands: [], skills: [] }));
   fake.on("thread/start", () => startResponse("local:abc123"));
   // The explicit attach trigger (component 06's Connect): the picker fires
   // evener/host/attach when a remote host is selected or its Connect action is

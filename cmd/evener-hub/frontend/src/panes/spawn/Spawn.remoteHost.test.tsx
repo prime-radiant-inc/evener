@@ -888,16 +888,7 @@ function answerRemoteHost(
   const answers: Record<string, unknown> = {
     "model/list": { data: [{ provider: "openai", model: "gpt-4o", displayName: "openai/gpt-4o" }] },
     "evener/harnesses/list": { data: [{ id: "evener", label: "evener", kind: "evener" }] },
-    "evener/launch/schema": { options: [] },
-    "evener/launch/resolve": { effective: {}, layers: {}, provenance: {} },
-    "evener/git/head": { head: "main" },
     "evener/instance/list": { instances: [], availableProviders: [] },
-    "evener/projects/recent": { data: [] },
-    "evener/paths/complete": { data: [] },
-    "evener/path/validate": { path: "", valid: true },
-    "evener/dirs/create": { path: "", created: true },
-    "evener/plugin/preview": { plugins: [] },
-    "evener/spawn/slashCatalog": { commands: [], skills: [] },
     ...options.overrides,
   };
   fake.on("evener/host/request", (params) => {
@@ -908,7 +899,8 @@ function answerRemoteHost(
     // A function answers per call: a host whose answer depends on what is asked
     // (whether it has a directory, vs the verdict on a field's value).
     if (typeof answer === "function") return (answer as (params: unknown) => HostForwardedResult)(forwarded.params);
-    return (answer ?? {}) as HostForwardedResult;
+    if (answer !== undefined) return answer as HostForwardedResult;
+    return routedDiscoveryDefault(forwarded.method);
   });
 }
 
