@@ -417,6 +417,7 @@ test("a slash model preserves the draft effort for the restored model", async ()
   await user.selectOptions(effortSelect(), "high");
   await fillPrompt(user, "/model openai/gpt-5");
   await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
+  expect(effortOptionValues()).toEqual(["", "low", "none"]);
   expect(effortSelect().value).toBe("");
   expect(completionDraft("/tmp/project").fields.getState().reasoningEffort).toBe("high");
   await waitForStartReady();
