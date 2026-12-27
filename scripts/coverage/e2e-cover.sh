@@ -25,7 +25,10 @@ set -uo pipefail
 # beginning with `-` from being read as an option.
 repo_root="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" \
 	|| { echo "e2e-cover.sh: cannot resolve the repo root" >&2; exit 1; }
-cd "$repo_root"
+cd "$repo_root" || {
+	echo "e2e-cover.sh: cannot enter $repo_root" >&2
+	exit 1
+}
 . "$repo_root/scripts/lib/gate-surface-lib.sh"
 
 merge_unit=false

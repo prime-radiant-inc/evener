@@ -6,11 +6,11 @@
 # npm ci installs exactly what's pinned in the committed package-lock.json;
 # skip it when a real (non-symlinked) node_modules is already newer than the
 # lockfile (a missing node_modules or a changed lockfile both trigger a fresh
-# npm ci). (`-nt` is a POSIX test(1) primitive, supported by /bin/sh on macOS
-# and dash on Linux; it follows symlinks, so the symlink branch below is
-# checked FIRST — running it second let a shared install whose target mtime
-# was newer than this worktree's lockfile skip the lockfile-content comparison
-# entirely and proceed on a mismatched install.)
+# npm ci). (`-nt` is not POSIX, but /bin/sh on macOS and dash on Linux, the
+# supported platforms, both support it; it follows symlinks, so the symlink
+# branch below is checked FIRST — running it second let a shared install whose
+# target mtime was newer than this worktree's lockfile skip the
+# lockfile-content comparison entirely and proceed on a mismatched install.)
 #
 # Two guards, both from real incidents:
 #
@@ -35,6 +35,7 @@ repo_root=$(cd "$(dirname "$0")/../.." && pwd)
 frontend=${EVENER_WEB_FRONTEND_DIR:-$repo_root/cmd/evener-hub/frontend}
 cd "$frontend"
 
+# shellcheck disable=SC3013 # -nt is supported by /bin/sh on macOS and dash on Linux, the supported platforms
 if [ -L node_modules ]; then
 	# A shared install's mtime says nothing about this worktree: the worktree
 	# checks its lockfile out long after the install was populated, so mtime

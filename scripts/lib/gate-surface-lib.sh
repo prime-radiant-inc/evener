@@ -15,6 +15,8 @@
 # than no ratchet: the number moves for reasons no one can attribute, and the
 # floor ends up blessed against a surface no gate reproduces.
 
+# shellcheck disable=SC2034 # every GATE_ variable is read by the gate scripts that source this library
+#
 # The rapid sequence and schema tests are left to make fuzz. Native Fuzz* targets
 # are already excluded by -run.
 GATE_FUZZ_TEST_SKIP='(SeqFuzz|SchemaFuzz)'

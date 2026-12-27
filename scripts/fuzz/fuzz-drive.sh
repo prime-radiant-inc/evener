@@ -141,6 +141,7 @@ for pm in $providers; do
 		# Keep the final failure log after the task workspace is reclaimed.
 		err="$(mktemp "$state_dir/fuzz-drive.XXXXXX")" || die "cannot create task log"
 		# A tiny scaffold gives read/edit/search tasks something to touch.
+		# shellcheck disable=SC2154 # work is assigned by scratch_dir
 		printf 'placeholder project for fuzz-drive task\n' >"$work/README.md"
 
 		attempt=0 run_ok=0
