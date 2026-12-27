@@ -28,7 +28,7 @@ import { closePalette, paletteStore } from "../../../shell/palette/paletteContro
 import { registerPaneForTests } from "../../../shell/paneRegistry";
 import { setSessionArchived } from "../../../shell/rail/actions";
 import { LANDSCAPE_PHONE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
-import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
+import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { selectSessionArchived } from "../../../stores/navigation/selectors";
 import { navigationStore, resetNavigationStoreForTests } from "../../../stores/navigation/store";
@@ -1183,34 +1183,45 @@ test("the session menu does not expose the tasks panel", async () => {
   expect(screen.queryByRole("menuitem", { name: "Tasks" })).toBeNull();
 });
 
-test("desktop Overview toggles the sidebar without changing a saved Details pane", async () => {
-  const user = userEvent.setup();
-  const fake = connectFakeClient();
-  fake.on("thread/read", () => readResponse("ref_inline"));
-  fake.on("evener/jobs/list", () => ({ data: emptyActivityTree() }));
-  await threadsStore.getState().ensureThread("ref_inline");
-  workspaceStore.setState({
+const desktopOverviewPaneStates: { name: string; panes: OpenPaneRecord[] }[] = [
+  {
+    name: "with a saved Details pane",
     panes: [
       { id: "session-inline", type: "session", params: { ref: "ref_inline" }, slot: "main" },
       { id: "saved-details", type: "sessionDetails", params: { ref: "ref_inline" }, slot: "secondary" },
     ],
-    focusedPaneId: "session-inline",
-  });
-  const panes = workspaceStore.getState().panes;
+  },
+  {
+    name: "without a saved Details pane",
+    panes: [{ id: "session-inline", type: "session", params: { ref: "ref_inline" }, slot: "main" }],
+  },
+];
 
-  render(<SessionChrome ref="ref_inline" />);
-  await user.click(screen.getByRole("button", { name: /session actions/i }));
-  await user.click(screen.getByRole("menuitem", { name: "Overview" }));
-  expect(activitySidebarStore.getState().open).toBe(true);
-  expect(workspaceStore.getState().panes).toEqual(panes);
+test.each(desktopOverviewPaneStates)(
+  "desktop Overview toggles the sidebar without changing workspace panes: $name",
+  async ({ panes: initialPanes }) => {
+    const user = userEvent.setup();
+    const fake = connectFakeClient();
+    fake.on("thread/read", () => readResponse("ref_inline"));
+    fake.on("evener/jobs/list", () => ({ data: emptyActivityTree() }));
+    await threadsStore.getState().ensureThread("ref_inline");
+    workspaceStore.setState({ panes: initialPanes, focusedPaneId: "session-inline" });
+    const panes = workspaceStore.getState().panes;
 
-  // The checked adornment is a live toggle, not a label: selecting a checked
-  // item must CLOSE the sidebar.
-  await user.click(screen.getByRole("button", { name: /session actions/i }));
-  await user.click(screen.getByRole("menuitem", { name: "Overview ✓" }));
-  expect(activitySidebarStore.getState().open).toBe(false);
-  expect(workspaceStore.getState().panes).toEqual(panes);
-});
+    render(<SessionChrome ref="ref_inline" />);
+    await user.click(screen.getByRole("button", { name: /session actions/i }));
+    await user.click(screen.getByRole("menuitem", { name: "Overview" }));
+    expect(activitySidebarStore.getState().open).toBe(true);
+    expect(workspaceStore.getState().panes).toEqual(panes);
+
+    // The checked adornment is a live toggle, not a label: selecting a checked
+    // item must CLOSE the sidebar.
+    await user.click(screen.getByRole("button", { name: /session actions/i }));
+    await user.click(screen.getByRole("menuitem", { name: "Overview ✓" }));
+    expect(activitySidebarStore.getState().open).toBe(false);
+    expect(workspaceStore.getState().panes).toEqual(panes);
+  },
+);
 
 test("the menu marks Overview checked without exposing a pre-opened Details pane", async () => {
   const user = userEvent.setup();
