@@ -91,15 +91,16 @@ func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
 				t.Fatal(err, stderr.String())
 			}
 			t.Cleanup(closeStores)
-			var (
-				entry hubcore.PastEntry
-				store *hubcore.DeletionStore
-				cfg   hubcore.WebConfig
-				web   *WebServer
-			)
+			store, err := hubcore.NewDeletionStore(r.hubStateRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := hubcore.WebConfig{
+				StateDir: r.stateDir, RunDir: r.runDir, Past: r.past, Roster: r.roster,
+				Archive: r.archive, Favorite: r.favorite, DeletionStore: store,
+			}
 			t.Run("glob configuration and index match", func(t *testing.T) {
-				var ok bool
-				entry, ok = r.past.FindIndexed(id)
+				entry, ok := r.past.FindIndexed(id)
 				if kind == "literal-cwd" {
 					other, found := r.past.Find(siblingID)
 					if err := htmlapps.Collect(t.Context(), r.stateGlob); err != nil || found {
@@ -126,16 +127,9 @@ func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
 				}
 			})
 			t.Run("fork directory", func(t *testing.T) {
-				if entry.StateDir == "" {
-					t.Fatal("glob configuration subtest did not set entry")
-				}
-				store, err = hubcore.NewDeletionStore(r.hubStateRoot)
-				if err != nil {
-					t.Fatal(err)
-				}
-				cfg = hubcore.WebConfig{
-					StateDir: r.stateDir, RunDir: r.runDir, Past: r.past, Roster: r.roster,
-					Archive: r.archive, Favorite: r.favorite, DeletionStore: store,
+				entry, ok := r.past.FindIndexed(id)
+				if !ok {
+					t.Fatalf("past index did not find session %q", id)
 				}
 				if fork, err := forkStateDir(cfg, entry); err != nil || fork != stateDir {
 					t.Errorf("fork dir=%q, err=%v, want %q", fork, err, stateDir)
@@ -143,18 +137,12 @@ func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
 				if fallback, err := forkStateDir(cfg, hubcore.PastEntry{}); err != nil || fallback != root {
 					t.Errorf("fork fallback=%q, err=%v, want %q", fallback, err, root)
 				}
+			})
+			t.Run("delete without HTML store", func(t *testing.T) {
 				if _, err := os.Lstat(filepath.Join(stateDir, "html-apps.git")); !os.IsNotExist(err) {
 					t.Fatalf("expected absent HTML store: %v", err)
 				}
-			})
-			t.Run("delete without HTML store", func(t *testing.T) {
-				if cfg.Past == nil {
-					t.Fatal("fork directory subtest did not set cfg")
-				}
-				if store == nil {
-					t.Fatal("fork directory subtest did not set store")
-				}
-				web = NewWebServer(cfg)
+				web := NewWebServer(cfg)
 				writeSession(t, root, siblingID, root)
 				missing := mustDeleteSession(t, web, siblingID)
 				if _, err := os.Stat(schema.SessionTranscriptPath(root, siblingID)); err != nil || len(missing.Deleted) != 0 || len(missing.Skipped) != 0 {
@@ -172,9 +160,6 @@ func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
 				}
 			})
 			t.Run("published preview read", func(t *testing.T) {
-				if cfg.Past == nil {
-					t.Fatal("fork directory subtest did not set cfg")
-				}
 				reader := projectDeleteCanonicalSessionIDs[2]
 				const source = "<p>preview</p>"
 				writeRelFile(t, root, "chart.html", source)
