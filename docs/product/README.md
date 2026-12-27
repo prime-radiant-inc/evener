@@ -23,6 +23,9 @@ changes; keep implementation history in Git and pull requests.
   quiet waits, and what can wake each kind of session.
 - [Session activity](session-activity.md): scoped delegate, job and watch reads,
   navigation boundaries, pagination and shared recovery ownership.
+- [Session questions](session-questions.md) covers the pending set,
+  [web form](session-questions.md#answer-a-question-in-the-browser),
+  conditional replies, and recovery.
 - [Attention navigation](attention-navigation.md): the Needs-you tier's
   membership rule, the web's floating Next-needs-you control and its history
   retention, composer Stop, failed-turn Retry and where a session opens.
