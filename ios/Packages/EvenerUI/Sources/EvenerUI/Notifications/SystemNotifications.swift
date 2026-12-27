@@ -16,6 +16,11 @@ public final class SystemNotifications: NSObject, SessionNotifications, UNUserNo
     /// The last request made of the center; each waits for the one before,
     /// so a withdrawal never overtakes the post it withdraws.
     private var work: Task<Void, Never>?
+    /// Where the center's removals run. Removing pending requests holds its
+    /// thread until the system answers, which can take any length of time, so
+    /// it keeps off the main thread and off the few threads Swift's tasks
+    /// share.
+    private let removals = DispatchQueue(label: "SystemNotifications.removals")
     /// A notification opened before anyone took it.
     private var unclaimed: SessionEventTarget?
 
@@ -61,9 +66,14 @@ public final class SystemNotifications: NSObject, SessionNotifications, UNUserNo
     }
 
     public func withdraw(_ ids: [String]) {
-        enqueue { center in
-            center.removePendingNotificationRequests(withIdentifiers: ids)
-            center.removeDeliveredNotifications(withIdentifiers: ids)
+        enqueue { [removals] center in
+            await withCheckedContinuation { done in
+                removals.async {
+                    center.removePendingNotificationRequests(withIdentifiers: ids)
+                    center.removeDeliveredNotifications(withIdentifiers: ids)
+                    done.resume()
+                }
+            }
         }
     }
 
