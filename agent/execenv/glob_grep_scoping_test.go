@@ -34,6 +34,31 @@ func writeScopingFixtureAt(t *testing.T, dir string) {
 	}
 }
 
+// grepArm is one environment and the grep entry point a folded test pins.
+type grepArm struct {
+	envArm
+	grep func(env *LocalExecutionEnvironment, pattern, path, globFilter string, maxResults int, outputMode string) (string, error)
+}
+
+// grepArms returns the plain and sandboxed grep entry points a folded test
+// runs its body against.
+func grepArms() []grepArm {
+	return []grepArm{
+		{
+			envArm: plainEnvArm(),
+			grep: func(env *LocalExecutionEnvironment, pattern, path, globFilter string, maxResults int, outputMode string) (string, error) {
+				return env.grepNative(context.Background(), pattern, path, globFilter, false, maxResults, outputMode)
+			},
+		},
+		{
+			envArm: sandboxedEnvArm(),
+			grep: func(env *LocalExecutionEnvironment, pattern, path, globFilter string, maxResults int, outputMode string) (string, error) {
+				return env.Grep(context.Background(), pattern, path, globFilter, false, maxResults, outputMode)
+			},
+		},
+	}
+}
+
 // writeScopingFixture builds a tree that exercises every unscoped-search noise
 // source named in the bug report: VCS internals (.git), a worktree scratch
 // dir (.claude/worktrees/x), a gitignored dependency dir (node_modules), a
@@ -109,6 +134,49 @@ func TestGlob_IncludeIgnoredRestoresScopedPaths(t *testing.T) {
 				}
 				if !found {
 					t.Fatalf("expected include_ignored=true to restore %q, got: %v", want, got)
+				}
+			}
+		})
+	}
+}
+
+// TestGrepNative_ScopedDefaultsExcludeDotAndIgnored pins both arms' default
+// grep scoping: a common needle in every fixture file surfaces only the
+// ordinary tracked file. The sandboxed arm routes through sandboxFS.grepNative
+// (env.Sandbox set), which is the code path a real sandboxed session always
+// uses for grep — see LocalExecutionEnvironment.Grep.
+func TestGrepNative_ScopedDefaultsExcludeDotAndIgnored(t *testing.T) {
+	for _, arm := range grepArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			env, dir := arm.build(t)
+			writeScopingFixtureAt(t, dir)
+			// Overwrite every fixture file's content with a common needle so a
+			// single grep pattern would match all of them if scoping failed to
+			// exclude any.
+			for _, rel := range []string{
+				".git/HEAD",
+				".claude/worktrees/x/scratch.txt",
+				"node_modules/pkg/index.js",
+				"build.log",
+				"src/main.go",
+			} {
+				full := filepath.Join(dir, filepath.FromSlash(rel))
+				if err := os.WriteFile(full, []byte("needle\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			result, err := arm.grep(env, "needle", dir, "", 100, "files_with_matches")
+			if err != nil {
+				t.Fatalf("grep: %v", err)
+			}
+
+			if !strings.Contains(result, "main.go") {
+				t.Fatalf("expected tracked file to match, got: %q", result)
+			}
+			for _, noise := range []string{".git", ".claude", "node_modules", "build.log"} {
+				if strings.Contains(result, noise) {
+					t.Fatalf("expected %q to be excluded from grep results, got: %q", noise, result)
 				}
 			}
 		})
