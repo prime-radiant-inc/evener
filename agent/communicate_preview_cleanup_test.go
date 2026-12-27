@@ -161,8 +161,7 @@ func TestContentFilterRecoveryResetsReusedPreviewCallIDGeneration(t *testing.T) 
 		t.Fatal(err)
 	}
 	recorder := startPreviewEventRecorder(sess)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter and compaction; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	out, callErr := sess.ProcessInput(ctx, "run", nil)
 	evs := recorder.stop(sess)
 	if callErr != nil {
@@ -487,21 +486,14 @@ func TestCallModelWithFallbackPanicResetsTransferredPrimaryExactlyOnce(t *testin
 		}
 	}
 	t.Cleanup(func() { sessionCallModelAfterConsumeHook = old })
-	var got []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			got = append(got, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 	panicked := false
 	func() {
 		defer func() { panicked = recover() != nil }()
 		_, _, _, _, _ = sess.callModelWithFallback(context.Background(), NewOpenAIProfile("gpt-primary"), llm.Request{Provider: "openai", Model: "gpt-primary", Messages: []llm.Message{llm.User("run")}}, nil, "", 0)
 	}()
 	sess.Close()
-	<-done
+	got := collect()
 	if !panicked {
 		t.Fatal("fallback call did not panic")
 	}

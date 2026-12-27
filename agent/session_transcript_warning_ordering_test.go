@@ -43,7 +43,9 @@ func TestTranscriptCreateFailedWarningRidesAfterSessionStart(t *testing.T) {
 		t.Fatalf("NewSession must survive a transcript-create failure (fail-open), got: %v", err)
 	}
 
-	evs := transcriptWarningOrderingDrainAll(t, sess)
+	collect := drainEvents(sess)
+	sess.Close()
+	evs := collect()
 	sessionStartIdx := -1
 	warningIdx := -1
 	for i, ev := range evs {

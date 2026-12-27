@@ -69,17 +69,6 @@ func imageCapRequest(req llm.Request) (total, user int, toolIDs []string) {
 	return total, user, toolIDs
 }
 
-func imageCapToolResult(req llm.Request, callID string) *llm.ToolResultData {
-	for _, m := range req.Messages {
-		for _, p := range m.Content {
-			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.ToolCallID == callID {
-				return p.ToolResult
-			}
-		}
-	}
-	return nil
-}
-
 // imageCapHistoryToolImages counts the tool-result image bytes still in the
 // transcript, which eviction must never remove.
 func imageCapHistoryToolImages(sess *Session) int {
@@ -149,7 +138,7 @@ func TestProviderImageCapRecoveryEvictsOldestAcrossTurns(t *testing.T) {
 		t.Fatalf("retry tool images = %s, want the newest 16 (%s)", got, imageCapIDs(3, 18))
 	}
 	for _, evicted := range []string{"call_img_1", "call_img_2"} {
-		tr := imageCapToolResult(reqs[1], evicted)
+		tr := findToolResult(reqs[1], evicted)
 		if tr == nil {
 			t.Fatalf("retry dropped the evicted result %s instead of keeping its text", evicted)
 		}
@@ -158,12 +147,12 @@ func TestProviderImageCapRecoveryEvictsOldestAcrossTurns(t *testing.T) {
 		}
 	}
 	for _, kept := range []string{"call_img_3", "call_img_18"} {
-		tr := imageCapToolResult(reqs[1], kept)
+		tr := findToolResult(reqs[1], kept)
 		if tr == nil || len(tr.ImageData) == 0 {
 			t.Fatalf("retry lost kept image %s", kept)
 		}
 	}
-	if tr := imageCapToolResult(reqs[1], "call_img_1"); tr != nil {
+	if tr := findToolResult(reqs[1], "call_img_1"); tr != nil {
 		if text, _ := tr.Content.(string); text != "[image: 1.png]" {
 			t.Fatalf("evicted result text = %q, want it intact", text)
 		}
@@ -191,7 +180,7 @@ func TestProviderImageCapRecoveryEvictsOldestAcrossTurns(t *testing.T) {
 	if total != 16 || strings.Join(ids, ",") != imageCapIDs(4, 19) {
 		t.Fatalf("second turn retry = %d images %v, want 16 newest (calls 4..19)", total, ids)
 	}
-	if tr := imageCapToolResult(reqs[3], "call_img_3"); tr == nil || len(tr.ImageData) != 0 {
+	if tr := findToolResult(reqs[3], "call_img_3"); tr == nil || len(tr.ImageData) != 0 {
 		t.Fatal("the 19th image did not evict the next oldest (call_img_3)")
 	}
 	if got := imageCapHistoryToolImages(sess); got != 19 {
@@ -426,7 +415,7 @@ func TestProviderImageCapRecoveryPreservesPendingToolPreview(t *testing.T) {
 	if total, _, _ := imageCapRequest(reqs[1]); total != 16 {
 		t.Fatalf("retry images = %d, want 16", total)
 	}
-	tr := imageCapToolResult(reqs[1], "call_grep_1")
+	tr := findToolResult(reqs[1], "call_grep_1")
 	if tr == nil {
 		t.Fatal("retry missing call_grep_1 result")
 	}

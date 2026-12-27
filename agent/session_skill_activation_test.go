@@ -663,16 +663,17 @@ func TestSkillActivation_Routes(t *testing.T) {
 		}}
 		s := newSession(t, withAdapter(adapter), withDir(root),
 			withProfile(newAnthropicProfile("claude-test")))
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 			t.Fatal(err)
 		}
-		stop()
+		s.Close()
+		evs := collect()
 		if len(adapter.Requests()) != 2 {
 			t.Fatalf("requests=%d", len(adapter.Requests()))
 		}
 		delivered := requireSingleEnvelope(t, adapter.Requests()[1], "opaque", body, source)
-		if names := skillActivatedEventNames(*evs); len(names) != 1 || names[0] != "opaque" {
+		if names := skillActivatedEventNames(evs); len(names) != 1 || names[0] != "opaque" {
 			t.Fatalf("activation events = %v, want [opaque]", names)
 		}
 		ordinary := requireOrdinaryActivation(t, s, "opaque", source, "model_tool", false, delivered)
@@ -709,11 +710,12 @@ func TestSkillActivation_Routes(t *testing.T) {
 		}}
 		s := newSession(t, withAdapter(adapter), withDir(root),
 			withProfile(newAnthropicProfile("claude-test")))
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "/opaque REQUEST_93d2", nil); err != nil {
 			t.Fatal(err)
 		}
-		stop()
+		s.Close()
+		evs := collect()
 		if len(adapter.Requests()) != 1 {
 			t.Fatalf("requests=%d", len(adapter.Requests()))
 		}
@@ -730,7 +732,7 @@ func TestSkillActivation_Routes(t *testing.T) {
 		if len(originals) != 1 {
 			t.Fatalf("request user messages = %q, want exactly one original request", userMessageTexts(req))
 		}
-		if names := skillActivatedEventNames(*evs); len(names) != 1 || names[0] != "opaque" {
+		if names := skillActivatedEventNames(evs); len(names) != 1 || names[0] != "opaque" {
 			t.Fatalf("activation events = %v, want [opaque]", names)
 		}
 		requireOrdinaryActivation(t, s, "opaque", source, "user_slash", true, delivered)
@@ -837,20 +839,21 @@ func TestSkillActivation_Failure(t *testing.T) {
 		if err := os.Remove(filepath.Join(root, "skills", "opaque", "SKILL.md")); err != nil {
 			t.Fatal(err)
 		}
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		_, err := s.ProcessInput(context.Background(), "/opaque REQUEST_93d2", nil)
 		s.sendersWG.Wait()
-		stop()
+		s.Close()
+		evs := collect()
 		if len(adapter.Requests()) != 0 {
 			t.Fatalf("known failed activation dispatched %d dependent requests", len(adapter.Requests()))
 		}
 		if len(namerAdapter.Requests()) != 1 {
 			t.Fatalf("initial prompt session namer calls = %d, want 1", len(namerAdapter.Requests()))
 		}
-		if names := skillActivatedEventNames(*evs); len(names) != 0 {
+		if names := skillActivatedEventNames(evs); len(names) != 0 {
 			t.Fatalf("failed activation emitted success events: %v", names)
 		}
-		if err == nil && !hasEventKind(*evs, events.EventError) {
+		if err == nil && !hasEventKind(evs, events.EventError) {
 			t.Fatal("failed activation produced no visible failure")
 		}
 		// The original input remains recorded for correction and explicit retry.
@@ -885,12 +888,13 @@ func TestSkillActivation_Failure(t *testing.T) {
 		if err := os.Remove(filepath.Join(root, "skills", "opaque", "SKILL.md")); err != nil {
 			t.Fatal(err)
 		}
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 			t.Fatal(err)
 		}
-		stop()
-		if names := skillActivatedEventNames(*evs); len(names) != 0 {
+		s.Close()
+		evs := collect()
+		if names := skillActivatedEventNames(evs); len(names) != 0 {
 			t.Fatalf("failed activation emitted success events: %v", names)
 		}
 		if len(adapter.Requests()) != 2 {
@@ -937,16 +941,17 @@ func TestSkillActivation_Failure(t *testing.T) {
 		}}
 		s := newSession(t, withAdapter(adapter), withDir(root),
 			withProfile(newAnthropicProfile("claude-test")))
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		_, err := s.ProcessInput(context.Background(), "/opaque REQUEST_93d2", nil)
-		stop()
+		s.Close()
+		evs := collect()
 		if len(adapter.Requests()) != 0 {
 			t.Fatalf("policy-denied activation dispatched %d requests", len(adapter.Requests()))
 		}
-		if names := skillActivatedEventNames(*evs); len(names) != 0 {
+		if names := skillActivatedEventNames(evs); len(names) != 0 {
 			t.Fatalf("denied activation emitted success events: %v", names)
 		}
-		if err == nil && !hasEventKind(*evs, events.EventError) {
+		if err == nil && !hasEventKind(evs, events.EventError) {
 			t.Fatal("denied activation produced no visible failure")
 		}
 		if got := lifecycleInventory(s); len(got) != 0 {
@@ -963,11 +968,12 @@ func TestSkillActivation_Failure(t *testing.T) {
 		}}
 		s := newSession(t, withAdapter(adapter), withDir(root),
 			withProfile(newAnthropicProfile("claude-test")))
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "/nosuch REQUEST_93d2", nil); err != nil {
 			t.Fatal(err)
 		}
-		stop()
+		s.Close()
+		evs := collect()
 		if len(adapter.Requests()) != 1 {
 			t.Fatalf("requests=%d", len(adapter.Requests()))
 		}
@@ -975,7 +981,7 @@ func TestSkillActivation_Failure(t *testing.T) {
 		if len(texts) == 0 || texts[len(texts)-1] != "/nosuch REQUEST_93d2" {
 			t.Fatalf("unknown slash did not flow as ordinary input: %q", texts)
 		}
-		if names := skillActivatedEventNames(*evs); len(names) != 0 {
+		if names := skillActivatedEventNames(evs); len(names) != 0 {
 			t.Fatalf("unknown slash emitted activation events: %v", names)
 		}
 		if states := skillTurnStates(s); len(states) != 0 {
@@ -1000,12 +1006,13 @@ func TestSkillActivation_Failure(t *testing.T) {
 		}}
 		s := newSession(t, withAdapter(adapter), withDir(root),
 			withProfile(newAnthropicProfile("claude-test")))
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		// A plain inline mention is ordinary prose, never a user_slash route.
 		if _, err := s.ProcessInput(context.Background(), "please apply /opaque here", nil); err != nil {
 			t.Fatal(err)
 		}
-		stop()
+		s.Close()
+		evs := collect()
 		if len(adapter.Requests()) != 2 {
 			t.Fatalf("requests=%d", len(adapter.Requests()))
 		}
@@ -1013,7 +1020,7 @@ func TestSkillActivation_Failure(t *testing.T) {
 		if len(texts) == 0 || texts[len(texts)-1] != "please apply /opaque here" {
 			t.Fatalf("inline mention did not flow as ordinary prose: %q", texts)
 		}
-		if names := skillActivatedEventNames(*evs); len(names) != 0 {
+		if names := skillActivatedEventNames(evs); len(names) != 0 {
 			t.Fatalf("unauthorized model invocation emitted success events: %v", names)
 		}
 		if got := lifecycleInventory(s); len(got) != 0 {
@@ -1075,16 +1082,17 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		s := newSession(t, withAdapter(adapter), withDir(root),
 			withProfile(newAnthropicProfile("claude-test")),
 			withConfig(SessionConfig{MaxSubagentDepth: 1, PluginDirs: []string{pluginDir}}))
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 			t.Fatal(err)
 		}
-		stop()
+		s.Close()
+		evs := collect()
 		if len(adapter.Requests()) != 2 {
 			t.Fatalf("requests=%d", len(adapter.Requests()))
 		}
 		delivered := requireSingleEnvelope(t, adapter.Requests()[1], "plug:probe", "BODY_7f2a\n", source)
-		if names := skillActivatedEventNames(*evs); len(names) != 1 || names[0] != "plug:probe" {
+		if names := skillActivatedEventNames(evs); len(names) != 1 || names[0] != "plug:probe" {
 			t.Fatalf("activation events = %v, want [plug:probe]", names)
 		}
 		requireOrdinaryActivation(t, s, "plug:probe", source, "model_tool", false, delivered)
@@ -1108,12 +1116,13 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		s := newSession(t, withAdapter(adapter), withDir(root),
 			withProfile(newAnthropicProfile("claude-test")),
 			withConfig(SessionConfig{MaxSubagentDepth: 1, PluginDirs: []string{first, second}}))
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 			t.Fatal(err)
 		}
-		stop()
-		if names := skillActivatedEventNames(*evs); len(names) != 0 {
+		s.Close()
+		evs := collect()
+		if names := skillActivatedEventNames(evs); len(names) != 0 {
 			t.Fatalf("ambiguous suffix chose a winner: %v", names)
 		}
 		if got := lifecycleInventory(s); len(got) != 0 {
@@ -1148,16 +1157,17 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		s := newSession(t, withAdapter(adapter), withDir(root),
 			withProfile(newAnthropicProfile("claude-test")),
 			withConfig(SessionConfig{MaxSubagentDepth: 1, PluginDirs: []string{pluginDir}}))
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "/probe REQUEST_93d2", nil); err != nil {
 			t.Fatal(err)
 		}
-		stop()
+		s.Close()
+		evs := collect()
 		if len(adapter.Requests()) != 1 {
 			t.Fatalf("requests=%d", len(adapter.Requests()))
 		}
 		delivered := requireSingleEnvelope(t, adapter.Requests()[0], "probe", body, source)
-		if names := skillActivatedEventNames(*evs); len(names) != 1 || names[0] != "probe" {
+		if names := skillActivatedEventNames(evs); len(names) != 1 || names[0] != "probe" {
 			t.Fatalf("activation events = %v, want [probe]", names)
 		}
 		requireOrdinaryActivation(t, s, "probe", source, "user_slash", true, delivered)
@@ -1176,11 +1186,12 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		s.pluginCommands = map[string]plugin.Command{
 			"review": {Name: "review", Body: "command $ARGUMENTS", Source: "project"},
 		}
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "/review diff", nil); err != nil {
 			t.Fatal(err)
 		}
-		stop()
+		s.Close()
+		evs := collect()
 		if len(adapter.Requests()) != 1 {
 			t.Fatalf("requests=%d", len(adapter.Requests()))
 		}
@@ -1188,7 +1199,7 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		if len(texts) == 0 || texts[len(texts)-1] != "command diff" {
 			t.Fatalf("command collision did not expand the command: %q", texts)
 		}
-		if names := skillActivatedEventNames(*evs); len(names) != 0 {
+		if names := skillActivatedEventNames(evs); len(names) != 0 {
 			t.Fatalf("command precedence emitted skill events: %v", names)
 		}
 		if states := skillTurnStates(s); len(states) != 0 {
@@ -1213,16 +1224,17 @@ func TestSkillActivation_Resolution(t *testing.T) {
 				t.Fatal("hidden skill leaked into the advertised model catalog")
 			}
 		}
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "/opaque REQUEST_93d2", nil); err != nil {
 			t.Fatal(err)
 		}
-		stop()
+		s.Close()
+		evs := collect()
 		if len(adapter.Requests()) != 1 {
 			t.Fatalf("requests=%d", len(adapter.Requests()))
 		}
 		delivered := requireSingleEnvelope(t, adapter.Requests()[0], "opaque", body, source)
-		if names := skillActivatedEventNames(*evs); len(names) != 1 || names[0] != "opaque" {
+		if names := skillActivatedEventNames(evs); len(names) != 1 || names[0] != "opaque" {
 			t.Fatalf("activation events = %v, want [opaque]", names)
 		}
 		requireOrdinaryActivation(t, s, "opaque", source, "user_slash", true, delivered)
@@ -1239,14 +1251,15 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		}}
 		s := newSession(t, withAdapter(adapter), withDir(root),
 			withProfile(newAnthropicProfile("claude-test")))
-		evs, stop := captureEvents(s)
+		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "/opaque FIRST_ARGS", nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.ProcessInput(context.Background(), "/opaque SECOND_ARGS", nil); err != nil {
 			t.Fatal(err)
 		}
-		stop()
+		s.Close()
+		evs := collect()
 		if len(adapter.Requests()) != 2 {
 			t.Fatalf("requests=%d", len(adapter.Requests()))
 		}
@@ -1277,7 +1290,7 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		}
 		// One success event per genuinely new body: the second activation has
 		// identical content, so no second new-body event may fire.
-		if names := skillActivatedEventNames(*evs); len(names) != 1 || names[0] != "opaque" {
+		if names := skillActivatedEventNames(evs); len(names) != 1 || names[0] != "opaque" {
 			t.Fatalf("activation events = %v, want exactly one new-body event", names)
 		}
 	})
@@ -1306,11 +1319,12 @@ func TestSkillActivation_RawRead(t *testing.T) {
 	}}
 	s := newSession(t, withAdapter(adapter), withDir(root),
 		withProfile(newAnthropicProfile("claude-test")))
-	evs, stop := captureEvents(s)
+	collect := drainEvents(s)
 	if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 		t.Fatal(err)
 	}
-	stop()
+	s.Close()
+	evs := collect()
 	if len(adapter.Requests()) != 3 {
 		t.Fatalf("requests=%d", len(adapter.Requests()))
 	}
@@ -1335,7 +1349,7 @@ func TestSkillActivation_RawRead(t *testing.T) {
 	}
 	// Inspecting SKILL.md is not activation: no success event, no inventory, no
 	// obligations, and no typed skill state anywhere in the turn history.
-	if names := skillActivatedEventNames(*evs); len(names) != 0 {
+	if names := skillActivatedEventNames(evs); len(names) != 0 {
 		t.Fatalf("raw file reads emitted activation events: %v", names)
 	}
 	if got := lifecycleInventory(s); len(got) != 0 {

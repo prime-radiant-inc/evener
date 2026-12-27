@@ -56,7 +56,7 @@ func testInvalidRasterToolResultRemainsRecoverable(t *testing.T, name string, da
 			Arguments: json.RawMessage(fmt.Sprintf(`{"file_path":%q,"intent":"inspect it"}`, name)),
 		})
 	}, func(req llm.Request) llm.Response {
-		result := findRequestToolResult(req.Messages, "read_invalid_image")
+		result := findToolResult(req, "read_invalid_image")
 		switch {
 		case result == nil:
 			requestErr = fmt.Errorf("next request has no tool result: %+v", req.Messages)
@@ -81,7 +81,7 @@ func testInvalidRasterToolResultRemainsRecoverable(t *testing.T, name string, da
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(sess.Close)
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
 	out, err := sess.ProcessInput(context.Background(), "inspect "+name, nil)
 	if err != nil {

@@ -69,27 +69,6 @@ func sessionTranscriptPath(sess *Session) string {
 	return transcriptPath(sess.stateDir, sess.ID())
 }
 
-// consumeEventsLossless attaches the daemon's authoritative event consumer, so
-// the session mints durable turn ids the way a served session does, and returns
-// the collected events once the session has closed and drained.
-func consumeEventsLossless(t *testing.T, sess *Session) func() []events.SessionEvent {
-	t.Helper()
-	var mu sync.Mutex
-	var evs []events.SessionEvent
-	drained := make(chan struct{})
-	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
-		mu.Lock()
-		evs = append(evs, ev)
-		mu.Unlock()
-	}, func() { close(drained) })
-	return func() []events.SessionEvent {
-		<-drained
-		mu.Lock()
-		defer mu.Unlock()
-		return evs
-	}
-}
-
 // countObjectiveUserMessages counts newly appended user-role messages carrying
 // the objective text — provider replay of history included, so callers compare
 // across requests rather than against an absolute per-request expectation.
@@ -101,17 +80,6 @@ func countObjectiveUserMessages(req llm.Request, objective string) int {
 		}
 	}
 	return copies
-}
-
-// requestTextContains reports whether any message in the request carries the
-// needle, so wrapped steering formats (tags, prefixes) still match.
-func requestTextContains(req llm.Request, needle string) bool {
-	for _, m := range req.Messages {
-		if strings.Contains(m.Text(), needle) {
-			return true
-		}
-	}
-	return false
 }
 
 // requireTailKeepsToolResult asserts that the request ends with the named
@@ -165,7 +133,10 @@ func TestGoalRemindersFollowStops(t *testing.T) {
 	if err := sess.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	stop := consumeEventsLossless(t, sess)
+	// drainEventsLossless attaches the daemon's authoritative event consumer, so
+	// the session mints durable turn ids the way a served session does, and returns
+	// the collected events once the session has closed and drained.
+	stop := drainEventsLossless(sess)
 	ctx := tripwireCtx(t)
 	if _, err := sess.SetGoal(ctx, objective); err != nil {
 		t.Fatal(err)
@@ -577,7 +548,7 @@ func TestGoalHandoffDuringAssessment(t *testing.T) {
 			if tc.typed != "" {
 				wantEq(t, "typed deliveries of the replacement prompt", countBudgetSteering(budgetHistory(sess), tc.typed), 1)
 				for _, req := range requests {
-					if requestTextContains(req, "stale-verdict-evidence-956ef840") {
+					if requestContainsText(req, "stale-verdict-evidence-956ef840") {
 						t.Fatal("the stale verdict's intervention reached the model")
 					}
 				}
@@ -679,14 +650,14 @@ func TestGoalHandoffRetargetBeforeInterventionPublish(t *testing.T) {
 	if len(requests) == 0 {
 		t.Fatal("no worker requests captured")
 	}
-	if !requestTextContains(requests[0], goal.Render(replacement)) {
+	if !requestContainsText(requests[0], goal.Render(replacement)) {
 		t.Fatal("the first request did not carry the replacement goal's prompt after the retarget won the serializer")
 	}
 	for _, req := range requests {
-		if requestTextContains(req, evidence) {
+		if requestContainsText(req, evidence) {
 			t.Fatal("the stale verdict's intervention reached the model after the retarget won the serializer")
 		}
-		if requestTextContains(req, goal.Render(objective)) {
+		if requestContainsText(req, goal.Render(objective)) {
 			t.Fatal("the old objective's prompt reached the model after the retarget won the serializer")
 		}
 	}
@@ -920,7 +891,7 @@ func TestGoalHandoffSupervision(t *testing.T) {
 		t.Fatal("the typed continuation record carries no model input")
 	}
 	wantEq(t, "supplied continuation deliveries in the recovery request", countMessageText(requests[2].Messages, suppliedPayload), 1)
-	if !requestTextContains(requests[2], steerText) {
+	if !requestContainsText(requests[2], steerText) {
 		t.Fatal("the recovered steering never reached the model")
 	}
 }

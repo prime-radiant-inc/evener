@@ -55,8 +55,8 @@ func TestReadOnlyRoleDelegateUsesRealWriteBlockedBoundary(t *testing.T) {
 	childFinished := make(chan struct{}, 1)
 	record := func(message string) { failures = append(failures, message) }
 	resultText := func(req llm.Request, id string) string {
-		result, ok := liveDelegateToolResult(req, id)
-		if !ok {
+		result := findToolResult(req, id)
+		if result == nil {
 			record("missing tool result for " + id)
 			return ""
 		}
@@ -80,8 +80,8 @@ func TestReadOnlyRoleDelegateUsesRealWriteBlockedBoundary(t *testing.T) {
 			"file_path": readPath,
 		}))
 	}, func(req llm.Request) llm.Response {
-		result, ok := liveDelegateToolResult(req, "read")
-		if !ok || result.IsError || !strings.Contains(fmt.Sprint(result.Content), "readable sentinel") {
+		result := findToolResult(req, "read")
+		if result == nil || result.IsError || !strings.Contains(fmt.Sprint(result.Content), "readable sentinel") {
 			record(fmt.Sprintf("read_file did not succeed: %#v", result))
 		}
 		return agenttest.ToolCallResponse(liveDelegateToolCall("modify", "shell", map[string]any{

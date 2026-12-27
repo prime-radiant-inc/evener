@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -78,8 +77,7 @@ func TestParity_SimpleFileCreation(t *testing.T) {
 			sess, _ := newParitySession(t, pc, steps)
 			defer sess.Close()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-			defer cancel()
+			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "create test.txt", nil); err != nil {
 				t.Fatal(err)
 			}
@@ -153,8 +151,7 @@ func TestParity_ReadFileThenEdit(t *testing.T) {
 						t.Fatal(err)
 					}
 
-					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-					defer cancel()
+					ctx := tripwireCtx(t)
 					if _, err := sess.ProcessInput(ctx, tc.input, nil); err != nil {
 						t.Fatal(err)
 					}
@@ -196,8 +193,7 @@ func TestParity_ShellCommandExecution(t *testing.T) {
 			sess, f := newParitySession(t, pc, steps)
 			defer sess.Close()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: the adapter is scripted in-process, but the shell tool call spawns a real `echo` subprocess; only fires on a genuine hang.
-			defer cancel()
+			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "run echo", nil); err != nil {
 				t.Fatal(err)
 			}
@@ -248,8 +244,7 @@ func TestParity_ShellBackgroundLaunch(t *testing.T) {
 			sess, f := newParitySession(t, pc, steps)
 			defer sess.Close()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: the adapter is scripted in-process, but the shell tool call launches a real background `sleep 30` subprocess; only fires on a genuine hang, not the background sleep completing.
-			defer cancel()
+			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "run slow", nil); err != nil {
 				t.Fatal(err)
 			}
@@ -323,8 +318,7 @@ func TestParity_GrepAndGlob(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-			defer cancel()
+			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "search", nil); err != nil {
 				t.Fatal(err)
 			}
@@ -397,8 +391,7 @@ func TestParity_ParallelToolCalls(t *testing.T) {
 			sess, f := newParitySession(t, pc, steps)
 			defer sess.Close()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-			defer cancel()
+			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "run both", nil); err != nil {
 				t.Fatal(err)
 			}
@@ -463,8 +456,7 @@ func TestParity_ErrorRecovery(t *testing.T) {
 			sess, _ := newParitySession(t, pc, steps)
 			defer sess.Close()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-			defer cancel()
+			ctx := tripwireCtx(t)
 			result, err := sess.ProcessInput(ctx, "try reading", nil)
 			sess.Close()
 
@@ -544,20 +536,17 @@ func TestParity_LoopDetectionWarning(t *testing.T) {
 				t.Fatalf("register scripted shell: %v", err)
 			}
 
-			eventsPtr, mu, doneCh := collectEvents(sess)
+			collect := drainEvents(sess)
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-			defer cancel()
+			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "do something", nil); err != nil {
 				t.Fatal(err)
 			}
 			sess.Close()
-			<-doneCh
+			evs := collect()
 
-			mu.Lock()
-			defer mu.Unlock()
 			loopDetected := false
-			for _, ev := range *eventsPtr {
+			for _, ev := range evs {
 				if ev.Kind == events.EventLoopDetection {
 					loopDetected = true
 				}
@@ -619,8 +608,7 @@ func TestParity_SteeringMidTask(t *testing.T) {
 				},
 			})
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-			defer cancel()
+			ctx := tripwireCtx(t)
 			done := make(chan string, 1)
 			go func() {
 				result, _ := sess.ProcessInput(ctx, "start", nil)
@@ -690,8 +678,7 @@ func TestParity_MultiFileEdit(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-			defer cancel()
+			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "edit both files", nil); err != nil {
 				t.Fatal(err)
 			}
@@ -747,8 +734,7 @@ func TestParity_ToolOutputTruncation(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-			defer cancel()
+			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "read big file", nil); err != nil {
 				t.Fatal(err)
 			}
@@ -802,8 +788,7 @@ func TestParity_ReasoningEffort(t *testing.T) {
 			sess.cfg.ReasoningEffort = "low"
 			defer sess.Close()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-			defer cancel()
+			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "first", nil); err != nil {
 				t.Fatal(err)
 			}

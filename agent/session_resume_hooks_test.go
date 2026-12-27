@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -69,29 +68,20 @@ func restoredSessionWithResumeHook(t *testing.T, adapter *fakeAdapter) *Session 
 	)
 	client := llm.NewClient()
 	client.Register(adapter)
-	sess, err := RestoreSessionFromMetaWithConfig(
-		client,
-		withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")),
-		execenv.NewLocalExecutionEnvironment(t.TempDir()),
+	return restoreSession(
+		t,
+		stateDir,
 		meta,
-		RestoreSessionConfig{
-			StateDir: stateDir,
-		},
+		withRestoreClient(client),
+		withRestoreProfile(withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2"))),
+		withRestoreEnv(execenv.NewLocalExecutionEnvironment(t.TempDir())),
 	)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	t.Cleanup(sess.Close)
-	return sess
 }
 
-func closeAndCountSessionStartHooks(t *testing.T, sess *Session, eventsPtr *[]events.SessionEvent, mu *sync.Mutex, doneCh <-chan struct{}) int {
+func closeAndCountSessionStartHooks(t *testing.T, sess *Session, collect func() []events.SessionEvent) int {
 	t.Helper()
 	sess.Close()
-	<-doneCh
-	mu.Lock()
-	defer mu.Unlock()
-	return countHookStarts(*eventsPtr, plugin.HookSessionStart)
+	return countHookStarts(collect(), plugin.HookSessionStart)
 }
 
 func TestRestoreSessionDefersResumeSessionStartHooksUntilUserInput(t *testing.T) {
@@ -106,7 +96,7 @@ func TestRestoreSessionDefersResumeSessionStartHooksUntilUserInput(t *testing.T)
 		return agenttest.FinalResponse("done")
 	})
 	sess := restoredSessionWithResumeHook(t, adapter)
-	eventsPtr, mu, doneCh := collectEvents(sess)
+	collect := drainEvents(sess)
 
 	preHistory := sessionHistoryText(sess)
 	if strings.Contains(preHistory, "RESUME_HOOK_CONTEXT") || strings.Contains(preHistory, "RESUME_HOOK_USER_MESSAGE") {
@@ -124,7 +114,7 @@ func TestRestoreSessionDefersResumeSessionStartHooksUntilUserInput(t *testing.T)
 	if got := len(adapter.Requests()); got != 1 {
 		t.Fatalf("adapter requests = %d, want 1", got)
 	}
-	if got := closeAndCountSessionStartHooks(t, sess, eventsPtr, mu, doneCh); got != 1 {
+	if got := closeAndCountSessionStartHooks(t, sess, collect); got != 1 {
 		t.Fatalf("SessionStart hook starts after first user input = %d, want 1", got)
 	}
 }
@@ -145,7 +135,7 @@ func TestRestoreSessionNotificationDoesNotDrainResumeSessionStartHooks(t *testin
 		return agenttest.FinalResponse("user done")
 	})
 	sess := restoredSessionWithResumeHook(t, adapter)
-	eventsPtr, mu, doneCh := collectEvents(sess)
+	collect := drainEvents(sess)
 	sess.Steer("notification steering without resume hooks")
 
 	// These tests assert resume-hook drain ordering, not ProcessInput latency. A
@@ -165,7 +155,7 @@ func TestRestoreSessionNotificationDoesNotDrainResumeSessionStartHooks(t *testin
 	if got := len(adapter.Requests()); got != 2 {
 		t.Fatalf("adapter requests after user = %d, want 2", got)
 	}
-	if got := closeAndCountSessionStartHooks(t, sess, eventsPtr, mu, doneCh); got != 1 {
+	if got := closeAndCountSessionStartHooks(t, sess, collect); got != 1 {
 		t.Fatalf("SessionStart hook starts after notification plus user input = %d, want 1", got)
 	}
 }
@@ -186,7 +176,7 @@ func TestRestoreSessionStartHooksDrainOnlyOnce(t *testing.T) {
 		return agenttest.FinalResponse("second done")
 	})
 	sess := restoredSessionWithResumeHook(t, adapter)
-	eventsPtr, mu, doneCh := collectEvents(sess)
+	collect := drainEvents(sess)
 
 	// These tests assert resume-hook drain ordering, not ProcessInput latency. A
 	// fixed wall-clock deadline here flaked under concurrent test-suite load,
@@ -199,7 +189,7 @@ func TestRestoreSessionStartHooksDrainOnlyOnce(t *testing.T) {
 	if _, err := sess.ProcessInput(ctx, "second user", nil); err != nil {
 		t.Fatalf("second ProcessInput: %v", err)
 	}
-	if got := closeAndCountSessionStartHooks(t, sess, eventsPtr, mu, doneCh); got != 1 {
+	if got := closeAndCountSessionStartHooks(t, sess, collect); got != 1 {
 		t.Fatalf("SessionStart hook starts across two user inputs = %d, want 1", got)
 	}
 }
@@ -220,7 +210,7 @@ func TestRestoreSessionMaxTurnsRejectedUserInputKeepsPendingResumeHooks(t *testi
 		return agenttest.FinalResponse("done")
 	})
 	sess := restoredSessionWithResumeHook(t, adapter)
-	eventsPtr, mu, doneCh := collectEvents(sess)
+	collect := drainEvents(sess)
 
 	sess.mu.Lock()
 	sess.cfg.MaxTurns = 1
@@ -252,7 +242,7 @@ func TestRestoreSessionMaxTurnsRejectedUserInputKeepsPendingResumeHooks(t *testi
 	if got := len(adapter.Requests()); got != 1 {
 		t.Fatalf("adapter requests after accepted input = %d, want 1", got)
 	}
-	if got := closeAndCountSessionStartHooks(t, sess, eventsPtr, mu, doneCh); got != 1 {
+	if got := closeAndCountSessionStartHooks(t, sess, collect); got != 1 {
 		t.Fatalf("SessionStart hook starts after MaxTurns rejection plus accepted input = %d, want 1", got)
 	}
 }
@@ -264,7 +254,7 @@ func TestRestoreSessionRejectedUserInputKeepsPendingResumeHooks(t *testing.T) {
 		return agenttest.FinalResponse("done")
 	})
 	sess := restoredSessionWithResumeHook(t, adapter)
-	eventsPtr, mu, doneCh := collectEvents(sess)
+	collect := drainEvents(sess)
 
 	if err := sess.Enqueue(context.Background(), ""); err == nil {
 		t.Fatal("empty enqueue succeeded, want rejection")
@@ -280,7 +270,7 @@ func TestRestoreSessionRejectedUserInputKeepsPendingResumeHooks(t *testing.T) {
 	if got := len(adapter.Requests()); got != 1 {
 		t.Fatalf("adapter requests = %d, want 1", got)
 	}
-	if got := closeAndCountSessionStartHooks(t, sess, eventsPtr, mu, doneCh); got != 1 {
+	if got := closeAndCountSessionStartHooks(t, sess, collect); got != 1 {
 		t.Fatalf("SessionStart hook starts after rejected enqueue plus accepted input = %d, want 1", got)
 	}
 }

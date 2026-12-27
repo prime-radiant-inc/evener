@@ -434,6 +434,18 @@ func requestsContain(reqs []llm.Request, wants ...string) bool {
 
 // --- tool results ---
 
+// findToolResult returns the tool result for callID in req, or nil.
+func findToolResult(req llm.Request, callID string) *llm.ToolResultData {
+	for _, message := range req.Messages {
+		for _, part := range message.Content {
+			if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
+				return part.ToolResult
+			}
+		}
+	}
+	return nil
+}
+
 func toolResultTextForCall(req llm.Request, callID string) string {
 	for _, message := range req.Messages {
 		for _, part := range message.Content {
