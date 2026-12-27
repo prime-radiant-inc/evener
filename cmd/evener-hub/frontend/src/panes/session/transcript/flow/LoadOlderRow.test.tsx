@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { RecordingResizeObserver } from "../../../../resizeObserverTestUtils";
 import { LoadOlderRow as LoadOlderRowImpl, type LoadOlderRowProps } from "./LoadOlderRow";
 
 // The row's page key is the model's older cursor. The geometry cases below do
@@ -24,37 +25,12 @@ function LoadOlderRow(
 }
 
 // jsdom implements no ResizeObserver at all (the same gap the row's earlier
-// IntersectionObserver sentinel needed stubbed). This stub records every
-// observed element and exposes a trigger, so a test can say "the port's
-// geometry changed" explicitly rather than depending on layout jsdom never
-// performs.
-class StubResizeObserver {
-  static instances: StubResizeObserver[] = [];
-  observed: Element[] = [];
-  disconnected = false;
-  constructor(private readonly callback: ResizeObserverCallback) {
-    StubResizeObserver.instances.push(this);
-  }
-  observe(el: Element): void {
-    this.observed.push(el);
-  }
-  unobserve(el: Element): void {
-    this.observed = this.observed.filter((target) => target !== el);
-  }
-  disconnect(): void {
-    this.disconnected = true;
-  }
-  /** Fires the callback as if every observed element changed size. */
-  resize(): void {
-    this.callback(
-      this.observed.map((target) => ({ target }) as ResizeObserverEntry),
-      this as unknown as ResizeObserver,
-    );
-  }
-}
-
-function latestObserver(): StubResizeObserver {
-  const last = StubResizeObserver.instances[StubResizeObserver.instances.length - 1];
+// IntersectionObserver sentinel needed stubbed). RecordingResizeObserver
+// records every observed element and exposes a trigger, so a test can say
+// "the port's geometry changed" explicitly rather than depending on layout
+// jsdom never performs.
+function latestObserver(): RecordingResizeObserver {
+  const last = RecordingResizeObserver.instances[RecordingResizeObserver.instances.length - 1];
   if (!last) throw new Error("no ResizeObserver was constructed");
   return last;
 }
@@ -79,8 +55,8 @@ function scrollPort(scrollHeight: number, clientHeight: number) {
 const OVERFLOWING = () => scrollPort(5000, 500);
 
 beforeEach(() => {
-  StubResizeObserver.instances = [];
-  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  RecordingResizeObserver.reset();
+  vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
 });
 
 afterEach(() => {
