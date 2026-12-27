@@ -25,6 +25,7 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { capability, wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { navigationInvalidatedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, fireEvent, render as renderUI, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { lazy } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
@@ -1375,13 +1376,22 @@ describe("resource-backed Rail", () => {
     expect(loadCatalog).toHaveBeenCalledWith("test_runs", 6, 100);
   });
 
-  test("leads the top row with the wordmark, then Settings, Search and Hide in order, and preserves navigation", () => {
+  test("leads the top row with the wordmark, then Settings, Search and Hide in order, and preserves navigation", async () => {
     installState();
     const onHide = vi.fn();
     render(<Rail onHide={onHide} />);
     const brand = within(screen.getByTestId("rail-brand"));
+    const wordmark = brand.getByTestId("rail-wordmark");
     const settings = brand.getByRole("button", { name: "Settings" });
+    const search = brand.getByRole("button", { name: "Search" });
     const hide = brand.getByRole("button", { name: "Hide sidebar" });
+    for (const [left, right] of [
+      [wordmark, settings],
+      [settings, search],
+      [search, hide],
+    ] as const) {
+      expect(left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
     // The wordmark and the three actions are the row's whole content: the
     // connected hub's own name is not a second identity line beside them.
     expect(brand.getAllByRole("button")).toHaveLength(3);
@@ -1389,9 +1399,10 @@ describe("resource-backed Rail", () => {
     const previousPath = window.location.pathname;
     try {
       window.history.replaceState({}, "", "/new");
-      fireEvent.click(settings);
+      const user = userEvent.setup();
+      await user.click(settings);
       expect(window.location.pathname).toBe("/settings");
-      fireEvent.click(hide);
+      await user.click(hide);
       expect(onHide).toHaveBeenCalledOnce();
     } finally {
       window.history.replaceState({}, "", previousPath);
@@ -3001,7 +3012,7 @@ describe("resource-backed Rail", () => {
     expect(screen.queryByRole("treeitem", { name: /keyboard child/i })).toBeNull();
   });
 
-  test("the mobile drawer groups actions with its title and closes on the already-focused session", () => {
+  test("the mobile drawer groups actions with its title and closes on the already-focused session", async () => {
     const restoreViewport = installMobileViewport();
     resetMobileViewportForTests();
     try {
@@ -3021,6 +3032,8 @@ describe("resource-backed Rail", () => {
       expect(title).not.toBeNull();
       expect(header?.contains(hide)).toBe(true);
       expect(header?.contains(settings)).toBe(true);
+      expect(hide.compareDocumentPosition(title!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(title!.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
       expect(within(drawer).queryByTestId("rail-search")).toBeNull();
       expect(within(drawer).queryByRole("button", { name: "Close" })).toBeNull();
       expect(within(drawer).getByRole("searchbox")).toBeTruthy();
@@ -3036,6 +3049,19 @@ describe("resource-backed Rail", () => {
 
       expect(workspaceStore.getState().focusedPaneId).toBe(paneId);
       expect(onClose).toHaveBeenCalled();
+
+      onClose.mockClear();
+      const settingsPath = window.location.pathname;
+      try {
+        await userEvent.setup().click(within(header as HTMLElement).getByRole("button", { name: "Hide Sessions" }));
+        expect(onClose).toHaveBeenCalledTimes(1);
+        onClose.mockClear();
+        await userEvent.setup().click(within(header as HTMLElement).getByTestId("rail-settings"));
+        expect(window.location.pathname).toBe("/settings");
+        expect(onClose).toHaveBeenCalledTimes(1);
+      } finally {
+        window.history.replaceState({}, "", settingsPath);
+      }
 
       // In compactHeader mode (system toolbar / edge gutter), Rail drops the
       // 100% floor so the sticky brand bar introduces no phantom overflow.

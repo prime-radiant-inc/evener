@@ -43,6 +43,7 @@ import {
   watchCadenceLabel,
   watchDurationLabel,
 } from "./RailRow";
+import railStyles from "./RailRow.module.css";
 import {
   type BandRailNode,
   type HostRailNode,
@@ -1978,9 +1979,24 @@ describe("session row", () => {
     expect(rowInfo.toggle).toHaveBeenCalledTimes(1);
   });
 
-  test("a quiet row holds no signal slot; its title line leads with the label", () => {
-    render(<RailRow node={sessionRailNode(apiNode({ state: "idle" }))} info={info()} actions={actions()} />);
+  test("the title line is signal-dot then label on a (leaf) session row", async () => {
+    const rowInfo = info();
+    render(<RailRow node={sessionRailNode(apiNode({ state: "active" }))} info={rowInfo} actions={actions()} />);
+    const signal = screen.getByTestId("rail-row-signal");
+    const label = screen.getByText("Fix flaky test");
+    expect(signal.nextElementSibling?.contains(label)).toBe(true);
+    await userEvent.setup().click(label);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
+  });
+
+  test("a quiet row holds no signal slot; its title line leads with the label", async () => {
+    const rowInfo = info();
+    render(<RailRow node={sessionRailNode(apiNode({ state: "idle" }))} info={rowInfo} actions={actions()} />);
     expect(screen.queryByTestId("rail-row-signal")).toBeNull();
+    const label = screen.getByText("Fix flaky test");
+    expect(label.closest(`.${railStyles.titleLine}`)?.firstElementChild?.contains(label)).toBe(true);
+    await userEvent.setup().click(label);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
   });
 
   test("shows no Badge for a leaf session that itself needs you (the Cadence dot already covers it)", () => {
@@ -2780,16 +2796,17 @@ describe("project row", () => {
     expect(screen.getByText("prime-radiant")).toBeTruthy();
   });
 
-  test("shows an inline uncolored count beside the name when rollup_attn is nonzero, hides it when zero", () => {
+  test("shows an inline uncolored count beside the name when rollup_attn is nonzero, hides it when zero", async () => {
+    const rowInfo = info({ hasChildren: true });
     const { rerender } = render(
-      <RailRow
-        node={projectRailNode(apiProject({ rollup_attn: 3 }))}
-        info={info({ hasChildren: true })}
-        actions={actions()}
-      />,
+      <RailRow node={projectRailNode(apiProject({ rollup_attn: 3 }))} info={rowInfo} actions={actions()} />,
     );
     const count = screen.getByText("3");
     expect(count.dataset.hue).toBeUndefined();
+    const chevron = screen.getByTestId("rail-chevron");
+    expect(Boolean(count.compareDocumentPosition(chevron) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    await userEvent.setup().click(chevron);
+    expect(rowInfo.toggle).toHaveBeenCalledTimes(1);
 
     rerender(<RailRow node={projectRailNode(apiProject({ rollup_attn: 0 }))} info={info()} actions={actions()} />);
     expect(screen.queryByText("0")).toBeNull();
@@ -2924,14 +2941,24 @@ describe("project row", () => {
     expect(acts.onDeleteProjectRequest).not.toHaveBeenCalled();
   });
 
-  test("a childless project renders no chevron; a parent project's chevron trails its name", () => {
+  test("a childless project renders no chevron; a parent project's chevron trails its name", async () => {
+    const rowInfo = info({ hasChildren: true });
     const { rerender } = render(
       <RailRow node={projectRailNode(apiProject())} info={info({ hasChildren: false })} actions={actions()} />,
     );
     expect(screen.queryByTestId("rail-chevron")).toBeNull();
 
-    rerender(<RailRow node={projectRailNode(apiProject())} info={info({ hasChildren: true })} actions={actions()} />);
+    rerender(<RailRow node={projectRailNode(apiProject())} info={rowInfo} actions={actions()} />);
     expect(screen.getByTestId("rail-chevron")).toBeTruthy();
+    // Inline, right after the project name - the same trailing position a
+    // session row's chevron takes, before the star/Badge slots.
+    const name = screen.getByText("Proj");
+    expect(name.nextElementSibling).toBe(screen.getByTestId("rail-chevron"));
+    const user = userEvent.setup();
+    await user.click(name);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByTestId("rail-chevron"));
+    expect(rowInfo.toggle).toHaveBeenCalledTimes(1);
   });
 
   test("menu never offers Rename for a project row - only sessions can be renamed", async () => {
@@ -3506,11 +3533,16 @@ describe("band row counts", () => {
     { band: "working" as const, count: 6 },
     { band: "waiting" as const, count: 3 },
     { band: "idle" as const, count: 1 },
-  ])("renders an uncolored inline count beside the label for $band", ({ band, count }) => {
-    render(<RailRow node={bandNode(band, count)} info={info({ hasChildren: true })} actions={actions()} />);
+  ])("renders an uncolored inline count beside the label for $band", async ({ band, count }) => {
+    const rowInfo = info({ hasChildren: true });
+    render(<RailRow node={bandNode(band, count)} info={rowInfo} actions={actions()} />);
     const numberEl = screen.getByTestId("rail-row-band-count");
     expect(numberEl.textContent).toBe(String(count));
     expect(numberEl.dataset.hue).toBeUndefined();
+    const chevron = screen.getByTestId("rail-chevron");
+    expect(Boolean(numberEl.compareDocumentPosition(chevron) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    await userEvent.setup().click(chevron);
+    expect(rowInfo.toggle).toHaveBeenCalledTimes(1);
   });
 
   test("a desktop Live row uses the three-line reading target: title, status, then age and project", () => {
@@ -3563,7 +3595,7 @@ describe("band row counts", () => {
     expect(within(host).getByText("(offline)")).toBeTruthy();
   });
 
-  test("a compact non-Live row opens the session from its title and from its quota wait line", () => {
+  test("a compact non-Live row opens the session from its title and from its quota wait line", async () => {
     const rowInfo = info();
     const resumesAt = new Date(Date.now() + 90 * 60_000).toISOString();
     const node = sessionRailNode(
@@ -3575,10 +3607,16 @@ describe("band row counts", () => {
     );
     const { container } = render(<RailRow node={node} info={rowInfo} actions={actions()} />);
     const row = container.querySelector<HTMLElement>("[data-session-ref]");
-    fireEvent.click(row?.firstElementChild as HTMLElement);
+    const title = screen.getByTestId("rail-row-title");
+    const wait = screen.getByTestId("rail-row-quota-wait");
+    expect(row?.firstElementChild?.contains(title)).toBe(true);
+    expect(row?.firstElementChild?.contains(wait)).toBe(false);
+    expect(wait.closest(`.${railStyles.belowRow}`)?.parentElement).toBe(row);
+    const user = userEvent.setup();
+    await user.click(within(row?.firstElementChild as HTMLElement).getByTestId("rail-row-title"));
     expect(rowInfo.activate).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId("rail-row-quota-wait"));
+    await user.click(within(wait.closest(`.${railStyles.belowRow}`) as HTMLElement).getByTestId("rail-row-quota-wait"));
     expect(rowInfo.activate).toHaveBeenCalledTimes(2);
   });
 });
