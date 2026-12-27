@@ -917,72 +917,6 @@ func TestEnumerateBuckets_SkipsSymlinkedBucket(t *testing.T) {
 	}
 }
 
-// TestReadAPILogSummary_LegacyBucketBareIDOmitsEmptyTranscriptRef asserts that
-// an api_log summary read against a legacy-bucket bare session ID does NOT
-// emit "transcript_ref": "" in the JSON envelope. The field must be absent
-// (omitempty), not present-but-empty — a model reusing an empty
-// transcript_ref would silently read the CURRENT session.
-func TestReadAPILogSummary_LegacyBucketBareIDOmitsEmptyTranscriptRef(t *testing.T) {
-	t.Parallel()
-	sh := newStateHome(t)
-	current := newBucketUnder(t, sh)
-	legacy := filepath.Join(sh, "evener", "projects", "0123456789abcdef")
-	writeTranscript(t, legacy, "02wMz5Txv5aIxgf9yVdd0N")
-	// Create an empty .api.jsonl so the api_log read succeeds with 0 records.
-	apiLogPath := filepath.Join(legacy, "sessions", "02wMz5Txv5aIxgf9yVdd0N"+".api.jsonl")
-	if err := os.WriteFile(apiLogPath, []byte{}, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	deps := &toolDeps{stateDir: current, sessionID: "02wMz5TxvEMoJEDTDGOTil"}
-	result, err := execReadSessionTranscript(context.Background(), deps, map[string]any{
-		"transcript_ref": "02wMz5Txv5aIxgf9yVdd0N",
-		"source":         "api_log",
-	})
-	if err != nil {
-		t.Fatalf("read_transcript api_log summary: %v", err)
-	}
-	b, err := json.Marshal(result)
-	if err != nil {
-		t.Fatalf("marshal envelope: %v", err)
-	}
-	var env map[string]any
-	if err := json.Unmarshal(b, &env); err != nil {
-		t.Fatalf("unmarshal envelope: %v", err)
-	}
-	if ref, ok := env["transcript_ref"]; ok {
-		t.Fatalf("transcript_ref = %q for a bucket no ref can name, want the field absent", ref)
-	}
-}
-
-// TestApiLogReadEnvelope_OmitsEmptyTranscriptRef asserts the struct tag
-// directly: apiLogReadEnvelope.TranscriptRef must have ,omitempty.
-func TestApiLogReadEnvelope_OmitsEmptyTranscriptRef(t *testing.T) {
-	t.Parallel()
-	env := apiLogReadEnvelope{Source: apiLogSource}
-	b, err := json.Marshal(env)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if strings.Contains(string(b), "transcript_ref") {
-		t.Fatalf("apiLogReadEnvelope must omit empty transcript_ref (omitempty), got: %s", b)
-	}
-}
-
-// TestApiLogAttemptEnvelope_OmitsEmptyTranscriptRef asserts the struct tag
-// directly: apiLogAttemptEnvelope.TranscriptRef must have ,omitempty.
-func TestApiLogAttemptEnvelope_OmitsEmptyTranscriptRef(t *testing.T) {
-	t.Parallel()
-	env := apiLogAttemptEnvelope{Source: apiLogSource}
-	b, err := json.Marshal(env)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if strings.Contains(string(b), "transcript_ref") {
-		t.Fatalf("apiLogAttemptEnvelope must omit empty transcript_ref (omitempty), got: %s", b)
-	}
-}
-
 // TestResolveTranscript_ExplicitProjRefRejectsSymlinkedBucket asserts that an
 // explicit proj:<bucket>:<sid> ref pointing at a symlinked bucket is REJECTED.
 // enumerateBuckets skips symlinks (os.Lstat), but the explicit
@@ -1124,42 +1058,6 @@ func TestResolveTranscript_BareIDIgnoresSymlinkedFile(t *testing.T) {
 	}
 	if !strings.Contains(path, filepath.Base(other)) {
 		t.Fatalf("expected path in bucket %q, got %q", filepath.Base(other), path)
-	}
-}
-
-// TestReadAPILogSummary_SymlinkedSidecarRejected asserts that a symlinked
-// .api.jsonl sidecar is rejected before opening. apiLogPathForTranscript
-// derives the sidecar path from the validated transcript path, but the
-// sidecar is a different file and can itself be a symlink pointing outside
-// the state root. The read path must reject a symlinked sidecar (missing
-// sidecars are still allowed — only real symlinks are rejected).
-func TestReadAPILogSummary_SymlinkedSidecarRejected(t *testing.T) {
-	t.Parallel()
-	sh := newStateHome(t)
-	current := newBucketUnder(t, sh)
-	const sid = "02wMz5Txv5aIxgf9yVdd0N"
-	// Real transcript in current bucket.
-	writeTranscript(t, current, sid)
-	// Symlinked api sidecar pointing outside the state root.
-	outside := t.TempDir()
-	realSidecar := filepath.Join(outside, sid+".api.jsonl")
-	if err := os.WriteFile(realSidecar, []byte(`{"n":1}`+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	sidecarLink := filepath.Join(current, "sessions", sid+".api.jsonl")
-	if err := os.Symlink(realSidecar, sidecarLink); err != nil {
-		t.Fatal(err)
-	}
-	deps := &toolDeps{stateDir: current, sessionID: "02wMz5TxvEMoJEDTDGOTil"}
-	_, err := execReadSessionTranscript(context.Background(), deps, map[string]any{
-		"transcript_ref": "local:" + sid,
-		"source":         apiLogSource,
-	})
-	if err == nil {
-		t.Fatal("symlinked api-log sidecar was opened; must be rejected before reading")
-	}
-	if !strings.Contains(err.Error(), "symlink") {
-		t.Fatalf("expected error mentioning symlink for sidecar, got: %v", err)
 	}
 }
 
@@ -1728,30 +1626,6 @@ func TestOpenTranscriptFile_RefusesSymlinkedLeaf(t *testing.T) {
 	if err == nil {
 		_ = rc.Close()
 		t.Fatal("openTranscriptFile opened a symlinked leaf; should refuse with O_NOFOLLOW")
-	}
-}
-
-// TestOpenAPILogFile_RefusesSymlinkedLeaf asserts the same leaf-level O_NOFOLLOW
-// guarantee for the API-log sidecar open.
-func TestOpenAPILogFile_RefusesSymlinkedLeaf(t *testing.T) {
-	t.Parallel()
-	// Same unix-only constraint as TestOpenTranscriptFile_RefusesSymlinkedLeaf.
-	if runtime.GOOS == "windows" || runtime.GOOS == "js" || runtime.GOOS == "wasip1" || runtime.GOOS == "plan9" {
-		t.Skip("O_NOFOLLOW is unix-only; the portable fallback follows leaf symlinks")
-	}
-	realFile := filepath.Join(t.TempDir(), "real.api.jsonl")
-	if err := os.WriteFile(realFile, []byte(`{"n":1}`+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(t.TempDir(), "link.api.jsonl")
-	if err := os.Symlink(realFile, link); err != nil {
-		t.Fatal(err)
-	}
-
-	rc, err := openAPILogFile(link, "")
-	if err == nil {
-		_ = rc.Close()
-		t.Fatal("openAPILogFile opened a symlinked leaf; should refuse with O_NOFOLLOW")
 	}
 }
 

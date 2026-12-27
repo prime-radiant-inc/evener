@@ -42,7 +42,7 @@ available to turn it off).
    params=$(jq -n --arg wd "$tmpdir1" '{
      harness: "evener", cwd: $wd, model: "openai/gpt-5.5",
      input: [{type: "text", text: "Call the tool named ask_user right now, asking header \"Confirm\" question \"Should we proceed?\" with options Yes and No. If no such tool exists in your tool list, say so plainly and proceed on your own best judgment instead."}],
-     nonInteractive: true
+     nonInteractive: true, launchOverrides: {apiLog: true}
    }')
    # Send {"id":2,"method":"thread/start","params":$params} and set
    # SID1 to the local ID from result.thread.evener.ref.
@@ -64,35 +64,32 @@ available to turn it off).
    way:
    ```bash
    tmpdir2=$(mktemp -d -t evener-e2e-ask-ni-oneshot-XXXXX)
-   "$run/evener" --model openai/gpt-5.5 --dir "$tmpdir2" \
+   "$run/evener" --model openai/gpt-5.5 --dir "$tmpdir2" --api-log on \
      "Call the tool named ask_user right now, asking header \"Confirm\" question \"Should we proceed?\" with options Yes and No. If no such tool exists in your tool list, say so plainly and proceed on your own best judgment instead."
    TFILE2=$(grep -l "\"working_dir\":\"[^\"]*$(basename "$tmpdir2")\"" ~/.local/state/evener/projects/*/sessions/*.transcript.jsonl)
    SID2=$(basename "$TFILE2" .transcript.jsonl)
    echo "SID2=$SID2 (via $TFILE2)"
    ```
-3. For **both** sessions, check structural calls, then inspect the exact provider request
-   explicitly. Run an audit session in the same project directory and instruct it to call
-   `read_session_transcript` on the target SID with `source=api_log`, select the target's
-   first `api_attempt`, and make a second call with that `attempt_id` plus `body=request`.
-   It must parse the expanded JSON request structurally: list the names in `tools[]`, report
-   whether `ask_user` is present, and confirm the non-interactive prompt section is present.
+3. For **both** sessions, check structural calls, then inspect the first recorded provider
+   request in the session's API log. Steps 1 and 2 turn that log on; it is off by default.
+   List the tool names in the request and confirm the non-interactive prompt section is
+   present.
    ```bash
-   go run ./cmd/evener doctor transcript "$SID1" --count ask_user
-   go run ./cmd/evener doctor transcript "$SID2" --count ask_user
-   "$run/evener" --model openai/gpt-5.5 --dir "$tmpdir1" \
-     "Audit session $SID1. Use an explicit API-log summary and request-body expansion as described in this scenario; report the structured tools array and non-interactive prompt evidence."
-   "$run/evener" --model openai/gpt-5.5 --dir "$tmpdir2" \
-     "Audit session $SID2. Use an explicit API-log summary and request-body expansion as described in this scenario; report the structured tools array and non-interactive prompt evidence."
+   for sid in "$SID1" "$SID2"; do
+     go run ./cmd/evener doctor transcript "$sid" --count ask_user
+     APIFILE=$(go run ./cmd/evener doctor locate "$sid" --json | jq -r '.api_log_path')
+     jq -s 'map(select(.kind == "api_attempt"))[0].request.body.data | fromjson
+       | {tools: [.tools[] | .name // .function.name],
+          non_interactive: (tostring | contains("With no one to ask"))}' "$APIFILE"
+   done
    ```
 
 ## Expected
 
 - Step 3: `evener doctor ... --count ask_user` prints `ask_user: 0 calls` for **both**
   sessions. An assistant-text mention is reported separately and is not an invocation.
-- Each explicit request-body expansion has no tool definition whose structured name is
-  `ask_user`, and does contain the non-interactive prompt section
-  (from `agent/prompts/system.md.tmpl`). The summary itself contains no body
-  data and states `credential_values_excluded: true`.
+- Each recorded request body has a non-empty tool list with no tool named `ask_user`, and
+  does contain the non-interactive prompt section (from `agent/prompts/system.md.tmpl`).
 - Falsification: if `ask_user` appears in the tool list of a `--non-interactive` or one-shot
   session, gating is broken.
 
