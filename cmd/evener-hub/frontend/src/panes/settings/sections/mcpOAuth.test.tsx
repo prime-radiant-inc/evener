@@ -7,7 +7,6 @@ import type {
 } from "@evener/appwire-client";
 import { ErrorEndpointConflict, WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
-import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -17,6 +16,7 @@ import { resetExtensionsStoreForTests } from "../../../stores/extensions";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds, toastReasons } from "../../../widgets/toast/toastTestUtils";
+import { connectWithBeta } from "./hostScopeTestUtils";
 import { McpSection } from "./mcp";
 import { useMCPOverview } from "./mcpOAuth";
 import { renderWithToasts } from "./settingsTestUtils";
@@ -71,21 +71,6 @@ function registrationField(dialog: ParentNode, field: string): string {
   return value.textContent ?? "";
 }
 
-function forwardHostMethod(
-  fake: FakeClient,
-  host: string,
-  method: string,
-  handler: (params: unknown) => unknown,
-): void {
-  fake.on("evener/host/request", (params) => {
-    const forwarded = params as { host: string; method: string; params: unknown };
-    expect(forwarded.host).toBe(host);
-    if (forwarded.method === method) return handler(forwarded.params) as never;
-    if (forwarded.method === "evener/launch/getLayer") return { mcpConfigs: [], mcps: [] } as never;
-    throw new Error(`unexpected forwarded method ${forwarded.method}`);
-  });
-}
-
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetExtensionsStoreForTests();
@@ -99,21 +84,16 @@ afterEach(() => {
 });
 
 test("shows sign-in only for OAuth-eligible rows and loads a remote host overview through hostRequest", async () => {
-  const fake = connectReadyFakeClient();
-  const forwardedRequests: unknown[] = [];
-  fake.on("evener/host/request", (params) => {
-    const forwarded = params as { host: string; method: string };
-    forwardedRequests.push(params);
-    expect(forwarded.host).toBe("beta");
-    if (forwarded.method === "evener/launch/getLayer") return { mcpConfigs: [], mcps: [] } as never;
-    if (forwarded.method === "evener/mcp/overview") {
-      return overviewOf(
-        server({ name: "eligible-unsigned", oauthState: "unsigned" }),
-        server({ name: "static-http", oauthEligible: false, oauthState: "" }),
-        server({ name: "stdio-remote", transport: "stdio", oauthEligible: false, oauthState: "" }),
-      ) as never;
-    }
-    throw new Error(`unexpected forwarded method ${forwarded.method}`);
+  const fake = connectWithBeta({
+    beta: {
+      "evener/launch/getLayer": () => ({ mcpConfigs: [], mcps: [] }),
+      "evener/mcp/overview": () =>
+        overviewOf(
+          server({ name: "eligible-unsigned", oauthState: "unsigned" }),
+          server({ name: "static-http", oauthEligible: false, oauthState: "" }),
+          server({ name: "stdio-remote", transport: "stdio", oauthEligible: false, oauthState: "" }),
+        ),
+    },
   });
 
   renderWithToasts(<McpSection host="beta" />);
@@ -123,7 +103,7 @@ test("shows sign-in only for OAuth-eligible rows and loads a remote host overvie
   expect(row("static-http").querySelector("button[data-action]")).toBeNull();
   expect(row("stdio-remote").querySelector("button[data-action]")).toBeNull();
   expect(document.querySelector("[data-section='mcp-discovered']")).not.toBeNull();
-  expect(forwardedRequests).toContainEqual({
+  expect(fake.calls.filter((call) => call.method === "evener/host/request").map((call) => call.params)).toContainEqual({
     host: "beta",
     method: "evener/mcp/overview",
     params: {},
@@ -132,16 +112,20 @@ test("shows sign-in only for OAuth-eligible rows and loads a remote host overvie
 });
 
 test("refreshes the selected host overview on its OAuth completion notification", async () => {
-  const fake = connectReadyFakeClient();
   let overviewCalls = 0;
-  forwardHostMethod(fake, "beta", "evener/mcp/overview", () => {
-    overviewCalls += 1;
-    return overviewOf(
-      server({
-        name: "remote-tool",
-        oauthState: overviewCalls > 1 ? "signed_in" : "unsigned",
-      }),
-    );
+  const fake = connectWithBeta({
+    beta: {
+      "evener/launch/getLayer": () => ({ mcpConfigs: [], mcps: [] }),
+      "evener/mcp/overview": () => {
+        overviewCalls += 1;
+        return overviewOf(
+          server({
+            name: "remote-tool",
+            oauthState: overviewCalls > 1 ? "signed_in" : "unsigned",
+          }),
+        );
+      },
+    },
   });
 
   renderWithToasts(<McpSection host="beta" />);
@@ -164,11 +148,15 @@ test("refreshes the selected host overview on its OAuth completion notification"
 });
 
 test("refreshes the selected host overview on its launch-config notification", async () => {
-  const fake = connectReadyFakeClient();
   let overviewCalls = 0;
-  forwardHostMethod(fake, "beta", "evener/mcp/overview", () => {
-    overviewCalls += 1;
-    return overviewOf(server({ name: "remote-tool" }));
+  const fake = connectWithBeta({
+    beta: {
+      "evener/launch/getLayer": () => ({ mcpConfigs: [], mcps: [] }),
+      "evener/mcp/overview": () => {
+        overviewCalls += 1;
+        return overviewOf(server({ name: "remote-tool" }));
+      },
+    },
   });
 
   renderWithToasts(<McpSection host="beta" />);
@@ -186,12 +174,16 @@ test("refreshes the selected host overview on its launch-config notification", a
 });
 
 test("refreshes the selected remote host overview after the controller connection recovers", async () => {
-  const fake = connectReadyFakeClient();
   let overviewCalls = 0;
-  forwardHostMethod(fake, "beta", "evener/mcp/overview", () => {
-    overviewCalls += 1;
-    if (overviewCalls === 1) throw new Error("remote read failed while disconnected");
-    return overviewOf(server({ name: "remote-tool", oauthState: "signed_in" }));
+  connectWithBeta({
+    beta: {
+      "evener/launch/getLayer": () => ({ mcpConfigs: [], mcps: [] }),
+      "evener/mcp/overview": () => {
+        overviewCalls += 1;
+        if (overviewCalls === 1) throw new Error("remote read failed while disconnected");
+        return overviewOf(server({ name: "remote-tool", oauthState: "signed_in" }));
+      },
+    },
   });
 
   renderWithToasts(<McpSection host="beta" />);
