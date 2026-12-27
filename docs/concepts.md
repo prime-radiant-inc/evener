@@ -46,11 +46,14 @@ You can follow all three in the session's **Overview**; see [daily work](daily-w
 | State | Meaning |
 | --- | --- |
 | **Needs you** | A question, approval or reply is waiting, a turn failed, or the session has a warning or needs a restart |
-| **Working** | The agent is working, including waiting for a provider quota to reset |
-| **Waiting** | The turn ended, and a delegate, job or watch will wake the session |
-| **Idle** | Nothing is running or due to wake it |
+| **Working** | A turn is in progress, including a wait for quota. A warning can also appear here while background work continues |
+| **Waiting** | The turn ended. A delegate, managed job, or watch can wake the agent without a reply from you |
+| **Idle** | The session has nothing armed to wake it. The sidebar also puts unavailable sessions here |
 
-A quiet screen doesn't prove the work succeeded. Check the results.
+For example, if the agent ends its turn while tests run in a background
+job, look in **Waiting**. Check **Overview** for the job. When the agent
+resumes, look in **Working**. Check the test result before assuming the
+work succeeded.
 
 ## Directories and worktrees
 

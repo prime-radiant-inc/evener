@@ -220,53 +220,38 @@ at the end of this document).
 
 ## Phase 3: session-pane cycling
 
-`session.next` / `session.previous` (Alt+ArrowRight / Alt+ArrowLeft) cycle
-focus through the workspace's **session** panes — panes of
-`type === "session"` only; transcript/doc/tasks panels are not cycling
-targets. The semantics live in `src/shell/sessionCycle.ts`
-(`cycleSessionPane`), against the store; AppShell's handlers are one line
-each:
-
-- Order is `workspaceStore.panes` order, wrapping at both ends.
-- Fewer than two session panes open is a no-op (cycling one pane onto
-  itself would be motion without movement).
-- When the focused pane is not a session (settings, a doc, nothing
-  focused), `next` lands on the FIRST session pane and `previous` on the
-  LAST — the `nextNeedsYouRef` precedent for "current not in the list".
-- The handlers always **claim** the chord (they never decline), even when
-  cycling no-ops: Alt+ArrowLeft is the browser's Back shortcut, and
-  declining it would navigate the SPA's history underneath a user with a
-  single session open.
-- Desktop only: AppShell registers nothing on mobile (RailHost's
-  `rail.toggle` no-registration pattern), so the bindings are inert there.
+On desktop, Alt+ArrowRight (`session.next`) and Alt+ArrowLeft
+(`session.previous`) move focus through session panes in workspace order,
+wrapping at both ends. [`cycleSessionPane`](../../cmd/evener-hub/frontend/src/shell/sessionCycle.ts)
+skips parked panes and other pane types. From outside that set, Next picks
+the first session and Previous the last. With fewer than two eligible
+panes, neither moves focus. The handlers still claim the shortcut so that
+Alt+ArrowLeft doesn't trigger browser Back.
 
 ## Live-session navigation
 
-`session.liveNext` / `session.livePrevious` (Alt+Shift+ArrowRight /
-Alt+Shift+ArrowLeft) **navigate** across the rail's live section — unlike
-`session.next`/`previous`, which only move focus between already-open panes.
-The selection semantics live in `src/shell/rail/liveSessionCycle.ts`
-(`adjacentLiveSessionRef`); AppShell's handlers read the rail's Live order
-(`liveBandRefs` in `src/shell/rail/liveBands.ts`) and navigate via
-`openLiveSession` (`openSessionRoute` in `src/shell/routing.ts`, whereas ⌘J
-navigates via `openAttentionSession` in `src/shell/attentionHistory.ts`):
+On desktop, Alt+Shift+ArrowRight (`session.liveNext`) and Alt+Shift+ArrowLeft
+(`session.livePrevious`) open and focus sessions in the rail's Live order.
+They leave word selection alone in editable fields.
 
-- Order is the order the rail shows Live in — Needs you, then Working,
-  then Idle, each in its band's order — wrapping at both ends.
-- When the focused pane is not a live session (settings, a doc, a recent
-  session, nothing focused), `next` lands on the FIRST live session and
-  `previous` on the LAST — the `nextNeedsYouRef` precedent.
-- Empty live list is a no-op; a single live session cycles onto itself,
-  which the same-URL navigation no-ops.
-- The live section paginates (limit 50). `next` at the last loaded row
-  demand-loads the following page and continues into it (a page that
-  carries only rows already shown continues to the next, and wraps once
-  Live is exhausted); `previous` from
-  an unloaded section, or wrapping at the first loaded row while pages
-  remain, demand-loads through the remaining pages to the true tail.
-- Both chords suppress in editable targets: Alt+Shift+ArrowLeft/Right are
-  native word-selection chords in text fields.
-- Desktop only, same as pane cycling.
+- [`liveCycleRefs`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)
+  walks Needs you, Working, Waiting, then Idle. It includes folded rows
+  and uses the selected order within each group. A page control never
+  becomes a destination.
+- From outside that list, Next picks the first session and Previous
+  the last. An empty, fully loaded list has no target. If you already
+  have the only session focused, neither shortcut refocuses it.
+- If Live still needs its first page, the [controller](../../cmd/evener-hub/frontend/src/shell/liveSessionController.ts)
+  asks for it even if Needs you arrived first. At the last loaded row,
+  Next reads forward past pages of duplicates. When new rows arrive, it
+  takes the current row's successor in the new order or, if there is
+  none, the first new row. With no more rows it wraps.
+- Previous from the first row or outside the list reads through the
+  remaining pages to find the true last row. A failed read leaves the
+  shortcut available to retry.
+- A late page cannot move focus after a reconnect, route change, or
+  newer navigation. The controller checks the pane and session again.
+  An open palette, blocking modal, or editable focus also cancels the jump.
 - Tree-keyboard note: the desktop rail's Tree widget leaves the arrow keys
   alone when Alt is held (Alt alone or Alt+Shift — the live-session chord)
   plus Alt-held Home/End, so these and every other global Alt chord still

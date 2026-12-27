@@ -311,24 +311,21 @@ A top-level session's Broken/Failed status comes from its own `errored` state.
 Retained failed subagents remain in the web title context, phone activity history
 and Agents/Subagents detail views without making a healthy parent look broken.
 
-The existing live compact navigation summary supplies running-subagent work.
-The web rail shows the StatusDot's spinning `--alive` green ring, and the
-phone Board marks a working parent with its existing pulse meter in Live and
-static mark elsewhere. A row works while its turn is active, and a
-nonblocking warning with live work behind it keeps its working presentation.
-A quiet parent's turn has ended, but the background jobs, running children and
-armed watches it owns are wake facts (the row's `wake_pending`, or against an
-older hub the job, watch and subagent counts it already sends), so between
-turns the row reads waiting, whatever failed children it also carries. A
-waiting session is still in flight: both clients file it in their Waiting
-band, between Working and Idle, and everything that asks whether a
-session is in flight (the phone's background conversation holds, its stop
-notification) treats it as running. It keeps its own class and word, and its
-line says what will wake it. A row waiting on running subagents draws the
-working ring or pulse, since work runs on its behalf; a row only a job or an
-armed watch will wake draws no mark, like an idle one, and its line names the
-job or the watches. What asks whether the session's own turn runs (the Stop
-control and the wire's `active` state) does not count a waiting session.
+The hub [checks for a wake source](../../cmd/evener-hub/internal/hubcore/attention.go)
+on the session itself. A nonterminal managed shell job, a positive running
+subagent tally, an active or awaiting child, or an active watch counts.
+A detached process, a child's own watch, and a past failure don't qualify.
+
+Both clients use `wake_pending` **or** a positive running-job count,
+armed-watch count, or running-subagent tally on a live session row.
+The counts work with older hubs and still count when `wake_pending` is
+false. A session between turns with a wake source and no request for
+attention belongs in [Waiting](attention-navigation.md#live-bands-on-the-rail).
+A running delegate gives it the working indicator. A job or watch alone
+leaves it unmarked. Waiting can keep a phone subscription and counts as
+work in flight for stop notifications. The session's own turn has ended,
+so Waiting alone doesn't enable Stop.
+
 On the phone, current activity appears directly below the compact title at
 the live end. Reading back hides routine activity without moving the
 transcript. Warnings stay visible. The activity uses the Board's reason, such
@@ -349,7 +346,7 @@ A pending `ask_user` question or a `communicate` stop with
 to show Needs you. Both the web rail and the phone Board treat legacy or remote
 `awaiting` without `askPending`, `awaitingAnswer`, or a pending approval as a
 rest, which a wake fact reads waiting rather than idle.
-Warnings carrying a question or approval remain attention states. Own failure,
+Warnings carrying a question, approval, or awaited reply still need attention. Own failure,
 restart-required and existing unavailable-session presentations remain unchanged.
 Background attention paused by a permanent provider failure is not live work
 while no fresh wake or paced retry is armed: the session keeps its own failure
@@ -387,55 +384,44 @@ parent-state and quiet/completion presentation, even with retained failures.
 Refresh and reconnect apply the same rule to newly delivered summaries
 without clearing failure history or changing session lifecycle state.
 
-A failed session shows the red failed marker. A pending question, an awaited
-answer, a pending approval, and a restart requirement outrank work and show the
-amber Needs-you dot. A warning keeps that dot while nothing the row owns runs
-or will wake it, and yields to work unless it also blocks on a question or
-awaited answer. A Live row's second line (`RailWhy`) names a usage-limit wait
-first, then a working row's running subagents, then the shared quiet/stuck
-rule, then the session's latest tool intent (its own pulse read), then the
-running job's intent or command, then a waiting row's running subagents,
-running job intent or command, or armed watches. A row with none of those
-details keeps its state word; a Needs-you row keeps its attention reason.
+A failed session shows a red marker. A pending approval or required
+restart shows an amber dot. A question or requested reply gives an
+`awaiting` turn that dot, but either flag can remain set on an `active`
+turn that still shows Working. A warning shows amber unless it yields
+to background work. A question, approval, or awaited reply keeps a
+warning amber even with a wake source.
+
+On the web, `RailWhy` names a usage-limit wait first. For a working row,
+it checks running subagents, quiet or stuck status, the latest tool
+intent from the pulse read, then the job's intent or command. A waiting
+row can name running subagents, a job, or armed watches. The state word
+fills in for missing detail. Where the layout shows question text, a
+question or awaited reply can show the question or last message instead.
 The title HoverCard's detail line names a pending question, approval, or failure
 title, then, while the session is idle or ended, `last_message`: the opening of
 the last agent message, including a reply to a background job notification.
 
 The iPhone app's [session events](../../ios/Packages/EvenerKit/Sources/EvenerCore/Notifications/SessionEvents.swift) follow
-Board bands. A new nonblocking Warning waits while live children run. A warning
-that remains alerts when the last child settles; one that clears first never
-alerts. Warnings carrying a pending question or approval remain immediately
-eligible; so do warnings carrying an awaited answer. An `awaiting` frame
-normalized to Idle does not alert. First-read and
-offline rules still apply. Combined banners, Needs you counts and Next
-navigation use the same Board attention membership.
+Board bands. A warning with a wake source and no pending request reads
+as work. If it persists when the last wake source clears, it can alert
+then. A warning with a question, approval, or awaited reply remains
+eligible throughout. First-read and offline rules still apply.
 
-The browser's [`effectiveSessionState`](../../cmd/evener-hub/frontend/src/shell/rail/RailRow.tsx)
-and the iPhone app's [Board attention rules](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/Attention.swift) own
-these projections. The browser uses the shared navigation store and the
-[shared live tally selector](../../appwire-client/typescript/state/navigation/selectors.ts).
-Status does not reconstruct counts from loaded child rows or acquire activity
-collection demand. Hub aggregation and domain activity authority stay independent.
+The [web classifier](../../appwire-client/typescript/sessionAttention.ts)
+and its [Swift port](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/Attention.swift)
+use the same precedence. Offline wins. Failure, restart, and an ended or
+never-loaded session keep their own states even with a stale approval.
+A warning with a pending request stays a warning. Next come a question
+on an awaiting turn, a pending approval, an awaited reply on an awaiting
+turn, and an active turn. Of the remaining rows, a warning shows Working
+with a wake source and Warning without one. An ordinary rest shows
+Waiting with a wake source and Idle without one.
 
-The attention class itself comes from one precedence order, `attentionState` in
-the [shared client](../../appwire-client/typescript/sessionAttention.ts): offline
-or ended, failed, restart needed, a blocking warning, a question (an awaiting
-turn with a pending question), an approval, an awaited answer (an awaiting turn
-whose `communicate` call used `next="send_and_await_answer"`), working, then
-the rests. A rest that owns a wake fact (the row's `wake_pending`, or the
-running-job, armed-watch and running-child counts an older hub already sends)
-is waiting: it will wake on its own and never enters the needs-you family.
-A nonblocking warning with a wake fact keeps working, and without one keeps
-the warning; every other rest is idle. The shared `bandOf` files working and
-waiting together in Working, the waiting rests after the active turns and
-newest finished turn first, and only idle in Idle; the web rail and the phone
-Board part the waiting rests out into a Waiting band of their own, between
-Working and Idle (the rail's `railLiveBands`, the phone's `BoardState.band`).
-The phone Board marks and
-state line, Board search marks, the browser's Cadence family and the
-notification level all read it. A pending approval never masks a failure, a
-restart need, an ended or not-loaded session; the hub states the same rule in
-`hubapi.AttentionState`, and both run the cases in `testdata/attention`.
+Read the [navigation tally](../../appwire-client/typescript/state/navigation/selectors.ts)
+directly. Counting loaded child rows misses work on other pages. Deciding
+the status requires no activity subscription. For approval precedence
+see [`hubapi.AttentionState`](../../hubapi/attention.go) and the cases in
+[`testdata/attention`](../../testdata/attention).
 
 On iPhone, Live and Needs You can arrive separately. When a Needs You row
 identifies a pending approval, its tool and target travel together into the
