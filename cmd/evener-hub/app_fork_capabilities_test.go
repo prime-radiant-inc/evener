@@ -123,15 +123,14 @@ func TestHubForkCapabilityReadAndStatusMatchHubOwnership(t *testing.T) {
 
 func TestHubForkAdmissionLoadsOwnershipWhenPastIndexIsUnavailable(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		past   *hubcore.PastIndex
-		child  bool
-		wantOK bool
+		name  string
+		past  *hubcore.PastIndex
+		child bool
 	}{
-		{name: "past nil root", wantOK: true},
-		{name: "past miss root", past: hubcore.NewPastIndex(""), wantOK: true},
-		{name: "past nil persisted subagent", child: true, wantOK: true},
-		{name: "past miss persisted subagent", past: hubcore.NewPastIndex(""), child: true, wantOK: true},
+		{name: "past nil root"},
+		{name: "past miss root", past: hubcore.NewPastIndex("")},
+		{name: "past nil persisted subagent", child: true},
+		{name: "past miss persisted subagent", past: hubcore.NewPastIndex(""), child: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stateDir := t.TempDir()
@@ -154,12 +153,8 @@ func TestHubForkAdmissionLoadsOwnershipWhenPastIndexIsUnavailable(t *testing.T) 
 			}
 			cfg := hubcore.WebConfig{StateDir: stateDir, Past: tc.past}
 			_, err := hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+targetID))
-			if tc.wantOK {
-				if err != nil {
-					t.Fatalf("root fork rejected: %v", err)
-				}
-			} else if err == nil {
-				t.Fatal("fork failed unexpectedly")
+			if err != nil {
+				t.Fatalf("root fork rejected: %v", err)
 			}
 		})
 	}
