@@ -2,7 +2,7 @@ import type { ThreadModel, TurnModel } from "@evener/appwire-client";
 import { effectiveContextStatus, tokenUnitLabel } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
@@ -418,7 +418,7 @@ test("the thread's own cumulative total is labelled plainly as the session's tok
 // because the pricing table it came from never crosses the wire.
 test("cost is rendered exactly as the server formatted it", () => {
   openPanel(testModel({ cost: "~$1.00" }));
-  expect(screen.getByTestId("session-details-cost").textContent).toContain("~$1.00");
+  expect(screen.getByTestId("session-details-cost").textContent).toBe("~$1.00");
 });
 
 test("no cost row when the daemon omits cost, rather than a bogus zero", () => {
@@ -498,6 +498,7 @@ test("started, updated and work time share a section separate from accounting", 
   expect(timing).toBe(lastUpdate.closest("section"));
   expect(timing).toBe(screen.getByTestId("session-details-work-time").closest("section"));
   expect(timing).not.toBe(screen.getByTestId("session-details-context").closest("section"));
+  expect(within(screen.getByRole("region", { name: "Usage" })).queryByTestId("session-details-work-time")).toBeNull();
   expect(lastUpdate.querySelector("time")?.dateTime).toBe(updated);
   expect(lastUpdate.textContent?.match(/\d+/g)).toEqual(["2"]);
 });
@@ -561,6 +562,9 @@ test("a session with no accounting data at all keeps its identity rows and drops
 // are all still real (persisted), so the panel opens and shows them.
 test("an ended session shows work time, tokens, and cost but no context row", () => {
   openPanel(testModel({ status: { type: "ended" }, contextUsed: 42_000, contextWindow: 100_000 }));
+  const usage = screen.getByRole("region", { name: "Usage" });
+  expect(usage).toBeTruthy();
+  expect(within(usage).queryByTestId("session-details-work-time")).toBeNull();
   expect(screen.queryByTestId("session-details-context")).toBeNull();
   expect(screen.getByTestId("session-details-work-time")).toBeTruthy();
   expect(screen.getByTestId("session-details-tokens")).toBeTruthy();
