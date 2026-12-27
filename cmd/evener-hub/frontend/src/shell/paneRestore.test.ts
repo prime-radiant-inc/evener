@@ -28,7 +28,7 @@
 // pane-presence assertions are the ones that must carry the net).
 import { bindFilePath } from "@evener/appwire-client/docContent";
 import type { DockviewApi } from "dockview-core";
-import { beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { openDocBeside } from "../panes/doc/openDoc";
 import { writePaneComposerSeat } from "../panes/session/composer/draft";
 
@@ -89,6 +89,10 @@ function asDockviewApi(fake: FakeDockviewApi): DockviewApi {
 
 beforeEach(() => {
   resetWorkspaceStoreForTests();
+});
+
+afterEach(() => {
+  setMutationClientIdentityForTests(undefined);
 });
 
 describe("boot-time registration lets a persisted layout with lazy panes restore", () => {
@@ -178,16 +182,9 @@ describe("boot-time registration lets a persisted layout with lazy panes restore
       activeGroup: "group-2",
     };
     fake.serialized = saved;
-    fake.fromJSONBehavior = () => {
-      fake.panels = [
-        { id: "p1", params: { paneType: "session", paneParams: { ref: "ref_a" } } },
-        { id: "p2", params: { paneType: "sessionTasks", paneParams: { ref: "ref_a" } } },
-        { id: "p3", params: { paneType: "sessionActivity", paneParams: { ref: "ref_a" } } },
-        { id: "p4", params: { paneType: "sessionDetails", paneParams: { ref: "ref_a" } } },
-        { id: "p5", params: { paneType: "doc", paneParams: { session: "ref_a", path: "notes.md", kind: "file" } } },
-        { id: "p6", params: { paneType: "transcript", paneParams: { ref: "job:job-1", parentRef: "ref_a" } } },
-        { id: "p7", params: { paneType: "schedules", paneParams: {} } },
-      ];
+    fake.fromJSONBehavior = (data) => {
+      const layout = data as { panels?: Record<string, { params?: unknown }> };
+      fake.panels = Object.entries(layout.panels ?? {}).map(([id, panel]) => ({ id, params: panel.params }));
       fake.activePanel = { id: "p4" };
     };
     registerDockviewApi(asDockviewApi(fake));
@@ -243,12 +240,9 @@ test("a saved session-ref transcript pane restores as the live conversation pane
     activeGroup: "group-1",
   };
   fake.serialized = saved;
-  fake.fromJSONBehavior = () => {
-    fake.panels = [
-      { id: "p1", params: { paneType: "session", paneParams: { ref: "ref_a" } } },
-      { id: "p6", params: { paneType: "transcript", paneParams: { ref: "ref_b", parentRef: "ref_a" } } },
-      { id: "p7", params: { paneType: "transcript", paneParams: { ref: "job:job-2", parentRef: "ref_a" } } },
-    ];
+  fake.fromJSONBehavior = (data) => {
+    const layout = data as { panels?: Record<string, { params?: unknown }> };
+    fake.panels = Object.entries(layout.panels ?? {}).map(([id, panel]) => ({ id, params: panel.params }));
     fake.activePanel = { id: "p1" };
   };
 
@@ -380,35 +374,31 @@ function restorePanels(panels: Record<string, unknown>): void {
 // it must use this tab's persisted cascade seat, not one another tab saved.
 test("a sessionZoom restore keeps this tab's seat when another tab saved another", async () => {
   installLocalStorage(new MemoryStorage());
-  try {
-    setMutationClientIdentityForTests("tab-a");
-    writeComposerSeat("p1", "ref_leaf", "tab-a-seat");
-    // Another tab saves a different seat for the same conversation under
-    // its own identity.
-    setMutationClientIdentityForTests("tab-b");
-    writeComposerSeat("p1", "ref_leaf", "tab-b-seat");
-    setMutationClientIdentityForTests("tab-a");
+  setMutationClientIdentityForTests("tab-a");
+  writeComposerSeat("p1", "ref_leaf", "tab-a-seat");
+  // Another tab saves a different seat for the same conversation under
+  // its own identity.
+  setMutationClientIdentityForTests("tab-b");
+  writeComposerSeat("p1", "ref_leaf", "tab-b-seat");
+  setMutationClientIdentityForTests("tab-a");
 
-    restorePanels({
-      p1: {
-        id: "p1",
-        contentComponent: "default",
-        params: {
-          paneType: "sessionZoom",
-          paneParams: {
-            ref: "ref_leaf",
-            source: { type: "session", params: { ref: "local:root" } },
-            edges: [],
-          },
+  restorePanels({
+    p1: {
+      id: "p1",
+      contentComponent: "default",
+      params: {
+        paneType: "sessionZoom",
+        paneParams: {
+          ref: "ref_leaf",
+          source: { type: "session", params: { ref: "local:root" } },
+          edges: [],
         },
       },
-    });
+    },
+  });
 
-    const pane = workspaceStore.getState().panes.find((record) => record.id === "p1");
-    expect(pane?.composerSeatId).toBe("tab-a-seat");
-  } finally {
-    setMutationClientIdentityForTests(undefined);
-  }
+  const pane = workspaceStore.getState().panes.find((record) => record.id === "p1");
+  expect(pane?.composerSeatId).toBe("tab-a-seat");
 });
 // Layouts are shared across tabs. Another tab can drill the same cascade one
 // level deeper and save, so this tab restores its saved pane id showing a leaf
@@ -418,34 +408,30 @@ test("a sessionZoom restore keeps this tab's seat when another tab saved another
 // seat and older rejected rows.
 test("a cascade restore keeps this tab's seat when the layout drilled deeper", async () => {
   installLocalStorage(new MemoryStorage());
-  try {
-    setMutationClientIdentityForTests("tab-a");
-    writeComposerSeat("p1", "ref_child", "tab-a-seat");
+  setMutationClientIdentityForTests("tab-a");
+  writeComposerSeat("p1", "ref_child", "tab-a-seat");
 
-    restorePanels({
-      p1: {
-        id: "p1",
-        contentComponent: "default",
-        params: {
-          paneType: "sessionZoom",
-          paneParams: {
-            ref: "ref_grandchild",
-            source: { type: "session", params: { ref: "ref_owner" } },
-            edges: [
-              { ownerRef: "ref_owner", childRef: "ref_child", delegateId: "delegate-1" },
-              { ownerRef: "ref_child", childRef: "ref_grandchild", delegateId: "delegate-2" },
-            ],
-          },
+  restorePanels({
+    p1: {
+      id: "p1",
+      contentComponent: "default",
+      params: {
+        paneType: "sessionZoom",
+        paneParams: {
+          ref: "ref_grandchild",
+          source: { type: "session", params: { ref: "ref_owner" } },
+          edges: [
+            { ownerRef: "ref_owner", childRef: "ref_child", delegateId: "delegate-1" },
+            { ownerRef: "ref_child", childRef: "ref_grandchild", delegateId: "delegate-2" },
+          ],
         },
       },
-    });
+    },
+  });
 
-    const pane = workspaceStore.getState().panes.find((record) => record.id === "p1");
-    expect(pane?.type).toBe("sessionZoom");
-    expect(pane?.composerSeatId).toBe("tab-a-seat");
-  } finally {
-    setMutationClientIdentityForTests(undefined);
-  }
+  const pane = workspaceStore.getState().panes.find((record) => record.id === "p1");
+  expect(pane?.type).toBe("sessionZoom");
+  expect(pane?.composerSeatId).toBe("tab-a-seat");
 });
 // This tab held two conversations on one cascade seat; another tab saved the
 // shared layout with them as two separate panes. Restoring claims the shared
@@ -453,125 +439,113 @@ test("a cascade restore keeps this tab's seat when the layout drilled deeper", a
 // seat.
 test("a restore resolving a seat collision gives the second pane a distinct seat", async () => {
   installLocalStorage(new MemoryStorage());
-  try {
-    setMutationClientIdentityForTests("tab-a");
-    writeComposerSeat("p1", "ref_parent", "seat-s");
+  setMutationClientIdentityForTests("tab-a");
+  writeComposerSeat("p1", "ref_parent", "seat-s");
 
-    restorePanels({
-      p1: {
-        id: "p1",
-        contentComponent: "default",
-        params: { paneType: "session", paneParams: { ref: "ref_parent" } },
-      },
-      p2: {
-        id: "p2",
-        contentComponent: "default",
-        params: { paneType: "session", paneParams: { ref: "ref_child" } },
-      },
-    });
+  restorePanels({
+    p1: {
+      id: "p1",
+      contentComponent: "default",
+      params: { paneType: "session", paneParams: { ref: "ref_parent" } },
+    },
+    p2: {
+      id: "p2",
+      contentComponent: "default",
+      params: { paneType: "session", paneParams: { ref: "ref_child" } },
+    },
+  });
 
-    const parent = workspaceStore.getState().panes.find((record) => record.id === "p1");
-    expect(parent?.composerSeatId).toBe("seat-s");
-    const child = workspaceStore.getState().panes.find((record) => record.id === "p2");
-    if (!child?.composerSeatId) throw new Error("child lacks its seat");
-    expect(child.composerSeatId).not.toBe("seat-s");
-  } finally {
-    setMutationClientIdentityForTests(undefined);
-  }
+  const parent = workspaceStore.getState().panes.find((record) => record.id === "p1");
+  expect(parent?.composerSeatId).toBe("seat-s");
+  const child = workspaceStore.getState().panes.find((record) => record.id === "p2");
+  if (!child?.composerSeatId) throw new Error("child lacks its seat");
+  expect(child.composerSeatId).not.toBe("seat-s");
 });
 // A restored cascade colliding onto a replacement seat must still expose
 // EVERY column's retained composer, not only its leaf's: the ancestor
 // columns read the replacement seat the claimed pane left behind.
 test("a seat-collision restore keeps every cascade column a retained composer", async () => {
   installLocalStorage(new MemoryStorage());
-  try {
-    setMutationClientIdentityForTests("tab-a");
-    // Both cascade conversations were saved under one seat; another pane
-    // saved on this tab claims that seat first.
-    writeComposerSeat("p1", "ref_parent", "seat-s");
-    writeComposerSeat("p2", "ref_leaf", "seat-s");
+  setMutationClientIdentityForTests("tab-a");
+  // Both cascade conversations were saved under one seat; another pane
+  // saved on this tab claims that seat first.
+  writeComposerSeat("p1", "ref_parent", "seat-s");
+  writeComposerSeat("p2", "ref_leaf", "seat-s");
 
-    restorePanels({
-      p1: {
-        id: "p1",
-        contentComponent: "default",
-        params: { paneType: "session", paneParams: { ref: "ref_parent" } },
-      },
-      p2: {
-        id: "p2",
-        contentComponent: "default",
-        params: {
-          paneType: "sessionZoom",
-          paneParams: {
-            ref: "ref_leaf",
-            source: { type: "session", params: { ref: "ref_shared" } },
-            edges: [{ ownerRef: "ref_shared", childRef: "ref_leaf", delegateId: "delegate-shared-leaf" }],
-          },
+  restorePanels({
+    p1: {
+      id: "p1",
+      contentComponent: "default",
+      params: { paneType: "session", paneParams: { ref: "ref_parent" } },
+    },
+    p2: {
+      id: "p2",
+      contentComponent: "default",
+      params: {
+        paneType: "sessionZoom",
+        paneParams: {
+          ref: "ref_leaf",
+          source: { type: "session", params: { ref: "ref_shared" } },
+          edges: [{ ownerRef: "ref_shared", childRef: "ref_leaf", delegateId: "delegate-shared-leaf" }],
         },
       },
-    });
+    },
+  });
 
-    const parent = workspaceStore.getState().panes.find((record) => record.id === "p1");
-    expect(parent?.composerSeatId).toBe("seat-s");
-    const cascade = workspaceStore.getState().panes.find((record) => record.id === "p2");
-    if (!cascade?.composerSeatId) throw new Error("cascade lacks its seat");
-    expect(cascade.composerSeatId).not.toBe("seat-s");
+  const parent = workspaceStore.getState().panes.find((record) => record.id === "p1");
+  expect(parent?.composerSeatId).toBe("seat-s");
+  const cascade = workspaceStore.getState().panes.find((record) => record.id === "p2");
+  if (!cascade?.composerSeatId) throw new Error("cascade lacks its seat");
+  expect(cascade.composerSeatId).not.toBe("seat-s");
 
-    // The non-leaf column keeps a retained composer on the replacement
-    // seat, exactly like the leaf does.
-    const sharedColumn = retainedConversationComposer(conversationPaneLifetime(cascade), "ref_shared");
-    if (!sharedColumn) throw new Error("shared column lacks a composer");
-  } finally {
-    setMutationClientIdentityForTests(undefined);
-  }
+  // The non-leaf column keeps a retained composer on the replacement
+  // seat, exactly like the leaf does.
+  const sharedColumn = retainedConversationComposer(conversationPaneLifetime(cascade), "ref_shared");
+  if (!sharedColumn) throw new Error("shared column lacks a composer");
 });
 // A cold restore has no ancestry, so a column supplied only by
 // authoritative ancestry still gets a retained composer on the cascade's
 // replacement seat.
 test("a cold restore keeps an ancestry-only ancestor column on its replacement seat", async () => {
   installLocalStorage(new MemoryStorage());
-  try {
-    setMutationClientIdentityForTests("tab-a");
-    // The ancestor is supplied only by authoritative ancestry: the recorded
-    // edge segment is empty and names neither it nor the source chain.
-    const ancestorRef = "local:cold-ancestor";
-    const leafRef = "local:cold-leaf";
-    // Another pane saved on this tab claims the shared seat first, so the
-    // cascade restores onto a replacement seat.
-    writeComposerSeat("p0", "local:cold-other", "seat-s");
-    writeComposerSeat("p1", leafRef, "seat-s");
+  setMutationClientIdentityForTests("tab-a");
+  // The ancestor is supplied only by authoritative ancestry: the recorded
+  // edge segment is empty and names neither it nor the source chain.
+  const ancestorRef = "local:cold-ancestor";
+  const leafRef = "local:cold-leaf";
+  // Another pane saved on this tab claims the shared seat first, so the
+  // cascade restores onto a replacement seat.
+  writeComposerSeat("p0", "local:cold-other", "seat-s");
+  writeComposerSeat("p1", leafRef, "seat-s");
 
-    restorePanels({
-      p0: {
-        id: "p0",
-        contentComponent: "default",
-        params: { paneType: "session", paneParams: { ref: "local:cold-other" } },
-      },
-      p1: {
-        id: "p1",
-        contentComponent: "default",
-        params: {
-          paneType: "sessionZoom",
-          paneParams: {
-            ref: leafRef,
-            source: { type: "session", params: { ref: "local:cold-source" } },
-            edges: [],
-          },
+  restorePanels({
+    p0: {
+      id: "p0",
+      contentComponent: "default",
+      params: { paneType: "session", paneParams: { ref: "local:cold-other" } },
+    },
+    p1: {
+      id: "p1",
+      contentComponent: "default",
+      params: {
+        paneType: "sessionZoom",
+        paneParams: {
+          ref: leafRef,
+          source: { type: "session", params: { ref: "local:cold-source" } },
+          edges: [],
         },
       },
-    });
+    },
+  });
 
-    // Cold load: no client, no ancestry. The cascade restored onto a
-    // replacement seat, and the ancestry-only ancestor column still has its
-    // retained composer.
-    const cascade = workspaceStore.getState().panes.find((record) => record.id === "p1");
-    if (!cascade?.composerSeatId) throw new Error("cascade lacks its seat");
-    expect(cascade.composerSeatId).not.toBe("seat-s");
-    const column = retainedConversationComposer(conversationPaneLifetime(cascade), ancestorRef);
-    if (!column) throw new Error("ancestor column lacks a composer");
-  } finally {
-    setMutationClientIdentityForTests(undefined);
-  }
+  // Cold load: no client, no ancestry. The cascade restored onto a
+  // replacement seat, and the ancestry-only ancestor column still has its
+  // retained composer.
+  const cascade = workspaceStore.getState().panes.find((record) => record.id === "p1");
+  if (!cascade?.composerSeatId) throw new Error("cascade lacks its seat");
+  expect(cascade.composerSeatId).not.toBe("seat-s");
+  const column = retainedConversationComposer(conversationPaneLifetime(cascade), ancestorRef);
+  if (!column) throw new Error("ancestor column lacks a composer");
 });
 
 test("restoring two panes for one conversation allocates distinct seats", () => {
@@ -606,30 +580,26 @@ test("restoring two panes for one conversation allocates distinct seats", () => 
 // placement must not overwrite that saved pane-seat mapping.
 test("a route placement before restore keeps the saved pane seat", async () => {
   installLocalStorage(new MemoryStorage());
-  try {
-    setMutationClientIdentityForTests("tab-a");
-    // The previous page saved conversation A on pane_session_1 with its
-    // seat mapping.
-    writeComposerSeat("pane_session_1", "local:a", "saved-a-seat");
+  setMutationClientIdentityForTests("tab-a");
+  // The previous page saved conversation A on pane_session_1 with its
+  // seat mapping.
+  writeComposerSeat("pane_session_1", "local:a", "saved-a-seat");
 
-    // Cold startup reconstructs route B first; pane ids restarted, so B lands
-    // on A's saved id.
-    const routedId = workspaceStore.getState().openPane("session", { ref: "local:b" });
-    expect(routedId).toBe("pane_session_1");
+  // Cold startup reconstructs route B first; pane ids restarted, so B lands
+  // on A's saved id.
+  const routedId = workspaceStore.getState().openPane("session", { ref: "local:b" });
+  expect(routedId).toBe("pane_session_1");
 
-    restorePanels({
-      pane_session_1: {
-        id: "pane_session_1",
-        contentComponent: "default",
-        params: { paneType: "session", paneParams: { ref: "local:a" } },
-      },
-    });
+  restorePanels({
+    pane_session_1: {
+      id: "pane_session_1",
+      contentComponent: "default",
+      params: { paneType: "session", paneParams: { ref: "local:a" } },
+    },
+  });
 
-    const restored = workspaceStore.getState().panes.find((pane) => pane.id === "pane_session_1");
-    expect(restored?.composerSeatId).toBe("saved-a-seat");
-  } finally {
-    setMutationClientIdentityForTests(undefined);
-  }
+  const restored = workspaceStore.getState().panes.find((pane) => pane.id === "pane_session_1");
+  expect(restored?.composerSeatId).toBe("saved-a-seat");
 });
 
 // Another tab can save a different conversation under this pane id. This tab
@@ -638,25 +608,21 @@ test("a route placement before restore keeps the saved pane seat", async () => {
 // mints a fresh seat rather than reusing A's.
 test("shared-layout restore ignores a pane seat saved for another conversation", async () => {
   installLocalStorage(new MemoryStorage());
-  try {
-    setMutationClientIdentityForTests("tab-a");
-    // This tab remembers p1 as conversation A.
-    writeComposerSeat("p1", "ref_a", "seat-a");
+  setMutationClientIdentityForTests("tab-a");
+  // This tab remembers p1 as conversation A.
+  writeComposerSeat("p1", "ref_a", "seat-a");
 
-    // Another tab saved conversation B under the same pane id.
-    restorePanels({
-      p1: {
-        id: "p1",
-        contentComponent: "default",
-        params: { paneType: "session", paneParams: { ref: "ref_b" } },
-      },
-    });
+  // Another tab saved conversation B under the same pane id.
+  restorePanels({
+    p1: {
+      id: "p1",
+      contentComponent: "default",
+      params: { paneType: "session", paneParams: { ref: "ref_b" } },
+    },
+  });
 
-    const restored = workspaceStore.getState().panes.find((pane) => pane.id === "p1");
-    expect(restored?.composerSeatId).not.toBe("seat-a");
-  } finally {
-    setMutationClientIdentityForTests(undefined);
-  }
+  const restored = workspaceStore.getState().panes.find((pane) => pane.id === "p1");
+  expect(restored?.composerSeatId).not.toBe("seat-a");
 });
 
 // A restored layout can list an unfamiliar pane before a known one for the
@@ -665,36 +631,32 @@ test("shared-layout restore ignores a pane seat saved for another conversation",
 // its own.
 test("restore reserves known pane seats before ref fallbacks", async () => {
   installLocalStorage(new MemoryStorage());
-  try {
-    setMutationClientIdentityForTests("tab-a");
-    writeComposerSeat("p_known", "ref_a", "seat-known");
+  setMutationClientIdentityForTests("tab-a");
+  writeComposerSeat("p_known", "ref_a", "seat-known");
 
-    restorePanels({
-      p_unknown: {
-        id: "p_unknown",
-        contentComponent: "default",
-        // A cascade for the same conversation (plain session duplicates are
-        // collapsed by the legacy reconciliation).
-        params: {
-          paneType: "sessionZoom",
-          paneParams: { ref: "ref_a", source: { type: "session", params: { ref: "local:root" } }, edges: [] },
-        },
+  restorePanels({
+    p_unknown: {
+      id: "p_unknown",
+      contentComponent: "default",
+      // A cascade for the same conversation (plain session duplicates are
+      // collapsed by the legacy reconciliation).
+      params: {
+        paneType: "sessionZoom",
+        paneParams: { ref: "ref_a", source: { type: "session", params: { ref: "local:root" } }, edges: [] },
       },
-      p_known: {
-        id: "p_known",
-        contentComponent: "default",
-        params: { paneType: "session", paneParams: { ref: "ref_a" } },
-      },
-    });
+    },
+    p_known: {
+      id: "p_known",
+      contentComponent: "default",
+      params: { paneType: "session", paneParams: { ref: "ref_a" } },
+    },
+  });
 
-    const panes = workspaceStore.getState().panes;
-    const known = panes.find((pane) => pane.id === "p_known");
-    const unknown = panes.find((pane) => pane.id === "p_unknown");
-    expect(known?.composerSeatId).toBe("seat-known");
-    expect(unknown?.composerSeatId).not.toBe("seat-known");
-  } finally {
-    setMutationClientIdentityForTests(undefined);
-  }
+  const panes = workspaceStore.getState().panes;
+  const known = panes.find((pane) => pane.id === "p_known");
+  const unknown = panes.find((pane) => pane.id === "p_unknown");
+  expect(known?.composerSeatId).toBe("seat-known");
+  expect(unknown?.composerSeatId).not.toBe("seat-known");
 });
 
 // Layouts are shared across tabs, but seat keys are per tab. Two fresh tabs
@@ -704,28 +666,24 @@ test("restore reserves known pane seats before ref fallbacks", async () => {
 // rejected row.
 test("two fresh tabs restoring one shared layout never share a composer seat", async () => {
   installLocalStorage(new MemoryStorage());
-  try {
-    const layout = {
-      p1: {
-        id: "p1",
-        contentComponent: "default",
-        params: { paneType: "session", paneParams: { ref: "ref_shared" } },
-      },
-    };
-    setMutationClientIdentityForTests("tab-a");
-    resetWorkspaceStoreForTests();
-    restorePanels(layout);
-    const seatA = workspaceStore.getState().panes.find((record) => record.id === "p1")?.composerSeatId;
+  const layout = {
+    p1: {
+      id: "p1",
+      contentComponent: "default",
+      params: { paneType: "session", paneParams: { ref: "ref_shared" } },
+    },
+  };
+  setMutationClientIdentityForTests("tab-a");
+  resetWorkspaceStoreForTests();
+  restorePanels(layout);
+  const seatA = workspaceStore.getState().panes.find((record) => record.id === "p1")?.composerSeatId;
 
-    setMutationClientIdentityForTests("tab-b");
-    resetWorkspaceStoreForTests();
-    restorePanels(layout);
-    const seatB = workspaceStore.getState().panes.find((record) => record.id === "p1")?.composerSeatId;
+  setMutationClientIdentityForTests("tab-b");
+  resetWorkspaceStoreForTests();
+  restorePanels(layout);
+  const seatB = workspaceStore.getState().panes.find((record) => record.id === "p1")?.composerSeatId;
 
-    expect(seatA).toBeDefined();
-    expect(seatB).toBeDefined();
-    expect(seatB).not.toBe(seatA);
-  } finally {
-    setMutationClientIdentityForTests(undefined);
-  }
+  expect(seatA).toBeDefined();
+  expect(seatB).toBeDefined();
+  expect(seatB).not.toBe(seatA);
 });
