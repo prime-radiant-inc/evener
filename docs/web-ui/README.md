@@ -153,9 +153,12 @@ an unreviewed file.
 The default project MCP file is `.evener/mcp.json` at the Git root.
 If an approved launch file names another existing MCP file, look for
 its own [review card](../../internal/launchconfig/mcp_trust.go).
-The [resolver](../../internal/launchconfig/resolver.go) excludes paths
-the user also supplied through global settings or launch overrides
-from this additional review.
+The [resolver](../../internal/launchconfig/resolver.go) excludes a
+file also named in **Session defaults** from this additional check.
+A **New session** override can do the same for one launch. The
+[project page](../../cmd/evener-hub/frontend/src/panes/settings/sections/inrepo.tsx)
+resolves the directory without that override, so it can still show
+the file for review.
 
 [Conversation display](../../cmd/evener-hub/frontend/src/panes/settings/sections/transcript.tsx)
 starts with the current layout. Switching between Desktop and Mobile
@@ -244,9 +247,12 @@ The Hub page has no rows for those fields. Keep the token itself private.
 [Storage](../../cmd/evener-hub/frontend/src/panes/settings/sections/storage.tsx)
 keeps the browser cache visible. **Technical details** shows the state
 and run directories and, when available, the past index and page size.
-The config row gives the usual path. Check `evener hub endpoint --json`
-with the service user's environment and any `--config` argument to identify
-the actual file. **About** shows the hub version and commit when known.
+The config row gives the usual path. Run `evener hub endpoint --json`
+as the service user with the service's environment and any `--config`
+argument. Use its working directory or an absolute path. When `state`
+is `running`, read `running.config_path` for the file the running hub
+selected. The top-level `config_path` describes the inspection command.
+**About** shows the hub version and commit when known.
 The credits remain available if the overview fails.
 
 When changing Settings, exercise the [web tests](../developing-evener/web-testing.md)
