@@ -42,6 +42,18 @@ In the message box you can attach files and images, type `@` to mention a file, 
 
 ## Find the session that needs you
 
+In the web app, use **Needs you** above the message box to switch to
+the next session that needs attention. To choose one, hold the
+button for half a second or press the ellipsis beside it. Select a
+session from the list. Use **Load more** to see more of the queue.
+If a row says **Refreshing**, wait for it to become available. If it
+says **Couldn't refresh**, try **Load more** again when available.
+
+Use **Back** in the same browser tab to return to your draft and
+reading position. Keep the tab and conversation open if you need a
+staged attachment. Reloading can lose the file even if the draft text
+returns.
+
 The sidebar groups sessions into **Needs you**, **Working**, **Waiting** and **Idle**. A working session that goes silent reads **Quiet**, then **May be stuck**. Press `Cmd+J` (macOS) or `Ctrl+J` (Linux) to jump to the next one that needs you.
 
 ## Answer questions and approvals
