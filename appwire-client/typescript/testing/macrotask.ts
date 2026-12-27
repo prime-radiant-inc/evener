@@ -13,3 +13,11 @@ export function nextMacrotask(): Promise<void> {
     setTimeout(resolve, 0);
   });
 }
+
+// flushUntil drains microtask turns until `done()` reports true. Reaching the
+// bound without the condition holding fails the test instead of returning
+// silently, so a wait on a condition that never holds cannot pass.
+export async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
+  for (let i = 0; i < maxTurns && !done(); i += 1) await Promise.resolve();
+  if (!done()) throw new Error(`flushUntil: condition not met after ${maxTurns} microtask turns`);
+}

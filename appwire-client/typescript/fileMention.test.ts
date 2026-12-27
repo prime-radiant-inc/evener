@@ -19,6 +19,7 @@ import {
   scoreFileMention,
   spliceFileMention,
 } from "./fileMention";
+import { deferred } from "./testing/deferred";
 import type { FileSearchItem, FilesSearchResponse, HostRequestParams, MethodName, MethodTypes } from "./types.gen";
 
 interface RankFixture {
@@ -33,22 +34,6 @@ interface RankFixture {
 }
 
 const rankFixture = JSON.parse(rankCasesRaw) as RankFixture;
-
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (err: unknown) => void;
-}
-
-function makeDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (err: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
 
 function makeFakeRequestClient(
   impl: (method: MethodName, params: unknown) => Promise<unknown>,
@@ -672,9 +657,9 @@ describe("createFileMentionStore", () => {
   it("fences out-of-order responses and narrows optimistically without switching dotfile mode", async () => {
     vi.useFakeTimers();
     const store = createFileMentionStore();
-    const first = makeDeferred<FilesSearchResponse>();
-    const second = makeDeferred<FilesSearchResponse>();
-    const third = makeDeferred<FilesSearchResponse>();
+    const first = deferred<FilesSearchResponse>();
+    const second = deferred<FilesSearchResponse>();
+    const third = deferred<FilesSearchResponse>();
     let callIdx = 0;
     const client = makeFakeRequestClient(() => {
       callIdx += 1;
@@ -733,7 +718,7 @@ describe("createFileMentionStore", () => {
   it("applies exact directory-prefix scoping during optimistic narrowing from src to src/", async () => {
     vi.useFakeTimers();
     const store = createFileMentionStore();
-    const dirResp = makeDeferred<FilesSearchResponse>();
+    const dirResp = deferred<FilesSearchResponse>();
     let callCount = 0;
     const client = makeFakeRequestClient(() => {
       callCount += 1;

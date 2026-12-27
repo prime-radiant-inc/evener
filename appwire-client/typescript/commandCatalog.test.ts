@@ -7,6 +7,7 @@ import {
   createSessionCommandCatalog,
   sessionPluginNames,
 } from "./commandCatalog";
+import { deferred } from "./testing/deferred";
 import type { AnyNotification } from "./types.gen";
 
 const PLUGIN_UPDATED: AnyNotification = { method: "evener/plugin/updated", params: {} };
@@ -118,16 +119,13 @@ describe("createCommandCatalog", () => {
   test("a refresh during a load re-runs the load once more, and only the final read lands", async () => {
     const { client, requests, io } = boundary();
     const catalog = createCommandCatalog(client);
-    let complete!: (value: unknown) => void;
-    io.read = () =>
-      new Promise((resolve) => {
-        complete = resolve;
-      });
+    const staleLoad = deferred<unknown>();
+    io.read = () => staleLoad.promise;
     const pending = catalog.getState().refresh();
     const coalesced = catalog.getState().refresh();
     expect(coalesced).toBe(pending);
     expect(requests).toHaveLength(1);
-    const stale = complete;
+    const stale = staleLoad.resolve;
     io.read = async () => ({ commands: [{ name: "fresh", source: "user" }] });
     stale({ commands: [{ name: "stale", source: "user" }] });
     await pending;
@@ -209,16 +207,11 @@ describe("createSessionCommandCatalog", () => {
     };
     await catalog.refresh();
     expect(catalog.getState().error).toBeTruthy();
-    let complete!: (value: unknown) => void;
-    io.read = (method) =>
-      method === "evener/command/list"
-        ? Promise.resolve({ commands: [] })
-        : new Promise((resolve) => {
-            complete = resolve;
-          });
+    const sessionLoad = deferred<unknown>();
+    io.read = (method) => (method === "evener/command/list" ? Promise.resolve({ commands: [] }) : sessionLoad.promise);
     const retry = catalog.refresh();
     expect(catalog.getState()).toMatchObject({ loading: true, error: null });
-    complete({ thread: { evener: { ref: "local:test" } } });
+    sessionLoad.resolve({ thread: { evener: { ref: "local:test" } } });
     await retry;
     expect(catalog.getState()).toMatchObject({ items: [], loading: false, error: null });
   });
@@ -226,17 +219,12 @@ describe("createSessionCommandCatalog", () => {
   test("does not publish catalog responses after its owner leaves", async () => {
     const { client, io } = sessionBoundary();
     const catalog = createSessionCommandCatalog(client, "local:test");
-    let complete!: (value: unknown) => void;
-    io.read = (method) =>
-      method === "evener/command/list"
-        ? Promise.resolve({ commands: [] })
-        : new Promise((resolve) => {
-            complete = resolve;
-          });
+    const lateLoad = deferred<unknown>();
+    io.read = (method) => (method === "evener/command/list" ? Promise.resolve({ commands: [] }) : lateLoad.promise);
     const pending = catalog.refresh();
     catalog.dispose();
     const prior = catalog.getState();
-    complete({
+    lateLoad.resolve({
       thread: {
         evener: {
           ref: "local:test",
