@@ -20,7 +20,11 @@ func TestResolveDoesNotRereadPaths(t *testing.T) {
 	home := t.TempDir()
 	cache := filepath.Join(home, ".config", "evener", "plugins", "cache")
 	skills := filepath.Join(home, ".config", "evener", "skills")
-	for _, dir := range []string{filepath.Join(cache, "mkt", "plugin", "abc"), filepath.Join(skills, "mine")} {
+	// A granted read root outside every mask, and a directory the user
+	// denylists: both name paths the rest of this fixture does not.
+	notes := filepath.Join(home, "notes")
+	private := filepath.Join(home, ".private")
+	for _, dir := range []string{filepath.Join(cache, "mkt", "plugin", "abc"), filepath.Join(skills, "mine"), notes, private} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -44,8 +48,16 @@ func TestResolveDoesNotRereadPaths(t *testing.T) {
 	facts := bwrapFacts(home)
 	facts.EvenerContentRoots = []string{cache, skills}
 	facts.EvenerManagedContentRoots = []string{cache}
-	if _, err := Resolve(SandboxPolicy{Mode: ModeRestricted, Network: new(true)}, facts, materializeWorkspace(t, MainCheckout)); err != nil {
+	policy := SandboxPolicy{
+		Mode: ModeRestricted, Network: new(true),
+		ExtraReadRoots: []string{notes}, DenylistAdd: []string{".private"},
+	}
+	rp, err := Resolve(policy, facts, materializeWorkspace(t, MainCheckout))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Contains(rp.FileTool.ReadRoots, notes) || !rp.Masks(filepath.Join(private, "token")) {
+		t.Fatalf("the fixture must grant the extra read root and mask the denylisted directory: reads %v", rp.FileTool.ReadRoots)
 	}
 
 	mu.Lock()
@@ -69,5 +81,51 @@ func TestResolveDoesNotRereadPaths(t *testing.T) {
 				t.Errorf("resolution read %s %s %d times, at most %d allowed", kind.name, p, kind.tally[p], kind.most)
 			}
 		}
+	}
+}
+
+// A mask's first identity read can fail for another reason than absence. Such
+// a failure is not remembered as absence: the judgments that follow read the
+// mask again, so a content root the mask overlaps is still refused. The
+// overlap is one only file identity tells on a case-sensitive volume, a
+// denylist entry in another letter case naming the content root's directory,
+// so the mask's identity is supplied as a case-insensitive volume reports it.
+func TestCarveOutIsRefusedWhenAMasksFirstIdentityReadFails(t *testing.T) {
+	home := t.TempDir()
+	skills := filepath.Join(home, ".config", "evener", "skills")
+	if err := os.MkdirAll(filepath.Join(skills, "mine"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mask := filepath.Join(home, ".config", "evener", "SKILLS")
+
+	originalStat := identityStat
+	failed := false
+	identityStat = func(p string) (fs.FileInfo, error) {
+		if p != mask {
+			return originalStat(p)
+		}
+		if !failed {
+			failed = true
+			return nil, &fs.PathError{Op: "stat", Path: p, Err: fs.ErrPermission}
+		}
+		return originalStat(skills)
+	}
+	t.Cleanup(func() { identityStat = originalStat })
+
+	facts := bwrapFacts(home)
+	facts.EvenerContentRoots = []string{skills}
+	policy := SandboxPolicy{Mode: ModeRestricted, Network: new(true), DenylistAdd: []string{".config/evener/SKILLS"}}
+	rp, err := Resolve(policy, facts, materializeWorkspace(t, MainCheckout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !failed {
+		t.Fatal("the mask's identity was never read, so nothing proved it was read again")
+	}
+	if slices.Contains(rp.UnmaskedRoots, skills) {
+		t.Errorf("a content root overlapping a mask whose first identity read failed must be refused, got %v", rp.UnmaskedRoots)
+	}
+	if rp.FileToolCanRead(filepath.Join(skills, "mine", "SKILL.md")) {
+		t.Error("the refused content root must stay masked")
 	}
 }
