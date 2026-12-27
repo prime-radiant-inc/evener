@@ -384,6 +384,12 @@ test("Effort, Model, and the mobile rows name the resolved default once launch/r
   // no effort.
   expect(effortOptionLabels()[0]).not.toContain("high");
   expect(modelState()).toBe("default");
+  // The visible effort readout names the effort a session started now would run
+  // at: once the resolve lands, an unset effort shows the resolved tier itself,
+  // not the bare "(default)" it shows before then. The open list keeps marking
+  // that tier as the default (expectEffortDefaultNames).
+  expect(effortReadout().textContent).not.toBe("");
+  expect(effortReadout().textContent).not.toContain("high");
 
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
