@@ -5,10 +5,11 @@
 // the library, its configuration, and the reduced-motion contract each live in
 // exactly one place. Modeled on src/styles/token-contract.test.ts's walker,
 // over the same hand-declared node:fs surface (src/styles/node-fs-shim.d.ts).
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
+import { filesUnder } from "../testing/sourceTree";
 
 const SRC = dirname(dirname(fileURLToPath(import.meta.url))); // src/motion/.. = src
 // Exact-path exemptions: the wrapper (the one legal importer) and this test
@@ -21,6 +22,7 @@ const EXEMPT = new Set([join("motion", "index.tsx"), join("motion", "import-boun
 // library: static or re-export ("from"), bare side-effect import, dynamic
 // import(), and require(). "import.meta" is none of those (no quote follows).
 const MOTION_IMPORT_RE = /\b(?:from|import|require)\s*\(?\s*["'](?:motion|framer-motion)(?:\/[^"']*)?["']/;
+const SOURCE_FILE = /\.(ts|tsx)$/;
 
 // Both specifiers contain "motion", so most of the walked files can skip the
 // regex without losing a violation.
@@ -28,20 +30,10 @@ function importsMotion(text: string): boolean {
   return text.includes("motion") && MOTION_IMPORT_RE.test(text);
 }
 
-function walk(dir: string): string[] {
-  const found: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) found.push(...walk(full));
-    else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) found.push(full);
-  }
-  return found;
-}
-
 describe("motion import boundary", () => {
   test("only src/motion/index.tsx imports the motion library", () => {
     const offenders: string[] = [];
-    for (const absPath of walk(SRC)) {
+    for (const absPath of filesUnder(SRC, (entry) => entry.isFile() && SOURCE_FILE.test(entry.name))) {
       const rel = relative(SRC, absPath);
       if (EXEMPT.has(rel)) continue;
       const text = readFileSync(absPath, "utf8");
