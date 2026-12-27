@@ -434,7 +434,7 @@ func TestSandboxMutations_LiveRootRelativeStillWorks(t *testing.T) {
 // cached primary root, whose descriptor is the unlinked directory.
 func TestSandboxMutations_EquivalentRootsShareTheLivenessAnswer(t *testing.T) {
 	t.Parallel()
-	base := t.TempDir()
+	base := realTempDir(t)
 	home := filepath.Join(base, "home")
 	realDir := filepath.Join(base, "real")
 	worktree := filepath.Join(realDir, "wt")
