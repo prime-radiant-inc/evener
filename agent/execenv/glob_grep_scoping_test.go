@@ -10,9 +10,13 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 )
 
-// writeScopingFixtureAt writes the same tree as writeScopingFixture into an
-// existing directory, so callers that need a specific root (e.g. a sandboxed
-// worktree) can reuse the fixture without a fresh t.TempDir().
+// writeScopingFixtureAt builds a tree that exercises every unscoped-search
+// noise source named in the bug report: VCS internals (.git), a worktree
+// scratch dir (.claude/worktrees/x), a gitignored dependency dir
+// (node_modules), a gitignored file pattern (*.log), and one ordinary tracked
+// file (src/main.go) that must always survive filtering. It writes into an
+// existing directory so callers that need a specific root (e.g. a sandboxed
+// worktree) can use the fixture without a fresh t.TempDir().
 func writeScopingFixtureAt(t *testing.T, dir string) {
 	t.Helper()
 	files := map[string]string{
@@ -57,18 +61,6 @@ func grepArms() []grepArm {
 			},
 		},
 	}
-}
-
-// writeScopingFixture builds a tree that exercises every unscoped-search noise
-// source named in the bug report: VCS internals (.git), a worktree scratch
-// dir (.claude/worktrees/x), a gitignored dependency dir (node_modules), a
-// gitignored file pattern (*.log), and one ordinary tracked file (src/main.go)
-// that must always survive filtering.
-func writeScopingFixture(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	writeScopingFixtureAt(t, dir)
-	return dir
 }
 
 // TestGlob_ScopedDefaultsExcludeDotAndIgnoredPaths pins both arms' default
@@ -330,43 +322,5 @@ func TestGrepNative_FullyFilteredReportsExclusion(t *testing.T) {
 				t.Fatalf("expected an exclusion explanation, got: %q", result)
 			}
 		})
-	}
-}
-
-// TestGrepNative_ReportsExclusionWhenFullyFiltered proves D2's grep half: a
-// pattern that only matches inside a gitignored path (node_modules) returns
-// an explanatory "0 matches; N ... excluded" string rather than a bare "",
-// which would be indistinguishable from a genuine no-match.
-func TestGrepNative_ReportsExclusionWhenFullyFiltered(t *testing.T) {
-	dir := writeScopingFixture(t)
-	env := NewLocalExecutionEnvironment(dir)
-
-	result, err := env.grepNative(context.Background(), "module\\.exports", dir, "", false, 100, "content")
-	if err != nil {
-		t.Fatalf("grepNative: %v", err)
-	}
-	if result == "" {
-		t.Fatal("expected an explanatory message, not a bare empty string, for a fully-excluded grep")
-	}
-	if !strings.Contains(result, "0 matches") || !strings.Contains(result, "excluded") {
-		t.Fatalf("expected an exclusion explanation, got: %q", result)
-	}
-}
-
-// TestSandboxedGrepNative_ReportsExclusionWhenFullyFiltered mirrors
-// TestGrepNative_ReportsExclusionWhenFullyFiltered for the sandboxed path.
-func TestSandboxedGrepNative_ReportsExclusionWhenFullyFiltered(t *testing.T) {
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	writeScopingFixtureAt(t, worktree)
-
-	result, err := env.Grep(context.Background(), "module\\.exports", worktree, "", false, 100, "content")
-	if err != nil {
-		t.Fatalf("Grep: %v", err)
-	}
-	if result == "" {
-		t.Fatal("expected an explanatory message, not a bare empty string, for a fully-excluded sandboxed grep")
-	}
-	if !strings.Contains(result, "0 matches") || !strings.Contains(result, "excluded") {
-		t.Fatalf("expected an exclusion explanation, got: %q", result)
 	}
 }
