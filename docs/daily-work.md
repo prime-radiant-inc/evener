@@ -58,6 +58,33 @@ Open a delegate's conversation or a job's output when a summary leaves a gap. A 
 
 Click a file link in the conversation to read it beside the chat. Expand important tool calls and read their exit status and output.
 
+## Choose browser alerts
+
+Open **Settings → Preferences → Notifications** in the browser
+where you use Evener. Only **Title bar count** starts on. The number
+in the tab title counts sessions that need you, including failures.
+Opening a session leaves the count alone.
+
+- Turn on **Browser tab indicator** for a dot on the tab icon.
+  Red means a session failed. Otherwise amber means a session needs
+  you, and blue means work is running.
+- Turn on **Desktop notifications** and allow notifications for
+  this site. If your browser blocked them, allow them in the site's
+  browser settings, reload, and check the switch again. A desktop
+  alert can show the session title. If clicking it fails to open
+  the conversation, select the session under **Live → Needs you**.
+- Turn on **Sound** for a short tone. With either sound or desktop
+  alerts on, use **Loud for** to choose what interrupts you.
+  The default covers questions, reply requests, approvals, and errors.
+  **Everything needing me** also covers warnings and required restarts.
+
+Leave a hub tab open. Evener suppresses sound and desktop alerts
+when the tab handling alerts has focus. To test alerts, close
+other tabs for this hub and reload the remaining one. Watch one
+session change state first. Then switch to another site and wait
+for a new request. The first change after startup or reconnection
+can pass silently. Changing settings won't replay missed alerts.
+
 ## Review before accepting
 
 Where the work happened, inspect the result:
