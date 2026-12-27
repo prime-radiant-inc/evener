@@ -754,11 +754,11 @@ test("does not toast when an overlapping PATCH conflicts with the committed winn
   const confirmed = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
   const firstDraft = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
   const newerDraft = makeTranscriptDisplayConfig({ kind: "preset", level: "activity" });
-  const responses = queuePatchResponses(client);
   client.on("evener/settings/transcriptDisplay/get", () => ({
     desktop: { revision: 1, config: toWireConfig(confirmed) },
     mobile: { revision: 1, config: toWireConfig(shippedDefault("mobile").config) },
   }));
+  const responses = queuePatchResponses(client);
   connectionStore.getState().connect(client);
   connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
   renderWithToasts(<TranscriptSection />);
@@ -796,11 +796,11 @@ test("reports a conflict instead of acknowledging two patches with one expected 
   const client = new FakeClient("ready");
   const confirmed = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
   const firstDraft = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
-  const responses = queuePatchResponses(client);
   client.on("evener/settings/transcriptDisplay/get", () => ({
     desktop: { revision: 1, config: toWireConfig(confirmed) },
     mobile: { revision: 1, config: toWireConfig(shippedDefault("mobile").config) },
   }));
+  const responses = queuePatchResponses(client);
   connectionStore.getState().connect(client);
   connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
   renderWithToasts(<TranscriptSection />);
