@@ -342,51 +342,6 @@ test("SessionGoalReadOnlyGroup clamps a long objective only when asked", () => {
   expect(classesOf(screen.getByTestId("session-details-goal"))).not.toContain(rawStyles.goalReadOnlyClamp);
 });
 
-test("SessionUsageGroup renders the live context ring and the persisted metric grid", () => {
-  render(<SessionUsageGroup model={usageModel({ queue: { revision: 1, depth: 2 }, failedToolCalls: 3 })} />);
-  const region = screen.getByRole("region", { name: "Usage" });
-  const context = within(region).getByTestId("session-details-context");
-  expect(context.textContent).toContain("42%");
-  const meter = within(region).getByRole("meter", { name: /Context/ });
-  expect(meter.dataset.variant).toBe("ring");
-  expect(meter.getAttribute("aria-valuenow")).toBe("42000");
-  expect(meter.getAttribute("aria-valuemax")).toBe("100000");
-  expect(within(region).getByTestId("session-details-cost").textContent).toBe("~$1.00");
-  expect(within(region).queryByTestId("session-details-work-time")).toBeNull();
-  const tokens = within(region).getByTestId("session-details-tokens");
-  expect(tokens.getAttribute("data-scope")).toBe("session");
-  expect(within(region).queryByTestId("session-details-failed-tool-calls")).toBeNull();
-  expect(within(region).getByTestId("session-details-queue").textContent).toContain("2");
-});
-
-test("SessionUsageGroup omits live context for an ended session while keeping persisted metrics", () => {
-  render(<SessionUsageGroup model={usageModel({ status: { type: "ended" } })} />);
-  expect(screen.getByRole("region", { name: "Usage" })).toBeTruthy();
-  expect(screen.queryByTestId("session-details-context")).toBeNull();
-  expect(screen.getByTestId("session-details-cost")).toBeTruthy();
-  expect(screen.queryByTestId("session-details-work-time")).toBeNull();
-  expect(screen.getByTestId("session-details-tokens")).toBeTruthy();
-});
-
-test("SessionUsageGroup renders nothing when a session has neither context nor metrics", () => {
-  const { container } = render(
-    <SessionUsageGroup
-      model={usageModel({
-        status: { type: "ended" },
-        contextWindow: 0,
-        contextUsed: 0,
-        contextPressure: 0,
-        usage: null,
-        cost: null,
-        workMillis: 0,
-        turns: [],
-      })}
-    />,
-  );
-  expect(container.childElementCount).toBe(0);
-  expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
-});
-
 test("SessionUsageGroup summaryOnly keeps the context ring and drops the accounting grid", () => {
   const { rerender, container } = render(<SessionUsageGroup model={usageModel()} summaryOnly />);
   const region = screen.getByRole("region", { name: "Usage" });

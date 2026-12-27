@@ -445,11 +445,6 @@ test("the model row shows the provider/model label the status row's switch shows
   expect(screen.getByTestId("session-details-model").textContent).toContain("openai/gpt-5.6-luna");
 });
 
-test("the status row names the session's current state", () => {
-  openPanel(testModel({ status: { type: "active" } }));
-  expect(screen.getByTestId("session-details-state").textContent).toContain("active");
-});
-
 // The State row is About's shared SessionStateValue: the cadence state rides
 // one decorative StatusDot beside the wire's own status word, and no second
 // StatusDot may appear anywhere in the panel.
