@@ -250,12 +250,11 @@ describe("pluginPreviewReadInputs", () => {
   test("changes the input key when overrides or the plugin revision change", () => {
     const fake = new FakeClient("ready");
     const base = { client: fake, cwd: "/a", launchOverrides: {}, pluginRevision: 0 };
-    expect(pluginPreviewReadInputs(base).inputKey).not.toBe(
-      pluginPreviewReadInputs({ ...base, launchOverrides: { enabledPlugins: ["p"] } }).inputKey,
+    expect(pluginPreviewReadInputs(base).inputKey).toBe("{}\u00000");
+    expect(pluginPreviewReadInputs({ ...base, launchOverrides: { enabledPlugins: ["p"] } }).inputKey).toBe(
+      '{"enabledPlugins":["p"]}\u00000',
     );
-    expect(pluginPreviewReadInputs(base).inputKey).not.toBe(
-      pluginPreviewReadInputs({ ...base, pluginRevision: 1 }).inputKey,
-    );
+    expect(pluginPreviewReadInputs({ ...base, pluginRevision: 1 }).inputKey).toBe("{}\u00001");
   });
 });
 
