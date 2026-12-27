@@ -299,21 +299,28 @@ describe("listing reads and writes", () => {
     });
   });
 
-  test.each<[string, MethodName, (state: CredentialInstancesState) => Promise<unknown>]>([
+  test.each<[string, MethodName, (state: CredentialInstancesState) => Promise<unknown>, boolean | undefined]>([
     [
       "create",
       "evener/instance/create",
       (s: CredentialInstancesState) => s.create({ name: "work", base: "anthropic" }),
+      false,
     ],
-    ["edit", "evener/instance/edit", (s: CredentialInstancesState) => s.edit({ name: "work", baseUrl: "https://a" })],
-    ["remove", "evener/instance/remove", (s: CredentialInstancesState) => s.remove("work")],
-    ["setDefault", "evener/instance/setDefault", (s: CredentialInstancesState) => s.setDefault("work")],
+    [
+      "edit",
+      "evener/instance/edit",
+      (s: CredentialInstancesState) => s.edit({ name: "work", baseUrl: "https://a" }),
+      false,
+    ],
+    ["remove", "evener/instance/remove", (s: CredentialInstancesState) => s.remove("work"), false],
+    ["setDefault", "evener/instance/setDefault", (s: CredentialInstancesState) => s.setDefault("work"), false],
     [
       "setDisabled",
       "evener/instance/setDisabled",
       (s: CredentialInstancesState) => s.setDisabled({ name: "work", disabled: true }),
+      undefined,
     ],
-  ])("a superseded instance %s schedules the core's own reconcile read", async (_label, method, issue) => {
+  ])("a superseded instance %s schedules the core's own reconcile read", async (_label, method, issue, expected) => {
     vi.useFakeTimers();
     const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
     const fake = new FakeClient("ready");
@@ -327,12 +334,11 @@ describe("listing reads and writes", () => {
     const issued = issue(store.getState());
     // A read starts after the write and supersedes its answer.
     const read = store.getState().fetch();
-    write.resolve(LISTING);
-    const verdict = await issued;
-    if (typeof verdict === "boolean") expect(verdict).toBe(false);
-    const reads = listReads(fake);
     readAnswer.resolve(LISTING);
     await read;
+    const reads = listReads(fake);
+    write.resolve(LISTING);
+    expect(await issued).toBe(expected);
     // The core scheduled the reconcile read itself; no caller had to ask, so a
     // screen that issued the write and then unmounted cannot strand it.
     await vi.advanceTimersByTimeAsync(300);
@@ -1711,10 +1717,6 @@ describe("credential merge races", () => {
     const { store, fake } = connectedStore();
     fake.on("evener/instance/list", () => LISTING);
     await store.getState().fetch();
-    // Order: refresh starts, remove completes (its applyMutation bumps
-    // the global version past the refresh's basis), then the stale
-    // refresh answer omits the removed row. The merge must leave the
-    // store empty, not resurrect a phantom stub.
     let finishRefresh!: (value: InstanceListResponse) => void;
     fake.on(
       "evener/instance/refreshModels",
@@ -1725,11 +1727,13 @@ describe("credential merge races", () => {
     );
     const refresh = store.getState().refreshModels("work");
     await Promise.resolve();
-    fake.on("evener/instance/remove", () => ({ instances: [], availableProviders: [] }));
-    await store.getState().remove("work");
-    // Stale answer omits the removed row: the store must stay empty,
-    // not resurrect a phantom stub.
-    finishRefresh({ instances: [], availableProviders: [] });
+    // A newer listing removes the instance while the refresh is still out.
+    fake.on("evener/instance/list", () => ({ instances: [], availableProviders: [] }));
+    await store.getState().fetch();
+    expect(store.getState().instances).toEqual([]);
+    // The older refresh answer still names the removed instance and its
+    // models: it must not resurrect a row the newer listing dropped.
+    finishRefresh({ instances: [{ ...WORK, models: [{ id: "work-live" }] }], availableProviders: [] });
     await refresh;
     expect(store.getState().instances).toEqual([]);
   });
@@ -2095,7 +2099,7 @@ describe("credential merge races", () => {
     const { store, fake: first } = connectedStore();
     const OTHER: InstanceEntry = { ...WORK, name: "personal" };
     first.on("evener/instance/list", () => ({
-      instances: [{ ...WORK, activeSource: "store" }, OTHER],
+      instances: [{ ...WORK, activeSource: "store" }],
       availableProviders: [],
     }));
     await store.getState().fetch();
@@ -2105,12 +2109,11 @@ describe("credential merge races", () => {
       availableProviders: [],
     }));
     await store.getState().refreshModels("work");
-    expect(store.getState().instances[0]?.activeSource).toBe("store");
+    expect(store.getState().instances[0]?.models?.map((model) => model.id)).toEqual(["old-live"]);
 
-    // A new client takes over — a server that says "work" has no stored
-    // credentials. Its read is in flight when a refresh for another
-    // instance lands, which moves the generation and forces that read
-    // through the merge path.
+    // A new client takes over and its own first listing is held open. Its
+    // refresh for a row the old client never held stages that row while the
+    // replacement listing is pending.
     const second = new FakeClient("ready");
     let finishRead!: (value: InstanceListResponse) => void;
     second.on(
@@ -2128,8 +2131,9 @@ describe("credential merge races", () => {
     await Promise.resolve();
     await store.getState().refreshModels("personal");
 
-    // The old client's marked row must not be preserved into the new
-    // client's listing: this answer is the only authority for its fields.
+    // The replacement listing lands with its own row fields but no live
+    // models: the staged inventory must survive the merge, while the old
+    // client's inventory for "work" is gone.
     finishRead({
       instances: [
         { ...WORK, activeSource: "none" },
@@ -2139,10 +2143,11 @@ describe("credential merge races", () => {
     });
     await Promise.resolve();
     await Promise.resolve();
-    expect(store.getState().instances[0]?.activeSource).toBe("none");
-    // The old client's marked inventory is gone with it: this answer's row
-    // for "work" carries no live models, and nothing may stage them back.
-    expect(store.getState().instances[0]?.models).toBeUndefined();
+    const byName = new Map(store.getState().instances.map((entry) => [entry.name, entry]));
+    expect(byName.get("work")?.activeSource).toBe("none");
+    expect(byName.get("work")?.models).toBeUndefined();
+    expect(byName.get("personal")?.activeSource).toBe("none");
+    expect(byName.get("personal")?.models?.map((model) => model.id)).toEqual(["personal-live"]);
   });
 
   test("a write landing from a replaced client does not discard the new client's refresh", async () => {
@@ -2267,36 +2272,6 @@ describe("credential merge races", () => {
     finishToggle(withModels([{ id: "m1", disabled: true }, { id: "first-live" }]));
     await toggle;
     expect(store.getState().instances[0]?.models?.map((model) => model.id)).toEqual(["m1", "second-live"]);
-  });
-
-  test("reconnecting lets a refresh stage a row the previous client never had", async () => {
-    const { store, fake: first } = connectedStore();
-    first.on("evener/instance/list", () => LISTING);
-    await store.getState().fetch();
-
-    // The session reconnects — its own first read is still out — and the new
-    // client's refresh starts for an instance this store has never held.
-    const second = new FakeClient("ready");
-    second.on("evener/instance/list", () => new Promise<InstanceListResponse>(() => {}));
-    store.connectionChanged(second, "ready");
-    await Promise.resolve();
-    let finishRefresh!: (value: InstanceListResponse) => void;
-    second.on(
-      "evener/instance/refreshModels",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          finishRefresh = resolve;
-        }),
-    );
-    const refresh = store.getState().refreshModels("personal");
-    await Promise.resolve();
-    finishRefresh({
-      instances: [{ ...WORK, name: "personal", models: [{ id: "personal-live" }] }],
-      availableProviders: [],
-    });
-    await refresh;
-    const personal = store.getState().instances.find((entry) => entry.name === "personal");
-    expect(personal?.models?.map((model) => model.id)).toEqual(["personal-live"]);
   });
 
   test("a superseded toggle from a replaced client does not touch the new client's listing", async () => {
