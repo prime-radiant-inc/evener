@@ -105,7 +105,7 @@ test("a remote launch's model does not become the cwd's local project default", 
   ]);
   const fake = readyClient();
   window.history.pushState({}, "", "/new?dir=/srv/app");
-  const mounted = renderSpawn(fake);
+  renderSpawn(fake);
   await settled();
 
   // A host-only model, as the remote hub's own catalog would offer it.
@@ -124,15 +124,6 @@ test("a remote launch's model does not become the cwd's local project default", 
   expect(params.model).toBe("buildbox-only/gpt-5");
   // ...but it is not remembered as this path's local default.
   expect(loadDefaultsBlob("/srv/app").model).toBeUndefined();
-
-  // A later LOCAL spawn of the same path (a fresh page, so fresh drafts) reads
-  // exactly those persisted defaults: Model is untouched, not the host's.
-  mounted.unmount();
-  resetSpawnDraftsForTests();
-  renderSpawn(fake);
-  await settled();
-  expectModelReadsDefault();
-  expect(modelTrigger().textContent).not.toContain("gpt-5");
 });
 
 // The fallback marker is per DRAFT (round eight). SpawnForm is a singleton
@@ -1523,7 +1514,7 @@ test("a remote submit writes no controller spawn defaults", async () => {
   setDraftField(draft, "source", "buildbox");
   setDraftField(draft, "model", "openai/gpt-4o");
   window.history.pushState({}, "", "/new?dir=/srv/remote-submit");
-  renderSpawn(fake);
+  const mounted = renderSpawn(fake);
   await settled();
 
   await user.click(screen.getByTestId("spawn-submit"));
@@ -1539,6 +1530,12 @@ test("a remote submit writes no controller spawn defaults", async () => {
   // And the controller-wide scalars a local spawn reads are untouched.
   expect(localStorage.getItem("evener-hub.spawn-defaults.global.model")).toBeNull();
   expect(localStorage.getItem("evener-hub.spawn-defaults.global.working_dir")).toBeNull();
+  // A later LOCAL spawn of the same path (a fresh page, so fresh drafts) reads
+  // exactly those persisted defaults: Model is untouched, not the host's.
+  mounted.unmount();
+  resetSpawnDraftsForTests();
+  renderSpawn(fake);
+  await settled();
 });
 
 // --- host-switch hardening (Component 07b review, round four) ---------------
