@@ -346,9 +346,11 @@ refresh triggers start a new series. Image load callbacks do not expose HTTP
 status. If an ordinary image fails its first probe, the reader
 tries a bounded raw read. It keeps probing even if that read returns
 403, 404, or 501. A readable fallback offers the file for download.
-If the file exceeds the image route's 8 MiB limit, probing stops.
-A failed refresh keeps a displayed image on screen. For a staged
-upload, the raw result decides whether to retry.
+If the raw fallback reports a total above the image route's
+8 MiB limit, probing stops. If an ordinary image is already
+on screen, a failed refresh keeps that image and retries the
+probe without a raw read. For a staged upload, the raw result
+decides whether to retry.
 
 `/doc/file?format=download` serves the whole regular file through the same
 three roots as a raw read. It supplies the filename in `Content-Disposition`,

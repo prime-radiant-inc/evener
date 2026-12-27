@@ -181,7 +181,7 @@ losing the conversation that made the evidence relevant.
   admits it before scroll initialization, including when content arrives after
   hydration. The shared body and VirtualList still own committed measurement and
   restoration. A retained away reader does not acquire end-follow intent from an
-  unmeasured port. For fresh readers, follow the [opening rules](README.md#transcript-reading-position).
+  unmeasured port. For fresh readers, follow the [opening rules](../product/attention-navigation.md#opening-position).
   Newer reader movement supersedes the retained capture.
 - **Reconstruct the host, not the workspace.** Switching from a living phone
   workspace to desktop, including its first desktop mount, restores dockview
