@@ -349,6 +349,9 @@ func TestDenialKindSeparatesWritesDisabledFromMasked(t *testing.T) {
 	if de.Mode != sandbox.ModeReadOnly || de.Tool != "write_file" {
 		t.Errorf("write denial mode=%v tool=%q, want read-only write_file", de.Mode, de.Tool)
 	}
+	if want := "writes are denied in this sandbox mode; this sandbox policy is fixed for the session"; de.Reason != want {
+		t.Errorf("write denial reason = %q, want %q", de.Reason, want)
+	}
 
 	_, err = s.readFile("read_file", filepath.Join(home, ".ssh", "id_rsa"))
 	mde := mustDenied(t, err, "masked read")
@@ -360,6 +363,9 @@ func TestDenialKindSeparatesWritesDisabledFromMasked(t *testing.T) {
 	}
 	if got := mde.Redacted(); got != "<denied>" {
 		t.Errorf("masked denial Redacted() = %q, want <denied>", got)
+	}
+	if want := "credential or pseudo-filesystem path is masked"; mde.Reason != want {
+		t.Errorf("masked denial reason = %q, want %q", mde.Reason, want)
 	}
 }
 
