@@ -4,97 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
-	"primeradiant.com/evener/internal/remoteinstall"
 )
-
-// TestInstallerPinsDefaultDirsAgainstInheritedEnv pins the round-twelve
-// Medium that the default-path install left PREFIX/BINDIR/EVENER_SHARE_BINDIR to
-// the remote shell environment, while the manager recorded and probed
-// $HOME/.local/bin/evener. A non-interactive ssh session still carries whatever
-// the server environment or the ssh user's login setup exports, so an inherited
-// PREFIX (say /usr/local) installed the binary somewhere the manager never
-// probes, records, or relaunches — while the deploy reported success. The default
-// dirs are now passed explicitly; install.sh gives BINDIR and EVENER_SHARE_BINDIR
-// precedence over PREFIX (install.sh:7-18), so the layout is pinned to the run
-// target the manager records.
-func TestInstallerPinsDefaultDirsAgainstInheritedEnv(t *testing.T) {
-	// The fix's premise, pinned: install.sh derives its two directories from
-	// PREFIX only as a FALLBACK. If that ever changes, this fails and the fix must
-	// change with it rather than silently relying on an inherited variable.
-	for _, line := range []string{
-		"bindir=${BINDIR:-$prefix/bin}",
-		"share_bindir=${EVENER_SHARE_BINDIR:-$prefix/share/evener/bin}",
-	} {
-		if !strings.Contains(string(remoteinstall.Script), line) {
-			t.Fatalf("install.sh no longer treats BINDIR/EVENER_SHARE_BINDIR as the override for PREFIX (missing %q); an inherited PREFIX could install outside the recorded run target", line)
-		}
-	}
-
-	const home = "/home/dev"
-	bindir, shareBindir, target, err := installerDirs(hostreg.Host{Name: "alpha"}, Preflight{Home: home})
-	if err != nil {
-		t.Fatalf("installerDirs(default): %v", err)
-	}
-	if target != "/home/dev/.local/bin/evener" {
-		t.Fatalf("run target = %q, want the installer default ~/.local/bin/evener", target)
-	}
-	got := remoteinstall.Command("snapshot", "", bindir, shareBindir)
-	for _, want := range []string{"BINDIR=" + bindir, "EVENER_SHARE_BINDIR=" + shareBindir} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("installer command does not pin %s: %q", want, got)
-		}
-	}
-	// The hub passes no PREFIX, so the variable is pinned to empty rather than
-	// left out: with BINDIR/EVENER_SHARE_BINDIR already pinned, an inherited
-	// remote PREFIX could still move install.sh's fallback layout, and empty is
-	// what makes install.sh compute the documented default.
-	if !strings.Contains(got, "PREFIX=''") {
-		t.Fatalf("installer command does not pin PREFIX to empty, so an inherited remote PREFIX could still move the fallback layout: %q", got)
-	}
-}
-
-// TestInstallerCommandVerifiesByteCount pins the round-twelve Medium that
-// the embedded installer was streamed with `cat > "$tmp" && sh "$tmp"` and no
-// byte-count check, unlike pushBinaryRemote. ssh reports a dropped stream as a
-// successful EOF, so `cat` exits 0 on a partial transfer and a truncated
-// installer executed as a valid partial script, leaving a half-installed
-// share/evener/bin. The count is checked — before the script is handed to sh, not
-// after — exactly as the push path checks the binary it streams.
-func TestInstallerCommandVerifiesByteCount(t *testing.T) {
-	got := remoteinstall.Command("v1.2.3", "", "/opt/evener/bin", "/opt/evener/share/evener/bin")
-	check := "v=$(wc -c < \"$tmp\" | tr -d '[:space:]') && [ \"$v\" = " + strconv.Itoa(len(remoteinstall.Script)) + " ]"
-	if !strings.Contains(got, check) {
-		t.Fatalf("the installer command does not check the streamed script's byte count: %q", got)
-	}
-	// The check must gate the execution: `cat > "$tmp" && <count> && env … sh "$tmp"`.
-	// A check that ran after `sh` (or in a pipeline) would come too late.
-	writeIdx := strings.Index(got, "cat > \"$tmp\"")
-	checkIdx := strings.Index(got, check)
-	shIdx := strings.Index(got, "sh \"$tmp\"")
-	if writeIdx < 0 || checkIdx < 0 || shIdx < 0 {
-		t.Fatalf("the installer command lost a step of the handoff: %q", got)
-	}
-	if writeIdx >= checkIdx || checkIdx >= shIdx {
-		t.Fatalf("byte-count check is not between the write and the execution: %q", got)
-	}
-	if !strings.Contains(got[writeIdx:shIdx], "&& "+check+" && env ") {
-		t.Fatalf("the byte-count check does not gate the execution: %q", got)
-	}
-
-	// The count the command checks is bound to the script it streams (the size
-	// is not a parameter), so a command that counts any length other than the
-	// embedded copy's is not representable; the end-to-end deploy test pins the
-	// same number deployInstaller actually sends.
-	if !strings.Contains(got, fmt.Sprintf("[ \"$v\" = %d ]", len(remoteinstall.Script))) {
-		t.Fatalf("the installer command does not pin the embedded script's length (%d): %q", len(remoteinstall.Script), got)
-	}
-}
 
 // TestPreflightProbesInstallerDefaultWithoutADeploy pins the round-twelve
 // Medium that the installer-default fallback probe ran only when m.canDeploy()

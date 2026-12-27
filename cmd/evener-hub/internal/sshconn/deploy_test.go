@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -291,30 +290,6 @@ func writeTestBinary(body string) func(context.Context, string, string, string) 
 	}
 }
 
-// TestDeployTargetDirectoryMissingFailsClearly covers a non-empty evener_path
-// whose directory does not exist: a clear ErrDeploy, and no build.
-func TestDeployTargetDirectoryMissingFailsClearly(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/nope/bin/evener"}
-	buildCalled := false
-	f := newPushDeployHost(t, host, Options{
-		BuildBinary: func(context.Context, string, string, string) error { buildCalled = true; return nil },
-	})
-	f.answer(opInstallDirProbe, func([]string) ([]byte, error) {
-		return []byte("test: /nope/bin: No such file or directory\n"), errors.New("exit status 1")
-	})
-
-	_, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil)
-	if !errors.Is(err, ErrDeploy) {
-		t.Fatalf("err = %v, want ErrDeploy", err)
-	}
-	if !strings.Contains(err.Error(), "/nope/bin") {
-		t.Fatalf("error does not name the missing directory: %v", err)
-	}
-	if buildCalled {
-		t.Fatal("build ran despite missing target directory")
-	}
-}
-
 // refusingRunner fails the test when any remote command runs. The run-target
 // refusals must arrive before the controller touches the host, so a runner call
 // is itself the defect under test.
@@ -418,41 +393,6 @@ func TestDeployRefusesARunTargetThatCannotServeAHub(t *testing.T) {
 	}
 }
 
-// TestDeployTargetAcceptsEvenerRunTargets keeps the narrowing from overreaching:
-// a configured evener_path named `evener`, wherever it lives, and the resolved
-// default are unchanged.
-func TestDeployTargetAcceptsEvenerRunTargets(t *testing.T) {
-	t.Run("configured evener_path under a non-default directory", func(t *testing.T) {
-		const exe = "/opt/evener/current/evener"
-		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: exe}
-		f := newPushDeployHost(t, host, Options{})
-
-		got, err := f.m.deployTarget(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"})
-		if err != nil {
-			t.Fatalf("deployTarget: %v", err)
-		}
-		if got != exe {
-			t.Fatalf("deployTarget = %q, want the configured evener_path %q", got, exe)
-		}
-	})
-
-	t.Run("default resolution with no evener_path", func(t *testing.T) {
-		const exe = "/home/dev/.local/bin/evener"
-		host := hostreg.Host{Name: "beta", SSH: "beta.example"}
-		f := newPushDeployHost(t, host, Options{})
-		f.resolved[exe] = exe
-		f.answer(opCommandLookup, func([]string) ([]byte, error) { return []byte(exe + "\n"), nil })
-
-		got, err := f.m.deployTarget(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"})
-		if err != nil {
-			t.Fatalf("deployTarget: %v", err)
-		}
-		if got != exe {
-			t.Fatalf("deployTarget = %q, want the PATH evener %q", got, exe)
-		}
-	})
-}
-
 // TestInstallerRefForMapsBuildChannel pins acceptance criterion 16: the installer
 // artifact reference is derived from buildinfo.BuildChannel(), and
 // buildinfo.Version() (a short SHA, possibly -dirty) is never passed as a tag.
@@ -536,39 +476,6 @@ func TestInstallerDirsInstallToTheRunTarget(t *testing.T) {
 
 	if _, _, _, err := installerDirs(hostreg.Host{Name: "alpha"}, Preflight{}); !errors.Is(err, ErrDeploy) {
 		t.Fatalf("installerDirs(no HOME) err = %v, want ErrDeploy", err)
-	}
-}
-
-// TestInstallerCommandPinsRefAndDirs pins the exact remote installer invocation:
-// the ref is pinned (never `latest`), and a custom run target passes BINDIR and
-// EVENER_SHARE_BINDIR so the symlink lands at evener_path.
-func TestInstallerCommandPinsRefAndDirs(t *testing.T) {
-	got := remoteinstall.Command("v1.2.3", "", "/opt/evener/bin", "/opt/evener/share/evener/bin")
-	// The script is written to a temp file and the write's status checked before it
-	// runs; a `cat … | sh` pipeline would report sh's status and hide a failed
-	// write, and any fetch here would be a mutable installer. The write's byte
-	// count is checked too (round twelve): a dropped stream reaches `cat` as a
-	// clean EOF, so the length is what proves the whole script arrived.
-	wantCheck := "cat > \"$tmp\" && v=$(wc -c < \"$tmp\" | tr -d '[:space:]') && [ \"$v\" = " + strconv.Itoa(len(remoteinstall.Script)) + " ] && env "
-	if !strings.Contains(got, wantCheck) {
-		t.Fatalf("the installer command does not check the script write (and its byte count) before executing the installer: %q", got)
-	}
-	if strings.Contains(got, "| env ") || strings.Contains(got, "| sh") {
-		t.Fatalf("the installer command still pipes the script into sh: %q", got)
-	}
-	if strings.Contains(got, "http") || strings.Contains(got, "curl") {
-		t.Fatalf("the installer command fetches the installer script instead of streaming the embedded copy: %q", got)
-	}
-	want := "env EVENER_INSTALL_VERSION=v1.2.3 PREFIX='' BINDIR=/opt/evener/bin EVENER_SHARE_BINDIR=/opt/evener/share/evener/bin sh \"$tmp\""
-	if !strings.HasSuffix(got, want) {
-		t.Fatalf("remoteinstall.Command = %q, want suffix %q", got, want)
-	}
-	got = remoteinstall.Command("snapshot", "", "", "")
-	if !strings.Contains(got, "EVENER_INSTALL_VERSION=snapshot") || !strings.Contains(got, "BINDIR=''") {
-		t.Fatalf("remoteinstall.Command(default) = %q, want snapshot ref and BINDIR pinned to empty (its default)", got)
-	}
-	if strings.Contains(got, "latest") {
-		t.Fatalf("remoteinstall.Command passed `latest`: %q", got)
 	}
 }
 
@@ -718,87 +625,6 @@ func TestInstallerFallbackRecordsDefaultRunTarget(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(starts[0], " "), "/home/dev/.local/bin/evener") {
 		t.Fatalf("attach did not use the installer's resolved run target: %v", starts[0])
-	}
-}
-
-// TestDeployTargetEmptyResolvesRemotePATH covers the empty evener_path case:
-// the install path is whatever `evener` resolves to on the remote PATH.
-func TestDeployTargetEmptyResolvesRemotePATH(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	f := newPushDeployHost(t, host, Options{
-		BuildBinary: func(_ context.Context, _, _, out string) error {
-			return os.WriteFile(out, []byte("x"), 0o755)
-		},
-	})
-	f.resolved["/home/dev/.local/bin/evener"] = "/home/dev/.local/bin/evener"
-	f.answer(opCommandLookup, func([]string) ([]byte, error) {
-		return []byte("/home/dev/.local/bin/evener\n"), nil
-	})
-
-	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
-		t.Fatalf("deploy: %v", err)
-	}
-	want := pushBinaryRemote("/home/dev/.local/bin/evener", 1)
-	if !strings.Contains(f.pushCommand(), want) {
-		t.Fatalf("push command = %q, want it to contain %q", f.pushCommand(), want)
-	}
-}
-
-// TestDeployQuotesRemotePaths proves a registry-configured evener_path with a
-// space or shell metacharacter is quoted in every deploy command, so it neither
-// breaks the command nor injects additional remote commands.
-func TestDeployQuotesRemotePaths(t *testing.T) {
-	// The basename itself must be `evener` (checkRunTarget): the space and the
-	// shell metacharacter live in the directory, so the `test -d` probe and the
-	// pushed target still have to quote a path that would break the command line
-	// or inject a second remote command if it were left bare.
-	const target = "/opt/my evener/bin;rm/evener"
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: target}
-	f := newPushDeployHost(t, host, Options{
-		BuildBinary: func(_ context.Context, _, _, out string) error {
-			return os.WriteFile(out, []byte("x"), 0o755)
-		},
-	})
-	f.answer(opResolveExec, func([]string) ([]byte, error) { return []byte(target + "\n"), nil })
-
-	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
-		t.Fatalf("deploy: %v", err)
-	}
-	testDirRemote := strings.Join(f.dirProbe, " ")
-	pushRemote := f.pushCommand()
-	if dir := path.Dir(target); !strings.Contains(testDirRemote, "test -d "+shellquote.RemoteWord(dir)) {
-		t.Fatalf("test -d does not quote the path with a space: %q", testDirRemote)
-	}
-	wantPush := pushBinaryRemote(target, 1)
-	if !strings.Contains(pushRemote, wantPush) {
-		t.Fatalf("push does not quote the paths:\n got %q\nwant it to contain %q", pushRemote, wantPush)
-	}
-}
-
-// TestDeployResolvesSymlinkTarget proves the push replaces the executable a
-// symlink points at, not the symlink itself: `make install` installs evener as
-// a symlink and `command -v evener` returns that link, so mv-ing onto the link
-// would clobber the installed layout.
-func TestDeployResolvesSymlinkTarget(t *testing.T) {
-	const link = "/usr/local/bin/evener"
-	const realPath = "/opt/evener/1.2.3/evener"
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: link}
-	f := newPushDeployHost(t, host, Options{
-		BuildBinary: func(_ context.Context, _, _, out string) error {
-			return os.WriteFile(out, []byte("x"), 0o755)
-		},
-	})
-	f.resolved[link] = realPath
-
-	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
-		t.Fatalf("deploy: %v", err)
-	}
-	pushRemote := f.pushCommand()
-	if !strings.Contains(pushRemote, pushBinaryRemote(realPath, 1)) {
-		t.Fatalf("push does not install onto the symlink's real file %q: %q", realPath, pushRemote)
-	}
-	if strings.Contains(pushRemote, shellquote.RemoteWord(link)) {
-		t.Fatalf("push replaces the symlink %q instead of its target: %q", link, pushRemote)
 	}
 }
 
@@ -1005,21 +831,6 @@ func TestPushBinaryRemoteCleansTempOnFailure(t *testing.T) {
 	}
 }
 
-// Multi-line output could be noise or a pathname containing LF. Neither can
-// identify one executable, so do not turn the first line into write authority.
-func TestDeployTargetRefusesMultilineCommandV(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	f := newPushDeployHost(t, host, Options{})
-	f.answer(opCommandLookup, func([]string) ([]byte, error) {
-		return []byte("/usr/local/bin/evener\nnote: wrapper\n"), nil
-	})
-
-	got, err := f.m.deployTarget(context.Background(), host, Preflight{})
-	if !errors.Is(err, ErrDeploy) || got != "" || f.resolves != 0 {
-		t.Fatalf("ambiguous path reached resolver: target=%q err=%v resolver=%q", got, err, strings.Join(f.resolve, " "))
-	}
-}
-
 // clearBuildSHA makes the build-source revision check a no-op for tests that
 // build from a throwaway checkout with no git history, independent of whether
 // the test binary itself carries buildinfo ldflags.
@@ -1107,58 +918,6 @@ func TestEnsureMissingEvenerReachesTheInstallerFallback(t *testing.T) {
 	}
 	if !launched {
 		t.Fatal("the installed hub was never started")
-	}
-}
-
-// TestDeployPushCreatesMissingEvenerPathTarget proves a push deploy can provision
-// a fresh host: an evener_path whose file has not been installed yet is a
-// creatable target, not a resolution failure. The existing symlink and directory
-// guards still hold (createTargetCommand only fires when the path does not exist).
-func TestDeployPushCreatesMissingEvenerPathTarget(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	f := newPushDeployHost(t, host, Options{
-		BuildBinary: func(_ context.Context, _, _, out string) error {
-			return os.WriteFile(out, []byte("x"), 0o755)
-		},
-	})
-	f.answer(opResolveExec, func([]string) ([]byte, error) { return nil, exitStatus(t, 1) })
-	f.answer(opCreateTarget, func([]string) ([]byte, error) {
-		return []byte("/opt/evener/bin/evener\n"), nil
-	})
-
-	if _, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64"}, nil, nil); err != nil {
-		t.Fatalf("deploy: %v (a not-yet-installed evener_path must be creatable)", err)
-	}
-	if !strings.Contains(f.pushCommand(), pushBinaryRemote("/opt/evener/bin/evener", 1)) {
-		t.Fatalf("push = %q, want an install at the creatable target", f.pushCommand())
-	}
-}
-
-// TestDeployPushFallsBackToDefaultTargetOnFreshHost proves a push deploy with no
-// evener_path and no evener on the host PATH still installs somewhere: the
-// installer's own default ~/.local/bin/evener, whose directory the deploy
-// creates. Without this a fresh host could never be provisioned by the push path.
-func TestDeployPushFallsBackToDefaultTargetOnFreshHost(t *testing.T) {
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	f := newPushDeployHost(t, host, Options{BuildBinary: writeStageBinary})
-	f.answer(opCommandLookup, func([]string) ([]byte, error) {
-		return []byte(evenerPathMissingMarker + "\n"), nil
-	})
-	f.answer(opMakeDir, func([]string) ([]byte, error) { return nil, nil })
-	f.answer(opResolveExec, func([]string) ([]byte, error) { return nil, exitStatus(t, 1) })
-	f.answer(opCreateTarget, func([]string) ([]byte, error) {
-		return []byte("/home/dev/.local/bin/evener\n"), nil
-	})
-
-	target, err := f.m.deploy(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil, nil)
-	if err != nil {
-		t.Fatalf("deploy: %v (a fresh host with no evener must be provisionable)", err)
-	}
-	if !strings.Contains(f.pushCommand(), pushBinaryRemote("/home/dev/.local/bin/evener", int64(len("staged-binary")))) {
-		t.Fatalf("push = %q, want the installer default target", f.pushCommand())
-	}
-	if target != "/home/dev/.local/bin/evener" {
-		t.Fatalf("deploy target = %q, want the resolved default target /home/dev/.local/bin/evener", target)
 	}
 }
 

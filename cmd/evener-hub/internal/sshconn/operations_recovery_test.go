@@ -476,26 +476,13 @@ func TestInPlaceRestartLifecycle(t *testing.T) {
 
 func TestDeployWithSpec(t *testing.T) {
 	const targetPath = "/srv/evener/evener"
-	newRunner := func() *fakeRunner {
-		return &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			switch classifyRemote(argv) {
-			case opInstallDirProbe:
-				return nil, nil
-			case opResolveExec:
-				return []byte(targetPath + "\n"), nil
-			case opBinaryInstall:
-				if stdin != nil {
-					_, _ = io.Copy(io.Discard, stdin)
-				}
-				return nil, nil
-			case opPresenceProbe:
-				return nil, nil
-			case opLaunchCheck:
-				return launchContract("newsha"), nil
-			default:
-				return nil, fmt.Errorf("unexpected remote command: %v", argv)
-			}
-		}}
+	newHost := func(t *testing.T) (*pushDeployHost, hostreg.Host) {
+		f := newPushDeployHost(t, hostreg.Host{Name: "alpha", SSH: "alpha.example"}, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		host, _ := f.m.reg.Get("alpha")
+		f.resolved[targetPath] = targetPath
+		f.answer(opPresenceProbe, func([]string) ([]byte, error) { return nil, nil })
+		f.answer(opLaunchCheck, func([]string) ([]byte, error) { return launchContract("newsha"), nil })
+		return f, host
 	}
 	seedRetained := func(t *testing.T, m *Manager, host hostreg.Host) {
 		t.Helper()
@@ -506,11 +493,8 @@ func TestDeployWithSpec(t *testing.T) {
 	}
 
 	t.Run("supersedes an ensure intent without owner scraping", func(t *testing.T) {
-		host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-		registry := testRegistry(t, host)
-		host, _ = registry.Get(host.Name)
-		fr := newRunner()
-		m := newTestManager(t, registry, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		f, host := newHost(t)
+		m := f.m
 		seedRetained(t, m, host)
 		target, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
 			TargetPath: targetPath, ExpectedVersion: "newsha",
@@ -528,15 +512,12 @@ func TestDeployWithSpec(t *testing.T) {
 		if got := m.resolvedTarget(host.Name); got != targetPath {
 			t.Fatalf("resolved target = %q, want the spec target %q", got, targetPath)
 		}
-		requireNoRemoteOps(t, fr, "spec deploy", opHubEndpoint)
+		requireNoRemoteOps(t, f.fr, "spec deploy", opHubEndpoint)
 	})
 
 	t.Run("supersedes an explicit operation without owner scraping", func(t *testing.T) {
-		host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-		registry := testRegistry(t, host)
-		host, _ = registry.Get(host.Name)
-		fr := newRunner()
-		m := newTestManager(t, registry, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		f, host := newHost(t)
+		m := f.m
 		prior := pendingRestartState{
 			deployment: true, restart: true, start: true,
 			expectedVersion: "oldsha", installTarget: targetPath,
@@ -557,7 +538,7 @@ func TestDeployWithSpec(t *testing.T) {
 		if pending := m.pendingRestart(host.Name); pending.start {
 			t.Fatalf("pending after an explicit supersession = %+v, want cleared start", pending)
 		}
-		requireNoRemoteOps(t, fr, "explicit spec deploy", opHubEndpoint)
+		requireNoRemoteOps(t, f.fr, "explicit spec deploy", opHubEndpoint)
 	})
 }
 
@@ -955,31 +936,16 @@ func TestDeployForOperationWithSpecClassifiesPostInstallEndpointSchema(t *testin
 			reg := testRegistry(t, host)
 			host, _ = reg.Get(host.Name)
 			installed := false
-			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-				if stdin != nil {
-					_, _ = io.Copy(io.Discard, stdin)
+			f := newPushDeployHost(t, host, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+			f.answer(opBinaryInstall, func([]string) ([]byte, error) { installed = true; return nil, nil })
+			f.answer(opPresenceProbe, func([]string) ([]byte, error) { return nil, nil })
+			f.answer(opLaunchCheck, func([]string) ([]byte, error) {
+				if !installed {
+					return launchContract("oldsha"), nil
 				}
-				switch classifyRemote(argv) {
-				case opInstallDirProbe:
-					return nil, nil
-				case opResolveExec:
-					return []byte(targetPath + "\n"), nil
-				case opBinaryInstall:
-					installed = true
-					return nil, nil
-				case opPresenceProbe:
-					return nil, nil
-				case opLaunchCheck:
-					if !installed {
-						return launchContract("oldsha"), nil
-					}
-					return []byte(tc.afterContract), nil
-				default:
-					return nil, fmt.Errorf("unexpected remote command: %v", argv)
-				}
-			}}
-			m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
-			_, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
+				return []byte(tc.afterContract), nil
+			})
+			_, _, err := f.m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
 				TargetPath:      targetPath,
 				ExpectedVersion: "newsha",
 			})
@@ -998,30 +964,16 @@ func TestDeployForOperationWithSpecClassifiesPostInstallEndpointSchema(t *testin
 		host, _ = reg.Get(host.Name)
 		installed := false
 		sshDrop := errors.New("ssh connection reset during launch-check")
-		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			if stdin != nil {
-				_, _ = io.Copy(io.Discard, stdin)
+		f := newPushDeployHost(t, host, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		f.answer(opBinaryInstall, func([]string) ([]byte, error) { installed = true; return nil, nil })
+		f.answer(opLaunchCheck, func([]string) ([]byte, error) {
+			if !installed {
+				return []byte(fmt.Sprintf(`{"protocol":%q,"version":"oldsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
 			}
-			switch classifyRemote(argv) {
-			case opInstallDirProbe:
-				return nil, nil
-			case opResolveExec:
-				return []byte(targetPath + "\n"), nil
-			case opBinaryInstall:
-				installed = true
-				return nil, nil
-			case opLaunchCheck:
-				if !installed {
-					return []byte(fmt.Sprintf(`{"protocol":%q,"version":"oldsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
-				}
-				return nil, sshDrop
-			default:
-				return nil, fmt.Errorf("unexpected remote command: %v", argv)
-			}
-		}}
-		m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+			return nil, sshDrop
+		})
 		stalePreEndpointFacts := Preflight{OS: "linux", Arch: "amd64", LaunchCheckKnown: true, HubEndpointSchema: 0, Protocol: appwire.ProtocolVersion}
-		_, _, err := m.DeployForOperationWithSpec(t.Context(), host, stalePreEndpointFacts, true, nil, nil, DeployTargetSpec{
+		_, _, err := f.m.DeployForOperationWithSpec(t.Context(), host, stalePreEndpointFacts, true, nil, nil, DeployTargetSpec{
 			TargetPath:      targetPath,
 			ExpectedVersion: "newsha",
 		})
@@ -1036,30 +988,16 @@ func TestDeployForOperationWithSpecClassifiesPostInstallEndpointSchema(t *testin
 	t.Run("pre-write guard refuses newer hub_endpoint_schema on same AppWire protocol without writing", func(t *testing.T) {
 		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: targetPath}
 		writes := 0
-		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			if stdin != nil {
-				_, _ = io.Copy(io.Discard, stdin)
-			}
-			remote := sshRemoteCommand(argv)
-			switch {
-			case strings.Contains(remote, "evener_resolve"):
-				return []byte(targetPath + "\n"), nil
-			case strings.Contains(remote, "test -d"), strings.Contains(remote, "if test -e"):
-				return nil, nil
-			case strings.Contains(remote, "launch-check"):
-				return []byte(fmt.Sprintf(`{"hub_endpoint_schema":99,"protocol":%q,"version":"future-build","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
-			case strings.Contains(remote, "cat >"):
-				writes++
-				return nil, nil
-			default:
-				return nil, fmt.Errorf("unexpected remote command: %s", remote)
-			}
-		}}
-		m := newTestManager(t, testRegistry(t, host), fr, Options{
+		f := newPushDeployHost(t, host, Options{
 			controllerVersionOverride: "newsha",
 			BuildBinary:               writeStageBinary,
 		})
-		_, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
+		f.answer(opBinaryInstall, func([]string) ([]byte, error) { writes++; return nil, nil })
+		f.answer(opPresenceProbe, func([]string) ([]byte, error) { return nil, nil })
+		f.answer(opLaunchCheck, func([]string) ([]byte, error) {
+			return []byte(fmt.Sprintf(`{"hub_endpoint_schema":99,"protocol":%q,"version":"future-build","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
+		})
+		_, _, err := f.m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
 			TargetPath:      targetPath,
 			ExpectedVersion: "newsha",
 		})

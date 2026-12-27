@@ -5,8 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,29 +14,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/internal/remoteinstall"
 )
-
-// TestEmbeddedInstallerMatchesTheReviewedScript pins the round-eleven
-// High's trust anchor: the installer the fallback runs is compiled into this
-// binary, and the only thing that makes it trustworthy is that it is the
-// repository's reviewed install.sh, byte for byte. This test is the pin on that
-// claim — a future edit to install.sh fails here until the embedded copy is
-// re-copied from the reviewed file, so the copy cannot drift silently.
-func TestEmbeddedInstallerMatchesTheReviewedScript(t *testing.T) {
-	if len(remoteinstall.Script) == 0 {
-		t.Fatal("the embedded installer is empty")
-	}
-	if !bytes.HasPrefix(remoteinstall.Script, []byte("#!/bin/sh\n")) {
-		t.Fatalf("the embedded installer does not start with a /bin/sh shebang: %q", remoteinstall.Script)
-	}
-	reviewed, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "install.sh"))
-	if err != nil {
-		t.Fatalf("read the repository's install.sh: %v", err)
-	}
-	if !bytes.Equal(remoteinstall.Script, reviewed) {
-		t.Fatalf("the embedded installer (%d bytes) differs from the repository's install.sh (%d bytes); the fix is to re-copy the reviewed script into internal/remoteinstall/install.sh",
-			len(remoteinstall.Script), len(reviewed))
-	}
-}
 
 // TestInstallerFallbackStreamsTheEmbeddedScript pins the rest of the
 // High: the fallback must hand the host the embedded bytes over stdin and run

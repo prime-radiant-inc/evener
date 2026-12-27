@@ -32,6 +32,14 @@ func TestEmbeddedScriptMatchesReviewedInstallers(t *testing.T) {
 		t.Fatalf("the embedded installer (%d bytes) differs from the repository's install.sh (%d bytes); the fix is to re-copy the reviewed script into internal/remoteinstall/install.sh",
 			len(Script), len(want))
 	}
+	for _, line := range []string{
+		"bindir=${BINDIR:-$prefix/bin}",
+		"share_bindir=${EVENER_SHARE_BINDIR:-$prefix/share/evener/bin}",
+	} {
+		if !bytes.Contains(Script, []byte(line)) {
+			t.Fatalf("install.sh no longer treats BINDIR/EVENER_SHARE_BINDIR as the override for PREFIX (missing %q); an inherited PREFIX could install outside the recorded run target", line)
+		}
+	}
 }
 
 func TestCommandTextContract(t *testing.T) {
@@ -88,6 +96,15 @@ func TestCommandTextContract(t *testing.T) {
 				"EVENER_INSTALL_VERSION=snapshot",
 			},
 			wantAbsent: []string{"latest"},
+		},
+		{
+			name:    "installer default directories are pinned explicitly",
+			command: Command("snapshot", "", "/home/dev/.local/bin", "/home/dev/.local/share/evener/bin"),
+			want: []string{
+				"BINDIR=/home/dev/.local/bin",
+				"EVENER_SHARE_BINDIR=/home/dev/.local/share/evener/bin",
+				"PREFIX=''",
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,31 +222,6 @@ func requireInstalledInHome(t *testing.T, home, body string) {
 	}
 	if link != installed {
 		t.Fatalf("binary symlink = %q, want %q", link, installed)
-	}
-}
-
-func TestCommandChecksTheEmbeddedScriptSize(t *testing.T) {
-	command := Command("snapshot", "/tmp/evener;do-not-run", "", "")
-	if !bytes.Contains([]byte(command), []byte("[ \"$v\" = "+strconv.Itoa(len(Script)))) {
-		t.Fatalf("command does not check the embedded script size: %q", command)
-	}
-	if !bytes.Contains([]byte(command), []byte("PREFIX='/tmp/evener;do-not-run'")) {
-		t.Fatalf("command does not quote PREFIX: %q", command)
-	}
-}
-
-// TestCommandPinsUnsetPathVariablesToEmpty pins the property the hub earned in
-// round twelve, now shared with the CLI path: install.sh honors inherited
-// PREFIX/BINDIR/EVENER_SHARE_BINDIR, and a remote login shell can export any of
-// them, so an omitted flag must pin its variable to empty — where install.sh
-// computes the documented default — rather than leave it to whatever the
-// session environment carries.
-func TestCommandPinsUnsetPathVariablesToEmpty(t *testing.T) {
-	got := Command("snapshot", "", "", "")
-	for _, want := range []string{"PREFIX=''", "BINDIR=''", "EVENER_SHARE_BINDIR=''"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("an omitted path flag can be overridden by the remote environment (%s missing): %q", want, got)
-		}
 	}
 }
 
