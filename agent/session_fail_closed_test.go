@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -42,9 +43,23 @@ func serveFailClosedSession(s *Session) *servedEvents {
 }
 
 // settle closes the session and returns every event it emitted.
-func (e *servedEvents) settle(s *Session) []events.SessionEvent {
-	s.Close()
-	<-e.drained
+//
+// TRIPWIRE: both waits ride testwait's shared budget. A served session
+// normally closes and drains in well under a second; the budget only fires
+// on a genuine hang, such as a durability-retry goroutine parked on a fake
+// clock that no later Advance will ever fire. The close context bounds the
+// whole teardown cascade, including the joins that wait for detached event
+// senders, so a stuck close unwinds there with a close-budget warning naming
+// the abandoned join and the test fails on its next assertion instead of
+// holding the shard to its package timeout; a cleanup's later Close is then
+// a no-op rather than a deadlock on the same teardown. The receive bounds
+// the drain tail itself.
+func (e *servedEvents) settle(t testing.TB, s *Session) []events.SessionEvent {
+	t.Helper()
+	closeCtx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
+	defer cancel()
+	s.close(closeCtx, closeOptions{cleanupEnv: true})
+	testwait.Receive(t, "the served session's events to drain", e.drained)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]events.SessionEvent(nil), e.events...)
@@ -115,7 +130,7 @@ func TestAServedSessionWithNoTranscriptFailsClosed(t *testing.T) {
 			t.Fatalf("input on a failed-closed session = %v, want the fail-closed refusal", err)
 		}
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := failClosedDiagnostics(evs); got != 1 {
 		t.Fatalf("%d fail-closed diagnostics, want 1", got)
 	}
@@ -211,7 +226,7 @@ func TestAPoisonedWriterFailsAServedSessionClosed(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "again", nil); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("input after the poisoning = %v, want the fail-closed refusal", err)
 	}
-	if got := failClosedDiagnostics(served.settle(s)); got != 1 {
+	if got := failClosedDiagnostics(served.settle(t, s)); got != 1 {
 		t.Fatalf("%d fail-closed diagnostics, want 1", got)
 	}
 }
@@ -271,7 +286,7 @@ func TestAFailedClosedSessionAnnouncesAtAClientClaim(t *testing.T) {
 	if _, _, err := s.ProcessClientMutationStart(context.Background(), nil); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("claim on a failed-closed session = %v, want the fail-closed refusal", err)
 	}
-	if got := failClosedDiagnostics(served.settle(s)); got != 1 {
+	if got := failClosedDiagnostics(served.settle(t, s)); got != 1 {
 		t.Fatalf("%d fail-closed diagnostics, want 1", got)
 	}
 }
@@ -291,7 +306,7 @@ func TestAnUnrecordedCommunicateFailsAServedSessionClosed(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "again", nil); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("input after failing closed = %v, want the fail-closed refusal", err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := countKind(evs, events.EventCommunicate); got != 0 {
 		t.Fatalf("%d communicate events announced a message the transcript never recorded", got)
 	}
@@ -320,7 +335,7 @@ func TestFailingClosedInterruptsTheRunningExecution(t *testing.T) {
 	if err := <-processed; err == nil {
 		t.Fatal("the running execution completed after the session failed closed")
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := failClosedDiagnostics(evs); got != 1 {
 		t.Fatalf("%d fail-closed diagnostics, want 1", got)
 	}
@@ -340,7 +355,7 @@ func TestACommunicateAfterTheTranscriptClosedDoesNotFailClosed(t *testing.T) {
 		return agenttest.CommunicateResponse(true, "after close"), nil
 	})
 	_, _ = s.ProcessInput(context.Background(), "talk", nil)
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := failClosedDiagnostics(evs); got != 0 {
 		t.Fatalf("%d fail-closed diagnostics for a closed transcript, want 0", got)
 	}
@@ -369,7 +384,7 @@ func TestDeliverCommunicateFailsClosedWithNoTranscript(t *testing.T) {
 	if err := s.deliverCommunicate(events.CommunicateData{CallID: "comm-no-writer", EndTurn: true, Message: "lost"}); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("deliverCommunicate with no writer = %v, want the fail-closed refusal", err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := countKind(evs, events.EventCommunicate); got != 0 {
 		t.Fatalf("%d communicate events announced with no writer to record them", got)
 	}
@@ -389,7 +404,7 @@ func TestDeliverCommunicateAfterAlreadyFailedClosedDoesNotReannounce(t *testing.
 	if err := s.deliverCommunicate(events.CommunicateData{CallID: "comm-late", EndTurn: true, Message: "too late"}); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("deliverCommunicate on an already failed-closed session = %v, want the fail-closed refusal", err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := countKind(evs, events.EventCommunicate); got != 0 {
 		t.Fatalf("%d communicate events announced after the session failed closed", got)
 	}
@@ -417,7 +432,7 @@ func TestTrackExecutionCancelDoesNotClearANewerExecutionsCancel(t *testing.T) {
 		t.Fatal("failClosed did not cancel the newer execution still tracked")
 	}
 	stopSecond()
-	served.settle(s)
+	served.settle(t, s)
 }
 
 // An unserved session keeps today's behavior: the message is announced and
@@ -450,7 +465,7 @@ func TestAnUnrecordedCompletionFailsAServedSessionClosed(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "again", nil); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("input after an unrecorded completion = %v, want the fail-closed refusal", err)
 	}
-	if got := failClosedDiagnostics(served.settle(s)); got != 1 {
+	if got := failClosedDiagnostics(served.settle(t, s)); got != 1 {
 		t.Fatalf("%d fail-closed diagnostics, want 1", got)
 	}
 }
@@ -527,7 +542,7 @@ func TestAStoppedSessionResumesOnceItsCompletionIsRecorded(t *testing.T) {
 		t.Fatalf("the accepted messages did not run once the disk recovered: %v", err)
 	}
 
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	for _, ev := range evs {
 		if end, ok := ev.Data.(events.SessionEndData); ok {
 			if !appwire.IsRestingThreadStatus(end.State) {
@@ -609,7 +624,7 @@ func TestMessagesAcceptedDuringAStopRunOnceBehindItsTurn(t *testing.T) {
 			if err := runAcceptedInput(s); err != nil {
 				t.Fatalf("a message sent after the stop did not run: %v", err)
 			}
-			served.settle(s)
+			served.settle(t, s)
 			order, spans := entriesByTurn(transcriptTurnsOf(t, s))
 			var ran []string
 			for _, turnID := range order {
@@ -670,7 +685,7 @@ func TestADeliveryParkedInAStoppedTurnWakesTheSession(t *testing.T) {
 	if s.hasPendingDelegateDeliveries() {
 		t.Error("the wake left the delivery parked")
 	}
-	served.settle(s)
+	served.settle(t, s)
 }
 
 // fullDiskFs is the real filesystem on a disk that takes no byte while full is
@@ -795,7 +810,7 @@ func TestAnAnsweredTurnIsOverWhateverTheDiskRefusesNext(t *testing.T) {
 			if calls != 2 {
 				t.Errorf("%d model calls, want one for each message", calls)
 			}
-			served.settle(s)
+			served.settle(t, s)
 			order, spans := entriesByTurn(transcriptTurnsOf(t, s))
 			executions := 0
 			for _, turnID := range order {
@@ -906,7 +921,7 @@ func TestAStoppedTurnGoesOnWhicheverFileRecoversFirst(t *testing.T) {
 				t.Errorf("%d model calls after the stop, want one, for the message that waited", calls)
 			}
 			requireNothingOwed(t, s)
-			served.settle(s)
+			served.settle(t, s)
 			requireStoppedTurnWentOn(t, s)
 		})
 	}
@@ -926,7 +941,7 @@ func TestAStoppedTurnGoesOnAfterARestart(t *testing.T) {
 			transcriptFull, storeFull := stopOnAFullDisk(t, s, adapter)
 			transcriptFull.Store(!tc.transcriptRecovers)
 			storeFull.Store(!tc.storeRecovers)
-			served.settle(s)
+			served.settle(t, s)
 
 			calls := 0
 			restarted := &executionAdapter{}
@@ -967,7 +982,7 @@ func TestClosingSavesTheSettlementTheDiskRefused(t *testing.T) {
 		t.Fatal("setup: the full disk took the settlement")
 	}
 	full.Store(false)
-	served.settle(s)
+	served.settle(t, s)
 	if pending := messagesOnDisk(t, s).PendingExecutions; len(pending) != 0 {
 		t.Errorf("work left in the store after the close: %+v", pending)
 	}
@@ -1012,7 +1027,7 @@ func TestAStoppedSessionResumesAfterEveryTranscriptFailure(t *testing.T) {
 			if _, err := s.ProcessInput(context.Background(), "again", nil); err != nil {
 				t.Fatalf("input after the transcript recovered = %v", err)
 			}
-			evs := served.settle(s)
+			evs := served.settle(t, s)
 			turns := transcriptTurnsOf(t, s)
 			order, spans := entriesByTurn(turns)
 			var statuses []schema.TurnCompletionStatus
@@ -1111,7 +1126,7 @@ func TestAStoppedSessionContinuesItsGoal(t *testing.T) {
 			if got := kicks.Load(); got != 1 {
 				t.Fatalf("%d goal continuations after the stop ended, want 1", got)
 			}
-			served.settle(s)
+			served.settle(t, s)
 		})
 	}
 }
@@ -1126,7 +1141,7 @@ func TestClosingAStoppedSessionRecordsTheCompletionItOwes(t *testing.T) {
 	refuseEntriesUntil(t, s, schema.TurnCompletion, &healed)
 	_, _ = s.ProcessInput(context.Background(), "finish", nil)
 	healed.Store(true)
-	served.settle(s)
+	served.settle(t, s)
 	_, spans := entriesByTurn(transcriptTurnsOf(t, s))
 	for turnID, span := range spans {
 		if span[0].TurnKind != schema.TurnSpanExecution {
@@ -1156,7 +1171,7 @@ func TestACleanRollbackOfAnOrdinaryEntryKeepsTheSessionRunning(t *testing.T) {
 	if s.attachedTranscript().Poisoned() {
 		t.Fatal("a clean rollback poisoned the writer")
 	}
-	if got := failClosedDiagnostics(served.settle(s)); got != 0 {
+	if got := failClosedDiagnostics(served.settle(t, s)); got != 0 {
 		t.Fatalf("%d fail-closed diagnostics, want 0", got)
 	}
 }
@@ -1228,7 +1243,7 @@ func TestCommunicateAndCompletionEntriesAreSynced(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "talk", nil); err != nil {
 		t.Fatal(err)
 	}
-	served.settle(s)
+	served.settle(t, s)
 	tracking.mu.Lock()
 	defer tracking.mu.Unlock()
 	for _, kind := range []schema.TurnKind{schema.TurnCommunicate, schema.TurnCompletion} {
@@ -1369,7 +1384,7 @@ func TestRetainedCompletionSettlesAfterRetryingTheBarrier(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "again", nil); err != nil {
 		t.Fatalf("input after the completion settled = %v, want no fail-closed refusal", err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if got := failClosedDiagnostics(evs); got != 0 {
 		t.Fatalf("%d fail-closed diagnostics, want 0: the barrier eventually settled", got)
 	}
@@ -1414,7 +1429,7 @@ func TestRetainedCompletionFailsAServedSessionClosedAfterExhaustingRetries(t *te
 	if _, err := s.ProcessInput(context.Background(), "again", nil); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("input after exhausted retries = %v, want the fail-closed refusal", err)
 	}
-	if got := failClosedDiagnostics(served.settle(s)); got != 1 {
+	if got := failClosedDiagnostics(served.settle(t, s)); got != 1 {
 		t.Fatalf("%d fail-closed diagnostics, want 1", got)
 	}
 }
@@ -1517,7 +1532,7 @@ func TestRetainedCompletionSettlesAfterTheWriterIsReopenedMidRetry(t *testing.T)
 	if succeeded == 0 {
 		t.Fatal("the retry loop never reached the reopened writer's barrier; it abandoned the retry on the stale handle instead")
 	}
-	if got := failClosedDiagnostics(served.settle(s)); got != 0 {
+	if got := failClosedDiagnostics(served.settle(t, s)); got != 0 {
 		t.Fatalf("%d fail-closed diagnostics, want 0: the reopened writer settled durability", got)
 	}
 }
@@ -1578,7 +1593,7 @@ func TestAServedSessionCreatesItsTranscriptOnceTheDiskTakesIt(t *testing.T) {
 				t.Errorf("%d model calls, want 1", calls)
 			}
 			requireNothingOwed(t, s)
-			if got := failClosedDiagnostics(served.settle(s)); got != tc.diagnostics {
+			if got := failClosedDiagnostics(served.settle(t, s)); got != tc.diagnostics {
 				t.Errorf("%d fail-closed diagnostics, want %d", got, tc.diagnostics)
 			}
 

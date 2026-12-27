@@ -81,7 +81,7 @@ func TestRoundEventsBracketEachRoundOfAnExecution(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "two rounds", nil); err != nil {
 		t.Fatal(err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	assistants := assistantEntries(t, s)
 	requireDistinctRoundIDs(t, assistants, 2)
 	turnID := userInputTurnID(t, s)
@@ -109,7 +109,7 @@ func TestRoundEventsARetriedRoundStartsOnce(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "retry", nil); err != nil {
 		t.Fatal(err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	assistants := assistantEntries(t, s)
 	requireDistinctRoundIDs(t, assistants, 1)
 	turnID := userInputTurnID(t, s)
@@ -167,7 +167,7 @@ func TestRoundEventsATurnFailureErrorIsMarkedRecorded(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "fail", nil); err == nil {
 		t.Fatal("the failing request succeeded")
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	failures := entriesOfKind(transcriptTurnsOf(t, s), schema.TurnFailure)
 	if len(failures) != 1 {
 		t.Fatalf("%d TURN_FAILURE entries, want 1", len(failures))
@@ -198,7 +198,7 @@ func TestRoundEventsAnUnrecordedTurnFailureErrorIsNotMarkedRecorded(t *testing.T
 	if _, err := s.ProcessInput(context.Background(), "fail", nil); err == nil {
 		t.Fatal("the failing request succeeded")
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if failures := entriesOfKind(transcriptTurnsOf(t, s), schema.TurnFailure); len(failures) != 0 {
 		t.Fatalf("setup: %d TURN_FAILURE entries recorded, want none", len(failures))
 	}
@@ -226,7 +226,7 @@ func TestRoundEventsAnInterruptedExecutionEndsItsRound(t *testing.T) {
 	if _, err := s.ProcessInput(ctx, "interrupt me", nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupted input returned %v", err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if rounds := requirePairedRounds(t, roundAndExecutionEvents(t, evs), userInputTurnID(t, s), "interrupted"); len(rounds) != 1 {
 		t.Fatalf("the interrupted execution ran rounds %v, want one", rounds)
 	}
@@ -241,7 +241,7 @@ func TestRoundEventsTheBareTextRetryIsARoundOfItsOwn(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "bare text first", nil); err != nil {
 		t.Fatal(err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	var want []string
 	for _, assistant := range assistantEntries(t, s) {
 		want = append(want, assistant.RoundID)
@@ -266,7 +266,7 @@ func TestRoundEventsTheFailClosedDiagnosticIsNotMarkedRecorded(t *testing.T) {
 	if _, err := s.ProcessInput(context.Background(), "hello", nil); !errors.Is(err, ErrTranscriptFailedClosed) {
 		t.Fatalf("input on a failed-closed session = %v, want the fail-closed refusal", err)
 	}
-	evs := served.settle(s)
+	evs := served.settle(t, s)
 	if failClosedDiagnostics(evs) != 1 {
 		t.Fatal("no fail-closed diagnostic")
 	}
