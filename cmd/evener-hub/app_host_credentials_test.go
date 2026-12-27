@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -95,13 +96,51 @@ func countedMethod(t *testing.T, calls []hostAdminCall, method string) []json.Ra
 	return out
 }
 
-func statusReply(source, revision string) hostAdminReply {
-	return hostAdminReply{result: appwire.AuthStatusResponse{
+// credentialHost scripts the remote host's answers to the credential pusher's
+// three calls: the instance/list listing the local keys join against, the
+// auth/status read whose source and revision fence the conditional set, and
+// the conditional set's own outcome. A nil status or set leaves that method to
+// the empty response a test that scripts only the listing used.
+type credentialHost struct {
+	instances []appwire.InstanceEntry
+	available []appwire.ProviderDescriptor
+	status    *appwire.AuthStatusResponse
+	set       *appwire.ApiKeyConditionalSetResponse
+}
+
+// handle answers one request from the scripted remote host.
+func (h credentialHost) handle(method string, _ json.RawMessage) hostAdminReply {
+	switch method {
+	case appwire.MethodEvenerInstanceList:
+		return hostAdminReply{result: appwire.InstanceListResponse{
+			Instances:          h.instances,
+			AvailableProviders: h.available,
+		}}
+	case appwire.MethodEvenerAuthStatus:
+		if h.status != nil {
+			return hostAdminReply{result: *h.status}
+		}
+	case appwire.MethodEvenerAuthApiKeyConditionalSet:
+		if h.set != nil {
+			return hostAdminReply{result: *h.set}
+		}
+	}
+	return hostAdminReply{result: appwire.EmptyResponse{}}
+}
+
+// credentialStatus is the auth/status answer a scripted host returns: the
+// source and revision the pusher echoes into the conditional set's fence.
+func credentialStatus(source, revision string) *appwire.AuthStatusResponse {
+	return &appwire.AuthStatusResponse{
 		Provider:       "x",
 		Supported:      true,
 		ActiveSource:   source,
 		ConfigRevision: revision,
-	}}
+	}
+}
+
+func statusReply(source, revision string) hostAdminReply {
+	return hostAdminReply{result: *credentialStatus(source, revision)}
 }
 
 // providerOf decodes the Provider out of an auth/status params payload.
@@ -271,161 +310,286 @@ func TestHostPushCredentials_OneRefusedEntryDoesNotAbortTheRest(t *testing.T) {
 	}
 }
 
-// TestHostPushCredentials_ImplicitProviderFallbackJoinsByProviderID proves the
-// join matches a curated implicit provider by AvailableProviders[].ID when the
-// host has no explicit instance under that name, and that the instance name is
-// never passed to instance/list.
-func TestHostPushCredentials_ImplicitProviderFallbackJoinsByProviderID(t *testing.T) {
-	store := newTestCredentialsStore(t)
-	if err := store.Set("openai", "sk-openai-local"); err != nil {
-		t.Fatal(err)
+// TestHostPushCredentials_JoinSkipAndActionOutcomes is the one-result push
+// contract across the join, skip and action outcomes: each row seeds one local
+// store entry, scripts the host's instance list, status fence and
+// conditional-set answer, pushes, and checks the reported action and reason
+// and the calls the host received. The instance name is a Provider value to
+// the auth methods, never a parameter to instance/list.
+//
+// The report's documented contract is added|updated|skipped|failed, so an
+// action outside it reaching the pane is a contract violation a newer - or
+// hostile - host can drive, and the pane keys on those four names. The host's
+// own text is not thrown away with it: the failed entry's reason quotes it
+// verbatim, which is what the earlier "pass it through" was protecting. An
+// empty or whitespace-only action is not an unknown action, it is a malformed
+// answer with no outcome in it.
+func TestHostPushCredentials_JoinSkipAndActionOutcomes(t *testing.T) {
+	const keylessReason = "vertexish authenticates with Google application-default credentials, which do not read an API key"
+	const futureAction = "deferred"
+	rows := []struct {
+		name string
+		// seedName is the spelling handed to Store.Set, which lowercases it;
+		// key is the name the store lists and the report accounts for.
+		// wantStored is whether Get reads the seeded value back before the
+		// push.
+		seedName   string
+		seedValue  string
+		key        string
+		wantStored bool
+		host       credentialHost
+		// wantAction is the action reported for the entry. wantReason is a
+		// regular expression its reason must match: (?s).* when the push makes
+		// no reason claim, (?s).+ when a non-empty reason is required, an
+		// anchored pattern for the host's own reason verbatim, and a bare
+		// token for a failed entry quoting the host's action.
+		wantAction      string
+		wantReason      string
+		wantStatusCalls int
+		wantSetCalls    int
+		// wantProvider and wantValue are the Provider spelling and Value every
+		// auth/status and conditional-set request must carry.
+		wantProvider string
+		wantValue    string
+	}{
+		{
+			name: "implicit provider fallback joins by provider id and is added",
+			// No explicit instance rows at all; the implicit fallback is the
+			// only counterpart, and the name is never passed to instance/list.
+			seedName: "openai", seedValue: "sk-openai-local", key: "openai", wantStored: true,
+			host: credentialHost{
+				available: []appwire.ProviderDescriptor{{ID: "openai", Name: "OpenAI", Implicit: true}},
+				status:    credentialStatus("none", "rev-openai"),
+				set: &appwire.ApiKeyConditionalSetResponse{
+					Action: appwire.ApiKeyConditionalSetActionAdded,
+					Status: appwire.AuthStatusResponse{Provider: "openai", ActiveSource: "store"},
+				},
+			},
+			wantAction:      appwire.HostCredentialPushAdded,
+			wantReason:      `(?s).*`,
+			wantStatusCalls: 1,
+			wantSetCalls:    1,
+			wantProvider:    "openai",
+			wantValue:       "sk-openai-local",
+		},
+		{
+			name: "unmatched local key is skipped",
+			// A local key with no remote counterpart is skipped with the spec's
+			// reason and is not pushed under a guessed provider.
+			seedName: "orphan", seedValue: "sk-orphan", key: "orphan", wantStored: true,
+			host: credentialHost{
+				instances: []appwire.InstanceEntry{{Name: "other"}},
+				available: []appwire.ProviderDescriptor{{ID: "another"}},
+			},
+			wantAction: appwire.HostCredentialPushSkipped,
+			wantReason: `(?s).+`,
+		},
+		{
+			name: "non-implicit available provider is not a match",
+			// TestHostPushCredentials_NonImplicitProviderIsNotAMatch pins the implicit half
+			// of the join: an AvailableProviders entry that is not implicit is an
+			// authoring/curation target, not an instance the host resolves a key under, so
+			// a local key naming it is skipped as "no matching instance on the host" and
+			// never forwarded.
+			seedName: "openai-compatible", seedValue: "sk-local", key: "openai-compatible", wantStored: true,
+			host: credentialHost{
+				available: []appwire.ProviderDescriptor{{ID: "openai-compatible", Name: "OpenAI-compatible", Implicit: false}},
+			},
+			wantAction: appwire.HostCredentialPushSkipped,
+			wantReason: `(?s).+`,
+		},
+		{
+			name: "blank local entry still gets a row",
+			// The store lists an entry with a blank value (Names sees it, Get
+			// does not) - the shape a clear landing between the listing and
+			// the read leaves.
+			seedName: "gone", seedValue: "  ", key: "gone", wantStored: false,
+			host: credentialHost{
+				instances: []appwire.InstanceEntry{{Name: "gone"}},
+			},
+			wantAction: appwire.HostCredentialPushSkipped,
+			wantReason: `(?s).+`,
+		},
+		{
+			name: "host instance spelled in another case is added with the host's spelling",
+			// TestHostPushCredentials_MatchesAHostInstanceSpelledInAnotherCase pins the join
+			// against spelling. The local store lowercases the keys it holds (Store.Set and
+			// Store.Get), while the host spells its instances as its own providers.toml
+			// authors them, so an exact lookup skipped a mixed-case host instance as "no
+			// matching instance on the host" without ever contacting the host - a push that
+			// silently did nothing for an instance it did have.
+			//
+			// Stored under "openai" whatever case the operator typed.
+			//
+			// The host's own spelling is what travels as the Provider: the host is the
+			// side that resolves it.
+			seedName: "OpenAI", seedValue: "sk-openai-local", key: "openai", wantStored: true,
+			host: credentialHost{
+				instances: []appwire.InstanceEntry{{Name: "OpenAI", Auth: "bearer"}},
+				status:    credentialStatus("none", "rev-openai"),
+				set: &appwire.ApiKeyConditionalSetResponse{
+					Action: appwire.ApiKeyConditionalSetActionAdded,
+					Status: appwire.AuthStatusResponse{Provider: "OpenAI", ActiveSource: "store"},
+				},
+			},
+			wantAction:      appwire.HostCredentialPushAdded,
+			wantReason:      `(?s).*`,
+			wantStatusCalls: 1,
+			wantSetCalls:    1,
+			wantProvider:    "OpenAI",
+			wantValue:       "sk-openai-local",
+		},
+		{
+			name: "keyless scheme is classified by the host as skipped with the host's reason",
+			// TestHostPushCredentials_KeylessSchemeIsClassifiedByTheHost pins the Medium
+			// fix: the controller no longer decides a keyless scheme's capability from the
+			// instance-list snapshot. That snapshot is stale by construction - the host's
+			// providers.toml can change between the listing and the push, turning a gcp-adc
+			// row into a key-capable one - and the design puts the classification on the
+			// host's locked conditional set (spec 07: "The policy must be applied atomically
+			// on the host"). So an entry the listing says is gcp-adc still goes through
+			// auth/status + apiKey/conditionalSet, and the host's own typed "skipped" with
+			// its reason is what the report carries.
+			//
+			// The entry reached the host: one status read and one conditional set, with
+			// the key as the Value. The host, not the controller, decides a keyless scheme.
+			seedName: "vertexish", seedValue: "sk-real-key", key: "vertexish", wantStored: true,
+			host: credentialHost{
+				instances: []appwire.InstanceEntry{{Name: "vertexish", Auth: "gcp-adc"}},
+				status:    credentialStatus("none", "rev-vertexish"),
+				set: &appwire.ApiKeyConditionalSetResponse{
+					Action: appwire.ApiKeyConditionalSetActionSkipped,
+					Reason: keylessReason,
+					Status: appwire.AuthStatusResponse{Provider: "vertexish"},
+				},
+			},
+			wantAction:      appwire.HostCredentialPushSkipped,
+			wantReason:      "^vertexish authenticates with Google application-default credentials, which do not read an API key$",
+			wantStatusCalls: 1,
+			wantSetCalls:    1,
+			wantProvider:    "vertexish",
+			wantValue:       "sk-real-key",
+		},
+		{
+			name:     "empty action becomes a failed entry",
+			seedName: "openai", seedValue: "sk-openai-local", key: "openai", wantStored: true,
+			host: credentialHost{
+				instances: []appwire.InstanceEntry{{Name: "openai"}},
+				status:    credentialStatus("none", "rev-openai"),
+				set: &appwire.ApiKeyConditionalSetResponse{
+					Action: "",
+					Status: appwire.AuthStatusResponse{Provider: "openai"},
+				},
+			},
+			wantAction:      appwire.HostCredentialPushFailed,
+			wantReason:      `(?s).+`,
+			wantStatusCalls: 1,
+			wantSetCalls:    1,
+			wantProvider:    "openai",
+			wantValue:       "sk-openai-local",
+		},
+		{
+			name:     "whitespace action becomes a failed entry",
+			seedName: "openai", seedValue: "sk-openai-local", key: "openai", wantStored: true,
+			host: credentialHost{
+				instances: []appwire.InstanceEntry{{Name: "openai"}},
+				status:    credentialStatus("none", "rev-openai"),
+				set: &appwire.ApiKeyConditionalSetResponse{
+					Action: "  ",
+					Status: appwire.AuthStatusResponse{Provider: "openai"},
+				},
+			},
+			wantAction:      appwire.HostCredentialPushFailed,
+			wantReason:      `(?s).+`,
+			wantStatusCalls: 1,
+			wantSetCalls:    1,
+			wantProvider:    "openai",
+			wantValue:       "sk-openai-local",
+		},
+		{
+			name: "unknown action becomes a failed entry carrying its token",
+			// An action outside the report's contract is a failed entry, and
+			// the host's own action text is carried in the reason rather than
+			// dropped.
+			seedName: "openai", seedValue: "sk-openai-local", key: "openai", wantStored: true,
+			host: credentialHost{
+				instances: []appwire.InstanceEntry{{Name: "openai"}},
+				status:    credentialStatus("none", "rev-openai"),
+				set: &appwire.ApiKeyConditionalSetResponse{
+					Action: futureAction,
+					Reason: "queued on the host",
+					Status: appwire.AuthStatusResponse{Provider: "openai"},
+				},
+			},
+			wantAction:      appwire.HostCredentialPushFailed,
+			wantReason:      futureAction,
+			wantStatusCalls: 1,
+			wantSetCalls:    1,
+			wantProvider:    "openai",
+			wantValue:       "sk-openai-local",
+		},
 	}
-	h := newCredentialPushHarness(t, store, true, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			// No explicit instance rows at all; the implicit fallback is the only
-			// counterpart.
-			return hostAdminReply{result: appwire.InstanceListResponse{
-				AvailableProviders: []appwire.ProviderDescriptor{{ID: "openai", Name: "OpenAI", Implicit: true}},
-			}}
-		case appwire.MethodEvenerAuthStatus:
-			return statusReply("none", "rev-openai")
-		case appwire.MethodEvenerAuthApiKeyConditionalSet:
-			return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{Action: appwire.ApiKeyConditionalSetActionAdded, Status: appwire.AuthStatusResponse{Provider: "openai", ActiveSource: "store"}}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newTestCredentialsStore(t)
+			if err := store.Set(tc.seedName, tc.seedValue); err != nil {
+				t.Fatalf("seed %s: %v", tc.seedName, err)
+			}
+			// The fixture precondition: the store lists the seeded entry, and
+			// Get reads the seeded value back unless the entry is blank.
+			if names := store.Names(); len(names) != 1 || names[0] != tc.key {
+				t.Fatalf("store.Names() = %v, want [%s]", names, tc.key)
+			}
+			if got, ok := store.Get(tc.key); ok != tc.wantStored || (ok && got != tc.seedValue) {
+				t.Fatalf("store.Get(%q) = (%q, %v), want stored=%v", tc.key, got, ok, tc.wantStored)
+			}
 
-	resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	if got := resultFor(t, resp, "openai"); got.Action != appwire.HostCredentialPushAdded {
-		t.Fatalf("openai result = %+v, want added via the implicit-provider fallback", got)
-	}
-	// The name is a Provider value to the auth methods, never a parameter to
-	// instance/list.
-	for _, params := range countedMethod(t, h.calls(), appwire.MethodEvenerInstanceList) {
-		if string(params) != `{}` {
-			t.Fatalf("instance/list params = %s, want {} (no instance parameter)", params)
-		}
-	}
-	statuses := countedMethod(t, h.calls(), appwire.MethodEvenerAuthStatus)
-	if len(statuses) != 1 || !strings.Contains(string(statuses[0]), `"provider":"openai"`) {
-		t.Fatalf("auth/status params = %v, want provider openai", statuses)
-	}
-}
+			h := newCredentialPushHarness(t, store, true, tc.host.handle)
+			resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
+			if err != nil {
+				t.Fatalf("Push: %v", err)
+			}
+			if len(resp.Results) != 1 {
+				t.Fatalf("results = %+v, want one row for the one entry Names() listed", resp.Results)
+			}
+			result := resultFor(t, resp, tc.key)
+			if result.Action != tc.wantAction {
+				t.Fatalf("result = %+v, want action %q", result, tc.wantAction)
+			}
+			if !regexp.MustCompile(tc.wantReason).MatchString(result.Reason) {
+				t.Fatalf("result = %+v, want Reason matching %q", result, tc.wantReason)
+			}
 
-// TestHostPushCredentials_NoMatchingInstanceSkips proves a local key with no
-// remote counterpart is skipped with the spec's reason and is not pushed under a
-// guessed provider.
-func TestHostPushCredentials_NoMatchingInstanceSkips(t *testing.T) {
-	store := newTestCredentialsStore(t)
-	if err := store.Set("orphan", "sk-orphan"); err != nil {
-		t.Fatal(err)
-	}
-	h := newCredentialPushHarness(t, store, true, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{
-				Instances:          []appwire.InstanceEntry{{Name: "other"}},
-				AvailableProviders: []appwire.ProviderDescriptor{{ID: "another"}},
-			}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
-
-	resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	got := resultFor(t, resp, "orphan")
-	if got.Action != appwire.HostCredentialPushSkipped || got.Reason == "" {
-		t.Fatalf("orphan result = %+v, want a skip that says why", got)
-	}
-	if n := len(countedMethod(t, h.calls(), appwire.MethodEvenerAuthApiKeyConditionalSet)); n != 0 {
-		t.Fatalf("conditionalSet calls = %d, want none for a key with no counterpart", n)
-	}
-}
-
-// TestHostPushCredentials_NonImplicitProviderIsNotAMatch pins the implicit half
-// of the join: an AvailableProviders entry that is not implicit is an
-// authoring/curation target, not an instance the host resolves a key under, so
-// a local key naming it is skipped as "no matching instance on the host" and
-// never forwarded.
-func TestHostPushCredentials_NonImplicitProviderIsNotAMatch(t *testing.T) {
-	store := newTestCredentialsStore(t)
-	if err := store.Set("openai-compatible", "sk-local"); err != nil {
-		t.Fatal(err)
-	}
-	h := newCredentialPushHarness(t, store, true, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			// The ID is listed as an available provider, but not as an implicit
-			// one: the host's own fallback requires Implicit.
-			return hostAdminReply{result: appwire.InstanceListResponse{
-				AvailableProviders: []appwire.ProviderDescriptor{{ID: "openai-compatible", Name: "OpenAI-compatible", Implicit: false}},
-			}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
-
-	resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	got := resultFor(t, resp, "openai-compatible")
-	if got.Action != appwire.HostCredentialPushSkipped || got.Reason == "" {
-		t.Fatalf("result = %+v, want a skip that says why", got)
-	}
-	for _, method := range []string{appwire.MethodEvenerAuthStatus, appwire.MethodEvenerAuthApiKeyConditionalSet} {
-		if n := len(countedMethod(t, h.calls(), method)); n != 0 {
-			t.Fatalf("%s calls = %d, want none: a non-implicit provider is not a match", method, n)
-		}
-	}
-}
-
-// TestHostPushCredentials_BlankLocalEntryStillGetsARow pins the row contract:
-// every entry the store listed gets exactly one result, including one whose
-// value is gone by the time the push reads it. The store lists an entry with a
-// blank value (Names sees it, Get does not) - the shape a clear landing between
-// the listing and the read leaves.
-func TestHostPushCredentials_BlankLocalEntryStillGetsARow(t *testing.T) {
-	store := newTestCredentialsStore(t)
-	if err := store.Set("gone", "  "); err != nil {
-		t.Fatalf("seed blank entry: %v", err)
-	}
-	if names := store.Names(); len(names) != 1 || names[0] != "gone" {
-		t.Fatalf("store.Names() = %v, want the blank entry listed", names)
-	}
-	if _, ok := store.Get("gone"); ok {
-		t.Fatal("the blank entry reads back a value; this fixture cannot exercise the vanished path")
-	}
-	h := newCredentialPushHarness(t, store, true, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{{Name: "gone"}}}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
-
-	resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	if len(resp.Results) != 1 {
-		t.Fatalf("results = %+v, want one row for the one entry Names() listed", resp.Results)
-	}
-	got := resultFor(t, resp, "gone")
-	if got.Action != appwire.HostCredentialPushSkipped || got.Reason == "" {
-		t.Fatalf("result = %+v, want a skip with a reason", got)
-	}
-	if n := len(countedMethod(t, h.calls(), appwire.MethodEvenerAuthApiKeyConditionalSet)); n != 0 {
-		t.Fatalf("conditionalSet calls = %d, want none for an entry with no value", n)
+			// instance/list takes EmptyParams and is called exactly once; the
+			// auth methods take the host's spelling of the instance as the
+			// Provider, once per request the row expects.
+			listCalls := countedMethod(t, h.calls(), appwire.MethodEvenerInstanceList)
+			if len(listCalls) != 1 || string(listCalls[0]) != `{}` {
+				t.Fatalf("instance/list calls = %v, want exactly one with {}", listCalls)
+			}
+			statusCalls := countedMethod(t, h.calls(), appwire.MethodEvenerAuthStatus)
+			if len(statusCalls) != tc.wantStatusCalls {
+				t.Fatalf("auth/status calls = %d, want %d", len(statusCalls), tc.wantStatusCalls)
+			}
+			for _, params := range statusCalls {
+				if got := providerOf(t, params); got != tc.wantProvider {
+					t.Fatalf("auth/status provider = %q, want %q", got, tc.wantProvider)
+				}
+			}
+			setCalls := countedMethod(t, h.calls(), appwire.MethodEvenerAuthApiKeyConditionalSet)
+			if len(setCalls) != tc.wantSetCalls {
+				t.Fatalf("conditionalSet calls = %d, want %d", len(setCalls), tc.wantSetCalls)
+			}
+			for _, params := range setCalls {
+				var decoded appwire.ApiKeyConditionalSetParams
+				if err := json.Unmarshal(params, &decoded); err != nil {
+					t.Fatalf("decode conditionalSet params: %v", err)
+				}
+				if decoded.Provider != tc.wantProvider || decoded.Value != tc.wantValue {
+					t.Fatalf("conditionalSet params = %+v, want provider %q and value %q", decoded, tc.wantProvider, tc.wantValue)
+				}
+			}
+		})
 	}
 }
 
@@ -449,60 +613,6 @@ const googleCredentialJSONForPush = `{"type":"authorized_user","client_id":"cid"
 // host as an API key; the first-character shape rule is what refuses it.
 const truncatedCredentialJSONForPush = `{"type":"service_account","private_key":"` + pushLeakMarker + ``
 
-// TestHostPushCredentials_MatchesAHostInstanceSpelledInAnotherCase pins the join
-// against spelling. The local store lowercases the keys it holds (Store.Set and
-// Store.Get), while the host spells its instances as its own providers.toml
-// authors them, so an exact lookup skipped a mixed-case host instance as "no
-// matching instance on the host" without ever contacting the host - a push that
-// silently did nothing for an instance it did have.
-func TestHostPushCredentials_MatchesAHostInstanceSpelledInAnotherCase(t *testing.T) {
-	store := newTestCredentialsStore(t)
-	// Stored under "openai" whatever case the operator typed.
-	if err := store.Set("OpenAI", "sk-openai-local"); err != nil {
-		t.Fatal(err)
-	}
-	h := newCredentialPushHarness(t, store, true, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{{Name: "OpenAI", Auth: "bearer"}}}}
-		case appwire.MethodEvenerAuthStatus:
-			return statusReply("none", "rev-openai")
-		case appwire.MethodEvenerAuthApiKeyConditionalSet:
-			return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{Action: appwire.ApiKeyConditionalSetActionAdded, Status: appwire.AuthStatusResponse{Provider: "OpenAI", ActiveSource: "store"}}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
-
-	resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	if got := resultFor(t, resp, "openai"); got.Action != appwire.HostCredentialPushAdded {
-		t.Fatalf("result = %+v, want added: the host has the instance under another spelling", got)
-	}
-	// The host's own spelling is what travels as the Provider: the host is the
-	// side that resolves it.
-	var providers []string
-	for _, params := range countedMethod(t, h.calls(), appwire.MethodEvenerAuthApiKeyConditionalSet) {
-		var decoded appwire.ApiKeyConditionalSetParams
-		if err := json.Unmarshal(params, &decoded); err != nil {
-			t.Fatalf("decode conditionalSet params: %v", err)
-		}
-		providers = append(providers, decoded.Provider)
-	}
-	if len(providers) != 1 || providers[0] != "OpenAI" {
-		t.Fatalf("conditionalSet providers = %v, want exactly the host's own spelling [OpenAI]", providers)
-	}
-	var statusProviders []string
-	for _, params := range countedMethod(t, h.calls(), appwire.MethodEvenerAuthStatus) {
-		statusProviders = append(statusProviders, providerOf(t, params))
-	}
-	if len(statusProviders) != 1 || statusProviders[0] != "OpenAI" {
-		t.Fatalf("auth/status providers = %v, want exactly the host's own spelling [OpenAI]", statusProviders)
-	}
-}
-
 // TestHostPushCredentials_NeverSendsAGoogleCredentialJSON pins the leak: the
 // credential push's unit is every credentials-store entry, and that store holds
 // two kinds of secret under one namespace of instance names - API keys
@@ -516,8 +626,8 @@ func TestHostPushCredentials_MatchesAHostInstanceSpelledInAnotherCase(t *testing
 // reported action: a value that is not an API key is never sent, so the bytes
 // never leave this controller even to be refused on the other side. A host
 // entry's scheme is deliberately NOT a controller-side skip any more - the
-// host's locked conditional set classifies that (see
-// TestHostPushCredentials_KeylessSchemeIsClassifiedByTheHost).
+// host's locked conditional set classifies that (see the keyless-scheme row
+// of TestHostPushCredentials_JoinSkipAndActionOutcomes).
 func TestHostPushCredentials_NeverSendsAGoogleCredentialJSON(t *testing.T) {
 	store := newTestCredentialsStore(t)
 	if err := store.Set("key-only", "sk-real-key"); err != nil {
@@ -541,23 +651,20 @@ func TestHostPushCredentials_NeverSendsAGoogleCredentialJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h := newCredentialPushHarness(t, store, true, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{
-				{Name: "key-only", Auth: "bearer"},
-				{Name: "json-to-keyed", Auth: "bearer"},
-				{Name: "json-to-adc", Auth: "gcp-adc"},
-				{Name: "json-truncated", Auth: "bearer"},
-			}}}
-		case appwire.MethodEvenerAuthStatus:
-			return statusReply("none", "rev")
-		case appwire.MethodEvenerAuthApiKeyConditionalSet:
-			return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{Action: appwire.ApiKeyConditionalSetActionAdded, Status: appwire.AuthStatusResponse{Provider: "x", ActiveSource: "store"}}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
+	host := credentialHost{
+		instances: []appwire.InstanceEntry{
+			{Name: "key-only", Auth: "bearer"},
+			{Name: "json-to-keyed", Auth: "bearer"},
+			{Name: "json-to-adc", Auth: "gcp-adc"},
+			{Name: "json-truncated", Auth: "bearer"},
+		},
+		status: credentialStatus("none", "rev"),
+		set: &appwire.ApiKeyConditionalSetResponse{
+			Action: appwire.ApiKeyConditionalSetActionAdded,
+			Status: appwire.AuthStatusResponse{Provider: "x", ActiveSource: "store"},
+		},
+	}
+	h := newCredentialPushHarness(t, store, true, host.handle)
 
 	resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
 	if err != nil {
@@ -669,17 +776,13 @@ func TestHostPushCredentials_ValueKindSkipReasonDescribesWhatWasObserved(t *test
 	if err := store.Set("brace-led", "{sk-brace-led-not-a-document"); err != nil {
 		t.Fatal(err)
 	}
-	h := newCredentialPushHarness(t, store, true, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{
-				{Name: "truncated", Auth: "bearer"},
-				{Name: "brace-led", Auth: "bearer"},
-			}}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
+	host := credentialHost{
+		instances: []appwire.InstanceEntry{
+			{Name: "truncated", Auth: "bearer"},
+			{Name: "brace-led", Auth: "bearer"},
+		},
+	}
+	h := newCredentialPushHarness(t, store, true, host.handle)
 
 	resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
 	if err != nil {
@@ -707,157 +810,6 @@ func TestHostPushCredentials_ValueKindSkipReasonDescribesWhatWasObserved(t *test
 		if n := len(countedMethod(t, h.calls(), method)); n != 0 {
 			t.Fatalf("%s calls = %d, want none for a non-key value", method, n)
 		}
-	}
-}
-
-// TestHostPushCredentials_KeylessSchemeIsClassifiedByTheHost pins the Medium
-// fix: the controller no longer decides a keyless scheme's capability from the
-// instance-list snapshot. That snapshot is stale by construction - the host's
-// providers.toml can change between the listing and the push, turning a gcp-adc
-// row into a key-capable one - and the design puts the classification on the
-// host's locked conditional set (spec 07: "The policy must be applied atomically
-// on the host"). So an entry the listing says is gcp-adc still goes through
-// auth/status + apiKey/conditionalSet, and the host's own typed "skipped" with
-// its reason is what the report carries.
-func TestHostPushCredentials_KeylessSchemeIsClassifiedByTheHost(t *testing.T) {
-	store := newTestCredentialsStore(t)
-	if err := store.Set("vertexish", "sk-real-key"); err != nil {
-		t.Fatal(err)
-	}
-	const hostReason = "vertexish authenticates with Google application-default credentials, which do not read an API key"
-	var setValue string
-	var statusCalls int
-	h := newCredentialPushHarness(t, store, true, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{{Name: "vertexish", Auth: "gcp-adc"}}}}
-		case appwire.MethodEvenerAuthStatus:
-			statusCalls++
-			return statusReply("none", "rev-vertexish")
-		case appwire.MethodEvenerAuthApiKeyConditionalSet:
-			var decoded appwire.ApiKeyConditionalSetParams
-			if err := json.Unmarshal(params, &decoded); err != nil {
-				t.Fatalf("decode conditionalSet params: %v", err)
-			}
-			setValue = decoded.Value
-			return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{
-				Action: appwire.ApiKeyConditionalSetActionSkipped,
-				Reason: hostReason,
-				Status: appwire.AuthStatusResponse{Provider: "vertexish"},
-			}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
-
-	resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	result := resultFor(t, resp, "vertexish")
-	if result.Action != appwire.HostCredentialPushSkipped {
-		t.Fatalf("result = %+v, want the host's typed skip", result)
-	}
-	if result.Reason != hostReason {
-		t.Fatalf("reason = %q, want the host's own reason %q verbatim: the controller must not classify a scheme from the listing snapshot", result.Reason, hostReason)
-	}
-	// The entry reached the host: one status read and one conditional set, with
-	// the key as the Value. The host, not the controller, decides a keyless scheme.
-	if n := len(countedMethod(t, h.calls(), appwire.MethodEvenerAuthStatus)); n != 1 {
-		t.Fatalf("auth/status calls = %d, want 1: a keyless-scheme entry is classified by the host now", n)
-	}
-	if n := len(countedMethod(t, h.calls(), appwire.MethodEvenerAuthApiKeyConditionalSet)); n != 1 {
-		t.Fatalf("conditionalSet calls = %d, want 1: the host's classification is the authority", n)
-	}
-	if setValue != "sk-real-key" {
-		t.Fatalf("conditionalSet Value = %q, want the local key: the controller no longer withholds it for a keyless scheme", setValue)
-	}
-	if statusCalls != 1 {
-		t.Fatalf("scripted status reads = %d, want 1", statusCalls)
-	}
-}
-
-// TestHostPushCredentials_EmptyActionIsAFailedEntry pins the one part of the
-// host's answer the controller may not pass through verbatim. A newer host's
-// action name is reported as it stands - a controller that mapped unknown names
-// onto today's four would mislabel the host's own decision - but an empty or
-// whitespace-only action is not an unknown action, it is a malformed answer with
-// no outcome in it, and reporting it would hand the pane a result whose action
-// is outside the documented added/updated/skipped/failed contract.
-func TestHostPushCredentials_EmptyActionIsAFailedEntry(t *testing.T) {
-	for _, tc := range []struct{ name, action string }{
-		{name: "empty", action: ""},
-		{name: "whitespace", action: "  "},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store := newTestCredentialsStore(t)
-			if err := store.Set("openai", "sk-openai-local"); err != nil {
-				t.Fatal(err)
-			}
-			h := newCredentialPushHarness(t, store, true, func(method string, params json.RawMessage) hostAdminReply {
-				switch method {
-				case appwire.MethodEvenerInstanceList:
-					return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{{Name: "openai"}}}}
-				case appwire.MethodEvenerAuthStatus:
-					return statusReply("none", "rev-openai")
-				case appwire.MethodEvenerAuthApiKeyConditionalSet:
-					return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{Action: tc.action, Status: appwire.AuthStatusResponse{Provider: "openai"}}}
-				default:
-					return hostAdminReply{result: appwire.EmptyResponse{}}
-				}
-			})
-
-			resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
-			if err != nil {
-				t.Fatalf("Push: %v", err)
-			}
-			result := resultFor(t, resp, "openai")
-			if result.Action != appwire.HostCredentialPushFailed {
-				t.Fatalf("result = %+v, want failed: %q is not an outcome the report can carry", result, tc.action)
-			}
-			if result.Reason == "" {
-				t.Fatal("Reason is empty for a failed entry; the report cannot say why")
-			}
-		})
-	}
-}
-
-// TestHostPushCredentials_UnknownActionBecomesAFailedEntryCarryingIt pins the
-// other half of that line, and reverses an earlier decision: the report's
-// documented contract is added|updated|skipped|failed, so an action outside it
-// reaching the pane is a contract violation a newer - or hostile - host can
-// drive, and the pane keys on those four names. The host's own text is not
-// thrown away with it: the failed entry's reason quotes it verbatim, which is
-// what the earlier "pass it through" was protecting.
-func TestHostPushCredentials_UnknownActionBecomesAFailedEntryCarryingIt(t *testing.T) {
-	const futureAction = "deferred"
-	store := newTestCredentialsStore(t)
-	if err := store.Set("openai", "sk-openai-local"); err != nil {
-		t.Fatal(err)
-	}
-	h := newCredentialPushHarness(t, store, true, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{{Name: "openai"}}}}
-		case appwire.MethodEvenerAuthStatus:
-			return statusReply("none", "rev-openai")
-		case appwire.MethodEvenerAuthApiKeyConditionalSet:
-			return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{Action: futureAction, Reason: "queued on the host", Status: appwire.AuthStatusResponse{Provider: "openai"}}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
-
-	resp, err := h.pusher.Push(context.Background(), appwire.HostPushCredentialsParams{Host: "m4"})
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	result := resultFor(t, resp, "openai")
-	if result.Action != appwire.HostCredentialPushFailed {
-		t.Fatalf("result = %+v, want failed: %q is outside the report's contract", result, futureAction)
-	}
-	if !strings.Contains(result.Reason, futureAction) {
-		t.Fatalf("reason = %q, want the host's own action text %q in it", result.Reason, futureAction)
 	}
 }
 
@@ -969,18 +921,14 @@ func TestHostPushCredentials_ServedOverHubRPC(t *testing.T) {
 	}
 	reg := newTestRegistry(t, stateDir, "", store, nil)
 
-	client, calls, _ := newScriptedAdminClient(t, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{{Name: "openai"}}}}
-		case appwire.MethodEvenerAuthStatus:
-			return statusReply("none", "rev-openai")
-		case appwire.MethodEvenerAuthApiKeyConditionalSet:
-			return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{Action: appwire.ApiKeyConditionalSetActionAdded, Status: appwire.AuthStatusResponse{Provider: "openai", ActiveSource: "store"}}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
+	client, calls, _ := newScriptedAdminClient(t, credentialHost{
+		instances: []appwire.InstanceEntry{{Name: "openai"}},
+		status:    credentialStatus("none", "rev-openai"),
+		set: &appwire.ApiKeyConditionalSetResponse{
+			Action: appwire.ApiKeyConditionalSetActionAdded,
+			Status: appwire.AuthStatusResponse{Provider: "openai", ActiveSource: "store"},
+		},
+	}.handle)
 	source := appsource.NewRemoteHubSource("m4", nil, func(context.Context, string) (*appwire.Client, error) {
 		return client, nil
 	})
@@ -1039,21 +987,14 @@ func TestHostPushCredentials_ResolvesTheAuthControllersOwnStore(t *testing.T) {
 	providersToml := writeProvidersToml(t, root, bearerInstanceToml)
 	reg := newTestRegistry(t, stateDir, providersToml, store, nil)
 
-	client, calls, _ := newScriptedAdminClient(t, func(method string, params json.RawMessage) hostAdminReply {
-		switch method {
-		case appwire.MethodEvenerInstanceList:
-			return hostAdminReply{result: appwire.InstanceListResponse{Instances: []appwire.InstanceEntry{{Name: "work-ant"}}}}
-		case appwire.MethodEvenerAuthStatus:
-			return statusReply("none", "rev-work-ant")
-		case appwire.MethodEvenerAuthApiKeyConditionalSet:
-			return hostAdminReply{result: appwire.ApiKeyConditionalSetResponse{
-				Action: appwire.ApiKeyConditionalSetActionAdded,
-				Status: appwire.AuthStatusResponse{Provider: "work-ant", ActiveSource: "store"},
-			}}
-		default:
-			return hostAdminReply{result: appwire.EmptyResponse{}}
-		}
-	})
+	client, calls, _ := newScriptedAdminClient(t, credentialHost{
+		instances: []appwire.InstanceEntry{{Name: "work-ant"}},
+		status:    credentialStatus("none", "rev-work-ant"),
+		set: &appwire.ApiKeyConditionalSetResponse{
+			Action: appwire.ApiKeyConditionalSetActionAdded,
+			Status: appwire.AuthStatusResponse{Provider: "work-ant", ActiveSource: "store"},
+		},
+	}.handle)
 	source := appsource.NewRemoteHubSource("m4", nil, func(context.Context, string) (*appwire.Client, error) {
 		return client, nil
 	})
