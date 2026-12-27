@@ -121,7 +121,7 @@ func TestDeniedErrorMessage(t *testing.T) {
 		want string
 	}{
 		{
-			name: "non-sensitive path in restricted mode",
+			name: "restricted non-sensitive path is named in the denial message",
 			err: DeniedError{
 				Mode:   ModeRestricted,
 				Tool:   "write_file",
@@ -131,7 +131,7 @@ func TestDeniedErrorMessage(t *testing.T) {
 			want: "sandbox: write_file denied (todo.txt): outside the sandbox's writable roots; this sandbox policy is fixed for the session [sandbox mode: restricted]",
 		},
 		{
-			name: "sensitive path in restricted mode",
+			name: "restricted sensitive path is redacted from the denial message",
 			err: DeniedError{
 				Mode:      ModeRestricted,
 				Tool:      "write_file",
