@@ -1694,6 +1694,17 @@ describe("prepared view", () => {
       deriveRows.mockRestore();
     }
   });
+
+  test("a caller without a prepared view still derives its own (preview/read-only unchanged)", () => {
+    const project = vi.spyOn(appwireClient, "projectThread");
+
+    render(
+      <TranscriptBody model={fixture} config={preset("tools")} surface="preview" disclosureScope="preview:own-view" />,
+    );
+
+    expect(project).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("tool-row-intent").textContent).toBe("Inspect the tree");
+  });
 });
 
 describe("coalesced group disclosure migration", () => {
@@ -2545,100 +2556,168 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
     expect(screen.getByTestId("notification-card").querySelector("details")?.open).toBe(false);
   });
 
-  test("renders notification-bearing quiet wakes as one collapsed group that opens on click at intent preset", () => {
-    const notificationWake = (id: string, jobId: string) => ({
-      id,
-      status: "completed" as const,
-      items: [
-        {
-          id: `steer_${id}`,
-          turnId: id,
-          type: "steering" as const,
-          steeringKind: "notification",
-          text: `<job-notification job_id="${jobId}" event="progress" job_type="shell" status="running">\nworking\n</job-notification>`,
-          status: "completed" as const,
-        },
-        {
-          id: `qy_${id}`,
-          turnId: id,
-          type: "systemMessage" as const,
-          text: "quiet-sentinel",
-          eventKind: "quiet_yield",
-          status: "completed" as const,
-        },
-      ],
-    });
-    const model: ThreadModel = {
-      ...fixture,
-      turns: [
-        {
-          id: "turn_u",
-          status: "completed",
-          items: [{ id: "u1", turnId: "turn_u", type: "userMessage", text: "watch", status: "completed" }],
-        },
-        notificationWake("turn_w1", "job_1"),
-        notificationWake("turn_w2", "job_2"),
-      ],
-    };
+  test.each(["chat", "intent", "tools", "activity", "full"] as const)(
+    "folds consecutive notification-bearing quiet wakes into one collapsed group at %s preset",
+    (level) => {
+      const notificationWake = (id: string, jobId: string) => ({
+        id,
+        status: "completed" as const,
+        items: [
+          {
+            id: `steer_${id}`,
+            turnId: id,
+            type: "steering" as const,
+            steeringKind: "notification",
+            text: `<job-notification job_id="${jobId}" event="progress" job_type="shell" status="running">\nworking\n</job-notification>`,
+            status: "completed" as const,
+          },
+          {
+            id: `qy_${id}`,
+            turnId: id,
+            type: "systemMessage" as const,
+            text: "quiet-sentinel",
+            eventKind: "quiet_yield",
+          },
+        ],
+      });
+      const model: ThreadModel = {
+        ...fixture,
+        turns: [
+          {
+            id: "turn_u",
+            status: "completed",
+            items: [{ id: "u1", turnId: "turn_u", type: "userMessage", text: "watch", status: "completed" }],
+          },
+          notificationWake("turn_w1", "job_1"),
+          notificationWake("turn_w2", "job_2"),
+        ],
+      };
+      const rows = transcriptRowsForProjection(appwireClient.projectThread(model, preset(level)));
+      const { group } = quietGroupIn(rows);
+      expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
+      expect(group.sourceTurnIds).toEqual(["turn_w1", "turn_w2"]);
+      expect(group.quietCount).toBe(2);
 
-    render(<TranscriptBody model={model} config={preset("intent")} surface="preview" disclosureScope="qy:intent" />);
-    const collapsed = screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
-    expect(collapsed.open).toBe(false);
-    expect(collapsed.querySelector("[data-count]")?.getAttribute("data-count")).toBe("2");
-    const summary = collapsed.querySelector(":scope > summary");
-    if (!summary) throw new Error("missing summary");
-    fireEvent.click(summary);
-    expect(collapsed.open).toBe(true);
-    expect(
-      screen.getByTestId("quiet-yield-group-body").querySelectorAll('[data-testid="notification-card"]'),
-    ).toHaveLength(2);
-  });
+      render(<TranscriptBody model={model} config={preset(level)} surface="preview" disclosureScope={`qy:${level}`} />);
+      const collapsed = screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
+      expect(collapsed.open).toBe(false);
+      expect(collapsed.querySelector("[data-count]")?.getAttribute("data-count")).toBe("2");
+      const summary = collapsed.querySelector(":scope > summary");
+      if (!summary) throw new Error("missing summary");
+      fireEvent.click(summary);
+      expect(collapsed.open).toBe(true);
+      if (level !== "chat") {
+        expect(
+          screen.getByTestId("quiet-yield-group-body").querySelectorAll('[data-testid="notification-card"]'),
+        ).toHaveLength(2);
+      }
+    },
+  );
 
-  test("renders settled healthy reasoning in a quiet group that opens on click at intent preset", () => {
-    const settledWake = (id: string, thought: string) => ({
-      id,
-      status: "completed" as const,
-      items: [
-        {
-          id: `reason_${id}`,
-          turnId: id,
-          type: "reasoning" as const,
-          text: "",
-          reasoningSummaries: [[thought]],
-          status: "completed" as const,
-        },
-        {
-          id: `qy_${id}`,
-          turnId: id,
-          type: "systemMessage" as const,
-          text: "quiet-sentinel",
-          eventKind: "quiet_yield",
-        },
-      ],
-    });
-    const model: ThreadModel = {
-      ...fixture,
-      turns: [
-        {
-          id: "turn_u",
-          status: "completed",
-          items: [{ id: "u1", turnId: "turn_u", type: "userMessage", text: "watch", status: "completed" }],
-        },
-        settledWake("turn_r1", "thought-wake-1"),
-        settledWake("turn_r2", "thought-wake-2"),
-      ],
-    };
+  test.each(["intent", "tools", "activity", "full"] as const)(
+    "folds settled healthy reasoning into quietYieldGroup while breaking on live or failed reasoning at %s preset",
+    (level) => {
+      const settledWake = (id: string, thought: string) => ({
+        id,
+        status: "completed" as const,
+        items: [
+          {
+            id: `reason_${id}`,
+            turnId: id,
+            type: "reasoning" as const,
+            text: "",
+            reasoningSummaries: [[thought]],
+            status: "completed" as const,
+          },
+          {
+            id: `qy_${id}`,
+            turnId: id,
+            type: "systemMessage" as const,
+            text: "quiet-sentinel",
+            eventKind: "quiet_yield",
+          },
+        ],
+      });
+      const model: ThreadModel = {
+        ...fixture,
+        turns: [
+          {
+            id: "turn_u",
+            status: "completed",
+            items: [{ id: "u1", turnId: "turn_u", type: "userMessage", text: "watch", status: "completed" }],
+          },
+          settledWake("turn_r1", "thought-wake-1"),
+          settledWake("turn_r2", "thought-wake-2"),
+        ],
+      };
+      const rows = transcriptRowsForProjection(appwireClient.projectThread(model, preset(level)));
+      const { group } = quietGroupIn(rows);
+      expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
+      expect(group.sourceTurnIds).toEqual(["turn_r1", "turn_r2"]);
+      expect(group.quietCount).toBe(2);
 
-    render(<TranscriptBody model={model} config={preset("intent")} surface="preview" disclosureScope="qyr:intent" />);
-    const collapsed = screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
-    expect(collapsed.open).toBe(false);
-    const summary = collapsed.querySelector(":scope > summary");
-    if (!summary) throw new Error("missing summary");
-    fireEvent.click(summary);
-    expect(collapsed.open).toBe(true);
-    const body = screen.getByTestId("quiet-yield-group-body");
-    expect(body.children.length).toBe(4);
-  });
+      render(
+        <TranscriptBody model={model} config={preset(level)} surface="preview" disclosureScope={`qyr:${level}`} />,
+      );
+      const collapsed = screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
+      expect(collapsed.open).toBe(false);
+      const summary = collapsed.querySelector(":scope > summary");
+      if (!summary) throw new Error("missing summary");
+      fireEvent.click(summary);
+      expect(collapsed.open).toBe(true);
+      const body = screen.getByTestId("quiet-yield-group-body");
+      expect(body.children.length).toBe(4);
+
+      // Failed or live reasoning breaks the quiet group.
+      const brokenModel: ThreadModel = {
+        ...fixture,
+        turns: [
+          ...model.turns,
+          {
+            id: "turn_failed_r",
+            status: "failed",
+            items: [
+              {
+                id: "reason_fail",
+                turnId: "turn_failed_r",
+                type: "reasoning",
+                text: "",
+                reasoningSummaries: [["failed-thought"]],
+                status: "failed",
+              },
+            ],
+          },
+          {
+            id: "turn_live_r",
+            status: "inProgress",
+            items: [
+              {
+                id: "qy_pre",
+                turnId: "turn_live_r",
+                type: "systemMessage",
+                text: "quiet-sentinel",
+                eventKind: "quiet_yield",
+              },
+              {
+                id: "reason_live",
+                turnId: "turn_live_r",
+                type: "reasoning",
+                text: "",
+                reasoningSummaries: [["live-thought"]],
+                status: "inProgress",
+              },
+            ],
+          },
+        ],
+      };
+      const brokenRows = transcriptRowsForProjection(appwireClient.projectThread(brokenModel, preset(level)));
+      const brokenGroups = brokenRows.flatMap((row, index) => (row.kind === "quietYieldGroup" ? [index] : []));
+      expect(brokenGroups).toHaveLength(1);
+      // The failed thought and the live one are ordinary rows after the group.
+      expect(brokenRows.some((row) => row.kind === "item" && row.entry.turnId === "turn_failed_r")).toBe(true);
+      expect(brokenRows.some((row) => row.kind === "item" && row.entry.turnId === "turn_live_r")).toBe(true);
+    },
+  );
 
   test("keeps a standalone quiet_yield's commentary visible at Full while the quietYieldGroup stays collapsed until opened", async () => {
     const initialModel: ThreadModel = {

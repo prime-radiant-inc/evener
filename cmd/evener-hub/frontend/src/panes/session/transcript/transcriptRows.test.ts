@@ -727,7 +727,7 @@ describe("transcriptRowsForProjection quiet yield groups", () => {
             steeringKind: "notification",
             text: `<job-notification job_id="${jobId}" event="progress" job_type="shell" status="running">\nworking\n</job-notification>`,
           }),
-          item(`qy_${id}`, "systemMessage", { text: "quiet-sentinel", eventKind: "quiet_yield" }),
+          { id: `qy_${id}`, turnId: id, type: "systemMessage", text: "quiet-sentinel", eventKind: "quiet_yield" },
         ]);
       const model = threadWith([
         watchUserTurn(),
@@ -735,7 +735,7 @@ describe("transcriptRowsForProjection quiet yield groups", () => {
         notificationWake("turn_w2", "job_2"),
       ]);
 
-      const rows = transcriptRowsForProjection(projectThread(model, preset(level)));
+      const rows = transcriptRowsForProjection(projectThread(model, preset(level, { systemEvents: false })));
       expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
       const last = rows.at(-1);
       if (last?.kind !== "quietYieldGroup") throw new Error("expected a quiet-yield group");
@@ -771,7 +771,7 @@ describe("transcriptRowsForProjection quiet yield groups", () => {
         wake("turn_ok2", watchNotif, "2"),
       ]);
 
-      const rows = transcriptRowsForProjection(projectThread(model, preset(level)));
+      const rows = transcriptRowsForProjection(projectThread(model, preset(level, { systemEvents: false })));
       // The failed wake is rendered outside the group, before it.
       expect(rows.filter((row) => row.kind === "item" && row.entry.turnId === "turn_fail")).not.toHaveLength(0);
       expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
@@ -796,7 +796,7 @@ describe("transcriptRowsForProjection quiet yield groups", () => {
         settledWake("turn_r2", "thought-wake-2"),
       ]);
 
-      const rows = transcriptRowsForProjection(projectThread(model, preset(level)));
+      const rows = transcriptRowsForProjection(projectThread(model, preset(level, { systemEvents: false })));
       expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
       const last = rows.at(-1);
       if (last?.kind !== "quietYieldGroup") throw new Error("expected a quiet-yield group");
@@ -836,7 +836,9 @@ describe("transcriptRowsForProjection quiet yield groups", () => {
           { status: "inProgress" },
         ),
       ]);
-      const brokenRows = transcriptRowsForProjection(projectThread(brokenModel, preset(level)));
+      const brokenRows = transcriptRowsForProjection(
+        projectThread(brokenModel, preset(level, { systemEvents: false })),
+      );
       const brokenGroups = brokenRows.flatMap((row, index) => (row.kind === "quietYieldGroup" ? [index] : []));
       expect(brokenGroups).toHaveLength(1);
       // The failed thought and the live one are ordinary rows after the group.
