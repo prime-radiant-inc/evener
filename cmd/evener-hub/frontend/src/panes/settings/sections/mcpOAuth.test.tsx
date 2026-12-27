@@ -670,48 +670,6 @@ test("renders the discovered skeleton, not the empty state, before the connectio
   expect(await within(block).findByTestId("mcp-discovered-empty")).toBeTruthy();
 });
 
-test("an unmounted section ignores a late sign-in response", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha" })));
-  const login = deferred<MCPServerOAuthLoginResponse>();
-  fake.on("mcpServer/oauth/login", () => login.promise);
-  const anchors = captureNewTabs();
-  const view = render(<McpSection />);
-  const user = userEvent.setup();
-
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "sign-in"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "mcpServer/oauth/login")).toBe(true));
-  view.unmount();
-
-  await act(async () => {
-    login.resolve({ name: "alpha", authUrl: "https://auth.example/late", flowId: "flow-late" });
-  });
-  expect(anchors).toHaveLength(0);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(toastKinds()).toEqual([]);
-});
-
-test("an unmounted section ignores a late sign-in failure", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha" })));
-  const login = deferred<MCPServerOAuthLoginResponse>();
-  fake.on("mcpServer/oauth/login", () => login.promise);
-  const view = render(<McpSection />);
-  const user = userEvent.setup();
-
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "sign-in"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "mcpServer/oauth/login")).toBe(true));
-  view.unmount();
-
-  await act(async () => {
-    login.reject(new WireError("late sign-in failure", -32603));
-  });
-  expect(toastKinds()).toEqual([]);
-  expect(toastReasons()).toEqual([]);
-});
-
 test.each([
   [
     "response",
