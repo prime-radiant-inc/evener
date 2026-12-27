@@ -101,44 +101,22 @@ func TestHubRelayStopDuringInitializationCancelsSharedHandleAndAllowsFreshStart(
 	go func() {
 		startResults <- relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread)
 	}()
-	select {
-	case <-placeholderPublished:
-	case <-time.After(time.Second):
-		t.Fatal("initial relay placeholder was not published")
-	}
+	testwait.Receive(t, "the initial relay placeholder", placeholderPublished)
 	waiterJoined := make(chan struct{}, 1)
 	restoreWait := installObserveHubRelayWait(func() { waiterJoined <- struct{}{} })
 	defer restoreWait()
 	go func() {
 		startResults <- relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread)
 	}()
-	select {
-	case <-waiterJoined:
-	case <-time.After(time.Second):
-		t.Fatal("concurrent initializer did not join shared relay handle")
-	}
+	testwait.Receive(t, "the concurrent initializer to join the shared relay handle", waiterJoined)
 
 	relays.stopRelay("codex:" + threadID)
-	select {
-	case err := <-startResults:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("shared stop error=%v, want context canceled", err)
-		}
-	case <-time.After(time.Second):
-		close(releaseInitializer)
-		awaitRelaySubscribeCall(t, subscribeCalls)
-		initial := make(chan appwire.Notification)
-		results <- relaySubscribeResult{notifications: initial}
-		t.Fatal("stopRelay did not unblock initialization waiter")
+	if err := testwait.Receive(t, "the initialization waiter to unblock", startResults); !errors.Is(err, context.Canceled) {
+		t.Fatalf("shared stop error=%v, want context canceled", err)
 	}
 	close(releaseInitializer)
-	select {
-	case err := <-startResults:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("initial owner stop error=%v, want context canceled", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("initial relay owner did not return shared cancellation")
+	if err := testwait.Receive(t, "the initial relay owner's shared cancellation", startResults); !errors.Is(err, context.Canceled) {
+		t.Fatalf("initial owner stop error=%v, want context canceled", err)
 	}
 	select {
 	case <-subscribeCalls:
@@ -154,13 +132,8 @@ func TestHubRelayStopDuringInitializationCancelsSharedHandleAndAllowsFreshStart(
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	freshNotifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: freshNotifications}
-	select {
-	case err := <-freshResult:
-		if err != nil {
-			t.Fatalf("fresh start after initialization stop: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("fresh relay did not become ready after initialization stop")
+	if err := testwait.Receive(t, "the fresh relay to become ready", freshResult); err != nil {
+		t.Fatalf("fresh start after initialization stop: %v", err)
 	}
 }
 
@@ -236,11 +209,7 @@ func TestHubRelayKeyStopDefersFinalTeardownForInFlightCommand(t *testing.T) {
 		t.Fatalf("readThread: %v", result.err)
 	}
 	result.read.finish(false)
-	select {
-	case <-leaseClosed:
-	case <-time.After(time.Second):
-		t.Fatal("deferred relay-key stop did not close the final lease after command release")
-	}
+	testwait.Receive(t, "the deferred relay-key stop to close the final lease", leaseClosed)
 	if got := lease.closeCallCount(); got != 1 {
 		t.Fatalf("final lease closes = %d, want 1", got)
 	}
@@ -284,12 +253,7 @@ func TestHubRelayPostStopCommandWaitsForFreshGeneration(t *testing.T) {
 	restoreWait := installObserveHubRelayWait(func() { close(postStopDeferred) })
 	t.Cleanup(restoreWait)
 	postStopResult := startRelayRead(context.Background(), t, relays, source, relayKey)
-	select {
-	case <-postStopDeferred:
-	case <-time.After(time.Second):
-		close(releaseOldRead)
-		t.Fatal("post-stop command joined the stopped generation instead of waiting")
-	}
+	testwait.Receive(t, "the post-stop command to defer behind the stopped generation", postStopDeferred)
 	if got := relays.relayCommandCount(relayKey); got != 1 {
 		close(releaseOldRead)
 		t.Fatalf("stopped generation command owners = %d, want only the original command", got)
@@ -309,11 +273,7 @@ func TestHubRelayPostStopCommandWaitsForFreshGeneration(t *testing.T) {
 		t.Fatalf("old readThread: %v", old.err)
 	}
 	old.read.finish(false)
-	select {
-	case <-oldLeaseClosed:
-	case <-time.After(time.Second):
-		t.Fatal("stopped generation did not close after its original command released")
-	}
+	testwait.Receive(t, "the stopped generation to close after its command released", oldLeaseClosed)
 	postStop := <-postStopResult
 	if postStop.err != nil {
 		t.Fatalf("post-stop readThread: %v", postStop.err)
@@ -422,11 +382,7 @@ func TestHubRelayStopCoversOverlappingPendingGenerations(t *testing.T) {
 	restoreWait := installObserveHubRelayWait(func() { deferred <- struct{}{} })
 	t.Cleanup(restoreWait)
 	postStop := startRelayRead(context.Background(), t, relays, source, relayKey)
-	select {
-	case <-deferred:
-	case <-time.After(time.Second):
-		t.Fatal("post-stop command did not defer behind the older hidden pending generation")
-	}
+	testwait.Receive(t, "the post-stop command to defer behind the older pending generation", deferred)
 	if got := heldA.lease.readCallCount(); got != 1 {
 		t.Fatalf("older stopped pending Read calls = %d, want 1", got)
 	}
@@ -443,16 +399,8 @@ func TestHubRelayStopCoversOverlappingPendingGenerations(t *testing.T) {
 		t.Fatal("older stopped pending read published downstream ownership")
 	}
 	resultA.read.finish(false)
-	select {
-	case <-heldA.closed:
-	case <-time.After(time.Second):
-		t.Fatal("older stopped pending handle did not close after its own command released")
-	}
-	select {
-	case <-deferred:
-	case <-time.After(time.Second):
-		t.Fatal("post-stop command did not remain deferred behind the newer pending generation")
-	}
+	testwait.Receive(t, "the older stopped pending handle to close", heldA.closed)
+	testwait.Receive(t, "the post-stop command to remain deferred behind the newer pending generation", deferred)
 	if got := relays.relayCommandCount(relayKey); got != 1 {
 		t.Fatalf("pending command owners after older release = %d, want newer owner only", got)
 	}
@@ -469,11 +417,7 @@ func TestHubRelayStopCoversOverlappingPendingGenerations(t *testing.T) {
 		t.Fatal("newer stopped pending read published downstream ownership")
 	}
 	resultB.read.finish(false)
-	select {
-	case <-heldB.closed:
-	case <-time.After(time.Second):
-		t.Fatal("newer stopped pending handle did not close after its own command released")
-	}
+	testwait.Receive(t, "the newer stopped pending handle to close", heldB.closed)
 	fresh := <-postStop
 	if fresh.err != nil {
 		t.Fatalf("fresh post-stop read: %v", fresh.err)
@@ -598,12 +542,7 @@ func TestHubRelayCanonicalStopRetainsBusyPublishedHandleUntilFreshGeneration(t *
 	restoreWait := installObserveHubRelayWait(func() { deferredOnce.Do(func() { close(deferred) }) })
 	t.Cleanup(restoreWait)
 	postStopResult := startRelayRead(t.Context(), t, relays, source, relayKey)
-	select {
-	case <-deferred:
-	case <-time.After(time.Second):
-		close(releaseBusy)
-		t.Fatal("post-canonical-stop command did not defer behind busy handle")
-	}
+	testwait.Receive(t, "the post-canonical-stop command to defer behind the busy handle", deferred)
 	if got := oldLease.readCallCount(); got != 2 {
 		close(releaseBusy)
 		t.Fatalf("old generation Read calls after stop = %d, want initial plus busy only", got)
@@ -617,11 +556,7 @@ func TestHubRelayCanonicalStopRetainsBusyPublishedHandleUntilFreshGeneration(t *
 		t.Fatalf("canonical stop closed lease before busy handoff released: %d", got)
 	}
 	busy.read.finish(false)
-	select {
-	case <-oldClosed:
-	case <-time.After(time.Second):
-		t.Fatal("busy canonical generation did not close after exact owner release")
-	}
+	testwait.Receive(t, "the busy canonical generation to close after owner release", oldClosed)
 	postStop := <-postStopResult
 	if postStop.err != nil {
 		t.Fatal(postStop.err)
@@ -696,13 +631,7 @@ func TestHubRelayCanonicalStopRetainsOverlappingPendingStates(t *testing.T) {
 	restoreWait := installObserveHubRelayWait(func() { deferredOnce.Do(func() { close(deferred) }) })
 	t.Cleanup(restoreWait)
 	postStop := startRelayRead(t.Context(), t, relays, source, relayA)
-	select {
-	case <-deferred:
-	case <-time.After(time.Second):
-		close(gates[relayA].release)
-		close(gates[relayB].release)
-		t.Fatal("post-stop command did not defer behind overlapping pending canonical states")
-	}
+	testwait.Receive(t, "the post-stop command to defer behind overlapping pending canonical states", deferred)
 
 	close(gates[relayA].release)
 	first := <-resultA
@@ -725,11 +654,7 @@ func TestHubRelayCanonicalStopRetainsOverlappingPendingStates(t *testing.T) {
 		t.Fatal("stopped pending relay B published")
 	}
 	second.read.finish(false)
-	select {
-	case <-oldClosed:
-	case <-time.After(time.Second):
-		t.Fatal("overlapping pending canonical handle did not close after all exact owners released")
-	}
+	testwait.Receive(t, "the overlapping pending canonical handle to close", oldClosed)
 	fresh := <-postStop
 	if fresh.err != nil {
 		t.Fatal(fresh.err)
@@ -783,7 +708,7 @@ func TestHubRelayCanonicalStopWaitsForInitializingAcquire(t *testing.T) {
 	case <-secondAcquireEntered:
 		close(releaseFirstAcquire)
 		t.Fatal("post-stop join acquired a fresh lease before stopped initializing acquire drained")
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Budget(t)):
 		close(releaseFirstAcquire)
 		t.Fatal("post-stop join did not reach initializing handle drain wait")
 	}
@@ -807,11 +732,7 @@ func TestHubRelayCanonicalStopWaitsForInitializingAcquire(t *testing.T) {
 	if got := oldLease.listenCallCount(); got != 0 {
 		t.Fatalf("late old lease Listen calls = %d, want 0 after stop", got)
 	}
-	select {
-	case <-secondAcquireEntered:
-	case <-time.After(time.Second):
-		t.Fatal("fresh acquisition did not start after initializing handle drained")
-	}
+	testwait.Receive(t, "the fresh acquisition to start after the initializing handle drained", secondAcquireEntered)
 	next := <-later
 	if next.err != nil {
 		t.Fatal(next.err)
@@ -942,12 +863,7 @@ func TestHubRelayCanonicalStopRetainsInitializingHandleUntilListenCancellationRe
 	restoreWait := installObserveHubRelayWait(func() { waitOnce.Do(func() { close(waiting) }) })
 	t.Cleanup(restoreWait)
 	later := f.read()
-	select {
-	case <-waiting:
-	case <-time.After(time.Second):
-		close(f.oldLease.releaseListen)
-		t.Fatal("post-stop join did not wait for initializing Listen termination")
-	}
+	testwait.Receive(t, "the post-stop join to wait for initializing Listen termination", waiting)
 	close(f.oldLease.releaseListen)
 	first := <-initial
 	if !errors.Is(first.err, context.Canceled) {
@@ -1039,13 +955,8 @@ func TestHubRelayStartsForTheWaiterWhenItsStarterLeaves(t *testing.T) {
 
 	cancelRequest()
 	<-source.initialCanceled
-	select {
-	case err := <-waiter:
-		if err != nil {
-			t.Fatalf("the waiting request was answered with %v although only the starter left", err)
-		}
-	case <-time.After(testwait.Budget(t)):
-		t.Fatal("the waiting request still waits for the relay its starter gave up")
+	if err := testwait.Receive(t, "the waiting request to be answered", waiter); err != nil {
+		t.Fatalf("the waiting request was answered with %v although only the starter left", err)
 	}
 	<-source.freshStarted
 	select {
@@ -1135,59 +1046,25 @@ func TestHubRelayStoppedInitializerRejectsSuccessfulSubscribeAndLeavesReplacemen
 	go func() {
 		oldResult <- relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread)
 	}()
-	select {
-	case <-source.initialStarted:
-	case <-time.After(time.Second):
-		t.Fatal("initial SubscribeThread did not start")
-	}
+	testwait.Receive(t, "the initial SubscribeThread to start", source.initialStarted)
 	relays.stopRelay("codex:" + threadID)
-	select {
-	case <-source.initialCanceled:
-	case <-time.After(time.Second):
-		t.Fatal("stopped initializer source context was not canceled")
-	}
+	testwait.Receive(t, "the stopped initializer's source context to cancel", source.initialCanceled)
 
 	freshResult := make(chan error, 1)
 	go func() {
 		freshResult <- relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread)
 	}()
-	select {
-	case <-source.freshStarted:
-	case <-time.After(time.Second):
-		t.Fatal("fresh replacement SubscribeThread did not start")
+	testwait.Receive(t, "the fresh replacement SubscribeThread to start", source.freshStarted)
+	testwait.Receive(t, "the fresh replacement to register downstream", registrationCalls)
+	if err := testwait.Receive(t, "the fresh replacement to become ready", freshResult); err != nil {
+		t.Fatalf("fresh replacement start: %v", err)
 	}
-	select {
-	case <-registrationCalls:
-	case <-time.After(time.Second):
-		t.Fatal("fresh replacement did not register downstream")
-	}
-	select {
-	case err := <-freshResult:
-		if err != nil {
-			t.Fatalf("fresh replacement start: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("fresh replacement did not become ready")
-	}
-	select {
-	case <-supervisorStarts:
-	case <-time.After(time.Second):
-		t.Fatal("fresh replacement supervisor did not start")
-	}
+	testwait.Receive(t, "the fresh replacement supervisor to start", supervisorStarts)
 
 	close(source.releaseInitial)
-	select {
-	case <-source.initialReturned:
-	case <-time.After(time.Second):
-		t.Fatal("stale initial SubscribeThread did not return success")
-	}
-	select {
-	case err := <-oldResult:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("stale initializer error=%v, want shared context canceled", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("stale initializer did not return shared cancellation")
+	testwait.Receive(t, "the stale initial SubscribeThread to return success", source.initialReturned)
+	if err := testwait.Receive(t, "the stale initializer's shared cancellation", oldResult); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stale initializer error=%v, want shared context canceled", err)
 	}
 	select {
 	case <-registrationCalls:
@@ -1237,11 +1114,7 @@ func TestHubRelayStopImmediatelyAfterReadinessAllowsFreshStart(t *testing.T) {
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	initialNotifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: initialNotifications}
-	select {
-	case <-readyReached:
-	case <-time.After(time.Second):
-		t.Fatal("initial relay did not reach readiness boundary")
-	}
+	testwait.Receive(t, "the initial relay to reach the readiness boundary", readyReached)
 
 	relays.stopRelay("codex:" + threadID)
 	freshResult := make(chan error, 1)
@@ -1253,29 +1126,18 @@ func TestHubRelayStopImmediatelyAfterReadinessAllowsFreshStart(t *testing.T) {
 	case err := <-freshResult:
 		close(releaseReady)
 		t.Fatalf("fresh start returned without subscribing after ready stop: %v", err)
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Budget(t)):
 		close(releaseReady)
 		t.Fatal("fresh start did not replace ready stopped relay")
 	}
 	freshNotifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: freshNotifications}
-	select {
-	case err := <-freshResult:
-		if err != nil {
-			t.Fatalf("fresh start after ready stop: %v", err)
-		}
-	case <-time.After(time.Second):
-		close(releaseReady)
-		t.Fatal("fresh relay did not become ready after ready stop")
+	if err := testwait.Receive(t, "the fresh relay to become ready", freshResult); err != nil {
+		t.Fatalf("fresh start after ready stop: %v", err)
 	}
 	close(releaseReady)
-	select {
-	case err := <-initialResult:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("initial ready relay stop error=%v, want context canceled", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("initial ready start did not return shared cancellation")
+	if err := testwait.Receive(t, "the initial ready start's shared cancellation", initialResult); !errors.Is(err, context.Canceled) {
+		t.Fatalf("initial ready relay stop error=%v, want context canceled", err)
 	}
 }
 
@@ -1320,11 +1182,7 @@ func TestHubRelayStopBeforeLaunchCommitPreventsSupervisorAndAllowsFreshStart(t *
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	oldNotifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: oldNotifications}
-	select {
-	case <-launchBoundary:
-	case <-time.After(time.Second):
-		t.Fatal("old initializer did not reach post-validation pre-launch boundary")
-	}
+	testwait.Receive(t, "the old initializer to reach the pre-launch boundary", launchBoundary)
 
 	relays.stopRelay("codex:" + threadID)
 	freshResult := make(chan error, 1)
@@ -1334,28 +1192,14 @@ func TestHubRelayStopBeforeLaunchCommitPreventsSupervisorAndAllowsFreshStart(t *
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	freshNotifications := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: freshNotifications}
-	select {
-	case err := <-freshResult:
-		if err != nil {
-			t.Fatalf("fresh relay start: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("fresh relay did not become ready")
+	if err := testwait.Receive(t, "the fresh relay to become ready", freshResult); err != nil {
+		t.Fatalf("fresh relay start: %v", err)
 	}
-	select {
-	case <-launches:
-	case <-time.After(time.Second):
-		t.Fatal("fresh relay supervisor did not launch")
-	}
+	testwait.Receive(t, "the fresh relay supervisor to launch", launches)
 
 	close(releaseLaunch)
-	select {
-	case err := <-oldResult:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("old initializer error=%v, want shared context canceled", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("old initializer did not return after losing launch commitment")
+	if err := testwait.Receive(t, "the old initializer to return after losing launch commitment", oldResult); !errors.Is(err, context.Canceled) {
+		t.Fatalf("old initializer error=%v, want shared context canceled", err)
 	}
 	select {
 	case <-launches:
@@ -1387,11 +1231,7 @@ func TestHubRelayInitialRegistrationFailureCancelsAndAllowsFreshStart(t *testing
 		t.Fatalf("initial registration error=%v, want context canceled", err)
 	}
 	expectRelaySubscription(t, source.subscribed)
-	select {
-	case <-source.canceled:
-	case <-time.After(time.Second):
-		t.Fatal("failed initial registration did not cancel upstream relay")
-	}
+	testwait.Receive(t, "the failed initial registration to cancel the upstream relay", source.canceled)
 
 	if err := relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, source.thread); err != nil {
 		t.Fatalf("fresh relay after initial registration failure: %v", err)

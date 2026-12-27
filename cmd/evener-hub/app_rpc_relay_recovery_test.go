@@ -1756,28 +1756,12 @@ func expectRelayResync(t *testing.T, notifications <-chan appwire.Notification, 
 	expectResyncParams(t, got, wantThreadID, wantRef)
 }
 
-// relayResyncTimeout is the bound awaitRelayResync waits: the requested timeout,
-// raised to relayResyncRaceFloor under the race detector. The relay's ordered
-// goroutines run ~10x slower under -race, so a request-sized bound can expire
-// while the resync is genuinely on its way (issue #2977). Outside -race the
-// requested bound stands. The floor is a build-tagged constant, not t.Deadline:
-// the CI shards run a prebuilt test binary directly with no -test.timeout, so a
-// test there has no deadline to scale against.
-func relayResyncTimeout(requested time.Duration) time.Duration {
-	return max(requested, relayResyncRaceFloor)
-}
-
 // awaitRelayResync is expectRelayResync for a client that also receives other
-// traffic (navigation invalidations, status frames): those are skipped, and
-// the resync may take as long as timeout to arrive.
-//
-// The resync is awaited on its channel; the bound is only a tripwire. It is
-// scaled under -race (relayResyncTimeout) because a fixed wall-clock bound can
-// expire before a resync that is genuinely on its way — which is what failed
-// under -race on a loaded runner.
-func awaitRelayResync(t *testing.T, notifications <-chan appwire.Notification, wantThreadID, wantRef string, timeout time.Duration) {
+// traffic (navigation invalidations, status frames): those are skipped.
+// The timeout argument is ignored: the shared testwait ceiling bounds the wait.
+func awaitRelayResync(t *testing.T, notifications <-chan appwire.Notification, wantThreadID, wantRef string, _ time.Duration) {
 	t.Helper()
-	bound := relayResyncTimeout(timeout)
+	bound := testwait.Budget(t)
 	timer := time.After(bound)
 	for {
 		select {
