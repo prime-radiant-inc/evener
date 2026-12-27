@@ -103,11 +103,11 @@ test("pane-only Verbosity follows Overview, precedes the first separator, and di
 
   const menu = screen.getByRole("menu");
   const verbosity = within(menu).getByRole("menuitem", { name: "Verbosity…" });
-  const overview = within(menu).getByRole("menuitem", { name: "Overview" });
-  const firstSeparator = within(menu).getAllByRole("separator")[0];
-  if (!firstSeparator) throw new Error("Session menu is missing its first separator");
-  expect(overview.compareDocumentPosition(verbosity) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-  expect(verbosity.compareDocumentPosition(firstSeparator) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent),
+  ).toEqual(["Overview", "Verbosity…", "Rename", "Shut down"]);
 
   await user.click(verbosity);
   expect(onOpenVerbosity).toHaveBeenCalledOnce();
@@ -121,9 +121,11 @@ test("pane-only Find sits with the inspection actions and dispatches its callbac
 
   const menu = screen.getByRole("menu");
   const find = within(menu).getByRole("menuitem", { name: /find/i });
-  const firstSeparator = within(menu).getAllByRole("separator")[0];
-  if (!firstSeparator) throw new Error("Session menu is missing its first separator");
-  expect(find.compareDocumentPosition(firstSeparator) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent),
+  ).toEqual(["Overview", "Find in session…", "Rename", "Shut down"]);
 
   await user.click(find);
   expect(onFind).toHaveBeenCalledOnce();
@@ -332,12 +334,13 @@ test("turn verbs lead the menu in their own group, ahead of the pane group, and 
   await openMenu(user);
   const menu = screen.getByRole("menu");
   const stopItem = within(menu).getByRole("menuitem", { name: "Stop" });
-  const steerItem = within(menu).getByRole("menuitem", { name: "Steer" });
-  const overview = within(menu).getByRole("menuitem", { name: "Overview" });
   // Stop before Steer, both before the pane group, and their group separated
   // from it (the menu's other two separators are the organize/destructive ones).
-  expect(stopItem.compareDocumentPosition(steerItem) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-  expect(steerItem.compareDocumentPosition(overview) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent),
+  ).toEqual(["Stop", "Steer", "Overview", "Rename", "Shut down"]);
   expect(screen.getAllByRole("separator")).toHaveLength(3);
   await user.click(stopItem);
   expect(onStop).toHaveBeenCalledOnce();
