@@ -44,6 +44,9 @@ func TestUntombstoneSessionMetaRestoresWritability(t *testing.T) {
 	if err := TombstoneSessionMeta(dir, id); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(filepath.Join(dir, "sessions", id+SessionMetaTombstoneSuffix)); err != nil {
+		t.Fatalf("tombstone not written: %v", err)
+	}
 	if err := SaveSessionMeta(dir, SessionMeta{ID: id, Name: "blocked"}); !errors.Is(err, ErrSessionDeleted) {
 		t.Fatalf("save over a tombstone = %v, want ErrSessionDeleted", err)
 	}

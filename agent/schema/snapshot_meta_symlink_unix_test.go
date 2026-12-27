@@ -63,35 +63,52 @@ func TestLoadSessionMetaFS_SymlinkedIntermediateDirRefused(t *testing.T) {
 // O_NOFOLLOW message, so it fails on the pre-fix Lstat-then-ReadFile path.
 func TestLoadSessionMetaFS_SymlinkedLeafRefusedByNoFollow(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	const id = "02wMz5Txv1C3Hut0M8GCeB"
+	tests := []struct {
+		name string
+		fs   func() afero.Fs
+	}{
+		{name: "os", fs: afero.NewOsFs},
+		{
+			name: "read_only_os",
+			fs:   func() afero.Fs { return afero.NewReadOnlyFs(afero.NewOsFs()) },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			const id = "02wMz5Txv1C3Hut0M8GCeB"
 
-	// Create a real sessions dir and a real meta file outside the leaf path.
-	sessDir := filepath.Join(dir, SessionsSubdir)
-	if err := os.MkdirAll(sessDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	realMeta := filepath.Join(dir, "real.meta.json")
-	if err := os.WriteFile(realMeta, []byte(`{"id":"`+id+`"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+			// Create a real sessions dir and a real meta file outside the leaf path.
+			sessDir := filepath.Join(dir, SessionsSubdir)
+			if err := os.MkdirAll(sessDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			realMeta := filepath.Join(dir, "real.meta.json")
+			if err := os.WriteFile(realMeta, []byte(`{"id":"`+id+`"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
 
-	// Replace the meta leaf with a symlink to the real file. The symlink stays
-	// inside dir (the bucket root), so nothing traverses above it.
-	leafPath := filepath.Join(sessDir, id+".meta.json")
-	if err := os.Symlink(realMeta, leafPath); err != nil {
-		t.Fatal(err)
-	}
+			// Replace the meta leaf with a symlink to the real file. The symlink stays
+			// inside dir (the bucket root), so nothing traverses above it.
+			leafPath := filepath.Join(sessDir, id+".meta.json")
+			if err := os.Symlink(realMeta, leafPath); err != nil {
+				t.Fatal(err)
+			}
 
-	// loadSessionMetaFS must refuse via O_NOFOLLOW (ELOOP), producing the
-	// "refusing to follow it" message — not the pre-fix Lstat "is a symlink"
-	// message.
-	_, err := loadSessionMetaFS(afero.NewOsFs(), dir, id)
-	if err == nil {
-		t.Fatal("loadSessionMetaFS followed a symlinked meta leaf; should refuse via O_NOFOLLOW")
-	}
-	if !strings.Contains(err.Error(), "refusing to follow") {
-		t.Fatalf("expected O_NOFOLLOW refusal ('refusing to follow it'), got: %v", err)
+			// loadSessionMetaFS must refuse via O_NOFOLLOW (ELOOP), producing the
+			// "refusing to follow it" message — not the pre-fix Lstat "is a symlink"
+			// message. ReadOnlyFs wrapping OsFs passes paths through unchanged, so
+			// readMetaFile must unwrap it and open through readFileNoFollowOS rather
+			// than falling through to afero.ReadFile, which follows a symlinked leaf.
+			_, err := loadSessionMetaFS(tc.fs(), dir, id)
+			if err == nil {
+				t.Fatalf("%s: loadSessionMetaFS followed a symlinked meta leaf; should refuse via O_NOFOLLOW", tc.name)
+			}
+			if !strings.Contains(err.Error(), "refusing to follow") {
+				t.Fatalf("%s: expected O_NOFOLLOW refusal ('refusing to follow it'), got: %v", tc.name, err)
+			}
+		})
 	}
 }
 

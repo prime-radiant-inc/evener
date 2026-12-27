@@ -116,6 +116,50 @@ func TestLoadSessionMetaRejectsUnsafeSessionIDs(t *testing.T) {
 	}
 }
 
+func TestSessionMetaPersistenceRejectsUnsafeSessionIDs(t *testing.T) {
+	t.Parallel()
+	operations := []struct {
+		name string
+		run  func(afero.Fs, string) error
+	}{
+		{
+			name: "save",
+			run: func(fs afero.Fs, id string) error {
+				return SaveSessionMetaWithFS(fs, "/state", SessionMeta{ID: id})
+			},
+		},
+		{
+			name: "append observed by",
+			run: func(fs afero.Fs, id string) error {
+				return appendSessionObservedByWithFS(fs, "/state", id, "02wMz5TxvCu3kdckfnw0Gh")
+			},
+		},
+		{
+			name: "load",
+			run: func(fs afero.Fs, id string) error {
+				_, err := LoadSessionMetaWithFS(fs, "/state", id)
+				return err
+			},
+		},
+	}
+	for _, operation := range operations {
+		t.Run(operation.name, func(t *testing.T) {
+			t.Parallel()
+			for name, id := range unsafeSessionIDs {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					fs := afero.NewMemMapFs()
+					err := operation.run(fs, id)
+					if !errors.Is(err, ErrInvalidSessionID) {
+						t.Fatalf("%s(%q) error = %v, want ErrInvalidSessionID", operation.name, id, err)
+					}
+					assertNoFilesWritten(t, fs)
+				})
+			}
+		})
+	}
+}
+
 // TestSaveSessionMetaRefusesToEscapeSessionsDir states the hole this closes in
 // its own terms: a traversal ID must not write outside <dir>/sessions.
 func TestSaveSessionMetaRefusesToEscapeSessionsDir(t *testing.T) {

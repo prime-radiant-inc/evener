@@ -20,11 +20,6 @@ import (
 // decoding them, and leaves a directory named like a meta out of the file
 // listing while the forensic listing reports it as a non-regular failure.
 func TestListSessionMetaFilesAppliesTheListingsEligibility(t *testing.T) {
-	dir := t.TempDir()
-	sessionsDir := SessionsDir(dir)
-	if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	const (
 		validID   = "02wMz5Txv1C3Hut0M8GCeB"
 		corruptID = "02wMz5Txv2enqVTitaig6F"
@@ -32,28 +27,18 @@ func TestListSessionMetaFilesAppliesTheListingsEligibility(t *testing.T) {
 	)
 	linkID := identifier.MustNewSessionID()
 	dirID := identifier.MustNewSessionID()
-	if err := SaveSessionMetaWithFS(sessionMetaFS, dir, SessionMeta{ID: validID}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sessionsDir, corruptID+SessionMetaSuffix), []byte("{ not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	linkTarget := filepath.Join(t.TempDir(), linkID+SessionMetaSuffix)
-	if err := os.WriteFile(linkTarget, []byte(`{"id":"`+linkID+`"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(linkTarget, filepath.Join(sessionsDir, linkID+SessionMetaSuffix)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(sessionsDir, dirID+SessionMetaSuffix), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sessionsDir, invalidID+SessionMetaSuffix), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sessionsDir, "not-a-meta.txt"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	dir := buildSessionMetaTree(t, sessionMetaTree{
+		validIDs: []string{validID},
+		files: map[string]string{
+			corruptID + SessionMetaSuffix: "{ not json",
+			invalidID + SessionMetaSuffix: "{}",
+			"not-a-meta.txt":              "{}",
+		},
+		symlinks: map[string]string{
+			linkID + SessionMetaSuffix: `{"id":"` + linkID + `"}`,
+		},
+		dirs: []string{dirID + SessionMetaSuffix},
+	})
 
 	files, err := ListSessionMetaFiles(dir)
 	if err != nil {
