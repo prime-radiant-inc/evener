@@ -762,6 +762,9 @@ func TestGrepRgDisclosesACutSlotWhenNothingWasOmitted(t *testing.T) {
 	if !strings.Contains(notes, "1:"+strings.Repeat("n", 16382)) {
 		t.Errorf("the cut slot's retained record prefix is missing from the note: %q", notes)
 	}
+	if !strings.Contains(notes, "[... 3 bytes omitted ...]") {
+		t.Errorf("the cut slot's omission marker is missing from the note: %q", notes)
+	}
 }
 
 // TestRgCaptureIgnoresABoundaryProofTheWindowSlideInvalidated is MEDIUM 2: the
