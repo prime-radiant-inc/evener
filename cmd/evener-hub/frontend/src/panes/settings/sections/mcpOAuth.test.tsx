@@ -1030,7 +1030,9 @@ test.each([
     await waitFor(() => expect(document.querySelector(`[data-reason="${failureReason}"]`)).toBeNull());
     await waitFor(() => {
       expect(screen.queryByRole("dialog") === null).toBe(!redirectPromptAfterRetry);
-      expect(document.querySelector("#mcp-oauth-redirect-url") !== null).toBe(redirectPromptAfterRetry);
+      expect(document.querySelector("#mcp-oauth-redirect-url") instanceof HTMLInputElement).toBe(
+        redirectPromptAfterRetry,
+      );
     });
   },
 );
