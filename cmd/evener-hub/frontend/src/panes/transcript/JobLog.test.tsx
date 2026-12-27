@@ -151,6 +151,7 @@ describe("JobLog", () => {
     expect(
       Array.from(log.querySelectorAll("[data-joblog-kind]"), (row) => row.getAttribute("data-joblog-kind")),
     ).toEqual(["command", "empty"]);
+    expect(screen.getByText("No output yet")).toBeTruthy();
     expect(emptyStateReasons(document.body)).toEqual([]);
   });
 
