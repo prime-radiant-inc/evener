@@ -157,6 +157,13 @@ record that still gets a 401 falls through to one bounded refresh attempt rather
 than immediately marking `reauth_required`. A presented-token 403 step-up
 challenge is never retried.
 
+Before sending a tool call, `prepareCallSession` can wait for a dial
+already in progress. Calls that need an OAuth session replacement can
+share that attempt through `replaceSession`. Each caller can stop
+waiting without canceling another caller's wait. This happens before
+dispatch. See [lazy reconnect](#reading-status-and-recovering) for a
+call that already hit a transport error.
+
 A server needing sign-in at connect registers no tools and is redialed at the
 session's round boundaries like another failed server; a connection that already
 discovered tools before encountering a background auth refusal still registers
@@ -410,11 +417,12 @@ A registered tool reads the current session for each call.
 `isDroppedConn` recognizes SDK connection closure, a closed pipe,
 file or network connection, EOF, and unexpected EOF. A lazy redial
 has its own ten-second budget independent of the triggering call.
-Concurrent callers can share an attempt. Ordinary reconnects observe
-a 30-second backoff after success or failure. A successful swap
-closes the displaced session and retries the triggering call once.
-A lost reply can therefore mean duplicate effects. Check the service
-before any manual retry.
+A successful lazy reconnect closes the displaced session and retries
+only the triggering call, once. A second call that hit the same drop
+can fail while the first redials. Its `reconnect` returns without
+joining the attempt. Ordinary reconnects observe a 30-second backoff
+after success or failure. A lost reply can mean duplicate effects.
+Check the service before any manual retry.
 
 `Close` and the swap serialize under the connection lock. They don't
 hold it across a dial. A late connection loses to teardown and closes.

@@ -19,6 +19,49 @@ bare manifest name. Keep both parts of an installed reference until
 [resolution](../../internal/plugins/resolve.go). Otherwise two
 marketplaces offering the same name can look like one installation.
 
+## Port a Claude Code plugin
+
+Evener reuses the Claude plugin layout so authors can share components.
+Check each component before relying on it. A manifest can parse even
+when Evener ignores a field. A successful install proves little about
+what runs in a session.
+
+1. Review the source with the user. Use the [catalog and installation
+   workflow](../plugins.md) or pass a trusted root with `--plugin-dir`.
+   Copying a folder into `.evener/plugins/` creates no registry entry.
+   The [resolver](plugin-catalog-format.md#find-a-plugin-at-launch)
+   considers explicit directories first. The first copy that loads
+   wins by manifest name. Check the path, selection, and diagnostics.
+2. Compare [the manifest](../../agent/plugin/plugin.go) with the
+   installed files. Keep skills in `skills/`. Test commands and agent
+   roles by their registered names. A custom `skills` path, the root
+   `settings.json` agent default, and `bin/` additions to the shell
+   search path require changes to the plugin or launch setup. Supply
+   an explicit path for each helper. Arrange dependencies separately.
+   The loader supplies no LSP server, channel, monitor, theme, or
+   output style from these fields.
+3. Check configuration at each consumer. Evener has no general
+   `config.json` layer for Claude plugins. The loader ignores
+   `userConfig`. It supplies no first-load prompt, secret store,
+   `--plugin-option`, or `CLAUDE_PLUGIN_OPTION_*` values. Keep secrets
+   out of manifests. Check [MCP discovery and porting](mcp.md#discovery-and-porting)
+   for the supported transports, substitutions, and trust checks.
+   Verify the server list and exercise a harmless tool.
+4. Move hook declarations into a [supported plugin source](../hooks.md).
+   Match the event and tool names Evener emits. Use Go regular
+   expressions for regex matchers. Only `command` and `prompt` handlers
+   run. Check [hook input, output, and exit codes](hooks.md) before
+   relying on a block or an edit. Evener fires neither `PermissionRequest`
+   nor `PermissionDenied`. Claude permission rules offer no protection
+   here. Check the [session sandbox](../sandboxing.md) and review
+   commands before loading the plugin.
+
+For a regression test, start with a temporary plugin directory and
+a fresh session. Trigger a known event and assert the hook's observable
+effect. Repeat with a duplicate name, a broken component, and a missing
+server. Check what still loads and where the diagnostic appears.
+An inventory alone cannot establish that a handler ran.
+
 ## Find a plugin without losing the list
 
 The [settings page](../../cmd/evener-hub/frontend/src/panes/settings/sections/marketplacesPlugins/index.tsx)
