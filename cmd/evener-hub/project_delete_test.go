@@ -356,6 +356,9 @@ type projectDeleteFixtureOptions struct {
 	sessionWorkDirs map[string]string
 	// hubStateRoot points WebConfig.HubStateRoot and StateDir at the temp root.
 	hubStateRoot bool
+	// stateDirRoot points WebConfig.StateDir at the temp root without moving
+	// HubStateRoot.
+	stateDirRoot bool
 	// prepare runs after sessions are written and before the past index rebuilds.
 	prepare func(*projectDeleteFixture)
 }
@@ -424,6 +427,8 @@ func newProjectDeleteFixtureWithOptions(t *testing.T, opts projectDeleteFixtureO
 		}
 		if opts.hubStateRoot {
 			cfg.HubStateRoot = f.root
+			cfg.StateDir = f.root
+		} else if opts.stateDirRoot {
 			cfg.StateDir = f.root
 		}
 		f.web = NewWebServer(cfg)
