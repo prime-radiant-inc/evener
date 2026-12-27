@@ -178,6 +178,7 @@ func TestRunGitAgainstRealGit(t *testing.T) {
 }
 
 type argvOnlyEnv struct {
+	ExecutionEnvironment
 	result        ExecResult
 	shellCalls    int
 	gotName       string
@@ -186,24 +187,7 @@ type argvOnlyEnv struct {
 	gotWorkingDir string
 }
 
-func (e *argvOnlyEnv) Initialize() error        { return nil }
-func (e *argvOnlyEnv) Cleanup()                 {}
-func (e *argvOnlyEnv) WorkingDirectory() string { return "" }
-func (e *argvOnlyEnv) Platform() string         { return "test" }
-func (e *argvOnlyEnv) OSVersion() string        { return "test" }
-func (e *argvOnlyEnv) FileExists(string) bool   { return false }
-func (e *argvOnlyEnv) Glob(context.Context, string, string, ...bool) ([]string, error) {
-	return nil, nil
-}
-func (e *argvOnlyEnv) Grep(_ context.Context, _ string, _ string, _ string, _ bool, _ int, _ string, _ ...int) (string, error) {
-	return "", nil
-}
-func (e *argvOnlyEnv) ListDirectory(string, int) ([]DirEntry, error) { return nil, nil }
-func (e *argvOnlyEnv) ReadFile(string, *int, *int) (string, error)   { return "", nil }
-func (e *argvOnlyEnv) WriteFile(string, string) (string, error)      { return "", nil }
-func (e *argvOnlyEnv) EditFile(string, string, string, bool) (string, error) {
-	return "", nil
-}
+func (e *argvOnlyEnv) Platform() string { return "test" }
 
 func (e *argvOnlyEnv) ExecCommand(context.Context, string, int, string, map[string]string) (ExecResult, error) {
 	e.shellCalls++
@@ -219,6 +203,7 @@ func (e *argvOnlyEnv) ExecArgv(_ context.Context, name string, args []string, ti
 }
 
 type shellOnlyEnv struct {
+	ExecutionEnvironment
 	result ExecResult
 	// platform is what Platform reports; empty keeps the original "test"
 	// fixture value so pre-existing cases are unaffected.
@@ -228,28 +213,11 @@ type shellOnlyEnv struct {
 	gotWorkingDir string
 }
 
-func (e *shellOnlyEnv) Initialize() error        { return nil }
-func (e *shellOnlyEnv) Cleanup()                 {}
-func (e *shellOnlyEnv) WorkingDirectory() string { return "" }
 func (e *shellOnlyEnv) Platform() string {
 	if e.platform == "" {
 		return "test"
 	}
 	return e.platform
-}
-func (e *shellOnlyEnv) OSVersion() string      { return "test" }
-func (e *shellOnlyEnv) FileExists(string) bool { return false }
-func (e *shellOnlyEnv) Glob(context.Context, string, string, ...bool) ([]string, error) {
-	return nil, nil
-}
-func (e *shellOnlyEnv) Grep(_ context.Context, _ string, _ string, _ string, _ bool, _ int, _ string, _ ...int) (string, error) {
-	return "", nil
-}
-func (e *shellOnlyEnv) ListDirectory(string, int) ([]DirEntry, error) { return nil, nil }
-func (e *shellOnlyEnv) ReadFile(string, *int, *int) (string, error)   { return "", nil }
-func (e *shellOnlyEnv) WriteFile(string, string) (string, error)      { return "", nil }
-func (e *shellOnlyEnv) EditFile(string, string, string, bool) (string, error) {
-	return "", nil
 }
 
 func (e *shellOnlyEnv) ExecCommand(_ context.Context, command string, timeoutMS int, workingDir string, _ map[string]string) (ExecResult, error) {

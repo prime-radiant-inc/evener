@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent"
-	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
 
@@ -56,11 +54,8 @@ func TestRunSkipsDrainAfterFatalModelError(t *testing.T) {
 func TestRunFatalModelErrorShutsDownHeldShellWithoutDrainOrNotificationTurn(t *testing.T) {
 	processErr := llm.ErrorFromHTTPStatus("openai", 403, "fatal model error after shell launch", nil, nil)
 	executor := newHeldShellExecutor("fatal shell", "unexpected shell completion", 0)
-	oldNewSession := runNewSession
+	installShellExecutorEnvironment(t, executor)
 	oldDrainJobTree := runDrainJobTree
-	runNewSession = func(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
-		return oldNewSession(client, profile, &shellExecutorEnvironment{ExecutionEnvironment: env, executor: executor}, cfg)
-	}
 	drainCalls := 0
 	runDrainJobTree = func(*agent.Session, context.Context) (string, error) {
 		drainCalls++
@@ -68,7 +63,6 @@ func TestRunFatalModelErrorShutsDownHeldShellWithoutDrainOrNotificationTurn(t *t
 	}
 	t.Cleanup(func() {
 		executor.releaseShell()
-		runNewSession = oldNewSession
 		runDrainJobTree = oldDrainJobTree
 	})
 	adapter := &scriptedProvider{

@@ -118,6 +118,7 @@ func fuzzHostProbeAdapterNoProcess(t *testing.T) {
 }
 
 type scriptedProbeSystem struct {
+	stubProbeSystem
 	osName          string
 	home            string
 	homeErr         error
@@ -129,24 +130,11 @@ type scriptedProbeSystem struct {
 	kernel          []byte
 	kernelErr       error
 	seatbeltPresent bool
-	env             map[string]string
 }
 
 func (s scriptedProbeSystem) goos() string { return s.osName }
 
-func (s scriptedProbeSystem) getenv(name string) string { return s.env[name] }
-
-func (s scriptedProbeSystem) environ() []string {
-	out := make([]string, 0, len(s.env))
-	for name, value := range s.env {
-		out = append(out, name+"="+value)
-	}
-	return out
-}
-
 func (s scriptedProbeSystem) userHomeDir() (string, error) { return s.home, s.homeErr }
-
-func (scriptedProbeSystem) loginHomeDir() (string, error) { return "", errors.New("no") }
 
 func (s scriptedProbeSystem) lookPath(name string) (string, error) {
 	if name == "bwrap" && s.bwrapFound {
@@ -158,10 +146,6 @@ func (s scriptedProbeSystem) lookPath(name string) (string, error) {
 func (s scriptedProbeSystem) nonDirectoryFile(path string) bool {
 	return path == "/usr/bin/sandbox-exec" && s.seatbeltPresent
 }
-
-func (s scriptedProbeSystem) userConfigDir() (string, error) { return "", errors.New("no") }
-
-func (s scriptedProbeSystem) readFile(string) ([]byte, error) { return nil, errors.New("no") }
 
 func (s scriptedProbeSystem) run(_ context.Context, _ string, _ ...string) error {
 	return s.bwrapRunErr
