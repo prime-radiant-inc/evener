@@ -76,54 +76,81 @@ func ContractCases() []ContractCase {
 		})
 	}
 
-	// --- bwrap tier: every mode, net on/off, all run. ---
-	for _, net := range []bool{true, false} {
-		cases = append(cases,
-			modeCase("read-only", sandbox.ModeReadOnly, net, bwrap, sandbox.MainCheckout, sandbox.BackendBwrap, sandbox.CacheNone, sandbox.ReadAnywhere, sandbox.ReadAnywhere, false),
-			modeCase("workspace-write", sandbox.ModeWorkspaceWrite, net, bwrap, sandbox.MainCheckout, sandbox.BackendBwrap, sandbox.CacheOverlay, sandbox.ReadAnywhere, sandbox.ReadAnywhere, true),
-			modeCase("restricted", sandbox.ModeRestricted, net, bwrap, sandbox.MainCheckout, sandbox.BackendBwrap, sandbox.CacheSessionPrivate, sandbox.ReadWorktreeOnly, sandbox.ReadWorktreeOnly, true),
-		)
+	networks := []bool{true, false}
+	type modeSpec struct {
+		name          string
+		mode          sandbox.Mode
+		backend       sandbox.Backend
+		cache         sandbox.CacheStrategy
+		fileRead      sandbox.ReadScope
+		spawnRead     sandbox.ReadScope
+		worktreeWrite bool
 	}
-	cases = append(cases,
-		// workspace-write on a bwrap host WITHOUT overlay support → session-private cache.
-		modeCase("workspace-write-no-overlay", sandbox.ModeWorkspaceWrite, true, bwrapNoOverlay, sandbox.MainCheckout, sandbox.BackendBwrap, sandbox.CacheSessionPrivate, sandbox.ReadAnywhere, sandbox.ReadAnywhere, true),
-	)
+	appendModeCases := func(prefix string, host sandbox.HostFacts, nets []bool, modes []modeSpec) {
+		for _, net := range nets {
+			for _, spec := range modes {
+				cases = append(cases, modeCase(prefix+spec.name, spec.mode, net, host, sandbox.MainCheckout, spec.backend, spec.cache, spec.fileRead, spec.spawnRead, spec.worktreeWrite))
+			}
+		}
+	}
+
+	// --- bwrap tier: every mode, net on/off, all run. ---
+	appendModeCases("", bwrap, networks, []modeSpec{
+		{"read-only", sandbox.ModeReadOnly, sandbox.BackendBwrap, sandbox.CacheNone, sandbox.ReadAnywhere, sandbox.ReadAnywhere, false},
+		{"workspace-write", sandbox.ModeWorkspaceWrite, sandbox.BackendBwrap, sandbox.CacheOverlay, sandbox.ReadAnywhere, sandbox.ReadAnywhere, true},
+		{"restricted", sandbox.ModeRestricted, sandbox.BackendBwrap, sandbox.CacheSessionPrivate, sandbox.ReadWorktreeOnly, sandbox.ReadWorktreeOnly, true},
+	})
+	// workspace-write on a bwrap host WITHOUT overlay support → session-private cache.
+	appendModeCases("", bwrapNoOverlay, []bool{true}, []modeSpec{
+		{"workspace-write-no-overlay", sandbox.ModeWorkspaceWrite, sandbox.BackendBwrap, sandbox.CacheSessionPrivate, sandbox.ReadAnywhere, sandbox.ReadAnywhere, true},
+	})
 
 	// --- refusal tiers: every sandboxed mode × net cell refuses, so no refusal
 	// cell (esp. net=off) can be silently dropped and let a backend resolve it. ---
 
-	// non-bwrap linux + windows: no usable backend at all → every sandboxed cell
-	// refuses with no backend that would satisfy it. The Linux tier exercises both
-	// git shapes: the full mode × net product on a main checkout, plus a linked
-	// worktree cell so both layouts are covered.
-	cases = append(cases, refuseTier("no-backend/linux", bare, sandbox.MainCheckout, "")...)
-	cases = append(cases, refuseCase("no-backend/linux/restricted-linked", sandbox.ModeRestricted, true, bare, sandbox.LinkedWorktree, ""))
-	cases = append(cases, refuseTier("no-backend/windows", windows, sandbox.MainCheckout, "")...)
-
-	// --- darwin + Seatbelt: deny-capable, full matrix; cache always session-private. ---
-	for _, net := range []bool{true, false} {
-		cases = append(cases,
-			modeCase("seatbelt/read-only", sandbox.ModeReadOnly, net, seatbelt, sandbox.MainCheckout, sandbox.BackendSeatbelt, sandbox.CacheNone, sandbox.ReadAnywhere, sandbox.ReadAnywhere, false),
-			modeCase("seatbelt/workspace-write", sandbox.ModeWorkspaceWrite, net, seatbelt, sandbox.MainCheckout, sandbox.BackendSeatbelt, sandbox.CacheSessionPrivate, sandbox.ReadAnywhere, sandbox.ReadAnywhere, true),
-			modeCase("seatbelt/restricted", sandbox.ModeRestricted, net, seatbelt, sandbox.MainCheckout, sandbox.BackendSeatbelt, sandbox.CacheSessionPrivate, sandbox.ReadWorktreeOnly, sandbox.ReadWorktreeOnly, true),
-		)
+	// non-bwrap linux + windows have no usable backend at all, and darwin without
+	// sandbox-exec names sandbox-exec as its required backend. The Linux tier
+	// exercises both git shapes: the full mode × net product on a main checkout,
+	// plus a linked worktree cell so both layouts are covered.
+	type refusalMode struct {
+		mode sandbox.Mode
+		name string
 	}
-	// darwin without sandbox-exec: every cell refuses naming sandbox-exec.
-	cases = append(cases, refuseTier("darwin-bare", darwinBare, sandbox.MainCheckout, "sandbox-exec")...)
-
-	return cases
-}
-
-// refuseTier generates the full sandboxed mode × net refusal product for a host
-// tier that cannot enforce any sandboxed mode, so every refusal cell is asserted.
-func refuseTier(namePrefix string, host sandbox.HostFacts, ws sandbox.WorkspaceKind, requiredBackend string) []ContractCase {
-	var out []ContractCase
-	for _, m := range []sandbox.Mode{sandbox.ModeReadOnly, sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted} {
-		for _, net := range []bool{true, false} {
-			out = append(out, refuseCase(namePrefix+"/"+m.String(), m, net, host, ws, requiredBackend))
+	type refusalTier struct {
+		prefix          string
+		host            sandbox.HostFacts
+		workspace       sandbox.WorkspaceKind
+		requiredBackend string
+		nets            []bool
+		modes           []refusalMode
+	}
+	refusalModes := []refusalMode{
+		{sandbox.ModeReadOnly, "read-only"},
+		{sandbox.ModeWorkspaceWrite, "workspace-write"},
+		{sandbox.ModeRestricted, "restricted"},
+	}
+	refusalTiers := []refusalTier{
+		{"no-backend/linux", bare, sandbox.MainCheckout, "", networks, refusalModes},
+		{"no-backend/linux", bare, sandbox.LinkedWorktree, "", []bool{true}, []refusalMode{{sandbox.ModeRestricted, "restricted-linked"}}},
+		{"no-backend/windows", windows, sandbox.MainCheckout, "", networks, refusalModes},
+		{"darwin-bare", darwinBare, sandbox.MainCheckout, "sandbox-exec", networks, refusalModes},
+	}
+	for _, tier := range refusalTiers {
+		for _, m := range tier.modes {
+			for _, net := range tier.nets {
+				cases = append(cases, refuseCase(tier.prefix+"/"+m.name, m.mode, net, tier.host, tier.workspace, tier.requiredBackend))
+			}
 		}
 	}
-	return out
+
+	// --- darwin + Seatbelt: deny-capable, full matrix; cache always session-private. ---
+	appendModeCases("seatbelt/", seatbelt, networks, []modeSpec{
+		{"read-only", sandbox.ModeReadOnly, sandbox.BackendSeatbelt, sandbox.CacheNone, sandbox.ReadAnywhere, sandbox.ReadAnywhere, false},
+		{"workspace-write", sandbox.ModeWorkspaceWrite, sandbox.BackendSeatbelt, sandbox.CacheSessionPrivate, sandbox.ReadAnywhere, sandbox.ReadAnywhere, true},
+		{"restricted", sandbox.ModeRestricted, sandbox.BackendSeatbelt, sandbox.CacheSessionPrivate, sandbox.ReadWorktreeOnly, sandbox.ReadWorktreeOnly, true},
+	})
+
+	return cases
 }
 
 func backendTag(h sandbox.HostFacts) string {
