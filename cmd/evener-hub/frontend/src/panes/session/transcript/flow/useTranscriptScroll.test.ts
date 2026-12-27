@@ -19,7 +19,7 @@ import {
   mountScroll,
   nestedScroller,
   turn,
-} from "./transcriptScrollTestHarness";
+} from "./transcriptScrollTestUtils";
 import {
   type CapturedTranscriptView,
   resetTranscriptViewRegistryForTests,
