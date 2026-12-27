@@ -42,6 +42,13 @@ func rgFakeRgEnv(t *testing.T, root, rg string) *LocalExecutionEnvironment {
 	return env
 }
 
+// isStandaloneNoteLine reports whether line is a standalone bracketed notice
+// rather than a tail header line. It checks the line's shape so tests can
+// assert which lines a notes section holds without pinning the wording.
+func isStandaloneNoteLine(line string) bool {
+	return len(line) >= 2 && line[0] == '[' && line[len(line)-1] == ']'
+}
+
 // TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail drives a single-file
 // content search whose output is far past the retention budget. The capture
 // must bound the stream by construction, disclose the omission, and still show
@@ -89,6 +96,31 @@ func TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail(t *testing.T) {
 	if strings.Contains(got, fmt.Sprintf("%d:", records/2)) {
 		t.Fatalf("a middle record survived the bound: %q", got)
 	}
+	// The stream cap has no complete tail record, so the notes hold only the
+	// stream-wide omission line: no tail header and no tail records.
+	t.Run("stream omission with no complete tail record", func(t *testing.T) {
+		stubGrepRetainedBytes(t, len("1:x\n"))
+		root := t.TempDir()
+		file := filepath.Join(root, "big.txt")
+		if err := os.WriteFile(file, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stream := "1:x\n1:" + strings.Repeat("n", 2*rgTailWindowBytes) + "\n"
+		env := rgFakeRgEnv(t, root, rgStreamFixture(t, t.TempDir(), "rg", []byte(stream)))
+
+		res, err := env.GrepStructured(context.Background(), "x", file, "", false, 100, "content")
+		if err != nil {
+			t.Fatalf("GrepStructured: %v", err)
+		}
+		if !res.Truncated {
+			t.Fatal("a search that omitted stream bytes did not report truncation")
+		}
+		_, notes := searchresult.Split(res.Text)
+		noteLines := strings.Split(notes, "\n")
+		if len(noteLines) != 1 || !isStandaloneNoteLine(noteLines[0]) {
+			t.Fatalf("omission-only notes = %q, want exactly one omission notice with no tail header or tail records", notes)
+		}
+	})
 }
 
 // TestGrepRgTruncatedSearchKeepsMaxResultsRows is the tool-contract pin: the
@@ -417,6 +449,36 @@ func TestRgCaptureViewBoundaries(t *testing.T) {
 					t.Errorf("tail slot is not valid UTF-8: %q", slot)
 				}
 			}
+			wantTailLines := make([]string, 0, len(tc.tail))
+			for _, slot := range tc.tail {
+				wantTailLines = append(wantTailLines, strings.Split(strings.TrimSuffix(slot, "\n"), "\n")...)
+			}
+			note := rgTailNote(view, false)
+			if len(tc.tail) == 0 {
+				if note != "" {
+					t.Errorf("tail note = %q, want empty when the view has no tail records", note)
+				}
+				return
+			}
+			noteLines := strings.Split(note, "\n")
+			if len(noteLines) != 2+len(wantTailLines) {
+				t.Errorf("tail note has %d lines, want two header lines and %d tail lines: %q",
+					len(noteLines), len(wantTailLines), note)
+				return
+			}
+			if tc.omitted > 0 {
+				if !isStandaloneNoteLine(noteLines[0]) {
+					t.Errorf("tail note omission line = %q, want a standalone notice", noteLines[0])
+				}
+			} else if noteLines[0] == "" || isStandaloneNoteLine(noteLines[0]) {
+				t.Errorf("cut-only tail note first line = %q, want a header line, not a stream-wide omission notice", noteLines[0])
+			}
+			if noteLines[1] == "" || isStandaloneNoteLine(noteLines[1]) {
+				t.Errorf("tail note header = %q, want a prose line before the tail records", noteLines[1])
+			}
+			if !slices.Equal(noteLines[2:], wantTailLines) {
+				t.Errorf("tail note records = %q, want %q", noteLines[2:], wantTailLines)
+			}
 		})
 	}
 }
@@ -452,8 +514,29 @@ func TestGrepRgDisclosesWhenTheTailRecordIsCapped(t *testing.T) {
 	if len(res.Rows) != 0 {
 		t.Errorf("a truncated search whose head holds no complete match returned rows %+v", res.Rows)
 	}
-	if n := strings.Count(got, "1:"+strings.Repeat("n", 16382)); n != 5 {
+	prefix := "1:" + strings.Repeat("n", 16382)
+	if n := strings.Count(got, prefix); n != 5 {
 		t.Fatalf("the tail holds %d capped records, want 5: %q", n, got)
+	}
+	_, notes := searchresult.Split(got)
+	noteLines := strings.Split(notes, "\n")
+	if len(noteLines) != 3+2*rgTailRecords {
+		t.Fatalf("capped-tail notes have %d lines, want two stream omission notices, a tail header, and %d cut-record line pairs: %q",
+			len(noteLines), rgTailRecords, notes)
+	}
+	if !isStandaloneNoteLine(noteLines[0]) || !isStandaloneNoteLine(noteLines[1]) {
+		t.Errorf("capped-tail notes start = %q, want the stream and tail omission notice lines", noteLines[:2])
+	}
+	if noteLines[2] == "" || isStandaloneNoteLine(noteLines[2]) {
+		t.Errorf("capped-tail header = %q, want a prose header before the cut records", noteLines[2])
+	}
+	for i := 0; i < rgTailRecords; i++ {
+		if line := noteLines[3+2*i]; line != prefix {
+			t.Errorf("capped tail record %d prefix line = %q, want %q", i, line, prefix)
+		}
+		if marker := noteLines[4+2*i]; !isStandaloneNoteLine(marker) {
+			t.Errorf("capped tail record %d omission line = %q, want a standalone notice", i, marker)
+		}
 	}
 }
 
@@ -525,6 +608,23 @@ func TestGrepRgDisclosesACutSlotWhenNothingWasOmitted(t *testing.T) {
 	}
 	if !strings.Contains(notes, "[... 3 bytes omitted ...]") {
 		t.Errorf("the cut slot's omission marker is missing from the note: %q", notes)
+	}
+	prefix := "1:" + strings.Repeat("n", 16382)
+	noteLines := strings.Split(notes, "\n")
+	tailAt := slices.Index(noteLines, prefix)
+	if tailAt != 2 {
+		t.Fatalf("cut record prefix appears at note line %d, want the tail after exactly two header lines: %q", tailAt, notes)
+	}
+	if len(noteLines) != tailAt+2 {
+		t.Fatalf("cut-tail notes have %d lines, want the two header lines and the cut record's prefix and slot notice: %q", len(noteLines), notes)
+	}
+	for i, line := range noteLines[:tailAt] {
+		if line == "" || isStandaloneNoteLine(line) {
+			t.Errorf("note line %d = %q, want a tail header line, not a stream-wide omission notice", i, line)
+		}
+	}
+	if !isStandaloneNoteLine(noteLines[tailAt+1]) {
+		t.Errorf("cut record's slot line = %q, want a standalone omission notice", noteLines[tailAt+1])
 	}
 }
 
