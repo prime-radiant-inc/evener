@@ -9,24 +9,6 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 )
 
-// writeJobsEvents appends events to a session's jobs.jsonl via the real Store,
-// so the on-disk bytes are exactly what evener writes.
-func writeJobsEvents(t testing.TB, jobsPath string, events []jobstore.Event) {
-	t.Helper()
-	st, err := jobstore.OpenNoSync(jobsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range events {
-		if err := st.Append(e); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func key(visible, watchID, target, sendTo, gen string) jobstore.WatchSendKey {
 	return jobstore.WatchSendKey{
 		VisibleSessionID:        visible,

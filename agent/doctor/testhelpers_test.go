@@ -81,6 +81,24 @@ func writeDelegateEvents(t testing.TB, delegatesPath string, events []delegatest
 	}
 }
 
+// writeJobsEvents appends events to a session's jobs.jsonl via the real Store,
+// so the on-disk bytes are exactly what evener writes.
+func writeJobsEvents(t testing.TB, jobsPath string, events []jobstore.Event) {
+	t.Helper()
+	st, err := jobstore.OpenNoSync(jobsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events {
+		if err := st.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // appendRawLine appends raw bytes directly to an on-disk journal, bypassing
 // the canonical writer -- the only way to construct a deliberately corrupt
 // or partial fixture. Test-only.
