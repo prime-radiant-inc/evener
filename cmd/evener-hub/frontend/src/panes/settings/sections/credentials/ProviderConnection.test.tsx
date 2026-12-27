@@ -3113,7 +3113,7 @@ test("a settings reload re-anchors the clear on the confirmed row", async () => 
 // Matching settings are not a destination proof. A hidden endpoint change is
 // still a moved destination and must go through the review.
 test("a query-only endpoint change is reviewed even when the settings draft matches", async () => {
-  const { user, client, authored, authoredListing } = await startUnconfirmedSettingsSave();
+  const { user, client, authored } = await startUnconfirmedSettingsSave();
 
   const moved: InstanceEntry = { ...authored, endpointFingerprint: "fp-hidden" };
   scriptListing(client, { instances: [moved], availableProviders: structuredClone(catalogue) });
