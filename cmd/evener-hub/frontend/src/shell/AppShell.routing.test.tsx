@@ -1489,6 +1489,31 @@ test("popstate between settings URL levels updates the singleton pane's params i
   expect(workspaceStore.getState().mainPane()?.id).toBe(settingsId);
 });
 
+test.each([
+  {
+    name: "a saved session layout is replaced by /settings with the settings pane as the only main pane",
+    route: "/settings",
+    expectedPane: { type: "settings", params: {}, slot: "main" },
+    findReady: () => screen.findByRole("navigation", { name: "Settings sections" }),
+  },
+  {
+    name: "a saved session layout is replaced by /new with the spawn pane as the only main pane",
+    route: "/new",
+    expectedPane: { type: "spawn", params: {}, slot: "main" },
+    findReady: () => screen.findByRole("button", { name: "Start" }),
+  },
+])("$name", async (row) => {
+  await saveRealSessionLayout();
+
+  window.history.pushState({}, "", row.route);
+  render(<AppShell client={new FakeClient("ready")} />);
+  expect(await row.findReady()).toBeTruthy();
+
+  await waitFor(() => {
+    expect(workspaceStore.getState().panes).toEqual([expect.objectContaining(row.expectedPane)]);
+  });
+});
+
 test("a saved session layout is replaced by /settings with Settings as the only main pane", async () => {
   await saveRealSessionLayout();
 
@@ -1564,6 +1589,71 @@ test("a nested child route replaces unrelated panes, keeps its owner main, and f
   expect(workspaceStore.getState().focusedPaneId).toBe(
     panes.find((pane) => (pane.params as { ref?: string }).ref === "local:child")?.id,
   );
+});
+
+test.each([
+  {
+    name: "a focused same-ref sessionTasks panel on /s/local:session-a keeps local:session-a as main",
+    focusedPanel: "sessionTasks",
+    route: "/s/local:session-a",
+    expectedMainRef: "local:session-a",
+    settle: async () => {
+      window.history.pushState({}, "", "/s/local:session-a");
+      installLocationForRoute("local:session-a");
+      render(<AppShell client={new FakeClient("ready")} />);
+      await screen.findByText(/loading transcript/i);
+      await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:session-a" }));
+    },
+    openFocusedPanel: () => {
+      workspaceStore.getState().openPane("sessionTasks", { ref: "local:session-a" }, { slot: "secondary" });
+    },
+  },
+  {
+    name: "a focused aside-ref sessionDetails panel on /s/local:session-a keeps local:session-a as main",
+    focusedPanel: "sessionDetails",
+    route: "/s/local:session-a",
+    expectedMainRef: "local:session-a",
+    settle: async () => {
+      window.history.pushState({}, "", "/s/local:session-a");
+      installLocationForRoute("local:session-a");
+      render(<AppShell client={new FakeClient("ready")} />);
+      await screen.findByText(/loading transcript/i);
+      await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:session-a" }));
+    },
+    openFocusedPanel: () => {
+      workspaceStore.getState().openPane("session", { ref: "local:sub1" }, { slot: "secondary" });
+      workspaceStore.getState().openPane("sessionDetails", { ref: "local:sub1" }, { slot: "secondary" });
+    },
+  },
+  {
+    name: "a focused child sessionDetails panel on /s/local:child keeps local:owner as main",
+    focusedPanel: "sessionDetails",
+    route: "/s/local:child",
+    expectedMainRef: "local:owner",
+    settle: async () => {
+      window.history.pushState({}, "", "/s/local:child");
+      installLocationForRoute("local:child");
+      render(<AppShell client={navClient()} />);
+      await waitFor(() => expect(paneFor("local:child")?.slot).toBe("secondary"));
+    },
+    openFocusedPanel: () => {
+      workspaceStore.getState().openPane("sessionDetails", { ref: "local:child" }, { slot: "secondary" });
+    },
+  },
+])("$name", async (row) => {
+  await row.settle();
+
+  act(() => {
+    row.openFocusedPanel();
+  });
+
+  await waitFor(() =>
+    expect(workspaceStore.getState().focusedPaneId).toBe(
+      workspaceStore.getState().panes.find((pane) => pane.type === row.focusedPanel)?.id,
+    ),
+  );
+  expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: row.expectedMainRef });
+  expect(workspaceStore.getState().panes.some((pane) => pane.type === row.focusedPanel)).toBe(true);
 });
 
 test("a focused same-ref session panel does not steal a settled top-level route", async () => {
@@ -2242,6 +2332,46 @@ test("a placement guard armed for one pathname does not mark a concurrent pathna
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:session-next" }));
   expect(workspaceStore.getState().focusedPaneId).toBe(workspaceStore.getState().mainPane()?.id);
   unsubscribe();
+});
+
+test.each([
+  {
+    name: "a focused non-panel pane is re-focused to the routed top-level session",
+    route: "/s/local:session-a",
+    ref: "local:session-a",
+    client: () => new FakeClient("ready"),
+    settle: async () => {
+      await screen.findByText(/loading transcript/i);
+      await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:session-a" }));
+    },
+    routedId: () => workspaceStore.getState().mainPane()?.id,
+  },
+  {
+    name: "a focused non-panel pane is re-focused to the routed nested session",
+    route: "/s/local:child",
+    ref: "local:child",
+    client: navClient,
+    settle: async () => {
+      await waitFor(() => expect(paneFor("local:child")?.slot).toBe("secondary"));
+    },
+    routedId: () => paneFor("local:child")?.id,
+  },
+])("$name", async (row) => {
+  window.history.pushState({}, "", row.route);
+  installLocationForRoute(row.ref);
+  render(<AppShell client={row.client()} />);
+  await row.settle();
+  const routedId = row.routedId();
+
+  act(() => {
+    workspaceStore.getState().openPane("doc", {
+      session: row.ref,
+      path: "README.md",
+      kind: "text",
+    });
+  });
+
+  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(routedId));
 });
 
 test("a focused non-panel pane is re-focused to the routed top-level session", async () => {
