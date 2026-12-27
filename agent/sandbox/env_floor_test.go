@@ -1032,10 +1032,11 @@ func TestEnvFloorRedirectsGoCachesForUnjudgedGoEnvFiles(t *testing.T) {
 			// A FIFO there would be the session's own doing.
 			name: "relative GOENV redirects Go caches and is kept for the spawn",
 			prepare: func(t *testing.T) goEnvFloorFixture {
+				home := servedHome(t)
 				return goEnvFloorFixture{
-					home:      "/fixture-home/u",
+					home:      home,
 					envFile:   "go.env",
-					env:       []string{"HOME=/fixture-home/u", "GOENV=go.env"},
+					env:       []string{"HOME=" + home, "GOENV=go.env"},
 					wantGoEnv: "go.env",
 				}
 			},
