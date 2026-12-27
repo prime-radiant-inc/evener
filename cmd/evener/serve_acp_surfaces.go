@@ -302,10 +302,10 @@ func acpMCPToolsForPolicy(surfaceEver, delegationEver bool) []reviewmcp.Tool {
 
 // acpMCPDelegationToolDescriptions names each delegation tool's operation.
 var acpMCPDelegationToolDescriptions = map[string]string{
-	"delegate_start": "Start an allowlisted ACP child agent on a task.",
-	"delegate_send":  "Send a follow-up turn to a delegated child.",
-	"delegate_read":  "Read a delegate's runs or wait for its report.",
-	"delegate_stop":  "Stop a running delegate.",
+	"delegate_start": "Start an allowed ACP child. Save child_id and run. Retry a lost reply with the same arguments and request_id.",
+	"delegate_send":  "Send one follow-up to an ACP child. Set after_run to its latest settled run. Retry only with all original arguments.",
+	"delegate_read":  "Omit run to list children and their latest_run. Pass run to read a report. Continue with the same run and next_cursor as cursor.",
+	"delegate_stop":  "Cancel one ACP run. Pass the intended receipt as after_run. A newer run makes it stale. Read the outcome with delegate_read.",
 }
 
 // runACPMCPHelper is the hidden stdio entry the descriptor's helper argument
@@ -606,7 +606,7 @@ func appendACPMCPDelegationTools(tools []reviewmcp.Tool) []reviewmcp.Tool {
 		if idx, dup := existing[dt.Name]; dup {
 			if dt.Name == "delegate_send" {
 				merged := tools[idx]
-				merged.Description = strings.TrimSpace(merged.Description) + " For ACP child delegates, pass child_id and message instead of to."
+				merged.Description = strings.TrimSpace(merged.Description) + " For an ACP child, pass only child_id, after_run, brief, and request_id. Use its latest settled run for the one follow-up."
 				if mergedSchema, ok := merged.InputSchema.(map[string]any); ok {
 					if schemaMap, ok := mergedSchema["properties"].(map[string]any); ok {
 						props := make(map[string]any, len(schemaMap)+3)

@@ -113,6 +113,44 @@ ten tools to fail on resume. Read saved notes, links, and tasks in
 Evener. For a previously admitted child, `delegate_read` and
 `delegate_stop` remain available. Leave other profiles intact.
 
+### Delegate to a harness
+
+Confirm that the user wants the other harness to work on this host.
+It uses its own login and shares the workspace. A review brief
+cannot restrict file access. Children receive no interactive
+approval cards. Plan for the child to work without human input.
+
+1. During a live parent turn, call `delegate_start`. Keep the
+   returned `child_id`, `run`, and `thread_ref`. Admission spends
+   one child slot even if the harness fails to start.
+2. Call `delegate_read` with `run` and optionally `wait_ms` up to
+   5000. Read again if there's no `outcome`. Append pages by sending
+   `next_cursor` back as `cursor` with the **same** run. If
+   `truncated` is true, inspect the transcript for missing detail.
+3. For a lost reply, repeat the original operation only if you
+   still want it to run. Keep **all** original arguments, including
+   `request_id` and, for a follow-up, `child_id` and `after_run`.
+   If already admitted, it replays the receipt when access permits.
+   A new ID can start more work.
+4. Inspect children with `delegate_read` and `{}`. Each `latest_run`
+   can change. The list omits the brief and request ID. To cancel
+   a specific run, call `delegate_stop` with `child_id`, the intended
+   receipt as `after_run`, and a new `request_id`. If the receipt
+   is stale, check what changed before acting. Read the outcome
+   even after `cancel_requested`.
+5. For one follow-up on a live parent turn, verify that the latest
+   run has an outcome and `resumable` is true. Call `delegate_send`
+   with `child_id`, `after_run`, `brief`, and a new `request_id`.
+   Keep peer or Manager fields such as `to` and `input_mode` out
+   of the call. Use the new run receipt to read the reply.
+
+For example, a Pi parent authorized to use Codex could start a review
+with these arguments.
+
+```json
+{"harness":"codex","name":"Reviewer","brief":"Review the pending diff. Report defects with file and line. Leave the files unchanged.","request_id":"review-17"}
+```
+
 ### Recover from a lost reply in Traditional mode
 
 The private relay sends a call once. A lost reply can hide a change.

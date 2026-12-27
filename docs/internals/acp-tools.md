@@ -2,7 +2,7 @@
 
 Use this guide when an external harness lists a tool but cannot call
 it, or when a change fails to reach the thread. For configuration,
-see [harness modes](../product/acp-harnesses.md#give-the-harness-eveners-mcp-tools).
+see [ACP child sessions](acp-children.md) and [harness modes](../product/acp-harnesses.md#give-the-harness-eveners-mcp-tools).
 For a lost reply, start with [the recovery table](../../internal/bundled/skills/operating-evener/references/external-harnesses.md#recover-from-a-lost-reply-in-traditional-mode).
 
 ## Trace the grant
