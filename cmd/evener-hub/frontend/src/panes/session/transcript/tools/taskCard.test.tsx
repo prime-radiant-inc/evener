@@ -487,6 +487,8 @@ test("a batch that completes and reopens the same task renders nothing (net no s
 test.each([
   {
     name: "settled update lands folded on the latest touch",
+    // The completion caused the daemon to auto-advance #5, so the most
+    // recent update is the start - the folded line names it with its mark.
     item: mainUpdate(),
     folded: "→ fifth",
     expanded: 'Completed "fourth"; started "fifth"',
@@ -512,6 +514,10 @@ test.each([
     item: taskItem(
       { action: "update", updates: [{ id: 4, status: "cancelled" }] },
       "Updated 4→cancelled. Progress: 4/7 tasks complete.",
+      // #5 was already in progress before this call, so its started:false
+      // marker is the wire-true shape - the daemon auto-advances only when
+      // something eligible is left, and a pre-existing current task is not
+      // something THIS call started.
       { raw: sevenTaskState({ 4: { status: "cancelled" }, 5: { started: false } }) },
     ),
     folded: "☒ fourth",
@@ -569,6 +575,8 @@ test.each([
     item: taskItem(
       { action: "update", updates: [{ id: 4, status: "done" }] },
       "Updated 4→done. Progress: 4/7 tasks complete.",
+      // No `started` marker anywhere: the legacy inference must still find
+      // #5 as the task this call advanced to, so the folded line names the start.
       { raw: sevenTaskState() },
     ),
     folded: "→ fifth",
@@ -580,6 +588,8 @@ test.each([
   {
     name: "completing a non-current task does not name the existing current task",
     item: taskItem({ update: [{ id: 3, status: "done" }] }, "Updated 3→done. Progress: 2/3 tasks complete.", {
+      // #2's started:false marker says this call did not start it, so the
+      // most recent update is the completion itself.
       raw: [
         task(1, "first", "done"),
         task(2, "current", "in_progress", { started: false }),
@@ -594,6 +604,9 @@ test.each([
   },
   {
     name: "a reasserted current task stays suppressed as a row",
+    // The explicit in_progress reassertion on #2 is suppressed as a row
+    // (the false marker), but it is still TOUCHED, so #2 cannot be
+    // rediscovered as an auto-start: the folded line names the completion.
     item: taskItem(
       {
         update: [
@@ -648,6 +661,10 @@ test.each([
   },
   {
     name: "distinct final occurrences keep their order and name the latest settle",
+    // #1's final occurrence lands after #2's, so #1's done is the most recent
+    // update; the recap keeps final-occurrence order within its verb group.
+    // The window's settled slot must agree with the line: #1's done is the
+    // batch's most recent settle, so the stampless tie names it, not #2.
     item: taskItem(
       {
         action: "update",
@@ -677,6 +694,8 @@ test.each([
   expect(rows).toHaveLength(row.rowCount);
   expect(rows[0]!.textContent).toContain(row.firstRow);
   for (const text of row.excluded) expect(rows[0]!.textContent).not.toContain(text);
+  // Folding again restores the folded line: the swap is a display state,
+  // not a one-way replacement.
   openRow();
   expect(screen.getByTestId("tool-row-summary").textContent).toBe(row.folded);
 });
@@ -788,6 +807,10 @@ test("the window shrinks when slots are empty: no settled task, no next task", (
 test.each([
   {
     name: "a trailing notes-only touch keeps the card's completion",
+    // The batch completed #1 and then annotated it; the per-id dedup must
+    // keep the completion, not let the statusless touch erase it into
+    // suppression.
+    // The trailing note this call added rides the row it annotated.
     item: taskItem(
       {
         action: "update",
@@ -806,6 +829,8 @@ test.each([
   },
   {
     name: "a notes-only touch before the status word still carries to the raw row",
+    // The raw path derives fresh notes from the call's own state, not the
+    // update order, so both orders must render the note on the row.
     item: taskItem(
       {
         action: "update",
@@ -824,6 +849,8 @@ test.each([
   },
   {
     name: "when both touches carry notes, the later note wins on the raw row",
+    // freshNotes keeps last-wins by batch position: the status word's own
+    // note is the later touch here, so it is the one that renders.
     item: taskItem(
       {
         action: "update",
@@ -842,6 +869,8 @@ test.each([
   },
   {
     name: "a note on an earlier status touch still rides the raw row",
+    // The raw path's freshNotes collects any update bearing notes, not only
+    // the final status touch.
     item: taskItem(
       {
         action: "update",
@@ -871,6 +900,9 @@ test.each([
 test.each([
   {
     name: "when both touches carry notes, the later note wins on the fallback row",
+    // Same batch without raw: the fallback must agree with freshNotes'
+    // last-wins, not let the earlier notes-only touch clobber the status
+    // update's own note.
     item: taskItem(
       {
         action: "update",
@@ -888,6 +920,10 @@ test.each([
   },
   {
     name: "a note on an earlier status touch rides the batch's later final word",
+    // The note came attached to a status update, not a notes-only touch -
+    // the raw path's freshNotes carries it (it collects any update bearing
+    // notes), so the fallback must too, or the two derivations disagree
+    // about which notes belong to the call.
     item: taskItem(
       {
         action: "update",
@@ -905,6 +941,8 @@ test.each([
   },
   {
     name: "a trailing notes-only touch keeps the fallback row's completion",
+    // Same batch shape with no raw (old daemon / replayed transcript): the
+    // fallback row keeps the "#id" label, the done touch, and the note.
     item: taskItem(
       {
         action: "update",
@@ -922,6 +960,10 @@ test.each([
   },
   {
     name: "a notes-only touch before the status word carries through to the fallback row",
+    // Same batch with the touches reversed: the note reaches the daemon's
+    // task either way (Update appends notes in order), so the no-raw fallback
+    // must agree with freshNotes on the raw path and keep the note - the
+    // final word stays the status, but the annotation is not discarded.
     item: taskItem(
       {
         action: "update",
@@ -951,6 +993,10 @@ test.each([
 test.each([
   {
     name: "same-second fractional stamps compare chronologically",
+    // RFC3339Nano trims trailing zeros, so same-second stamps come in
+    // different LENGTHS: ".5Z" is EARLIER than ".55Z", but byte-order
+    // comparison says "5Z" > "55Z" and pins the older task in the
+    // settled slot - dropping the fresh note riding the newer settle.
     item: taskItem(
       { action: "update", updates: [{ id: 2, status: "done", notes: "the fresh note" }] },
       "Updated 2→done. Progress: 2/2 tasks complete.",
@@ -967,6 +1013,8 @@ test.each([
   },
   {
     name: "differing UTC offsets compare by instant",
+    // 14:58+02:00 is 12:58Z - EARLIER than 13:00Z - but byte-order
+    // comparison reads the wall-clock digits and picks the earlier one.
     item: taskItem(
       { action: "update", updates: [{ id: 1, status: "done" }] },
       "Updated 1→done. Progress: 2/2 tasks complete.",
@@ -982,6 +1030,10 @@ test.each([
   },
   {
     name: "sub-millisecond stamps compare within the same millisecond",
+    // One call can settle two tasks in a single batch, microseconds
+    // apart: 900µs and 100µs both parse to the same whole millisecond,
+    // so the sub-millisecond digits must still order the pair
+    // chronologically rather than falling back to list position.
     item: taskItem(
       { action: "update", updates: [{ id: 1, status: "done" }] },
       "Updated 1→done. Progress: 2/2 tasks complete.",
@@ -997,6 +1049,10 @@ test.each([
   },
   {
     name: "a cancellation settles at completed_at, not a later updated_at",
+    // #1 was cancelled at 14:00 and merely annotated at 15:30; #2
+    // genuinely settled at 14:59. The window must read the
+    // cancellation's terminal stamp, not its inflated updated_at, so
+    // the newer completion holds the settled slot.
     item: taskItem(
       { action: "update", updates: [{ id: 2, status: "done" }] },
       "Updated 2→done. Progress: 2/2 tasks complete.",
@@ -1018,6 +1074,9 @@ test.each([
   },
   {
     name: "an unstamped cancellation never outranks a stamped settle",
+    // Task 1 was cancelled by a daemon that stamped no settle time and
+    // merely annotated later: its updated_at is not a settle moment,
+    // so the newer completion holds the settled slot.
     item: taskItem(
       { action: "update", updates: [{ id: 2, status: "done" }] },
       "Updated 2→done. Progress: 1/1 tasks complete.",
