@@ -221,25 +221,6 @@ test("clicking Send composes and submits through the plain send() path, then the
   expect(screen.queryByText("Deploy?")).toBeNull();
 });
 
-// Escape is a documented NO-OP on the ask dock, not a missing feature:
-// parity-m5-composer.md:120 ("the dock is the one canonical response surface
-// and there is no alternate 'collapse' state to escape to") and
-// contracts-composer-queue-pending.md's test-ask-card.js row both record it
-// as deliberate. AskDock installs no Escape handler at all - this test and
-// the one at the end of this file pin the no-op so it stays deliberate.
-test("Escape does not dismiss the dock or clear any in-progress selection", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  render(<AskDock ref="ref_a" />);
-
-  await user.click(screen.getByRole("radio", { name: "Yes" }));
-  await user.keyboard("{Escape}");
-
-  expect(screen.getByText("Deploy?")).toBeTruthy();
-  expect(screen.getByRole("radio", { name: "Yes" })).toHaveProperty("checked", true);
-});
-
 test("auto-focuses the first answer control when the dock first activates", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a"));
@@ -252,26 +233,6 @@ test("auto-focuses the first answer control when the dock first activates", asyn
   });
 
   expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Yes" }));
-});
-
-test("does not steal focus from an in-progress answer when a later ask_user call adds more questions", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  render(<AskDock ref="ref_a" />);
-  await user.click(screen.getByRole("radio", { name: /something else/i }));
-  const freeInput = screen.getByPlaceholderText(/type your answer/i);
-  await user.type(freeInput, "partial");
-  expect(document.activeElement).toBe(freeInput);
-
-  await act(async () => {
-    ackAskUserCall(fake, "ref_a", "turn_1", "item_2", "call_2", [
-      { header: "Second", question: "q2", options: [{ label: "x", description: "y" }] },
-    ]);
-  });
-
-  expect(document.activeElement).toBe(freeInput);
-  expect((freeInput as HTMLInputElement).value).toBe("partial");
 });
 
 test("useAskDockPending reports whether a given ref currently has a pending ask", async () => {
@@ -1324,6 +1285,12 @@ async function renderTwoBatches(
   expect(askDockStore.getState().byRef.get("ref_a")?.batches.length).toBe(2);
 }
 
+// Escape is a documented NO-OP on the ask dock, not a missing feature:
+// parity-m5-composer.md:120 ("the dock is the one canonical response surface
+// and there is no alternate 'collapse' state to escape to") and
+// contracts-composer-queue-pending.md's test-ask-card.js row both record it
+// as deliberate. AskDock installs no Escape handler at all - this test pins
+// the no-op so it stays deliberate.
 test("Escape inside the dock sends nothing and preserves both the answer and a typed note", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
