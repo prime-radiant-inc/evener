@@ -120,6 +120,18 @@ async function savedOnce(): Promise<void> {
   await waitFor(() => expect(successToasts()).toHaveLength(1));
 }
 
+type PatchResult = { layout: "desktop"; revision: number; config: ReturnType<typeof toWireConfig> };
+
+function queuePatchResponses(client: FakeClient): Array<ReturnType<typeof deferred<PatchResult>>> {
+  const responses: Array<ReturnType<typeof deferred<PatchResult>>> = [];
+  client.on("evener/settings/transcriptDisplay/patch", () => {
+    const response = deferred<PatchResult>();
+    responses.push(response);
+    return response.promise;
+  });
+  return responses;
+}
+
 async function mountReadySection(
   client: FakeClient,
   confirmed = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }),
@@ -349,7 +361,6 @@ test("reverts a failed hub mutation and retries the last draft", async () => {
   const client = new FakeClient("ready");
   const confirmed = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
   const draft = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
-  type PatchResult = { layout: "desktop"; revision: number; config: ReturnType<typeof toWireConfig> };
   const retryResponse = deferred<PatchResult>();
   let patchCalls = 0;
   client.on("evener/settings/transcriptDisplay/get", () => ({
@@ -572,13 +583,7 @@ test("allows the winner-first concurrent save to toast exactly once", async () =
   const client = new FakeClient("ready");
   const firstDraft = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
   const winnerDraft = makeTranscriptDisplayConfig({ kind: "preset", level: "activity" });
-  type PatchResult = { layout: "desktop"; revision: number; config: ReturnType<typeof toWireConfig> };
-  const responses: Array<ReturnType<typeof deferred<PatchResult>>> = [];
-  client.on("evener/settings/transcriptDisplay/patch", () => {
-    const response = deferred<PatchResult>();
-    responses.push(response);
-    return response.promise;
-  });
+  const responses = queuePatchResponses(client);
   await mountReadySection(client);
   const user = userEvent.setup();
   await user.click(screen.getAllByRole("radio", { name: "Full detail" })[0]!);
@@ -599,13 +604,7 @@ test("does not let a stale A response duplicate the current A success after an A
   const client = new FakeClient("ready");
   const firstA = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
   const middleB = makeTranscriptDisplayConfig({ kind: "preset", level: "activity" });
-  type PatchResult = { layout: "desktop"; revision: number; config: ReturnType<typeof toWireConfig> };
-  const responses: Array<ReturnType<typeof deferred<PatchResult>>> = [];
-  client.on("evener/settings/transcriptDisplay/patch", () => {
-    const response = deferred<PatchResult>();
-    responses.push(response);
-    return response.promise;
-  });
+  const responses = queuePatchResponses(client);
   await mountReadySection(client);
   const user = userEvent.setup();
   await user.click(screen.getAllByRole("radio", { name: "Full detail" })[0]!);
@@ -632,13 +631,7 @@ test("does not insert a transient alert for the loser-first concurrent save", as
   const client = new FakeClient("ready");
   const firstDraft = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
   const winnerDraft = makeTranscriptDisplayConfig({ kind: "preset", level: "activity" });
-  type PatchResult = { layout: "desktop"; revision: number; config: ReturnType<typeof toWireConfig> };
-  const responses: Array<ReturnType<typeof deferred<PatchResult>>> = [];
-  client.on("evener/settings/transcriptDisplay/patch", () => {
-    const response = deferred<PatchResult>();
-    responses.push(response);
-    return response.promise;
-  });
+  const responses = queuePatchResponses(client);
   await mountReadySection(client);
   const alertInsertions = observeAlertInsertions();
   const user = userEvent.setup();
@@ -761,17 +754,11 @@ test("does not toast when an overlapping PATCH conflicts with the committed winn
   const confirmed = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
   const firstDraft = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
   const newerDraft = makeTranscriptDisplayConfig({ kind: "preset", level: "activity" });
-  type PatchResult = { layout: "desktop"; revision: number; config: ReturnType<typeof toWireConfig> };
-  const responses: Array<ReturnType<typeof deferred<PatchResult>>> = [];
+  const responses = queuePatchResponses(client);
   client.on("evener/settings/transcriptDisplay/get", () => ({
     desktop: { revision: 1, config: toWireConfig(confirmed) },
     mobile: { revision: 1, config: toWireConfig(shippedDefault("mobile").config) },
   }));
-  client.on("evener/settings/transcriptDisplay/patch", () => {
-    const response = deferred<PatchResult>();
-    responses.push(response);
-    return response.promise;
-  });
   connectionStore.getState().connect(client);
   connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
   renderWithToasts(<TranscriptSection />);
@@ -809,17 +796,11 @@ test("reports a conflict instead of acknowledging two patches with one expected 
   const client = new FakeClient("ready");
   const confirmed = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
   const firstDraft = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
-  type PatchResult = { layout: "desktop"; revision: number; config: ReturnType<typeof toWireConfig> };
-  const responses: Array<ReturnType<typeof deferred<PatchResult>>> = [];
+  const responses = queuePatchResponses(client);
   client.on("evener/settings/transcriptDisplay/get", () => ({
     desktop: { revision: 1, config: toWireConfig(confirmed) },
     mobile: { revision: 1, config: toWireConfig(shippedDefault("mobile").config) },
   }));
-  client.on("evener/settings/transcriptDisplay/patch", () => {
-    const response = deferred<PatchResult>();
-    responses.push(response);
-    return response.promise;
-  });
   connectionStore.getState().connect(client);
   connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
   renderWithToasts(<TranscriptSection />);
