@@ -158,5 +158,8 @@ const dotCases: Array<{
 test.each(dotCases)("$name", ({ pane, threads, labels }) => {
   threadsStore.setState({ threads: new Map(threads) });
   render(<PaneTab {...tabProps(pane)} />);
-  expect(screen.queryAllByRole("img").map((img) => img.getAttribute("aria-label"))).toEqual(labels);
+  for (const label of labels) {
+    expect(screen.getByRole("img", { name: label })).toBeTruthy();
+  }
+  expect(screen.queryAllByRole("img")).toHaveLength(labels.length);
 });
