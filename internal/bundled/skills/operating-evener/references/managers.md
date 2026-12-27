@@ -165,8 +165,9 @@ after a Stop.
 
 Use `delegate_send` with `to` set to the ref, `content`, a new
 `client_mutation_id`, and the observed `expected_instance_id`.
-Use `input_mode` of `queue` to leave a follow-up or `steer` to send
-a correction directly. A steer can start work if the turn has ended.
+For updates to work in progress, prefer `input_mode: "steer"`.
+A steer can start work if the turn has ended. Use `queue` only when
+the message should wait until the current turn ends.
 Save `queue.receipt.queueEntryIds` for a queued message.
 
 For `session_control`, put `ref`, `expectedInstanceId`, and a new

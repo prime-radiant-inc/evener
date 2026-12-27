@@ -894,7 +894,7 @@ func managerSendDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefini
 		"type": "object", "additionalProperties": false,
 		"properties": map[string]any{
 			"to":         map[string]any{"type": "string", "description": "Canonical source-qualified session ref, not an owned delegate id."},
-			"input_mode": map[string]any{"type": "string", "enum": []string{"start", "queue", "steer"}},
+			"input_mode": map[string]any{"type": "string", "enum": []string{"start", "queue", "steer"}, "description": "Prefer steer for updates to work in progress. Use queue only when the message should wait until the current turn ends."},
 			"content":    map[string]any{"type": "string"},
 			"input": map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 				"type": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}, "url": map[string]any{"type": "string"},
