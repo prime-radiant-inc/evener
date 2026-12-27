@@ -92,6 +92,38 @@ leaves a running worker alone. On resume, the harness can lose access
 even if the tools still appear in its list. Your saved notes, links,
 and tasks stay visible.
 
+## Let one harness ask another for help
+
+For example, you can let Pi ask Codex for a second opinion. Check
+that both agents work on the same host. Ask Evener to add `codex`
+to the allowed children for `pi`, then start a new Pi session.
+Ask Pi to have Codex review a specific change.
+
+The child uses its own login and can spend money. It runs as the
+host user in the same workspace. A request for a review gives it
+no read-only guarantee. Avoid assigning two agents edits to the
+same files.
+
+Open **Agents** in the parent session to inspect the child's work.
+A parent can start four children over the session's lifetime and
+run two at once. Each child can take one follow-up. If it needs
+an interactive approval, you won't get a prompt on its behalf.
+
+On iPhone, open **Session details → Agents**. Swipe or long-press
+a running child. If **Stop** appears, choose it and confirm to
+stop the child's current run. If a follow-up starts while you
+confirm, the request can stop that follow-up. Check the result.
+
+Stopping a parent turn interrupts the child runs it started.
+Earlier runs can continue. If the parent harness exits unexpectedly,
+check **Agents** before repeating work. The worker may still be
+running children and incurring charges.
+
+Choosing **Shut down** on the parent ends the
+children's chance to take a follow-up. Saved transcripts remain
+readable. Before deleting a session, check whether the confirmation
+also names its child transcripts.
+
 <a id="diagnose-launch-failures"></a>
 
 ## If a harness won't start

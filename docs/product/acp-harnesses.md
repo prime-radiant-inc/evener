@@ -362,69 +362,72 @@ and [the worker contract](../internals/acp-tools.md).
 
 ## Delegate to another harness
 
-List the harnesses a root may start in the same table. In Traditional
-mode, `children` and `tools`
-are independent: omit `tools` to grant only delegation, or omit `children` to
-grant only tools. This example lets a Pi root use both and start Pi children:
+Choose which external profiles a parent can start on its own host.
+In Traditional mode, `children` and `tools` grant separate permissions.
+For example, a Pi parent can ask Codex for a review without receiving
+the ten Evener tools. Edit the existing table if present.
 
 ```toml
 [mcp.pi]
-tools = true
-children = ["pi"]
+mode = "traditional"
+tools = false
+children = ["codex"]
 ```
 
-The list is that session's delegation allowlist. `delegate_start` admits one child
-on the parent's live turn and answers the child id (`dlg_…`), a run receipt and
-the child's thread ref (`local:<childSessionID>`). `delegate_read` pages the
-child's trailing report by run, `delegate_send` delivers one follow-up to the
-same child, and `delegate_stop` ends the child's current run. A child runs in
-its own ACP process and records an archive under its own session id, so the root
-lists it as a subagent and its thread ref reads as a conversation of its own.
+The child works in the parent's workspace as the same OS user. It
+uses the child harness's login and can incur charges. The host must
+offer the named profile. Native Evener cannot serve as an ACP child.
+Start a new parent session to gain access. A resumed parent can use
+only profiles on both the original and current lists.
 
-A parent spends at most four children over its lifetime and keeps at most two of
-them inside a run at once. A child takes one follow-up; its second generation is
-its last, and the spent child closes. A start must name an allowlisted, installed
-harness that the effective configuration can launch; each failure answers its own
-refusal, as do a stale or unknown run receipt and a spent limit. The refusal
-names the program and where to install it only when an enabled harness lacks a
-program it needs; every other not-installed refusal carries no install step.
-A refusal writes no record. A child that
-ended without advertising ACP `session/resume` cannot be resumed after its
-process exits, so the follow-up is refused and the child stays closed.
+### Read a result or ask a follow-up
 
-A child that fails to start settles its run failed. The reason is the failure
-class and the text is the diagnostic's summary, which the parent reads with
-`delegate_read`. The harness's own output stays in the host record.
+In **Agents**, open the child to read its transcript. An agent
+can [read the report and send a follow-up](../../internal/bundled/skills/operating-evener/references/external-harnesses.md#delegate-to-a-harness).
+Each accepted start counts toward four children per parent session.
+Two can run at once.
 
-Managed Pi disables Atrium’s own subagents. In `traditional` mode, Evener hands
-a delegated child no MCP servers, even when the child uses the same profile as
-the parent. In `full` mode, only children with a
-[supported adapter](../../cmd/evener/serve_acp_delegates.go) receive
-a private `evener` MCP server backed by a non-interactive tools-only
-Evener host. On resume, a root can start children only from the
-intersection of its saved and
-current allowlists. Removing a grant still leaves earlier child reports readable.
+| Operation | What the parent learns |
+| --- | --- |
+| `delegate_start` | A refusal spends no slot. The receipt identifies an admitted run. Launch can still fail. |
+| `delegate_read` | With no arguments, get the latest run per child. With a run receipt, read its outcome and trailing report when ready. A failed or cancelled run can carry partial text. |
+| `delegate_send` | A child can take one follow-up after the first run settles. A second run gets a new receipt. Both reports stay readable. |
+| `delegate_stop` | Request cancellation of the latest run. Read that run again to learn what finished. |
 
-A delegated child uses the same Stop verbs as any other delegate. Ending one run
-settles it `cancelled` with reason `parent_interrupt` and leaves the child
-resident for a later follow-up. Ending the child permanently cancels its run,
-closes its process and closes its resumability within one five-second stop
-budget. A worker restart keeps a resumable child re-enterable: the resumed owner
-reaps the child's recorded vendor process group before reopening its archive,
-and a follow-up re-establishes the vendor session only when the child advertised
-resume. A child with a durable deletion tombstone stays deleted: reconciliation
-ends any vendor group it still claims and recreates no archive or metadata.
-Reopening a root or child archive whose tombstone remains refuses with the
-deletion marker before creating a session directory. A
-child a crash left inside a run settles as failed/unavailable instead, and
-closes when its harness cannot resume.
+A prompt has a two-minute deadline. Evener requests cancellation
+on the 65th distinct tool call it observes. Neither limit caps the
+vendor's internal turns or charges.
 
-Deleting a session tree that holds ACP children marks the tree deleting first,
-reaps each child's recorded vendor process group, and requires that reaping to be
-confirmed before any file is unlinked. Children are removed before the root, and
-a partially deleted tree retries from its durable markers. A hub that cannot
-confirm a child's exit keeps the tree and reports the retry rather than leaving
-an orphaned harness process.
+Traditional parents pass no MCP servers to children. A Full parent
+can give Claude, Pi, and Antigravity children a private,
+non-interactive Evener tool host. Other adapters run without it.
+Managed Pi disables Atrium's own subagents.
+
+A child's permission request never waits for a human. Full-mode
+Pi can select an offered approval for a recognized Evener tool,
+which still goes through Evener's tool checks. The worker cancels
+other child permission requests and tries to record the cancellation
+in the transcript. This rule applies only when the harness asks.
+
+### Stop, resume, or delete
+
+- Interrupting a parent turn targets child runs from that turn.
+  Earlier runs can finish. A cancelled first run can leave a child
+  available for its follow-up.
+- A live child can take a follow-up even if its harness cannot
+  resume after exit. After a worker restart, the child needs a saved
+  vendor session ID and resume support. Resume the owning parent.
+  A child cannot resume as an independent session.
+- A Manager's permanent stop of an owned ACP child ends the chance
+  to follow up, even on an idle child. Shutting down the parent
+  closes all its children. Closing an idle child preserves the
+  previous outcome.
+- Review the deletion confirmation. A tree deletion removes
+  child transcripts along with the parent. If cleanup stops partway,
+  retry the original deletion to finish the recorded set.
+
+See [ACP child sessions](../internals/acp-children.md) for admission
+checks, error codes, shutdown, and recovery.
 
 ## Route and recover a thread
 
