@@ -84,6 +84,16 @@ async function completeRedirect(user: User, dialog: HTMLElement, url: string): P
   await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
 }
 
+function scriptedReplies(replies: readonly unknown[]): () => never {
+  const queue = [...replies];
+  return () => {
+    const next = queue.shift();
+    if (next instanceof WireError) throw next;
+    if (next === undefined) throw new Error("no scripted OAuth reply");
+    return next as never;
+  };
+}
+
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetExtensionsStoreForTests();
@@ -940,11 +950,10 @@ test.each([
       );
     });
     const loginRequests: unknown[] = [];
+    const loginReply = scriptedReplies(loginResponses);
     fake.on("mcpServer/oauth/login", (params) => {
       loginRequests.push(params);
-      const next = loginResponses[loginRequests.length - 1];
-      if (next instanceof WireError) throw next;
-      return next as MCPServerOAuthLoginResponse;
+      return loginReply();
     });
     fake.on("mcpServer/oauth/complete", () => {
       throw new WireError("endpoint moved", -32013, { evenerErrorInfo: ErrorEndpointConflict });
@@ -981,7 +990,6 @@ test.each([
     [{ name: "alpha", authUrl: "https://auth.example/start", flowId: "flow-1" }],
     [new WireError("redirect rejected", -32602), { name: "alpha" }],
     "mcp-oauth-complete-failed",
-    true,
     false,
   ],
   [
@@ -997,34 +1005,19 @@ test.each([
     ],
     [],
     "mcp-oauth-login-failed",
-    false,
     true,
   ],
 ] as const)(
   "a successful %s retry clears the previous failure notice",
-  async (_kind, inputSelector, firstValue, secondValue, submitAction, loginResponses, completeResponses, failureReason, dialogClosedAfterRetry, redirectPromptAfterRetry) => {
+  async (_kind, inputSelector, firstValue, secondValue, submitAction, loginResponses, completeResponses, failureReason, redirectPromptAfterRetry) => {
     const fake = connectReadyFakeClient();
     fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha" })));
-    let loginCalls = 0;
-    fake.on("mcpServer/oauth/login", () => {
-      const next = loginResponses[loginCalls];
-      loginCalls += 1;
-      if (next instanceof WireError) throw next;
-      return next as MCPServerOAuthLoginResponse;
-    });
-    let completeCalls = 0;
-    fake.on("mcpServer/oauth/complete", () => {
-      const next = completeResponses[completeCalls];
-      completeCalls += 1;
-      if (next instanceof WireError) throw next;
-      return next as MCPServerOAuthCompleteResponse;
-    });
+    fake.on("mcpServer/oauth/login", scriptedReplies(loginResponses));
+    fake.on("mcpServer/oauth/complete", scriptedReplies(completeResponses));
     render(<McpSection />);
     const user = userEvent.setup();
 
-    await screen.findByText("alpha");
-    await user.click(actionButton("alpha", "sign-in"));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await openRedirectDialog(user);
     await user.type(input(dialog, inputSelector), firstValue);
     await user.click(button(dialog, `button[data-action="${submitAction}"]`));
     await waitFor(() => expect(document.querySelector(`[data-reason="${failureReason}"]`)).not.toBeNull());
@@ -1036,7 +1029,7 @@ test.each([
     await user.click(button(retryDialog, `button[data-action="${submitAction}"]`));
     await waitFor(() => expect(document.querySelector(`[data-reason="${failureReason}"]`)).toBeNull());
     await waitFor(() => {
-      expect(screen.queryByRole("dialog") === null).toBe(dialogClosedAfterRetry);
+      expect(screen.queryByRole("dialog") === null).toBe(!redirectPromptAfterRetry);
       expect(document.querySelector("#mcp-oauth-redirect-url") !== null).toBe(redirectPromptAfterRetry);
     });
   },
