@@ -300,6 +300,114 @@ func TestCorrelateRetryFailureEnrichesUnnamedTargetDeletion(t *testing.T) {
 	}
 }
 
+// TestHubRPCTurnStartRetryPreDispatchRefusals pins that a pre-dispatch refusal
+// of the post-resume retry keeps its own outcome rather than being
+// blanket-rewritten as not-accepted.
+//
+// turn/start's retry runs because the request's own resume made it possible, so
+// a retry that never reached a source is normally reported as not-accepted. But
+// two refusals are raised before dispatch yet already carry this caller's
+// clientMutationId and a meaning of their own, because the first attempt in the
+// same handler deliberately preserves them: a target deletion (the target is
+// gone, MutationOutcomeTargetDeleted) and a recovery-admission /
+// daemon-restart-required refusal (MutationOutcomeUnknown with
+// RetryDispositionBlocked). Rewriting either as not-accepted tells the caller a
+// lie it can act on: the deletion is attributed to a dispatch that never
+// happened, and the blocked outcome is downgraded to a plain rejection.
+func TestHubRPCTurnStartRetryPreDispatchRefusals(t *testing.T) {
+	const mutationID = "mutation-retry-pre-dispatch"
+
+	cases := []struct {
+		name     string
+		refusal  func(t *testing.T, env startAfterResumeEnv) error
+		outcome  appwire.MutationOutcome
+		retry    appwire.RetryDisposition
+		infoCode appwire.ErrorInfo
+	}{
+		{
+			name: "deletion fence keeps targetDeleted",
+			refusal: func(t *testing.T, env startAfterResumeEnv) error {
+				t.Helper()
+				store, err := hubcore.NewDeletionStore(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.Begin("project-fence-0123456789", []hubcore.DeletionTarget{{
+					Ref:      env.ref,
+					ThreadID: env.sessionID,
+				}}); err != nil {
+					t.Fatal(err)
+				}
+				return deletionFenceError(hubcore.WebConfig{DeletionStore: store}, env.ref, env.sessionID, mutationID)
+			},
+			outcome:  appwire.MutationOutcomeTargetDeleted,
+			retry:    appwire.RetryDispositionNone,
+			infoCode: appwire.ErrorActionUnavailable,
+		},
+		{
+			name: "recovery admission keeps blocked-unknown",
+			refusal: func(t *testing.T, _ startAfterResumeEnv) error {
+				t.Helper()
+				restartRequired := appwire.WireError{
+					Code:    appwire.CodeConflict,
+					Message: "Session restart required: daemon uses an incompatible protocol",
+					Data:    appwire.ErrorData{EvenerErrorInfo: appwire.ErrorConflict, Cause: "daemonRestartRequired"},
+				}
+				return blockedAdmissionMutationError(restartRequired, mutationID)
+			},
+			outcome:  appwire.MutationOutcomeUnknown,
+			retry:    appwire.RetryDispositionBlocked,
+			infoCode: appwire.ErrorConflict,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run := startAfterResume(t, startAfterResumePlan{
+				mutationID: mutationID,
+				start: func(int, startAfterResumeEnv) (appwire.TurnStartResponse, error) {
+					// The first send finds the exited session and triggers the resume.
+					return appwire.TurnStartResponse{}, appwire.SessionUnavailable("session has exited")
+				},
+				resume: resumeSucceeds,
+				resolve: func(call int, env startAfterResumeEnv) error {
+					if call == 1 {
+						return nil
+					}
+					// The retry's source resolution refuses before anything reached a
+					// source, but the refusal already names this caller's mutation.
+					return tc.refusal(t, env)
+				},
+			})
+			if run.err == nil {
+				t.Fatal("turn/start reported success although the retry was refused")
+			}
+			if run.resolveCalls != 2 {
+				t.Fatalf("source resolution calls=%d, want 2 (the original and the post-resume retry)", run.resolveCalls)
+			}
+
+			var wire appwire.WireError
+			if !errors.As(run.err, &wire) {
+				t.Fatalf("turn/start error %T=%v, want a WireError", run.err, run.err)
+			}
+			data, ok := wire.Data.(appwire.ErrorData)
+			if !ok {
+				t.Fatalf("wire data %#v is not appwire.ErrorData", wire.Data)
+			}
+			if data.ClientMutationID != mutationID {
+				t.Fatalf("refusal names clientMutationId %q, want %q (wire=%+v)", data.ClientMutationID, mutationID, wire)
+			}
+			if data.MutationOutcome != tc.outcome || data.RetryDisposition != tc.retry || data.EvenerErrorInfo != tc.infoCode {
+				t.Fatalf("pre-dispatch refusal of the retry must keep its own outcome: outcome=%q retryDisposition=%q info=%q, want outcome=%q retryDisposition=%q info=%q (wire=%+v)",
+					data.MutationOutcome, data.RetryDisposition, data.EvenerErrorInfo, tc.outcome, tc.retry, tc.infoCode, wire)
+			}
+			if data.MutationOutcome == appwire.MutationOutcomeNotAccepted {
+				t.Fatalf("an already-correlated pre-dispatch refusal must not be rewritten as not-accepted: data=%#v", data)
+			}
+		})
+	}
+}
+
 // TestHubRPCTurnStartRetryKeepsPreDispatchRefusalOutcome pins that a
 // pre-dispatch refusal of the post-resume retry keeps its own outcome rather
 // than being blanket-rewritten as not-accepted.
@@ -884,6 +992,83 @@ func TestAdoptCallerMutationIDRestoresVerbatimCallerID(t *testing.T) {
 	}
 }
 
+// TestHubRPCTurnStartRetryDaemonNamedRefusals drives the padded-id
+// normalization through the real turn/start retry path.
+//
+// The caller submits a padded clientMutationId (the hub does not trim it); the
+// resumed daemon names the id it trimmed. The hub must recognize that refusal as
+// this caller's -- not rewrite a known rejection as blocked-unknown -- and the
+// response must still carry the caller's own, verbatim id, because the client's
+// outbox correlates its record byte-for-byte. A refusal naming a genuinely
+// different mutation is still blocked-unknown, still carrying the caller's id.
+func TestHubRPCTurnStartRetryDaemonNamedRefusals(t *testing.T) {
+	const verbatim = " mutation-padded "
+	const normalized = "mutation-padded"
+
+	cases := []struct {
+		name            string
+		daemonNamedID   string
+		wantOutcome     appwire.MutationOutcome
+		wantDisposition appwire.RetryDisposition
+	}{
+		{
+			name:            "refusal naming the normalized caller id keeps not-accepted",
+			daemonNamedID:   normalized,
+			wantOutcome:     appwire.MutationOutcomeNotAccepted,
+			wantDisposition: appwire.RetryDispositionNone,
+		},
+		{
+			name:            "refusal naming a different mutation is blocked-unknown",
+			daemonNamedID:   "some-other-mutation",
+			wantOutcome:     appwire.MutationOutcomeUnknown,
+			wantDisposition: appwire.RetryDispositionBlocked,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run := startAfterResume(t, startAfterResumePlan{
+				mutationID: verbatim,
+				start: func(call int, _ startAfterResumeEnv) (appwire.TurnStartResponse, error) {
+					if call == 1 {
+						// The first send finds the exited session and triggers the resume.
+						return appwire.TurnStartResponse{}, appwire.SessionUnavailable("session has exited")
+					}
+					// The resumed daemon names the id it normalized at its boundary.
+					return appwire.TurnStartResponse{}, appwire.MutationNotAccepted(tc.daemonNamedID, "the resumed session refused the retry")
+				},
+				resume: resumeSucceeds,
+			})
+			if run.err == nil {
+				t.Fatal("turn/start reported success although the retry was refused")
+			}
+			if run.startCalls != 2 {
+				t.Fatalf("start calls=%d, want 2 (the original and the post-resume retry)", run.startCalls)
+			}
+			if run.resumeCalls != 1 {
+				t.Fatalf("resume calls=%d, want 1", run.resumeCalls)
+			}
+
+			var wire appwire.WireError
+			if !errors.As(run.err, &wire) {
+				t.Fatalf("turn/start error %T=%v, want a WireError", run.err, run.err)
+			}
+			data, ok := wire.Data.(appwire.ErrorData)
+			if !ok {
+				t.Fatalf("wire data %#v is not appwire.ErrorData", wire.Data)
+			}
+			if data.ClientMutationID != verbatim {
+				t.Fatalf("response names clientMutationId %q, want the caller's verbatim %q: the client cannot settle its record (wire=%+v)",
+					data.ClientMutationID, verbatim, wire)
+			}
+			if data.MutationOutcome != tc.wantOutcome || data.RetryDisposition != tc.wantDisposition {
+				t.Fatalf("mutationOutcome=%q retryDisposition=%q, want %q/%q (wire=%+v)",
+					data.MutationOutcome, data.RetryDisposition, tc.wantOutcome, tc.wantDisposition, wire)
+			}
+		})
+	}
+}
+
 // TestHubRPCTurnStartRetryKeepsPaddedCallerIDForDaemonNamedFailure drives the
 // padded-id normalization through the real turn/start retry path.
 //
@@ -1460,6 +1645,86 @@ type deletionPreflightSource struct {
 
 func (s *deletionPreflightSource) ReadThread(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 	return appwire.ThreadReadResponse{}, s.readErr
+}
+
+// TestHubRPCTurnStartPreflightDeletionCallerID drives the ID-LESS
+// target-deletion shape through the real turn/start direct path: the relay's
+// preflight thread read discovers a deleted target and names no mutation, so the
+// caller must get that deletion back carrying its own id and the deletion's
+// outcome. A deletion naming a different mutation is handed back untouched.
+func TestHubRPCTurnStartPreflightDeletionCallerID(t *testing.T) {
+	const verbatim = " mutation-padded "
+
+	cases := []struct {
+		name    string
+		readErr error
+		wantID  string
+	}{
+		{
+			name: "an id-less preflight deletion is stamped with the caller's id",
+			readErr: appwire.WireError{
+				Code:    appwire.CodeUnavailable,
+				Message: "target has been deleted: local:th",
+				Data: appwire.ErrorData{
+					EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+					MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+					RetryDisposition: appwire.RetryDispositionNone,
+				},
+			},
+			wantID: verbatim,
+		},
+		{
+			name: "a preflight deletion naming a different mutation is untouched",
+			readErr: appwire.WireError{
+				Code:    appwire.CodeUnavailable,
+				Message: "target has been deleted: local:th",
+				Data: appwire.ErrorData{
+					EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+					ClientMutationID: "some-other-mutation",
+					MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+					RetryDisposition: appwire.RetryDispositionNone,
+				},
+			},
+			wantID: "some-other-mutation",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run := startAfterResume(t, startAfterResumePlan{
+				mutationID: verbatim,
+				start: func(int, startAfterResumeEnv) (appwire.TurnStartResponse, error) {
+					return appwire.TurnStartResponse{Turn: appwire.Turn{ID: "turn_1"}}, nil
+				},
+				resume:  resumeSucceeds,
+				readErr: tc.readErr,
+			})
+			if run.err == nil {
+				t.Fatal("turn/start reported success although the target is deleted")
+			}
+			if run.startCalls != 0 {
+				t.Fatalf("start calls=%d, want 0 (the preflight deletion refused before the send)", run.startCalls)
+			}
+			if run.resumeCalls != 0 {
+				t.Fatalf("resume calls=%d, want 0 (a deletion is not a session-unavailable failure)", run.resumeCalls)
+			}
+
+			var wire appwire.WireError
+			if !errors.As(run.err, &wire) {
+				t.Fatalf("turn/start error %T=%v, want a WireError", run.err, run.err)
+			}
+			data := relayedWireDataMap(t, wire.Data)
+			if gotID, _ := data["clientMutationId"].(string); gotID != tc.wantID {
+				t.Fatalf("deletion names clientMutationId %q, want %q: the client cannot reconcile the record (wire=%+v)", gotID, tc.wantID, wire)
+			}
+			if gotOutcome, _ := data["mutationOutcome"].(string); gotOutcome != string(appwire.MutationOutcomeTargetDeleted) {
+				t.Fatalf("mutationOutcome=%q, want %q (wire=%+v)", gotOutcome, appwire.MutationOutcomeTargetDeleted, wire)
+			}
+			if gotDisposition, _ := data["retryDisposition"].(string); gotDisposition != string(appwire.RetryDispositionNone) {
+				t.Fatalf("retryDisposition=%q, want %q (wire=%+v)", gotDisposition, appwire.RetryDispositionNone, wire)
+			}
+		})
+	}
 }
 
 // TestHubRPCTurnStartPreflightDeletionStampsCallerID drives the ID-LESS
