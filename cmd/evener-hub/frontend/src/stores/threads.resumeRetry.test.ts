@@ -32,14 +32,6 @@ import {
 } from "./threadsSessionActionsTestUtils";
 import { trackScheduledResumeRetries } from "./threadsStopDurabilityTestUtils";
 
-interface ScheduledHydrationRetry {
-  attempt: number;
-  retry: () => void;
-  cancelled: boolean;
-}
-
-let scheduledHydrationRetries: ScheduledHydrationRetry[] = [];
-
 let restoreHydrationRetryScheduler: (() => void) | null = null;
 
 let cache: IndexedDBTranscriptCachePort;
@@ -50,14 +42,7 @@ beforeEach(async () => {
   resetPendingTurnsStoreForTests();
   resetWorkspaceStoreForTests();
   resetSubagentModuleStoreForTests();
-  scheduledHydrationRetries = [];
-  restoreHydrationRetryScheduler = installHydrationRetrySchedulerForTests((attempt, retry) => {
-    const scheduled: ScheduledHydrationRetry = { attempt, retry, cancelled: false };
-    scheduledHydrationRetries.push(scheduled);
-    return () => {
-      scheduled.cancelled = true;
-    };
-  });
+  restoreHydrationRetryScheduler = installHydrationRetrySchedulerForTests(() => () => undefined);
   // The original mutation-database reset runs only on this imported fake IDB.
   expect(indexedDB).toBeInstanceOf(IDBFactory);
   await deleteMutationDatabase();
@@ -91,6 +76,7 @@ async function foreignStop(ref: string): Promise<void> {
   otherTab.close();
 }
 
+// The first press fails at the hub and arms the paced retry.
 async function stageArmedResumeRetry(options: {
   ref: string;
   onTestFinished: (teardown: () => void) => void;

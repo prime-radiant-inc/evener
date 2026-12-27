@@ -94,6 +94,8 @@ afterEach(() => {
 
 type RefreshStopStatus = "idle" | "restartRequired";
 
+// The stopped session the recovery UX opens on: recovery-blocked until a
+// resume proves otherwise, and stopped again once the Stop below lands.
 async function stageRefreshStop(options: {
   createMutationId: string;
   initialStatus?: RefreshStopStatus;
@@ -144,6 +146,12 @@ async function stageRefreshStop(options: {
     setStatus: (next) => {
       status = next;
     },
+    // The one-shot read hold: the refresh under test parks its thread/read on
+    // holdNextRead, so the Stop below lands in that refresh's pre-publication
+    // window; every later read (the scan's resync among them) answers live.
+    // For a test that also drives a newer resume, the Stop and the newer resume
+    // land inside that refresh's pre-publication window; every later read
+    // answers live.
     holdNextRead: () => {
       const arrived = deferred<void>();
       const release = deferred<void>();
