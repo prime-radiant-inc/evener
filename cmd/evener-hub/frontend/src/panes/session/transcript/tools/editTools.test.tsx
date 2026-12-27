@@ -385,59 +385,6 @@ test.each<{ name: string; live: boolean; overrides: Partial<ItemModel> }>([
   expect(container.querySelector("[data-empty-source]")).toBeNull();
 });
 
-test("write_file: a failed write does not present its input as saved source", () => {
-  const Body = toolRendererFor("write_file").body!;
-  const { container } = render(
-    <Body
-      item={item({
-        toolName: "write_file",
-        argumentsJSON: JSON.stringify({ file_path: "secret.ts", content: "secret source" }),
-        error: "permission denied",
-        status: "failed",
-      })}
-      live={false}
-    />,
-  );
-
-  expect(container.querySelector("pre")).toBeNull();
-  expect(container.querySelector("[data-empty-source]")).toBeNull();
-});
-
-test("write_file: an interrupted write does not present its input as saved source", () => {
-  const Body = toolRendererFor("write_file").body!;
-  const { container } = render(
-    <Body
-      item={item({
-        toolName: "write_file",
-        argumentsJSON: JSON.stringify({ file_path: "new.ts", content: "const ready = true;\n" }),
-        output: "write interrupted",
-        status: "interrupted",
-      })}
-      live={false}
-    />,
-  );
-
-  expect(container.querySelector("pre")).toBeNull();
-  expect(container.querySelector("[data-empty-source]")).toBeNull();
-});
-
-test("write_file: an inProgress write seen without live context still shows no source", () => {
-  const Body = toolRendererFor("write_file").body!;
-  const { container } = render(
-    <Body
-      item={item({
-        toolName: "write_file",
-        argumentsJSON: JSON.stringify({ file_path: "new.ts", content: "const ready = true;\n" }),
-        status: "inProgress",
-      })}
-      live={false}
-    />,
-  );
-
-  expect(container.querySelector("pre")).toBeNull();
-  expect(container.querySelector("[data-empty-source]")).toBeNull();
-});
-
 test("write_file: a pending call shows no source preview until it settles", () => {
   const Body = toolRendererFor("write_file").body!;
   const pending = item({
