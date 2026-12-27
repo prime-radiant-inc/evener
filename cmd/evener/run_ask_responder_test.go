@@ -44,13 +44,13 @@ func TestRunAskResponderFlagSetsInteractiveSession(t *testing.T) {
 		gotNonInteractive = cfg.NonInteractive
 		gotAttached = cfg.AskResponderAttached
 		seen = true
-		return errors.New("stop after config")
+		return errStopAfterConfig
 	}
 	err := run(context.Background(), runConfig{
 		prompt: "hi", model: "openai/gpt-test", workDir: t.TempDir(), stateDir: t.TempDir(),
 		noDefaultMarketplaces: true, askResponder: "/bin/true", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
 	})
-	if err == nil || !strings.Contains(err.Error(), "stop after config") {
+	if !errors.Is(err, errStopAfterConfig) {
 		t.Fatalf("run error = %v", err)
 	}
 	if !seen {
@@ -72,13 +72,13 @@ func TestRunNoAskResponderKeepsNonInteractive(t *testing.T) {
 	runProvisionSandbox = func(_ *execenv.LocalExecutionEnvironment, cfg *agent.SessionConfig, _ string) error {
 		gotNonInteractive = cfg.NonInteractive
 		seen = true
-		return errors.New("stop after config")
+		return errStopAfterConfig
 	}
 	err := run(context.Background(), runConfig{
 		prompt: "hi", model: "openai/gpt-test", workDir: t.TempDir(), stateDir: t.TempDir(),
 		noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
 	})
-	if err == nil || !strings.Contains(err.Error(), "stop after config") {
+	if !errors.Is(err, errStopAfterConfig) {
 		t.Fatalf("run error = %v", err)
 	}
 	if !seen {

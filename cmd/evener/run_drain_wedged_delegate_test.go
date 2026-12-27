@@ -190,11 +190,7 @@ func TestRunExitsWhenADelegateIsWedgedInAnUncancellableToolCall(t *testing.T) {
 		stopResults = append(stopResults, requestDeliveredText(req))
 		return scriptedCommunicate(finalMsg)
 	}
-	steps := make([]func(llm.Request) llm.Response, 0, 64)
-	for range 64 {
-		steps = append(steps, step)
-	}
-	installRunScriptedProvider(t, &scriptedProvider{name: "openai", steps: steps})
+	installRunScriptedProvider(t, &scriptedProvider{name: "openai", steps: repeatedSteps(64, step)})
 
 	var stdout, stderr bytes.Buffer
 	// TRIPWIRE: with the stall bound shrunk to 500ms the drain's whole give-up
@@ -353,11 +349,7 @@ func TestRunExitsWithALiveDelegateItNeverStopped(t *testing.T) {
 		// which is precisely what the field roots did.
 		return scriptedCommunicate(finalMsg)
 	}
-	steps := make([]func(llm.Request) llm.Response, 0, 16)
-	for range 16 {
-		steps = append(steps, step)
-	}
-	installRunScriptedProvider(t, &scriptedProvider{name: "openai", steps: steps})
+	installRunScriptedProvider(t, &scriptedProvider{name: "openai", steps: repeatedSteps(16, step)})
 
 	var stdout, stderr bytes.Buffer
 	// TRIPWIRE: see the sibling test. 90s only fires on the #317 hang itself.

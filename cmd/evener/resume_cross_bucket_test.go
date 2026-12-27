@@ -171,6 +171,187 @@ func requireForeignProject(t *testing.T, capture *resumeCapture) {
 	}
 }
 
+func TestResumeResolvesSessionInSiblingBucket(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		oneShot bool
+		start   func(*resumeCapture) error
+	}{
+		{name: "serve", start: func(capture *resumeCapture) error {
+			return runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, home.projectB, capture)
+		}},
+		{name: "run", oneShot: true, start: func(capture *resumeCapture) error {
+			return runCrossBucket(t, runConfig{resume: crossBucketSessionID}, home.projectB, capture)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := &resumeCapture{}
+			err := tc.start(capture)
+			if !errors.Is(err, errCrossBucketStop) {
+				t.Fatalf("%s --resume from a sibling bucket = %v, want the restore fixture", tc.name, err)
+			}
+			if !capture.restored {
+				t.Fatalf("%s --resume did not reach the restored session", tc.name)
+			}
+			if capture.stateDir != home.bucketA {
+				t.Errorf("resumed state dir = %q, want project A's bucket %q", capture.stateDir, home.bucketA)
+			}
+			if capture.workingDir != home.projectA {
+				t.Errorf("resumed working dir = %q, want the session's home %q", capture.workingDir, home.projectA)
+			}
+			requireForeignProject(t, capture)
+			if capture.reclaims != 1 {
+				t.Errorf("scratch reclaim ran %d times, want once", capture.reclaims)
+			}
+			if tc.oneShot {
+				if !capture.restoreCfg.TurnEndsProcess {
+					t.Error("one-shot run --resume lost its process-lifetime answer")
+				}
+				if capture.restoreCfg.NonInteractiveLaunch {
+					t.Error("run --resume plumbed a duplicate unattended-launch field; TurnEndsProcess already carries it")
+				}
+			}
+		})
+	}
+}
+
+func TestResumeDoesNotEscapeExplicitStateDir(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		start func(t *testing.T, isolated string) error
+	}{
+		{name: "serve/flag", start: func(_ *testing.T, isolated string) error {
+			return runServeCrossBucket(t, []string{"--resume", crossBucketSessionID, "--state-dir", isolated}, home.projectB, nil)
+		}},
+		{name: "serve/env", start: func(t *testing.T, isolated string) error {
+			t.Setenv("EVENER_STATE_DIR", isolated)
+			return runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, home.projectB, nil)
+		}},
+		{name: "run/flag", start: func(_ *testing.T, isolated string) error {
+			return runCrossBucket(t, runConfig{resume: crossBucketSessionID, stateDir: isolated}, home.projectB, nil)
+		}},
+		{name: "run/env", start: func(t *testing.T, isolated string) error {
+			t.Setenv("EVENER_STATE_DIR", isolated)
+			return runCrossBucket(t, runConfig{resume: crossBucketSessionID}, home.projectB, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolated := t.TempDir()
+			if err := tc.start(t, isolated); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s --resume escaped an explicit state dir: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestResumeHonorsExplicitDirWithoutStampingItsProject(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
+	})
+
+	for _, tc := range []struct {
+		name string
+		// The serve entry also pins that --dir's own project was never stamped
+		// onto the foreign bucket.
+		checkDirProject bool
+		start           func(*resumeCapture) error
+	}{
+		{name: "serve", checkDirProject: true, start: func(capture *resumeCapture) error {
+			return runServeCrossBucket(t, []string{"--dir", home.projectB, "--resume", crossBucketSessionID}, home.projectB, capture)
+		}},
+		{name: "run", start: func(capture *resumeCapture) error {
+			return runCrossBucket(t, runConfig{workDir: home.projectB, resume: crossBucketSessionID}, home.projectB, capture)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := &resumeCapture{}
+			err := tc.start(capture)
+			if !errors.Is(err, errCrossBucketStop) {
+				t.Fatalf("%s --dir B --resume from a sibling bucket = %v, want the restore fixture", tc.name, err)
+			}
+			if capture.stateDir != home.bucketA {
+				t.Errorf("resumed state dir = %q, want project A's bucket %q", capture.stateDir, home.bucketA)
+			}
+			if capture.workingDir != home.projectB {
+				t.Errorf("resumed working dir = %q, want the explicit --dir %q", capture.workingDir, home.projectB)
+			}
+			if capture.project.ID != home.projectAID {
+				t.Errorf("restored project = %q, want the session's own project %q, not --dir's", capture.project.ID, home.projectAID)
+			}
+			if tc.checkDirProject && capture.project.ID == home.projectBID {
+				t.Errorf("restored project = %q, stamped --dir's unrelated project onto the foreign bucket", capture.project.ID)
+			}
+		})
+	}
+}
+
+func TestResumeReclaimsScratchWhenResumeFails(t *testing.T) {
+	home := newCrossBucketHome(t)
+	for _, tc := range []struct {
+		name  string
+		start func(*resumeCapture) error
+	}{
+		{name: "serve", start: func(capture *resumeCapture) error {
+			return runServeCrossBucket(t, []string{"--resume", identifier.MustNewSessionID()}, home.projectB, capture)
+		}},
+		{name: "run", start: func(capture *resumeCapture) error {
+			return runCrossBucket(t, runConfig{resume: identifier.MustNewSessionID()}, home.projectB, capture)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := &resumeCapture{}
+			err := tc.start(capture)
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s --resume for an unsaved session = %v, want os.ErrNotExist", tc.name, err)
+			}
+			if capture.reclaims != 1 {
+				t.Errorf("scratch reclaim ran %d times, want once even though resume failed", capture.reclaims)
+			}
+		})
+	}
+}
+
+func TestResumeRelativeDirResolvesAgainstLaunchDirectory(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		start func(*resumeCapture) error
+	}{
+		{name: "serve", start: func(capture *resumeCapture) error {
+			return runServeCrossBucket(t, []string{"--resume", crossBucketSessionID, "--dir", "."}, home.projectB, capture)
+		}},
+		{name: "run", start: func(capture *resumeCapture) error {
+			return runCrossBucket(t, runConfig{resume: crossBucketSessionID, workDir: "."}, home.projectB, capture)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := &resumeCapture{}
+			err := tc.start(capture)
+			if !errors.Is(err, errCrossBucketStop) {
+				t.Fatalf("%s --resume with a relative --dir = %v, want the restore fixture", tc.name, err)
+			}
+			if capture.workingDir != home.projectB {
+				t.Errorf("restored working dir = %q, want the launch directory %q", capture.workingDir, home.projectB)
+			}
+		})
+	}
+}
+
 func TestServeResumeResolvesSessionInSiblingBucket(t *testing.T) {
 	home := newCrossBucketHome(t)
 	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {

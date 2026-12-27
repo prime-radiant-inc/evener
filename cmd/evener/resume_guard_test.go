@@ -43,6 +43,70 @@ func failRestore(t *testing.T) func(*llm.Client, *provider.Profile, execenv.Exec
 	}
 }
 
+// TestResumeOfDelegateIsRefused pins #4442's ruling at the operations the user
+// types: `evener serve --resume <delegate-id>` and `evener --resume
+// <delegate-id>` must fail loudly instead of restoring the delegate as a root
+// runtime with a root delegation allowance and the delegate tool. The restore is
+// stubbed to fail, so the test also proves the refusal fires before the restore
+// is reached. A delegate whose parent is itself a delegate is refused the same
+// way, and the refusal names the root of the owner chain rather than the parent
+// (roborev, PR #4589).
+func TestResumeOfDelegateIsRefused(t *testing.T) {
+	serve := func(t *testing.T, stateDir, id string) error {
+		deps := defaultServeDeps()
+		deps.ensureConfigDirs = func() error { return nil }
+		deps.seedMarketplaces = func(context.Context) error { return nil }
+		deps.restoreSession = failRestore(t)
+		return runServeWithDeps([]string{
+			"--dir", stateDir, "--state-dir", stateDir, "--run-dir", t.TempDir(),
+			"--resume", id,
+		}, deps)
+	}
+	runEntry := func(t *testing.T, stateDir, id string) error {
+		t.Setenv("TMPDIR", testfs.CanonicalTempDir(t))
+		installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+		oldEnsure, oldRestore := runEnsureUserConfigDirs, runRestoreSession
+		t.Cleanup(func() { runEnsureUserConfigDirs, runRestoreSession = oldEnsure, oldRestore })
+		runEnsureUserConfigDirs = func() error { return nil }
+		runRestoreSession = failRestore(t)
+		return run(context.Background(), runConfig{
+			workDir: stateDir, stateDir: stateDir, noDefaultMarketplaces: true, resume: id,
+			stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		nested bool
+		start  func(t *testing.T, stateDir, id string) error
+	}{
+		{name: "serve", start: serve},
+		{name: "run", start: runEntry},
+		{name: "serve nested delegate", nested: true, start: serve},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := testfs.CanonicalTempDir(t)
+			var id string
+			if tc.nested {
+				root, mid, leaf := identifier.MustNewSessionID(), identifier.MustNewSessionID(), identifier.MustNewSessionID()
+				saveMeta(t, stateDir, schema.SessionMeta{ID: root, ProfileID: "openai", Model: "gpt-test"})
+				saveMeta(t, stateDir, schema.SessionMeta{ID: mid, ProfileID: "openai", Model: "gpt-test", IsSubagent: true, ParentSessionID: root})
+				saveMeta(t, stateDir, schema.SessionMeta{ID: leaf, ProfileID: "openai", Model: "gpt-test", IsSubagent: true, ParentSessionID: mid})
+				id = leaf
+			} else {
+				id = identifier.MustNewSessionID()
+				saveMeta(t, stateDir, schema.SessionMeta{
+					ID: id, ProfileID: "openai", Model: "gpt-test",
+					IsSubagent: true, ParentSessionID: identifier.MustNewSessionID(),
+				})
+			}
+			err := tc.start(t, stateDir, id)
+			if !errors.Is(err, errBareDelegateResume) {
+				t.Fatalf("%s --resume of a delegate = %v, want errBareDelegateResume", tc.name, err)
+			}
+		})
+	}
+}
+
 // TestServeResumeOfDelegateIsRefused pins #4442's ruling at the operation the
 // user types: `evener serve --resume <delegate-id>` must fail loudly instead of
 // restoring the delegate as a root runtime with a root delegation allowance and
@@ -312,6 +376,60 @@ func seedNewerDelegateAndOlderRoot(t *testing.T, stateDir string) (root, delegat
 		t.Fatalf("test setup: implicit pick = %s, want the newer delegate %s", newest.ID, delegate)
 	}
 	return root, delegate
+}
+
+// TestResumeLastResolvesToResumableRoot pins that an implicit --resume-last
+// whose newest session is a delegate resumes the newest session that CAN be
+// resumed, rather than refusing (roborev, PR #4589), through both entry points.
+func TestResumeLastResolvesToResumableRoot(t *testing.T) {
+	captureID := func(gotID *string) func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
+		return func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, meta schema.SessionMeta, _ agent.RestoreSessionConfig) (*agent.Session, error) {
+			*gotID = meta.ID
+			return nil, errRestoreReached
+		}
+	}
+	serve := func(t *testing.T, stateDir string, gotID *string) error {
+		deps := defaultServeDeps()
+		deps.ensureConfigDirs = func() error { return nil }
+		deps.seedMarketplaces = func(context.Context) error { return nil }
+		deps.restoreSession = captureID(gotID)
+		return runServeWithDeps([]string{
+			"--dir", stateDir, "--state-dir", stateDir, "--run-dir", t.TempDir(),
+			"--resume-last",
+		}, deps)
+	}
+	runEntry := func(t *testing.T, stateDir string, gotID *string) error {
+		t.Setenv("TMPDIR", testfs.CanonicalTempDir(t))
+		installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+		oldEnsure, oldRestore := runEnsureUserConfigDirs, runRestoreSession
+		t.Cleanup(func() { runEnsureUserConfigDirs, runRestoreSession = oldEnsure, oldRestore })
+		runEnsureUserConfigDirs = func() error { return nil }
+		runRestoreSession = captureID(gotID)
+		return run(context.Background(), runConfig{
+			workDir: stateDir, stateDir: stateDir, noDefaultMarketplaces: true, resumeLast: true,
+			stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		start func(t *testing.T, stateDir string, gotID *string) error
+	}{
+		{name: "serve", start: serve},
+		{name: "run", start: runEntry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := testfs.CanonicalTempDir(t)
+			root, _ := seedNewerDelegateAndOlderRoot(t, stateDir)
+			var gotID string
+			err := tc.start(t, stateDir, &gotID)
+			if errors.Is(err, errBareDelegateResume) {
+				t.Fatalf("%s --resume-last refused although root %s can be resumed", tc.name, root)
+			}
+			if gotID != root {
+				t.Fatalf("%s --resume-last resumed %q, want the newest resumable root %q", tc.name, gotID, root)
+			}
+		})
+	}
 }
 
 // TestServeResumeLastResolvesToResumableRoot pins that an implicit
