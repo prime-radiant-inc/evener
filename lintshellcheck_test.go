@@ -81,6 +81,13 @@ func TestLintShellcheckRejectsWarningDefect(t *testing.T) {
 		t.Fatalf("lint-shellcheck failed on a tracked script deleted from the working tree: %v\n%s", err, out)
 	}
 
+	// A tab separates shebang tokens as a space does.
+	writeTestFile(t, filepath.Join(fixture, "scripts", "pre-commit"), []byte("#!/usr/bin/env\tbash\nif [ \"$undefined_value\" = yes ]; then echo ok; fi\n"), 0o644)
+	if out, err := target("lint-shellcheck").CombinedOutput(); err == nil {
+		t.Fatalf("lint-shellcheck accepted a tab-separated env bash script with an unassigned-variable warning:\n%s", out)
+	}
+	writeTestFile(t, filepath.Join(fixture, "scripts", "pre-commit"), []byte("#!/bin/sh\nexit 0\n"), 0o644)
+
 	// Only the first line classifies an extensionless file: a data file that
 	// happens to contain a shell shebang further down is not a shell script.
 	embedder := []byte("# example scripts to try later\n#!/bin/bash\nif [ \"$undefined_value\" = yes ]; then echo ok; fi\n")
