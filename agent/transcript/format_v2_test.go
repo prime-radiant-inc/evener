@@ -2,7 +2,6 @@ package transcript
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -28,21 +27,15 @@ func TestNewWriterEmitsFormatVersionTwoAndSemanticEntries(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	lines := readTranscriptLines(t, path)
-	if len(lines) != 2 {
-		t.Fatalf("lines = %d, want header and one entry", len(lines))
+	entries := readEntries(t, afero.NewOsFs(), path)
+	// The header line is not an entry: one entry was written.
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want one after the header", len(entries))
 	}
-	var header Header
-	if err := json.Unmarshal([]byte(lines[0]), &header); err != nil {
-		t.Fatalf("decode header: %v", err)
+	if FormatVersion != 2 {
+		t.Fatalf("FormatVersion = %d, want header version 2", FormatVersion)
 	}
-	if header.Kind != "header" || header.FormatVersion != FormatVersion || FormatVersion != 2 {
-		t.Fatalf("header = kind %q version %d, FormatVersion %d; want header version 2", header.Kind, header.FormatVersion, FormatVersion)
-	}
-	var entry Entry
-	if err := json.Unmarshal([]byte(lines[1]), &entry); err != nil {
-		t.Fatalf("decode entry: %v", err)
-	}
+	entry := entries[0]
 	if entry.Kind != "entry" || entry.Seq != 0 {
 		t.Fatalf("entry = kind %q seq %d, want entry seq 0", entry.Kind, entry.Seq)
 	}
@@ -101,14 +94,12 @@ func TestOpenWriterToleratesOnlyIncompleteFinalLine(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	lines := readTranscriptLines(t, path)
-	if len(lines) != 3 {
-		t.Fatalf("lines = %d, want header and two semantic entries", len(lines))
+	entries := readEntries(t, afero.NewOsFs(), path)
+	// The header line is not an entry: two entries were written.
+	if len(entries) != 2 {
+		t.Fatalf("entries = %d, want two semantic entries", len(entries))
 	}
-	var appended Entry
-	if err := json.Unmarshal([]byte(lines[2]), &appended); err != nil {
-		t.Fatalf("decode appended entry: %v", err)
-	}
+	appended := entries[1]
 	if appended.Seq != 1 {
 		t.Fatalf("appended seq = %d, want 1", appended.Seq)
 	}
@@ -156,11 +147,8 @@ func TestTranscriptAuthorshipStrictRoundtrip(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	lines := readTranscriptLines(t, path)
-	entry, err := DecodeEntry([]byte(lines[1]))
-	if err != nil {
-		t.Fatal(err)
-	}
+	entries := readEntries(t, afero.NewOsFs(), path)
+	entry := entries[0]
 	if entry.Turn.Authorship == nil || *entry.Turn.Authorship != *turn.Authorship {
 		t.Fatalf("authorship = %#v", entry.Turn.Authorship)
 	}

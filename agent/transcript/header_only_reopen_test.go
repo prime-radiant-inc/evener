@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/spf13/afero"
+
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -60,14 +62,12 @@ func TestOpenWriterOnHeaderOnlyFileAppendsFirstEntryAtSeqZero(t *testing.T) {
 		t.Fatalf("Close resumed: %v", err)
 	}
 
-	lines := readTranscriptLines(t, path)
-	if len(lines) != 2 {
-		t.Fatalf("lines = %d, want header and one entry", len(lines))
+	entries := readEntries(t, afero.NewOsFs(), path)
+	// The header line is not an entry: one entry was written.
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want one after the header", len(entries))
 	}
-	entry, err := DecodeEntry([]byte(lines[1]))
-	if err != nil {
-		t.Fatalf("decode entry: %v", err)
-	}
+	entry := entries[0]
 	if entry.Seq != 0 || entry.Turn.Message.Text() != "first after header" {
 		t.Fatalf("entry = seq %d text %q, want seq 0 and the appended text", entry.Seq, entry.Turn.Message.Text())
 	}

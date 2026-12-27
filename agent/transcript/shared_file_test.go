@@ -1,7 +1,6 @@
 package transcript
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/spf13/afero"
 )
 
 // Several writers can be open on one transcript file in one process: a
@@ -34,20 +35,9 @@ func openSharedFileWriter(t *testing.T, path string) *Writer {
 // present once: a duplicate, a gap, or an overwritten record all fail it.
 func requireOneSequenceInFileOrder(t *testing.T, path string, wantTexts []string) {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read transcript: %v", err)
-	}
-	lines := bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'})
-	if _, err := DecodeHeader(lines[0]); err != nil {
-		t.Fatalf("decode header: %v", err)
-	}
+	entries := readEntries(t, afero.NewOsFs(), path)
 	seen := make(map[string]int)
-	for i, line := range lines[1:] {
-		entry, err := DecodeEntry(line)
-		if err != nil {
-			t.Fatalf("entry %d is not a record (%v): %q", i, err, line)
-		}
+	for i, entry := range entries {
 		if entry.Seq != i {
 			t.Fatalf("entry %d in file order has seq %d, want %d", i, entry.Seq, i)
 		}
@@ -300,18 +290,5 @@ func tailNextSeq(w *Writer) int {
 // in file order.
 func readSharedFileEntries(t *testing.T, path string) []Entry {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read transcript: %v", err)
-	}
-	lines := bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'})
-	var entries []Entry
-	for i, line := range lines[1:] {
-		entry, err := DecodeEntry(line)
-		if err != nil {
-			t.Fatalf("entry %d is not a record (%v): %q", i, err, line)
-		}
-		entries = append(entries, entry)
-	}
-	return entries
+	return readEntries(t, afero.NewOsFs(), path)
 }

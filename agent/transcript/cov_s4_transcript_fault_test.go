@@ -76,9 +76,7 @@ func TestNewWriterFS_ErrorArms(t *testing.T) {
 // entry settles is one that reader counts. Indices: entry Sync 2 (fault),
 // rollback Truncate 3 (fault).
 func TestAppendDurable_RetainedEntryAdvancesSequenceAndFailureCount(t *testing.T) {
-	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[created+2] = 0x00 // entry Sync
-	plan[created+3] = 0x00 // rollback Truncate
+	plan := faultPlan(created+2, created+3) // entry Sync, rollback Truncate
 	base := afero.NewMemMapFs()
 	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
@@ -108,7 +106,7 @@ func TestAppendDurable_RetainedEntryAdvancesSequenceAndFailureCount(t *testing.T
 		t.Fatalf("Close: %v", err)
 	}
 
-	entries := faultTestEntries(t, base)
+	entries := readEntries(t, base, faultTranscriptPath)
 	if len(entries) != 2 {
 		t.Fatalf("entries a reader sees = %d, want the retained entry and the one after it", len(entries))
 	}
@@ -126,25 +124,6 @@ func TestAppendDurable_RetainedEntryAdvancesSequenceAndFailureCount(t *testing.T
 	}
 }
 
-// faultTestEntries decodes every entry line the transcript holds.
-func faultTestEntries(t *testing.T, fs afero.Fs) []Entry {
-	t.Helper()
-	data, err := afero.ReadFile(fs, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read back: %v", err)
-	}
-	lines := bytes.Split(bytes.TrimRight(data, "\n"), []byte{'\n'})
-	entries := make([]Entry, 0, len(lines))
-	for _, raw := range lines[1:] {
-		entry, err := DecodeEntry(raw)
-		if err != nil {
-			t.Fatalf("decode entry %s: %v", raw, err)
-		}
-		entries = append(entries, entry)
-	}
-	return entries
-}
-
 // The buffered door rolls nothing back, so a sync that fails leaves the whole
 // line in the file — a record every reader of this transcript will see for the
 // rest of the process. The append returns nil (the entry is a record) and
@@ -154,8 +133,7 @@ func faultTestEntries(t *testing.T, fs afero.Fs) []Entry {
 // end. This is the ordinary recordTurn door: the default SyncInterval of 0
 // sends every buffered append through it. Indices: entry Write 0, entry Sync 1 (fault).
 func TestAppend_SyncFailureSpendsTheSequenceOfTheLineItLeft(t *testing.T) {
-	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[created+1] = 0x00 // entry Sync
+	plan := faultPlan(created + 1) // entry Sync
 	base := afero.NewMemMapFs()
 	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
@@ -186,7 +164,7 @@ func TestAppend_SyncFailureSpendsTheSequenceOfTheLineItLeft(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	entries := faultTestEntries(t, base)
+	entries := readEntries(t, base, faultTranscriptPath)
 	if len(entries) != 2 {
 		t.Fatalf("entries a reader sees = %d, want the unsynced line and the one after it", len(entries))
 	}
@@ -282,10 +260,11 @@ func TestAppendDurable_Faults(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			plan := bytes.Repeat([]byte{0x01}, 128)
-			for _, op := range tc.faultOps {
-				plan[created+op] = 0x00
+			ops := make([]int, len(tc.faultOps))
+			for i, op := range tc.faultOps {
+				ops[i] = created + op
 			}
+			plan := faultPlan(ops...)
 			fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(plan))
 			w, err := newWriterFS(fs, faultTranscriptPath, faultTestHeader(), true)
 			if err != nil {

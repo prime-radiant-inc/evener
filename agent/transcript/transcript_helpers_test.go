@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -25,14 +26,40 @@ func faultTestHeader() Header {
 	}
 }
 
-// faultPlan builds a 128-byte fault plan that trips a fault on exactly the k-th
-// filesystem operation (index k) and lets every other op succeed. Plan byte 0x01
-// (1 % 4 != 0) means "no fault"; 0x00 (0 % 4 == 0) means "fault", drawing
-// injectable[0] == fault.ErrInjected.
-func faultPlan(k int) []byte {
+// faultPlan builds a 128-byte fault plan that trips faults on exactly the
+// listed filesystem operation indices and lets every other op succeed. Plan
+// byte 0x01 (1 % 4 != 0) means "no fault"; 0x00 (0 % 4 == 0) means "fault",
+// drawing injectable[0] == fault.ErrInjected.
+func faultPlan(ops ...int) []byte {
 	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[k] = 0x00
+	for _, op := range ops {
+		plan[op] = 0x00
+	}
 	return plan
+}
+
+// readEntries strictly reads a whole transcript from fs: the header must
+// decode, every complete line must be a valid entry, and an unterminated tail
+// is a failure, not something to skip.
+func readEntries(t *testing.T, fs afero.Fs, path string) []Entry {
+	t.Helper()
+	f, err := fs.Open(path)
+	if err != nil {
+		t.Fatalf("open transcript %s: %v", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	entries := make([]Entry, 0)
+	result, err := Scan(context.Background(), f, DefaultMaxLineBytes, func(_ []byte, entry Entry) error {
+		entries = append(entries, entry)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("scan transcript %s: %v", path, err)
+	}
+	if result.TornTail {
+		t.Fatalf("transcript %s ends with an unterminated final line", path)
+	}
+	return entries
 }
 
 func newSharedFileTranscript(t *testing.T) string {

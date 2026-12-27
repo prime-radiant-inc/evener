@@ -41,23 +41,6 @@ func (f *syncCountingFile) Sync() error {
 	return f.File.Sync()
 }
 
-func scanMemEntries(t *testing.T, fs afero.Fs) (ScanResult, []Entry) {
-	t.Helper()
-	data, err := afero.ReadFile(fs, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read transcript: %v", err)
-	}
-	var entries []Entry
-	result, err := Scan(context.Background(), bytes.NewReader(data), DefaultMaxLineBytes, func(_ []byte, entry Entry) error {
-		entries = append(entries, entry)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("scan transcript: %v", err)
-	}
-	return result, entries
-}
-
 // A deferred append records the whole line, readable through the normal read
 // path, without an fsync of its own: with the SyncInterval gate an hour away,
 // the only sync a deferred append makes is none. Close settles the debt.
@@ -82,9 +65,9 @@ func TestDeferredDoorRecordsWithoutForcingASync(t *testing.T) {
 	if !dirty {
 		t.Fatal("deferred append left the writer clean; Close flushes only what it is told is dirty")
 	}
-	result, entries := scanMemEntries(t, fs)
-	if result.TornTail || len(entries) != 1 || entries[0].Turn.Message.Text() != "deferred" {
-		t.Fatalf("unsynced transcript = %+v with %d entries, want one readable deferred entry", result, len(entries))
+	entries := readEntries(t, fs, faultTranscriptPath)
+	if len(entries) != 1 || entries[0].Turn.Message.Text() != "deferred" {
+		t.Fatalf("unsynced transcript has %d entries, want one readable deferred entry", len(entries))
 	}
 
 	before = fs.file.syncs
@@ -121,9 +104,9 @@ func TestDeferredDoorRollsBackAFailedWrite(t *testing.T) {
 	if poisoned {
 		t.Fatal("a clean rollback poisoned the writer")
 	}
-	result, entries := scanMemEntries(t, fs)
-	if result.TornTail || len(entries) != 0 {
-		t.Fatalf("rolled-back deferred write left %d entries (torn tail %t): the failed line must be gone", len(entries), result.TornTail)
+	entries := readEntries(t, fs, faultTranscriptPath)
+	if len(entries) != 0 {
+		t.Fatalf("rolled-back deferred write left %d entries: the failed line must be gone", len(entries))
 	}
 }
 

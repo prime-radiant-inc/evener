@@ -6,6 +6,8 @@ import (
 	"os"
 	"testing"
 
+	"github.com/spf13/afero"
+
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -45,7 +47,7 @@ func TestRecordReportsOrdinalSeqAndRecordedLength(t *testing.T) {
 	if w.RecordedLength() != third.Offset+third.Length || resumed.RecordedLength() != w.RecordedLength() {
 		t.Fatalf("writers disagree on the recorded length: %d, %d", w.RecordedLength(), resumed.RecordedLength())
 	}
-	entries := readSharedFileEntries(t, path)
+	entries := readEntries(t, afero.NewOsFs(), path)
 	if len(entries) != 3 {
 		t.Fatalf("entries = %d, want 3", len(entries))
 	}

@@ -2,7 +2,6 @@ package transcript
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -65,20 +64,10 @@ func TestWriterZeroProgressReturnsErrShortWrite(t *testing.T) {
 		t.Fatalf("next ordinal = %d, want 0: nothing was recorded", w.tail.nextOrdinal)
 	}
 
-	data, err := afero.ReadFile(fs, faultTranscriptPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'})
-	if len(lines) != 1 {
-		t.Fatalf("persisted lines = %d, want only the v2 header", len(lines))
-	}
-	var header Header
-	if err := json.Unmarshal(lines[0], &header); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateHeader(header); err != nil {
-		t.Fatalf("persisted header: %v", err)
+	entries := readEntries(t, fs, faultTranscriptPath)
+	// The header line is not an entry: no entries were written.
+	if len(entries) != 0 {
+		t.Fatalf("persisted entries = %d, want none: only the header line is present", len(entries))
 	}
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
@@ -145,13 +134,11 @@ func faultedOsWriter(t *testing.T, plan []byte) (*Writer, string) {
 // removed from the file while the writer's own position stays where the entry
 // ended, past the file's new end.
 func rollbackLostPositionPlan(extraFaults ...int) []byte {
-	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[created+2] = 0x00
-	plan[created+4] = 0x00
+	ops := []int{created + 2, created + 4}
 	for _, op := range extraFaults {
-		plan[created+op] = 0x00
+		ops = append(ops, created+op)
 	}
-	return plan
+	return faultPlan(ops...)
 }
 
 // assertSingleLandedEntry requires the file to parse as the header plus exactly
@@ -165,14 +152,12 @@ func assertSingleLandedEntry(t *testing.T, path, text string) {
 	if i := bytes.IndexByte(data, 0); i >= 0 {
 		t.Fatalf("transcript holds a zero-filled gap at byte %d: a write landed past the file's end\n%q", i, data)
 	}
-	lines := bytes.Split(bytes.TrimRight(data, "\n"), []byte{'\n'})
-	if len(lines) != 2 {
-		t.Fatalf("lines = %d, want the header and one entry\n%q", len(lines), data)
+	entries := readEntries(t, afero.NewOsFs(), path)
+	// The header line is not an entry: one entry was written.
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want one entry after the header\n%q", len(entries), data)
 	}
-	entry, err := DecodeEntry(lines[1])
-	if err != nil {
-		t.Fatalf("decode entry: %v\n%q", err, lines[1])
-	}
+	entry := entries[0]
 	if entry.Turn.Message.Text() != text {
 		t.Fatalf("entry text = %q, want %q", entry.Turn.Message.Text(), text)
 	}
@@ -334,18 +319,12 @@ func TestAppend_WholeLineFailureSpendsSequenceAcrossDoors(t *testing.T) {
 				t.Fatal("a retained whole line poisoned the writer; only a partial line does")
 			}
 
-			data, err := afero.ReadFile(fs, faultTranscriptPath)
-			if err != nil {
-				t.Fatalf("read back: %v", err)
+			entries := readEntries(t, fs, faultTranscriptPath)
+			// The header line is not an entry: one entry was written.
+			if len(entries) != 1 {
+				t.Fatalf("entries = %d, want the retained entry after the header", len(entries))
 			}
-			lines := bytes.Split(bytes.TrimRight(data, "\n"), []byte{'\n'})
-			if len(lines) != 2 {
-				t.Fatalf("lines = %d, want the header and the retained entry", len(lines))
-			}
-			entry, err := DecodeEntry(lines[1])
-			if err != nil {
-				t.Fatalf("decode retained entry: %v", err)
-			}
+			entry := entries[0]
 			if entry.Seq != 0 {
 				t.Fatalf("retained entry seq = %d, want the 0 the next append must not reuse", entry.Seq)
 			}
@@ -388,7 +367,7 @@ func TestAppend_WriteTransferredNothingLeavesWriterUsable(t *testing.T) {
 				t.Fatalf("Close: %v", err)
 			}
 
-			entries := faultTestEntries(t, fs)
+			entries := readEntries(t, fs, faultTranscriptPath)
 			if len(entries) != 1 {
 				t.Fatalf("entries a reader sees = %d, want only the append that landed", len(entries))
 			}
