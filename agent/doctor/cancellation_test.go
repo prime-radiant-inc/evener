@@ -33,6 +33,245 @@ func manyUserTurns(n int) []schema.Turn {
 	return turns
 }
 
+func TestReadersCancelMidRead(t *testing.T) {
+	transcriptFixture := func(t *testing.T) (base, sid string) {
+		t.Helper()
+		base = t.TempDir()
+		sid = newSessionsTestSID(t)
+		writeAuditSession(t, stateHomeBucket(base, hash1), sid, manyUserTurns(200), nil)
+		return base, sid
+	}
+	healthJobsFixture := func(t *testing.T) (base, sid string) {
+		t.Helper()
+		base = t.TempDir()
+		sid = newSessionsTestSID(t)
+		var jobs []jobstore.Event
+		for i := range 100 {
+			jobs = append(jobs, fiveRunTimeoutJobsFor(fmt.Sprintf("%s_%d", sid, i))...)
+		}
+		writeAuditSession(t, stateHomeBucket(base, hash1), sid, manyUserTurns(1), jobs)
+		return base, sid
+	}
+	apiLogFixture := func(t *testing.T) (base, sid string) {
+		t.Helper()
+		base = t.TempDir()
+		sid = newSessionsTestSID(t)
+		var records []apilog.APILogRecord
+		for i := range 200 {
+			records = append(records, doctorAttempt(fmt.Sprintf("ag_%d", i), 1, apilog.AttemptSuccess, 10, 100, 20, 30, 5, 0))
+		}
+		writeRichSession(t, stateHomeBucket(base, hash1), sid, nil, records, schema.SessionMeta{})
+		return base, sid
+	}
+	sessionsJobsFixture := func(t *testing.T) (base, sid string) {
+		t.Helper()
+		base = t.TempDir()
+		sid = newSessionsTestSID(t)
+		var jobs []jobstore.Event
+		for i := range 100 {
+			jobs = append(jobs, fiveRunTimeoutJobsFor(fmt.Sprintf("%s_%d", sid, i))...)
+		}
+		writeSessionsFixtureSession(t, stateHomeBucket(base, hash1), sid,
+			transcript.Header{CreatedAt: time.Now(), Model: "m"}, nil, schema.SessionMeta{Model: "m"}, jobs, time.Now())
+		return base, sid
+	}
+	sessionsDelegateFixture := func(t *testing.T) (base, sid string) {
+		t.Helper()
+		base = t.TempDir()
+		bucket := stateHomeBucket(base, hash1)
+		sid = newSessionsTestSID(t)
+		writeSessionsFixtureSession(t, bucket, sid,
+			transcript.Header{CreatedAt: time.Now(), Model: "m"}, nil, schema.SessionMeta{Model: "m"}, nil, time.Now())
+		writeDelegateEventsPerLine(t, filepath.Join(bucket, "sessions", sid, "delegates.jsonl"), manyDelegateEvents(sid, 200))
+		return base, sid
+	}
+	treeJobsFixture := func(t *testing.T) (base, rootSID string) {
+		t.Helper()
+		base, rootSID = treeFixture(t)
+		bucket := stateHomeBucket(base, hash1)
+		writeJobsEvents(t, filepath.Join(bucket, "sessions", rootSID, "jobs.jsonl"), manyJobsEvents(rootSID, 100))
+		return base, rootSID
+	}
+	jobsJournalFixture := func(t *testing.T) (base, sid string) {
+		t.Helper()
+		base = t.TempDir()
+		bucket := stateHomeBucket(base, hash1)
+		sid = sidA
+		writeSession(t, bucket, sid)
+		writeJobsEvents(t, filepath.Join(bucket, "sessions", sid, "jobs.jsonl"), manyJobsEvents(sid, 100))
+		return base, sid
+	}
+	jobsDelegateFixture := func(t *testing.T) (base, sid string) {
+		t.Helper()
+		base = t.TempDir()
+		bucket := stateHomeBucket(base, hash1)
+		sid = sidA
+		writeSession(t, bucket, sid)
+		writeDelegateEventsPerLine(t, filepath.Join(bucket, "sessions", sid, "delegates.jsonl"), manyDelegateEvents(sid, 200))
+		return base, sid
+	}
+	sessionsTranscriptFixture := func(t *testing.T) (base, sid string) {
+		t.Helper()
+		base = t.TempDir()
+		bucket := stateHomeBucket(base, hash1)
+		sid = newSessionsTestSID(t)
+		writeSessionsFixtureSession(t, bucket, sid,
+			transcript.Header{CreatedAt: time.Now(), Model: "m"}, manyUserTurns(200), schema.SessionMeta{Model: "m"}, nil, time.Now())
+		return base, sid
+	}
+
+	for _, tc := range []struct {
+		name    string
+		fixture func(t *testing.T) (base, sid string)
+		read    func(t *testing.T, ctx context.Context, base, sid string) error
+	}{
+		{
+			name:    "TranscriptHealth stops on a cancelled transcript read",
+			fixture: transcriptFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				_, err := TranscriptHealth(ctx, base, sid)
+				return err
+			},
+		},
+		{
+			name:    "TranscriptHealth stops on a cancelled jobs read",
+			fixture: healthJobsFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				_, err := TranscriptHealth(ctx, base, sid)
+				return err
+			},
+		},
+		{
+			name:    "APILog stops on a cancelled api-log decode",
+			fixture: apiLogFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				_, err := APILog(ctx, base, sid, APILogOpts{SummaryOnly: true})
+				return err
+			},
+		},
+		{
+			name:    "APIHealth stops on a cancelled api-log decode",
+			fixture: apiLogFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				_, err := APIHealth(ctx, base, sid)
+				return err
+			},
+		},
+		{
+			name:    "ListSessions stops on a cancelled jobs read",
+			fixture: sessionsJobsFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				_, err := ListSessions(ctx, base, SessionsOpts{})
+				return err
+			},
+		},
+		{
+			// One batch line per event: the countdown context fires once its allowed
+			// observations run out, and a line-per-event journal gives the scan a
+			// cancellation checkpoint per line — however few underlying reads the
+			// scan pays — instead of one per buffer fill.
+			name:    "ListSessions stops on a cancelled delegate journal read",
+			fixture: sessionsDelegateFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				_, err := ListSessions(ctx, base, SessionsOpts{})
+				return err
+			},
+		},
+		{
+			// RunAudit's per-session health read honors cancellation mid-transcript.
+			name:    "RunAudit stops on a cancelled health read",
+			fixture: transcriptFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				res, err := RunAudit(ctx, base, mustParseFixtureRunbook(t), AuditOpts{Sessions: []string{sid}})
+				if errors.Is(err, context.Canceled) && (res.SessionsChecked != 0 || len(res.Unreadable) != 0) {
+					t.Errorf("cancelled audit returned partial result: %+v", res)
+				}
+				return err
+			},
+		},
+		{
+			// The tree sweep reads each node's jobs journal and delegate cache with the
+			// caller's ctx, so a cancelled walk stops instead of running to its depth and
+			// fan-out limits.
+			name:    "Tree stops on a cancelled node scan",
+			fixture: treeJobsFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				_, err := Tree(ctx, base, sid, TreeOpts{})
+				return err
+			},
+		},
+		{
+			// The jobs report reads both journals — jobs.jsonl and the session's
+			// delegates.jsonl — with the caller's ctx.
+			name:    "Jobs stops on a cancelled jobs read",
+			fixture: jobsJournalFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				_, err := Jobs(ctx, base, sid, JobOpts{})
+				return err
+			},
+		},
+		{
+			// An empty jobs journal costs two polls, so the countdown below can only
+			// run out inside the delegate read.
+			name:    "Jobs stops on a cancelled delegate journal read",
+			fixture: jobsDelegateFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				_, err := Jobs(ctx, base, sid, JobOpts{})
+				return err
+			},
+		},
+		{
+			// The watches report reads jobs.jsonl — where watch_send_* events live — with
+			// the caller's ctx.
+			name:    "Watches stops on a cancelled jobs read",
+			fixture: jobsJournalFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				_, err := Watches(ctx, base, sid, WatchOpts{})
+				return err
+			},
+		},
+		{
+			// Count reads the transcript with the caller's ctx.
+			name:    "Count stops on a cancelled transcript read",
+			fixture: transcriptFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				_, err := Count(ctx, base, sid, "read_file")
+				return err
+			},
+		},
+		{
+			// Transcript reads the transcript with the caller's ctx.
+			name:    "Transcript stops on a cancelled transcript read",
+			fixture: transcriptFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				_, err := Transcript(ctx, base, sid, TranscriptOpts{})
+				return err
+			},
+		},
+		{
+			// Cancellation arriving while a session's transcript is being decoded stops
+			// the census with the cancellation error, even when that session is the last
+			// one (no later between-session check exists to catch it).
+			name:    "ListSessions stops on a cancelled session read",
+			fixture: sessionsTranscriptFixture,
+			read: func(t *testing.T, ctx context.Context, base, sid string) error {
+				res, err := ListSessions(ctx, base, SessionsOpts{})
+				if errors.Is(err, context.Canceled) && (len(res.Sessions) != 0 || len(res.Unreadable) != 0) {
+					t.Errorf("cancelled census returned partial data: %+v", res)
+				}
+				return err
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, sid := tc.fixture(t)
+			if err := tc.read(t, cancelMidRead(20), base, sid); !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", err)
+			}
+		})
+	}
+}
+
 func TestTranscriptHealthCancelDuringTranscriptRead(t *testing.T) {
 	base := t.TempDir()
 	sid := newSessionsTestSID(t)
