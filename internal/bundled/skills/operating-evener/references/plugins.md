@@ -62,7 +62,7 @@ Do not edit files. Report what you could not verify.
 | `model` | No | `"inherit"` | Preferred delegate model. Can select another provider |
 | `color` | No | `"blue"` | Display color |
 | `tools` | No | | A list (`[Read, Grep]`), a comma-separated string, one tool name, or `all` |
-| `skills` | No | | Skill names as a list or comma-separated string. Resolved preloads stay in the delegate prompt |
+| `skills` | No | | Skill names as a list or comma-separated string. The child checks availability |
 | `tasks` | No | | List of templates with `title`, `prompt`, and optional `reasoning_effort`, `type`, or `insert` |
 
 Use a unique name and a nonempty body. A later file can overwrite
@@ -81,8 +81,12 @@ offered by the session's `delegate` tool.
   when available. The `tools` in a launch result give the initial
   ceiling. Parent policy, delegation allowance, and sandbox limits
   still apply.
-- Use catalog names for `skills`. A missing skill can be skipped.
-  Check that required material reached the child before relying on it.
+- Use catalog names for `skills`. A parent can skip a missing skill.
+  When building a new prompt, a leaf omits `using-worktrees` because
+  it lacks `manage_worktree`. Delegates omit `gardening-memory`
+  because they cannot save memory. On restore, check the actual
+  prompt. It can retain old instructions even after the preload
+  disappears from the inventory.
 - In a private task store, `insert: parent_tasks` marks where to put
   the caller's `task_list`. Without a marker the tasks follow the
   role's templates. Give the marker a title and prompt of its own.
@@ -99,9 +103,11 @@ task and context. A caller's explicit model cannot force an override
 of a usable role preference. Avoid the role if the destination is
 uncertain and the task must stay on a particular provider.
 
-1. A usable role model wins. A bare ID tries the current instance
-   first, then the registry's highest-ranked match. A qualified
-   `instance/model` can select another instance. A slash can also
+1. A usable role model wins. For a bare ID the registry picks one
+   candidate. It prefers the current instance and looks for a ranked
+   alternative only if the current instance has no match. If the
+   candidate fails its check, go to step 2. A qualified `instance/model`
+   can select another instance. A slash can also
    belong to the current instance's own model ID. Don't assume
    `sonnet`, `opus`, or `haiku` maps to a particular model.
 2. For `inherit`, a missing preference, or a rejected preference,
@@ -117,8 +123,8 @@ uncertain and the task must stay on a particular provider.
    a rejected preference and its replacement. The separate diagnostic
    event has the title `plugin agent model unavailable`. Check the
    actual provider attempts if the destination matters.
-5. Existing delegates retain their recorded model choice, role prompt,
-   and preloaded skill content. Start a new delegate in a new session
+5. A saved delegate records its model choice, role prompt, and
+   prepared skills. Start a new delegate in a new session
    to test changes to the role file.
 
 To check a role, start a new session and ask for a delegate with the `hello-plugin:reviewer` role. A reply that only describes a review is not evidence that the delegate ran.

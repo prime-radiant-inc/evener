@@ -178,13 +178,13 @@ delivered verbatim as instruction data.
 
 ## Complete delivery at dispatch
 
-Every tracked route delivers the same complete rendered document: `use_skill`
-returns it as tool content, a leading slash or structured selection supplies
-it as separately identifiable typed context next to your preserved original
-text and arguments, and a role preload carries it in the permanent prompt.
-The activation event (`SKILL_ACTIVATED`) fires only after the complete body
-is admitted into an actual outgoing model request, not at resolution or tool
-execution time.
+`use_skill` returns a rendered document as tool content. A skill
+invoked by slash or structured selection supplies typed context next
+to the original text and arguments. For ordinary native activations,
+`SKILL_ACTIVATED` follows admission into an outgoing model request.
+[A tools-only session](../../agent/session_skill_activation.go)
+records activation when returning the tool result over MCP. Seeding
+a role preload updates the inventory without emitting that event.
 
 Delivery is complete-or-fail. `use_skill` has no default output truncation: a
 skill body is never silently shortened. A configured `use_skill` output limit
@@ -243,7 +243,60 @@ Every route a skill can take, and what each one means:
 | `user_selection` | Canonical skill item selected on the input | yes — runtime preparation at consumption | yes | tracked ordinary activation |
 | `model_tool` | Model calls `use_skill` | no — model choice under current controls | no; a same-source continuation reuses the prior record's answer | tracked ordinary activation |
 | `compaction_reload` | Reload selection honored at the next dispatch after compaction | yes, once the selection is recorded | no; reuses the prior same-source answer | restores the recorded activation's body |
-| `role_preload` | Delegate role declaration | yes — loaded before the delegate starts | no — frozen provenance | permanent-prompt / frozen-delegate lifetime |
+| `role_preload` | Delegate role declaration | Subject to preparation and child availability | No | Admitted bodies stay in the permanent prompt |
+
+### Role preloads in child sessions
+
+A parent can prepare instructions that its child cannot follow.
+The [role descriptor](../../agent/delegate_create.go) preserves what
+the parent prepared. The child checks its own tools before rendering
+a new prompt or seeding preload records.
+
+**Check the prompt as well as the inventory on restore.** With a
+valid saved launch prompt, the session can reuse the text without
+rendering again. Pruning a preload record cannot remove instructions
+already embedded in that text. A delegate can therefore see older
+instructions for a tool it cannot call.
+
+1. Keep names and rendered bodies in the same order, including when
+   appending to an inherited list. [`applyChildSkillPreloads`](../../agent/subagents.go)
+   copies the lists before appending to avoid sharing storage between
+   siblings. On a descriptor path it replaces both lists and restores
+   any frozen provenance. [Idle restore](../../agent/delegate_restore_idle.go)
+   also uses the saved bodies. `restoreFrozenSkillBodies` rejects
+   mismatched counts and blank bodies. Older descriptors can lack
+   typed metadata.
+2. [Session initialization](../../agent/session_init.go) applies child
+   tool limits and removes unavailable memory tools. Before building
+   the prompt and seeding preload records, it calls
+   [`dropUnavailableSkillPreloads`](../../agent/session_skill_activation.go).
+   This covers fresh sessions and restores. A delegate cannot save
+   memory, so it drops `gardening-memory`. Even a coordinator with
+   dispose-only worktree access lacks the full `manage_worktree`
+   needed by `using-worktrees`.
+3. Use [`SessionAvailability`](../../agent/skill/availability.go) for
+   the capability check. When a catalog entry exists, the check uses
+   `DescriptorAvailable`. A recorded source that differs from a
+   bundled winner preserves the exception for non-bundled Code Mode
+   guides. Without a catalog entry, the check uses `SkillAvailable`
+   by name.
+4. Drop unavailable name and body pairs and matching metadata. Preserve
+   the order, bytes, and provenance of survivors. The filter leaves
+   bodies without an aligned list of names alone, so keep production
+   producers aligned. Prune stale `Preload` records even when restored
+   inventory is the only evidence. Preserve an `Ordinary` record under
+   the same name, remove empty entries, and advance the inventory
+   revision on change. `seedFrozenSkillPreloads` fills missing records
+   without overwriting restored ones.
+
+[Preload tests](../../agent/session_skill_preload_availability_test.go)
+check typed request envelopes and inventory records, including a
+restore with no matching body in the spawn configuration. The
+[cold restore fixture](../../agent/delegate_resource_runtime_test.go)
+omits the prompt in the transcript header. To check reuse, also
+exercise a restore with a saved prompt that contains the old body.
+Use a session that can save memory as the positive control. In a delegate,
+check that a second, available skill survives alongside the refusal.
 
 ## Canonical skill input on AppWire
 

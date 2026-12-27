@@ -181,7 +181,11 @@ There is no `evener plugin validate` command.
   The parser drops blank entries. [Delegate creation](../../agent/delegate_create.go)
   stops if it cannot persist a skill operation ID. It skips failed
   activations and empty content, and freezes the catalog names,
-  rendered bodies, and metadata of the remaining preloads.
+  rendered bodies, and metadata of the remaining preloads. The
+  [child checks availability](skills.md#role-preloads-in-child-sessions)
+  against its own tools at startup and on restore. Check the actual
+  prompt. A valid saved prompt can retain instructions even after
+  the preload record disappears.
 - **Tasks.** Supply a list of objects. The parser copies string fields
   and validates string `reasoning_effort` values. It can accept a
   missing title or prompt. [`ExpandParentTasks`](../../agent/task/task_store.go)
