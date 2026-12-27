@@ -440,8 +440,8 @@ export function buildCommands(): Command[] {
             hint: m.provider,
           }));
         },
-        // The session queues a mid-turn pick. Acknowledgment precedes the
-        // boundary check against settled history (agent/session.go).
+        // A queued change usually waits for the turn boundary. During
+        // a quota wait it can apply before retry (agent/session_quota_wait.go).
         run: (ctx, item) => {
           if (!ctx.sessionRef) return undefined;
           const { provider, model: modelId } = splitModelId(item.id);

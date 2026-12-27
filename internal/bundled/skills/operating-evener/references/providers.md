@@ -97,7 +97,7 @@ When a live model list from the endpoint has usable models, the visible set is t
 
 ## Switching and fallbacks
 
-- For browser commands, start with an empty native Evener composer and no attachments or chips. External harnesses handle their own messages. Use the model picker or submit `/model provider/model` in the session's composer. Use an ID from that host's list. A mid-turn choice can queue. Check the result at the turn boundary, when Evener can still reject a change that would lose history.
+- For browser commands, start with an empty native Evener composer and no attachments or chips. External harnesses handle their own messages. Use the model picker or submit `/model provider/model` in the session's composer. Use an ID from that host's list. A mid-turn choice usually queues for the turn boundary. During a quota wait, it can apply before the next retry. Verify the active model. Evener can still reject a change that would lose history.
 - A new session takes its model from the form, or `model` in `launch.toml`, or `EVENER_MODEL`. A one-shot run uses `--model` or `EVENER_MODEL`.
 - `model_fallbacks` (**Model fallbacks** in launch settings, or `--model-fallback` on `evener serve`) is tried in order after a permanent provider error such as 403, 404 or an exhausted quota. Ordinary rate limits are retried on the same model and do not reach the fallbacks. A fallback on another instance must have the same surface (tool and prompt family).
 - Side calls (session naming, summarization) use an explicitly set `fast_cheap_model`, then the instance's `cheap_model`, then the session's model.

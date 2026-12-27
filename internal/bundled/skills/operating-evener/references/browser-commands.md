@@ -14,8 +14,10 @@
    the session or `/find` to search it. Use `/copy-id` for the session
    ref. Write a sentence before any slash example meant as prose.
 4. Verify the effect in the target session. For example, `/project`
-   reveals the session in the sidebar. For model changes, check the
-   actual model after the turn ends. See `references/providers.md`.
+   reveals the session in the sidebar. Check which model actually
+   ran after a change. A switch usually waits for the turn boundary
+   but can apply before a retry during a quota wait. See
+   `references/providers.md`.
    For commands that expand templates, see `references/skills.md`.
 
 **Start with prompt** includes the prompt in the URL. Preserve any

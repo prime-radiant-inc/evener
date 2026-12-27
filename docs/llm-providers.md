@@ -30,9 +30,11 @@ Models are written `provider/model`, such as `anthropic/claude-opus-5`.
 For built-in browser commands, start in a native Evener session with
 an empty message box and no attachments or chips. Otherwise the
 command can go through as a message. Send `/model provider/model`
-using the model's full ID. During a turn Evener queues the change.
-Check the model again when the turn ends. Evener can reject a switch
-if the new model can't use the session history.
+using the model's full ID. During a turn Evener usually queues
+the change until the turn ends. During a quota wait, switching can
+wake the turn and retry on the chosen model. Check which model
+actually ran. Evener can reject a switch if the new model can't
+use the session history.
 
 To see what's available on a machine, run:
 
