@@ -168,6 +168,7 @@ export function wireTurn(id: string, items: ThreadItem[], overrides: Partial<Tur
   };
 }
 
+// A wire turn holding one shell commandExecution tool item for callId; pass overrides for fields that differ.
 export function toolWireTurn(
   turnId: string,
   itemId: string,
