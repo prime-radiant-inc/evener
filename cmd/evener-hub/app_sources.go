@@ -255,7 +255,14 @@ func isTargetDeletedError(err error) bool {
 // legacy pages.
 func isOlderPeerWindowRefusal(err error) bool {
 	wireErr, ok := wireErrorFromError(err)
-	return ok && wireErr.Code == appwire.CodeInvalidParams
+	if !ok || wireErr.Code != appwire.CodeInvalidParams {
+		return false
+	}
+	// A stale cursor or missing turn also uses InvalidParams. Those are
+	// answers about the requested history, not refusals of window fields.
+	data, _ := appwire.DecodedErrorData(wireErr.Data)
+	return data.EvenerErrorInfo == "" || data.EvenerErrorInfo == appwire.ErrorInvalidParams ||
+		data.EvenerErrorInfo == appwire.ErrorWindowUnsupportedOnDaemon
 }
 
 // typedWireErrorData returns the error data carried by a wire error. The wire

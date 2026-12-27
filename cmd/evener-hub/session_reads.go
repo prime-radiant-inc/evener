@@ -229,30 +229,52 @@ func trimDiscoveryRows(rows []appwire.Thread) {
 	}
 }
 
+func (o *sessionOperations) turnsFromRead(ctx context.Context, p appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+	read, err := o.read(ctx, appwire.ThreadReadParams{
+		Ref: p.Ref, ThreadID: p.ThreadID, IncludeTurns: true, ItemLimit: p.ItemLimit,
+		ThreadWindowParams: p.ThreadWindowParams,
+	}, false)
+	if err != nil {
+		return appwire.ThreadTurnsListResponse{}, err
+	}
+	return appsource.ReadHistoryIdentity(read).StampPage(appwire.ThreadTurnsListResponse{
+		Data: read.Thread.Turns, NextCursor: read.OlderCursor, Window: read.Window,
+	}), nil
+}
+
 func (o *sessionOperations) turns(ctx context.Context, p appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
 	p.Ref = canonicalTurnsListRef(p.Ref, p.ThreadID)
 	if p.Cursor == "" {
-		read, err := o.read(ctx, appwire.ThreadReadParams{
-			Ref: p.Ref, ThreadID: p.ThreadID, IncludeTurns: true, ItemLimit: p.ItemLimit,
-			ThreadWindowParams: p.ThreadWindowParams,
-		}, false)
-		if err != nil {
-			return appwire.ThreadTurnsListResponse{}, err
+		// A messages-only client needs no thread metadata. A caller asking
+		// for serving facts also needs the execution frontier, which only
+		// thread/read can supply when the peer lacks versioned history.
+		if p.TurnWindow == nil || !slices.Equal(p.ItemTypes, []string{"messages"}) || appwire.HistoryServingFactsRequested(ctx) {
+			return o.turnsFromRead(ctx, p)
 		}
-		page := appsource.ReadHistoryIdentity(read).StampPage(appwire.ThreadTurnsListResponse{Data: read.Thread.Turns, NextCursor: read.OlderCursor})
-		// The identity stamp owns the history fields only; the windowed read's
-		// own page arrangement survives.
-		page.Window = read.Window
-		return page, nil
+		ref, err := appwire.ParseRef(p.Ref)
+		if err != nil || ref.SourceID == appwire.LocalSourceID {
+			return o.turnsFromRead(ctx, p)
+		}
 	}
 	if err := appwire.ValidateThreadTurnsListParams(p); err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
 	}
 	source, err := sourceForThreadWithDeletionFence(ctx, o.cfg, o.sources, p.Ref, p.ThreadID)
+	if p.Cursor == "" {
+		if isTargetDeletedError(err) {
+			return appwire.ThreadTurnsListResponse{}, err
+		}
+		remote, ok := source.(*appsource.RemoteHubSource)
+		if err != nil || !ok {
+			// The read path resolves local history and missing sources.
+			return o.turnsFromRead(ctx, p)
+		}
+		return liveTranscriptWindowOwned(ctx, remote, p, o)
+	}
 	liveAttempted := err == nil
 	if err == nil {
 		if p.TurnWindow != nil {
-			page, continuationErr := continueLiveTranscriptWindowOwned(ctx, source, p, o)
+			page, continuationErr := liveTranscriptWindowOwned(ctx, source, p, o)
 			if continuationErr == nil {
 				return page, nil
 			}
@@ -308,24 +330,36 @@ func canonicalTurnsListRef(ref, threadID string) string {
 }
 
 func continueLiveTranscriptWindow(ctx context.Context, source appsource.Source, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-	return continueLiveTranscriptWindowOwned(ctx, source, params, nil)
+	return liveTranscriptWindowOwned(ctx, source, params, nil)
 }
 
-func continueLiveTranscriptWindowOwned(
+func liveTranscriptWindowOwned(
 	ctx context.Context,
 	source appsource.Source,
 	params appwire.ThreadTurnsListParams,
 	owner *sessionOperations,
 ) (appwire.ThreadTurnsListResponse, error) {
-	advertised := sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
-	// A remote hub owns its saved window whether or not its thread row
-	// advertises the live daemon's capability, so the controller forwards every
-	// continuation form and passes the hub's typed failure through.
+	// A remote hub can serve saved windows without a live daemon. Consult
+	// the roster only if the peer cannot serve the requested window.
+	var refusal error
 	if remote, ok := source.(*appsource.RemoteHubSource); ok {
-		page, listErr := remote.ListTurns(ctx, params)
 		continuation := params.Cursor != ""
+		var page appwire.ThreadTurnsListResponse
+		var listErr error
+		if !continuation && owner != nil {
+			// Initial message windows are non-subscribing reads. A cursor
+			// instead names one specific page and cannot recover by retrying.
+			page, listErr = liveThreadRead(ctx, owner.relays, remote, appwire.ThreadReadParams{}, func(readCtx context.Context) (appwire.ThreadTurnsListResponse, error) {
+				return remote.ListTurns(readCtx, params)
+			})
+		} else {
+			page, listErr = remote.ListTurns(ctx, params)
+		}
 		latestWindow := params.TurnWindow != nil && params.TurnWindow.Latest > 0
 		if listErr == nil && page.Window != nil {
+			if err := appwire.ValidateThreadTurnsListItemResponse(page); err != nil {
+				return appwire.ThreadTurnsListResponse{}, err
+			}
 			thread := enrichSourcedThreadImages(source, appwire.Thread{Turns: page.Data})
 			page.Data = thread.Turns
 			if owner != nil {
@@ -340,19 +374,28 @@ func continueLiveTranscriptWindowOwned(
 			}
 			return page, nil
 		}
-		if listErr == nil && !continuation && params.TurnWindow == nil {
-			return page, nil
-		}
-		if listErr == nil && !continuation && !latestWindow {
-			return appwire.ThreadTurnsListResponse{}, appwire.WindowUnsupportedOnDaemon()
-		}
-		// A controller-owned continuation of a window this hub rebuilt, or a
-		// latest window, may still be answered from the peer's legacy pages
-		// below. The peer's own refusals of those requests carry no content.
-		fallBack := !advertised && isOlderPeerWindowRefusal(listErr) && (continuation || latestWindow)
-		if listErr != nil && !fallBack {
+		if listErr != nil && !isOlderPeerWindowRefusal(listErr) {
 			return appwire.ThreadTurnsListResponse{}, listErr
 		}
+		if !continuation {
+			if params.TurnWindow == nil {
+				return page, listErr
+			}
+			// Only a latest window can be rebuilt from a legacy read.
+			if latestWindow && owner != nil {
+				return owner.turnsFromRead(ctx, params)
+			}
+			if listErr != nil {
+				return appwire.ThreadTurnsListResponse{}, listErr
+			}
+			return appwire.ThreadTurnsListResponse{}, appwire.WindowUnsupportedOnDaemon()
+		}
+		// A controller-owned cursor can resume a locally rebuilt window.
+		refusal = listErr
+	}
+	advertised := sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
+	if refusal != nil && advertised {
+		return appwire.ThreadTurnsListResponse{}, refusal
 	}
 	itemLimit, err := normalizeTranscriptWindowItemLimit(params.TurnWindow, params.ItemLimit, params.ItemsView)
 	if err != nil {
