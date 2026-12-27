@@ -218,11 +218,46 @@ When Evener installs or updates a copy of a plugin, a link to a file in the same
 
 ## Add a delegate role
 
-A role gives a delegate its own instructions and tool list. Ask Evener to add a `reviewer` role to your plugin that can only read and search. Then, in a new session:
+A role gives a delegate its own instructions and a choice of tools.
+For example, put this in `agents/reviewer.md` under the plugin root.
 
-> Delegate a review of the current change using the hello-plugin:reviewer role. Return its findings and what it didn't check.
+```markdown
+---
+name: reviewer
+description: Check a change for regressions.
+model: inherit
+tools: [Read, Grep, Glob]
+---
+Review the change. Report defects with file names and line numbers.
+List any files you could not check.
+```
 
-Check that a delegate actually starts. A reply that only describes a review isn't proof. A role can't have more access than the session that starts it.
+Load the plugin in a new session where delegation is available.
+For a plugin named `hello-plugin`, try this request.
+
+> Delegate a review of the current change using the hello-plugin:reviewer
+> role. Tell me which model Evener selected and what the reviewer found.
+
+Check that the delegate started. The role requests tools within the
+parent's limits. Evener can also give the child tools to report results,
+use skills, and manage its own tasks and jobs. Check the
+[sandbox](sandboxing.md) before relying on a read-only role.
+
+**Check the destination before sharing sensitive work.** A plugin
+can select another configured provider, even if the role gives only
+a model name. This can change which account pays and where your code
+goes. A usable role preference takes priority over the model in the
+delegation request.
+
+For a portable role, use `model: inherit` or omit `model`. Evener
+then uses the requested model if supplied. Otherwise it uses the
+parent's. An unavailable preference can trigger the same fallback
+order with a warning. An invalid explicit fallback can stop the launch.
+
+Also check **Model fallbacks** in the session's launch settings.
+Even with `inherit`, Evener can retry a failed request with another
+provider and send it the conversation. The model shown at launch
+identifies the first choice.
 
 To point the reviewer to a file in your plugin, use `${CLAUDE_PLUGIN_ROOT}/references/checklist.md` in the body of `agents/reviewer.md`. When Evener loads the role, it replaces `${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}` with that plugin's directory. Other variables stay literal.
 

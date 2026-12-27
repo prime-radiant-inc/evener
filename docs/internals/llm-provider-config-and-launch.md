@@ -435,10 +435,12 @@ saved before the upgrade that named `kimi`, `glm`, `kimi-anthropic`, or
 `openrouter-anthropic` (see
 ["Upgrading from the old schema"](#upgrading-from-the-old-schema) below).
 
-A plugin agent's `model:` is advisory. If its instance or model is unavailable,
-Evener warns and falls back to the delegate call's explicit model, or to the
-parent model if none was supplied. An invalid explicit model override still
-fails. See [plugin model selection](subagent-runtime-contracts.md#plugin-and-agent-loading).
+A plugin role can select another configured instance, even with a
+bare model ID. Its preference takes priority over the caller's model.
+When the preference fails, Evener tries any explicit fallback and
+otherwise inherits the parent. An invalid fallback can stop launch.
+A delegate records the chosen instance and model for restoration.
+See [delegate model selection](subagent-runtime-contracts.md#choosing-a-delegate-model).
 
 Cost display follows the same registry-driven rule everywhere it appears —
 the model picker, a live session, and past-session history: it's priced
@@ -1319,20 +1321,24 @@ injected at construction (cycle-free: `cmd/evener` builds the closure;
 
 - `SessionConfig.ResolveProfile func(ref string) (*provider.Profile, error)`,
   wired in `cmd/evener/serve.go` + `run.go`.
-- `Session.resolveProfileForRef(base, ref)`: when `base.CrossProviderRef(ref)`
-  reports the reference names another instance (the prefix differs from the
-  current instance, and the current instance doesn't itself serve the whole
-  ref as a namespaced model id — an OpenRouter id like
-  `anthropic/claude-opus-5` stays on the `openrouter` instance) **and** a
-  resolver is set, the resolver is called and `s.profile` is swapped
-  (preserving communicate/allowed-decisions overrides, and re-running
-  provider-specific tool registration via `reapplyProviderSpecificTools`).
-  Otherwise, `profile.WithModel(ref)` handles it within the current instance.
-- `SetModel`, explicit delegate model arguments, and `model_fallbacks` route
-  through this. Plugin-agent `model` metadata is different: it's advisory,
-  checked only against models the current instance already serves, and never
-  switches instances — an unavailable plugin model falls through to the
-  explicit delegate model and then the parent model.
+- [`Session.resolveProfileForRef`](../../agent/session.go) returns a
+  candidate profile. `base.CrossProviderRef(ref)` recognizes a different
+  instance prefix unless the current instance serves the entire reference
+  as a model ID. For example, an OpenRouter session can keep
+  `anthropic/claude-opus-5` on OpenRouter. A cross-instance reference
+  uses the injected resolver when available. Otherwise `base.WithModel`
+  handles the reference on the current instance.
+- `model_fallbacks` and delegate model arguments use that path.
+  [Plugin role preferences](subagent-runtime-contracts.md#choosing-a-delegate-model)
+  can first locate a different instance through `Registry.FindModel`.
+  Selecting the child's profile leaves the parent on its original model.
+- `resolveModelSwitchProfile` also handles session picks that name the
+  instance separately. Such a pick targets that instance even if the
+  current instance serves the combined ID. At commit, the session carries
+  communication overrides across providers, replaces `s.profile`,
+  and rebuilds tool definitions. Once the launch prompt is frozen,
+  [`refreshSystemPromptCache`](../../agent/session_prompts.go) keeps
+  it intact and schedules an environment update for the next request.
 - A runtime switch requested while a turn is running is queued and applied at
   the turn boundary, not refused: the running turn finishes on the model it
   started with, and the next turn (typically the message the user was typing

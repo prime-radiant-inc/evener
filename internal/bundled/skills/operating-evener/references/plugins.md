@@ -77,13 +77,73 @@ Do not edit files. Report what you could not verify.
 | --- | --- | --- | --- |
 | `name` | Yes | | Role name |
 | `description` | Yes | | When to delegate to it |
-| `model` | No | `"inherit"` | Model for the delegate |
+| `model` | No | `"inherit"` | Preferred delegate model. Can select another provider |
 | `color` | No | `"blue"` | Display color |
 | `tools` | No | | A list (`[Read, Grep]`), a comma-separated string, one tool name, or `all` |
-| `skills` | No | | Skills to preload, as a list or comma-separated string; they stay in the delegate's prompt for its life |
-| `tasks` | No | | Default workflow tasks: `title`, `prompt`, optional `reasoning_effort`, `type`, `insert` |
+| `skills` | No | | Skill names as a list or comma-separated string. The child checks availability |
+| `tasks` | No | | List of templates with `title`, `prompt`, and optional `reasoning_effort`, `type`, or `insert` |
 
-The body is the role's instructions. In `tools`, `all` works only on its own (not inside a list), a bare `*` is rejected, and Claude-style tool names map to Evener names. A role cannot give a delegate more than its parent may use. Delegates already created keep their role after an edit.
+Use a unique name and a nonempty body. A later file can overwrite
+a role of the same name. Put the instructions in the body.
+`${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}` expand to the plugin
+directory there. Name plugin roles as `plugin:role` except for
+`coordinator-workflow`, which exposes bare role names. Use the names
+offered by the session's `delegate` tool.
+
+- `tools: all` requests the full set the child may use. A list
+  containing `all` or `*` fails, as does scalar `*`. An empty list
+  leaves the default policy in force. Use an explicit nonempty list
+  to narrow the role. Claude names like `Read` map to Evener tools.
+  A role can also receive tools to manage tasks, use skills, and
+  watch its own jobs. Check the role summary under `agent_type`
+  when available. The `tools` in a launch result give the initial
+  ceiling. Parent policy, delegation allowance, and sandbox limits
+  still apply.
+- Use catalog names for `skills`. A parent can skip a missing skill.
+  When building a new prompt, a leaf omits `using-worktrees` because
+  it lacks `manage_worktree`. Delegates omit `gardening-memory`
+  because they cannot save memory. On restore, check the actual
+  prompt. It can retain old instructions even after the preload
+  disappears from the inventory.
+- In a private task store, `insert: parent_tasks` marks where to put
+  the caller's `task_list`. Without a marker the tasks follow the
+  role's templates. Give the marker a title and prompt of its own.
+  It becomes an ordinary task when the caller supplies no tasks.
+  A delegate sharing the parent's task store rejects a nonempty
+  `task_list`.
+
+### Check where the delegate will run
+
+Read `model` before delegating sensitive work. Check the user's
+permitted providers, accounts, and budget. A role can switch instances
+even when it gives only a model ID. That instance can receive the
+task and context. A caller's explicit model cannot force an override
+of a usable role preference. Avoid the role if the destination is
+uncertain and the task must stay on a particular provider.
+
+1. A usable role model wins. For a bare ID the registry picks one
+   candidate. It prefers the current instance and looks for a ranked
+   alternative only if the current instance has no match. If the
+   candidate fails its check, go to step 2. A qualified `instance/model`
+   can select another instance. A slash can also
+   belong to the current instance's own model ID. Don't assume
+   `sonnet`, `opus`, or `haiku` maps to a particular model.
+2. For `inherit`, a missing preference, or a rejected preference,
+   Evener tries the caller's `model` if supplied. Resolution errors
+   here stop the launch. Otherwise the delegate inherits the parent's
+   model. `fork_context` requires the same instance and model as the
+   parent.
+3. Check the parent's `model_fallbacks` before launch, even with
+   `inherit` or `fork_context`. A failure during a model call can send
+   the request and history to another configured instance.
+4. Check `model` and `warnings` in the `delegate` result when present.
+   The model names the selected primary. The warning text identifies
+   a rejected preference and its replacement. The separate diagnostic
+   event has the title `plugin agent model unavailable`. Check the
+   actual provider attempts if the destination matters.
+5. A saved delegate records its model choice, role prompt, and
+   prepared skills. Start a new delegate in a new session
+   to test changes to the role file.
 
 To check a role, start a new session and ask for a delegate with the `hello-plugin:reviewer` role. A reply that only describes a review is not evidence that the delegate ran.
 
