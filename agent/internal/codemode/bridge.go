@@ -979,6 +979,15 @@ type cellRun struct {
 	newlyPublishedBlobs []string
 	totalBlobBytes      int64
 	blobUploadErr       error
+
+	donePayload   codemodewire.CellDonePayload
+	gotCellDone   bool
+	pipeErr       error
+	timedOut      bool
+	outerCanceled bool
+	hookStopped   bool
+	hookReason    string
+	discardWorker bool
 }
 
 // prepareCellExecution validates the request, derives the per-cell budget,
@@ -1145,174 +1154,161 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	defer run.reacquireCancel()
 	run.startTimer()
 	run.startFrameReader()
+	run.initHostCallState()
+	run.runLoop()
+	cancelledInFlight := run.settleCell()
+	run.applyOutcome(cancelledInFlight)
+	checkpointWarning := run.stageWorkspaceCheckpoint()
+	run.finishOutput(checkpointWarning)
+	return run.res
+}
 
-	clk := run.clk
-	limits := run.limits
-	startTime := run.startTime
-	res := run.res
-	maxOutputTokens := run.maxOutputTokens
-	cellGen := run.cellGen
-	epoch := run.epoch
-	evalReqID := run.evalReqID
-	cellCancel := run.cellCancel
-	hookStopCh := run.hookStopCh
-	readHookStopReason := run.readHookStopReason
-	timer := run.timer
-	timeoutCh := run.timeoutCh
-	frameCh := run.frameCh
-	stopRead := run.stopRead
-	readerDone := run.readerDone
+func (r *cellRun) initHostCallState() {
+	r.replyCh = make(chan hostReply, r.limits.MaxOutstandingHostCalls+8)
+	r.loopDone = make(chan struct{})
+	r.phaseRing = make([]schema.CodePhaseRecord, 0, maxRecordedPhases)
+	r.mediaHandles = make(map[string]*BridgeMedia)
+	r.llmSem = make(chan struct{}, r.limits.MaxLLMConcurrency)
+	r.agentSem = make(chan struct{}, r.limits.MaxAgentConcurrency)
+	r.inFlightLabels = make(map[string]string)
+	r.blobStreams = make(map[string]*inboundBlobStream)
+	r.completedBlobs = make(map[string]string) // workerBlobID -> daemon SHA-256 hex
+}
 
-	run.replyCh = make(chan hostReply, limits.MaxOutstandingHostCalls+8)
-	run.loopDone = make(chan struct{})
-	run.phaseRing = make([]schema.CodePhaseRecord, 0, maxRecordedPhases)
-	run.mediaHandles = make(map[string]*BridgeMedia)
-	run.llmSem = make(chan struct{}, limits.MaxLLMConcurrency)
-	run.agentSem = make(chan struct{}, limits.MaxAgentConcurrency)
-	run.inFlightLabels = make(map[string]string)
-	run.blobStreams = make(map[string]*inboundBlobStream)
-	run.completedBlobs = make(map[string]string) // workerBlobID -> daemon SHA-256 hex
-	var (
-		donePayload   codemodewire.CellDonePayload
-		gotCellDone   bool
-		pipeErr       error
-		timedOut      bool
-		outerCanceled bool
-		hookStopped   bool
-		hookReason    string
-	)
-
+func (r *cellRun) runLoop() {
 loop:
 	for {
 		// Release the CPU permit while the worker VM is suspended awaiting an
 		// agent_run or agent_wait reply and no inbound/outbound frames are
 		// immediately ready, so a recursive run_code child on the same pool can
 		// acquire it instead of deadlocking.
-		if run.agentWaitCalls.Load() > 0 && run.inFlight > 0 && len(frameCh) == 0 && len(run.replyCh) == 0 && req.Lease.HasCPUPermit() {
-			req.Lease.ReleaseCPUPermit()
+		if r.agentWaitCalls.Load() > 0 && r.inFlight > 0 && len(r.frameCh) == 0 && len(r.replyCh) == 0 && r.req.Lease.HasCPUPermit() {
+			r.req.Lease.ReleaseCPUPermit()
 		}
 
 		select {
-		case fr := <-frameCh:
+		case fr := <-r.frameCh:
 			if fr.err != nil {
-				pipeErr = fr.err
+				r.pipeErr = fr.err
 				break loop
 			}
 			f := fr.frame
-			if f.WorkerEpoch != epoch || f.CellGen != cellGen {
+			if f.WorkerEpoch != r.epoch || f.CellGen != r.cellGen {
 				continue
 			}
 			switch f.Type {
 			case codemodewire.FrameCellOutput:
 				var out codemodewire.CellOutputPayload
 				if codemodewire.DecodePayload(f, &out) == nil {
-					appendBoundedOutput(&run.outputBuf, &run.outputBytes, &run.outputCapped, limits.MaxUncompressedOutputBytes, out.Data, out.Continuation)
+					appendBoundedOutput(&r.outputBuf, &r.outputBytes, &r.outputCapped, r.limits.MaxUncompressedOutputBytes, out.Data, out.Continuation)
 				}
 			case codemodewire.FrameBlobChunk:
 				var ch codemodewire.BlobChunkPayload
 				if err := codemodewire.DecodePayload(f, &ch); err != nil {
-					run.blobUploadErr = err
+					r.blobUploadErr = err
 				} else {
-					run.handleBlobChunk(ch)
+					r.handleBlobChunk(ch)
 				}
 			case codemodewire.FrameHostCall:
-				run.dispatchHostCall(f)
+				r.dispatchHostCall(f)
 			case codemodewire.FrameCellDone:
-				if run.hookStoppedFlag.Load() {
-					hookStopped = true
-					hookReason = readHookStopReason()
+				if r.hookStoppedFlag.Load() {
+					r.hookStopped = true
+					r.hookReason = r.readHookStopReason()
 					break loop
 				}
-				if err := codemodewire.DecodePayload(f, &donePayload); err != nil {
-					pipeErr = err
+				if err := codemodewire.DecodePayload(f, &r.donePayload); err != nil {
+					r.pipeErr = err
 				} else {
-					gotCellDone = true
+					r.gotCellDone = true
 				}
 				break loop
 			}
 
-		case rep := <-run.replyCh:
-			if run.inFlight > 0 {
-				run.inFlight--
+		case rep := <-r.replyCh:
+			if r.inFlight > 0 {
+				r.inFlight--
 			}
-			if run.hookStoppedFlag.Load() {
-				hookStopped = true
-				hookReason = readHookStopReason()
+			if r.hookStoppedFlag.Load() {
+				r.hookStopped = true
+				r.hookReason = r.readHookStopReason()
 				break loop
 			}
-			if err := run.writeHostResponse(rep); err != nil {
+			if err := r.writeHostResponse(rep); err != nil {
 				switch {
-				case run.hookStoppedFlag.Load():
-					hookStopped = true
-					hookReason = readHookStopReason()
-				case run.timedOutFlag.Load():
-					timedOut = true
-				case outerTurnCtx.Err() != nil:
-					outerCanceled = true
+				case r.hookStoppedFlag.Load():
+					r.hookStopped = true
+					r.hookReason = r.readHookStopReason()
+				case r.timedOutFlag.Load():
+					r.timedOut = true
+				case r.outerTurnCtx.Err() != nil:
+					r.outerCanceled = true
 				default:
-					pipeErr = err
+					r.pipeErr = err
 				}
 				break loop
 			}
 
-		case reason := <-hookStopCh:
-			hookStopped = true
-			hookReason = reason
+		case reason := <-r.hookStopCh:
+			r.hookStopped = true
+			r.hookReason = reason
 			break loop
 
-		case <-timeoutCh:
-			timedOut = true
+		case <-r.timeoutCh:
+			r.timedOut = true
 			break loop
 
-		case <-outerTurnCtx.Done():
-			outerCanceled = true
+		case <-r.outerTurnCtx.Done():
+			r.outerCanceled = true
 			break loop
 		}
 	}
+}
 
+func (r *cellRun) settleCell() []string {
 	// Settlement fence: immediately cancel all in-flight host calls and close
-	// the loop signal so host-call goroutines cannot block on run.replyCh.
-	cancelledInFlight := run.snapshotInFlightLabels()
-	close(run.loopDone)
-	timer.Stop()
-	cellCancel()
+	// the loop signal so host-call goroutines cannot block on replyCh.
+	cancelledInFlight := r.snapshotInFlightLabels()
+	close(r.loopDone)
+	r.timer.Stop()
+	r.cellCancel()
 
 	// If the worker has not yet sent cell_done (timeout, cancel, or hookStop),
 	// send cancel_cell and drain up to CancelDrainTimeout; discard the worker on
 	// any timeout/cancel/hookStop so partial mutations to pre-existing workspace
 	// keys can never leak into a later cell.
-	discardWorker := timedOut || outerCanceled || hookStopped
+	r.discardWorker = r.timedOut || r.outerCanceled || r.hookStopped
 	var cancelWriteDone chan struct{}
-	if !gotCellDone && pipeErr == nil {
+	if !r.gotCellDone && r.pipeErr == nil {
 		reason := "canceled"
-		if timedOut {
+		if r.timedOut {
 			reason = "timeout"
-		} else if hookStopped {
+		} else if r.hookStopped {
 			reason = "hook_stopped"
 		}
-		if cancelFrame, err := codemodewire.NewFrame(codemodewire.FrameCancelCell, epoch, cellGen, evalReqID, codemodewire.CancelCellPayload{Reason: reason}); err == nil {
+		if cancelFrame, err := codemodewire.NewFrame(codemodewire.FrameCancelCell, r.epoch, r.cellGen, r.evalReqID, codemodewire.CancelCellPayload{Reason: reason}); err == nil {
 			cancelWriteDone = make(chan struct{})
 			go func() {
 				defer close(cancelWriteDone)
-				_ = req.Lease.WriteFrame(cancelFrame)
+				_ = r.req.Lease.WriteFrame(cancelFrame)
 			}()
 		}
-		drainTimer := clk.NewTimer(limits.CancelDrainTimeout)
+		drainTimer := r.clk.NewTimer(r.limits.CancelDrainTimeout)
 	drain:
 		for {
 			select {
-			case fr := <-frameCh:
+			case fr := <-r.frameCh:
 				if fr.err != nil {
-					discardWorker = true
+					r.discardWorker = true
 					break drain
 				}
-				if fr.frame.Type == codemodewire.FrameCellDone && fr.frame.WorkerEpoch == epoch && fr.frame.CellGen == cellGen {
-					_ = codemodewire.DecodePayload(fr.frame, &donePayload)
-					gotCellDone = true
+				if fr.frame.Type == codemodewire.FrameCellDone && fr.frame.WorkerEpoch == r.epoch && fr.frame.CellGen == r.cellGen {
+					_ = codemodewire.DecodePayload(fr.frame, &r.donePayload)
+					r.gotCellDone = true
 					break drain
 				}
 			case <-drainTimer.C():
-				discardWorker = true
+				r.discardWorker = true
 				break drain
 			}
 		}
@@ -1321,120 +1317,125 @@ loop:
 
 	// Stop accepting frames from the reader goroutine before discarding so a
 	// full frameCh can never deadlock the reader during teardown.
-	close(stopRead)
+	close(r.stopRead)
 
-	if pipeErr != nil || req.Lease.RSSKilled() || !gotCellDone {
-		discardWorker = true
+	if r.pipeErr != nil || r.req.Lease.RSSKilled() || !r.gotCellDone {
+		r.discardWorker = true
 	}
 
 	// Unblock reader goroutine (stdout) and any blocked cancel_cell write (stdin)
 	// by discarding the worker before joining.
-	if discardWorker {
-		req.Lease.Discard()
+	if r.discardWorker {
+		r.req.Lease.Discard()
 	}
 
 	// Join every goroutine before returning.
 	if cancelWriteDone != nil {
 		<-cancelWriteDone
 	}
-	run.closeAllBlobStreams(context.Canceled)
-	run.hostCallWG.Wait()
-	<-readerDone
-	if !hookStopped && run.hookStoppedFlag.Load() {
-		hookStopped = true
-		hookReason = readHookStopReason()
-		if !discardWorker {
-			discardWorker = true
-			req.Lease.Discard()
+	r.closeAllBlobStreams(context.Canceled)
+	r.hostCallWG.Wait()
+	<-r.readerDone
+	if !r.hookStopped && r.hookStoppedFlag.Load() {
+		r.hookStopped = true
+		r.hookReason = r.readHookStopReason()
+		if !r.discardWorker {
+			r.discardWorker = true
+			r.req.Lease.Discard()
 		}
 	}
+	return cancelledInFlight
+}
 
-	durMS := max(clk.Now().Sub(startTime).Milliseconds(), 0)
-	res.DurationMS = durMS
-	res.DiscardWorker = discardWorker
-	res.HookStopped = hookStopped
-	res.HookStopReason = hookReason
-	res.OutputCappedAtIngress = run.outputCapped
+func (r *cellRun) applyOutcome(cancelledInFlight []string) {
+	durMS := max(r.clk.Now().Sub(r.startTime).Milliseconds(), 0)
+	r.res.DurationMS = durMS
+	r.res.DiscardWorker = r.discardWorker
+	r.res.HookStopped = r.hookStopped
+	r.res.HookStopReason = r.hookReason
+	r.res.OutputCappedAtIngress = r.outputCapped
 
-	res.Evidence.Phases, res.Evidence.OmittedCalls = run.snapshotPhases()
-	run.stateMu.Lock()
-	res.ForwardedMedia = run.chosenMedia
-	res.SettledJobs = slices.Clone(run.settledJobs)
-	res.LaunchedHandles = slices.Clone(run.launchedHandles)
-	res.Evidence.ToolCalls = slices.Clone(run.toolCalls)
-	res.Evidence.LLMCalls = slices.Clone(run.llmCalls)
-	res.Evidence.AgentCalls = slices.Clone(run.agentCalls)
-	run.stateMu.Unlock()
+	r.res.Evidence.Phases, r.res.Evidence.OmittedCalls = r.snapshotPhases()
+	r.stateMu.Lock()
+	r.res.ForwardedMedia = r.chosenMedia
+	r.res.SettledJobs = slices.Clone(r.settledJobs)
+	r.res.LaunchedHandles = slices.Clone(r.launchedHandles)
+	r.res.Evidence.ToolCalls = slices.Clone(r.toolCalls)
+	r.res.Evidence.LLMCalls = slices.Clone(r.llmCalls)
+	r.res.Evidence.AgentCalls = slices.Clone(r.agentCalls)
+	r.stateMu.Unlock()
 
-	finalTimeoutMS := int(run.effectiveTimeoutMS.Load())
+	finalTimeoutMS := int(r.effectiveTimeoutMS.Load())
 	switch {
-	case timedOut:
-		res.OK = false
-		res.Status = "timeout"
-		res.ErrorCode = "timeout"
-		res.ErrorMessage = fmt.Sprintf("code cell timed out after %d ms", finalTimeoutMS)
-	case outerCanceled:
-		res.OK = false
-		res.Status = "canceled"
-		res.ErrorCode = "canceled"
-		if err := outerTurnCtx.Err(); err != nil {
-			res.ErrorMessage = err.Error()
+	case r.timedOut:
+		r.res.OK = false
+		r.res.Status = "timeout"
+		r.res.ErrorCode = "timeout"
+		r.res.ErrorMessage = fmt.Sprintf("code cell timed out after %d ms", finalTimeoutMS)
+	case r.outerCanceled:
+		r.res.OK = false
+		r.res.Status = "canceled"
+		r.res.ErrorCode = "canceled"
+		if err := r.outerTurnCtx.Err(); err != nil {
+			r.res.ErrorMessage = err.Error()
 		} else {
-			res.ErrorMessage = "code cell canceled"
+			r.res.ErrorMessage = "code cell canceled"
 		}
-	case hookStopped:
-		res.OK = false
-		res.Status = "canceled"
-		res.ErrorCode = "hook_stopped"
-		if hookReason != "" {
-			res.ErrorMessage = hookReason
+	case r.hookStopped:
+		r.res.OK = false
+		r.res.Status = "canceled"
+		r.res.ErrorCode = "hook_stopped"
+		if r.hookReason != "" {
+			r.res.ErrorMessage = r.hookReason
 		} else {
-			res.ErrorMessage = "post-tool hook requested stop"
+			r.res.ErrorMessage = "post-tool hook requested stop"
 		}
-	case pipeErr != nil:
-		res.OK = false
-		res.Status = "error"
-		res.ErrorCode = classifyLeaseError(pipeErr)
-		res.ErrorMessage = pipeErr.Error()
-		if stderrTail := strings.TrimSpace(req.Lease.StderrTail()); stderrTail != "" {
-			res.ErrorMessage += "\nworker stderr:\n" + stderrTail
+	case r.pipeErr != nil:
+		r.res.OK = false
+		r.res.Status = "error"
+		r.res.ErrorCode = classifyLeaseError(r.pipeErr)
+		r.res.ErrorMessage = r.pipeErr.Error()
+		if stderrTail := strings.TrimSpace(r.req.Lease.StderrTail()); stderrTail != "" {
+			r.res.ErrorMessage += "\nworker stderr:\n" + stderrTail
 		}
-	case !donePayload.OK:
-		res.OK = false
-		res.Status = "error"
-		res.ErrorCode = donePayload.ErrorCode
-		if res.ErrorCode == "" {
-			res.ErrorCode = codemodewire.ErrCodeRuntime
+	case !r.donePayload.OK:
+		r.res.OK = false
+		r.res.Status = "error"
+		r.res.ErrorCode = r.donePayload.ErrorCode
+		if r.res.ErrorCode == "" {
+			r.res.ErrorCode = codemodewire.ErrCodeRuntime
 		}
-		res.ErrorMessage = donePayload.Error
-		if res.ErrorMessage == "" {
-			res.ErrorMessage = "code cell failed"
+		r.res.ErrorMessage = r.donePayload.Error
+		if r.res.ErrorMessage == "" {
+			r.res.ErrorMessage = "code cell failed"
 		}
 	default:
-		res.OK = true
-		res.Status = "completed"
+		r.res.OK = true
+		r.res.Status = "completed"
 	}
 
-	if !res.OK {
-		res.ErrorMessage = FormatCellError(CellErrorContext{
-			Code:              req.Code,
-			ErrorCode:         res.ErrorCode,
-			ErrorMessage:      res.ErrorMessage,
+	if !r.res.OK {
+		r.res.ErrorMessage = FormatCellError(CellErrorContext{
+			Code:              r.req.Code,
+			ErrorCode:         r.res.ErrorCode,
+			ErrorMessage:      r.res.ErrorMessage,
 			TimeoutMS:         finalTimeoutMS,
 			CancelledInFlight: cancelledInFlight,
 		})
 	}
+}
 
+func (r *cellRun) stageWorkspaceCheckpoint() string {
 	// Stage immutable workspace generation on clean success.
 	var checkpointWarning string
-	if res.OK && req.Workspace != nil && len(donePayload.WorkspaceSnapshot) > 0 {
-		if run.blobUploadErr != nil {
-			checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: %v]", run.blobUploadErr)
+	if r.res.OK && r.req.Workspace != nil && len(r.donePayload.WorkspaceSnapshot) > 0 {
+		if r.blobUploadErr != nil {
+			checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: %v]", r.blobUploadErr)
 		} else {
 			var hashes []string
 			missingBlob := false
-			for _, workerID := range donePayload.BlobIDs {
-				hash, ok := run.completedBlobs[workerID]
+			for _, workerID := range r.donePayload.BlobIDs {
+				hash, ok := r.completedBlobs[workerID]
 				if !ok {
 					missingBlob = true
 					checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: missing uploaded blob %q]", workerID)
@@ -1443,50 +1444,52 @@ loop:
 				hashes = append(hashes, hash)
 			}
 			if !missingBlob {
-				rewritten, err := rewriteSnapshotBlobIDs(donePayload.WorkspaceSnapshot, run.completedBlobs)
+				rewritten, err := rewriteSnapshotBlobIDs(r.donePayload.WorkspaceSnapshot, r.completedBlobs)
 				if err != nil {
 					checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: %v]", err)
-				} else if genID, err := req.Workspace.StageGeneration(rewritten, hashes); err != nil {
+				} else if genID, err := r.req.Workspace.StageGeneration(rewritten, hashes); err != nil {
 					checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: %v]", err)
 				} else {
-					res.WorkspaceGenID = genID
+					r.res.WorkspaceGenID = genID
 				}
 			}
 		}
-	} else if donePayload.CheckpointError != "" {
-		checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: %s]", donePayload.CheckpointError)
+	} else if r.donePayload.CheckpointError != "" {
+		checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: %s]", r.donePayload.CheckpointError)
 	}
-	if res.WorkspaceGenID == "" && req.Workspace != nil && len(run.newlyPublishedBlobs) > 0 {
-		req.Workspace.cleanupUnstagedBlobs(run.newlyPublishedBlobs)
+	if r.res.WorkspaceGenID == "" && r.req.Workspace != nil && len(r.newlyPublishedBlobs) > 0 {
+		r.req.Workspace.cleanupUnstagedBlobs(r.newlyPublishedBlobs)
 	}
+	return checkpointWarning
+}
 
-	rawOutput, wasCapped := buildRawCellOutput(run.outputBuf.String(), donePayload, res, run.outputCapped, checkpointWarning, limits.MaxUncompressedOutputBytes)
-	res.OutputCappedAtIngress = wasCapped
-	res.FullOutput = rawOutput
+func (r *cellRun) finishOutput(checkpointWarning string) {
+	rawOutput, wasCapped := buildRawCellOutput(r.outputBuf.String(), r.donePayload, r.res, r.outputCapped, checkpointWarning, r.limits.MaxUncompressedOutputBytes)
+	r.res.OutputCappedAtIngress = wasCapped
+	r.res.FullOutput = rawOutput
 
-	manifestText := FormatWorkspaceManifest(donePayload.Manifest, ManifestMaxChars)
-	res.WorkspaceManifest = manifestText
+	manifestText := FormatWorkspaceManifest(r.donePayload.Manifest, ManifestMaxChars)
+	r.res.WorkspaceManifest = manifestText
 
-	maxChars := maxOutputTokens * 4
-	if req.OutputLimit.MaxChars > 0 && req.OutputLimit.MaxChars < maxChars {
-		maxChars = req.OutputLimit.MaxChars
+	maxChars := r.maxOutputTokens * 4
+	if r.req.OutputLimit.MaxChars > 0 && r.req.OutputLimit.MaxChars < maxChars {
+		maxChars = r.req.OutputLimit.MaxChars
 	}
-	projected, retainedRef, retentionFailed, truncatedBy := projectCellOutput(rawOutput, maxChars, req.OutputLimit, manifestText, req.Host.RetainArtifact)
-	res.RetainedArtifactRef = retainedRef
-	res.RetentionFailed = retentionFailed
-	res.Truncated = truncatedBy != "" || wasCapped
+	projected, retainedRef, retentionFailed, truncatedBy := projectCellOutput(rawOutput, maxChars, r.req.OutputLimit, manifestText, r.req.Host.RetainArtifact)
+	r.res.RetainedArtifactRef = retainedRef
+	r.res.RetentionFailed = retentionFailed
+	r.res.Truncated = truncatedBy != "" || wasCapped
 	if truncatedBy != "" {
-		res.TruncatedBy = truncatedBy
+		r.res.TruncatedBy = truncatedBy
 	} else if wasCapped {
-		res.TruncatedBy = tool.TruncatedByChars
+		r.res.TruncatedBy = tool.TruncatedByChars
 	}
-	res.Output = projected
+	r.res.Output = projected
 
-	res.Evidence.DurationMS = durMS
-	res.Evidence.Status = res.Status
-	res.Evidence.WorkspaceGenID = res.WorkspaceGenID
-	res.Evidence.WorkspaceManifest = manifestText
-	return res
+	r.res.Evidence.DurationMS = r.res.DurationMS
+	r.res.Evidence.Status = r.res.Status
+	r.res.Evidence.WorkspaceGenID = r.res.WorkspaceGenID
+	r.res.Evidence.WorkspaceManifest = manifestText
 }
 
 func (r *cellRun) recordPhase(phase string, tsMS int64) {
