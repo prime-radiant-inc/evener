@@ -189,6 +189,15 @@ session in that queue even while the web sidebar shows it under Working.
 An offline host leaves you with the last report. Recheck after it reconnects
 before you conclude a process stopped.
 
+## Follow a delegation
+
+In a desktop browser, read the name on each conversation before
+typing. Selecting text in a parent column leaves the child's
+counters in the bottom bar. Use the parent's counters to check
+its own jobs. If the child is still under its owner's control,
+request the follow-up through the owner. Closing the inspection
+tab leaves the agent running.
+
 ## Session processes
 
 Stopping the hub leaves session processes running, and they keep the binary they started with. To move a session to a new build, the user chooses **Shut down** in its actions menu (the composer's **Stop** only interrupts a turn), then resumes it.
