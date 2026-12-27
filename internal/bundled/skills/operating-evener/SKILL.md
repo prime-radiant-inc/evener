@@ -21,6 +21,7 @@ Load the reference for the topic before you change anything: `use_skill(skill_na
 | Adding or updating a remote machine | `references/remote-hosts.md` |
 | Sandbox modes and refusals | `references/sandboxing.md` |
 | Claude Code, Codex, and other external harnesses | `references/external-harnesses.md` |
+| Asking for a decision or checking an answer | `references/questions.md` |
 | Watching or controlling other sessions as a Manager | `references/managers.md` |
 | Writing or fixing a skill or slash command | `references/skills.md` |
 | Installing, building, or troubleshooting a plugin or delegate role | `references/plugins.md` |

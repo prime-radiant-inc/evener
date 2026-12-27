@@ -178,26 +178,15 @@ the Past index's Recent list.
 
 ## `ask_user` (interactive questions)
 
-End-to-end coverage for the `ask_user` tool (design:
-`docs/superpowers/specs/2026-07-03-ask-user-question-tool-design.md`): the model asks
-structured questions, the asking round ends the turn into the `awaiting` state, and the
-reply is the user's next ordinary message.
+A successful call can leave a session `awaiting`. Verify `askPending`
+and the recorded questions. See [session questions](../../docs/product/session-questions.md).
 
-- `ask-web-answer.md` — a posted question ends the turn into `awaiting`; the web card
-  renders the model's real options, an answer + note composes and reaches the model as the
-  next user message.
-- `ask-cross-session-notify.md` — from a *different* session's viewport, an awaiting
-  session surfaces in the sidebar's NeedsYou tier + count badge and fires the OS
-  notification channel.
-- `ask-two-clients.md` — two clients on one awaiting session: the loser's card converges to
-  the winner's settled echo; a losing submit never produces a second user message.
-- `ask-restart-rederive.md` — a daemon killed with an unanswered ask reports `awaiting` on
-  its first `/status` after restart, and the form is still answerable.
-- `ask-noninteractive-invisible.md` — `ask_user` is unregistered (not merely disabled) in
-  `--non-interactive` and one-shot sessions.
-- `ask-subagent-invisible.md` — a delegate can neither see nor call `ask_user`; notes that
-  the `grant_tools` protected-grant rejection is deterministic-only today (no live caller
-  yet — see the card's Sharp edges).
+- [Browser answer](ask-web-answer.md) checks the selected option and note in the actual reply.
+- [Cross-session notification](ask-cross-session-notify.md) checks attention from another session.
+- [Two clients](ask-two-clients.md) checks concurrent replies and recovery after a refusal.
+- [Restart](ask-restart-rederive.md) checks the first typed read after resume.
+- [Unattended runs](ask-noninteractive-invisible.md) compares the default registry with a one-shot responder.
+- [Delegates](ask-subagent-invisible.md) checks live and restored children and the grant guard.
 
 ## Image attachments
 

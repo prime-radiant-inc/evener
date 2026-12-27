@@ -411,13 +411,9 @@ test("answeredAskUserSuffix finds the reply across multiple turns", () => {
 
 // --- the durable answer link (issue #5836) ----------------------------
 //
-// The wire stamps the reply of an answered round with
-// ThreadItem.observation.answerToTurnIds naming the question's turn (see
-// model.ts's answerToTurnIds note). A reply that carries the link is the
-// round's answer by server-stamped evidence, whatever its text looks like:
-// the composed [answers] form is only ONE of the two reply forms the ask
-// spec allows (docs/superpowers/specs/2026-07-03-ask-user-question-tool-design.md §4.3:
-// "either the numbered [answers] form ... or free prose").
+// A turn link lets a lone call recognize a reply in prose. If the turn
+// posted sibling calls, the client needs enough evidence to identify
+// the call. See docs/product/session-questions.md.
 
 test("answeredAskUserSuffix resolves a linked reply by its answer link, not its text shape", () => {
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION), turnId: "turn_1" });
@@ -503,9 +499,8 @@ test("a composed reply from before a later round's linked reply still answers it
 });
 
 test("a linked reply whose composed text parses to nothing recaps nothing, not the raw framing", () => {
-  // The composed form with its numbering stripped (the user edited the draft
-  // in the composer, spec §6.1) parses to an empty map: an attempted composed
-  // reply that says nothing is not free prose to echo back as the answer.
+  // An edited reply can lose its numbering. Keep the raw framing
+  // out of the recap when the parser finds no answers.
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION), turnId: "turn_1" });
   const reply = userMessage({ text: "[answers]\nDeploy? Yes", turnId: "turn_2", answerToTurnIds: ["turn_1"] });
   expect(answeredAskUserSuffix(turnsModel([ask], [reply]), ask)).toBeUndefined();
@@ -680,9 +675,7 @@ test("a sibling's own composed answer supplies its recap after an earlier prose 
 });
 
 test("a free-prose recap carries only the reply's first line, with an ellipsis for the rest", () => {
-  // The recap's home is a single collapsed row; spec §4.3 lets the reply be
-  // any free prose, so a multi-paragraph answer must not be pasted whole
-  // into the ask row's summary.
+  // Keep a multi-paragraph answer to one line in the collapsed recap.
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION), turnId: "turn_1" });
   const reply = userMessage({
     text: "Option B — but see my notes below:\nActually use Postgres everywhere, and then re-run the migration.",
