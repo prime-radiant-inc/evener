@@ -234,7 +234,10 @@ func TestCount_PrefersExactResolvedToolNameWhenWireAliasNamesACustomTool(t *test
 
 func TestCount_RenderDisambiguates(t *testing.T) {
 	base, sid := countFixture(t)
-	ds, _ := Count(t.Context(), base, sid, "delegate_send")
+	ds, err := Count(t.Context(), base, sid, "delegate_send")
+	if err != nil {
+		t.Fatal(err)
+	}
 	out := RenderCount(ds)
 	if !strings.Contains(out, "0 calls") {
 		t.Errorf("render should say 0 calls: %q", out)
@@ -281,7 +284,10 @@ func TestTranscript_RangeLastN(t *testing.T) {
 
 func TestTranscript_ResultToolDefaultsToCommunicate(t *testing.T) {
 	base, sid := countFixture(t)
-	r, _ := Transcript(t.Context(), base, sid, TranscriptOpts{})
+	r, err := Transcript(t.Context(), base, sid, TranscriptOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if r.ResultTool != "communicate" {
 		t.Errorf("ResultTool = %q, want communicate", r.ResultTool)
 	}
