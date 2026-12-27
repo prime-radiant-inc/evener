@@ -51,7 +51,7 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 	assertHumanOpening := func(session appwire.EvenerThread, call *fakellm.Call, opening, label string) {
 		t.Helper()
 		turn := readSpawnOpeningTurn(t, stack, session.Ref, opening)
-		if turn.Actor.Kind != "human" {
+		if turn.Actor == nil || turn.Actor.Kind != "human" {
 			t.Fatalf("%s opening actor = %+v, want human", label, turn.Actor)
 		}
 		if turn.Authorship == nil || turn.Authorship.Author.Kind != schema.TranscriptAuthorHuman {
@@ -71,7 +71,7 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 		t.Helper()
 		turn := readSpawnOpeningTurn(t, stack, child.Evener.Ref, marker)
 		want := schema.SessionActor{Kind: "agent", AgentRef: parent.Evener.Ref, AgentSessionID: parent.Evener.InstanceID}
-		if turn.Actor != want {
+		if turn.Actor == nil || *turn.Actor != want {
 			t.Fatalf("%s opening actor = %+v, want %+v", label, turn.Actor, want)
 		}
 		if turn.Authorship == nil || turn.Authorship.Author.Kind != schema.TranscriptAuthorAgent ||

@@ -91,7 +91,7 @@ func TestSessionStarterTaskRemainsLiteralAcrossRetry(t *testing.T) {
 		t.Fatalf("got %d input turns", len(inputs))
 	}
 	opener := inputs[0]
-	if opener.Message.Text() != task || opener.Actor != starter || opener.Authorship == nil || opener.Authorship.Author.Kind != schema.TranscriptAuthorAgent || opener.Authorship.Author.SessionID != "parent-session" {
+	if opener.Message.Text() != task || opener.Actor == nil || *opener.Actor != starter || opener.Authorship == nil || opener.Authorship.Author.Kind != schema.TranscriptAuthorAgent || opener.Authorship.Author.SessionID != "parent-session" {
 		t.Fatalf("opening task = %q, actor = %+v, authorship = %+v", opener.Message.Text(), opener.Actor, opener.Authorship)
 	}
 	if human := inputs[1]; human.Message.Text() != "expanded diff" || human.Authorship == nil || human.Authorship.Author.Kind != schema.TranscriptAuthorHuman {
@@ -137,7 +137,7 @@ func TestManagerInputNotificationDoesNotAnswerPendingQuestion(t *testing.T) {
 	found := false
 	for _, turn := range root.history {
 		if turn.Kind == schema.TurnUserInput && turn.ClientMutationID == "reply" {
-			found = turn.Actor.Kind == "manager" && turn.Actor.ManagerRef == "local:manager"
+			found = turn.Actor != nil && turn.Actor.Kind == "manager" && turn.Actor.ManagerRef == "local:manager"
 		}
 	}
 	if !found {

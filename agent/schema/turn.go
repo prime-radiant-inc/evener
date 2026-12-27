@@ -740,8 +740,8 @@ type TurnBodyStub struct {
 type Turn struct {
 	// AcceptedReply identifies bare assistant prose, or a Stop hook replacement,
 	// that settled the execution as a visible final reply.
-	AcceptedReply bool         `json:"accepted_reply,omitempty"`
-	Actor         SessionActor `json:"actor,omitzero"`
+	AcceptedReply bool          `json:"accepted_reply,omitempty"`
+	Actor         *SessionActor `json:"actor,omitempty"`
 	// AnswerToTurnIDs names the pending question executions resolved by this
 	// accepted input. Missing evidence never establishes continuation.
 	AnswerToTurnIDs []string       `json:"answer_to_turn_ids,omitempty"`

@@ -3496,7 +3496,7 @@ const agentSessionTaskAuthority = "an agent's assigned task: it is not the perso
 // body, so a frame the task itself wrote cannot close the wrapper early or
 // forge another one: the body's ampersands and angle brackets go first, and
 // the answers marker is escaped after, so its entity is not escaped twice.
-func agentSessionTaskFrame(actor schema.SessionActor, task string) string {
+func agentSessionTaskFrame(actor *schema.SessionActor, task string) string {
 	attrs := []string{notificationAttr("from", actor.AgentRef), notificationAttr("authority", agentSessionTaskAuthority)}
 	return "<agent-session-task " + strings.Join(attrs, " ") + ">\n" + sysmsg.EscapeAnswersMarker(escapeNotificationBody(task)) + "\n</agent-session-task>"
 }
@@ -3509,7 +3509,7 @@ func agentSessionTaskFrame(actor schema.SessionActor, task string) string {
 // The framed task becomes a machinery part, so escapeTurnFrames leaves the
 // harness's own text alone.
 func frameAgentSessionTask(t schema.Turn, msg llm.Message) llm.Message {
-	if t.Kind != schema.TurnUserInput || t.Actor.Kind != "agent" {
+	if t.Kind != schema.TurnUserInput || t.Actor == nil || t.Actor.Kind != "agent" {
 		return msg
 	}
 	if t.Authorship == nil || t.Authorship.Author.Kind != schema.TranscriptAuthorAgent {

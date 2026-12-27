@@ -61,7 +61,7 @@ func TestPeerMessageStartsAnIdleTurnWithoutHumanAuthorship(t *testing.T) {
 	if turn.Authorship != nil || len(turn.ConversationInputIDs) != 0 {
 		t.Fatalf("peer turn claims human input: authorship=%+v ids=%v", turn.Authorship, turn.ConversationInputIDs)
 	}
-	if turn.Actor != (schema.SessionActor{}) {
+	if turn.Actor != nil {
 		t.Fatalf("peer turn names actor %+v, want none", turn.Actor)
 	}
 	if len(adapter.Requests()) != 1 {

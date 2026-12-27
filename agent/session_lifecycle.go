@@ -2753,8 +2753,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		turn.ClientMutationID = queuedIdentity.ClientMutationID
 		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
 		turn.StableTurnID = queuedIdentity.StableTurnID
-		turn.Actor = s.clientMutationActor(queuedIdentity.ClientMutationID)
-		turn.Authorship = inputTranscriptAuthorship(turn.Actor)
+		setInputAuthor(&turn, s.clientMutationActor(queuedIdentity.ClientMutationID))
 		turn.Files = cloneAttachedFiles(queuedIdentity.Files)
 		if skillInput != nil {
 			turn.SkillState = &schema.SkillTurnState{Input: skillInput}

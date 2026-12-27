@@ -436,7 +436,7 @@ func TestVoicePresentationActualStartAndSteerRequests(t *testing.T) {
 			continue
 		}
 		inputs++
-		if len(turn.Message.Content) != 1 || turn.Message.Content[0].Text != turn.ClientMutationID || turn.Actor.Kind != "human" {
+		if len(turn.Message.Content) != 1 || turn.Message.Content[0].Text != turn.ClientMutationID || turn.Actor == nil || turn.Actor.Kind != "human" {
 			t.Fatalf("stored input changed: %+v", turn)
 		}
 	}
