@@ -1,9 +1,13 @@
 # SP5 — Hook Parity (Detailed Design)
 
 Date: 2026-05-14
-Status: ready for TDD implementation
-Parent spec: `docs/superpowers/specs/2026-05-14-claude-code-compat-design.md`
-Sibling spec: `docs/superpowers/specs/2026-05-14-claude-code-compat-sp1-config-loader-design.md`
+
+> Historical proposal. Its implementation steps and test plan
+> are obsolete. For current behavior, see
+> [Port a Claude Code plugin](../../internals/plugins.md#port-a-claude-code-plugin).
+> SP6 is retired. See [MCP discovery and porting](../../internals/mcp.md#discovery-and-porting).
+
+Related historical spec: `docs/superpowers/specs/2026-05-14-claude-code-compat-sp1-config-loader-design.md`
 
 ## 1. Goal
 

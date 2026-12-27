@@ -108,19 +108,12 @@ sequential `PreToolUse → execute → PostToolUse` path, not a frozen-policy to
 agent definition naming an **unknown MCP tool** yields a silently-absent tool (a forged
 call later gets unknown-tool) rather than a deterministic spawn-time error; and an agent
 definition naming an **unsupported provider feature** is resolved/overridden rather than
-rejected with a policy error. MCP *server* unavailability is now **non-fatal and
-parallel** (previously fail-fast): each server's transport build, connect, and
-tools/list run concurrently in its own goroutine; a failure there, or later during tool
-registration, is isolated to that server rather than aborting the batch, reported as a
-`ServerOutcome` (`agent/internal/mcp` `NewManager`/`RegisterTools`). Each outcome
-becomes a `pendingMCPWarnings` entry classified `SourceMCP`
-(`agent/diagnostic`), flushed after `SESSION_START` (`agent/session_init.go`
-`initMCP` → `emitSessionStartEnvelope`) — the session constructs with whichever servers
-came up healthy, and zero healthy servers is still a healthy session. A connection
-dropped mid-session gets exactly one call-driven lazy reconnect attempt, gated on
-`errors.Is(err, mcpsdk.ErrConnectionClosed)` (`conn.reconnect`). CLI
-`--mcp-config`/`--mcp` config-parse errors (`agent/mcpconfig` `Discover`) are the one
-thing that still stays fatal, since they're explicit user input for this invocation.
+rejected with a policy error. A delegate starts with the healthy subset of its MCP
+servers, even if that set is empty. A malformed explicit file or inline
+spec can still stop session construction. The [MCP runtime](mcp.md#tool-names-failures-and-teardown)
+describes config ownership, parallel startup, diagnostic delivery,
+registration rollback, and the distinct retries for a first connection
+and a dropped transport.
 
 ## Plugin and agent loading
 

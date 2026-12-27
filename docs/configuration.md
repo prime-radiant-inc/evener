@@ -93,8 +93,11 @@ folder and the MCP file in the Git root's `.evener` folder.
 
 If an approved launch file names another MCP config file, review that
 file separately. A file you also name in **Session defaults** skips
-this additional check. Naming it in **New session** skips the check
-for that launch alone. The project page can still ask for approval.
+this additional check. If you name a file inside the project in
+**New session**, Evener remembers that choice when you resume that
+session. Other sessions still need approval if only the project names
+the file. A browser draft can keep your choice for another launch.
+Clear one-time entries from **Advanced → MCP config files**.
 
 Until you approve a file, nothing in it applies, not even a stricter sandbox. Once approved, `launch.toml` and `launch.local.toml` can set the same things. Where both set the same single value or environment variable, `launch.local.toml` wins. Skill folders, plugin folders and MCP servers from both files are combined. Paths in `launch.toml` must be relative to the folder that holds `.evener`, without leading out of that folder or escaping through a symlink. Paths in `launch.local.toml` can also be absolute. A path that starts with `~/` is ignored in both.
 
