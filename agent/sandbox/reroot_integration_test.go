@@ -20,11 +20,7 @@ import (
 // planted secret + marker file. Returns the main root and the lane paths.
 func nonTmpMainAndLanes(t *testing.T, n int) (string, []string) {
 	t.Helper()
-	base, err := os.MkdirTemp("/var/tmp", "sbxlane-")
-	if err != nil {
-		t.Skipf("create non-/tmp sandbox fixture: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base := overlayFixtureDir(t)
 
 	main := filepath.Join(base, "main")
 	if err := os.MkdirAll(main, 0o755); err != nil {

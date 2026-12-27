@@ -63,6 +63,128 @@ func TestBuildBwrapArgvReadOnlyRebindsTmpCwd(t *testing.T) {
 	}
 }
 
+func TestBuildBwrapArgvRequiredArguments(t *testing.T) {
+	// The default fixture host lacks overlay → session-private cache → no overlay
+	// mounts in the argv (the env floor redirects the cache vars instead).
+	t.Parallel()
+	rp, cwd, home := resolveFixture(t, ModeWorkspaceWrite, true)
+	if rp.CacheStrategy != CacheSessionPrivate {
+		t.Fatalf("no-overlay host must use session-private cache, got %v", rp.CacheStrategy)
+	}
+	off, offCwd, _ := resolveFixture(t, ModeWorkspaceWrite, false)
+	restricted, restrictedCwd, _ := resolveFixture(t, ModeRestricted, true)
+	tmp := t.TempDir()
+	baseArgs := buildBwrapArgv(rp, SessionDirs{}, cwd)
+	cfg := filepath.Join(cwd, ".git", "config")
+	hooks := filepath.Join(cwd, ".git", "hooks")
+	ssh := filepath.Join(home, ".ssh")
+	creds := filepath.Join(home, ".git-credentials")
+
+	tests := []struct {
+		name           string
+		args           []string
+		requiredSeqs   [][]string
+		forbiddenSeqs  [][]string
+		requiredFlags  []string
+		forbiddenFlags []string
+	}{
+		{
+			name: "base hardening",
+			args: buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/evener-session"}, cwd),
+			requiredFlags: []string{
+				"--unshare-user", "--unshare-pid", "--die-with-parent", "--new-session",
+			},
+			requiredSeqs: [][]string{
+				{"--proc", "/proc"}, {"--dev", "/dev"}, {"--chdir", cwd},
+			},
+			forbiddenFlags: []string{"--"},
+		},
+		{
+			name:          "fresh proc mount",
+			args:          baseArgs,
+			requiredSeqs:  [][]string{{"--proc", "/proc"}},
+			forbiddenSeqs: [][]string{{"--ro-bind", "/proc", "/proc"}, {"--tmpfs", "/proc"}},
+		},
+		{
+			name:          "read-anywhere root",
+			args:          baseArgs,
+			requiredSeqs:  [][]string{{"--ro-bind", "/", "/"}, {"--bind", cwd, cwd}},
+			forbiddenSeqs: [][]string{{"--tmpfs", "/"}},
+		},
+		{
+			name: "restricted tmpfs root",
+			args: buildBwrapArgv(restricted, SessionDirs{}, restrictedCwd),
+			requiredSeqs: [][]string{
+				{"--tmpfs", "/"},
+				{"--ro-bind", "/usr", "/usr"},
+				{"--bind", restrictedCwd, restrictedCwd},
+			},
+			forbiddenSeqs: [][]string{{"--ro-bind", "/", "/"}},
+		},
+		{
+			name: "masks secrets",
+			args: baseArgs,
+			requiredSeqs: [][]string{
+				{"--tmpfs", ssh},
+				{"--ro-bind", "/dev/null", creds},
+			},
+		},
+		{
+			name: "protects git config",
+			args: baseArgs,
+			requiredSeqs: [][]string{
+				{"--ro-bind", cfg, cfg},
+				{"--ro-bind", hooks, hooks},
+			},
+		},
+		{
+			name:          "network off",
+			args:          buildBwrapArgv(off, SessionDirs{}, offCwd),
+			requiredFlags: []string{"--unshare-net"},
+		},
+		{
+			name:           "network on",
+			args:           baseArgs,
+			forbiddenFlags: []string{"--unshare-net"},
+		},
+		{
+			name:           "session-private cache has no overlay",
+			args:           buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/s"}, cwd),
+			forbiddenFlags: []string{"--overlay-src"},
+		},
+		{
+			name:          "session tmp",
+			args:          buildBwrapArgv(rp, SessionDirs{Scratch: tmp}, cwd),
+			requiredSeqs:  [][]string{{"--tmpfs", "/tmp"}, {"--bind", tmp, tmp}},
+			forbiddenSeqs: [][]string{{"--remount-ro", "/tmp"}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, seq := range tc.requiredSeqs {
+				if !hasSeq(tc.args, seq...) {
+					t.Errorf("%s: missing argument sequence %q: %v", tc.name, seq, tc.args)
+				}
+			}
+			for _, seq := range tc.forbiddenSeqs {
+				if hasSeq(tc.args, seq...) {
+					t.Errorf("%s: unexpected argument sequence %q: %v", tc.name, seq, tc.args)
+				}
+			}
+			for _, flag := range tc.requiredFlags {
+				if !slices.Contains(tc.args, flag) {
+					t.Errorf("%s: missing flag %q: %v", tc.name, flag, tc.args)
+				}
+			}
+			for _, flag := range tc.forbiddenFlags {
+				if slices.Contains(tc.args, flag) {
+					t.Errorf("%s: unexpected flag %q: %v", tc.name, flag, tc.args)
+				}
+			}
+		})
+	}
+}
+
 func TestBuildBwrapArgvBaseHardening(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
 	args := buildBwrapArgv(rp, SessionDirs{Scratch: "/tmp/evener-session"}, cwd)
@@ -954,11 +1076,7 @@ func TestWrapperKeepsACacheRootUnavailableAtCreation(t *testing.T) {
 // cannot serve another cache that merely resolves inside it: that other root
 // keeps its own overlay.
 func TestLiveCacheRootsDoNotNestUnderARootSpelledInTmp(t *testing.T) {
-	store, err := os.MkdirTemp("/var/tmp", "evener-cache-store-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(store) })
+	store := overlayFixtureDir(t)
 	gocache := filepath.Join(store, "go-build")
 	if err := os.MkdirAll(gocache, 0o755); err != nil {
 		t.Fatal(err)
@@ -1221,11 +1339,7 @@ func TestBuildBwrapArgvRecreatesACarveOutSpellingUnderTmp(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
-	realConfig, err := os.MkdirTemp("/var/tmp", "evener-config-")
-	if err != nil {
-		t.Skipf("no writable /var/tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(realConfig) })
+	realConfig := overlayFixtureDir(t)
 	if err := os.MkdirAll(filepath.Join(realConfig, "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1283,11 +1397,7 @@ func TestBuildBwrapArgvLeavesGitUnmaskedWithoutTheConfigMask(t *testing.T) {
 // bubblewrap fail).
 func TestBuildBwrapArgvSkipsALinkForASpellingTheCwdBindExposes(t *testing.T) {
 	cwd := tmpMainCheckout(t)
-	realConfig, err := os.MkdirTemp("/var/tmp", "evener-config-")
-	if err != nil {
-		t.Skipf("no writable /var/tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(realConfig) })
+	realConfig := overlayFixtureDir(t)
 	if err := os.MkdirAll(filepath.Join(realConfig, "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1346,11 +1456,7 @@ func TestBuildBwrapArgvRecreatesACarveOutSpellingUnderDevShm(t *testing.T) {
 		t.Skipf("no writable /dev/shm: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(xdg) })
-	realConfig, err := os.MkdirTemp("/var/tmp", "evener-config-")
-	if err != nil {
-		t.Skipf("no writable /var/tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(realConfig) })
+	realConfig := overlayFixtureDir(t)
 	if err := os.MkdirAll(filepath.Join(realConfig, "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}

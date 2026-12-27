@@ -1413,11 +1413,7 @@ func TestEnvFloorRedirectsGoCachesForAGoEnvFileLinkedThroughTmp(t *testing.T) {
 	if !identifier.PathUnder(resolveExistingPrefix(dir), "/tmp") {
 		t.Skip("/tmp is itself a link on this host, which never uses the overlay")
 	}
-	realDir, err := os.MkdirTemp("/var/tmp", "evener-goenv-real-")
-	if err != nil {
-		t.Skipf("no writable /var/tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(realDir) })
+	realDir := overlayFixtureDir(t)
 	target := filepath.Join(realDir, "go.env")
 	if err := os.WriteFile(target, []byte("GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1515,11 +1511,7 @@ func TestEnvFloorKnowsExplicitGoSettingsDespiteAGoEnvFile(t *testing.T) {
 // workspace for a test to link at either.
 func goEnvLeakFixture(t *testing.T) (secret, plain, envFile string, policyFor func(masked string) ResolvedPolicy) {
 	t.Helper()
-	base, err := os.MkdirTemp("/var/tmp", "evener-goenv-mask-")
-	if err != nil {
-		t.Skipf("no writable /var/tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base := overlayFixtureDir(t)
 	for name, body := range map[string]string{"secret/go.env": "GOPATH=/leaked/value\n", "plain/go.env": "GOPATH=/plain/value\n"} {
 		p := filepath.Join(base, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

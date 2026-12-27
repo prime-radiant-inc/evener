@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -106,18 +105,19 @@ func setTreeWritable(root string, writable bool) error {
 	})
 }
 
-func TestMain(m *testing.M) {
+// PrepareSandboxTestMain sets the package state TestMain owns before m.Run.
+func PrepareSandboxTestMain() {
 	// No test looks for scratch in the machine's real user cache dir.
 	olderScratchUserCacheDir = func() (string, error) { return "", os.ErrNotExist }
-	code := m.Run()
-	if sharedRepo.base != "" {
-		err := setTreeWritable(sharedRepo.base, true)
-		if err = errors.Join(err, os.RemoveAll(sharedRepo.base)); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			code = 1
-		}
+}
+
+// CleanupSandboxTestMain removes the shared repository after m.Run.
+func CleanupSandboxTestMain() error {
+	if sharedRepo.base == "" {
+		return nil
 	}
-	os.Exit(code)
+	err := setTreeWritable(sharedRepo.base, true)
+	return errors.Join(err, os.RemoveAll(sharedRepo.base))
 }
 
 // repositoryFiles holds what git writes for a repository with one empty commit,
@@ -367,12 +367,14 @@ func TestResolveNonBwrapLinuxRefusesAllModes(t *testing.T) {
 	t.Parallel()
 	linked := linkedWorktreeRepo(t)
 	main := mainRepo(t)
+	plain := clean(t.TempDir())
 
 	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
 		for _, net := range []bool{true, false} {
 			mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(net)}, bareLinuxHost(), linked, "")
 			mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(net)}, bareLinuxHost(), main, "")
 		}
+		mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, bareLinuxHost(), plain, "")
 	}
 }
 
@@ -385,6 +387,17 @@ func TestResolveNeitherAndWindowsRefuseAllSandboxed(t *testing.T) {
 		for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
 			mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, dir, "")
 		}
+	}
+}
+
+// TestResolveWindowsRefusesAllSandboxed: with no backend, every sandboxed mode
+// refuses (off already covered).
+func TestResolveWindowsRefusesAllSandboxed(t *testing.T) {
+	t.Parallel()
+	dir := clean(t.TempDir())
+	host := HostFacts{OS: "windows", Home: testHome}
+	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+		mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, dir, "")
 	}
 }
 
@@ -633,11 +646,7 @@ func TestCacheRootsFollowNpmAndCargoSettings(t *testing.T) {
 // reads it here (#4542).
 func TestCacheRootsFollowTheProjectNpmrc(t *testing.T) {
 	worktree := t.TempDir()
-	cacheDir, err := os.MkdirTemp("/var/tmp", "evener-npm-cache-")
-	if err != nil {
-		t.Skipf("needs a writable directory outside /tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(cacheDir) })
+	cacheDir := overlayFixtureDir(t)
 	if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache="+cacheDir+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1126,11 +1135,7 @@ func TestCacheRootsNeverLieInsideAPersistentWriteRoot(t *testing.T) {
 // the private mount, not at the storage the link names. Such a root is never
 // overlaid.
 func TestCacheRootsLeaveOutALinkSpelledInsideAPrivateMount(t *testing.T) {
-	store, err := os.MkdirTemp("/var/tmp", "evener-cache-store-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(store) })
+	store := overlayFixtureDir(t)
 	linkDir, err := os.MkdirTemp("/tmp", "evener-cache-link-")
 	if err != nil {
 		t.Fatal(err)
@@ -1150,11 +1155,7 @@ func TestCacheRootsLeaveOutALinkSpelledInsideAPrivateMount(t *testing.T) {
 // /tmp (/var/tmp/front -> /tmp/router -> store) would also be overlaid at a
 // path bwrap's private /tmp hides, so it is left out too.
 func TestCacheRootsLeaveOutALinkChainThroughAPrivateMount(t *testing.T) {
-	store, err := os.MkdirTemp("/var/tmp", "evener-cache-store-")
-	if err != nil {
-		t.Skipf("no writable /var/tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(store) })
+	store := overlayFixtureDir(t)
 	routerDir, err := os.MkdirTemp("/tmp", "evener-cache-router-")
 	if err != nil {
 		t.Fatal(err)
@@ -1183,11 +1184,7 @@ func TestCacheRootsLeaveOutALinkChainThroughAPrivateMount(t *testing.T) {
 // the kernel follows it: /var/tmp/d/front -> hop/../../r with hop -> /tmp/x/in
 // resolves inside /tmp even though the target reads as /var/tmp/r lexically.
 func TestLinksThroughPrivateMountFollowsDotDotPhysically(t *testing.T) {
-	d, err := os.MkdirTemp("/var/tmp", "evener-dotdot-")
-	if err != nil {
-		t.Skipf("no writable /var/tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	d := overlayFixtureDir(t)
 	x, err := os.MkdirTemp("/tmp", "evener-dotdot-x-")
 	if err != nil {
 		t.Fatal(err)
