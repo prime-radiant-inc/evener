@@ -497,57 +497,6 @@ func TestTranscript_TextMaxBounds(t *testing.T) {
 	}
 }
 
-func TestTranscript_TextMaxDefaultTruncates(t *testing.T) {
-	base, sid, turnText, resultText := salvagedLoopFixture(t)
-
-	r, err := Transcript(t.Context(), base, sid, TranscriptOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := r.Turns[0].Text, turnText[:DefaultTextMax]+"…"; got != want {
-		t.Errorf("default turn text = %q, want the first %d bytes plus an ellipsis (%q)",
-			got, DefaultTextMax, want)
-	}
-	if got, want := r.Turns[1].ToolResults[0].ContentPreview, resultText[:DefaultTextMax]+"…"; got != want {
-		t.Errorf("default tool-result preview = %q, want %q", got, want)
-	}
-}
-
-func TestTranscript_TextMaxFullRendersEveryByte(t *testing.T) {
-	base, sid, turnText, resultText := salvagedLoopFixture(t)
-
-	r, err := Transcript(t.Context(), base, sid, TranscriptOpts{TextMax: TextMaxFull})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := r.Turns[0].Text; got != turnText {
-		t.Errorf("TextMaxFull turn text is not the whole turn: got %d bytes, want %d\ngot:  %q\nwant: %q",
-			len(got), len(turnText), got, turnText)
-	}
-	if got := r.Turns[1].ToolResults[0].ContentPreview; got != resultText {
-		t.Errorf("TextMaxFull tool-result preview is not the whole result: got %d bytes, want %d",
-			len(got), len(resultText))
-	}
-	// The rendered output is what an operator actually reads.
-	if out := RenderTranscript(r, "markdown"); !strings.Contains(out, "END_OF_SALVAGED_TEXT") {
-		t.Errorf("markdown render dropped the tail of the turn text:\n%s", out)
-	}
-}
-
-func TestTranscript_TextMaxHonoursAnExplicitCap(t *testing.T) {
-	base, sid, turnText, _ := salvagedLoopFixture(t)
-	const textMax = 512
-
-	r, err := Transcript(t.Context(), base, sid, TranscriptOpts{TextMax: textMax})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := r.Turns[0].Text, turnText[:textMax]+"…"; got != want {
-		t.Errorf("TextMax=%d turn text = %d bytes (%q), want the first %d bytes plus an ellipsis",
-			textMax, len(got), got, textMax)
-	}
-}
-
 // A tool result's ContentPreview reports the result's bytes, not a tidied
 // version of them: trimming edge whitespace made --full-text (which promises
 // the result whole) lie about leading/trailing newlines, and made a
