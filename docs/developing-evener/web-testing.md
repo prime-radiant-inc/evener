@@ -61,10 +61,14 @@ Interrupt a pending restore with a real scroll input or a jump.
 Deliver another measurement and check that the newer choice wins.
 
 For [older pages](../../cmd/evener-hub/frontend/src/widgets/virtuallist/virtuallist.prepend.test.tsx),
-prepend many rows shorter than their estimates. Include a filtered
-zero-height row. Check that measurement stops, that a kept row
-still has its DOM identity and offset, and that later growth
-still updates the list.
+keep the 600-row stress case, including its zero-height rows.
+All 380px of content fit in the 500px viewport. Check that the
+same DOM node moves down 180px, `scrollTop` stays at zero, and
+another unchanged measurement causes no update.
+
+To test offset preservation, start partway through a longer
+conversation with room to scroll. Prepend older rows and check
+that the same entry keeps its place in the viewport.
 
 In the [opening tests](../../cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.measurementOpening.test.tsx),
 hold the first measurements while the saved content loads.
