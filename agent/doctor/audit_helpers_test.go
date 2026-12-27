@@ -12,7 +12,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// fixtureRunbookMD is the Task 3 Step 1 fixture runbook: two mechanical
+// fixtureRunbookMD is the fixture runbook: two mechanical
 // checks (a single-condition threshold and a compound "all" threshold) plus
 // one CLASSIFY prose bullet that only an LLM operator can judge — exercising
 // dedup, the summary table, contract-valid Finding JSON, and the
@@ -120,7 +120,7 @@ func writeAuditSession(t *testing.T, bucket, sid string, turns []schema.Turn, jo
 	}
 }
 
-// auditFixture builds the Task 3 Step 1 two-session set: tripSID trips BOTH
+// auditFixture builds the two-session set: tripSID trips BOTH
 // fixture checks (five run_timeout jobs, a four-call identical failing
 // shell run), healthySID trips neither.
 func auditFixture(t *testing.T) (base, tripSID, healthySID string) {

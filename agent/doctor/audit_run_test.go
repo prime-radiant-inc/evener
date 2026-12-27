@@ -179,8 +179,8 @@ func TestRunAudit_HealthySessionEmitsZeroFindings(t *testing.T) {
 	}
 }
 
-// TestRunAudit_DedupAcrossMultipleSessions is the load-bearing dedup
-// assertion beyond the brief's baseline: a third session trips only the
+// TestRunAudit_DedupAcrossMultipleSessions verifies deduplication across
+// sessions: a third session trips only the
 // run_timeout check, so that Finding's evidence must list BOTH sessions
 // (one Finding, N affected sessions), while the identical-run Finding still
 // lists only tripSID.
@@ -218,7 +218,7 @@ func TestRunAudit_DedupAcrossMultipleSessions(t *testing.T) {
 	}
 }
 
-// apiHealthAuditRunbookMD checks every WS9 Task 4 apilog.* health metric
+// apiHealthAuditRunbookMD checks every apilog.* health metric
 // added to the audit metric namespace: recorded_empty, retry_storm_groups,
 // unsettled_groups, and errors_by_class.<class>.
 const apiHealthAuditRunbookMD = `# Runbook: api-health-fixture
@@ -398,7 +398,7 @@ func TestRunAudit_RequiresSessionsOrSince(t *testing.T) {
 
 // TestRunAudit_SinceAuditsLegacyNamedBuckets proves the --since audit set
 // covers buckets whose directory names the agent ref grammar cannot consume
-// (round 3's refFor emits no TranscriptRef for them): the session is audited
+// (refFor emits no TranscriptRef for them): the session is audited
 // via its bare id — never recorded as a blank-identity unreadable with the
 // misleading "no session selector" error — so the operator keeps both the
 // coverage and the identity of every swept session.
@@ -423,23 +423,21 @@ func TestRunAudit_SinceAuditsLegacyNamedBuckets(t *testing.T) {
 	}
 }
 
-// TestRunAudit_DuplicateSIDAcrossBucketsAuditsBoth is the FU2 RED case: when
-// the SAME session id is present in two different project buckets whose
+// TestRunAudit_DuplicateSIDAcrossBucketsAuditsBoth verifies that when the
+// SAME session id is present in two different project buckets whose
 // directory names pass identifier.ValidateProjectID (so refFor emits proj:
 // refs and followSelector returns them), each row is addressed precisely
 // via locateInBucket, so both audit and evidence names each by its proj:
 // ref. ListSessions coverage (two rows, one per bucket) must match audit
 // coverage (two checked).
 //
-// Note: refFor already emitted proj: refs for ValidateProjectID-valid names
-// before FU2, so this test is base-immune — it passes on pre-FU2 code. It
-// guards the feature (proj: ref routing for duplicate SIDs across valid
-// buckets) by failing if followSelector were changed to return bare ids:
-// SessionsChecked would drop to 0 (bare id ambiguous across two buckets).
-// The companion TestRunAudit_DuplicateSIDAcrossBucketsBareIDFallback guards
-// the other side of the boundary (safeTokenForRepro-unsafe names → bare
-// id → both Unreadable). TestRunAudit_HexNamedLegacyBucketsAuditedWithProjRefs
-// guards the middle branch (shell-safe non-canonical names → proj: refs).
+// This guards proj: ref routing for duplicate SIDs across valid buckets by
+// failing if followSelector returned bare ids: SessionsChecked would drop
+// to 0 (bare id ambiguous across two buckets). The companion
+// TestRunAudit_DuplicateSIDAcrossBucketsBareIDFallback guards the other side
+// of the boundary (safeTokenForRepro-unsafe names → bare id → both
+// Unreadable). TestRunAudit_HexNamedLegacyBucketsAuditedWithProjRefs guards
+// the middle branch (shell-safe non-canonical names → proj: refs).
 func TestRunAudit_DuplicateSIDAcrossBucketsAuditsBoth(t *testing.T) {
 	base := t.TempDir()
 	// Both names pass identifier.ValidateProjectID (readable-<10 base62>
@@ -462,13 +460,13 @@ func TestRunAudit_DuplicateSIDAcrossBucketsAuditsBoth(t *testing.T) {
 
 	rb := mustParseFixtureRunbook(t)
 	res := runFixtureAudit(t, base, AuditOpts{Since: 24 * time.Hour})
-	// Base-immune: hash1/hash2 are ValidateProjectID-valid, so refFor
-	// already emitted proj: refs before FU2 — both rows always audited
-	// here. The test guards that followSelector keeps routing them via
+	// hash1/hash2 are ValidateProjectID-valid, so refFor emits proj: refs and
+	// both rows are audited here. The test guards that followSelector keeps
+	// routing them via
 	// proj: refs (not bare ids, which would be ambiguous across two
 	// buckets and drop SessionsChecked to 0).
 	if res.SessionsChecked != 2 {
-		t.Fatalf("SessionsChecked = %d, want 2 — the duplicate sid across two selector-safe buckets must both audit (FU2)", res.SessionsChecked)
+		t.Fatalf("SessionsChecked = %d, want 2 — the duplicate sid across two selector-safe buckets must both audit", res.SessionsChecked)
 	}
 	if len(res.Unreadable) != 0 {
 		t.Fatalf("Unreadable = %+v, want none — neither row should be skipped as ambiguous", res.Unreadable)
@@ -507,7 +505,7 @@ func TestRunAudit_DuplicateSIDAcrossBucketsAuditsBoth(t *testing.T) {
 // boundary: the same session id in two buckets whose names FAIL
 // safeTokenForRepro (so followSelector falls back to the bare session id).
 // The bare id is ambiguous across the two buckets, so both rows land
-// Unreadable and SessionsChecked=0 — the pre-FU2 behavior this boundary
+// Unreadable and SessionsChecked=0 — the behavior this boundary
 // preserves. This negative case contrasts with
 // TestRunAudit_HexNamedLegacyBucketsAuditedWithProjRefs (shell-safe legacy
 // names → proj: refs → both audit). Together they guard both sides of the
@@ -536,8 +534,8 @@ func TestRunAudit_DuplicateSIDAcrossBucketsBareIDFallback(t *testing.T) {
 // DoctorCommand that round-trips through Locate. The selector parser cuts at
 // the LAST colon (parseSelector, selector.go), so proj:a:b:<sid> parses to
 // projectID="a:b", sid=<sid> — the colon in the bucket name is preserved.
-// Round 14 finding 1 incorrectly added ':' to safeTokenForRepro's reject
-// set; this test (and the removal of ':' from that set) inverts that error.
+// SafeTokenForRepro must not reject ':' in the bucket name, or this form
+// would fail to reproduce.
 func TestRunAudit_ColonNamedBucketRoundTripsViaProjRef(t *testing.T) {
 	base := t.TempDir()
 	bucket := stateHomeBucket(base, "a:b")
@@ -575,14 +573,13 @@ func TestRunAudit_ColonNamedBucketRoundTripsViaProjRef(t *testing.T) {
 // comma-safe but failing identifier.ValidateProjectID — are audited via
 // followSelector's middle branch (safeTokenForRepro): the DoctorCommand
 // reproduction line carries doctor-consumable proj:<hex>:<sid> refs that
-// the doctor CLI round-trips fine. Round 6 (finding 3) decoupled
-// SessionRefs from DoctorCommand: SessionRefs now carries the honest
+// the doctor CLI round-trips fine. SessionRefs and DoctorCommand are
+// decoupled: SessionRefs carries the honest
 // session identifier (the bare session id — agent-side read_transcript
 // rejects proj:<hex>:<sid> via ValidateProjectID), because the
 // proj:<hex>:<sid> form is rejected by the agent's transcript tools
 // (ValidateProjectID fails for hex names). The bare id is the honest
-// session handle and a doctor-CLI/human identifier on this tree
-// (cross-bucket agent resolution arrives with #2205). It is shared
+// session handle and a doctor-CLI/human identifier on this tree. It is shared
 // across both buckets, so it appears once (deduped); the true count (2)
 // is in the Description and Summary, and the DoctorCommand carries both
 // proj: refs for reproduction.
@@ -605,10 +602,9 @@ func TestRunAudit_HexNamedLegacyBucketsAuditedWithProjRefs(t *testing.T) {
 	runTimeout := runTimeoutFinding(t, res)
 	// SessionRefs carries the honest session identifier: the bare session
 	// id (the proj:<hex>:<sid> form is rejected by agent-side read_transcript
-	// because ValidateProjectID fails for hex names — finding 3). The bare
-	// id is the honest session handle and a doctor-CLI/human identifier on
-	// this tree (cross-bucket agent resolution arrives with #2205). It is
-	// shared across both buckets, so it appears once (deduped).
+	// because ValidateProjectID fails for hex names). The bare id is the
+	// honest session handle and a doctor-CLI/human identifier on this tree.
+	// It is shared across both buckets, so it appears once (deduped).
 	if len(runTimeout.Evidence.SessionRefs) != 1 || runTimeout.Evidence.SessionRefs[0] != sidA {
 		t.Errorf("run-timeout SessionRefs = %v, want [%q] (honest bare id, deduped across both hex buckets)", runTimeout.Evidence.SessionRefs, sidA)
 	}
@@ -616,11 +612,11 @@ func TestRunAudit_HexNamedLegacyBucketsAuditedWithProjRefs(t *testing.T) {
 	// deduped in SessionRefs, but both sessions were audited).
 	for _, s := range res.Summary {
 		if strings.Contains(s.Title, "Run-timeout") && s.Sessions != 2 {
-			t.Errorf("summary %q sessions = %d, want 2 — both hex-named sessions were audited (finding 2)", s.Title, s.Sessions)
+			t.Errorf("summary %q sessions = %d, want 2 — both hex-named sessions were audited", s.Title, s.Sessions)
 		}
 	}
 	// DoctorCommand keeps the doctor-consumable proj:<hex>:<sid> form for
-	// both buckets — the doctor CLI round-trips it fine (finding 3).
+	// both buckets — the doctor CLI round-trips it fine.
 	dc := runTimeout.Evidence.DoctorCommand
 	wantA := "proj:0123456789abcdef:" + sidA
 	wantB := "proj:fedcba9876543210:" + sidA
@@ -647,11 +643,10 @@ func TestRunAudit_HexNamedLegacyBucketsAuditedWithProjRefs(t *testing.T) {
 // TestRunAudit_ExplicitProjSelectorForLegacyBucket verifies that an
 // explicit --sessions proj:<legacy-name>:<sid> selector audits the
 // selected session (Locate resolves it; the reads use the user-supplied
-// selector). Round 3 fixed the discard bug (the selector is preserved for
-// reading). Round 6 (finding 3) decoupled SessionRefs from DoctorCommand:
-// SessionRefs carries the honest bare sid (the proj:<hex>:<sid>
-// form is rejected by agent-side read_transcript), while DoctorCommand
-// carries the doctor-consumable proj: ref.
+// selector). SessionRefs and DoctorCommand are decoupled: SessionRefs carries
+// the honest bare sid (the proj:<hex>:<sid> form is rejected by agent-side
+// read_transcript), while DoctorCommand carries the doctor-consumable proj:
+// ref.
 func TestRunAudit_ExplicitProjSelectorForLegacyBucket(t *testing.T) {
 	base := t.TempDir()
 	// Hex-style legacy bucket name: shell- and comma-safe, but fails
@@ -660,7 +655,7 @@ func TestRunAudit_ExplicitProjSelectorForLegacyBucket(t *testing.T) {
 	writeAuditSession(t, bucket, sidA, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(sidA))
 
 	// Also seed a second bucket with the same sid to make the bare id
-	// ambiguous — proving the discard bug.
+	// ambiguous, so only the explicit proj: selector can identify the target.
 	bucket2 := stateHomeBucket(base, "fedcba9876543210")
 	writeAuditSession(t, bucket2, sidA, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(sidA))
 
@@ -680,13 +675,13 @@ func TestRunAudit_ExplicitProjSelectorForLegacyBucket(t *testing.T) {
 	}
 	runTimeout := runTimeoutFinding(t, res)
 	// SessionRefs carries the honest bare sid (the proj:<hex>:<sid>
-	// form is rejected by agent-side read_transcript — finding 3).
+	// form is rejected by agent-side read_transcript).
 	if len(runTimeout.Evidence.SessionRefs) != 1 || runTimeout.Evidence.SessionRefs[0] != sidA {
-		t.Errorf("run-timeout SessionRefs = %v, want [%q] — the honest bare id (finding 3)", runTimeout.Evidence.SessionRefs, sidA)
+		t.Errorf("run-timeout SessionRefs = %v, want [%q] — the honest bare id", runTimeout.Evidence.SessionRefs, sidA)
 	}
 	// DoctorCommand carries the doctor-consumable proj: ref.
 	if !strings.Contains(runTimeout.Evidence.DoctorCommand, sel) {
-		t.Errorf("DoctorCommand %q must carry the doctor-consumable %q (finding 3)", runTimeout.Evidence.DoctorCommand, sel)
+		t.Errorf("DoctorCommand %q must carry the doctor-consumable %q", runTimeout.Evidence.DoctorCommand, sel)
 	}
 }
 

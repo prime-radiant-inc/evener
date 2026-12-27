@@ -149,10 +149,9 @@ func TestAPILogCanonicalTotalsFiltersAndSettlementIdentity(t *testing.T) {
 	}
 }
 
-// TestAPILogMetadataOnlyDecodeMatchesStrictDecode pins the Task 2 perf
-// switch: APILog now decodes metadata-only (kata ws1/task-2), but its
-// summary over a fixture log must be byte-for-byte identical to what strict
-// decoding would have produced, across every opts filter combination the
+// TestAPILogMetadataOnlyDecodeMatchesStrictDecode verifies that APILog's
+// metadata-only decoding produces a summary over a fixture log byte-for-byte
+// identical to strict decoding, across every opts filter combination the
 // other APILog tests exercise.
 func TestAPILogMetadataOnlyDecodeMatchesStrictDecode(t *testing.T) {
 	base, sid, _ := apilogFixture(t)
@@ -672,10 +671,10 @@ func TestValidateAPILog_MissingAPILogFileErrors(t *testing.T) {
 	}
 }
 
-// TestValidateAPILog_ReportsInteriorCorruptionWithOffsetAndKeepsScanning is
-// the load-bearing proof of kata 7x84's headline behavior: unlike APILog
-// (which hard-stops at the first decode error), ValidateAPILog must keep
-// decoding past a corrupt record and still find the good record after it.
+// TestValidateAPILog_ReportsInteriorCorruptionWithOffsetAndKeepsScanning
+// verifies that unlike APILog (which hard-stops at the first decode error),
+// ValidateAPILog keeps decoding past a corrupt record and still finds the
+// good record after it.
 func TestValidateAPILog_ReportsInteriorCorruptionWithOffsetAndKeepsScanning(t *testing.T) {
 	base := t.TempDir()
 	bucket := stateHomeBucket(base, hash1)
@@ -1048,7 +1047,7 @@ func apiHealthAttempt(group string, index int, outcome apilog.AttemptOutcomeClas
 	}
 }
 
-// TestAPIHealthVerdict is the WS9 Task 4 Step 1 fixture: a 4-attempt group
+// TestAPIHealthVerdict is the API health fixture: a 4-attempt group
 // (a retry storm), an unsettled tail (no settlement record at all), and a
 // 403 (a permanent provider error) -- covering every APIHealthResult field.
 func TestAPIHealthVerdict(t *testing.T) {
@@ -1152,8 +1151,8 @@ func TestAPIHealthVerdict(t *testing.T) {
 	// status that would otherwise read as retryable. That is the value the
 	// transport layer records for a quota-exhausted 429
 	// (explicitAPIAttemptErrorClass classifies from the adapter's typed
-	// error), so this bucket counts real traffic rather than standing
-	// reserved for a future fix.
+	// error), so this bucket counts real traffic rather than reading as
+	// an unsupported class.
 	for _, tc := range []struct {
 		name   string
 		status int

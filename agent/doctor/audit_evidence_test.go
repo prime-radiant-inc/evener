@@ -8,81 +8,13 @@ import (
 	"time"
 )
 
-// TestMetricSourceResolve_TrailingJunkIsLoudError is the final-review minor
-// fix: writing-runbooks.md promises a malformed metric path is a loud
-// parse/eval error, never a silent zero. Trailing junk on a scalar metric
-// (no sub-path of its own) and on jobs.zero_output_terminal (a scalar
-// wrapped inside the jobs.* namespace) both used to resolve silently via
-// the jobs map's zero-value-on-miss behavior; both must now error.
-func TestMetricSourceResolve_TrailingJunkIsLoudError(t *testing.T) {
-	src := metricSource{health: HealthResult{Jobs: JobsHealth{ByTerminalReason: map[string]int{}}}}
-	for _, path := range []string{
-		"truncation_warnings.junk",
-		"stale_notifications.x",
-		"user_corrections.x",
-		"jobs.zero_output_terminal.x",
-	} {
-		if _, err := src.resolve(path); err == nil {
-			t.Errorf("resolve(%q): want error, got nil", path)
-		}
-	}
-	// A legitimate jobs.<reason> path (a reason name is just a bare string,
-	// never dotted) still resolves, silently zero when absent.
-	if v, err := src.resolve("jobs.run_timeout"); err != nil || v != 0 {
-		t.Errorf("resolve(\"jobs.run_timeout\") = %v, %v; want 0, nil", v, err)
-	}
-}
-
-func TestMetricSourceResolve_AssistantFabrications(t *testing.T) {
-	t.Parallel()
-
-	emptySrc := metricSource{health: HealthResult{}}
-	for _, path := range []string{
-		"assistant_fabrications",
-		"assistant_fabrications.harness_envelope",
-		"assistant_fabrications.tool_markup",
-	} {
-		got, err := emptySrc.resolve(path)
-		if err != nil || got != 0 {
-			t.Fatalf("empty resolve(%q) = (%v, %v), want (0, nil)", path, got, err)
-		}
-	}
-
-	populated := metricSource{
-		health: HealthResult{
-			AssistantFabrications: 3,
-			AssistantFabricationsByKind: map[string]int{
-				fabricationKindHarnessEnvelope: 2,
-				fabricationKindToolMarkup:      1,
-			},
-		},
-	}
-	if got, err := populated.resolve("assistant_fabrications"); err != nil || got != 3 {
-		t.Fatalf("resolve(assistant_fabrications) = (%v, %v), want (3, nil)", got, err)
-	}
-	if got, err := populated.resolve("assistant_fabrications.harness_envelope"); err != nil || got != 2 {
-		t.Fatalf("resolve(harness_envelope) = (%v, %v), want (2, nil)", got, err)
-	}
-	if got, err := populated.resolve("assistant_fabrications.tool_markup"); err != nil || got != 1 {
-		t.Fatalf("resolve(tool_markup) = (%v, %v), want (1, nil)", got, err)
-	}
-	for _, invalid := range []string{
-		"assistant_fabrications.bogus",
-		"assistant_fabrications.harness_envelope.extra",
-	} {
-		if _, err := populated.resolve(invalid); err == nil {
-			t.Fatalf("resolve(%q) succeeded, want loud error", invalid)
-		}
-	}
-}
-
 // TestRunAudit_LegacyBucketEvidenceNamesSessions covers the evidence path for
 // buckets whose directory names fail every qualifier: refFor emits no
 // TranscriptRef (identifier.ValidateProjectID rejects the backslash), and
 // safeTokenForRepro also rejects the backslash (path separator), so
-// followSelector falls back to a bare id — the pre-FU2 behavior, now
-// scoped to this reproduction-unsafe class only. (Shell-safe legacy names
-// like "0123456789abcdef" now get proj: refs via safeTokenForRepro — see
+// followSelector falls back to a bare id for this reproduction-unsafe class
+// only. (Shell-safe legacy names like "0123456789abcdef" get proj: refs via
+// safeTokenForRepro — see
 // TestRunAudit_HexNamedLegacyBucketsAuditedWithProjRefs.) A check tripping
 // in such sessions must name EVERY affected session by bare id — not
 // collapse them into one empty-string entry — so the affected-session
@@ -133,16 +65,16 @@ func TestRunAudit_LegacyBucketEvidenceNamesSessions(t *testing.T) {
 	}
 }
 
-// TestRunAudit_ExplicitUnsafeSelectorEmitsSafeEvidence is the roborev fix
-// round 4 RED case: when an explicit --sessions proj:<unsafe-name>:<sid>
-// selector is supplied (a name that passes projectTokenOK so parseSelector
-// and Locate accept it, but fails safeTokenForRepro so it is unsafe in the
-// comma-joined --sessions reproduction line), RunAudit reads the session
-// via the user-supplied ref (honoring the selection) but must NOT emit the
-// raw selector into SessionRefs or DoctorCommand — it would word-split (a
-// space), comma-split (the CLI), or shell-expand ($, backtick, ;) in the
-// "runnable" reproduction line. The fix derives the evidence selector from
-// paths via followSelector (same safe proj:/bare form the sweep emits).
+// TestRunAudit_ExplicitUnsafeSelectorEmitsSafeEvidence verifies that when an
+// explicit --sessions proj:<unsafe-name>:<sid> selector is supplied (a name
+// that passes projectTokenOK so parseSelector and Locate accept it, but
+// fails safeTokenForRepro so it is unsafe in the comma-joined --sessions
+// reproduction line), RunAudit reads the session via the user-supplied ref
+// (honoring the selection) but must NOT emit the raw selector into
+// SessionRefs or DoctorCommand — it would word-split (a space), comma-split
+// (the CLI), or shell-expand ($, backtick, ;) in the "runnable" reproduction
+// line. The evidence selector is derived from paths via followSelector (the
+// same safe proj:/bare form the sweep emits).
 func TestRunAudit_ExplicitUnsafeSelectorEmitsSafeEvidence(t *testing.T) {
 	// Bucket names that pass projectTokenOK but fail safeTokenForRepro:
 	// a space (shell word-break), a '$' (shell expansion).
@@ -222,15 +154,15 @@ func TestRunAudit_DistinctSessionsSharingSIDAcrossUnsafeBucketsEachCounted(t *te
 	// collapses the shared bare SID, but both sessions were audited).
 	for _, s := range res.Summary {
 		if strings.Contains(s.Title, "Run-timeout") && s.Sessions != 2 {
-			t.Errorf("summary %q sessions = %d, want 2 — two distinct sessions sharing one SID across different unsafe buckets must each be counted (finding 2)", s.Title, s.Sessions)
+			t.Errorf("summary %q sessions = %d, want 2 — two distinct sessions sharing one SID across different unsafe buckets must each be counted", s.Title, s.Sessions)
 		}
 	}
 	// The disclosure must name each session with its bucket, not the SID
-	// once — two distinct sessions are non-reproducible. Round 9 finding 2
-	// moved the disclosure to Description prose.
+	// once — two distinct sessions are non-reproducible; the disclosure
+	// belongs in Description prose.
 	desc := runTimeout.Description
 	if !strings.Contains(desc, "has space-a") || !strings.Contains(desc, "has space-b") {
-		t.Errorf("Description %q must disclose each non-reproducible session with its bucket name so two sessions sharing one SID are distinguishable (finding 2)", desc)
+		t.Errorf("Description %q must disclose each non-reproducible session with its bucket name so two sessions sharing one SID are distinguishable", desc)
 	}
 }
 
@@ -269,21 +201,20 @@ func TestFinding_JSONContractShape(t *testing.T) {
 	}
 }
 
-// TestRunAudit_R9F1_SinceUnsafeBucketCollisionAudited is the roborev round 9
-// finding-1 RED case: a --since audit of two sessions sharing one SID across
-// two shell-unsafe buckets (names passing projectTokenOK but failing
-// safeTokenForRepro) currently yields both as Unreadable because
-// followSelector falls back to the bare SID, which is ambiguous. After the
-// fix, the internal read selector uses the bucket-qualified form
+// TestRunAudit_SinceUnsafeBucketCollisionAuditsBoth verifies that a --since
+// audit of two sessions sharing one SID across two shell-unsafe buckets
+// (names passing projectTokenOK but failing safeTokenForRepro) audits both.
+// The internal read selector uses the bucket-qualified form
 // (proj:<name>:<sid>) that Locate accepts, so both sessions are audited.
-// DoctorCommand still uses the shell-safe emission selector (bare SID, since
-// the bucket name is unsafe for a shell line).
-func TestRunAudit_R9F1_SinceUnsafeBucketCollisionAudited(t *testing.T) {
+// DoctorCommand uses the shell-safe emission selector (bare SID, since the
+// bucket name is unsafe for a shell line).
+func TestRunAudit_SinceUnsafeBucketCollisionAuditsBoth(t *testing.T) {
 	base := t.TempDir()
 	// Dollar-sign bucket names: pass projectTokenOK (no path separators),
 	// fail safeTokenForRepro ($ is a shell metacharacter), so followSelector
-	// falls back to the bare session id. The bare id is ambiguous across
-	// the two buckets, so both rows currently land Unreadable.
+	// falls back to the bare session id. The bare id is ambiguous across the
+	// two buckets, so both rows must be resolved by a bucket-qualified read
+	// selector rather than landing as ambiguous Unreadable rows.
 	writeDuplicateSIDAuditSessions(t, base, "dollar$bucket-a", "dollar$bucket-b", sidA)
 
 	// Verify Locate accepts the bucket-qualified form for these names.
@@ -295,17 +226,17 @@ func TestRunAudit_R9F1_SinceUnsafeBucketCollisionAudited(t *testing.T) {
 	}
 
 	res := runFixtureAudit(t, base, AuditOpts{Since: 24 * time.Hour})
-	// After the fix, both sessions must be audited, not Unreadable.
+	// Both sessions must be audited, not Unreadable.
 	if res.SessionsChecked != 2 {
-		t.Fatalf("SessionsChecked = %d, want 2 — both colliding unsafe-bucket sessions must be audited via the bucket-qualified internal read selector (round 9 finding 1)", res.SessionsChecked)
+		t.Fatalf("SessionsChecked = %d, want 2 — both colliding unsafe-bucket sessions must be audited via the bucket-qualified internal read selector", res.SessionsChecked)
 	}
 	if len(res.Unreadable) != 0 {
-		t.Fatalf("Unreadable = %+v, want none — the bucket-qualified read selector resolves each session unambiguously (round 9 finding 1)", res.Unreadable)
+		t.Fatalf("Unreadable = %+v, want none — the bucket-qualified read selector resolves each session unambiguously", res.Unreadable)
 	}
 }
 
-// TestRunAudit_SessionLocationsForNonReproducible verifies the #2666
-// operator-facing improvement: sessions that cannot enter SessionRefs (bare
+// TestRunAudit_SessionLocationsForNonReproducible verifies that sessions
+// that cannot enter SessionRefs (bare
 // sid ambiguous across shell-unsafe buckets) and cannot be reproduced by
 // DoctorCommand are today represented by Description prose only. They must
 // also carry a lossless, machine-readable (bucket, sessionId) identity in

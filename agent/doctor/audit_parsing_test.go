@@ -41,8 +41,8 @@ func TestParseRunbook_AuditBlockAndManualSteps(t *testing.T) {
 	}
 }
 
-// TestParseRunbook_WrappedBulletJoinsContinuationLines is the final-review
-// I2 fix: a CLASSIFY bullet wrapped across several physical lines (every
+// TestParseRunbook_WrappedBulletJoinsContinuationLines verifies that a
+// CLASSIFY bullet wrapped across several physical lines (every
 // standing runbook's prose bullets are written this way) must survive whole
 // as one ManualStep, not get truncated to its first line.
 func TestParseRunbook_WrappedBulletJoinsContinuationLines(t *testing.T) {

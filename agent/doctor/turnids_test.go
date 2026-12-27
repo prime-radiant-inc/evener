@@ -292,17 +292,15 @@ func TestRenderTurnIDScan_CleanSweepShowsScannedCountAndStatus(t *testing.T) {
 	}
 }
 
-// TestScanTurnIDs_LegacyBucketNamesSessionAndReportsRealRoot is the RED case for
-// FU1: a legacy-named bucket (a directory name identifier.ValidateProjectID
+// TestScanTurnIDs_LegacyBucketNamesSessionAndReportsRealRoot verifies that a
+// legacy-named bucket (a directory name identifier.ValidateProjectID
 // rejects — "0123456789abcdef" has no readable-portion/suffix split) holds a
 // session with a reserved entry-index turn id. Sweeping from the bucket dir
 // (the daemon's per-session state-dir spelling) must report the real swept
 // root — the state home that resolveBuckets up-walked to, not the bucket dir
 // the caller handed in — and the human render must name the affected session,
 // since refFor emits no ref for a legacy-named bucket and the session id is
-// the only identity the render can carry. Both assertions fail on current
-// code: StateBase stores the caller's bucket dir, and the render buries the
-// session id inside the transcript path.
+// the only identity the render can carry.
 func TestScanTurnIDs_LegacyBucketNamesSessionAndReportsRealRoot(t *testing.T) {
 	stateHome := t.TempDir()
 	// "0123456789abcdef": no readable-portion/suffix split, so
@@ -323,18 +321,18 @@ func TestScanTurnIDs_LegacyBucketNamesSessionAndReportsRealRoot(t *testing.T) {
 		t.Fatalf("Sessions = %#v, want the one affected session %s", scan.Sessions, sidA)
 	}
 
-	// Defect 2: StateBase must be the real swept root (the state home),
-	// not the project-bucket dir the caller handed in. The sweep enumerated
+	// StateBase must be the real swept root (the state home), not the
+	// project-bucket dir the caller handed in. The sweep enumerated
 	// buckets under stateHome, so that is the root the header should name.
 	if scan.StateBase != stateHome {
 		t.Errorf("StateBase = %q, want the swept root %q", scan.StateBase, stateHome)
 	}
 
-	// Defect 1: the render must name the affected session as an identity,
-	// not just bury the session id inside the transcript path. refFor emits
+	// The render must name the affected session as an identity, not just
+	// bury the session id inside the transcript path. refFor emits
 	// no ref for a legacy-named bucket, so the render's "name every affected
 	// session" contract falls to the session id. Strip the path and check
-	// the id survives — on current code the path is the only place it appears.
+	// the id survives.
 	got := RenderTurnIDScan(scan)
 	renderedWithoutPath := strings.ReplaceAll(got, scan.Sessions[0].TranscriptPath, "")
 	if !strings.Contains(renderedWithoutPath, sidA) {
@@ -342,11 +340,10 @@ func TestScanTurnIDs_LegacyBucketNamesSessionAndReportsRealRoot(t *testing.T) {
 	}
 }
 
-// TestRenderTurnIDScan_NamesAffectedSessionWhenRefEmpty is the pure-render RED
-// case for defect 1's affected-session line: when TranscriptRef is empty (a
-// legacy-named bucket refFor cannot consume) the render must still name the
-// session. On current code the affected line is "·   (<path>)" — the session
-// id appears only inside the path, so stripping the path removes it entirely.
+// TestRenderTurnIDScan_NamesAffectedSessionWhenRefEmpty verifies that when
+// TranscriptRef is empty (a legacy-named bucket refFor cannot consume) the
+// render still names the session on its affected-session line, even after
+// stripping the path where the id would otherwise appear.
 func TestRenderTurnIDScan_NamesAffectedSessionWhenRefEmpty(t *testing.T) {
 	scan := TurnIDScan{
 		StateBase:       "/state",
@@ -365,11 +362,10 @@ func TestRenderTurnIDScan_NamesAffectedSessionWhenRefEmpty(t *testing.T) {
 	}
 }
 
-// TestRenderTurnIDScan_NamesUnreadableSessionWhenRefEmpty is the pure-render
-// RED case for defect 1's unreadable line: the unreadable line needs the same
-// treatment as the affected line. When TranscriptRef is empty the current
-// render is "·  — <error>" — no session id at all, so the session the sweep
-// could not answer for is unnamed.
+// TestRenderTurnIDScan_NamesUnreadableSessionWhenRefEmpty verifies that the
+// unreadable line gets the same treatment as the affected line: when
+// TranscriptRef is empty the render must name the session the sweep could
+// not answer for.
 func TestRenderTurnIDScan_NamesUnreadableSessionWhenRefEmpty(t *testing.T) {
 	scan := TurnIDScan{
 		StateBase:       "/state",
