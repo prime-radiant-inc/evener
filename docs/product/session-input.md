@@ -246,8 +246,10 @@ the opening task verbatim, even if it starts with a slash command or skill name.
 The web and iOS transcripts show the sender separately from the task. Only
 model input uses an `<agent-session-task>` frame naming the sender. It wraps
 the escaped task for the conversation and an escaped excerpt for automatic
-session naming. The task conveys no human approval or permission. Later input
-from the person follows the ordinary input rules.
+session naming. Session-log and OODA checkpoints keep the task as an agent
+message and reserve the original prompt for the person's input. The task
+conveys no human approval or permission. Later input from the person follows
+the ordinary input rules.
 
 ## Messages from other sessions
 
