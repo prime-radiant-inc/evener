@@ -16,11 +16,42 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
+// realBwrapRequiredEnv makes a skipped real-bwrap test a failure. CI sets it in
+// the step that provisions bubblewrap, where a skip would report success for a
+// check that never ran. sandboxtest.RealBwrap reads the same variable for the
+// packages that build on this one.
+const realBwrapRequiredEnv = "EVENER_TEST_REAL_BWRAP_REQUIRED"
+
+// needsOverlayBwrap names the only tests that may skip where
+// realBwrapRequiredEnv is set. They check the overlay cache strategy, and the
+// bubblewrap that Ubuntu 24.04 packages for the CI runners has no overlay
+// support.
+var needsOverlayBwrap = map[string]bool{
+	"TestBwrapCacheHoldingAWritableRootIsNotOverlaid":                true,
+	"TestBwrapCacheSharingAWritableRootThroughASymlinkIsNotOverlaid": true,
+	"TestEscapeCachePoisonIsolationOverlay":                          true,
+}
+
+// failIfSkipped turns a skip of t, for any reason, into a failure where
+// realBwrapRequiredEnv is set.
+func failIfSkipped(t *testing.T) {
+	t.Helper()
+	if os.Getenv(realBwrapRequiredEnv) == "" || needsOverlayBwrap[t.Name()] {
+		return
+	}
+	t.Cleanup(func() {
+		if t.Skipped() {
+			t.Errorf("%s is set, so this test must run", realBwrapRequiredEnv)
+		}
+	})
+}
+
 // requireRealBwrap gates a test on a bwrap-capable host and skips under -short so
 // the fast unit gate never shells out to bubblewrap. It returns real host facts
 // (with the resolved bwrap path) for building a live wrapper.
 func requireRealBwrap(t *testing.T) HostFacts {
 	t.Helper()
+	failIfSkipped(t)
 	if testing.Short() {
 		t.Skip("real-bwrap integration test skipped under -short")
 	}

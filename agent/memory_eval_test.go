@@ -1329,7 +1329,7 @@ func TestMemoryEvalPrerequisites(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestMemoryEvalPrerequisiteProbe$", "-test.v")
 			for _, entry := range os.Environ() {
-				if !strings.HasPrefix(entry, "EVENER_LIVE_TESTS=") {
+				if !strings.HasPrefix(entry, "EVENER_LIVE_TESTS=") && !strings.HasPrefix(entry, "EVENER_TEST_REAL_BWRAP_REQUIRED=") {
 					cmd.Env = append(cmd.Env, entry)
 				}
 			}

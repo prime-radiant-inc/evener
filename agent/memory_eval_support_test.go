@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/responses"
@@ -474,7 +475,7 @@ func memoryEvalRequireHost(t *testing.T, live bool, facts sandbox.HostFacts) {
 	t.Helper()
 	if facts.OS != "linux" || !facts.BwrapCapable || facts.BwrapPath == "" {
 		if !live {
-			t.Skip("offline memory isolation qualification requires working Linux bwrap")
+			sandboxtest.SkipWithoutBwrap(t, "offline memory isolation qualification requires working Linux bwrap")
 		}
 		t.Fatal("memory eval requires working Linux bwrap, no isolation fallback")
 	}

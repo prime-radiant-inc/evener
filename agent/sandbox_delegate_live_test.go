@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -20,15 +21,15 @@ import (
 
 func requireLiveDelegateSandbox(t *testing.T) sandbox.HostFacts {
 	t.Helper()
-	if os.Getenv("EVENER_SEATBELT_LIVE") != "1" {
-		t.Skip("live delegate sandbox test: set EVENER_SEATBELT_LIVE=1 to launch a kernel boundary")
+	if runtime.GOOS == "darwin" && os.Getenv("EVENER_SEATBELT_LIVE") != "1" {
+		t.Skip("live delegate sandbox test: set EVENER_SEATBELT_LIVE=1 to run on macOS")
 	}
 	facts := sandbox.RealProber{}.Probe()
 	switch {
 	case facts.OS == "darwin" && facts.SeatbeltAvailable():
 	case facts.OS == "linux" && facts.BwrapCapable:
 	default:
-		t.Skipf("live delegate sandbox test: no usable backend on %s", facts.OS)
+		sandboxtest.SkipWithoutBwrap(t, "live delegate sandbox test: no usable backend on %s", facts.OS)
 	}
 	return facts
 }

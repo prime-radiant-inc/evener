@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/devtool/shardrun"
 	"primeradiant.com/evener/llm"
@@ -399,7 +400,7 @@ func TestCodeModeAgentsE2E_DirectVsNestedReadOnlyParityAndMCPPreserved(t *testin
 	netOff := false
 	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly, Network: &netOff}, facts, wsDir)
 	if err != nil {
-		t.Skipf("real read-only sandbox unavailable on this host: %v", err)
+		sandboxtest.SkipWithoutBwrap(t, "real read-only sandbox unavailable on this host: %v", err)
 	}
 	if err := env.EnableSandbox(&rp); err != nil {
 		t.Fatalf("EnableSandbox(ModeReadOnly): %v", err)

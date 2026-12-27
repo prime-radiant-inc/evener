@@ -114,6 +114,7 @@ var catalog = []lane{
 	{job: "tests-parts", cell: "root-rest", runsPackage: otherRootPackage},
 	{job: "tests-parts", cell: "agent-1", runsPackage: inModule("agent")},
 	{job: "tests-parts", cell: "agent-2", runsPackage: inModule("agent")},
+	{job: "tests-parts", cell: "agent-3", runsPackage: inModule("agent")},
 	{job: "tests-parts", cell: "nonroot-rest", runsPackage: outsideModules(".")},
 	{job: "hub-integration", runsPackage: isPackage(hubPackage)},
 	{job: "fuzz-parts", cell: "agent", runsPackage: anyPackage},
