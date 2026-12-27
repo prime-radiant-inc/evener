@@ -108,13 +108,15 @@ func (f reachFixture) deleteProjectA(t *testing.T) appwire.ProjectDeleteResponse
 func TestProjectDeleteReachesExactlyProjectSessionsAcrossDirectories(t *testing.T) {
 	f := newReachFixture(t)
 	resp := f.deleteProjectA(t)
-	want := []string{f.rootA, f.roamingChild, f.orphanA}
-	got := append([]string(nil), resp.Deleted...)
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("deleted = %v, want %v", got, want)
-	}
+	t.Run("deleted response lists exactly the reached sessions", func(t *testing.T) {
+		want := []string{f.rootA, f.roamingChild, f.orphanA}
+		got := append([]string(nil), resp.Deleted...)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("deleted = %v, want %v", got, want)
+		}
+	})
 	for _, tc := range []struct {
 		name     string
 		stateDir string
@@ -127,9 +129,11 @@ func TestProjectDeleteReachesExactlyProjectSessionsAcrossDirectories(t *testing.
 		{"root of project B", f.stateB, f.rootB, true},
 		{"subagent of project B", f.stateB, f.childB, true},
 	} {
-		if got := f.metaExists(tc.stateDir, tc.id); got != tc.want {
-			t.Fatalf("%s: meta exists = %v, want %v", tc.name, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got := f.metaExists(tc.stateDir, tc.id); got != tc.want {
+				t.Fatalf("%s: meta exists = %v, want %v", tc.name, got, tc.want)
+			}
+		})
 	}
 }
 

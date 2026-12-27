@@ -66,7 +66,7 @@ func TestProjectDeleteRejectsRecomputedIDMismatchAndNoProject(t *testing.T) {
 // project's ID and path. "local" and an absent source still address the
 // controller's own project.
 func TestProjectDeleteRefusesNonLocalSource(t *testing.T) {
-	f := newProjectDeleteFixture(t, webTestSessionID)
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noWeb: true}, webTestSessionID)
 	web := NewWebServer(hubcore.WebConfig{
 		Past:             f.past,
 		Roster:           hubcore.NewRosterWithEntries(),
@@ -137,7 +137,7 @@ func TestProjectDeleteRefusesNonLocalSource(t *testing.T) {
 // controller-only project (TestProjectDeleteRemovesFilesAndScrubs), so the gate
 // narrows the ambiguous case rather than retiring the bare form.
 func TestProjectDeleteRefusesBareDeleteOfMergedProject(t *testing.T) {
-	f := newProjectDeleteFixture(t, webTestSessionID)
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noWeb: true}, webTestSessionID)
 	// The same canonical ID and path on a host: the tree reports the project as
 	// owned by "" (this hub) and host-a, which is the state the rail renders as
 	// project.sources.
@@ -265,7 +265,7 @@ func seedProjectDeleteDecisions(t *testing.T, archive *hubcore.ArchiveStore, fav
 
 func TestProjectDeleteRemovesPinsOnlyForDeletedSessions(t *testing.T) {
 	deletedID, skippedID := projectDeleteCanonicalSessionIDs[0], projectDeleteCanonicalSessionIDs[1]
-	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noStores: true}, deletedID, skippedID)
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noStores: true, noWeb: true}, deletedID, skippedID)
 	pins := closeOnCleanup(t, hubcore.NewPinSectionStore(f.dbPath))
 	section, _, err := pins.CreateOrReuseAndAssign("Research", "", deletedID, timeNowForTest())
 	if err != nil {
@@ -297,7 +297,7 @@ func TestProjectDeleteRemovesPinsOnlyForDeletedSessions(t *testing.T) {
 }
 
 func TestProjectDeleteReportsPinStoreCleanupError(t *testing.T) {
-	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noStores: true}, webTestSessionID)
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noStores: true, noWeb: true}, webTestSessionID)
 	pins := closeOnCleanup(t, hubcore.NewPinSectionStore(f.dbPath))
 	if _, _, err := pins.CreateOrReuseAndAssign("Research", "", webTestSessionID, timeNowForTest()); err != nil {
 		t.Fatal(err)
@@ -381,6 +381,8 @@ type projectDeleteFixtureOptions struct {
 	memoryPast bool
 	// noStores skips the archive and favorite stores and their seeded decisions.
 	noStores bool
+	// noWeb skips the default web server for a test that supplies its own.
+	noWeb bool
 	// sessionWorkDirs overrides the working directory written for a session;
 	// a relative path resolves under the temp root. Unlisted sessions use the
 	// project's canonical path.
@@ -447,16 +449,18 @@ func newProjectDeleteFixtureWithOptions(t *testing.T, opts projectDeleteFixtureO
 		f.favorite = closeOnCleanup(t, hubcore.NewFavoriteStore(f.dbPath))
 		seedProjectDeleteDecisions(t, f.archive, f.favorite, project.ID, sessionIDs...)
 	}
-	cfg := hubcore.WebConfig{Past: f.past, Roster: hubcore.NewRosterWithEntries()}
-	if !opts.noStores {
-		cfg.Archive = f.archive
-		cfg.Favorite = f.favorite
+	if !opts.noWeb {
+		cfg := hubcore.WebConfig{Past: f.past, Roster: hubcore.NewRosterWithEntries()}
+		if !opts.noStores {
+			cfg.Archive = f.archive
+			cfg.Favorite = f.favorite
+		}
+		if opts.hubStateRoot {
+			cfg.HubStateRoot = f.root
+			cfg.StateDir = f.root
+		}
+		f.web = NewWebServer(cfg)
 	}
-	if opts.hubStateRoot {
-		cfg.HubStateRoot = f.root
-		cfg.StateDir = f.root
-	}
-	f.web = NewWebServer(cfg)
 	return f
 }
 
@@ -721,7 +725,7 @@ func TestProjectDeleteRejectsKeyWorkingDirMismatch(t *testing.T) {
 }
 
 func TestProjectDeleteRefusesWhenLive(t *testing.T) {
-	f := newProjectDeleteFixture(t, webTestSessionID)
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noWeb: true}, webTestSessionID)
 	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{SessionID: webTestSessionID, Status: "active"})
 	f.web = NewWebServer(hubcore.WebConfig{Past: f.past, Archive: f.archive, Favorite: f.favorite, Roster: roster})
 	_, err := dispatchProjectDelete(t, f.web, appwire.ProjectDeleteParams{
@@ -751,7 +755,7 @@ func TestProjectDeleteRefusesWhenLive(t *testing.T) {
 // clean the session, including the stale rendezvous record the dead daemon
 // left behind.
 func TestProjectDeleteRemovesCrashedSessionAndStaleRendezvous(t *testing.T) {
-	f := newProjectDeleteFixture(t, webTestSessionID)
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noWeb: true}, webTestSessionID)
 
 	runDir := filepath.Join(f.root, "run")
 	staleEntry := rendezvous.Entry{
@@ -819,6 +823,7 @@ func TestProjectDeleteRefusesLiveSessionWhoseProbeTransientlyFails(t *testing.T)
 	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{
 		memoryPast: true,
 		noStores:   true,
+		noWeb:      true,
 	}, webTestSessionID)
 
 	runDir := filepath.Join(f.root, "run")
@@ -865,6 +870,7 @@ func TestProjectDeleteRefreshesRosterAndBustsTreeMemo(t *testing.T) {
 	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{
 		memoryPast: true,
 		noStores:   true,
+		noWeb:      true,
 	}, webTestSessionID)
 
 	// A retained crash marker unblocks deletion (kata 8at6) while still being
@@ -1293,6 +1299,7 @@ func TestProjectDeleteDeletionStateResumesEveryCleanupArtifact(t *testing.T) {
 				stateInProject: true,
 				memoryPast:     true,
 				noStores:       true,
+				noWeb:          true,
 				hubStateRoot:   true,
 				prepare: func(f *projectDeleteFixture) {
 					for _, kind := range []string{"mutations", "queues", "tasks"} {
@@ -1514,6 +1521,7 @@ func TestProjectDeleteRetainsSkippedDecisionsAndRemovesOnlyDeletedDecisions(t *t
 func TestProjectDeleteReportsFavoriteStoreFailureAfterArtifactRemoval(t *testing.T) {
 	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{
 		hubStateRoot: true,
+		noWeb:        true,
 	}, webTestSessionID)
 	f.favorite.SetFs(failingMkdirAllFS{Fs: afero.NewOsFs(), err: errors.New("favorite delete setup failure")})
 	pokes := 0
@@ -1572,7 +1580,7 @@ func TestProjectDeleteReportsFavoriteStoreFailureAfterArtifactRemoval(t *testing
 
 func TestProjectDeleteDoesNotScrubProjectRowsWhenPastIndexNoLongerHasTheSessions(t *testing.T) {
 	sessionID := projectDeleteCanonicalSessionIDs[0]
-	f := newProjectDeleteFixture(t, sessionID)
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noWeb: true}, sessionID)
 	if err := f.archive.Set("", "session", "unrelated-session", true, timeNowForTest()); err != nil {
 		t.Fatal(err)
 	}
@@ -1646,6 +1654,7 @@ func TestProjectDeleteDoesNotBroadcastWhenNothingRemoved(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{
 				noStores: true,
+				noWeb:    true,
 			}, webTestSessionID)
 			inputs := &hubcore.InputsVersion{}
 			f.web = NewWebServer(testWebConfig(t, hubcore.WebConfig{Past: f.past, Roster: hubcore.NewRosterWithEntries(), Inputs: inputs}))
@@ -1734,6 +1743,7 @@ func TestDeletionPreservesSuccessWhenPostCleanupRosterScanFails(t *testing.T) {
 				stateInProject: true,
 				memoryPast:     true,
 				noStores:       true,
+				noWeb:          true,
 				hubStateRoot:   true,
 			}, id)
 			runDir := filepath.Join(f.root, "run")
