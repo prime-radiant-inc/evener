@@ -233,7 +233,7 @@ test("a host row offers Edit, prefills the whole entry, and sends no name input"
     outcome: "committed",
     host: hostRow({ name: "beta", address: "b2.example" }),
   }));
-  const dialog = await openHostAction("beta", "Edit", "Edit beta");
+  const dialog = await openHostAction(user, "beta", "Edit", "Edit beta");
   // The prefilled entry, and no name input: the name is the dialog's title.
   expect((within(dialog).getByLabelText("SSH address") as HTMLInputElement).value).toBe("bob@b.example");
   expect(within(dialog).queryByLabelText("User")).toBeNull();
@@ -261,7 +261,7 @@ test("a validation refusal lands on the input the hub blamed", async () => {
       field: "address",
     });
   });
-  const dialog = await openHostAction("beta", "Edit", "Edit beta");
+  const dialog = await openHostAction(user, "beta", "Edit", "Edit beta");
   await user.clear(within(dialog).getByLabelText("SSH address"));
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
 
@@ -294,7 +294,7 @@ test("an edit made while someone else changed the host is refused and never save
     }
     return { outcome: "committed", host: current };
   });
-  const dialog = await openHostAction("beta", "Edit", "Edit beta");
+  const dialog = await openHostAction(user, "beta", "Edit", "Edit beta");
 
   // Another client edits beta, and the section's poll brings it in while this
   // dialog is still open on generation 1.
@@ -322,7 +322,7 @@ test("an edit refusal blaming the unrendered name is form-level", async () => {
       field: "name",
     });
   });
-  const dialog = await openHostAction("beta", "Edit", "Edit beta");
+  const dialog = await openHostAction(user, "beta", "Edit", "Edit beta");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
 
   const alert = await within(dialog).findByRole("alert");
@@ -608,7 +608,7 @@ test("the host sheet's Deploy plans only the selected host and deploys only the 
   expect(plans()).toEqual([]);
   for (const host of hosts) expect(listRowFor(host.name).textContent).toContain(host.hubVersion);
 
-  const first = await openHostAction("alpha", "Deploy");
+  const first = await openHostAction(user, "alpha", "Deploy");
   expect(plans()).toEqual([{ name: "alpha" }]);
   await user.click(within(first).getByRole("button", { name: "Cancel" }));
   expect(hostOpsStore.getState().plans.alpha).toBeUndefined();
@@ -651,9 +651,10 @@ test("a deployment started elsewhere shows in the host sheet without requesting 
 });
 
 test("Deploy opens the plan confirmation and renders the controller-minted plan", async () => {
+  const user = userEvent.setup();
   const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
-  const dialog = await openHostAction("beta", "Deploy");
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
   // Registry spec 08 §13: target host, controller revision, resolved remote
   // target path, whether a restart follows, the running build, and facts
@@ -667,6 +668,7 @@ test("Deploy opens the plan confirmation and renders the controller-minted plan"
 });
 
 test("Deploy confirmation distinguishes remote-installer mutable snapshot tip from pinned release and push plans", async () => {
+  const user = userEvent.setup();
   const planRows = (dialog: HTMLElement): Array<[string, string]> => {
     const terms = Array.from(dialog.querySelectorAll("dt")).map((el) => el.textContent?.trim() ?? "");
     const defs = Array.from(dialog.querySelectorAll("dd")).map((el) => el.textContent?.trim() ?? "");
@@ -678,7 +680,7 @@ test("Deploy confirmation distinguishes remote-installer mutable snapshot tip fr
     fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", address: "b.example" })] }));
     fake.on("evener/host/plan", () => ({ outcome: "planned", token: "tok-plan", plan }));
     const view = render(<HostsSection sectionId="hosts" />);
-    const dialog = await openHostAction("beta", "Deploy");
+    const dialog = await openHostAction(user, "beta", "Deploy");
     await waitFor(() => expect(dialog.querySelectorAll("dt").length).toBeGreaterThan(0));
     const rows = planRows(dialog);
     view.unmount();
@@ -732,7 +734,7 @@ test("the confirmation submits exactly the displayed plan's token and operation 
   const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
   fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
-  const dialog = await openHostAction("beta", "Deploy");
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
 
@@ -760,7 +762,7 @@ test("a stale token re-plans and re-renders the confirmation before any retry", 
     }
     return { id: "op-2", clientOperationId: "client-op-2", state: "pending" };
   });
-  const dialog = await openHostAction("beta", "Deploy");
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText("/t1")).toBeTruthy());
 
   await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
@@ -780,6 +782,7 @@ test("a stale token re-plans and re-renders the confirmation before any retry", 
 });
 
 test("a no-token plan's raw sshconn error hides its raw detail until Technical details is expanded", async () => {
+  const user = userEvent.setup();
   const rawMessage = "sshconn: run failed: preflight exited: branch main has uncommitted changes";
   const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/plan", () => ({
@@ -787,7 +790,7 @@ test("a no-token plan's raw sshconn error hides its raw detail until Technical d
     staleFacts: { message: rawMessage, attached: true, reason: "refresh-failed" },
     terminal: false,
   }));
-  const dialog = await openHostAction("beta", "Deploy");
+  const dialog = await openHostAction(user, "beta", "Deploy");
 
   await waitFor(() =>
     expect(within(dialog).getByRole("alert").textContent).toContain("branch main has uncommitted changes"),
@@ -929,7 +932,7 @@ test.each(noTokenScenarios)("the no-token $reason arm $outcome", async (scenario
       remnantId: "remnant-7",
     }));
   }
-  const dialog = await openHostAction("beta", "Deploy");
+  const dialog = await openHostAction(user, "beta", "Deploy");
   if (scenario.showsAlert) {
     const alert = await within(dialog).findByRole("alert");
     expect(alert.textContent?.trim()).not.toBe("");
@@ -992,7 +995,7 @@ test("host-busy-operation renders the running operation and offers no bare retry
   fake.on("evener/host/deploy", () => {
     throw new WireError("busy", -32013, { evenerErrorInfo: "host-busy-operation", operationId: "op-42" });
   });
-  const dialog = await openHostAction("beta", "Deploy");
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
 
@@ -1017,7 +1020,7 @@ test("host-detached offers Connect and re-plan", async () => {
     throw new WireError("no live attached channel", -32014, { evenerErrorInfo: "host-detached" });
   });
   fake.on("evener/host/attach", () => ({ attached: true, host: "beta" }));
-  const dialog = await openHostAction("beta", "Deploy");
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
 
@@ -1037,7 +1040,7 @@ test("a lost response can be retried under the same operation ID", async () => {
     if (deploys === 1) throw new RequestTimeoutError("no response");
     return { id: "op-1", clientOperationId: "client-op-1", state: "pending" };
   });
-  const dialog = await openHostAction("beta", "Deploy");
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
 
@@ -1056,7 +1059,7 @@ test("Restart confirms then submits the intended pair and a client operation ID"
   const user = userEvent.setup();
   const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/restart", () => ({ id: "op-9", clientOperationId: "client-op-9", state: "pending" }));
-  const dialog = await openHostAction("beta", "Restart");
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
 
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "evener/host/restart")).toHaveLength(1));
@@ -1073,7 +1076,7 @@ test("a restart busy refusal renders concretely and disables its retry", async (
   fake.on("evener/host/restart", () => {
     throw new WireError("busy", -32013, { evenerErrorInfo: "host-busy-operation", operationId: "op-42" });
   });
-  const dialog = await openHostAction("beta", "Restart");
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
 
   await waitFor(() =>
@@ -1093,7 +1096,7 @@ test("a restart stale-entry re-reads and retries once with the fresh pair", asyn
     }
     return { id: "op-10", clientOperationId: "client-op-10", state: "pending" };
   });
-  const dialog = await openHostAction("beta", "Restart");
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
 
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "evener/host/restart")).toHaveLength(2));
@@ -1124,7 +1127,7 @@ test("a host-detached restart offers Connect and restart, never a bare repeat", 
     return { id: "op-13", clientOperationId: "client-op-13", state: "pending" };
   });
   fake.on("evener/host/attach", () => ({ attached: true, host: "beta" }));
-  const dialog = await openHostAction("beta", "Restart");
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
 
   await waitFor(() => expect(refusalReasons(dialog)).toEqual(["host-detached"]));
@@ -1151,9 +1154,10 @@ test("a host-detached restart offers Connect and restart, never a bare repeat", 
 });
 
 test("the Deploy confirmation cannot submit before a plan is rendered", async () => {
+  const user = userEvent.setup();
   const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   const plans = gateSettlements(fake, "evener/host/plan");
-  const dialog = await openHostAction("beta", "Deploy");
+  const dialog = await openHostAction(user, "beta", "Deploy");
 
   // The plan is still in flight: there is no confirmed plan to submit.
   await waitFor(() => expect(plans.length).toBe(1));
@@ -1166,9 +1170,10 @@ test("the Deploy confirmation cannot submit before a plan is rendered", async ()
 });
 
 test("the Restart confirm is disabled while no attempt is seeded, so it can never no-op", async () => {
+  const user = userEvent.setup();
   const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/restart", () => ({ id: "op-15", clientOperationId: "client-op-15", state: "pending" }));
-  const dialog = await openHostAction("beta", "Restart");
+  const dialog = await openHostAction(user, "beta", "Restart");
   // No attempt to submit: the confirm is inert (restart() is a no-op without
   // one), exactly as it is on the first frame before the seeding effect runs.
   act(() => {
@@ -1231,9 +1236,14 @@ function renderHosts(rows: HostRow[] | (() => HostRow[])): FakeClient {
 // openHostAction opens a host's sheet from the list, activates `action` on it,
 // and returns the dialog it opens. Deploy and Restart confirmations are titled
 // for the host; the repair dialog's remnant name is passed as `dialogName`.
-async function openHostAction(name: string, action: string, dialogName?: string): Promise<HTMLElement> {
+async function openHostAction(
+  user: ReturnType<typeof userEvent.setup>,
+  name: string,
+  action: string,
+  dialogName?: string,
+): Promise<HTMLElement> {
   const sheet = await openHost(name);
-  fireEvent.click(within(sheet).getByRole("button", { name: action }));
+  await user.click(within(sheet).getByRole("button", { name: action }));
   const title = dialogName ?? (action === "Restart" ? `Restart ${name}?` : `Deploy ${name}`);
   return screen.findByRole("dialog", { name: title });
 }
@@ -1735,7 +1745,7 @@ test("a remnant-gated row carries the teardown-retry affordance and submits its 
   // Only a row whose name holds an open remnant carries the repair.
   expect(within(alphaSheet).queryByRole("button", { name: "Teardown retry" })).toBeNull();
 
-  const dialog = await openHostAction("beta", "Teardown retry", "Repair remnant remnant-7");
+  const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
 
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "evener/host/teardown-retry")).toHaveLength(1));
@@ -1753,7 +1763,7 @@ test("a live-attempt busy refusal renders the typed busy with retry-later, never
       evenerErrorInfo: "host-busy-transient",
     });
   });
-  const dialog = await openHostAction("beta", "Teardown retry", "Repair remnant remnant-7");
+  const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
 
   await waitFor(() => expect(refusalReasons(dialog)).toEqual(["host-busy-transient"]));
@@ -1874,6 +1884,7 @@ test("a failed retry arm converges the row, so the row-level recover affordance 
 });
 
 test("the repair dialog follows the live row: an escalation lands while it is open", async () => {
+  const user = userEvent.setup();
   let escalation: number | undefined;
   renderHosts(() => [
     {
@@ -1881,7 +1892,7 @@ test("the repair dialog follows the live row: an escalation lands while it is op
       ...(escalation === undefined ? {} : { escalationAgeSec: escalation }),
     },
   ]);
-  const dialog = await openHostAction("beta", "Teardown retry", "Repair remnant remnant-7");
+  const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   expect(within(dialog).queryByRole("button", { name: "Recover remnant" })).toBeNull();
 
   // The pane's poll learns the remnant passed the escalation bound: the dialog
@@ -1902,7 +1913,7 @@ test("a different remnant on the name renders neutral, never the previous remnan
       evenerErrorInfo: "host-busy-transient",
     });
   });
-  const first = await openHostAction("beta", "Teardown retry", "Repair remnant remnant-7");
+  const first = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(first).getByRole("button", { name: "Teardown retry" }));
   await waitFor(() => expect(refusalReasons(first)).toEqual(["host-busy-transient"]));
 
@@ -1936,7 +1947,7 @@ test("the restart surface continues after the remnant resolves, against a fresh 
     host: hostRow({ name: "beta" }),
     remnantId: "remnant-7",
   }));
-  const dialog = await openHostAction("beta", "Restart");
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
   await waitFor(() => expect(within(dialog).getByText(/remnant-7/)).toBeTruthy());
   expect((within(dialog).getByRole("button", { name: "Restart" }) as HTMLButtonElement).disabled).toBe(true);
@@ -2013,7 +2024,7 @@ test("closing the deploy dialog drops its remnant repair state", async () => {
       evenerErrorInfo: "host-busy-transient",
     });
   });
-  const dialog = await openHostAction("beta", "Deploy");
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText(/remnant-7/)).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
   await waitFor(() => expect(refusalReasons(dialog)).toEqual(["host-busy-transient"]));
@@ -2036,7 +2047,7 @@ test("a resolved remnant's state never suppresses a new remnant's repair", async
     host: hostRow({ name: "beta" }),
     remnantId: "remnant-7",
   }));
-  const dialog = await openHostAction("beta", "Teardown retry", "Repair remnant remnant-7");
+  const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
   await waitFor(() =>
     expect(within(dialog).getByText(/Teardown completed; remnant remnant-7 is resolved\./)).toBeTruthy(),
@@ -2102,7 +2113,7 @@ test("a resolved remnant's inline state never suppresses a new remnant's repair"
     host: hostRow({ name: "beta" }),
     remnantId: "remnant-7",
   }));
-  const dialog = await openHostAction("beta", "Deploy");
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText(/remnant-7/)).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
   await waitFor(() =>
@@ -2127,7 +2138,7 @@ test("a refusal that forbids recovery never offers the recover escalation", asyn
       remnantId: "remnant-7",
     });
   });
-  const dialog = await openHostAction("beta", "Teardown retry", "Repair remnant remnant-7");
+  const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
 
   await waitFor(() => expect(within(dialog).getByText(/does not know teardown remnant remnant-7/)).toBeTruthy());
@@ -2154,7 +2165,7 @@ test("a successful recovery leaves the attestation form and shows the continuati
     clearedAt: "2026-09-28T09:30:00Z",
     hostKind: "live",
   }));
-  const dialog = await openHostAction("beta", "Restart");
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
   await waitFor(() => expect(within(dialog).getByText(/remnant-7/)).toBeTruthy());
 
@@ -2191,7 +2202,7 @@ test("a refused recovery resumes the recovery with its attestation, never a bare
       hostKind: "live",
     };
   });
-  const dialog = await openHostAction("beta", "Recover remnant", "Repair remnant remnant-7");
+  const dialog = await openHostAction(user, "beta", "Recover remnant", "Repair remnant remnant-7");
   await user.type(within(dialog).getByLabelText("Operator"), "operator-1");
   await user.click(within(dialog).getByRole("button", { name: "Recover remnant" }));
   await waitFor(() => expect(refusalReasons(dialog)).toEqual(["host-busy-transient"]));
@@ -2280,7 +2291,7 @@ test("a teardown-unknown-key refusal offers a re-read path out, not a dead end",
     });
   });
   render(<HostsSection sectionId="hosts" />);
-  const dialog = await openHostAction("beta", "Teardown retry", "Repair remnant remnant-7");
+  const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
   await waitFor(() => expect(within(dialog).getByText(/does not know teardown remnant remnant-7/)).toBeTruthy());
 
@@ -2379,7 +2390,7 @@ test("a Connect refusal inside DeployDialog folds raw sshconn details behind Tec
     throw new WireError(rawAttachError, -32001, { evenerErrorInfo: "hub-launch-failed" });
   });
 
-  const dialog = await openHostAction("flower-garden", "Deploy");
+  const dialog = await openHostAction(user, "flower-garden", "Deploy");
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy());
 
   await user.click(within(dialog).getByRole("button", { name: "Connect and plan" }));
@@ -2564,7 +2575,7 @@ test("DeployDialog Connect-and-plan folds raw sshconn deploy push failures behin
     throw new WireError(rawPushFailure, -32001, { evenerErrorInfo: "hub-launch-failed" });
   });
 
-  const dialog = await openHostAction("m5max", "Deploy");
+  const dialog = await openHostAction(user, "m5max", "Deploy");
   await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
 
   const alert = await within(dialog).findByRole("alert");
@@ -2611,7 +2622,7 @@ test("DeployDialog Connect-and-plan surfaces the refreshed row's structured ssh-
     throw new WireError(rawHostKeyErr, -32001, { evenerErrorInfo: "hub-launch-failed" });
   });
 
-  const dialog = await openHostAction("m5max", "Deploy");
+  const dialog = await openHostAction(user, "m5max", "Deploy");
   await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
 
   const alert = await within(dialog).findByRole("alert");
@@ -2651,7 +2662,7 @@ test("DeployDialog Connect-and-plan ignores an unchanged stale row diagnostic an
     throw new WireError(freshRefusal, -32001, { evenerErrorInfo: "hub-launch-failed" });
   });
 
-  const dialog = await openHostAction("m5max", "Deploy");
+  const dialog = await openHostAction(user, "m5max", "Deploy");
   await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
 
   const alert = await within(dialog).findByRole("alert");
@@ -2660,6 +2671,7 @@ test("DeployDialog Connect-and-plan ignores an unchanged stale row diagnostic an
 });
 
 test("DeployDialog refresh-failed with Go %q-escaped preflight command keeps the SSH failure inline and Retry plan visible", async () => {
+  const user = userEvent.setup();
   const rawRefusal = `refreshing host "beta"'s facts failed: sshconn: ssh channel start failed: host "beta" command "case \\"\${HOME-}\${XDG_STATE_HOME-}\${XDG_CONFIG_HOME-}\\" in *'\\n'*) exit 1 ;; esac; printf '%s\\\\n' \\"HOME=\${HOME-}\\" \\"XDG_STATE_HOME=\${XDG_STATE_HOME-}\\" \\"XDG_CONFIG_HOME=\${XDG_CONFIG_HOME-}\\"": run failed: exit status 255: Connection closed by remote host`;
   const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/plan", () => ({
@@ -2672,7 +2684,7 @@ test("DeployDialog refresh-failed with Go %q-escaped preflight command keeps the
     terminal: false,
   }));
 
-  const dialog = await openHostAction("beta", "Deploy");
+  const dialog = await openHostAction(user, "beta", "Deploy");
 
   const alert = await within(dialog).findByRole("alert");
   expect(alert.textContent).toBe("Connection closed by remote host");
@@ -2833,7 +2845,7 @@ test("RestartDialog folds a raw sshconn refusal behind Technical details", async
     throw new WireError(rawRestartRefusal, -32001);
   });
 
-  const dialog = await openHostAction("m5max", "Restart");
+  const dialog = await openHostAction(user, "m5max", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
 
   const alert = await within(dialog).findByRole("alert");
@@ -2850,6 +2862,7 @@ test.each([
   { reason: "endpoint-migration", attached: true, action: "Retry plan" },
   { reason: "endpoint-migration", attached: false, action: "Connect and plan" },
 ])("DeployDialog explains $reason (attached: $attached) and offers only its own recovery", async (scenario) => {
+  const user = userEvent.setup();
   const fake = renderHosts([hostRow({ name: "m5max", address: "m5max.ts.net", attached: true })]);
   fake.on("evener/host/plan", () => ({
     outcome: "no-token",
@@ -2858,7 +2871,7 @@ test.each([
     diagnostic: { code: scenario.reason, summary: "plan refused summary", detail: "raw refusal detail" },
   }));
 
-  const dialog = await openHostAction("m5max", "Deploy");
+  const dialog = await openHostAction(user, "m5max", "Deploy");
 
   await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toBe("plan refused summary"));
   const recoveries = ["Retry plan", "Retry deploy", "Connect and plan"].filter(
