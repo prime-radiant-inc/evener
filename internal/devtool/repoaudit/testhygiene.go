@@ -139,11 +139,11 @@ func (c *testHygieneCounts) add(file *ast.File, funcs map[string]declaredFunc, i
 	}
 	stringsAlias, _ := importedAs(file, "strings")
 	literalNames := boundNames(file, isStringLiteralText)
-	captureNames := boundNames(file, isCommandCapture)
+	captures := captureNames(file)
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
-			if len(n.Args) > 1 && isStringFunction(n, stringsAlias) && matchesErrorText(n.Args[0], captureNames) &&
+			if len(n.Args) > 1 && isStringFunction(n, stringsAlias) && matchesErrorText(n.Args[0], captures) &&
 				isErrorTextMatch(n.Args[1], literalNames) {
 				c.errorText++
 			}
@@ -155,7 +155,7 @@ func (c *testHygieneCounts) add(file *ast.File, funcs map[string]declaredFunc, i
 			if !isNonEmptyStringLiteral(literal) {
 				literal, text = n.Y, n.X
 			}
-			if isNonEmptyStringLiteral(literal) && matchesErrorText(text, captureNames) {
+			if isNonEmptyStringLiteral(literal) && matchesErrorText(text, captures) {
 				c.errorText++
 			}
 		}
@@ -263,8 +263,8 @@ func fuzzTargetBodies(file *ast.File, funcs map[string]declaredFunc) []ast.Node 
 
 // matchesErrorText reports whether e reads an error's prose or a command's
 // captured output: a zero-argument Error() call, or a name the file assigns
-// from Output or CombinedOutput. A field that merely holds output data, such
-// as a preserved fixture payload, is not a command's capture.
+// from a command capture's first result. A field that merely holds output
+// data, such as a preserved fixture payload, is not a command's capture.
 func matchesErrorText(e ast.Expr, captureNames map[string]bool) bool {
 	found := false
 	var visit func(ast.Node) bool
@@ -348,6 +348,25 @@ func isErrorTextMatch(e ast.Expr, literalNames map[string]bool) bool {
 	}
 	ident, ok := e.(*ast.Ident)
 	return ok && literalNames[ident.Name]
+}
+
+// captureNames returns every name file assigns from the first of a
+// command capture's two results, the shape exec.Cmd's Output and
+// CombinedOutput are used in (`out, err := cmd.Output()`). A method named
+// Output that returns one value is not a command's captured text.
+func captureNames(file *ast.File) map[string]bool {
+	names := map[string]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 2 || len(assign.Rhs) != 1 || !isCommandCapture(assign.Rhs[0]) {
+			return true
+		}
+		if ident, ok := assign.Lhs[0].(*ast.Ident); ok {
+			names[ident.Name] = true
+		}
+		return true
+	})
+	return names
 }
 
 // boundNames returns every name file assigns or declares with a value that
@@ -484,8 +503,8 @@ var fuzzHomeRatchet = testHygieneRule{
 }
 
 // errorTextRatchet holds the assertions that match a string literal against
-// an error's prose or a command's captured output (a name assigned from
-// Output or CombinedOutput): strings.Contains, HasPrefix,
+// an error's prose or a command's captured output (the bytes its Output or
+// CombinedOutput call returned): strings.Contains, HasPrefix,
 // HasSuffix or EqualFold with the literal as the match argument, or a
 // comparison of it with a string literal. The match argument may also be a
 // name the same file binds to a string literal. A value built at runtime, a

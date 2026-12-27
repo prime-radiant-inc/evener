@@ -135,8 +135,8 @@ a file format), assert it through its structured form, as above. When it is
 copy a person reads, review it in the diff and test the behavior around it.
 The `test-hygiene-ratchets` check of `make lint-repo-audit` holds the test
 files to the number of assertions that match a string literal against an
-`Error()` result or a command's captured output (a name assigned from
-`Output` or `CombinedOutput`) they carry today, whether through
+`Error()` result or a command's captured output (the bytes its `Output` or
+`CombinedOutput` call returned) they carry today, whether through
 `strings.Contains`, `HasPrefix`, `HasSuffix` or `EqualFold` with a string
 literal, or a name the file binds to one, as the match argument, or through
 a comparison with a string literal, so a new assertion over prose fails the

@@ -128,8 +128,10 @@ func TestCopy(t *testing.T) {
 	_ = strings.Contains(res.Err.Error(), "not found")
 	out, _ := cmd.Output()
 	combined, _ := cmd.CombinedOutput()
+	parsed := res.Output()
 	_ = strings.Contains(string(out), "not found")
 	_ = strings.HasPrefix(string(combined), "not found")
+	_ = strings.Contains(parsed, "not found")
 	_ = strings.Contains(res.output, "fixture bytes")
 	_ = strings.HasPrefix(err.Error(), "not found")
 	_ = strings.EqualFold(res.payload, "not found")
@@ -158,6 +160,9 @@ type result struct {
 	Err error
 }
 
+// Output returns a parsed object, not a command's captured text.
+func (result) Output() string { return "" }
+
 type capture struct {
 	out string
 }
@@ -185,7 +190,8 @@ func matches(err error) bool { return strings.Contains(err.Error(), "not found")
 	// error's prose, and a capture assigned from Output or CombinedOutput. The
 	// second-argument match, a match argument that is an unbound variable or
 	// "", an Output or payload field holding data rather than a command's
-	// capture (even a field spelled like a capture's name), the stderr field, errors.Is, the comparison against a variable,
+	// capture (even a field spelled like a capture's name, or a single-result
+	// method named Output), the stderr field, errors.Is, the comparison against a variable,
 	// and the comparisons with "" stay out.
 	if got := counts.errorText; got != 8 {
 		t.Fatalf("text matches over error or output = %d, want 8", got)
