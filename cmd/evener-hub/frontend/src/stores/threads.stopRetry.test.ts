@@ -16,7 +16,7 @@ import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/to
 import { resetWorkspaceStoreForTests } from "../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
-import type { MutationOutboxRecord } from "./mutationOutbox";
+import type { MutationIntent, MutationOutboxRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
 import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
@@ -121,6 +121,47 @@ function versionedReadResponse(
   };
 }
 
+type BlockedUnknownRowStaging = {
+  indexedDB: IDBFactory;
+  databaseName: string;
+  storage: MutationOutboxIndexedDB;
+  fake: FakeClient;
+  ours: string;
+};
+
+// The lost-response preamble shared by the guard-registration tests: the
+// queued send commits and registers its row, its reply carries no receipt so
+// the dispatcher parks the row delivery-uncertain without settling it, and the
+// guard holds its id until the test's mint or settle seam runs.
+async function stageBlockedUnknownRow(databaseName: string): Promise<BlockedUnknownRowStaging> {
+  const indexedDB = new IDBFactory();
+  const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName });
+  setMutationStorageForTests(storage);
+  const fake = connectMutationClient();
+  await ensureActiveMutationTarget(fake, "ref_a");
+  await nextMacrotask();
+  onTurnStart(fake);
+  fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  fake.on("turn/queue", () => ({}) as TurnQueueResponse);
+  await threadsStore.getState().queue("ref_a", "ours");
+  for (let i = 0; i < 10; i += 1) await nextMacrotask();
+  const rows = await storage.listOutbox("ref_a");
+  expect(rows).toHaveLength(1);
+  const ours = rows[0]!.clientMutationId;
+  await storage.markUnknown(ours, "blockedUnknown");
+  return { indexedDB, databaseName, storage, fake, ours };
+}
+
+function interruptAndCancelIntent(ref: string): MutationIntent {
+  return {
+    targetRef: ref,
+    method: "turn/interrupt",
+    payload: { ref },
+    attachments: [],
+    optimisticDisplay: { method: "turn/interrupt" },
+  };
+}
+
 // docs/design/stop-cancellation-outbox.md §9 items 2-4: the durability
 // integrations only a full store can express. Units 1-3 pinned the storage
 // transitions, the Stop paths, and the dispatcher's race guards in isolation;
@@ -188,37 +229,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // must resolve the predecessor's registration synchronously - the same
   // shape the resend path gives the recovery row it consumes.
   test("a minted wire pair does not keep the predecessor's id refusing the fallback", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-mint-resolves-predecessor-id";
-    const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    setMutationStorageForTests(storage);
-    const fake = connectMutationClient();
-    await ensureActiveMutationTarget(fake, "ref_a");
-    await nextMacrotask();
-    onTurnStart(fake);
-    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-    // The queued send commits and registers its row; its attempt's response
-    // carries no receipt (a lost response), so the dispatcher parks the row
-    // without settling it and the guard holds its id.
-    // A lost response: the reply carries no receipt, so the dispatcher
-    // parks the row delivery-uncertain instead of settling it.
-    fake.on("turn/queue", () => ({}) as TurnQueueResponse);
-    await threadsStore.getState().queue("ref_a", "ours");
-    for (let i = 0; i < 10; i += 1) await nextMacrotask();
-    const rows = await storage.listOutbox("ref_a");
-    expect(rows).toHaveLength(1);
-    const ours = rows[0]!.clientMutationId;
-    await storage.markUnknown(ours, "blockedUnknown");
+    const { indexedDB, databaseName, storage, fake, ours } = await stageBlockedUnknownRow(
+      "evener-mutation-outbox-mint-resolves-predecessor-id",
+    );
     // A first Stop crosses the row: the reconcile fence holds the attempted
     // row delivery-uncertain, so the retry's own resync cannot requeue it -
     // only the user's explicit Retry, whose mint is the seam under test.
-    await storage.enqueueInterruptAndCancel({
-      targetRef: "ref_a",
-      method: "turn/interrupt",
-      payload: { ref: "ref_a" },
-      attachments: [],
-      optimisticDisplay: { method: "turn/interrupt" },
-    });
+    await storage.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_a"));
     // The Stop's own interrupt row is real undelivered work while it sits
     // submitting - and the parked blockedUnknown head keeps it from ever
     // dispatching - so settle it directly (its in-band delivery), keeping
@@ -254,13 +271,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     await mintReached.promise;
     const tabB = new MutationOutboxIndexedDB({ indexedDB, databaseName });
     try {
-      await tabB.enqueueInterruptAndCancel({
-        targetRef: "ref_a",
-        method: "turn/interrupt",
-        payload: { ref: "ref_a" },
-        attachments: [],
-        optimisticDisplay: { method: "turn/interrupt" },
-      });
+      await tabB.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_a"));
     } finally {
       tabB.close();
     }
@@ -303,25 +314,9 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // publish every key it retires and register its successor, exactly like
   // the explicit Retry wrapper above.
   test("an automatic requeue's mint clears the predecessor's registration before the pin refresh can", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-automatic-mint-clears-predecessor";
-    const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    setMutationStorageForTests(storage);
-    const fake = connectMutationClient();
-    await ensureActiveMutationTarget(fake, "ref_a");
-    await nextMacrotask();
-    onTurnStart(fake);
-    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-    // A lost response: the reply carries no receipt, so the dispatcher parks
-    // the row delivery-uncertain instead of settling it. The queued send
-    // commits and registers its row, so the guard holds its id.
-    fake.on("turn/queue", () => ({}) as TurnQueueResponse);
-    await threadsStore.getState().queue("ref_a", "ours");
-    for (let i = 0; i < 10; i += 1) await nextMacrotask();
-    const rows = await storage.listOutbox("ref_a");
-    expect(rows).toHaveLength(1);
-    const ours = rows[0]!.clientMutationId;
-    await storage.markUnknown(ours, "blockedUnknown");
+    const { indexedDB, databaseName, storage, fake, ours } = await stageBlockedUnknownRow(
+      "evener-mutation-outbox-automatic-mint-clears-predecessor",
+    );
     // The automatic reconcile: an authoritative read that names no ids
     // proves the parked row absent, so the mint arm supersedes the
     // predecessor and queues a fresh row under the inherited wire id. The
@@ -346,13 +341,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     let openSpy: ReturnType<typeof wedgeDatabaseOpens> | undefined;
     const wedgeEngaged = deferred<void>();
     const stopThenWedge = async () => {
-      await storage.enqueueInterruptAndCancel({
-        targetRef: "ref_a",
-        method: "turn/interrupt",
-        payload: { ref: "ref_a" },
-        attachments: [],
-        optimisticDisplay: { method: "turn/interrupt" },
-      });
+      await storage.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_a"));
       storage.close();
       openSpy = wedgeDatabaseOpens(indexedDB, databaseName);
       wedgeEngaged.resolve();
@@ -434,32 +423,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // work left. The wrapper must clear every retired sibling id
   // synchronously, the same shape the resend wrapper gives retiredIds.
   test("a settlement that retires wire siblings clears their in-memory delivery registrations", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-settle-clears-sibling-registrations";
-    const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    setMutationStorageForTests(storage);
-    const fake = connectMutationClient();
-    await ensureActiveMutationTarget(fake, "ref_a");
-    await nextMacrotask();
-    onTurnStart(fake);
-    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-    fake.on("turn/queue", () => ({}) as TurnQueueResponse);
-    await threadsStore.getState().queue("ref_a", "ours");
-    for (let i = 0; i < 10; i += 1) await nextMacrotask();
-    const rows = await storage.listOutbox("ref_a");
-    expect(rows).toHaveLength(1);
-    const ours = rows[0]!.clientMutationId;
-    await storage.markUnknown(ours, "blockedUnknown");
+    const { indexedDB, databaseName, storage, fake, ours } = await stageBlockedUnknownRow(
+      "evener-mutation-outbox-settle-clears-sibling-registrations",
+    );
     // A first Stop crosses the row so the explicit Retry's mint arm runs (the
     // resync's own automatic requeue cannot reach it); the Stop's interrupt
     // rows park behind the blockedUnknown head and are settled directly.
-    await storage.enqueueInterruptAndCancel({
-      targetRef: "ref_a",
-      method: "turn/interrupt",
-      payload: { ref: "ref_a" },
-      attachments: [],
-      optimisticDisplay: { method: "turn/interrupt" },
-    });
+    await storage.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_a"));
     const interrupts = (await storage.listOutbox("ref_a")).filter((record) => record.method === "turn/interrupt");
     for (const interrupt of interrupts)
       expect(await storage.settleReceipt(interrupt.clientMutationId, "reflected")).toBe(true);
@@ -504,22 +474,9 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
   // the settlement that deleted it, and a following persistence read that
   // fails keeps the fallback guard armed on a row that no longer exists.
   test("a settlement by fallback subject clears the replacement's in-memory registration", async () => {
-    const indexedDB = new IDBFactory();
-    const databaseName = "evener-mutation-outbox-settle-fallback-clears-registration";
-    const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    setMutationStorageForTests(storage);
-    const fake = connectMutationClient();
-    await ensureActiveMutationTarget(fake, "ref_a");
-    await nextMacrotask();
-    onTurnStart(fake);
-    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
-    fake.on("turn/queue", () => ({}) as TurnQueueResponse);
-    await threadsStore.getState().queue("ref_a", "ours");
-    for (let i = 0; i < 10; i += 1) await nextMacrotask();
-    const rows = await storage.listOutbox("ref_a");
-    expect(rows).toHaveLength(1);
-    const ours = rows[0]!.clientMutationId;
-    await storage.markUnknown(ours, "blockedUnknown");
+    const { indexedDB, databaseName, storage, fake, ours } = await stageBlockedUnknownRow(
+      "evener-mutation-outbox-settle-fallback-clears-registration",
+    );
     // The blocked row's pre-daemon refusal moves it into recovery; the
     // recovery's byte-identical resend (the runtime's own path, which
     // registers the fresh row undelivered) consumes it, so the wire's
@@ -1045,13 +1002,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // premise - and its epoch bump is the one trace the release must catch.
     const tabB = new MutationOutboxIndexedDB();
     try {
-      const interrupt = await tabB.enqueueInterruptAndCancel({
-        targetRef: "ref_a",
-        method: "turn/interrupt",
-        payload: { ref: "ref_a" },
-        attachments: [],
-        optimisticDisplay: { method: "turn/interrupt" },
-      });
+      const interrupt = await tabB.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_a"));
       expect((await tabB.getOutbox(canceled.clientMutationId))?.state).toBe("canceled");
 
       // The mint finally issues - after the Stop, the finding's order. A
@@ -1141,13 +1092,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // The warm tab's Stop commits while the cold tab's connection is still
     // opening, before the capture read resolves. No yield precedes it: this
     // is exactly the queue position the click-time request has to own.
-    await tabB.enqueueInterruptAndCancel({
-      targetRef: "ref_a",
-      method: "turn/interrupt",
-      payload: { ref: "ref_a" },
-      attachments: [],
-      optimisticDisplay: { method: "turn/interrupt" },
-    });
+    await tabB.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_a"));
     expect(await retry).toBe(true);
     // The Stop's own cancel scan skipped the canceled row, so the capture's
     // commit-order compare is the only fence that can still catch it — and
@@ -1218,13 +1163,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // reconcile fence holds it - no automatic path reopens it.
     await storage.markAttempted(clientMutationId);
     await storage.markUnknown(clientMutationId, "blockedUnknown");
-    await storage.enqueueInterruptAndCancel({
-      targetRef: "ref_b",
-      method: "turn/interrupt",
-      payload: { ref: "ref_b" },
-      attachments: [],
-      optimisticDisplay: { method: "turn/interrupt" },
-    });
+    await storage.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_b"));
     expect((await storage.getOutbox(clientMutationId))?.state).toBe("blockedUnknown");
     expect(await storage.restoreProvenAbsent("ref_a", new Set())).not.toContain(clientMutationId);
 
@@ -1269,13 +1208,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     const clientMutationId = seeded.clientMutationId;
 
     // A Stop on the still-displayed ref_b cancels the unattempted resend.
-    await storage.enqueueInterruptAndCancel({
-      targetRef: "ref_b",
-      method: "turn/interrupt",
-      payload: { ref: "ref_b" },
-      attachments: [],
-      optimisticDisplay: { method: "turn/interrupt" },
-    });
+    await storage.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_b"));
     expect((await storage.getOutbox(clientMutationId))?.state).toBe("canceled");
 
     // The mint seam: the retry has read the row, captured its pair, and
@@ -1297,13 +1230,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // epoch's bump is the one trace the release must catch.
     const tabB = new MutationOutboxIndexedDB();
     try {
-      await tabB.enqueueInterruptAndCancel({
-        targetRef: "ref_b",
-        method: "turn/interrupt",
-        payload: { ref: "ref_b" },
-        attachments: [],
-        optimisticDisplay: { method: "turn/interrupt" },
-      });
+      await tabB.enqueueInterruptAndCancel(interruptAndCancelIntent("ref_b"));
 
       // The mint finally issues - after the Stop, the finding's order. The
       // displayed half of the capture compare catches it: nothing absorbs
