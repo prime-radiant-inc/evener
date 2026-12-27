@@ -2256,37 +2256,43 @@ test("desktop reconstruction retains the latest phone focus instead of the last 
   expect(tabIsActive("Doc spec")).toBe(true);
 });
 
+async function openPhoneDocuments(beforeDocuments?: () => void | Promise<void>) {
+  const restoreSession = registerPaneForTests({
+    ...paneFor("session"),
+    component: lazy(() => Promise.resolve({ default: DocFixture })),
+  });
+  const restoreTranscript = registerPaneForTests({
+    ...paneFor("transcript"),
+    component: lazy(() => Promise.resolve({ default: DocFixture })),
+  });
+  onTestFinished(() => {
+    cleanup();
+    restoreSession();
+    restoreTranscript();
+  });
+  await beforeDocuments?.();
+  const session = "local:02wMz5TxvEMoJEDTDGOTil";
+  const sessionId = workspaceStore.getState().openPane("session", { ref: session });
+  const transcriptId = workspaceStore.getState().openPane("transcript", { ref: session });
+  const reference = bindFilePath("/work/A/docs/spec.md", "/work/A");
+  const reviewReference = bindFilePath("docs/review.md", "/work/A");
+  if (!reference || !reviewReference) throw new Error("references did not bind");
+  openDocBeside({ session, reference, sourcePaneId: sessionId });
+  openDocBeside({ session, reference: reviewReference, sourcePaneId: sessionId });
+  const spec = workspaceStore
+    .getState()
+    .panes.find((pane) => (pane.params as { path?: string }).path === "docs/spec.md");
+  const review = workspaceStore
+    .getState()
+    .panes.find((pane) => (pane.params as { path?: string }).path === "docs/review.md");
+  if (!spec || !review) throw new Error("documents did not open");
+  return { session, transcriptId, reference, reviewReference, spec, review };
+}
+
 test.each(["retained", "phone-created"])(
   "desktop reconstruction keeps %s documents and the latest exact same-session opener",
   async (placement) => {
-    const restoreSession = registerPaneForTests({
-      ...paneFor("session"),
-      component: lazy(() => Promise.resolve({ default: DocFixture })),
-    });
-    const restoreTranscript = registerPaneForTests({
-      ...paneFor("transcript"),
-      component: lazy(() => Promise.resolve({ default: DocFixture })),
-    });
-    onTestFinished(() => {
-      cleanup();
-      restoreSession();
-      restoreTranscript();
-    });
-    const session = "local:02wMz5TxvEMoJEDTDGOTil";
-    const sessionId = workspaceStore.getState().openPane("session", { ref: session });
-    const transcriptId = workspaceStore.getState().openPane("transcript", { ref: session });
-    const reference = bindFilePath("/work/A/docs/spec.md", "/work/A");
-    const reviewReference = bindFilePath("docs/review.md", "/work/A");
-    if (!reference || !reviewReference) throw new Error("references did not bind");
-    openDocBeside({ session, reference, sourcePaneId: sessionId });
-    openDocBeside({ session, reference: reviewReference, sourcePaneId: sessionId });
-    const spec = workspaceStore
-      .getState()
-      .panes.find((pane) => (pane.params as { path?: string }).path === "docs/spec.md");
-    const review = workspaceStore
-      .getState()
-      .panes.find((pane) => (pane.params as { path?: string }).path === "docs/review.md");
-    if (!spec || !review) throw new Error("documents did not open");
+    const { session, transcriptId, reference, reviewReference, spec, review } = await openPhoneDocuments();
     const { unmount } = render(<DockHost />);
     await screen.findByText(/doc pane: docs\/review.md/);
     unmount();
@@ -2328,55 +2334,37 @@ test.each(["retained", "phone-created"])(
 test.each(["saved", "empty", "invalid", "malformed", "missing"])(
   "first phone workspace retains exact owners, binding and latest selection with %s geometry",
   async (geometry) => {
-    const restoreSession = registerPaneForTests({
-      ...paneFor("session"),
-      component: lazy(() => Promise.resolve({ default: DocFixture })),
-    });
-    const restoreTranscript = registerPaneForTests({
-      ...paneFor("transcript"),
-      component: lazy(() => Promise.resolve({ default: DocFixture })),
-    });
-    onTestFinished(() => {
+    const {
+      session,
+      transcriptId,
+      reference,
+      reviewReference,
+      review: closedReview,
+    } = await openPhoneDocuments(async () => {
+      // Geometry belongs to a previous page. Reset after creating it so the
+      // tested page has never registered desktop, including for lazy warmup.
+      workspaceStore.getState().openPane("session", { ref: "local:old" });
+      workspaceStore.getState().openPane("doc", { path: "docs/stale.md" });
+      await act(async () => {
+        render(<DockHost />);
+      });
+      await screen.findByText(/doc pane: docs\/stale.md/);
+      const saved = workspaceStore.getState().layoutJSON();
       cleanup();
-      restoreSession();
-      restoreTranscript();
+      resetWorkspaceStoreForTests();
+      localStorage.clear();
+      if (geometry === "saved") localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
+      if (geometry === "empty")
+        localStorage.setItem(
+          LAYOUT_KEY,
+          JSON.stringify({
+            grid: { root: { type: "branch", data: [], size: 0 }, width: 0, height: 0, orientation: "HORIZONTAL" },
+            panels: {},
+          }),
+        );
+      if (geometry === "invalid") localStorage.setItem(LAYOUT_KEY, "{}");
+      if (geometry === "malformed") localStorage.setItem(LAYOUT_KEY, "{not json");
     });
-    // Geometry belongs to a previous page. Reset after creating it so the
-    // tested page has never registered desktop, including for lazy warmup.
-    workspaceStore.getState().openPane("session", { ref: "local:old" });
-    workspaceStore.getState().openPane("doc", { path: "docs/stale.md" });
-    await act(async () => {
-      render(<DockHost />);
-    });
-    await screen.findByText(/doc pane: docs\/stale.md/);
-    const saved = workspaceStore.getState().layoutJSON();
-    cleanup();
-    resetWorkspaceStoreForTests();
-    localStorage.clear();
-    if (geometry === "saved") localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-    if (geometry === "empty")
-      localStorage.setItem(
-        LAYOUT_KEY,
-        JSON.stringify({
-          grid: { root: { type: "branch", data: [], size: 0 }, width: 0, height: 0, orientation: "HORIZONTAL" },
-          panels: {},
-        }),
-      );
-    if (geometry === "invalid") localStorage.setItem(LAYOUT_KEY, "{}");
-    if (geometry === "malformed") localStorage.setItem(LAYOUT_KEY, "{not json");
-
-    const session = "local:02wMz5TxvEMoJEDTDGOTil";
-    const sourceId = workspaceStore.getState().openPane("session", { ref: session });
-    const transcriptId = workspaceStore.getState().openPane("transcript", { ref: session });
-    const reference = bindFilePath("/work/A/docs/spec.md", "/work/A");
-    const reviewReference = bindFilePath("docs/review.md", "/work/A");
-    if (!reference || !reviewReference) throw new Error("references did not bind");
-    openDocBeside({ session, reference, sourcePaneId: sourceId });
-    openDocBeside({ session, reference: reviewReference, sourcePaneId: sourceId });
-    const closedReview = workspaceStore
-      .getState()
-      .panes.find((pane) => (pane.params as { path?: string }).path === "docs/review.md");
-    if (!closedReview) throw new Error("review did not open");
     workspaceStore.getState().closePane(closedReview.id);
     openDocBeside({ session, reference: reviewReference, sourcePaneId: transcriptId });
     openDocBeside({ session, reference, sourcePaneId: transcriptId });
