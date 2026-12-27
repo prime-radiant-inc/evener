@@ -30,7 +30,13 @@ can download repositories to the selected host.
 
 ## Review the plugin source
 
-From a terminal on that host, replace `OWNER/REPOSITORY` with a
+For a web install, run these checks on the selected host under the
+account that runs its hub. Match the hub's `HOME` and `XDG_CONFIG_HOME`.
+Two accounts can register different catalogs under the same name.
+If you cannot access that store, ask its operator to verify the source
+before you install.
+
+For a new marketplace, replace `OWNER/REPOSITORY` with a
 repository you've reviewed. Skip the first command for a registered
 marketplace. For a local marketplace, use an absolute path. If
 the folder sits directly under `/`, add a trailing slash, as in
@@ -39,7 +45,16 @@ Use the registered name from the list for `MARKETPLACE`.
 
 ```bash
 evener plugin marketplace add --yes OWNER/REPOSITORY
-evener plugin marketplace list
+evener plugin marketplace list --json
+```
+
+For a web install, open **Manage** for that marketplace. Compare the
+source address, subdirectory, and any branch, tag, or commit pin with
+the list's `source`. Check the install location if the catalog has
+already been fetched. Stop if the entries differ. Keep the output
+private since URLs may include credentials.
+
+```bash
 evener plugin marketplace browse --json MARKETPLACE
 evener plugin list
 ```

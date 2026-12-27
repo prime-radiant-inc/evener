@@ -135,6 +135,13 @@ The store defaults to `~/.config/evener/plugins/` under the host
 account. An absolute `XDG_CONFIG_HOME` replaces `~/.config`. Use
 the CLI or Settings to change the store.
 
+For a web install, use the selected host's hub account and match its
+`HOME` and `XDG_CONFIG_HOME`. Check `evener plugin marketplace list
+--json` against **Manage**. Match the source address, subdirectory,
+pin (`sha` or `ref`), and any fetched install location. A matching name
+alone can identify a different catalog. Stop if you cannot verify
+the same store. Redact credentials in URLs before sharing results.
+
 Check `evener plugin marketplace browse --json MARKETPLACE` before
 installing. The web sheet's source identifies the marketplace.
 Inspect the plugin entry's own `source` for a separate repository,
