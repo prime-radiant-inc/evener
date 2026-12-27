@@ -1409,12 +1409,6 @@ describe("jumpToBottom landing reliability", () => {
     };
   }
 
-  /** Stalls animation frames as a hidden tab does, returning the restore. */
-  function stallFrames(): () => void {
-    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
-    return () => raf.mockRestore();
-  }
-
   // A nested scroller with only a FEW pixels of room is still a scroller that
   // answers the input. isAtBottom's 4px band is the safe direction on the port
   // (it under-marks), but the unsafe one here: reading "at its limit" lets the
@@ -1464,6 +1458,36 @@ describe("jumpToBottom landing reliability", () => {
     });
   }
 
+  test("a stalled animation frame cannot leave a gesture vetoing later corrections (roborev low 2)", () => {
+    // requestAnimationFrame does not run in a hidden tab, so the frame-boundary
+    // clear can be arbitrarily late. The gesture is therefore also consumed by
+    // the scroll event it explains: here the gesture's own event is still at the
+    // bottom (nothing to correct), and the correction that follows must re-pin.
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    try {
+      const { el, set } = mountScroll({
+        metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+      });
+      el.scrollTop = 16374;
+
+      act(() => {
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+        el.dispatchEvent(new Event("scroll"));
+      });
+
+      act(() => {
+        el.scrollTop = 16432;
+        set({ scrollTop: 16432, scrollHeight: 17221 });
+        el.dispatchEvent(new Event("scroll"));
+      });
+
+      expect(el.scrollTop).toBe(17221 - 702);
+    } finally {
+      raf.mockRestore();
+    }
+  });
+
   test("the hidden document cancels the pending clearing frame and frees its handle", () => {
     // Same reason the session switch does it: without the null, markGesture sees
     // a non-null handle on the next gesture, returns early, and that marker
@@ -1492,6 +1516,60 @@ describe("jumpToBottom landing reliability", () => {
     }
   });
 
+  test("the document becoming hidden ends the standing veto", () => {
+    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      const { el, set } = mountAtBottom();
+
+      holdButtonThenLetTheMarkExpire(el, MIDDLE_DOWN, MIDDLE_DRAG);
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      act(() => landCorrection(el, set));
+
+      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
+    }
+  });
+
+  test("a marker pending when the document goes hidden does not veto the correction after return", () => {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      const { el, set } = mountAtBottom();
+
+      dragMarksWhileFramesAreStalled(el);
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      act(() => landCorrection(el, set));
+
+      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
+      raf.mockRestore();
+    }
+  });
+
+  test("a visibilitychange back to visible leaves a pending marker alone", () => {
+    // The counterpart of the standing-veto control below: the marker's clear is
+    // for the hidden edge too, not for any visibilitychange.
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    try {
+      const { el, set, result } = mountAtBottom();
+
+      dragMarksWhileFramesAreStalled(el);
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      act(() => landCorrection(el, set));
+
+      expect(el.scrollTop).toBe(PORT_AFTER_GROWTH.scrollTop);
+      expect(result.current.pillVisible).toBe(true);
+    } finally {
+      raf.mockRestore();
+    }
+  });
+
   // --- a session switch is nobody's gesture -------------------------------
   //
   // A marker exists to veto the event its own gesture caused. The first scroll
@@ -1511,6 +1589,75 @@ describe("jumpToBottom landing reliability", () => {
     definePort(el, PORT_AT_BOTTOM);
     return { el, set, rerender };
   }
+
+  test.each([
+    ["a wheel", (el: HTMLElement) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }))],
+    [
+      "a finger",
+      (el: HTMLElement) => {
+        el.dispatchEvent(touchEvent("touchstart", 400));
+        el.dispatchEvent(touchEvent("touchmove", 460));
+      },
+    ],
+    [
+      "a mouse drag",
+      (el: HTMLElement) => {
+        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
+        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
+      },
+    ],
+  ])("%s left pending by a session switch does not veto the new session's correction", (_label, gesture) => {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    try {
+      const { el, set, rerender } = mountSwitchable();
+
+      act(() => gesture(el));
+      act(() => rerender({ ref: "ref_b" }));
+      act(() => landCorrection(el, set));
+
+      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+    } finally {
+      raf.mockRestore();
+    }
+  });
+
+  test("a session switch ends a drag in progress, so a later move marks nothing", () => {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    try {
+      const { el, set, rerender } = mountSwitchable();
+
+      act(() => el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN)));
+      act(() => rerender({ ref: "ref_b" }));
+      act(() => {
+        // The button is still down, but this drag belongs to the session that
+        // is no longer on screen.
+        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
+        landCorrection(el, set);
+      });
+
+      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+    } finally {
+      raf.mockRestore();
+    }
+  });
+
+  test("a session switch forgets the touch position, so a move with no start marks nothing", () => {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    try {
+      const { el, set, rerender } = mountSwitchable();
+
+      act(() => el.dispatchEvent(touchEvent("touchstart", 400)));
+      act(() => rerender({ ref: "ref_b" }));
+      act(() => {
+        el.dispatchEvent(touchEvent("touchmove", 460));
+        landCorrection(el, set);
+      });
+
+      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+    } finally {
+      raf.mockRestore();
+    }
+  });
 
   // The no-op stub the cases above use never schedules a frame, so it cannot see
   // the other half of the switch's cleanup: cancelling the old session's
@@ -1595,6 +1742,31 @@ describe("jumpToBottom landing reliability", () => {
     expect(el.scrollTop).toBe(0);
   });
 
+  test("an upward gesture coalesced with a larger forward correction leaves the reader where they scrolled", () => {
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
+    el.scrollTop = 16374;
+    expect(result.current.pillVisible).toBe(false);
+
+    act(() => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+      // The DOM and the measurement seam move TOGETHER, as they do in a
+      // browser: by the time the listener runs, the event's net offset is
+      // already committed. The veto's job is not to restore the pre-event
+      // offset - nothing can, the reader is where the event left them - it is
+      // to leave that offset alone instead of pinning it to the bottom.
+      el.scrollTop = 16432;
+      set({ scrollTop: 16432, scrollHeight: 17221 });
+      el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(el.scrollTop).toBe(16432);
+    expect(el.scrollTop).not.toBe(17221 - 702);
+    expect(result.current.pillVisible).toBe(true);
+  });
+
   type MountedScroll = ReturnType<typeof mountAtBottom>;
   type GestureInput = MountedScroll & { target: HTMLElement };
   type GestureRow = [
@@ -1612,21 +1784,6 @@ describe("jumpToBottom landing reliability", () => {
   // to the true bottom (17366 - 702 = 16664). Each row pins its own branch in
   // useReaderGestures.ts.
   test.each([
-    // The window round 1's geometry-only classifier left open (roborev, medium,
-    // on 448e8a4): a native scroll event can coalesce the reader's own upward
-    // delta with a virtualizer correction that EXCEEDS it, so the event's net
-    // geometry - more content, offset advanced - is byte-identical to a pure
-    // correction. Geometry cannot tell those apart at all; only the input that
-    // produced the event can, which is why the classifier now takes a reader
-    // gesture in the same frame as a veto.
-    [
-      "an upward gesture coalesced with a larger forward correction leaves the reader where they scrolled",
-      PORT_AT_BOTTOM,
-      undefined,
-      ({ el }) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })),
-      16577,
-      true,
-    ],
     [
       "a touch drag in the same frame vetoes the correction re-pin too",
       PORT_AT_BOTTOM,
@@ -1707,24 +1864,6 @@ describe("jumpToBottom landing reliability", () => {
         // The release happens elsewhere: the port sees no pointerup at all.
         // A plain move with no button held - the pointer is just passing over.
         el.dispatchEvent(pointerEvent("pointermove", { ...MOUSE_DRAG, buttons: 0 }));
-      },
-      16664,
-      false,
-    ],
-    // requestAnimationFrame does not run in a hidden tab, so the frame-boundary
-    // clear can be arbitrarily late. The gesture is therefore also consumed by
-    // the scroll event it explains: here the gesture's own event is still at the
-    // bottom (nothing to correct), and the correction that follows must re-pin.
-    [
-      "a stalled animation frame cannot leave a gesture vetoing later corrections",
-      PORT_AT_BOTTOM,
-      (_mounted, cleanup) => {
-        cleanup(stallFrames());
-        return undefined;
-      },
-      ({ el }) => {
-        el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
-        el.dispatchEvent(new Event("scroll"));
       },
       16664,
       false,
@@ -1907,104 +2046,6 @@ describe("jumpToBottom landing reliability", () => {
       16664,
       false,
     ],
-    [
-      "releasing the middle button ends the standing veto",
-      PORT_AT_BOTTOM,
-      (mounted) => {
-        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
-        return undefined;
-      },
-      ({ el }) => el.dispatchEvent(pointerEvent("pointerup", { ...MIDDLE_DRAG, button: 1, buttons: 0 })),
-      16664,
-      false,
-    ],
-    // The release lands wherever focus went, so the port never sees pointerup.
-    // Nothing else bounds this state, and every correction vetoed meanwhile
-    // disarms the re-pin until the reader returns to the bottom.
-    [
-      "the window losing focus ends the standing veto",
-      PORT_AT_BOTTOM,
-      (mounted) => {
-        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
-        return undefined;
-      },
-      () => window.dispatchEvent(new Event("blur")),
-      16664,
-      false,
-    ],
-    [
-      "the document becoming hidden ends the standing veto",
-      PORT_AT_BOTTOM,
-      (mounted, cleanup) => {
-        cleanup(hideDocument());
-        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
-        return undefined;
-      },
-      () => document.dispatchEvent(new Event("visibilitychange")),
-      16664,
-      false,
-    ],
-    // A pointer drag marks without producing any scroll event of its own - the
-    // least exact marker, deliberately kept - and the clearing frame does not run
-    // while the document is hidden. So a marker set just before the tab goes away
-    // survives until the first scroll event after return, which after content grew
-    // meanwhile is the measurement correction it then vetoes.
-    //
-    // requestAnimationFrame is stubbed to never fire, which is what a hidden
-    // document does to it.
-    [
-      "a marker pending when the document goes hidden does not veto the correction after return",
-      PORT_AT_BOTTOM,
-      (mounted, cleanup) => {
-        cleanup(stallFrames());
-        cleanup(hideDocument());
-        dragMarksWhileFramesAreStalled(mounted.el);
-        return undefined;
-      },
-      () => document.dispatchEvent(new Event("visibilitychange")),
-      16664,
-      false,
-    ],
-    // The counterpart of the standing-veto control below: the marker's clear is
-    // for the hidden edge too, not for any visibilitychange.
-    [
-      "a visibilitychange back to visible leaves a pending marker alone",
-      PORT_AT_BOTTOM,
-      (mounted, cleanup) => {
-        cleanup(stallFrames());
-        dragMarksWhileFramesAreStalled(mounted.el);
-        return undefined;
-      },
-      () => document.dispatchEvent(new Event("visibilitychange")),
-      16577,
-      true,
-    ],
-    // The clear is for the hidden edge only: a tab coming back to the front
-    // while the reader still holds the button is still an autoscroll.
-    [
-      "a visibilitychange back to visible does NOT end the standing veto",
-      PORT_AT_BOTTOM,
-      (mounted) => {
-        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
-        return undefined;
-      },
-      () => document.dispatchEvent(new Event("visibilitychange")),
-      16577,
-      true,
-    ],
-    // The release can arrive as a plain move whose buttons have dropped the
-    // middle bit, with no pointerup on the port at all.
-    [
-      "a move that no longer carries the middle button ends the standing veto",
-      PORT_AT_BOTTOM,
-      (mounted) => {
-        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
-        return undefined;
-      },
-      ({ el }) => el.dispatchEvent(pointerEvent("pointermove", { ...MIDDLE_DRAG, buttons: 0 })),
-      16664,
-      false,
-    ],
     // Browser zoom, and what a macOS trackpad pinch arrives as. It never moves
     // the port, so marking it is pure over-marking.
     [
@@ -2158,78 +2199,71 @@ describe("jumpToBottom landing reliability", () => {
       16664,
       false,
     ],
+  ] as GestureRow[])("%s", (_name, start, prepare, input, expectedScrollTop, expectedPillVisible) => {
+    const mounted = mountAtBottom(start);
+    const restores: (() => void)[] = [];
+    try {
+      const target = prepare?.(mounted, (restore) => restores.push(restore)) ?? mounted.el;
+      act(() => {
+        input({ ...mounted, target });
+        landCorrection(mounted.el, mounted.set);
+      });
+      expect(mounted.el.scrollTop).toBe(expectedScrollTop);
+      expect(mounted.result.current.pillVisible).toBe(expectedPillVisible);
+    } finally {
+      for (const restore of restores.reverse()) restore();
+    }
+  });
+
+  test.each([
     [
-      "a wheel left pending by a session switch does not veto the new session's correction",
+      "releasing the middle button ends the standing veto",
       PORT_AT_BOTTOM,
-      (mounted, cleanup) => {
-        cleanup(stallFrames());
-        act(() => mounted.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })));
-        act(() => mounted.rerender({ ref: "ref_b" }));
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
         return undefined;
       },
-      () => {},
+      ({ el }) => el.dispatchEvent(pointerEvent("pointerup", { ...MIDDLE_DRAG, button: 1, buttons: 0 })),
       16664,
       false,
     ],
+    // The release lands wherever focus went, so the port never sees pointerup.
+    // Nothing else bounds this state, and every correction vetoed meanwhile
+    // disarms the re-pin until the reader returns to the bottom.
     [
-      "a finger left pending by a session switch does not veto the new session's correction",
+      "the window losing focus ends the standing veto",
       PORT_AT_BOTTOM,
-      (mounted, cleanup) => {
-        cleanup(stallFrames());
-        act(() => {
-          mounted.el.dispatchEvent(touchEvent("touchstart", 400));
-          mounted.el.dispatchEvent(touchEvent("touchmove", 460));
-        });
-        act(() => mounted.rerender({ ref: "ref_b" }));
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
         return undefined;
       },
-      () => {},
+      () => window.dispatchEvent(new Event("blur")),
       16664,
       false,
     ],
+    // The clear is for the hidden edge only: a tab coming back to the front
+    // while the reader still holds the button is still an autoscroll.
     [
-      "a mouse drag left pending by a session switch does not veto the new session's correction",
+      "a visibilitychange back to visible does NOT end the standing veto",
       PORT_AT_BOTTOM,
-      (mounted, cleanup) => {
-        cleanup(stallFrames());
-        act(() => {
-          mounted.el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
-          mounted.el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
-        });
-        act(() => mounted.rerender({ ref: "ref_b" }));
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
         return undefined;
       },
-      () => {},
-      16664,
-      false,
+      () => document.dispatchEvent(new Event("visibilitychange")),
+      16577,
+      true,
     ],
+    // The release can arrive as a plain move whose buttons have dropped the
+    // middle bit, with no pointerup on the port at all.
     [
-      "a session switch ends a drag in progress, so a later move marks nothing",
+      "a move that no longer carries the middle button ends the standing veto",
       PORT_AT_BOTTOM,
-      (mounted, cleanup) => {
-        cleanup(stallFrames());
-        act(() => mounted.el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN)));
-        act(() => mounted.rerender({ ref: "ref_b" }));
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
         return undefined;
       },
-      ({ el }) => {
-        // The button is still down, but this drag belongs to the session that
-        // is no longer on screen.
-        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
-      },
-      16664,
-      false,
-    ],
-    [
-      "a session switch forgets the touch position, so a move with no start marks nothing",
-      PORT_AT_BOTTOM,
-      (mounted, cleanup) => {
-        cleanup(stallFrames());
-        act(() => mounted.el.dispatchEvent(touchEvent("touchstart", 400)));
-        act(() => mounted.rerender({ ref: "ref_b" }));
-        return undefined;
-      },
-      ({ el }) => el.dispatchEvent(touchEvent("touchmove", 460)),
+      ({ el }) => el.dispatchEvent(pointerEvent("pointermove", { ...MIDDLE_DRAG, buttons: 0 })),
       16664,
       false,
     ],
@@ -2240,6 +2274,8 @@ describe("jumpToBottom landing reliability", () => {
       const target = prepare?.(mounted, (restore) => restores.push(restore)) ?? mounted.el;
       act(() => {
         input({ ...mounted, target });
+      });
+      act(() => {
         landCorrection(mounted.el, mounted.set);
       });
       expect(mounted.el.scrollTop).toBe(expectedScrollTop);
