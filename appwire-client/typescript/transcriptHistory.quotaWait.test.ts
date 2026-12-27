@@ -528,21 +528,18 @@ test("a wait-free restart read keeps an ordinary provider retry chip", () => {
   let model = liveQuotaWaitOnBootOne();
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 2,
-        maxAttempts: 3,
-        delayMs: 1_000,
-        errorClass: "rate_limit",
-        statusCode: 429,
-        groupElapsedMs: 10_000,
-        attemptCap: 3,
-      },
-    },
+    quotaRetry({
+      threadId: "thr_t",
+      ref: "ref_t",
+      turnId: "turn_1",
+      attempt: 2,
+      maxAttempts: 3,
+      delayMs: 1_000,
+      errorClass: "rate_limit",
+      statusCode: 429,
+      groupElapsedMs: 10_000,
+      attemptCap: 3,
+    }),
     1600,
   );
   expect(model.modelRetry?.errorClass).toBe("rate_limit");
@@ -559,8 +556,7 @@ test("a wait-free restart read keeps an ordinary provider retry chip", () => {
 
 // A mid-wait read refreshes the instant and keeps everything the live
 // announcement gave the chip — the read carries no chip metadata of its own,
-// so the model tag, elapsed sample, and receipt instant survive the refresh
-// (finding: the equal-stamp branch used to strip the chip whole).
+// so the model tag, elapsed sample, and receipt instant survive the refresh.
 test("an equal-stamp read refreshes the deadline and keeps the live chip", () => {
   const deadline = Date.parse("2026-11-07T14:30:00Z");
   let model = testHydrate({ status: { type: "active" }, evener: { activeTurnId: "turn_1" } });
@@ -602,21 +598,18 @@ test("a wait-free read keeps an ordinary provider retry", () => {
   let model = testHydrate({ status: { type: "active" }, evener: { activeTurnId: "turn_1" } });
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        turnId: "turn_1",
-        attempt: 2,
-        maxAttempts: 3,
-        delayMs: 1_000,
-        errorClass: "rate_limit",
-        statusCode: 429,
-        groupElapsedMs: 10_000,
-        attemptCap: 3,
-      },
-    },
+    quotaRetry({
+      threadId: "thr_t",
+      ref: "ref_t",
+      turnId: "turn_1",
+      attempt: 2,
+      maxAttempts: 3,
+      delayMs: 1_000,
+      errorClass: "rate_limit",
+      statusCode: 429,
+      groupElapsedMs: 10_000,
+      attemptCap: 3,
+    }),
     1500,
   );
   expect(model.modelRetry?.errorClass).toBe("rate_limit");
@@ -745,9 +738,9 @@ function retryReadTurn(items: RetryReadItem[]): Turn {
   } as Turn;
 }
 
-// The held state the new tests share: turn_1 running, holding the pre-wake
-// steer; the wait starts (stamp 4) and its wake leaves the zero-delay chip and
-// the ended stamp 4 — copied from the two tests above.
+// The held state the post-wake table shares: turn_1 running, holding the
+// pre-wake steer; the wait starts (stamp 4) and its wake leaves the zero-delay
+// chip and the ended stamp 4.
 function modelAwaitingRetriedOutput(start?: ThreadModel): ThreadModel {
   const deadline = Date.parse("2026-11-07T14:30:00Z");
   let model =
@@ -817,7 +810,7 @@ type PostWakeReadRow = {
   name: string;
   entryPoint: "applyReadResponse" | "applyReadModel";
   heldItems: RetryReadItem[];
-  heldV6?: boolean;
+  hydrateWithSnapshot?: boolean;
   pruneHeld?: boolean;
   fallback?: "applyReadResponse" | "applyReadModel";
   fallbackAdoptsOutput?: boolean;
@@ -829,6 +822,9 @@ type PostWakeReadRow = {
 
 const postWakeReadRows: PostWakeReadRow[] = [
   {
+    // The wake's zero-delay chip reports the retry's progress, so a read that
+    // shows model output the client does not hold is the call producing
+    // something after the wake and leaves the chip nothing to describe.
     name: "a wait-free read that shows post-wake model output in the retrying turn retires the zero-delay chip",
     entryPoint: "applyReadResponse",
     heldItems: [{ id: "item_user", type: "userMessage" }],
@@ -840,6 +836,8 @@ const postWakeReadRows: PostWakeReadRow[] = [
     checkResumesAt: true,
   },
   {
+    // A re-issued model-output item is output even when its identity is old:
+    // the daemon raises the version when the entry that produced it grew.
     name: "a wait-free read that re-issues a model-output item at a higher version retires the zero-delay chip",
     entryPoint: "applyReadResponse",
     heldItems: [
@@ -853,13 +851,16 @@ const postWakeReadRows: PostWakeReadRow[] = [
     outcome: "retired",
   },
   {
+    // A pruned background model keeps identities and versions in recorded
+    // history but drops the rows from display turns. Restoring the same
+    // recorded row is not output, so the comparison uses the recorded side.
     name: "a pruned background model keeps the zero-delay chip when the read restores an already-recorded row",
     entryPoint: "applyReadResponse",
     heldItems: [
       { id: "item_user", type: "userMessage" },
       { id: "item_out", type: "agentMessage", version: 3 },
     ],
-    heldV6: true,
+    hydrateWithSnapshot: true,
     pruneHeld: true,
     readItems: [
       { id: "item_user", type: "userMessage" },
@@ -868,6 +869,9 @@ const postWakeReadRows: PostWakeReadRow[] = [
     outcome: "kept",
   },
   {
+    // The mobile shape (applyReadModel on a caller-hydrated model) gets the
+    // same verdict from the same guard: the read's recorded turns carry the
+    // output.
     name: "applyReadModel retires the zero-delay chip when the hydrated read shows new model output",
     entryPoint: "applyReadModel",
     heldItems: [{ id: "item_user", type: "userMessage" }],
@@ -878,6 +882,13 @@ const postWakeReadRows: PostWakeReadRow[] = [
     outcome: "retired",
   },
   {
+    // A saved-index fallback carrying the retried call's post-wake output is
+    // not authority on the wait, so its own arrival leaves the wake's
+    // zero-delay chip standing while its merge adopts that output into held
+    // history. Comparing the next live read against that enriched cache would
+    // call the same version old and leave the chip saying a finished call is
+    // retrying: the fallback merge must not consume the evidence the live read
+    // retires the chip with.
     name: "a saved-index fallback read cannot consume the post-wake output a later live read retires the chip with",
     entryPoint: "applyReadResponse",
     heldItems: [{ id: "item_user", type: "userMessage" }],
@@ -890,10 +901,12 @@ const postWakeReadRows: PostWakeReadRow[] = [
     outcome: "retired",
   },
   {
+    // The mobile shape gets the same protection: the fallback merge through
+    // applyReadModel must not hide the output its own hydration adopted.
     name: "applyReadModel keeps the post-wake output evidence across a saved-index fallback merge",
     entryPoint: "applyReadModel",
     heldItems: [{ id: "item_user", type: "userMessage" }],
-    heldV6: true,
+    hydrateWithSnapshot: true,
     fallback: "applyReadModel",
     readItems: [
       { id: "item_user", type: "userMessage" },
@@ -902,6 +915,8 @@ const postWakeReadRows: PostWakeReadRow[] = [
     outcome: "retired",
   },
   {
+    // The same running turn with nothing the client does not already hold is
+    // not news about the call: the chip and its receipt instant stand.
     name: "a wait-free read that shows only already-held items in the retrying turn keeps the zero-delay chip",
     entryPoint: "applyReadResponse",
     heldItems: [{ id: "item_user", type: "userMessage" }],
@@ -910,6 +925,9 @@ const postWakeReadRows: PostWakeReadRow[] = [
     checkReceipt: true,
   },
   {
+    // A steer arriving mid-grind is not model output: it does not retire the
+    // chip the way an assistant message, reasoning row, or generated command
+    // does.
     name: "a wait-free read that adds only a user steer to the retrying turn keeps the zero-delay chip",
     entryPoint: "applyReadResponse",
     heldItems: [{ id: "item_user", type: "userMessage" }],
@@ -923,7 +941,7 @@ const postWakeReadRows: PostWakeReadRow[] = [
 ];
 
 test.each(postWakeReadRows)("$name", (row) => {
-  const held = row.heldV6
+  const held = row.hydrateWithSnapshot
     ? hydrateThread(
         {
           thread: testThread({
