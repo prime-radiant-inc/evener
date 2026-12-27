@@ -61,12 +61,6 @@ function readResponse(ref: string, overrides: Partial<Thread> = {}): ThreadReadR
   return { thread: testThread(ref, overrides) };
 }
 
-function readResponseWithEscalation(ref: string, escalation: SandboxEscalationRequested): ThreadReadResponse {
-  return readResponse(ref, {
-    evener: { ref, capabilities: CAPABILITIES, queue: { revision: 0 }, pendingEscalations: [escalation] },
-  });
-}
-
 function readResponseWithEscalations(ref: string, escalations: SandboxEscalationRequested[]): ThreadReadResponse {
   return readResponse(ref, {
     evener: { ref, capabilities: CAPABILITIES, queue: { revision: 0 }, pendingEscalations: escalations },
@@ -102,6 +96,14 @@ async function mountRail(
       fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: escalation });
     }
   });
+  return { ...view, fake };
+}
+
+// mountHook connects the same ready fake client and renders
+// useSandboxEscalations for ref_a.
+async function mountHook(snapshot: SandboxEscalationRequested[] = [], resolve?: ResolveHandler) {
+  const fake = await connectThread(snapshot, resolve);
+  const view = renderHook(() => useSandboxEscalations("ref_a"));
   return { ...view, fake };
 }
 
@@ -165,30 +167,18 @@ test("both buttons are disabled once resolved", () => {
 // delegates to the threads-store action) -----------------------------------
 
 test("starts with no pending escalations when the tracked model has none", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  const { result } = renderHook(() => useSandboxEscalations("ref_a"));
+  const { result } = await mountHook();
   expect(result.current.pending).toEqual([]);
 });
 
 test("a cold-open snapshot's pendingEscalations render immediately - the exact case the old hook could not handle", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponseWithEscalation("ref_a", requested()));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  const { result } = renderHook(() => useSandboxEscalations("ref_a"));
+  const { result } = await mountHook([requested()]);
   expect(result.current.pending).toHaveLength(1);
   expect(result.current.pending[0]?.escalationId).toBe("esc_1");
 });
 
 test("a live evener/sandbox/escalation/requested notification, folded through the store, appears in `pending`", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  const { result } = renderHook(() => useSandboxEscalations("ref_a"));
+  const { fake, result } = await mountHook();
   expect(result.current.pending).toEqual([]);
 
   act(() => {
@@ -200,11 +190,7 @@ test("a live evener/sandbox/escalation/requested notification, folded through th
 });
 
 test("a notification for a DIFFERENT ref is ignored", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  const { result } = renderHook(() => useSandboxEscalations("ref_a"));
+  const { fake, result } = await mountHook();
   act(() => {
     fake.emitNotification({
       method: "evener/sandbox/escalation/requested",
@@ -216,12 +202,7 @@ test("a notification for a DIFFERENT ref is ignored", async () => {
 });
 
 test("resolve(escalationId, true) delegates to the threads store, sending approve:true and removing it from `pending`", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponseWithEscalation("ref_a", requested()));
-  fake.on("evener/sandbox/escalation/resolve", () => ({}));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  const { result } = renderHook(() => useSandboxEscalations("ref_a"));
+  const { fake, result } = await mountHook([requested()], () => ({}));
   expect(result.current.pending).toHaveLength(1);
 
   await act(async () => {
@@ -234,12 +215,7 @@ test("resolve(escalationId, true) delegates to the threads store, sending approv
 });
 
 test("resolve(escalationId, false) sends approve:false", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponseWithEscalation("ref_a", requested()));
-  fake.on("evener/sandbox/escalation/resolve", () => ({}));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  const { result } = renderHook(() => useSandboxEscalations("ref_a"));
+  const { fake, result } = await mountHook([requested()], () => ({}));
   await act(async () => {
     await result.current.resolve("esc_1", false);
   });
@@ -249,22 +225,13 @@ test("resolve(escalationId, false) sends approve:false", async () => {
 });
 
 test("a rejected resolve() propagates to the caller and leaves `pending` untouched", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponseWithEscalation("ref_a", requested()));
-  fake.on("evener/sandbox/escalation/resolve", () => Promise.reject(new Error("sandbox offline")));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  const { result } = renderHook(() => useSandboxEscalations("ref_a"));
+  const { result } = await mountHook([requested()], () => Promise.reject(new Error("sandbox offline")));
   await expect(result.current.resolve("esc_1", true)).rejects.toThrow("sandbox offline");
   expect(result.current.pending).toHaveLength(1);
 });
 
 test("two distinct escalations both surface independently", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  const { result } = renderHook(() => useSandboxEscalations("ref_a"));
+  const { fake, result } = await mountHook();
   act(() => {
     fake.emitNotification({
       method: "evener/sandbox/escalation/requested",
@@ -280,11 +247,7 @@ test("two distinct escalations both surface independently", async () => {
 });
 
 test("a duplicate notification for the same escalationId is de-duplicated, not appended twice (protocol/reducer.ts's upsertPendingEscalation)", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  const { result } = renderHook(() => useSandboxEscalations("ref_a"));
+  const { fake, result } = await mountHook();
   act(() => {
     fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
     fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
@@ -300,16 +263,10 @@ test("a duplicate notification for the same escalationId is de-duplicated, not a
 // across the store-backed rewrite above, re-verified here.
 
 test("clicking Allow immediately disables that card (before the resolve response arrives), preventing a double-submit", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
   const box: { resolveCall: (() => void) | null } = { resolveCall: null };
-  fake.on("evener/sandbox/escalation/resolve", () => new Promise((res) => (box.resolveCall = () => res({}))));
   const user = userEvent.setup();
-  await threadsStore.getState().ensureThread("ref_a");
-
-  render(<SandboxEscalationRail sessionRef="ref_a" />);
-  act(() => {
-    fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
+  await mountRail([requested()], {
+    resolve: () => new Promise((res) => (box.resolveCall = () => res({}))),
   });
 
   const allow = await screen.findByRole("button", { name: /allow/i });
@@ -353,16 +310,10 @@ test("a rejected resolve renders its failure notice, re-enables the buttons, and
 });
 
 test("a subsequent successful resolve clears a previously shown error", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
   let shouldFail = true;
-  fake.on("evener/sandbox/escalation/resolve", () => (shouldFail ? Promise.reject(new Error("sandbox offline")) : {}));
   const user = userEvent.setup();
-  await threadsStore.getState().ensureThread("ref_a");
-
-  render(<SandboxEscalationRail sessionRef="ref_a" />);
-  act(() => {
-    fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
+  await mountRail([requested()], {
+    resolve: () => (shouldFail ? Promise.reject(new Error("sandbox offline")) : {}),
   });
 
   const allow = await screen.findByRole("button", { name: /allow/i });
@@ -376,41 +327,19 @@ test("a subsequent successful resolve clears a previously shown error", async ()
 });
 
 test("a cold-open snapshot's pendingEscalations render as cards with no live notification needed", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponseWithEscalation("ref_a", requested()));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  render(<SandboxEscalationRail sessionRef="ref_a" />);
+  await mountRail([], { snapshot: [requested()] });
   expect(await screen.findByRole("group")).toBeTruthy();
 });
 
 test("SandboxEscalationRail renders one card per pending escalation, keyed by escalationId", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  render(<SandboxEscalationRail sessionRef="ref_a" />);
-  act(() => {
-    fake.emitNotification({
-      method: "evener/sandbox/escalation/requested",
-      params: requested({ escalationId: "esc_1" }),
-    });
-    fake.emitNotification({
-      method: "evener/sandbox/escalation/requested",
-      params: requested({ escalationId: "esc_2" }),
-    });
-  });
+  await mountRail([requested({ escalationId: "esc_1" }), requested({ escalationId: "esc_2" })]);
   expect(screen.getAllByRole("group")).toHaveLength(2);
 });
 
 // --- reviewed UX fixes: amber envelope, sticky pin, autofocus, Mod+Enter --
 
 test("nothing pending renders no sticky rail wrapper at all", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  const { container } = render(<SandboxEscalationRail sessionRef="ref_a" />);
+  const { container } = await mountRail();
   expect(container.firstChild).toBeNull();
 });
 
@@ -418,30 +347,15 @@ test("nothing pending renders no sticky rail wrapper at all", async () => {
 // the card itself: a Space or Enter the reader aimed elsewhere grants nothing,
 // and Tab reaches Allow in one step.
 test("an escalation arriving focuses the card rather than any of its actions", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  await threadsStore.getState().ensureThread("ref_a");
-
-  render(<SandboxEscalationRail sessionRef="ref_a" />);
-  act(() => {
-    fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
-  });
+  await mountRail([requested()]);
 
   const card = await screen.findByRole("group");
   expect(document.activeElement).toBe(card);
 });
 
 test("Space or Enter at the arrival focus resolves nothing", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  fake.on("evener/sandbox/escalation/resolve", () => ({}));
   const user = userEvent.setup();
-  await threadsStore.getState().ensureThread("ref_a");
-
-  render(<SandboxEscalationRail sessionRef="ref_a" />);
-  act(() => {
-    fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
-  });
+  const { fake } = await mountRail([requested()], { resolve: () => ({}) });
   await screen.findByRole("group");
 
   await user.keyboard(" ");
@@ -451,16 +365,8 @@ test("Space or Enter at the arrival focus resolves nothing", async () => {
 });
 
 test("Tab then Enter from the arrival focus approves", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  fake.on("evener/sandbox/escalation/resolve", () => ({}));
   const user = userEvent.setup();
-  await threadsStore.getState().ensureThread("ref_a");
-
-  render(<SandboxEscalationRail sessionRef="ref_a" />);
-  act(() => {
-    fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
-  });
+  const { fake } = await mountRail([requested()], { resolve: () => ({}) });
   await screen.findByRole("group");
 
   await user.tab();
@@ -475,19 +381,12 @@ test("Tab then Enter from the arrival focus approves", async () => {
 // cold-open escalation showing up while the reader is mid-keystroke in the
 // composer must leave focus in the composer.
 test("does not steal focus while a textarea is focused", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
-  await threadsStore.getState().ensureThread("ref_a");
-
   const textarea = document.createElement("textarea");
   document.body.appendChild(textarea);
   textarea.focus();
   expect(document.activeElement).toBe(textarea);
 
-  render(<SandboxEscalationRail sessionRef="ref_a" />);
-  act(() => {
-    fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
-  });
+  await mountRail([requested()]);
 
   await screen.findByRole("button", { name: /allow/i });
   expect(document.activeElement).toBe(textarea);
@@ -499,18 +398,8 @@ test("does not steal focus while a textarea is focused", async () => {
 // focus from something the reader is already interacting with (e.g. a
 // second card's Deny button already focused).
 test("a later escalation that only grows an already-open rail does not steal focus", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
   const user = userEvent.setup();
-  await threadsStore.getState().ensureThread("ref_a");
-
-  render(<SandboxEscalationRail sessionRef="ref_a" />);
-  act(() => {
-    fake.emitNotification({
-      method: "evener/sandbox/escalation/requested",
-      params: requested({ escalationId: "esc_1" }),
-    });
-  });
+  const { fake } = await mountRail([requested({ escalationId: "esc_1" })]);
 
   const firstDeny = await screen.findByRole("button", { name: /deny/i });
   await user.click(firstDeny); // moves focus onto the first card's Deny button
