@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -62,7 +63,7 @@ func sessionSpawnParams(binding appwire.SessionBinding, parent appwire.Thread, r
 		ClientMutationID: fmt.Sprintf("spawn-%x", key),
 		CWD:              parent.CWD,
 		Model:            cmdutil.ModelRef{Provider: e.Profile, Model: parent.ModelProvider}.Qualified(),
-		ReasoningEffort:  e.ReasoningEffort,
+		ReasoningEffort:  cmp.Or(e.ReasoningEffort, e.DefaultReasoningEffort),
 		LaunchOverrides:  overrides,
 		Input:            []appwire.InputItem{{Type: "text", Text: req.Task}},
 	}, nil

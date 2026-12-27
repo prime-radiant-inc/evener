@@ -22,7 +22,7 @@ func providerAvailabilityLaunchConfig(t *testing.T) hubcore.WebConfig {
 	if err := os.MkdirAll(launchRoot, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	launch := "model = \"other/gpt-5.6\"\nreasoning_effort = \"medium\"\nfast_cheap_model = \"work/gpt-5.6\"\nmodel_fallbacks = [\"work/gpt-5.6\", \"other/gpt-5.6\"]\n"
+	launch := "model = \"other/gpt-5.6\"\nreasoning_effort = \"low\"\nfast_cheap_model = \"work/gpt-5.6\"\nmodel_fallbacks = [\"work/gpt-5.6\", \"other/gpt-5.6\"]\n"
 	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte(launch), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -43,13 +43,16 @@ func TestSessionSpawnInheritsOnlyEnabledProvider(t *testing.T) {
 	cfg := providerAvailabilityLaunchConfig(t)
 	ctx, binding := sessionSpawnStarter(t)
 	parent := appwire.Thread{CWD: t.TempDir(), Evener: appwire.EvenerThread{
-		Ref: binding.Ref, InstanceID: binding.InstanceID, SessionSpawning: true, Access: appwire.SessionAccess("off", nil), ReasoningEffort: "high",
+		Ref: binding.Ref, InstanceID: binding.InstanceID, SessionSpawning: true, Access: appwire.SessionAccess("off", nil), DefaultReasoningEffort: "medium",
 	}}
-	for _, tc := range []struct{ provider, model, wantModel, wantEffort string }{
-		{"work", "gpt-5.6", "other/gpt-5.6", "medium"},
-		{"other", "gpt-5", "other/gpt-5", "high"},
+	for _, tc := range []struct{ provider, model, effort, wantModel, wantEffort string }{
+		{"work", "gpt-5.6", "high", "other/gpt-5.6", "low"},
+		{"work", "gpt-5.6", "", "other/gpt-5.6", "low"},
+		{"other", "gpt-5", "high", "other/gpt-5", "high"},
+		{"other", "gpt-5", "", "other/gpt-5", "medium"},
 	} {
 		parent.Evener.Profile, parent.ModelProvider = tc.provider, tc.model
+		parent.Evener.ReasoningEffort = tc.effort
 		params, err := sessionSpawnParams(binding, parent, appwire.SessionSpawnRequest{Task: "review", ClientMutationID: "call-1"})
 		if err != nil {
 			t.Fatal(err)
@@ -59,7 +62,7 @@ func TestSessionSpawnInheritsOnlyEnabledProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got := plan.modelRef.Qualified(); got != tc.wantModel || plan.resolved.Effective.ReasoningEffort != tc.wantEffort {
-			t.Errorf("parent %s/%s: got %s at %s, want %s at %s", tc.provider, tc.model, got, plan.resolved.Effective.ReasoningEffort, tc.wantModel, tc.wantEffort)
+			t.Errorf("parent %s/%s effort %q: got %s at %s, want %s at %s", tc.provider, tc.model, tc.effort, got, plan.resolved.Effective.ReasoningEffort, tc.wantModel, tc.wantEffort)
 		}
 	}
 }
