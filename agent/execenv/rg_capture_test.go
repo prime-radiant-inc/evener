@@ -277,6 +277,147 @@ func TestGrepRgFailedSearchDiagnosticIsBounded(t *testing.T) {
 	}
 }
 
+// TestRgCaptureViewBoundaries: the capture view's tail, omitted count, cut count
+// and whole-stream result for a stream cut at the cap in each framing state.
+func TestRgCaptureViewBoundaries(t *testing.T) {
+	t.Parallel()
+	var filesOnly40 strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&filesOnly40, "/base/f%02d.txt\x00", i)
+	}
+	var cappedStream strings.Builder
+	cappedStream.WriteString("/base/a.txt\x001:n\n")
+	cappedStream.WriteString("/base/b.txt\x001:n\n")
+	cappedTail := make([]string, 0, 5)
+	for i := 1; i <= 5; i++ {
+		rec := fmt.Sprintf("/base/c%d.txt\x001:needle", i) + strings.Repeat("n", 16363)
+		cappedStream.WriteString(rec + "\n")
+		cappedTail = append(cappedTail, rec+"\n[... 1 bytes omitted ...]\n")
+	}
+
+	for _, tc := range []struct {
+		name      string
+		capBytes  int
+		filesOnly bool
+		stream    string
+		tail      []string
+		omitted   int
+		cut       int
+		whole     string
+	}{
+		{
+			name:      "files-only tail resynchronizes past a mid-path cut",
+			capBytes:  17,
+			filesOnly: true,
+			stream:    filesOnly40.String(),
+			tail:      []string{"/base/f36.txt\x00", "/base/f37.txt\x00", "/base/f38.txt\x00", "/base/f39.txt\x00", "/base/f40.txt\x00"},
+			omitted:   476,
+		},
+		{
+			name:     "newline-bearing path fragment is dropped from the tail",
+			capBytes: 8,
+			stream: "/base/we\nird.txt\x002:second\n" +
+				"/base/f01.txt\x001:first\n/base/f02.txt\x001:first\n/base/f03.txt\x001:first\n",
+			tail:    []string{"/base/f01.txt\x001:first\n", "/base/f02.txt\x001:first\n", "/base/f03.txt\x001:first\n"},
+			omitted: 26,
+		},
+		{
+			name:     "cap on a record boundary keeps the next record",
+			capBytes: 4,
+			stream:   "1:a\n2:b\n",
+			tail:     []string{"2:b\n"},
+			whole:    "1:a\n2:b\n",
+		},
+		{
+			name:      "cap on a NUL boundary keeps every later record",
+			capBytes:  12,
+			filesOnly: true,
+			stream:    "/base/a.txt\x00/base/b.txt\x00/base/c.txt\x00",
+			tail:      []string{"/base/b.txt\x00", "/base/c.txt\x00"},
+			whole:     "/base/a.txt\x00/base/b.txt\x00/base/c.txt\x00",
+		},
+		{
+			name:     "cut slot reports no omission and refuses the whole stream",
+			capBytes: 16,
+			stream:   "/base/a.txt\x001:n\n/base/big.txt\x001:" + strings.Repeat("n", 16384) + "\n",
+			tail:     []string{"/base/big.txt\x001:" + strings.Repeat("n", 16368) + "\n[... 17 bytes omitted ...]\n"},
+			cut:      1,
+		},
+		{
+			name:     "newline-bearing path cannot fabricate a record",
+			capBytes: 8,
+			stream:   "/base/we\n/base/fake.txt\x001:match\n/base/real.txt\x002:match\n",
+			tail:     []string{"/base/real.txt\x002:match\n"},
+			omitted:  32,
+		},
+		{
+			name:     "payload cut resynchronizes to the next record",
+			capBytes: 14,
+			stream:   "/base/a.txt\x001:" + strings.Repeat("n", 64) + "\n/base/b.txt\x002:match\n",
+			tail:     []string{"/base/b.txt\x002:match\n"},
+			omitted:  79,
+		},
+		{
+			name:     "stale boundary proof lets no payload suffix through",
+			capBytes: 16,
+			stream:   "/base/a.txt\x001:n\n/base/big.txt\x001:" + strings.Repeat("n", 196608) + "\n",
+			omitted:  196625,
+		},
+		{
+			name:     "record whose marker width matches dropped bytes still counts as cut",
+			capBytes: 16,
+			stream:   "/base/a.txt\x001:n\n/base/big.txt\x001:" + strings.Repeat("n", 16395) + "\n",
+			tail:     []string{"/base/big.txt\x001:" + strings.Repeat("n", 16368) + "\n[... 28 bytes omitted ...]\n"},
+			cut:      1,
+		},
+		{
+			name:     "rune across the slot cap is trimmed and stays valid UTF-8",
+			capBytes: 16,
+			stream:   "/base/a.txt\x001:n\n1:" + strings.Repeat("a", 16381) + "😀tail\n",
+			tail:     []string{"1:" + strings.Repeat("a", 16381) + "\n[... 9 bytes omitted ...]\n"},
+			cut:      1,
+		},
+		{
+			name:     "capped tail records count source bytes not marker bytes",
+			capBytes: 16,
+			stream:   cappedStream.String(),
+			tail:     cappedTail,
+			omitted:  16,
+			cut:      5,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newRgCapture("/base", tc.filesOnly, tc.capBytes)
+			if _, err := c.Write([]byte(tc.stream)); err != nil {
+				t.Fatal(err)
+			}
+			view := c.view(tc.filesOnly)
+			if !slices.Equal(view.tail, tc.tail) {
+				t.Errorf("tail = %q, want %q", view.tail, tc.tail)
+			}
+			if view.omitted != tc.omitted {
+				t.Errorf("omitted = %d, want %d", view.omitted, tc.omitted)
+			}
+			if view.cut != tc.cut {
+				t.Errorf("cut = %d, want %d", view.cut, tc.cut)
+			}
+			if got := view.wholeStream(); got != tc.whole {
+				t.Errorf("wholeStream() = %q, want %q", got, tc.whole)
+			}
+			if view.omitted != c.total-view.retained {
+				t.Errorf("omitted %d does not account for %d stream bytes less %d retained",
+					view.omitted, c.total, view.retained)
+			}
+			for _, slot := range view.tail {
+				if !utf8.ValidString(slot) {
+					t.Errorf("tail slot is not valid UTF-8: %q", slot)
+				}
+			}
+		})
+	}
+}
+
 // TestRgCaptureAccountsRetainedSourceBytes is MEDIUM 1: a capped slot carries
 // the synthetic omission text, whose bytes are not stream bytes. Counting it as
 // retained understates the omission, and with a tail record past the slot cap
@@ -803,6 +944,56 @@ func FuzzRgCapture(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestCapTailSlot bounds one tail record: a record that fits its slot is
+// returned untouched, including bytes that are not valid UTF-8, while a record
+// past the cap is trimmed to valid UTF-8 and states the bytes dropped.
+func TestCapTailSlot(t *testing.T) {
+	t.Parallel()
+	prefix := bytes.Repeat([]byte("a"), 16383)
+	for _, tc := range []struct {
+		name         string
+		rec          []byte
+		want         string
+		wantValidUTF bool
+	}{
+		{
+			name:         "short record is unchanged",
+			rec:          []byte("1:short\n"),
+			want:         "1:short\n",
+			wantValidUTF: true,
+		},
+		{
+			name:         "record at the slot cap is unchanged",
+			rec:          bytes.Repeat([]byte("a"), 16384),
+			want:         strings.Repeat("a", 16384),
+			wantValidUTF: true,
+		},
+		{
+			name:         "invalid byte at the slot cap is unchanged",
+			rec:          append(bytes.Repeat([]byte("a"), 16383), 0x80),
+			want:         strings.Repeat("a", 16383) + "\x80",
+			wantValidUTF: false,
+		},
+		{
+			name:         "rune across the cap is trimmed and counted",
+			rec:          append(append(append([]byte(nil), prefix...), []byte("😀")...), []byte("tail\n")...),
+			want:         string(prefix) + "\n[... 9 bytes omitted ...]\n",
+			wantValidUTF: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := capTailSlot(tc.rec)
+			if got != tc.want {
+				t.Fatalf("capTailSlot(%d-byte record) = %q, want %q", len(tc.rec), got, tc.want)
+			}
+			if utf8.ValidString(got) != tc.wantValidUTF {
+				t.Errorf("capTailSlot(%d-byte record) valid UTF-8 = %v, want %v", len(tc.rec), !tc.wantValidUTF, tc.wantValidUTF)
+			}
+		})
+	}
 }
 
 // TestCapTailSlotDoesNotSplitARune: the slot cap is an arbitrary byte offset, so
