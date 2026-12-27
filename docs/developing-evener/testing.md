@@ -284,6 +284,10 @@ memory; a parallel test that changes shared behavior (an override stack, a globa
 hook) shows up as a flake instead, so a change that makes tests parallel is
 checked for exactly that before it merges.
 
+A test changes a package variable through `testswap.Swap(t, &v, value)` in
+`internal/testswap`, which restores the old value when the test ends and fails
+at once inside a parallel test.
+
 ## Destructive Operations and the Tooling Test Estate
 
 Four standing rules for the shell tooling's tests.
