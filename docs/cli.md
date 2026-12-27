@@ -51,7 +51,20 @@ Bare `evener` in a terminal lists the commands and exits 1. An empty piped promp
 
 `hub`, `doctor`, `migrate` and `harness` return their own nonzero codes. A failed one-shot run prints no final result; keep stderr and inspect the saved session before you retry.
 
-`--output-schema` takes inline JSON Schema, not a filename. It replaces the schema of the result tool's `output` field, so validate stdout yourself.
+`--output-schema` takes a self-contained JSON Schema object inline.
+A nonempty schema replaces the result tool's `output` schema. Keep
+external references out of it. A schema that Evener can't compile
+can leave the tool with its default fields and lose a decision
+requirement. Check the returned fields before acting. To keep custom
+fields on stdout, put them inside `data`. See
+[Get structured output](automation.md#get-structured-output).
+
+`--result-tool-name respond` names a new session's result tool
+`respond`. Choose an unused name of up to 64 ASCII letters, digits,
+and underscores, starting with a letter. Avoid the `memory_` prefix
+and provider or built-in tool names, even for disabled tools. For
+example, `run_code` can hide the result tool or give it the wrong
+schema. A resumed session keeps its saved tool name.
 
 ### Deadlines and background work
 
