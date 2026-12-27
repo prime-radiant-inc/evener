@@ -5,7 +5,8 @@ user-invocable: false
 ---
 # Running jobs and delegates
 
-- Background jobs and delegates wake you automatically on completion; yield quietly via your result tool (`next="log_quietly_and_end_turn"`) while waiting, and check `job_list` before starting duplicate work.
-- Keep external waits (CI, deploys) in your own session since delegate shell jobs stop when their activation ends; follow up via `delegate_send`.
+- Check `job_list` before starting duplicate work. When you have nothing else to do and a job or delegate will wake you, yield with your result tool (`next="log_quietly_and_end_turn"` and a brief note).
+- For a delegate, `job_status` reports `needs_attention` when the delegate has input to handle. Check `last_outcome` for its previous result and `resumable` before sending more work. `last_outcome.reason: "attention_consumed_without_report"` means the delegate handled a notification quietly. Expect no new report from that run. The flag alone calls for no user action.
+- Keep long external waits (CI, deploys) in your own session. A delegate normally waits for its shell jobs before finishing, so a long job can delay its report. Follow up with `delegate_send`.
 - Keep user-requested services and needed checks alive across turns; stop unneeded helpers before reporting. In one-shot (`TurnEndsProcess`) runs, attach `job_watch(operation="create", source=<job_id>, progress_interval_ms=180000)` to keep a background shell alive until completion (reserve `output_match` for waking on a specific output condition).
 - Inspect quiet targets with `job_status` before stopping (`job_stop` retains output). Run builds, tests, and linters bare—never pipe to `head`/`tail` (pipes destroy the retained transcript without saving context, since Evener already sends a bounded digest); diagnose failures with `read_transcript(transcript_ref, output_match=<regex>, context_lines=5)` when your session serves that tool directly, or inside `run_code` as `tools.read_transcript({transcript_ref, output_match, context_lines})` when it serves the reader only in code mode. Have sandboxed delegates return findings in their result rather than `artifacts_dir`.

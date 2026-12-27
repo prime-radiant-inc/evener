@@ -440,15 +440,15 @@ or `idle`; its prior generation is summarized separately in `last_outcome` with
 
 | Value | Surface | Meaning | Normative reasons | Owner attention |
 | --- | --- | --- | --- | --- |
-| `running` | shell or delegate status | A shell has a live or believed-live process, or a delegate has an open generation. | `stop_pending`, `foreground_timeout` for shell | progress/match as configured |
-| `idle` | delegate status | No delegate generation is processing; resumability is separate metadata. | usually `null` | none by lifecycle alone |
-| `completed` | shell status or delegate `last_outcome` | Work ended normally. | `exit_zero` for shell; otherwise usually `null` | typed terminal attention |
+| `running` | shell or delegate status | A shell has a live or believed-live process, or a delegate is running, settling, or stopping. Stop cleanup can outlast the run. | `stop_pending`, `foreground_timeout` for shell | progress/match as configured |
+| `idle` | delegate status | Delegate phase is `idle` or `closed`. Check `resumable` separately. | See `last_outcome` | none by lifecycle alone |
+| `completed` | shell status or delegate `last_outcome` | Work ended normally. | `exit_zero` for shell, `attention_consumed_without_report` for quiet delegate completion. Empty delegate reasons are omitted. | terminal notification, except for a delegate that finishes quietly without a report |
 | `failed` | shell status or delegate `last_outcome` | For a shell, the job system's own machinery failed (launch, supervision, reaping, finalization); for a delegate `last_outcome`, the delegate's run itself failed. | `start_failed`, `wait_failed`, `finalize_failed`, `forward_failed`, `missing_terminal`, `terminal_error`, `runtime_lost` as applicable | typed terminal attention |
 | `command_exited_nonzero` | shell status | The supervised command exited nonzero. The job machinery launched, supervised, and reaped it fine — the COMMAND is what failed. | `exit_nonzero` | typed terminal attention |
 | `command_killed` | shell status | The supervised command died on a signal. | `killed_by_signal: SIGNAL` | typed terminal attention |
 | `exhausted` | delegate `last_outcome` | A delegate generation reached its turn, tool-round, or server-continuation budget. | `turn_budget_exhausted`, `tool_round_budget_exhausted`, `server_continuation_budget_exhausted` | delegate terminal packet |
-| `cancelled` | shell status or delegate `last_outcome` | Evener intentionally stopped work and confirmed cancellation. | `stopped_by_parent` | typed terminal attention |
-| `stopped` | shell status or delegate `last_outcome` | Work did not complete and Evener cannot attribute it to normal failure or confirmed cancellation. | `runtime_lost`, `cancelled`, `run_timeout` | typed terminal attention |
+| `cancelled` | shell status or delegate `last_outcome` | Evener confirmed a shell stop or the delegate run was cancelled. | `stopped_by_parent` for a shell, `cancelled` for a cancelled delegate | typed terminal attention |
+| `stopped` | shell status or delegate `last_outcome` | A shell ended without a confirmed result or the parent stopped a delegate run. | `runtime_lost`, `cancelled`, or `run_timeout` for a shell, `stopped_by_parent` for a delegate | typed terminal attention |
 
 Validation, lookup, and routing errors are synchronous tool errors and create
 neither a shell JobRecord nor a delegate generation. Canonical codes include
@@ -463,12 +463,13 @@ consult `reason` for documented operational cases such as `runtime_lost`,
 Keep this portable vocabulary small; other diagnostics belong in free-text
 `diagnostic` or `error` fields.
 
-`cancelled` is intentional, confirmed stop. `stopped` is work Evener cannot
-attribute to normal failure or confirmed cancellation: a runtime timeout, a
-lost runtime, or a cancellation it could not confirm. Restart reconciles a
-shell as `stopped/runtime_lost` and a lost stable delegate generation as
-`failed/runtime_lost`, after which the delegate is idle. `not_controllable` is
-a synchronous routing/control error, not a terminal status reason.
+A confirmed shell stop reads `cancelled/stopped_by_parent`. An
+interrupted subtree stop takes precedence over a racing delegate
+report. The delegate run reads `stopped/stopped_by_parent` even
+after restart. Outside a pending stop, a lost shell reads
+`stopped/runtime_lost` and a lost open delegate run without a prepared
+packet reads `failed/runtime_lost`. The control error `not_controllable`
+is synchronous.
 
 The following diagram is the shell lifecycle; delegate lifecycle is the
 two-state `running`/`idle` model above.
@@ -1220,12 +1221,15 @@ Canonical behavior:
 - Completion is notification-driven. `job_status` is for orientation and recovery, not for waiting: it never blocks, and calling it in a loop is the polling anti-pattern.
 - Evener refuses a repeat `job_status` call on a running target when nothing it reports has changed since this session's previous call on it. The comparison is the lifecycle status and phase; a delegate also compares its attention flag and the count of activity reports it has recorded (new progress allows the next read, the passage of time does not). Elapsed clocks such as `running_for_ms` never count. The refusal is an error beginning with the park prefix `evener did not execute this call:` and the status is not returned. The first call on a target, a call after the comparison changed, a call after a notification about the target or after a self-timer wake, a call after any delegate attention report, and any call on a finished target are allowed. Evener adds no wait primitive: an agent with nothing else to do yields its turn quietly with `communicate` (`next="log_quietly_and_end_turn"` and a brief wait note, after an optional `next="send_and_continue"` status message) and the completion wakes it, or sets a `job_watch` with `output_match` to wake on a condition.
 - Reading an owner's terminal shell status consumes that shell's pending terminal
-  notification. Delegate status never consumes its terminal packet; exact
-  transcript-backed attention is consumed only by a successful notification turn.
+  notification. Reading delegate status leaves the terminal packet alone.
+  `needs_attention` means the delegate has input it can process. The flag
+  can be true even when `status` is `idle`. Check `last_outcome` separately.
+  A [quiet finish](../subagent-management/11-delegate-resource-model.md#one-exact-finalizer)
+  can leave the parent with no new report.
 - An unknown or unauthorized typed target fails synchronously and points the
   caller back to `job_list`.
 
-Stable delegate example:
+A running delegate can return the following fields.
 
 ```json
 {
@@ -1236,6 +1240,7 @@ Stable delegate example:
   "task": "Investigate parser failures",
   "agent_type": "explorer",
   "resumable": true,
+  "needs_attention": false,
   "transcript_ref": "local:01JCHILD...",
   "run_started_at": "...",
   "latest_activity_at": "...",
@@ -1859,14 +1864,14 @@ Rules:
   it like any other notification. The frame's `kind` (report, update, watch
   event) describes the payload; it never decides whether the target wakes.
   There is no report-specific wake predicate and no drain-only delivery path.
-- A terminal report never creates a human-attention entry. Only a pending
-  `ask_user` question puts a session in the awaiting state; a delegate's report
-  reaches its parent as owner attention so the parent continues autonomously.
-- A delegate's terminal packet becomes durable before it is visible: the
-  generation writes its prepared-terminal event to the root `delegates.jsonl`
-  journal first, and acceptance, dedupe and integrity diagnostics key off that
-  durable record, not an in-memory packet. A crash loses at most an unaccepted
-  report and never shows a phantom one.
+- A queued report wakes its owner. An inline result goes to the waiter
+  without a separate wake. The session can await a person after
+  `ask_user` or `communicate(next="send_and_await_answer", …)`.
+  A delegate's report by itself puts nobody in **Needs you**.
+- The terminal tool call can return `accepted` before the runtime prepares
+  a durable packet. If the process dies in between, the run can end as
+  `runtime_lost`. Only a journaled packet can reach the owner. See
+  [acceptance and durability](../subagent-management/11-delegate-resource-model.md#acceptance-precedes-packet-durability).
 - A delegate whose turn has ended while its generation waits on its own
   delegates is idle, and an update from one of them wakes it: the wait runs a
   turn that presents the update and consumes it, so no further generation
@@ -1885,9 +1890,10 @@ Rules:
   atomic `Apply` removes it and republishes `NeedsAttention`. Restart re-arms
   those IDs provider-free, and job-tree drain includes them until consumed or
   held.
-- If an owner is permanently unreachable, unresolved attention transfers
-  idempotently to the nearest reachable ancestor only after the ancestor append
-  fsyncs. A stopping subtree durably discards rows no generation accepted, and a
+- Live escalation saves and arms the same ID at the root before resolving
+  the source row. [Restart repair](../subagent-management/11-delegate-resource-model.md#restart-and-lazy-restore)
+  can transfer a closed delegate's work to a nearer ancestor.
+- A stopping subtree durably discards rows no generation accepted, and a
   stop that lands on a generation's accepted-but-unpresented row quiet-stamps it
   with `held_through` in the same `Apply` that recomputes `NeedsAttention`: the
   queue stays durable but quiet, the root wires idle, and a fresh committed wake
@@ -1901,7 +1907,9 @@ Rules:
   appends the consumed marker to the root transcript, so the entry starts no
   further turn or attention generation. This holds whether the attention was
   armed before the turn began or during it. Attention appended after the turn's
-  last request was built keeps its own wake.
+  last request was built keeps its own wake. A failed root turn leaves
+  attention pending. A leased child that presented a row consumes it
+  even if a later step fails. See [attention drives](../subagent-management/11-delegate-resource-model.md#attention-drives).
 - Delivery distinguishes same-run finalization from a post-idle successor
   wake: a child report already pending while the receiving run is still
   finalizing is processed within that run, while one arriving after the

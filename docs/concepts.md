@@ -33,7 +33,15 @@ A **fork** starts a separate conversation from a point in an earlier one. It doe
 
 An agent can do more than one thing at once.
 
-A **delegate** is a helper agent that your agent starts and gives one part of the work, such as reviewing a change or searching a codebase. It has its own conversation and reports back to the agent that started it, its **parent**. The parent is responsible for the combined result. A finished delegate can be sent more work. Its report can be wrong, and finishing doesn't mean its changes were merged.
+A **delegate** is a helper agent with its own conversation. Its **parent**
+gives it a task, such as reviewing a change, and checks its report.
+The parent can send more work to a finished delegate if it can resume.
+Check the changes yourself before merging.
+
+A delegate can wake to read a test result and finish quietly. You may
+see another run in **Overview** without a second report. The delegate
+handles that result itself. Check **Needs you** for sessions that need
+your attention.
 
 A **background job** is a shell command, such as a long test run or a dev server, that keeps going while the agent does other things. The agent is woken when it finishes. A job can keep running after the agent answers and after you press **Stop**. Shutting the session down stops it. A process started as **detached** is the exception: it outlives the session, and Evener can't stop it for you.
 
