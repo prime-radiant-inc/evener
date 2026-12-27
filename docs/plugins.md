@@ -107,7 +107,7 @@ A new install starts with **Enabled by default** on and **Auto-upgrade**
 off. Changing either switch takes effect immediately. A running session
 keeps its selection. To choose plugins for just one new native session,
 open **Plugins** in **New session**. Check the source, switches, and
-preview warnings. On a phone, choose **Done** to keep the selection.
+preview warnings. In a mobile browser, choose **Done** to keep the selection.
 
 To compare all installations with the plugins a direct command would
 load by default, run both commands on the same host. Supply any
@@ -186,12 +186,14 @@ inspect the example before calling a model.
 evener plugin list --effective --plugin-dir ./docs/examples/extensions/hello-plugin
 ```
 
-Look for `hello-plugin` with one agent, one command, and one hook.
+In the `hello-plugin` row, check for `1` under `AGENTS`, `COMMANDS`,
+and `HOOKS`. For a script, add `--json` before `--plugin-dir` and
+check `agentCount`, `commandCount`, and `hookCount` under `plugins`.
 Substitute a configured model for `provider/model` to run it. This
 request may cost money.
 
 ```bash
-evener --model provider/model --sandbox read-only --plugin-dir ./docs/examples/extensions/hello-plugin "/hello-plugin:hello world"
+evener --model provider/model --sandbox read-only --plugin-dir ./docs/examples/extensions/hello-plugin --enabled-plugins=hello-plugin "/hello-plugin:hello world"
 ```
 
 Expect a `hello-plugin startup hook ran` warning and a greeting.
