@@ -20,42 +20,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// These tests cover Task 8's lazy, call-driven reconnect: on a CallTool error
-// that errors.Is(err, mcpsdk.ErrConnectionClosed) (SDK taxonomy — only
-// ErrClientClosing/ErrServerClosing, never ctx cancellation, never a plain
-// JSON-RPC application error), the exec closure demotes the conn to
-// "degraded" and, backoff permitting, redials via conn.dial, swaps in the
-// healed session, closes the displaced one, and retries the triggering call
-// once. Four properties matter (the "reconnect matrix" from the plan), plus
-// two more this file adds to pin down behavior the plan's prose left for
-// engineering judgment (the backoff window's "else" branch, and the
-// structural invariant that a startup-failed conn's exec closure can never
-// exist to invoke reconnect at all):
-//
-//   - The retry-once reaches the NEW session, and backoff starts at zero
-//     (the very next call after a drop redials immediately).
-//   - Discrimination: a plain JSON-RPC error and a ctx-cancelled call each
-//     leave the conn "connected" and never redial.
-//   - The displaced (old) session is closed after a successful swap.
-//   - Close() and a concurrent reconnect swap serialize correctly: a dial
-//     that finishes after Close() has already run is discarded, not leaked
-//     or published.
-//   - (Added) The 30s backoff window actually suppresses a second redial
-//     for a second drop that arrives before it elapses.
-//   - (Added) A conn that never leaves "failed" at startup has no tools
-//     registered, so its exec closure — and therefore reconnect — can never
-//     be invoked.
-//   - (Added, post-review) A second concurrent reconnect attempt on the same
-//     conn never clobbers a session a sibling attempt already committed and
-//     returned as successful.
-//   - (Added, post-review) The displaced session's Close() is proven to be
-//     reconnect's own doing, isolated from the SDK's own auto-close-on-drop
-//     (which otherwise confounds a test that only ever drops a real
-//     connection).
-//   - (Added, post-review) A FAILED reconnect attempt also sets backoffUntil,
-//     so a burst of calls against a persistently dead server fails fast
-//     instead of each re-paying a full dial timeout.
-
 // newReconnectTestServer builds an in-memory MCP server named name, exposing
 // one tool (toolName) that always replies with reply, and returns both the
 // server's own *mcpsdk.ServerSession (so a test can force-close the server
@@ -292,14 +256,10 @@ func TestReconnect_Discrimination_CtxCancelled_NoRedial(t *testing.T) {
 }
 
 // TestReconnect_BackoffWindow_SkipsRedialUntilElapsed locks in the behavior
-// of the backoffUntil "else" branch, which the plan's prose left to
-// engineering judgment: after a successful reconnect sets backoffUntil to
-// now+30s, a SECOND drop within that window must not trigger a second
-// redial — the call simply fails fast with the connection-closed error,
-// rather than each paying a fresh dial attempt. This is additional coverage
-// beyond the plan's four listed cases, added because backoffUntil's
-// non-zero behavior is part of the shared spec but the plan's prose only
-// narrates the zero-value ("try immediately") case.
+// of the backoffUntil "else" branch: after a successful reconnect sets
+// backoffUntil to now+30s, a SECOND drop within that window must not trigger
+// a second redial — the call simply fails fast with the connection-closed
+// error, rather than each paying a fresh dial attempt.
 func TestReconnect_BackoffWindow_SkipsRedialUntilElapsed(t *testing.T) {
 	ctx := context.Background()
 
@@ -366,11 +326,10 @@ func TestReconnect_BackoffWindow_SkipsRedialUntilElapsed(t *testing.T) {
 }
 
 // TestReconnect_FailedConn_NeverGetsExecClosure pins the structural
-// invariant the plan calls out explicitly: a conn that never leaves
-// "failed" at startup has session == nil and contributes no tools, so
-// RegisterTools never builds an exec closure for it — meaning reconnect is
-// never invoked for a conn that was never healthy in the first place. This
-// isn't new logic (Tasks 2/3 already guarantee it); it's a regression pin.
+// invariant: a conn that never leaves "failed" at startup has session == nil
+// and contributes no tools, so RegisterTools never builds an exec closure
+// for it — meaning reconnect is never invoked for a conn that was never
+// healthy in the first place.
 func TestReconnect_FailedConn_NeverGetsExecClosure(t *testing.T) {
 	ctx := context.Background()
 	sentinel := errors.New("reconnect: dial refused")
@@ -461,17 +420,16 @@ func TestReconnect_CloseVsSwapRace(t *testing.T) {
 	}
 }
 
-// TestReconnect_ConcurrentSameConn_NoClobberedSession is a post-review
-// addition (not in the plan's original four-case matrix): reconnect's own
-// doc comment promises "the new session and true" on success, which the exec
-// closure trusts for its retry-once. Before conn gained a way to mark a
-// reconnect in flight, two calls that each observed ErrConnectionClosed at
-// nearly the same moment could both pass the closed/backoffUntil gate —
-// backoffUntil is only updated once a dial finishes, so a second concurrent
-// caller sees the SAME gate state the first one did — and both dial and
-// swap. The second commit then treats the first's freshly-committed session
-// as displaced and closes it, silently invalidating a session the first
-// caller was already told ok=true to retry against.
+// TestReconnect_ConcurrentSameConn_NoClobberedSession: reconnect's own doc
+// comment promises "the new session and true" on success, which the exec
+// closure trusts for its retry-once. Two calls that each observed
+// ErrConnectionClosed at nearly the same moment could both pass the
+// closed/backoffUntil gate — backoffUntil is only updated once a dial
+// finishes, so a second concurrent caller sees the SAME gate state the first
+// one did — and both dial and swap. The second commit then treats the
+// first's freshly-committed session as displaced and closes it, silently
+// invalidating a session the first caller was already told ok=true to retry
+// against.
 //
 // This test drives conn.reconnect directly (not through a triggering
 // CallTool — more reliable to force concurrently) from two goroutines at
@@ -582,18 +540,14 @@ func TestReconnect_DisplacedSessionClosedByReconnectItself(t *testing.T) {
 	}
 }
 
-// TestReconnect_FailedReconnect_BackoffSuppressesImmediateRetry locks in the
-// implementer's judgment call (flagged in reconnect's own doc comment) that
-// backoffUntil is set not only after a SUCCESSFUL reconnect (the plan's own
-// case — see TestReconnect_BackoffWindow_SkipsRedialUntilElapsed) but also
-// after a FAILED one, on the reasoning that a persistently-dead server
-// shouldn't force every subsequent call to eat a fresh reconnectDialTimeout.
-// A mutation-testing pass confirmed this branch had no coverage: removing
-// the backoff-setting on the failure branch left every existing test
-// passing. This test would have caught it: after a reconnect attempt's dial
-// itself fails, a SECOND call within the backoff window must not attempt a
-// second redial — it must fail fast, surfacing its own error, exactly as the
-// successful-reconnect backoff case already does.
+// TestReconnect_FailedReconnect_BackoffSuppressesImmediateRetry checks that
+// backoffUntil is set not only after a SUCCESSFUL reconnect (see
+// TestReconnect_BackoffWindow_SkipsRedialUntilElapsed) but also after a
+// FAILED one, on the reasoning that a persistently-dead server shouldn't
+// force every subsequent call to eat a fresh reconnectDialTimeout: after a
+// reconnect attempt's dial itself fails, a SECOND call within the backoff
+// window must not attempt a second redial — it must fail fast, surfacing its
+// own error, exactly as the successful-reconnect backoff case already does.
 func TestReconnect_FailedReconnect_BackoffSuppressesImmediateRetry(t *testing.T) {
 	ctx := context.Background()
 
@@ -666,11 +620,7 @@ func TestReconnect_FailedReconnect_BackoffSuppressesImmediateRetry(t *testing.T)
 
 // TestReconnect_ClearsReconnectingFlagOnFailure pins that a failed reconnect
 // attempt (dial error) always leaves c.reconnecting cleared, so a future call
-// is free to try again instead of wedging the conn forever. This is a
-// regression pin, not a red test: both of today's two manual clear sites
-// (the failure branch in reconnect, and swap) already cover it; Correctness
-// T8 consolidates them into a single deferred clear, and this test must keep
-// passing unchanged through that refactor.
+// is free to try again instead of wedging the conn forever.
 func TestReconnect_ClearsReconnectingFlagOnFailure(t *testing.T) {
 	c := &conn{status: "connected", client: nil}
 	c.dial = func(context.Context) (mcpsdk.Transport, error) { return nil, errors.New("dial refused") }
@@ -741,5 +691,166 @@ func TestReconnectNoticePrecedesFailedRetry(t *testing.T) {
 				t.Fatalf("dials=%d notices=%d retries=%d, want 2/1/1", dials.Load(), notices.Load(), retries.Load())
 			}
 		})
+	}
+}
+
+// TestRedial_NewManager_CallsDialFactoryExactlyOnce constructs a manager via
+// a factory slice and asserts the factory is called exactly once for the
+// initial connect, and that the successful conn stores it.
+func TestRedial_NewManager_CallsDialFactoryExactlyOnce(t *testing.T) {
+	ctx := context.Background()
+	ct := newParallelTestServer(t, "r1", "t1")
+
+	var calls atomic.Int32
+	spy := func(context.Context) (mcpsdk.Transport, error) {
+		calls.Add(1)
+		return ct, nil
+	}
+
+	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{
+		{Name: "r1", Type: "stdio"},
+	}, []func(context.Context) (mcpsdk.Transport, error){spy})
+	if len(outcomes) != 0 {
+		t.Fatalf("NewManager: %+v", outcomes)
+	}
+	defer mgr.Close()
+
+	if got := calls.Load(); got != 1 {
+		t.Errorf("dial factory called %d times, want exactly 1", got)
+	}
+	if mgr.conns[0].dial == nil {
+		t.Error("conn.dial should be stored after a successful connect")
+	}
+}
+
+// TestRedial_FailedConn_StillStoresDial checks a conn whose initial connect
+// fails must still retain its dial factory. Losing dial on failure would make
+// the most-needed case (a server that's currently down) unable to ever
+// recover.
+func TestRedial_FailedConn_StillStoresDial(t *testing.T) {
+	ctx := context.Background()
+	sentinel := errors.New("redial: dial refused")
+
+	var calls atomic.Int32
+	spy := func(context.Context) (mcpsdk.Transport, error) {
+		calls.Add(1)
+		return nil, sentinel
+	}
+
+	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{
+		{Name: "r2", Type: "stdio"},
+	}, []func(context.Context) (mcpsdk.Transport, error){spy})
+	if len(outcomes) != 1 || outcomes[0].Name != "r2" || outcomes[0].Stage != "connect" {
+		t.Fatalf("want one connect outcome for %q, got %+v", "r2", outcomes)
+	}
+	defer mgr.Close()
+
+	if got := calls.Load(); got != 1 {
+		t.Errorf("dial factory called %d times, want exactly 1", got)
+	}
+	if mgr.conns[0].dial == nil {
+		t.Error("conn.dial should be stored even when the initial connect fails")
+	}
+}
+
+// TestMCPManager_ChannelBError_IsErrorTypedResult verifies that a Channel-B
+// error (CallToolResult.IsError==true, e.g. a Linear 400) reaches
+// tool.Registry.ExecuteCall as an error-typed ExecResult, not a green
+// success carrying the error text.
+func TestMCPManager_ChannelBError_IsErrorTypedResult(t *testing.T) {
+	ctx := context.Background()
+	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "s", Version: "v1"}, nil)
+	server.AddTool(&mcpsdk.Tool{
+		Name:        "fail",
+		Description: "Always reports a server-side error",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+	}, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+		return &mcpsdk.CallToolResult{
+			IsError: true,
+			Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "boom: upstream 400"}},
+		}, nil
+	})
+	st, ct := mcpsdk.NewInMemoryTransports()
+	if _, err := server.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewManager(ctx, []mcpconfig.ServerConfig{{Name: "s", Type: "stdio"}}, []func(context.Context) (mcpsdk.Transport, error){staticDial(ct)})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close()
+	reg := tool.NewRegistry()
+	if err := mgr.RegisterTools(reg); err != nil {
+		t.Fatalf("RegisterTools: %v", err)
+	}
+	res := reg.ExecuteCall(ctx, &agenttest.FakeEnv{WorkDir: t.TempDir()}, llm.ToolCallData{
+		ID: "c", Name: "s__fail", Arguments: json.RawMessage(`{}`),
+	})
+	if !res.IsError {
+		t.Fatalf("Channel-B error rendered as success: IsError=false, output=%q", res.Output)
+	}
+	if !strings.Contains(res.Output, "boom: upstream 400") {
+		t.Errorf("error body missing from result: %q", res.Output)
+	}
+
+	// Task 13: the conn's live Servers() snapshot must surface the
+	// Channel-B failure as Error text, without demoting Status — the
+	// server is still reachable and responding, just reporting an
+	// application-level error for this call.
+	servers := mgr.Servers()
+	if len(servers) != 1 {
+		t.Fatalf("expected 1 server, got %d", len(servers))
+	}
+	if servers[0].Status != "connected" {
+		t.Errorf("status = %q, want connected (Channel-B failure must not demote)", servers[0].Status)
+	}
+	if !strings.Contains(servers[0].Error, "upstream 400") {
+		t.Errorf("Error = %q, want it to contain %q", servers[0].Error, "upstream 400")
+	}
+}
+
+// TestConnMutex_ServersAndCloseConcurrent: Servers() reads live per-conn
+// state instead of copying a conn (and its mutex) by value. Servers() and
+// Close() are called concurrently from two goroutines; under -race, any
+// unsynchronized access to conn's session/status/closed fields must be
+// caught. Afterward, Servers() must still return the server's row (status may
+// read "connected" or "failed" depending on scheduling, but must never panic
+// or produce a torn read), and the conn must be marked closed.
+func TestConnMutex_ServersAndCloseConcurrent(t *testing.T) {
+	ctx := context.Background()
+	ct := newParallelTestServer(t, "s1", "t1")
+
+	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{
+		{Name: "s1", Type: "stdio"},
+	}, []func(context.Context) (mcpsdk.Transport, error){staticDial(ct)})
+	if len(outcomes) != 0 {
+		t.Fatalf("NewManager: %+v", outcomes)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			_ = mgr.Servers()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		mgr.Close()
+	}()
+	wg.Wait()
+
+	// Post-Close: Servers() must still return the server's row without
+	// panicking or a torn read, and Close must have marked the conn closed.
+	servers := mgr.Servers()
+	if len(servers) != 1 || servers[0].Name != "s1" {
+		t.Fatalf("Servers() after Close = %+v, want one row named s1", servers)
+	}
+	if servers[0].Status != "connected" && servers[0].Status != "failed" {
+		t.Errorf("Servers()[0].Status = %q, want connected or failed", servers[0].Status)
+	}
+	if !mgr.conns[0].closed {
+		t.Error("conn.closed should be true after Close()")
 	}
 }
