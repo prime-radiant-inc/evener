@@ -11,6 +11,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { expect, test, vi } from "vitest";
 import { toastKinds, toastReasons } from "../../widgets/toast/toastTestUtils";
 import { selectEditorText } from "../session/testing/editor";
+import { installImageDecode } from "../session/testing/imageEncoding";
 import { SPAWN_DEFAULTS_PREFIX } from "./spawnDefaults";
 import { selectSpawnDirectory } from "./spawnDrafts";
 import {
@@ -21,7 +22,6 @@ import {
   effortSelect,
   expectWorkingDir,
   fillPrompt,
-  installCanvasStubs,
   installSpawnTestHooks,
   modelListRequests,
   modelTrigger,
@@ -133,7 +133,7 @@ test("choosing an ACP harness keeps a staged image removable and starts with tex
       data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
     })),
   );
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await act(async () => pastePngInto(promptField(), "notes.png"));
@@ -179,7 +179,7 @@ test("a text-only ACP harness refuses new pasted and dropped files while a stage
       data: [{ id: "evener", kind: "evener", label: "Evener", fileInput: true }, acp],
     })),
   );
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
 
@@ -240,7 +240,7 @@ test("a remembered access restriction holds Start on an ACP harness until cleare
       data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
     })),
   );
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   // The draft remembers a confinement chosen under the native harness.
@@ -297,7 +297,7 @@ test("clearing the Access choice releases an Advanced-override confinement", asy
       ],
     }));
   });
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
@@ -354,7 +354,7 @@ test("the held ACP row clears an Advanced-only restriction with an explicit acti
       ],
     }));
   });
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
@@ -407,7 +407,7 @@ test("a whitespace-only sandbox override holds nothing on an ACP harness", async
       ],
     }));
   });
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
@@ -520,7 +520,7 @@ test("a file dropped while directory preflight is pending stays in the draft and
 });
 
 test("failed creation retains images and advanced/plugin settings through remount", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/draft-a");
   const fake = readyClient((f) => {
@@ -584,7 +584,7 @@ test("failed creation retains images and advanced/plugin settings through remoun
 });
 
 test("a pasted image's marker renders as a pill while a typed literal stays prose", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   const fake = readyClient();
   renderSpawn(fake);
@@ -599,7 +599,7 @@ test("a pasted image's marker renders as a pill while a typed literal stays pros
 });
 
 test("successful submitted snapshot clears only its images and preserves newer edits after remount", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/draft-a");
   const started = deferred<ThreadStartResponse>();
@@ -634,7 +634,7 @@ test("successful submitted snapshot clears only its images and preserves newer e
 test.each([false, true])(
   "submitted launch markers preserve retained command and skill identities (remount: %s)",
   async (remount) => {
-    installCanvasStubs();
+    installImageDecode({ mode: "settle" });
     const user = setupUser();
     const cwd = "/tmp/retained-launch-selections";
     window.history.pushState({}, "", `/new?dir=${cwd}`);
@@ -717,7 +717,7 @@ test.each([
 ])(
   "pending image encode $outcome stays with its project across navigation (remount: $remount)",
   async ({ outcome, remount }) => {
-    installCanvasStubs();
+    installImageDecode({ mode: "settle" });
     const images: { onload: (() => void) | null; onerror: (() => void) | null }[] = [];
     vi.stubGlobal(
       "Image",
@@ -781,7 +781,7 @@ test.each([
 );
 
 test("resets the prompt and attachments after a successful spawn, but keeps sticky defaults (floor §1.14 L186)", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   const fake = readyClient();
   renderSpawn(fake);
@@ -808,7 +808,7 @@ test("resets the prompt and attachments after a successful spawn, but keeps stic
 });
 
 test("a failed spawn leaves the prompt and attachment staged (failure paths keep everything)", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   const fake = readyClient((f) => {
     f.on("thread/start", () => {
@@ -992,80 +992,8 @@ test("a remote /model value without a provider leaves Start usable", async () =>
 // own pending tile stays deliberately static (widgets/skeleton's
 // honest-liveness rule). Jesse's call, 2026-07-31: unify on the tile.
 
-// Mirrors Composer.test.tsx's installStalledDecodeStub - the decode never
-// settles either way, which is what pins a test to the pending state. The
-// marker text lands synchronously with the paste, so waiting on it under a
-// settling decode can return either side of the transition.
-function installStalledDecodeStub(): void {
-  HTMLCanvasElement.prototype.getContext = (() => ({
-    drawImage() {},
-    fillRect() {},
-  })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
-  HTMLCanvasElement.prototype.toBlob = () => {}; // never invokes its callback
-  class NeverLoadsImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    src = ""; // a plain field: assigning it never schedules onload/onerror
-  }
-  // @ts-expect-error stubbing the global Image constructor for this test file only
-  globalThis.Image = NeverLoadsImage;
-  URL.createObjectURL = () => "blob:fake";
-  URL.revokeObjectURL = () => {};
-}
-
-// Mirrors Composer.test.tsx's installGatedDecodeStub - settles on demand
-// rather than on a microtask (installCanvasStubs) or never
-// (installStalledDecodeStub). release() resolves only once the whole encode
-// chain has actually delivered its bytes, so the pending -> settled
-// transition can be awaited as a real completion instead of polled for.
-function installGatedDecodeStub(): { release: () => Promise<void> } {
-  HTMLCanvasElement.prototype.getContext = (() => ({
-    drawImage() {},
-    fillRect() {},
-  })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
-  let markDelivered!: () => void;
-  const delivered = new Promise<void>((resolve) => {
-    markDelivered = resolve;
-  });
-  HTMLCanvasElement.prototype.toBlob = (callback: BlobCallback, type?: string): void => {
-    const blob = new Blob([new Uint8Array([9, 9, 9])], { type: type ?? "image/png" });
-    const readBytes = blob.arrayBuffer.bind(blob);
-    blob.arrayBuffer = async () => {
-      const buffer = await readBytes();
-      markDelivered();
-      return buffer;
-    };
-    callback(blob);
-  };
-  const waiting: (() => void)[] = [];
-  class GatedImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    width = 4;
-    height = 4;
-    private _src = "";
-    set src(value: string) {
-      this._src = value;
-      waiting.push(() => this.onload?.());
-    }
-    get src(): string {
-      return this._src;
-    }
-  }
-  // @ts-expect-error stubbing the global Image constructor for this test file only
-  globalThis.Image = GatedImage;
-  URL.createObjectURL = () => "blob:fake";
-  URL.revokeObjectURL = () => {};
-  return {
-    release: () => {
-      for (const fire of waiting.splice(0)) fire();
-      return delivered;
-    },
-  };
-}
-
 test("a settled attachment renders as a thumbnail tile, not a text chip (kata kbg7)", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(readyClient());
   await settled();
 
@@ -1084,7 +1012,11 @@ test("a settled attachment renders as a thumbnail tile, not a text chip (kata kb
 });
 
 test("a pending attachment is the same tile, and says nothing about its progress (kata kbg7)", async () => {
-  installStalledDecodeStub();
+  // The decode never settles either way, which is what pins this test to the
+  // pending state. The marker text lands synchronously with the paste, so
+  // waiting on it under a settling decode can return either side of the
+  // transition.
+  installImageDecode({ mode: "stall" });
   renderSpawn(readyClient());
   await settled();
 
@@ -1115,7 +1047,11 @@ test("a pending attachment is the same tile, and says nothing about its progress
 // button would satisfy "a focused remove button exists" while still dropping
 // the user's focus.
 test("focus on a staged attachment's remove button survives its decode settling (kata 39xe)", async () => {
-  const gate = installGatedDecodeStub();
+  // The decode settles on demand rather than on a microtask (settle) or never
+  // (stall). release() resolves only once the whole encode chain has actually
+  // delivered its bytes, so the pending -> settled transition can be awaited
+  // as a real completion instead of polled for.
+  const gate = installImageDecode({ mode: "gated" });
   renderSpawn(readyClient());
   await settled();
 
@@ -1343,7 +1279,7 @@ function capableClient(configure?: (fake: FakeClient) => void) {
 }
 
 test("reuses clientMutationId across transient failures, rotates on edit, and clears on success", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   let attempts = 0;
   const fake = capableClient((f) => {
@@ -1385,7 +1321,7 @@ test("reuses clientMutationId across transient failures, rotates on edit, and cl
 });
 
 test("mints a fresh clientMutationId when non-prompt launch fields change after a transient failure", async () => {
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const user = setupUser();
   const fake = capableClient((f) => {
     f.on("evener/launch/schema", () => ({
@@ -1628,7 +1564,7 @@ test.each([
 ])(
   "preserves prompt, attachment, and clientMutationId across %s and clears them on replay",
   async (_label, err, expectedReason) => {
-    installCanvasStubs();
+    installImageDecode({ mode: "settle" });
     const user = setupUser();
     let startAttempts = 0;
     const fake = capableClient((f) => {
@@ -1758,7 +1694,7 @@ test("an ACP harness with advertised selectors starts with the chosen model and 
       data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
     })),
   );
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
@@ -1801,7 +1737,7 @@ test("an ACP harness uses the regular model and effort widgets in the composer c
       data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
     })),
   );
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   const nativeSlot = screen.getByTestId("spawn-model-slot");
@@ -1846,7 +1782,7 @@ test("a harness without cached options is probed on selection and leaves untouch
       ],
     }));
   });
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
@@ -1889,7 +1825,7 @@ test("option discovery completing after an uncertain start keeps the retry clien
       return secondStart.promise;
     });
   });
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
@@ -1942,7 +1878,7 @@ test("chosen ACP model and effort survive a pane unmount and remount", async () 
       data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
     })),
   );
-  installCanvasStubs();
+  installImageDecode({ mode: "settle" });
   const first = renderSpawn(fake);
   await settled();
   await user.click(screen.getByText("Advanced"));
