@@ -6,6 +6,72 @@ import (
 	"testing"
 )
 
+// localStructuralMainRoot answers every .git layout directly. Returning
+// unhandled would hand the question to the Git binary.
+func TestLocalStructuralMainRoot(t *testing.T) {
+	cases := []struct {
+		name        string
+		setup       func(t *testing.T, dir string)
+		wantRootDir bool
+		wantGit     bool
+		wantHandled bool
+		wantErr     bool
+	}{
+		{
+			name: "git directory resolves to itself",
+			setup: func(t *testing.T, dir string) {
+				if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantRootDir: true,
+			wantGit:     true,
+			wantHandled: true,
+		},
+		{
+			name:        "no git entry resolves as non-git",
+			setup:       func(*testing.T, string) {},
+			wantGit:     false,
+			wantHandled: true,
+		},
+		{
+			name: "malformed pointer is refused as git",
+			setup: func(t *testing.T, dir string) {
+				if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("not a gitdir pointer"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantGit:     true,
+			wantHandled: true,
+			wantErr:     true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tc.setup(t, dir)
+			root, isGit, handled, err := localStructuralMainRoot(dir)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error for malformed Git pointer")
+				}
+			} else if err != nil {
+				t.Fatalf("localStructuralMainRoot: %v", err)
+			}
+			if isGit != tc.wantGit || handled != tc.wantHandled {
+				t.Errorf("isGit=%v handled=%v, want %v and %v", isGit, handled, tc.wantGit, tc.wantHandled)
+			}
+			wantRoot := ""
+			if tc.wantRootDir {
+				wantRoot = dir
+			}
+			if root != wantRoot {
+				t.Errorf("root = %q, want %q", root, wantRoot)
+			}
+		})
+	}
+}
+
 // TestLocalStructuralMainRoot_GitDir covers the .git directory happy path
 // (line 124): a directory with a .git subdirectory resolves to itself.
 func TestLocalStructuralMainRoot_GitDir(t *testing.T) {

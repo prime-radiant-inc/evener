@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -555,6 +556,70 @@ func TestResolveMainRepoRoot_ShowToplevelEmptyStdout(t *testing.T) {
 	}
 }
 
+// Scripted answers that carry no usable root — blank stdout or a reported root
+// that does not contain cwd — must resolve to empty rather than trusting the
+// answer.
+func TestGitRootResolution_BlankOrUnrelatedAnswers(t *testing.T) {
+	cases := []struct {
+		name    string
+		resolve func(env ExecutionEnvironment, cwd string) string
+		answer  func(dir, elsewhere, command string) ExecResult
+	}{
+		{
+			name:    "worktree root with blank stdout",
+			resolve: GitRootOrEmpty,
+			answer: func(_, _, _ string) ExecResult {
+				return ExecResult{Stdout: "   \n", ExitCode: 0}
+			},
+		},
+		{
+			name:    "worktree root with unrelated reported root",
+			resolve: GitRootOrEmpty,
+			answer: func(_, elsewhere, _ string) ExecResult {
+				return ExecResult{Stdout: elsewhere, ExitCode: 0}
+			},
+		},
+		{
+			name:    "main root with blank git-common-dir output",
+			resolve: ResolveMainRepoRoot,
+			answer: func(_, _, command string) ExecResult {
+				if strings.Contains(command, "--git-common-dir") {
+					return ExecResult{Stdout: "  \n", ExitCode: 0}
+				}
+				return ExecResult{ExitCode: 1}
+			},
+		},
+		{
+			name:    "main root with blank show-toplevel output",
+			resolve: ResolveMainRepoRoot,
+			answer: func(dir, _, command string) ExecResult {
+				switch {
+				case strings.Contains(command, "--git-common-dir"):
+					return ExecResult{Stdout: filepath.Join(dir, "nonexistent", ".git"), ExitCode: 0}
+				case strings.Contains(command, "--show-toplevel"):
+					return ExecResult{Stdout: "  \n", ExitCode: 0}
+				}
+				return ExecResult{ExitCode: 1}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			elsewhere := t.TempDir()
+			env := &fakeExecEnv{
+				workDir: dir,
+				exec: func(_ context.Context, command string, _ int, _ string, _ map[string]string) (ExecResult, error) {
+					return tc.answer(dir, elsewhere, command), nil
+				},
+			}
+			if got := tc.resolve(env, dir); got != "" {
+				t.Fatalf("resolution = %q, want empty", got)
+			}
+		})
+	}
+}
+
 // --- DirsFromRootToCwd ---
 
 func TestDirsFromRootToCwd_RelError(t *testing.T) {
@@ -593,5 +658,53 @@ func TestDirsFromRootToCwd_RootEqualsCwd(t *testing.T) {
 	want := []string{"/a/b"}
 	if len(got) != 1 || got[0] != want[0] {
 		t.Fatalf("DirsFromRootToCwd with root==cwd = %v, want %v", got, want)
+	}
+}
+
+func TestDirsFromRootToCwd_PathChain(t *testing.T) {
+	cases := []struct {
+		name string
+		root string
+		cwd  string
+		want []string
+	}{
+		{
+			name: "relative root and absolute cwd",
+			root: "relative/root",
+			cwd:  "/absolute/cwd",
+			want: []string{"/absolute/cwd"},
+		},
+		{
+			name: "nested cwd",
+			root: "/a/b",
+			cwd:  "/a/b/c/d",
+			want: []string{"/a/b", "/a/b/c", "/a/b/c/d"},
+		},
+		{
+			name: "cwd outside root",
+			root: "/a/b",
+			cwd:  "/x/y",
+			want: []string{"/x/y"},
+		},
+		{
+			name: "sibling directory outside root",
+			root: "/a/b",
+			cwd:  "/a/x",
+			want: []string{"/a/x"},
+		},
+		{
+			name: "root equals cwd",
+			root: "/a/b",
+			cwd:  "/a/b",
+			want: []string{"/a/b"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := DirsFromRootToCwd(tc.root, tc.cwd)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("DirsFromRootToCwd(%q, %q) = %v, want %v", tc.root, tc.cwd, got, tc.want)
+			}
+		})
 	}
 }
