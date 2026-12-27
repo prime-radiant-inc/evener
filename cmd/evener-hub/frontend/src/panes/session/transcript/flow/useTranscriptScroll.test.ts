@@ -3057,6 +3057,7 @@ describe("the error anchor (failed turn)", () => {
     });
 
     expect(result.current.pillError).toBe(true);
+    expect(result.current.pillArrowDirection).toBe("up"); // Anchor (index 1) is above visible range
   });
 
   test("the arrow stops pointing up once the landing brings the failed row into view and the anchor clears", () => {
