@@ -65,10 +65,13 @@ A new or renamed skill appears in a new session. Edits to a body apply the next 
 - Look for a new activation event. In ordinary CLI output it
   reads `[skill] activated <name>`. In a native session an
   unchanged repeat can succeed without a new event.
-- After resume, find the invocation in the `entry` records of
-  `transcript.jsonl`. If `turn.skill_state.outcomes[].error_code`
-  reports `policy_denied`, check which tools the session still
-  offers. An older copy of the instructions can remain visible.
+- After resume, use `read_transcript` with `format: "jsonl"`
+  when available. For direct inspection on the session's host,
+  read `<stateDir>/sessions/<sessionID>.transcript.jsonl`.
+  In `entry` records, match `invocation_id` in
+  `turn.skill_state.outcomes`. If its `error_code` is
+  `policy_denied`, check which tools the session still offers.
+  An older copy of the instructions can remain visible.
 
 ## Invoking
 
