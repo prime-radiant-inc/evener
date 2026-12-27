@@ -18,58 +18,20 @@ import (
 	"primeradiant.com/evener/internal/bundled"
 )
 
-func publishBundled(t *testing.T, m *Manager) string {
-	t.Helper()
-	published, _, err := m.materializeBundledPlugin(context.Background(), "coordinator-workflow")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return published
-}
-
-func plantAbandonedBundled(t *testing.T, m *Manager, suffix string) string {
-	t.Helper()
-	staging := filepath.Join(m.Root, "bundled", ".stage-coordinator-workflow-"+suffix)
-	if err := os.MkdirAll(staging, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(staging, stagingMarker), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	m.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
-	return staging
-}
-
-func holdBundledLock(t *testing.T, m *Manager) func() {
-	t.Helper()
-	release, err := acquireLock(context.Background(), m.bundledLockPath(), time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return release
-}
-
 // Preview and launch must agree about a store that cannot be published into:
 // a read-only <Root>/bundled fails both rather than previewing as selectable
 // and then failing the launch it promised.
 func TestPreviewForLaunch_ReadOnlyStoreFailsPreviewAndLaunchAlike(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root writes through a read-only directory mode")
-	}
+	skipIfRoot(t, "root writes through a read-only directory mode")
 	m := NewManager(t.TempDir())
 	store := filepath.Join(m.Root, "bundled")
-	if err := os.MkdirAll(store, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, store)
 	if err := os.Chmod(store, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(store, 0o755) })
 
-	preview, err := m.PreviewForLaunch(context.Background(), nil, &[]string{"coordinator-workflow"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	preview := previewBundled(t, m)
 	if err := preview.ValidateSelection(); err == nil {
 		t.Errorf("preview selected a bundled plugin a launch cannot publish: %+v", preview.Candidates)
 	}
@@ -77,10 +39,7 @@ func TestPreviewForLaunch_ReadOnlyStoreFailsPreviewAndLaunchAlike(t *testing.T) 
 		t.Errorf("preview Diagnostics = %+v, want one bundled diagnostic", preview.Diagnostics)
 	}
 
-	launch, err := m.ResolveForLaunch(context.Background(), nil, &[]string{"coordinator-workflow"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	launch := resolveBundled(t, m)
 	if err := launch.ValidateSelection(); err == nil {
 		t.Fatalf("launch selected a bundled plugin from a read-only store: %+v", launch.Candidates)
 	}
@@ -105,9 +64,7 @@ func TestBundledStore_PublishNeverReplacesForeignData(t *testing.T) {
 		{
 			name: "regular file",
 			plant: func(t *testing.T, dest string) {
-				if err := os.WriteFile(dest, []byte("someone else's data"), 0o644); err != nil {
-					t.Fatal(err)
-				}
+				writeFile(t, dest, []byte("someone else's data"), 0o644)
 			},
 			want: []error{syscall.ENOTDIR},
 			survive: func(t *testing.T, dest string) {
@@ -123,9 +80,7 @@ func TestBundledStore_PublishNeverReplacesForeignData(t *testing.T) {
 		{
 			name: "non-empty directory",
 			plant: func(t *testing.T, dest string) {
-				if err := os.MkdirAll(filepath.Join(dest, "theirs"), 0o755); err != nil {
-					t.Fatal(err)
-				}
+				mustMkdirAll(t, filepath.Join(dest, "theirs"))
 			},
 			want: []error{syscall.ENOTEMPTY, syscall.EEXIST},
 			survive: func(t *testing.T, dest string) {
@@ -185,16 +140,14 @@ func TestBundledStore_PublishNeverReplacesForeignData(t *testing.T) {
 // removal fails the caller has to hear about it: the marked staging directory
 // is still in the store, and only a later launch's sweep reclaims it.
 func TestPreviewForLaunch_ReportsAFailureToRemoveItsStaging(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root writes through a read-only directory mode")
-	}
+	skipIfRoot(t, "root writes through a read-only directory mode")
 	m := NewManager(t.TempDir())
 	stagingParent := m.bundledPublishingDir()
 	t.Cleanup(func() { _ = os.Chmod(stagingParent, 0o755) })
 	// Sealing the private staging parent from the load the preview runs between
 	// staging the copy and removing it: the staging directory itself can no
 	// longer be unlinked from its parent.
-	load := enabledLoad
+	load := saveSeam(t, &enabledLoad)
 	enabledLoad = func(dir string) (agentplugin.Instance, error) {
 		instance, err := load(dir)
 		if chmodErr := os.Chmod(stagingParent, 0o500); chmodErr != nil {
@@ -202,7 +155,6 @@ func TestPreviewForLaunch_ReportsAFailureToRemoveItsStaging(t *testing.T) {
 		}
 		return instance, err
 	}
-	t.Cleanup(func() { enabledLoad = load })
 
 	res, err := m.PreviewForLaunch(context.Background(), nil, &[]string{"coordinator-workflow"})
 	if err != nil {
@@ -240,13 +192,9 @@ func TestPreviewForLaunch_ReportsAFailureToRemoveItsStaging(t *testing.T) {
 // the foreign content, the destination holds the copy this build publishes,
 // and neither is left vacant for a session that is already pointing at it.
 func TestBundledStore_ConcurrentPublishKeepsOneConflictAndOneCopy(t *testing.T) {
-	digest, err := bundledPluginDigest("coordinator-workflow")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for attempt := range 20 {
 		m := NewManager(t.TempDir())
-		dest := m.bundledPluginPath("coordinator-workflow", digest)
+		digest, dest := bundledPluginDestination(t, m, "coordinator-workflow")
 		writePlugin(t, dest, "coordinator-workflow", map[string]string{"theirs.md": "someone else's data"})
 
 		const publishers = 2
@@ -290,15 +238,9 @@ func TestBundledStore_ConcurrentPublishKeepsOneConflictAndOneCopy(t *testing.T) 
 // into the name it was moved out of, it goes back there and they are told that
 // too.
 func TestBundledStore_ReportsASetAsideThatIsFollowedByAFailure(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root writes through directory modes")
-	}
-	digest, err := bundledPluginDigest("coordinator-workflow")
-	if err != nil {
-		t.Fatal(err)
-	}
+	skipIfRoot(t, "root writes through directory modes")
 	m := NewManager(t.TempDir())
-	dest := m.bundledPluginPath("coordinator-workflow", digest)
+	_, dest := bundledPluginDestination(t, m, "coordinator-workflow")
 	writePlugin(t, dest, "coordinator-workflow", map[string]string{"theirs.md": "someone else's data"})
 
 	// A umask that denies the owner write leaves the store writable (it is
@@ -307,10 +249,7 @@ func TestBundledStore_ReportsASetAsideThatIsFollowedByAFailure(t *testing.T) {
 	previous := syscall.Umask(0o200)
 	t.Cleanup(func() { syscall.Umask(previous) })
 
-	res, err := m.ResolveForLaunch(context.Background(), nil, &[]string{"coordinator-workflow"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := resolveBundled(t, m)
 	if err := res.ValidateSelection(); err == nil {
 		t.Errorf("selected a bundled plugin the store could not stage: %+v", res.Candidates)
 	}
@@ -348,10 +287,7 @@ func TestBundledStore_SetsAsideADestinationHoldingAFIFO(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := m.ResolveForLaunch(context.Background(), nil, &[]string{"coordinator-workflow"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := resolveBundled(t, m)
 	if err := res.ValidateSelection(); err != nil {
 		t.Fatalf("a destination holding a FIFO left the bundled plugin unselectable: %v", err)
 	}
@@ -373,24 +309,7 @@ func TestBundledStore_SetsAsideADestinationHoldingAFIFO(t *testing.T) {
 // deadline passed, must not leave a handler parked on a lock another publisher
 // is holding for as long as the lock timeout allows.
 func TestResolveForLaunch_StopsWaitingForTheBundledLockWhenCancelled(t *testing.T) {
-	tests := []struct {
-		name    string
-		resolve func(context.Context, *Manager) (LaunchPluginResolution, error)
-	}{
-		{
-			name: "preview",
-			resolve: func(ctx context.Context, m *Manager) (LaunchPluginResolution, error) {
-				return m.PreviewForLaunch(ctx, nil, &[]string{"coordinator-workflow"})
-			},
-		},
-		{
-			name: "launch",
-			resolve: func(ctx context.Context, m *Manager) (LaunchPluginResolution, error) {
-				return m.ResolveForLaunch(ctx, nil, &[]string{"coordinator-workflow"})
-			},
-		},
-	}
-	for _, test := range tests {
+	for _, test := range previewOrLaunchResolvers {
 		t.Run(test.name, func(t *testing.T) {
 			m := NewManager(t.TempDir())
 			// Another bundled publisher is holding the cache's lock.
@@ -513,10 +432,7 @@ func TestMaterializeBundledPlugin_GivesUpQuicklyOnTheSweepLock(t *testing.T) {
 
 	// No deadline of its own: the bound has to come from the code.
 	start := time.Now()
-	res, err := m.ResolveForLaunch(context.Background(), nil, &[]string{"coordinator-workflow"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := resolveBundled(t, m)
 	if waited := time.Since(start); waited > 2*time.Second {
 		t.Errorf("adopting waited %v on the sweep lock, want it to give up quickly", waited)
 	}
@@ -540,9 +456,7 @@ func TestMaterializeBundledPlugin_LeavesStagingWhoseMarkerIsNotAFile(t *testing.
 	plant := map[string]func(t *testing.T, marker string){
 		"a symlink": func(t *testing.T, marker string) {
 			target := filepath.Join(t.TempDir(), "not-the-marker")
-			if err := os.WriteFile(target, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeFile(t, target, nil, 0o600)
 			if err := os.Symlink(target, marker); err != nil {
 				t.Fatal(err)
 			}
@@ -557,19 +471,13 @@ func TestMaterializeBundledPlugin_LeavesStagingWhoseMarkerIsNotAFile(t *testing.
 		t.Run(name, func(t *testing.T) {
 			m := NewManager(t.TempDir())
 			staging := filepath.Join(m.Root, "bundled", ".stage-coordinator-workflow-foreign")
-			if err := os.MkdirAll(staging, 0o755); err != nil {
-				t.Fatal(err)
-			}
+			mustMkdirAll(t, staging)
 			plantMarker(t, filepath.Join(staging, stagingMarker))
 			keep := filepath.Join(staging, "someone-elses-data")
-			if err := os.WriteFile(keep, []byte("x"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			writeFile(t, keep, []byte("x"), 0o644)
 			m.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
 
-			if _, _, err := m.materializeBundledPlugin(context.Background(), "coordinator-workflow"); err != nil {
-				t.Fatal(err)
-			}
+			publishBundled(t, m)
 			if _, err := os.Stat(keep); err != nil {
 				t.Fatalf("the sweep took a directory whose marker it never wrote: %v", err)
 			}
@@ -618,22 +526,12 @@ func TestMaterializeBundledPlugin_StopsForACallerThatLeftDuringTheSweep(t *testi
 // every other conflict is (the rename needs only the parent's write bit) and
 // the launch publishes into the name that frees.
 func TestBundledStore_AnUnreadableDestinationIsSetAsideLikeAnyOtherConflict(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads a 0o000 directory, so there is no unreadable tree to plant")
-	}
+	skipIfRoot(t, "root reads a 0o000 directory, so there is no unreadable tree to plant")
 	m := NewManager(t.TempDir())
-	digest, err := bundledPluginDigest("coordinator-workflow")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dest := m.bundledPluginPath("coordinator-workflow", digest)
+	_, dest := bundledPluginDestination(t, m, "coordinator-workflow")
 	theirs := filepath.Join(dest, "theirs")
-	if err := os.MkdirAll(theirs, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(theirs, "data"), []byte("someone else's data"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, theirs)
+	writeFile(t, filepath.Join(theirs, "data"), []byte("someone else's data"), 0o600)
 	if err := os.Chmod(theirs, 0o000); err != nil {
 		t.Fatal(err)
 	}
@@ -644,10 +542,7 @@ func TestBundledStore_AnUnreadableDestinationIsSetAsideLikeAnyOtherConflict(t *t
 		_ = os.Chmod(filepath.Join(dest+conflictSuffix, "theirs"), 0o700)
 	})
 
-	res, err := m.ResolveForLaunch(context.Background(), nil, &[]string{"coordinator-workflow"})
-	if err != nil {
-		t.Fatalf("ResolveForLaunch: %v", err)
-	}
+	res := resolveBundled(t, m)
 	if err := res.ValidateSelection(); err != nil {
 		t.Fatalf("the store stayed unusable for the plugin: %v", err)
 	}
@@ -686,10 +581,6 @@ func TestMaterializeBundledPlugin_PublishesWhileTheStoreLockIsHeld(t *testing.T)
 	}
 	t.Cleanup(release)
 
-	digest, err := bundledPluginDigest("coordinator-workflow")
-	if err != nil {
-		t.Fatal(err)
-	}
 	// A hang tripwire, nothing more. A publish that queued behind the store
 	// lock gives up on its own after the 30s budget and says which lock it was
 	// waiting for, which is the diagnosis worth having, so this sits well past
@@ -708,7 +599,7 @@ func TestMaterializeBundledPlugin_PublishesWhileTheStoreLockIsHeld(t *testing.T)
 		free()
 		t.Error("the store lock was not held when the publish finished, so this proves nothing about the two locks")
 	}
-	if want := m.bundledPluginPath("coordinator-workflow", digest); published != want {
+	if _, want := bundledPluginDestination(t, m, "coordinator-workflow"); published != want {
 		t.Fatalf("published %s, want %s", published, want)
 	}
 	if _, err := os.Stat(filepath.Join(published, ".claude-plugin", "plugin.json")); err != nil {
@@ -724,8 +615,7 @@ func TestMaterializeBundledPlugin_LeavesTheStoreLockFreeWhilePublishing(t *testi
 	m := NewManager(t.TempDir())
 	publishing := make(chan struct{})
 	finish := make(chan struct{})
-	original := copyBundledPayload
-	t.Cleanup(func() { copyBundledPayload = original })
+	original := saveSeam(t, &copyBundledPayload)
 	copyBundledPayload = func(dir string, fsys fs.FS) error {
 		close(publishing)
 		<-finish
@@ -761,5 +651,99 @@ func TestMaterializeBundledPlugin_LeavesTheStoreLockFreeWhilePublishing(t *testi
 	}
 	if _, err := os.Stat(filepath.Join(published, ".claude-plugin", "plugin.json")); err != nil {
 		t.Fatalf("published copy incomplete: %v", err)
+	}
+}
+
+// Publication cannot destroy foreign data that lands on the destination after
+// it was classified. The source of the rename is always a directory (the
+// staging payload), and rename(2) refuses to replace anything a foreign writer
+// could leave there: a regular file fails with ENOTDIR, a non-empty directory
+// with ENOTEMPTY. Only an absent path or an empty directory can be replaced,
+// so the window between classifying a destination and renaming into it costs a
+// failed rename, never a lost file. What was found there is not taken for the
+// published copy either: a directory is set aside whole, and a file is an
+// error, so nothing a foreign writer leaves is ever loaded or destroyed.
+func TestBundledStore_RefusedRenamePreservesForeignData(t *testing.T) {
+	refusedRename := func(t *testing.T, m *Manager, name string, want []error, plant, survive func(t *testing.T, dest string)) {
+		t.Helper()
+		dest, staging, _, err := m.prepareBundledStore(context.Background(), "coordinator-workflow", publishBundledStore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if staging == nil {
+			t.Fatal("prepareBundledStore adopted a published copy in an empty store")
+		}
+		t.Cleanup(func() {
+			_ = os.RemoveAll(staging.dir)
+			staging.release()
+		})
+		if err := os.CopyFS(staging.payload, mustSubFS(bundled.Plugins(), "coordinator-workflow")); err != nil {
+			t.Fatal(err)
+		}
+		// The race the absent-destination check cannot exclude: a foreign
+		// writer takes the destination between that check and the rename.
+		plant(t, dest)
+
+		err = os.Rename(staging.payload, dest)
+		if err == nil {
+			t.Fatalf("publishing over a %s succeeded", name)
+		}
+		matched := false
+		for _, wantErr := range want {
+			matched = matched || errors.Is(err, wantErr)
+		}
+		if !matched {
+			t.Errorf("rename error = %v, want one of %v", err, want)
+		}
+		survive(t, dest)
+
+		// What a publisher that lost the rename does next: it adopts the
+		// winner's copy. Foreign data is not that copy, so it is never
+		// loaded as the bundled plugin — a directory is set aside, and
+		// anything that is not a directory is an error.
+		state, classifyErr := classifyBundledDestination(dest, staging.digest)
+		if classifyErr == nil && state == bundledDestinationPublished {
+			t.Errorf("the %s at the destination was classified as the published copy", name)
+		}
+	}
+	tests := []struct {
+		name string
+		run  func(t *testing.T, m *Manager, dest string)
+	}{
+		{
+			name: "a regular file at the destination survives a refused rename",
+			run: func(t *testing.T, m *Manager, _ string) {
+				refusedRename(t, m, "regular file", []error{syscall.ENOTDIR}, func(t *testing.T, dest string) {
+					writeFile(t, dest, []byte("someone else's data"), 0o644)
+				}, func(t *testing.T, dest string) {
+					content, err := os.ReadFile(dest)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if string(content) != "someone else's data" {
+						t.Errorf("destination content = %q, want it untouched", content)
+					}
+				})
+			},
+		},
+		{
+			name: "a non-empty directory at the destination survives a refused rename",
+			run: func(t *testing.T, m *Manager, _ string) {
+				refusedRename(t, m, "non-empty directory", []error{syscall.ENOTEMPTY, syscall.EEXIST}, func(t *testing.T, dest string) {
+					mustMkdirAll(t, filepath.Join(dest, "theirs"))
+				}, func(t *testing.T, dest string) {
+					if _, err := os.Stat(filepath.Join(dest, "theirs")); err != nil {
+						t.Errorf("destination lost its contents: %v", err)
+					}
+				})
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			m := NewManager(t.TempDir())
+			_, dest := bundledPluginDestination(t, m, "coordinator-workflow")
+			test.run(t, m, dest)
+		})
 	}
 }
