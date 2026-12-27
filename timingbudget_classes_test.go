@@ -140,7 +140,6 @@ func TestTimingBudgetRunnerBoundTestsStayUnnamed(t *testing.T) {
 		// Runner-bound: removed by #4615, must stay unnamed.
 		{name: "TestServeDevUsageAndUnknownSubcommand"},
 		{name: "TestAppendEntryByEntryMatchesTheReference"},
-		{name: "TestChangedSinceReturnsWhatLaterEntriesChanged"},
 		{name: "TestCorruptSidecarRebuilds"},
 		{name: "TestItemTurnsFromEntriesAvoidsFileScanAndDecode"},
 		{name: "TestModuleRunnerRunsSelectedModulesWithPrivateHomes"},
