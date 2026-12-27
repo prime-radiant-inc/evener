@@ -1005,6 +1005,35 @@ func TestWriteOutputMetaFileReplacesReadableMetadata(t *testing.T) {
 	}
 }
 
+func TestOutputGrepReportsMatchLinesAndByteOffsets(t *testing.T) {
+	tests := []struct {
+		name       string
+		content    string
+		pattern    string
+		wantLine   string
+		wantOffset int64
+	}{
+		{name: "case-insensitive match reports line and offset", content: "starting\nserver ready\ndone\n", pattern: `(?i)ready`, wantLine: "server ready", wantOffset: int64(len("starting\n"))},
+		{name: "CRLF line reports line and offset", content: "a\r\nready\r\n", pattern: `ready`, wantLine: "ready", wantOffset: 3},
+		{name: "final line without newline reports line and offset", content: "starting\nalmost ready\nready", pattern: `^ready$`, wantLine: "ready", wantOffset: int64(len("starting\nalmost ready\n"))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := newOutput(t, 1<<20, tt.content)
+			matches, err := o.Grep(regexp.MustCompile(tt.pattern), 1<<16)
+			if err != nil {
+				t.Fatalf("grep: %v", err)
+			}
+			if len(matches) != 1 || matches[0].Line != tt.wantLine {
+				t.Fatalf("matches = %+v", matches)
+			}
+			if matches[0].ByteOffset != tt.wantOffset {
+				t.Errorf("byte offset = %d, want %d", matches[0].ByteOffset, tt.wantOffset)
+			}
+		})
+	}
+}
+
 func TestOutputGrepReturnsMatchesWithOffsets(t *testing.T) {
 	o := newOutput(t, 1<<20, "starting\nserver ready\ndone\n")
 	re := regexp.MustCompile(`(?i)ready`)
