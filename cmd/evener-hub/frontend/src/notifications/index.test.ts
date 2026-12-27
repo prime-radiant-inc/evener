@@ -342,6 +342,9 @@ describe("counts apply unconditionally", () => {
     initNavigation(client, navigationCapability());
     initNotifications();
     await flushMicrotasks();
+    expect(client.calls).toEqual([
+      { method: "evener/navigation/read", params: { resource: "manifest", representationVersion: 3 } },
+    ]);
     client.calls.length = 0;
 
     client.emitNotification({
