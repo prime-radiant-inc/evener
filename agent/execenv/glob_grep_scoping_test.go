@@ -183,6 +183,66 @@ func TestGrepNative_ScopedDefaultsExcludeDotAndIgnored(t *testing.T) {
 	}
 }
 
+// TestGrepNative_GlobFilterSelectsHiddenAndIgnoredFiles pins the adopted
+// ripgrep -g override semantics (#6201) on both arms: an explicit glob filter
+// selects the dot-prefixed and gitignored FILES it names, so they are searched
+// instead of dropped by the defaults. The override never un-prunes a
+// directory — hidden and gitignored directories stay excluded even when the
+// filter matches a file inside them, exactly as ripgrep behaves — and with no
+// filter the defaults hold unchanged (pinned by the test above). The sandboxed
+// arm mirrors the plain path through sandboxFS.grepNative, which shares the
+// walk but must be pinned separately: it is the code path a real sandboxed
+// session always uses.
+func TestGrepNative_GlobFilterSelectsHiddenAndIgnoredFiles(t *testing.T) {
+	for _, arm := range grepArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			env, dir := arm.build(t)
+			writeScopingFixtureAt(t, dir)
+			// A hidden file at a visited level; every file that could match gets
+			// the needle so one pattern surfaces exactly what scoping lets
+			// through.
+			for _, rel := range []string{".hidden-probe", "build.log", "node_modules/pkg/index.js", "src/main.go"} {
+				full := filepath.Join(dir, filepath.FromSlash(rel))
+				if err := os.WriteFile(full, []byte("needle\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// The filter names the gitignored file: it is searched, and nothing else is.
+			result, err := arm.grep(env, "needle", dir, "build.log", 100, "files_with_matches")
+			if err != nil {
+				t.Fatalf("grep(build.log): %v", err)
+			}
+			if !strings.Contains(result, "build.log") {
+				t.Fatalf("expected the gitignored file named by the glob filter to be searched, got: %q", result)
+			}
+			if strings.Contains(result, "main.go") {
+				t.Fatalf("expected the glob filter to select only build.log, got: %q", result)
+			}
+
+			// The filter names the hidden file: it is searched.
+			result, err = arm.grep(env, "needle", dir, ".hidden-probe", 100, "files_with_matches")
+			if err != nil {
+				t.Fatalf("grep(.hidden-probe): %v", err)
+			}
+			if !strings.Contains(result, ".hidden-probe") {
+				t.Fatalf("expected the hidden file named by the glob filter to be searched, got: %q", result)
+			}
+
+			// A filter matching a basename inside a pruned directory resurrects
+			// nothing: node_modules is a gitignored directory, so its file stays
+			// excluded however the filter names it.
+			result, err = arm.grep(env, "needle", dir, "index.js", 100, "files_with_matches")
+			if err != nil {
+				t.Fatalf("grep(index.js): %v", err)
+			}
+			if strings.Contains(result, "node_modules") {
+				t.Fatalf("expected a gitignored directory to stay pruned despite a filter naming a file inside it, got: %q", result)
+			}
+		})
+	}
+}
+
 // TestGrepNative_GlobFilterOverridesHiddenAndGitignoredFiles pins the adopted
 // ripgrep -g override semantics (#6201): an explicit glob filter selects the
 // dot-prefixed and gitignored FILES it names, so they are searched instead of
