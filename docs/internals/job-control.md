@@ -1796,12 +1796,16 @@ Delegate generations never create job records. A shell job record contains:
 }
 ```
 
-When a kept shell finishes within the foreground wait, the tool reply
-reports completion. The job starts with its notice `not_armed`. In a
+When a direct shell call keeps a result that fits the foreground
+wait, the tool reply reports completion. The job starts with its notice `not_armed`. In a
 session with a transcript, Evener saves the reply before it records
 `consumed`. Restore suppresses the notice once that record persists.
 If Evener crashes between the two writes, restore can still arm the
 notice and report completion twice.
+
+A [nested shell](../../agent/job_shell.go) in `run_code` can arm a
+notice even when it finishes within that wait. The outer reply can
+omit the result. Only surfaced completions qualify for settlement.
 
 `parent_job_id` links shell-to-shell work. `parent_delegate_id` names the stable
 delegate that caused a shell job; a shell never points at a private delegate

@@ -337,12 +337,13 @@ search, repeat the same operation with `continuation.offset_bytes`.
 Omit `range` and `expand_turn`. The only explicit job format,
 `markdown`, leaves each operation unchanged.
 
-If you need the final output, check who owns the job. Evener sends
-the normal background completion notice to the owning session.
-For another session's job, use a `job.notification` watch on
-the owning session if you have one, or arrange for the owner to
-relay the result. A shell job ID accepts output and progress
-watches only. Avoid polling the transcript.
+For `job_status: terminal`, read the retained output directly.
+For `running`, Evener normally notifies the owner at completion.
+If another session owns the job, arrange for the owner to relay
+the result or watch `job.notification` on that session if allowed.
+A session watch does not replay earlier completions. Check once
+after registration in case the job already finished. A shell job
+ID accepts output and progress watches only. Avoid polling.
 
 An exact local ref can reach a different session or project under the
 same state home. Read only output the user authorized. A read cannot
