@@ -57,7 +57,7 @@ Hook changes reach new sessions only. To stop a hook, leave the plugin out or di
 | `StopFailure` | A turn ends on a provider or model failure | Claude error name |
 | `PreCompact` | Before context compaction | `manual` or `auto` |
 | `PostCompact` | After a compaction that changed something | `manual` or `auto` |
-| `SessionEnd` | Session teardown | `clear`, `prompt_input_exit`, `other` |
+| `SessionEnd` | Terminal session close | `clear`, `prompt_input_exit`, `other` |
 | `Notification` | A warning notification | `warning` |
 
 Each is a subset of Claude's event; differences are in `hook-events.md`. Other Claude event names (such as `PermissionRequest`, `Setup`, `FileChanged`, `TaskCreated`) load with a warning and never fire.
@@ -67,7 +67,8 @@ tool-free reply. A progress update offers no final result of its own.
 Stop can still reconsider a previously blocked reply. A quiet wait
 alone skips Stop, but a final reply in the same round can trigger
 it. A newly posted `ask_user` question or an accepted
-`send_and_await_answer` request bypasses it. Use `SessionEnd` for teardown.
+`send_and_await_answer` request bypasses it. Use `SessionEnd` for cleanup on terminal close. Evener skips that
+hook on [idle retirement](hook-events.md).
 
 ## Matchers
 

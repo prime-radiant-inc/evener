@@ -972,9 +972,12 @@ Observer/sidecar pattern:
 Observer sidecars are composition, not a separate model-facing observer tool.
 Use `delegate_send(to=<delegate_id>)` for parent-to-child follow-up and
 `communicate` (`next="send_and_continue"`) for a non-terminal update to the parent.
-Report readiness or findings with `next="send_and_end_turn"`. A progress
-update during setup (`send_and_continue`) leaves the turn open so the
-observer can install the watch. A wait on a running job uses
+An update makes no terminal claim. Stop can still accept an earlier reply
+and end the turn before the observer installs its watch. Have the parent
+wait for a readiness report with the registered `watch_id`. Send the
+observer's final report with `next="send_and_end_turn"`.
+
+A wait on a running job uses
 `log_quietly_and_end_turn`. That note stays in the observer's history.
 
 A [communicate frame](../../agent/watch_frame.go) carries the message
