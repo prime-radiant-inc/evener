@@ -15,7 +15,6 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/credentials"
@@ -600,18 +599,6 @@ func startHubRPCTestServer(t *testing.T, cfg hubcore.WebConfig) (*httptest.Serve
 	web := NewWebServer(cfg)
 	srv.Config.Handler = web.Handler()
 	srv.Start()
-	return srv, web
-}
-
-// startRelayTestHub starts cfg with sources registered and closes the server
-// when the test ends.
-func startRelayTestHub(t *testing.T, cfg hubcore.WebConfig, sources ...appsource.Source) (*httptest.Server, *WebServer) {
-	t.Helper()
-	srv, web := startHubRPCTestServer(t, cfg)
-	for _, source := range sources {
-		web.sources.Add(source)
-	}
-	t.Cleanup(srv.Close)
 	return srv, web
 }
 

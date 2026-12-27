@@ -252,6 +252,18 @@ func seedPastProjectState(t testing.TB, slug, sessionID string, meta schema.Sess
 	return idx, sessionID, stateDir
 }
 
+// startRelayTestHub starts cfg with sources registered and closes the server
+// when the test ends.
+func startRelayTestHub(t *testing.T, cfg hubcore.WebConfig, sources ...appsource.Source) (*httptest.Server, *WebServer) {
+	t.Helper()
+	srv, web := startHubRPCTestServer(t, cfg)
+	for _, source := range sources {
+		web.sources.Add(source)
+	}
+	t.Cleanup(srv.Close)
+	return srv, web
+}
+
 // newWebSourceTestServer starts a hub web server over the given sources on a
 // fresh httptest listener and returns the running server. The server closes
 // when the test ends. Tests that need the *WebServer itself (to wire an
