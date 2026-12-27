@@ -2,6 +2,7 @@ package appsource
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -36,7 +37,7 @@ func TestRemoteOpeningTaskKeepsStarterInstance(t *testing.T) {
 			}
 		}
 		live := decodeNotificationParams[struct{ Items, PendingMutations []entry }](t, translated)
-		entries := append(live.Items, live.PendingMutations...)
+		entries := slices.Concat(live.Items, live.PendingMutations)
 		if len(entries) != 1 || entries[0].Actor.SessionActor != *got || entries[0].Actor.Future != "local:opaque" {
 			t.Errorf("%s entries = %+v, history actor = %+v", n.Method, entries, got)
 		}
