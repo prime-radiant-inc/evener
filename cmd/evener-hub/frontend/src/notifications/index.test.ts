@@ -232,6 +232,26 @@ async function boot(baseline: {
 }
 
 describe("notifications with shared navigation connection", () => {
+  test("reset does not adopt a ready client left by the preceding test", async () => {
+    const stale = new FakeClient("ready");
+    scriptNavigationManifest(stale);
+    stale.scriptConnect(() => navigationInitialize());
+    connectionStore.getState().connect(stale);
+    await stale.connect();
+    await vi.waitFor(() => expect(navigationStore.getState().mode).toBe("v3"));
+
+    // Recreate the next test's setup in this test, rather than depending on
+    // test ordering to leave a real ready connection behind.
+    unbindNavigation?.();
+    resetNotificationsForTests();
+    resetAndBindNavigation();
+    await flushMicrotasks();
+
+    expect(connectionStore.getState().client).toBeNull();
+    expect(navigationStore.getState().mode).toBe("unknown");
+    expect(stale.calls.filter((call) => call.method === "evener/navigation/read")).toHaveLength(1);
+  });
+
   test("is idempotent (safe to call repeatedly)", async () => {
     await boot(attentionFromNodes([]));
     expect(() => initNotifications()).not.toThrow();

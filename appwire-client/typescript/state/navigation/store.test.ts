@@ -74,30 +74,41 @@ test("navigation reads use the typed AppWire method and structured resource para
 });
 
 test.each([
-  ["absent", null, "error", [], true, true],
-  ["v1", { version: 1, generationId: generation, sequence: 0 }, "error", [], true, true],
+  ["absent selects error with no manifest reads", null, "error", [], true, "navigation capability not available"],
   [
-    "v3",
+    "v1 selects error with no manifest reads",
+    { version: 1, generationId: generation, sequence: 0 },
+    "error",
+    [],
+    true,
+    "navigation server does not advertise representation v3",
+  ],
+  [
+    "v3 selects v3 with one manifest read",
     capability(),
     "v3",
     [{ method: "evener/navigation/read", params: { resource: "manifest", representationVersion: 3 } }],
     false,
-    false,
+    null,
   ],
-  ["unsupported", capability(generation, 2), "error", [], true, true],
-] as const)(
-  "capability %s selects mode",
-  async (_name, cap, mode, expectedCalls, manifestNull, protocolErrorPresent) => {
-    const client = new FakeClient("ready");
-    client.on("evener/navigation/read", (params) => wireSnapshot(params, emptyManifest()));
-    store.init(client, cap);
-    await flush();
-    expect(store.getState().mode).toBe(mode);
-    expect(client.calls).toEqual(expectedCalls);
-    expect(store.getState().manifest === null).toBe(manifestNull);
-    expect(store.getState().protocolError !== null).toBe(protocolErrorPresent);
-  },
-);
+  [
+    "unsupported selects error with no manifest reads",
+    capability(generation, 2),
+    "error",
+    [],
+    true,
+    "unsupported navigation capability version 2",
+  ],
+] as const)("capability %s", async (_name, cap, mode, expectedCalls, manifestNull, protocolError) => {
+  const client = new FakeClient("ready");
+  client.on("evener/navigation/read", (params) => wireSnapshot(params, emptyManifest()));
+  store.init(client, cap);
+  await flush();
+  expect(store.getState().mode).toBe(mode);
+  expect(client.calls).toEqual(expectedCalls);
+  expect(store.getState().manifest === null).toBe(manifestNull);
+  expect(store.getState().protocolError?.message ?? null).toBe(protocolError);
+});
 
 test("manifest is read first, count-zero resources are skipped, and defaults are exact", async () => {
   const calls: NavigationReadParams[] = [];
