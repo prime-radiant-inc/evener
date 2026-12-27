@@ -495,40 +495,6 @@ test("an earlier forceStop completion cannot clear the fence while a second stop
   expect(threadsStore.getState().stoppingRefs.has(ref)).toBe(false);
 });
 
-// RoboRev Low (PR 2862, round 9, a regression from the round's own Stop
-// fence): the restart obligation forceStop arms is restored only when the
-// cancellation write fails. A requireClient() lookup failure (offline, no
-// ready client) throws before any signal reaches a daemon, so the armed
-// obligation must be restored exactly as the storage failure does - and
-// refreshThread must NOT be kicked, since while offline it cannot clear the
-// fence and only leaves a live session's recovery fenced.
-test("forceStop with no connected client leaves the obligation untouched and does not refresh", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  connectionStore.setState({ client: null, state: "idle" });
-  const ref = "local:offline";
-  const refresh = vi.spyOn(threadsStore.getState(), "refreshThread");
-  await expect(threadsStore.getState().forceStop(ref)).rejects.toThrow("threads store: no client connected");
-  expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(false);
-  expect(threadsStore.getState().stoppingRefs.has(ref)).toBe(false);
-  expect(refresh).not.toHaveBeenCalled();
-});
-
-test("forceStop with no connected client restores a pre-existing obligation exactly", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  connectionStore.setState({ client: null, state: "idle" });
-  const ref = "local:offline-owned";
-  const original = Symbol();
-  threadsStore.setState((state) => ({
-    restartBlockingObligations: new Map(state.restartBlockingObligations).set(ref, original),
-  }));
-  const refresh = vi.spyOn(threadsStore.getState(), "refreshThread");
-  await expect(threadsStore.getState().forceStop(ref)).rejects.toThrow("threads store: no client connected");
-  expect(threadsStore.getState().restartBlockingObligations.get(ref)).toBe(original);
-  expect(refresh).not.toHaveBeenCalled();
-});
-
 // RoboRev Medium (PR 2862, round 11): each forceStop captured the obligation
 // map's value and restored it unconditionally when it aborted, so overlapping
 // stops clobbered the one shared recovery obligation. The obligation now lives
@@ -598,42 +564,6 @@ test("an aborted forceStop leaves a concurrently armed recovery fence in place",
   // The aborted stop must not delete the hydration's newer fence.
   expect(threadsStore.getState().restartBlockingObligations.get(ref)).toBe(freshFence);
   expect(threadsStore.getState().stoppingRefs.has(ref)).toBe(false);
-});
-
-test("two overlapping aborted forceStops leave the obligation at its pre-group value", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  connectionStore.setState({ client: null, state: "idle" });
-  const ref = "local:offline-owned";
-  const original = Symbol();
-  threadsStore.setState((state) => ({
-    restartBlockingObligations: new Map(state.restartBlockingObligations).set(ref, original),
-  }));
-  const refresh = vi.spyOn(threadsStore.getState(), "refreshThread");
-
-  const first = threadsStore.getState().forceStop(ref);
-  const second = threadsStore.getState().forceStop(ref);
-  await expect(first).rejects.toThrow("threads store: no client connected");
-  await expect(second).rejects.toThrow("threads store: no client connected");
-
-  // Neither stop reached a daemon: the obligation is exactly the pre-group
-  // value, never a sibling stop's arming symbol.
-  expect(threadsStore.getState().restartBlockingObligations.get(ref)).toBe(original);
-  expect(threadsStore.getState().restartBlockingObligations.size).toBe(1);
-  expect(threadsStore.getState().stoppingRefs.has(ref)).toBe(false);
-  expect(refresh).not.toHaveBeenCalled();
-});
-
-test("two overlapping aborted forceStops leave no stale obligation when none existed", async () => {
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  connectionStore.setState({ client: null, state: "idle" });
-  const ref = "local:offline";
-  const first = threadsStore.getState().forceStop(ref);
-  const second = threadsStore.getState().forceStop(ref);
-  await expect(first).rejects.toThrow("threads store: no client connected");
-  await expect(second).rejects.toThrow("threads store: no client connected");
-  expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(false);
 });
 
 // RoboRev Low (PR 2862, round 9, a regression from the round's own Stop
