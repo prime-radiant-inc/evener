@@ -1221,6 +1221,10 @@ func writeExecutable(t *testing.T, path, content string) {
 func installTestEnv(t *testing.T, home string, extra map[string]string) []string {
 	t.Helper()
 
+	goFlags, err := exec.Command("go", "env", "GOFLAGS").Output()
+	if err != nil {
+		t.Fatalf("go env GOFLAGS: %v", err)
+	}
 	overrides := map[string]string{
 		"HOME":       home,
 		"GOMODCACHE": goEnv(t, "GOMODCACHE"),
@@ -1230,7 +1234,7 @@ func installTestEnv(t *testing.T, home string, extra map[string]string) []string
 		// a package on its directory unless the paths are trimmed: without this
 		// each run compiles the whole module. Only the paths recorded in the
 		// binary differ from what the install recipe builds by itself.
-		"GOFLAGS": strings.TrimSpace(os.Getenv("GOFLAGS") + " -trimpath"),
+		"GOFLAGS": strings.TrimSpace(string(goFlags)) + " -trimpath",
 		// The Makefile stages binaries through INSTALL_BUILD_DIR, which
 		// defaults to .build/install. The install integration test runs from
 		// a temporary tracked-working-tree fixture, so this explicit home
