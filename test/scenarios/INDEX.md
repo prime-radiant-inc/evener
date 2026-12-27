@@ -150,11 +150,9 @@ the Past index's Recent list.
 
 ## Goal engine (`/goal`)
 
-- `web-goal-set-and-complete.md` — set a `/goal` from the ⌘K palette
-  and watch it drive to completion: appwire `goal/set` accepted (A6
-  capability gate), status pill `goal <status> · <N> turns`, the
-  compact continuation marker rendered as a "Goal" systemMessage (B6,
-  not the full prompt), and the terminal report.
+- `web-goal-set-and-complete.md` sets a goal from the desktop
+  palette. Compare the goal row, compact continuation marker,
+  AppWire state, and actual file contents.
 
 ## Shared notes
 
@@ -375,8 +373,8 @@ shape (refs, snippets, scan stats, window headers, Turn numbering).
   (`target`/`send` deleted from the schema at `9d0d777c6`, so it dies in
   JSON-schema validation), and the closest legal observer variant
   survives a tool-heavy turn.
-- `sidecar-approval-broker-communicate.md` - approval broker watches
-  caller `communicate` frames and packages an explicit approval packet.
+- `sidecar-approval-broker-communicate.md` checks a parent watch
+  and a simulated decision in the observer's report.
 - `sidecar-drift-detector-communicate.md` - drift detector flags a
   scope-change signal without waking on ordinary assistant turns.
 - `sidecar-artifact-freshness-communicate.md` - artifact freshness
@@ -496,9 +494,9 @@ should replace it with.
 
 ## Regression sweep (older surfaces)
 
-- `credentials-page-displays-sources.md` — `/credentials` shows
-  correct effective source per provider with env/file shadow
-  badges.
+- `credentials-page-displays-sources.md` checks how a stored dummy
+  key takes precedence over an environment variable. Compare the
+  instance listing and the credential layers in Settings.
 - `search-finds-content-across-sessions.md` — `⌘K` overlay
   searches transcripts.
 
