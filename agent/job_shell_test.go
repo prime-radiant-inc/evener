@@ -855,6 +855,8 @@ func (immediateSleepClock) Sleep(time.Duration) {}
 func TestRunShellForegroundMaxRuntimeFinalizerFailureConvergesDetached(t *testing.T) {
 	t.Parallel()
 	jm, se, clk := newFakeClockShellTestRig(t)
+	// Nothing advances the clock after a failure, so closing must not wait on it.
+	jm.closeGrace = 0
 	t.Cleanup(func() { _ = jm.close() })
 	jm.clock = immediateSleepClock{clk}
 	appendErr := errors.New("temporary append failure")
@@ -885,7 +887,9 @@ func TestRunShellForegroundMaxRuntimeFinalizerFailureConvergesDetached(t *testin
 		})
 	}()
 	awaitShellReady(t, se)
-	clk.BlockUntil(2)
+	testwait.Until(t, "the runtime limit and the foreground wait to be armed", func() bool {
+		return clk.BlockedCount() >= 2
+	})
 	clk.Advance(100 * time.Millisecond)
 	res := receiveShellResult(t, results)
 	if res.JobID == "" {
