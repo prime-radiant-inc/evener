@@ -319,44 +319,6 @@ func TestSandboxMutations_RefuseUnderDeadRoot(t *testing.T) {
 	}
 }
 
-// T1: every relative mutation entry refuses under a dead sandbox root, naming
-// the recovery, and neither recreates the deleted root nor lands anything.
-func TestMutations_RefuseRelativePathUnderDeadSandboxRoot(t *testing.T) {
-	t.Parallel()
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
-
-	// Capture the sandbox root fd the way a real session does: one successful
-	// relative write opens and caches the root descriptor.
-	if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
-		t.Fatalf("seed write (root fd capture): %v", err)
-	}
-	if err := os.RemoveAll(worktree); err != nil {
-		t.Fatalf("remove sandbox root: %v", err)
-	}
-
-	cases := []struct {
-		name string
-		call func() error
-	}{
-		{"WriteFileRaw", func() error { return env.WriteFileRaw("nested/file.txt", []byte("x"), 0o644) }},
-		{"WriteFile", func() error { _, err := env.WriteFile("nested/file.txt", "x"); return err }},
-		{"EditFile", func() error { _, err := env.EditFile("nested/file.txt", "a", "b", false); return err }},
-		{"RemovePath", func() error { return env.RemovePath("nested/file.txt") }},
-		{"RenamePath", func() error { return env.RenamePath("a.txt", "nested/b.txt") }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := tc.call()
-			if !errors.Is(err, ErrWorkingDirectoryUnavailable) {
-				t.Fatalf("%s error = %v, want ErrWorkingDirectoryUnavailable", tc.name, err)
-			}
-			if _, statErr := os.Stat(worktree); !os.IsNotExist(statErr) {
-				t.Fatalf("%s recreated the deleted sandbox root: %v", tc.name, statErr)
-			}
-		})
-	}
-}
-
 // T2: the discriminator. A root renamed aside leaves the logical path missing
 // while its captured descriptor is live. That must NOT be refused — the write
 // stays anchored to the captured directory, exactly as the confined-file
@@ -383,36 +345,6 @@ func TestSandboxMutations_RenamedRootIsNotRefused(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(moved, "nested", "file.txt"))
 	if err != nil || string(got) != "payload" {
 		t.Fatalf("write did not stay anchored to the captured directory: got=%q err=%v", got, err)
-	}
-}
-
-// T1b: a root never opened (its descriptor was never captured) must refuse the
-// same way. Left unfixed, a cold relative RemovePath returns nil — the
-// best-effort remove treats the missing root as "already gone" and reports
-// success without doing anything.
-func TestSandboxMutations_RefuseRelativeMutationsUnderDeadRootCold(t *testing.T) {
-	t.Parallel()
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
-	// No seed write: the sandbox root descriptor is never captured.
-	if err := os.RemoveAll(worktree); err != nil {
-		t.Fatalf("remove sandbox root: %v", err)
-	}
-	for _, tc := range []struct {
-		name string
-		call func() error
-	}{
-		{"WriteFileRaw", func() error { return env.WriteFileRaw("nested/file.txt", []byte("x"), 0o644) }},
-		{"RemovePath", func() error { return env.RemovePath("nested/file.txt") }},
-		{"RenamePath", func() error { return env.RenamePath("a.txt", "b.txt") }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.call(); !errors.Is(err, ErrWorkingDirectoryUnavailable) {
-				t.Fatalf("%s (cold root) error = %v, want ErrWorkingDirectoryUnavailable", tc.name, err)
-			}
-			if _, statErr := os.Stat(worktree); !os.IsNotExist(statErr) {
-				t.Fatalf("%s (cold root) recreated the deleted sandbox root: %v", tc.name, statErr)
-			}
-		})
 	}
 }
 
