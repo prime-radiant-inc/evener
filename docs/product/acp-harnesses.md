@@ -1,6 +1,6 @@
 # Run an ACP harness on a workspace host
 
-Choose the **host** that owns the workspace, then choose an installed **harness** on that host. The vendor's program runs the conversation and chooses its model and tools. Evener carries your text, displays the activity it observes, and routes Stop and permission answers to the running session.
+Choose the **host** that owns the workspace, then choose an installed **harness** on that host. The vendor's program runs the conversation. By default it uses its own tools. In Full mode it uses Evener's tools. Evener carries your text, displays the activity it observes, and routes Stop and permission answers to the running session.
 
 ```mermaid
 flowchart LR
@@ -10,6 +10,54 @@ flowchart LR
   Hub -->|AppWire| Owner[Detached Evener session owner]
   Owner <-->|ACP v1 over stdio| Agent[Installed harness]
 ```
+
+## Who owns a turn
+
+The hub routes AppWire requests. A detached worker on the workspace
+host owns the thread, so restarting the hub need not interrupt a
+prompt. [Serve](../../cmd/evener/serve.go) selects the ACP path
+before native model execution. Even when Evener hosts tools, the
+harness runs the model loop. A resume keeps the saved harness and
+working directory.
+
+The [ACP client](../../internal/acpclient/session.go) checks the
+protocol version and opens a vendor session over stdio. To rejoin
+one after the process exits, the new process must advertise resume
+support and accept `session/resume` with the saved vendor ID. The
+transcript records what the worker observed. It cannot restore
+vendor state. A failed restore leaves history available.
+
+### Separate admission from delivery
+
+[The input worker](../../cmd/evener/serve_acp_input.go) records the
+claimed input in the transcript and incorporates the claim before
+`StartPrompt`. A receipt can exist before delivery. A recorded prompt
+can still fail before dispatch. After a crash, `recoverInputs` compares
+the journal with the transcript. It can recover unsent work and mark
+an interrupted or uncertain turn. Keep the same client mutation ID on
+redelivery. Never send a fresh prompt to test whether an uncertain
+turn ran. See [recovery](#route-and-recover-a-thread).
+
+### Answer a permission request once
+
+[The root worker](../../cmd/evener/serve_acp_permissions.go) accepts
+requests during a live turn outside internal compaction. It allows
+up to 32 pending requests and 1 to 32 options per request. Each
+option needs a name and a distinct nonempty ID. Show the scope the
+harness offers. An always-allow choice can affect later calls.
+
+The request ID includes the thread, worker boot generation, and a
+counter. For a human decision, send the thread's `ref`, the card's
+`requestId`, and the chosen `optionId` through
+[`evener/acp/permission/resolve`](../../server/appwire_acp_permission.go).
+A Manager cannot decide. Resolving removes the request under
+lock, so a second answer conflicts. The ACP client checks the session
+and active turn and accepts only an offered option. Cancellation or
+an invalid answer cannot grant permission. Account for the
+[Full Pi adapter](../../cmd/evener/serve_acp_full_pi.go), which can
+approve Evener tool requests before a card appears. A
+[delegated child](../../cmd/evener/serve_acp_delegates.go) cancels
+requests outside its adapter's automatic approvals.
 
 ## Install from Settings
 
@@ -52,7 +100,7 @@ Earlier Evener releases installed the agent and a private Node beside the connec
 
 ## Register a harness manually
 
-For a custom harness or an installation you manage yourself, configure the program **on the chosen host**, under the account that runs it. Add a table for each harness you want to offer in `${XDG_STATE_HOME:-$HOME/.local/state}/evener/acp-harnesses.toml`. This is the host's [default state root](../../envvars/userdirs/userdirs.go), independent of the project and `EVENER_STATE_DIR`.
+For a custom harness or an installation you manage yourself, configure the program **on the chosen host**, under the account that runs it. Add a table for each harness you want to offer in `acp-harnesses.toml` under the host's [default state root](../../envvars/userdirs/userdirs.go). This is `$XDG_STATE_HOME/evener` when `XDG_STATE_HOME` is absolute and `~/.local/state/evener` otherwise. The project and `EVENER_STATE_DIR` do not move it.
 
 ```toml
 [[harness]]
@@ -212,13 +260,21 @@ profile in with an overlay table in the same `acp-harnesses.toml`:
 tools = true
 ```
 
-Settings-managed harnesses opt in through the same table. The overlay attaches
-MCP policy without replacing the profile’s command, private bin directory or
-connector check. A malformed block or an unknown key removes the tools for
-that profile alone and leaves its text sessions working; a malformed `mode`
-value falls back to `traditional` without discarding valid `tools` or
-`children` keys. Start a new session to grant tools. Resuming a thread that
-started without them never adds them.
+Use this table for Settings-managed harnesses too. It preserves
+the connector check, command, and private bin directory. A second
+`[[harness]]` definition can shadow the managed entry.
+
+The registry must parse as TOML. Within a valid file, the
+[profile loader](../../internal/acpprofile/profile.go) decodes each
+MCP table separately. An unknown key invalidates that table. A bad
+value for `tools`, `mode`, or `children` loses just that value.
+The defaults are no tools, Traditional mode, and no children.
+A valid Full mode still implies tools. An invalid mode leaves a valid
+`tools = true` in effect. The Settings switch changes the mode and
+preserves the other grants.
+
+Start a new session for new grants. For the restore rules and
+failure cases, see [ACP tool calls](../internals/acp-tools.md).
 
 ### Modes: `traditional` and `full`
 
@@ -275,55 +331,39 @@ memory-disable, and commit-provenance settings) under Evener’s subagent tool
 restrictions (omitting memory mutations, URL mutations, `manage_worktree`,
 `job_watch`, `ask_user`, `compact_context`, and nested delegation); other
 allowlisted harnesses run in traditional child mode. Resuming
-a `full`-mode session preserves its mode; if the overlay has since removed
-`mode = "full"`, the binding stays in revoked state and refuses tool calls on
-both the root and any full-mode delegated children while saved history, notes,
-links, and tasks remain readable.
+a `full`-mode session preserves its mode. Removing `mode = "full"`
+revokes calls to the tools-only hosts on resume. Saved history,
+notes, links, and tasks remain readable. Delegation has a separate
+grant. Remove `children` too to prevent `delegate_start` and ACP
+follow-ups on resume. Reading and stopping earlier children remain
+available.
 
-In `traditional` mode, an opted-in session offers ten tools: `notes_read`, `notes_agent_set`,
-`urls_add`, `urls_remove`, `task_list`, `memory_read`, `memory_write`,
-`memory_edit`, `memory_search`, and `memory_delete`. They read and write the
-same session whiteboards and URL list, the same file-backed task store, and the
-same project and personal memory pages as a native session. `notes_read`
-returns both notes and links. A bare `task_list` is a view; `add` and `update`
-steer the list. Like a native session, the worker queues current-task and
-completion reminders as steering for the harness's next turn boundary, and the
-tool result still carries the started and settled snapshot inline. Human-note
-changes from the hub steer the harness the same way. `memory_read` covers both
-scopes and is text-only: image and PDF inputs are refused. `MEMORY.md` is a
-generated index, so `memory_read` renders it read-only and writes, edits and
-deletes against it are refused. Memory writes and edits stamp `by:` frontmatter
-the way a native session does.
+### Traditional mode with Evener tools
 
-The worker supplies the harness with its own executable as `evener
-acp-mcp-helper` and speaks MCP over the helper’s stdio. The helper relays calls
-over a private Unix socket and holds one unguessable grant per live binding; it
-never calls the hub, opens a listener, or receives the hub token, provider
-credentials or a second app-server identity. Only `initialize` and `tools/list`
-answer before the session’s store commits. Every tool call needs that committed
-binding, and a call that changes durable state also needs a live parent prompt:
-a helper whose parent is idle cannot mutate anything. Resuming a root whose
-overlay was revoked or became invalid keeps the binding in revoked state, so it
-refuses every surface tool while the thread’s saved notes, links and tasks stay
-visible.
+`tools = true` offers ten tools through one private `evener` MCP
+server. `notes_read` returns both notes and all links. The harness
+can set the agent note and add or remove links. The human owns the
+other note. `task_list` reads and changes the same task list that
+the hub displays.
 
-Each memory mutation first appends an `attempt` record to
-`<sessionDir>/mcp-memory-audit.jsonl` and syncs it before touching the page; the
-mutation aborts if that append fails. A best-effort `result` record follows.
-The journal is the attribution of record for memory changes, and session
-retention covers it.
+Memory access covers both personal and bound project pages. A
+harness can disclose their contents to its provider, destroy pages,
+or plant instructions that influence later sessions across projects.
+Treat this grant as permission to read and write both scopes.
+Traditional mode offers no separate read-only setting for memory.
 
-The relay never retries a call. A harness that loses a reply recovers by
-reading the surface before resending: `notes_agent_set`, `urls_add`,
-`memory_write` and `memory_delete` are idempotent, while `task_list` with `add`
-or `update`, a repeated `urls_remove`, and a repeated `memory_edit` are not.
-When the harness asks its own approval for an MCP tool call, that request
-reaches the person through the same permission surface as its other requests,
-and Evener adds no second approval layer.
+If the harness requests approval, it sends `session/request_permission`.
+The client returns
+the human's choice through `evener/acp/permission/resolve`. The ten tools add no second
+approval step. A reply can disappear after a write. The relay
+never retries. Read the result back before deciding whether to
+try again. See [the recovery guide](../../internal/bundled/skills/operating-evener/references/external-harnesses.md#recover-from-a-lost-reply-in-traditional-mode)
+and [the worker contract](../internals/acp-tools.md).
 
 ## Delegate to another harness
 
-List the harnesses a root may start in the same table. `children` and `tools`
+List the harnesses a root may start in the same table. In Traditional
+mode, `children` and `tools`
 are independent: omit `tools` to grant only delegation, or omit `children` to
 grant only tools. This example lets a Pi root use both and start Pi children:
 
@@ -358,9 +398,11 @@ class and the text is the diagnostic's summary, which the parent reads with
 
 Managed Pi disables Atrium’s own subagents. In `traditional` mode, Evener hands
 a delegated child no MCP servers, even when the child uses the same profile as
-the parent; in `full` mode, each delegated child receives its own private
-`evener` MCP server backed by a non-interactive tools-only Evener host. On
-resume, a root can start children only from the intersection of its saved and
+the parent. In `full` mode, only children with a
+[supported adapter](../../cmd/evener/serve_acp_delegates.go) receive
+a private `evener` MCP server backed by a non-interactive tools-only
+Evener host. On resume, a root can start children only from the
+intersection of its saved and
 current allowlists. Removing a grant still leaves earlier child reports readable.
 
 A delegated child uses the same Stop verbs as any other delegate. Ending one run
@@ -388,7 +430,18 @@ an orphaned harness process.
 
 In AppWire, ask the selected host for `evener/harnesses/list`. In `thread/start`, `source` names the host and `harness` names a profile on that host. For example, `{"source":"buildbox","harness":"pi","cwd":"/work/widget"}` requests Pi on buildbox. Clients select IDs, never arbitrary commands or environment values. A missing profile does not select native Evener or another host.
 
-`evener/harness/options` reports one harness's advertised options. The host answers from a cache pinned to the harness's current installation; a missing or stale cache is refreshed by starting the harness once and asking `session/options` — initialize and options only, so no session is created, no prompt is sent, and a sign-in requirement does not block the answer. A connection check and every fresh launch refresh the recorded options. An answer that cannot be recorded is still served.
+`evener/harness/options` reports one harness's advertised options.
+The [hub](../../cmd/evener-hub/app_harness_options.go) checks the
+installation fingerprint. On a cache miss it tries to start the
+harness. The [probe](../../internal/acpclient/options.go) initializes
+the connection and asks for `session/options` only if the harness
+advertises `sessionCapabilities.options`. Otherwise the hub can cache
+an empty list. The probe opens no session and sends no prompt.
+
+A successful connection check and a fresh launch without explicit
+initial options can refresh the cache. A launch with overrides skips
+that write to keep the overrides out of the next draft. A cache write
+failure leaves the live answer available.
 
 If the selected harness disappears, the web and phone keep your draft. Check the installation and `acp-harnesses.toml` on that host, then retry discovery. You can also choose Evener to start a native session, even if the optional ACP registry is malformed. A text-only draft with Evener already selected can start on the same host if the harness list fails to load. A draft with a different harness or an attachment still needs confirmation from the host.
 

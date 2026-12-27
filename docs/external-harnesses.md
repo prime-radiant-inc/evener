@@ -1,6 +1,6 @@
 # Claude Code, Codex and others
 
-Run Claude Code, Codex, Pi, OpenCode, Antigravity or your own agent inside Evener, using the Agent Client Protocol (ACP). The agent picks its own model and tools. You get Evener's browser and iPhone interface, history, **Stop**, queueing, steering and permission prompts.
+Run Claude Code, Codex, Pi, OpenCode, Antigravity or your own agent inside Evener, using the Agent Client Protocol (ACP). By default, the agent uses its own model and tools. You get Evener's browser and iPhone interface, history, **Stop**, queueing, steering and permission prompts.
 
 **External harnesses run outside Evener's sandbox.** If one shouldn't reach your files, network or credentials, isolate it yourself, for example with a separate OS account.
 
@@ -50,20 +50,47 @@ The registry names programs that Evener will run, so review the change. Never pu
 
 ## Give a harness Evener's tools or child agents
 
-Check the harness's tool mode under **Settings → Agent setup →
-External harnesses**. If the harness offers **Full (Evener tools)**,
-choosing it replaces the harness's usual prompt and tools. Evener
-runs its tools for the harness. Check the host's enabled plugins
-before you start. Their skills and hooks can load, including hooks
-that run when a session starts. The **Plugins** selector on **New
-session** applies only to the Evener harness.
+Open **Settings → Agent setup → External harnesses** on the host.
+Claude, Pi, and Antigravity offer a choice of tool mode.
+Codex and OpenCode use Traditional mode.
 
-In **Traditional** mode, you can share a smaller set of Evener tools.
-The harness can read your note, set the agent note, add or update
-tasks, add or remove links, and read, write, or delete
-[memory](memory.md). Letting it start other harnesses as child
-agents can spend money on those agents' accounts. Ask Evener to
-review the settings with you, then start a new session.
+- **Traditional** keeps the harness's own tools. By default, it has
+  no Evener tools. You can share your session notes, links, tasks,
+  and memory as a group. The harness can read your note, write its
+  own, add or remove links, and change the task list.
+- **Full (Evener tools)** replaces the harness's usual prompt and
+  tools. Check the host's plugins first. Their skills and hooks can
+  load, including hooks that run at startup. The **Plugins** selector
+  on **New session** applies only to the Evener harness.
+
+**Sharing memory gives the harness access across projects.** In
+Traditional mode, the group includes reading, changing, and deleting
+both personal and project [memory](memory.md). The harness can send
+what it reads to its provider. Changes to personal guidance can
+affect future sessions in other projects.
+
+To share the group with an existing Pi profile in Traditional mode,
+edit `evener/acp-harnesses.toml` under the hub account's state
+home on the host. Use the service's `XDG_STATE_HOME` if it is an
+absolute path. Otherwise use `~/.local/state`. Update an existing
+table in place.
+
+```toml
+[mcp.pi]
+tools = true
+```
+
+Granting permission to start child agents is a separate choice.
+Children can spend money on their own accounts. Switching back
+to Traditional leaves any `children` list in place. Remove that
+grant separately to prevent new child work on resume. Review the
+[harness settings](../internal/bundled/skills/operating-evener/references/external-harnesses.md)
+with Evener before granting access.
+
+Start a new session to gain tools. Removing access from the registry
+leaves a running worker alone. On resume, the harness can lose access
+even if the tools still appear in its list. Your saved notes, links,
+and tasks stay visible.
 
 <a id="diagnose-launch-failures"></a>
 

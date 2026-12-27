@@ -18,7 +18,10 @@ Upgrading a vendor agent takes effect on the next session.
 
 ## Registry file
 
-`${XDG_STATE_HOME:-$HOME/.local/state}/evener/acp-harnesses.toml` on the host. Project settings and `EVENER_STATE_DIR` do not move it.
+Use `evener/acp-harnesses.toml` under the hub account's state home
+on the host. Use the service's `XDG_STATE_HOME` when absolute and
+`~/.local/state` otherwise. Project settings and `EVENER_STATE_DIR`
+do not move it.
 
 ```toml
 [[harness]]
@@ -33,25 +36,68 @@ env = ["ANTHROPIC_API_KEY"]
 ```
 
 - `id` cannot be `evener` or `local`. A manual entry with a built-in ID replaces the built-in completely, including Evener's connector, even if the program is missing.
-- `command` is an absolute path to an executable. For a built-in ID found on the hub's `PATH`, omit both `command` and `args`. `args` without `command` is an error. **Any validation error removes all external harnesses from the list**, so check after editing.
+- `command` is an absolute path to an executable. For a built-in ID found on the hub's `PATH`, omit both `command` and `args`. `args` without `command` is an error. A syntax error or invalid harness entry can break the registry. Check it after editing.
 - Overriding a built-in `command` needs its full `args` (OpenCode: `args = ["acp"]`).
 - `env` lists names of host environment variables to pass through. Never put values or secrets in the file. `EVENER_*` variables are always stripped.
 - A manual Atrium `pi-acp` needs `PI_ACP_PI_BIN` (absolute path of `pi`) and `PI_ACP_SUBAGENTS=0` in the hub service environment, both listed in `env`. Managed Pi does this itself.
 
 ## Evener tools and child agents
 
+Use `[mcp.<id>]` for a registered profile, including one managed in
+Settings. Adding a competing `[[harness]]` entry can replace its
+connector setup. Edit the existing table if present.
+
 ```toml
 [mcp.pi]
+mode = "traditional"
 tools = true
 children = ["pi"]
 ```
 
-The two settings are independent. They apply to new sessions.
+Ask which grants the user wants. This example grants both.
 
-- `tools = true` provides `notes_read`, `notes_agent_set`, `urls_add`, `urls_remove`, `task_list`, `memory_read`, `memory_write`, `memory_edit`, `memory_search`, `memory_delete` over a private local relay. Changes need a live parent turn. Memory changes are recorded in `mcp-memory-audit.jsonl` in the session directory.
-- `children` lists external harnesses the root session may start with `delegate_start`, `delegate_read`, `delegate_send`, `delegate_stop`. `evener` cannot be listed. Limits per session: 4 children in total, 2 running at once, 1 follow-up each. Children get no MCP servers.
+- In `traditional` mode, `tools = true` adds the ten tools below to
+  the vendor's tools. They include personal and project memory.
+  The provider can see what the harness reads. A change to personal
+  memory can guide future sessions in other projects.
+- `children` allows delegation to listed external profiles. Omit it
+  to withhold that grant. Use `delegate_start`, `delegate_read`,
+  `delegate_send`, and `delegate_stop` for ACP children. The parent
+  can start four children in all, two running at once, with one
+  follow-up each.
+- `mode = "full"` on Claude, Pi, or Antigravity replaces the vendor
+  prompt and tools with Evener's. It implies tool access even with
+  `tools = false`. Where supported, children of Full roots run with
+  a restricted Evener tool set. Traditional children get no Evener
+  MCP server.
 
-A session started without these never gains them on resume. Removing the table turns them off on resume; saved notes, links, tasks and child reports stay readable.
+An unknown key disables this profile's entire MCP table. A bad value
+for a known key loses that setting alone. An invalid mode falls back
+to Traditional. Check `tools` and `children` after a mode change.
+
+New grants need a fresh root session. Resume keeps the original mode
+and can narrow access. After removing the table, expect calls to the
+ten tools to fail on resume. Read saved notes, links, and tasks in
+Evener. For a previously admitted child, `delegate_read` and
+`delegate_stop` remain available. Leave other profiles intact.
+
+### Recover from a lost reply in Traditional mode
+
+The private relay sends a call once. A lost reply can hide a change.
+Read the current state before retrying. Changes need a live parent turn.
+
+| Call | What to check |
+| --- | --- |
+| `notes_read` | Read both notes and the links with IDs. Only the human can set the human note through Evener. |
+| `notes_agent_set` | Compare the agent note. Setting it replaces the text. |
+| `urls_add`, `urls_remove` | Reusing a URL can change its label. Remove by ID. A second removal fails. |
+| `task_list` | Pass `{}` to read. Repeating an addition or a note update can create duplicates. A reminder failure after commit leaves the change in place. |
+| `memory_read`, `memory_search` | Specify `scope` as `personal` or `project`. Read `MEMORY.md` for the index. Search checks pages. Reads are text only. |
+| `memory_write`, `memory_edit`, `memory_delete` | Read the page first. A write replaces it, an edit can apply twice, and deleting a missing page succeeds. Leave the generated index alone. |
+
+For a disputed memory change, inspect `mcp-memory-audit.jsonl` in
+the session directory on the host. An `attempt` without a `result`
+leaves the outcome open. Verify the page.
 
 ## Running from a terminal
 

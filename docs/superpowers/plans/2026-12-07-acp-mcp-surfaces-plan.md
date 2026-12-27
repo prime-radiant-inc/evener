@@ -1,6 +1,9 @@
 # ACP MCP surfaces: test-first implementation plan
 
-Implements the converged design at commit `8485f53819` (`docs/superpowers/specs/2026-12-07-acp-mcp-surfaces-design.md`, revision 5, APPROVED by both Neon Max reviewers after four rounds). Plan revision 2 folds in all six findings from the first plan review (dlg_035AQCiKP9NZ1UNab0BqWZ): the re-staged task boundaries that make every RED reachable through an existing boundary, the restored predecessor gate clauses, and the corrected file map. A fresh independent Neon Max must APPROVE this exact plan SHA before the first test or product edit.
+> Historical plan for the initial Traditional tools. The connector
+> assumptions, implementation steps, and approval process below
+> are obsolete. See [ACP tool calls](../../internals/acp-tools.md)
+> and [harness modes](../../product/acp-harnesses.md#give-the-harness-eveners-mcp-tools).
 
 **Pipeline roles (no substitute model).** A fresh GLM 5.3 controller (`lunaroute/glm-5.3`, REQUIRED SUB-SKILL: `superpowers:subagent-driven-development`) drives fresh DeepSeek 4.1 writers (`lunaroute/deepseek-4.1-flash`), one writer at a time, plus a separate fresh DeepSeek reviewer per completed task. The controller captures actual resolved model IDs, session refs and SHAs in the ledger. No controller-authored feature code: the controller coordinates, verifies and rules; writers write. Writer briefs carry the exact behavior, the owned paths, the size budget, the checks to run, and "report everything else rather than fix". No push, PR, merge, deployment, global install or paid vendor qualification; Jesse is presented with the result before any merge proposal.
 
