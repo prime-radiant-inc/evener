@@ -161,7 +161,6 @@ func TestCredentialRootProbeFindsSecretsByFieldAndEnvironment(t *testing.T) {
 	t.Parallel()
 	const (
 		defaultConfigRoot = "/Users/tester/.config/evener"
-		defaultStateRoot  = "/Users/tester/.local/state/evener"
 	)
 	for _, tc := range []struct {
 		name           string
