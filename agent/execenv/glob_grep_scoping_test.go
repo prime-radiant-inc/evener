@@ -309,6 +309,30 @@ func TestGlobWithExclusions_FullyFilteredReportsExcludedCount(t *testing.T) {
 	}
 }
 
+// TestGrepNative_FullyFilteredReportsExclusion proves D2's grep half on both
+// arms: a pattern that only matches inside a gitignored path (node_modules)
+// returns an explanatory "0 matches; N ... excluded" string rather than a bare
+// "", which would be indistinguishable from a genuine no-match.
+func TestGrepNative_FullyFilteredReportsExclusion(t *testing.T) {
+	for _, arm := range grepArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			env, dir := arm.build(t)
+			writeScopingFixtureAt(t, dir)
+
+			result, err := arm.grep(env, "module\\.exports", dir, "", 100, "content")
+			if err != nil {
+				t.Fatalf("grep: %v", err)
+			}
+			if result == "" {
+				t.Fatal("expected an explanatory message, not a bare empty string, for a fully-excluded grep")
+			}
+			if !strings.Contains(result, "0 matches") || !strings.Contains(result, "excluded") {
+				t.Fatalf("expected an exclusion explanation, got: %q", result)
+			}
+		})
+	}
+}
+
 // TestGrepNative_ReportsExclusionWhenFullyFiltered proves D2's grep half: a
 // pattern that only matches inside a gitignored path (node_modules) returns
 // an explanatory "0 matches; N ... excluded" string rather than a bare "",
