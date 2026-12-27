@@ -614,6 +614,25 @@ test("Mod+Enter with ctrlKey also invokes the primary action", async () => {
   expect(record?.payload).toMatchObject({ ref: "ref_a" });
 });
 
+test.each([
+  ["metaKey", { metaKey: true }],
+  ["ctrlKey", { ctrlKey: true }],
+] as const)("Mod+Enter with %s on the answer radio invokes the primary action", async (_modifier, keys) => {
+  const fake = connectReadyFakeClient();
+  await hydrateWithOneAsk(fake);
+  fake.on("turn/start", () => new Promise(() => {}));
+  render(<AskDock ref="ref_a" />);
+
+  const persisted = nextMutationPersistence("ref_a");
+  await act(async () => {
+    fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { key: "Enter", ...keys });
+    await persisted;
+  });
+
+  const [record] = (await readMutationPersistence("ref_a")).outbox;
+  expect(record?.payload).toMatchObject({ ref: "ref_a" });
+});
+
 // The question prose renders markdown, so its links are focusable: the
 // platform chord on a focused link opens the link, and the batch's
 // Mod+Enter-anywhere submit must not convert it into an answer send -
