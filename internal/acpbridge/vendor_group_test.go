@@ -3,6 +3,7 @@ package acpbridge
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,8 +117,9 @@ func TestReapVendorGroupRefusesUnmatchedIdentity(t *testing.T) {
 }
 
 // claimedVendorSurvivor claims a vendor group whose leader has exited and been
-// collected while a descendant keeps running, and returns the descendant's pid.
-func claimedVendorSurvivor(t *testing.T, stateDir string) (descendant int) {
+// collected while a descendant keeps running, and returns the group id and the
+// descendant's pid.
+func claimedVendorSurvivor(t *testing.T, stateDir string) (pgid, descendant int) {
 	t.Helper()
 	marker := filepath.Join(t.TempDir(), "descendant-pid")
 	cmd := vendorGroupFixture(t, fmt.Sprintf(`sh -c 'echo $$ > %q; exec sleep 300' & wait`, marker))
@@ -141,7 +143,7 @@ func claimedVendorSurvivor(t *testing.T, stateDir string) (descendant int) {
 		t.Fatal(err)
 	}
 	_, _ = cmd.Process.Wait()
-	return descendant
+	return cmd.Process.Pid, descendant
 }
 
 // A vendor that exits on its own while a descendant keeps running is the leak
@@ -149,11 +151,52 @@ func claimedVendorSurvivor(t *testing.T, stateDir string) (descendant int) {
 // no new group can have formed under the departed leader's id.
 func TestReapVendorGroupEndsDescendantsAfterLeaderExit(t *testing.T) {
 	dir := t.TempDir()
-	descendant := claimedVendorSurvivor(t, dir)
+	_, descendant := claimedVendorSurvivor(t, dir)
 	if reaped := ReapVendorGroup(dir, "thread"); reaped != 1 {
 		t.Fatalf("reaped %d groups with the leader gone, want the descendants", reaped)
 	}
 	processGone(t, descendant)
+}
+
+// startGroupEcho adds a process to a running group and returns a check that it
+// still answers. A killed process stays visible for a moment, so only an answer
+// proves that nothing killed it.
+func startGroupEcho(t *testing.T, pgid int) func() error {
+	t.Helper()
+	cmd := exec.Command("cat")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
+	childIn, in, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, childOut, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdin, cmd.Stdout = childIn, childOut
+	err = cmd.Start()
+	_, _ = childIn.Close(), childOut.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Collect it as soon as it ends, so the group can be seen to go.
+	collected := make(chan struct{})
+	go func() {
+		defer close(collected)
+		_ = cmd.Wait()
+	}()
+	t.Cleanup(func() {
+		_, _ = in.Close(), out.Close()
+		_ = cmd.Process.Kill()
+		<-collected
+	})
+	return func() error {
+		if _, err := in.Write([]byte("x")); err != nil {
+			return err
+		}
+		_, err := io.ReadFull(out, make([]byte, 1))
+		return err
+	}
 }
 
 // A group the caller may not signal is never the reap's to end. A strict reap
@@ -163,17 +206,15 @@ func TestReapVendorGroupEndsDescendantsAfterLeaderExit(t *testing.T) {
 // EPERM for a group that is really running and really killable.
 func TestReapVendorGroupLeavesAnUnsignallableGroupAlone(t *testing.T) {
 	dir := t.TempDir()
-	descendant := claimedVendorSurvivor(t, dir)
+	pgid, descendant := claimedVendorSurvivor(t, dir)
 	claimPath := filepath.Join(dir, "sessions", "thread", "acp-vendor-group.json")
 	realProbe := vendorGroupProbe
 	t.Cleanup(func() { vendorGroupProbe = realProbe })
 	vendorGroupProbe = func(int) error { return syscall.EPERM }
+	echo := startGroupEcho(t, pgid)
 
-	requireUntouched := func(t *testing.T) {
+	requireClaimed := func(t *testing.T) {
 		t.Helper()
-		if err := syscall.Kill(descendant, 0); err != nil {
-			t.Fatalf("the group was signaled: %v", err)
-		}
 		if _, err := os.Stat(claimPath); err != nil {
 			t.Fatalf("the refused reap spent the claim: %v", err)
 		}
@@ -187,7 +228,7 @@ func TestReapVendorGroupLeavesAnUnsignallableGroupAlone(t *testing.T) {
 		if waited := time.Since(begin); waited != 0 {
 			t.Fatalf("ordinary reap waited %v for a group that may not be its own", waited)
 		}
-		requireUntouched(t)
+		requireClaimed(t)
 
 		err := ReapVendorGroupStrict(dir, "thread")
 		if !errors.Is(err, syscall.EPERM) {
@@ -196,8 +237,12 @@ func TestReapVendorGroupLeavesAnUnsignallableGroupAlone(t *testing.T) {
 		if waited := time.Since(begin); waited < vendorGroupExitTimeout {
 			t.Fatalf("strict reap gave up after %v, want it to wait the %v exit bound", waited, vendorGroupExitTimeout)
 		}
-		requireUntouched(t)
+		requireClaimed(t)
 	})
+
+	if err := echo(); err != nil {
+		t.Fatalf("the refused reaps killed the group: %v", err)
+	}
 
 	// With the real probe the same claim is the caller's: the reap ends the group
 	// and spends the claim.
