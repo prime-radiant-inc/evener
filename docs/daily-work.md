@@ -49,10 +49,11 @@ session from the list. Use **Load more** to see more of the queue.
 If a row says **Refreshing**, wait for it to become available. If it
 says **Couldn't refresh**, try **Load more** again when available.
 
-Use **Back** in the same browser tab to return to your draft and
-reading position. Keep the tab and conversation open if you need a
-staged attachment. Reloading can lose the file even if the draft text
-returns.
+Use your browser's **Back** button in the same tab to return to your
+draft and reading position while the original pane remains open. On a
+phone, the app's own Back button can close a cascade first. Keep the
+tab open if you need a staged attachment. Reloading can lose the file
+even if the draft text returns.
 
 The sidebar groups sessions into **Needs you**, **Working**, **Waiting** and **Idle**. A working session that goes silent reads **Quiet**, then **May be stuck**. Press `Cmd+J` (macOS) or `Ctrl+J` (Linux) to jump to the next one that needs you.
 
