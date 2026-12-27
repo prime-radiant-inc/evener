@@ -333,9 +333,16 @@ Use the entire `job_…` ID from a shell result or notice. Prefix it with
 
 Pages and searches include `retained_start_bytes` and `job_status`
 (`running` or `terminal`). For another raw page or an incomplete
-search, repeat the same operation with `continuation.offset_bytes`. Wait for a notification if you need the
-job to finish. Omit `range` and `expand_turn`. The only explicit
-job format, `markdown`, leaves each operation unchanged.
+search, repeat the same operation with `continuation.offset_bytes`.
+Omit `range` and `expand_turn`. The only explicit job format,
+`markdown`, leaves each operation unchanged.
+
+If you need the final output, check who owns the job. Evener sends
+the normal background completion notice to the owning session.
+For another session's job, use a `job.notification` watch on
+the owning session if you have one, or arrange for the owner to
+relay the result. A shell job ID accepts output and progress
+watches only. Avoid polling the transcript.
 
 An exact local ref can reach a different session or project under the
 same state home. Read only output the user authorized. A read cannot

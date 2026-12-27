@@ -240,6 +240,9 @@ another project's logs in the same local state home.
    the first retained byte. Follow the continuation and decode each
    page using `page.encoding`. Report gaps before proposing a rerun.
 
-A snapshot never waits for completion. Use the owner's notification.
-The ability to read another session's output confers no right to stop
-its job. For a delegate's conversation use its session `transcript_ref`.
+A snapshot creates no subscription. The owning session gets the
+normal completion notice. If another session owns the job, check
+whether you already watch its events. Without a way to learn the
+outcome, report the last observed status and what remains unknown.
+A read grants no control over the job. For a delegate's conversation
+use its session `transcript_ref`.
