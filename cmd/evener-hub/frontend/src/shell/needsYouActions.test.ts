@@ -1,7 +1,7 @@
 import { deferred } from "@evener/appwire-client/testing/deferred";
 // @vitest-environment jsdom
 
-import type { ThreadModel } from "@evener/appwire-client";
+import type { NavigationSessionSummary, ThreadModel } from "@evener/appwire-client";
 import { keyID, type ResourceState } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { capability, manifest, wireSnapshot } from "@evener/appwire-client/testing/navigation";
@@ -44,6 +44,20 @@ async function whenSectionSettled(): Promise<void> {
   );
 }
 
+async function whenSectionFailed(): Promise<void> {
+  await whenNavigation((state) =>
+    [...state.resources.values()].some(
+      (resource) =>
+        resource.key.kind === "section" &&
+        !resource.loading &&
+        resource.error !== null &&
+        state.visibleResourceKeys.has(keyID(resource.key)),
+    ),
+  );
+  // The revalidator clears its in-flight promise after emitting the failure.
+  await Promise.resolve();
+}
+
 const seedSectionPage = (offset: number, refs: string[], patch: Partial<ResourceState<unknown>> = {}) =>
   installNeedsYouPage(
     offset,
@@ -52,7 +66,7 @@ const seedSectionPage = (offset: number, refs: string[], patch: Partial<Resource
   );
 
 type NeedsYouPageSpec = {
-  sessions?: Array<string | Record<string, unknown>>;
+  sessions?: Array<string | NavigationSessionSummary>;
   remaining?: number;
   error?: Error;
 };
@@ -180,7 +194,7 @@ test("More requests one bounded real needs-you page and keeps its snapshot stabl
     { generationId: "actions-test", count: 2 },
   );
   const release = navigationStore.init(client, capability("actions-test"));
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await whenSectionSettled();
   const controller = createNeedsYouController();
   const before = controller.getSnapshot();
   expect(controller.getSnapshot()).toBe(before);
@@ -212,7 +226,7 @@ test("a deliberate retry recovers a failed boundary page", async () => {
     { generationId: "retry-generation", count: 1 },
   );
   navigationStore.init(client, capability("retry-generation"));
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await whenSectionFailed();
   const controller = createNeedsYouController();
   // The failed first page leaves no session to offer, so the control has
   // nothing to show, while the controller still owes the reader a retry.
@@ -231,7 +245,7 @@ test("next retries a failed boundary page and opens its recovered row", async ()
     { generationId: "next-retry-generation", count: 1 },
   );
   navigationStore.init(client, capability("next-retry-generation"));
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await whenSectionFailed();
   const controller = createNeedsYouController();
   expect(reads).toEqual([{ offset: 0, limit: 50 }]);
   expect(
@@ -281,7 +295,7 @@ test("demand retries a failed later page at its own offset before advancing", as
     { generationId: "retry-later-generation", count: 52 },
   );
   navigationStore.init(client, capability("retry-later-generation"));
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await whenSectionSettled();
   const controller = createNeedsYouController();
   // Page zero arrives with the boot manifest; one More loads the second page.
   await controller.loadMore();
@@ -397,13 +411,7 @@ test("an incomplete last-loaded row demands one page before any wrap", async () 
     { generationId: "partial-wrap", count: 3 },
   );
   navigationStore.init(client, capability("partial-wrap"));
-  await whenNavigation(
-    (state) =>
-      !!state.manifest?.data &&
-      [...state.resources.values()].some(
-        (resource) => resource.key.kind === "section" && !resource.loading && !!resource.data,
-      ),
-  );
+  await whenSectionSettled();
   window.history.replaceState({}, "", "/s/local%3Ab");
   const sourceId = workspaceStore.getState().openPane("session", { ref: "local:b" });
   const controller = createNeedsYouController();
@@ -430,13 +438,7 @@ test("self-only incomplete pages leave one deliberate demand available without r
     { generationId: "self-incomplete", count: 3 },
   );
   navigationStore.init(client, capability("self-incomplete"));
-  await whenNavigation(
-    (state) =>
-      !!state.manifest?.data &&
-      [...state.resources.values()].some(
-        (resource) => resource.key.kind === "section" && !resource.loading && !!resource.data,
-      ),
-  );
+  await whenSectionSettled();
   window.history.replaceState({}, "", "/s/local%3Aa");
   workspaceStore.getState().openPane("session", { ref: "local:a" });
   const controller = createNeedsYouController();
@@ -464,13 +466,7 @@ test("a failed later page keeps healthy choices selectable and retries the same 
     { generationId: "healthy-retry", count: 3 },
   );
   navigationStore.init(client, capability("healthy-retry"));
-  await whenNavigation(
-    (state) =>
-      !!state.manifest?.data &&
-      [...state.resources.values()].some(
-        (resource) => resource.key.kind === "section" && !resource.loading && !!resource.data,
-      ),
-  );
+  await whenSectionSettled();
   window.history.replaceState({}, "", "/s/local%3Aa");
   workspaceStore.getState().openPane("session", { ref: "local:a" });
   const controller = createNeedsYouController();
@@ -552,11 +548,7 @@ test("a stale resource blocks selection until its actual refreshed response rest
     throw new Error(`unexpected resource ${params.resource}`);
   });
   navigationStore.init(client, capability("stale-refresh"));
-  await whenNavigation(
-    (state) =>
-      !!state.manifest?.data &&
-      [...state.resources.values()].some((resource) => resource.key.kind === "section" && !resource.loading),
-  );
+  await whenSectionSettled();
   window.history.replaceState({}, "", "/s/local%3Aa");
   workspaceStore.getState().openPane("session", { ref: "local:a" });
   const controller = createNeedsYouController();
@@ -679,11 +671,7 @@ test("next on a complete empty page navigates nowhere and spends no page read", 
     { generationId: "empty-next", count: 1 },
   );
   navigationStore.init(client, capability("empty-next"));
-  await whenNavigation((state) =>
-    [...state.resources.values()].some(
-      (resource) => resource.key.kind === "section" && !resource.loading && !!resource.data,
-    ),
-  );
+  await whenSectionSettled();
   const controller = createNeedsYouController();
   expect(controller.getSnapshot().choices).toEqual([]);
   expect(controller.getSnapshot().nextRef).toBeNull();
@@ -719,13 +707,7 @@ test("more than eight overlapping pages retain server order, deduplicate, and wr
     { generationId: "overlap-pages", count: 59 },
   );
   navigationStore.init(client, capability("overlap-pages"));
-  await whenNavigation(
-    (state) =>
-      !!state.manifest?.data &&
-      [...state.resources.values()].some(
-        (resource) => resource.key.kind === "section" && !resource.loading && !!resource.data,
-      ),
-  );
+  await whenSectionSettled();
   window.history.replaceState({}, "", "/s/local%3Aitem-0");
   workspaceStore.getState().openPane("session", { ref: "local:item-0" });
   const controller = createNeedsYouController();
@@ -766,13 +748,7 @@ test("a complete self-only page has no next target and is not mistaken for remai
     { generationId: "self-complete", count: 1 },
   );
   navigationStore.init(client, capability("self-complete"));
-  await whenNavigation(
-    (state) =>
-      !!state.manifest?.data &&
-      [...state.resources.values()].some(
-        (resource) => resource.key.kind === "section" && !resource.loading && !!resource.data,
-      ),
-  );
+  await whenSectionSettled();
   window.history.replaceState({}, "", "/s/local%3Aa");
   workspaceStore.getState().openPane("session", { ref: "local:a" });
   const controller = createNeedsYouController();
@@ -1154,11 +1130,7 @@ test("same-generation reconnect refreshes later choices without reviving route-c
     );
   });
   navigationStore.init(client, capability());
-  await whenNavigation((state) =>
-    [...state.resources.values()].some(
-      (resource) => resource.key.kind === "section" && !!resource.data && !resource.loading,
-    ),
-  );
+  await whenSectionSettled();
   const sourceId = workspaceStore.getState().openPane("session", { ref: "local:c" });
   const source = pane(sourceId);
   window.history.replaceState({}, "", "/s/local%3Ac");
@@ -1415,7 +1387,7 @@ test("a populated page's retry keeps demand available while it is in flight", as
     { generationId: "retrying-page", count: 1 },
   );
   navigationStore.init(client, capability("retrying-page"));
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await whenSectionSettled();
   const pageKey = { kind: "section", section: "needs_you", offset: 0, limit: 50 } as const;
   const page = navigationStore.getState().resources.get(keyID(pageKey));
   if (!page) throw new Error("missing needs-you page");
@@ -1440,13 +1412,7 @@ test("a settled needs-you page completes the queue despite a larger manifest cou
     { generationId: "settled-completion", count: 3 },
   );
   navigationStore.init(client, capability("settled-completion"));
-  await whenNavigation(
-    (state) =>
-      !!state.manifest?.data &&
-      [...state.resources.values()].some(
-        (resource) => resource.key.kind === "section" && !resource.loading && !!resource.data,
-      ),
-  );
+  await whenSectionSettled();
 
   const controller = createNeedsYouController();
   try {
@@ -1472,13 +1438,7 @@ test("next at the end of a settled one-row queue spends no page read", async () 
     { generationId: "settled-one-row", count: 3 },
   );
   navigationStore.init(client, capability("settled-one-row"));
-  await whenNavigation(
-    (state) =>
-      !!state.manifest?.data &&
-      [...state.resources.values()].some(
-        (resource) => resource.key.kind === "section" && !resource.loading && !!resource.data,
-      ),
-  );
+  await whenSectionSettled();
   const only = workspaceStore.getState().openPane("session", { ref: "local:only" });
   workspaceStore.getState().focusPane(only);
 
@@ -1597,7 +1557,7 @@ test("focusing an already-published popout watches its modals", async () => {
   const dialog = popout.createElement("div");
   dialog.setAttribute("aria-modal", "true");
   popout.body.appendChild(dialog);
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await whenBlocked(controller, true);
   expect(controller.getSnapshot().blocked).toBe(true);
 
   page.release();
@@ -1625,11 +1585,11 @@ test("a modal in an unfocused popout stops blocking after focus returns", async 
   dialog.setAttribute("aria-modal", "true");
   popout.body.appendChild(dialog);
   chromeStore.getState().setPaneDocumentFor(b, popout);
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await whenBlocked(controller, true);
   expect(controller.getSnapshot().blocked).toBe(true);
 
   workspaceStore.getState().focusPane(a);
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await whenBlocked(controller, false);
   expect(controller.getSnapshot().blocked).toBe(false);
   controller.dispose();
 });
