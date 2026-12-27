@@ -122,6 +122,10 @@ func TestCopy(t *testing.T) {
 	_ = strings.Contains(res.output, "not found")
 	_ = strings.HasPrefix(err.Error(), "not found")
 	_ = strings.EqualFold(res.output, "not found")
+	_ = strings.Contains(err.Error(), encoded)
+	_ = strings.Contains(err.Error(), "")
+	phrase := "not found"
+	_ = strings.Contains(res.output, phrase)
 	_ = strings.Contains("not found", err.Error())
 	_ = strings.Contains(res.stderr, "not found")
 	_ = errors.Is(err, ErrNotFound)
@@ -132,6 +136,8 @@ func TestCopy(t *testing.T) {
 	_ = res.output != ""
 	_ = err.Error() == ""
 }
+
+var encoded string
 
 func do() error { return nil }
 
@@ -157,11 +163,12 @@ func matches(err error) bool { return strings.Contains(err.Error(), "not found")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Contains x5, HasPrefix, EqualFold, and three literal comparisons count;
-	// the second-argument match, the stderr field, errors.Is, the comparison
-	// against a variable, and the comparisons with "" stay out.
-	if got := counts.errorText; got != 10 {
-		t.Fatalf("text matches over error or output = %d, want 10", got)
+	// Contains x6, HasPrefix, EqualFold, and three literal comparisons count;
+	// the second-argument match, a match argument that is an unbound variable
+	// or "", the stderr field, errors.Is, the comparison against a variable,
+	// and the comparisons with "" stay out.
+	if got := counts.errorText; got != 11 {
+		t.Fatalf("text matches over error or output = %d, want 11", got)
 	}
 }
 

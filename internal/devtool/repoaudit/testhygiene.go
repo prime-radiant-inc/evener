@@ -146,10 +146,12 @@ func (c *testHygieneCounts) add(file *ast.File, funcs map[string]declaredFunc, i
 		})
 	}
 	stringsAlias, _ := importedAs(file, "strings")
+	literalNames := namesBoundToStringLiterals(file)
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
-			if len(n.Args) > 0 && isStringFunction(n, stringsAlias) && matchesErrorText(n.Args[0]) {
+			if len(n.Args) > 1 && isStringFunction(n, stringsAlias) && matchesErrorText(n.Args[0]) &&
+				isErrorTextMatch(n.Args[1], literalNames) {
 				c.errorText++
 			}
 		case *ast.BinaryExpr:
@@ -324,6 +326,68 @@ func isStringFunction(call *ast.CallExpr, stringsAlias string) bool {
 	return ok && errorTextFunctions[sel.Sel.Name] && isPackageCall(call, stringsAlias, sel.Sel.Name)
 }
 
+// isErrorTextMatch reports whether e is the phrase an assertion looks for: a
+// string literal other than "", or a name the file binds to such a literal,
+// the usual spelling of a phrase reused across a test. A name bound to a
+// value built at runtime, such as a generated token, is not a phrase.
+func isErrorTextMatch(e ast.Expr, literalNames map[string]bool) bool {
+	if isNonEmptyStringLiteral(e) {
+		return true
+	}
+	ident, ok := e.(*ast.Ident)
+	return ok && literalNames[ident.Name]
+}
+
+// namesBoundToStringLiterals returns every name file assigns or declares
+// with a string literal value, or a concatenation of them. The names are
+// file-wide rather than scope-wide, so a name bound to a literal anywhere in
+// the file counts at every use of that name in it.
+func namesBoundToStringLiterals(file *ast.File) map[string]bool {
+	names := map[string]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			if n.Tok == token.ASSIGN || n.Tok == token.DEFINE {
+				for i, lhs := range n.Lhs {
+					if i < len(n.Rhs) {
+						bindLiteralName(names, lhs, n.Rhs[i])
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for i, name := range n.Names {
+				if i < len(n.Values) {
+					bindLiteralName(names, ast.Expr(name), n.Values[i])
+				}
+			}
+		}
+		return true
+	})
+	return names
+}
+
+// bindLiteralName records name in names when value is a string literal or a
+// concatenation of them.
+func bindLiteralName(names map[string]bool, name, value ast.Expr) {
+	ident, ok := name.(*ast.Ident)
+	if !ok || !isStringLiteralText(value) {
+		return
+	}
+	names[ident.Name] = true
+}
+
+// isStringLiteralText reports whether e is a string literal other than "",
+// or a concatenation of such literals.
+func isStringLiteralText(e ast.Expr) bool {
+	switch e := e.(type) {
+	case *ast.BasicLit:
+		return isNonEmptyStringLiteral(e)
+	case *ast.BinaryExpr:
+		return e.Op == token.ADD && isStringLiteralText(e.X) && isStringLiteralText(e.Y)
+	}
+	return false
+}
+
 // isNonEmptyStringLiteral reports whether e is a string literal other than
 // "": comparing error or output text with "" asserts that nothing was
 // produced, which is not a match against copy.
@@ -411,16 +475,20 @@ var fuzzHomeRatchet = testHygieneRule{
 	count:  func(c testHygieneCounts) int { return c.fuzzHome },
 }
 
-// errorTextRatchet holds the assertions that match a hardcoded phrase against
+// errorTextRatchet holds the assertions that match a string literal against
 // an error's prose or a command's captured output: strings.Contains, HasPrefix,
-// HasSuffix or EqualFold over it, or a comparison of it with a string literal.
+// HasSuffix or EqualFold with the literal as the match argument, or a
+// comparison of it with a string literal. The match argument may also be a
+// name the same file binds to a string literal. A value built at runtime, a
+// table-driven field or a constant from another file is not resolved, so an
+// assertion over those stays out of the count.
 // The phrase is not a contract:
 // the next rewording breaks the test while the behavior holds, and a test
 // written against the message stops checking the behavior (docs/developing-evener/
 // testing.md, "Copy Is Not a Test Oracle"; #6550).
 var errorTextRatchet = testHygieneRule{
 	what:   "hardcoded-string matches over error text or captured output in tests",
-	pinned: 1845,
+	pinned: 1430,
 	advice: "Assert a structured identity instead: errors.Is or errors.As against the sentinel or typed error, or the status code or field the message carries.",
 	count:  func(c testHygieneCounts) int { return c.errorText },
 }
