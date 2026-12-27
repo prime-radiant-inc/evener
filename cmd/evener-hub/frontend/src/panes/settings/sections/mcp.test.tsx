@@ -74,16 +74,13 @@ afterEach(() => {
 test("fetches the host MCP overview on mount", async () => {
   const fake = connectMcpClient();
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   await waitFor(() =>
     expect(fake.calls.filter((call) => call.method === "evener/mcp/overview")).toEqual([
       { method: "evener/mcp/overview", params: {} },
     ]),
   );
-  const fetch = fetchLaunchLayer.mock.results[0];
-  if (fetch?.type !== "return") throw new Error("MCP section did not start its launch-layer fetch");
-  await act(() => fetch.value);
+  await launchLayerLoaded();
 });
 
 test("renders discovered servers from the host overview data with a status per row", async () => {
@@ -94,38 +91,29 @@ test("renders discovered servers from the host overview data with a status per r
     ],
   });
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   expect(await screen.findByText(/local-tool/)).toBeTruthy();
   expect(screen.getByText("available")).toBeTruthy();
   expect(screen.getByText(/remote-api/)).toBeTruthy();
   expect(screen.getByText("unreachable")).toBeTruthy();
   expect(screen.getByText("probe-error-from-hub")).toBeTruthy();
-  const fetch = fetchLaunchLayer.mock.results[0];
-  if (fetch?.type !== "return") throw new Error("MCP section did not start its launch-layer fetch");
-  await act(() => fetch.value);
+  await launchLayerLoaded();
 });
 
 test("shows the discovered-servers empty state", async () => {
   const fake = connectMcpClient();
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   expect(await screen.findByTestId("mcp-discovered-empty")).toBeTruthy();
-  const fetch = fetchLaunchLayer.mock.results[0];
-  if (fetch?.type !== "return") throw new Error("MCP section did not start its launch-layer fetch");
-  await act(() => fetch.value);
+  await launchLayerLoaded();
 });
 
 test("headings compose the shared settings heading recipe at pane-title and body sizes", async () => {
   const fake = connectMcpClient();
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   await screen.findByTestId("mcp-discovered-empty");
-  const fetch = fetchLaunchLayer.mock.results[0];
-  if (fetch?.type !== "return") throw new Error("MCP section did not start its launch-layer fetch");
-  await act(() => fetch.value);
+  await launchLayerLoaded();
   const paneHeading = screen.getByRole("heading", { level: 2 });
   expect(paneHeading.classList.contains(SHARED_HEADING)).toBe(true);
   expect(paneHeading.classList.contains(PANE_TITLE_SIZE)).toBe(true);
@@ -139,15 +127,12 @@ test("shows a loading state for discovered servers before the overview resolves"
   const fake = connectReadyFakeClient();
   fake.on("evener/mcp/overview", () => overviewRequest.promise);
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   expect(screen.getAllByRole("status", { name: "Loading" }).length).toBeGreaterThan(0);
   await act(async () => {
     overviewRequest.resolve({ servers: [] });
   });
-  const fetch = fetchLaunchLayer.mock.results[0];
-  if (fetch?.type !== "return") throw new Error("MCP section did not start its launch-layer fetch");
-  await act(() => fetch.value);
+  await launchLayerLoaded();
 });
 
 test("a top-level diagnostic keeps the discovered servers and shows the message", async () => {
@@ -156,27 +141,21 @@ test("a top-level diagnostic keeps the discovered servers and shows the message"
     servers: [{ name: "local-tool", transport: "stdio", status: "available" }],
   });
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   expect((await screen.findByRole("alert")).textContent).toContain("parsing failed");
   expect(screen.getByRole("list", { name: "Discovered MCP servers" })).toBeTruthy();
   expect(screen.getByText(/local-tool/)).toBeTruthy();
-  const fetch = fetchLaunchLayer.mock.results[0];
-  if (fetch?.type !== "return") throw new Error("MCP section did not start its launch-layer fetch");
-  await act(() => fetch.value);
+  await launchLayerLoaded();
 });
 
 test("a top-level diagnostic with no servers shows the message and no empty state", async () => {
   const fake = connectMcpClient({ error: "probe timed out" });
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   expect((await screen.findByRole("alert")).textContent).toContain("probe timed out");
   expect(screen.queryByRole("list", { name: "Discovered MCP servers" })).toBeNull();
   expect(screen.queryByTestId("mcp-discovered-empty")).toBeNull();
-  const fetch = fetchLaunchLayer.mock.results[0];
-  if (fetch?.type !== "return") throw new Error("MCP section did not start its launch-layer fetch");
-  await act(() => fetch.value);
+  await launchLayerLoaded();
 });
 
 test("renders the mcpConfigs entries from the launch layer", async () => {
@@ -625,15 +604,12 @@ test("a discovered server's probe error is shown in full beneath its row", async
     servers: [{ name: "broken-tool", transport: "stdio", status: "error", error: longError }],
   });
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   await screen.findByText(/broken-tool/);
   const list = screen.getByRole("list", { name: "Discovered MCP servers" });
   const notice = list.querySelector('[data-reason="probe-failed"]');
   expect(notice?.textContent).toBe(longError);
-  const fetch = fetchLaunchLayer.mock.results[0];
-  if (fetch?.type !== "return") throw new Error("MCP section did not start its launch-layer fetch");
-  await act(() => fetch.value);
+  await launchLayerLoaded();
 });
 
 // A long server name keeps the label to itself, apart from the transport, and
@@ -645,16 +621,13 @@ test("a discovered server's transport sits apart from a long name, and the full 
     servers: [{ name: longName, transport: "streamable-http", status: "available" }],
   });
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  const fetchLaunchLayer = vi.spyOn(extensionsStore.getState(), "fetchLaunchLayer");
   render(<McpSection />);
   await screen.findByText(longName);
   const list = screen.getByRole("list", { name: "Discovered MCP servers" });
   const name = within(list).getByText(longName);
   expect(within(list).getByText("streamable-http")).not.toBe(name);
   expect(name.textContent).toBe(longName);
-  const fetch = fetchLaunchLayer.mock.results[0];
-  if (fetch?.type !== "return") throw new Error("MCP section did not start its launch-layer fetch");
-  await act(() => fetch.value);
+  await launchLayerLoaded();
 });
 
 // A reopened section is a fresh overview read: an edit made through any other
