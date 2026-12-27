@@ -2154,17 +2154,18 @@ func TestPastEntryTurns_KeepsRecordedRoundOnSettledCall(t *testing.T) {
 	}
 }
 
+// identityTurn stamps entry as a new-format identity entry for turnID.
+func identityTurn(turnID string, entry schema.Turn) schema.Turn {
+	entry.Format, entry.TurnID = schema.TurnFormatIdentity, turnID
+	return entry
+}
+
 // #6819: the whole-file replay and the index must list the same items for one
 // entry sequence — a command result with an explicit call id, then the
 // communicate delivery that answers the communicate call announced beside it.
 // The replay projects under the read model's entry rules, so the delivery
 // renders in the turn it names, at its own entry, like the index's item,
 // instead of being flushed into whatever turn comes last.
-func identityTurn(turnID string, entry schema.Turn) schema.Turn {
-	entry.Format, entry.TurnID = schema.TurnFormatIdentity, turnID
-	return entry
-}
-
 func TestPastEntryTurnsRendersACommunicateDeliveryLikeTheIndex(t *testing.T) {
 	delivery := identityTurn("turn_6819", schema.NewTurn(schema.TurnCommunicate, llm.User("")))
 	delivery.Communicate = &schema.CommunicateInfo{CallID: "com1", Message: "hi", EndTurn: true}
