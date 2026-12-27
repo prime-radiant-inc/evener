@@ -72,33 +72,7 @@ func TestSandboxMutations_RefuseUnderDeadRoot(t *testing.T) {
 		layout func(t *testing.T) (env *LocalExecutionEnvironment, root string)
 		target string
 		call   func(env *LocalExecutionEnvironment, target string) error
-		// check runs the further state assertion the base test made, when it made one.
-		check func(t *testing.T, root string)
 	}{
-		{
-			// T1c: the root path recreated after the captured directory was unlinked still
-			// refuses, because the captured descriptor is the stale, unlinked one — the
-			// session must re-anchor rather than write beneath a directory that is gone.
-			name: "recreated root path refuses",
-			layout: func(t *testing.T) (*LocalExecutionEnvironment, string) {
-				env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
-				deadRootSeed(t, env)
-				if err := os.RemoveAll(worktree); err != nil {
-					t.Fatalf("remove sandbox root: %v", err)
-				}
-				if err := os.MkdirAll(worktree, 0o755); err != nil {
-					t.Fatalf("recreate root path: %v", err)
-				}
-				return env, worktree
-			},
-			target: "nested/file.txt",
-			call:   callRemovePath,
-			check: func(t *testing.T, root string) {
-				if got, rerr := os.ReadDir(root); rerr != nil || len(got) != 0 {
-					t.Fatalf("refused remove touched the recreated path: entries=%v err=%v", got, rerr)
-				}
-			},
-		},
 		{
 			// T2b: a root spelled through a symlinked ancestor (the policy root is
 			// canonicalized) is still found and refused with the named recovery when it is
@@ -123,33 +97,6 @@ func TestSandboxMutations_RefuseUnderDeadRoot(t *testing.T) {
 			},
 			target: "nested/file.txt",
 			call:   callRemovePath,
-		},
-		{
-			// T2l: a broader grant reached through a LONGER symlink alias must not outrank
-			// the shorter canonical workspace root beneath it, or deleting the workspace
-			// lets a relative write recreate it beneath the broader grant.
-			name: "longer alias grant refuses",
-			layout: func(t *testing.T) (*LocalExecutionEnvironment, string) {
-				base := t.TempDir()
-				home := filepath.Join(base, "home")
-				realParent := filepath.Join(base, "r")
-				mustMkdirAll(t, home, filepath.Join(realParent, "wt"))
-				alias := filepath.Join(base, "long-parent-alias")
-				mustSymlink(t, realParent, alias)
-				worktree := filepath.Join(alias, "wt")
-				env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), worktree)
-				// Grant the broader parent through its longer alias spelling, ahead of the
-				// canonical workspace root.
-				env.Sandbox.FileTool.WriteRoots = append([]string{alias}, env.Sandbox.FileTool.WriteRoots...)
-				deadRootSeed(t, env)
-				if err := os.RemoveAll(filepath.Join(realParent, "wt")); err != nil {
-					t.Fatalf("remove workspace root: %v", err)
-				}
-				return env, filepath.Join(realParent, "wt")
-			},
-			target: "nested/file.txt",
-			call:   callWriteFileRaw,
-			check:  checkRootAbsent,
 		},
 		{
 			// T2m: a symlink whose target is a MULTI-COMPONENT path (start → middle/sub,
@@ -224,6 +171,78 @@ func TestSandboxMutations_RefuseUnderDeadRoot(t *testing.T) {
 			call:   callRemovePath,
 		},
 		{
+			// T2j: the cwd can sit below a dangling ANCESTOR symlink. With /alias → the
+			// workspace root and cwd /alias/sub, deleting the root dangles /alias; only the
+			// COMPLETE RootDir is a symlink in the simple case, so the anchor must be
+			// recovered by resolving the ancestor link while keeping "sub" literal.
+			name: "dangling ancestor symlink refuses",
+			layout: func(t *testing.T) (*LocalExecutionEnvironment, string) {
+				base := t.TempDir()
+				home := filepath.Join(base, "home")
+				realRoot := filepath.Join(base, "real", "wt")
+				mustMkdirAll(t, filepath.Join(realRoot, ".git"), home)
+				mustSymlink(t, realRoot, filepath.Join(base, "alias"))
+				cwd := filepath.Join(base, "alias", "sub")
+				mustMkdirAll(t, cwd)
+				env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), cwd)
+				deadRootSeed(t, env)
+				if err := os.RemoveAll(realRoot); err != nil {
+					t.Fatalf("remove canonical root: %v", err)
+				}
+				return env, realRoot
+			},
+			target: "nested/file.txt",
+			call:   callRemovePath,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, _ := tc.layout(t)
+			if err := tc.call(env, tc.target); !errors.Is(err, ErrWorkingDirectoryUnavailable) {
+				t.Fatalf("%s = %v, want ErrWorkingDirectoryUnavailable", tc.name, err)
+			}
+		})
+	}
+}
+
+// TestSandboxMutations_RefuseUnderDeadRootAndKeepItAbsent also asserts that
+// the refused relative mutation leaves the dead root absent.
+func TestSandboxMutations_RefuseUnderDeadRootAndKeepItAbsent(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		layout func(t *testing.T) (env *LocalExecutionEnvironment, root string)
+		target string
+		call   func(env *LocalExecutionEnvironment, target string) error
+	}{
+		{
+			// T2l: a broader grant reached through a LONGER symlink alias must not outrank
+			// the shorter canonical workspace root beneath it, or deleting the workspace
+			// lets a relative write recreate it beneath the broader grant.
+			name: "longer alias grant refuses",
+			layout: func(t *testing.T) (*LocalExecutionEnvironment, string) {
+				base := t.TempDir()
+				home := filepath.Join(base, "home")
+				realParent := filepath.Join(base, "r")
+				mustMkdirAll(t, home, filepath.Join(realParent, "wt"))
+				alias := filepath.Join(base, "long-parent-alias")
+				mustSymlink(t, realParent, alias)
+				worktree := filepath.Join(alias, "wt")
+				env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), worktree)
+				// Grant the broader parent through its longer alias spelling, ahead of the
+				// canonical workspace root.
+				env.Sandbox.FileTool.WriteRoots = append([]string{alias}, env.Sandbox.FileTool.WriteRoots...)
+				deadRootSeed(t, env)
+				if err := os.RemoveAll(filepath.Join(realParent, "wt")); err != nil {
+					t.Fatalf("remove workspace root: %v", err)
+				}
+				return env, filepath.Join(realParent, "wt")
+			},
+			target: "nested/file.txt",
+			call:   callWriteFileRaw,
+		},
+		{
 			// T2i: an overlapping broader writable grant must not hide the deleted specific
 			// workspace root. With both /real and /real/wt writable and the cwd spelled
 			// /link/wt, deleting /real/wt must still refuse rather than let a relative write
@@ -249,31 +268,6 @@ func TestSandboxMutations_RefuseUnderDeadRoot(t *testing.T) {
 			},
 			target: "nested/file.txt",
 			call:   callWriteFileRaw,
-			check:  checkRootAbsent,
-		},
-		{
-			// T2j: the cwd can sit below a dangling ANCESTOR symlink. With /alias → the
-			// workspace root and cwd /alias/sub, deleting the root dangles /alias; only the
-			// COMPLETE RootDir is a symlink in the simple case, so the anchor must be
-			// recovered by resolving the ancestor link while keeping "sub" literal.
-			name: "dangling ancestor symlink refuses",
-			layout: func(t *testing.T) (*LocalExecutionEnvironment, string) {
-				base := t.TempDir()
-				home := filepath.Join(base, "home")
-				realRoot := filepath.Join(base, "real", "wt")
-				mustMkdirAll(t, filepath.Join(realRoot, ".git"), home)
-				mustSymlink(t, realRoot, filepath.Join(base, "alias"))
-				cwd := filepath.Join(base, "alias", "sub")
-				mustMkdirAll(t, cwd)
-				env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, sbTestHost(home), cwd)
-				deadRootSeed(t, env)
-				if err := os.RemoveAll(realRoot); err != nil {
-					t.Fatalf("remove canonical root: %v", err)
-				}
-				return env, realRoot
-			},
-			target: "nested/file.txt",
-			call:   callRemovePath,
 		},
 		{
 			// F3 (roborev 42975, finding 3): a symlink target's `..` must be processed
@@ -302,7 +296,6 @@ func TestSandboxMutations_RefuseUnderDeadRoot(t *testing.T) {
 			},
 			target: "nested/file.txt",
 			call:   callRemovePath,
-			check:  checkRootAbsent,
 		},
 	}
 	for _, tc := range cases {
@@ -312,8 +305,50 @@ func TestSandboxMutations_RefuseUnderDeadRoot(t *testing.T) {
 			if err := tc.call(env, tc.target); !errors.Is(err, ErrWorkingDirectoryUnavailable) {
 				t.Fatalf("%s = %v, want ErrWorkingDirectoryUnavailable", tc.name, err)
 			}
-			if tc.check != nil {
-				tc.check(t, root)
+			checkRootAbsent(t, root)
+		})
+	}
+}
+
+// TestSandboxMutations_RefuseUnderDeadRootAndLeaveRecreatedRootEmpty also
+// asserts that the recreated root path is left empty by the refused mutation.
+func TestSandboxMutations_RefuseUnderDeadRootAndLeaveRecreatedRootEmpty(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		layout func(t *testing.T) (env *LocalExecutionEnvironment, root string)
+		target string
+		call   func(env *LocalExecutionEnvironment, target string) error
+	}{
+		{
+			// T1c: the root path recreated after the captured directory was unlinked still
+			// refuses, because the captured descriptor is the stale, unlinked one — the
+			// session must re-anchor rather than write beneath a directory that is gone.
+			name: "recreated root path refuses",
+			layout: func(t *testing.T) (*LocalExecutionEnvironment, string) {
+				env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
+				deadRootSeed(t, env)
+				if err := os.RemoveAll(worktree); err != nil {
+					t.Fatalf("remove sandbox root: %v", err)
+				}
+				if err := os.MkdirAll(worktree, 0o755); err != nil {
+					t.Fatalf("recreate root path: %v", err)
+				}
+				return env, worktree
+			},
+			target: "nested/file.txt",
+			call:   callRemovePath,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, root := tc.layout(t)
+			if err := tc.call(env, tc.target); !errors.Is(err, ErrWorkingDirectoryUnavailable) {
+				t.Fatalf("%s = %v, want ErrWorkingDirectoryUnavailable", tc.name, err)
+			}
+			if got, rerr := os.ReadDir(root); rerr != nil || len(got) != 0 {
+				t.Fatalf("refused remove touched the recreated path: entries=%v err=%v", got, rerr)
 			}
 		})
 	}
@@ -448,6 +483,16 @@ func TestSandboxMutations_EquivalentRootsShareTheLivenessAnswer(t *testing.T) {
 	if err := env.RemovePath("stale.txt"); !errors.Is(err, ErrWorkingDirectoryUnavailable) {
 		t.Fatalf("remove under the stale primary descriptor = %v, want ErrWorkingDirectoryUnavailable", err)
 	}
+	// Map iteration is randomized, so the divergence is probed across many calls.
+	for i := range 20 {
+		err := env.RemovePath("stale.txt")
+		if err == nil {
+			t.Fatalf("iteration %d: remove under the stale primary descriptor reported success, want ErrWorkingDirectoryUnavailable", i)
+		}
+		if !errors.Is(err, ErrWorkingDirectoryUnavailable) {
+			t.Fatalf("iteration %d: remove = %v, want ErrWorkingDirectoryUnavailable", i, err)
+		}
+	}
 	if got, rerr := os.ReadDir(worktree); rerr != nil || len(got) != 0 {
 		t.Fatalf("refused removes touched the recreated root: entries=%v err=%v", got, rerr)
 	}
@@ -467,7 +512,7 @@ func TestSandboxMutations_KeepsMaskedDenialUnderDeadRoot(t *testing.T) {
 			// T2c: a masked (secret) target is denied by the sandbox, and that typed denial
 			// must win over the dead-root recovery even under a dead root — the recovery
 			// would echo the requested path where the masked denial redacts it.
-			name: "masked path under dead root",
+			name: "masked path under dead root keeps masked denial",
 			layout: func(t *testing.T) *LocalExecutionEnvironment {
 				home := realTempDir(t)
 				worktree := filepath.Join(home, "project")
@@ -488,7 +533,7 @@ func TestSandboxMutations_KeepsMaskedDenialUnderDeadRoot(t *testing.T) {
 			// link off the mask while the ancestor-spelled target keeps the alias. The
 			// canonical root joined with the literal in-root tail must still match the mask,
 			// so the masked denial — not the recovery — is returned.
-			name: "masked target under recreated symlink root",
+			name: "masked target under recreated symlink root keeps masked denial",
 			layout: func(t *testing.T) *LocalExecutionEnvironment {
 				base := t.TempDir()
 				realParent := filepath.Join(base, "realdir")
@@ -501,6 +546,8 @@ func TestSandboxMutations_KeepsMaskedDenialUnderDeadRoot(t *testing.T) {
 				mustMkdirAll(t, canonicalSecret)
 				env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}}, sbTestHost(home), worktree)
 				deadRootSeed(t, env)
+				// Delete the captured root, recreate its path, and point the masked entry
+				// outside the mask.
 				if err := os.RemoveAll(filepath.Join(realParent, "wt")); err != nil {
 					t.Fatalf("remove canonical root: %v", err)
 				}
@@ -515,7 +562,7 @@ func TestSandboxMutations_KeepsMaskedDenialUnderDeadRoot(t *testing.T) {
 			// requested path's literal in-root tail is longer than the request. A masked
 			// entry under that subdirectory, made an outward symlink after the root is
 			// recreated, must still yield the masked denial.
-			name: "masked target under dead subdir cwd",
+			name: "masked target under dead subdir cwd keeps masked denial",
 			layout: func(t *testing.T) *LocalExecutionEnvironment {
 				base := t.TempDir()
 				realParent := filepath.Join(base, "realdir")
@@ -543,7 +590,7 @@ func TestSandboxMutations_KeepsMaskedDenialUnderDeadRoot(t *testing.T) {
 			// symlink pointing outside. Resolving the cwd whole follows that link and loses
 			// the literal path, so the literal tail beneath the captured root must still
 			// match the mask.
-			name: "masked target under recreated root in root symlink",
+			name: "masked target under recreated root in root symlink keeps masked denial",
 			layout: func(t *testing.T) *LocalExecutionEnvironment {
 				base := t.TempDir()
 				home := filepath.Join(base, "home")
@@ -571,7 +618,7 @@ func TestSandboxMutations_KeepsMaskedDenialUnderDeadRoot(t *testing.T) {
 			// spelled through a symlinked ancestor. Under a dead root the masked denial —
 			// and its Sensitive redaction — must still win over the recovery, or the
 			// recovery would echo the masked target.
-			name: "masked target under dead symlink root",
+			name: "masked target under dead symlink root keeps masked denial",
 			layout: func(t *testing.T) *LocalExecutionEnvironment {
 				base := t.TempDir()
 				realParent := filepath.Join(base, "realdir")
@@ -600,7 +647,7 @@ func TestSandboxMutations_KeepsMaskedDenialUnderDeadRoot(t *testing.T) {
 			// returning the redacted denial. The canonical-root candidate must still match,
 			// so the Sensitive masked denial is returned and the requested path never
 			// reaches the error surface.
-			name: "masked target under dead symlink-spelled root",
+			name: "masked target under dead symlink-spelled root keeps masked denial",
 			layout: func(t *testing.T) *LocalExecutionEnvironment {
 				base := t.TempDir()
 				home := filepath.Join(base, "home")
