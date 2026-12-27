@@ -4588,14 +4588,14 @@ export interface ScheduleSetEnabledParams {
 
 export interface SearchHit {
   /**
-   * TranscriptKey and Position name the transcript item the message is, as
-   * a thread read's items carry them, so a client opens the session at it.
+   * TranscriptKey and Position identify the matching thread item. A client
+   * can open the session without jumping to that item.
    */
   transcriptKey: string;
   position: ThreadItemPosition;
   /**
-   * Snippet is the message around its first match, one line, in parts: a
-   * part with match set is text the search matched.
+   * Snippet shows context around a match, favoring the first quoted
+   * phrase. Render marked runs as highlighted text.
    */
   snippet: SearchSnippetPart[];
 }
@@ -4621,7 +4621,7 @@ export interface SearchResponse {
   /**
    * InSessions lists the sessions whose messages match, each with its hits
    * (S14), newest session first: live sessions, then ended ones. Absent when
-   * none match, and from an older hub.
+   * none match, when the message index is unavailable, or on older hubs.
    */
   inSessions?: SearchResult[];
   /**
@@ -4679,7 +4679,8 @@ export interface SearchResult {
    * TopLevel names the top-level session this hit groups under when the
    * hit is a subagent session: its first non-subagent ancestor, then
    * through fork supersessions to the row the navigation tree would show.
-   * Present when a child’s ancestry resolves in a scoped search or in the Past group.
+   * The hub supplies it for children with resolved ancestry in Past and,
+   * with sessionKind "all", in the other groups too.
    */
   topLevel?: SearchTopLevel;
 }
@@ -5711,37 +5712,28 @@ export interface SettingsOverviewResponse {
 
 export interface SettingsPastIndexOverview {
   /**
-   * Path is the past-index SQLite file path, tilde-shortened against $HOME.
-   * Source: web_settings.go tildeHome(cfg.PastIndexPath).
+   * Path names the mirror beside past_index_db, with the home directory
+   * abbreviated as ~.
    */
   path?: string;
   /**
-   * Size is a human-readable file size (e.g. "48 MB"), empty if the file
-   * does not exist yet. Source: web_settings.go fileSizeHuman(cfg.PastIndexPath).
+   * Size is the mirror file's human-readable size when available.
    */
   size?: string;
   /**
-   * PerPage is the configured /past results-per-page.
-   * Source: web_settings.go settingsData.PastPerPage (cfg.PastPerPage).
+   * PerPage reports past_results_per_page. Search has its own result limits.
    */
   perPage?: number;
   /**
-   * Count is the total number of indexed session metas, all-time — NOT a
-   * count of currently-live/running sessions. The legacy storage.html
-   * template's own copy calls this "currently tracking N sessions", which is
-   * this same all-time indexed total. A genuine live-daemon count exists
-   * (cfg.Roster) but is intentionally not surfaced here: no legacy settings
-   * template ever rendered one.
-   * Source: web_settings.go settingsData.PastCount (len(cfg.Past.AllMetas())).
+   * Count is the number of session entries in memory. It can include live
+   * sessions and can be positive before the hub builds the mirror.
    */
   count?: number;
 }
 
 export interface SettingsStorageOverview {
   /**
-   * StateDir is the root directory for hub state: auth token, credentials,
-   * and project sub-directories.
-   * Source: web_settings.go settingsData.StateDir (cfg.StateDir).
+   * StateDir derives from state_glob and can differ from hub_state_root.
    */
   stateDir?: string;
 }

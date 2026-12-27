@@ -83,6 +83,46 @@ even if the draft text returns.
 
 The sidebar groups sessions into **Needs you**, **Working**, **Waiting** and **Idle**. A working session that goes silent reads **Quiet**, then **May be stuck**. Press `Cmd+J` (macOS) or `Ctrl+J` (Linux) to jump to the next one that needs you.
 
+### Find a conversation by what someone said
+
+The web palette searches across the connected hub's own sessions.
+For a session on an attached host, open it from the sidebar and use
+**Find in session**.
+
+Press `Cmd+K` on macOS or `Ctrl+K` on Linux. In the palette, type
+a session name, ID, part of the opening prompt, or words from a reply.
+For a directory, type a fragment such as `work/repo`. Avoid a leading
+`/`. It starts a command, and pressing Enter on an unknown command
+can send the text to the focused session.
+
+| To find a message containing | Type |
+| --- | --- |
+| Both word beginnings, in either order, as in “the party kept searching” | `search party` |
+| Two consecutive words, as in “search, party” | `"search party"` |
+| That phrase and another word beginning with “met” | `"search party" met` |
+
+A message match for `search` includes “searching” and skips “research”.
+The palette shows the newest matching excerpt under the session title.
+Check **Live** and **Past** as well as **Found in messages**.
+
+In the palette, **In session** scans the open conversation as you type.
+It ignores double quotes but keeps punctuation in the text. Choose
+**Search older messages in this session** to look further back.
+
+To search within a result, open the session and use **Find in session**.
+Press Enter in the search field or click the up arrow to step through
+older matches and search earlier history. Press Shift+Enter to move
+forward. If punctuation breaks a phrase, try one distinctive word.
+
+The hub can return up to 20 past session matches and 20 sessions with
+matching messages. Use double quotes to narrow **Found in messages** to
+consecutive whole words. **Live** and **Past** can still match the words
+in either order in saved session details. For example, `"search party"`
+can find a session named “Party planning and search notes.”
+
+A new message can take time to appear, especially after a restart. If
+you know the session, open it directly.
+
 ## Answer questions and approvals
 
 In the browser, look for a question form at the end of the conversation.

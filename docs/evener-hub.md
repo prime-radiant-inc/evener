@@ -177,7 +177,27 @@ Keep the backup until you've checked. Don't assume an older Evener can read what
 
 ## Back up
 
-Evener has no backup command, and copying files while things are running can give you a broken copy. Shut down each session, stop the hub, then copy `~/.config/evener/` and `~/.local/state/evener/` with permissions preserved. Both hold secrets, so encrypt the copy. Back up your repositories separately, and [check that the backup restores](troubleshooting.md#check-that-a-backup-restores).
+Evener has no backup command. Make an offline copy on each host.
+
+1. Check the service account's home, environment, and chosen hub config.
+   Start with `~/.config/evener` and `~/.local/state/evener`. An absolute
+   `XDG_CONFIG_HOME` or `XDG_STATE_HOME` replaces the corresponding base
+   directory before Evener appends `evener`. Record any overrides.
+2. Finish running jobs, shut down each session, and stop the hub.
+   Prevent automatic restarts. A running session can still write after
+   the hub stops.
+3. Copy both directories and any files stored elsewhere. Include the
+   selected config, the hub's `hub_state_root`, the project folders
+   matched by `state_glob`, and the `past_index_db` database with its
+   SQLite companions. Changing the hub root leaves the other paths alone.
+4. Preserve permissions and encrypt the copy. Back up repositories
+   separately and [check that you can read the
+   history](troubleshooting.md#check-that-a-backup-restores).
+
+**Settings → Storage → Technical details → Past index** shows a search
+file the hub can rebuild. Keep the separate `past_index_db` database
+(default `index.db`). It holds the hub's identity, archive decisions,
+favorites, pins, and seen markers.
 
 Restoring an old backup over newer data loses work. [Storage and backups](security.md#storage-and-backups) lists what is where.
 

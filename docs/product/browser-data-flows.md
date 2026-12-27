@@ -138,21 +138,30 @@ hub no longer has the change.
 Navigation rows carry status and tallies. Opening a project does not request
 its sessions' activity collections.
 
-**Search has two sources.** The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
-filters local commands and scans the session's latest messages, including
-resident bodies. Search Older pages through a private window. Editing the
-query starts again at the live tail without moving the pane. The debounced
-workspace query separately calls [hub search](../../cmd/evener-hub/app_search.go)
-for live, past and indexed transcript matches. The palette lists the sessions
-that match by message text once each, after the live and past rows, each with
-a snippet of its newest matching message; a session already listed by title or
-prompt keeps that row and shows the snippet there. Words in double quotes match
-together and in order; each other word matches a whole word by prefix within one
-message. A query token rejects late results. Selecting a hit routes to its
-session. Roster updates and reads of
-saved history update the hub's [session index](../../cmd/evener-hub/internal/hubcore/past.go)
-without waiting for the search database. A search catches up on deferred
-changes and uses the resident index if the database is still out of date.
+**The palette searches the open session and the hub separately.**
+The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
+filters local commands and scans loaded text, including resident bodies.
+For this scan, double quotes become word boundaries. The palette looks for
+a case-insensitive substring after normalizing whitespace. **Search older
+messages in this session** pages through a private window. Editing the
+query starts again at the live tail without moving the pane.
+
+With a ready connection and nonblank search text, the palette waits
+150 ms before sending the trimmed query to
+[`evener/search`](../internals/session-search.md). A token and the query
+guard against late replies. A metadata match can come from a live title,
+ID, saved name, opening prompt, or working directory. Message search
+requires all word prefixes in one message. Quoted words must be whole,
+adjacent, and in order. Punctuation between words can produce a hub hit
+that the local scan misses.
+
+The palette groups Live and Past hits by family. It adds the newest
+matching message snippet to a listed session by qualified ref. It puts
+the remaining matches in **Found in messages**, preserving hub order.
+It skips a separate message row for the focused session when **In
+session** or Find offers a local match. Selecting a hub result opens
+the session. A local match opens Find if it can show the item in the
+active transcript. Otherwise selecting the row just closes the palette.
 
 In-session [Find](history-content.md#two-phase-find)
 scans loaded previews and resident text locally. Stepping through matches

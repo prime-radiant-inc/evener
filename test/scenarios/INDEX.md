@@ -471,8 +471,8 @@ should replace it with.
 - `credentials-page-displays-sources.md` checks how a stored dummy
   key takes precedence over an environment variable. Compare the
   instance listing and the credential layers in Settings.
-- `search-finds-content-across-sessions.md` — `⌘K` overlay
-  searches transcripts.
+- `search-finds-content-across-sessions.md` — the web palette finds a
+  reply, combines metadata and message hits, and opens the right session.
 
 ## End-to-end software development
 
