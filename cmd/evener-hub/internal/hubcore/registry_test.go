@@ -233,9 +233,15 @@ func TestProviderRegistryDegradesOnOldSchema(t *testing.T) {
 	if _, ok := h.Get().Instance("groq"); !ok {
 		t.Fatal("implicit instances still exist without the user layer")
 	}
-	diags := strings.Join(h.Diagnostics(), "\n")
-	if !strings.Contains(diags, "§14.1") || !strings.Contains(diags, "user layer: none") {
-		t.Fatalf("diagnostics carry the pointer and the user-layer note: %s", diags)
+	if got := h.LoadError(); !errors.Is(got, registry.ErrOldSchema) {
+		t.Fatalf("LoadError after old-schema fallback = %v, want ErrOldSchema", got)
+	}
+	if path, raw := h.Get().UserConfigSnapshot(); path != "" || raw != nil {
+		t.Fatalf("old-schema fallback retained user config %q %q, want the implicit-only registry", path, raw)
+	}
+	degradedDiags := h.Diagnostics()
+	if len(degradedDiags) == 0 || !strings.Contains(degradedDiags[0], "§14.1") || !strings.Contains(degradedDiags[0], h.LoadError().Error()) {
+		t.Fatalf("degraded diagnostics carry the pointer and load error: %v", degradedDiags)
 	}
 
 	if err := os.WriteFile(path, []byte("default = \"groq\"\n"), 0o644); err != nil {
@@ -247,7 +253,7 @@ func TestProviderRegistryDegradesOnOldSchema(t *testing.T) {
 	if got := h.LoadError(); got != nil {
 		t.Fatalf("LoadError after a good reload = %v, want nil", got)
 	}
-	diags = strings.Join(h.Diagnostics(), "\n")
+	diags := strings.Join(h.Diagnostics(), "\n")
 	if !strings.Contains(diags, "user layer: "+path) {
 		t.Fatalf("diagnostics name the file that loaded: %s", diags)
 	}

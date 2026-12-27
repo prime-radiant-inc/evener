@@ -357,7 +357,7 @@ func TestTranscriptDisplayStoreRevisionOverflowIsRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := wantTranscriptDisplayConfig(appwire.TranscriptViewportDesktop, appwire.TranscriptLevelActivity)
-	if _, err := store.Patch(appwire.TranscriptDisplayDefaultsPatchParams{Layout: appwire.TranscriptViewportDesktop, ExpectedRevision: math.MaxUint64, Config: config}); err == nil || !strings.Contains(err.Error(), "overflow") {
+	if _, err := store.Patch(appwire.TranscriptDisplayDefaultsPatchParams{Layout: appwire.TranscriptViewportDesktop, ExpectedRevision: math.MaxUint64, Config: config}); !errors.Is(err, ErrRevisionOverflow) {
 		t.Fatalf("overflow patch error=%v", err)
 	}
 	if got := store.Snapshot().Desktop.Revision; got != math.MaxUint64 {

@@ -312,7 +312,7 @@ func TestKeybindingsStoreRevisionOverflowIsRejected(t *testing.T) {
 	config := appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{
 		{Action: "thread.new", Chord: new("ctrl+n")},
 	}}
-	if _, err := store.Patch(appwire.KeybindingsPatchParams{ExpectedRevision: math.MaxUint64, Config: config}); err == nil || !strings.Contains(err.Error(), "overflow") {
+	if _, err := store.Patch(appwire.KeybindingsPatchParams{ExpectedRevision: math.MaxUint64, Config: config}); !errors.Is(err, ErrRevisionOverflow) {
 		t.Fatalf("overflow patch error=%v", err)
 	}
 	if got := store.Snapshot().Revision; got != math.MaxUint64 {

@@ -65,6 +65,10 @@ const (
 	authCookieMaxAgeSeconds = 365 * 24 * 60 * 60
 )
 
+// ErrHubStateRootNotConfigured reports that the hub state root was blank, so
+// there is nowhere to load or create the auth token.
+var ErrHubStateRootNotConfigured = errors.New("hub state root not configured")
+
 // cookieName is the auth cookie's per-hub name: authCookiePrefix plus a short
 // hash of the hub's token. Distinct tokens yield distinct names, so hubs on
 // the same host never clobber each other's cookie. The name is only a jar-slot
@@ -87,7 +91,7 @@ func LoadOrCreateAuthToken(hubStateRoot string) (string, error) {
 
 func loadOrCreateAuthToken(hubStateRoot string, random io.Reader) (string, error) {
 	if strings.TrimSpace(hubStateRoot) == "" {
-		return "", errors.New("hub state root not configured")
+		return "", ErrHubStateRootNotConfigured
 	}
 	if err := os.MkdirAll(hubStateRoot, 0o700); err != nil {
 		return "", fmt.Errorf("auth token: mkdir %s: %w", hubStateRoot, err)

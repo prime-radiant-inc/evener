@@ -147,7 +147,7 @@ func (s *TranscriptDisplayStore) Patch(params appwire.TranscriptDisplayDefaultsP
 		return transcriptDisplayPatchResponse(params.Layout, current), nil
 	}
 	if current.Revision == math.MaxUint64 {
-		return appwire.TranscriptDisplayPatchResponse{}, fmt.Errorf("transcript display %s revision overflow", params.Layout)
+		return appwire.TranscriptDisplayPatchResponse{}, fmt.Errorf("transcript display %s %w", params.Layout, ErrRevisionOverflow)
 	}
 
 	next := cloneTranscriptDisplaySnapshot(s.state)

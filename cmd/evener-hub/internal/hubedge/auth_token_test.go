@@ -2,6 +2,7 @@ package hubedge
 
 import (
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -419,14 +420,14 @@ func TestLoadOrCreateAuthToken_EmptyRoot(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for empty hubStateRoot")
 	}
-	if !strings.Contains(err.Error(), "hub state root not configured") {
+	if !errors.Is(err, ErrHubStateRootNotConfigured) {
 		t.Errorf("error should be the unconfigured-root branch, got %v", err)
 	}
 	_, err = LoadOrCreateAuthToken("   ")
 	if err == nil {
 		t.Fatal("expected error for whitespace-only hubStateRoot")
 	}
-	if !strings.Contains(err.Error(), "hub state root not configured") {
+	if !errors.Is(err, ErrHubStateRootNotConfigured) {
 		t.Errorf("error should be the unconfigured-root branch, got %v", err)
 	}
 }
@@ -443,7 +444,8 @@ func TestLoadOrCreateAuthToken_MkdirAllError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when MkdirAll fails")
 	}
-	if !strings.Contains(err.Error(), "mkdir") {
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "mkdir" || pathErr.Path != blocker {
 		t.Errorf("error should be from the mkdir path, got %v", err)
 	}
 }
@@ -460,7 +462,8 @@ func TestLoadOrCreateAuthToken_ReadFileError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when read file fails")
 	}
-	if !strings.Contains(err.Error(), "read") {
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "read" || pathErr.Path != filepath.Join(root, TokenFileName) {
 		t.Errorf("error should be from the read path, got %v", err)
 	}
 }

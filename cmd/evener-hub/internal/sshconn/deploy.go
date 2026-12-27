@@ -104,6 +104,11 @@ const frontendDist = "cmd/evener-hub/frontend/dist"
 // in the dist directory (frontend/scripts/clean-dist.mjs, vite.config.ts).
 const distPlaceholder = "PLACEHOLDER"
 
+// ErrWebNotBuilt marks a build refused because the embedded web UI has not
+// been built: dist is missing, holds only the placeholder, or has no
+// index.html.
+var ErrWebNotBuilt = errors.New("web UI not built")
+
 // ensureWebBuilt refuses to build when the embedded SPA has no real build
 // artifact: the deployed binary would serve the documented 503 instead of the
 // web UI, and nothing downstream can detect that. A real `vite build` always
@@ -115,7 +120,7 @@ func ensureWebBuilt(root string) error {
 	dist := filepath.Join(root, filepath.FromSlash(frontendDist))
 	entries, err := os.ReadDir(dist)
 	if err != nil {
-		return fmt.Errorf("web UI not built: %w (run `make build-web` in %s)", err, root)
+		return fmt.Errorf("%w: %w (run `make build-web` in %s)", ErrWebNotBuilt, err, root)
 	}
 	for _, e := range entries {
 		if e.Name() == "index.html" && !e.IsDir() {
@@ -123,9 +128,9 @@ func ensureWebBuilt(root string) error {
 		}
 	}
 	if len(entries) == 1 && entries[0].Name() == distPlaceholder {
-		return fmt.Errorf("web UI not built: %s holds only the placeholder (run `make build-web` in %s)", dist, root)
+		return fmt.Errorf("%w: %s holds only the placeholder (run `make build-web` in %s)", ErrWebNotBuilt, dist, root)
 	}
-	return fmt.Errorf("web UI not built: %s has no index.html (run `make build-web` in %s)", dist, root)
+	return fmt.Errorf("%w: %s has no index.html (run `make build-web` in %s)", ErrWebNotBuilt, dist, root)
 }
 
 // buildLdflags renders the -X flags that carry this process's buildinfo into
@@ -149,6 +154,42 @@ func buildLdflags() string {
 // any other workspace module the hub might be launched inside.
 const modulePath = "primeradiant.com/evener"
 
+// ErrNoBuildSource marks a build refused because no build source is
+// configured: an installed hub cannot locate its own source tree.
+var ErrNoBuildSource = errors.New("no build source configured")
+
+// ErrBuildSourceNotEvenerCheckout marks a build source whose go.mod does not
+// declare this module.
+var ErrBuildSourceNotEvenerCheckout = errors.New("is not the evener checkout")
+
+// ErrBuildSourceNoCmdEvenerPackage marks a build source with no cmd/evener
+// package.
+var ErrBuildSourceNoCmdEvenerPackage = errors.New("has no cmd/evener package")
+
+// ErrBuildSourceCmdEvenerNotDir marks a build source whose cmd/evener path is
+// not a directory.
+var ErrBuildSourceCmdEvenerNotDir = errors.New("has a non-directory cmd/evener")
+
+// ErrBuildSourceControllerDirty marks a build source refusal because the
+// controller itself was built from a dirty tree.
+var ErrBuildSourceControllerDirty = errors.New("this controller was built from a dirty tree")
+
+// ErrBuildSourceMissingBuildCommit marks a build source refusal because the
+// checkout does not contain the controller's build commit.
+var ErrBuildSourceMissingBuildCommit = errors.New("does not contain this controller's build commit")
+
+// ErrBuildSourceDifferentCommit marks a build source refusal because the
+// checkout's HEAD is at a different commit from the controller's build.
+var ErrBuildSourceDifferentCommit = errors.New("is at commit")
+
+// ErrBuildSourceUncommitted marks a build refused because the source checkout
+// has uncommitted or untracked changes.
+var ErrBuildSourceUncommitted = errors.New("has uncommitted changes")
+
+// ErrBuildSourceIgnoredGo marks a build refused because the source checkout has
+// ignored untracked Go files that would be compiled into the build.
+var ErrBuildSourceIgnoredGo = errors.New("has ignored untracked Go files")
+
 // verifyBuildSource checks that source is an explicit, real evener checkout and
 // returns its absolute path. The source cannot be discovered: an installed hub
 // has no reliable way to locate its own source tree, and guessing — walking the
@@ -158,7 +199,7 @@ const modulePath = "primeradiant.com/evener"
 // rather than a build of whatever tree happens to be nearby.
 func verifyBuildSource(source string) (string, error) {
 	if strings.TrimSpace(source) == "" {
-		return "", errors.New("no build source configured: set Options.BuildSource to the evener checkout's module root (an installed hub cannot locate its own source)")
+		return "", fmt.Errorf("%w: set Options.BuildSource to the evener checkout's module root (an installed hub cannot locate its own source)", ErrNoBuildSource)
 	}
 	abs, err := filepath.Abs(source)
 	if err != nil {
@@ -172,14 +213,14 @@ func verifyBuildSource(source string) (string, error) {
 		return "", fmt.Errorf("build source %q: %w", source, err)
 	}
 	if !declaresEvenerModule(abs) {
-		return "", fmt.Errorf("build source %q is not the evener checkout: no go.mod declaring %q", abs, modulePath)
+		return "", fmt.Errorf("build source %q %w: no go.mod declaring %q", abs, ErrBuildSourceNotEvenerCheckout, modulePath)
 	}
 	info, err := os.Stat(filepath.Join(abs, "cmd", "evener"))
 	if err != nil {
-		return "", fmt.Errorf("build source %q has no cmd/evener package: %w", abs, err)
+		return "", fmt.Errorf("build source %q %w: %w", abs, ErrBuildSourceNoCmdEvenerPackage, err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("build source %q has a non-directory cmd/evener", abs)
+		return "", fmt.Errorf("build source %q %w", abs, ErrBuildSourceCmdEvenerNotDir)
 	}
 	if err := verifyBuildRevision(abs); err != nil {
 		return "", err
@@ -215,7 +256,7 @@ func verifyBuildRevision(root string) error {
 	// below cannot see that difference, so refuse rather than install code that
 	// deployment identity checks cannot verify.
 	if strings.TrimSpace(buildinfo.GitDirty) == "true" {
-		return fmt.Errorf("this controller was built from a dirty tree (version %q); the build source %q cannot be verified to match it, so refusing to deploy", buildinfo.Version(), root)
+		return fmt.Errorf("%w (version %q); the build source %q cannot be verified to match it, so refusing to deploy", ErrBuildSourceControllerDirty, buildinfo.Version(), root)
 	}
 	head, err := gitCommit(root, "HEAD")
 	if err != nil {
@@ -223,10 +264,10 @@ func verifyBuildRevision(root string) error {
 	}
 	got, err := gitCommit(root, want)
 	if err != nil {
-		return fmt.Errorf("build source %q does not contain this controller's build commit %q: %w", root, want, err)
+		return fmt.Errorf("build source %q %w %q: %w", root, ErrBuildSourceMissingBuildCommit, want, err)
 	}
 	if got != head {
-		return fmt.Errorf("build source %q is at commit %s, but this controller was built from %s; refusing to deploy code other than the controller's own", root, head, want)
+		return fmt.Errorf("build source %q %w %s, but this controller was built from %s; refusing to deploy code other than the controller's own", root, ErrBuildSourceDifferentCommit, head, want)
 	}
 	// HEAD equality does not pin the code: the builder compiles the working tree,
 	// so a modified or untracked file at that same commit produces a different
@@ -237,7 +278,7 @@ func verifyBuildRevision(root string) error {
 		return fmt.Errorf("build source %q: cannot read its working-tree status to check it against this controller's build %q: %w", root, want, err)
 	}
 	if changes := strings.TrimSpace(status); changes != "" {
-		return fmt.Errorf("build source %q has uncommitted changes (%s); refusing to deploy code other than the controller's own", root, firstLine(changes))
+		return fmt.Errorf("build source %q %w (%s); refusing to deploy code other than the controller's own", root, ErrBuildSourceUncommitted, firstLine(changes))
 	}
 	// gitStatus's porcelain output omits ignored untracked files, so an ignored
 	// .go source file would slip past it and still be compiled into the build.
@@ -248,7 +289,7 @@ func verifyBuildRevision(root string) error {
 		return fmt.Errorf("build source %q: cannot read its ignored files to check it against this controller's build %q: %w", root, want, err)
 	}
 	if files := strings.TrimSpace(ignored); files != "" {
-		return fmt.Errorf("build source %q has ignored untracked Go files (%s); refusing to deploy code other than the controller's own", root, firstLine(files))
+		return fmt.Errorf("build source %q %w (%s); refusing to deploy code other than the controller's own", root, ErrBuildSourceIgnoredGo, firstLine(files))
 	}
 	return nil
 }
