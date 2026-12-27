@@ -60,6 +60,10 @@ function outputText() {
   return jobLogOutputText(screen.getByTestId("joblog-content"));
 }
 
+function jobLogGap(kind: "unloaded" | "pruned"): HTMLElement | null {
+  return screen.getByTestId("joblog-content").querySelector(`[data-joblog-kind="${kind}"]`);
+}
+
 function port() {
   const scroller = screen.getByTestId("joblog-content").querySelector<HTMLElement>(`.${virtualStyles.root}`);
   if (!scroller) throw new Error("JobLog did not mount the real VirtualList scroll port");
@@ -345,6 +349,24 @@ test("Refresh preserves older source rows while updating the live window", async
   await act(async () => peer.reply(refreshed, textPage(100, "TAIL\nFRESH\n", 111, 90)));
   expect(screen.getByText("OLDER_ROW")).toBeTruthy();
   expect(screen.getByText("FRESH")).toBeTruthy();
+});
+
+test("a daemon that ignores beforeBytes preserves the output and surfaces the boundary error", async () => {
+  mountJob("job:job_x", "ref_parent");
+  const get = await peer.request("evener/jobs/get");
+  const output = await peer.request("evener/jobs/output");
+  await act(async () => {
+    peer.fail(get, "job not available");
+    peer.reply(output, textPage(6, "6789", 10));
+  });
+  expect(outputText()).toBe("6789");
+  scroll(port(), 0);
+  const earlier = await peer.request("evener/jobs/output", 1);
+  await act(async () => peer.reply(earlier, textPage(6, "6789", 10)));
+  expect((await screen.findByRole("status")).textContent).not.toBe("");
+  expect(outputText()).toBe("6789");
+  expect(jobLogGap("unloaded")?.getAttribute("data-source-end")).toBe("6");
+  expect(peer.requests("evener/jobs/output")).toHaveLength(2);
 });
 
 test("source row identities count a malformed byte rather than decoded string characters", async () => {
