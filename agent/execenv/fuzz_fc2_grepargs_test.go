@@ -24,7 +24,7 @@ import (
 //   - a literal "--" always immediately precedes the pattern, so a pattern that
 //     itself looks like a flag is never parsed as one;
 //   - the pattern and directory are always the final two args, in that order.
-func FuzzFc2BuildRipgrepArgs(f *testing.F) {
+func FuzzBuildRipgrepArgs(f *testing.F) {
 	f.Add("content", false, "", "foo", "/root", 0)
 	f.Add("files_with_matches", true, "*.go", "bar", "/root/sub", 2)
 	f.Add("count", true, "  ", "baz", "rel", 3)
