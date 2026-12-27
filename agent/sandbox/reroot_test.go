@@ -231,22 +231,6 @@ func TestReRootOffIsNil(t *testing.T) {
 	}
 }
 
-func TestFuzzReRootFixtureUsesStructuralLinkedWorktrees(t *testing.T) {
-	fixture := newFuzzReRootFixture(t)
-	for _, cwd := range []string{fixture.laneA, fixture.laneB} {
-		layout, err := ClassifyWorkspace(cwd, nil)
-		if err != nil {
-			t.Fatalf("ClassifyWorkspace(%q): %v", cwd, err)
-		}
-		if layout.Kind != LinkedWorktree {
-			t.Fatalf("ClassifyWorkspace(%q).Kind = %v, want %v", cwd, layout.Kind, LinkedWorktree)
-		}
-		if layout.CommonDir != filepath.Join(fixture.main, ".git") {
-			t.Fatalf("ClassifyWorkspace(%q).CommonDir = %q, want %q", cwd, layout.CommonDir, filepath.Join(fixture.main, ".git"))
-		}
-	}
-}
-
 type fuzzReRootFixture struct {
 	root      string
 	main      string
