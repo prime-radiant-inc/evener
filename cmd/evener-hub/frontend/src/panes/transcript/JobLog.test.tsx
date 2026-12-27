@@ -838,3 +838,155 @@ test("the metadata line carries refresh, copy job id, and jump to latest", async
   await act(async () => fireEvent.click(screen.getByRole("button", { name: /jump to latest/i })));
   expect(scroller.scrollTop).toBeGreaterThan(0);
 });
+
+test.each([
+  { status: "command_exited_nonzero", reason: "exit_nonzero", exitCode: 7, label: "Command failed" },
+  { status: "completed", reason: "exit_zero", exitCode: 0, label: "completed" },
+])("a job log identifies its result: $status", async ({ status, reason, exitCode, label }) => {
+  mountJob("job:job_x", "ref_parent");
+  await respond(
+    textPage(0, "finished\n"),
+    jobOutputMetadata({
+      jobId: "job_x",
+      ownerSessionId: "sess_ref_parent",
+      ownerRef: "ref_parent",
+      type: "shell",
+      status,
+      reason,
+      exitCode,
+      terminal: true,
+      background: true,
+      hasOutput: true,
+      description: "Verify the release package",
+      command: "make verify-release",
+      startedAt: "2026-08-05T15:00:00Z",
+      outputBytes: 9,
+    }),
+  );
+
+  expect(await screen.findByRole("heading", { name: "Verify the release package" })).toBeTruthy();
+  const result = screen.getByTestId("joblog-status");
+  expect(result.textContent).toContain(label);
+  // The shared strip states a failing exit; a clean run keeps its outcome word
+  // without a zero-exit marker.
+  expect(result.textContent).toContain(exitCode !== 0 ? `exit ${exitCode}` : label);
+  expect(jobLogCommandText(screen.getByTestId("joblog-command"))).toBe("make verify-release");
+  expect(await screen.findByText("finished")).toBeTruthy();
+});
+
+test("a job log does not borrow metadata from another owner's equal job id", async () => {
+  const metadata = (ownerRef: string, description: string) => ({
+    jobId: "shared-id",
+    ownerSessionId: ownerRef,
+    ownerRef,
+    type: "shell",
+    status: "completed",
+    terminal: true,
+    background: true,
+    hasOutput: false,
+    description,
+    command: `echo ${ownerRef}`,
+    startedAt: "2026-08-05T15:00:00Z",
+    outputBytes: 0,
+    exitCode: 0,
+  });
+  const view = (ownerRef: string) => (
+    <Transcript params={{ ref: "job:shared-id", parentRef: ownerRef }} paneId="output-pane" focused />
+  );
+  const { rerender } = mountJob("job:shared-id", "first-owner");
+  const firstGet = await peer.request("evener/jobs/get");
+  const firstOutput = await peer.request("evener/jobs/output");
+  await act(async () => {
+    peer.reply(firstGet, metadata("first-owner", "First owner's job"));
+    peer.reply(firstOutput, EMPTY);
+  });
+  expect(jobLogCommandText(await screen.findByTestId("joblog-command"))).toBe("echo first-owner");
+
+  await act(async () => rerender(view("second-owner")));
+  const secondGet = await peer.request("evener/jobs/get", 1);
+  const secondOutput = await peer.request("evener/jobs/output", 1);
+  await act(async () => peer.reply(secondOutput, EMPTY));
+  expect(screen.queryByTestId("joblog-command")).toBeNull();
+  expect(screen.queryByTestId("joblog-status")).toBeNull();
+  expect(screen.queryByRole("heading", { name: "First owner's job" })).toBeNull();
+  await act(async () => peer.reply(secondGet, metadata("second-owner", "Second owner's job")));
+  expect(await screen.findByRole("heading", { name: "Second owner's job" })).toBeTruthy();
+  expect(jobLogCommandText(screen.getByTestId("joblog-command"))).toBe("echo second-owner");
+});
+
+test("job output renders ANSI SGR sequences as styled runs, not literal escape text", async () => {
+  mountJob("job:job_x", "ref_parent");
+  const get = await peer.request("evener/jobs/get");
+  const output = await peer.request("evener/jobs/output");
+  await act(async () => {
+    peer.fail(get, "job not available");
+    peer.reply(output, textPage(0, "plain \u001b[32m283 passed\u001b[39m done"));
+  });
+  expect(screen.getByText("283 passed").closest('[data-ansi-fg="green"]')).toBeTruthy();
+  // The escape sequences themselves are consumed, never shown as text.
+  expect(screen.getByTestId("joblog-content").textContent).toBe("plain 283 passed done");
+});
+
+test("a truncated job log identifies the shown source bytes and true pruned prefix", async () => {
+  mountJob("job:job_x", "ref_parent");
+  const get = await peer.request("evener/jobs/get");
+  const output = await peer.request("evener/jobs/output");
+  await act(async () => {
+    peer.fail(get, "job not available");
+    peer.reply(output, textPage(4464, `${" ".repeat(65528)}tail end`, 70000, 4464));
+  });
+  expect(screen.getByText("tail end")).toBeTruthy();
+  expect(screen.getByTestId("joblog-partial")).toBeTruthy();
+  expect(screen.getByTestId("joblog-content").getAttribute("data-joblog-source-bytes")).toBe("65536");
+  const pruned = jobLogGap("pruned");
+  expect(pruned?.getAttribute("data-source-start")).toBe("0");
+  expect(pruned?.getAttribute("data-source-end")).toBe("4464");
+  expect(jobLogGap("unloaded")).toBeNull();
+  // The page starts at the storage floor, so earlier bytes are no longer
+  // retained and there is no earlier-page affordance.
+  expect(screen.queryByRole("button", { name: /load earlier/i })).toBeNull();
+});
+
+test("scroll pages backwards through the job log until the head", async () => {
+  mountJob("job:job_x", "ref_parent");
+  const get = await peer.request("evener/jobs/get");
+  const output = await peer.request("evener/jobs/output");
+  await act(async () => {
+    peer.fail(get, "job not available");
+    peer.reply(output, textPage(6, "6789", 10));
+  });
+  expect(outputText()).toBe("6789");
+
+  scroll(port(), 0);
+  const first = await peer.request("evener/jobs/output", 1);
+  await act(async () => peer.reply(first, textPage(2, "2345", 10)));
+  expect(outputText()).toBe("23456789");
+  expect(screen.getByTestId("joblog-partial")).toBeTruthy();
+  expect(screen.getByTestId("joblog-content").getAttribute("data-joblog-source-bytes")).toBe("8");
+  expect(jobLogGap("unloaded")?.getAttribute("data-source-end")).toBe("2");
+
+  scroll(port(), 0);
+  const second = await peer.request("evener/jobs/output", 2);
+  await act(async () => peer.reply(second, textPage(0, "01", 10)));
+  expect(outputText()).toBe("0123456789");
+  // The whole log is on screen, with no missing interval.
+  expect(screen.queryByRole("button", { name: /load earlier/i })).toBeNull();
+  expect(jobLogGap("unloaded")).toBeNull();
+  expect(jobLogGap("pruned")).toBeNull();
+  expect(screen.queryByTestId("joblog-partial")).toBeNull();
+  expect(screen.getByTestId("joblog-content").getAttribute("data-joblog-source-bytes")).toBe("10");
+
+  const calls = peer.requests("evener/jobs/output");
+  expect(calls.map((call) => (call.params as { beforeBytes?: number }).beforeBytes)).toEqual([undefined, 6, 2]);
+});
+
+test("a failed job-output read surfaces the error, not a spinner forever", async () => {
+  mountJob("job:job_x", "ref_parent");
+  const get = await peer.request("evener/jobs/get");
+  const output = await peer.request("evener/jobs/output");
+  await act(async () => {
+    peer.fail(get, "job not available");
+    peer.fail(output, "job not found: job_x");
+  });
+  expect(await screen.findByText(/job not found: job_x/i)).toBeTruthy();
+});
