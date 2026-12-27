@@ -256,7 +256,7 @@ func TestPayloadWireShapes(t *testing.T) {
 	}
 }
 
-func TestEnvironmentChanged_KindAndPayload(t *testing.T) {
+func TestEnvironmentChangedDataMarshalsWorkingDir(t *testing.T) {
 	ev := events.New(events.EnvironmentChangedData{WorkingDir: "/work/tree"})
 	b, err := json.Marshal(ev)
 	if err != nil {
@@ -267,7 +267,7 @@ func TestEnvironmentChanged_KindAndPayload(t *testing.T) {
 	}
 }
 
-func TestTurnEnded_KindAndPayload(t *testing.T) {
+func TestTurnEndedDataMarshalsTurnDurationMS(t *testing.T) {
 	ev := events.New(events.TurnEndedData{TurnDurationMS: 1234})
 
 	// Verify JSON marshaling includes the payload field
