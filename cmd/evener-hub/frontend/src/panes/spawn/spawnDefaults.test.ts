@@ -111,6 +111,148 @@ describe("saveDefaults", () => {
     expect(localStorage.getItem(GLOBAL_WORKING_DIR_KEY)).toBeNull();
   });
 
+  test("a remote launch onto a path with no stored model writes no model and leaves the controller's global defaults alone", () => {
+    // The blob is keyed by the cwd alone, and that path is often also a local
+    // checkout: a model chosen on the selected host would become this project's
+    // LOCAL default - one this hub may not serve, and which the stale-model
+    // sweep cannot even recognize as wrong (an unknown provider is left alone).
+    saveDefaults({
+      cwd: "/srv/fresh",
+      harness: "evener",
+      model: "host-only/gpt-5",
+      harnessUsesEvenerModels: true,
+      remoteLaunch: true,
+    });
+    expect(loadDefaultsBlob("/srv/fresh")).toEqual({ harness: "evener" });
+    expect(localStorage.getItem(GLOBAL_MODEL_KEY)).toBeNull();
+    expect(localStorage.getItem(GLOBAL_WORKING_DIR_KEY)).toBeNull();
+
+    saveDefaults({
+      cwd: "/srv/app",
+      harness: "evener",
+      model: "host-only/gpt-5",
+      accessMode: "read-only",
+      harnessUsesEvenerModels: true,
+      remoteLaunch: true,
+    });
+    expect(loadDefaultsBlob("/srv/app").model).toBeUndefined();
+    expect(localStorage.getItem(GLOBAL_MODEL_KEY)).toBeNull();
+    expect(localStorage.getItem(GLOBAL_WORKING_DIR_KEY)).toBeNull();
+    // The host-generic layer is still remembered for that project.
+    expect(loadDefaultsBlob("/srv/app")).toMatchObject({ harness: "evener", access_mode: "read-only" });
+
+    // A later LOCAL submit of the same project persists its own model, so the
+    // omission is scoped to the remote launch, not to the cwd.
+    saveDefaults({ cwd: "/srv/app", model: "local/gpt-5", harnessUsesEvenerModels: true });
+    expect(loadDefaultsBlob("/srv/app").model).toBe("local/gpt-5");
+
+    // The global scalars are controller-wide defaults, and a remote launch's cwd
+    // and model belong to the selected HOST: written here, the next LOCAL spawn
+    // would default to a path this machine usually does not have and to a model
+    // this hub may not serve.
+    saveDefaults({ cwd: "/p", model: "anthropic/claude-sonnet-4-5", harnessUsesEvenerModels: true });
+    expect(localStorage.getItem(GLOBAL_MODEL_KEY)).toBe("anthropic/claude-sonnet-4-5");
+    expect(localStorage.getItem(GLOBAL_WORKING_DIR_KEY)).toBe("/p");
+
+    saveDefaults({
+      cwd: "/srv/remote-project",
+      harness: "external",
+      model: "openai/gpt-5",
+      accessMode: "read-only",
+      harnessUsesEvenerModels: true,
+      remoteLaunch: true,
+    });
+    expect(loadDefaultsBlob("/srv/remote-project")).toMatchObject({
+      harness: "external",
+      access_mode: "read-only",
+    });
+    expect(loadDefaultsBlob("/srv/remote-project").model).toBeUndefined();
+    expect(localStorage.getItem(GLOBAL_MODEL_KEY)).toBe("anthropic/claude-sonnet-4-5");
+    expect(localStorage.getItem(GLOBAL_WORKING_DIR_KEY)).toBe("/p");
+
+    // Nor may a remote submit DELETE a local project's stored layer for that
+    // path: a remote form with fewer fields is not evidence about the local
+    // project.
+    const localBlob = JSON.stringify({ harness: "evener", access_mode: "read-only" });
+    localStorage.setItem(defaultsKeyFor("/p"), localBlob);
+    saveDefaults({ cwd: "/p", harnessUsesEvenerModels: true, remoteLaunch: true });
+    expect(localStorage.getItem(defaultsKeyFor("/p"))).toBe(localBlob);
+    expect(localStorage.getItem(GLOBAL_MODEL_KEY)).toBe("anthropic/claude-sonnet-4-5");
+    expect(localStorage.getItem(GLOBAL_WORKING_DIR_KEY)).toBe("/p");
+  });
+
+  test("a remote launch keeps the cwd blob's existing local model", () => {
+    // Omitting the model must not ERASE what a previous local launch stored for
+    // this path. The write replaces the whole blob, so "no model from this
+    // submit" must not mean "no model for this project".
+    saveDefaults({ cwd: "/srv/app", harness: "evener", model: "local/gpt-5", harnessUsesEvenerModels: true });
+    expect(loadDefaultsBlob("/srv/app").model).toBe("local/gpt-5");
+    expect(localStorage.getItem(GLOBAL_MODEL_KEY)).toBe("local/gpt-5");
+    expect(localStorage.getItem(GLOBAL_WORKING_DIR_KEY)).toBe("/srv/app");
+
+    saveDefaults({
+      cwd: "/srv/app",
+      harness: "evener",
+      model: "host-only/gpt-5",
+      accessMode: "read-only",
+      harnessUsesEvenerModels: true,
+      remoteLaunch: true,
+    });
+
+    // The local default survives, the host's own model is still never written -
+    // not into the project blob and not into the controller's global scalar.
+    expect(loadDefaultsBlob("/srv/app")).toMatchObject({
+      harness: "evener",
+      access_mode: "read-only",
+      model: "local/gpt-5",
+    });
+    expect(loadDefaultsBlob("/srv/app").model).not.toBe("host-only/gpt-5");
+    // The controller's global scalar is untouched by the remote submit too: it
+    // keeps the local launch's own value, not the host's.
+    expect(localStorage.getItem(GLOBAL_MODEL_KEY)).toBe("local/gpt-5");
+    expect(localStorage.getItem(GLOBAL_WORKING_DIR_KEY)).toBe("/srv/app");
+    // A fresh local page reads the surviving project default back, layered over
+    // whatever the controller-wide scalar says.
+    localStorage.setItem(GLOBAL_MODEL_KEY, "other/global-model");
+    expect(resolveInitialDefaults({ serverPrefillDir: "/srv/app" }).model).toBe("local/gpt-5");
+  });
+
+  test("a remote launch keeps the stored layer's fields the remote form did not name", () => {
+    // A remote form names only the fields it re-supplied, so rebuilding the blob
+    // from those fields would delete every stored field the remote form left
+    // empty.
+    saveDefaults({
+      cwd: "/srv/app",
+      harness: "evener",
+      accessMode: "full",
+      reasoningEffort: "high",
+      model: "local/gpt-5",
+      harnessUsesEvenerModels: true,
+    });
+    expect(loadDefaultsBlob("/srv/app")).toEqual({
+      harness: "evener",
+      access_mode: "full",
+      reasoning_effort: "high",
+      model: "local/gpt-5",
+    });
+    expect(localStorage.getItem(GLOBAL_MODEL_KEY)).toBe("local/gpt-5");
+    expect(localStorage.getItem(GLOBAL_WORKING_DIR_KEY)).toBe("/srv/app");
+
+    // The remote form named its own harness and nothing else: no access mode,
+    // no effort, and never a model of its own.
+    saveDefaults({ cwd: "/srv/app", harness: "external", harnessUsesEvenerModels: true, remoteLaunch: true });
+
+    // Everything it did not name is still the local project's stored layer.
+    expect(loadDefaultsBlob("/srv/app")).toEqual({
+      harness: "external",
+      access_mode: "full",
+      reasoning_effort: "high",
+      model: "local/gpt-5",
+    });
+    expect(localStorage.getItem(GLOBAL_MODEL_KEY)).toBe("local/gpt-5");
+    expect(localStorage.getItem(GLOBAL_WORKING_DIR_KEY)).toBe("/srv/app");
+  });
+
   test("omits the model from the cwd blob for a remote launch, but keeps its other fields (round eight)", () => {
     // The blob is keyed by the cwd alone, and that path is often also a local
     // checkout: a model chosen on the selected host would become this project's
