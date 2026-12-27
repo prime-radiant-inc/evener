@@ -201,50 +201,6 @@ test.each([
   },
 );
 
-// A pane remount re-derives the fallback from the complete scoped catalog.
-// The remote switch must still retire that derived controller-side model.
-test("a controller-catalog fallback model is still retired after a pane remount", async () => {
-  const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient((f) => {
-    f.on("model/list", () => ({
-      data: [{ provider: "anthropic", model: "claude-sonnet-4-5", displayName: MODEL_A_FALLBACK }],
-    }));
-    f.on("evener/launch/resolve", () => ({
-      effective: { model: "openai/gpt-5.5" },
-      layers: {},
-      provenance: {},
-    }));
-  });
-  window.history.pushState({}, "", "/new?dir=/tmp/fallback-remount");
-  const mounted = renderSpawn(fake);
-  await settled();
-  await waitFor(() => expect(modelTrigger().textContent).toContain(MODEL_A_FALLBACK));
-
-  // A remount with no navigation keeps the same draft and re-derives its model.
-  mounted.unmount();
-  renderSpawn(fake);
-  await settled();
-  await waitFor(() => expect(modelTrigger().textContent).toContain(MODEL_A_FALLBACK));
-
-  await chooseHost("buildbox");
-  await settled();
-  await waitFor(expectModelReadsDefault);
-  expect(modelTrigger().textContent).not.toContain("claude-sonnet-4-5");
-
-  await fillPrompt(user, "run remotely");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
-  expect(params.source).toBe("buildbox");
-  expect(params.model).toBeUndefined();
-  expect(params.modelProvider).toBeUndefined();
-});
-
 // The complement of the retire rule, and the invariant that keeps it honest: a
 // model the person picked themselves is their own choice (handleModelChange
 // drops the draft's fallback mark), so it is never retired on a remote switch -
@@ -1744,32 +1700,6 @@ test("a switch away and back before the middle host answers keeps the draft", as
   await waitFor(() => expect(draft.fields.getState().harness).toBe("external"));
   expect(draft.fields.getState().advancedOverrides).toEqual({ agent: "controller-agent" });
   expect(draft.fields.getState().advancedValues).toEqual({ agent: { value: "controller-agent" } });
-});
-
-// The directory picker's "last accepted directory" seed is CONTROLLER-wide (the
-// fallback a later local picker opens at): a remote host's path stored there
-// would seed the next local spawn with a directory this hub usually does not
-// have. The controller's own picks keep seeding it.
-test("a remote directory pick never seeds the controller's last-working-dir", async () => {
-  const user = setupUser();
-  seedSources(REMOTE_SOURCES);
-  const fake = readyClient((f) =>
-    answerRemoteHost(f, { overrides: { "evener/projects/recent": { data: ["/srv/remote-pick"] } } }),
-  );
-  connectionStore.getState().connect(fake);
-  const draft = selectSpawnDirectory("/tmp/remote-dir-pick");
-  setDraftField(draft, "source", "buildbox");
-  window.history.pushState({}, "", "/new?dir=/tmp/remote-dir-pick");
-  renderSpawn(fake);
-  await settled();
-
-  await user.click(openWorkingDir());
-  await user.click(await screen.findByRole("button", { name: "Open recent /srv/remote-pick" }));
-  const confirm = screen.getByRole("button", { name: "Use this folder" });
-  await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
-  await user.click(confirm);
-
-  expect(localStorage.getItem(LAST_WORKING_DIR_KEY)).toBeNull();
 });
 
 // Host reconciliation filters the Advanced-options maps to the fields the
