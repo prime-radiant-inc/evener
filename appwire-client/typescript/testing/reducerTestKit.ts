@@ -11,6 +11,7 @@ import type {
   SandboxEscalationRequested,
   Thread,
   ThreadCapabilities,
+  ThreadItem,
   Turn,
 } from "../types.gen";
 
@@ -61,6 +62,13 @@ export function testThread(overrides: TestThreadOverrides = {}): Thread {
 export function testHydrate(overrides: TestThreadOverrides = {}): ThreadModel {
   const thread = testThread(overrides);
   return hydrateThread({ thread }, thread.evener.ref, 1000);
+}
+
+// testHydrate with an olderCursor, for tests that merge a backwards page into
+// a hydrated model.
+export function testHydrateOlder(overrides: TestThreadOverrides = {}, olderCursor = "cursor_1"): ThreadModel {
+  const thread = testThread(overrides);
+  return hydrateThread({ thread, olderCursor }, thread.evener.ref, 1000);
 }
 
 // testHydrate's v6 twin: adds `snapshot`, so a fold that follows can be a
@@ -145,6 +153,37 @@ export function positionedFragmentTurn(
       position: { entry, item },
     })),
   };
+}
+
+// A wire turn whose default shape matches the fixture turns most merge tests
+// build: completed, full view, with the caller's items. Pass itemsView: "fragment"
+// (or any other field) in overrides for the shapes that differ.
+export function wireTurn(id: string, items: ThreadItem[], overrides: Partial<Turn> = {}): Turn {
+  return {
+    id,
+    status: "completed",
+    itemsView: "full",
+    items,
+    ...overrides,
+  };
+}
+
+export function toolWireTurn(
+  turnId: string,
+  itemId: string,
+  callId: string,
+  overrides: Partial<ThreadItem> = {},
+): Turn {
+  return wireTurn(turnId, [
+    {
+      id: itemId,
+      turnId,
+      type: "commandExecution",
+      toolName: "shell",
+      callId,
+      ...overrides,
+    },
+  ]);
 }
 
 export function testEscalation(overrides: Partial<SandboxEscalationRequested> = {}): SandboxEscalationRequested {
