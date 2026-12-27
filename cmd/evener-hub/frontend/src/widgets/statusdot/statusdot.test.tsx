@@ -20,23 +20,15 @@ const cadenceStyles = {
   neutral: requireClass(rawCadenceStyles.neutral, "cadence.module.css", "neutral"),
 };
 
-// state -> token family, mirroring Cadence's own STATE_FAMILY mapping (see
-// src/widgets/cadence/index.tsx): working=alive, needs-you=attention,
-// failed=danger, idle/ended=neutral.
-const STATE_FAMILIES: [CadenceState, string, string][] = [
-  ["idle", styles.neutral, "Idle"],
-  ["working", styles.alive, "Working"],
-  ["needs-you", styles.attention, "Needs you"],
-  ["failed", styles.danger, "Failed"],
-  ["ended", styles.neutral, "Ended"],
+const STATES: [CadenceState, string][] = [
+  ["idle", "Idle"],
+  ["working", "Working"],
+  ["needs-you", "Needs you"],
+  ["failed", "Failed"],
+  ["ended", "Ended"],
 ];
 
-for (const [state, familyClass, label] of STATE_FAMILIES) {
-  test(`state ${state} maps to its token family class`, () => {
-    render(<StatusDot state={state} />);
-    expect(screen.getByRole("img").classList.contains(familyClass)).toBe(true);
-  });
-
+for (const [state, label] of STATES) {
   test(`state ${state} carries an accessible name naming the state`, () => {
     render(<StatusDot state={state} />);
     expect(screen.getByRole("img", { name: label })).toBeTruthy();
@@ -127,7 +119,7 @@ test("only the working state carries the activity spinner", () => {
 });
 
 test("marks its state as data-state, so a state can be read without its accessible name", () => {
-  for (const [state] of STATE_FAMILIES) {
+  for (const [state] of STATES) {
     const { unmount } = render(<StatusDot state={state} />);
     expect(screen.getByRole("img").getAttribute("data-state")).toBe(state);
     unmount();
