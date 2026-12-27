@@ -82,6 +82,12 @@ type HeadlessInterruptSample struct {
 	// ClaimedQueuedRecorded marks claimed queue entries whose user turn is
 	// already in the transcript.
 	ClaimedQueuedRecorded map[string]bool
+	// DurabilityProbe settles the transcript rows the Stop's finalization
+	// retires pending executions against. It runs after the cancel, and a
+	// refusal leaves the fence pending with the recovery payload intact,
+	// the state an owner that died mid-Stop leaves. Callers without a
+	// durability discipline leave it nil and finalize unprobed.
+	DurabilityProbe func() error
 }
 
 // HeadlessUserInputTurn builds the transcript row for a start or queued input
@@ -638,6 +644,16 @@ func (s *HeadlessClientMutationStore) finishInterruptMutation(
 	if current.OperationState == clientMutationOperationTerminal {
 		s.store.clearInterruptCallbackCompleted(params.ClientMutationID)
 		return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
+	}
+	// The fence retires pending executions against transcript rows the
+	// caller owns; they must be durable, not merely recorded, or a crash
+	// that loses them would drop the input from both the transcript and
+	// the journal. A refusal leaves the fence pending -- the state an
+	// owner that died mid-Stop leaves -- and the recovery pass finalizes.
+	if sample.DurabilityProbe != nil {
+		if err := sample.DurabilityProbe(); err != nil {
+			return appwire.TurnInterruptResponse{}, err
+		}
 	}
 	recorded := sample.RecordedSteering
 	if recorded == nil {

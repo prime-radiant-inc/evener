@@ -567,12 +567,6 @@ func (s *Store) Begin(id, text string, payload []byte) (Receipt, bool, error) {
 	if err := s.recordUser(a); err != nil {
 		return Receipt{}, false, err
 	}
-	// The recorded user row licenses dropping the admission's PendingText
-	// repair copy; it must be durable, not merely recorded, or a crash that
-	// loses the row would leave reopen no copy to re-write it from.
-	if err := s.settleRecordDurabilityLocked(); err != nil {
-		return Receipt{}, false, err
-	}
 	a.Status = statusDispatching
 	s.disk.PendingText = ""
 	if err := s.save(); err != nil {
@@ -640,7 +634,15 @@ func (s *Store) recordUser(a *admission) error {
 	turn := schema.NewTurn(schema.TurnUserInput, llm.User(s.disk.PendingText))
 	turn.ClientMutationID = s.disk.Active
 	turn.StableTurnID = a.TurnID
-	return s.record(turn, transcript.PlaceSession)
+	if err := s.record(turn, transcript.PlaceSession); err != nil {
+		return err
+	}
+	// The recorded user row licenses the admission's dispatch and the
+	// PendingText repair copy its callers drop right after: it must be
+	// durable, not merely recorded, or a crash that loses the row would
+	// leave reopen nothing to re-write it from. Both callers -- Begin and
+	// reopen's repair -- inherit the check here, where the row is written.
+	return s.settleRecordDurabilityLocked()
 }
 
 // Interrupt binds a session-scoped stop to the turn that was running when
@@ -814,12 +816,9 @@ func (s *Store) settle(a *admission, terminal bool) error {
 			}
 		}
 	}
-	// PendingText is the repair copy reopen rewrites a missing user row from;
-	// the recorded user row must be durable before the copy is dropped, or a
-	// crash that loses the row would leave reopen nothing to re-write it from.
-	if err := s.settleRecordDurabilityLocked(); err != nil {
-		return err
-	}
+	// PendingText's row is durable -- recordUser's barrier wrote it, or
+	// open's did for a row the file already holds -- so the repair copy
+	// can go.
 	s.disk.PendingText = ""
 	if err := s.save(); err != nil {
 		return err

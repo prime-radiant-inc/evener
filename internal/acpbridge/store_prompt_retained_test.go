@@ -425,3 +425,39 @@ func TestFinishPromptTurnSurvivesABlipAfterDurableRows(t *testing.T) {
 		t.Fatalf("reopened settled user row mark = %+v ok=%t", mark, ok)
 	}
 }
+
+// A retained assistant row must not fail the turn that produced it: the
+// completion write's own sync settles the output debt, where a barrier run
+// ahead of it would report a delegate that finished normally as unsettled
+// and close its harness.
+func TestFinishSettlesRetainedAssistantOutputThroughTheCompletionWrite(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	fs := attachStoreRetainedBarrierWrite(t, s, schema.TurnAssistant, 1)
+	receipt, send, err := s.Begin("m-assistant", "run me", nil)
+	if err != nil || !send {
+		t.Fatalf("Begin: send=%t err=%v", send, err)
+	}
+	if err := s.Append(receipt.TurnID, schema.NewTurn(schema.TurnAssistant, llm.Assistant("partial output"))); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	// Storage recovers for exactly one sync: the turn's output debt gets one
+	// good fsync, then storage fails again. The completion write is the
+	// operation that should spend it -- a barrier run ahead of it steals the
+	// turn's only chance to settle its own output.
+	fs.armSyncBlip(1, 1)
+	if err := s.Finish(receipt.TurnID, StatusCompleted, "end_turn"); err != nil {
+		t.Fatalf("Finish failed a normally-completed turn over its retained output: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	reopened := openStore(t, dir)
+	defer func() { _ = reopened.Close() }()
+	if a := reopened.disk.Receipts["m-assistant"]; a == nil || reopened.disk.Active != "" {
+		t.Fatalf("reopen did not settle the completed admission: active=%q receipt=%+v", reopened.disk.Active, a)
+	}
+	if _, ok := reopened.TranscriptMutationIndex().Completions[receipt.TurnID]; !ok {
+		t.Fatal("reopen is missing the completed turn's row")
+	}
+}
