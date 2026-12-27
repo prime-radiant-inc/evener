@@ -22,7 +22,7 @@ async function start(event) {
   <figure class="ev-demo vp-raw" data-testid="demo">
     <figcaption>
       <a v-if="!running" class="ev-button" href="/try.html" @click="start">Try the demo</a>
-      <span>Answer the agent's question and watch it finish the job. This demo is scripted.</span>
+      <span>Answer the agent's question and watch it finish the job. The demo follows a script. No model runs.</span>
     </figcaption>
     <div class="ev-demo-stage">
       <DemoFrame v-if="running" ref="frame" />

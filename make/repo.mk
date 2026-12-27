@@ -65,10 +65,9 @@ refresh-model-catalog:
 # produces scripts/lib/gate-surface-lib.sh from the Go definition of the gate's
 # test-selection surface. lint-generated runs this target and diffs all of those
 # outputs, so both are gated for staleness by the required lint gate.
-## Run the appwire, maketargetsdoc and knobtable `go generate` directives:
-## the AppWire protocol reference and frontend TypeScript declarations from
-## appwire/protocol.go, the per-family make-target tables in
-## docs/developing-evener/, and the configuration knob table.
+## Regenerate the AppWire reference, TypeScript and Swift bindings, TypeScript
+## reasoning effort data, Make target tables, configuration reference, and
+## gate selection script.
 generate:
 	go generate ./appwire/...
 	go generate ./internal/effortts/...
@@ -87,10 +86,9 @@ clean:
 # install is refused through a symlinked node_modules for the same reason the
 # frontend preflights are: npm ci deletes the existing tree before installing.
 ## Build and validate the public documentation site.
-## proves: Every page in docs-site/publication.json parses with one H1, its
-##   local links and fragments resolve, published assets exist, committed
-##   tutorial evidence matches its manifest, and VitePress renders the site.
-##   Local links across the repository's non-archived Markdown resolve too.
+## proves: Each guide chapter has one H1. The publisher checks local links in
+##   maintained Markdown, validates tutorial evidence, builds the site and demo,
+##   and checks rendered links, assets, and page and export membership.
 ## trigger: Local pre-merge via make merge-approval-gate; CI's Documentation
 ##   workflow runs the same check plus tutorial tours and browser checks.
 ## requires: Node 22, npm, Python 3, the docs-site and frontend installs (the
