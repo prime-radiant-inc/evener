@@ -213,10 +213,10 @@ An absolute path may also name a file in the session's retained artifacts
 directory, `<stateDir>/sessions/<sessionID>/artifacts`. Agents file reports
 there and link them by `file://` URL, so the transcript turns such a link into a
 document read. The artifacts directory is a second boundary beside the current
-directory, never a widening of it: both are resolved by the same containment
-check, and the read opens through whichever root accepted the path. A relative
-path resolves against the current directory only, and a path outside both roots
-is refused. A delegate's artifacts resolve through the live entry that reports
+directory. The server applies the same containment check to each root.
+Relative paths resolve only against the working directory. An absolute path
+must fall within a served root, including the scratch directory described below.
+A delegate's artifacts resolve through the live entry that reports
 it as a running subagent, since they sit under its owner's project state
 directory.
 
@@ -242,17 +242,20 @@ exists and `Thread.evener.artifactsDir` when it serves an artifacts directory.
 An unknown session supplies neither root. For a session on another host, the
 controller forwards the roots its owner announced; it never substitutes its
 own directories. A client can therefore open an absolute path from a remote
-write without guessing where that session ran. Clients bind a link through
-the shared resolver
-([docContent.ts](../../appwire-client/typescript/docContent.ts)), which tries the
-working directory and then the artifacts and scratch roots, so the web
-transcript and the phone's Reader offer the same document for the same link.
-A link that names no root is left an ordinary link rather than promising a
-read the hub would refuse.
+write without guessing where that session ran. The browser binds working file
+links with
+[docContent.ts](../../appwire-client/typescript/docContent.ts). The iPhone
+uses [WorkingFile](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/WorkingFile.swift).
+Both resolve relative paths against the working directory and check absolute
+paths against the session's roots.
 
 Expanding a successful `write_file` in the web transcript shows the literal
 text recorded with the call. If the transcript lacks the text, it shows the
-tool result. **Open beside** opens the current file from the session that
+tool result. [The source renderer](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/bodies.tsx)
+keeps the full recorded text for copying, clips the preview by code point,
+and distinguishes a successful empty write from missing input. Live and failed
+calls cannot present proposed content as a completed write.
+**Open beside** opens the current file from the session that
 wrote it, so later edits appear in the pane without changing the transcript.
 The hub sends a settled successful call's recovered literal source to clients,
 with the aliases the dispatcher accepted shown under their canonical names; the
@@ -260,6 +263,11 @@ recorded call and its agent events keep the model's original bytes for audit.
 For Markdown, **Raw** shows the source of the same preview; **Rendered**
 switches back without another read. **Download** saves the file's original
 bytes in either view, including bytes beyond the preview limit.
+[Remote transfers](../product/remote-sessions.md#documents-and-downloads)
+use a separate request to the owner. Preserve that boundary when adding
+an opener. Never substitute a path on the controller for a missing remote
+file. Test a file larger than two preview windows, a range, a short chunk,
+and an unavailable host with the [route tests](../../cmd/evener-hub/session_document_route_test.go).
 
 A missing archived metadata file returns `ResourceNotFound` (HTTP 404). Other
 metadata read or decode failures return `SessionUnavailable` (HTTP 503), so the
@@ -268,8 +276,8 @@ temporary metadata fault as a missing file. Raw HTTP, image HTTP and AppWire
 document reads share this classification. Once metadata is readable again, the
 next read uses its fresh directory without rebuilding the navigation index.
 
-The browser DocPane and native Reader retain the document's captured target and
-owning session during recovery. The shared
+The browser DocPane retains the document's captured target and
+owning session during recovery. The browser's
 [document read demand](../../appwire-client/typescript/documentReadDemand.ts)
 paces retries while the reader is visible and connected. Hidden or disconnected
 readers preserve demand for re-entry. A text HTTP 404 ends the current paced
@@ -287,13 +295,16 @@ supports `HEAD` and byte ranges, and uses `application/octet-stream` for an
 extension outside its type table. For a host-qualified session the controller
 requests bounded chunks from the owning hub. It never opens a same-named file
 on the controller. If the owner disconnects or the file changes during the
-transfer, the download stops. Ordinary reads still stop at 512 KiB. Native
-saves the attachment to its cache and opens the system share sheet from the
-Reader or a touch-and-hold on a transcript document chip. An explicit Download
-always saves the whole file under its original basename; Open in… keeps the
-preview image the reader was showing. The explicit Download reclaims its own
-private copy, and its per-transfer folder once empty, when that sheet settles;
-Open in… keeps its cached copy.
+transfer, the download stops. Ordinary reads still stop at 512 KiB.
+
+On iPhone, [WorkingFileView](../../ios/Packages/EvenerUI/Sources/EvenerUI/Evidence/WorkingFileView.swift)
+offers **Try again** on failure and pull to refresh after a successful read.
+The [session scope](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/SessionScope.swift)
+checks the session identity before and after the transfer. Each
+[save or share](../native-app.md#save-or-share-a-file-from-a-session)
+downloads a new temporary copy. If the attachment has an expected hash,
+the client verifies it before offering that copy to iOS. After the picker
+or share sheet closes, the view discards its temporary export.
 
 When the owning hub predates this method and reports method-not-found, the
 controller's HTTP route answers 501, even when the owner's working preview

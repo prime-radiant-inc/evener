@@ -56,7 +56,25 @@ An agent can start [delegates, background jobs and watches](concepts.md#delegate
 
 Open a delegate's conversation or a job's output when a summary leaves a gap. A task list is the agent's plan, and a ticked item proves nothing. To stop a whole effort, say whether that includes delegates and detached processes. A detached process survives even a shutdown, so agree how to stop it before you ask for one.
 
-Click a file link in the conversation to read it beside the chat. Expand important tool calls and read their exit status and output.
+Expand important tool calls and check their exit status and output.
+
+## Inspect and download a file
+
+Expand a successful `write_file` call to see what the agent submitted at
+that point. **Copy source** copies the recorded text even if the preview
+cuts it short. An empty file has its own label. If the call has no recorded
+source, you see only the result.
+
+Click a file link in the conversation. On a tool row, you can also click
+the **Open** icon when it appears beside the file. A screen reader announces
+**Open beside** and the path. The pane reads the current file on the
+session's host. Later edits can make it differ from the transcript. For
+Markdown, **Raw** and **Rendered** show two views of the same preview.
+
+Choose **Download** to fetch the whole file, including anything beyond the
+512 KiB text preview. Changing views has no effect on the download. If a
+remote download fails, check the connection to the session's host and its
+Evener version. On an iPhone, use [Save or share](native-app.md#save-or-share-a-file-from-a-session).
 
 ## Review before accepting
 

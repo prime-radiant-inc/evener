@@ -60,6 +60,29 @@ To pair another device from your phone, use **Settings → Current hub → Pair 
 
 Closing the app doesn't stop the agent. When you come back, let it reconnect before you send anything again: a missed reply doesn't mean your message failed.
 
+## Save or share a file from a session
+
+Open a file edit or write in the conversation and tap **Open working file**
+when available. The reader opens the file on the session's host. It may have
+changed since the agent wrote it. For Markdown, switch between **Markdown
+source** and **Rendered Markdown** to inspect the same preview.
+
+- To keep a copy, tap **Save file**, choose a folder, and confirm.
+- To send a copy, tap **Share file** and choose an app or recipient in the
+  iOS share sheet. For a binary file, **Open in another app** opens the same sheet.
+
+Both actions fetch the whole file, even if the preview shows only the first
+512 KiB. A working file can change after you preview it. To share the exact
+copy you checked, save it first, inspect the saved copy, and share it from
+Files. Dismiss the picker or share sheet to cancel before sending. If you
+already chose a destination, check there before you retry.
+
+If a download fails, check your connection. If the alert asks for an update,
+update Evener on the machine it names, then retry. For a remote session you
+may need to check both the paired hub and the session's host. If the contents
+no longer match a staged attachment, obtain the original or attach the new
+version again.
+
 ## Notifications
 
 Turn them on under **Settings → Notifications**. There's no push server, so **background alerts can be late**: iOS decides when the app wakes to check. With Background App Refresh off or Low Power Mode on, alerts arrive only while Evener is open.

@@ -54,6 +54,57 @@ opt-in, the test skips; a requested run fails if its prerequisites are missing.
 It produces no provider-setup screenshots and does not qualify external login,
 billing, or live model behavior. Native verification remains deferred.
 
+## Check procedures that can change or lose work
+
+Run these checks from the repository root. Use disposable state for rehearsals.
+A screenshot can show where a control sits. Check the resulting file, stored
+setting, transcript, or HTTP response independently.
+
+| Procedure | What to verify |
+| --- | --- |
+| [First task](../getting-started.md) and [daily work](../daily-work.md) | Run `node --test docs-site/scripts/documented-shell.test.mjs`. Exercise the published blocks with a new directory, occupied names, symlinks, and an unwritable parent. A failed setup must stop before it can change someone else's project. |
+| [Upgrade](../../UPGRADING.md#before-shutting-down-an-older-session) | [The upgrade rehearsal](../../agent/upgrade_runbook_test.go) keeps the backup unchanged. Copies with legacy delegate jobs or watches can resume and append history, but the retired delegate state stays behind. A fresh root starts a different history. |
+| [Backup](../troubleshooting.md#check-that-a-backup-restores) and [reconstruction](../troubleshooting.md#reconstruct-a-lost-transcript) | [The doctor rehearsals](../../cmd/evener-doctor/recovery_runbook_test.go) compare input hashes and read the staged transcript. For reconstruction, check the cutoff and omissions in `report.json`. Reading a transcript proves neither resumability nor recovery of active jobs. |
+| [Lost access credentials](../evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device) | Use the [isolated token rotation test](../../cmd/evener-hub/tutorial_recovery_test.go). Verify the old bearer and cookie fail after restart and a trusted client can reconnect. Keep live credentials out of the test. |
+| [Device pairing](../device-pairing.md#trust-and-transports) | Check the destination in the approved envelope and the protection of the subsequent connection separately. |
+| [Working files](../native-app.md#save-or-share-a-file-from-a-session) | The [iPhone UI test](../../ios/UITests/EvidenceTests.swift) opens the share sheet. The [core tests](../../ios/Packages/EvenerKit/Tests/EvenerCoreTests/App/WorkingFileTests.swift) check export. To verify delivery, compare the bytes at the chosen destination. Exercise cancellation and retry separately. |
+
+When adding a runnable recipe, check its command against the dispatcher and
+its test selector against the owning module. A root `go test ./...` misses
+nested modules. Check `./evener --help` for installed commands. In
+`./evener-dev --help`, distinguish top-level commands such as
+`./evener-dev tomlcheck` from nested ones such as `./evener-dev dev repo-audit`.
+Document the opt-in for live providers and keep them out of default tests.
+
+## What a native tour would need to prove
+
+The current runner accepts only CLI and web. A mobile browser capture
+cannot verify the iPhone app. Before adding a native surface, run the real
+app on an owned simulator on macOS. Start with the receipt repair. Use a
+disposable hub, synthetic credentials, and the scripted HTTP provider.
+Keep the UI driver responsible for actions and the coordinator responsible
+for checking outcomes before each capture.
+
+- **Receipt.** Prepare the project on the host, start the repair on the
+  phone, and check the diff, unchanged checker, and passing result on the host.
+- **Daily work.** Queue a message, steer it, interrupt, and continue once.
+  Check turn IDs, cancellation, and that each intended write happened once.
+- **Configuration.** Under **Launch defaults**, set the hub-wide **Max rounds**
+  to 1 and then 4. Check each limit on a new session without overrides.
+  Confirm that the existing launch keeps its original setting.
+- **Extensions.** Install the example files on the host. Use the phone to
+  invoke the examples and inspect command, skill, hook, and MCP results.
+
+A native publication change would need twelve new checkpoints alongside
+the existing 24. Version the manifest, validator, and assets together.
+Record the simulator device, runtime, build, and image dimensions. Extend
+the source digest to include the iPhone app, shared Swift packages, and
+native driver. Verify that changing a captured Swift view alone triggers
+the stale evidence warning. Keep the same privacy, integrity, and
+independent review checks. Run native checks separately on macOS without distribution
+uploads or live credentials. Report missing prerequisites and untested
+destinations. Simulator results do not establish camera or device behavior.
+
 ## Run serially
 
 Run these contributor commands from the Evener repository root. Use Node 22,
@@ -96,7 +147,8 @@ publish it.
 
 When a child command fails, the wrapper retains its stdout/stderr in a separate
 owned temporary directory (0700), in `process.json` (0600). The error reports
-only that path. Treat this file as private, inspect it locally, and remove the
+the exit code, step, failure code, location, and private path.
+Treat this file as private, inspect it locally, and remove the
 directory after diagnosis. It is not candidate evidence and must not be copied
 into the site. Successful commands leave no diagnostic file.
 
@@ -198,9 +250,10 @@ The build warns when relevant source bytes differ from the capture. An unrelated
 documentation commit or the later asset commit alone does not trigger that warning.
 New candidates still require both the current revision and source digest.
 
-CI provisions Go, Python, Node, frontend/docs dependencies, and Chromium. It
-executes all four CLI/web scenarios before building and browser-checking the
-docs site. Successful validation retains the sanitized 24-row candidate as the
+CI provisions Go, Python, Node, frontend and site dependencies, and Chromium.
+The tours job executes all four CLI and web scenarios. The site job can build
+and check the site in parallel using the committed assets. Successful
+validation retains the sanitized 24-row candidate as the
 `tutorial-candidate-cli-web` workflow artifact for review, never private raw logs.
 Workflow candidates are not publication approval. Missing requested-lane prerequisites fail. Pages deploys checked-in
 reviewed assets from main, not runtime candidates. Native remains deferred and
