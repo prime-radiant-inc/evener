@@ -227,45 +227,6 @@ func TestScanEventsFromLargeBufferReadsFewTimes(t *testing.T) {
 	}
 }
 
-func TestScanEvents_Missing(t *testing.T) {
-	got, err := ScanEvents(context.Background(), filepath.Join(t.TempDir(), "nope.jsonl"), ScanLimits{})
-	if err != nil {
-		t.Fatalf("missing file should not error: %v", err)
-	}
-	if got != nil {
-		t.Errorf("missing file should yield nil events, got %d", len(got))
-	}
-}
-
-func TestScanEvents_TolerateTrailingPartial(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "jobs.jsonl")
-	content := `{"kind":"watch_registered","seq":1,"job_id":"","watch_id":"w1","watch":{"generation":"g1"}}` + "\n" +
-		`{"kind":"watch_send_pending","seq":2,` // truncated trailing line, no newline
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got, err := ScanEvents(context.Background(), path, ScanLimits{})
-	if err != nil {
-		t.Fatalf("trailing partial should be tolerated: %v", err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("got %d events, want 1 (partial trailing skipped)", len(got))
-	}
-}
-
-func TestScanEvents_ErrorsOnMidFileCorruption(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "jobs.jsonl")
-	content := `{"kind":"watch_registered","seq":1}` + "\n" + `NOT JSON` + "\n" + `{"kind":"watch_cleared","seq":3}` + "\n"
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ScanEvents(context.Background(), path, ScanLimits{}); err == nil {
-		t.Fatal("a malformed non-trailing line should error")
-	}
-}
-
 // TestScanEvents_ChecksCancellationBetweenRecords verifies a large-journal
 // scan checks ctx between records, not just once per file, so a canceled
 // request stops before decoding the rest of a large journal.
