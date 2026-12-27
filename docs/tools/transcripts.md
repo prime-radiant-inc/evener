@@ -1,19 +1,9 @@
 # Session Transcript Tools
 
-Two read-only agent tools, split along one clean seam — *which session?* vs *show me
-this session or job*:
-
-- **`find_session_transcripts`** — discover sessions across the corpus. Returns refs.
-- **`read_transcript`** — view a session or a persisted job's output at the verbosity
-  supported by that ref. Consumes a ref.
-
-The mental model is exactly that: **find returns refs, read consumes a ref.** `find`
-takes filters and hands back session refs; it is never given a session to read — you
-hand that to `read`. `read` always takes one ref. They replace the old `recall` tool.
-This document is the canonical design (workshopped with agent consumers for the
-simplest, easiest surface). The historical decision record is
-`docs/superpowers/specs/2026-08-09-read-transcript-tools-design.md`; the agent-facing prompt steer is
-the transcripts guidance in `agent/prompts/system.md.tmpl`.
+Use `find_session_transcripts` to locate a saved session. Pass a returned
+ref to `read_transcript` to inspect it. If you already have a shell
+`job:` ref or a tool's `artifact:` ref, go straight to `read_transcript`.
+Work within the user's task. All three sources can contain private data.
 
 ## The one rule worth memorizing
 
@@ -199,7 +189,7 @@ establish remote `job_watch` support.
 
 | Param | Applies to | Meaning |
 |-------|-----------|---------|
-| `transcript_ref` | all | session ref / bare id / omitted = current session, or `job:<job_id>` for shell output |
+| `transcript_ref` | all | session ref / bare id / omitted = current session, `job:<job_id>` for shell output, or `artifact:<id>` for retained tool output |
 | `format` | session | `outline` \| `markdown` (default) \| `jsonl`; job refs reject explicit formats other than `markdown`, and explicit `markdown` is a neutral no-op |
 | `range` | session | turn window; defaults to the last 40 turns |
 | `expand_turn` | session markdown | any semantic `Turn N`; returns byte-paged exact `transcript_v2_jsonl` for that turn or its assistant/result span |
@@ -337,14 +327,77 @@ read the session `transcript_ref` carried by the stable `dlg_...` resource.
 
 ### Truncated-result `artifact:` evidence
 
-An `artifact:<id>` ref is an exact capability for generic tool output truncated
-in the current root session tree. It supports default page zero,
-`offset_bytes`, or `output_match`/`context_lines`, but not an explicit format,
-range, or turn expansion. It omits `job_status`; expired capabilities report
-`artifact_expired`. Retention is best effort: when the session could not create
-its artifact store (a temp directory that outlived its directory, for example),
-the truncated result says `retention_failed` instead of carrying a ref, and the
-session starts anyway.
+When a tool cuts a result short, look for `Full output: artifact:…`.
+Copy the entire ref. The root session and its delegates share one
+temporary store. Use it before shutdown or idle retirement. A saved
+conversation can still contain a ref after the underlying data expires.
+
+The artifact contains what the tool returned before Evener applied
+its generic size limit. If `grep` stopped at a match limit or a file
+reader returned only one page, the artifact cannot recover what the
+tool never returned. A preview can also be short without carrying a
+ref. For a background shell, check the `job:` ref.
+
+#### Find an omitted line
+
+Replace `ARTIFACT_REF` with the complete ref, including `artifact:`.
+For a broad grep, start with the original pattern. Adapt it to the
+saved text. Grep can prefix a hit with a path and line number. A
+pattern like `^FAIL` misses `12:FAIL`. Try `FAIL` or use `(?i)fail`
+to ignore case. The original grep options do not carry over. Context
+comes from neighboring lines of the saved result and can cross files.
+
+```json
+{"transcript_ref":"ARTIFACT_REF","output_match":"FAIL|panic","context_lines":2}
+```
+
+1. Read `matches[].line` with `before` and `after`. The byte position
+   is `line_start_byte`. Start there to page around a hit. Context
+   ranges can overlap.
+2. While `search_complete` is false, repeat the search with
+   `offset_bytes` set to `continuation.offset_bytes`. Preserve the
+   expression and context. The next line can already have appeared
+   as context. A supplied offset starts a fresh scan at that byte.
+   Use a line boundary to avoid matching a suffix as a whole line.
+3. Inspect `skipped_oversized_lines` even on a complete search. Each
+   interval gives `start_byte` and `end_byte`. Try less context or
+   read the bytes directly. A skipped interval may contain a match.
+
+[Search](../../agent/retained_output_read.go) returns up to 100 matches
+with at most 64 KiB of serialized match data per call. It reports up to
+100 skipped intervals at a time. Lines over 64 KiB and matches whose
+encoded text and context alone exceed the budget can be skipped.
+An artifact's last line counts even without a newline.
+
+For a shell log, `skipped_partial_prefix` reports a leading fragment
+omitted from search. Evener assumes a partial first line if an older
+pruned log lacks the boundary flag. Even a complete search can miss
+that text. Read raw bytes from `retained_start_bytes` to inspect it.
+
+#### Recover every byte
+
+Pass just `transcript_ref` for the first page. Omit `format`, `range`,
+and `expand_turn` for all artifact operations. A page starts at
+`page.offset_bytes` and contains up to 16 KiB of the original bytes.
+Use `page.data` as UTF-8 when `page.encoding` is `utf8`. Decode
+`base64` pages before joining them. A page boundary can split a
+character.
+
+Pass `continuation.offset_bytes` as the next `offset_bytes` until
+there is no continuation. Check that the sum of `page.bytes_returned`
+from byte zero equals `page.total_bytes`. An offset at the end returns
+an empty page. An artifact always starts at `retained_start_bytes: 0`
+and omits `job_status`.
+
+| Signal | Next step |
+| --- | --- |
+| `retention_failed` | Use the surviving excerpt. Tell the user what is missing. Check the original action's effects before considering a rerun. |
+| `invalid_request` | Check the exact ref, offsets, pattern, and arguments. A path cannot replace a ref. |
+| `artifact_expired` | The ref is unknown in this tree. Look for a durable source such as the saved result or a job log. |
+| `artifact_unavailable` | Evener could not open or read the data. Treat it as missing evidence. |
+
+See [retention and cleanup](../../agent/internal/artifactstore/README.md)
+for the store's budgets, inheritance, and failure handling.
 
 ### Provider forensics
 
@@ -354,10 +407,13 @@ aggregates. Credential values remain excluded from that diagnostic surface.
 
 ## Truncation and size budgets (markdown)
 
-The registry never truncates these tools' output: each format bounds its own output in the
-render/outline layer, and the registry's limit (`transcriptToolMaxChars`, 600k) exists only
-so it never re-truncates a bounded envelope into invalid JSON — a backstop. The markdown
-render layers two bounds under a final cap:
+The registry gives these tools a default limit of 600,000 characters.
+An embedding application can set a lower limit in `ToolOutputLimits`.
+Session markdown requires complete delivery of its envelope and fails
+if the registry would cut it. Other responses, including artifact pages
+and search results, can be clipped. If the JSON is incomplete, check
+the limit before retrying. Following a new receipt for the clipped
+response can repeat the problem.
 
 1. **Per-result line clamp.** In the condensed (non-`full`) view, each rendered result line
    is clamped to `resultLineMaxRunes` (300) characters. This bounds a result with very
@@ -413,8 +469,8 @@ supplemental section naming its real Turn number.
   Entry kinds `read_transcript` omits appear there without a number; a compaction fold copy
   is omitted entirely, so it neither appears nor takes a number. One predicate decides this
   everywhere — `schema.Turn.InPublicTranscript` — so no surface can count its own.
-- **The registry never truncates.** Each format bounds its own output, always rune-safe and
-  reported in `meta`.
+- **Bounded replies.** Check the fields for the operation you used.
+  A custom registry limit can cut a response further.
 - **Honest counts and windows.** `turns_rendered + elided_turns == turns_total`; a default
   read announces it is a window; markers never let the model reason from a wrong window.
 - **Opaque refs, no paths, traversal-safe.**
