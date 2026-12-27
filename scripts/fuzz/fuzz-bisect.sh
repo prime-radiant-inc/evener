@@ -78,6 +78,7 @@ seed_dir="$repo_root/$module/${pkg#./}/testdata/fuzz/$name"
 source "$(dirname "$0")/../lib/scratch-lib.sh" || exit 1
 scratch_dir scratch fuzz-bisect
 trap scratch_rm EXIT
+# shellcheck disable=SC2154 # scratch is assigned by scratch_dir
 cp "$crasher" "$scratch/crasher" || exit 1
 probe="$scratch/probe.sh"
 cat >"$probe" <<'PROBE' || exit 1
