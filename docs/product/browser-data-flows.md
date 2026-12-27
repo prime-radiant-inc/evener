@@ -296,7 +296,8 @@ for the background queue.
    pending mutations, live updates and history reads. It leaves the sending
    instance's `agentSessionId` unchanged.
    The transcript identifies the starting agent in the speaker header,
-   separate from the task body.
+   separate from the task body. It reads the sender from `PendingMutation.actor`
+   while the opening turn is pending and from the history item once recorded.
    The [model-only frame](history-content.md#request-only-frame-escaping)
    stays out of browser history.
    An answer of whole rows, as a daemon without outline history sends it, names

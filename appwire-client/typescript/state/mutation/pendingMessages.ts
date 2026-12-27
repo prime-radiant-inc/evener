@@ -13,7 +13,7 @@ import type { ComposerMention } from "../../composerInput";
 import { canonicalSkillNames } from "../../composerInput";
 import type { ThreadModel } from "../../model";
 import { isQueueParked, SHUT_DOWN_STATUSES } from "../../submitRouting";
-import type { InputItem, PendingMutation } from "../../types.gen";
+import type { InputItem, PendingMutation, SessionActor } from "../../types.gen";
 import { composerVerb } from "./composerMethods";
 import {
   commandMarkers,
@@ -93,6 +93,7 @@ export interface PendingMessage<A extends MutationAttachmentRef = MutationAttach
   ref: string;
   method: PendingMethod;
   state: PendingMessageState;
+  actor?: SessionActor;
   text: string;
   // The bubble's display composition: `text` plus the image placeholder and
   // selection markers. Actions still use the raw `text`.
@@ -538,6 +539,7 @@ function rowFromBase<A extends MutationAttachmentRef>(
     ref: entry.ref,
     method,
     state,
+    ...(pending?.actor ? { actor: pending.actor } : {}),
     text,
     displayText: composeDisplayText(text, images, imageCount, skillNames, commandNames, fileCount),
     textComplete: true,

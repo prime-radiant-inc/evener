@@ -1509,6 +1509,13 @@ test("authoritative pending input replaces the local preview for the same identi
   expect(rows[0]).toMatchObject({ id: "m1", text: "new", state: "steering" });
 });
 
+test("a pending start keeps the assigning agent separate from the task", () => {
+  const actor = { kind: "agent", agentRef: "east:parent", agentSessionId: "instance" };
+  const text = "Compare the two reports";
+  const model = threadModel({ pendingMutations: [pending("opening", "turn/start", text, { actor })] });
+  expect(project({ model })).toMatchObject([{ id: "opening", actor, text, displayText: text }]);
+});
+
 function dehydratedImageRecord(id = "m1"): MutationOutboxRecord {
   const input: InputItem[] = [
     { type: "image", mediaType: "image/png", name: "shot.png", metadata: { marker: "1", size: "4" } },

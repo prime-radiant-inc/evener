@@ -1,3 +1,4 @@
+import AppWireTypes
 import EvenerCore
 import EvenerDesign
 import EvenerMarkdown
@@ -11,6 +12,18 @@ private enum BubbleMetrics {
     /// The least room a bubble leaves on its leading side, so a short message
     /// still reads as the person's bubble at the trailing edge.
     static let leadingRoom: CGFloat = 44
+}
+
+private extension SessionActor {
+    var assigningAgent: String? { kind == "agent" ? agentRef : nil }
+
+    @MainActor @ViewBuilder var assignmentCaption: some View {
+        if let assigningAgent {
+            Text("Assigned by \(assigningAgent)", comment: "Under an assigned task. The placeholder is the assigning agent’s reference.")
+                .textStyle(.caption)
+                .foregroundStyle(Theme.inkTertiary)
+        }
+    }
 }
 
 /// A message the person sent or a task another agent assigned.
@@ -39,12 +52,7 @@ struct PersonBubble: View, Equatable {
                 .deliveredMessageBubble()
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
                 .messageMenu(text: message.text, fork: forkAction)
-            if let assigningAgent {
-                Text("Assigned by \(assigningAgent)", comment: "Under an assigned task. The placeholder is the assigning agent’s reference.")
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.inkTertiary)
-                    .accessibilityHidden(true)
-            }
+            message.actor?.assignmentCaption.accessibilityHidden(true)
             if message.steered {
                 Text("Sent while the agent worked", comment: "Under a message the person steered into a running turn.")
                     .textStyle(.caption)
@@ -61,13 +69,8 @@ struct PersonBubble: View, Equatable {
         ) { Button("OK") {} } message: { Text(verbatim: forkError ?? "") }
     }
 
-    private var assigningAgent: String? {
-        guard let actor = message.actor, actor.kind == "agent" else { return nil }
-        return actor.agentRef
-    }
-
     var voiceOverLabel: LocalizedStringResource {
-        if let assigningAgent {
+        if let assigningAgent = message.actor?.assigningAgent {
             return LocalizedStringResource("Agent \(assigningAgent): \(message.text)", comment: "VoiceOver label of an assigned task. The placeholders are the assigning agent’s reference and the task.")
         }
         return LocalizedStringResource("You: \(message.text)", comment: "VoiceOver label of a message the person sent. The placeholder is the message.")
@@ -128,6 +131,7 @@ struct PendingBubble: View, Equatable {
                         .accessibilityIdentifier("transcript.pending.discard")
                     }
                 }
+            pending.actor?.assignmentCaption
             Label {
                 state
             } icon: {

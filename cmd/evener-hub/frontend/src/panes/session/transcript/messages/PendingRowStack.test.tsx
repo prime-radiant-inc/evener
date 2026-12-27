@@ -176,6 +176,37 @@ test("renders nothing when there are no pending entries, queue rows, or durable 
   expect(container.innerHTML).toBe("");
 });
 
+test.each([
+  { speaker: "agent", actor: { kind: "agent", agentRef: "east:parent", agentSessionId: "instance" } },
+  { speaker: "user", actor: undefined },
+])("a pending turn credits the $speaker separately from its input", async ({ speaker, actor }) => {
+  const text = "Compare the two reports";
+  await hydrate(connectFakeClient(), "ref_a", {
+    evener: {
+      ref: "ref_a",
+      mutationStateAuthoritative: true,
+      capabilities: CAPABILITIES,
+      queue: { revision: 0 },
+      pendingMutations: [
+        {
+          clientMutationId: "opening",
+          method: "turn/start",
+          input: [{ type: "text", text }],
+          executionState: "accepted",
+          projectionState: "pending",
+          ...(actor ? { actor } : {}),
+        },
+      ],
+    },
+  });
+  render(<PendingRowStack ref="ref_a" />);
+  const row = await screen.findByTestId("user-message-item");
+  expect(row.dataset.provisional).toBe("true");
+  expect(within(row).getByTestId("user-bubble").textContent?.trimEnd()).toBe(text);
+  expect(row.dataset.speaker).toBe(speaker);
+  if (actor) expect(row.textContent).toContain(actor.agentRef);
+});
+
 test("renders every steer-family entry as a provisional user message, in the shared order", async () => {
   const fake = connectFakeClient();
   await hydrate(fake, "ref_a");

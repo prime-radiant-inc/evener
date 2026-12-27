@@ -40,6 +40,8 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
     /// The message's text: a queue entry's full text, else its preview. ""
     /// when the hub sent neither.
     public var text: String
+    /// Who started the turn, when the session names them.
+    public var actor: SessionActor?
     public var attachmentCount: Int
     public var attachmentItems: [InputItem] = []
     public var origin: Origin
@@ -258,6 +260,7 @@ public struct PendingRows: Hashable, Sendable {
         var own = pending
         var fromQueue: [(entry: String, input: PendingInput)] = []
         var others: [PendingInput] = []
+        var startActors: [String: SessionActor] = [:]
         // The session numbers its queue's entries as it accepts them.
         func isNumbered(_ entry: String, before other: String) -> Bool {
             entry.compare(other, options: .numeric) == .orderedAscending
@@ -266,6 +269,7 @@ public struct PendingRows: Hashable, Sendable {
         var leftQueue = Set<String>()
         for mutation in projected {
             guard let held = mutation.heldInput(listed: listed) else { continue }
+            if held.kind == .send, !mutation.actor.kind.isEmpty { startActors[held.id] = mutation.actor }
             // A turn took it, or it is numbered before an entry still listed.
             // One numbered after them all can be new, with its queue still to
             // come.
@@ -348,8 +352,9 @@ public struct PendingRows: Hashable, Sendable {
             if input.delivery == .queued { queuedRows.insert(id) }
             rows.append(
                 PendingRow(
-                    id: id, state: state, text: input.text, attachmentCount: input.attachmentCount,
-                    attachmentItems: input.attachmentItems, origin: .pending(clientMutationId: input.id),
+                    id: id, state: state, text: input.text, actor: startActors[input.id],
+                    attachmentCount: input.attachmentCount, attachmentItems: input.attachmentItems,
+                    origin: .pending(clientMutationId: input.id),
                     clientMutationId: input.id, sentHere: localIds.contains(input.id),
                     awaitsHistory: input.delivery == .awaitingHistory))
         }
