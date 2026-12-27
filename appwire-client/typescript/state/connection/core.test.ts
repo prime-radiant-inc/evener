@@ -108,6 +108,7 @@ describe("negotiated connection metadata", () => {
     const connecting = client.connect();
     socketAt(sockets, 0).open();
     await connecting;
+    const connect = vi.spyOn(client, "connect");
     const store = createConnectionStore();
     const snapshots: ConnectionStoreState[] = [];
     store.subscribe((state) => snapshots.push(state));
@@ -117,8 +118,14 @@ describe("negotiated connection metadata", () => {
     expect(snapshots).toEqual([
       { client, state: "ready", serverInfo: nextResult.serverInfo, features: nextResult.features },
     ]);
+    expect(connect).not.toHaveBeenCalled();
     expect(sockets).toHaveLength(1);
     expect(socketAt(sockets, 0).sent.map((frame) => JSON.parse(frame).method)).toEqual(["initialize", "initialized"]);
+
+    const fake = new FakeClient("ready");
+    const fakeStore = createConnectionStore();
+    fakeStore.connect(fake);
+    expect(fakeStore.getState().serverInfo).toBe(fake.initializeResult?.serverInfo);
   });
 
   test("wiring an idle client does not dial or publish negotiated metadata", () => {
@@ -154,6 +161,8 @@ describe("negotiated connection metadata", () => {
     });
     first.emitStateChange("reconnecting");
     first.emitReady(firstResult);
+    expect(store.getState().client).toBe(replacement);
+    expect(store.getState().state).toBe("ready");
     expect(store.getState().serverInfo).toEqual(nextResult.serverInfo);
     expect(store.getState().features).toEqual(nextResult.features);
   });
@@ -228,6 +237,21 @@ describe("createConnectionStore", () => {
     expect(store.getState().state).toBe("ready");
     client.emitStateChange("reconnecting");
     expect(store.getState().state).toBe("reconnecting");
+
+    const held = new FakeClient("connecting");
+    const captured = createConnectionStore();
+    captured.connect(held);
+    expect(captured.getState().state).toBe("connecting");
+
+    const idle = new FakeClient("idle");
+    const mirrored = createConnectionStore();
+    mirrored.connect(idle);
+    idle.emitStateChange("connecting");
+    expect(mirrored.getState().state).toBe("connecting");
+    idle.emitStateChange("ready");
+    expect(mirrored.getState().state).toBe("ready");
+    idle.emitStateChange("reconnecting");
+    expect(mirrored.getState().state).toBe("reconnecting");
   });
 
   test("connect() is a call to the same observable setState, not a bypass of it", () => {
@@ -246,6 +270,7 @@ describe("createConnectionStore", () => {
     store.connect(client);
     store.connect(client);
     expect(tracking.registrations).toBe(1);
+    expect(tracking.detachments).toBe(0);
   });
 
   test("calling connect() again with the same client instance does not notify subscribers", () => {
@@ -303,6 +328,7 @@ describe("createConnectionStore", () => {
 
     store.connect(first);
     expect(firstTracking.registrations).toBe(1);
+    expect(firstTracking.detachments).toBe(0);
 
     store.connect(second);
     expect(firstTracking.detachments).toBe(1);
@@ -313,6 +339,8 @@ describe("createConnectionStore", () => {
     first.emitStateChange("closed");
     expect(store.getState().client).toBe(second);
     expect(store.getState().state).toBe("ready");
+    second.emitStateChange("reconnecting");
+    expect(store.getState().state).toBe("reconnecting");
   });
 
   test("a re-entrant connect() during a state-change dispatch does not leak or double-wire", () => {
@@ -348,6 +376,10 @@ describe("createConnectionStore", () => {
     a.emitStateChange("closed");
     expect(store.getState().client).toBe(b);
     expect(store.getState().state).toBe("ready");
+
+    const next = new FakeClient("ready");
+    store.connect(next);
+    expect(bTracking.detachments).toBe(1);
   });
 
   test("a finite A -> B -> A re-entrant swap cycle leaves exactly one live listener on A", () => {
@@ -486,6 +518,23 @@ describe("createConnectionStore", () => {
 
     store.setState({ client: undefined as unknown as null });
     expect(store.getState().client).toBeNull();
+  });
+
+  // The real client transitions synchronously inside connect()/close(), so a
+  // subscriber that drives it during publication must not have its transition
+  // dropped on the floor.
+  test("a state change during publication is not lost", () => {
+    const store = createConnectionStore();
+    const client = new FakeClient("idle");
+    const stopWatching = store.subscribe(() => {
+      if (store.getState().client === client && client.state === "idle") {
+        client.emitStateChange("connecting");
+      }
+    });
+    store.connect(client);
+    stopWatching();
+
+    expect(store.getState().state).toBe("connecting");
   });
 });
 
