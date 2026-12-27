@@ -77,8 +77,8 @@ func RetireVendorGroup(stateDir, sessionID string) {
 // pid, no new group can have formed under the id (a group's id is its
 // leader's pid), so surviving members are the departed vendor's own
 // descendants — the vendor exited on the worker's death and left them
-// running — and a probe that returns EPERM leaves them alone: a group the
-// caller may not signal is not the caller's to end.
+// running — and a probe that returns EPERM before the signal leaves them alone:
+// a group the caller may not signal is not the caller's to end.
 func ReapVendorGroup(stateDir, sessionID string) int {
 	path, v, ok, err := loadVendorGroup(stateDir, sessionID)
 	if err != nil || !ok {
@@ -130,8 +130,8 @@ func loadVendorGroup(stateDir, sessionID string) (string, vendorGroup, bool, err
 	return path, v, true, nil
 }
 
-// vendorGroupExitTimeout bounds how long a strict reap waits for a signaled
-// group to leave the process table.
+// vendorGroupExitTimeout bounds how long a reap waits for a signaled group to
+// leave the process table.
 const vendorGroupExitTimeout = 5 * time.Second
 
 // ReapVendorGroupStrict ends the claimed harness process group and reports a
@@ -182,16 +182,26 @@ func vendorGroupExitPending(pgid int, startedAt time.Time) (bool, error) {
 
 // waitVendorGroupExit blocks until the signaled group has left the process
 // table. A group that survives the bound is reported, not assumed gone.
+//
+// EPERM does not end the wait: macOS also answers it for a group whose
+// processes are all dead but not yet collected by their parent. A group the
+// caller may not signal keeps answering it, so the bound reports it.
 func waitVendorGroupExit(pgid int) error {
 	deadline := time.Now().Add(vendorGroupExitTimeout)
+	var refused error
 	for {
 		switch err := vendorGroupProbe(pgid); {
 		case errors.Is(err, syscall.ESRCH):
 			return nil
+		case errors.Is(err, syscall.EPERM):
+			refused = err
 		case err != nil:
 			return fmt.Errorf("probe after signal: %w", err)
 		}
 		if !time.Now().Before(deadline) {
+			if refused != nil {
+				return fmt.Errorf("process group did not exit: probe after signal: %w", refused)
+			}
 			return errors.New("process group did not exit")
 		}
 		time.Sleep(10 * time.Millisecond)
