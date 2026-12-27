@@ -43,6 +43,84 @@ func w3subSeedPendingScenario(t *testing.T, fs afero.Fs) (outPath, pendingPath, 
 
 // The consistency-rejection arms: each mutates one sidecar of the otherwise
 // valid prefix-recovery triple and asserts the read is rejected with an error.
+func TestReadValidPendingOutputMetaRejectsInconsistentMetadata(t *testing.T) {
+	tests := []struct {
+		name     string
+		retained int64
+		mutate   func(t *testing.T, fs afero.Fs, pendingPath, finalPath string)
+	}{
+		{
+			name: "pending retained bytes invalid", retained: 10,
+			mutate: func(t *testing.T, fs afero.Fs, pendingPath, _ string) {
+				// TotalBytes < RetainedStart -> outputMetaRetainedBytes error.
+				w2tailWriteMeta(t, fs, pendingPath, outputMeta{TotalBytes: 5, RetainedStart: 20})
+			},
+		},
+		{
+			name: "suffix sha mismatch", retained: 10,
+			mutate: func(t *testing.T, fs afero.Fs, pendingPath, _ string) {
+				// metaRetained<retained but the retained tail hash is wrong.
+				w2tailWriteMeta(t, fs, pendingPath, outputMeta{TotalBytes: 20, RetainedStart: 14, RetainedSHA256: "deadbeef"})
+			},
+		},
+		{
+			name: "final meta corrupt", retained: 10,
+			mutate: func(t *testing.T, fs afero.Fs, _, finalPath string) {
+				// Final metadata is unparseable JSON.
+				if err := afero.WriteFile(fs, finalPath, []byte("{not json"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "final meta missing", retained: 10,
+			mutate: func(t *testing.T, fs afero.Fs, _, finalPath string) {
+				// A valid pending prefix but no final journal to reconcile against.
+				if err := fs.Remove(finalPath); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "final retained bytes invalid", retained: 10,
+			mutate: func(t *testing.T, fs afero.Fs, _, finalPath string) {
+				// Final TotalBytes < RetainedStart -> outputMetaRetainedBytes error.
+				w2tailWriteMeta(t, fs, finalPath, outputMeta{TotalBytes: 2, RetainedStart: 10})
+			},
+		},
+		{
+			name: "final invariant mismatch", retained: 10,
+			mutate: func(t *testing.T, fs afero.Fs, _, finalPath string) {
+				// Final RetainedStart no longer lines up with pending's prefix.
+				w2tailWriteMeta(t, fs, finalPath, outputMeta{TotalBytes: 14, RetainedStart: 5, RetainedSHA256: outputBytesSHA256([]byte("0123"))})
+			},
+		},
+		{
+			name: "metaRetained exceeds retained", retained: 5,
+			mutate: func(t *testing.T, fs afero.Fs, pendingPath, finalPath string) {
+				// metaRetained > retained falls to the equal-check mismatch arm.
+				if err := afero.WriteFile(fs, "job.out", []byte("hello"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				w2tailWriteMeta(t, fs, pendingPath, outputMeta{TotalBytes: 10, RetainedStart: 2})
+				if err := fs.Remove(finalPath); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := afero.NewMemMapFs()
+			outPath, pendingPath, finalPath := w3subSeedPendingScenario(t, fs)
+			tt.mutate(t, fs, pendingPath, finalPath)
+			if _, _, err := readValidPendingOutputMeta(fs, pendingPath, finalPath, outPath, tt.retained); err == nil {
+				t.Fatalf("expected rejection")
+			}
+		})
+	}
+}
+
 func TestW3Sub_ReadValidPendingMeta_RejectionArms(t *testing.T) {
 	t.Run("pending retained bytes invalid", func(t *testing.T) {
 		// TotalBytes < RetainedStart -> outputMetaRetainedBytes error.
