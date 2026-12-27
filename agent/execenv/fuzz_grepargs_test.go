@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// FuzzFc2BuildRipgrepArgs drives buildRipgrepArgsWithFilters — the pure
+// FuzzBuildRipgrepArgs drives buildRipgrepArgsWithFilters — the pure
 // ripgrep argument-vector core lifted out of Grep — over adversarial output
 // modes, glob filters, patterns, and directories. Oracles (beyond never-panic):
 //   - determinism;
@@ -147,7 +147,7 @@ func FuzzBuildRipgrepArgs(f *testing.F) {
 	})
 }
 
-// FuzzFc2ResolveGrepDir drives resolveGrepDir — the pure directory-resolution core
+// FuzzResolveGrepDir drives resolveGrepDir — the pure directory-resolution core
 // shared by Grep's ripgrep and native-fallback arms. Oracles (beyond never-panic):
 //   - determinism;
 //   - a blank/whitespace path under an absolute root resolves to the root;
