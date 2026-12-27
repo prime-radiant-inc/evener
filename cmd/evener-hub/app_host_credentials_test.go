@@ -319,10 +319,11 @@ func TestHostPushCredentials_OneRefusedEntryDoesNotAbortTheRest(t *testing.T) {
 //
 // The report's documented contract is added|updated|skipped|failed, so an
 // action outside it reaching the pane is a contract violation a newer - or
-// hostile - host can drive, and an empty or whitespace-only action is a
-// malformed answer with no outcome in it at all. The host's own text is never
-// thrown away with the failure: the failed entry's reason carries the action
-// name verbatim.
+// hostile - host can drive, and the pane keys on those four names. The host's
+// own text is not thrown away with it: the failed entry's reason quotes it
+// verbatim, which is what the earlier "pass it through" was protecting. An
+// empty or whitespace-only action is not an unknown action, it is a malformed
+// answer with no outcome in it.
 func TestHostPushCredentials_JoinSkipAndActionOutcomes(t *testing.T) {
 	const keylessReason = "vertexish authenticates with Google application-default credentials, which do not read an API key"
 	const futureAction = "deferred"
@@ -352,7 +353,7 @@ func TestHostPushCredentials_JoinSkipAndActionOutcomes(t *testing.T) {
 		wantValue    string
 	}{
 		{
-			name: "implicit provider fallback joins by provider id",
+			name: "implicit provider fallback joins by provider id and is added",
 			// No explicit instance rows at all; the implicit fallback is the
 			// only counterpart, and the name is never passed to instance/list.
 			seedName: "openai", seedValue: "sk-openai-local", key: "openai", wantStored: true,
@@ -385,8 +386,11 @@ func TestHostPushCredentials_JoinSkipAndActionOutcomes(t *testing.T) {
 		},
 		{
 			name: "non-implicit available provider is not a match",
-			// The ID is listed as an available provider, but not as an implicit
-			// one: the host's own fallback requires Implicit.
+			// TestHostPushCredentials_NonImplicitProviderIsNotAMatch pins the implicit half
+			// of the join: an AvailableProviders entry that is not implicit is an
+			// authoring/curation target, not an instance the host resolves a key under, so
+			// a local key naming it is skipped as "no matching instance on the host" and
+			// never forwarded.
 			seedName: "openai-compatible", seedValue: "sk-local", key: "openai-compatible", wantStored: true,
 			host: credentialHost{
 				available: []appwire.ProviderDescriptor{{ID: "openai-compatible", Name: "OpenAI-compatible", Implicit: false}},
@@ -407,10 +411,18 @@ func TestHostPushCredentials_JoinSkipAndActionOutcomes(t *testing.T) {
 			wantReason: `(?s).+`,
 		},
 		{
-			name: "host instance spelled in another case",
-			// Stored under "openai" whatever case the operator typed; the
-			// host's own spelling is what travels as the Provider, since the
-			// host is the side that resolves it.
+			name: "host instance spelled in another case is added with the host's spelling",
+			// TestHostPushCredentials_MatchesAHostInstanceSpelledInAnotherCase pins the join
+			// against spelling. The local store lowercases the keys it holds (Store.Set and
+			// Store.Get), while the host spells its instances as its own providers.toml
+			// authors them, so an exact lookup skipped a mixed-case host instance as "no
+			// matching instance on the host" without ever contacting the host - a push that
+			// silently did nothing for an instance it did have.
+			//
+			// Stored under "openai" whatever case the operator typed.
+			//
+			// The host's own spelling is what travels as the Provider: the host is the
+			// side that resolves it.
 			seedName: "OpenAI", seedValue: "sk-openai-local", key: "openai", wantStored: true,
 			host: credentialHost{
 				instances: []appwire.InstanceEntry{{Name: "OpenAI", Auth: "bearer"}},
@@ -428,12 +440,19 @@ func TestHostPushCredentials_JoinSkipAndActionOutcomes(t *testing.T) {
 			wantValue:       "sk-openai-local",
 		},
 		{
-			name: "keyless scheme is classified by the host",
-			// The controller does not decide a keyless scheme's capability from
-			// the instance-list snapshot: an entry the listing says is gcp-adc
-			// still goes through auth/status and apiKey/conditionalSet, and the
-			// host's own typed skipped and reason are what the report carries.
-			// The entry reached the host with the key as the Value.
+			name: "keyless scheme is classified by the host as skipped with the host's reason",
+			// TestHostPushCredentials_KeylessSchemeIsClassifiedByTheHost pins the Medium
+			// fix: the controller no longer decides a keyless scheme's capability from the
+			// instance-list snapshot. That snapshot is stale by construction - the host's
+			// providers.toml can change between the listing and the push, turning a gcp-adc
+			// row into a key-capable one - and the design puts the classification on the
+			// host's locked conditional set (spec 07: "The policy must be applied atomically
+			// on the host"). So an entry the listing says is gcp-adc still goes through
+			// auth/status + apiKey/conditionalSet, and the host's own typed "skipped" with
+			// its reason is what the report carries.
+			//
+			// The entry reached the host: one status read and one conditional set, with
+			// the key as the Value. The host, not the controller, decides a keyless scheme.
 			seedName: "vertexish", seedValue: "sk-real-key", key: "vertexish", wantStored: true,
 			host: credentialHost{
 				instances: []appwire.InstanceEntry{{Name: "vertexish", Auth: "gcp-adc"}},
