@@ -912,9 +912,11 @@ The builders and the designer made these calls; most are on no board.
 - In a read-only transcript of another agent, touch and hold on a message
   or a notice offers Select text… beside Copy and Share, with no Quote in
   reply.
-- The compact conversation title and subtitle stay in the navigation bar.
-  Scrolling, reversing direction and opening Find leave the title the same
-  size. Scrolling never changes the space above the transcript.
+- The compact title and any state or parent line stay in the navigation
+  bar. The project heads the Session details menu. Activity sits just below
+  the title at the live end. Reading back hides it but keeps warnings.
+  Scrolling and opening Find never resize the title. Hiding activity never
+  shifts the transcript.
 - The match Find left stays in sight until the reader acts. A tap that opens
   or folds a row, or Show more, lets go of that place, as a scroll does.
 

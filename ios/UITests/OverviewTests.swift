@@ -157,13 +157,14 @@ final class OverviewTests: EvenerUITestCase {
     /// The conversation's list.bullet menu lands on a section directly.
     /// Back returns to the directory, and Session details opens that
     /// directory with its Files row from the conversation.
-    func testTheConversationMenuOpensASectionAndSessionDetails() {
-        launch("-demo", "-session", "working")
+    func testTheConversationMenuOpensASectionAndSessionDetails() throws {
+        launch("-demo", "busy", "-session", "working")
 
         tap("conversation.overview")
-        waitFor("conversation.section.agents")
+        let agents = waitFor("conversation.section.agents")
+        try checkStaysTappableWhileStreaming(agents)
         shot("conversation-sections-menu")
-        tap("conversation.section.agents")
+        agents.tap()
         scrollTo("overview.agent")
         tap("BackButton")
         waitFor("overview.directory.agents")

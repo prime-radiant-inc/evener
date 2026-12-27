@@ -329,9 +329,10 @@ working ring or pulse, since work runs on its behalf; a row only a job or an
 armed watch will wake draws no mark, like an idle one, and its line names the
 job or the watches. What asks whether the session's own turn runs (the Stop
 control and the wire's `active` state) does not count a waiting session.
-On the phone, current activity appears once, above the transcript. It stays
-visible when the title scrolls away and uses the Board's reason, such as the
-current intent or a wait on running agents. A newer step or provider retry
+On the phone, current activity appears directly below the compact title at
+the live end. Reading back hides routine activity without moving the
+transcript. Warnings stay visible. The activity uses the Board's reason, such
+as the current intent or a wait on running agents. A newer step or provider retry
 replaces a finished call's intent. A live retry also takes priority over a
 background job. A quiet call still opens its evidence. The conversation keeps
 the longer silence measured by the Board or the thread, so the stuck warning
@@ -1229,6 +1230,8 @@ for these shared ownership contracts.
 
 In the Swift iPhone client, every transcript has a Session details menu,
 including a read-only delegate opened from a transcript card or the Agents list.
+When known, the project name heads the menu, above the Session info shortcut.
+The compact title keeps its state or parent line.
 Choose a section to open it for the session being read, or choose Session details
 for the directory, which includes Files. Tasks puts current steps first,
 followed by remaining steps and a collapsed finished group. Each group keeps

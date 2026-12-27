@@ -2439,7 +2439,14 @@ final class TranscriptTests: EvenerUITestCase {
         launch("-demo", "-session", "working")
         waitFor("transcript")
         waitFor(first("transcript.row."))
-        waitFor("conversation.status")
+        let status = waitFor("conversation.status")
+        waitUntilStill(status, "the activity pill came to rest")
+        let target = status.frame
+        let title = waitFor("conversation.title").frame
+        shot("transcript-following")
+        XCTAssertFalse(element("conversation.project").exists)
+        XCTAssertGreaterThanOrEqual(target.minY, title.maxY)
+        XCTAssertLessThanOrEqual(target.minY - title.maxY, 14)
         let transcript = element("transcript")
         transcript.swipeDown()
         transcript.swipeDown()
@@ -2450,7 +2457,10 @@ final class TranscriptTests: EvenerUITestCase {
 
         // The agent writes on at the end, and the control says so.
         waitFor("transcript.newBelow")
-        waitFor("conversation.status")
+        XCTAssertFalse(status.exists)
+        windowCoordinate(x: target.midX, y: target.midY).tap()
+        XCTAssertFalse(element("sheet.overview").exists)
+        XCTAssertEqual(element("conversation.title").frame, title)
 
         // What the person was reading has not moved.
         XCTAssertEqual(row(reading: label)?.frame, before)
@@ -2458,6 +2468,9 @@ final class TranscriptTests: EvenerUITestCase {
 
         tap("transcript.newBelow")
         waitUntilGone(element("transcript.newBelow"))
+        waitFor(status)
+        XCTAssertEqual(element("conversation.title").frame, title)
+        shot("transcript-following-again")
     }
 
     func testARotationKeepsThePlace() {
@@ -2736,7 +2749,13 @@ final class TranscriptTests: EvenerUITestCase {
     func testLiveConversationDoesNotOfferArchive() {
         openLongConversation()
         tap("conversation.overview")
-        tap("conversation.section.info")
+        let info = waitFor("conversation.section.info")
+        shot("transcript-session-menu")
+        let project = waitFor("conversation.project")
+        // iOS exposes a menu's plain Text as a disabled item.
+        XCTAssertFalse(project.isEnabled)
+        XCTAssertLessThanOrEqual(project.frame.maxY, info.frame.minY)
+        info.tap()
         scrolledTo("overview.info.actions").tap()
         XCTAssertFalse(element("overview.info.action.archive").exists)
     }
@@ -3843,6 +3862,7 @@ final class TranscriptTests: EvenerUITestCase {
         openLongConversation()
         let heading = waitFor("conversation.heading")
         let frame = heading.frame
+        let overview = waitFor("conversation.overview").frame
         let barName = inlineTitle(reading: waitFor("conversation.title").label)
         waitFor(barName)
 
@@ -3850,10 +3870,16 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("find.field")
         waitFor(barName)
         XCTAssertEqual(heading.frame, frame)
+        XCTAssertFalse(element("conversation.find").exists)
+        XCTAssertFalse(element("conversation.overview").exists)
         shot("heading-find")
+        windowCoordinate(x: overview.midX, y: overview.midY).tap()
+        XCTAssertFalse(element("conversation.overview.details").exists)
 
         tap("find.done")
         waitFor(heading)
+        waitFor("conversation.find")
+        waitFor("conversation.overview")
         XCTAssertEqual(heading.frame, frame)
 
         drag(element("transcript"), by: 260)
