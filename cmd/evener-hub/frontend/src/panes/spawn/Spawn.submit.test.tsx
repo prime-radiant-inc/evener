@@ -976,6 +976,7 @@ test("a remote /model value without a provider leaves Start usable", async () =>
   await user.click(screen.getByTestId("spawn-submit"));
 
   await waitFor(() => expect(toastKinds()).toContain("error"));
+  await waitFor(() => expect(screen.getByText(/\/model: unknown value "foo"/)).toBeTruthy());
   expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
   expectStartUsable();
 });

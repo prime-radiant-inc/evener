@@ -179,30 +179,6 @@ test("the host row renders above the working directory", async () => {
   expect(host.compareDocumentPosition(dir) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-// Selecting an already-online remote host is NOT an attach request: the
-// manifest reports the host online (its channel is attached), so the picker must
-// not spend a redundant evener/host/attach on it. Only a host the manifest
-// reports offline needs the dial, and that row's option is disabled, so the
-// Connect affordance in the disconnected-hosts disclosure is the path that
-// reaches it. Before the fix every picker selection dialed, online or not.
-test("selecting an already-online remote host issues no attach call", async () => {
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient();
-  renderSpawn(fake);
-  await settled();
-
-  await chooseHost("buildbox");
-  await settled();
-
-  // The selection still moves the draft - and so the launch target - while
-  // issuing no attach call at all.
-  await waitFor(() => expect(selectedHost()).toBe("Host: buildbox"));
-  expect(attachCalls(fake)).toEqual([]);
-});
-
 // Two rapid activations of one Connect must dial once. The in-flight check
 // cannot read `connectingHosts` state: setConnectingHosts is asynchronous, so
 // two activations in the same batch both read the pre-update set and dial
@@ -1795,72 +1771,4 @@ test("a remote host does not inherit the controller's uncredentialed-default fal
   // No controller-derived model is forwarded; the host resolves its own default.
   expect(params.model).toBeUndefined();
   expect(params.modelProvider).toBeUndefined();
-});
-
-// The same defect from the other direction: a fallback installed while the
-// target was local must be retired when the person switches to a remote host.
-// Only a still-fallback-derived value is cleared - a person's own pick is not.
-test("a controller-catalog fallback model is retired when the target becomes remote", async () => {
-  const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient((f) => {
-    f.on("model/list", () => ({
-      data: [{ provider: "anthropic", model: "claude-sonnet-4-5", displayName: "anthropic/claude-sonnet-4-5" }],
-    }));
-    f.on("evener/launch/resolve", () => ({
-      effective: { model: "openai/gpt-5.5" },
-      layers: {},
-      provenance: {},
-    }));
-  });
-  window.history.pushState({}, "", "/new?dir=/tmp/remote-fallback-flip");
-  renderSpawn(fake);
-  await settled();
-
-  // Local target: the fallback installs the controller's first launchable model.
-  await waitFor(() => expect(modelTrigger().textContent).toContain("anthropic/claude-sonnet-4-5"));
-
-  // Switching to a remote host retires it: it is the controller's model, not
-  // the selected host's.
-  await chooseHost("buildbox");
-  await settled();
-  await waitFor(expectModelReadsDefault);
-  expect(modelTrigger().textContent).not.toContain("claude-sonnet-4-5");
-
-  await fillPrompt(user, "run remotely");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((c) => c.method === "thread/start")).toBe(true));
-
-  const params = fake.calls.find((c) => c.method === "thread/start")?.params as ThreadStartParams;
-  expect(params.source).toBe("buildbox");
-  expect(params.model).toBeUndefined();
-});
-
-// /model takes RAW user text, unlike every other splitModelId caller (which
-// splits a provider/model catalog id that always contains a slash). "foo"
-// splits to provider "foo" with an empty model, which the selected host ignores
-// (its own model field stays empty) - the requested model was silently dropped.
-// It is refused pre-launch with the same unknown-value message the local path
-// uses.
-test("a remote /model value without a provider is refused before launch", async () => {
-  const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient();
-  window.history.pushState({}, "", "/new?dir=/tmp/remote-bare-model");
-  renderSpawn(fake);
-  await settled();
-
-  await chooseHost("buildbox");
-  await user.type(promptField(), "/model foo");
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByTestId("spawn-submit"));
-
-  await waitFor(() => expect(screen.getByText(/\/model: unknown value "foo"/)).toBeTruthy());
-  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
 });
