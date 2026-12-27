@@ -5,12 +5,13 @@ user-invocable: false
 ---
 # Running jobs and delegates
 
-- Check `job_list` before starting duplicate work. If a job or delegate will wake you, finish independent work before yielding.
-- For a delegate, `job_status` sets `needs_attention` when the delegate has input to handle. The flag alone calls for no user action. Check `resumable` before sending more work.
-- Read `last_outcome` to learn how the run ended. For the findings, read the report or follow the delegate's `transcript_ref`. A reason of `attention_consumed_without_report` means the delegate handled a notification quietly. Expect no new report from that run.
+- Check for duplicate work before starting a job or delegate. Use `job_list` for managed jobs and native delegates. Finish independent work before yielding.
+- For a native delegate, `job_status` sets `needs_attention` when the delegate has input to handle. The flag alone calls for no user action. Read `last_outcome` to learn how the run ended. For findings, read the report or follow the delegate's `transcript_ref`. The reason `attention_consumed_without_report` means the delegate handled a notification quietly. Expect no new report from that run.
+- For ACP delegation, call `delegate_read` without arguments to find each child's `latest_run`. Pass that value as `run` to read that run's `phase`, `resumable`, and, after settlement, its outcome and any report text. If you get `next_cursor`, pass it as `cursor` with the same `run` to read the next page.
+- Check `resumable` before following up with either kind of delegate.
 - Keep long external waits (CI, deploys) in your own session. A delegate normally waits for its shell jobs before finishing, so a long job can delay its report. Follow up with `delegate_send`.
 - Keep user-requested services and needed checks alive across turns; stop unneeded helpers before reporting. In one-shot (`TurnEndsProcess`) runs, attach `job_watch(operation="create", source=<job_id>, progress_interval_ms=180000)` to keep a background shell alive until completion (reserve `output_match` for waking on a specific output condition).
-- Inspect quiet targets with `job_status` before stopping (`job_stop` retains output). Run builds, tests, and linters bare—never pipe to `head`/`tail` (pipes destroy the retained transcript without saving context, since Evener already sends a bounded digest); diagnose failures with `read_transcript(transcript_ref, output_match=<regex>, context_lines=5)` when your session serves that tool directly, or inside `run_code` as `tools.read_transcript({transcript_ref, output_match, context_lines})` when it serves the reader only in code mode. Have sandboxed delegates return findings in their result rather than `artifacts_dir`.
+- Inspect quiet shell jobs with `job_status` before stopping (`job_stop` retains output). Run builds, tests, and linters bare—never pipe to `head`/`tail` (pipes destroy the retained transcript without saving context, since Evener already sends a bounded digest); diagnose failures with `read_transcript(transcript_ref, output_match=<regex>, context_lines=5)` when your session serves that tool directly, or inside `run_code` as `tools.read_transcript({transcript_ref, output_match, context_lines})` when it serves the reader only in code mode. Have sandboxed delegates return findings in their result rather than `artifacts_dir`.
 
 ## Wait without reporting early
 

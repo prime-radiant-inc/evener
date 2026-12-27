@@ -175,9 +175,18 @@ reliable way to end a turn, particularly on autonomous wakes.
 ## Verify delivery and replay
 
 Read typed evidence from the tool result. Display text can be truncated.
-A quiet call records `communicate_quiet` and `communicate_quiet_note`.
-[Normalization](../../agent/schema/turn.go) folds whitespace without
-shortening the text otherwise. The terminal inbox can carry daemon
+A successful quiet call records `communicate_quiet` and
+`communicate_quiet_note`. [Normalization](../../agent/schema/turn.go)
+folds whitespace without truncating the quiet note.
+
+Check how the round ended as well. A [post-tool hook](../../agent/session_lifecycle.go)
+can stop the round after Evener saves the result. If no question or
+visible reply wins, the hook stop takes precedence over the quiet
+wait. The steering record uses the first nonempty line of the
+reason, [shortened](../../agent/transcript_util.go) after 160 runes,
+or a default message if the hook gave no reason.
+
+The terminal inbox can carry daemon
 steering. Client steering stays queued. Quiet calls leave the latest
 report intact and produce no `TurnCommunicate` or `EventCommunicate`.
 
