@@ -201,7 +201,12 @@ In a phone browser, use **Back** to return to the conversation.
 
 The file pane reads the current file on the session's host. If the
 agent switched worktrees, a relative path in an old reply can now
-open a different copy. Check the branch before relying on it.
+open a different copy. Check the working directory in the desktop
+session footer. For local sessions, the footer also shows the Git
+branch when Evener can find it. To see a committed version, ask the
+agent for the commit ID and run `git show <commit>:<path>` in the
+repository. Use the path from the repository root.
+
 After the agent saves changes or creates a missing file, choose
 **Reload** on desktop. In a phone browser, go back and reopen the
 link. For Markdown, **Raw** and **Rendered** show two views of the

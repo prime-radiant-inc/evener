@@ -159,9 +159,11 @@ losing the conversation that made the evidence relevant.
   [Open routing](../../cmd/evener-hub/frontend/src/panes/session/transcript/openTranscript.tsx)
   and [retained origins](../../cmd/evener-hub/frontend/src/shell/workspace.ts).
 - **Let filename Open own its placement.** On a settled session route, opening
-  or reopening a filename promotes the source session to main and opens
-  the document beside it. An inspector (`sessionZoom`) keeps its secondary
-  slot when a column opens a file. The routed session stays in main.
+  or reopening a filename moves the exact source pane to main and opens
+  the document beside it. A read-only transcript takes that place even if
+  a session pane shares its ref. When an inspector column opens a file,
+  the inspector (`sessionZoom`) keeps its secondary slot and the routed
+  session stays in main.
   Filename links remain source-bound through popout content updates and redocking.
   The canonical document binding retains that source for Back. Reconnect and
   settled location refresh do not replay the old route over this selection.
