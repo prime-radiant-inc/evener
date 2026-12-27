@@ -40,20 +40,28 @@ means the index is rebuilding. Give it time to finish.
 
 Use the service's state settings on that host. Doctor searches its own
 environment and ignores the hub's `state_glob`. If the service uses a
-different state location, add `--state-dir DIR` to both commands.
+different state location, add `--state-dir DIR` to each command.
 Set `DIR` to the project directory containing `sessions/`. A missing
 result in your shell's default location can mean you searched the
 wrong directory.
 
 ```sh
 evener doctor sessions --json
-evener doctor transcript SESSION --format outline
 ```
 
-Look for the matching entry in `sessions` or `unreadable`. Replace
-`SESSION` with its `transcript_ref`. If that field is empty, follow
-[Doctor session selectors](cli.md#doctor-session-selectors) to name
-the project explicitly. If Doctor reports
+Check `sessions` and `unreadable` for the `transcript_ref`. Missing
+metadata can leave a session out of both arrays. Set `session` to
+the [selector](cli.md#doctor-session-selectors) for your layout.
+
+- Under `evener/projects/`, use `proj:PROJECT_ID:SESSION_ID` when you
+  know the project. Otherwise use the session ID.
+- In a standalone directory with its own `sessions/`, use the returned
+  `local:SESSION_ID` or the bare ID. Keep `--state-dir DIR` on each command.
+
+Run `evener doctor locate "$session"` and check the transcript path.
+The listed project and the one holding the transcript can differ
+for the same ID. Once you confirm the path, run
+`evener doctor transcript "$session" --format outline`. If Doctor reports
 `unsupported transcript format`, keep the original files. Evener
 reads version 2. An operator can
 [check for version 1 and convert a private copy](../cmd/evener-transcript-v2-upgrade/README.md).
@@ -118,20 +126,29 @@ See [how to steer or stop work](daily-work.md#send-steer-or-stop).
 
 ## Inspect a saved session
 
-These read what's on disk and change nothing:
+Choose a [session selector](cli.md#doctor-session-selectors).
+For a known project under `evener/projects/`, set `session` to
+`proj:PROJECT_ID:SESSION_ID`. For a standalone directory containing
+`sessions/`, set it to `local:SESSION_ID` or the bare ID. Add the same
+`--state-dir DIR` to every command, including the checks below.
+
+Confirm the transcript and log paths with
+`evener doctor locate "$session"` before reading. Even a single
+row in `evener doctor sessions --json` can refer to metadata in another
+project. These commands leave saved state unchanged.
 
 ```sh
-evener doctor sessions --json
-evener doctor transcript SESSION --format outline
-evener doctor apilog SESSION --errors
+evener doctor transcript "${session:?}" --format outline
+evener doctor apilog "${session:?}" --errors
 ```
 
-Replace `SESSION` with a [session selector](cli.md#doctor-session-selectors)
-from the first command. Check the output for private information before sharing it.
+Check the output for private information before sharing it.
 
 ### Check a missing reply
 
-Run `evener doctor mutations SESSION --json`. Find the receipt in `journal`.
+[Set `session` and check the path with `locate`](#inspect-a-saved-session).
+
+Run `evener doctor mutations "$session" --json`. Find the receipt in `journal`.
 If Evener rejected the request, read the rejection message.
 
 - For the first message in a local `thread/start`, match the returned
@@ -161,6 +178,8 @@ before you send the request again.
 
 ### Check provider attempts
 
+[Set `session` and verify the API log path with `locate`](#inspect-a-saved-session).
+
 Evener leaves API logging off by default. An empty or missing log tells you
 nothing about how many requests reached the provider. If you need a new
 recording, review what the task will send first. Logs may contain private
@@ -171,7 +190,7 @@ for that directory and select **Off** before the next launch.
 For a CLI run, use `--api-log on`.
 Repeating a request can incur charges.
 
-Run `evener doctor apilog SESSION --summary` for totals. Use `--errors` to
+Run `evener doctor apilog "$session" --summary` for totals. Use `--errors` to
 inspect failed attempts and `--health` to see retries and unsettled groups.
 Several attempts can belong to one model call. An interrupted stream can
 leave the provider's outcome unknown. Use `--validate` to check the file

@@ -22,11 +22,21 @@ Both files live in `<state-dir>/sessions/` on the session host.
   default is off. A session may leave an empty file, or records from only
   some runs under one ID.
 
-If the launch left a session transcript, run
-`evener doctor sessions --json` on its host and substitute
-a returned selector for `SESSION`. Start with `evener doctor apilog SESSION --summary`.
+On the session host, run `evener doctor sessions --json` and set
+`session` to the returned `transcript_ref`. A session without metadata
+can be absent from both arrays. If its transcript survives and you know
+the ID, use that ID or a [qualified selector](../../docs/cli.md#doctor-session-selectors)
+even if the row or reference is missing. Under `evener/projects/`,
+prefer `proj:PROJECT_ID:SESSION_ID` for a known project. For a standalone
+directory with its own `sessions/`, use `local:SESSION_ID` or the bare
+ID and supply the same `--state-dir DIR` on every command.
+
+Run `evener doctor locate "$session"` and
+verify the transcript and API log paths. A bare ID can find a surviving
+transcript in a different project from the listed metadata. Then run
+`evener doctor apilog "$session" --summary`.
 To trace a turn, look for `turn.attempt_group_id` in its transcript entry
-and match it to `attempt_group_id` in `evener doctor apilog SESSION --json`.
+and match it to `attempt_group_id` in `evener doctor apilog "$session" --json`.
 An agent can request a narrow `read_transcript` range with `format: "jsonl"`
 and inspect `content` for the entry. A group ID does not guarantee a
 recording.
@@ -144,7 +154,7 @@ recording off, the logger truncates a recoverable final fragment. A file
 containing just that fragment becomes empty. An invalid complete record
 at the boundary or an oversized fragment prevents opening.
 
-Use `evener doctor apilog SESSION --validate --json` for a full scan.
+Use `evener doctor apilog "$session" --validate --json` for a full scan.
 Check `partial_tail` separately. With only a trailing fragment and no
 invalid complete records, the command reports `clean: true` and exits
 zero. The default decoder validates body contents. `WithMetadataOnly`
