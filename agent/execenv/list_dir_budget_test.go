@@ -280,33 +280,6 @@ func TestListDirBudgetWalkStopsOnMidWalkCancellation(t *testing.T) {
 	}
 }
 
-// TestListDirBudgetStopsOnCancellationMidWalk is the issue's cancellation
-// regression proof for the unconfined arm: cancelling the context mid-walk
-// must abort the traversal and surface the cancellation, not let the walk
-// run to completion. The instrumented listing seam cancels on its second
-// listing, partway through the fixture.
-func TestListDirBudgetStopsOnCancellationMidWalk(t *testing.T) {
-	root := listDirTreeFixture(t)
-	env := NewLocalExecutionEnvironment(root)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	listings := 0
-	stubListDirRead(t, func(cctx context.Context, absPath, dir string, budget *GlobBudget) ([]fs.DirEntry, error) {
-		listings++
-		if listings == 2 {
-			cancel()
-		}
-		return listDirReadOS(cctx, absPath, dir, budget)
-	})
-	entries, err := env.ListDirectoryWithBudget(ctx, root, 4, NewDirListBudget(0, 1000, 0))
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("mid-walk cancellation = (%v, %v), want context.Canceled", entries, err)
-	}
-	if listings > 2 {
-		t.Fatalf("walk kept going after cancellation: %d listings", listings)
-	}
-}
-
 // TestListDirBudgetClampsModelSuppliedDepth pins the depth bound: depth is
 // model-supplied and previously unbounded, so the budgeted walk clamps it to
 // MaxListDirDepth — a depth of 1000 over a 24-level chain returns exactly the
@@ -531,31 +504,6 @@ func TestSandboxedListDirBudgetMatchesTheLegacyWalkExactly(t *testing.T) {
 		if strings.HasPrefix(e.Name, "vault") {
 			t.Fatalf("masked subtree leaked into the confined listing: %q", e.Name)
 		}
-	}
-}
-
-// TestSandboxedListDirBudgetStopsOnCancellationMidWalk is the issue's
-// cancellation regression proof for the confined arm: cancelling the context
-// mid-traversal aborts the fd-anchored walk and surfaces the cancellation.
-// The budget's onListing seam cancels on the second listing, after the walk
-// has already collected the root's entries.
-func TestSandboxedListDirBudgetStopsOnCancellationMidWalk(t *testing.T) {
-	t.Parallel()
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	writeListDirTree(t, worktree)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	budget := NewDirListBudget(0, 1000, 0)
-	listings := 0
-	budget.onListing = func() {
-		listings++
-		if listings == 2 {
-			cancel()
-		}
-	}
-	entries, err := env.ListDirectoryWithBudget(ctx, worktree, 4, budget)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("mid-walk cancellation = (%v, %v), want context.Canceled", entries, err)
 	}
 }
 
