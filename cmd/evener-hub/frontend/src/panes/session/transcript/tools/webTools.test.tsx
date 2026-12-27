@@ -60,7 +60,8 @@ test("web_fetch: body is a ContextCard - source line, snippet, and the page's re
 // opener, read from argumentsJSON even when the output isn't JSON or the
 // fetch failed. kata xw3t: summaryLink returns that same URL under the same
 // http(s)-only rule, so the collapsed and expanded surfaces never disagree.
-test.each([
+type LinkCase = [string, string, string | undefined, [string[], (string | RegExp)[], string[], string | undefined]];
+test.each<LinkCase>([
   [
     "a non-http(s) url still shows as source text, never as a link",
     '{"url":"ftp://example.com/file","question":"q"}',
