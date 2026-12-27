@@ -454,9 +454,9 @@ func TestGrepRgDisclosesWhenTheTailRecordIsCapped(t *testing.T) {
 	}
 }
 
-// TestGrepRgShowsTheRecordAfterACaptureEndingOnABoundary is that finding as the
-// model sees it: the record after the cap is retained whole, so the result must
-// carry it and must not disclose a truncation that did not happen.
+// TestGrepRgShowsTheRecordAfterACaptureEndingOnABoundary: the record after a cap
+// that ends on a record boundary is retained whole, so the result must carry it
+// and must not disclose a truncation that did not happen.
 func TestGrepRgShowsTheRecordAfterACaptureEndingOnABoundary(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	stubGrepRetainedBytes(t, len("1:a\n"))
