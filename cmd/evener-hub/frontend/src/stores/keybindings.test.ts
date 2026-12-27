@@ -7,6 +7,7 @@ import {
   serializeChord,
 } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { keybindingsRegistry } from "../keybindings/appRegistry";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
@@ -287,6 +288,35 @@ describe("keybindings store: client replacement (stale-hub window)", () => {
 });
 
 describe("keybindings store: support loss", () => {
+  test("a same-client reconnect serving a LOWER revision (hub restarted, state reset) applies authoritatively", async () => {
+    let payload = overridesPayload(5, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
+    const client = new FakeClient("ready");
+    client.on("evener/settings/keybindings/get", () => payload);
+    await wireClient(client, true);
+    expect(bindingsFor(ACTIONS.paletteOpen).map((b) => b.id)).toEqual([`${ACTIONS.paletteOpen}#override`]);
+    expect(keybindingsStore.getState().revision).toBe(5);
+
+    // The hub restarted behind the SAME client connection: its state file is
+    // fresh, so the reconnect's refresh legitimately serves revision 0. The
+    // ready flap invalidates the generation, and the revision baseline must
+    // reset with it - otherwise applyHubOverrides' stale guard rejects the
+    // authoritative payload on every refresh, the old shortcut stays live,
+    // and editing stays silently disabled (roborev PR #884 round 11). This
+    // is the finding-34 reset extended to the plain ready flap.
+    payload = overridesPayload(0, []);
+    const initialize = await client.connect();
+    client.emitStateChange("idle");
+    client.emitReady({ ...initialize, features: { ...initialize.features, keybindingsSettings: true } });
+    await nextMacrotask();
+    expect(keybindingsStore.getState().loaded).toBe(true);
+
+    expect(keybindingsStore.getState().revision).toBe(0);
+    expect(bindingsFor(ACTIONS.paletteOpen).map((b) => b.id)).toEqual([
+      ACTIONS.paletteOpen,
+      `${ACTIONS.paletteOpen}#mod-twin`,
+    ]);
+  });
+
   test("a transient disconnect of a SUPPORTED hub keeps the overrides applied", async () => {
     // The ruled behavior, pinned: while a supported hub is temporarily
     // unreachable the feature set is unknown, not contradicted - the rows
