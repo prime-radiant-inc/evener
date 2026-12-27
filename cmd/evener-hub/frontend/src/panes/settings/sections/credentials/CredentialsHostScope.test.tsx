@@ -24,7 +24,7 @@ import { emptyStateReasons } from "../../../../widgets/emptystate/emptyStateTest
 import { getToasts, resetToastStoreForTests } from "../../../../widgets/toast/store";
 import { shownReasons, statusReasons } from "../reasonTestUtils";
 import { CredentialsHostScope } from "./CredentialsHostScope";
-import { CONTROLLER_LIST, CONTROLLER_ROW, HOST_LIST, HOST_ROW } from "./credentialsHostScopeFixtures";
+import { CONTROLLER_LIST, CONTROLLER_ROW, HOST_LIST, HOST_ROW } from "./credentialsHostScope.testFixture";
 import { instance } from "./credentialsTestUtils";
 
 // The surface's states, read from their markers rather than from the words it

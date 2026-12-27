@@ -21,7 +21,7 @@ import { resetToastStoreForTests } from "../../../../widgets/toast/store";
 import Settings from "../../Settings";
 import { shownReasons, statusReasons } from "../reasonTestUtils";
 import { CredentialsHostScope } from "./CredentialsHostScope";
-import { CONTROLLER_LIST, HOST_LIST } from "./credentialsHostScopeFixtures";
+import { CONTROLLER_LIST, HOST_LIST } from "./credentialsHostScope.testFixture";
 import { instance } from "./credentialsTestUtils";
 
 // What the push action and the listing above it say, read by reason rather
