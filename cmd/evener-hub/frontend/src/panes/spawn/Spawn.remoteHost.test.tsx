@@ -1520,7 +1520,7 @@ test("a remote submit writes no controller spawn defaults", async () => {
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
   const started = fake.calls.find((entry) => entry.method === "thread/start");
-  expect(started?.params).toMatchObject({ source: "buildbox" });
+  expect(started?.params).toMatchObject({ source: "buildbox", cwd: "/srv/remote-submit" });
 
   // The per-project blob a local spawn of the same path would read is untouched
   // (component 07b review, round four: the cwd key cannot distinguish the two;
@@ -1536,6 +1536,8 @@ test("a remote submit writes no controller spawn defaults", async () => {
   resetSpawnDraftsForTests();
   renderSpawn(fake);
   await settled();
+  expectModelReadsDefault();
+  expect(modelTrigger().textContent).not.toContain("gpt-4o");
 });
 
 // --- host-switch hardening (Component 07b review, round four) ---------------
