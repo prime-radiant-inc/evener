@@ -264,6 +264,24 @@ function locationResource(
     },
   );
 }
+function revealLocationResource(
+  ref: string,
+  location: Partial<NavigationSessionLocation> = {},
+  sessionOverrides: Partial<NavigationSessionSummary> = {},
+): ResourceState<NavigationSessionLocation> {
+  return resource(
+    { kind: "location", ref },
+    {
+      generation_id: "g1",
+      revision: 1,
+      ref,
+      top_level_ref: ref,
+      top_level: true,
+      ...location,
+      session: summary({ ref, ...sessionOverrides }),
+    },
+  );
+}
 function catalogResource(
   projects: Array<{
     key: string;
@@ -1052,153 +1070,122 @@ describe("resource-backed Rail", () => {
     }
   });
 
-  test("a reveal opens the Projects section it lands in", async () => {
-    const restoreScroll = stubScrollIntoView();
-    localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ "section:projects": false, "projectnode:p": true }));
-    installState([
-      catalogResource([{ key: "p", name: "Proj", session_count: 1 }]),
-      projectResource("p", [summary({ ref: "local:target", title: "Target row" })]),
-      resource(
-        { kind: "location", ref: "local:target" },
-        {
-          generation_id: "g1",
-          revision: 1,
-          ref: "local:target",
-          top_level_ref: "local:target",
-          top_level: true,
-          project_key: "p",
-          tier: "current",
-          session: summary({ ref: "local:target", title: "Target row" }),
-        },
-      ),
-    ]);
-    const consumed = vi.fn();
-    try {
-      render(<Rail revealTarget="local:target" onRevealConsumed={consumed} />);
-      await act(async () => undefined);
-      expect(sectionDisclosure("Projects").getAttribute("aria-expanded")).toBe("true");
-      expect(within(sectionRoot("Projects")).getByText("Target row")).toBeTruthy();
-      expect(consumed).toHaveBeenCalledTimes(1);
-    } finally {
-      restoreScroll();
-    }
-  });
-
-  test("a reveal opens a pinned section it lands in", async () => {
-    const restoreScroll = stubScrollIntoView();
-    localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ "pinsection:pins": false }));
-    installState([
-      resource(
-        { kind: "pin_catalog", offset: 0, limit: 100 },
-        { generation_id: "g1", revision: 1, pin_sections: [{ id: "pins", name: "Pins", count: 1 }], remaining: 0 },
-      ),
-      resource(
-        { kind: "pin_section", sectionId: "pins", offset: 0, limit: 50 },
-        {
-          generation_id: "g1",
-          revision: 1,
-          sessions: [summary({ ref: "pin-ref", title: "Pinned row" })],
-          remaining: 0,
-        },
-      ),
-      resource(
-        { kind: "location", ref: "pin-ref" },
-        {
-          generation_id: "g1",
-          revision: 1,
-          ref: "pin-ref",
-          top_level_ref: "pin-ref",
-          top_level: true,
-          pin_section_id: "pins",
-          session: summary({ ref: "pin-ref" }),
-        },
-      ),
-    ]);
-    const consumed = vi.fn();
-    try {
-      render(<Rail revealTarget="pin-ref" onRevealConsumed={consumed} />);
-      await act(async () => undefined);
-      expect(sectionDisclosure("Pins").getAttribute("aria-expanded")).toBe("true");
-      expect(within(sectionRoot("Pins")).getByText("Pinned row")).toBeTruthy();
-      expect(consumed).toHaveBeenCalledTimes(1);
-    } finally {
-      restoreScroll();
-    }
-  });
+  const revealVisibleCases = [
+    {
+      name: "a reveal opens the Projects section it lands in",
+      expansion: { "section:projects": false, "projectnode:p": true },
+      resources: [
+        catalogResource([{ key: "p", name: "Proj", session_count: 1 }]),
+        projectResource("p", [summary({ ref: "local:target", title: "Target row" })]),
+        revealLocationResource("local:target", { project_key: "p", tier: "current" }, { title: "Target row" }),
+      ],
+      revealTarget: "local:target",
+      expectedSection: "Projects",
+      expectedRow: "Target row",
+    },
+    {
+      name: "a reveal opens a pinned section it lands in",
+      expansion: { "pinsection:pins": false },
+      resources: [
+        resource(
+          { kind: "pin_catalog", offset: 0, limit: 100 },
+          { generation_id: "g1", revision: 1, pin_sections: [{ id: "pins", name: "Pins", count: 1 }], remaining: 0 },
+        ),
+        resource(
+          { kind: "pin_section", sectionId: "pins", offset: 0, limit: 50 },
+          {
+            generation_id: "g1",
+            revision: 1,
+            sessions: [summary({ ref: "pin-ref", title: "Pinned row" })],
+            remaining: 0,
+          },
+        ),
+        revealLocationResource("pin-ref", { pin_section_id: "pins" }),
+      ],
+      revealTarget: "pin-ref",
+      expectedSection: "Pins",
+      expectedRow: "Pinned row",
+    },
+  ];
+  test.each(revealVisibleCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { expansion, resources, revealTarget, expectedSection, expectedRow }) => {
+      const restoreScroll = stubScrollIntoView();
+      localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify(expansion));
+      installState(resources);
+      const consumed = vi.fn();
+      try {
+        render(<Rail revealTarget={revealTarget} onRevealConsumed={consumed} />);
+        await act(async () => undefined);
+        expect(sectionDisclosure(expectedSection).getAttribute("aria-expanded")).toBe("true");
+        expect(within(sectionRoot(expectedSection)).getByText(expectedRow)).toBeTruthy();
+        expect(consumed).toHaveBeenCalledTimes(1);
+      } finally {
+        restoreScroll();
+      }
+    },
+  );
 
   // The fold a project is revealed in and the catalog that carries it must
   // come from one decision: a legacy test_runs summary renders in Projects,
   // while its page still comes from the test_runs catalog. The catalog and
   // the project root are left unloaded so the reveal reaches the request path
   // instead of finding the row already rendered.
-  test("a reveal of a legacy test-run project opens Projects and loads its source catalog", async () => {
+  const revealCatalogCases = [
+    {
+      name: "a reveal of a legacy test-run project opens Projects and loads its source catalog",
+      expansion: { [PROJECTS_SECTION_KEY]: false },
+      resources: [
+        resource(
+          { kind: "catalog", catalog: "test_runs", offset: 0, limit: 100 },
+          {
+            generation_id: "g1",
+            revision: 1,
+            projects: [{ key: "tr", name: "Test run", session_count: 1 }],
+            remaining: 0,
+          },
+        ),
+        revealLocationResource("local:target", { project_key: "tr", tier: "current" }, { title: "Target row" }),
+      ],
+      expectedExpandedKey: PROJECTS_SECTION_KEY,
+      expectedDisclosure: "Projects",
+      expectedCatalog: "test_runs",
+      expectedProject: "tr",
+    },
+    {
+      name: "a reveal of an archived project opens Archived sessions and loads its catalog",
+      expansion: {},
+      resources: [
+        resource(
+          { kind: "catalog", catalog: "archived_projects", offset: 0, limit: 100 },
+          {
+            generation_id: "g1",
+            revision: 1,
+            projects: [{ key: "old", name: "Old project", session_count: 1 }],
+            remaining: 0,
+          },
+        ),
+        revealLocationResource("local:target", { project_key: "old" }),
+      ],
+      expectedExpandedKey: ARCHIVED_SECTION_KEY,
+      expectedDisclosure: /Archived sessions/,
+      expectedCatalog: "archived_projects",
+      expectedProject: "old",
+    },
+  ];
+  test.each(revealCatalogCases.map(({ name, ...fields }) => [name, fields] as const))("%s", async (_name, row) => {
+    const { expansion, resources, expectedExpandedKey, expectedDisclosure, expectedCatalog, expectedProject } = row;
     const loadCatalog = vi.fn().mockResolvedValue(undefined);
     const loadProject = vi.fn().mockResolvedValue(undefined);
-    localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ [PROJECTS_SECTION_KEY]: false }));
-    installState([
-      resource(
-        { kind: "catalog", catalog: "test_runs", offset: 0, limit: 100 },
-        {
-          generation_id: "g1",
-          revision: 1,
-          projects: [{ key: "tr", name: "Test run", session_count: 1 }],
-          remaining: 0,
-        },
-      ),
-      resource(
-        { kind: "location", ref: "local:target" },
-        {
-          generation_id: "g1",
-          revision: 1,
-          ref: "local:target",
-          top_level_ref: "local:target",
-          top_level: true,
-          project_key: "tr",
-          tier: "current",
-          session: summary({ ref: "local:target", title: "Target row" }),
-        },
-      ),
-    ]);
+    localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify(expansion));
+    installState(resources);
     navigationStore.setState({ loadCatalog, loadProject });
     render(<Rail revealTarget="local:target" />);
     await act(async () => undefined);
-    expect(navigationStore.getState().expanded.get(PROJECTS_SECTION_KEY)).toBe(true);
-    expect(loadCatalog).toHaveBeenCalledWith("test_runs");
-    expect(loadProject).toHaveBeenCalledWith("tr");
-  });
-
-  test("a reveal of an archived project opens Archived sessions and loads its catalog", async () => {
-    const loadCatalog = vi.fn().mockResolvedValue(undefined);
-    const loadProject = vi.fn().mockResolvedValue(undefined);
-    installState([
-      resource(
-        { kind: "catalog", catalog: "archived_projects", offset: 0, limit: 100 },
-        {
-          generation_id: "g1",
-          revision: 1,
-          projects: [{ key: "old", name: "Old project", session_count: 1 }],
-          remaining: 0,
-        },
-      ),
-      resource(
-        { kind: "location", ref: "local:target" },
-        {
-          generation_id: "g1",
-          revision: 1,
-          ref: "local:target",
-          top_level_ref: "local:target",
-          top_level: true,
-          project_key: "old",
-          session: summary({ ref: "local:target" }),
-        },
-      ),
-    ]);
-    navigationStore.setState({ loadCatalog, loadProject });
-    render(<Rail revealTarget="local:target" />);
-    await act(async () => undefined);
-    expect(sectionDisclosure(/Archived sessions/).getAttribute("aria-expanded")).toBe("true");
-    expect(loadCatalog).toHaveBeenCalledWith("archived_projects");
-    expect(loadProject).toHaveBeenCalledWith("old");
+    expect(navigationStore.getState().expanded.get(expectedExpandedKey)).toBe(true);
+    expect(sectionDisclosure(expectedDisclosure).getAttribute("aria-expanded")).toBe("true");
+    expect(loadCatalog).toHaveBeenCalledWith(expectedCatalog);
+    expect(loadProject).toHaveBeenCalledWith(expectedProject);
   });
 
   test("archived project rows fold by local date and each fold toggles its own rows", () => {
@@ -3625,52 +3612,51 @@ describe("resource-backed Rail", () => {
       { kind: "project", id: "p", archived: true, source: "host-a" },
     ]);
   });
-  test("asks every owner of a merged project favorite and warns about the one that failed", async () => {
-    installState([catalogResource([{ key: "p", name: "Merged", session_count: 2, sources: ["local", "host-a"] }])]);
-    navigationStore.setState({ applyNavigationMutation: vi.fn().mockResolvedValue(undefined) });
-    const client = new FakeClient();
-    client.on("evener/favorite/set", (params) => {
-      if (params.source === "host-a") throw new Error("host-a favorite store unreachable");
-      return { ok: true, navigation: { generation_id: "g1", targets: [] } };
-    });
-    connectionStore.getState().connect(client);
-    render(<Rail />, client);
-
-    fireEvent.click(screen.getByRole("button", { name: /actions for merged/i }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Add to pinned" }));
-    await act(async () => undefined);
-
-    // A partial fan-out is a commit for the owners that answered: the row's
-    // decision is presented from the settled set and the failed owner is
-    // named, instead of the whole update being reported as a clean failure.
-    expect(client.calls.map((call) => call.params)).toEqual([
-      { kind: "project", id: "p", favorited: true },
-      { kind: "project", id: "p", favorited: true, source: "host-a" },
-    ]);
-    expect(getToasts().some((toast) => /Favorite not updated everywhere: host-a did not answer/.test(toast.text))).toBe(
-      true,
-    );
-    expect(getToasts().some((toast) => /Couldn't update favorite/.test(toast.text))).toBe(false);
-  });
-  test("warns about the owner a merged project archive could not reach", async () => {
-    installState([catalogResource([{ key: "p", name: "Merged", session_count: 2, sources: ["local", "host-a"] }])]);
-    navigationStore.setState({ applyNavigationMutation: vi.fn().mockResolvedValue(undefined) });
-    const client = new FakeClient();
-    client.on("evener/archive/set", (params) => {
-      if (params.source === "host-a") throw new Error("host-a archive store unreachable");
-      return { ok: true, navigation: { generation_id: "g1", targets: [] } };
-    });
-    connectionStore.getState().connect(client);
-    render(<Rail />, client);
-
-    fireEvent.click(screen.getByRole("button", { name: /actions for merged/i }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Archive project" }));
-    await act(async () => undefined);
-
-    expect(
-      getToasts().some((toast) => /Archive state not updated everywhere: host-a did not answer/.test(toast.text)),
-    ).toBe(true);
-  });
+  const partialFanOutCases = [
+    {
+      name: "asks every owner of a merged project favorite and warns about the one that failed",
+      method: "evener/favorite/set",
+      error: "host-a favorite store unreachable",
+      menuItem: "Add to pinned",
+      expectedCalls: [
+        { kind: "project", id: "p", favorited: true },
+        { kind: "project", id: "p", favorited: true, source: "host-a" },
+      ],
+      expectedToast: /Favorite not updated everywhere: host-a did not answer/,
+    },
+    {
+      name: "warns about the owner a merged project archive could not reach",
+      method: "evener/archive/set",
+      error: "host-a archive store unreachable",
+      menuItem: "Archive project",
+      expectedCalls: [
+        { kind: "project", id: "p", archived: true },
+        { kind: "project", id: "p", archived: true, source: "host-a" },
+      ],
+      expectedToast: /Archive state not updated everywhere: host-a did not answer/,
+    },
+  ];
+  test.each(partialFanOutCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { method, error, menuItem, expectedCalls, expectedToast }) => {
+      installState([catalogResource([{ key: "p", name: "Merged", session_count: 2, sources: ["local", "host-a"] }])]);
+      navigationStore.setState({ applyNavigationMutation: vi.fn().mockResolvedValue(undefined) });
+      const client = new FakeClient();
+      client.on(method as "evener/favorite/set", (params) => {
+        if (params.source === "host-a") throw new Error(error);
+        return { ok: true, navigation: { generation_id: "g1", targets: [] } };
+      });
+      connectionStore.getState().connect(client);
+      render(<Rail />, client);
+      fireEvent.click(screen.getByRole("button", { name: /actions for merged/i }));
+      fireEvent.click(screen.getByRole("menuitem", { name: menuItem }));
+      await act(async () => undefined);
+      // A partial fan-out commits the owners that answered and names the failed owner instead.
+      expect(client.calls.map((call) => call.params)).toEqual(expectedCalls);
+      expect(getToasts().some((toast) => expectedToast.test(toast.text))).toBe(true);
+      expect(getToasts().some((toast) => /Couldn't update (favorite|archive state)/.test(toast.text))).toBe(false);
+    },
+  );
   test("a coalesced project row favorites and archives each member key with its own source", async () => {
     installState([
       catalogResource([
@@ -4681,86 +4667,65 @@ describe("host grouping (organize by)", () => {
     expect(screen.getByRole("heading", { name: "Hosts" })).toBeTruthy();
   });
 
-  test("a host branch born mid-session opens itself instead of hiding the rows on screen", async () => {
-    prefsStore.setState({ sidebarGrouping: "project-host" });
-    localStorage.removeItem(EXPANSION_STORAGE_KEY);
-    const local = summary({ ref: "local:l1", session_id: "l1", title: "Local row", host_id: "local", state: "active" });
-    installState(
-      [
-        catalogResource([{ key: "p", name: "Project", session_count: 2, sources: ["local", "devbox"] }]),
-        projectResource("p", [local], 1),
-      ],
-      remoteManifest(),
-    );
-    render(<Rail />);
-    fireEvent.click(screen.getByText("Project"));
-    await act(async () => undefined);
-    const projects = sectionRoot("Projects");
-    // The project's loaded rows sit on this hub alone, so they render flat.
-    expect(within(projects).getByText("Local row")).toBeTruthy();
-    // The reveal brings the second host's rows: the branches that appear
-    // must open themselves - rows already on screen must not vanish
-    // behind a collapsed branch.
-    const loaded = projectResource("p", [
-      local,
-      summary({ ref: "devbox:d1", session_id: "d1", title: "Devbox row", host_id: "devbox", state: "active" }),
-    ]);
-    act(() => {
-      navigationStore.setState((state) => ({
-        resources: new Map([...state.resources, [keyID(loaded.key), loaded]]),
-      }));
-    });
-    await act(async () => undefined);
-    try {
-      expect(within(projects).getByText("Local row")).toBeTruthy();
-      expect(within(projects).getByText("Devbox row")).toBeTruthy();
-    } finally {
+  const midSessionCases = [
+    {
+      name: "a host branch born mid-session opens itself instead of hiding the rows on screen",
+      sidebarGrouping: "project-host" as const,
+      sectionName: "Projects",
+    },
+    {
+      name: "a host-first copy that gains rows mid-session opens itself instead of hiding them",
+      sidebarGrouping: "host-project" as const,
+      sectionName: "Hosts",
+    },
+  ];
+  test.each(midSessionCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { sidebarGrouping, sectionName }) => {
+      prefsStore.setState({ sidebarGrouping });
       localStorage.removeItem(EXPANSION_STORAGE_KEY);
-    }
-  });
-
-  test("a host-first copy that gains rows mid-session opens itself instead of hiding them", async () => {
-    prefsStore.setState({ sidebarGrouping: "host-project" });
-    localStorage.removeItem(EXPANSION_STORAGE_KEY);
-    const local = summary({ ref: "local:l1", session_id: "l1", title: "Local row", host_id: "local", state: "active" });
-    installState(
-      [
-        catalogResource([{ key: "p", name: "Project", session_count: 2, sources: ["local", "devbox"] }]),
-        projectResource("p", [local], 1),
-      ],
-      remoteManifest(),
-    );
-    render(<Rail />);
-    const hosts = sectionRoot("Hosts");
-    // Both hosts claim the project, but only this hub's rows are loaded:
-    // its copy holds them while the devbox copy sits empty. Open the
-    // loaded one, the same view the user would have on screen. Rail order
-    // puts this hub's copy first, the same host order the section's group
-    // rows pin.
-    const localCopy = within(hosts).getAllByText("Project").at(0);
-    if (!localCopy) throw new Error("no project copy rendered");
-    fireEvent.click(localCopy);
-    await act(async () => undefined);
-    expect(within(hosts).getByText("Local row")).toBeTruthy();
-    // The reveal brings the second host's rows: the copy that gains them
-    // must open itself - the new rows must not hide behind a closed copy.
-    const loaded = projectResource("p", [
-      local,
-      summary({ ref: "devbox:d1", session_id: "d1", title: "Devbox row", host_id: "devbox", state: "active" }),
-    ]);
-    act(() => {
-      navigationStore.setState((state) => ({
-        resources: new Map([...state.resources, [keyID(loaded.key), loaded]]),
-      }));
-    });
-    await act(async () => undefined);
-    try {
-      expect(within(hosts).getByText("Local row")).toBeTruthy();
-      expect(within(hosts).getByText("Devbox row")).toBeTruthy();
-    } finally {
-      localStorage.removeItem(EXPANSION_STORAGE_KEY);
-    }
-  });
+      const local = summary({
+        ref: "local:l1",
+        session_id: "l1",
+        title: "Local row",
+        host_id: "local",
+        state: "active",
+      });
+      installState(
+        [
+          catalogResource([{ key: "p", name: "Project", session_count: 2, sources: ["local", "devbox"] }]),
+          projectResource("p", [local], 1),
+        ],
+        remoteManifest(),
+      );
+      render(<Rail />);
+      const section = sectionRoot(sectionName);
+      // The first copy is the loaded one (host-first pins this hub's copy first).
+      const projectRow = within(section).getAllByText("Project").at(0);
+      if (!projectRow) throw new Error("no project row rendered");
+      fireEvent.click(projectRow);
+      await act(async () => undefined);
+      expect(within(section).getByText("Local row")).toBeTruthy();
+      // The reveal brings the second host's rows: the branch that appears must
+      // open itself instead of hiding the rows already on screen.
+      const loaded = projectResource("p", [
+        local,
+        summary({ ref: "devbox:d1", session_id: "d1", title: "Devbox row", host_id: "devbox", state: "active" }),
+      ]);
+      act(() => {
+        navigationStore.setState((state) => ({
+          resources: new Map([...state.resources, [keyID(loaded.key), loaded]]),
+        }));
+      });
+      await act(async () => undefined);
+      try {
+        expect(within(section).getByText("Local row")).toBeTruthy();
+        expect(within(section).getByText("Devbox row")).toBeTruthy();
+      } finally {
+        localStorage.removeItem(EXPANSION_STORAGE_KEY);
+      }
+    },
+  );
 
   test("a fresh load's data is the at-rest shape: project-first branches stay collapsed", async () => {
     prefsStore.setState({ sidebarGrouping: "project-host" });
