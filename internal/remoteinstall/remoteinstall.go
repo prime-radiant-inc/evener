@@ -25,10 +25,10 @@ import (
 // reviewed, built, and (for a release) published as part of the same artifact,
 // and it cannot change under the controller's feet.
 //
-// The copy is kept honest by TestEmbeddedScriptMatchesReviewedInstallers and by
-// sshconn's TestEmbeddedInstallerMatchesTheReviewedScript, which fail
-// whenever it drifts from the repository's install.sh; the fix for a failure is
-// to re-copy the reviewed script, never to loosen the check.
+// The copy is kept honest by TestEmbeddedScriptMatchesReviewedInstallers,
+// which fails whenever it drifts from the repository's install.sh. The fix
+// for a failure is to re-copy the reviewed script from the repository, never
+// to loosen the check.
 //
 //go:embed install.sh
 var Script []byte
