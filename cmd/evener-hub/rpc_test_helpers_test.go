@@ -133,7 +133,7 @@ func echoRelayLease(deliveries chan appsource.RelayDelivery) *scriptedRelaySessi
 
 // subscribeRelayRoute dials an initialized hub client, subscribes it to ref,
 // closes it at test end, and fails the test on any handshake error.
-func subscribeRelayRoute(t *testing.T, ctx context.Context, hub *httptest.Server, ref string) *appwire.Client {
+func subscribeRelayRoute(ctx context.Context, t *testing.T, hub *httptest.Server, ref string) *appwire.Client {
 	t.Helper()
 	client := dialHubRPCInitialized(t, hub)
 	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
@@ -144,9 +144,9 @@ func subscribeRelayRoute(t *testing.T, ctx context.Context, hub *httptest.Server
 
 // subscribeRelayRootAndChild opens and subscribes one initialized client to
 // each route: rootRef and childRef.
-func subscribeRelayRootAndChild(t *testing.T, ctx context.Context, hub *httptest.Server, rootRef, childRef string) (root, child *appwire.Client) {
+func subscribeRelayRootAndChild(ctx context.Context, t *testing.T, hub *httptest.Server, rootRef, childRef string) (root, child *appwire.Client) {
 	t.Helper()
-	return subscribeRelayRoute(t, ctx, hub, rootRef), subscribeRelayRoute(t, ctx, hub, childRef)
+	return subscribeRelayRoute(ctx, t, hub, rootRef), subscribeRelayRoute(ctx, t, hub, childRef)
 }
 
 // relayRemapFixture owns the two generations of a relay target: the canonical
