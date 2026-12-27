@@ -1,45 +1,60 @@
 # Building
 
-Build, distribution, and install targets. Their frontend dependency-install
-prerequisite is shared with the frontend test gates: see [Frontend setup
-boundary](testing.md#frontend-setup-boundary) in testing.md for what makes
-`make test-web` and `make test-web-browser` deterministic only after that
-install exists.
+Run `make build` at the repository root. It writes `./evener` and
+`./evener-dev`. The first contains the CLI, the `hub` subcommand, and
+the web app. The second contains development tools, including the
+[transcript converter](../../cmd/evener-transcript-v2-upgrade/README.md).
+A build leaves installed copies alone.
 
-## The runtime pair always embeds a fresh SPA
+## Check which executable runs sessions
 
-`make build` (the default goal) is an alias for `make build-runtime`, which
-depends on `build-web` rather than the other way around. That direction is
-load-bearing, not stylistic: make guarantees a target's prerequisites
-COMPLETE before its own recipe runs, even under parallel `make -j`, so
-hanging `build-web` off `build-runtime` structurally guarantees every
-evener/evener-hub pair build embeds the frontend `build-web` just produced.
-No target may ship an evener hub subcommand with a stale or empty embedded web
-UI — `install` depends on `build-web` directly, and `install-home` and
-`install-system` inherit the same guarantee by depending on `install`.
+Before restarting a service, identify the executable that runs
+`evener hub` and the one it uses to launch local sessions. Compare
+their `--version` output. The [hub](../../cmd/evener-hub/main.go)
+uses `--evener` if set, then looks for `evener` beside its own
+executable, then on the service's `PATH`. A service can still point
+to an older installation after a successful local build. To select
+the local binary explicitly, run `./evener hub --evener "$PWD/evener"`.
 
-`build-web`'s own build is deliberately unconditional — dist freshness is the
-entire point, and `web-preflight` (the frontend dependency install, shared
-with the test gates) is the only cacheable part. Vite's `emptyOutDir` wipes
-the tracked `frontend/dist/PLACEHOLDER` on every build; `vite.config.ts`
-writes it back at `closeBundle`, so nothing in the Makefile has to restore it
-and `git status` stays clean after a build however Vite was invoked (kata
-88nn).
+## Build both binaries from one checkout
 
-## Runtime builds get a disposable process home
+`make build` (the default) and `make build-hub` both depend on
+`build-runtime`. Even `make -j build build-hub` runs it once.
+Keep the checkout stable during the build.
 
-`scripts/ops/build-runtime-pair.sh` sources `scripts/lib/private-go-home.sh`
-and prepares a disposable `HOME` beneath its own scratch root before it builds
-anything, so a runtime build cannot write into the caller's home directory.
-The caller owns and removes that root; the helper only creates state beneath
-it and exports the environment for the commands that follow.
+1. `build-web` runs the [frontend preflight](testing.md#frontend-setup-boundary)
+   and rebuilds the app even when it can reuse the dependencies. Vite
+   clears `dist` and restores the tracked `PLACEHOLDER` at `closeBundle`.
+   Make waits for the web build to finish before it starts the Go builds.
+2. [build-runtime-pair.sh](../../scripts/ops/build-runtime-pair.sh)
+   builds `evener` and `evener-dev` in a temporary directory with the
+   same linker flags for revision, dirty state, build time, and channel.
+   If either compilation fails, both previous binaries stay in place.
+3. The script moves `evener` into the checkout, then `evener-dev`.
+   An interruption or a failed move can leave different versions.
+   Rebuild and compare the `vcs.revision` and `vcs.modified` lines
+   when Go records them.
 
-It is deliberately not an isolated *cache*. The helper preserves the caller's
-reusable Go build and module caches and carries the persisted `go env`
-settings across, so an isolated home does not cost a cold rebuild every time.
-`make test`'s runner gives every Go and frontend stream the same treatment for
-the same reason — see [Post-Merge Gate](testing.md#post-merge-gate) in
-testing.md.
+```sh
+go version -m ./evener
+go version -m ./evener-dev
+```
+
+`make build-dev` writes `evener-dev` directly. `make build-all` also
+requests that separate build, which omits the pair's linker flags.
+Use `make build` when you need the staged pair. `make install`,
+`make install-home`, and `make install-system` build a fresh web app
+and install only `evener`.
+
+## What the build isolates
+
+The pair script calls [private-go-home.sh](../../scripts/lib/private-go-home.sh)
+to give the two Go builds a temporary `HOME` and XDG config, state,
+and cache directories. Unless `GOENV=off`, it copies the caller's
+Go environment file if present. It keeps the caller's `GOPATH` and
+`GOCACHE` settings or derives the defaults from the original home
+and cache directories. Go can still write to shared build and
+module caches. The script removes its staging directory on exit.
 
 ## Release builds
 

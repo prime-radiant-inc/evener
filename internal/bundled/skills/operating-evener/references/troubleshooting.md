@@ -4,6 +4,32 @@ Commands for finding out what a session did, and recovering a lost transcript. [
 
 A failed or interrupted call does not show that nothing happened. Check the recorded outcome and the files before repeating anything that writes, spends money or changes a remote host.
 
+## Separate a failed read from a lost connection
+
+Preserve the exact error, the session reference, and the host. Reconnect
+after a connection failure. For a persistent loading screen or
+`transcriptHistoryFailed`, check the session on its host with the
+commands below. A failed read leaves the contents unknown.
+
+For `unsupported transcript format`, check the header's `kind` and
+`format_version` privately. Only a version 1 transcript is a candidate
+for [offline conversion](https://github.com/prime-radiant-inc/evener/blob/main/cmd/evener-transcript-v2-upgrade/README.md).
+Match the header's `session_id` with the filename and saved metadata.
+Ask the operator to stop writers and preserve a backup. For one session,
+use the exact copied transcript path as `--root`. Report the dry-run
+counts and errors. Get approval for the exact files before applying
+as the owner.
+
+Set `bucket` to the copied directory containing `sessions/` and `session`
+to the selector. Verify the path before inspecting the converted copy.
+
+```sh
+evener doctor locate "${session:?}" --state-dir "${bucket:?}"
+```
+
+Stop if the path differs from the copy. Pass the same `--state-dir`
+to every check on the copy. Never test a repair by resuming the session.
+
 ## Inspect a saved session
 
 `evener doctor` reads saved files and changes nothing. Get an ID or full ref from `sessions` and use it in place of `SESSION`.
@@ -17,7 +43,7 @@ evener doctor jobs SESSION
 evener doctor apilog SESSION --summary
 ```
 
-If an ID matches more than one project, use `proj:PROJECT_ID:SESSION_ID`. `current` is not accepted. `--state-dir DIR` reads a specific project folder. A live process may not have finished writing. The output can contain private content.
+If an ID matches more than one project, use `proj:PROJECT_ID:SESSION_ID`. `current` is not accepted. Use `sessions --bucket PROJECT_ID` to narrow the listing. Passing a project directory under `evener/projects/` to `--state-dir` still lets doctor search sibling projects. A live process may not have finished writing. The output can contain private content.
 
 | Command | Use |
 | --- | --- |

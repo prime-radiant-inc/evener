@@ -30,6 +30,26 @@ A health reply only means the hub is running. `providers list` shows what's conf
 | Lost browser or phone | [Sign it out](evener-hub.md#cut-off-a-lost-browser). |
 | Leaked token | [Replace the token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). |
 
+### A transcript won't load
+
+After a disconnect, reconnect to the same session. If you still see
+**Loading transcript** or a message such as “thread history failed at
+entry 0”, check the saved file on the session's host. A failed read
+doesn't mean the conversation is empty. **Repairing session history**
+means the index is rebuilding. Give it time to finish.
+
+```sh
+evener doctor sessions
+evener doctor transcript SESSION --format outline
+```
+
+Replace `SESSION` with the reference from the first command. Check
+the list of sessions it couldn't read, too. If Doctor reports
+`unsupported transcript format`, keep the original files. Evener
+reads version 2. An operator can
+[check for version 1 and convert a private copy](../cmd/evener-transcript-v2-upgrade/README.md).
+If the file is missing, follow [A transcript is gone](#a-transcript-is-gone).
+
 ## Providers and models
 
 | What you see | Fix |
