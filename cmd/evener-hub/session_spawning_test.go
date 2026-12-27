@@ -73,12 +73,8 @@ func TestLaunchController_SessionSpawningDefaultAndGlobalRoundtrip(t *testing.T)
 
 func rawSessionSpawning(t *testing.T, layer appwire.LaunchConfigLayer) string {
 	t.Helper()
-	raw, err := json.Marshal(layer)
-	if err != nil {
-		t.Fatalf("marshal launch layer: %v", err)
-	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	if err := json.Unmarshal(testRawJSON(t, layer), &fields); err != nil {
 		t.Fatalf("decode launch layer: %v", err)
 	}
 	return string(fields["sessionSpawning"])

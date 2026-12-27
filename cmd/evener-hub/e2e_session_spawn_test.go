@@ -48,8 +48,14 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 		return call
 	}
 	known := map[string]bool{}
-	assertHumanOpening := func(session appwire.EvenerThread, call *fakellm.Call, opening, label string) {
+	startHuman := func(opening, label string, override *bool, wantSpawning bool) (appwire.Thread, *fakellm.Call) {
 		t.Helper()
+		session := startSpawnSession(ctx, t, client, stack, opening, override)
+		known[session.Ref] = true
+		call := next()
+		if !call.Contains(opening) {
+			t.Fatalf("%s first request does not carry opening: %v", label, call.Texts())
+		}
 		turn := readSpawnOpeningTurn(t, stack, session.Ref, opening)
 		if turn.Actor == nil || turn.Actor.Kind != "human" {
 			t.Fatalf("%s opening actor = %+v, want human", label, turn.Actor)
@@ -66,6 +72,10 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 		if call.Contains("<agent-session-task") {
 			t.Fatalf("%s direct-human model request used an agent sender frame: %v", label, call.Texts())
 		}
+		requireSpawnTools(t, call, label, wantSpawning)
+		thread := awaitSpawnThread(ctx, t, client, session.Ref, session.InstanceID)
+		assertSpawnPermission(t, thread.Evener, wantSpawning)
+		return thread, call
 	}
 	assertAgentOpening := func(parent, child appwire.Thread, call *fakellm.Call, rawTask, marker, label string, escaped bool) {
 		t.Helper()
@@ -111,39 +121,18 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 	}
 
 	// No global default and no override: the tool is not advertised.
-	defaultSession := startSpawnSession(ctx, t, client, stack, defaultOpening, nil)
-	known[defaultSession.Ref] = true
-	defaultCall := next()
-	if !defaultCall.Contains(defaultOpening) {
-		t.Fatalf("default session first request does not carry opening: %v", defaultCall.Texts())
-	}
-	assertHumanOpening(defaultSession, defaultCall, defaultOpening, "default session")
-	requireNoStartSessionTool(t, defaultCall, "default session")
-	requireNoManagerTools(t, defaultCall, "default session")
-	assertSpawnPermission(t, awaitSpawnThread(ctx, t, client, defaultSession.Ref, defaultSession.InstanceID).Evener, false)
+	defaultSession, defaultCall := startHuman(defaultOpening, "default session", nil, false)
 	defaultCall.RespondToolCall("communicate", communicateArgs("default spawning unavailable"))
 
 	// Per-launch On under a default-off hub: the parent can start a child, and
 	// the child resolves the hub's default at its own startup, so it cannot spawn.
 	enabled := true
-	overrideParent := startSpawnSession(ctx, t, client, stack, overrideOpening, &enabled)
-	known[overrideParent.Ref] = true
-	overrideCall := next()
-	if !overrideCall.Contains(overrideOpening) {
-		t.Fatalf("override-On session first request does not carry opening: %v", overrideCall.Texts())
-	}
-	assertHumanOpening(overrideParent, overrideCall, overrideOpening, "override-On session")
-	requireStartSessionTool(t, overrideCall, "override-On session")
-	requireNoManagerTools(t, overrideCall, "override-On session")
-	overrideParentState := awaitSpawnThread(ctx, t, client, overrideParent.Ref, overrideParent.InstanceID)
-	assertSpawnPermission(t, overrideParentState.Evener, true)
+	overrideParentState, overrideCall := startHuman(overrideOpening, "override-On session", &enabled, true)
 	overrideCall.RespondToolCall("start_session", map[string]any{"task": overrideChildTask})
 	overrideChild, overrideChildCall := awaitSpawnedChild(ctx, t, next, client, known, overrideParentState,
 		overrideOpening, overrideChildTaskMarker, "override child", false)
 	assertAgentOpening(overrideParentState, overrideChild, overrideChildCall,
 		overrideChildTask, overrideChildTaskMarker, "override-On child", true)
-	requireNoStartSessionTool(t, overrideChildCall, "override-On child")
-	requireNoManagerTools(t, overrideChildCall, "override-On child")
 	overrideChildCall.RespondToolCall("communicate", communicateArgs("override child task delivered"))
 
 	// Raise the global default on the running hub. New launches read the file,
@@ -158,48 +147,26 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 	if resolved.Effective.SessionSpawning == nil || !*resolved.Effective.SessionSpawning {
 		t.Fatalf("global launch.toml session_spawning did not resolve true: %+v", resolved)
 	}
-	assertSpawnPermission(t, awaitSpawnThread(ctx, t, client, defaultSession.Ref, defaultSession.InstanceID).Evener, false)
+	assertSpawnPermission(t, awaitSpawnThread(ctx, t, client, defaultSession.Evener.Ref, defaultSession.Evener.InstanceID).Evener, false)
 
 	// Global On: a new launch can start a child, and that child can start a
 	// grandchild because it sees the same hub default at its own startup.
-	globalParent := startSpawnSession(ctx, t, client, stack, globalOpening, nil)
-	known[globalParent.Ref] = true
-	globalParentCall := next()
-	if !globalParentCall.Contains(globalOpening) {
-		t.Fatalf("global-On session first request does not carry opening: %v", globalParentCall.Texts())
-	}
-	assertHumanOpening(globalParent, globalParentCall, globalOpening, "global-On session")
-	requireStartSessionTool(t, globalParentCall, "global-On session")
-	requireNoManagerTools(t, globalParentCall, "global-On session")
-	globalParentState := awaitSpawnThread(ctx, t, client, globalParent.Ref, globalParent.InstanceID)
-	assertSpawnPermission(t, globalParentState.Evener, true)
+	globalParentState, globalParentCall := startHuman(globalOpening, "global-On session", nil, true)
 	globalParentCall.RespondToolCall("start_session", map[string]any{"task": globalChildTask})
 	globalChildState, globalChildCall := awaitSpawnedChild(ctx, t, next, client, known, globalParentState,
 		globalOpening, globalChildTask, "global child", true)
 	assertAgentOpening(globalParentState, globalChildState, globalChildCall,
 		globalChildTask, globalChildTask, "global-On child", false)
-	requireStartSessionTool(t, globalChildCall, "global-On child")
-	requireNoManagerTools(t, globalChildCall, "global-On child")
 	globalChildCall.RespondToolCall("start_session", map[string]any{"task": grandchildTask})
 	grandchild, grandchildCall := awaitSpawnedChild(ctx, t, next, client, known, globalChildState,
 		globalChildTask, grandchildTask, "grandchild", true)
 	assertAgentOpening(globalChildState, grandchild, grandchildCall,
 		grandchildTask, grandchildTask, "global-On grandchild", false)
-	requireNoManagerTools(t, grandchildCall, "global-On grandchild")
 	grandchildCall.RespondToolCall("communicate", communicateArgs("grandchild task delivered"))
 
 	// Per-launch Off under a global-On hub disables spawning for that session.
 	disabled := false
-	offSession := startSpawnSession(ctx, t, client, stack, offOpening, &disabled)
-	known[offSession.Ref] = true
-	offCall := next()
-	if !offCall.Contains(offOpening) {
-		t.Fatalf("override-Off session first request does not carry opening: %v", offCall.Texts())
-	}
-	assertHumanOpening(offSession, offCall, offOpening, "override-Off session")
-	requireNoStartSessionTool(t, offCall, "override-Off session")
-	requireNoManagerTools(t, offCall, "override-Off session")
-	assertSpawnPermission(t, awaitSpawnThread(ctx, t, client, offSession.Ref, offSession.InstanceID).Evener, false)
+	_, offCall := startHuman(offOpening, "override-Off session", &disabled, false)
 	offCall.RespondToolCall("communicate", communicateArgs("override spawning disabled"))
 }
 
@@ -226,6 +193,7 @@ func awaitSpawnedChild(ctx context.Context, t *testing.T, next func() *fakellm.C
 			t.Fatalf("unexpected provider request while starting %s: %v", label, call.Texts())
 		}
 	}
+	requireSpawnTools(t, childCall, label, wantSpawning)
 	return child, childCall
 }
 
@@ -382,54 +350,28 @@ func assertSpawnedSessionIndependent(t *testing.T, state appwire.EvenerThread, p
 	}
 }
 
-func spawnToolFunction(call *fakellm.Call, name string) map[string]any {
-	tools, _ := call.Body["tools"].([]any)
-	for _, raw := range tools {
-		tool, _ := raw.(map[string]any)
-		fn, _ := tool["function"].(map[string]any)
-		if fn["name"] == name {
-			return fn
+func requireSpawnTools(t *testing.T, call *fakellm.Call, label string, wantSpawning bool) {
+	t.Helper()
+	for _, name := range []string{"session_control", "schedule"} {
+		if requestToolFunction(call, name) != nil {
+			t.Fatalf("%s advertised Manager tool %s", label, name)
 		}
 	}
-	return nil
-}
-
-func requireStartSessionTool(t *testing.T, call *fakellm.Call, label string) {
-	t.Helper()
-	if !managerRequestHasTool(call, "start_session") {
-		t.Fatalf("%s did not advertise start_session", label)
+	fn := requestToolFunction(call, "start_session")
+	if (fn != nil) != wantSpawning {
+		t.Fatalf("%s advertised start_session = %v, want %v", label, fn != nil, wantSpawning)
 	}
-	fn := spawnToolFunction(call, "start_session")
+	if !wantSpawning {
+		return
+	}
 	params, _ := fn["parameters"].(map[string]any)
 	props, _ := params["properties"].(map[string]any)
 	if len(props) != 1 || props["task"] == nil {
 		t.Fatalf("%s start_session properties = %v, want only task", label, props)
 	}
 	required, _ := params["required"].([]any)
-	taskRequired := false
-	for _, raw := range required {
-		if raw == "task" {
-			taskRequired = true
-		}
-	}
-	if !taskRequired {
+	if !slices.Contains(required, any("task")) {
 		t.Fatalf("%s start_session required = %v, want task", label, required)
-	}
-}
-
-func requireNoStartSessionTool(t *testing.T, call *fakellm.Call, label string) {
-	t.Helper()
-	if managerRequestHasTool(call, "start_session") {
-		t.Fatalf("%s advertised start_session", label)
-	}
-}
-
-func requireNoManagerTools(t *testing.T, call *fakellm.Call, label string) {
-	t.Helper()
-	for _, name := range []string{"session_control", "schedule"} {
-		if managerRequestHasTool(call, name) {
-			t.Fatalf("%s advertised Manager tool %s", label, name)
-		}
 	}
 }
 

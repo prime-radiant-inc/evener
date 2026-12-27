@@ -5,6 +5,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { stubViewportCapabilities } from "../../shell/appShellTestUtils";
 import { chromeStore } from "../../shell/chromeStore";
 import { connectionStore } from "../../stores/connection";
+import { sessionSpawningOption } from "../../testing/launchOptionFixtures";
 import pickerTriggerStyles from "../../widgets/internal/pickerTrigger.module.css";
 import popoverStyles from "../../widgets/popover/popover.module.css";
 import promptCardStyles from "../../widgets/promptcard/promptcard.module.css";
@@ -299,19 +300,6 @@ test("the Advanced row summary reflects active overrides and Manager mode", asyn
 test("session spawning Default omits the override and explicit Off sends false on thread/start", async () => {
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/session-spawning");
-  const sessionSpawningOption: LaunchOption = {
-    field: "session_spawning",
-    wireField: "sessionSpawning",
-    label: "Session spawning",
-    description:
-      "Allow this session to start child sessions. Off by default. A per-launch choice applies only to the session being started; resumed sessions keep their saved state.",
-    group: "Agent",
-    kind: "boolean",
-    perLaunch: true,
-    defaultableLayers: ["global"],
-    driverSupport: { evener: true },
-    builtinDefaultBool: false,
-  };
   const fake = readyClient((f) => f.on("evener/launch/schema", () => ({ options: [sessionSpawningOption] })));
   renderSpawn(fake);
   await settled();

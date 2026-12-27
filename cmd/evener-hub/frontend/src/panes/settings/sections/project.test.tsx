@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetLaunchConfigStoreForTests } from "../../../stores/launchConfig";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
+import { sessionSpawningOption } from "../../../testing/launchOptionFixtures";
 import { Toast } from "../../../widgets";
 import { getToasts } from "../../../widgets/toast/store";
 import { ProjectSection } from "./project";
@@ -133,24 +134,7 @@ describe("3-state loaded contract", () => {
   test("a global-only option is not editable as a project setting", async () => {
     setQueryCwd("/repo");
     const fake = connectReadyFakeClient();
-    fake.on("evener/launch/schema", () => ({
-      options: [
-        ...SCHEMA.options,
-        {
-          field: "session_spawning",
-          wireField: "sessionSpawning",
-          label: "Session spawning",
-          description:
-            "Allow this session to start child sessions. Off by default. A per-launch choice applies only to the session being started; resumed sessions keep their saved state.",
-          group: "Agent",
-          kind: "boolean",
-          perLaunch: true,
-          defaultableLayers: ["global"],
-          driverSupport: { evener: true },
-          builtinDefaultBool: false,
-        },
-      ],
-    }));
+    fake.on("evener/launch/schema", () => ({ options: [...SCHEMA.options, sessionSpawningOption] }));
     fake.on("evener/launch/getLayer", () => ({}));
     fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
     const { container } = render(<ProjectSection sectionId="project" />);

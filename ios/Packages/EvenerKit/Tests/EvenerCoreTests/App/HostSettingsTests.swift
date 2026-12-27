@@ -59,41 +59,30 @@ struct HostSettingsTests {
     }
 
     @Test func globalSessionSpawningKeepsExplicitFalseDistinctFromOmission() async throws {
-        let writeHub = scriptedHub(results: [
-            "evener/launch/getLayer": "{}",
-            "evener/launch/setLayer": "{}"
-        ])
-        let writeSession = try HubSession(hub: savedHub(), client: ClientInfo(name: "test", version: "1"),
-                                          dial: writeHub.dialer, http: RecordingHTTPClient())
-        await writeSession.start()
-        let writeSettings = HostSettings(session: writeSession, host: LaunchHost.local)
-        #expect(try await writeSettings.launchLayer()["sessionSpawning"] == nil)
-        try await writeSettings.saveLaunchField("sessionSpawning", from: nil, to: .bool(false))
-        let writeSocket = try #require(writeHub.acceptedConnections.first)
-        let set = try #require(writeSocket.sentFrames.compactMap(SentFrame.init)
-            .last { $0.method == "evener/launch/setLayer" })
-        let params = try set.params(as: [String: JSONValue].self)
-        #expect(params["cwd"] == .string("/"))
-        #expect(params["layer"] == .string("global"))
-        #expect(params["config"] == .object(["sessionSpawning": .bool(false)]))
-        await writeSession.close()
-
-        let readHub = scriptedHub(results: [
-            "evener/launch/getLayer": #"{"sessionSpawning":false}"#,
-            "evener/launch/setLayer": "{}"
-        ])
-        let readSession = try HubSession(hub: savedHub(), client: ClientInfo(name: "test", version: "1"),
-                                         dial: readHub.dialer, http: RecordingHTTPClient())
-        await readSession.start()
-        let readSettings = HostSettings(session: readSession, host: LaunchHost.local)
-        #expect(try await readSettings.launchLayer()["sessionSpawning"] == .bool(false))
-        try await readSettings.saveLaunchField("sessionSpawning", from: .bool(false), to: nil)
-        let readSocket = try #require(readHub.acceptedConnections.first)
-        let clear = try #require(readSocket.sentFrames.compactMap(SentFrame.init)
-            .last { $0.method == "evener/launch/setLayer" })
-        let clearParams = try clear.params(as: [String: JSONValue].self)
-        #expect(clearParams["config"] == .object([:]))
-        await readSession.close()
+        let cases: [(getLayer: String, from: JSONValue?, to: JSONValue?, expectedConfig: JSONValue)] = [
+            ("{}", nil, .bool(false), .object(["sessionSpawning": .bool(false)])),
+            (#"{"sessionSpawning":false}"#, .bool(false), nil, .object([:]))
+        ]
+        for (getLayer, from, to, expectedConfig) in cases {
+            let hub = scriptedHub(results: [
+                "evener/launch/getLayer": getLayer,
+                "evener/launch/setLayer": "{}"
+            ])
+            let session = try HubSession(hub: savedHub(), client: ClientInfo(name: "test", version: "1"),
+                                         dial: hub.dialer, http: RecordingHTTPClient())
+            await session.start()
+            let settings = HostSettings(session: session, host: LaunchHost.local)
+            #expect(try await settings.launchLayer()["sessionSpawning"] == from)
+            try await settings.saveLaunchField("sessionSpawning", from: from, to: to)
+            let socket = try #require(hub.acceptedConnections.first)
+            let set = try #require(socket.sentFrames.compactMap(SentFrame.init)
+                .last { $0.method == "evener/launch/setLayer" })
+            let params = try set.params(as: [String: JSONValue].self)
+            #expect(params["cwd"] == .string("/"))
+            #expect(params["layer"] == .string("global"))
+            #expect(params["config"] == expectedConfig)
+            await session.close()
+        }
     }
 
     @Test func clearingTheStoredKeyPreservesTheSeparateOAuthAccount() async throws {

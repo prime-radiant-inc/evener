@@ -1,8 +1,6 @@
 package main
 
 import (
-	"net"
-	"net/http"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -35,13 +33,13 @@ func TestResumeSessionSpawningFollowsPersistedMeta(t *testing.T) {
 		name      string
 		persisted bool
 		extraArgs []string
-		want      bool
 	}{
-		{"explicit flag cannot enable a persisted-off session", false, []string{"--session-spawning"}, false},
-		{"persisted-on session stays enabled without the flag", true, nil, true},
+		{"explicit flag cannot enable a persisted-off session", false, []string{"--session-spawning"}},
+		{"persisted-on session stays enabled without the flag", true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stateDir := t.TempDir()
+			deps, state, args := newClearServeDeps(t)
+			stateDir := serveFlagValue(t, args, "--state-dir")
 			const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
 			seedResumableSession(t, stateDir, sessionID, sessionID)
 			meta, err := schema.LoadSessionMeta(stateDir, sessionID)
@@ -49,31 +47,24 @@ func TestResumeSessionSpawningFollowsPersistedMeta(t *testing.T) {
 				t.Fatalf("load seeded session: %v", err)
 			}
 			meta.Config.SessionSpawning = tc.persisted
-			if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-				t.Fatalf("save seeded session: %v", err)
-			}
+			saveMeta(t, stateDir, meta)
 
-			deps, state, baseArgs := newClearServeDeps(t)
-			baseArgs[7] = stateDir
-			args := append(append([]string(nil), baseArgs...), "--resume", sessionID)
+			args = append(args, "--resume", sessionID)
 			args = append(args, tc.extraArgs...)
-			deps.serveHTTP = func(*http.Server, net.Listener) error {
+			if err := serveUntilShutdown(t, deps, state, args, func() {
 				read := clearThreadRead(t, state.srv)
-				if read.Thread.Evener.SessionSpawning != tc.want {
-					t.Errorf("resumed thread.Evener.SessionSpawning = %v, want %v", read.Thread.Evener.SessionSpawning, tc.want)
+				if read.Thread.Evener.SessionSpawning != tc.persisted {
+					t.Errorf("resumed thread.Evener.SessionSpawning = %v, want %v", read.Thread.Evener.SessionSpawning, tc.persisted)
 				}
-				state.srv.shutdown()
-				return http.ErrServerClosed
-			}
-			if err := runServeWithDeps(args, deps); err != nil {
+			}); err != nil {
 				t.Fatalf("resume: %v", err)
 			}
 			meta, err = schema.LoadSessionMeta(stateDir, sessionID)
 			if err != nil {
 				t.Fatalf("load resumed session: %v", err)
 			}
-			if meta.Config.SessionSpawning != tc.want {
-				t.Fatalf("resumed meta.Config.SessionSpawning = %v, want %v", meta.Config.SessionSpawning, tc.want)
+			if meta.Config.SessionSpawning != tc.persisted {
+				t.Fatalf("resumed meta.Config.SessionSpawning = %v, want %v", meta.Config.SessionSpawning, tc.persisted)
 			}
 		})
 	}

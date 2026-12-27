@@ -61,32 +61,6 @@ func newStartSessionTestSession(t *testing.T, change func(*SessionConfig)) *Sess
 	return newSession(t, withConfig(cfg))
 }
 
-func startSessionToolDefinition(s *Session) *llm.ToolDefinition {
-	for _, def := range s.ToolDefinitions() {
-		if def.Name == startSessionToolName {
-			return &def
-		}
-	}
-	return nil
-}
-
-func requireToolProperties(t *testing.T, def *llm.ToolDefinition, want ...string) {
-	t.Helper()
-	if def == nil {
-		t.Fatal("start_session unavailable")
-	}
-	params := def.Parameters
-	props, _ := params["properties"].(map[string]any)
-	if len(props) != len(want) {
-		t.Fatalf("tool properties = %v, want exactly %v", props, want)
-	}
-	for _, name := range want {
-		if _, ok := props[name]; !ok {
-			t.Fatalf("tool missing property %q: %v", name, props)
-		}
-	}
-}
-
 func TestStartSessionOffersTaskOnlyAndReturnsCanonicalLink(t *testing.T) {
 	t.Parallel()
 	root := newStartSessionTestSession(t, nil)
@@ -98,7 +72,12 @@ func TestStartSessionOffersTaskOnlyAndReturnsCanonicalLink(t *testing.T) {
 	}}}}
 	root.SetHubClient(hub)
 
-	requireToolProperties(t, startSessionToolDefinition(root), "task")
+	def, ok := findToolDef(root.ToolDefinitions(), startSessionToolName)
+	if !ok {
+		t.Fatal("start_session unavailable")
+	}
+	props, _ := def.Parameters["properties"].(map[string]any)
+	requireExactKeys(t, props, "task")
 
 	call := func(id, args string) tool.ExecResult {
 		t.Helper()
@@ -246,6 +225,25 @@ func TestStartSessionRejectsMissingResponseIdentity(t *testing.T) {
 	}
 }
 
+func requireStartSessionAccess(t *testing.T, root *Session, task string, want bool) {
+	t.Helper()
+	hub := &startSessionHubClient{}
+	root.SetHubClient(hub)
+	if _, got := findToolDef(root.ToolDefinitions(), startSessionToolName); got != want {
+		t.Fatalf("advertised start_session = %v, want %v", got, want)
+	}
+	_, err := root.startSession(t.Context(), map[string]any{"task": task})
+	if (err == nil) != want {
+		t.Fatalf("execution error = %v, want success %v", err, want)
+	}
+	if want && len(hub.spawns) != 1 {
+		t.Fatalf("spawn calls = %d, want 1", len(hub.spawns))
+	}
+	if !want && len(hub.spawns) != 0 {
+		t.Fatalf("unauthorized session reached hub: %+v", hub.spawns)
+	}
+}
+
 func TestStartSessionToolRequiresSpawningGrantAndRoot(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -261,24 +259,10 @@ func TestStartSessionToolRequiresSpawningGrantAndRoot(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := newStartSessionTestSession(t, tc.change)
-			hub := &startSessionHubClient{}
-			root.SetHubClient(hub)
 			if got := root.reg.Get(startSessionToolName) != nil; got != tc.want {
 				t.Fatalf("registry start_session = %v, want %v", got, tc.want)
 			}
-			if got := startSessionToolDefinition(root) != nil; got != tc.want {
-				t.Fatalf("advertised start_session = %v, want %v", got, tc.want)
-			}
-			_, err := root.startSession(t.Context(), map[string]any{"task": "work"})
-			if (err == nil) != tc.want {
-				t.Fatalf("execution error = %v, want success %v", err, tc.want)
-			}
-			if tc.want && len(hub.spawns) != 1 {
-				t.Fatalf("spawn calls = %d, want 1", len(hub.spawns))
-			}
-			if !tc.want && len(hub.spawns) != 0 {
-				t.Fatalf("unauthorized session reached hub: %+v", hub.spawns)
-			}
+			requireStartSessionAccess(t, root, "work", tc.want)
 		})
 	}
 }
@@ -293,17 +277,7 @@ func TestStartSessionDoesNotDependOnDelegationManagerOrPeers(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := newStartSessionTestSession(t, change)
-			hub := &startSessionHubClient{}
-			root.SetHubClient(hub)
-			if startSessionToolDefinition(root) == nil {
-				t.Fatal("root with spawning grant has no start_session tool")
-			}
-			if _, err := root.startSession(t.Context(), map[string]any{"task": "independent"}); err != nil {
-				t.Fatalf("start_session failed: %v", err)
-			}
-			if len(hub.spawns) != 1 {
-				t.Fatalf("spawn calls = %d, want 1", len(hub.spawns))
-			}
+			requireStartSessionAccess(t, root, "independent", true)
 		})
 	}
 }
@@ -331,22 +305,17 @@ func TestStartSessionWaitsForFirstTurnHubBinding(t *testing.T) {
 
 func TestStartSessionPromptSectionGatedByRootGrant(t *testing.T) {
 	t.Parallel()
-	renderPrompt := func(t *testing.T, spawning bool) string {
-		t.Helper()
-		return newManagerPromptRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
-			cfg.SessionSpawning = spawning
-		}).SystemPrompt()
-	}
-	if !strings.Contains(renderPrompt(t, true), startSessionToolName) {
-		t.Fatal("spawning root prompt does not mention start_session")
-	}
-	if strings.Contains(renderPrompt(t, false), startSessionToolName) {
-		t.Fatal("non-spawning root prompt mentions start_session")
-	}
-
 	root := newManagerPromptRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
 		cfg.SessionSpawning = true
 	})
+	if !strings.Contains(root.SystemPrompt(), startSessionToolName) {
+		t.Fatal("spawning root prompt does not mention start_session")
+	}
+	withoutGrant := newManagerPromptRoot(t, newMessagingAdapter(), nil)
+	if strings.Contains(withoutGrant.SystemPrompt(), startSessionToolName) {
+		t.Fatal("non-spawning root prompt mentions start_session")
+	}
+
 	prepared, err := prepareSubagentRunForTest(root, "default", root.currentEnv().WorkingDirectory())
 	if err != nil {
 		t.Fatalf("prepare subagent: %v", err)
@@ -360,10 +329,7 @@ func TestStartSessionPromptSectionGatedByRootGrant(t *testing.T) {
 func TestSpawningGrantClearedForForkAsideAndPromptInheritance(t *testing.T) {
 	t.Parallel()
 	stateDir, parentID := buildParentSession(t)
-	parentMeta, err := schema.LoadSessionMeta(stateDir, parentID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	parentMeta := mustSessionMetaForTest(t, stateDir, parentID)
 	parentMeta.Config.SessionSpawning = true
 	if err := schema.SaveSessionMeta(stateDir, parentMeta); err != nil {
 		t.Fatal(err)
@@ -373,10 +339,7 @@ func TestSpawningGrantClearedForForkAsideAndPromptInheritance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	forkMeta, err := schema.LoadSessionMeta(stateDir, forkID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	forkMeta := mustSessionMetaForTest(t, stateDir, forkID)
 	if forkMeta.Config.SessionSpawning {
 		t.Fatal("fork inherited the spawning grant")
 	}
@@ -388,10 +351,7 @@ func TestSpawningGrantClearedForForkAsideAndPromptInheritance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	asideMeta, err := schema.LoadSessionMeta(stateDir, asideID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	asideMeta := mustSessionMetaForTest(t, stateDir, asideID)
 	if asideMeta.Config.SessionSpawning {
 		t.Fatal("aside inherited the spawning grant")
 	}
@@ -399,11 +359,10 @@ func TestSpawningGrantClearedForForkAsideAndPromptInheritance(t *testing.T) {
 
 func TestSpawningGrantClearedForSubagentsAndDelegates(t *testing.T) {
 	t.Parallel()
-	cfg := minimalTestSessionConfig(t)
-	cfg.StateDir = t.TempDir()
-	cfg.MaxSubagentDepth = 3
-	cfg.SessionSpawning = true
-	root := newSession(t, withConfig(cfg))
+	root := newStartSessionTestSession(t, func(cfg *SessionConfig) {
+		cfg.StateDir = t.TempDir()
+		cfg.MaxSubagentDepth = 3
+	})
 
 	prepared, err := prepareSubagentRunForTest(root, "default", root.currentEnv().WorkingDirectory())
 	if err != nil {

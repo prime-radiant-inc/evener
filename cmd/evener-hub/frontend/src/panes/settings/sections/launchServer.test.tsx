@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetLaunchConfigStoreForTests } from "../../../stores/launchConfig";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
+import { sessionSpawningOption } from "../../../testing/launchOptionFixtures";
 import { LaunchServerSection } from "./launchServer";
 import { shownReasons } from "./reasonTestUtils";
 
@@ -113,23 +114,7 @@ describe("save", () => {
 
   test("a global-only session spawning option saves explicit false to the global layer", async () => {
     const fake = connectReadyFakeClient();
-    fake.on("evener/launch/schema", () => ({
-      options: [
-        {
-          field: "session_spawning",
-          wireField: "sessionSpawning",
-          label: "Session spawning",
-          description:
-            "Allow this session to start child sessions. Off by default. A per-launch choice applies only to the session being started; resumed sessions keep their saved state.",
-          group: "Agent",
-          kind: "boolean",
-          perLaunch: true,
-          defaultableLayers: ["global"],
-          driverSupport: { evener: true },
-          builtinDefaultBool: false,
-        },
-      ],
-    }));
+    fake.on("evener/launch/schema", () => ({ options: [sessionSpawningOption] }));
     fake.on("evener/launch/getLayer", () => ({}));
     fake.on("evener/launch/resolve", () => RESOLVED);
     const saved: unknown[] = [];
