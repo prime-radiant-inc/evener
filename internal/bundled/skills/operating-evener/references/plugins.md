@@ -137,17 +137,35 @@ the CLI or Settings to change the store.
 
 For a web install, use the selected host's hub account and match its
 `HOME` and `XDG_CONFIG_HOME`. Check `evener plugin marketplace list
---json` against **Manage**. Match the source address, subdirectory,
-pin (`sha` or `ref`), and any fetched install location. A matching name
+--json` against the marketplace heading. Match the source address,
+subdirectory, and pin (`sha` or `ref`). Check **Manage → Install
+location** after a fetch. A matching name
 alone can identify a different catalog. Stop if you cannot verify
 the same store. Redact credentials in URLs before sharing results.
 
 Check `evener plugin marketplace browse --json MARKETPLACE` before
 installing. The web sheet's source identifies the marketplace.
-Inspect the plugin entry's own `source` for a separate repository,
-pin, or directory. Review both the entry's component declarations
-and the source files. Check `evener plugin list` first. Reinstalling
-resets enabled to true and auto-upgrade to false.
+Install and upgrade use the first exact name match in `plugins`.
+Inspect that entry's `source` for a separate repository, pin, or
+directory. Review both the entry's component declarations
+and the source files.
+
+For `source.rel: true`, run `evener plugin marketplace list --json`
+again after browsing. A first fetch fills in `installLocation`. Start
+there, append the marketplace's `source.path` for a `git-subdir`
+registration, then follow the plugin's `source.path`. A leading slash
+still starts at the catalog root. An omitted path means that root.
+Inspect the files on the host. Check links and `..`, especially in local
+catalogs, which can point outside their roots. For a `directory`
+source without `rel: true`, stop if the path is relative. The hub
+and CLI can resolve it from different working directories.
+
+Check `evener plugin list --json` before installing. When a catalog
+points to a local folder used in place, `upgrade` keeps the previous
+`installPath` even if the folder changed. To switch folders, confirm
+the new source and reinstallation with the user. Record both switches,
+reinstall, verify `installPath`, and restore the approved settings.
+Reinstalling resets enabled to true and auto-upgrade to false.
 
 ## Diagnose a missing plugin
 

@@ -48,26 +48,48 @@ evener plugin marketplace add --yes OWNER/REPOSITORY
 evener plugin marketplace list --json
 ```
 
-For a web install, open **Manage** for that marketplace. Compare the
-source address, subdirectory, and any branch, tag, or commit pin with
-the list's `source`. Check the install location if the catalog has
-already been fetched. Stop if the entries differ. Keep the output
-private since URLs may include credentials.
+For a web install, compare the marketplace heading with the list's
+`source`. Match the address, subdirectory, and any branch, tag, or
+commit pin. Open **Manage** to check **Install location** after a
+fetch. Stop if the entries differ. Keep the output private since URLs
+may include credentials.
 
 ```bash
 evener plugin marketplace browse --json MARKETPLACE
-evener plugin list
+evener plugin marketplace list --json
+evener plugin list --json
 ```
 
-Find the plugin under `plugins` in the JSON. Inspect its `source`,
-including any repository, subdirectory, branch, tag, or commit.
-Review the files there and any commands, hooks, or servers declared
+Find the first exact name match under `plugins` in the browse result.
+Evener uses it even if another row has the same name. Inspect its
+`source`, including any repository, subdirectory, branch, tag, or
+commit. Review the files and any commands, hooks, or servers declared
 in the entry itself.
 
-If the plugin is already installed, [upgrade it](#turn-off-upgrade-or-remove)
-to keep your switches. Reinstalling enables the plugin and turns off
-automatic upgrades. For a new install, replace `PLUGIN` with its catalog
-name. Both `add` and `install` require `--yes`. Without it, the command
+If `source.rel` is true, use the marketplace list **after** browsing.
+The first browse can fetch the checkout. Start at that marketplace's
+`installLocation`. For a `git-subdir` marketplace, append the
+marketplace's `source.path` first. That gives you the catalog root.
+Read the plugin's `source.path` from there, even when it begins with
+`/`. An omitted path means the root itself. For a catalog in `tools`
+and a plugin at `./format`, inspect `tools/format` in that checkout.
+Check where links and `..` lead. A local catalog can point outside
+its directory.
+
+For a `directory` source without `rel: true`, insist on an absolute
+path. The hub and CLI can resolve a relative path to different folders.
+Use an absolute path for a local marketplace registration too.
+
+For an installed copy in the cache, [upgrade it](#turn-off-upgrade-or-remove)
+to keep your switches. If the catalog now points to a local folder,
+compare that folder with `installPath` in the plugin list. An upgrade
+can report success and leave the path unchanged. To switch to the
+new folder, record your settings, reinstall, check `installPath`, and
+restore your settings. Reinstalling enables the plugin and turns off
+automatic upgrades.
+
+To install, replace `PLUGIN` with the catalog name of the plugin.
+Both `add` and `install` require `--yes`. Without it, the command
 prints a warning and stops.
 
 ```bash
