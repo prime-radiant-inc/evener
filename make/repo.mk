@@ -81,20 +81,13 @@ hooks:
 refresh-model-catalog:
 	@scripts/ops/refresh-model-catalog.sh
 
-# generate runs the packages that carry `go generate` directives. appwire
-# produces the AppWire protocol reference and the frontend TypeScript
-# declarations from the catalog in appwire/protocol.go; internal/maketargetsdoc
-# produces the per-family target tables inside docs/developing-evener/'s marked
-# regions from the `##` annotations in these make/*.mk files;
-# internal/knobtable produces docs/developing-evener/config-knobs.md from the
-# envvars registry and the hub.toml decoder; internal/devtool/gatesurface
-# produces scripts/lib/gate-surface-lib.sh from the Go definition of the gate's
-# test-selection surface. lint-generated runs this target and diffs all of those
-# outputs, so both are gated for staleness by the required lint gate.
-## Run the appwire, maketargetsdoc and knobtable `go generate` directives:
-## the AppWire protocol reference and frontend TypeScript declarations from
-## appwire/protocol.go, the per-family make-target tables in
-## docs/developing-evener/, and the configuration knob table.
+# lint-generated runs this target and compares the paths listed in
+# make/linting.mk with HEAD. Check scripts/lib/gate-surface-lib.sh
+# separately. TestShellLibMatchesGeneration compares the working copy
+# with the Go definition in internal/devtool/gatesurface.
+## Regenerate the AppWire reference, TypeScript and Swift bindings, TypeScript
+## reasoning effort data, Make target tables, configuration reference, and
+## gate selection script.
 generate:
 	go generate ./appwire/...
 	go generate ./internal/effortts/...
@@ -113,10 +106,9 @@ clean:
 # install is refused through a symlinked node_modules for the same reason the
 # frontend preflights are: npm ci deletes the existing tree before installing.
 ## Build and validate the public documentation site.
-## proves: Every page in docs-site/publication.json parses with one H1, its
-##   local links and fragments resolve, published assets exist, committed
-##   tutorial evidence matches its manifest, and VitePress renders the site.
-##   Local links across the repository's non-archived Markdown resolve too.
+## proves: Each guide chapter has one H1. The publisher checks local links in
+##   maintained Markdown, validates tutorial evidence, builds the site and demo,
+##   and checks rendered links, assets, and page and export membership.
 ## trigger: Local pre-merge via make merge-approval-gate; CI's Documentation
 ##   workflow runs the same check plus tutorial tours and browser checks.
 ## requires: Node 22, npm, Python 3, the docs-site and frontend installs (the

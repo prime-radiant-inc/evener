@@ -67,6 +67,8 @@ No competitor CLI examples were executed. The study did not test their runtime g
 
 ## Application to Evener
 
-The [design](../superpowers/specs/2026-10-17-documentation-overhaul-design.md) assigns content owners and editorial failure criteria. Its implementation plan, which assigned isolated writing scopes and independent checks, is deleted with the rest of `plans/`.
-
-Jesse's product scope is explicit: omit the retiring TUI, retain the CLI, and publish documentation for main automatically to GitHub Pages. The first-run path therefore uses a snapshot build and explains the release alternative. Public navigation and search exclude this research record, internal implementation plans and historical mockups.
+[Writing and checking Evener documentation](../developing-evener/documentation.md)
+explains where each topic belongs and how to review it. The public guide covers
+the browser, CLI, and iPhone client. It tracks `main`. The installer defaults
+to the latest tagged release, and [Your first task](../getting-started.md)
+explains how to select a snapshot. The site excludes this research record.
