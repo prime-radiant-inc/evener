@@ -38,6 +38,13 @@ func (s *startRelayFailureSource) SubscribeThread(ctx context.Context, params ap
 	return s.startResumeRelaySource.SubscribeThread(ctx, params)
 }
 
+func captureSpawnRequest(got *hubcore.SpawnRequest, entry rendezvous.Entry) func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+	return func(_ context.Context, req hubcore.SpawnRequest) (rendezvous.Entry, error) {
+		*got = req
+		return entry, nil
+	}
+}
+
 func TestHubRPCThreadStartKeepsProviderForModelIDsWithSlashes(t *testing.T) {
 	runDir := t.TempDir()
 	var got hubcore.SpawnRequest
@@ -65,6 +72,144 @@ func TestHubRPCThreadStartKeepsProviderForModelIDsWithSlashes(t *testing.T) {
 	}
 	if got.Resolved.Effective.Model != "openrouter/deepseek/deepseek-v4-flash" {
 		t.Fatalf("spawn model=%q, want openrouter/deepseek/deepseek-v4-flash", got.Resolved.Effective.Model)
+	}
+}
+
+func TestHubRPCThreadStartResolvesSpawnModel(t *testing.T) {
+	envCWD := t.TempDir()
+	envLaunchRoot := t.TempDir()
+	tests := []struct {
+		name             string
+		spawner          func(*hubcore.SpawnRequest) hubcore.Spawner
+		params           appwire.ThreadStartParams
+		env              map[string]string
+		launchConfigRoot string
+		wantModel        string
+	}{
+		{
+			name: "keeps provider for a model id with a slash",
+			spawner: func(got *hubcore.SpawnRequest) hubcore.Spawner {
+				return &fakeRPCSpawner{spawn: captureSpawnRequest(got, rendezvous.Entry{
+					PID:       106,
+					Protocol:  appwire.ProtocolVersion,
+					SourceID:  "local",
+					ThreadID:  "th_slash_model",
+					SessionID: "sess_slash_model",
+				})}
+			},
+			params: appwire.ThreadStartParams{
+				ModelProvider: "openrouter",
+				Model:         "deepseek/deepseek-v4-flash",
+				CWD:           "/tmp",
+			},
+			wantModel: "openrouter/deepseek/deepseek-v4-flash",
+		},
+		{
+			name: "allows a provider the launch contract does not enumerate",
+			spawner: func(got *hubcore.SpawnRequest) hubcore.Spawner {
+				spawner := &fakeRPCModelContractSpawner{contract: appwire.ModelListResponse{
+					Data: []appwire.ModelDescriptor{{Provider: "ollama", Model: "local"}},
+					Diagnostics: []appwire.ModelListDiagnostic{{
+						Provider: "openai",
+						Source:   "provider",
+						Title:    "Provider error",
+						Message:  "HTTP 403",
+					}},
+				}}
+				spawner.spawn = captureSpawnRequest(got, rendezvous.Entry{
+					PID:       107,
+					Protocol:  appwire.ProtocolVersion,
+					SourceID:  "local",
+					ThreadID:  "th_non_enumerable_model",
+					SessionID: "sess_non_enumerable_model",
+				})
+				return spawner
+			},
+			params: appwire.ThreadStartParams{
+				ModelProvider: "openai",
+				Model:         "gpt-5.5",
+				CWD:           "/tmp",
+			},
+			wantModel: "openai/gpt-5.5",
+		},
+		{
+			name: "allows a provider the launch contract reports a diagnostic for",
+			spawner: func(got *hubcore.SpawnRequest) hubcore.Spawner {
+				spawner := &fakeRPCModelContractSpawner{contract: appwire.ModelListResponse{
+					Diagnostics: []appwire.ModelListDiagnostic{{
+						Provider: "openai",
+						Source:   "provider",
+						Title:    "Provider error",
+						Message:  "HTTP 403",
+					}},
+				}}
+				spawner.spawn = captureSpawnRequest(got, rendezvous.Entry{
+					PID:       108,
+					Protocol:  appwire.ProtocolVersion,
+					SourceID:  "local",
+					ThreadID:  "th_degraded_model",
+					SessionID: "sess_degraded_model",
+				})
+				return spawner
+			},
+			params: appwire.ThreadStartParams{
+				ModelProvider: "openai",
+				Model:         "gpt-5.5",
+				CWD:           "/tmp",
+			},
+			wantModel: "openai/gpt-5.5",
+		},
+		{
+			// A spawn with no model in any launch layer still launches when
+			// EVENER_MODEL is set for the hub process: the agent's own fallback
+			// chain (flag > env > none) would use it. The "model is required"
+			// gate must not reject what the child would have run with anyway —
+			// and the resolve RPC's "(default)" label already names that model,
+			// so the gate and the label must agree.
+			name: "uses EVENER_MODEL when no model is requested",
+			spawner: func(got *hubcore.SpawnRequest) hubcore.Spawner {
+				spawner := &fakeRPCModelContractSpawner{contract: appwire.ModelListResponse{
+					Data: []appwire.ModelDescriptor{{
+						Provider: "openai",
+						Model:    "gpt-5",
+					}},
+				}}
+				spawner.spawn = captureSpawnRequest(got, rendezvous.Entry{
+					PID:       202,
+					Protocol:  appwire.ProtocolVersion,
+					SourceID:  "local",
+					ThreadID:  "th_env_model",
+					SessionID: "sess_env_model",
+				})
+				return spawner
+			},
+			params:           appwire.ThreadStartParams{CWD: envCWD},
+			env:              map[string]string{"EVENER_MODEL": "openai/gpt-5"},
+			launchConfigRoot: envLaunchRoot,
+			wantModel:        "openai/gpt-5",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for key, value := range tc.env {
+				t.Setenv(key, value)
+			}
+			runDir := t.TempDir()
+			var got hubcore.SpawnRequest
+			hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
+				RunDir:           runDir,
+				LaunchConfigRoot: tc.launchConfigRoot,
+				Spawner:          tc.spawner(&got),
+			}))
+			defer hub.Close()
+			client := dialHubRPCInitialized(t, hub)
+			if _, err := appwiretest.ThreadStart(context.Background(), client, tc.params); err != nil {
+				t.Fatalf("ThreadStart: %v", err)
+			}
+			if got.Resolved.Effective.Model != tc.wantModel {
+				t.Fatalf("spawn model=%q, want %q", got.Resolved.Effective.Model, tc.wantModel)
+			}
+		})
 	}
 }
 
@@ -296,6 +441,69 @@ func TestHubRPCThreadStartPassesNonInteractiveLaunchOverride(t *testing.T) {
 	}
 	if got.Resolved.Effective.NonInteractive == nil || !*got.Resolved.Effective.NonInteractive {
 		t.Fatalf("spawn non_interactive = %v, want true", got.Resolved.Effective.NonInteractive)
+	}
+}
+
+func TestHubRPCThreadStartPassesNonInteractive(t *testing.T) {
+	tests := []struct {
+		name    string
+		spawner func(*hubcore.SpawnRequest) hubcore.Spawner
+		params  appwire.ThreadStartParams
+	}{
+		{
+			name: "explicit non-interactive parameter",
+			spawner: func(got *hubcore.SpawnRequest) hubcore.Spawner {
+				return &fakeRPCSpawner{spawn: captureSpawnRequest(got, rendezvous.Entry{
+					PID:       107,
+					Protocol:  appwire.ProtocolVersion,
+					SourceID:  "local",
+					ThreadID:  "th_noninteractive",
+					SessionID: "sess_noninteractive",
+				})}
+			},
+			params: appwire.ThreadStartParams{
+				Model:          "openai/gpt-5.2",
+				CWD:            "/tmp",
+				NonInteractive: new(true),
+			},
+		},
+		{
+			name: "non-interactive launch override",
+			spawner: func(got *hubcore.SpawnRequest) hubcore.Spawner {
+				return &fakeRPCSpawner{spawn: captureSpawnRequest(got, rendezvous.Entry{
+					PID:       108,
+					Protocol:  appwire.ProtocolVersion,
+					SourceID:  "local",
+					ThreadID:  "th_noninteractive_override",
+					SessionID: "sess_noninteractive_override",
+				})}
+			},
+			params: appwire.ThreadStartParams{
+				Model: "openai/gpt-5.2",
+				CWD:   "/tmp",
+				LaunchOverrides: &appwire.LaunchConfigLayer{
+					NonInteractive: new(true),
+				},
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			runDir := t.TempDir()
+			var got hubcore.SpawnRequest
+			hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
+				RunDir:  runDir,
+				Spawner: tc.spawner(&got),
+			}))
+			defer hub.Close()
+			client := dialHubRPCInitialized(t, hub)
+			if _, err := appwiretest.ThreadStart(context.Background(), client, tc.params); err != nil {
+				t.Fatalf("ThreadStart: %v", err)
+			}
+			if got.Resolved.Effective.NonInteractive == nil || !*got.Resolved.Effective.NonInteractive {
+				t.Fatalf("spawn non_interactive = %v, want true", got.Resolved.Effective.NonInteractive)
+			}
+		})
 	}
 }
 
@@ -540,6 +748,129 @@ func TestHubRPCThreadStartRejectsMalformedModelBeforeSpawn(t *testing.T) {
 	}
 	if spawnCalled {
 		t.Fatal("spawn was called for malformed model")
+	}
+}
+
+func TestHubRPCThreadStartRejectsBeforeSpawn(t *testing.T) {
+	emptyCWD := t.TempDir()
+	emptyLaunchRoot := t.TempDir()
+	tests := []struct {
+		name             string
+		spawner          func(*bool) hubcore.Spawner
+		params           appwire.ThreadStartParams
+		env              map[string]string
+		launchConfigRoot string
+		wantCode         int
+		wantErrorInfo    appwire.ErrorInfo
+	}{
+		{
+			name: "rejects a model outside the launch contract before spawn",
+			spawner: func(spawnCalled *bool) hubcore.Spawner {
+				return &fakeRPCSpawner{
+					spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+						*spawnCalled = true
+						return rendezvous.Entry{}, nil
+					},
+					launchModels: func(context.Context) ([]appwire.ModelDescriptor, error) {
+						return []appwire.ModelDescriptor{{Provider: "openai", Model: "gpt-5"}}, nil
+					},
+				}
+			},
+			params: appwire.ThreadStartParams{
+				ModelProvider: "openai",
+				Model:         "gpt-stale",
+				CWD:           "/tmp",
+			},
+			wantCode:      appwire.CodeUnavailable,
+			wantErrorInfo: appwire.ErrorHubLaunch,
+		},
+		{
+			name: "rejects a provider missing from the degraded launch contract",
+			spawner: func(spawnCalled *bool) hubcore.Spawner {
+				spawner := &fakeRPCModelContractSpawner{contract: appwire.ModelListResponse{
+					Data: []appwire.ModelDescriptor{{Provider: "ollama", Model: "local"}},
+					Diagnostics: []appwire.ModelListDiagnostic{{
+						Provider: "openai",
+						Source:   "provider",
+						Title:    "Provider error",
+						Message:  "HTTP 403",
+					}},
+				}}
+				spawner.spawn = func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+					*spawnCalled = true
+					return rendezvous.Entry{}, nil
+				}
+				return spawner
+			},
+			params: appwire.ThreadStartParams{
+				ModelProvider: "anthropic",
+				Model:         "claude-test",
+				CWD:           "/tmp",
+			},
+			wantCode:      appwire.CodeUnavailable,
+			wantErrorInfo: appwire.ErrorHubLaunch,
+		},
+		{
+			name: "rejects a malformed model before spawn",
+			spawner: func(spawnCalled *bool) hubcore.Spawner {
+				return &fakeRPCSpawner{
+					spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+						*spawnCalled = true
+						return rendezvous.Entry{}, nil
+					},
+				}
+			},
+			params: appwire.ThreadStartParams{
+				Model: "openrouter",
+				CWD:   "/tmp",
+			},
+			wantCode:      appwire.CodeInvalidParams,
+			wantErrorInfo: appwire.ErrorInvalidParams,
+		},
+		{
+			// The counterpart to the env-model row: with no model in any layer,
+			// no EVENER_MODEL env, and no per-launch override, the spawn gate
+			// rejects with "model is required". This guards the branch the env
+			// path exists to satisfy.
+			name: "rejects an empty model before spawn",
+			spawner: func(spawnCalled *bool) hubcore.Spawner {
+				spawner := &fakeRPCModelContractSpawner{}
+				spawner.spawn = func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+					*spawnCalled = true
+					return rendezvous.Entry{}, nil
+				}
+				return spawner
+			},
+			params:           appwire.ThreadStartParams{CWD: emptyCWD},
+			env:              map[string]string{"EVENER_MODEL": ""},
+			launchConfigRoot: emptyLaunchRoot,
+			wantCode:         appwire.CodeInvalidParams,
+			wantErrorInfo:    appwire.ErrorInvalidParams,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for key, value := range tc.env {
+				t.Setenv(key, value)
+			}
+			runDir := t.TempDir()
+			var spawnCalled bool
+			hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
+				RunDir:           runDir,
+				LaunchConfigRoot: tc.launchConfigRoot,
+				Spawner:          tc.spawner(&spawnCalled),
+			}))
+			defer hub.Close()
+			client := dialHubRPCInitialized(t, hub)
+			_, err := appwiretest.ThreadStart(context.Background(), client, tc.params)
+			wire, data := wireErrorData(t, err)
+			if wire.Code != tc.wantCode || data.EvenerErrorInfo != tc.wantErrorInfo {
+				t.Fatalf("error = %+v data = %+v, want code %d info %q", wire, data, tc.wantCode, tc.wantErrorInfo)
+			}
+			if spawnCalled {
+				t.Fatal("spawn was called for a request the model gate rejects")
+			}
+		})
 	}
 }
 
