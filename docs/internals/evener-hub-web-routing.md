@@ -204,6 +204,63 @@ No request IDs, session refs or message content enter the summary.
 
 ## Session document reads
 
+### From a reply to a file
+
+Recognize paths without reading files. The browser enhances
+[sanitized message blocks](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/fileReferenceDOM.ts)
+only with a valid session ref, working directory, and source pane.
+Keep authored links separate from inferred paths. Skip fenced code,
+diagrams, and entity controls. Preserve modified clicks on bound
+links. Before the directory arrives, [AgentMarkdown](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/AgentMarkdown.tsx)
+guards eligible relative links. It blocks modified and middle clicks
+and holds the last plain click to open if the path resolves.
+
+When a reply streams or a thread changes directories, retire old callbacks and
+leave one action per link. Test a path containing a delegate ID next
+to a standalone ID. Only the second should open the delegate.
+
+The [TypeScript client](../../appwire-client/typescript/fileReferences.ts)
+checks the spelling and the boundaries of the advertised roots.
+The [iPhone Markdown adapter](../../ios/Packages/EvenerUI/Sources/EvenerUI/Transcript/SessionMarkdownLinks.swift)
+uses Swift's own scanner and link destination checks. Both recognize
+`docs/web-ui/README.md` in prose and `README.md` in inline code.
+Use an explicit Markdown destination for `Makefile` or a path with
+spaces. A numeric location can identify a passage for the reader.
+It does not scroll the pane to that line.
+
+### Which file opens
+
+The [browser opener](../../cmd/evener-hub/frontend/src/panes/doc/openDoc.ts)
+checks the exact source pane first. If it cannot use that pane, it
+looks for a presented session or transcript with the requested ref.
+Reopening a matching document replaces its source and read binding
+before focus changes. Back can then return to the latest opener.
+Aliases such as `./docs/skills.md` and `docs/skills.md:12` share a
+file pane in one session. An image, a file from another session,
+and a same-named upload at a different target remain separate.
+
+If a link keeps opening the previous checkout, trace the switch.
+The [agent](../../agent/session_env_swap.go) installs the new directory
+before emitting `EnvironmentChangedData`. The [server](../../server/appwire_record_events.go)
+updates the root session's working directory or the delegate's
+thread projection and requests a resync. Check the next thread read.
+
+When [DocPane](../../cmd/evener-hub/frontend/src/panes/doc/DocPane.tsx)
+learns that the directory changed, a relative file follows it. A
+live absolute reference keeps its target and can fail the new root
+check. The pane hides the previous result as soon as the binding
+changes. A late response cannot restore it.
+
+A saved layout keeps only the normalized relative path for a
+working file, even one opened by absolute path. Restoring that pane
+uses the session's current directory. A saved artifact or scratch
+pane keeps its absolute target. Wait for an authoritative thread
+read before concluding the new root excludes it. Staged uploads
+have their own targets. On iPhone, an open working file keeps the
+session identity and absolute path captured when it opened.
+
+### Resolving the request
+
 The [document server](../../cmd/evener-hub/doc_serve.go) resolves a file against its
 owning session's current directory for each read. Live reads obtain the current
 daemon descriptor. Archived reads reload session metadata from disk rather than
@@ -281,14 +338,19 @@ The browser DocPane retains the document's captured target and
 owning session during recovery. The browser's
 [document read demand](../../appwire-client/typescript/documentReadDemand.ts)
 paces retries while the reader is visible and connected. Hidden or disconnected
-readers preserve demand for re-entry. A text HTTP 404 ends the current paced
-retry series. Reload, reopen, visibility or connection re-entry, and reader
+readers preserve demand for re-entry. Transient failures delay
+the next attempt by 1, 2, 4, 8 and then 15 seconds, repeating at
+15. For direct raw file reads, refusal (403), a missing file or session
+(404), and an unsupported host (501) end the series. Reload, reopen, visibility or connection re-entry, and reader
 refresh triggers start a new series. Image load callbacks do not expose HTTP
-status. A failed first probe falls back to the bounded raw read: a readable
-ordinary image within the image route's limit keeps its binary file and
-whole-file download while paced probes continue; a known total past that limit
-settles on the download. A missing file keeps paced retries, and an image
-already on screen is kept through a failed refresh.
+status. If an ordinary image fails its first probe, the reader
+tries a bounded raw read. It keeps probing even if that read returns
+403, 404, or 501. A readable fallback offers the file for download.
+If the raw fallback reports a total above the image route's
+8 MiB limit, probing stops. If an ordinary image is already
+on screen, a failed refresh keeps that image and retries the
+probe without a raw read. For a staged upload, the raw result
+decides whether to retry.
 
 `/doc/file?format=download` serves the whole regular file through the same
 three roots as a raw read. It supplies the filename in `Content-Disposition`,
@@ -311,3 +373,25 @@ When the owning hub predates this method and reports method-not-found, the
 controller's HTTP route answers 501, even when the owner's working preview
 carried every byte; the pane's Download help tells the reader that updating
 Evener on the session's host enables downloads.
+
+### Check a change to file links
+
+1. Run the [path cases](../../appwire-client/typescript/fileReferences.test.ts)
+   and [message tests](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/agentFileLinks.test.tsx).
+   Include punctuation, adjacent formatting, encoded traversal, a
+   domain, and a literal percent sign. Compare the [Swift cases](../../ios/Packages/EvenerKit/Tests/EvenerCoreTests/App/WorkingFileTests.swift).
+2. Use [different copies of the same file](../../cmd/evener-hub/doc_worktree_integration_test.go)
+   in a checkout and a linked worktree. Enter, switch, and exit.
+   Check the directory and returned bytes locally and through a
+   remote owner. Test an old absolute target and a [symlink swap](../../cmd/evener-hub/doc_serve_confinement_test.go).
+3. In the [reader tests](../../cmd/evener-hub/frontend/src/panes/doc/useDocumentRead.test.tsx),
+   delay the old read past a failed replacement. Lose only the
+   owning host, then reconnect. Check content, retry intervals,
+   and cleanup after close.
+4. In a browser, open a link with the keyboard from a secondary
+   conversation. Reopen it from another pane, narrow the window,
+   and use Back. Check the source draft and reading position.
+   Overwrite an image at the same path and check the visible pixels
+   after Reload on desktop. In a phone browser, go back and reopen
+   the link. On iPhone, test taps, selection, refresh, Back,
+   and VoiceOver separately.

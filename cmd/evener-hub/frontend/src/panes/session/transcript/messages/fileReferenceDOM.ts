@@ -17,8 +17,7 @@ const EXCLUDED = `a, pre, script, style, [data-entity-host], [data-file-action],
 const BLOCKS = "p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote, div, ul, ol, table, tr, hr, br";
 const epochs = new WeakMap<HTMLElement, object>();
 
-/** resolveAnchorReference is the transcript's name for the shared resolver, so
- * both anchor passes here and the phone ask one function what a link names. */
+/** Both anchor passes use the same destination and root checks. */
 export const resolveAnchorReference = resolveFileLink;
 
 interface TextOffset {

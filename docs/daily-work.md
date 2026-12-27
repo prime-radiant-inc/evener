@@ -248,11 +248,24 @@ that point. **Copy source** copies the recorded text even if the preview
 cuts it short. An empty file has its own label. If the call has no recorded
 source, you see only the result.
 
-Click a file link in the conversation. On a tool row, you can also click
-the **Open** icon when it appears beside the file. A screen reader announces
-**Open beside** and the path. The pane reads the current file on the
-session's host. Later edits can make it differ from the transcript. For
-Markdown, **Raw** and **Rendered** show two views of the same preview.
+Click a filename in the agent's reply, such as `docs/skills.md`.
+A line number after the name helps you find the passage yourself.
+On a tool row, you can also click the **Open** icon when it appears
+beside the file. A screen reader announces **Open beside** and the path.
+In a phone browser, use **Back** to return to the conversation.
+
+The file pane reads the current file on the session's host. If the
+agent switched worktrees, a relative path in an old reply can now
+open a different copy. Check the working directory in the desktop
+session footer. For local sessions, the footer also shows the Git
+branch when Evener can find it. To see a committed version, ask the
+agent for the commit ID and run `git show <commit>:<path>` in the
+repository. Use the path from the repository root.
+
+After the agent saves changes or creates a missing file, choose
+**Reload** on desktop. In a phone browser, go back and reopen the
+link. For Markdown, **Raw** and **Rendered** show two views of the
+same preview.
 
 Choose **Download** to fetch the whole file, including anything beyond the
 512 KiB text preview. Changing views has no effect on the download. If a

@@ -1,22 +1,5 @@
-// Doc-pane data layer (wave 8). Three data paths for the native React doc pane:
-//
-//   docImageURL - a pure href builder for /doc/image, which already serves
-//   raw image bytes (floor §1.5), so an <img src> can use it directly. The
-//   query shape (session + path, both escaped) mirrors the Go handler exactly
-//   (cmd/evener-hub/output_images.go:202). It returns a string: the web feeds
-//   it straight to an <img src>, and native wraps that string in its own
-//   {uri, headers} source, which is a host concern, not a package one.
-//
-//   readDocFile - fetches RAW file bytes from /doc/file?format=raw (the raw
-//   variant of handleDocFile, cmd/evener-hub/doc_serve.go:75), then builds the
-//   client-side DocFileContent the doc pane renders (binary notice / sanitized
-//   markdown / escaped <pre>). It is NOT the legacy /doc/file HTML page. The
-//   request itself comes from the DocPort the host supplies, so this module
-//   names no browser global, no origin and no credentials policy of its own.
-//
-//   docDownloadURL - /doc/file?format=download, the same route's whole-file
-//   representation, for a native client that saves it or hands it to another
-//   app.
+// Session file previews, images, and downloads. The host supplies the
+// origin and authenticated transport. See cmd/evener-hub/doc_serve.go.
 
 export * from "./documentReadDemand";
 export * from "./fileReferences";
@@ -49,12 +32,8 @@ export interface DocFileContent {
 
 export type DocFileIntegrity = "verified" | "mismatch" | "unverified";
 
-// The server reads at most this many bytes into a doc pane and never streams
-// more (docFileMaxBytes in cmd/evener-hub/doc_serve.go:21, enforced by the fixed
-// read buffer at :185). When it truncates, it says so explicitly via the
-// X-Doc-Truncated / X-Doc-Total-Size headers (writeDocFileRaw), so this cap is
-// the "first N shown" figure the pane pairs with the header's true total - it
-// is no longer inferred from the body length.
+// Match docFileMaxBytes. Use X-Doc-Truncated to distinguish a partial
+// read from a complete file of exactly this size.
 export const DOC_FILE_MAX_BYTES = 512 * 1024;
 
 // The /doc/image route refuses a file larger than this (outputImageMaxBytes in
@@ -64,11 +43,8 @@ export const DOC_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 
 export type DocFileErrorKind = "forbidden" | "not-found" | "host-unsupported" | "error";
 
-// A failed raw-file fetch, carrying the honest HTTP status so the pane maps it
-// to the same guard/status contract the HTML variant enforces: 403 for a path
-// that escapes the session cwd, 404 for a missing file or unknown session, 501
-// for a session on a host whose hub predates remote document reads (S7,
-// cmd/evener-hub/doc_proxy.go), and a generic error for anything else.
+// Keep the status so the reader can distinguish a refusal (403), a
+// missing resource (404), and an unsupported remote read (501).
 export class DocFileError extends Error {
   readonly kind: DocFileErrorKind;
   readonly status: number;
@@ -90,15 +66,10 @@ export interface DocResponseLike {
   arrayBuffer(): Promise<ArrayBuffer>;
 }
 
-// DocFetch is the host's transport for doc requests: it owns transport policy -
-// credentials in the browser, auth headers on native - so the package neither
-// reaches for a global nor decides how the request is authenticated.
+// The host authenticates document requests.
 export type DocFetch = (url: string) => Promise<DocResponseLike>;
 
-// DocPort is the whole doc seam a host installs: where the /doc routes live
-// plus how to reach them. A DocFetch receives an already-resolved URL and so
-// cannot say which hub that URL belongs to; pairing the origin with it keeps
-// origin policy in the one place the host configures instead of in every caller.
+// Keep the owning hub's origin and transport together.
 export interface DocPort {
   // The base the /doc routes hang off, with no trailing "/doc". The empty
   // string means same-origin, which is what the browser supplies: its URLs stay
@@ -121,34 +92,19 @@ function docBase(origin: string): string {
   return origin.replace(/\/+$/, "");
 }
 
-// docSessionURL builds one session document href: the route, then the session
-// and cwd-relative path as escaped query values, matching the Go handlers' own
-// url.QueryEscape. `leading` is any route-specific query value that comes
-// before them, already spelled with its own "&".
+// Escape the session and the captured path. Pass any leading query fields with a trailing &.
 function docSessionURL(origin: string, route: string, session: string, path: string, leading = ""): string {
   return `${docBase(origin)}/doc/${route}?${leading}session=${encodeURIComponent(session)}&path=${encodeURIComponent(path)}`;
 }
 
-// docFileRawURL builds the /doc/file?format=raw href for a session-scoped,
-// cwd-relative path, hung off the host's base origin (empty for same-origin).
-// Both query values are escaped, matching the Go handler's url.QueryEscape of
-// session and path.
+// Build the bounded preview URL for this session and path.
 export function docFileRawURL(origin: string, session: string, path: string): string {
   return docSessionURL(origin, "file", session, path, "format=raw&");
 }
 
-// readDocFile fetches raw file content for the native doc pane. The response
-// is honest raw bytes with a deliberately un-sniffed Content-Type
-// (application/octet-stream for binary, text/plain for text - doc_serve.go's
-// writeDocFileRaw), never text/html, so it is safe to consume as data.
-//
-// sizeBytes is the count of bytes actually received (the response body is the
-// authority, since the endpoint's Content-Length is unreliable: absent under
-// chunked transfer, and never larger than the server-side cap). truncated and
-// totalBytes come from the server's own X-Doc-Truncated / X-Doc-Total-Size
-// headers (writeDocFileRaw), present only when the file exceeded the cap - so a
-// file of exactly the cap reads as complete, no longer a false positive from
-// the old body>=cap inference (floor cross-cutting #9).
+// Read a text or binary preview. Count the bytes received and use
+// X-Doc-Total-Size for the full size of a truncated file. A hash
+// comparison needs a whole-file revision or a complete response.
 export async function readDocFile(
   session: string,
   path: string,
@@ -221,10 +177,7 @@ function etagRevision(etag: string | null): string | undefined {
   return /^"([0-9a-f]{64})"$/.exec(etag?.trim() ?? "")?.[1];
 }
 
-// docImageURL builds the /doc/image href for a session-scoped, cwd-relative
-// path, hung off the host's base origin (empty for same-origin). Both query
-// values are escaped, matching the Go handler's own url.QueryEscape of
-// sessionID and rel.
+// Build the session image URL for this path.
 export function docImageURL(origin: string, session: string, path: string): string {
   return docSessionURL(origin, "image", session, path);
 }
@@ -233,20 +186,15 @@ export function docImageReadURL(origin: string, session: string, readTarget: str
   return `${docImageURL(origin, session, readTarget)}&read=${encodeURIComponent(generation)}`;
 }
 
-// docDownloadURL builds the /doc/file?format=download href for a session-scoped,
-// cwd-relative path: the whole-file read a native client saves or hands to
-// another app. Unlike the raw representation there is no pane cap, so the
-// response body is the file itself. `name` is the file as the person sees it;
-// a staged upload's target differs from that name, so the request names the
-// suggested download while the path keeps selecting the bytes.
+// Request the entire file. For a staged upload, suggest its display
+// name and keep the absolute stage path as the read target.
 export function docDownloadURL(origin: string, session: string, path: string, name = path): string {
   const url = docSessionURL(origin, "file", session, path, "format=download&");
   const display = filenameOf(name);
   return display === filenameOf(path) ? url : `${url}&name=${encodeURIComponent(display)}`;
 }
 
-// filenameOf returns the last segment of a slash path: a document's name when
-// it has no title of its own, on the web's doc pane tab and the phone's Reader.
+// Use the last nonempty component as the tab label.
 export function filenameOf(path: string): string {
   return (
     path
@@ -256,9 +204,7 @@ export function filenameOf(path: string): string {
   );
 }
 
-// isMarkdownPath reports whether a path renders as markdown: a case-insensitive
-// .md or .markdown extension only (the Go handler's rule, strings.EqualFold on
-// filepath.Ext).
+// The reader renders .md and .markdown files as Markdown.
 export function isMarkdownPath(path: string): boolean {
   return /\.(?:md|markdown)$/i.test(path);
 }
@@ -270,12 +216,8 @@ export function isImagePath(path: string): boolean {
   return /\.(?:png|jpe?g|gif|webp)$/i.test(path);
 }
 
-// fileURLToPath turns a session link's file URL (agent validation
-// canonicalizes them to file:///absolute) back into the filesystem path a
-// document read takes, percent-escapes decoded. It reads the string itself:
-// React Native's URL parses only http and https, so its pathname would be "/"
-// for every file URL. A URL naming another machine, a malformed escape, or
-// anything that isn't a file URL names no path, "".
+// Decode the absolute path in a file URL with an empty host or localhost.
+// Leave containment and root selection to bindServedPath.
 export function fileURLToPath(fileURL: string): string {
   const match = /^file:\/\/(?:localhost)?(\/[^?#]*)/i.exec(fileURL.trim());
   if (!match?.[1]) return "";
@@ -286,15 +228,8 @@ export function fileURLToPath(fileURL: string): string {
   }
 }
 
-// resolveFileLink names the served file a link destination points at, if any.
-// A markdown link is already a path, which binds against the session's working
-// directory. A file URL carries a scheme the path parser refuses, so its
-// destination is decoded and bound against the working directory and then the
-// session's retained artifacts and scratch directories (the other roots the
-// hub's document routes serve). A destination outside every root names nothing
-// the hub can open, so a client leaves it an ordinary link rather than
-// promising a document. The web transcript and the phone's Reader both bind
-// through this, so the same link opens the same document on either client.
+// Try a Markdown destination first, then an absolute file URL. Either
+// may name a file in the working, artifacts, or scratch directory.
 export function resolveFileLink(href: string, cwd: string, served: ServedRoots | undefined): FileReference | undefined {
   const reference = parseFileReference(href, "link", cwd, served);
   if (reference !== undefined) return reference;
@@ -302,11 +237,8 @@ export function resolveFileLink(href: string, cwd: string, served: ServedRoots |
   return filePath === "" ? undefined : bindServedPath(filePath, cwd, served);
 }
 
-// cwdRelative expresses a file path relative to the session's folder, or
-// undefined when it isn't inside it. An absolute path loses the folder's
-// prefix; a relative one is already relative, unless a ".." segment climbs
-// out. The hub serves documents only from inside the folder
-// (cmd/evener-hub/doc_serve.go), so a path outside it earns no affordance.
+// Express a path relative to the working directory. For a document
+// link with additional served roots, use resolveFileLink.
 export function cwdRelative(filePath: string, cwd: string): string | undefined {
   const p = filePath.trim();
   if (p === "" || cwd === "") return undefined;
