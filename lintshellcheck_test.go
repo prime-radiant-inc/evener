@@ -49,4 +49,12 @@ func TestLintShellcheckRejectsWarningDefect(t *testing.T) {
 	if out, err := target("lint-shellcheck").CombinedOutput(); err != nil {
 		t.Fatalf("lint-shellcheck rejected a python script or a clean extensionless sh script: %v\n%s", err, out)
 	}
+
+	// A path with a space reaches shellcheck as one file, so a defect in it
+	// fails the gate instead of slipping past a split lookup.
+	writeTestFile(t, filepath.Join(fixture, "scripts", "bad script"), hook, 0o644)
+	gittest.Run(t, fixture, "add", "--", "scripts/bad script")
+	if out, err := target("lint-shellcheck").CombinedOutput(); err == nil {
+		t.Fatalf("lint-shellcheck accepted an extensionless sh script whose path has a space:\n%s", out)
+	}
 }

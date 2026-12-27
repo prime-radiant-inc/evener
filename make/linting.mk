@@ -376,17 +376,22 @@ lint-shellcheck: SHELL := /bin/bash
 # directives, which lets shellcheck follow the libraries they name.
 ## Run shellcheck over every tracked shell script, failing on errors and warnings.
 ## proves: Every tracked shell script, a .sh file or an extensionless file
-##   with a sh, bash or dash shebang, passes shellcheck 0.9.0 with -x -P
+##   with a sh, bash or dash shebang, passes shellcheck 0.12.0 with -x -P
 ##   SCRIPTDIR at warning severity; errors and warnings gate, info and style
 ##   do not.
 ## trigger: Required CI (via make lint); local pre-merge. Included in make
 ##   lint-changed's quick checks.
-## requires: shellcheck 0.9.0. Locally, a missing binary fails with a hint to
+## requires: shellcheck 0.12.0. Locally, a missing binary fails with a hint to
 ##   run make tools-shellcheck; CI installs that pinned version before the gate.
-## fails-when: shellcheck is not installed or reports an error or warning in
-##   any tracked shell script.
+## fails-when: shellcheck is not installed, tracked files cannot be enumerated,
+##   or shellcheck reports an error or warning in any tracked shell script.
+#
+# Both lists come from git NUL-delimited, so a path with a space stays one
+# file; git grep takes the extensionless file set as an exclude pathspec
+# instead of through xargs for the same reason. Its exit 1 is "no such
+# file"; any other status is an enumeration failure and fails the gate.
 lint-shellcheck:
-	$(call run_quiet_lint,set -o pipefail; if ! command -v shellcheck >/dev/null 2>&1; then echo "lint-shellcheck: shellcheck not installed; run 'make tools-shellcheck'" >&2; exit 1; fi; { git ls-files -- '*.sh'; git ls-files | grep -v -E '\.[^/]*$$' | xargs grep -lI -E '^#! */(usr/bin/env +)?([^ ]*/)?(ba|da|k)?sh( |$$)' || true; } | sort -u | tr '\n' '\0' | xargs -0 shellcheck -x -P SCRIPTDIR --severity=warning)
+	$(call run_quiet_lint,set -o pipefail; if ! command -v shellcheck >/dev/null 2>&1; then echo "lint-shellcheck: shellcheck not installed; run 'make tools-shellcheck'" >&2; exit 1; fi; { git ls-files -z -- '*.sh' || exit 1; git grep -I -l -z -E '^#! */(usr/bin/env +)?([^ ]*/)?(ba|da|k)?sh( |$$)' -- ':(exclude,glob)**/*.*' || [ $$? -eq 1 ]; } | xargs -0 -r shellcheck -x -P SCRIPTDIR --severity=warning)
 
 # lint-repo-audit holds the repository's own source, scripts and Makefile to
 # the rules that fail on what a change writes rather than on what the code
