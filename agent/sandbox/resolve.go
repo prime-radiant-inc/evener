@@ -934,10 +934,7 @@ func (rp ResolvedPolicy) outsideReadOnlyRegistries(names []string) []string {
 func (rp ResolvedPolicy) GitSurfacesHolding(path string) []string {
 	surfaces := slices.Concat(rp.Git.ProtectedPaths, rp.Git.otherConfigs)
 	for _, link := range rp.Git.links {
-		beneath := false
-		for d := filepath.Dir(path); d != filepath.Dir(d) && !beneath; d = filepath.Dir(d) {
-			beneath = strings.EqualFold(d, link.entry)
-		}
+		beneath := len(path) > len(link.entry) && strings.EqualFold(path[:len(link.entry)+1], link.entry+"/")
 		if beneath && !link.gitDir && isRealDir(link.place) {
 			surfaces = slices.DeleteFunc(surfaces, func(p string) bool { return p == link.entry })
 		}

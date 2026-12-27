@@ -383,13 +383,11 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 	// A link is denied at its own place.
 	denyLink := func(p string) { deny(filepath.Join(ps.canon(filepath.Dir(p)), filepath.Base(p))) }
 	for _, p := range others {
-		if link := rp.Git.linkAt(p); link != (gitLink{}) {
-			denyLink(p)
-			if isRealDir(link.place) {
-				continue // writable, but for the protected paths in it
-			}
+		if rp.Git.linkAt(p) != (gitLink{}) {
+			denyLink(p) // where it leads is a path of its own
+		} else {
+			deny(ps.canon(p))
 		}
-		deny(ps.canon(p))
 	}
 	// Seed the common git dir's worktrees root even when the checkout had no
 	// linked worktrees at Resolve time: the first worktree created during the
