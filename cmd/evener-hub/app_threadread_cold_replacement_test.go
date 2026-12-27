@@ -516,15 +516,8 @@ func localDaemonCompatOperations(t *testing.T, register func(*appserver.Server))
 			CapabilitiesKnown: true,
 		}}
 	}, http.DefaultClient)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{
-		cfg: cfg, sources: sources,
-		server: server, relays: newHubRelay(server, cfg, sources),
-	}
-	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, operations.Read)
+	operations := newTestSessionOperations(t, hubcore.WebConfig{}, source)
+	appserver.HandleTyped(operations.server.Router(), appwire.MethodThreadRead, operations.Read)
 	return operations, "local:" + coldPreClearThreadID
 }
 
