@@ -1307,12 +1307,13 @@ test.each([
       window.history.replaceState({}, "", "/s/local%3Aa");
       return {
         sourceId: focus,
-        cancel: () => {
+        cancel: async () => {
           const { client: replacement } = needsYouClient(
-            { 0: { sessions: [], remaining: 0 } },
-            { generationId: "new-generation", count: 0 },
+            { 0: { sessions: ["local:c"], remaining: 0 } },
+            { generationId: "new-generation", count: 1 },
           );
           navigationStore.init(replacement, capability("new-generation"));
+          await whenSectionSettled();
         },
       };
     },
@@ -1366,7 +1367,7 @@ test.each([
   try {
     const before = routePosition();
     const pending = controller.next();
-    cancel();
+    await cancel();
     page.release();
     await pending;
     expect(navigationStore.getState().clientGenerationID).toBe(row.expectedGeneration);
