@@ -1,6 +1,7 @@
 package launchconfig
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -106,5 +107,15 @@ func TestValidateAbsolutePath(t *testing.T) {
 	}
 	if err := ValidateAbsolutePath("rel/path"); err == nil {
 		t.Errorf("rel/path: want error")
+	}
+}
+
+func TestValidateRepoRelativePathResolutionError(t *testing.T) {
+	errSentinel := errors.New("rel failed")
+	err := validateRepoRelativePath("/repo", "child", func(string, string) (string, error) {
+		return "", errSentinel
+	})
+	if !errors.Is(err, errSentinel) {
+		t.Fatalf("validateRepoRelativePath error = %v, want the resolution failure", err)
 	}
 }
