@@ -1,3 +1,5 @@
+//go:build unix
+
 package dev
 
 import (
@@ -5,46 +7,95 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
-// TestSignalHandlerNonSyscallSignal covers the path where a non-syscall
-// signal is received by the signal handler goroutine (line 202-203). We send
-// a custom signal type through the channel.
+// A non-syscall os.Signal sent through the runner's signal channel must be
+// treated as SIGTERM: the handler interrupts the running shard.
 func TestSignalHandlerNonSyscallSignal(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	t.Setenv("GOWORK", "off")
 	isolateToolchainEnv(t)
 
+	holdDir := t.TempDir()
+	fifo := filepath.Join(holdDir, "hold.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	t.Setenv("SHARD_FIXTURE_HOLD", holdDir)
+
 	signals := make(chan os.Signal, 2)
 	var stdout, stderr bytes.Buffer
 	cfg := shardsConfig{
 		label: "agent", envPrefix: "AGENT", pkgDir: fixtureModule(t),
-		count:    2,
-		parallel: 1,
-		noSurvey: true,
-		cacheDir: filepath.Join(t.TempDir(), "cache"),
-		stdout:   &stdout,
-		stderr:   &stderr,
-		signals:  signals,
+		count:       2,
+		parallel:    1,
+		concurrency: 1,
+		noSurvey:    true,
+		cacheDir:    filepath.Join(t.TempDir(), "cache"),
+		stdout:      &stdout,
+		stderr:      &stderr,
+		signals:     signals,
 	}
-	// Send a non-syscall signal before starting the run, so the handler
-	// processes it. The run will still proceed but the signal handler will
-	// convert it to SIGTERM.
 	done := make(chan int, 1)
-	go func() {
-		done <- runShards(cfg)
-	}()
-	// Send a non-syscall signal type
-	signals <- fakeSignal{}
-	// Wait for the run to complete (the signal will cause interruption)
-	rc := <-done
-	if rc != 143 && rc != 0 {
-		t.Fatalf("rc = %d, want 143 (signal processed) or 0 (run completed first)", rc)
+	go func() { done <- runShards(cfg) }()
+
+	releaseFIFO := func() {
+		if w, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_, _ = w.WriteString("x")
+			_ = w.Close()
+		}
 	}
-	if rc == 143 && !strings.Contains(stderr.String(), "interrupted by SIGTERM") {
-		t.Fatalf("rc=143 but stderr missing 'interrupted by SIGTERM': %q", stderr.String())
+	t.Cleanup(releaseFIFO)
+
+	// The fixture announces its hold before blocking on the FIFO, and it stays
+	// blocked until the signal kills it; a runner that ignores the signal
+	// cannot race through two quick shards to a green exit. The held test is
+	// in the first shard, and the one-slot concurrency has the second shard
+	// waiting when the signal arrives, so the interrupted run must not launch
+	// it.
+	runDone := false
+	runRC := 0
+	testwait.UntilSeen(t, "the held shard's readiness marker", func() (bool, string) {
+		matches, _ := filepath.Glob(filepath.Join(holdDir, "held.*"))
+		if len(matches) > 0 {
+			return true, ""
+		}
+		select {
+		case runRC = <-done:
+			runDone = true
+			return true, ""
+		default:
+			return false, "no held marker"
+		}
+	})
+	if runDone {
+		t.Fatalf("run exited %d before the shard reached the hold FIFO\nstdout:\n%s\nstderr:\n%s", runRC, &stdout, &stderr)
+	}
+
+	signals <- fakeSignal{}
+	var rc int
+	select {
+	case rc = <-done:
+	case <-time.After(testwait.Budget(t)):
+		releaseFIFO()
+		select {
+		case rc = <-done:
+			t.Fatalf("rc = %d, want 143 after a non-syscall signal; the signal was ignored until the held shard was released\nstdout:\n%s\nstderr:\n%s", rc, &stdout, &stderr)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("run neither stopped for a non-syscall signal nor exited after the held shard was released\nstdout:\n%s\nstderr:\n%s", &stdout, &stderr)
+		}
+	}
+	if rc != 143 {
+		t.Fatalf("rc = %d, want 143 after a non-syscall signal\nstdout:\n%s\nstderr:\n%s", rc, &stdout, &stderr)
+	}
+	if !strings.Contains(stderr.String(), "interrupted by SIGTERM") {
+		t.Fatalf("stderr missing 'interrupted by SIGTERM': %q", stderr.String())
 	}
 }
 

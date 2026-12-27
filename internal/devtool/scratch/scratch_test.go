@@ -420,3 +420,70 @@ func TestPidAliveRefusesNonPositivePids(t *testing.T) {
 		t.Errorf("pidAlive(current) = false, want true")
 	}
 }
+
+// TestOwnerPid pins the pid-suffix parse: only plain decimal digits name a
+// pid, and an absent suffix reads zero.
+func TestOwnerPid(t *testing.T) {
+	cases := []struct {
+		name string
+		want int
+	}{
+		{"prefix.12345", 12345},
+		{"prefix.1", 1},
+		{"prefix.0", 0},
+		{"prefix.", 0},
+		{"prefix", 0},
+		{"prefix.notapid", 0},
+		{"prefix.-1", 0},
+		{"prefix.+1", 0},
+	}
+	for _, c := range cases {
+		if got := ownerPid(c.name); got != c.want {
+			t.Errorf("ownerPid(%q) = %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// TestOwnerPidLargePid pins the pid-overflow guard: a suffix above 1<<30 is
+// not a pid and reads zero.
+func TestOwnerPidLargePid(t *testing.T) {
+	// 1<<30 = 1073741824, so a pid of 1073741825 should return 0.
+	if got := ownerPid("prefix.1073741825"); got != 0 {
+		t.Fatalf("ownerPid for pid > 1<<30 = %d, want 0", got)
+	}
+}
+
+// TestValidPrefix pins the prefix rule shared by Acquire and ReclaimOwn: a
+// non-empty prefix without a path separator or dot keeps the match to the
+// caller's own scratch.
+func TestValidPrefix(t *testing.T) {
+	cases := []struct {
+		prefix string
+		want   bool
+	}{
+		{"valid", true},
+		{"valid-prefix", true},
+		{"valid_prefix", true},
+		{"", false},
+		{"invalid/path", false},
+		{"invalid.path", false},
+		{"/", false},
+		{".", false},
+	}
+	for _, c := range cases {
+		if got := validPrefix(c.prefix); got != c.want {
+			t.Errorf("validPrefix(%q) = %v, want %v", c.prefix, got, c.want)
+		}
+	}
+}
+
+// TestReclaimOwnReadDirError checks that an unreadable scratch base reports
+// the path that failed instead of reclaiming from it.
+func TestReclaimOwnReadDirError(t *testing.T) {
+	const base = "/nonexistent-scratch-base-for-test"
+	var sb strings.Builder
+	reclaimOwn(base, "test-prefix", &sb)
+	if out := sb.String(); !strings.Contains(out, base) {
+		t.Fatalf("reclaimOwn with nonexistent base = %q, want the unreadable path %q reported", out, base)
+	}
+}
