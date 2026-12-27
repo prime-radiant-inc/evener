@@ -172,10 +172,16 @@ test.each([
       // so a fallback that survives the switch would install the controller's
       // first launchable model on the remote draft.
       f.on("evener/host/request", (params) => {
-        if ((params as HostRequestParams).method === "evener/launch/resolve") {
+        const method = (params as HostRequestParams).method;
+        if (method === "model/list") {
+          return {
+            data: [{ provider: "anthropic", model: "claude-sonnet-4-5", displayName: "anthropic/claude-sonnet-4-5" }],
+          } as HostForwardedResult;
+        }
+        if (method === "evener/launch/resolve") {
           return { effective: { model: "openai/gpt-5.5" }, layers: {}, provenance: {} } as HostForwardedResult;
         }
-        return routedDiscoveryDefault((params as HostRequestParams).method);
+        return routedDiscoveryDefault(method);
       });
     });
     window.history.pushState({}, "", dir);
