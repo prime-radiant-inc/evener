@@ -460,8 +460,8 @@ func TestStoreOpenTrailingRecoveryFaults(t *testing.T) {
 		{name: "readall_scan", op: 13},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := openFsUnderFault(t, content, planFaultAt(tc.op)); err == nil {
-				t.Fatalf("open with fs op %d faulted succeeded, want the fault surfaced", tc.op)
+			if err := openFsUnderFault(t, content, planFaultAt(tc.op)); !errors.Is(err, fault.ErrInjected) {
+				t.Fatalf("open with fs op %d faulted = %v, want the fault surfaced", tc.op, err)
 			}
 		})
 	}
@@ -497,8 +497,8 @@ func TestStoreLoadReadFaultsPropagate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newReaderStore(t)
-			if err := tc.read(s); err == nil {
-				t.Fatalf("%s with its first fs op faulted succeeded, want the fault surfaced", tc.name)
+			if err := tc.read(s); !errors.Is(err, fault.ErrInjected) {
+				t.Fatalf("%s with its first fs op faulted = %v, want the fault surfaced", tc.name, err)
 			}
 		})
 	}
