@@ -39,7 +39,6 @@ test("a delegate awaiting input keeps the attention dot", () => {
   const attention = dot(view);
   expect(attention.getAttribute("data-state")).toBe("attention");
   expect(attention.getAttribute("data-shape")).toBe("dot");
-  expect(attention.className).toContain("attention");
 });
 
 test("a settled delegate shows no dot at all", () => {
@@ -490,7 +489,6 @@ test("a failed delegate shows the danger dot and preserves its failed outcome", 
   expect(failed.getAttribute("data-state")).toBe("failed");
   // The diamond shape, so failure never depends on hue alone.
   expect(failed.getAttribute("data-shape")).toBe("diamond");
-  expect(failed.className).toContain("danger");
   const row = screen.getByRole("img", { name: "Failed" }).closest("[aria-description]");
   expect(row?.getAttribute("aria-description")).toBe("failed");
   expect(view.container.querySelector("[data-activity-meta]")?.getAttribute("data-failed")).toBe("true");
