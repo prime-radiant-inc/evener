@@ -101,6 +101,10 @@ Working band, then sorts **each** group by **Newest created** (the default)
 or **Recent activity**. That choice changes the order you see, including
 the order of failures. **Next needs you** still follows the hub's queue.
 
+Use the plain **+N older** row below the bands to load the next Live page.
+It can bring in more Working, Waiting, and Idle sessions. Needs you has
+its own paging control. Both can appear at once.
+
 - **Needs you** includes failures, questions, requests for a free-form
   reply, approvals, restarts, and warnings that call for attention. The
   queue pages independently of Live. Its **+N older** control sits inside

@@ -58,10 +58,14 @@ A session under **Waiting** has finished its turn. A delegate, job, or
 watch can wake it. You can leave it alone. **Recent** lists sessions
 at rest and can include sessions whose host is offline.
 
-When two or more sections have entries, use the shortcuts or **Sections**
-menu to jump between them. A `+` beside a **Working**, **Waiting**, or
-**Recent** count means more sessions may be available. Scroll to the
-end of the live sessions to load more.
+Use the shortcuts or **Sections** menu to jump to **Needs you**,
+**Working**, **Waiting**, **Recent**, or **Projects**. They appear
+when at least two of those sections have entries. Pinned sections
+have no shortcut.
+
+A `+` beside a **Working**, **Waiting**, or **Recent** count means
+more sessions may be available. Scroll to the end of the live
+sessions to load more.
 
 ### Work in a session
 
