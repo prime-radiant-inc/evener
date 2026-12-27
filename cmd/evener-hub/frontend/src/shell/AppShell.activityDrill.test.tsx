@@ -26,6 +26,7 @@ import {
   resetActivitySidebarStoreForTests,
 } from "./activitybar/activitySidebarStore";
 import {
+  findShellLandmark,
   installLocation,
   installLocationForRoute,
   navClient,
@@ -82,7 +83,7 @@ beforeAll(async () => {
   // Then render each pane once, for the React.lazy half of the cost - see
   // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
   // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
+  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
   await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
   await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
   await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
@@ -149,7 +150,7 @@ afterEach(() => {
 test("a popstate into a host-scoped settings URL selects the host before the pane mounts", async () => {
   window.history.pushState({}, "", "/");
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   expect(settingsHostStore.getState().host).toBe("local");
 
   // Read the selection during the popstate dispatch: after the shell's own route

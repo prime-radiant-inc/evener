@@ -9,7 +9,7 @@ import { APPWIRE_PROTOCOL_VERSION, type ConnectionState } from "@evener/appwire-
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 
 import { vi } from "vitest";
 import { navigationStore } from "../stores/navigation/store";
@@ -378,6 +378,31 @@ export function installNeedsYouRows(refs = ["local:ny1", "local:ny2"]): void {
   const visibleResourceKeys = new Set(navigationStore.getState().visibleResourceKeys);
   visibleResourceKeys.add(keyID(key));
   navigationStore.setState({ mode: "v3", resources, visibleResourceKeys });
+}
+
+export type ShellLandmarkState = "welcome" | "not-found";
+
+const SHELL_LANDMARK_SELECTORS: Record<ShellLandmarkState, string> = {
+  welcome: '[data-testid="empty-state"][data-reason="no-session"]',
+  "not-found": '[data-testid="empty-state"][data-reason="not-found"]',
+};
+
+/** Waits for the shell's landmark for `state` and returns it, reading only the
+ * data the production component exposes: the empty-state test id plus its
+ * reason for the welcome and not-found faces. */
+export async function findShellLandmark(
+  state: ShellLandmarkState,
+  options: { timeout?: number } = {},
+): Promise<HTMLElement> {
+  const selector = SHELL_LANDMARK_SELECTORS[state];
+  return waitFor(
+    () => {
+      const landmark = document.querySelector<HTMLElement>(selector);
+      if (landmark === null) throw new Error(`shell landmark ${state} not found`);
+      return landmark;
+    },
+    options.timeout === undefined ? undefined : { timeout: options.timeout },
+  );
 }
 
 // Renders a route to completion so both halves of its lazy-loading cost are

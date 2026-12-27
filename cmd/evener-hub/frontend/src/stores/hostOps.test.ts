@@ -42,6 +42,7 @@ import {
   planNoTokenAction,
   planRefusalAction,
   restartRefusalAction,
+  retryArmResolved,
   retryOutcomeLine,
   TEARDOWN_RECOVER_STATEMENT,
   teardownRecoverRefusalAction,
@@ -117,6 +118,7 @@ describe("hostOpRefusal", () => {
     expect(refusal.kind).toBe("remnant-open");
     expect(refusal.remnantId).toBe("remnant-7");
     expect(refusal.message).toContain("An open teardown remnant is blocking this host (remnant-7).");
+    expect(refusal.message).toContain('host "beta": fenced');
     expect(hostOpRefusalBlocksRetry(refusal.kind)).toBe(true);
   });
 
@@ -129,6 +131,7 @@ describe("hostOpRefusal", () => {
     expect(refusal.kind).toBe("host-busy-operation");
     expect(refusal.operationId).toBe("op-42");
     expect(refusal.message).toContain("Another operation is running on this host (op-42).");
+    expect(refusal.message).toContain("busy");
     expect(hostOpRefusalBlocksRetry(refusal.kind)).toBe(true);
   });
 
@@ -147,12 +150,14 @@ describe("hostOpRefusal", () => {
     expect(refusal.message).toContain("did not answer before the plan request timed out");
     expect(refusal.message).toContain("retry planning");
     expect(refusal.message).not.toContain("operation ID");
+    expect(refusal.operationId).toBeUndefined();
   });
 
   test("a Connect timeout names the Connect step", () => {
     const refusal = hostOpRefusal(new RequestTimeoutError("connect timed out"), "connect");
     expect(refusal.message).toContain("did not answer before the Connect request timed out");
     expect(refusal.message).not.toContain("operation ID");
+    expect(refusal.operationId).toBeUndefined();
   });
 
   test("a hub-unreachable rejection keeps the client's own sentence", () => {
@@ -1851,10 +1856,12 @@ describe("operations polling (S15)", () => {
     // A failure with no result message renders the chip alone rather than a
     // generic sentence.
     expect(hostOperationView({ ...base, state: "failed" })).toMatchObject({ label: "Restart failed", line: null });
+    expect(hostOperationView({ ...base, state: "failed" })).toMatchObject({ tone: "danger" });
     // A blank progress message is no line either: never an empty detail span.
     expect(hostOperationView({ ...base, progress: [{ ts: "t", message: "   " }] })).toMatchObject({ line: null });
     // An unknown future state renders its raw value, never a fabricated success.
     expect(hostOperationView({ ...base, state: "paused" })).toMatchObject({ tone: "neutral", label: "Restart paused" });
+    expect(hostOperationView({ ...base, state: "paused" })).toMatchObject({ line: "reconnecting the channel" });
     // ...and still shows the record's own prose when it has any: the newest
     // progress entry first, the result message otherwise.
     expect(
@@ -2309,8 +2316,39 @@ describe("operations polling (S15)", () => {
           seam: "remove-host",
         }),
       ).toContain("still open");
+      expect(retryOutcomeLine({ ...base, outcome: "already-cleared" })).toContain("remnant-7");
+      expect(
+        retryOutcomeLine({
+          ...base,
+          hostKind: "removed",
+          hostRemoved: true,
+          outcome: "committed-with-teardown-failure",
+          seam: "remove-host",
+        }),
+      ).toContain("remnant-7");
+      expect(
+        retryOutcomeLine({
+          ...base,
+          hostKind: "removed",
+          hostRemoved: true,
+          outcome: "committed-with-teardown-failure",
+          seam: "remove-host",
+        }),
+      ).toContain("remove-host");
       // An unrecognized future arm renders its raw outcome, never a success claim.
       expect(retryOutcomeLine({ ...base, outcome: "teardown-deferred" })).toContain("teardown-deferred");
+      expect(retryArmResolved({ ...base, outcome: "teardown-complete" })).toBe(true);
+      expect(retryArmResolved({ ...base, outcome: "already-cleared" })).toBe(true);
+      expect(
+        retryArmResolved({
+          ...base,
+          hostKind: "removed",
+          hostRemoved: true,
+          outcome: "committed-with-teardown-failure",
+          seam: "remove-host",
+        }),
+      ).toBe(false);
+      expect(retryArmResolved({ ...base, outcome: "teardown-deferred" })).toBe(false);
     });
 
     test("an empty remnant id publishes a refusal instead of a silent no-op", async () => {

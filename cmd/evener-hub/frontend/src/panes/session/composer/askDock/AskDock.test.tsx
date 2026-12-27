@@ -494,7 +494,7 @@ test("a recommended option starts selected and counts as answered", async () => 
   render(<AskDock ref="ref_a" />);
 
   expect(screen.getByRole("radio", { name: "Approve" })).toHaveProperty("checked", true);
-  expect(screen.getByText(/1 of 1 question answered/i)).toBeTruthy();
+  expect(answeredCount()).toEqual({ answered: "1", total: "1" });
 });
 
 // --- keyboard submit (UX fix): Mod+Enter on the batch, plain Enter in the
