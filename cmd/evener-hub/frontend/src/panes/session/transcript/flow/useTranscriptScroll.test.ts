@@ -3199,63 +3199,86 @@ describe("the error anchor (failed turn)", () => {
     [
       "the pill's arrow points down when there is no error anchor",
       turn("t2", ["i2"]),
+      undefined,
       { startIndex: 0, endIndex: 0 },
       false,
       false,
       "down",
     ],
     [
-      // Scroll so the visible range is far below the anchor (index 1).
+      // Rows exist, but the anchor's own row (index 1) is unmounted; the
+      // visible range is far below it.
       "the pill's arrow points up when the error anchor is above the visible range",
       turn("t2", ["i2"], { status: "failed" }),
+      (el: HTMLDivElement) => {
+        const other = document.createElement("div");
+        other.setAttribute("data-index", "5");
+        el.appendChild(other);
+      },
       { startIndex: 5, endIndex: 9 },
       true,
       true,
       "up",
     ],
     [
-      // Scroll so the visible range includes the anchor (index 1).
+      // The failed row's error cap is inside the viewport: the anchor resolves,
+      // but the failed turn's own item is still unseen content below.
       "the pill's arrow points down when the error anchor is within or below the visible range",
       turn("t2", ["i2"], { status: "failed" }),
+      (el: HTMLDivElement) => {
+        mountErrorRow(el, 100, 140);
+      },
       { startIndex: 1, endIndex: 1 },
       true,
       false,
       "down",
     ],
     [
-      // Scroll so the visible range is above the anchor (index 1).
+      // The virtualizer reports the row as rendered (it is in the overscan),
+      // which the old range check took as "seen".
       "the pill's arrow points down when the error anchor is below the visible range",
       turn("t2", ["i2"], { status: "failed" }),
-      { startIndex: 0, endIndex: 0 },
+      (el: HTMLDivElement) => {
+        mountErrorRow(el, 600, 640);
+      },
+      { startIndex: 1, endIndex: 1 },
       true,
       true,
       "down",
     ],
-  ] as [string, TurnModel, { startIndex: number; endIndex: number }, boolean, boolean, "up" | "down"][])(
-    "%s",
-    (_name, turnAfter, range, expectedInitialPillError, expectedFinalPillError, expectedArrow) => {
-      const { result, rerender, el, setVisibleRange } = mountScroll({
-        metrics: SCROLLED_AWAY,
-        model: model([turn("t1", ["i1"])]),
-        loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-      });
+  ] as [
+    string,
+    TurnModel,
+    ((el: HTMLDivElement) => void) | undefined,
+    { startIndex: number; endIndex: number },
+    boolean,
+    boolean,
+    "up" | "down",
+  ][])("%s", (_name, turnAfter, prepare, range, expectedInitialPillError, expectedFinalPillError, expectedArrow) => {
+    const { result, rerender, el, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+    });
 
-      rerender({ model: model([turn("t1", ["i1"]), turnAfter]) });
-      expect(result.current.pillCount).toBe(1);
-      expect(result.current.pillError).toBe(expectedInitialPillError);
-      // Initially no visible range, so the arrow still points down.
-      expect(result.current.pillArrowDirection).toBe("down");
+    rerender({ model: model([turn("t1", ["i1"]), turnAfter]) });
+    expect(result.current.pillCount).toBe(1);
+    expect(result.current.pillError).toBe(expectedInitialPillError);
+    // Initially no visible range, so the arrow still points down.
+    expect(result.current.pillArrowDirection).toBe("down");
 
-      act(() => {
-        setVisibleRange(range);
-        el.dispatchEvent(new Event("scroll"));
-      });
+    mountViewport(el);
+    prepare?.(el);
 
-      expect(result.current.pillError).toBe(expectedFinalPillError);
-      expect(result.current.pillCount).toBe(1);
-      expect(result.current.pillArrowDirection).toBe(expectedArrow);
-    },
-  );
+    act(() => {
+      setVisibleRange(range);
+      el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(result.current.pillError).toBe(expectedFinalPillError);
+    expect(result.current.pillCount).toBe(1);
+    expect(result.current.pillArrowDirection).toBe(expectedArrow);
+  });
 });
 
 describe("the needs-you upgrade", () => {
