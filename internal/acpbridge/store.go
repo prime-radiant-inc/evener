@@ -672,6 +672,14 @@ func (s *Store) Interrupt(id, turnID string) (Receipt, bool, error) {
 
 func (s *Store) record(turn schema.Turn, p transcript.Placement) error {
 	rec, err := s.writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorSynced, Place: p})
+	if retained, _ := errors.AsType[*transcript.RetainedUnsyncedError](err); retained != nil {
+		// The whole row reached the file, so it is a record every returning
+		// reader finds; the synced door requires adopting it rather than
+		// re-appending, and the next successful fsync settles its durability
+		// debt. Returning it as a store fault would strand the prompt turn
+		// that owns it as if nothing was written.
+		err = nil
+	}
 	if err == nil && !rec.Recorded {
 		err = errors.New("ACP transcript entry not recorded")
 	}

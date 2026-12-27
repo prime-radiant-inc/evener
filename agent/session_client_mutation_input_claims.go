@@ -416,7 +416,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 }
 
 // IncorporateClaim records that the claimed prompt's user and steering rows
-// were durably written to the transcript: a start or queue entry becomes
+// were written to the transcript: a start or queue entry becomes
 // incorporated and each delivered steer is finalized.
 func (s *HeadlessClientMutationStore) IncorporateClaim(claim HeadlessInputClaim) error {
 	return s.store.mutate(func(snapshot *clientMutationSnapshot) error {
