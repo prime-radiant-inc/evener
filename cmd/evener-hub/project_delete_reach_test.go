@@ -105,47 +105,6 @@ func (f reachFixture) deleteProjectA(t *testing.T) appwire.ProjectDeleteResponse
 	return resp
 }
 
-func TestProjectDeleteReachesSubagentFromAnotherDirectory(t *testing.T) {
-	f := newReachFixture(t)
-	f.deleteProjectA(t)
-	if f.metaExists(f.stateB, f.roamingChild) {
-		t.Fatal("subagent that ran from another directory was leaked by its project's delete")
-	}
-	if f.metaExists(f.stateA, f.rootA) {
-		t.Fatal("project root survived")
-	}
-}
-
-func TestProjectDeleteKeepsOrphanSubagentInProjectDirectory(t *testing.T) {
-	f := newReachFixture(t)
-	f.deleteProjectA(t)
-	if f.metaExists(f.stateA, f.orphanA) {
-		t.Fatal("orphan subagent in the project directory survived")
-	}
-}
-
-func TestProjectDeleteLeavesOtherProjectsRootAndSubagent(t *testing.T) {
-	f := newReachFixture(t)
-	f.deleteProjectA(t)
-	for _, id := range []string{f.rootB, f.childB} {
-		if !f.metaExists(f.stateB, id) {
-			t.Fatalf("session %s of another project was deleted", id)
-		}
-	}
-}
-
-func TestProjectDeleteReportsExactlyTheReachSet(t *testing.T) {
-	f := newReachFixture(t)
-	resp := f.deleteProjectA(t)
-	want := []string{f.rootA, f.roamingChild, f.orphanA}
-	got := append([]string(nil), resp.Deleted...)
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("deleted = %v, want %v", got, want)
-	}
-}
-
 func TestProjectDeleteReachesExactlyProjectSessionsAcrossDirectories(t *testing.T) {
 	f := newReachFixture(t)
 	resp := f.deleteProjectA(t)
