@@ -977,10 +977,16 @@ func TestProjectDeleteFailureSkipsSessionAndPreservesDecisions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newProjectDeleteFixture(t, webTestSessionID)
-			after := tc.inject(t, f)
-			response := f.delete(t)
-			if after != nil {
-				after(t)
+			check := tc.inject(t, f)
+			response, err := dispatchProjectDelete(t, f.web, appwire.ProjectDeleteParams{
+				Key:        f.project.ID,
+				WorkingDir: f.project.CanonicalPath,
+			})
+			if check != nil {
+				check(t)
+			}
+			if err != nil {
+				t.Fatalf("dispatch project delete: %v", err)
 			}
 			if len(response.Deleted) != 0 || len(response.Skipped) != 1 || response.Skipped[0].ID != webTestSessionID {
 				t.Fatalf("injected failure must only skip the session: %+v", response)

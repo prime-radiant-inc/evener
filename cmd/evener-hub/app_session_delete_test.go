@@ -126,6 +126,9 @@ func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
 				}
 			})
 			t.Run("fork directory", func(t *testing.T) {
+				if entry.StateDir == "" {
+					t.Fatal("glob configuration subtest did not set entry")
+				}
 				store, err = hubcore.NewDeletionStore(r.hubStateRoot)
 				if err != nil {
 					t.Fatal(err)
@@ -145,6 +148,12 @@ func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
 				}
 			})
 			t.Run("delete without HTML store", func(t *testing.T) {
+				if cfg.Past == nil {
+					t.Fatal("fork directory subtest did not set cfg")
+				}
+				if store == nil {
+					t.Fatal("fork directory subtest did not set store")
+				}
 				web = NewWebServer(cfg)
 				writeSession(t, root, siblingID, root)
 				missing := mustDeleteSession(t, web, siblingID)
@@ -163,6 +172,9 @@ func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
 				}
 			})
 			t.Run("published preview read", func(t *testing.T) {
+				if cfg.Past == nil {
+					t.Fatal("fork directory subtest did not set cfg")
+				}
 				reader := projectDeleteCanonicalSessionIDs[2]
 				const source = "<p>preview</p>"
 				writeRelFile(t, root, "chart.html", source)
