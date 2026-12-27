@@ -33,7 +33,7 @@ func TestSignalHandlerNonSyscallSignal(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	cfg := shardsConfig{
 		label: "agent", envPrefix: "AGENT", pkgDir: fixtureModule(t),
-		count:       1,
+		count:       2,
 		parallel:    1,
 		concurrency: 1,
 		noSurvey:    true,
@@ -55,7 +55,10 @@ func TestSignalHandlerNonSyscallSignal(t *testing.T) {
 
 	// The fixture announces its hold before blocking on the FIFO, and it stays
 	// blocked until the signal kills it; a runner that ignores the signal
-	// cannot race through two quick shards to a green exit.
+	// cannot race through two quick shards to a green exit. The held test is
+	// in the first shard, and the one-slot concurrency has the second shard
+	// waiting when the signal arrives, so the interrupted run must not launch
+	// it.
 	runDone := false
 	runRC := 0
 	testwait.UntilSeen(t, "the held shard's readiness marker", func() (bool, string) {
