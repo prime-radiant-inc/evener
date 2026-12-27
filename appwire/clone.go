@@ -351,6 +351,7 @@ func CloneQueueState(q QueueState) QueueState {
 	q.IDs = append([]string(nil), q.IDs...)
 	q.ClientMutationIDs = append([]string(nil), q.ClientMutationIDs...)
 	q.Texts = append([]string(nil), q.Texts...)
+	q.Actors = append([]SessionActor(nil), q.Actors...)
 	q.ImageCounts = append([]int(nil), q.ImageCounts...)
 	q.FileCounts = append([]int(nil), q.FileCounts...)
 	// SkillNames is per-entry, so both the outer slice and each entry's names

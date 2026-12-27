@@ -446,6 +446,10 @@ for the background queue.
   retries. Acceptance transfers queue ownership to the daemon, and
   `thread/pending-mutations/changed` tells every other open tab and device
   of the input while it [waits](session-input.md#queue-steering-and-stop-holds).
+  The [pending-message projection](../../appwire-client/typescript/state/mutation/pendingMessages.ts)
+  matches the sender by mutation ID. If `thread/queueChanged` arrives first,
+  the queue's `actors` list gives the sender at each position. The browser
+  keeps that sender until the recorded item replaces the waiting message.
   The store notes in memory which starts arrived with no parked message ahead
   of them, because the set does not say.
   A read marked `waitingInputUnknown` replaces neither the queue nor the pending

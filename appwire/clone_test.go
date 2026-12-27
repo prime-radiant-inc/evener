@@ -309,6 +309,7 @@ func TestCloneDelegateInfoOwnsEveryMutableField(t *testing.T) {
 func TestCloneQueueStateOwnsEveryMutableField(t *testing.T) {
 	source := QueueState{
 		Preview: []string{"p"}, IDs: []string{"i"}, ClientMutationIDs: []string{"c"}, Texts: []string{"t"},
+		Actors:     []SessionActor{{Kind: "manager", ManagerRef: "local:sender"}},
 		SkillNames: [][]string{{"s"}}, CommandNames: [][]string{{"n"}},
 		Mentions: [][]InputMention{{{}}}, FileCounts: []int{2},
 	}
@@ -317,9 +318,10 @@ func TestCloneQueueStateOwnsEveryMutableField(t *testing.T) {
 	clone.SkillNames[0][0], clone.CommandNames[0][0] = "x", "x"
 	clone.Mentions[0][0] = InputMention{Kind: "x"}
 	clone.FileCounts[0] = 9
+	clone.Actors[0].ManagerRef = "local:other"
 	if source.Preview[0] != "p" || source.IDs[0] != "i" || source.ClientMutationIDs[0] != "c" || source.Texts[0] != "t" ||
 		source.SkillNames[0][0] != "s" || source.CommandNames[0][0] != "n" || source.Mentions[0][0] != (InputMention{}) ||
-		source.FileCounts[0] != 2 {
+		source.FileCounts[0] != 2 || source.Actors[0].ManagerRef != "local:sender" {
 		t.Fatalf("mutating the clone changed the source: %+v", source)
 	}
 }

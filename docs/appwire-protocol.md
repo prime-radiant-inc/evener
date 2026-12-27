@@ -4370,6 +4370,7 @@ Underlying Go kind: `string` (no struct fields).
 | `ids` | []string | yes |  |
 | `clientMutationIds` | []string | yes |  |
 | `texts` | []string | yes |  |
+| `actors` | [][appwire.SessionActor](#sessionactor) | yes |  |
 | `skillNames` | [][]string | yes |  |
 | `commandNames` | [][]string | yes |  |
 | `mentions` | [][][appwire.InputMention](#inputmention) | yes |  |

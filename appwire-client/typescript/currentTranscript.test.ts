@@ -723,6 +723,12 @@ describe("current transcript checkpoints", () => {
       },
     ],
     [
+      "queue actor",
+      (state: NonNullable<ReturnType<typeof currentTranscriptState>>) => {
+        state.fields.queue = { revision: 0, actors: [{ kind: "manager", managerRef: 5 }] } as never;
+      },
+    ],
+    [
       "queue image counts",
       (state: NonNullable<ReturnType<typeof currentTranscriptState>>) => {
         state.fields.queue = { revision: 0, imageCounts: [1, -1] } as never;
@@ -785,19 +791,21 @@ describe("current transcript checkpoints", () => {
     expect(decodeCurrentTranscriptState(malformed)).toBeUndefined();
   });
 
-  it("accepts non-negative queue attachment counts", () => {
+  it("restores queue senders and non-negative attachment counts", () => {
     const encoded = currentTranscriptState(hydrateThread(currentRead("local:queue-counts"), "local:queue-counts", 10));
     if (!encoded) throw new Error("versioned fixture history did not encode");
+    const actors = [{ kind: "manager", managerRef: "local:sender" }];
     const decoded = decodeCurrentTranscriptState({
       ...encoded,
       fields: {
         ...encoded.fields,
-        queue: { revision: 0, preview: [""], texts: [""], imageCounts: [1, 0], fileCounts: [2] },
+        queue: { revision: 0, preview: [""], texts: [""], imageCounts: [1, 0], fileCounts: [2], actors },
       },
     });
 
     expect(decoded?.fields.queue?.imageCounts).toEqual([1, 0]);
     expect(decoded?.fields.queue?.fileCounts).toEqual([2]);
+    expect(decoded?.fields.queue?.actors).toEqual(actors);
   });
 
   it.each([
