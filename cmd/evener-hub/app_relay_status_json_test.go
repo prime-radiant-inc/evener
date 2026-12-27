@@ -92,6 +92,9 @@ func TestRelayedStatusFramesCarryTheirCapabilityAnswers(t *testing.T) {
 			want:   `{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"}}`,
 		},
 		{
+			// Any status but close keeps the daemon's set and receives only
+			// the answers the daemon cannot know; the closed set is not
+			// substituted.
 			name:   "idle frame keeps daemon capabilities and gets hub answers",
 			params: `{"threadId":"status-json","ref":"local:status-json","status":{"type":"idle"},"capabilities":{"send":true,"compact":true,"interrupt":true}}`,
 			want:   `{"capabilities":{"compact":true,"forkFromTurn":true,"interrupt":true,"pageBefore":true,"send":true,"voiceArm":false},"ref":"local:status-json","status":{"type":"idle"},"threadId":"status-json"}`,
