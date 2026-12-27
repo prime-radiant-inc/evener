@@ -1024,19 +1024,26 @@ test("Mod+J cold-demand requests page zero once and opens its first ref", async 
   expect(paneFor(row.ref)).toBeTruthy();
 });
 
-test("late Mod-J page success does not navigate after a modal opens", async () => {
-  const held = heldNeedsYouPage("local:modal-late");
+test.each([
+  ["late Mod-J page success does not navigate after a modal opens", "modal"],
+  ["late Mod-J page success does not navigate after focus moves to Settings", "settings"],
+] as const)("%s", async (_title, blocker) => {
+  const held = heldNeedsYouPage(`local:${blocker}-late`);
   render(<AppShell client={held.client} />);
   await screen.findByText("No session open");
   await held.entered;
-  const historyBeforeModal = window.history.length;
+  const historyBeforeBlock = window.history.length;
   fireEvent.keyDown(window, { key: "j", metaKey: true });
-  const modal = document.createElement("div");
-  modal.setAttribute("aria-modal", "true");
-  await act(async () => {
-    document.body.appendChild(modal);
-    await Promise.resolve();
-  });
+  const modal = blocker === "modal" ? document.createElement("div") : null;
+  if (modal) {
+    modal.setAttribute("aria-modal", "true");
+    await act(async () => {
+      document.body.appendChild(modal);
+      await Promise.resolve();
+    });
+  } else {
+    act(() => workspaceStore.getState().replacePrimary("settings", {}));
+  }
   await act(async () => {
     held.release();
     await Promise.resolve();
@@ -1044,6 +1051,7 @@ test("late Mod-J page success does not navigate after a modal opens", async () =
   await waitFor(() => expect(needsYouPages().every((page) => !page.loading)).toBe(true));
   expect(held.reads).toEqual([{ offset: 0, limit: 50 }]);
   expect(window.location.pathname).toBe("/");
+  if (!modal) return;
   await act(async () => {
     modal.remove();
     await Promise.resolve();
@@ -1068,7 +1076,7 @@ test("late Mod-J page success does not navigate after a modal opens", async () =
     ).toBe(true),
   );
   expect(window.location.pathname).toBe("/");
-  expect(window.history.length).toBe(historyBeforeModal);
+  expect(window.history.length).toBe(historyBeforeBlock);
   expect(workspaceStore.getState().mainPane()?.type).not.toBe("session");
   expect(held.reads).toEqual([{ offset: 0, limit: 50 }]);
   // Closing the modal does not resurrect the cancelled hop, but a later
