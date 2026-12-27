@@ -50,6 +50,18 @@ function daemonIdleCapabilities(overrides: Partial<ThreadCapabilities> = {}): Th
   };
 }
 
+const IDLE_CAPS = daemonIdleCapabilities();
+const NO_QUEUE_CAPS = daemonIdleCapabilities({ queue: false });
+
+type AvailabilityCase = [
+  name: string,
+  statusType: string,
+  capabilities: ThreadCapabilities,
+  canSend: boolean,
+  canQueue: boolean,
+  hasPendingSend?: boolean,
+];
+
 // One test per row of the Send-vs-Queue capability precedence table
 // (sendQueueAvailability.ts's own header comment states it). Capabilities
 // have no live push on the wire, so a tier keyed on the
@@ -254,6 +266,46 @@ describe("deriveSendQueueAvailability", () => {
         hasPendingSend: true,
       }),
     ).toEqual({ canSend: false, canQueue: false });
+  });
+
+  // The Send-vs-Queue capability precedence table from sendQueueAvailability.ts.
+  // Capabilities are a possibly-stale snapshot with no live push, so
+  // availability keys on the status; only a pending send reads the snapshot's
+  // queue bit, and only for live snapshot statuses. The active branch keys on
+  // statusType alone - activeTurnId is not an input because
+  // thread/status/changed and turn/started are separate notifications. A
+  // pending send is this client's own in-flight record: it queues on live
+  // snapshots with a queue seam, refuses both on a live snapshot that
+  // advertises queue:false, and still queues on a terminal status because the
+  // first message resumes the session. restartRequired refuses everything.
+  test.each<AvailabilityCase>([
+    ["ended with permissive capabilities refuses both", "ended", caps(), false, false],
+    ["closed with permissive capabilities refuses both", "closed", caps(), false, false],
+    ["active with queue disabled refuses both", "active", caps({ queue: false }), false, false],
+    ["active queues when send is disabled", "active", caps({ send: false }), false, true],
+    ["idle ignores capabilities and sends", "idle", caps({ send: false, queue: true }), true, false],
+    ["awaiting sends under permissive capabilities", "awaiting", caps(), true, false],
+    ["unrecognized status falls back to plain send", "something-new", caps(), true, false],
+    ["active alone resolves to queue mode", "active", caps(), false, true],
+    ["pending send on an idle daemon snapshot queues", "idle", IDLE_CAPS, false, true, true],
+    ["idle queue:false with a pending send refuses both", "idle", NO_QUEUE_CAPS, false, false, true],
+    ["awaiting queue:false with a pending send refuses both", "awaiting", NO_QUEUE_CAPS, false, false, true],
+    ["warning queue:false with a pending send refuses both", "warning", NO_QUEUE_CAPS, false, false, true],
+    ["systemError queue:false with a pending send refuses both", "systemError", NO_QUEUE_CAPS, false, false, true],
+    ["awaiting with a queue seam and pending send queues", "awaiting", IDLE_CAPS, false, true, true],
+    ["warning with a queue seam and pending send queues", "warning", IDLE_CAPS, false, true, true],
+    ["systemError with a queue seam and pending send queues", "systemError", IDLE_CAPS, false, true, true],
+    ["idle daemon snapshot without a pending send still sends", "idle", IDLE_CAPS, true, false, false],
+    ["pending send on ended queues", "ended", IDLE_CAPS, false, true, true],
+    ["pending send on closed queues", "closed", IDLE_CAPS, false, true, true],
+    ["ended daemon snapshot without a pending send refuses both", "ended", IDLE_CAPS, false, false, false],
+    ["closed daemon snapshot without a pending send refuses both", "closed", IDLE_CAPS, false, false, false],
+    ["active queue:false with a pending send refuses both", "active", caps({ queue: false }), false, false, true],
+    ["restartRequired with an outstanding send refuses both", "restartRequired", caps(), false, false, true],
+  ])("%s", (_name, statusType, capabilities, canSend, canQueue, hasPendingSend) => {
+    const input =
+      hasPendingSend === undefined ? { statusType, capabilities } : { statusType, capabilities, hasPendingSend };
+    expect(deriveSendQueueAvailability(input)).toEqual({ canSend, canQueue });
   });
 });
 

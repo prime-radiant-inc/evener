@@ -19,6 +19,35 @@ import type { CommandDescriptor } from "./types.gen";
 // string for matching purposes, while text after the caret is simply
 // invisible to the match.
 
+type ParseSlashTokenCase = readonly [
+  name: string,
+  text: string,
+  caret: number,
+  expected: { start: number; end: number; query: string } | null,
+];
+
+const parseSlashTokenCases: readonly ParseSlashTokenCase[] = [
+  ["an empty draft has no slash token", "", 0, null],
+  ["a bare leading slash has an empty query", "/", 1, { start: 0, end: 1, query: "" }],
+  ["a leading /x uses the body as its query", "/x", 2, { start: 0, end: 2, query: "x" }],
+  ["a slash in the middle of a word does not trigger", "foo/bar", 7, null],
+  ["a slash immediately after a word character does not trigger", "foo/b", 5, null],
+  ["a token followed by a space does not trigger past the space", "/x ", 3, null],
+  ["the same token triggers when the caret precedes the space", "/x ", 2, { start: 0, end: 2, query: "x" }],
+  ["a mid-draft caret ignores later text", "hello /world friend", 10, { start: 6, end: 10, query: "wor" }],
+  ["no slash before the caret means no token", "hello there", 5, null],
+  ["a hyphen is a valid token character", "/foo-bar", 8, { start: 0, end: 8, query: "foo-bar" }],
+  ["a newline before the slash anchors a token", "line one\n/go", 12, { start: 9, end: 12, query: "go" }],
+  ["a digit before the slash prevents matching", "1/foo", 5, null],
+  ["a trailing period after the token breaks the match", "/foo.", 5, null],
+];
+
+test.each(parseSlashTokenCases)("parseSlashToken: %s", (_name, text, caret, expected) => {
+  const token = parseSlashToken(text, caret);
+  if (expected === null) expect(token).toBeNull();
+  else expect(token).toEqual(expected);
+});
+
 test("an empty draft has no slash token", () => {
   expect(parseSlashToken("", 0)).toBeNull();
 });

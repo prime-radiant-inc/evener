@@ -141,3 +141,99 @@ test("an inherited-wire replacement is editable and removable like any local row
   expect(canEditQueuedMessage(ordinaryRow)).toBe(true);
   expect(canRemoveQueuedMessage(ordinaryRow)).toBe(true);
 });
+
+// A staged attachment is composer input even when the draft carries no text:
+// deleting the inline [file N] marker leaves an input list that is the whole
+// message, so the held drain is not the empty drain.
+const drainWith = (item: InputItem): MutationOutboxRecord =>
+  queuedRecord("turn/drainAsSteer", {
+    payload: { ref: "local:thread-1", expectedQueueRevision: 3, input: [item] },
+    optimisticDisplay: { method: "turn/drainAsSteer", input: [item] },
+  });
+
+// Ownership matrix: a canceled row is parked and an uncertain row closes its
+// queue, so both are the user's to clear or resend; an attempted submitting
+// row is being sent by another pass, so neither edit nor remove may race it.
+type QueuedMessageActionCase = [name: string, record: MutationOutboxRecord, edit: boolean, remove?: boolean];
+
+const queuedMessageActionCases: QueuedMessageActionCase[] = [
+  [
+    "a canceled queue row is editable and removable",
+    queuedRecord("turn/queue", { state: "canceled", attempted: undefined, unresolvedAttempts: undefined }),
+    true,
+    true,
+  ],
+  ["an unattempted queue row is editable", queuedRecord("turn/queue"), true],
+  [
+    "an attempted queue row is neither editable nor removable",
+    queuedRecord("turn/queue", { attempted: true, unresolvedAttempts: 1 }),
+    false,
+    false,
+  ],
+  [
+    "a canceled queue row with indeterminate attempts is editable and removable",
+    queuedRecord("turn/queue", { state: "canceled", attempted: false, unresolvedAttempts: 1 }),
+    true,
+    true,
+  ],
+  [
+    "a blockedUnknown queue row is editable and removable",
+    queuedRecord("turn/queue", { state: "blockedUnknown", attempted: true, unresolvedAttempts: 1 }),
+    true,
+    true,
+  ],
+  [
+    "a submitting queue row with unknown attempts is not editable",
+    queuedRecord("turn/queue", { attempted: undefined, unresolvedAttempts: undefined }),
+    false,
+  ],
+  ["a notes row is neither editable nor removable", queuedRecord("notes/human/set"), false, false],
+  ["an interrupt row is neither editable nor removable", queuedRecord("turn/interrupt"), false, false],
+  [
+    "an unattempted promote row is removable but not editable",
+    queuedRecord("turn/promoteQueuedAsSteer", {
+      payload: { ref: "local:thread-1", expectedEntryId: "queue-1" },
+    }),
+    false,
+    true,
+  ],
+  [
+    "an empty drain row is removable but not editable",
+    queuedRecord("turn/drainAsSteer", {
+      payload: { ref: "local:thread-1", expectedQueueRevision: 3 },
+    }),
+    false,
+    true,
+  ],
+  [
+    "a drain row with command content is editable and removable",
+    queuedRecord("turn/drainAsSteer", {
+      payload: {
+        ref: "local:thread-1",
+        expectedQueueRevision: 3,
+        input: [{ type: "command", name: "inspect" }],
+      },
+    }),
+    true,
+    true,
+  ],
+  [
+    "a drain row with a staged file is editable and removable",
+    drainWith({ type: "file", mediaType: "application/pdf", name: "report.pdf" }),
+    true,
+    true,
+  ],
+  [
+    "a drain row with a staged image is editable and removable",
+    drainWith({ type: "image", mediaType: "image/png", name: "shot.png" }),
+    true,
+    true,
+  ],
+];
+
+test.each<QueuedMessageActionCase>(queuedMessageActionCases)("%s", (_name, record, edit, remove) => {
+  expect(canEditQueuedMessage(record)).toBe(edit);
+  if (remove !== undefined) {
+    expect(canRemoveQueuedMessage(record)).toBe(remove);
+  }
+});
