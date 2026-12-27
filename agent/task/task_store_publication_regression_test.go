@@ -20,12 +20,10 @@ func TestTaskStore_RejectedMutationPreservesPublishedState(t *testing.T) {
 			base := afero.NewMemMapFs()
 			store := NewTaskStore("/state", "append").SetFs(base)
 			before := store.View()
-			store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
-			_, err := store.Append([]TaskInput{{Description: "new", Prompt: "prompt"}})
-			requireSaveFault(t, err, base, store.path, failAt)
-			if got := store.View(); !reflect.DeepEqual(got, before) {
-				t.Fatalf("live state after rejected Append = %#v, want %#v", got, before)
-			}
+			rejectMutationAtFault(t, base, store, before, failAt, "Append", func() error {
+				_, err := store.Append([]TaskInput{{Description: "new", Prompt: "prompt"}})
+				return err
+			})
 			assertReloadedTasks(t, base, store.path, before)
 
 			store.SetFs(base)
@@ -48,12 +46,10 @@ func TestTaskStore_RejectedMutationPreservesPublishedState(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
-			_, err = store.Update([]TaskUpdate{{ID: added[0].ID, Status: TaskDone, Notes: "done"}})
-			requireSaveFault(t, err, base, store.path, failAt)
-			if got := store.View(); !reflect.DeepEqual(got, before) {
-				t.Fatalf("live state after rejected Update = %#v, want %#v", got, before)
-			}
+			rejectMutationAtFault(t, base, store, before, failAt, "Update", func() error {
+				_, err := store.Update([]TaskUpdate{{ID: added[0].ID, Status: TaskDone, Notes: "done"}})
+				return err
+			})
 			assertBytesUnchanged(t, base, store.path, diskBefore)
 			assertReloadedTasks(t, base, store.path, before)
 
@@ -72,12 +68,9 @@ func TestTaskStore_RejectedMutationPreservesPublishedState(t *testing.T) {
 			base := afero.NewMemMapFs()
 			store := NewTaskStore("/state", "populate").SetFs(base)
 			before := store.View()
-			store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
-			err := store.PopulateFromTemplates([]TaskTemplate{{Title: "seed", Prompt: "prompt"}}, nil)
-			requireSaveFault(t, err, base, store.path, failAt)
-			if got := store.View(); !reflect.DeepEqual(got, before) {
-				t.Fatalf("live state after rejected population = %#v, want %#v", got, before)
-			}
+			rejectMutationAtFault(t, base, store, before, failAt, "population", func() error {
+				return store.PopulateFromTemplates([]TaskTemplate{{Title: "seed", Prompt: "prompt"}}, nil)
+			})
 			assertReloadedTasks(t, base, store.path, before)
 
 			store.SetFs(base)
@@ -90,6 +83,26 @@ func TestTaskStore_RejectedMutationPreservesPublishedState(t *testing.T) {
 			}
 			assertReloadedTasks(t, base, store.path, got)
 		})
+	}
+}
+
+// rejectMutationAtFault injects a save fault, runs one mutation, and requires
+// the injected fault with no stray temporary file and unchanged live published
+// state. Callers check persisted bytes and reloads next.
+func rejectMutationAtFault(
+	t *testing.T,
+	base afero.Fs,
+	store *TaskStore,
+	before []Task,
+	failAt int,
+	label string,
+	mutate func() error,
+) {
+	t.Helper()
+	store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
+	requireSaveFault(t, mutate(), base, store.path, failAt)
+	if got := store.View(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("live state after rejected %s = %#v, want %#v", label, got, before)
 	}
 }
 
@@ -167,6 +180,13 @@ func TestTaskStore_LoadFailurePreservesOriginalBytesAndFencesMutation(t *testing
 		"populate": func() error {
 			return store.PopulateFromTemplates([]TaskTemplate{{Title: "overwrite", Prompt: "prompt"}}, nil)
 		},
+		"apply-batch": func() error {
+			_, err := store.ApplyBatch(
+				[]TaskInput{{Description: "overwrite", Prompt: "prompt"}},
+				[]TaskUpdate{{ID: 1, Status: TaskDone}},
+			)
+			return err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := mutate()
@@ -236,15 +256,13 @@ func TestTaskStore_ApplyBatchRejectedMutationPreservesPublishedState(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
-			_, err = store.ApplyBatch(
-				[]TaskInput{{Description: "new", Prompt: "prompt"}},
-				[]TaskUpdate{{ID: added[0].ID, Status: TaskDone}},
-			)
-			requireSaveFault(t, err, base, store.path, failAt)
-			if got := store.View(); !reflect.DeepEqual(got, before) {
-				t.Fatalf("live state after rejected ApplyBatch = %#v, want %#v", got, before)
-			}
+			rejectMutationAtFault(t, base, store, before, failAt, "ApplyBatch", func() error {
+				_, err := store.ApplyBatch(
+					[]TaskInput{{Description: "new", Prompt: "prompt"}},
+					[]TaskUpdate{{ID: added[0].ID, Status: TaskDone}},
+				)
+				return err
+			})
 			assertBytesUnchanged(t, base, store.path, diskBefore)
 			assertReloadedTasks(t, base, store.path, before)
 		})

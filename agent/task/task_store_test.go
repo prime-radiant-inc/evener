@@ -865,6 +865,130 @@ func TestCurrentInProgress_DeepCopiesNestedState(t *testing.T) {
 	}
 }
 
+// TestTaskStore_AccessorsDeepCopyState pins the copy boundary for every
+// accessor that returns tasks: the returned outer slice, nested slices, and
+// timestamp pointers belong to the caller, so mutating them leaves stored state
+// unchanged.
+func TestTaskStore_AccessorsDeepCopyState(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		prepare    func(*testing.T, *TaskStore, int)
+		read       func(*testing.T, *TaskStore) []Task
+		wantLen    int
+		wantANotes []string
+		wantBNotes []string
+	}{
+		{
+			name: "view",
+			prepare: func(t *testing.T, s *TaskStore, aID int) {
+				t.Helper()
+				if _, err := s.Update([]TaskUpdate{{ID: aID, Notes: "note"}}); err != nil {
+					t.Fatalf("update notes: %v", err)
+				}
+			},
+			read:       func(t *testing.T, s *TaskStore) []Task { return s.View() },
+			wantLen:    2,
+			wantANotes: []string{"note"},
+		},
+		{
+			name: "view_with_error",
+			prepare: func(t *testing.T, s *TaskStore, aID int) {
+				t.Helper()
+				if _, err := s.Update([]TaskUpdate{{ID: aID, Notes: "note"}}); err != nil {
+					t.Fatalf("update notes: %v", err)
+				}
+			},
+			read: func(t *testing.T, s *TaskStore) []Task {
+				t.Helper()
+				v, err := s.ViewWithError()
+				if err != nil {
+					t.Fatalf("view with error: %v", err)
+				}
+				return v
+			},
+			wantLen:    2,
+			wantANotes: []string{"note"},
+		},
+		{
+			name: "next_eligible",
+			prepare: func(t *testing.T, s *TaskStore, aID int) {
+				t.Helper()
+				if _, err := s.Update([]TaskUpdate{{ID: aID, Status: TaskDone}}); err != nil {
+					t.Fatalf("complete a: %v", err)
+				}
+			},
+			read:    func(t *testing.T, s *TaskStore) []Task { return s.NextEligible() },
+			wantLen: 1,
+		},
+		{
+			name: "current_in_progress",
+			prepare: func(t *testing.T, s *TaskStore, _ int) {
+				t.Helper()
+				bID := s.View()[1].ID
+				if _, err := s.Update([]TaskUpdate{{ID: bID, Status: TaskInProgress, Notes: "note"}}); err != nil {
+					t.Fatalf("start b: %v", err)
+				}
+			},
+			read: func(t *testing.T, s *TaskStore) []Task {
+				t.Helper()
+				current, ok := s.CurrentInProgress()
+				if !ok {
+					t.Fatal("CurrentInProgress found no task, want b")
+				}
+				return []Task{current}
+			},
+			wantLen:    1,
+			wantBNotes: []string{"note"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, aID := seedDependentStore(t)
+			tc.prepare(t, s, aID)
+
+			exposed := tc.read(t, s)
+			if len(exposed) != tc.wantLen {
+				t.Fatalf("%s returned %d tasks, want %d", tc.name, len(exposed), tc.wantLen)
+			}
+			sentinel := time.Unix(9999, 0)
+			for i := range exposed {
+				exposed[i].Description = "mutated"
+				for j := range exposed[i].Notes {
+					exposed[i].Notes[j] = "mutated"
+				}
+				*exposed[i].CreatedAt = sentinel
+				*exposed[i].UpdatedAt = sentinel
+			}
+			target := exposed[len(exposed)-1]
+			target.DependsOn[0] = 999
+
+			// Repeat the read so ViewWithError's second error check and
+			// CurrentInProgress's lookup after mutation stay exercised.
+			_ = tc.read(t, s)
+			stored := s.View()
+			if stored[0].Description != "a" || stored[1].Description != "b" {
+				t.Errorf("%s leaked a scalar mutation into stored tasks: %#v", tc.name, stored)
+			}
+			if stored[1].DependsOn[0] != 1 {
+				t.Errorf("%s leaked a DependsOn alias: store now has %v", tc.name, stored[1].DependsOn)
+			}
+			if !reflect.DeepEqual(stored[0].Notes, tc.wantANotes) {
+				t.Errorf("%s stored task a Notes = %v, want %v", tc.name, stored[0].Notes, tc.wantANotes)
+			}
+			if !reflect.DeepEqual(stored[1].Notes, tc.wantBNotes) {
+				t.Errorf("%s stored task b Notes = %v, want %v", tc.name, stored[1].Notes, tc.wantBNotes)
+			}
+			for i := range stored {
+				if stored[i].CreatedAt.Equal(sentinel) || stored[i].UpdatedAt.Equal(sentinel) {
+					t.Errorf("%s leaked a timestamp pointer alias into stored task %d", tc.name, stored[i].ID)
+				}
+			}
+		})
+	}
+}
+
 // TestAppend_ClonesInputDependencies pins the input side of the copy boundary:
 // once Append retains a dependency list, mutating the caller's slice must not
 // change the store or its persisted state.
