@@ -25,8 +25,10 @@ after the plugin under `.evener/plugins` does not install it.
 3. Review the plugin's source and what can run on load. For a
    separate Git source, record the full commit ID you reviewed.
    For a relative plugin in a fetched catalog, save the plugin
-   directory's Git tree ID during review. The branch or marketplace
-   checkout can change before installation. For a local
+   directory's Git tree ID during review. Keep the reviewed files,
+   linked targets, and catalog declarations used to generate a
+   manifest. The checkout can change before installation, even
+   outside the tree that the ID covers. For a local
    project, a reviewed `--plugin-dir` can serve one launch. Check for an
    existing installation. Reinstalling can reset the user's switches.
    Once the user approves the installation, run
@@ -47,8 +49,14 @@ after the plugin under `.evener/plugins` does not install it.
    Git source or with the saved tree ID for a relative
    path in a fetched catalog. For an in-place directory, expect an
    empty revision. Check the files at `installPath` in every case.
-   Stop and report unexpected changes. Verify the intended selection
-   in a new session. For load failures, run
+   Without the original files, review the installed copy directly.
+   Stop and report unexpected changes. Even on a match, repeat step 1
+   before launch. Check the selected source and load diagnostics.
+   Evener tries explicit directories first. The first copy that loads
+   wins by manifest name. Review any override or remove it with the
+   user's approval. The preview cannot pin a revision. Recheck the
+   path, revision, and files on the target host if they could have
+   changed. For load failures, run
    `evener plugin doctor` on the same host.
 
 ### Check an automatic upgrade

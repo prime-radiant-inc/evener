@@ -80,8 +80,12 @@ and a plugin at `./format`, inspect `tools/format` in that checkout.
 For a Git checkout, save the plugin directory's tree ID during review.
 For this example, run `git rev-parse HEAD:tools/format` at the root of
 the reviewed checkout. An automatic refresh can change that checkout
-before installation. Check where links and `..` lead. A local catalog can point outside
-its directory.
+before installation. Check where links and `..` lead. A local catalog
+can point outside its directory.
+
+Keep a private copy of the files you reviewed, including linked files
+and the catalog declarations that supply a missing manifest. A change
+outside the plugin directory can leave its tree ID unchanged.
 
 For a `directory` source without `rel: true`, insist on an absolute
 path. The hub and CLI can resolve a relative path to different folders.
@@ -115,11 +119,25 @@ installed files at `installPath` with the code you reviewed.
 | Relative path in a fetched marketplace | The tree ID you saved during review |
 | Local folder used in place | This field is empty. Check the path and current files |
 
-If the revision or files differ, review the installed copy before
-using it. To keep it out of a new session, disable it by default and
+Even on a match, check the selected source and load warnings. The
+web preview shows the marketplace or directory. Evener resolves
+the selection again at launch. If an upgrade could have intervened,
+check `installPath`, `gitCommitSha`, and the files again on the target
+host. The displayed version can stay the same.
+
+For CLI defaults, run
+`evener plugin list --effective --json` with the same `--plugin-dir`
+flags and check any session overrides. The first copy that loads
+wins by manifest name. Evener tries explicit directories first. If
+one overrides the installation, review it or remove the override
+before launching.
+
+If you lack the original files or find a difference, review the
+installed copy directly before using it. To keep it out of a new
+session, disable it by default and
 exclude it from **New session** and `--enabled-plugins` selections.
 Remove any launch setting or `--plugin-dir` flag that points to the
-same copy. Check the web launch preview. Disabling the plugin leaves
+same copy. Disabling the plugin leaves
 [automatic upgrades](#control-automatic-upgrades) unchanged.
 
 ## Check what's on
