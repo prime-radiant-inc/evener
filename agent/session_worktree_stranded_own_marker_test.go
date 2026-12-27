@@ -260,7 +260,7 @@ func TestWorktreeSweep_FailedCollectionKeepsTheStrandedMarker(t *testing.T) {
 	}
 	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
 
-	withStrandedLaneRunner(t, r, func(inner worktree.GitRunner, args []string) (string, error, bool) {
+	withWorktreeGitRunner(t, r.s, func(_ context.Context, inner worktree.GitRunner, args []string) (string, error, bool) {
 		if len(args) >= 4 && args[0] == "worktree" && args[1] == "remove" &&
 			filepath.Clean(args[len(args)-1]) == filepath.Clean(strandedPath) {
 			return "", errors.New("injected transient remove failure"), true
@@ -311,7 +311,7 @@ func TestWorktreeSweep_AbandonsTheReleaseWhenTheMarkerChanged(t *testing.T) {
 	foreign := worktree.FormatSessionMarker("another_session")
 
 	var swapped sync.Once
-	withStrandedLaneRunner(t, r, func(inner worktree.GitRunner, args []string) (string, error, bool) {
+	withWorktreeGitRunner(t, r.s, func(_ context.Context, inner worktree.GitRunner, args []string) (string, error, bool) {
 		if laneCommandIs(args, strandedPath, "status") {
 			swapped.Do(func() {
 				_, _ = inner("worktree", "unlock", strandedPath)
@@ -452,7 +452,7 @@ func TestWorktreeSweep_RestoresTheMarkerWhenGitIsUnreachableAfterTheFailure(t *t
 	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
 
 	var cancelled atomic.Bool
-	withStrandedLaneRunner(t, r, func(inner worktree.GitRunner, args []string) (string, error, bool) {
+	withWorktreeGitRunner(t, r.s, func(_ context.Context, inner worktree.GitRunner, args []string) (string, error, bool) {
 		if cancelled.Load() {
 			return "", context.Canceled, true
 		}

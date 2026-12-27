@@ -559,7 +559,7 @@ func TestWorktreeRemove_DeleteBranchUnmergedRefusesEvidenceSidecarKept(t *testin
 	laneTip := strings.TrimSpace(wtGit(t, path, "rev-parse", "HEAD"))
 
 	// main is NOT advanced: lane is never merged.
-	logPath := gitArgvRecordingRepoShim(t, r.mainRoot)
+	gitCalls := recordWorktreeGitCalls(t, r.s)
 
 	out, err := r.removeOp(t, map[string]any{"name": "lane", "delete_branch": true})
 	if err != nil {
@@ -575,14 +575,7 @@ func TestWorktreeRemove_DeleteBranchUnmergedRefusesEvidenceSidecarKept(t *testin
 	if !strings.Contains(reason, `branch "lane" is not merged into`) {
 		t.Errorf("branch_kept_reason = %q, want it to say the branch is not merged into the target", reason)
 	}
-	if b, readErr := os.ReadFile(logPath); readErr == nil {
-		for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
-			fields := stripSafeWorktreeGitArgs(strings.Fields(line))
-			if len(fields) >= 2 && fields[0] == "branch" && fields[1] == "-d" {
-				t.Fatalf("git branch -d was invoked despite evener's merge gate: %q", line)
-			}
-		}
-	}
+	requireNoGitBranchLowercaseDCalls(t, gitCalls())
 	if !branchExistsInRepo(t, r.mainRoot, "lane") {
 		t.Error("branch was deleted despite being unmerged")
 	}
@@ -627,7 +620,7 @@ func TestWorktreeRemove_DetachedHeadReviewRefusesNeverInvokesLowercaseD(t *testi
 	// consults HEAD) must refuse.
 	wtGit(t, r.mainRoot, "checkout", "--detach", featureTip)
 
-	logPath := gitArgvRecordingRepoShim(t, r.mainRoot)
+	gitCalls := recordWorktreeGitCalls(t, r.s)
 
 	out, err := r.removeOp(t, map[string]any{"name": "feature", "delete_branch": true})
 	if err != nil {
@@ -639,23 +632,7 @@ func TestWorktreeRemove_DetachedHeadReviewRefusesNeverInvokesLowercaseD(t *testi
 	if !branchExistsInRepo(t, r.mainRoot, "feature") {
 		t.Error("branch was deleted despite the detached-HEAD-review trap")
 	}
-
-	log, readErr := os.ReadFile(logPath)
-	if readErr != nil {
-		t.Fatalf("read shim log: %v", readErr)
-	}
-	logStr := string(log)
-	if logStr == "" {
-		t.Fatal("shim recorded no git invocations; the shim was not exercised")
-	}
-	for line := range strings.SplitSeq(strings.TrimSpace(logStr), "\n") {
-		fields := stripSafeWorktreeGitArgs(strings.Fields(line))
-		for i, f := range fields {
-			if f == "-d" && i > 0 && fields[0] == "branch" {
-				t.Fatalf("git branch -d was invoked (must always be -D, gated): %q", line)
-			}
-		}
-	}
+	requireNoGitBranchLowercaseDCalls(t, gitCalls())
 }
 
 // --- 7: branch checked out elsewhere surfaces the checkout location ---
@@ -1064,20 +1041,20 @@ func TestWorktreeRemove_PreservesLateDirtyWithoutForceDirty(t *testing.T) {
 	path := r.addManagedWorktreeFixture(t, "late-dirty-lane")
 	lateDirty := []byte("late dirty edit\n")
 	var injected atomic.Bool
-	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		next := gitRunner(ctx, env)
-		return func(args ...string) (string, error) {
-			out, err := next(args...)
-			if err == nil && len(args) == 5 && args[0] == "-C" && args[1] == path &&
-				args[2] == "status" && args[3] == "--porcelain=v1" &&
-				args[4] == "--untracked-files=all" && injected.CompareAndSwap(false, true) {
-				if writeErr := os.WriteFile(filepath.Join(path, "main.go"), lateDirty, 0o644); writeErr != nil {
-					return out, writeErr
-				}
-			}
-			return out, err
+	withWorktreeGitRunner(t, r.s, func(_ context.Context, next worktree.GitRunner, args []string) (string, error, bool) {
+		if len(args) != 5 || args[0] != "-C" || args[1] != path ||
+			args[2] != "status" || args[3] != "--porcelain=v1" ||
+			args[4] != "--untracked-files=all" {
+			return "", nil, false
 		}
-	}
+		out, err := next(args...)
+		if err == nil && injected.CompareAndSwap(false, true) {
+			if writeErr := os.WriteFile(filepath.Join(path, "main.go"), lateDirty, 0o644); writeErr != nil {
+				return out, writeErr, true
+			}
+		}
+		return out, err, true
+	})
 
 	_, err := r.removeOp(t, map[string]any{"name": "late-dirty-lane", "force": true})
 	if err == nil {
@@ -1181,24 +1158,20 @@ func TestWorktreeRemove_CloseWaitsForTheOperationItInterrupts(t *testing.T) {
 	// Installed after the setup creates, and the close cannot have run one
 	// earlier because this hook is what starts it, so the first registry read to
 	// arrive is remove's own.
-	base := r.s.cfg.testOnly.worktreeGitRunner
-	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := base(ctx, env)
-		return func(args ...string) (string, error) {
-			if len(args) >= 2 && args[0] == "worktree" && args[1] == "list" &&
-				holding.CompareAndSwap(false, true) {
-				go func() {
-					defer close(closeDone)
-					r.s.Close()
-				}()
-				<-closeBegun
-				if closeWalkedPastHeldWork(t, closeAwaiting, cleanupObserved) {
-					cleanupDuringOp.Store(true)
-				}
+	withWorktreeGitRunner(t, r.s, func(_ context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		if len(args) >= 2 && args[0] == "worktree" && args[1] == "list" &&
+			holding.CompareAndSwap(false, true) {
+			go func() {
+				defer close(closeDone)
+				r.s.Close()
+			}()
+			<-closeBegun
+			if closeWalkedPastHeldWork(t, closeAwaiting, cleanupObserved) {
+				cleanupDuringOp.Store(true)
 			}
-			return inner(args...)
 		}
-	}
+		return "", nil, false
+	})
 
 	_, removeErr := r.removeOp(t, map[string]any{"name": "a"})
 
@@ -1244,27 +1217,23 @@ func TestWorktreeRemove_CloseDefersItsOwnLaneCleanupUntilTheOperationReturns(t *
 
 	r.s.cfg.testOnly.closeAfterDisposeSweepJoin = func() { close(closeBegun) }
 	closeAwaiting := observeCloseAwaitingEnvWork(r.s)
-	base := r.s.cfg.testOnly.worktreeGitRunner
-	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := base(ctx, env)
-		return func(args ...string) (string, error) {
-			if len(args) == 3 && args[0] == "worktree" && args[1] == "unlock" && args[2] == laneB {
-				unlockedOnce.Do(func() { close(ownLaneUnlocked) })
-			}
-			if len(args) >= 2 && args[0] == "worktree" && args[1] == "list" &&
-				holding.CompareAndSwap(false, true) {
-				go func() {
-					defer close(closeDone)
-					r.s.Close()
-				}()
-				<-closeBegun
-				if closeWalkedPastHeldWork(t, closeAwaiting, ownLaneUnlocked) {
-					cleanupDuringOp.Store(true)
-				}
-			}
-			return inner(args...)
+	withWorktreeGitRunner(t, r.s, func(_ context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		if len(args) == 3 && args[0] == "worktree" && args[1] == "unlock" && args[2] == laneB {
+			unlockedOnce.Do(func() { close(ownLaneUnlocked) })
 		}
-	}
+		if len(args) >= 2 && args[0] == "worktree" && args[1] == "list" &&
+			holding.CompareAndSwap(false, true) {
+			go func() {
+				defer close(closeDone)
+				r.s.Close()
+			}()
+			<-closeBegun
+			if closeWalkedPastHeldWork(t, closeAwaiting, ownLaneUnlocked) {
+				cleanupDuringOp.Store(true)
+			}
+		}
+		return "", nil, false
+	})
 
 	_, removeErr := r.removeOp(t, map[string]any{"name": "a"})
 
@@ -1292,14 +1261,10 @@ func TestWorktreeOps_DispatchWhileClosingIsRefusedAndRunsNoGit(t *testing.T) {
 	r.s.Close()
 
 	var calls atomic.Int64
-	base := r.s.cfg.testOnly.worktreeGitRunner
-	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := base(ctx, env)
-		return func(args ...string) (string, error) {
-			calls.Add(1)
-			return inner(args...)
-		}
-	}
+	withWorktreeGitRunner(t, r.s, func(_ context.Context, _ worktree.GitRunner, _ []string) (string, error, bool) {
+		calls.Add(1)
+		return "", nil, false
+	})
 
 	rt := r.s.reg.Get("manage_worktree")
 	if rt == nil {

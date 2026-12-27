@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -32,6 +34,88 @@ func scriptedGitRunner(s *Session, script func(args []string) (string, error, bo
 				return out, err
 			}
 			return delegate(args...)
+		}
+	}
+}
+
+// withWorktreeGitRunner installs a runner seam for s that chains any seam
+// already installed and falls back to the production runner otherwise. It
+// restores the prior seam when the test ends. intercept may observe or perturb
+// a command; when it reports handled true its result is used and the command is
+// not run again, otherwise the command runs normally.
+func withWorktreeGitRunner(t *testing.T, s *Session, intercept func(ctx context.Context, inner worktree.GitRunner, args []string) (out string, err error, handled bool)) {
+	t.Helper()
+	base := s.cfg.testOnly.worktreeGitRunner
+	t.Cleanup(func() { s.cfg.testOnly.worktreeGitRunner = base })
+	s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		inner := gitRunner(ctx, env)
+		if base != nil {
+			inner = base(ctx, env)
+		}
+		return func(args ...string) (string, error) {
+			if out, err, handled := intercept(ctx, inner, args); handled {
+				return out, err
+			}
+			return inner(args...)
+		}
+	}
+}
+
+// withScriptedGitRunner installs script behind withWorktreeGitRunner.
+func withScriptedGitRunner(t *testing.T, s *Session, script func(args []string) (string, error, bool)) {
+	t.Helper()
+	withWorktreeGitRunner(t, s, func(_ context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		return script(args)
+	})
+}
+
+// recordWorktreeGitCalls installs a runner seam that records each command's
+// argv and passes the command through to real git. The returned function
+// returns a copy of the calls recorded so far.
+func recordWorktreeGitCalls(t *testing.T, s *Session) func() [][]string {
+	t.Helper()
+	var mu sync.Mutex
+	var calls [][]string
+	withWorktreeGitRunner(t, s, func(_ context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		mu.Lock()
+		calls = append(calls, slices.Clone(args))
+		mu.Unlock()
+		return "", nil, false
+	})
+	return func() [][]string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(calls)
+	}
+}
+
+// requireNoGitCherryCalls checks that at least one git command was recorded
+// and none of them was git cherry.
+func requireNoGitCherryCalls(t *testing.T, calls [][]string) {
+	t.Helper()
+	if len(calls) == 0 {
+		t.Fatal("no git calls recorded; the no-cherry assertion is vacuous")
+	}
+	for _, args := range calls {
+		if len(args) > 0 && args[0] == "cherry" {
+			t.Fatalf("git cherry must never run at close; recorded calls: %v", calls)
+		}
+	}
+}
+
+// requireNoGitBranchLowercaseDCalls checks that at least one git command was
+// recorded and none was git branch -d.
+func requireNoGitBranchLowercaseDCalls(t *testing.T, calls [][]string) {
+	t.Helper()
+	if len(calls) == 0 {
+		t.Fatal("no git calls recorded; the branch-delete assertion is vacuous")
+	}
+	for _, args := range calls {
+		if len(args) == 0 || args[0] != "branch" {
+			continue
+		}
+		if slices.Contains(args[1:], "-d") {
+			t.Fatalf("git branch -d must never run on this path; recorded calls: %v", calls)
 		}
 	}
 }

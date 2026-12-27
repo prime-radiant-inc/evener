@@ -1173,20 +1173,17 @@ func TestDelegateLaunchAdoptsSiblingWonLaneAfterLockLoss(t *testing.T) {
 	wtGit(t, r.mainRoot, "worktree", "unlock", lane.lanePath)
 
 	var siblingWon atomic.Bool
-	lane.delegateSess.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := gitRunner(ctx, env)
-		return func(args ...string) (string, error) {
-			if len(args) >= 2 && args[0] == "worktree" && args[1] == "lock" && siblingWon.CompareAndSwap(false, true) {
-				// The sibling launch takes the lane inside the loser's gap
-				// with the tree's own marker, so the loser's real lock
-				// following it refuses as already locked.
-				if _, err := inner("worktree", "lock", "--reason", worktree.FormatDelegateMarker(lane.fixture.delegateID, lane.fixture.meta.ID), lane.lanePath); err != nil {
-					return "", err
-				}
+	withWorktreeGitRunner(t, lane.delegateSess, func(_ context.Context, inner worktree.GitRunner, args []string) (string, error, bool) {
+		if len(args) >= 2 && args[0] == "worktree" && args[1] == "lock" && siblingWon.CompareAndSwap(false, true) {
+			// The sibling launch takes the lane inside the loser's gap
+			// with the tree's own marker, so the loser's real lock
+			// following it refuses as already locked.
+			if _, err := inner("worktree", "lock", "--reason", worktree.FormatDelegateMarker(lane.fixture.delegateID, lane.fixture.meta.ID), lane.lanePath); err != nil {
+				return "", err, true
 			}
-			return inner(args...)
 		}
-	}
+		return "", nil, false
+	})
 
 	err := lane.delegateSess.revalidateLaneForLaunch(lane.sharedDelegateID)
 	if err != nil {
