@@ -6,11 +6,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/sandbox"
 )
+
+// symlinkDiagRe extracts the named component and its resolved target from a
+// symlinkDenialDiagnostic message (`"<component>" is a symlink to "<target>"`),
+// so tests can assert on exactly which path the diagnostic named rather than
+// substring-matching a message whose full quoted component path legitimately
+// contains ancestor directory names as leading segments.
+var symlinkDiagRe = regexp.MustCompile(`"([^"]+)" is a symlink to "([^"]+)"`)
 
 // sandboxedModes are the three enforced modes M2 must satisfy.
 var sandboxedModes = []sandbox.Mode{sandbox.ModeReadOnly, sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted}
@@ -63,6 +71,10 @@ func TestSymlinkComponentDeniedAsSymlink(t *testing.T) {
 			}
 			if denied.Path != target {
 				t.Errorf("%v: denial path = %q, want %q", mode, denied.Path, target)
+			}
+			wantReason := fmt.Sprintf("refuses to traverse a symlinked or non-directory path component; this sandbox policy is fixed for the session; %q is a symlink to %q; scope the request below the resolved location instead of through the symlink", link, secretDir)
+			if denied.Reason != wantReason {
+				t.Errorf("%v: denial reason = %q, want %q", mode, denied.Reason, wantReason)
 			}
 		})
 	}
@@ -128,6 +140,27 @@ func TestSymlinkUnderSymlinkedAncestorDeniedAsSymlink(t *testing.T) {
 			}
 			if denied.Path != target {
 				t.Errorf("%v: denial path = %q, want %q", mode, denied.Path, target)
+			}
+			// Extract exactly which component the message claims is the symlink and
+			// what it resolves to, rather than substring-matching: the full quoted
+			// component path legitimately CONTAINS "ancestor-link" as a leading path
+			// segment (it's part of the root's own spelling), so a bare
+			// strings.Contains("ancestor-link") check cannot distinguish "correctly
+			// named linked-component, whose path happens to run through
+			// ancestor-link" from "incorrectly named ancestor-link itself".
+			m := symlinkDiagRe.FindStringSubmatch(denied.Reason)
+			if m == nil {
+				t.Fatalf("%v: message does not match the expected symlink-naming shape: %q", mode, denied.Reason)
+			}
+			namedComponent, resolvedTarget := m[1], m[2]
+			if namedComponent == ancestorLink {
+				t.Errorf("%v: named component = %q names the tolerated ancestor symlink: %q", mode, namedComponent, denied.Reason)
+			}
+			if wantComponent := filepath.Join(worktree, "linked-component"); namedComponent != wantComponent {
+				t.Errorf("%v: named component = %q, want real offender %q (not the tolerated ancestor symlink): %q", mode, namedComponent, wantComponent, denied.Reason)
+			}
+			if resolvedTarget != secretDir {
+				t.Errorf("%v: resolved target = %q, want %q: %q", mode, resolvedTarget, secretDir, denied.Reason)
 			}
 		})
 	}
