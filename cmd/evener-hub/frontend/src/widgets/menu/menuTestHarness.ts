@@ -10,7 +10,7 @@ type RectSource = DOMRect | (() => DOMRect);
 type NumberSource = number | (() => number);
 type RowMeasurement = number | { anyLi: NumberSource } | ((index: number) => number);
 
-export interface MenuLayoutOptions {
+interface MenuLayoutOptions {
   trigger: RectSource | { match: (el: HTMLElement) => boolean; rect: RectSource };
   popup: {
     rect: RectSource;
@@ -100,7 +100,7 @@ export function stubWindowSize(
   registerRestore();
 }
 
-export interface FakeVisualViewport extends EventTarget {
+interface FakeVisualViewport extends EventTarget {
   width: number;
   height: number;
   offsetLeft: number;
