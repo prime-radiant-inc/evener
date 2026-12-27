@@ -81,14 +81,20 @@ from the first command. Check the output for private information before sharing 
 
 ### Check a missing reply
 
-Run `evener doctor mutations SESSION --json`. Look in `journal` for the
-`client_mutation_id` the client sent. If you have a browser outbox record,
-use `payload.clientMutationId` when nonempty. Otherwise use the row's
-`clientMutationId`. Retrying an unchanged message can give it a new row
-while keeping the original request ID.
+Run `evener doctor mutations SESSION --json`. Look in `journal` for
+a rejection, a queued message, or work still in progress.
 
-Check for a rejection, a queued message, or work still in progress. After **Stop**, `queue_held` or
-`steering_held` can explain why a message is waiting.
+- For the first message in a local `thread/start`, match the returned
+  `result.turn.id` to `stable_turn_id` when available. The hub gives
+  the first turn its own ID separate from the session creation request.
+- For a direct turn request, match `params.clientMutationId` to
+  `client_mutation_id`. If you have a browser outbox record, use
+  `payload.clientMutationId` when nonempty. Otherwise use the row's
+  `clientMutationId`. Retrying an unchanged message can give it a new
+  row while keeping the original request ID.
+
+After **Stop**, `queue_held` or `steering_held` can explain why a message
+is waiting.
 
 A missing receipt leaves the outcome open. The request may never have arrived,
 the daemon may have failed before saving it, or an older version may have

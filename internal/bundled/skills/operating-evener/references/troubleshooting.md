@@ -29,18 +29,23 @@ If an ID matches more than one project, use `proj:PROJECT_ID:SESSION_ID`. `curre
 | `evener doctor schedules` | Scheduled jobs. |
 | `evener doctor harnesses` | External harness readiness. |
 
-`evener harness check ID` launches a live session with the shell's environment
+For Pi in full MCP mode, `evener doctor harnesses` can run `pi --version`
+in a temporary directory that Evener removes afterward. It leaves saved
+sessions alone. `evener harness check ID` launches a live session in a
+disposable directory with the shell's environment
 and without the hub's sandbox admission. Run it only when you intend to
 start that external software.
 
 Use `evener doctor SUBCOMMAND -h` to check flags. See the [CLI reference](https://evener.org/docs/cli.html) for command scope.
 
-For a missing reply, run `evener doctor mutations SESSION --json`. Match
-`client_mutation_id` to the ID sent on the wire. In a browser outbox row,
+For a missing reply, run `evener doctor mutations SESSION --json`.
+For the first input in a local `thread/start`, match `result.turn.id`
+to `stable_turn_id` when available. The hub assigns the first turn a
+separate mutation ID. For direct turn requests, match
+`params.clientMutationId` to `client_mutation_id`. In a browser outbox row,
 use `payload.clientMutationId` when nonempty. Otherwise use the row's
 `clientMutationId`. Look for a rejection, queued input, or pending
-execution. Check `queue_held` and `steering_held`
-after a stop. Without a durable receipt, delivery remains uncertain. Verify
+execution. After a stop, check `queue_held` and `steering_held`. Without a durable receipt, delivery remains uncertain. Verify
 the effect before retrying.
 
 ## Provider calls

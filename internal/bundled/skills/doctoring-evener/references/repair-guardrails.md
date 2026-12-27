@@ -31,8 +31,12 @@ provider, or trigger hooks/nudges/salvage. Preserve evidence behind `legacy_dele
 delegate work. Check the backup and the new history separately.
 
 The plugin check tests write access with a temporary file in the plugin
-store. The CLI's `reconstruct` command writes a new recovery directory.
-Neither operation changes the saved conversation.
+store. For a launchable Pi profile in full MCP mode, `harnesses` can
+run `pi --version` in a temporary directory that Evener removes afterward.
+This applies to the tool and the CLI. The separate `evener harness check ID`
+command opens a live session in a disposable directory. Run external
+software only when authorized. The CLI's `reconstruct` command writes a
+new recovery directory. These checks leave the saved conversation intact.
 
 ## Core-skill / doctor-tool repair — the two gates
 

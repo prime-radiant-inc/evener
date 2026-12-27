@@ -20,10 +20,14 @@ and differences between pending frames, deliveries, and end notices.
 ## Check whether a tool ran
 
 Use `transcript` with `count: "delegate_send"` or the tool name in question.
-Check `calls` for direct invocations and `nested_code_calls` for invocations
-inside `run_code`. The latter field can be absent at zero. Check both
-before concluding that the agent never called the tool. A positive
-`mentions_assistant_text` alone proves only that the assistant named it.
+`calls` counts direct requests. `nested_code_calls` counts retained
+requests inside `run_code` and can be absent at zero. A pre-tool hook can
+block a recorded request. `mentions_assistant_text` counts prose alone.
+
+Read the turns without `count`. Match calls to results by ID and check
+the outcome before reporting that a tool ran. A positive
+`code_calls[].omitted_calls` means nested records were dropped to fit
+the evidence limit. A zero count cannot exclude an omitted request.
 
 If a result seems to be missing, check the configured result tool and the
 actual turn. A result can use a name other than `communicate`. A saved

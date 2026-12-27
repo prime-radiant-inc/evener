@@ -154,7 +154,7 @@ Use the same root for listing and reading. The default is `EVENER_STATE_DIR`, th
 | Subcommand | What it does |
 | --- | --- |
 | `locate` | Lists expected file paths. Check each file separately for availability. |
-| `transcript` | Turns; `--format outline`, `--count TOOL` counts calls, `--health` prints session metrics. |
+| `transcript` | Use `--format outline` for turns, `--count TOOL` for recorded requests, and `--health` for session metrics. Check results to confirm execution. |
 | `apilog` | Summarizes [recorded provider attempts](troubleshooting.md#check-provider-attempts) with `--summary`, `--health` or `--validate`. |
 | `jobs` | Every job the session ran, with status, exit code, output size and timings. |
 | `mutations` | Shows [recorded requests and queued input](troubleshooting.md#check-a-missing-reply). |
@@ -167,7 +167,12 @@ Use the same root for listing and reading. The default is `EVENER_STATE_DIR`, th
 | `plugins` | Checks plugin health. Tests write access with a temporary file in the store. Use `--store-root` to select a store. |
 | `schedules` | Scheduled jobs: next run, stuck runs, missing sessions, file errors. `--hub-config` or `--schedules-dir` picks the store, `--state-dir` where to find sessions; ignores `EVENER_STATE_DIR`; `--json`. |
 | `lifecycle` | Evener's runtime states and legal transitions; `--json`. |
-| `harnesses` | Harness launch readiness and last failure; `--harness`, `--json`; no `--state-dir`; exits 1 if any profile can't launch. |
+| `harnesses` | Shows launch readiness and the last failure. Use `--harness ID` and `--json`. Takes no `--state-dir`. Exits 1 if a registered profile cannot launch. |
+
+For Pi in full MCP mode, `evener doctor harnesses` can run `pi --version`
+in a temporary directory that Evener removes afterward. It leaves saved
+sessions alone. The separate `evener harness check ID` starts a live
+session in a disposable directory.
 
 For recovery steps, see [Troubleshooting](troubleshooting.md#inspect-a-saved-session).
 

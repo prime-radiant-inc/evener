@@ -100,10 +100,13 @@ The session's **result tool** (how the agent "speaks" its answer) follows
 `"communicate"`. A `communicate` call is the result-tool call, not an ordinary
 tool — resolve the effective name from meta rather than hard-coding it.
 
-Use `transcript` with `count` to distinguish direct calls (`calls`), calls
-inside `run_code` (`nested_code_calls`), and occurrences in assistant prose
+Use `transcript` with `count` to distinguish direct requests (`calls`),
+retained requests inside `run_code` (`nested_code_calls`), and occurrences in assistant prose
 (`mentions_assistant_text`). Doctor prefers the exact resolved name to an
 alias when both could match. It handles the result tool separately.
+Read the turn summaries without `count` to check `code_calls[].omitted_calls`
+for missing nested evidence. Check corresponding results for execution.
+A hook can block a request after the model issued it.
 
 ## The API log (`apilog.APILogRecord`)
 
@@ -223,8 +226,17 @@ recorded depth and reasons.
 
 ## Client requests and queued input
 
-Use `mutations` to inspect `<bucket>/mutations/<SID>.json`. Look up the ID
-sent on the wire in `journal` under `client_mutation_id`. For a browser
+Use `mutations` to inspect `<bucket>/mutations/<SID>.json`. Match
+requests to `journal` by their operation. The AppWire envelope `id`
+only pairs a request with its reply.
+
+For local `thread/start`, the hub uses the caller's `clientMutationId`
+for session creation. It assigns a separate mutation ID to the initial
+input. Match the returned `result.turn.id` to `stable_turn_id` if present.
+An empty input starts no turn.
+
+For `turn/start` and other direct turn requests, match the sent
+`params.clientMutationId` to `client_mutation_id`. For a browser
 outbox row, use `payload.clientMutationId` if it holds a nonempty string.
 Otherwise use the row's `clientMutationId`. Retrying an unchanged message
 after uncertain delivery can create a new row that still sends the old

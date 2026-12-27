@@ -28,8 +28,11 @@ when changing that format.
 A failed tool call returns an error without a result. A successful call
 can still report incomplete evidence, such as unreadable sessions.
 The tool returns structured data directly. It takes neither `json` nor
-`format`. Its output limit is 600,000 characters. When the registry drops the beginning
-of a long result, narrow the query and repeat it.
+`format`. The registry can clip a long result to its last 600,000
+characters. Narrow the query when possible. `mutations` has no row filter.
+Check retained full output if available or run
+`evener doctor mutations SESSION --json` on the same state directory.
+A clipped report can omit a receipt.
 
 ## Choose the scope
 
@@ -66,7 +69,7 @@ path. Folding once per child can make an otherwise small query expensive.
 | Command | What it shows | Options |
 | --- | --- | --- |
 | `locate <sel>` | Resolve a selector to its on-disk transcript / canonical API log / meta / jobs / client-mutation paths and bucket. A bare `<id>` found in more than one bucket is reported as ambiguous, naming every bucket it appears in. | — |
-| `transcript <sel>` | Render a session's logical turns; answer "how many real `X` calls?" structurally (calls vs. textual mentions) or compute per-session health metrics (`--health`), skipping compaction replay-tail copies (`OriginalOrdinal`) so folded turns are counted once. Turn text and tool-result previews render capped at 200 bytes, and that cap is what hides a repetition loop *inside* one response (a salvaged partial response carries its repeated calls as turn text, so no tool-call metric counts them); `--full-text` lifts the cap entirely and `--text-max N` raises it. | `--count <tool>`, `--health`, `--format outline\|markdown`, `--range last:N\|start:N\|A-B`, `--text-max N`, `--full-text` |
+| `transcript <sel>` | Render a session's logical turns; count recorded requests separately from textual mentions or compute per-session health metrics (`--health`), skipping compaction replay-tail copies (`OriginalOrdinal`) so folded turns are counted once. Turn text and tool-result previews render capped at 200 bytes, and that cap is what hides a repetition loop *inside* one response (a salvaged partial response carries its repeated calls as turn text, so no tool-call metric counts them); `--full-text` lifts the cap entirely and `--text-max N` raises it. | `--count <tool>`, `--health`, `--format outline\|markdown`, `--range last:N\|start:N\|A-B`, `--text-max N`, `--full-text` |
 | `apilog <sel>` | [Provider attempts](#check-provider-attempts), groups, outcomes, timing, and usage. | `--empty`, `--errors`, `--cache-spikes`, `--threshold N`, `--summary`, `--validate`, `--health`, `--recompute` |
 | `jobs <sel>` | Every job the session ran, folded from `jobs.jsonl`: status, reason, exit code, output bytes, start/end times, and the delegate/transcript/parent links to pivot on. A damaged journal does not always suppress the report: `job_journal_torn_tail` (an unterminated trailing event was ignored) and `job_journal_incomplete_lifecycle` (a structural gap in the recorded history) are listed under diagnostics alongside the rows it can still fold, so treat those rows as best-effort. A malformed record or a line over the scan cap is not recoverable: the command exits with the scan error and prints no report. | `--job <id>` |
 | `mutations <sel>` | Did the user's input reach the daemon? Renders `mutations/<sid>.json`: recorded acceptances and rejections (method / operation state / execution state / stable turn / rejection), the durable input queue, pending executions, accepted turns, and queue revision. Lifetime retention keeps every recorded receipt (it cannot recover entries already dropped by older versions); absence means no durable receipt was found, because the request never arrived, failed before its first durable write, or left the journal under an older version. | — |
@@ -75,6 +78,18 @@ path. Folding once per child can make an otherwise small query expensive.
 | `turnids` | Find persisted `turn_<digits>` IDs that can collide with entry positions on reseed. New reservations use `turn_m<digits>`. Review unreadable sessions separately. | `--since`, `--bucket`, `--all` |
 | `lifecycle` | The product's declared state machines (no selector, no state root): every state with its class, terminality and resting polarity, the initial state, and the legal transitions. Reads the same declaration the daemon and the generated client catalog use, so an agent can ask what state means and what may follow it without guessing from a transcript. | `--json` |
 | `harnesses` | ACP harness launch readiness for the host state root (no selector, no `--state-dir`: `EVENER_STATE_DIR` never moves it). For every profile: registered, launchable (installed and not launch-blocked), what Evener resolved (connector, agent path, shadowed candidates, what is missing), and the latest recorded launch failure. `shell_differs` marks a failure recorded under a different connector, agent path or `PATH` than this shell resolves, so the failure may not reproduce here. A damaged failure record shows as `record_error` and the other profiles still report. Exits 1 when any registered profile is not launchable or the registry cannot be read (reported with that file's path and the reason); a recorded failure alone never changes the exit code. The `doctor_evener` tool returns the same report, each failure keeping its class and `next_step`, without stderr, peer errors, Evener's `error` text, `PATH`, account or env names. | `--harness <id>`, `--json` (snake_case keys: `root`, `profiles[].id`, `registered`, `launchable`, `resolution`, `last_failure`, `record_error`, `shell_differs`) |
+
+A `transcript --count` report distinguishes recorded direct requests
+(`calls`) from retained nested requests (`nested_code_calls`). A hook can
+block a request. Check the corresponding results before concluding that
+it ran. Read `transcript SESSION --json` without `--count` and inspect
+`code_calls[].omitted_calls` on the turns for gaps in nested evidence.
+
+For Pi in full MCP mode, `harnesses` can invoke
+[`pi --version`](../../internal/acpprofile/version.go) in a temporary
+directory that Evener removes afterward. Both the CLI and the agent tool
+use this probe. The probe leaves saved sessions intact. The separate
+`evener harness check ID` opens a live session in a disposable directory.
 
 ## Check provider attempts
 

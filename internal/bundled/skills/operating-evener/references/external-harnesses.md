@@ -72,8 +72,19 @@ evener doctor harnesses [--harness <id>] [--json]
 evener harness check <id> [--json]
 ```
 
-`doctor harnesses` checks every registered harness, flags missing or shadowed programs, compares your shell's `PATH` with the hub's, and prints the latest failure from `<state-root>/harness-diagnostics/<id>.json`. It exits `1` if any harness can't launch or the registry can't be parsed.
+`doctor harnesses` reports missing and shadowed programs. It compares
+the current resolution with the latest recorded launch failure, including
+the `PATH` at failure time. It exits 1 if a registered profile cannot
+launch or the registry cannot be read.
 
-`harness check` opens and closes a throwaway session with your shell's environment, **bypassing the hub's sandbox check**, and records nothing. Exit `0` success, `1` failure, `2` usage. A pass does not prove the user is signed in.
+For a launchable Pi profile in full MCP mode, the check can run
+`pi --version` in a temporary directory that Evener removes afterward.
+A parsed version below 1.10.0 blocks full mode. An unknown version
+does not establish compatibility. The check leaves saved sessions alone.
+
+`harness check` opens and closes a live session in a disposable directory
+with your shell's environment, **bypassing the hub's sandbox check**.
+It exits 0 on success, 1 on failure, and 2 for a usage error. Check sign-in
+and model access separately.
 
 A refusal before launch, such as the sandbox one, shows on the action only and leaves no record in Settings.

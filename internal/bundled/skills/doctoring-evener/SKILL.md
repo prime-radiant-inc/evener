@@ -47,13 +47,16 @@ lists all dates by default. It also has two commands the tool lacks,
 
 Results are structured. Omit `json` and `format`. If the output starts
 with a truncation warning, only the last 600,000 characters remain. The
-JSON can be incomplete. Narrow the query and try again.
+JSON can be incomplete. Narrow the query if the command supports it.
+`mutations` has no row filter. Check the retained full output if available.
+Otherwise have the operator run `evener doctor mutations SESSION --json`
+against the same state directory. A clipped result can hide a receipt.
 
 | Command | Evidence | Options |
 | --- | --- | --- |
 | `sessions` | Recent activity, model, turn count, outcome, and unreadable sessions | `since`, `bucket` |
 | `locate <sel>` | Paths to the session's files | |
-| `transcript <sel>` | Turns and tool results, structural invocation counts, or health metrics | `count`, `health`, `range`, `text_max`, `full_text` |
+| `transcript <sel>` | Turns and tool results, recorded request counts, or health metrics | `count`, `health`, `range`, `text_max`, `full_text` |
 | `apilog <sel>` | Provider attempts, usage, failures, retry groups, or structural problems | `empty`, `errors`, `cache_spikes`, `threshold`, `summary`, `validate`, `health`, `recompute` |
 | `jobs <sel>` | Job state, reason, exit, output size, timing, and ownership | `job_id` |
 | `mutations <sel>` | Receipts, pending work, queue order, and holds | |
@@ -70,11 +73,16 @@ arguments, consult the tool's schema.
 
 ## Check what a report proves
 
-- **Repetition.** Check both `calls` and `nested_code_calls`. A partial
+- **Repetition.** Check `calls` and `nested_code_calls` for recorded
+  requests. Check the results for execution and `code_calls[].omitted_calls`
+  in the turn summaries for gaps in nested evidence. A partial
   response can preserve repeated calls as text. If a turn ends in an
   ellipsis, use `range: "last:1"` for the final turn or a specific range
   and `full_text: true` to lift the 200-byte preview limit.
-- **Missing input.** Match `client_mutation_id` to the ID the client sent.
+- **Missing input.** For the first message in a local `thread/start`, match
+  `result.turn.id` to `stable_turn_id` if available. The creation ID
+  belongs to the hub. For direct turn requests, look up the sent
+  `params.clientMutationId` under `client_mutation_id`.
   In a browser outbox row, use a nonempty `payload.clientMutationId`
   first, then fall back to the row's `clientMutationId`.
   A missing receipt leaves delivery uncertain. Inspect the transcript and
@@ -96,15 +104,19 @@ arguments, consult the tool's schema.
 
 ## A harness will not start
 
-When an ACP harness fails to launch, call `doctor_evener` with command
-`harnesses` first. It names the failure class and next step, and says when a
+For an installed Pi profile with full MCP mode, both `doctor_evener` and
+the CLI can run `pi --version` in a temporary directory that Evener
+removes afterward. This leaves saved session records alone. Check that
+the executable is trusted before requesting the report.
+
+For launch failures use `doctor_evener` with command `harnesses`. It names the failure class and next step, and says when a
 shell resolves a different connector, agent or `PATH` than the recorded failure.
 It omits the Detail tier (stderr tail, the `PATH` the harness received, peer
 error, Evener's error text), which `evener doctor harnesses [--harness <id>]`
 prints when you run it through your own shell on the host that runs the harness.
 Ask the operator to review that private output locally if necessary.
-`evener harness check ID` is a separate live launch. It can start external
-software under the operator's account. See `docs/product/acp-harnesses.md`.
+`evener harness check ID` opens a live session under the operator's
+account in a disposable directory. See `docs/product/acp-harnesses.md`.
 
 ## The Finding contract (in brief)
 
