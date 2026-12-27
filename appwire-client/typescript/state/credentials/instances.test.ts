@@ -120,6 +120,7 @@ describe("refreshingInstances", () => {
 
     const refresh = store.getState().refreshModels("work");
     expect(store.getState().refreshingInstances.has("work")).toBe(true);
+    expect(store.getState().loading).toBe(false);
 
     pending.resolve(LISTING);
     await refresh;
@@ -1887,25 +1888,32 @@ describe("credential merge races", () => {
   });
 
   test("a background fetch in flight does not discard a landing refresh", async () => {
+    vi.useFakeTimers();
     const { store, fake } = connectedStore();
     const workModels = [{ id: "work-live-model" }];
     fake.on("evener/instance/list", () => LISTING);
     await store.getState().fetch();
-    // Refresh starts; a notification-driven background refetch starts
-    // while it is out. The refresh must still land when it answers.
-    let finishRefresh!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/refreshModels",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          finishRefresh = resolve;
-        }),
-    );
+
+    // Refresh starts; a notification-driven background refetch starts while
+    // it is out and is held open. The refresh must still land when it answers.
+    const listAnswer = deferred<InstanceListResponse>();
+    fake.on("evener/instance/list", () => listAnswer.promise);
+    const refreshAnswer = deferred<InstanceListResponse>();
+    fake.on("evener/instance/refreshModels", () => refreshAnswer.promise);
     const refresh = store.getState().refreshModels("work");
     await Promise.resolve();
-    await store.getState().fetch();
-    finishRefresh({ instances: [{ ...WORK, models: workModels }], availableProviders: [] });
+    fake.emitNotification({ method: "evener/auth/updated", params: { provider: "other", activeSource: "store" } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(store.getState().loading).toBe(true);
+
+    refreshAnswer.resolve({ instances: [{ ...WORK, models: workModels }], availableProviders: [] });
     await refresh;
+    expect(store.getState().loading).toBe(true);
+    expect(store.getState().instances).toEqual([{ ...WORK, models: workModels }]);
+
+    listAnswer.resolve(LISTING);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().loading).toBe(false);
     expect(store.getState().instances).toEqual([{ ...WORK, models: workModels }]);
   });
 
