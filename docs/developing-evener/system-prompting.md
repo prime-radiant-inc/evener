@@ -179,7 +179,9 @@ session actually offers.
 - An ACP tool host has no Evener result tool. A delegated ACP
   child also has no automatic wake or `job_watch`. Keep its
   foreground checks within the [prompt deadline](../internals/acp-children.md).
-  The parent should own longer checks. The child's two-minute
+  Give this instruction in the `ToolsOnlyChild` branch of the launch
+  template. The skill can arrive too late. The parent should own
+  longer checks. The child's two-minute
   budget can expire before the foreground wait yields a job ID.
 
 Use the environment's [detach capability](../internals/job-control.md#detached-launch)
