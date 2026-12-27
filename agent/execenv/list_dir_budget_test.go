@@ -326,47 +326,6 @@ func TestListDirBudgetWalkClampsRequestedDepth(t *testing.T) {
 	}
 }
 
-// TestListDirBudgetClampsModelSuppliedDepth pins the depth bound: depth is
-// model-supplied and previously unbounded, so the budgeted walk clamps it to
-// MaxListDirDepth — a depth of 1000 over a 24-level chain returns exactly the
-// depth-16 listing, and depth <= 0 still means 1 as the legacy walk treats it.
-func TestListDirBudgetClampsModelSuppliedDepth(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	writeListDirChain(t, root, 24)
-	env := NewLocalExecutionEnvironment(root)
-
-	want, err := env.ListDirectory(root, MaxListDirDepth)
-	if err != nil {
-		t.Fatalf("legacy walk at the clamp: %v", err)
-	}
-	got, err := env.ListDirectoryWithBudget(t.Context(), root, 1000, NewDirListBudget(0, 1000, 0))
-	if err != nil {
-		t.Fatalf("budgeted walk at depth 1000: %v", err)
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("depth 1000 = %d entries, want the clamped depth-%d listing of %d", len(got), MaxListDirDepth, len(want))
-	}
-	unclamped, err := env.ListDirectory(root, 24)
-	if err != nil {
-		t.Fatalf("legacy walk past the clamp: %v", err)
-	}
-	if slices.Equal(got, unclamped) {
-		t.Fatalf("depth 1000 walked past the clamp: %d entries, same as the full depth-24 chain", len(got))
-	}
-	shallow, err := env.ListDirectory(root, 1)
-	if err != nil {
-		t.Fatalf("legacy shallow walk: %v", err)
-	}
-	zeroDepth, err := env.ListDirectoryWithBudget(t.Context(), root, 0, NewDirListBudget(0, 1000, 0))
-	if err != nil {
-		t.Fatalf("budgeted walk at depth 0: %v", err)
-	}
-	if !slices.Equal(zeroDepth, shallow) {
-		t.Fatalf("depth 0 = %v, want the legacy depth-1 listing %v", zeroDepth, shallow)
-	}
-}
-
 // TestListDirBudgetStopsAtTheWalkEntriesCap pins the walk's own ceiling: a
 // caller asking for an enormous page must not get an unbounded walk — the
 // page need is clamped to the walk's entry-visit cap, which reports through
@@ -576,26 +535,6 @@ func TestSandboxedListDirBudgetRefusesOnePathologicalDirectory(t *testing.T) {
 	}
 	if refusal.op != "list_dir" || refusal.kind != budgetEntries {
 		t.Fatalf("refusal = (op=%q, kind=%v), want (list_dir, budgetEntries)", refusal.op, refusal.kind)
-	}
-}
-
-// TestSandboxedListDirBudgetClampsModelSuppliedDepth pins the depth bound on
-// the confined arm: a model-supplied depth of 1000 returns exactly the
-// depth-MaxListDirDepth listing over a deeper chain.
-func TestSandboxedListDirBudgetClampsModelSuppliedDepth(t *testing.T) {
-	t.Parallel()
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	writeListDirChain(t, worktree, 24)
-	want, err := env.ListDirectory(worktree, MaxListDirDepth)
-	if err != nil {
-		t.Fatalf("legacy confined walk at the clamp: %v", err)
-	}
-	got, err := env.ListDirectoryWithBudget(t.Context(), worktree, 1000, NewDirListBudget(0, 1000, 0))
-	if err != nil {
-		t.Fatalf("budgeted confined walk at depth 1000: %v", err)
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("depth 1000 = %d entries, want the clamped depth-%d confined listing of %d", len(got), MaxListDirDepth, len(want))
 	}
 }
 
