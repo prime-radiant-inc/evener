@@ -1,7 +1,14 @@
 import { connectFakeClient } from "../testing/connectionTestUtils";
 import "fake-indexeddb/auto";
-import { ClientNotReadyError, errorKind, type ModelListResponse, type Task, WireError } from "@evener/appwire-client";
-import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import {
+  ClientNotReadyError,
+  errorKind,
+  type MethodName,
+  type ModelListResponse,
+  type Task,
+  WireError,
+} from "@evener/appwire-client";
+import { answerRequests, FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -35,20 +42,157 @@ async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
 
 const settleCallerContinuations = nextMacrotask;
 
-describe("useThreadsStore.listTasks", () => {
-  // Fixtures use the task row's persisted snake_case wire fields.
-  const TASKS_DATA: Task[] = [
-    { id: 1, type: "implement", description: "Wire up listModels/listTasks", prompt: "…", status: "done" },
-    {
-      id: 2,
-      type: "verify",
-      description: "Confirm tests pass",
-      prompt: "…",
-      status: "in_progress",
-      depends_on: [1],
-    },
-  ];
+// Fixtures use the task row's persisted snake_case wire fields.
+const TASKS_DATA: Task[] = [
+  { id: 1, type: "implement", description: "Wire up listModels/listTasks", prompt: "…", status: "done" },
+  {
+    id: 2,
+    type: "verify",
+    description: "Confirm tests pass",
+    prompt: "…",
+    status: "in_progress",
+    depends_on: [1],
+  },
+];
 
+// JobsListResponse.Data is the legacy untyped recursive activity tree;
+// JobsOutputResponse.Data is the concrete JobOutputTail. These
+// fixtures mirror the current wire JSON field names verbatim.
+const JOBS_DATA = {
+  revision: 5,
+  root: {
+    sessionId: "sess_root",
+    ref: "ref_a",
+    label: "Root",
+    aggregate: "working",
+    counts: { active: 2, failed: 0, completed: 1, complete: true },
+    entries: [
+      {
+        kind: "shell",
+        job: {
+          jobId: "job_1",
+          ownerSessionId: "sess_root",
+          ownerRef: "ref_a",
+          type: "shell",
+          status: "completed",
+          description: "run tests",
+          command: "go test ./...",
+          terminal: true,
+          background: true,
+          hasOutput: true,
+          startedAt: "2026-07-31T12:00:00Z",
+          endedAt: "2026-07-31T12:01:00Z",
+          exitCode: 0,
+          outputBytes: 123,
+        },
+      },
+      {
+        kind: "delegate",
+        delegate: {
+          delegateId: "dlg_1",
+          childSessionId: "sess_child",
+          childRef: "ref_child",
+          turns: [
+            {
+              jobId: "job_2",
+              ownerSessionId: "sess_root",
+              ownerRef: "ref_a",
+              type: "delegate",
+              status: "running",
+              terminal: false,
+              background: true,
+              hasOutput: false,
+              description: "scout",
+              startedAt: "2026-07-31T12:05:00Z",
+              outputBytes: 0,
+            },
+          ],
+          branch: {},
+        },
+      },
+    ],
+    branch: {},
+  },
+};
+const OUTPUT_DATA = {
+  offsetBytes: 6,
+  bytesReturned: 4,
+  totalBytes: 10,
+  retainedStartBytes: 0,
+  encoding: "utf8",
+  data: "6789",
+};
+// The single-job read carries the activity-job shape verbatim (appwire/types_jobs.go's
+// JobActivityJob), including the untruncated command.
+const JOB_DATA = {
+  jobId: "job_1",
+  ownerSessionId: "sess_root",
+  ownerRef: "ref_a",
+  type: "shell",
+  status: "completed",
+  terminal: true,
+  background: false,
+  hasOutput: true,
+  description: "run tests",
+  command: "go test ./... -run Foo -count=1",
+  startedAt: "2026-07-31T12:00:00Z",
+  endedAt: "2026-07-31T12:01:00Z",
+  exitCode: 0,
+  outputBytes: 123,
+};
+
+test.each<{
+  name: string;
+  method: MethodName;
+  invoke: (state: ReturnType<typeof threadsStore.getState>) => Promise<unknown>;
+  response: unknown;
+  params: Record<string, unknown>;
+  expected: unknown;
+}>([
+  {
+    name: "listTasks sends evener/tasks/list with {ref} and returns the raw data field, not the response wrapper",
+    method: "evener/tasks/list",
+    invoke: (state) => state.listTasks("ref_a"),
+    response: { data: TASKS_DATA },
+    params: { ref: "ref_a" },
+    expected: TASKS_DATA,
+  },
+  {
+    name: "listJobs sends evener/jobs/list with {ref} and returns the raw data field",
+    method: "evener/jobs/list",
+    invoke: (state) => state.listJobs("ref_a"),
+    response: { data: JOBS_DATA },
+    params: { ref: "ref_a" },
+    expected: JOBS_DATA,
+  },
+  {
+    name: "jobOutput sends evener/jobs/output with {ref, jobId} and returns the raw data field",
+    method: "evener/jobs/output",
+    invoke: (state) => state.jobOutput("ref_a", "job_1"),
+    response: { data: OUTPUT_DATA },
+    params: { ref: "ref_a", jobId: "job_1" },
+    expected: OUTPUT_DATA,
+  },
+  {
+    name: "jobGet sends evener/jobs/get with {ref, jobId} and returns the raw data field",
+    method: "evener/jobs/get",
+    invoke: (state) => state.jobGet("ref_a", "job_1"),
+    response: { data: JOB_DATA },
+    params: { ref: "ref_a", jobId: "job_1" },
+    expected: JOB_DATA,
+  },
+])("$name", async ({ method, invoke, response, params, expected }) => {
+  const fake = connectFakeClient();
+  answerRequests(fake, method, response);
+
+  const result = await invoke(threadsStore.getState());
+
+  const call = fake.calls.find((c) => c.method === method);
+  expect(call?.params).toEqual(params);
+  expect(result).toEqual(expected);
+});
+
+describe("useThreadsStore.listTasks", () => {
   test("sends evener/tasks/list with {ref} and returns the raw data field, not the response wrapper", async () => {
     const fake = connectFakeClient();
     fake.on("evener/tasks/list", () => ({ data: TASKS_DATA }));
@@ -110,92 +254,6 @@ describe("useThreadsStore.listTasks", () => {
 });
 
 describe("useThreadsStore.listJobs / jobOutput", () => {
-  // JobsListResponse.Data is the legacy untyped recursive activity tree;
-  // JobsOutputResponse.Data is the concrete JobOutputTail. These
-  // fixtures mirror the current wire JSON field names verbatim.
-  const JOBS_DATA = {
-    revision: 5,
-    root: {
-      sessionId: "sess_root",
-      ref: "ref_a",
-      label: "Root",
-      aggregate: "working",
-      counts: { active: 2, failed: 0, completed: 1, complete: true },
-      entries: [
-        {
-          kind: "shell",
-          job: {
-            jobId: "job_1",
-            ownerSessionId: "sess_root",
-            ownerRef: "ref_a",
-            type: "shell",
-            status: "completed",
-            description: "run tests",
-            command: "go test ./...",
-            terminal: true,
-            background: true,
-            hasOutput: true,
-            startedAt: "2026-07-31T12:00:00Z",
-            endedAt: "2026-07-31T12:01:00Z",
-            exitCode: 0,
-            outputBytes: 123,
-          },
-        },
-        {
-          kind: "delegate",
-          delegate: {
-            delegateId: "dlg_1",
-            childSessionId: "sess_child",
-            childRef: "ref_child",
-            turns: [
-              {
-                jobId: "job_2",
-                ownerSessionId: "sess_root",
-                ownerRef: "ref_a",
-                type: "delegate",
-                status: "running",
-                terminal: false,
-                background: true,
-                hasOutput: false,
-                description: "scout",
-                startedAt: "2026-07-31T12:05:00Z",
-                outputBytes: 0,
-              },
-            ],
-            branch: {},
-          },
-        },
-      ],
-      branch: {},
-    },
-  };
-  const OUTPUT_DATA = {
-    offsetBytes: 6,
-    bytesReturned: 4,
-    totalBytes: 10,
-    retainedStartBytes: 0,
-    encoding: "utf8",
-    data: "6789",
-  };
-  // The single-job read carries the activity-job shape verbatim (appwire/types_jobs.go's
-  // JobActivityJob), including the untruncated command.
-  const JOB_DATA = {
-    jobId: "job_1",
-    ownerSessionId: "sess_root",
-    ownerRef: "ref_a",
-    type: "shell",
-    status: "completed",
-    terminal: true,
-    background: false,
-    hasOutput: true,
-    description: "run tests",
-    command: "go test ./... -run Foo -count=1",
-    startedAt: "2026-07-31T12:00:00Z",
-    endedAt: "2026-07-31T12:01:00Z",
-    exitCode: 0,
-    outputBytes: 123,
-  };
-
   test("listJobs sends evener/jobs/list with {ref} and returns the raw data field", async () => {
     const fake = connectFakeClient();
     fake.on("evener/jobs/list", () => ({ data: JOBS_DATA }));
