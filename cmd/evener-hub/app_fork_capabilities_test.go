@@ -456,17 +456,18 @@ func TestHubForkFencesLiveDelegateFromOneSignal(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		persisted       bool
+		isSubagent      bool
 		kind            string
 		past            *hubcore.PastIndex
 		threadSessionID string
 	}{
-		{name: "meta is a fork untyped thread"},
-		{name: "meta is a fork subagent thread", kind: "subagent"},
-		{name: "meta is a subagent untyped thread", persisted: true},
-		{name: "meta is a subagent subagent thread", persisted: true, kind: "subagent"},
-		{name: "meta is a subagent past miss subagent thread", persisted: true, kind: "subagent", past: hubcore.NewPastIndex("")},
-		{name: "meta is a subagent wrong session subagent thread", persisted: true, kind: "subagent", threadSessionID: "wrong-session-id"},
-		{name: "meta is a subagent past miss and wrong session subagent thread", persisted: true, kind: "subagent", past: hubcore.NewPastIndex(""), threadSessionID: "wrong-session-id"},
+		{name: "meta is a fork untyped thread", isSubagent: false},
+		{name: "meta is a fork subagent thread", isSubagent: false, kind: "subagent"},
+		{name: "meta is a subagent untyped thread", persisted: true, isSubagent: true},
+		{name: "meta is a subagent subagent thread", persisted: true, isSubagent: true, kind: "subagent"},
+		{name: "meta is a subagent past miss subagent thread", persisted: true, isSubagent: true, kind: "subagent", past: hubcore.NewPastIndex("")},
+		{name: "meta is a subagent wrong session subagent thread", persisted: true, isSubagent: true, kind: "subagent", threadSessionID: "wrong-session-id"},
+		{name: "meta is a subagent past miss and wrong session subagent thread", persisted: true, isSubagent: true, kind: "subagent", past: hubcore.NewPastIndex(""), threadSessionID: "wrong-session-id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stateDir := t.TempDir()
@@ -475,12 +476,12 @@ func TestHubForkFencesLiveDelegateFromOneSignal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			meta, err := schema.LoadSessionMeta(stateDir, childID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta.IsSubagent = tc.isSubagent
 			if tc.persisted {
-				meta, err := schema.LoadSessionMeta(stateDir, childID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				meta.IsSubagent = true
 				if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 					t.Fatal(err)
 				}
