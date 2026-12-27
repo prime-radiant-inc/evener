@@ -755,6 +755,39 @@ func listDirLookaheadFixture(t *testing.T, root string) {
 	}
 }
 
+// TestListDirBudgetKeepsPageWhenLookaheadDirectoryIsOversized pins the
+// no-fail-closed half of the budget contract on both arms: once the page need
+// is met, a subdirectory that would never be shown must not be opened either —
+// an oversized one must not turn a valid page into a globBudgetError.
+func TestListDirBudgetKeepsPageWhenLookaheadDirectoryIsOversized(t *testing.T) {
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			stubMaxGlobDirEntries(t, 5)
+			env, root := arm.build(t)
+			listDirLookaheadFixture(t, root)
+
+			budget := NewDirListBudget(0, 1, 0) // need 2: the page entry plus the lookahead
+			got, err := env.ListDirectoryWithBudget(t.Context(), root, 2, budget)
+			if err != nil {
+				t.Fatalf("a page already collected must not be failed by a lookahead directory: %v", err)
+			}
+			var names []string
+			for _, e := range got {
+				names = append(names, filepath.ToSlash(e.Name))
+			}
+			if want := []string{"a.txt", "b"}; !slices.Equal(names, want) {
+				t.Fatalf("limit=1 page = %v, want %v", names, want)
+			}
+			if budget.TruncatedAt() != 2 {
+				t.Fatalf("lookahead walk reported truncatedAt=%d, want 2", budget.TruncatedAt())
+			}
+			if budget.listings != 1 {
+				t.Fatalf("the walk listed %d directories, want 1 (the root only; a need-met walk must not open the lookahead)", budget.listings)
+			}
+		})
+	}
+}
+
 // TestListDirBudgetKeepsThePageWhenTheLookaheadDirectoryIsTooBig pins the
 // no-fail-closed half of the budget contract on the unconfined arm: once the
 // page need is met, a subdirectory that would never be shown must not be
