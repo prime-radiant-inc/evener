@@ -612,34 +612,6 @@ test("notes panel body renders nothing when capability unset", () => {
 
 // --- rule 2: set but not live shows read-only --------------------------------
 
-test("notes panel is read-only when ended: values shown, no editor", () => {
-  openPanel(
-    testModel({
-      status: { type: "ended" },
-      humanNote: "human hello",
-      agentNote: "agent hello",
-    }),
-  );
-  expect(screen.getByTestId("shared-notes-section")).toBeTruthy();
-  expect(screen.getByTestId("shared-notes-human").textContent).toMatch(/human hello/);
-  expect(screen.getByTestId("shared-notes-agent").textContent).toMatch(/agent hello/);
-  expect(screen.queryByRole("textbox", { name: "Human note" })).toBeNull();
-});
-
-test("notes panel is read-only when restartRequired: values shown, no editor", () => {
-  openPanel(
-    testModel({
-      status: { type: "restartRequired" },
-      humanNote: "human hello",
-      agentNote: "agent hello",
-    }),
-  );
-  expect(screen.getByTestId("shared-notes-section")).toBeTruthy();
-  expect(screen.getByTestId("shared-notes-human").textContent).toMatch(/human hello/);
-  expect(screen.getByTestId("shared-notes-agent").textContent).toMatch(/agent hello/);
-  expect(screen.queryByRole("textbox", { name: "Human note" })).toBeNull();
-});
-
 test.each<[string, ThreadModel["status"]]>([
   ["ended", { type: "ended" }],
   ["restartRequired", { type: "restartRequired" }],
