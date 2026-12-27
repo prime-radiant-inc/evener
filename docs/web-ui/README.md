@@ -101,44 +101,76 @@ model-list limits and recovery.
 
 ## Settings
 
-Settings groups controls by task:
+Choose a page by task. The [section list](../../cmd/evener-hub/frontend/src/panes/settings/sections.ts)
+defines the order, labels, and search terms.
 
-- **Preferences:** Appearance, Conversation display, Input & shortcuts, Notifications.
-- **Agent setup:** Providers & credentials, Agents, AGENTS.md, Session defaults.
-- **Extensions:** Plugins, Skill directories (the host's full discovery order plus the editable extra list), MCP servers.
-- **System:** Hub, Hosts, Clients, Storage, About.
+| Group | Pages |
+| --- | --- |
+| Preferences | Appearance, Conversation display, Input & shortcuts, Notifications |
+| Agent setup | Providers & credentials, Agents, External harnesses, AGENTS.md, Session defaults |
+| Extensions | Plugins, Skill directories, MCP servers |
+| System | Hub, Hosts, Clients, Storage, About |
 
-Search matches destination names and control keywords, such as font, Enter,
-tokens, marketplace and plugin directory. Results open the owning page.
-Session defaults and the New session form include a **Commit provenance**
-control for recording the Evener version, model, host and session ID in commit
-messages the model writes.
-Phone density opens Appearance; desktop or mobile layout opens Conversation
-display; desktop notifications or quiet opens Notifications. Pairing still opens Clients.
-Clients shows a sign-in link for this hub, copies it for another browser, offers the
-browser's install action (or the platform's Add to Home Screen steps), and pairs the
-native app by QR or sound. `/settings/mobile` is retired: no redirect, so an explicit
-old link resolves to Appearance like any other unknown section.
-Appearance is the default. Explicit unknown or retired `general`, `display`
-`plugins` and `inrepo` section URLs open Appearance, without aliases or a remembered
-section overriding that request. A host-qualified URL retains its host scope.
-AppShell replaces retired or unknown URLs before placing their settings pane,
-so mobile URL synchronization cannot restore retired params or discard Forward history.
-Project settings remain reachable through the Project settings action in each sidebar project menu.
-They combine repository-file review and explicit trust with local overrides for the
-selected host and working directory. `.evener/launch.toml`, `.evener/launch.local.toml`
-and `.evener/mcp.json` each apply only after approval of the reviewed hash, and an
-unapproved file contributes nothing. An MCP config file in the project that an approved
-launch file names is reviewed the same way, in a card of its own that shows its path.
-Saving local
-overrides approves the saved file; the hub refuses to save over one that was never
-reviewed. Launch files are read from that directory, not its ancestors; `mcp.json` is
-read from the Git root. Repository
-inspection failures do not prevent editing local overrides.
+The filter trims the query and matches part of a label or keyword
+without regard to case. For example, `font` finds Appearance, `Enter`
+finds Input & shortcuts, `tokens` finds Conversation display, and
+`pairing` finds Clients. A match opens a page. It leaves the choice of
+control to the reader.
 
-Conversation display edits one device layout at a time, initially the current
-device class. Both shared layouts remain available through the layout selector.
-Use the shared default clears only the selected layout's browser-local override.
+[Settings](../../cmd/evener-hub/frontend/src/panes/settings/Settings.tsx)
+keeps the list beside the page on desktop. A bare `/settings` reopens
+the last known section or Appearance. Phones show the list first.
+Back from a page restores the filter and list position.
+
+- [Routing](../../cmd/evener-hub/frontend/src/shell/routing.ts)
+  accepts `/credentials` and `/settings/providers` for
+  `/settings/credentials`. **Session defaults** keeps `launch-evener`.
+  **Plugins** uses `plugins-manager`.
+- [AppShell](../../cmd/evener-hub/frontend/src/shell/AppShell.tsx)
+  replaces an explicit unknown section with `/settings/theme` before
+  placing the pane. This keeps the host query and Forward history intact.
+  The rule covers `general`, `display`, `plugins`, `inrepo`, and `mobile`
+  on both layouts, even with a remembered page.
+- `project` needs the selected directory and host. Open it from the sidebar
+  project menu. It stays out of the global list and remembered selection.
+
+Clients offers a browser sign-in link, installation or Add to Home Screen
+instructions, and native app pairing by QR code or sound. Session defaults
+and the New session form offer **Commit provenance** for including the
+Evener version, model, host, and session ID in commit messages the model writes.
+
+For [project settings](../../cmd/evener-hub/frontend/src/panes/settings/sections/project.tsx),
+confirm the selected host and directory before approving anything.
+[Discovery](../../internal/launchconfig/paths.go) reads shared
+`.evener/launch.toml` and local `.evener/launch.local.toml` from the
+selected directory. Review each file before trusting its hash.
+[Approval](../../internal/launchconfig/trust.go) follows project identity.
+A branch switch or a linked worktree can reuse a previously approved
+hash. Saving local overrides approves the saved file. The local form
+remains available if inspection fails, but the hub refuses to overwrite
+an unreviewed file.
+
+The default project MCP file is `.evener/mcp.json` at the Git root.
+If an approved launch file names another existing MCP file, look for
+its own [review card](../../internal/launchconfig/mcp_trust.go).
+The [resolver](../../internal/launchconfig/resolver.go) excludes paths
+the user also supplied through global settings or launch overrides
+from this additional review.
+
+[Conversation display](../../cmd/evener-hub/frontend/src/panes/settings/sections/transcript.tsx)
+starts with the current layout. Switching between Desktop and Mobile
+keeps each layout's draft and save state. Changes request a new shared
+default on the connected hub. Check the preview, then expand **Technical
+details** for the confirmed revision and the shown and hidden items.
+Wait for confirmation before relying on a draft. **Retry** after a
+read failure fetches the defaults. **Retry** on a failed save can send
+the proposed change again.
+
+A local view takes precedence. **Use the shared default** clears only
+that layout's browser override. Editing a shared default preserves
+existing overrides. The independent **Open at unread replies** switch
+belongs to this browser and works even without hub support for defaults.
+
 Thinking is intent-level content: Chat omits reasoning rows. At Intent and
 above, live and settled thinking render as unfoldable disclosures. Compact
 rows use the shared icon rail and UI-size summary type when Reasoning is off;
@@ -148,28 +180,14 @@ still counts only calls and a thought with no call stays on its own. "Thinking
 open by default" controls their initial state, with an explicit reader choice
 taking precedence. Broken-turn thoughts above Chat follow the same disclosure
 and keep their neutral summary label.
-Scope and the local-override action appear before the editor. Editing a shared
-default keeps both browser-local layout choices. **Use the shared default** clears
-only the selected layout's browser-local override, without writing shared defaults.
-The preview stays visible; Technical details contains revisions and inventories.
-
-On phones, settings opens as a full-width list. Drilling into a page and using
-Back preserves the list's search and scroll position. Desktop keeps the list
-beside the selected page.
-
-Input & shortcuts brings Enter-to-send and keyboard customization together.
-Enter-to-send and character-key accessibility stay visible. Customize shortcuts
-opens the searchable editor; folding or filtering it preserves captured chords
-and pending writes. Synchronization failures and retry remain visible outside it.
-Failed saves and same-hub reconnects retain the proposed shortcut. **Retry**
-reloads the hub's current shortcuts without saving again. Once recovery finishes,
-focus the retained capture and press Enter to save explicitly, or Escape to cancel.
-Replacing the hub connection discards its proposal; it never moves to another hub.
-Enter-to-send and character-key enablement remain browser-local; keyboard
-overrides retain their existing hub synchronization. Appearance and notification
-preferences retain their existing browser storage. Conversation display keeps
-its Desktop/Mobile hub defaults and browser overrides. Organization does not
-change persistence or introduce new synchronization.
+[Appearance](../../cmd/evener-hub/frontend/src/panes/settings/sections/theme.tsx)
+and browser notifications use [browser preferences](../../cmd/evener-hub/frontend/src/stores/prefs.ts).
+Session list style has separate phone, tablet, and desktop values.
+**Input & shortcuts** keeps **Enter sends** and **Character-key shortcuts**
+local to the browser. The [shortcut editor](keybindings.md#shortcut-editor)
+syncs overrides with the connected hub. See the
+[composer examples](../daily-work.md#change-how-you-read-and-send-messages)
+for Enter and Shift+Enter.
 
 Inside the iPhone app, Settings → Notifications also controls this phone’s
 failure alerts, questions and approvals, holding alerts while reading or typing,
@@ -188,39 +206,55 @@ prompt is pending. Resolved permission choices never trigger another prompt.
 To recover from a denial, allow notifications in the browser's site settings and
 reload. Unsupported browsers can use sound instead.
 
-Plugins has one home with Installed, Browse and Sources views. Sources contains
-marketplaces and additional plugin directories under one host picker. With no
-installed plugins, **Browse plugins** opens Browse. With no marketplaces,
-**Manage sources** opens Sources, where **+ Add marketplace** accepts a reviewed
-repository URL, `owner/repo`, or local directory containing a
-`.claude-plugin/marketplace.json` catalog. See the
-[plugin marketplace guide](../plugins.md#install-from-a-marketplace).
-After adding a source, **Browse plugins** opens its catalog list. These navigation
-actions never install or enable plugins; installation is a separate confirmation.
+[Plugins](../../cmd/evener-hub/frontend/src/panes/settings/sections/marketplacesPlugins/index.tsx)
+opens on **Plugins** with an installed count. The selected host applies
+to both **Plugins** and **Directories**. Skill directories have their own
+page.
 
-Plugin and marketplace read failures have separate retries. A failed marketplace
-read does not hide Installed; a failed plugin read does not prevent browsing
-catalogs, but installation waits until the installed inventory is available.
-Cached installed-plugin details remain inspectable during a failed read or retry.
-Plugin mutations wait for that retry to finish, and an install confirmation does
-not reinstall a target that the refreshed inventory already contains.
-Directory loading and editing recover independently of both inventories.
-Temporary marketplace read failures retain source add/edit drafts and let you
-keep typing; retry the read before saving. Untouched source editors follow
-canonical changes. An edited source that changes elsewhere requires **Reload
-latest** or **Keep my edits** before Save; neither choice saves by itself.
-Host switching keeps reads and saves bound to the selected host, and replacement
-host registrations never inherit drafts. Skill directories remain separate.
+- The [plugin list](../../cmd/evener-hub/frontend/src/panes/settings/sections/marketplacesPlugins/PluginsSection.tsx)
+  groups installed rows by marketplace. Expand a catalog or filter the
+  list to find a plugin. Use **Manage** beside a registered source to
+  edit it, or **+ Add marketplace** to add a source. Adding a source
+  installs nothing. [Installing a plugin](../plugins.md#install-from-a-marketplace)
+  requires confirmation and enables it by default on that host. New
+  sessions can use those defaults or a custom selection. Existing
+  sessions keep their selections.
+- A failed marketplace read leaves installed plugins visible. A failed
+  plugin read leaves catalogs available. Cached plugin details remain
+  readable, but changes wait for inventory recovery. Before confirming
+  an install, the client checks whether the plugin has since appeared.
+  **Directories** lets you edit extra plugin folders independently of
+  either read.
+- Retry a failed marketplace read before saving. Drafts can survive
+  a failed read or reconnect on the same client. A clean editor follows
+  incoming changes. If the source changes during an edit, choose
+  **Reload latest** or **Keep my edits** before saving. Neither writes
+  by itself. Switching hosts discards the draft.
 
-Source and shortcut recovery applies while staying in the same editing context.
-Save or cancel before leaving: Settings does not provide a Stay/Discard navigation
-confirmation. These recovery behaviors do not change launch-form saving.
+Save or cancel before leaving the editor. Settings has no general
+confirmation when you leave a page.
 
-The former General summary's runtime, listen address, masked token and token
-age belong to Hub; state/index paths, run directory and page size belong to Storage; version
-and credits belong to About. Hub and Storage fold these read-only facts under
-Technical details; updates, resident controls and browser-cache management stay
-visible. Existing stores and APIs remain authoritative.
+[Hub](../../cmd/evener-hub/frontend/src/panes/settings/sections/hub.tsx)
+shows updates and resident daemons, dictation when available, and any
+operation store quarantine notice. Its idle timeout concerns daemon
+retirement. The [overview response](../../cmd/evener-hub/app_rpc_settings_overview.go)
+can also report the listen address, spawn timeout, and token age.
+The Hub page has no rows for those fields. Keep the token itself private.
+
+[Storage](../../cmd/evener-hub/frontend/src/panes/settings/sections/storage.tsx)
+keeps the browser cache visible. **Technical details** shows the state
+and run directories and, when available, the past index and page size.
+The config row gives the usual path. Check `evener hub endpoint --json`
+with the service user's environment and any `--config` argument to identify
+the actual file. **About** shows the hub version and commit when known.
+The credits remain available if the overview fails.
+
+When changing Settings, exercise the [web tests](../developing-evener/web-testing.md)
+at the transport boundary. Check the selected page and host after Back,
+Forward, and reconnect. Inspect the saved value or outgoing request.
+Cover a local override alongside a shared draft, a failed inventory read
+alongside a directory edit, and a filtered shortcut during recovery.
+Check both layouts and themes in a browser.
 
 ## Older history demand
 

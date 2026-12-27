@@ -17,7 +17,7 @@ Load the reference for the topic before you change anything: `use_skill(skill_na
 | Editing `providers.toml`, or which credential is used | `references/provider-config.md` |
 | Azure, Bedrock, Vertex, and Google | `references/cloud-providers.md` |
 | Local models with Ollama | `references/ollama.md` |
-| Running, configuring, or diagnosing the hub | `references/hub.md` |
+| Browser preferences, shared shortcuts, or running the hub | `references/hub.md` |
 | Adding or updating a remote machine | `references/remote-hosts.md` |
 | Sandbox modes and refusals | `references/sandboxing.md` |
 | Claude Code, Codex, and other external harnesses | `references/external-harnesses.md` |
@@ -32,7 +32,7 @@ Load the reference for the topic before you change anything: `use_skill(skill_na
 | HTML previews that will not publish or run | `references/html-previews.md` |
 | Inspecting a saved session or recovering a transcript | `references/troubleshooting.md` |
 
-- Confirm which machine the change belongs to. Settings live on the host that runs the session, and a session elsewhere cannot edit them locally.
+- Check which browser, hub, or session host owns the setting. For project changes, confirm the working directory on that host.
 - Read the current file and keep every setting your partner did not ask to change.
 - Settle what only your partner knows, such as the project, the time zone, or the account to use.
 - Access is your partner's decision: sandbox and network limits, hub exposure, pairing, and trusting a repository or plugin. Explain the effect and let them choose.

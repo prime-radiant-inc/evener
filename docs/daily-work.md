@@ -112,8 +112,38 @@ evener --resume SESSION_ID 'What do those tests miss?'
 
 Replace `provider/model` with a model you've connected, and `SESSION_ID` with the ID from the list.
 
+## Change how you read and send messages
+
+Open **Settings** from the sidebar. On a phone, choose a page from the
+list. Search for a control such as `font` or `Enter` to find its page.
+
+- **Appearance** changes the theme, text size, and conversation width in
+  this browser. You can choose a different session list style for each layout.
+- **Conversation display** changes what other browsers on this hub show
+  by default. Choose **Desktop** or **Mobile** and check the preview.
+  Changes save as you make them. If this browser still shows a different
+  view, choose **Use the shared default** for that layout. **Open at
+  unread replies** applies only to this browser.
+- **Input & shortcuts** controls what Enter does in the message box.
+  By default, Enter starts a line and Cmd+Enter or Ctrl+Enter submits
+  the message. Turn on **Enter sends** to submit with Enter and start a
+  line with Shift+Enter. This disables the Shift+Enter shortcut for
+  steering. You can still use the steer button when available.
+- **Notifications** controls alerts in this browser. Turn on **Sound**
+  or **Desktop notifications** to choose which events trigger them
+  under **Loud for**.
+
+To change a keyboard shortcut, open **Input & shortcuts → Customize
+shortcuts**, find the action, and select its shortcut. Press the new
+combination, then Enter to save or Escape to cancel. **Reset** restores
+the defaults for that action. These edits sync through the hub.
+
+To turn off the built-in `?` shortcut in this browser, turn off
+**Character-key shortcuts**. If a letter still triggers an action,
+check **Customize shortcuts** for a shortcut bound to that letter.
+
+
 ## Next
 
-- **Preferences:** **Settings → Preferences** changes appearance, conversation detail, shortcuts and notifications without changing what the agent may do. Conversation detail presets and shortcuts are shared with your other browsers through the hub.
 - [Memory](memory.md) keeps decisions for later, and [extensions](extensions.md) hold reusable procedures.
 - [Automation](automation.md) covers unattended runs and [Manager sessions](automation.md#manager-sessions), which start and steer other sessions.

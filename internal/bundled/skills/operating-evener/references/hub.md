@@ -6,6 +6,25 @@ Exact facts for configuring and diagnosing an Evener hub. [Evener hub](https://e
 
 Changing the listen address, setting `public_url` or putting a proxy in front, showing the sign-in link, creating or rotating tokens, pairing devices, and stopping or restarting a hub are the user's decisions. Ask before doing any of them. A hub you are running inside may be hosting your own session.
 
+## Find the setting that controls this view
+
+First identify the browser, the connected hub, and any selected remote
+host. A remote session can use a different machine for each role.
+
+| Symptom | What to check |
+| --- | --- |
+| Enter sends unexpectedly | In **Input & shortcuts**, check **Enter sends** in the affected browser. The switch also changes Shift+Enter from the steer action to a newline. |
+| A letter still runs a command | **Character-key shortcuts** controls the built-in `?` trigger here. Look for a custom shortcut under **Customize shortcuts**. Changing it affects other clients on this hub. |
+| A shortcut conflicts | Press Escape and capture a different shortcut. A local rejection sends nothing to the hub. |
+| The hub failed to confirm a shortcut | **Retry** reloads the hub's bindings. The capture still shows the proposal. Note it, wait for the reload, then focus the capture and press Escape to see the effective shortcut. Recapture only if needed. |
+| A shared conversation view seems to have no effect | In **Conversation display**, match **Desktop** or **Mobile** to the affected layout. Look for a local override. **Use the shared default** clears just that override. A save error's **Retry** on the layout card can write to the hub. |
+| The conversation opens above the latest message | Check the session reference first. If the right conversation opens at an older reply, check **Open at unread replies** in this browser. |
+
+Keep these changes separate from session defaults and project permissions.
+To verify, return to the same browser and layout. For a shared change,
+check another connected client if available and account for its local
+overrides. Avoid editing a remote host's files to change a browser preference.
+
 ## Commands
 
 | Command | What it does |
