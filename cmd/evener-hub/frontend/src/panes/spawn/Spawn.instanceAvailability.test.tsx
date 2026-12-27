@@ -1,6 +1,13 @@
 import "../session/testing/editorGeometry";
-import type { HostRequestParams, InstanceEntry, LaunchOption, ThreadStartResponse } from "@evener/appwire-client";
+import type {
+  HostRequestParams,
+  InstanceEntry,
+  LaunchConfigLayer,
+  LaunchOption,
+  ThreadStartResponse,
+} from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
+import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { hubInstance } from "@evener/appwire-client/testing/hubWireFixtures";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
@@ -791,6 +798,36 @@ test("an excluded inherited fallback is filtered while the valid primary launche
   });
 });
 
+// The openrouter primary serves the full-ID model (anthropic/claude-opus-5)
+// while the disabled anthropic instance stays in the list, so a full-ID
+// inherited model resolves through that primary.
+function openRouterClient(options: {
+  effective: LaunchConfigLayer;
+  configure?: (client: FakeClient) => void;
+}): FakeClient {
+  return readyClient((client) => {
+    client.on("evener/instance/list", () => ({
+      instances: [
+        { ...hubInstance("anthropic"), name: "openrouter", providerId: "openrouter", disabled: false },
+        { ...hubInstance("anthropic"), disabled: true },
+      ] satisfies InstanceEntry[],
+      availableProviders: [],
+    }));
+    client.on("model/list", () => ({
+      data: [
+        { provider: "openrouter", model: "anthropic/claude-opus-5", displayName: "OpenRouter Claude Opus" },
+        { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "Anthropic Claude", instanceDisabled: true },
+      ],
+    }));
+    client.on("evener/launch/resolve", () => ({
+      effective: options.effective,
+      layers: {},
+      provenance: {},
+    }));
+    options.configure?.(client);
+  });
+}
+
 test("an inherited full-ID fallback stays when the primary instance serves it", async () => {
   const user = setupUser();
   const fake = readyClient((client) => {
@@ -860,6 +897,42 @@ test("an inherited full-ID fast-cheap model is qualified to the primary instance
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     launchOverrides: { fastCheapModel: "openrouter/anthropic/claude-opus-5" },
+  });
+});
+
+const openRouterRows: Array<{
+  outcome: string;
+  effective: LaunchConfigLayer;
+  expected: Record<string, unknown>;
+}> = [
+  {
+    outcome: "an inherited full-ID fallback stays when the primary instance serves it",
+    effective: {
+      model: "openrouter/anthropic/claude-opus-5",
+      modelFallbacks: ["anthropic/claude-opus-5", "anthropic/claude-sonnet-4-5"],
+    },
+    expected: { modelFallbacks: ["anthropic/claude-opus-5"] },
+  },
+  {
+    outcome: "an inherited full-ID fast-cheap model is qualified to the primary instance",
+    effective: {
+      model: "openrouter/anthropic/claude-opus-5",
+      fastCheapModel: "anthropic/claude-opus-5",
+    },
+    expected: { fastCheapModel: "openrouter/anthropic/claude-opus-5" },
+  },
+];
+test.each(openRouterRows)("$outcome", async ({ effective, expected }) => {
+  const user = setupUser();
+  const fake = openRouterClient({ effective });
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expect(modelValue().textContent).toContain("openrouter/anthropic/claude-opus-5"));
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    launchOverrides: expected,
   });
 });
 
