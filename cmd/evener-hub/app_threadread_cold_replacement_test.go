@@ -47,33 +47,35 @@ func seedPastAnswerJournal(t *testing.T, stateDir, sessionID, answer string) {
 	)
 }
 
-// coldReplacementFixture is a cleared session: the pre-Clear journal and its
-// replacement's journal are both saved, and the replacement's daemon has
-// retired (the local source is registered and lists no live entry).
-func coldReplacementFixture(t *testing.T) (hubcore.WebConfig, *appsource.Registry) {
+// coldClearedConfig seeds a cleared session's projects root through seed and
+// registers the retired local source that lists no live entry.
+func coldClearedConfig(t *testing.T, seed func(stateDir string)) (hubcore.WebConfig, *appsource.Registry) {
 	t.Helper()
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "projects", "project-cleared-0000000000")
-	seedPastAnswerJournal(t, stateDir, coldPreClearThreadID, "pre-clear answer")
-	seedPastAnswerJournal(t, stateDir, coldReplacementThreadID, "replacement answer")
+	seed(stateDir)
 	sources := appsource.NewRegistry()
 	sources.Add(appsource.NewLocalDaemonSource(appwire.LocalSourceID, func() []rendezvous.Entry { return nil }, nil))
 	return hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}, sources
 }
 
+// coldReplacementFixture is a cleared session: the pre-Clear journal and its
+// replacement's journal are both saved, and the replacement's daemon has
+// retired (the local source is registered and lists no live entry).
+func coldReplacementFixture(t *testing.T) (hubcore.WebConfig, *appsource.Registry) {
+	t.Helper()
+	return coldClearedConfig(t, func(stateDir string) {
+		seedPastAnswerJournal(t, stateDir, coldPreClearThreadID, "pre-clear answer")
+		seedPastAnswerJournal(t, stateDir, coldReplacementThreadID, "replacement answer")
+	})
+}
+
 // dispatchColdRPC sends one request through the hub's real router.
 func dispatchColdRPC[T any](t *testing.T, cfg hubcore.WebConfig, sources *appsource.Registry, method string, params any) T {
 	t.Helper()
-	server := newHubAppServer(cfg, sources)
-	value, err := server.Router().Dispatch(t.Context(), appwire.Request{
-		ID: appwire.NewIntID(1), Method: method, Params: mustPagingJSON(t, params),
-	})
+	response, err := dispatchAppwire[T](t.Context(), t, newHubAppServer(cfg, sources).Router(), method, params)
 	if err != nil {
 		t.Fatalf("%s %+v: %v", method, params, err)
-	}
-	response, ok := value.(T)
-	if !ok {
-		t.Fatalf("%s response = %T", method, value)
 	}
 	return response
 }
@@ -199,28 +201,25 @@ func TestColdTurnsListReplacementThreadIDWinsOverWorkspaceRef(t *testing.T) {
 // threadId must reach the next page: a cursor is only meaningful inside the
 // snapshot it was minted from, and that snapshot is the replacement's.
 func TestColdTurnsListContinuationAfterClear(t *testing.T) {
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-cleared-0000000000")
-	seedPastAnswerJournal(t, stateDir, coldPreClearThreadID, "pre-clear answer")
-	// The replacement's journal is long enough that one windowed page cannot
-	// hold it, so the first page owes the client a continuation.
-	now := time.Unix(1700000000, 0).UTC()
-	replacementTurns := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("EARLY_MARKER "+strings.Repeat("x", 4096))),
-	}
-	for range 18 {
-		replacementTurns = append(replacementTurns,
-			schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("x", 4096))),
-			schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("y", 4096))),
-		)
-	}
-	seedPastJournal(t, stateDir, coldReplacementThreadID, "", schema.SessionMeta{
-		ProfileID: "openai", Model: "gpt-5", TurnCount: len(replacementTurns),
-		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
-	}, replacementTurns...)
-	sources := appsource.NewRegistry()
-	sources.Add(appsource.NewLocalDaemonSource(appwire.LocalSourceID, func() []rendezvous.Entry { return nil }, nil))
-	cfg := hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}
+	cfg, sources := coldClearedConfig(t, func(stateDir string) {
+		seedPastAnswerJournal(t, stateDir, coldPreClearThreadID, "pre-clear answer")
+		// The replacement's journal is long enough that one windowed page cannot
+		// hold it, so the first page owes the client a continuation.
+		now := time.Unix(1700000000, 0).UTC()
+		replacementTurns := []schema.Turn{
+			schema.NewTurn(schema.TurnUserInput, llm.User("EARLY_MARKER "+strings.Repeat("x", 4096))),
+		}
+		for range 18 {
+			replacementTurns = append(replacementTurns,
+				schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("x", 4096))),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("y", 4096))),
+			)
+		}
+		seedPastJournal(t, stateDir, coldReplacementThreadID, "", schema.SessionMeta{
+			ProfileID: "openai", Model: "gpt-5", TurnCount: len(replacementTurns),
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
+		}, replacementTurns...)
+	})
 
 	hub := newHubAppServer(cfg, sources)
 	defer hub.Shutdown(t.Context())
@@ -319,20 +318,17 @@ const (
 // journal whose only item is too large for a bounded page.
 func coldReplacementTruncatedFixture(t *testing.T) (hubcore.WebConfig, *appsource.Registry) {
 	t.Helper()
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-cleared-0000000000")
-	seedPastAnswerJournal(t, stateDir, coldPreClearThreadID, "pre-clear answer")
-	now := time.Unix(1700000000, 0).UTC()
-	seedPastJournal(t, stateDir, coldReplacementThreadID, "", schema.SessionMeta{
-		ProfileID: "openai", Model: "gpt-5", TurnCount: 2,
-		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
-	},
-		execution("turn_big", schema.NewTurn(schema.TurnAssistant, llm.Assistant(coldReplacementWithheldItem))),
-		completedExecution("turn_big"),
-	)
-	sources := appsource.NewRegistry()
-	sources.Add(appsource.NewLocalDaemonSource(appwire.LocalSourceID, func() []rendezvous.Entry { return nil }, nil))
-	return hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}, sources
+	return coldClearedConfig(t, func(stateDir string) {
+		seedPastAnswerJournal(t, stateDir, coldPreClearThreadID, "pre-clear answer")
+		now := time.Unix(1700000000, 0).UTC()
+		seedPastJournal(t, stateDir, coldReplacementThreadID, "", schema.SessionMeta{
+			ProfileID: "openai", Model: "gpt-5", TurnCount: 2,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
+		},
+			execution("turn_big", schema.NewTurn(schema.TurnAssistant, llm.Assistant(coldReplacementWithheldItem))),
+			completedExecution("turn_big"),
+		)
+	})
 }
 
 // coldWindowedTruncatedItem reads one windowed page through operations and
@@ -430,19 +426,26 @@ func requireRetainedJournal(t *testing.T, operations *sessionOperations, ref, fe
 	}
 }
 
+// startInProcessClient starts a client over transport, initializes it, and
+// closes it when the test ends.
+func startInProcessClient(t *testing.T, ctx context.Context, transport appwire.Transport) *appwire.Client {
+	t.Helper()
+	client := appwire.NewClient(transport)
+	client.Start(ctx)
+	t.Cleanup(func() { _ = client.Close() })
+	if _, err := client.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
 func newCompatAppWireClient(t *testing.T, operations *sessionOperations) *appwire.Client {
 	t.Helper()
 	transport, err := operations.server.NewInProcessTransport(t.Context())
 	if err != nil {
 		t.Fatalf("in-process AppWire transport: %v", err)
 	}
-	client := appwire.NewClient(transport)
-	client.Start(t.Context())
-	t.Cleanup(func() { _ = client.Close() })
-	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
-		t.Fatalf("initialize AppWire client: %v", err)
-	}
-	return client
+	return startInProcessClient(t, t.Context(), transport)
 }
 
 // fetchThreadReadItemBytes drains a truncated item's fetch pages through the
@@ -641,12 +644,7 @@ func coldPeerController(t *testing.T, peerCfg hubcore.WebConfig, peerSources *ap
 	if err != nil {
 		t.Fatal(err)
 	}
-	peerClient := appwire.NewClient(peerTransport)
-	peerClient.Start(ctx)
-	t.Cleanup(func() { peerClient.Close() })
-	if _, err := peerClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
-		t.Fatal(err)
-	}
+	peerClient := startInProcessClient(t, ctx, peerTransport)
 	peerSource := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
 		return peerClient, nil
 	})
@@ -666,30 +664,27 @@ func coldPeerController(t *testing.T, peerCfg hubcore.WebConfig, peerSources *ap
 // one windowed page withholds turns and truncates the items it does serve.
 func coldContinuationFixture(t *testing.T) (hubcore.WebConfig, *appsource.Registry) {
 	t.Helper()
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-cleared-0000000000")
-	now := time.Unix(1700000000, 0).UTC()
-	for _, journal := range []struct{ id, marker string }{
-		{coldPreClearThreadID, coldPreClearMarker},
-		{coldReplacementThreadID, coldReplacementMarker},
-	} {
-		turnText := func(size int) string { return journal.marker + strings.Repeat("y", size) }
-		turns := []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User(turnText(4096)))}
-		for range 18 {
-			turns = append(turns,
-				schema.NewTurn(schema.TurnUserInput, llm.User(turnText(4096))),
-				schema.NewTurn(schema.TurnAssistant, llm.Assistant(turnText(4096))),
-			)
+	return coldClearedConfig(t, func(stateDir string) {
+		now := time.Unix(1700000000, 0).UTC()
+		for _, journal := range []struct{ id, marker string }{
+			{coldPreClearThreadID, coldPreClearMarker},
+			{coldReplacementThreadID, coldReplacementMarker},
+		} {
+			turnText := func(size int) string { return journal.marker + strings.Repeat("y", size) }
+			turns := []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User(turnText(4096)))}
+			for range 18 {
+				turns = append(turns,
+					schema.NewTurn(schema.TurnUserInput, llm.User(turnText(4096))),
+					schema.NewTurn(schema.TurnAssistant, llm.Assistant(turnText(4096))),
+				)
+			}
+			turns = append(turns, schema.NewTurn(schema.TurnAssistant, llm.Assistant(turnText(4096))))
+			seedPastJournal(t, stateDir, journal.id, "", schema.SessionMeta{
+				ProfileID: "openai", Model: "gpt-5", TurnCount: len(turns),
+				EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
+			}, turns...)
 		}
-		turns = append(turns, schema.NewTurn(schema.TurnAssistant, llm.Assistant(turnText(4096))))
-		seedPastJournal(t, stateDir, journal.id, "", schema.SessionMeta{
-			ProfileID: "openai", Model: "gpt-5", TurnCount: len(turns),
-			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
-		}, turns...)
-	}
-	sources := appsource.NewRegistry()
-	sources.Add(appsource.NewLocalDaemonSource(appwire.LocalSourceID, func() []rendezvous.Entry { return nil }, nil))
-	return hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}, sources
+	})
 }
 
 // A forwarded turns continuation names no journal of its own, so the journal it
@@ -818,26 +813,23 @@ func TestMergePastThreadForReadUsesTheNamedReplacement(t *testing.T) {
 // the minted cursor and its validation must name the same journal: the second
 // page arrives, older than the first, instead of a stale rejection.
 func TestColdThreadReadOlderCursorContinuesAfterClear(t *testing.T) {
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-cleared-0000000000")
-	seedPastAnswerJournal(t, stateDir, coldPreClearThreadID, "pre-clear answer")
-	now := time.Unix(1700000000, 0).UTC()
-	replacementTurns := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("EARLY_MARKER "+strings.Repeat("x", 4096))),
-	}
-	for range 6 {
-		replacementTurns = append(replacementTurns,
-			schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("x", 4096))),
-			schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("y", 4096))),
-		)
-	}
-	seedPastJournal(t, stateDir, coldReplacementThreadID, "", schema.SessionMeta{
-		ProfileID: "openai", Model: "gpt-5", TurnCount: len(replacementTurns),
-		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
-	}, replacementTurns...)
-	sources := appsource.NewRegistry()
-	sources.Add(appsource.NewLocalDaemonSource(appwire.LocalSourceID, func() []rendezvous.Entry { return nil }, nil))
-	cfg := hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}
+	cfg, sources := coldClearedConfig(t, func(stateDir string) {
+		seedPastAnswerJournal(t, stateDir, coldPreClearThreadID, "pre-clear answer")
+		now := time.Unix(1700000000, 0).UTC()
+		replacementTurns := []schema.Turn{
+			schema.NewTurn(schema.TurnUserInput, llm.User("EARLY_MARKER "+strings.Repeat("x", 4096))),
+		}
+		for range 6 {
+			replacementTurns = append(replacementTurns,
+				schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("x", 4096))),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("y", 4096))),
+			)
+		}
+		seedPastJournal(t, stateDir, coldReplacementThreadID, "", schema.SessionMeta{
+			ProfileID: "openai", Model: "gpt-5", TurnCount: len(replacementTurns),
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
+		}, replacementTurns...)
+	})
 
 	read := dispatchColdThreadRead(t, cfg, sources, appwire.ThreadReadParams{
 		Ref: "local:" + coldPreClearThreadID, ThreadID: coldReplacementThreadID,
@@ -934,12 +926,7 @@ func TestColdPeerSubscriptionRefOnlyUnsubscribeClearsOwningHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peerClient := appwire.NewClient(peerTransport)
-	peerClient.Start(ctx)
-	defer peerClient.Close()
-	if _, err := peerClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
-		t.Fatal(err)
-	}
+	peerClient := startInProcessClient(t, ctx, peerTransport)
 
 	peerSource := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
 		return peerClient, nil
@@ -952,12 +939,7 @@ func TestColdPeerSubscriptionRefOnlyUnsubscribeClearsOwningHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controllerClient := appwire.NewClient(controllerTransport)
-	controllerClient.Start(ctx)
-	defer controllerClient.Close()
-	if _, err := controllerClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
-		t.Fatal(err)
-	}
+	controllerClient := startInProcessClient(t, ctx, controllerTransport)
 
 	controllerRef := "peer:" + coldPreClearThreadID
 	read, err := controllerClient.ThreadRead(ctx, appwire.ThreadReadParams{
@@ -977,17 +959,7 @@ func TestColdPeerSubscriptionRefOnlyUnsubscribeClearsOwningHub(t *testing.T) {
 	if _, err := controllerClient.ThreadUnsubscribe(ctx, appwire.ThreadUnsubscribeParams{Ref: controllerRef}); err != nil {
 		t.Fatalf("controller ref-only unsubscribe: %v", err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		got := peerHub.SubscriberCount(membership)
-		if got == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("owning hub subscribers for the replacement after the controller's ref-only unsubscribe = %d, want 0", got)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitSubscriberCount(t, peerHub, membership, 0)
 }
 
 // slowRecvTransport answers frames late while it is slow, so a caller can give
@@ -1038,12 +1010,7 @@ func TestColdCanceledPeerSubscribeReleasesOwningHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	slow := &slowRecvTransport{Transport: peerTransport, delay: 300 * time.Millisecond}
-	peerClient := appwire.NewClient(slow)
-	peerClient.Start(ctx)
-	defer peerClient.Close()
-	if _, err := peerClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
-		t.Fatal(err)
-	}
+	peerClient := startInProcessClient(t, ctx, slow)
 	slow.slow.Store(true)
 
 	source := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
