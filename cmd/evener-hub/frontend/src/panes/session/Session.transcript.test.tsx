@@ -7,11 +7,13 @@ import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } fr
 import { appliedReceipt } from "../../mutationReceiptTestUtils";
 import { resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../shell/clientContext";
+import * as StatusBarModule from "../../shell/statusbar/StatusBar";
 import { resetMobileViewportForTests } from "../../shell/useIsMobile";
 import { resetWorkspaceStoreForTests } from "../../shell/workspace";
 import { resetConnectionStoreForTests } from "../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { activitySummary } from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import * as SessionChromeModule from "./chrome/SessionChrome";
@@ -22,6 +24,7 @@ import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from ".
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
 import "./index";
 import { CommittedSession as Session } from "./testing/CommittedSession";
+import { installMobileViewport } from "./testing/mobileViewport";
 import { seedHeld } from "./transcript/messages/testing/heldSteerTestUtils";
 import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
@@ -115,6 +118,34 @@ test("mounts Composer with inline session controls and no standalone footer chro
   expect(composer.closest("[data-composer]")?.getAttribute("data-composer")).toBe("ref_a");
   expect(within(composer).getByTestId("session-chrome-inline")).toBeTruthy();
   expect(within(footer).queryByTestId("session-chrome")).toBeNull();
+});
+
+test("a mobile local session with a working directory omits the repository footer and sends no Git lookup", async () => {
+  vi.mocked(StatusBarModule.StatusBar).mockRestore();
+  onTestFinished(stubSessionSlots);
+  const restoreViewport = installMobileViewport();
+  try {
+    const ref = "local:mobile-footer";
+    const fake = connectReadyFakeClient();
+    const request = vi.spyOn(fake, "request");
+    fake.on("thread/read", () => readResponse(ref, { cwd: "/work/mobile-footer" }));
+    fake.on("evener/thread/activity/read", ({ scope }) => activitySummary(ref, scope));
+    fake.on("evener/git/head", () => ({ head: "main" }));
+
+    render(
+      <ClientProvider client={fake}>
+        <Session params={{ ref }} paneId="p1" focused={true} />
+      </ClientProvider>,
+    );
+
+    await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
+    await screen.findByTestId("composer-slot");
+    expect(screen.queryByTestId("statusbar") === null).toBe(true);
+    expect(screen.queryByTestId("composer-repo-location") === null).toBe(true);
+    expect(request.mock.calls.map(([method]) => method)).not.toContain("evener/git/head");
+  } finally {
+    restoreViewport();
+  }
 });
 
 test("mounts Composer even when the transcript is empty (no turns yet) - the composer is always available to send the first message", async () => {
