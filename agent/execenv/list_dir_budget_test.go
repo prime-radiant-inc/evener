@@ -636,6 +636,42 @@ func listDirCharWindowFixture(t *testing.T, root string, bigCount int) {
 	}
 }
 
+// TestListDirBudgetStopsAtRenderedCharacterBudget pins the character half of
+// the window contract on both arms: the walk must stop once the page's
+// rendered size is full plus one lookahead, exactly where the rendered page
+// will cut — so an oversized directory beyond the rendered page is never
+// opened and cannot fail a call whose page is already complete.
+func TestListDirBudgetStopsAtRenderedCharacterBudget(t *testing.T) {
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			stubMaxGlobDirEntries(t, 10)
+			env, root := arm.build(t)
+			listDirCharWindowFixture(t, root, 30)
+
+			// Each 5-character name renders as 21 budgeted characters, so a
+			// 100-character page fits four entries and retains the fifth as its
+			// lookahead; zz/ sits beyond both and must never be opened.
+			budget := NewDirListBudget(0, 1000, 100)
+			got, err := env.ListDirectoryWithBudget(t.Context(), root, 2, budget)
+			if err != nil {
+				t.Fatalf("a page the character budget already filled must not be failed by the directory beyond it: %v", err)
+			}
+			if len(got) != 5 {
+				t.Fatalf("character-budgeted walk collected %d entries, want the 4-entry page plus its lookahead", len(got))
+			}
+			if got[4].Name != "e.txt" {
+				t.Fatalf("the character budget's lookahead = %q, want the 5th file", got[4].Name)
+			}
+			if budget.TruncatedAt() != 5 {
+				t.Fatalf("character-budgeted walk reported truncatedAt=%d, want 5 (the visit position where the rendered page filled)", budget.TruncatedAt())
+			}
+			if budget.listings != 1 {
+				t.Fatalf("the walk listed %d directories, want 1 (the root only; the oversized directory beyond the rendered page must not be opened)", budget.listings)
+			}
+		})
+	}
+}
+
 // TestListDirBudgetStopsAtTheRenderedCharacterBudget pins the character half
 // of the window contract on the unconfined arm: the walk must stop once the
 // page's rendered size is full plus one lookahead, exactly where the rendered
