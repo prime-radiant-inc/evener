@@ -2636,6 +2636,50 @@ describe("late content growth with no scroll event", () => {
   });
 });
 
+// The virtualizer renders rows at `data-index`, and the failed turn's end cap
+// carries `data-turn-error`. jsdom performs no layout, so the rects are
+// defined outright: the port's box is the viewport the reader sees.
+function placeErrorRow(row: HTMLElement, cap: HTMLElement, top: number, bottom: number): void {
+  const rect = new DOMRect(0, top, 100, bottom - top);
+  Object.defineProperty(row, "getBoundingClientRect", { configurable: true, value: () => rect });
+  Object.defineProperty(cap, "getBoundingClientRect", { configurable: true, value: () => rect });
+}
+
+function mountErrorRow(el: HTMLDivElement, top: number, bottom: number): { row: HTMLDivElement; cap: HTMLDivElement } {
+  const row = document.createElement("div");
+  row.setAttribute("data-index", "1");
+  const cap = document.createElement("div");
+  cap.setAttribute("data-turn-error", "");
+  row.appendChild(cap);
+  el.appendChild(row);
+  placeErrorRow(row, cap, top, bottom);
+  return { row, cap };
+}
+
+function mountViewport(el: HTMLDivElement): void {
+  Object.defineProperty(el, "getBoundingClientRect", {
+    configurable: true,
+    value: () => new DOMRect(0, 0, 300, 500),
+  });
+}
+
+function anchored(handle: ReturnType<typeof makeListHandle>) {
+  const seam = makeMeasure(SCROLLED_AWAY);
+  const rendered = renderHook(
+    ({ m }) =>
+      useTranscriptScroll({
+        ref: "ref_a",
+        model: m,
+        listRef: handle.ref,
+        loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+        measure: seam.measure,
+      }),
+    { initialProps: { m: model([turn("t1", ["i1"])]) } },
+  );
+  rendered.rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+  return { ...rendered, set: seam.set };
+}
+
 // The error anchor (contracts-transcript-scroll-liveness.md §5, lines
 // 113-114): a failed turn arriving while the reader is scrolled away is
 // remembered so the pill can point at it and jump straight there, instead
@@ -5353,45 +5397,6 @@ describe("gated upward lookahead", () => {
 });
 
 describe("the error anchor's viewport intersection", () => {
-  // The virtualizer renders rows at `data-index`, and the failed turn's end cap
-  // carries `data-turn-error`. jsdom performs no layout, so the rects are
-  // defined outright: the port's box is the viewport the reader sees.
-  function mountErrorRow(el: HTMLDivElement, top: number, bottom: number): void {
-    const row = document.createElement("div");
-    row.setAttribute("data-index", "1");
-    const cap = document.createElement("div");
-    cap.setAttribute("data-turn-error", "");
-    row.appendChild(cap);
-    el.appendChild(row);
-    const rect = new DOMRect(0, top, 100, bottom - top);
-    Object.defineProperty(row, "getBoundingClientRect", { configurable: true, value: () => rect });
-    Object.defineProperty(cap, "getBoundingClientRect", { configurable: true, value: () => rect });
-  }
-
-  function mountViewport(el: HTMLDivElement): void {
-    Object.defineProperty(el, "getBoundingClientRect", {
-      configurable: true,
-      value: () => new DOMRect(0, 0, 300, 500),
-    });
-  }
-
-  function anchored(handle: ReturnType<typeof makeListHandle>) {
-    const seam = makeMeasure(SCROLLED_AWAY);
-    const rendered = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: handle.ref,
-          loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-          measure: seam.measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
-    rendered.rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-    return { ...rendered, set: seam.set };
-  }
-
   test("a failed row inside the virtualizer's overscan but below the viewport does not resolve the anchor", () => {
     const handle = makeListHandle();
     mountViewport(handle.el);
@@ -5484,7 +5489,7 @@ describe("the error anchor's viewport intersection", () => {
     expect(result.current.pillError).toBe(true);
 
     // Row 1 mounts offscreen first: a committed layout must keep the anchor active.
-    mountErrorRow(handle.el, 600, 640);
+    const { row, cap } = mountErrorRow(handle.el, 600, 640);
     const committedLayout = { isCurrent: () => true } as unknown as CommittedVirtualListLayout;
     act(() => {
       handle.setVisibleRange({ startIndex: 1, endIndex: 1 });
@@ -5495,12 +5500,7 @@ describe("the error anchor's viewport intersection", () => {
 
     // Once the destination row is inside the viewport, a non-current layout waits
     // and the committed layout clears the error anchor with no second scroll event.
-    const row = handle.el.querySelector<HTMLElement>('[data-index="1"]');
-    const cap = row?.querySelector<HTMLElement>("[data-turn-error]");
-    if (!row || !cap) throw new Error("expected mounted error row and cap");
-    const visibleRect = new DOMRect(0, 100, 100, 40);
-    Object.defineProperty(row, "getBoundingClientRect", { configurable: true, value: () => visibleRect });
-    Object.defineProperty(cap, "getBoundingClientRect", { configurable: true, value: () => visibleRect });
+    placeErrorRow(row, cap, 100, 140);
 
     const pendingLayout = { isCurrent: () => false } as unknown as CommittedVirtualListLayout;
     act(() => {
