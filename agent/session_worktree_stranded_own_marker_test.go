@@ -13,30 +13,6 @@ import (
 	"primeradiant.com/evener/agent/internal/worktree"
 )
 
-// withStrandedLaneRunner installs a git-runner seam for the test, chaining any
-// seam already installed and falling back to the production runner otherwise.
-// intercept may observe or perturb a command; when it reports handled true its
-// result is used and the command is not run again, otherwise the command runs
-// normally. It is how these tests reach the exact git call the residue pass
-// issues against one lane without a second production seam.
-func withStrandedLaneRunner(t *testing.T, r *wtRepo, intercept func(inner worktree.GitRunner, args []string) (out string, err error, handled bool)) {
-	t.Helper()
-	base := r.s.cfg.testOnly.worktreeGitRunner
-	t.Cleanup(func() { r.s.cfg.testOnly.worktreeGitRunner = base })
-	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := gitRunner(ctx, env)
-		if base != nil {
-			inner = base(ctx, env)
-		}
-		return func(args ...string) (string, error) {
-			if out, err, handled := intercept(inner, args); handled {
-				return out, err
-			}
-			return inner(args...)
-		}
-	}
-}
-
 // laneCommandIs reports whether args is the git command listTree issues against
 // lanePath, i.e. `git -C <lane> <verb> ...`.
 func laneCommandIs(args []string, lanePath, verb string) bool {

@@ -460,45 +460,6 @@ func TestDisposeAncestryMergedLane_Collected(t *testing.T) {
 	}
 }
 
-// gitLogRepoShim installs a git shim that appends every invocation's argv to a
-// log file and execs real git, so a test can assert which subcommands ran.
-func gitLogRepoShim(t *testing.T, repoRoot string) string {
-	t.Helper()
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git not available")
-	}
-	logPath := filepath.Join(t.TempDir(), "gitcalls.log")
-	script := "#!/bin/sh\n" +
-		"echo \"$*\" >> '" + logPath + "'\n" +
-		"exec '" + realGit + "' \"$@\"\n"
-	writeRepoGitShim(t, repoRoot, script)
-	return logPath
-}
-
-func assertNoGitCherry(t *testing.T, logPath string) {
-	t.Helper()
-	b, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("git call log %s missing; the git shim intercepted no calls, so the no-cherry assertion is vacuous: %v", logPath, err)
-	}
-	safePrefix := strings.Join(safeWorktreeGitArgs, " ") + " "
-	sawCall := false
-	for line := range strings.SplitSeq(string(b), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		sawCall = true
-		trimmed := strings.TrimPrefix(line, safePrefix)
-		if trimmed == "cherry" || strings.HasPrefix(trimmed, "cherry ") {
-			t.Fatalf("git cherry must never run at close; call log:\n%s", string(b))
-		}
-	}
-	if !sawCall {
-		t.Fatalf("git call log %s is empty; the git shim intercepted no calls, so the no-cherry assertion is vacuous", logPath)
-	}
-}
-
 // TestDisposeCherryOnlyMergedLane_KeptNoCherry: a lane whose commit is
 // patch-equivalent to a commit on main but NOT an ancestor of it (a
 // cherry-pick / squash) is NOT auto-collectible (spec §D0-auto: ancestry arm

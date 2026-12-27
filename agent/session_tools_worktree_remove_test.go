@@ -6,7 +6,6 @@ import (
 	"errors"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -77,18 +76,6 @@ func (r *wtRepo) removeOp(t *testing.T, args map[string]any) (map[string]any, er
 		t.Fatalf("remove result is %T, want map[string]any", out)
 	}
 	return m, nil
-}
-
-func gitArgvRecordingRepoShim(t *testing.T, repoRoot string) (logPath string) {
-	t.Helper()
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git not available")
-	}
-	logPath = filepath.Join(t.TempDir(), "argv.log")
-	script := "#!/bin/sh\necho \"$*\" >> '" + logPath + "'\nexec '" + realGit + "' \"$@\"\n"
-	writeRepoGitShim(t, repoRoot, script)
-	return logPath
 }
 
 // --- 1: clean remove ---
