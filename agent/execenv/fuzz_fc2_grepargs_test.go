@@ -153,7 +153,7 @@ func FuzzBuildRipgrepArgs(f *testing.F) {
 //   - a blank/whitespace path under an absolute root resolves to the root;
 //   - an absolute path is returned verbatim (trimmed);
 //   - the result is absolute whenever the root is absolute.
-func FuzzFc2ResolveGrepDir(f *testing.F) {
+func FuzzResolveGrepDir(f *testing.F) {
 	f.Add("", "/root")
 	f.Add("   ", "/root")
 	f.Add("sub/dir", "/root")

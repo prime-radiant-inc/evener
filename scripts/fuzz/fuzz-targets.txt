@@ -357,7 +357,7 @@ native:agent:.:FuzzArParsePackageJsonScripts
 native:agent:.:FuzzArJobResultBody
 native:agent:./doctor:FuzzArRenderTranscript
 native:agent:./execenv:FuzzBuildRipgrepArgs
-native:agent:./execenv:FuzzFc2ResolveGrepDir
+native:agent:./execenv:FuzzResolveGrepDir
 native:agent:./execenv:FuzzRgCapture
 native:agent:./execenv:FuzzIgnoreSetMatches
 native:agent:./internal/jobstore:FuzzFc2Reconcile
