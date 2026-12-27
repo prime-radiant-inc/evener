@@ -13,7 +13,7 @@ import {
   wireTurn,
 } from "./testing/reducerTestKit";
 import { mergeOlderItemPage, prependOlderTurns } from "./transcriptHistory";
-import type { ThreadTurnsListResponse } from "./types.gen";
+import type { ThreadTurnsListResponse, Turn } from "./types.gen";
 
 function countIdentityReadsForMerge(count: number, includeTool: boolean): number {
   let reads = 0;
@@ -511,6 +511,79 @@ test("mergeOlderItemPage preserves older fields through a transitive result alia
   const item = merged.turns.flatMap((turn) => turn.items).find((candidate) => candidate.callId === "call-alias");
 
   expect(item).toMatchObject({ id: "item_tool_0_0", output: "older output" });
+});
+
+type CallRoutingRow = {
+  name: string;
+  freshTurns?: Turn[];
+  modelTurns?: TurnModel[];
+  olderTurns: Turn[];
+  expectedItemCount?: number;
+  expected: { id: string; output: string };
+};
+
+const callRoutingRows: CallRoutingRow[] = [
+  {
+    name: "mergeOlderItemPage routes a fresh result with an omitted callId through its resolved item",
+    freshTurns: [
+      toolWireTurn("fresh-call", "item_tool_0_0", "call-routing"),
+      toolWireTurn("fresh-result", "item_tool_result_1_0", "call-routing", {
+        callId: undefined,
+        output: "fresh output",
+        status: "completed",
+      }),
+    ],
+    olderTurns: [
+      toolWireTurn("older-result", "item_tool_result_1_0", "call-routing", {
+        output: "older output",
+        status: "completed",
+      }),
+    ],
+    expectedItemCount: 1,
+    expected: { id: "item_tool_0_0", output: "fresh output" },
+  },
+  {
+    name: "mergeOlderItemPage routes a fresh call with an omitted callId through its resolved item",
+    freshTurns: [
+      toolWireTurn("fresh-call", "item_tool_0_0", "call-routing", { callId: undefined, output: "fresh output" }),
+    ],
+    olderTurns: [
+      toolWireTurn("older-call", "item_tool_0_0", "call-routing"),
+      toolWireTurn("older-result", "item_tool_result_1_0", "call-routing", {
+        output: "older output",
+        status: "completed",
+      }),
+    ],
+    expected: { id: "item_tool_0_0", output: "fresh output" },
+  },
+  {
+    name: "mergeOlderItemPage routes an older fallback with an omitted callId through its resolved item",
+    modelTurns: [
+      toolModelTurn("fresh-turn", { id: "item_tool_0_0", callId: "call-routing" }),
+      toolModelTurn("fresh-result", { id: "item_tool_result_1_0", callId: "call-routing" }),
+    ],
+    olderTurns: [
+      toolWireTurn("older-result", "item_tool_result_1_0", "call-routing", {
+        callId: undefined,
+        output: "older output",
+        status: "completed",
+      }),
+    ],
+    expected: { id: "item_tool_0_0", output: "older output" },
+  },
+];
+
+test.each(callRoutingRows)("$name", (row) => {
+  const model = row.freshTurns ? testHydrate({ turns: row.freshTurns }) : testHydrate();
+  if (row.modelTurns) model.turns = row.modelTurns;
+
+  const merged = mergeOlderItemPage(model, { data: row.olderTurns });
+  const item = merged.turns.flatMap((turn) => turn.items).find((candidate) => candidate.callId === "call-routing");
+
+  if (row.expectedItemCount !== undefined) {
+    expect(merged.turns.flatMap((turn) => turn.items)).toHaveLength(row.expectedItemCount);
+  }
+  expect(item).toMatchObject(row.expected);
 });
 
 test("mergeOlderItemPage routes a fresh result with an omitted callId through its resolved item", () => {
