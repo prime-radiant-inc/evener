@@ -159,6 +159,30 @@ Open a delegate's conversation or a job's output when a summary leaves a gap. A 
 
 Expand important tool calls and check their exit status and output.
 
+### Read a job log
+
+In the browser, select **Jobs** in **Overview**. This list covers
+the session you're reading. If a delegate ran the command, open that
+delegate first. Expand the completed jobs count to find finished
+work, including failures.
+
+Select the job to open its log. Scroll up to read earlier output.
+**Jump to latest** returns to the end. **Refresh** asks for the
+latest bytes, and **Copy job ID** gives you the full identifier.
+For a quick look, expand the background shell call in the
+conversation. **Open job log** takes you to the longer read.
+
+Expand the completion notice for the reason and any recorded exit
+code. **Job cancelled** can show `-1` after an intentional stop.
+For **Job stopped**, check whether the command reached a runtime
+limit or the session lost its runtime.
+
+A long foreground command can move into **Jobs**. A short command
+can leave a long log without appearing there. Look for an excerpt
+and a `job:` reference in the tool call. Ask the agent to read
+the rest with `read_transcript`. Detached processes have no job log.
+See [Read a job on iPhone](native-app.md#read-a-job-on-iphone).
+
 ## Inspect and download a file
 
 Expand a successful `write_file` call to see what the agent submitted at

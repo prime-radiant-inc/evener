@@ -226,6 +226,13 @@ belongs to that agent: **Tasks** opens its checklist and **Agents** opens its
 children. Open a delegate or job from a list and Back returns to that list.
 Closing session details returns to the passage and draft you left.
 
+**Jobs** lists this session's background commands. Search by job ID,
+description, or command. Tap **More jobs** outside search to load
+another page. Tap a job to read its log. Scroll back for earlier
+output and tap **Jump to the end** to follow the tail again. The
+**Copy** menu can copy the command or the loaded output. A gap in
+the log means the copy may be incomplete.
+
 In **Notes**, leaving the field schedules a save after ten seconds. If the hub
 connection drops during a save, the iPhone keeps your note and retries when
 the same session can take notes again. Reconnecting leaves active typing alone.

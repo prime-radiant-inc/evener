@@ -295,8 +295,10 @@ its callback returns `false` to stop the walk early.
 `jobOutputPrunedBounds(error)` extracts the structured `jobOutputPruned`
 floor and total from error code `-32014`.
 
-Fixtures use the same six-field contract. The codec owns validation and
-decoding; each application owns its read cadence, retained windows and recovery.
+A page can also carry `job`. Read that optional metadata from
+`response.data.job`. The codec returns only the page fields and
+the decoded bytes. Each application chooses when to read, how
+much to keep, and how to resume.
 The [output guide](../../docs/product/session-activity.md#job-output-pages)
 defines snapshot selection, floor/EOF semantics and the current protocol.
 

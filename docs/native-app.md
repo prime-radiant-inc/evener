@@ -79,6 +79,18 @@ sessions to load more.
 
 Closing the app doesn't stop the agent. When you come back, let it reconnect before you send anything again: a missed reply doesn't mean your message failed.
 
+## Read a job on iPhone
+
+Open **Jobs** from the conversation's sections menu. Failures come
+first, then running jobs, then other finished jobs. Search by
+description, command, or job ID. If an agent ran the command in
+its own conversation, open that conversation's **Jobs**.
+
+Tap a row to read its log. Scroll up for earlier output. Use
+**Jump to the end** to follow new output again. **Copy output**
+copies only the text the phone has loaded. Check for gaps before
+you share it, and remove any secrets.
+
 ## Save or share a file from a session
 
 Open a file edit or write in the conversation and tap **Open working file**

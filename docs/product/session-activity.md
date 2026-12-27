@@ -1090,14 +1090,25 @@ metadata is unavailable, while independently readable output remains usable.
 `evener/jobs/output` reads through the returned job owner ref and raw job ID.
 Omitting `beforeBytes` selects the latest page. A supplied value selects a
 backward page ending at that lifetime byte offset; explicit zero stays zero.
-The default page limit is 4 KiB, with positive limits capped at 64 KiB.
+Omitted or nonpositive `maxBytes` selects 4 KiB. Positive limits
+cap at 64 KiB.
 For storage floor `F`, total `T` and limit `M`, latest selects
 `[max(F, T-M), T)` and backward end `B` selects `[max(F, B-M), B)`.
-The supplied end must lie in `[F, T]`; negative ends and ends beyond `T`
-are invalid. `B == F` succeeds with an empty page. Zero therefore succeeds
-empty only while the floor is zero.
+Reject negative ends and ends beyond `T` as invalid. Report pruning
+for `0 ≤ B < F`. The server clips a calculated start to the floor.
 
-Each response contains `offsetBytes`, `bytesReturned`, `totalBytes`,
+With bytes `[100, 200)` retained and a 64-byte limit, the latest
+page covers `[136, 200)`. An end of 120 gives `[100, 120)`. An
+end of 100 gives an empty page. An end of 99 reports pruning.
+Explicit zero succeeds only while the floor is zero.
+
+A [page](../../appwire/types_jobs.go) can include `job`, the
+`evener/jobs/get` projection of the record resolved for this read.
+Use this optional metadata to pair output with status even when
+the job is outside the loaded activity pages. Keep readable output
+if the metadata is missing.
+
+Each `evener/jobs/output` page contains `offsetBytes`, `bytesReturned`, `totalBytes`,
 `retainedStartBytes`, `encoding` and `data`. These describe one coherent raw
 snapshot. The storage floor is independent of the displayed page start.
 Invalid UTF-8 spans and split scalars travel losslessly as standard base64;
@@ -1105,8 +1116,13 @@ valid UTF-8 pages use `utf8`. The shared `parseJobOutputPage` validates bounds
 and counts and supplies raw bytes; `decodeJobOutputText` handles display.
 Contiguous pages must be joined as bytes before decoding their shared boundary.
 
-A selector below the current storage floor returns structured
-`jobOutputPruned` with `retainedStartBytes` and `totalBytes`. A missing file or
+The [TypeScript parser](../../appwire-client/typescript/jobOutput.ts)
+returns the six required fields and decoded `bytes`. Read optional
+`job` separately from the wire page. Invalid data yields `null`.
+A [pruning error](../../appwire/errors.go) carries `CodeUnavailable`,
+`evenerErrorInfo: "jobOutputPruned"`, `retainedStartBytes`, and
+`totalBytes`. Use `jobOutputPrunedBounds(error)` to recover those
+bounds. A missing file or
 changed output generation remains an ordinary read failure. The owning live or
 remote source stays authoritative; only the existing dead-local condition
 permits the hub's saved-output fallback.
@@ -1147,6 +1163,19 @@ The returned end equals `totalBytes` at the current EOF; an empty floor page
 is EOF only when the floor also equals the total. EOF describes that snapshot,
 so a running job can append after an empty read.
 
+### Job lists and log pages
+
+The log uses byte offsets. The two inventories have separate cursors.
+
+- `evener/thread/jobs/list` lists background jobs in the chosen
+  scope. Pass `page.nextCursor` back as `cursor` with the same
+  selection when present, even if the page has no jobs.
+- `evener/jobs/list` can include foreground records for diagnostics.
+  It reads one bounded tree page. Look for `branch.continuation`
+  on `data.root` and on nested sessions. Send each token back as
+  `continuation` with the original root ref. If the revision changes
+  or the server rejects a stale token, start again at the root.
+
 ### Browser output reading
 
 Collapsed [background shell rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx)
@@ -1158,11 +1187,25 @@ transcript samples each page holding a mounted running job once. The store
 reuses the page's input cursor and updates only those jobs, preserving older
 rows and the next page cursor. A membership read supersedes a pending sample.
 A stale cursor or a job that moved off its page calls for a fresh list walk.
-An expanded row reads `evener/jobs/output` for its tail and uses the same reply
-for status. While the row stays open, a failed read repeats with growing pauses
-until it lands; a refusal that no retry can clear (the job or its session is
-gone, or the request is invalid) ends the repeats. A job's hover card reads its
-tail the same way.
+
+[Tool evidence](../../appwire-client/typescript/toolEvidence.ts)
+finds the job ID in the background receipt. Expanding the row
+shows the formatted command, output preview, and **Open job log**.
+This gives the reader recent output in place of the agent's launch
+instructions. [The preview](../../cmd/evener-hub/frontend/src/panes/session/transcript/jobTail.ts)
+requests the last 512 bytes through `evener/jobs/output` and takes
+up to three parsed lines. The first line can be partial. The read
+also supplies status when available. The row refreshes while live,
+including a final read if the activity list learns of settlement
+first.
+
+A [hover card](../../cmd/evener-hub/frontend/src/panes/session/transcript/EntityRef.tsx)
+requests the same preview on mount, even for a finished job. It
+uses the activity row until metadata arrives. The card can include
+an excerpt of eight formatted command lines. Open the log from the
+trigger. Neither preview uses the log pane's retained reader. Both
+retry transient errors with backoff. A missing job or session or an
+invalid request can end retries.
 
 The [pane-owned reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts)
 retains two contiguous source-byte windows: up to 512 KiB of older reading and
@@ -1173,15 +1216,22 @@ visible complete glyph by its source-byte offset and pixel position within the
 pane body. When pages arrive or window trimming repairs a row, restoration uses
 the existing virtualizer's row measurement and scroll-offset APIs.
 
-The pane is one window onto the log. The job's command is the log's first row
-and scrolls away with the output inside the log's own scroll surface — no
-capped command block and no second scrollbar. The body's band above the log
-carries the full wrapping intent (the pane title stays the one-line tab
-label), the shared status strip every job surface states state with, and one
-metadata line: Refresh, Copy job ID, and Jump to latest, which returns to the
-log's live tail.
+The [log pane](../../cmd/evener-hub/frontend/src/panes/transcript/JobLog.tsx)
+keeps a single-line tab. The body wraps the intent or task above
+the log and shows status, **Refresh**, **Copy job ID**, and **Jump
+to latest**. The command, when available, scrolls away as the first
+row of the log. Jump to latest resumes following the tail.
 
-Scrolling loads adjacent pages in either direction. Evicted retained text can
+[Scrolling](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogWindow.ts)
+uses the same backward read in both directions. For earlier output
+pass the first loaded offset as `beforeBytes` while it exceeds the
+floor. To fill a gap going forward, start at the first missing byte
+or the current floor, whichever is later. Request up to 64 KiB
+within the gap, skipping empty requests. For example, to read
+`[120, 184)`, send `beforeBytes: 184` and `maxBytes: 64`.
+A later append leaves this end unchanged.
+
+Evicted retained text can
 be fetched again. An unloaded interval remains a paging boundary until its
 bytes have been read, including pages containing only terminal controls.
 Output no longer retained has a separate notice; useful cached text below the
@@ -1208,14 +1258,92 @@ Refresh requests current output without discarding older reading or its anchor.
 
 Protocol `evener-appwire-v7` requires the same contract in the hub, daemon and
 clients. Older running daemons keep their work and require an explicit restart
-for current live reads. There is no tail-parser compatibility path. The phone
-uses the same portable decoder for its existing latest-output view, retaining
-focused two-second rereads and prior successful output through read failures.
+for current live reads. There is no tail-parser compatibility path.
+
+Test [explicit zero on the wire](../../appwire/job_output_page_test.go),
+[store boundaries](../../agent/internal/jobstore/output_page_test.go),
+[saved reads](../../agent/jobs_panel_page_test.go), and
+[hub routing](../../cmd/evener-hub/app_jobs_page_test.go).
+Use literal producer bytes, including a split character. For
+[reader recovery](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.test.ts),
+delay a request across disconnect or settlement. Check the displayed
+row and scroll position in [pane tests](../../cmd/evener-hub/frontend/src/panes/transcript/JobLog.test.tsx)
+after a prepend, trim, and refresh.
+
+### iPhone output reading
+
+The iPhone uses its own [byte reader](../../ios/Packages/EvenerKit/Sources/EvenerCore/Activity/JobOutput.swift).
+It requests the default 4 KiB tail and up to 64 KiB per backward
+page. It keeps live and older windows of up to 512 KiB each.
+It follows a visible running job every two seconds, even while
+metadata is missing. A change in recorded state or output can
+also trigger a read.
+
+If the tail request fails, the reader keeps the last good window
+visible. If the response contains an invalid page, the reader
+clears both windows and marks the read as failed. For a finished
+job still on screen, it retries a failed tail read with backoff.
+
+The [job log](../../ios/Packages/EvenerUI/Sources/EvenerUI/Evidence/JobLogView.swift)
+loads earlier output as its upper boundary comes into view. It distinguishes
+an unloaded gap from bytes Evener no longer keeps. The reader can scroll
+back without losing position to each append. Jump to the end resumes
+following. Copy output takes the loaded text without its colors. A copy
+can omit bytes between windows.
 
 See the [store tests](../../appwire-client/typescript/sessionActivityStore.test.ts),
 [lease tests](../../appwire-client/typescript/threadSubscription.test.ts) and
 [presentation tests](../../appwire-client/typescript/sessionActivityPresentation.test.ts)
 for these shared ownership contracts.
+
+### Shell completion cards
+
+The browser shows a completion where the agent received it. Its
+[steering renderer](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/SteeringItem.tsx)
+keeps user and parent messages separate. Quoting a notification there
+cannot create a card. For eligible steering, keep complete blocks,
+intervening text, and unrecognized fragments in order. Key disclosures
+by view, item and fragment position. Two identical notices can be
+separate deliveries.
+
+[The parser](../../appwire-client/typescript/steeringNotifications.ts)
+chooses the first nonblank status from the outer `status`, `event`,
+or a historical delegate's result. Shell output stays literal even
+when it resembles a result envelope. Parse `exit_code` as decimal
+digits with an optional minus sign within the JavaScript safe
+integer range. Preserve invalid values only in the raw frame.
+
+| Ordinary shell notice | Interpretation |
+| --- | --- |
+| `cancelled` | Neutral, even with exit `-1`. An intentional stop can yield a negative process result. |
+| `stopped` | Warning, even with reason `stopped_by_parent`. A reason alone cannot prove cancellation. |
+| `command_exited_nonzero`, `command_killed`, `error`, `exhausted`, or a status containing `fail` | Error, even without a usable exit code. |
+| `completed` or `done` | Success unless a nonzero exit contradicts it. |
+| Missing or unknown status | Neutral unless a nonzero exit establishes failure. |
+
+The [producer](../../agent/job_notify.go) sends intent separately
+from description. The ordinary secondary label prefers intent,
+then description, then a specific job type. On error, the parser
+can fall back to description only when the frame includes the intent
+attribute. In older records a description could be the command.
+Expand the [card](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/NotificationCard.tsx)
+for available identifiers, status, reason, signed exit code, output
+size, and an excerpt. **Raw notification** preserves the frame even
+when its excerpt cannot be parsed. Keep raw text out of HTML and
+make details accessible by keyboard.
+
+A normal watch firing or delivery stays neutral even when it carries
+a failed job's status. A delivery failure earns a warning. A watch
+can expose both its own ID and the watched job ID. The built-in
+`long_running_jobs` reminder needs neither. Historical observer
+callbacks can show a message, result, or plain excerpt. A successful
+callback still gets a warning. Current delegate reports have their
+own card and transcript action. They omit the raw frame.
+
+When changing this path, run [notification card tests](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/NotificationCard.test.tsx)
+and [steering replay tests](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/SteeringItem.wire.test.tsx).
+Include cancellation with exit `-1`, a stopped job with the same
+exit, and a shell printing JSON.
 
 ## Swift iPhone session details
 
@@ -1293,29 +1421,26 @@ replaces the saved copy instead of merging into it.
 
 ## Native activity histories
 
-The phone splits background jobs and subagents into two lists. Agents lists
-only subagents, from the top bar's Agents chip or the session menu; Jobs lists
-only shell jobs, from the session menu. Each list shows current work outside
-one quiet history fold — Done for Agents, Completed for Jobs — which starts
-closed under All. The Done filter reveals that list's terminal rows without an
-extra disclosure and includes failed outcomes in its count. Each list's
-summary counts, strip, chips and header title cover its own kind alone;
-counts remain independent of loaded rows, and search narrows loaded labels
-without changing those counts. A job still names the subagent that ran it from
-the delegates the shared tree has loaded, and the Jobs list advances delegate
-pages only to find those names.
+The iPhone [sections menu](../../ios/Packages/EvenerUI/Sources/EvenerUI/Overview/OverviewSheet.swift)
+opens two lists. Each observes its own collection. Search walks pages.
+Outside search, use **More jobs** or **More agents** for the next page.
 
-Terminal rows keep their true failure, stop and report evidence in ordinary ink.
-Running descendants remain visible on the Agents list even when a terminal
-parent is folded, with their original navigation and stop identities. Live
-questions and approvals keep their attention treatment. A list's active strip
-combines its terminal outcomes in its quiet Done segment and disappears when
-none of its rows is running.
+- [Jobs](../../ios/Packages/EvenerUI/Sources/EvenerUI/Overview/OverviewJobs.swift)
+  shows the selected session's background jobs in one list. Failures
+  come first, then running jobs, then other finished jobs. Each group
+  puts newer state transitions first. A terminal `outcome` of `failure`
+  gets a failed mark and a nonzero exit code when available. Other
+  terminal rows say **Finished**. Open the log with `ownerRef` and
+  the raw job ID.
+- [Agents](../../ios/Packages/EvenerUI/Sources/EvenerUI/Overview/OverviewAgents.swift)
+  reads the subtree. [DelegateTriage](../../ios/Packages/EvenerKit/Sources/EvenerCore/Activity/ActivityRows.swift)
+  gives failed branches priority over active branches and keeps their
+  ancestors visible. The disclosure counts the other finished agents
+  loaded so far. Search includes them even when the disclosure is shut.
 
-The iPhone app's
-[`SessionActivityStore`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Activity/SessionActivityStore.swift)
-owns paging, retries and replay from the root when a page cursor goes stale; the
-screens own filter, search and disclosure.
+[SessionActivityStore](../../ios/Packages/EvenerKit/Sources/EvenerCore/Activity/SessionActivityStore.swift)
+owns paging, retries and replay from the root after a stale cursor.
+
 Physical-device scroll geometry, safe areas, keyboard and VoiceOver behavior
 require separate qualification.
 
@@ -1589,8 +1714,7 @@ changes while the sidebar is unmounted do not persist inherited view intent.
 Without a retained choice, the desktop [Jobs tab](../../cmd/evener-hub/frontend/src/shell/activitybar/JobsTab.tsx)
 folds every terminal background job under Completed, including failed,
 cancelled, stopped, killed and unknown outcomes. Current jobs remain outside
-the fold. Terminal Jobs and Agents glyphs use ordinary quiet color while their
-non-success status text retains the actual outcome. Successful settled Agents
+the fold. Terminal job icons lose their live tone. Failed agents retain a failure mark. Successful settled Agents
 use one compact title-and-time line; live work, failed, cancelled, stopped,
 exhausted and unknown outcomes keep their context line. A Jobs row leads with
 the job's stated intent, clamped to two lines, falling back to the command's
@@ -1619,9 +1743,10 @@ compact task presentation; the standalone Tasks Sheet and pane keep their
 existing row appearance.
 
 The sidebar's Agents, Jobs, Watches and Tasks put a relative `<time>` beside
-their titles when authoritative timing exists. Running Agents and Jobs use
-latest activity or output, falling back to run/job start; settled rows use run
-or job end. Tasks use completion/cancellation time, falling back to last update
+their titles when authoritative timing exists. A live agent uses the later of run start and
+latest activity. A running job measures elapsed time from launch.
+A separate quiet chip appears after a minute without output when
+`lastOutputAt` is known. Settled rows use the end time. Tasks use completion/cancellation time, falling back to last update
 for legacy rows; unfinished tasks use last update, not a claimed run time.
 Watches use their latest delivery, or their armed/creation time when no delivery
 timestamp is retained. A resumed Agent chooses the newer of run start and latest
