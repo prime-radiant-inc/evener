@@ -82,13 +82,8 @@ func TestHubRPCAgentsDocSetWritesVerbatimAndBroadcasts(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "evener") // the config root itself may not exist yet
 	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	const content = "  leading space, no trailing newline"
 	var result appwire.AgentsDocResponse
@@ -219,21 +214,13 @@ func TestHubRPCAgentsDocConcurrentSavesLeaveTheFinalNotificationMatchingTheFile(
 	root := filepath.Join(t.TempDir(), "evener")
 	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
-	observer := dialHubRPC(t, hub)
-	defer observer.Close()
-	mustInitializeHubClient(t, observer)
+	observer := dialHubRPCInitialized(t, hub)
 
 	const saves = 6
 	clients := make([]*appwire.Client, saves)
 	for i := range clients {
-		clients[i] = dialHubRPC(t, hub)
-		mustInitializeHubClient(t, clients[i])
+		clients[i] = dialHubRPCInitialized(t, hub)
 	}
-	t.Cleanup(func() {
-		for _, client := range clients {
-			client.Close()
-		}
-	})
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	errs := make(chan error, saves)
@@ -298,13 +285,8 @@ func TestHubRPCAgentsDocSetSurfacesTheFailureWhenTheReadBackFails(t *testing.T) 
 	linkChainBeyondTheKernel(t, path, realFile)
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	const content = "saved even though the read back cannot see it\n"
 	var result appwire.AgentsDocResponse
