@@ -1,23 +1,7 @@
 // @vitest-environment node
-import { lazy } from "react";
 import { afterEach, expect, test } from "vitest";
-import { type PaneDescriptor, type PaneProps, type PaneTypeId, paneFor, registerPaneForTests } from "./paneRegistry";
-
-// A minimal descriptor fixture. `component` must be a LazyExoticComponent
-// per the locked PaneDescriptor shape (see the wave-3 plan's Locked
-// interfaces) - lazy() around a never-awaited dynamic import is enough for
-// registry-mechanics tests, which never render the component.
-function fixtureDescriptor<P>(
-  id: PaneDescriptor<P>["id"],
-  overrides: Partial<PaneDescriptor<P>> = {},
-): PaneDescriptor<P> {
-  return {
-    id,
-    title: () => `title for ${id}`,
-    component: lazy(() => new Promise<{ default: React.ComponentType<PaneProps<P>> }>(() => {})),
-    ...overrides,
-  };
-}
+import { type PaneTypeId, paneFor, registerPaneForTests } from "./paneRegistry";
+import { fixtureDescriptor } from "./workspaceTestUtils";
 
 // paneRegistry.ts is a shared module singleton, not fresh per test - each
 // test below registers over a real PaneTypeId (doc/spawn/session), so this
