@@ -89,6 +89,30 @@ describe("decodeInitializeResponse", () => {
     expect(decodeInitializeResponse(response)).toEqual(response);
   });
 
+  test.each([
+    "transcriptDisplaySettings",
+    "keybindingsSettings",
+    "threadStartIdempotency",
+    "threadForkIdempotency",
+    "fileInput",
+    "mutationStatusV1",
+    "historyOutlineV1",
+  ] as const)("accepts the %s capability as a boolean or rejects a non-boolean", (key) => {
+    for (const value of [true, false]) {
+      const response = {
+        ...FAKE_INITIALIZE_RESULT,
+        features: { ...FAKE_INITIALIZE_RESULT.features, [key]: value },
+      };
+      expect(decodeInitializeResponse(response)).toEqual(response);
+    }
+    expect(() =>
+      decodeInitializeResponse({
+        ...FAKE_INITIALIZE_RESULT,
+        features: { ...FAKE_INITIALIZE_RESULT.features, [key]: "yes" },
+      }),
+    ).toThrow("invalid initialize response");
+  });
+
   test.each([true, false])("accepts the historyOutlineV1 capability %s", (historyOutlineV1) => {
     const response = {
       ...FAKE_INITIALIZE_RESULT,
@@ -273,6 +297,46 @@ describe("decodeInitializeResponse", () => {
   ])("rejects %s", (_name, value) => {
     expect(() => decodeInitializeResponse(value)).toThrow("invalid initialize response");
   });
+
+  test.each([
+    ["serverInfo", "serverInfo", { ...FAKE_INITIALIZE_RESULT, serverInfo: { name: "hub" } }],
+    ["protocolVersion", "protocolVersion", { ...FAKE_INITIALIZE_RESULT, protocolVersion: "" }],
+    ["sourceId", "sourceId", { ...FAKE_INITIALIZE_RESULT, sourceId: "" }],
+    [
+      "features",
+      "features",
+      { ...FAKE_INITIALIZE_RESULT, features: { ...FAKE_INITIALIZE_RESULT.features, tasks: "yes" } },
+    ],
+    ["navigation", "navigation", { ...FAKE_INITIALIZE_RESULT, navigation: null }],
+    [
+      "navigation.readVersions",
+      "navigation.readVersions",
+      {
+        ...FAKE_INITIALIZE_RESULT,
+        navigation: { version: 1, generationId: "generation", sequence: 0, readVersions: [0] },
+      },
+    ],
+    ["extra top-level key", "response", { ...FAKE_INITIALIZE_RESULT, bearerToken: "never" }],
+    [
+      "incomplete navigation",
+      "navigation",
+      { ...FAKE_INITIALIZE_RESULT, navigation: { version: 1, generationId: "generation" } },
+    ],
+    [
+      "malformed navigation",
+      "navigation",
+      { ...FAKE_INITIALIZE_RESULT, navigation: { version: "1", generationId: "generation", sequence: 0 } },
+    ],
+  ])("reports malformed initialize reply %s without payload values", (_case, field, value) => {
+    let error: unknown;
+    try {
+      decodeInitializeResponse(value);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toMatchObject({ field, name: "InitializeValidationError" });
+    expect(error).toHaveProperty("message", `invalid initialize response at ${field}`);
+  });
 });
 
 describe("threadHistoryItemsFetch", () => {
@@ -382,6 +446,35 @@ describe("AppwireClient", () => {
     // never succeed instead.
     expect(client.terminalReason).toBe("protocol");
   });
+
+  test.each(["evener-appwire-v6", "evener-appwire-v1"])(
+    "connect advertises v7 and treats received protocol %s as a terminal mismatch",
+    async (received) => {
+      // Keep this assertion first so the pre-cutover client fails immediately,
+      // rather than waiting on a handshake that it still considers compatible.
+      expect(APPWIRE_PROTOCOL_VERSION).toBe("evener-appwire-v7");
+
+      const fake = new FakeSocket();
+      const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: () => fake });
+      const connecting = connectReady(fake, client);
+      await flushUntil(() => fake.sent.length > 0);
+      const frame = lastSentFrame(fake);
+      expect(frame.params).toMatchObject({ protocolVersion: "evener-appwire-v7" });
+      fake.receive({
+        id: frame.id,
+        result: { ...FAKE_INITIALIZE_RESULT, protocolVersion: received },
+      });
+
+      await expect(connecting).rejects.toThrow(
+        `AppwireClient: expected protocol evener-appwire-v7, received ${received}`,
+      );
+      expect(client.state).toBe("closed");
+      // ConnectionBanner keys its "reload this page" copy off terminalReason;
+      // a protocol close that fails to set it would show a Retry that can
+      // never succeed instead.
+      expect(client.terminalReason).toBe("protocol");
+    },
+  );
 
   // The shape above is the one a server never sends: a daemon that disagrees
   // about the protocol REJECTS initialize (appwire.InvalidRequest, from
@@ -1072,6 +1165,85 @@ describe("AppwireClient", () => {
     expect(sockets).toHaveLength(2);
   });
 
+  test.each([
+    // A hub below the floor is not a transient outage: a ready client that
+    // reconnects into that refusal must close terminally rather than back off
+    // against a hub that cannot accept it until someone upgrades it.
+    {
+      name: "with a below-floor error closes as hub-below-floor without retrying",
+      reply: {
+        error: {
+          code: -32600,
+          message: `protocol version "${APPWIRE_PROTOCOL_VERSION}" is incompatible; want "evener-appwire-v6"`,
+        },
+      },
+      terminalReason: "hub-below-floor",
+    },
+    {
+      name: "with a malformed serverInfo result closes without retrying or publishing ready",
+      reply: { result: { ...FAKE_INITIALIZE_RESULT, serverInfo: { name: "hub" } } },
+      terminalReason: "protocol",
+    },
+    {
+      name: "with a malformed protocol version result closes without retrying or publishing a handshake",
+      reply: { result: { protocolVersion: APPWIRE_PROTOCOL_VERSION } },
+      terminalReason: "protocol",
+    },
+    {
+      name: "with a wrong protocol version result closes terminally without another dial",
+      reply: { result: { ...FAKE_INITIALIZE_RESULT, protocolVersion: "evener-appwire-v1" } },
+      terminalReason: "protocol",
+    },
+    // A daemon that disagrees about the protocol REJECTS initialize with InvalidRequest
+    // (internal/appserver/server.go), and retrying that handshake can never succeed
+    // because the frame is byte-identical every time. Upgrading the hub under an
+    // open browser is the ordinary way to reach it -- without this the browser shows
+    // "Reconnecting" forever instead of something actionable.
+    {
+      name: "with a rejected initialize error closes as hub-below-floor without retrying",
+      reply: {
+        error: {
+          code: -32600,
+          message: `protocol version "evener-appwire-v2" is incompatible; want "${APPWIRE_PROTOCOL_VERSION}"`,
+        },
+      },
+      terminalReason: "hub-below-floor",
+    },
+  ])("reconnect handshake $name", async ({ reply, terminalReason }) => {
+    const { factory, sockets } = dialer({ autoInitialize: (index) => index === 0 });
+    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory });
+    const ready = vi.fn();
+    const handshakes = vi.fn();
+    const versions: string[] = [];
+    client.onReady(ready);
+    client.onHandshakeResult(handshakes);
+    client.onHandshakeResult((result) => versions.push(result.serverInfo.version));
+
+    const connecting = client.connect();
+    socketAt(sockets, 0).open();
+    await connecting;
+    socketAt(sockets, 0).closeFromServer(1006);
+    await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
+    const reconnectSocket = socketAt(sockets, 1);
+    reconnectSocket.open();
+    await flushUntil(() => reconnectSocket.sent.length > 0);
+    const reconnect = lastSentFrame(reconnectSocket);
+    if ("error" in reply) {
+      reconnectSocket.receive({ id: reconnect.id, error: reply.error });
+    } else {
+      reconnectSocket.receive({ id: reconnect.id, result: reply.result });
+    }
+    await flushUntil(() => client.state === "closed");
+
+    expect(client.state).toBe("closed");
+    expect(client.terminalReason).toBe(terminalReason);
+    await vi.runAllTimersAsync();
+    expect(sockets).toHaveLength(2);
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(handshakes).toHaveBeenCalledTimes(1);
+    expect(versions).toEqual(["0.0.0-test"]);
+  });
+
   test("close() after socket open but before ready rejects the pending connect() promise", async () => {
     const fake = new FakeSocket({ autoInitialize: false });
     const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: () => fake });
@@ -1195,6 +1367,95 @@ describe("subscriber error diagnostics", () => {
     expect(result).toEqual(FAKE_INITIALIZE_RESULT);
     expect(states).toEqual(["connecting", "ready"]);
     expect(readyCount).toBe(1);
+    expect(handshakeCount).toBe(1);
+    expect(notificationCount).toBe(1);
+
+    // ...and now it is visible: one diagnostic per subscriber throw, naming
+    // the exception. State dispatches on both "connecting" and "ready", so two
+    // state diagnostics are expected — asserting the multiset (not a Set, which
+    // would collapse them) pins that a reporter missing a throw still fails.
+    const phases: SubscriberErrorPhase[] = diagnostics.map((d) => d.phase);
+    expect(phases).toHaveLength(5);
+    expect([...phases].sort()).toEqual(["handshakeResult", "notification", "ready", "state", "state"]);
+    const messages = diagnostics.map((d) => errorText(d.error));
+    expect(messages).toContain("state boom");
+    expect(messages).toContain("ready boom");
+    expect(messages).toContain("handshake boom");
+    expect(messages).toContain("notification boom");
+
+    // Payload-redacted: the diagnostic carries the phase and exception only,
+    // never the notification payload that happened to be in flight.
+    for (const info of diagnostics) {
+      expect(Object.keys(info).sort()).toEqual(["error", "phase"]);
+    }
+  });
+
+  // Regression test: setState()'s dispatch loops had no per-handler
+  // try/catch (unlike notification dispatch), so a throwing subscriber on
+  // setState("ready") — called from inside performHandshake's try — was
+  // caught by the handshake's own catch and tore down an otherwise-successful
+  // connection.
+  //
+  // With a reporter, every isolated subscriber catch also reports the phase
+  // and exception instead of discarding it; fan-out isolation and the
+  // successful handshake are preserved.
+  test.each([
+    {
+      name: "with a reporter, reports each isolated subscriber failure with its phase, and later listeners still run",
+      reporter: true,
+    },
+    {
+      name: "throwing onStateChange/onReady subscribers do not abort a successful connect()",
+      reporter: false,
+    },
+  ])("$name", async ({ reporter }) => {
+    const fake = new FakeSocket({ autoInitialize: true });
+    const diagnostics: SubscriberErrorInfo[] = [];
+    const client = new AppwireClient({
+      url: "ws://x/rpc",
+      socketFactory: () => fake,
+      ...(reporter ? { onSubscriberError: (info: SubscriberErrorInfo) => diagnostics.push(info) } : {}),
+    });
+
+    const states: ConnectionState[] = [];
+    let readyCount = 0;
+    let handshakeCount = 0;
+    let notificationCount = 0;
+    client.onStateChange(() => {
+      throw new Error("state boom");
+    });
+    client.onStateChange((s) => states.push(s));
+    client.onReady(() => {
+      throw new Error("ready boom");
+    });
+    client.onReady(() => {
+      readyCount += 1;
+    });
+    if (reporter) {
+      client.onHandshakeResult(() => {
+        throw new Error("handshake boom");
+      });
+      client.onHandshakeResult(() => {
+        handshakeCount += 1;
+      });
+      client.onNotification(() => {
+        throw new Error("notification boom");
+      });
+      client.onNotification(() => {
+        notificationCount += 1;
+      });
+    }
+
+    const result = await connectReady(fake, client);
+    if (reporter) fake.receive({ method: "thread/started", params: { secret: "payload" } });
+
+    // The failure is isolated: the connection still reaches ready, the
+    // handshake result is unchanged, and every later listener still ran.
+    expect(client.state).toBe("ready");
+    expect(result).toEqual(FAKE_INITIALIZE_RESULT);
+    expect(states).toEqual(["connecting", "ready"]);
+    expect(readyCount).toBe(1);
+    if (!reporter) return;
     expect(handshakeCount).toBe(1);
     expect(notificationCount).toBe(1);
 
@@ -1431,6 +1692,68 @@ test("an async beforeRequest is awaited: its rejection sends no resume RPC, rele
   expect(sentFrames(replacement).some((frame) => frame.method === "thread/resume")).toBe(false);
   expect(sentFrames(primary).some((frame) => frame.method === "thread/resume")).toBe(false);
   await rejected;
+  expect(client.state).toBe("ready");
+  // resumePending cleared: a subsequent resume starts instead of failing with
+  // "A session resume is already pending".
+  const retried = client.resumeThread("local:owner");
+  const secondReplacement = socketAt(sockets, 2);
+  secondReplacement.open();
+  await flushUntil(() => sentFrames(secondReplacement).some((frame) => frame.method === "thread/resume"));
+  secondReplacement.receive({ id: lastSentFrame(secondReplacement).id, result: {} });
+  await retried;
+  expect(client.state).toBe("ready");
+  client.close();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+// The hook may be async: the Stop fence that re-reads durable state after the
+// reconnect settles must gate the RPC exactly as a synchronous throw does.
+// An unawaited hook would send the resume while its revalidation is still in
+// flight, and its rejection would surface nowhere.
+test.each([
+  {
+    name: "a throwing beforeRequest sends no resume RPC, releases the resume, and keeps the primary ready",
+    asyncThrow: false,
+  },
+  {
+    name: "an async beforeRequest is awaited: its rejection sends no resume RPC, releases the resume, and keeps the primary ready",
+    asyncThrow: true,
+  },
+])("$name", async ({ asyncThrow }) => {
+  const { factory, sockets } = dialer();
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: factory });
+  const connected = client.connect();
+  const primary = socketAt(sockets, 0);
+  primary.open();
+  await connected;
+  // The fence a Stop armed while the resume's reconnect was in flight.
+  const fence = new Error("Stop canceled this pending action");
+  const resumed = client.resumeThread("local:owner", {
+    beforeRequest: asyncThrow
+      ? async () => {
+          await Promise.resolve();
+          throw fence;
+        }
+      : () => {
+          throw fence;
+        },
+  });
+  const rejected = expect(resumed).rejects.toBe(fence);
+  const replacement = socketAt(sockets, 1);
+  replacement.open();
+  if (asyncThrow) {
+    // No resume frame reaches either transport while the hook settles: the
+    // awaited hook is the gate, not a suggestion.
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  } else {
+    await rejected;
+  }
+  // The throw ran after the reconnect settled and before the RPC: no resume
+  // frame ever went out, on either transport.
+  expect(sentFrames(replacement).some((frame) => frame.method === "thread/resume")).toBe(false);
+  expect(sentFrames(primary).some((frame) => frame.method === "thread/resume")).toBe(false);
+  if (asyncThrow) await rejected;
+  // The reconnected primary is the healthy one the finally kept.
   expect(client.state).toBe("ready");
   // resumePending cleared: a subsequent resume starts instead of failing with
   // "A session resume is already pending".
@@ -1942,6 +2265,158 @@ test("a small image-only request keeps the ordinary deadline", async () => {
     await rejected;
     expect(settled).toBe(true);
     expect(client.state).toBe("ready");
+  } finally {
+    client.close();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each([
+  {
+    name: "an explicit numeric thread/resume deadline remains authoritative",
+    start: (client: AppwireClient) => client.request("thread/resume", { ref: "local:owner" }, { timeoutMs: 37 }),
+    advanceMs: 37,
+    expectPendingBeforeTimeout: false,
+    expectSettledAfterTimeout: false,
+    expectCloseRequestsEmpty: false,
+    expectSentMethod: "thread/resume",
+    followUpThreadList: false,
+  },
+  {
+    name: "an explicit numeric thread/start deadline remains authoritative",
+    start: (client: AppwireClient) => client.request("thread/start", { cwd: "/tmp/short-start" }, { timeoutMs: 37 }),
+    advanceMs: 37,
+    expectPendingBeforeTimeout: false,
+    expectSettledAfterTimeout: false,
+    expectCloseRequestsEmpty: false,
+    expectSentMethod: "thread/start",
+    followUpThreadList: false,
+  },
+  {
+    name: "thread/start eventually times out after its extended budget without retiring the socket",
+    start: (client: AppwireClient) => client.request("thread/start", { cwd: "/tmp/wedged-start" }),
+    advanceMs: START_REQUEST_TIMEOUT_MS,
+    expectPendingBeforeTimeout: true,
+    expectSettledAfterTimeout: false,
+    expectCloseRequestsEmpty: true,
+    expectSentMethod: null,
+    followUpThreadList: true,
+  },
+  {
+    name: "evener/hub/schedule/run_now reuses START_REQUEST_TIMEOUT_MS and leaves the socket intact on expiry",
+    start: (client: AppwireClient) => client.request("evener/hub/schedule/run_now", { id: "slow-fresh-job" }),
+    advanceMs: START_REQUEST_TIMEOUT_MS,
+    expectPendingBeforeTimeout: true,
+    expectSettledAfterTimeout: false,
+    expectCloseRequestsEmpty: true,
+    expectSentMethod: null,
+    followUpThreadList: false,
+  },
+  {
+    name: "a request carrying a file uses the attachment upload budget",
+    start: (client: AppwireClient) =>
+      client.request("turn/start", {
+        clientMutationId: "mutation-upload",
+        expectedInstanceId: "instance-upload",
+        input: [{ type: "file", mediaType: "text/csv", name: "a.csv", data: "AAAA" }],
+      }),
+    advanceMs: ATTACHMENT_UPLOAD_TIMEOUT_MS,
+    expectPendingBeforeTimeout: true,
+    expectSettledAfterTimeout: false,
+    expectCloseRequestsEmpty: true,
+    expectSentMethod: null,
+    followUpThreadList: false,
+  },
+  {
+    name: "a request carrying more than the upload threshold uses the attachment upload budget",
+    start: (client: AppwireClient) =>
+      client.request("turn/start", {
+        clientMutationId: "mutation-large",
+        expectedInstanceId: "instance-large",
+        input: [
+          {
+            type: "image",
+            mediaType: "image/png",
+            data: "AAAA",
+            metadata: { size: String(ATTACHMENT_UPLOAD_THRESHOLD_BYTES + 1) },
+          },
+        ],
+      }),
+    advanceMs: ATTACHMENT_UPLOAD_TIMEOUT_MS,
+    expectPendingBeforeTimeout: true,
+    expectSettledAfterTimeout: false,
+    expectCloseRequestsEmpty: false,
+    expectSentMethod: null,
+    followUpThreadList: false,
+  },
+  {
+    name: "an explicit deadline still wins over the attachment upload budget",
+    start: (client: AppwireClient) =>
+      client.request(
+        "turn/start",
+        {
+          clientMutationId: "mutation-deadline",
+          expectedInstanceId: "instance-deadline",
+          input: [{ type: "file", mediaType: "text/csv", name: "a.csv", data: "AAAA" }],
+        },
+        { timeoutMs: 37 },
+      ),
+    advanceMs: 37,
+    expectPendingBeforeTimeout: false,
+    expectSettledAfterTimeout: false,
+    expectCloseRequestsEmpty: false,
+    expectSentMethod: null,
+    followUpThreadList: false,
+  },
+  {
+    name: "a small image-only request keeps the ordinary deadline",
+    start: (client: AppwireClient) =>
+      client.request("turn/start", {
+        clientMutationId: "mutation-small",
+        expectedInstanceId: "instance-small",
+        input: [{ type: "image", mediaType: "image/png", data: "AAAA", name: "a.png" }],
+      }),
+    advanceMs: 30_000,
+    expectPendingBeforeTimeout: false,
+    expectSettledAfterTimeout: true,
+    expectCloseRequestsEmpty: false,
+    expectSentMethod: null,
+    followUpThreadList: false,
+  },
+])("$name", async (row) => {
+  vi.useFakeTimers();
+  const socket = new FakeSocket({ autoInitialize: true });
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: () => socket });
+  try {
+    await connectReady(socket, client);
+    const started = row.start(client);
+    const rejected = expect(started).rejects.toBeInstanceOf(RequestTimeoutError);
+    const settled = trackSettled(started);
+
+    // Still pending right up to the extended start cap.
+    await vi.advanceTimersByTimeAsync(row.advanceMs - 1);
+    if (row.expectPendingBeforeTimeout) {
+      expect(settled()).toBe(false);
+      expect(client.state).toBe("ready");
+    }
+
+    // Settles at the cap without closing the primary WebSocket.
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    if (row.expectSettledAfterTimeout) expect(settled()).toBe(true);
+    expect(client.state).toBe("ready");
+    if (row.expectCloseRequestsEmpty) expect(socket.closeRequests).toEqual([]);
+    if (row.expectSentMethod !== null) {
+      expect(sentFrames(socket).filter((frame) => frame.method === row.expectSentMethod)).toHaveLength(1);
+    }
+
+    // The socket stays healthy for subsequent RPCs.
+    if (row.followUpThreadList) {
+      const followUp = client.request("thread/list", {});
+      const listFrame = sentFrames(socket).find((frame) => frame.method === "thread/list");
+      socket.receive({ id: listFrame?.id as number, result: { data: [] } });
+      expect(await followUp).toEqual({ data: [] });
+    }
   } finally {
     client.close();
   }
