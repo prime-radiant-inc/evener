@@ -170,6 +170,26 @@ To confirm which build a session runs, match the PID in its rendezvous file agai
 
 The user rotates by stopping the hub, moving `auth-token` aside and starting the hub again. The hub has to stay stopped in between: `systemctl --user stop UNIT` for a user unit (also disable any timer or socket that starts it), or `launchctl bootout "gui/$(id -u)/LABEL"` for a launchd job (`kickstart -k` restarts it at once). `/api/health` needs no token, so it proves nothing. Check `/api/debug/subscriptions` instead: it must answer `401` with the old token and `200` with the new one. Pass the tokens from the files without printing them or putting them in command arguments.
 
+## Diagnose a missing browser alert
+
+1. Check **Needs you** and the tab title first. A normal final
+   message or a job waiting in the background need not raise either.
+   Check that the host is online and that the user hasn't archived
+   the session or its project.
+2. If the session entered **Needs you** or its reason changed,
+   check **Settings → Preferences → Notifications** in that browser
+   even if the count held steady. The title count starts
+   on. The icon, desktop alerts, and sound start off. Ask before
+   changing preferences or browser permissions. A saved desktop
+   preference alone cannot grant permission.
+3. For a test, use one disposable tab. Reload it if a different hub
+   tab just closed. The browser can give one tab control of sound
+   and desktop alerts for its lifetime. Let the hub connect and
+   observe a session change first. Move focus away, then test a
+   new question. Startup and reconnection can absorb the first
+   change silently. A plain warning needs **Everything needing me**
+   to sound.
+
 ## Tracing browser traffic
 
 `evener hub --appwire-trace NEWFILE` records every browser AppWire frame as JSON lines (`timestamp`, `connection`, `event` of `open`, `frame` or `close`, and for frames `direction`, `bytes`, `frame`). The file is mode `0600` and must not exist. It can contain prompts, file contents and keys typed into Settings, so keep it private and turn tracing off afterward.

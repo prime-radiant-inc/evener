@@ -79,10 +79,9 @@ the area they exercise.
   latest window (`thread/read{turnLimit}`) and pages older turns in as
   the reader nears the top, prepended above the live content without
   moving what they were reading (commits `49445a1d`, `2d36b225`).
-- `attention-needs-you-end-to-end.md` — the attention & status model's
-  single-tab happy path: an `awaiting` session drives its own rail row,
-  the tab title, and the favicon live, plus the interrupt guard-rail.
-  Notifications must be opted into before the first load.
+- `attention-needs-you-end-to-end.md` follows a request for a written
+  reply through the sidebar, title count, and optional tab icon. Check
+  that a reply clears it and an interrupt leaves no new request.
 - `web-thread-clear-replaces-session.md` — web command-palette clear replaces
   the live instance while preserving the stable session ref and keeping the
   pane usable for a new turn (issue `#139`).

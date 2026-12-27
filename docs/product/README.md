@@ -29,6 +29,8 @@ changes; keep implementation history in Git and pull requests.
 - [Attention navigation](attention-navigation.md): the Needs-you tier's
   membership rule, the web's floating Next-needs-you control and its history
   retention, composer Stop, failed-turn Retry and where a session opens.
+- [Session status and browser alerts](session-status.md) traces daemon
+  probes, roster updates, attention counts, and notification delivery.
 - [Manager workflow](../automation.md#manager-sessions): the hub offers this
   immutable start option for native Evener sessions. Managers discover,
   observe and act on sessions reachable through their own hub. Native Managers

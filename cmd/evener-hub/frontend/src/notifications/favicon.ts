@@ -2,12 +2,8 @@
 // data:image/svg+xml — a neutral base circle plus, when the favicon pref is
 // on, one corner dot colored by the highest-priority active attention level.
 //
-// The dot colors are PINNED dark-theme constants regardless of the page's
-// active light/dark theme (floor §3.3, notifications.js:35-44): the favicon
-// renders against dark browser chrome, not the app surface. This is the ONE
-// sanctioned non-token color site in the wave — the literals live on the
-// generated SVG, never in tokens.css, precisely because tokens.css tracks
-// the app-surface theme these must not follow.
+// The icon sits in browser chrome. Its colors stay fixed when the app
+// changes theme.
 import type { AttentionSummary } from "@evener/appwire-client";
 
 const DOT_ERROR = "#f7768e";
@@ -27,9 +23,7 @@ export function dotColorFor(summary: AttentionSummary): string | null {
   return null;
 }
 
-// Inline data URI, rebuilt fresh per apply. Only '#' is percent-encoded
-// (%23) — byte-for-byte the legacy's own encoding (notifications.js:126-139)
-// so the two favicons are indistinguishable to a parity diff.
+// Escape each color's # so the browser reads the full SVG as data.
 export function buildFaviconDataURI(dotColor: string | null): string {
   const dot = dotColor
     ? `<circle cx='78' cy='78' r='18' fill='${dotColor}' stroke='${DOT_STROKE}' stroke-width='4'/>`
@@ -53,10 +47,8 @@ function setFavicon(href: string): void {
   link.href = href;
 }
 
-// favicon pref OFF ⇒ the plain neutral favicon, no state indicator at all;
-// ON ⇒ the highest-priority dot (or plain, when nothing is active or no
-// summary has loaded). The pref comes from the shipped prefs store — this
-// function NEVER defaults it on (floor §3.1 all-OFF; the top cross-wave trap).
+// The tab indicator starts off. Without a summary, or with only waiting
+// and idle sessions, even an enabled indicator shows the plain icon.
 export function applyFavicon(faviconOn: boolean, summary: AttentionSummary | null): void {
   if (!faviconOn) {
     setFavicon(PLAIN_FAVICON);

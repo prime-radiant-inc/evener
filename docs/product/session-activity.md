@@ -293,6 +293,9 @@ the child's activity context, including when a link opens a nested child directl
 
 ## Navigation session status
 
+For the path from a local daemon to the tab title and desktop alerts,
+see [session status and browser alerts](session-status.md).
+
 For a subscribed root, a status change wakes a bounded refresh of that
 session's navigation facts. The hub probes the known local daemon or reads
 metadata from the attached remote host. Bursts share one pending refresh.
