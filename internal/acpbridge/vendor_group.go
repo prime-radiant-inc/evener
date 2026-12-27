@@ -149,7 +149,7 @@ func ReapVendorGroupStrict(stateDir, sessionID string) error {
 	}
 	held, err := vendorGroupExitPending(v.ProcessGroupID, v.StartedAt)
 	if errors.Is(err, syscall.EPERM) && waitVendorGroupExit(v.ProcessGroupID) == nil {
-		// Not foreign: already dead, and collected while this waited.
+		// The group left the process table while this waited.
 		held, err = false, nil
 	}
 	if err != nil {

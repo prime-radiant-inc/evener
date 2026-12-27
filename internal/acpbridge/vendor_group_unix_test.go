@@ -57,8 +57,8 @@ func startGroupEcho(t *testing.T, pgid int) func() error {
 
 // A group the caller may not signal is never the reap's to end. A strict reap
 // first waits its bound, since the same answer can come from a dead group that
-// is not collected yet; an ordinary reap leaves the claim for a later pass at
-// once. A non-root test cannot create a foreign-uid group, so the seam reports
+// is not collected yet; an ordinary reap and a retiring worker leave the
+// claim for a later pass at once. A non-root test cannot create a foreign-uid group, so the seam reports
 // EPERM for a group that is really running and really killable.
 func TestReapVendorGroupLeavesAnUnsignallableGroupAlone(t *testing.T) {
 	dir := t.TempDir()
@@ -81,8 +81,9 @@ func TestReapVendorGroupLeavesAnUnsignallableGroupAlone(t *testing.T) {
 		if reaped := ReapVendorGroup(dir, "thread"); reaped != 0 {
 			t.Fatalf("ordinary reap signaled %d groups", reaped)
 		}
+		RetireVendorGroup(dir, "thread")
 		if waited := time.Since(begin); waited != 0 {
-			t.Fatalf("ordinary reap waited %v for a group that may not be its own", waited)
+			t.Fatalf("ordinary reap and retire waited %v for a group that may not be theirs", waited)
 		}
 		requireClaimed(t)
 
