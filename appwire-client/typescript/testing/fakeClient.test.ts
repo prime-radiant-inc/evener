@@ -501,6 +501,18 @@ describe("FakeClient close lifecycle", () => {
 // refresh the model's third read, its echo-less response never published,
 // and the recovery obligation never cleared. Handlers script plain
 // responses; the fake owes the same echo the hub sends.
+describe("FakeClient request gate", () => {
+  test("request() rejects while not ready, mirroring AppwireClient's own ready-gate, without recording the call", async () => {
+    const fake = new FakeClient("connecting");
+    fake.on("thread/read", () => ({ thread: testThread() }));
+
+    await expect(fake.request("thread/read", { ref: "ref_a", includeTurns: true })).rejects.toThrow(
+      /cannot call "thread\/read" while state is "connecting"/,
+    );
+    expect(fake.calls).toHaveLength(0); // never "sent" — the real client never reaches socket.send() in this case either
+  });
+});
+
 describe("FakeClient thread/read request generation echo", () => {
   test("a thread/read response carries the request's requestGeneration when the handler scripted none", async () => {
     const fake = new FakeClient();
