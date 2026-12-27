@@ -1809,7 +1809,9 @@ test("secondary inspector saves a retired locator before host reconciliation and
   });
   expect(originalLifetime.alive).toBe(false);
   expect(conversationPaneLifetime(replacement)).not.toBe(originalLifetime);
-  await fixture.reloadWith(saved!);
+  const savedLayout = saved;
+  if (savedLayout === null) throw new Error("the inspector layout was not saved");
+  await fixture.reloadWith(savedLayout);
   const restored = inspectionRecord(mainId);
   const inspector = inspectionRecord(inspectorId);
   expect(cascadeOrigin(inspector)).toBeNull();

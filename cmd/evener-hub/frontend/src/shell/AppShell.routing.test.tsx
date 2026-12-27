@@ -1529,7 +1529,6 @@ test.each([
   {
     name: "a focused same-ref sessionTasks panel on /s/local:session-a keeps local:session-a as main",
     focusedPanel: "sessionTasks",
-    route: "/s/local:session-a",
     expectedMainRef: "local:session-a",
     settle: async () => {
       window.history.pushState({}, "", "/s/local:session-a");
@@ -1545,7 +1544,6 @@ test.each([
   {
     name: "a focused aside-ref sessionDetails panel on /s/local:session-a keeps local:session-a as main",
     focusedPanel: "sessionDetails",
-    route: "/s/local:session-a",
     expectedMainRef: "local:session-a",
     settle: async () => {
       window.history.pushState({}, "", "/s/local:session-a");
@@ -1562,7 +1560,6 @@ test.each([
   {
     name: "a focused child sessionDetails panel on /s/local:child keeps local:owner as main",
     focusedPanel: "sessionDetails",
-    route: "/s/local:child",
     expectedMainRef: "local:owner",
     settle: async () => {
       window.history.pushState({}, "", "/s/local:child");
