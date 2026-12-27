@@ -2,6 +2,7 @@ import type { ItemModel, ThreadCapabilities, ThreadModel, TurnModel } from "@eve
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { createElement, createRef } from "react";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { RecordingResizeObserver } from "../../../../resizeObserverTestUtils";
 import { conversationPaneLifetime } from "../../../../shell/paneLifetime";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
 import { type CommittedVirtualListLayout, VirtualList, type VirtualListHandle } from "../../../../widgets/virtuallist";
@@ -2686,37 +2687,18 @@ describe("late content growth with no scroll event", () => {
     };
   }
 
-  interface FakeObserver {
-    targets: Element[];
-    disconnected: boolean;
-    callback: ResizeObserverCallback;
-  }
-
   function installResizeObserver() {
-    const observers: FakeObserver[] = [];
-    class FakeResizeObserver {
-      targets: Element[] = [];
-      disconnected = false;
-      readonly callback: ResizeObserverCallback;
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-        observers.push(this);
-      }
-      observe(target: Element) {
-        this.targets.push(target);
-      }
-      unobserve() {}
-      disconnect() {
-        this.disconnected = true;
-      }
-    }
-    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+    RecordingResizeObserver.reset();
+    globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
     return {
-      observers,
+      observers: RecordingResizeObserver.instances,
       trigger: () => {
-        for (const observer of observers) observer.callback([], observer as unknown as ResizeObserver);
+        for (const observer of RecordingResizeObserver.instances) observer.resize();
       },
-      restore: () => Reflect.deleteProperty(globalThis, "ResizeObserver"),
+      restore: () => {
+        Reflect.deleteProperty(globalThis, "ResizeObserver");
+        RecordingResizeObserver.reset();
+      },
     };
   }
 

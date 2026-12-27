@@ -1,8 +1,9 @@
 // @vitest-environment node
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
+import { filesUnder } from "../testing/sourceTree";
 import { definedClassNames } from "./cssClassTestUtils";
 
 // Every CSS Modules import in this codebase (`import styles from
@@ -30,20 +31,11 @@ import { definedClassNames } from "./cssClassTestUtils";
 // consumer file under src/ actually resolves to a class that's there.
 const SRC_ROOT = dirname(dirname(fileURLToPath(import.meta.url))); // src/styles/.. = src
 
-function walkFiles(dir: string, isMatch: (name: string) => boolean, found: string[] = []): string[] {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) walkFiles(full, isMatch, found);
-    else if (entry.isFile() && isMatch(entry.name)) found.push(full);
-  }
-  return found;
-}
-
 // --- mechanism 1: what classes does a stylesheet actually define? -------
 // definedClassNames (cssClassTestUtils.ts) - selector position only, comments
 // stripped, nested @media rules included; the poison tests below pin it.
 
-const CSS_MODULE_PATHS = walkFiles(SRC_ROOT, (name) => name.endsWith(".module.css"));
+const CSS_MODULE_PATHS = filesUnder(SRC_ROOT, (entry) => entry.isFile() && entry.name.endsWith(".module.css"));
 
 const CSS_CLASSES = new Map<string, Set<string>>();
 for (const absPath of CSS_MODULE_PATHS) {
@@ -370,7 +362,10 @@ test("missingClassMessages throws on an unparsed import-shaped line instead of s
 });
 
 // --- the actual contract: run it against every real file under src -----
-const SOURCE_PATHS = walkFiles(SRC_ROOT, (name) => name.endsWith(".ts") || name.endsWith(".tsx"));
+const SOURCE_PATHS = filesUnder(
+  SRC_ROOT,
+  (entry) => entry.isFile() && (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")),
+);
 
 function bindingsFor(sourceDir: string, sourceText: string): Map<string, string> {
   const bindings = new Map<string, string>();

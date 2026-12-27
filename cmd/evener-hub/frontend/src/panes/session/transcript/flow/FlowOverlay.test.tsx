@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
+import { RecordingResizeObserver } from "../../../../resizeObserverTestUtils";
 import { FlowOverlay } from "./FlowOverlay";
 
 test("always renders children", () => {
@@ -129,14 +130,8 @@ test("reports the reader's bottom-to-attention-top clearance, inset included, an
 });
 
 test("observes the attention and stack border boxes when Next is mounted, and none for the pill alone", () => {
-  const observed: Array<{ target: Element; options?: ResizeObserverOptions }> = [];
-  class RecordingResizeObserver {
-    observe(target: Element, options?: ResizeObserverOptions) {
-      observed.push({ target, options });
-    }
-    unobserve() {}
-    disconnect() {}
-  }
+  RecordingResizeObserver.reset();
+  const observed = RecordingResizeObserver.observeCalls;
   const previous = globalThis.ResizeObserver;
   globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
   try {
@@ -160,5 +155,6 @@ test("observes the attention and stack border boxes when Next is mounted, and no
     ]);
   } finally {
     globalThis.ResizeObserver = previous;
+    RecordingResizeObserver.reset();
   }
 });
