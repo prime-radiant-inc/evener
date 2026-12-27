@@ -48,63 +48,6 @@ test.each(parseSlashTokenCases)("parseSlashToken: %s", (_name, text, caret, expe
   else expect(token).toEqual(expected);
 });
 
-test("an empty draft has no slash token", () => {
-  expect(parseSlashToken("", 0)).toBeNull();
-});
-
-test("a bare leading slash at the caret triggers with an empty query", () => {
-  expect(parseSlashToken("/", 1)).toEqual({ start: 0, end: 1, query: "" });
-});
-
-test("a leading '/x' triggers with the typed body as its query", () => {
-  expect(parseSlashToken("/x", 2)).toEqual({ start: 0, end: 2, query: "x" });
-});
-
-test("a slash in the middle of a word does not trigger ('foo/bar')", () => {
-  expect(parseSlashToken("foo/bar", 7)).toBeNull();
-});
-
-test("a slash immediately after a word char does not trigger even mid-token ('foo/b')", () => {
-  expect(parseSlashToken("foo/b", 5)).toBeNull();
-});
-
-test("a token followed by a space does not trigger once the caret trails the space ('/x ')", () => {
-  expect(parseSlashToken("/x ", 3)).toBeNull();
-});
-
-test("the SAME text still triggers with the caret parked right after the token, before the space", () => {
-  expect(parseSlashToken("/x ", 2)).toEqual({ start: 0, end: 2, query: "x" });
-});
-
-test("caret mid-draft triggers off the token it trails, ignoring text after the caret", () => {
-  // Caret sits right after "wor" - "ld friend" is still unwritten as far as
-  // the parser is concerned, since it never looks past the caret.
-  const text = "hello /world friend";
-  const caret = "hello /wor".length;
-  expect(parseSlashToken(text, caret)).toEqual({ start: "hello ".length, end: caret, query: "wor" });
-});
-
-test("no slash before the caret at all means no token", () => {
-  expect(parseSlashToken("hello there", 5)).toBeNull();
-});
-
-test("a hyphen is a valid token character", () => {
-  expect(parseSlashToken("/foo-bar", 8)).toEqual({ start: 0, end: 8, query: "foo-bar" });
-});
-
-test("whitespace other than a plain space (e.g. a newline) still anchors a leading slash", () => {
-  const text = "line one\n/go";
-  expect(parseSlashToken(text, text.length)).toEqual({ start: 9, end: 12, query: "go" });
-});
-
-test("a slash preceded by a non-space, non-start character (a digit) does not trigger", () => {
-  expect(parseSlashToken("1/foo", 5)).toBeNull();
-});
-
-test("a trailing non-word character right after the token breaks the match ('/foo.')", () => {
-  expect(parseSlashToken("/foo.", 5)).toBeNull();
-});
-
 // --- mergeSlashCommands / filterSlashMenuItems ----------------------------
 //
 // 2026-08-14: the inline slash menu now merges session-scoped BUILT-INS
