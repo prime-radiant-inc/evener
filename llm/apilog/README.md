@@ -22,7 +22,8 @@ Both files live in `<state-dir>/sessions/` on the session host.
   default is off. A session may leave an empty file, or records from only
   some runs under one ID.
 
-On the session host, run `evener doctor sessions --json` and substitute
+If the launch left a session transcript, run
+`evener doctor sessions --json` on its host and substitute
 a returned selector for `SESSION`. Start with `evener doctor apilog SESSION --summary`.
 To trace a turn, look for `turn.attempt_group_id` in its transcript entry
 and match it to `attempt_group_id` in `evener doctor apilog SESSION --json`.
@@ -34,7 +35,12 @@ A rejection, retry, and successful fallback can share a group. A model
 listing can have its own group, so counting groups can overstate the
 number of generation requests. Delegates share the production client
 but can write separate logs under their own IDs. An early model listing
-can reach `unattributed.api.jsonl` before a root session has an ID.
+can reach `sessions/unattributed.api.jsonl` in the launch state directory
+before a root session has an ID. If no transcript exists, Doctor cannot
+locate the attempt by session. Inspect a private copy of that log if it
+exists. It can mix runs and also receives records with unsuitable session
+IDs. A complete attempt record can omit `response` when the logger has
+no response evidence.
 
 Doctor scans the file but retains only the last 100 matching calls and,
 separately, the last 100 settlements. Check `calls_truncated` and

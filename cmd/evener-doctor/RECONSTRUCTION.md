@@ -53,8 +53,12 @@ It does not establish the last turn time or prove complete coverage.
 Two projects can store the same ID. Compare `WorkingDir` and `StartedAt`
 in `source-snapshot.json` with `env_info.working_dir` and `created_at`
 in the metadata. Check the recorded task and the project's history.
-Reconstruction matches the project by session ID alone. Resolve any discrepancy before
-relying on the result.
+These checks can reveal a mismatch. A copy can pass them all.
+Reconstruction matches by session ID alone. Identify the original project
+from independent evidence such as the path in a backup manifest.
+The [hub's Past index](../evener-hub/internal/hubcore/past.go) keeps one
+row per ID across projects. Resolve duplicate IDs visible to the hub
+before restarting it. Preserve each copy.
 
 | File under the staging directory | Check |
 | --- | --- |

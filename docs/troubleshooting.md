@@ -46,13 +46,14 @@ result in your shell's default location can mean you searched the
 wrong directory.
 
 ```sh
-evener doctor sessions
+evener doctor sessions --json
 evener doctor transcript SESSION --format outline
 ```
 
-Replace `SESSION` with the session ID from the first command.
-If it occurs in several projects, use the listed `proj:PROJECT:ID`. Check
-the list of sessions it couldn't read, too. If Doctor reports
+Look for the matching entry in `sessions` or `unreadable`. Replace
+`SESSION` with its `transcript_ref`. If that field is empty, follow
+[Doctor session selectors](cli.md#doctor-session-selectors) to name
+the project explicitly. If Doctor reports
 `unsupported transcript format`, keep the original files. Evener
 reads version 2. An operator can
 [check for version 1 and convert a private copy](../cmd/evener-transcript-v2-upgrade/README.md).
@@ -120,7 +121,7 @@ See [how to steer or stop work](daily-work.md#send-steer-or-stop).
 These read what's on disk and change nothing:
 
 ```sh
-evener doctor sessions
+evener doctor sessions --json
 evener doctor transcript SESSION --format outline
 evener doctor apilog SESSION --errors
 ```
@@ -148,6 +149,11 @@ waiting their turn and in `pending_executions` for unfinished work.
 After **Stop**, `queue_held` means the queue is paused. If `steering_held`
 is true, pending steering waits for you to resume it.
 
+Doctor reads the session's mutation journal. Older requests to an
+external ACP harness can have receipts only in `acp.json`. If you have
+the original client mutation ID, an AppWire client can ask the hub for
+`evener/mutation/status` to check both stores.
+
 A missing receipt leaves the outcome open. The request may never have arrived,
 the daemon may have failed before saving it, or an older version may have
 discarded the record. Check the conversation, files, and any external service
@@ -158,8 +164,11 @@ before you send the request again.
 Evener leaves API logging off by default. An empty or missing log tells you
 nothing about how many requests reached the provider. If you need a new
 recording, review what the task will send first. Logs may contain private
-request and response bodies, including in separate delegate files. Enable
-`api_log` for a new session or use `--api-log on` for a one-shot run.
+request and response bodies, including in separate delegate files. In **New session**,
+open **Advanced**, choose the Evener harness, and set **Log API
+requests** to **On**. The form can remember your choice. Reopen it
+for that directory and select **Off** before the next launch.
+For a CLI run, use `--api-log on`.
 Repeating a request can incur charges.
 
 Run `evener doctor apilog SESSION --summary` for totals. Use `--errors` to
