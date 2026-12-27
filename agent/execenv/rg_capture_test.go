@@ -429,13 +429,13 @@ func TestGrepRgDisclosesWhenTheTailRecordIsCapped(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A single named file's records carry no path, so a record can be tiny. The
-	// cap holds two bytes of the first one, and what it really drops — six bytes
-	// of that record — is far less than the omission text the five capped slots
-	// of the tail add.
+	// cap holds two bytes of the first record; after resync the tail window holds
+	// a short record followed by five capped records, so keeping the last five
+	// drops the short record too.
 	stubGrepRetainedBytes(t, 2)
 	record := "1:x\n"
 	huge := "1:" + strings.Repeat("n", rgTailSlotBytes-2) + "\n"
-	stream := record + strings.Repeat(huge, rgTailRecords)
+	stream := record + "2:s\n" + strings.Repeat(huge, rgTailRecords)
 	env := rgFakeRgEnv(t, root, rgStreamFixture(t, t.TempDir(), "rg", []byte(stream)))
 
 	res, err := env.GrepStructured(context.Background(), "x", file, "", false, 100, "content")
