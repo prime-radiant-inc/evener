@@ -46,6 +46,26 @@ A health reply only means the hub is running. `providers list` shows what's conf
 
 To test a provider for real, `evener providers list --check` asks for its model list. `evener providers probe INSTANCE` can send small requests that cost money, and `--write` also changes your settings.
 
+## A message is waiting or came back
+
+Return to the same session on the device and browser profile that
+sent the message. Check the conversation and any work the agent
+may have started. Keep local drafts and original attachments until
+you know what arrived. Clearing site data can destroy the only copy.
+
+| In the browser | What to do |
+| --- | --- |
+| **Waiting to send** | Reconnect. If **Edit message** or **Remove from queue** is available, you can use it while offline for a message still on this device. |
+| **Canceled by Stop** | Choose **Retry** to put the message at the end of the line. You can also edit or remove a local message. |
+| **Delivery uncertain** | Wait for the session to catch up. If needed, use **Retry** when available. Changing the message or typing a new copy can run the work twice. Removing it locally cannot recall a send. |
+| A refused message returns | First check whether a previous attempt already started the work. Editing and sending the returned text can repeat it. If you're writing something else, look for the refused message below the conversation. **Edit message** adds its text after your draft. Check the combined request before sending. |
+| **Destination deleted** | Use **Copy** to save the words. Keep the original files separately. |
+
+On iPhone, look above the message box for a waiting message and open
+**More** for extra actions. If Edit warns the message may still be
+queued, check the queue and conversation before sending the draft.
+See [how to steer or stop work](daily-work.md#send-steer-or-stop).
+
 ## Settings and files
 
 | What you see | Fix |
