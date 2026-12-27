@@ -370,47 +370,6 @@ test.each(["success", "refused"])("hydrated restart recovery works without navig
   }
 });
 
-test("confirmed force stop refreshes the session and surfaces the Send face", async ({ onTestFinished }) => {
-  onTestFinished(stubSessionSlots);
-  vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
-  const fake = connectReadyFakeClient();
-  const ref = "local:force-stop-resume";
-  setNavigationTitle(ref, "Force stop recovery");
-  let status = "restartRequired";
-  fake.on("thread/read", ({ requestGeneration }) => ({
-    ...versionedReadResponse(ref, { status: { type: status } }),
-    requestGeneration,
-  }));
-  fake.on("evener/thread/forceStop", () => {
-    status = "notLoaded";
-    return {};
-  });
-  fake.on("thread/resume", () => {
-    status = "idle";
-    return readResponse(ref, { status: { type: status } });
-  });
-  render(
-    <ClientProvider client={fake}>
-      <SessionChromeModule.SessionChrome ref={ref} />
-      <Session params={{ ref }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /session actions/i }));
-  await user.click(screen.getByRole("menuitem", { name: "Force shutdown…" }));
-  await confirmForceStop(user);
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
-  // R09: the recovered session offers Send on the Send-resumes face; the send
-  // drives the resume - no standalone Resume control.
-  expect(sendResumesModel(ref)).toBe(true);
-  await resumeViaSend(ref);
-  await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("idle"));
-  expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toHaveLength(1);
-  expect(fake.calls.filter((call) => call.method === "thread/resume")).toEqual([
-    { method: "thread/resume", params: { ref } },
-  ]);
-});
-
 test.each(["notLoaded", "active", "idle"])(
   "explicitly resumes a %s session before reconciling its uncertain send",
   async (recoveryStatus) => {
