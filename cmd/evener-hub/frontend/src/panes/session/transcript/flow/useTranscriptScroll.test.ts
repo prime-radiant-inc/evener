@@ -2700,35 +2700,6 @@ describe("the error anchor (failed turn)", () => {
     expect(result.current.pillError).toBe(true);
   });
 
-  test("a failed turn appended while scrolled away becomes the error anchor", () => {
-    const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-
-    expect(result.current.pillError).toBe(true);
-  });
-
-  // Wire-true siblings (review finding): the test above constructs t2
-  // already-failed-with-an-item in one step. The REAL turn/completed
-  // EventError path settles with a BARE stamp instead - itemsView:"", no
-  // items array (see reducer.test.ts's own failed-turn coverage) - so
-  // itemCount never grows because of the failing turn itself, either at
-  // all (this first test) or at the moment it actually fails (the second,
-  // which streams a real item first). Both must still anchor.
-  test("a turn that fails via a bare stamp (itemsView:'', no items ever - the real wire's EventError shape) still becomes the error anchor", () => {
-    const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
-
-    rerender({
-      model: model([turn("t1", ["i1"]), { id: "t2", status: "failed", items: [], error: { message: "boom" } }]),
-    });
-
-    expect(result.current.pillError).toBe(true);
-    // No items ever attached to t2 - count stays 0, the failure alone is
-    // the news (NewContentPill's own render gate handles this - see its
-    // test file).
-    expect(result.current.pillCount).toBe(0);
-  });
-
   test("a turn that streamed an item earlier, then settles via a bare failed stamp (no NEW items at the settle itself), still becomes the error anchor", () => {
     const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
 
@@ -2751,33 +2722,6 @@ describe("the error anchor (failed turn)", () => {
     });
 
     expect(result.current.pillError).toBe(true);
-  });
-
-  test("a turn carrying an error object (status not necessarily 'failed') also anchors", () => {
-    const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { error: { message: "rate limited" } })]) });
-
-    expect(result.current.pillError).toBe(true);
-  });
-
-  test("a failed turn arriving while the reader is at the bottom never creates an anchor", () => {
-    const { result, rerender } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-
-    expect(result.current.pillError).toBe(false);
-    expect(result.current.pillCount).toBe(0);
-  });
-
-  test("a bare-stamp failure (no item growth at all) arriving at the bottom still never anchors", () => {
-    const { result, rerender } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
-
-    rerender({
-      model: model([turn("t1", ["i1"]), { id: "t2", status: "failed", items: [], error: { message: "boom" } }]),
-    });
-
-    expect(result.current.pillError).toBe(false);
   });
 
   test("the FIRST failed turn is remembered; a later failure does not overwrite the active anchor", () => {
@@ -3054,45 +2998,6 @@ describe("the error anchor (failed turn)", () => {
     expect(result.current.pillError).toBe(true);
   });
 
-  test("the pill's arrow points down when there is no error anchor", () => {
-    const { result, rerender, el, setVisibleRange } = mountScroll({
-      metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-    });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
-    expect(result.current.pillCount).toBe(1);
-    expect(result.current.pillError).toBe(false); // No error anchor
-
-    act(() => {
-      setVisibleRange({ startIndex: 0, endIndex: 0 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillArrowDirection).toBe("down");
-  });
-
-  test("the pill's arrow points up when the error anchor is above the visible range", () => {
-    const { result, rerender, el, setVisibleRange } = mountScroll({
-      metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-    });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-    expect(result.current.pillError).toBe(true);
-    expect(result.current.pillArrowDirection).toBe("down"); // Initially no visible range
-
-    // Scroll so the visible range is far below the anchor (index 1)
-    act(() => {
-      setVisibleRange({ startIndex: 5, endIndex: 9 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillArrowDirection).toBe("up"); // Anchor (index 1) is above visible range
-  });
-
   test("the arrow stops pointing up once the landing brings the failed row into view and the anchor clears", () => {
     const { result, rerender, el, setVisibleRange } = mountScroll({
       metrics: SCROLLED_AWAY,
@@ -3127,44 +3032,6 @@ describe("the error anchor (failed turn)", () => {
     expect(result.current.pillArrowDirection).toBe("down");
   });
 
-  test("the pill's arrow points down when the error anchor is within or below the visible range", () => {
-    const { result, rerender, el, setVisibleRange } = mountScroll({
-      metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-    });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-    expect(result.current.pillError).toBe(true);
-
-    // Scroll so the visible range includes the anchor (index 1)
-    act(() => {
-      setVisibleRange({ startIndex: 1, endIndex: 1 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillArrowDirection).toBe("down"); // Anchor is in visible range
-  });
-
-  test("the pill's arrow points down when the error anchor is below the visible range", () => {
-    const { result, rerender, el, setVisibleRange } = mountScroll({
-      metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-    });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-    expect(result.current.pillError).toBe(true);
-
-    // Scroll so the visible range is above the anchor (index 1)
-    act(() => {
-      setVisibleRange({ startIndex: 0, endIndex: 0 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillArrowDirection).toBe("down"); // Anchor is below visible range
-  });
-
   // Wire-true siblings (review finding): the failed-turn rows below construct t2
   // already-failed-with-an-item in one step. The REAL turn/completed EventError
   // path settles with a BARE stamp instead - itemsView:"", no items array (see
@@ -3188,6 +3055,9 @@ describe("the error anchor (failed turn)", () => {
       1,
     ],
     [
+      // No items ever attached to t2 - count stays 0, the failure alone is
+      // the news (NewContentPill's own render gate handles this - see its
+      // test file).
       "a turn that fails via a bare stamp (itemsView:'', no items ever - the real wire's EventError shape) still becomes the error anchor",
       SCROLLED_AWAY,
       { id: "t2", status: "failed", items: [], error: { message: "boom" } },
