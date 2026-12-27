@@ -110,7 +110,7 @@ Put options before positional arguments.
 | `evener plugin install --yes PLUGIN@MARKETPLACE` | Install with enabled on and auto-upgrade off |
 | `evener plugin list [--effective] [--plugin-dir DIR] [--json]` | Installed entries, or default CLI selection with the given directories under `--effective` |
 | `evener plugin enable PLUGIN@MARKETPLACE` or `evener plugin disable PLUGIN@MARKETPLACE` | Change the default |
-| `evener plugin upgrade PLUGIN@MARKETPLACE`, or `upgrade --all` | Upgrade one, or every installed plugin |
+| `evener plugin upgrade PLUGIN@MARKETPLACE`, or `upgrade --all` | Try one upgrade, or all eligible installations regardless of automatic opt-in |
 | `evener plugin auto-upgrade [--off] PLUGIN@MARKETPLACE` | Opt in or out of automatic upgrades |
 | `evener plugin check-now [--json]` | Run one upgrade pass for opted-in plugins |
 | `evener plugin remove PLUGIN@MARKETPLACE` | Uninstall |

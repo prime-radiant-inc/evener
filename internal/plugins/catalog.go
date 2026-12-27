@@ -80,13 +80,10 @@ type catalogHeader struct {
 
 // ParseCatalog reads <marketplaceRoot>/.claude-plugin/marketplace.json.
 //
-// The top-level fields and the plugin list itself must be well-formed JSON —
-// a malformed marketplace.json still fails outright. But each element of
-// "plugins" is decoded independently: a plugin whose source is an
-// unsupported/unknown kind (Source.UnmarshalJSON's only error path) is
-// skipped and its name recorded in Catalog.SkippedPlugins instead of failing
-// ParseCatalog for the whole marketplace (design spec §7) — every other
-// plugin in the marketplace remains browsable and installable.
+// An invalid header or malformed JSON fails the read. Decode entries
+// separately so a bad field or unknown source kind only drops that entry.
+// SkippedPlugins records its name when available. Successful decoding
+// alone does not guarantee that a source can be installed.
 //
 // The read goes through readMetadataFile's non-blocking open, so a FIFO
 // substituted for the catalog fails here instead of parking on the open. That
