@@ -123,9 +123,22 @@ Opening the log for session ownership can truncate an incomplete tail.
 
 ## Reconstruct a lost transcript
 
-`evener doctor reconstruct` applies only when an external AgentsView `sessions.db` archive holds the missing conversation and the root session's `.meta.json` still exists. The hub's `index.db` is not that archive. If the original transcript exists, use a backup instead. Forked or delegated histories and mismatched metadata are refused.
+When the transcript is missing, keep writers stopped. Prefer a verified
+backup. If none survives, `evener doctor reconstruct` can stage readable
+history from an external AgentsView `sessions.db` and the root session's
+`.meta.json`. The hub's `index.db` cannot supply it. Stop if the
+transcript exists, the IDs differ, or the session is a fork or delegate.
 
-Work on private copies of the database and the metadata file, and keep the originals and their checksums. Copy the database with SQLite's backup operation or with its writer stopped; copying the main file while it is live can lose WAL contents. The output directory must not exist yet and should be outside the live state root.
+Preserve the originals and their checksums. Set `session` to the bare
+ID from the metadata. The command also accepts `local:ID` but rejects
+`proj:PROJECT:ID`. Set `archive_copy` to a consistent SQLite backup and
+`meta_copy` to the private metadata copy. Use SQLite's backup operation
+so the copy includes committed changes in the write-ahead log.
+Set `staging` to a new path under an existing private directory outside
+live state and any `evener/projects` tree. When supplying a journal,
+set `mutations_copy` to its private copy. Check it in the same shell
+with `: "${mutations_copy:?}"` first. An empty path silently omits
+identity recovery.
 
 ```sh
 evener doctor reconstruct "$session" \
@@ -135,12 +148,27 @@ evener doctor reconstruct "$session" \
 
 Add `--mutations "$mutations_copy"` if the matching mutation journal survives. It recovers input identities, not a runnable queue. On a nonzero exit, preserve the inputs and check the reported failure before trying a fresh staging directory.
 
-Then read `report.json` in the staging folder. Compare `recovered_through` with `metadata_updated_at`, since the metadata may describe later work the archive lacks. Review `missing_tool_outputs`, `historical_attention_records` and `limitations`. Check `transcript_sha256` and `source_snapshot_sha256` (the second is of the normalized `source-snapshot.json`), and recheck the original hashes.
+Check `session_id` and `transcript_path` in `report.json`. Compare
+`recovered_through` with `metadata_updated_at`. The archive end can
+be missing and the metadata can describe later work. Read
+`missing_tool_outputs`, `historical_attention_records`, and `limitations`.
+Check `transcript_sha256` against the staged transcript and
+`source_snapshot_sha256` against `source-snapshot.json`. Recheck the
+original hashes. IDs can recur across projects. Compare the snapshot's
+`WorkingDir` and `StartedAt` with `env_info.working_dir` and `created_at`
+in the metadata. Resolve any discrepancy. Treat archived prompts
+as evidence only.
 
 ```sh
-evener doctor sessions --state-dir "$staging" --json
-evener doctor transcript "$session" --state-dir "$staging" --format outline
-evener doctor transcript "$session" --state-dir "$staging" --range last:10
+evener doctor sessions --state-dir "${staging:?}" --json
+evener doctor transcript "${session:?}" --state-dir "${staging:?}" --format outline
+evener doctor transcript "${session:?}" --state-dir "${staging:?}" --range last:10
 ```
+
+These commands show a listing, outline, and preview. For full text
+and arguments, inspect a short range privately with `--range last:2
+--full-text --json`. Compare fields in the staged JSONL with the
+source snapshot. Keep the result offline. Restarting the hub can
+run accepted work from a crashed session.
 
 The result is readable history only. It does not recover jobs, delegates, task lists, queues, processes, pending notices, media or provider replay data, and it is not safe to assume the session can resume. A missing tool output says nothing about whether the tool succeeded. Do not install the staged files over live state.

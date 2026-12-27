@@ -160,7 +160,7 @@ Use the same root for listing and reading. The default is `EVENER_STATE_DIR`, th
 | `mutations` | Shows [recorded requests and queued input](troubleshooting.md#check-a-missing-reply). |
 | `watches` | Watch deliveries and their limits; `--self-loops` shows runaways only. |
 | `tree` | Parent, delegate and observer sessions; `--observers`, `--depth N`. |
-| `reconstruct` | Rebuilds a lost transcript to a staging copy from an archive; live state is unchanged. |
+| `reconstruct` | [Stages history from an AgentsView archive](troubleshooting.md#a-transcript-is-gone). Takes a bare ID or `local:ID`, `--agentsview-db`, `--meta`, and `--output-dir`. Optional `--mutations` and `--json`. No `--state-dir`. |
 | `sessions` | Sessions by last activity. |
 | `turnids` | Every session, for turn IDs that collide with transcript entry numbers. |
 | `audit` | A named runbook's checks over `--sessions` or `--since`. |

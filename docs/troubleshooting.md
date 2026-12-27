@@ -175,7 +175,23 @@ It passes if your session is listed with nothing unreadable, the transcript show
 
 ## A transcript is gone
 
-Restore it from a backup. If you have none but kept an AgentsView `sessions.db` archive and the session's `.meta.json`, `evener doctor reconstruct` can rebuild a readable copy, though not a resumable session. Copy both files first and follow the [troubleshooting reference](../internal/bundled/skills/operating-evener/references/troubleshooting.md).
+Keep the session stopped. Resuming with only the metadata can create
+an empty transcript. First [check your backup](#check-that-a-backup-restores).
+Preserve any surviving files before you restore anything.
+
+If you have no usable backup, you may still be able to read a copy.
+You need an AgentsView `sessions.db` archive of the conversation and
+the original root session's `.meta.json`. The hub's `index.db` won't
+work. Evener refuses forked or delegated histories.
+
+Follow the [reconstruction guide](../cmd/evener-doctor/RECONSTRUCTION.md)
+to run `evener doctor reconstruct` on private copies. It writes a new
+folder. Check `report.json` for missing tool outputs and compare the
+archive's end time with the last work you remember. The archive may
+end early. A readable transcript gives you no assurance that it's
+safe to resume the session. Check the actual files and any external
+changes before repeating work. Keep the copy offline. Restarting
+the hub can run work that a crashed session already accepted.
 
 ## Report a problem
 
