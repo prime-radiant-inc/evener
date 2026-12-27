@@ -10,10 +10,12 @@ watch can legitimately influence a later one. Even a nonzero
 
 ## INSPECT
 
-Call `doctor_evener` with `command: "watches"`, the target `selector`,
-and `self_loops: true`. To reproduce it, set `ref` to that selector.
+Call `doctor_evener` with `command: "watches"` and the target `selector`
+to list watches. Repeat with `self_loops: true` to isolate recorded
+runaway drops. To reproduce both reads, set `ref` to the same selector.
 
 ```sh
+evener doctor watches "$ref" --json
 evener doctor watches "$ref" --self-loops --json
 ```
 
@@ -37,10 +39,12 @@ and `failures` before concluding that the sweep covered every watch.
   description. Check who sent and received each notification.
 - An empty `watches` array in a complete filtered report means no
   recorded runaway drops. Emit nothing for bounded self-influence.
-- For a watch without a send target, look for `watch notification
-  dropped: runaway` in the transcript of the session that owns the watch journal.
+- Read `watches` without `self_loops` even if the filtered list is
+  empty. For registrations without `send_to`, check the transcript of
+  the session that owns the watch journal for `watch notification dropped: runaway`.
   This guard can stop a chain without recording a dropped send.
-  The usual receiver can be another session.
+  The usual receiver can be another session. If the registration is
+  missing, leave the send target unknown.
 
 ## Interpret the depth
 
