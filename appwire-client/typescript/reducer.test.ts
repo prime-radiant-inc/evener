@@ -18,6 +18,7 @@ import {
   fragmentTurn,
   hydrateWithShaImage,
   positionedFragmentTurn,
+  quotaRetry,
   SHA_IMAGE,
   testEscalation,
   testHydrate,
@@ -3356,37 +3357,6 @@ test("a quota wait's announcement leaves the read's resume instant as it was", (
 // decisions between waits compare stamps, never turn ids and never clocks.
 // The fixtures below use small integer stamps (1, 2, ...) exactly as the wire
 // carries them; resumesAt stays an epoch-ms instant.
-
-type QuotaRetryOverrides = {
-  attempt?: number;
-  waitStartedAt?: number;
-  resumesAt?: number;
-  turnId?: string;
-  model?: string;
-  delayMs?: number;
-  errorClass?: string;
-  groupElapsedMs?: number;
-};
-
-function quotaRetry(overrides: QuotaRetryOverrides): AnyNotification {
-  return {
-    method: "evener/thread/modelRetry",
-    params: {
-      threadId: "thr_t",
-      ref: "ref_t",
-      attempt: overrides.attempt ?? 1,
-      maxAttempts: 0,
-      delayMs: overrides.delayMs ?? 21_600_000,
-      errorClass: overrides.errorClass ?? "quota_exceeded",
-      groupElapsedMs: overrides.groupElapsedMs ?? 5_000,
-      attemptCap: 0,
-      ...(overrides.turnId !== undefined ? { turnId: overrides.turnId } : {}),
-      ...(overrides.model !== undefined ? { model: overrides.model } : {}),
-      ...(overrides.waitStartedAt !== undefined ? { waitStartedAt: overrides.waitStartedAt } : {}),
-      ...(overrides.resumesAt !== undefined ? { resumesAt: overrides.resumesAt } : {}),
-    },
-  };
-}
 
 // A pane-open wait's lifecycle in one shape: the start announcement carries
 // the stamp and the absolute instant, the wake carries the stamp alone, and

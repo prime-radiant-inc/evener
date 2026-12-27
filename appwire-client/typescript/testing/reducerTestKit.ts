@@ -4,6 +4,7 @@ import type { ThreadModel } from "../model";
 import { applyNotification } from "../reducer";
 import { hydrateThread } from "../transcriptHistory";
 import type {
+  AnyNotification,
   HistoryUpdatedParams,
   InputItem,
   QueueState,
@@ -156,6 +157,39 @@ export function testEscalation(overrides: Partial<SandboxEscalationRequested> = 
     kind: "file_tool",
     deniedPath: "/etc/passwd",
     ...overrides,
+  };
+}
+
+type QuotaRetryOverrides = {
+  attempt?: number;
+  waitStartedAt?: number;
+  resumesAt?: number;
+  turnId?: string;
+  model?: string;
+  delayMs?: number;
+  errorClass?: string;
+  groupElapsedMs?: number;
+  threadId?: string;
+  ref?: string;
+};
+
+export function quotaRetry(overrides: QuotaRetryOverrides): AnyNotification {
+  return {
+    method: "evener/thread/modelRetry",
+    params: {
+      threadId: overrides.threadId ?? "thr_t",
+      ref: overrides.ref ?? "ref_t",
+      attempt: overrides.attempt ?? 1,
+      maxAttempts: 0,
+      delayMs: overrides.delayMs ?? 21_600_000,
+      errorClass: overrides.errorClass ?? "quota_exceeded",
+      groupElapsedMs: overrides.groupElapsedMs ?? 5_000,
+      attemptCap: 0,
+      ...(overrides.turnId !== undefined ? { turnId: overrides.turnId } : {}),
+      ...(overrides.model !== undefined ? { model: overrides.model } : {}),
+      ...(overrides.waitStartedAt !== undefined ? { waitStartedAt: overrides.waitStartedAt } : {}),
+      ...(overrides.resumesAt !== undefined ? { resumesAt: overrides.resumesAt } : {}),
+    },
   };
 }
 
