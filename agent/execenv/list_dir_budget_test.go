@@ -701,6 +701,38 @@ func writeListDirBadName(t *testing.T, root string) {
 	}
 }
 
+// TestListDirBudgetListsNonUTF8DirectoryNames pins both arms: a recursive
+// listing must traverse a directory whose name io/fs path validation rejects,
+// exactly as the legacy walk's raw OS paths did, instead of failing the whole
+// page on it. The confined arm reads through descriptors and openat with raw
+// names and never consults io/fs path validation, so a non-UTF-8 name must
+// list identically on both walks.
+func TestListDirBudgetListsNonUTF8DirectoryNames(t *testing.T) {
+	t.Parallel()
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			env, root := arm.build(t)
+			writeListDirBadName(t, root)
+
+			legacy, err := env.ListDirectory(root, 2)
+			if err != nil {
+				t.Fatalf("legacy walk over a non-UTF-8 name: %v", err)
+			}
+			got, err := env.ListDirectoryWithBudget(t.Context(), root, 2, NewDirListBudget(0, 1000, 0))
+			if err != nil {
+				t.Fatalf("a recursive listing must traverse a non-UTF-8 directory name the way the legacy walk does, not error on it: %v", err)
+			}
+			if !slices.Equal(got, legacy) {
+				t.Fatalf("budgeted walk = %v, want exactly the legacy listing %v", got, legacy)
+			}
+			if !slices.ContainsFunc(got, func(e DirEntry) bool { return e.Name == "bad\xff" && e.IsDir }) {
+				t.Fatalf("the non-UTF-8 directory is missing from the listing: %v", got)
+			}
+		})
+	}
+}
+
 // TestListDirBudgetListsDirectoriesWhoseNamesAreNotValidUTF8 pins the
 // traverse a directory whose name io/fs path validation rejects, exactly as
 // the legacy walk's raw OS paths did, instead of failing the whole page on
