@@ -1,6 +1,12 @@
-Evener now looks for file paths in the background. Scroll back through a long conversation while a reply comes in. Let us know if scrolling stutters or you lose your place.
+While Evener is working in a long conversation, look for the activity line just below the title. Scroll back to read older messages. The line should disappear without moving the text. Return to the bottom while work continues and it should reappear. Warnings stay visible.
 
-Ask Evener to list a few file paths from your project as plain text, including the folder and file extension. Watch for the paths to become tappable as the reply streams, without shifting the text. Tap a path to open the file.
+Open and close Find. The title should stay small and in the same place. Open the Session details menu to find the project at the top.
+
+To sign in with a one-time link, run evener hub login-url on an up-to-date hub your iPhone can reach. Paste the fresh link on the pairing screen. Keep the link private.
+
+If Compact context times out, Evener now checks whether compaction started or finished before showing an error.
+
+If Project defaults lists an unreadable configuration file, expand it. You should see an explanation and no option to trust it. If a watch has an invalid interval, you should still be able to open it in Watches.
 
 Known issues: When your iPhone is connected directly to a host's hub, a message from a session on the controller still shows a link to that session. The link does not open yet. Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
 
