@@ -626,16 +626,15 @@ permissive outbound policy.
 **One exception to "the mask wins", for the file tools: Evener's own content.**
 Installed plugins (the plugin store's `cache` and `bundled` directories under
 `~/.config/evener/plugins`) and your skills directory (`~/.config/evener/skills`)
-sit inside the masked `~/.config/evener` by default, but they hold only content
-the session itself loads, such as the skills whose `base_directory` it hands the
-model, and the hook scripts of installed plugins it runs. So in every mode
-(`restricted` included) the file tools read those directories, **read-only**,
-carved out of the mask, and so do spawned processes. The rest of `~/.config/evener` stays masked: hub configuration,
-credentials, and the plugin store's metadata (`known_marketplaces.json`, the
-registries and the marketplace clones), which records marketplace URLs that may
-carry a token. Updated installers prepare managed plugins in private staging,
-remove Git metadata, and audit content before publishing it. Legacy metadata
-moves to a private archive while plugin content keeps its paths.
+sit inside the masked `~/.config/evener` by default. File tools and
+spawned processes can read these directories even in `restricted` mode,
+subject to the checks below. The read-only exception covers whole content
+roots, including [retained revisions](plugin-store.md#account-for-disk-use)
+and plugins the session did not select. The mask still protects credentials,
+hub configuration, marketplace clones, and registry entries whose URLs
+can carry tokens. [Publication and migration](plugin-store.md) keep Git
+metadata out of new managed payloads and archive identifiable legacy
+metadata without moving published directories.
 
 At policy resolution, the probe samples the managed store's completed audit.
 When it records clean content, both backends grant `cache` and `bundled`

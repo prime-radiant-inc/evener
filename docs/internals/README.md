@@ -11,3 +11,4 @@ Start with [architecture](architecture.md), or find the owner of a behavior in [
 - **Hub:** [operations](evener-hub-operations.md), [endpoints](evener-hub-endpoints.md), [state](evener-hub-state.md), [web routing](evener-hub-web-routing.md), [idle retirement](daemon-idle-retirement.md), [Managers](managers.md), [device pairing](device-pairing.md)
 - **Extensions:** [skills](skills.md), [hooks](hooks.md), [MCP](mcp.md)
 - **Measurement and audits:** [Terminal-Bench](terminal-bench.md), [simplification audit](simplification-audit.md)
+- [Plugin storage and session recovery](plugin-store.md) covers revision retention, migrations, and Doctor.

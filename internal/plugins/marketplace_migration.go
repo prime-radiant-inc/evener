@@ -659,15 +659,10 @@ func refusedMarketplaceNames(mk Marketplaces) []string {
 // refusedMarketplaceNames made, sorted so that a name either of two relations
 // puts before another migrates before it.
 //
-// The directory relation is that a name whose clone resolves strictly inside
-// another's has to move first, or the other's move carries it away: "a/b/.."
-// resolves to <marketplaces>/a, the directory holding "a/b"'s clone, so
-// moving it first would take that clone and that plugin cache off under a
-// name deriving neither. It is also what marketplaceDirsAreItsOwn counts on
-// when it passes over another refused name as an owner: a name whose
-// directories are inside this one's has already left, so a directory still
-// under the name is the name's own to move. The clone answers for the pair —
-// the cache a name derives sits at the same depth under the cache directory.
+// Process nested clone or cache paths first. Moving an outer clone can
+// carry an inner clone away. A nested cache also affects ownership even
+// though publication paths stay fixed. Resolve both trees independently
+// because a symlink can nest one pair but leave the other pair separate.
 //
 // The key relation is that a name ending in "@<other>" has to re-key first,
 // or the other's exact "@<other>" suffix cuts that much off its keys and
@@ -711,11 +706,6 @@ func (m *Manager) migrationOrder(names []string) ([]string, error) {
 		}
 		cached[name] = derivedCache
 	}
-	// A name goes before another where either directory of its own sits inside
-	// one of that other's. Both are asked because either can nest alone: a
-	// symlink under one of the store's directories nests a cache inside
-	// another's while the clones are siblings, and the outer cache's move would
-	// carry the inner one's files away just as the clone's would.
 	nestedIn := func(a, b string) bool {
 		if dirInStore(marketplaces, clone[a]) && clone[a] != clone[b] && pathWithinDir(clone[b], clone[a]) {
 			return true
@@ -808,12 +798,9 @@ func pathComponentName(name string) bool {
 // cannot have them has none to move, so nothing is probed for it, and probing is
 // what fails the whole migration.
 //
-// The whole name's length is deliberately not the question: two legal 200-byte
-// components are a real clone and cache even though the name is 401 bytes, and
-// those directories have to move. Control characters are not excluded here even
-// though usableMarketplaceName excludes them from a name the migration invents:
-// a filesystem that takes them holds their directories, and those move like any
-// other.
+// A long name can consist of several legal components. Its clone and
+// cache can still exist, so include them in ownership checks even if
+// the replacement name will need a different spelling.
 func nameCanHaveDirectories(name string) bool {
 	if strings.ContainsRune(name, 0) {
 		return false
@@ -1132,17 +1119,11 @@ func anotherKeyInstallsUnder(reg Registry, own, dir string) bool {
 	return false
 }
 
-// marketplaceDirsAreItsOwn reports whether the two directories a recorded name
-// derives are this marketplace's to move: inside the store, and none of them
-// another recorded marketplace's. Ownership rather than containment is what the
-// move has to ask, because a refused name can alias another entry's
-// directories — "a/b" recorded beside a valid "a" derives a subdirectory of a's
-// clone and the cache directory of a's plugin "b", and "./x" beside "x" cleans
-// to x's own two — and moving those would leave that marketplace recording a
-// clone that is no longer there and its plugins pointing at moved paths. When
-// they are not its own, the marketplace that owns them is named too; a name
-// whose own directories fall outside the store is nobody's, so that name is
-// then empty.
+// marketplaceDirsAreItsOwn checks containment and ownership before a
+// clone move. A refused name such as "a/b" can derive both a directory
+// inside a's clone and the cache of a's plugin b. Preserve the other
+// record's paths. On a conflict return the owner, or an empty name for
+// directories outside the store.
 func (m *Manager) marketplaceDirsAreItsOwn(mk Marketplaces, reg Registry, name string) (bool, string, error) {
 	inStore, err := m.marketplaceDirsInStore(name)
 	if err != nil || !inStore {

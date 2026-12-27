@@ -42,7 +42,7 @@ Later locations win over earlier ones when two skills share a name:
 
 `.claude/skills/` is not scanned. Only immediate subdirectories of each location are read. Symlinked directories and `SKILL.md` files work, including links that point outside the location. A broken link is reported without hiding the other skills.
 
-If the winning file for a name is invalid, the name is unavailable; Evener does not fall back to a lower one. A collision is reported the first time the name is used. **Settings → Extensions → Skill directories** shows this order for a host and edits `skills_dirs`. `EVENER_NO_USER_SKILLS=1` drops locations 2 and 3, installed plugins' skills, and user commands.
+If the winning file for a name is invalid, the name is unavailable; Evener does not fall back to a lower one. A collision is reported the first time the name is used. **Settings → Extensions → Skill directories** shows this order for a host and edits `skills_dirs`. In native sessions, `EVENER_NO_USER_SKILLS=1` skips locations 2, 3, and 6, including skills in `--plugin-dir`, and skips user-global commands. It keeps `--skills-dir`. Plugin hooks can still run.
 
 A new or renamed skill appears in a new session. Edits to a body apply the next time the skill loads. Deleting a skill does not remove instructions already in a conversation.
 
@@ -60,7 +60,13 @@ A new or renamed skill appears in a new session. Edits to a body apply the next 
 
 ## Companion files and size
 
-Put scripts and reference material next to `SKILL.md` and refer to them by relative path. `use_skill(skill_name="<name>", doc="references/topic.md")` loads one. They are read only when needed, under the usual tool permissions. In `restricted` sandbox mode the Evener plugin store and user skills directory stay readable; other locations such as `skills_dirs` or `~/.agents/skills/` need a readable root that covers them.
+Put scripts and reference material next to `SKILL.md` and refer to them by relative path. `use_skill(skill_name="<name>", doc="references/topic.md")` loads one. They are read only when needed, under the usual tool permissions. In `restricted` mode, check the sandbox's read roots.
+The default plugin store's `cache` and `bundled` directories have
+read-only exceptions subject to the mask checks. The user config
+skills directory normally has the same exception. Setting
+`EVENER_NO_USER_SKILLS=1` removes it for that directory.
+Other locations such as `skills_dirs` or `~/.agents/skills/` need
+a readable root that covers them.
 
 A skill body is delivered whole or not at all. If it does not fit the model's context or a configured `use_skill` output limit, the load fails. Move detail that is only sometimes needed into companion files.
 
