@@ -139,8 +139,6 @@ func TestAdmissionStopsALauncherThatNeverReportsOnceTheContextEnds(t *testing.T)
 // A host that does not let evener see whether the sandbox is held refuses
 // the command rather than waiting for its context.
 func TestBwrapAdmissionRefusesWhenTheSandboxCannotBeObserved(t *testing.T) {
-	saved := readHeldSyscall
-	t.Cleanup(func() { readHeldSyscall = saved })
 	for name, readErr := range map[string]error{"denied": unix.EACCES, "absent": unix.ENOENT} {
 		t.Run(name, func(t *testing.T) {
 			facts := requireRealBwrap(t)
@@ -148,6 +146,8 @@ func TestBwrapAdmissionRefusesWhenTheSandboxCannotBeObserved(t *testing.T) {
 			work := varTmpDir(t)
 			w := grantWrapper(t, facts, SandboxPolicy{Mode: ModeWorkspaceWrite}, work)
 			marker := filepath.Join(work, "marker")
+			saved := readHeldSyscall
+			t.Cleanup(func() { readHeldSyscall = saved })
 			readHeldSyscall = func(int) ([]byte, error) { return nil, readErr }
 			cmd, _ := confinedScript(t, w, "echo x > "+marker)
 			if err := w.Confine(cmd, work); err != nil {
