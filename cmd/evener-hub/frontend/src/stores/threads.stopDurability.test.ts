@@ -834,6 +834,12 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     expect(transfers.length).toBe(1);
     unsubscribePersistence();
     expect(persistedRefs.some((refs) => refs.includes("ref_a"))).toBe(true);
+    // The cross-tab half of the settle (issue #6520): the tab that retires the
+    // recovery refreshed its own projection through notifyMutationPersistence,
+    // but sibling tabs cache the stale row with nothing local to clear it. The
+    // retire must also announce on the outbox's broadcast channel, so the
+    // siblings' discovery re-projects and drops the stale row.
+    expect(wakeups).toContainEqual({ version: 1, targetRef: "ref_a" });
     storage.close();
   });
 
