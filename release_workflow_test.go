@@ -1,6 +1,7 @@
 package evener_test
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -281,10 +282,25 @@ func readAction(t *testing.T, path string) githubActionsAction {
 	return action
 }
 
-// stepWithString returns a step's `with` string value, or "" when unset.
+func readActionSteps(t *testing.T, path string) []githubActionStep {
+	t.Helper()
+	action := readAction(t, path)
+	if len(action.Runs.Steps) == 0 {
+		t.Fatalf("%s has no steps", path)
+	}
+	return action.Runs.Steps
+}
+
+// stepWithString returns a step's `with` scalar as text, or "" when unset.
 func stepWithString(step githubActionStep, key string) string {
-	value, _ := step.With[key].(string)
-	return value
+	value, ok := step.With[key]
+	if !ok || value == nil {
+		return ""
+	}
+	if text, ok := value.(string); ok {
+		return text
+	}
+	return fmt.Sprint(value)
 }
 
 // firstRepoCommand returns the first git or gh invocation in a run script, or

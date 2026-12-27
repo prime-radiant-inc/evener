@@ -258,7 +258,7 @@ func TestIOSLanesRunTheirChecks(t *testing.T) {
 			}
 		}
 	}
-	if got, want := jobs["kit"].Steps[0].With["sparse-checkout"], "${{ needs.changes.outputs.kit-reads }}"; got != want {
+	if got, want := stepWithString(jobs["kit"].Steps[0], "sparse-checkout"), "${{ needs.changes.outputs.kit-reads }}"; got != want {
 		t.Errorf("the kit lane checks out %v, want %s", got, want)
 	}
 }
@@ -346,7 +346,7 @@ func TestIOSLanesPassedOnTheSameFilesAreSkipped(t *testing.T) {
 		t.Skipf("jq not installed: %v", err)
 	}
 	jobs := readWorkflow(t, iosSwiftWorkflowPath).Jobs
-	changesOutputs := readCacheWorkflow(t, iosSwiftWorkflowPath)["changes"].Outputs
+	changesOutputs := jobs["changes"].Outputs
 	if _, ok := changesOutputs["passed-run"]; ok {
 		t.Errorf("changes still exposes passed-run output: %v", changesOutputs)
 	}
@@ -370,8 +370,8 @@ func TestIOSLanesPassedOnTheSameFilesAreSkipped(t *testing.T) {
 	if want := "${{ github.event_name == 'push' && !cancelled() && needs.changes.outputs.key && needs.kit.result == 'success' && needs.archive.result == 'success' && needs.simulator.result == 'success' }}"; record.If != want {
 		t.Errorf("the pass is recorded if %q, want %q", record.If, want)
 	}
-	if want := "${{ needs.changes.outputs.key }}"; record.With["name"] != want {
-		t.Errorf("the pass is recorded as %v, want %s", record.With["name"], want)
+	if want := "${{ needs.changes.outputs.key }}"; stepWithString(record, "name") != want {
+		t.Errorf("the pass is recorded as %v, want %s", stepWithString(record, "name"), want)
 	}
 	// The key holds all of ios/ and what the kit reads outside it.
 	lists := readIOSLaneLists(t)
@@ -506,7 +506,7 @@ jq -r "$4" <<<"$answer"
 // a push to main may save one. A push and a dispatch start from none, so
 // either shows what a saved build may have hidden.
 func TestIOSSavedBuildsCannotFailALane(t *testing.T) {
-	for lane, job := range readCacheWorkflow(t, iosSwiftWorkflowPath) {
+	for lane, job := range readWorkflow(t, iosSwiftWorkflowPath).Jobs {
 		if _, ok := job.Env["PASSED_RUN"]; ok {
 			t.Errorf("%s: still carries PASSED_RUN in env %v", lane, job.Env)
 		}
@@ -524,7 +524,7 @@ func TestIOSSavedBuildsCannotFailALane(t *testing.T) {
 				if !strings.HasPrefix(job.Env["SAVES"], saves) {
 					t.Errorf("%s: saves when %s", lane, job.Env["SAVES"])
 				}
-			case strings.Contains(step.With["name"], "steps.pack."):
+			case strings.Contains(stepWithString(step, "name"), "steps.pack."):
 				condition = "steps.pack.outputs.name"
 			default:
 				continue
@@ -636,7 +636,7 @@ func runSavedBuildLane(t *testing.T, lane, artifacts, saveAs, passedRun, build s
 		writeTestFile(t, filepath.Join(bin, name), []byte(stub), 0o755)
 	}
 	output := filepath.Join(runner, "output")
-	jobs := readCacheWorkflow(t, iosSwiftWorkflowPath)
+	jobs := readWorkflow(t, iosSwiftWorkflowPath).Jobs
 	job := jobs[lane]
 	passed := passedRun
 	if job.Env["PASSED_RUN"] != "" {
@@ -649,7 +649,7 @@ func runSavedBuildLane(t *testing.T, lane, artifacts, saveAs, passedRun, build s
 		return strings.NewReplacer("${{ steps.pack.outputs.name }}", name,
 			"${{ matrix.part }}", "session", "${{ matrix.tests }}", "-only-testing:Smoke").Replace(value)
 	}
-	execute := func(step cacheWorkflowStep) error {
+	execute := func(step githubActionStep) error {
 		cmd := exec.Command("bash", "-e", "-c", expand(step.Run))
 		cmd.Dir = root
 		cmd.Env = append(gittest.Env(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -675,9 +675,9 @@ func runSavedBuildLane(t *testing.T, lane, artifacts, saveAs, passedRun, build s
 					t.Fatal(err)
 				}
 			}
-		case strings.Contains(step.With["name"], "steps.pack."):
+		case strings.Contains(stepWithString(step, "name"), "steps.pack."):
 			if saveAs != "" {
-				zipArtifact(t, filepath.Join(root, step.With["path"]), filepath.Join(artifacts, saveAs+"-"+expand(step.With["name"])+".zip"))
+				zipArtifact(t, filepath.Join(root, stepWithString(step, "path")), filepath.Join(artifacts, saveAs+"-"+expand(stepWithString(step, "name"))+".zip"))
 			}
 		case strings.Contains(step.Run, "ios/scripts/"):
 			if err := execute(step); err != nil {
