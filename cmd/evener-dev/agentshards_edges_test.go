@@ -34,11 +34,11 @@ func TestSignalHandlerNonSyscallSignal(t *testing.T) {
 	// shard waits for a slot, the first is known to be running.
 	cfg.slotWait = func() { signals <- fakeSignal{} }
 	rc := runShards(cfg)
-	if rc != 143 && rc != 0 {
-		t.Fatalf("rc = %d, want 143 (signal processed) or 0 (run completed first)", rc)
+	if rc != 143 {
+		t.Fatalf("rc = %d, want 143 after a non-syscall signal", rc)
 	}
-	if rc == 143 && !strings.Contains(stderr.String(), "interrupted by SIGTERM") {
-		t.Fatalf("rc=143 but stderr missing 'interrupted by SIGTERM': %q", stderr.String())
+	if !strings.Contains(stderr.String(), "interrupted by SIGTERM") {
+		t.Fatalf("stderr missing 'interrupted by SIGTERM': %q", stderr.String())
 	}
 }
 
