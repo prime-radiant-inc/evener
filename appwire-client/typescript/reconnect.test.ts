@@ -14,49 +14,17 @@ import {
   RECONNECT_MAX_MS,
 } from "./client";
 import { ConnectionClosedError, RequestTimeoutError } from "./errors";
-import { FAKE_INITIALIZE_RESULT, FakeSocket } from "./testing/fakeSocket";
+import {
+  connectReady,
+  dialer,
+  FAKE_INITIALIZE_RESULT,
+  FakeSocket,
+  latestSocket,
+  sentFrames,
+  socketAt,
+} from "./testing/fakeSocket";
+import { flushUntil } from "./testing/macrotask";
 import type { InitializeResponse } from "./types.gen";
-
-function sentFrames(fake: FakeSocket): Array<Record<string, unknown>> {
-  return fake.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>);
-}
-
-// flushUntil drains microtask turns until `done()` reports true (or a
-// bounded number of turns elapse, so a genuine hang fails fast instead of
-// silently). Same contract as client.test.ts's helper of the same name;
-// duplicated here because the two test files share no test-utils module.
-async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
-  for (let i = 0; i < maxTurns && !done(); i += 1) await Promise.resolve();
-}
-
-// dialer hands out a socketFactory that mints a fresh FakeSocket on every
-// call, the way a real reconnect dials a new transport each attempt, plus
-// the list of every socket it has minted so far, in dial order.
-function dialer(options: { autoInitialize?: boolean; emitCloseEventOnClientClose?: boolean } = {}): {
-  factory: (url: string) => FakeSocket;
-  sockets: FakeSocket[];
-} {
-  const sockets: FakeSocket[] = [];
-  const factory = () => {
-    const fake = new FakeSocket({
-      autoInitialize: options.autoInitialize ?? true,
-      emitCloseEventOnClientClose: options.emitCloseEventOnClientClose,
-    });
-    sockets.push(fake);
-    return fake;
-  };
-  return { factory, sockets };
-}
-
-function socketAt(sockets: FakeSocket[], index: number): FakeSocket {
-  const s = sockets[index];
-  if (!s) throw new Error(`expected a dialed socket at index ${index}`);
-  return s;
-}
-
-function latestSocket(sockets: FakeSocket[]): FakeSocket {
-  return socketAt(sockets, sockets.length - 1);
-}
 
 // driveFailedAttempts advances through each jittered delay in order and fails
 // the dialed socket before it opens, so the next backoff timer arms. It leaves
@@ -121,15 +89,6 @@ function reconnectHarness(): {
       await flushUntil(() => client.state === "ready");
     },
   };
-}
-
-// connectReady drives the first-dialed socket through open() and returns the
-// pending connect() promise so callers can await the full initialize
-// handshake. Mirrors client.test.ts's helper of the same name.
-function connectReady(sockets: FakeSocket[], client: AppwireClient) {
-  const connecting = client.connect();
-  socketAt(sockets, 0).open();
-  return connecting;
 }
 
 beforeEach(() => {
@@ -919,7 +878,7 @@ describe("AppwireClient close() during heartbeat/reconnect", () => {
     // A stale open() on the aborted attempt's socket — already superseded —
     // must not resurrect the client or start another reconnect attempt.
     socketAt(sockets, 1).open();
-    await flushUntil(() => sockets.length > 2, 5);
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
     expect(client.state).toBe("closed");
     expect(sockets).toHaveLength(2);
   });
@@ -952,7 +911,7 @@ describe("AppwireClient close() during heartbeat/reconnect", () => {
 
     // The rejected in-flight request must not resurrect anything once its
     // rejection is observed on a later microtask turn.
-    await flushUntil(() => false, 5);
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
     expect(client.state).toBe("closed");
     expect(sockets).toHaveLength(2);
   });
