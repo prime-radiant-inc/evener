@@ -872,3 +872,243 @@ func TestSandboxMutations_ProtectedCandidateDoesNotPreemptTheMaskedDenial(t *tes
 		t.Fatalf("masked remove denial = %+v, want DenialMasked and Sensitive (a protected candidate pre-empted the mask)", denied)
 	}
 }
+
+// TestSandboxMutations_KeepsMaskedDenialUnderDeadRoot pins that a masked
+// target under a dead sandbox root is answered by the redacted masked denial,
+// never by the dead-root recovery, which would echo the requested path.
+func TestSandboxMutations_KeepsMaskedDenialUnderDeadRoot(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		layout func(t *testing.T) *LocalExecutionEnvironment
+		target string
+	}{
+		{
+			// T2c: a masked (secret) target is denied by the sandbox, and that typed denial
+			// must win over the dead-root recovery even under a dead root — the recovery
+			// would echo the requested path where the masked denial redacts it.
+			name: "masked path under dead root",
+			layout: func(t *testing.T) *LocalExecutionEnvironment {
+				home := realTempDir(t)
+				worktree := filepath.Join(home, "project")
+				secretDir := filepath.Join(worktree, "secret")
+				mustMkdirAll(t, secretDir)
+				env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{secretDir}}, sbTestHost(home), worktree)
+				deadRootSeed(t, env)
+				if err := os.RemoveAll(worktree); err != nil {
+					t.Fatalf("remove sandbox root: %v", err)
+				}
+				return env
+			},
+			target: "secret/file.txt",
+		},
+		{
+			// T2e: after the captured root is recreated and a masked entry inside it is made
+			// a symlink pointing away from the mask, full symlink resolution follows the
+			// link off the mask while the ancestor-spelled target keeps the alias. The
+			// canonical root joined with the literal in-root tail must still match the mask,
+			// so the masked denial — not the recovery — is returned.
+			name: "masked target under recreated symlink root",
+			layout: func(t *testing.T) *LocalExecutionEnvironment {
+				base := t.TempDir()
+				realParent := filepath.Join(base, "realdir")
+				home := filepath.Join(base, "home")
+				outside := filepath.Join(base, "outside")
+				mustMkdirAll(t, realParent, home, outside)
+				mustSymlink(t, realParent, filepath.Join(base, "link"))
+				worktree := filepath.Join(base, "link", "wt")
+				canonicalSecret := filepath.Join(realParent, "wt", "secret")
+				mustMkdirAll(t, canonicalSecret)
+				env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}}, sbTestHost(home), worktree)
+				deadRootSeed(t, env)
+				if err := os.RemoveAll(filepath.Join(realParent, "wt")); err != nil {
+					t.Fatalf("remove canonical root: %v", err)
+				}
+				mustMkdirAll(t, filepath.Join(realParent, "wt"))
+				mustSymlink(t, outside, filepath.Join(realParent, "wt", "secret"))
+				return env
+			},
+			target: "secret/file.txt",
+		},
+		{
+			// T2g: the working directory can be a subdirectory of the writable root, so the
+			// requested path's literal in-root tail is longer than the request. A masked
+			// entry under that subdirectory, made an outward symlink after the root is
+			// recreated, must still yield the masked denial.
+			name: "masked target under dead subdir cwd",
+			layout: func(t *testing.T) *LocalExecutionEnvironment {
+				base := t.TempDir()
+				realParent := filepath.Join(base, "realdir")
+				home := filepath.Join(base, "home")
+				outside := filepath.Join(base, "outside")
+				mustMkdirAll(t, realParent, home, outside)
+				mustSymlink(t, realParent, filepath.Join(base, "link"))
+				sub := filepath.Join(base, "link", "wt", "sub")
+				canonicalSecret := filepath.Join(realParent, "wt", "sub", "secret")
+				mustMkdirAll(t, canonicalSecret)
+				env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}}, sbTestHost(home), sub)
+				deadRootSeed(t, env)
+				if err := os.RemoveAll(filepath.Join(realParent, "wt")); err != nil {
+					t.Fatalf("remove canonical root: %v", err)
+				}
+				mustMkdirAll(t, filepath.Join(realParent, "wt", "sub"))
+				mustSymlink(t, outside, canonicalSecret)
+				return env
+			},
+			target: "secret/file.txt",
+		},
+		{
+			// T2k: a checkout rooted at the writable root, cwd reached through an ancestor
+			// symlink, and a component of the cwd itself (sub) replaced by an in-root
+			// symlink pointing outside. Resolving the cwd whole follows that link and loses
+			// the literal path, so the literal tail beneath the captured root must still
+			// match the mask.
+			name: "masked target under recreated root in root symlink",
+			layout: func(t *testing.T) *LocalExecutionEnvironment {
+				base := t.TempDir()
+				home := filepath.Join(base, "home")
+				outside := filepath.Join(base, "outside")
+				realRoot := filepath.Join(base, "real", "wt")
+				mustMkdirAll(t, filepath.Join(realRoot, "sub", "secret"), filepath.Join(realRoot, ".git"), home, outside)
+				mustSymlink(t, filepath.Join(base, "real"), filepath.Join(base, "alias"))
+				canonicalSecret := filepath.Join(realRoot, "sub", "secret")
+				cwd := filepath.Join(base, "alias", "wt", "sub")
+				env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}}, sbTestHost(home), cwd)
+				deadRootSeed(t, env)
+				if err := os.RemoveAll(realRoot); err != nil {
+					t.Fatalf("remove canonical root: %v", err)
+				}
+				mustMkdirAll(t, realRoot)
+				// `sub` is a cwd component inside the writable root; replace it with a link
+				// pointing away from the mask.
+				mustSymlink(t, outside, filepath.Join(realRoot, "sub"))
+				return env
+			},
+			target: "secret/file.txt",
+		},
+		{
+			// T2d: the mask may be spelled through the canonical root while the target is
+			// spelled through a symlinked ancestor. Under a dead root the masked denial —
+			// and its Sensitive redaction — must still win over the recovery, or the
+			// recovery would echo the masked target.
+			name: "masked target under dead symlink root",
+			layout: func(t *testing.T) *LocalExecutionEnvironment {
+				base := t.TempDir()
+				realParent := filepath.Join(base, "realdir")
+				home := filepath.Join(base, "home")
+				mustMkdirAll(t, realParent, home)
+				mustSymlink(t, realParent, filepath.Join(base, "link"))
+				worktree := filepath.Join(base, "link", "wt")
+				canonicalSecret := filepath.Join(realParent, "wt", "secret")
+				mustMkdirAll(t, canonicalSecret)
+				env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}}, sbTestHost(home), worktree)
+				deadRootSeed(t, env)
+				if err := os.RemoveAll(filepath.Join(realParent, "wt")); err != nil {
+					t.Fatalf("remove canonical root: %v", err)
+				}
+				return env
+			},
+			target: "secret/file.txt",
+		},
+		{
+			// F1 (roborev 42975, finding 1): the mask candidate must include the CANONICAL
+			// root joined with the literal in-root tail. With the writable root spelled
+			// through a symlink (/alias -> /real/wt/extra) and the mask spelled canonically
+			// (/real/wt/extra/secret), deleting and recreating the captured root with
+			// `secret` pointing outside makes every raw-spelling candidate miss the mask.
+			// The recovery error would then echo the sensitive relative path instead of
+			// returning the redacted denial. The canonical-root candidate must still match,
+			// so the Sensitive masked denial is returned and the requested path never
+			// reaches the error surface.
+			name: "masked target under dead symlink-spelled root",
+			layout: func(t *testing.T) *LocalExecutionEnvironment {
+				base := t.TempDir()
+				home := filepath.Join(base, "home")
+				realDir := filepath.Join(base, "real")
+				extra := filepath.Join(realDir, "wt", "extra")
+				outside := filepath.Join(base, "outside")
+				canonicalSecret := filepath.Join(extra, "secret")
+				mustMkdirAll(t, home, canonicalSecret, outside)
+				alias := filepath.Join(base, "alias")
+				mustSymlink(t, extra, alias)
+				env := sbTestEnv(t, sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}}, sbTestHost(home), alias)
+				// The writable root is the symlink spelling alone, so the root selection
+				// answers with /alias and the raw-spelling candidate is /alias/secret/...
+				env.Sandbox.FileTool.WriteRoots = []string{alias}
+				deadRootSeed(t, env)
+				// Delete and recreate the captured root's canonical directory, pointing the
+				// masked entry outside the mask.
+				if err := os.RemoveAll(extra); err != nil {
+					t.Fatalf("remove canonical root: %v", err)
+				}
+				mustMkdirAll(t, extra)
+				mustSymlink(t, outside, canonicalSecret)
+				return env
+			},
+			target: "secret/file.txt",
+		},
+		{
+			// F4 (roborev 43007): a candidate that resolves into a PROTECTED surface must
+			// not pre-empt the canonically spelled mask candidate. With /alias ->
+			// /real/wt/extra and a mask at /real/wt/extra/secret, delete and recreate extra
+			// with secret pointing at /real/wt/.git/hooks, which exists. The resolved
+			// spelling then lands on a git-protected path, so the guard used to answer with
+			// the protected denial (Sensitive=false) before ever testing the canonical mask
+			// candidate, exposing the masked basename. Masking is now decided across every
+			// spelling before git protection is.
+			name: "protected candidate does not preempt the masked denial",
+			layout: func(t *testing.T) *LocalExecutionEnvironment {
+				base := t.TempDir()
+				home := filepath.Join(base, "home")
+				worktree := filepath.Join(base, "real", "wt")
+				extra := filepath.Join(worktree, "extra")
+				hooks := filepath.Join(worktree, ".git", "hooks")
+				canonicalSecret := filepath.Join(extra, "secret")
+				mustMkdirAll(t, home, hooks, canonicalSecret)
+				alias := filepath.Join(base, "alias")
+				mustSymlink(t, extra, alias)
+				// Resolve against the REAL worktree, so its existing .git/hooks lands in the
+				// policy's protected paths; then leave the symlink spelling as the only
+				// writable root, which is what makes the resolved candidate protected while
+				// the canonical candidate is masked.
+				rp, err := sandbox.Resolve(
+					sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, DenylistAdd: []string{canonicalSecret}},
+					sbTestHost(home), worktree)
+				if err != nil {
+					t.Fatalf("Resolve: %v", err)
+				}
+				rp.FileTool.WriteRoots = []string{alias}
+				env := NewLocalExecutionEnvironment(alias)
+				env.Sandbox = &rp
+				t.Cleanup(env.Cleanup)
+				deadRootSeed(t, env)
+				// Delete and recreate the captured root's canonical directory, pointing the
+				// masked entry at the protected hooks directory.
+				if err := os.RemoveAll(extra); err != nil {
+					t.Fatalf("remove canonical root: %v", err)
+				}
+				mustMkdirAll(t, extra)
+				mustSymlink(t, hooks, canonicalSecret)
+				return env
+			},
+			target: "secret/id_rsa",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := tc.layout(t)
+			err := env.RemovePath(tc.target)
+			if errors.Is(err, ErrWorkingDirectoryUnavailable) {
+				t.Fatalf("masked target under a dead root got the recovery error, want the masked denial: %v", err)
+			}
+			denied, ok := errors.AsType[*sandbox.DeniedError](err)
+			if !ok {
+				t.Fatalf("masked remove under a dead root = %v, want *sandbox.DeniedError", err)
+			}
+			if denied.ReasonKind != sandbox.DenialMasked || !denied.Sensitive {
+				t.Fatalf("masked remove denial = %+v, want DenialMasked and Sensitive", denied)
+			}
+		})
+	}
+}
