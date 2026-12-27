@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
@@ -30,9 +31,19 @@ func homeRepository(t *testing.T, base string, facts HostFacts) (string, HostFac
 			t.Fatal(err)
 		}
 	}
-	newRepository(t, home)
-	gittest.Run(t, home, "add", "proj", "other")
-	gittest.Run(t, home, "commit", "-q", "-m", "init")
+	files := gitLayout("home repository", func() fstest.MapFS {
+		made := t.TempDir()
+		if err := os.CopyFS(made, os.DirFS(home)); err != nil {
+			t.Fatal(err)
+		}
+		newRepository(t, made)
+		gittest.Run(t, made, "add", "proj", "other")
+		gittest.Run(t, made, "commit", "-q", "-m", "init")
+		return readTree(t, filepath.Join(made, ".git"), withoutLogs)
+	})
+	if err := os.CopyFS(filepath.Join(home, ".git"), files); err != nil {
+		t.Fatal(err)
+	}
 	facts.Home, facts.SessionStateDir, facts.EvenerStateRoots = home, state, []string{state}
 	return home, facts
 }

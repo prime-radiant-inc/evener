@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -441,7 +440,7 @@ func materializeWorktreeHubIn(t *testing.T, n int, base string) (hub string, wor
 	newRepository(t, hub)
 	for i := range n {
 		wt := hub + "-wt-" + strconv.Itoa(i)
-		gittest.Run(t, hub, "worktree", "add", "-q", wt)
+		newWorktree(t, hub, wt)
 		worktrees = append(worktrees, wt)
 	}
 	return hub, worktrees

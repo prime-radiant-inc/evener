@@ -41,12 +41,11 @@ func darwinSeatbeltHost() HostFacts {
 }
 func darwinBareHost() HostFacts { return HostFacts{OS: "darwin", Home: "/Users/tester"} }
 
-// writableMainRepo returns an empty repository of the test's own.
+// writableMainRepo returns a repository of the test's own.
 func writableMainRepo(t *testing.T) string {
 	t.Helper()
-	requireGit(t)
 	root := clean(t.TempDir())
-	gittest.Run(t, root, "init", "-q")
+	newRepository(t, root)
 	return root
 }
 
@@ -120,15 +119,47 @@ func CleanupSandboxTestMain() error {
 	return errors.Join(err, os.RemoveAll(sharedRepo.base))
 }
 
-// repositoryFiles holds what git writes for a repository with one empty commit,
-// without the sample hooks and the logs, which git makes when it needs them.
-var repositoryFiles struct {
-	once  sync.Once
-	files fstest.MapFS
+// gitLayouts holds the trees git wrote for the layouts tests start from, by name.
+// Git makes each one once and the tests get copies, since running it for every
+// test would be a large part of what this package costs.
+var gitLayouts sync.Map
+
+// gitLayout returns the named layout, calling write for it when no test has yet.
+func gitLayout(name string, write func() fstest.MapFS) fstest.MapFS {
+	if made, ok := gitLayouts.Load(name); ok {
+		return made.(fstest.MapFS)
+	}
+	made, _ := gitLayouts.LoadOrStore(name, write())
+	return made.(fstest.MapFS)
 }
 
-// newRepository makes dir a repository with one empty commit. Git makes the first
-// one and the rest are copies, since most tests here need one.
+// readTree returns the files and folders below root that keep accepts, without
+// git's sample hooks.
+func readTree(t *testing.T, root string, keep func(name string) bool) fstest.MapFS {
+	t.Helper()
+	tree, files := os.DirFS(root), fstest.MapFS{}
+	if err := fs.WalkDir(tree, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || strings.HasSuffix(name, ".sample") || !keep(name) {
+			return err
+		}
+		file := &fstest.MapFile{Mode: d.Type() | 0o755}
+		if !d.IsDir() {
+			file.Mode = 0o644
+			file.Data, err = fs.ReadFile(tree, name)
+		}
+		files[name] = file
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// withoutLogs keeps all of a git dir but its logs, which git makes when it needs
+// them.
+func withoutLogs(name string) bool { return name != "logs" && !strings.HasPrefix(name, "logs/") }
+
+// newRepository makes dir a repository with one empty commit.
 func newRepository(t *testing.T, dir string) {
 	t.Helper()
 	newGitDir(t, filepath.Join(dir, ".git"))
@@ -138,34 +169,45 @@ func newRepository(t *testing.T, dir string) {
 func newGitDir(t *testing.T, gitDir string) {
 	t.Helper()
 	requireGit(t)
-	repositoryFiles.once.Do(func() {
+	files := gitLayout("repository", func() fstest.MapFS {
 		made := t.TempDir()
 		gittest.Run(t, made, "init", "-q")
 		gittest.Run(t, made, "commit", "-q", "--allow-empty", "-m", "init")
-		git, files := os.DirFS(filepath.Join(made, ".git")), fstest.MapFS{}
-		if err := fs.WalkDir(git, ".", func(name string, d fs.DirEntry, err error) error {
-			if err != nil || strings.HasSuffix(name, ".sample") {
-				return err
-			}
-			if name == "logs" {
-				return fs.SkipDir
-			}
-			file := &fstest.MapFile{Mode: d.Type() | 0o755}
-			if !d.IsDir() {
-				file.Mode = 0o644
-				file.Data, err = fs.ReadFile(git, name)
-			}
-			files[name] = file
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		repositoryFiles.files = files
+		return readTree(t, filepath.Join(made, ".git"), withoutLogs)
 	})
-	if repositoryFiles.files == nil {
-		t.Fatal("the repository to copy could not be made")
+	if err := os.CopyFS(gitDir, files); err != nil {
+		t.Fatal(err)
 	}
-	if err := os.CopyFS(gitDir, repositoryFiles.files); err != nil {
+}
+
+// newWorktree adds a linked worktree at lane to the repository newRepository made
+// at main, on a new branch of the same name, as git worktree add does. A repository
+// with other commits or tracked files needs git itself.
+func newWorktree(t *testing.T, main, lane string) {
+	t.Helper()
+	const template = "template-worktree"
+	added := gitLayout("worktree", func() fstest.MapFS {
+		made := filepath.Join(t.TempDir(), "made")
+		newRepository(t, made)
+		gittest.Run(t, made, "worktree", "add", "-q", filepath.Join(filepath.Dir(made), template))
+		return readTree(t, filepath.Join(made, ".git"), func(name string) bool { return strings.Contains(name, template) })
+	})
+	if err := os.MkdirAll(lane, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitDir, lane := clean(filepath.Join(main, ".git")), clean(lane)
+	name := filepath.Base(lane)
+	files := fstest.MapFS{}
+	for path, file := range added {
+		files[strings.ReplaceAll(path, template, name)] = file
+	}
+	entry := "worktrees/" + name
+	files[entry+"/HEAD"] = &fstest.MapFile{Mode: 0o644, Data: []byte("ref: refs/heads/" + name + "\n")}
+	files[entry+"/gitdir"] = &fstest.MapFile{Mode: 0o644, Data: []byte(filepath.Join(lane, ".git") + "\n")}
+	if err := errors.Join(
+		os.CopyFS(gitDir, files),
+		os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: "+filepath.Join(gitDir, entry)+"\n"), 0o644),
+	); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -176,7 +218,7 @@ func linkedWorktreeRepo(t *testing.T) string {
 	main := clean(t.TempDir())
 	newRepository(t, main)
 	wt := filepath.Join(filepath.Dir(main), "wt")
-	gittest.Run(t, main, "worktree", "add", "-q", wt)
+	newWorktree(t, main, wt)
 	return clean(wt)
 }
 
