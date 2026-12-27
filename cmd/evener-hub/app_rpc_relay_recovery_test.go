@@ -1758,8 +1758,9 @@ func expectRelayResync(t *testing.T, notifications <-chan appwire.Notification, 
 
 // awaitRelayResync is expectRelayResync for a client that also receives other
 // traffic (navigation invalidations, status frames): those are skipped.
-// The timeout argument is ignored: the shared testwait ceiling bounds the wait.
-func awaitRelayResync(t *testing.T, notifications <-chan appwire.Notification, wantThreadID, wantRef string, _ time.Duration) {
+// The timeout argument is unused and kept only for out-of-lane callers: the
+// plan item replaces per-wait limits with the shared testwait budget.
+func awaitRelayResync(t *testing.T, notifications <-chan appwire.Notification, wantThreadID, wantRef string, unusedTimeout time.Duration) {
 	t.Helper()
 	bound := testwait.Budget(t)
 	timer := time.After(bound)
