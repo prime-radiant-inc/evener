@@ -138,7 +138,7 @@ describe("useSpawnSlashCatalog", () => {
       params: { cwd: "/repo", harness: "evener", launchOverrides: { enabledPlugins: ["b"] } },
     },
     { change: "plugin revision", update: { pluginRevision: 1 }, params: { cwd: "/repo", harness: "evener" } },
-  ])("a %s change starts a new catalog request", async ({ update, params }) => {
+  ])("a $change change starts a new catalog request", async ({ update, params }) => {
     vi.useFakeTimers();
     const client = new FakeClient();
     client.on("evener/spawn/slashCatalog", () => RESPONSE);
