@@ -35,6 +35,7 @@ import {
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
 import { BodyHydrationProvider, hydrateThreadModel } from "./bodyHydration";
 import { SUMMARY_ENTITY_JOB, summaryEntityView } from "./entityView.testFixture";
+import { ThinkBlock } from "./messages/ThinkBlock";
 import { ToolCallItem } from "./ToolCallItem";
 import itemStyles from "./toolcallitem.module.css";
 import { registerToolRenderer, type ToolRendererDescriptor, type ToolRenderProps } from "./toolRenderers";
@@ -182,6 +183,16 @@ test('self-registers under the wire\'s tool-call item type ("commandExecution")'
 test("is memoized ignoring turn identity - a fresh turn object on every streaming delta must not re-render an unrelated settled tool call", () => {
   expect(ToolCallItem.$$typeof).toBe(Symbol.for("react.memo"));
   expect((ToolCallItem as unknown as { compare: unknown }).compare).toBe(ignoringTurn);
+});
+
+const registeredItemRendererRows = [
+  ["the commandExecution item renderer self-registers as a memoized renderer", "commandExecution", ToolCallItem],
+  ["the reasoning item renderer self-registers as a memoized renderer", "reasoning", ThinkBlock],
+] as const;
+
+test.each(registeredItemRendererRows)("%s", (_name, type, Renderer) => {
+  expect(itemRendererFor(type)).toBe(Renderer);
+  expect(Renderer.$$typeof).toBe(Symbol.for("react.memo"));
 });
 
 test("renders the resolved descriptor's summary", () => {
@@ -879,6 +890,137 @@ test("the same tool item id has independent disclosure state in different sessio
   toggleRow(rows[0]!);
   expect(rowIsOpen(rows[0]!)).toBe(true);
   expect(rowIsOpen(rows[1]!)).toBe(false);
+});
+
+interface DisclosureTarget {
+  prepare: () => void;
+  renderSingle: () => ReturnType<typeof render>;
+  renderSessions: () => ReturnType<typeof render>;
+  rows: () => HTMLElement[];
+  isOpen: (row: HTMLElement) => boolean;
+  toggle: (row: HTMLElement) => void;
+}
+
+const toolCallDisclosureTarget: DisclosureTarget = {
+  prepare: () => {
+    registerToolRenderer({ match: "tci_remount", summary: () => "s", body: () => <div>body text</div> });
+    registerToolRenderer({ match: "tci_session_isolation", summary: () => "s", body: () => <div>body text</div> });
+  },
+  renderSingle: () =>
+    renderTools(
+      <ToolCallItem item={item({ id: "item_remount_1", toolName: "tci_remount" })} turn={turn} live={false} />,
+    ),
+  renderSessions: () =>
+    render(
+      <TranscriptRenderProvider config={toolsConfig} surface="readOnly">
+        <ToolCallItem
+          item={item({ id: "same_item", toolName: "tci_session_isolation" })}
+          turn={turn}
+          live={false}
+          sessionRef="session_a"
+        />
+        <ToolCallItem
+          item={item({ id: "same_item", toolName: "tci_session_isolation" })}
+          turn={turn}
+          live={false}
+          sessionRef="session_b"
+        />
+      </TranscriptRenderProvider>,
+    ),
+  rows: () => screen.getAllByTestId("tool-call-item"),
+  isOpen: (row) => rowIsOpen(row),
+  toggle: (row) => toggleRow(row),
+};
+
+const thinkBlockDisclosureTarget: DisclosureTarget = {
+  prepare: () => {},
+  renderSingle: () =>
+    renderAtLevel(
+      toolsConfig,
+      "tb:tools",
+      <ThinkBlock
+        item={item({
+          id: "item_think_remount",
+          type: "reasoning",
+          reasoningSummaries: [["deep thoughts here"]],
+        })}
+        turn={turn}
+        live={false}
+      />,
+    ),
+  renderSessions: () =>
+    render(
+      <TranscriptRenderProvider config={toolsConfig} surface="readOnly">
+        <ThinkBlock
+          item={item({
+            id: "same_item",
+            type: "reasoning",
+            reasoningSummaries: [["deep thoughts here"]],
+          })}
+          turn={turn}
+          live={false}
+          sessionRef="session_a"
+        />
+        <ThinkBlock
+          item={item({
+            id: "same_item",
+            type: "reasoning",
+            reasoningSummaries: [["deep thoughts here"]],
+          })}
+          turn={turn}
+          live={false}
+          sessionRef="session_b"
+        />
+      </TranscriptRenderProvider>,
+    ),
+  rows: () => screen.getAllByRole("group"),
+  isOpen: (row) => (row as HTMLDetailsElement).open,
+  toggle: (row) => fireEvent.click(row.querySelector("summary")!),
+};
+
+// The open/closed state lives in the shared disclosureStore keyed by session
+// plus item id, so an expanded disclosure survives a remount without leaking
+// into the same item id in another session. Both components render at the
+// tools level, where disclosures start closed, and without a custom
+// disclosureScope so disclosureScopeForSession creates per-session scopes.
+const disclosureRemountRows: [string, DisclosureTarget][] = [
+  [
+    "an expanded tool row stays expanded across an unmount+remount with the same item id (store-backed)",
+    toolCallDisclosureTarget,
+  ],
+  [
+    "an expanded settled think block stays open across an unmount+remount with the same item id (store-backed)",
+    thinkBlockDisclosureTarget,
+  ],
+];
+
+test.each(disclosureRemountRows)("%s", (_name, target) => {
+  target.prepare();
+  const { unmount } = target.renderSingle();
+  const row = target.rows()[0]!;
+  expect(target.isOpen(row)).toBe(false);
+  target.toggle(row);
+  expect(target.isOpen(row)).toBe(true);
+  unmount();
+  target.renderSingle();
+  expect(target.isOpen(target.rows()[0]!)).toBe(true);
+});
+
+const disclosureSessionRows: [string, DisclosureTarget][] = [
+  ["the same tool item id has independent disclosure state in different sessions", toolCallDisclosureTarget],
+  ["the same settled think item id has independent disclosure state in different sessions", thinkBlockDisclosureTarget],
+];
+
+test.each(disclosureSessionRows)("%s", (_name, target) => {
+  target.prepare();
+  target.renderSessions();
+  const rows = target.rows();
+  expect(rows).toHaveLength(2);
+  expect(target.isOpen(rows[0]!)).toBe(false);
+  expect(target.isOpen(rows[1]!)).toBe(false);
+  target.toggle(rows[0]!);
+  expect(target.isOpen(rows[0]!)).toBe(true);
+  expect(target.isOpen(rows[1]!)).toBe(false);
 });
 
 test("shell: a nonzero exit alone is NOT failed - it shows the inline exit mark and stays collapsed", () => {
