@@ -10,31 +10,13 @@ import (
 	"time"
 )
 
-// TestTombstoneSessionMetaBlocksWriters pins the deletion protocol: after
-// TombstoneSessionMeta, a writer (including an out-of-process autosave) must
-// refuse to recreate the meta, so a deletion cannot be undone by an in-flight
-// save. The meta itself is left for the caller's sweep.
-func TestTombstoneSessionMetaBlocksWriters(t *testing.T) {
-	dir := t.TempDir()
-	const id = "02wMz5Txv1C3Hut0M8GCeB"
-	if err := SaveSessionMeta(dir, SessionMeta{ID: id, Name: "before"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := TombstoneSessionMeta(dir, id); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveSessionMeta(dir, SessionMeta{ID: id, Name: "resurrected"}); !errors.Is(err, ErrSessionDeleted) {
-		t.Fatalf("save over a tombstone = %v, want ErrSessionDeleted", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "sessions", id+SessionMetaTombstoneSuffix)); err != nil {
-		t.Fatalf("tombstone not written: %v", err)
-	}
-}
-
-// TestUntombstoneSessionMetaRestoresWritability pins the failed-deletion
-// rollback: once the tombstone has been rolled back because a deletion failed
-// while the meta survived, a writer must be able to save again. Leaving the
-// marker would fence every later save for a session that still exists.
+// TestUntombstoneSessionMetaRestoresWritability pins the deletion protocol and
+// its failed-deletion rollback: after TombstoneSessionMeta, a writer (including
+// an out-of-process autosave) must refuse to recreate the meta, so a deletion
+// cannot be undone by an in-flight save. Once the tombstone has been rolled
+// back because a deletion failed while the meta survived, a writer must be able
+// to save again. Leaving the marker would fence every later save for a session
+// that still exists.
 func TestUntombstoneSessionMetaRestoresWritability(t *testing.T) {
 	dir := t.TempDir()
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
@@ -43,6 +25,9 @@ func TestUntombstoneSessionMetaRestoresWritability(t *testing.T) {
 	}
 	if err := TombstoneSessionMeta(dir, id); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sessions", id+SessionMetaTombstoneSuffix)); err != nil {
+		t.Fatalf("tombstone not written: %v", err)
 	}
 	if err := SaveSessionMeta(dir, SessionMeta{ID: id, Name: "blocked"}); !errors.Is(err, ErrSessionDeleted) {
 		t.Fatalf("save over a tombstone = %v, want ErrSessionDeleted", err)
