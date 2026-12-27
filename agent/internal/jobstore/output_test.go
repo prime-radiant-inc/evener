@@ -240,6 +240,44 @@ func TestCreateOutputMetadataPersistenceFailureRemovesArtifacts(t *testing.T) {
 	}
 }
 
+func TestOutputReadsHeadAndTail(t *testing.T) {
+	tests := []struct {
+		name          string
+		capBytes      int64
+		chunks        []string
+		read          func(*OutputStore, int) ([]byte, int64, bool, error)
+		maxBytes      int
+		wantData      string
+		wantTotal     int64
+		wantTruncated bool
+	}{
+		{name: "head returns all bytes", capBytes: 1024, chunks: []string{"line1\n", "line2\n"}, read: (*OutputStore).Head, maxBytes: 1024, wantData: "line1\nline2\n", wantTotal: 12},
+		{name: "tail returns all bytes", capBytes: 1024, chunks: []string{"line1\n", "line2\n"}, read: (*OutputStore).Tail, maxBytes: 1024, wantData: "line1\nline2\n", wantTotal: 12},
+		{name: "head truncates to first bytes", capBytes: 1 << 20, chunks: []string{"aaaaaXXXXX"}, read: (*OutputStore).Head, maxBytes: 4, wantData: "aaaa", wantTotal: 10, wantTruncated: true},
+		{name: "tail truncates to last bytes", capBytes: 1 << 20, chunks: []string{"aaaaaXXXXX"}, read: (*OutputStore).Tail, maxBytes: 4, wantData: "XXXX", wantTotal: 10, wantTruncated: true},
+		// Retention pruned the lifetime prefix; Head reads the start of the
+		// retained tail (the earliest still-available bytes), and reports the
+		// pruning as truncation.
+		{name: "head reads pruned tail start not lifetime start", capBytes: 6, chunks: []string{"abcdef", "ghij"}, read: (*OutputStore).Head, maxBytes: 1024, wantData: "efghij", wantTotal: 10, wantTruncated: true},
+		{name: "tail enforces cap and reports lifetime bytes", capBytes: 6, chunks: []string{"abcdef", "ghij"}, read: (*OutputStore).Tail, maxBytes: 1024, wantData: "efghij", wantTotal: 10, wantTruncated: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := newOutput(t, tt.capBytes, tt.chunks...)
+			data, total, truncated, err := tt.read(o, tt.maxBytes)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if string(data) != tt.wantData {
+				t.Errorf("data = %q, want %q", data, tt.wantData)
+			}
+			if total != tt.wantTotal || truncated != tt.wantTruncated {
+				t.Errorf("total=%d truncated=%v, want %d/%v", total, truncated, tt.wantTotal, tt.wantTruncated)
+			}
+		})
+	}
+}
+
 func TestOutputAppendAndTail(t *testing.T) {
 	o := newOutput(t, 1024, "line1\n", "line2\n")
 
