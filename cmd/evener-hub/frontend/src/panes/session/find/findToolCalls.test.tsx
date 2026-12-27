@@ -2,55 +2,33 @@
 // behind a folded run, its own body disclosure, or a body that clips or folds
 // its output away. These tests mount the actual rows and prove every counted
 // match lands with its words on screen - the invariant #6336 keeps.
-import {
-  type ItemModel,
-  makeTranscriptDisplayConfig,
-  projectThread,
-  type ThreadModel,
-  type TranscriptDisplayConfigV1,
-  type TurnModel,
-} from "@evener/appwire-client";
+import { type ItemModel, makeTranscriptDisplayConfig, type TurnModel } from "@evener/appwire-client";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { useMemo, useRef } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
-import type { VirtualListHandle } from "../../../widgets";
-import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
-import { TranscriptBody, transcriptRowsForProjection } from "../transcript/TranscriptBody";
-import { FindBar } from "./FindBar";
-import { requestFindInSession, resetFindRequestsForTests } from "./findRequest";
-import { resetFindRevealForTests } from "./findReveal";
-import { useFindInSession } from "./useFindInSession";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { requestFindInSession } from "./findRequest";
+import {
+  bar,
+  count,
+  currentRanges,
+  FindRowHarness,
+  installFindHighlights,
+  modelOf,
+  painted,
+  REF,
+  resetFindTestState,
+  restoreFindHighlights,
+  turn,
+} from "./findTestUtils";
 
-const REF = "ref_a";
 const SCOPE = "find-tool-calls";
 const TOOLS = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
-
-class FakeHighlight {
-  readonly ranges: Range[];
-  constructor(...ranges: Range[]) {
-    this.ranges = ranges;
-  }
-}
-
-let registry: Map<string, FakeHighlight>;
-const rangeRect = Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect");
-const painted = (name: string) => (registry.get(name)?.ranges ?? []).map((range) => range.toString());
 
 // Whether the current hit's first range starts inside the element a test id
 // names: where Find actually lands, as opposed to what it paints.
 function landingIn(testId: string): boolean {
-  const start = registry.get("evener-find-current")?.ranges[0]?.startContainer;
+  const start = currentRanges()[0]?.startContainer;
   const element = start?.nodeType === Node.ELEMENT_NODE ? (start as Element) : start?.parentElement;
   return element?.closest(`[data-testid="${testId}"]`) != null;
-}
-
-function turn(items: TurnModel["items"], status: TurnModel["status"] = "completed"): TurnModel {
-  return { id: "t1", status, items };
-}
-
-function modelOf(turns: TurnModel[]): ThreadModel {
-  return { ...makeTranscriptPreviewModel(), ref: REF, turns };
 }
 
 function call(id: string, fields: Partial<ItemModel>): TurnModel["items"][number] {
@@ -74,84 +52,27 @@ function foldedRun(outputOf: string): TurnModel["items"] {
   ];
 }
 
-function Harness({ model, config }: { model: ThreadModel; config: TranscriptDisplayConfigV1 }) {
-  const port = useRef<HTMLDivElement>(null);
-  const list = useRef<VirtualListHandle>({
-    scrollToIndex: () => {},
-    getScrollElement: () => port.current,
-    isLayoutCurrent: () => true,
-    getVisibleRange: () => null,
-  });
-  const rows = useMemo(() => transcriptRowsForProjection(projectThread(model, config)), [model, config]);
-  const find = useFindInSession({
-    ref: REF,
-    paneId: "pane_a",
-    rows,
-    listRef: list,
-    ownerDocument: document,
-    jumpToRow: () => {},
-    holdPosition: () => {},
-    releaseHold: () => {},
-    markGesture: () => {},
-    olderPageKey: null,
-    olderLoading: false,
-    olderError: null,
-    olderPermanent: false,
-    findOlder: () => {},
-    cancelFindOlder: () => {},
-    ownsKeyboard: () => true,
-    itemLoaded: () => true,
-    transcriptMounted: true,
-    config,
-    cwd: model.cwd,
-    disclosureScope: SCOPE,
-  });
-  return (
-    <>
-      {find.view && <FindBar view={find.view} />}
-      <div ref={port}>
-        <TranscriptBody model={model} config={config} surface="preview" disclosureScope={SCOPE} sessionRef={REF} />
-      </div>
-    </>
-  );
-}
-
-const bar = () => screen.getByTestId("find-bar");
-const count = () => Number(bar().getAttribute("data-find-count"));
 const callRow = (id: string) =>
   [...document.querySelectorAll<HTMLElement>("[data-item-id]")].find(
     (row) => row.getAttribute("data-item-id") === id,
   ) ?? null;
 
 beforeEach(() => {
-  registry = new Map();
-  vi.stubGlobal("Highlight", FakeHighlight);
-  vi.stubGlobal("CSS", { highlights: registry });
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: function (this: Range) {
-      return this.startContainer.parentElement?.getBoundingClientRect() ?? new DOMRect();
-    },
-  });
-  resetDisclosureStoreForTests();
-  resetFindRequestsForTests();
-  resetFindRevealForTests();
+  installFindHighlights();
+  resetFindTestState();
 });
 
 afterEach(() => {
   cleanup();
-  vi.unstubAllGlobals();
-  resetDisclosureStoreForTests();
-  resetFindRevealForTests();
-  if (rangeRect) Object.defineProperty(Range.prototype, "getBoundingClientRect", rangeRect);
-  else Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+  restoreFindHighlights();
+  resetFindTestState();
 });
 
 // A settled turn folds a run of quiet calls into one closed row. Words in one
 // of those calls are behind two disclosures: the run and the call itself.
 test("a match inside a folded tool run opens the run and the call and lands on its words", async () => {
   const model = modelOf([turn(foldedRun("the needle line"))]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   const run = () => screen.getByTestId("tool-run") as HTMLDetailsElement;
   expect(run().open).toBe(false);
@@ -172,7 +93,7 @@ test("coloured shell output is searched and landed on with its control codes int
   const model = modelOf([
     turn([call("c1", { argumentsJSON: '{"command":"make"}', output: "build \u001b[31mFAIL\u001b[0m here" })]),
   ]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   act(() => requestFindInSession(REF, { query: "FAIL here" }));
   await waitFor(() => expect(count()).toBe(1));
@@ -193,7 +114,7 @@ test("a match a tool body folds away is revealed in the mounted row", async () =
   const model = modelOf([
     turn([call("c1", { toolName: "read_file", argumentsJSON: '{"file_path":"a.log"}', output })]),
   ]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   act(() => requestFindInSession(REF, { query: "needle line" }));
   await waitFor(() => expect(count()).toBe(1));
@@ -216,7 +137,7 @@ test("a call's argument values are searched, its JSON syntax is not", async () =
       }),
     ]),
   ]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   act(() => requestFindInSession(REF, { query: "needle support" }));
   await waitFor(() => expect(count()).toBe(1));
@@ -246,7 +167,7 @@ test("a whiteboard note's words are searched through the descriptor's body text"
       }),
     ]),
   ]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   // The query spans the note's own line break: the opened body paints the
   // whole note, so Find lands on the note itself rather than on a duplicate
@@ -278,7 +199,7 @@ test("a whiteboard note's words are searched through the descriptor's body text"
 // the match.
 test("a body without bodyTexts keeps the excerpt for its own words", async () => {
   const model = modelOf([turn([call("c1", { argumentsJSON: '{"command":"make"}', output: "the needle line" })])]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   act(() => requestFindInSession(REF, { query: "needle line" }));
   await waitFor(() => expect(count()).toBe(1));
@@ -299,7 +220,7 @@ test("a call's error text is searched and landed on once its body opens", async 
       }),
     ]),
   ]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   act(() => requestFindInSession(REF, { query: "not permitted" }));
   await waitFor(() => expect(count()).toBe(1));
@@ -321,7 +242,7 @@ test("a suppressed tool call is not counted, because it renders nothing", async 
       }),
     ]),
   ]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   act(() => requestFindInSession(REF, { query: "needle" }));
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
@@ -333,7 +254,7 @@ test("a suppressed tool call is not counted, because it renders nothing", async 
 // nothing is hidden in the body, so its excerpt must not appear.
 test("a summary-line match opens only the summary and shows no excerpt", async () => {
   const model = modelOf([turn([call("c1", { argumentsJSON: '{"command":"grep needler"}', output: "clean" })])]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   act(() => requestFindInSession(REF, { query: "needler" }));
   await waitFor(() => expect(count()).toBe(1));
@@ -356,7 +277,7 @@ test("a delegate row's unpainted summary is not counted, its brief is", async ()
       call("c2", { argumentsJSON: '{"command":"make needlesum"}' }),
     ]),
   ]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   act(() => requestFindInSession(REF, { query: "used delegate" }));
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
@@ -385,7 +306,7 @@ test("a settled write_file's visible source and its recorded receipt are searche
       }),
     ]),
   ]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   act(() => requestFindInSession(REF, { query: "needleWrittenSource" }));
   await waitFor(() => expect(count()).toBe(1));
@@ -424,7 +345,7 @@ test("a write's unrendered source is not counted while running or after failure"
       }),
     ]),
   ]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   act(() => requestFindInSession(REF, { query: "needleUnrenderedWrite" }));
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
@@ -445,7 +366,7 @@ test("a write source word past the clipped preview is not counted", async () => 
       }),
     ]),
   ]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   act(() => requestFindInSession(REF, { query: "tailNeedleHidden" }));
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
@@ -461,7 +382,7 @@ test("a run_code source word past the preview is counted and excerpted", async (
   const model = modelOf([
     turn([call("c1", { toolName: "run_code", argumentsJSON: JSON.stringify({ code }), output: "" })]),
   ]);
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
   act(() => requestFindInSession(REF, { query: sourceTail }));
   await waitFor(() => expect(count()).toBe(1));
