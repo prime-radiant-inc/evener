@@ -76,9 +76,11 @@ test("appends an optional panel class without replacing sheet geometry classes",
   expect(panel.className.split(/\s+/).length).toBeGreaterThan(1);
 });
 
-test("renders as a modal dialog when open, labelled by its title, same contract as Dialog", () => {
+test("renders as a modal dialog when open, labelled by its title, same contract as Dialog", async () => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
   render(
-    <Sheet open onClose={vi.fn()} title="Session settings">
+    <Sheet open onClose={onClose} title="Session settings" footer={<span data-testid="footer-content">Footer</span>}>
       Are you sure?
     </Sheet>,
   );
