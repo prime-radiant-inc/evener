@@ -296,15 +296,6 @@ func TestOutputHeadAndTailRejectNegativeLimit(t *testing.T) {
 	}
 }
 
-func TestOutputHeadRejectsNegativeLimit(t *testing.T) {
-	o := newOutput(t, 1<<20, "abc")
-
-	_, _, _, err := o.Head(-1)
-	if !errors.Is(err, ErrInvalidLimit) {
-		t.Fatalf("head(-1) err = %v, want ErrInvalidLimit", err)
-	}
-}
-
 func TestOutputHeadZeroLimitReturnsOnlyMetadata(t *testing.T) {
 	o := newOutput(t, 1<<20)
 
@@ -1001,15 +992,6 @@ func TestWriteOutputMetaFileReplacesReadableMetadata(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("metadata = %+v, want %+v", got, want)
-	}
-}
-
-func TestOutputTailRejectsNegativeLimit(t *testing.T) {
-	o := newOutput(t, 1<<20, "abc")
-
-	_, _, _, err := o.Tail(-1)
-	if !errors.Is(err, ErrInvalidLimit) {
-		t.Fatalf("tail(-1) err = %v, want ErrInvalidLimit", err)
 	}
 }
 
