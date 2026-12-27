@@ -333,9 +333,21 @@ Use the entire `job_…` ID from a shell result or notice. Prefix it with
 
 Pages and searches include `retained_start_bytes` and `job_status`
 (`running` or `terminal`). For another raw page or an incomplete
-search, repeat the same operation with `continuation.offset_bytes`. Wait for a notification if you need the
-job to finish. Omit `range` and `expand_turn`. The only explicit
-job format, `markdown`, leaves each operation unchanged.
+search, repeat the same operation with `continuation.offset_bytes`.
+Omit `range` and `expand_turn`. The only explicit job format,
+`markdown`, leaves each operation unchanged.
+
+For `job_status: terminal`, read the retained output directly.
+For `running`, Evener normally notifies the owner at completion.
+Ask another owner to relay the result. For an ACP child, use its
+report or the retained `job:` output. A native delegate with
+`watch_parent` can watch its parent for `job.notification`. A parent
+can watch a running direct native delegate for the same event.
+
+Check your job after registration and on each signal, even if the
+frame names a different job. Session watches skip past events and
+can replace a pending frame with a later one. A shell job ID
+accepts output and progress watches only. Avoid polling.
 
 An exact local ref can reach a different session or project under the
 same state home. Read only output the user authorized. A read cannot

@@ -264,11 +264,10 @@ type SessionConfig struct {
 	// the snapshot.
 	AskResponderAttached bool `json:"-"`
 
-	// TurnEndsProcess indicates the process exits when the current turn's work is
-	// drained, as in a one-shot `evener run`: there is no later turn in which a
-	// background job could report, so ending the turn kills it. Distinct from
-	// NonInteractive, which asks whether a human can be questioned — a long-lived
-	// serve session is frequently non-interactive and must never set this.
+	// TurnEndsProcess marks a one-shot run. The drain can deliver completions
+	// after the first answer. Exit stops any remaining managed jobs.
+	// NonInteractive controls whether the agent can ask a human. Even a
+	// non-interactive serve session must leave TurnEndsProcess false.
 	//
 	// It is persisted so a CHILD session inherits it: children are built from the
 	// parent's own toSnapshot, and a delegate of a one-shot run dies with the same

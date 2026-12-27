@@ -108,8 +108,8 @@ func launchPath() string {
 	return path
 }
 
-// Summary returns the report without any profile's Detail tier, for surfaces
-// that must not carry harness output, PATH, account or env names.
+// Summary limits each saved failure to its Summary fields. It retains the
+// current inventory and Full mode checks, including version probe errors.
 func (r HarnessReport) Summary() HarnessReport {
 	r.Profiles = slices.Clone(r.Profiles)
 	for i, p := range r.Profiles {

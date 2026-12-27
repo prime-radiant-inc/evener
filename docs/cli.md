@@ -42,7 +42,7 @@ Bare `evener` in a terminal lists the commands and exits 1. An empty piped promp
 
 | Channel or status | Meaning |
 | --- | --- |
-| stdout | The final answer and a newline, after background jobs finish and the session closes. Subcommands have their own output. |
+| stdout | The final answer and a newline, after Evener finishes waiting and closes the session. Subcommands have their own output. |
 | stderr | Progress, warnings and errors. With `--verbose`, events as NDJSON, mixed with some plain-text notices. |
 | 0 | No error. This doesn't mean the result is correct. |
 | 1 | Runtime or setup failure, empty input, or a failed subcommand. |
@@ -69,7 +69,16 @@ schema. A resumed session keeps its saved tool name.
 
 ### Deadlines and background work
 
-`--timeout` covers the whole run, including background jobs; `0` disables it. It can't force-kill a stuck process. A supervisor can do that with SIGTERM, a pause for cleanup, then a second SIGTERM. A forced exit can lose saved state and exports.
+Wait for Evener to exit before you use the result. A job can
+finish after the agent answers. Evener can give the agent another
+turn and print the updated answer. To make a test result part of
+the answer, ask the agent to watch the job through completion and
+report its exit code. Exit stops remaining managed jobs.
+
+`--timeout` covers the whole run, including that wait. Set it to
+`0` to disable it. It can't force-kill a stuck process. A supervisor
+can send SIGTERM, allow time for cleanup, then send a second SIGTERM
+to force exit. A forced exit can lose saved state and exports.
 
 `--provider-idle-timeout` limits silence from the provider, not total time. `--max-rounds` limits tool rounds per input, not time or spend. Detached processes aren't waited for. A one-shot run doesn't wait out a provider usage limit; it fails.
 
@@ -108,7 +117,7 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 | `openai` | `login`, `logout`, `status`: OpenAI sign-in. |
 | `github-copilot` | `login`, `logout`, `status`: GitHub Copilot sign-in. |
 | `mcp` | `status`, `login`, `logout`: MCP server sign-in and stored credentials. `trust`: review and approve this project's `.evener/mcp.json` and the MCP config files its launch settings name. |
-| `harness` | `check <id> [--json]`: test that an ACP harness opens a session. Exits 1 if the check fails, 2 for a usage error. See [External harnesses](external-harnesses.md). |
+| `harness` | `check <id> [--json]` opens and closes a live ACP session. Exits 1 if the check fails and 2 for a usage error. See [External harnesses](external-harnesses.md). |
 | `plugin` | Manage marketplaces and plugins. See [Plugins](plugins.md). |
 | `doctor` | Inspect saved work and host settings, or reconstruct history in a new directory. |
 | `migrate` | Migrate stored user data. Back up state first. |
@@ -209,8 +218,17 @@ Use the same root for listing and reading. The default is `EVENER_STATE_DIR`, th
 
 For Pi in full MCP mode, `evener doctor harnesses` can run `pi --version`
 in a temporary directory that Evener removes afterward. It leaves saved
-sessions alone. The separate `evener harness check ID` starts a live
-session in a disposable directory.
+sessions alone. Doctor checks the selected profiles under the host
+account's state root. It can show a past failure even when the
+harness is ready now. Review the report for private data before
+sharing it.
+
+`evener harness check ID` runs the harness in a temporary directory
+using your shell's environment. It skips hub sandbox admission,
+sends no prompt, and leaves the last failure record alone. With
+`--json` a successful check prints `{"opened": true}`. On failure
+look for a diagnostic on stdout and check stderr too. Configuration
+or setup errors can leave stdout empty.
 
 For recovery steps, see [Troubleshooting](troubleshooting.md#inspect-a-saved-session).
 

@@ -21,6 +21,8 @@ type promptData struct {
 	// forked root): delegates get their own delegation guidance and none of
 	// the root-only sections.
 	IsSubagent bool
+	// ToolsOnlyChild identifies a hosted ACP child with a per-prompt deadline.
+	ToolsOnlyChild bool
 	// SuppliedWorktree marks a delegate working in a worktree of its own.
 	SuppliedWorktree bool
 	// InteractiveEntityLinks is true for an interactive human-partner root

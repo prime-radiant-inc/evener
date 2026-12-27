@@ -34,6 +34,7 @@ func (fs *failingSyncFs) OpenFile(name string, flag int, perm os.FileMode) (afer
 // TestAcquireInstallationIDSentinelLock_SyncError covers the Sync error path: a filesystem whose file Sync fails returns an
 // error and cleans up the lock file.
 func TestAcquireInstallationIDSentinelLock_SyncError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	lockPath := filepath.Join(dir, "installation_id.lock")
 	fs := &failingSyncFs{Fs: afero.NewMemMapFs()}
@@ -82,6 +83,7 @@ func (fs *failingCloseFs) OpenFile(name string, flag int, perm os.FileMode) (afe
 // TestAcquireInstallationIDSentinelLock_CloseError covers the Close error path: a filesystem whose file Close fails after a
 // successful Sync returns an error and cleans up the lock file.
 func TestAcquireInstallationIDSentinelLock_CloseError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	lockPath := filepath.Join(dir, "installation_id.lock")
 	fs := &failingCloseFs{Fs: afero.NewMemMapFs()}
@@ -110,6 +112,7 @@ func (fs *erroringStatFs) Stat(name string) (os.FileInfo, error) {
 // TestCreateInstallationIDWhileLocked_StatError covers the stat error path: a Stat error that is not IsNotExist causes
 // the function to return "".
 func TestCreateInstallationIDWhileLocked_StatError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "installation_id")
 	fs := &erroringStatFs{Fs: afero.NewMemMapFs()}
@@ -127,6 +130,7 @@ func TestCreateInstallationIDWhileLocked_StatError(t *testing.T) {
 // path: when lock.Release fails, the function
 // returns "".
 func TestLoadOrCreateInstallationID_LockReleaseError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fs := afero.NewMemMapFs()
 	got := loadOrCreateInstallationID(

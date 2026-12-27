@@ -88,8 +88,17 @@ session history. Neither tells you whether the tests passed. Check
 the final result and the test output. A one-shot run and its delegates
 cannot set timers. Use a persistent session to schedule a wake.
 
-- **Wait for the process to exit.** It can keep working after the first answer while background jobs and delegates finish. Detached processes can outlive it, so don't let an unattended run start them.
-- **Set two deadlines:** `--timeout` and your CI job's. The first SIGINT or SIGTERM asks for a clean stop; a second forces exit and can lose saved state.
+- **Wait for Evener to exit.** Ask the agent to watch each test
+  job until it finishes. If only background jobs remain, Evener can
+  ask the agent twice what to do about unwatched jobs, then exit
+  and stop unfinished work. A build that outlasts the foreground
+  wait becomes a background job too.
+- **Keep unattended work under Evener's control.** A detached
+  command can outlive the run. Its PID confirms launch only.
+  Evener collects neither its output nor its exit status for you.
+- **Set both `--timeout` and a CI deadline.** The first SIGINT or
+  SIGTERM asks for a clean stop. A second forces exit and can lose
+  saved state.
 - **A provider usage limit fails the run.** A one-shot run doesn't wait for the reset.
 - **Look before you retry.** Running the same prompt again can repeat commands and external writes. Inspect the session and filesystem, then continue with `--resume SESSION_ID` or start over with the old context with `--resume-with SESSION_ID`. Neither guarantees something happens only once. See [resume a session](cli.md#resume-or-inspect-a-saved-session).
 

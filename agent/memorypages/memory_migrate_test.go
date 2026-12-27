@@ -28,6 +28,21 @@ func newMemoryMigrateScope(t *testing.T) (*execenv.LocalExecutionEnvironment, st
 	return env, filepath.Join(root, "memory")
 }
 
+// writeScope writes each body into scope at its slash-separated relative path,
+// creating parent directories, and fails the test on the first error.
+func writeScope(t *testing.T, scope string, files map[string]string) {
+	t.Helper()
+	for rel, body := range files {
+		path := filepath.Join(scope, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // yaml.v3 quotes what needs quoting and never wraps a long value.
 func TestMemoryYAMLFieldRoundTrips(t *testing.T) {
 	t.Parallel()
@@ -99,20 +114,12 @@ func TestParseLegacyMemoryIndex(t *testing.T) {
 func TestMigrateMemoryScope(t *testing.T) {
 	t.Parallel()
 	env, scope := newMemoryMigrateScope(t)
-	write := func(rel, body string) {
-		t.Helper()
-		path := filepath.Join(scope, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("MEMORY.md", "- [plain](plain.md) — plain page gets this\n- [kept](kept.md) — loses to the page's own\n- [bad](bad.md) — skipped, frontmatter unreadable\n- [gone](gone.md) — page missing\n- [dir](dir.md) — not a file\n")
-	write("plain.md", "# Plain\nbody\n")
-	write("kept.md", "---\ndescription: the page's own\n---\nbody\n")
-	write("bad.md", "---\ndescription: a: b\n---\nbody\n")
+	writeScope(t, scope, map[string]string{
+		"MEMORY.md": "- [plain](plain.md) — plain page gets this\n- [kept](kept.md) — loses to the page's own\n- [bad](bad.md) — skipped, frontmatter unreadable\n- [gone](gone.md) — page missing\n- [dir](dir.md) — not a file\n",
+		"plain.md":  "# Plain\nbody\n",
+		"kept.md":   "---\ndescription: the page's own\n---\nbody\n",
+		"bad.md":    "---\ndescription: a: b\n---\nbody\n",
+	})
 	if err := os.Mkdir(filepath.Join(scope, "dir.md"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +148,7 @@ func TestMigrateMemoryScope(t *testing.T) {
 		}
 	}
 	for _, run := range []string{"first run", "second run"} {
-		if err := migrateMemoryScope(env); err != nil {
+		if err := MigrateScopeCtx(t.Context(), env); err != nil {
 			t.Fatalf("%s: %v", run, err)
 		}
 		check(run)
@@ -179,10 +186,8 @@ func TestMigrateMemoryScopeKeepsEarlierBackups(t *testing.T) {
 	backups := []string{LegacyIndexBackup, LegacyIndexBackup + ".2", LegacyIndexBackup + ".3"}
 	// The fourth and fifth runs repeat earlier indexes and add no backup.
 	for i, index := range append(slices.Clone(indexes), indexes[0], indexes[1]) {
-		if err := os.WriteFile(filepath.Join(scope, "MEMORY.md"), []byte(index), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := migrateMemoryScope(env); err != nil {
+		writeScope(t, scope, map[string]string{"MEMORY.md": index})
+		if err := MigrateScopeCtx(t.Context(), env); err != nil {
 			t.Fatalf("run %d: %v", i+1, err)
 		}
 		kept := min(i+1, len(backups))
@@ -206,13 +211,11 @@ func TestMigrateMemoryScopeKeepsEarlierBackups(t *testing.T) {
 func TestMigrateMemoryScopeResolvesLinkCase(t *testing.T) {
 	t.Parallel()
 	env, scope := newMemoryMigrateScope(t)
-	if err := os.WriteFile(filepath.Join(scope, "MEMORY.md"), []byte("- [x](Notes.md) — the notes page\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(scope, "notes.md"), []byte("body\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateMemoryScope(env); err != nil {
+	writeScope(t, scope, map[string]string{
+		"MEMORY.md": "- [x](Notes.md) — the notes page\n",
+		"notes.md":  "body\n",
+	})
+	if err := MigrateScopeCtx(t.Context(), env); err != nil {
 		t.Fatal(err)
 	}
 	if raw, err := os.ReadFile(filepath.Join(scope, "notes.md")); err != nil || string(raw) != "---\ndescription: the notes page\n---\nbody\n" {
@@ -227,15 +230,12 @@ func TestMigrateMemoryScopeResolvesFragmentsAgainstListedPages(t *testing.T) {
 	t.Parallel()
 	env, scope := newMemoryMigrateScope(t)
 	index := "- [x](a.md#rule.md) — the a page\n- [y](b#c.md) — the hash page\n"
-	if err := os.WriteFile(filepath.Join(scope, "MEMORY.md"), []byte(index), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"a.md", "b#c.md"} {
-		if err := os.WriteFile(filepath.Join(scope, name), []byte("body\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := migrateMemoryScope(env); err != nil {
+	writeScope(t, scope, map[string]string{
+		"MEMORY.md": index,
+		"a.md":      "body\n",
+		"b#c.md":    "body\n",
+	})
+	if err := MigrateScopeCtx(t.Context(), env); err != nil {
 		t.Fatal(err)
 	}
 	for name, description := range map[string]string{"a.md": "the a page", "b#c.md": "the hash page"} {
@@ -251,12 +251,6 @@ func TestMigrateMemoryScopeResolvesFragmentsAgainstListedPages(t *testing.T) {
 // one named exactly MEMORY.md first, so its descriptions win.
 func TestMigrateMemoryScopeFindsTheRootIndexInAnyCase(t *testing.T) {
 	t.Parallel()
-	write := func(t *testing.T, path, body string) {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	read := func(t *testing.T, path string) string {
 		t.Helper()
 		raw, err := os.ReadFile(path)
@@ -281,9 +275,11 @@ func TestMigrateMemoryScopeFindsTheRootIndexInAnyCase(t *testing.T) {
 	t.Run("a lower-case index", func(t *testing.T) {
 		t.Parallel()
 		env, scope := newMemoryMigrateScope(t)
-		write(t, filepath.Join(scope, "memory.md"), "- [a](a.md) — from the index\n")
-		write(t, filepath.Join(scope, "a.md"), "body\n")
-		if err := migrateMemoryScope(env); err != nil {
+		writeScope(t, scope, map[string]string{
+			"memory.md": "- [a](a.md) — from the index\n",
+			"a.md":      "body\n",
+		})
+		if err := MigrateScopeCtx(t.Context(), env); err != nil {
 			t.Fatal(err)
 		}
 		if got := read(t, filepath.Join(scope, "a.md")); got != "---\ndescription: from the index\n---\nbody\n" {
@@ -297,14 +293,18 @@ func TestMigrateMemoryScopeFindsTheRootIndexInAnyCase(t *testing.T) {
 	t.Run("two indexes differing in case", func(t *testing.T) {
 		t.Parallel()
 		env, scope := newMemoryMigrateScope(t)
-		write(t, filepath.Join(scope, "MEMORY.md"), "- [a](a.md) — exact index\n")
-		write(t, filepath.Join(scope, "memory.md"), "- [a](a.md) — other index\n- [b](b.md) — only in the other\n")
+		writeScope(t, scope, map[string]string{
+			"MEMORY.md": "- [a](a.md) — exact index\n",
+			"memory.md": "- [a](a.md) — other index\n- [b](b.md) — only in the other\n",
+		})
 		if names(t, scope)[0] != "MEMORY.md" || len(names(t, scope)) != 2 {
 			t.Skip("the filesystem is case-insensitive")
 		}
-		write(t, filepath.Join(scope, "a.md"), "a\n")
-		write(t, filepath.Join(scope, "b.md"), "b\n")
-		if err := migrateMemoryScope(env); err != nil {
+		writeScope(t, scope, map[string]string{
+			"a.md": "a\n",
+			"b.md": "b\n",
+		})
+		if err := MigrateScopeCtx(t.Context(), env); err != nil {
 			t.Fatal(err)
 		}
 		for rel, want := range map[string]string{
@@ -335,7 +335,7 @@ func TestMigrateMemoryScopeWithNoScopeDirectory(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "memory")); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrateMemoryScope(env); err != nil {
+	if err := MigrateScopeCtx(t.Context(), env); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -352,13 +352,11 @@ func TestMigrateMemoryScopeLinkCasePrecedence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			env, scope := newMemoryMigrateScope(t)
-			if err := os.WriteFile(filepath.Join(scope, "MEMORY.md"), []byte(tc.index), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(scope, "notes.md"), []byte("body\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := migrateMemoryScope(env); err != nil {
+			writeScope(t, scope, map[string]string{
+				"MEMORY.md": tc.index,
+				"notes.md":  "body\n",
+			})
+			if err := MigrateScopeCtx(t.Context(), env); err != nil {
 				t.Fatal(err)
 			}
 			if raw, err := os.ReadFile(filepath.Join(scope, "notes.md")); err != nil || string(raw) != "---\ndescription: "+tc.want+"\n---\nbody\n" {
@@ -382,14 +380,10 @@ func TestMigrateMemoryScopeLeavesFrontmatterItCannotExtend(t *testing.T) {
 		if parsed := ParsePage(rel, []byte(body), time.Time{}); parsed.Unreadable || parsed.HasDescription {
 			t.Fatalf("%s should read, with no description: %+v", rel, parsed)
 		}
-		if err := os.WriteFile(filepath.Join(scope, rel), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
 	}
-	if err := os.WriteFile(filepath.Join(scope, "MEMORY.md"), []byte("- [f](flow.md) — flow\n- [e](ended.md) — ended\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateMemoryScope(env); err != nil {
+	writeScope(t, scope, pages)
+	writeScope(t, scope, map[string]string{"MEMORY.md": "- [f](flow.md) — flow\n- [e](ended.md) — ended\n"})
+	if err := MigrateScopeCtx(t.Context(), env); err != nil {
 		t.Fatal(err)
 	}
 	for rel, body := range pages {
@@ -404,14 +398,12 @@ func TestMigrateMemoryScopeLeavesFrontmatterItCannotExtend(t *testing.T) {
 func TestMigrateLegacyMemoryIndexesSkipsAnIndexRenamedMeanwhile(t *testing.T) {
 	t.Parallel()
 	env, scope := newMemoryMigrateScope(t)
-	if err := os.WriteFile(filepath.Join(scope, "memory.md"), []byte("- [a](a.md) — from the index\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(scope, "a.md"), []byte("body\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeScope(t, scope, map[string]string{
+		"memory.md": "- [a](a.md) — from the index\n",
+		"a.md":      "body\n",
+	})
 	gone := filepath.Join(scope, "MEMORY.renamed-meanwhile.md")
-	if err := migrateLegacyMemoryIndexes(env, []string{gone, filepath.Join(scope, "memory.md")}); err != nil {
+	if err := migrateLegacyMemoryIndexesCtx(t.Context(), env, []string{gone, filepath.Join(scope, "memory.md")}); err != nil {
 		t.Fatal(err)
 	}
 	if raw, err := os.ReadFile(filepath.Join(scope, "a.md")); err != nil || string(raw) != "---\ndescription: from the index\n---\nbody\n" {
@@ -426,13 +418,11 @@ func TestMigrateMemoryScopeTreatsACaseVariantBackupAsTaken(t *testing.T) {
 	t.Parallel()
 	env, scope := newMemoryMigrateScope(t)
 	variant := filepath.Join(scope, strings.ToLower(LegacyIndexBackup))
-	if err := os.WriteFile(variant, []byte("the original index\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(scope, "MEMORY.md"), []byte("- [a](a.md) — index\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateMemoryScope(env); err != nil {
+	writeScope(t, scope, map[string]string{
+		strings.ToLower(LegacyIndexBackup): "the original index\n",
+		"MEMORY.md":                        "- [a](a.md) — index\n",
+	})
+	if err := MigrateScopeCtx(t.Context(), env); err != nil {
 		t.Fatal(err)
 	}
 	if raw, err := os.ReadFile(variant); err != nil || string(raw) != "the original index\n" {
@@ -481,12 +471,8 @@ func TestMigrateMemoryScopeLeavesAControlCharacterPath(t *testing.T) {
 	env, scope := newMemoryMigrateScope(t)
 	bad := "bad\n name.md"
 	index := IndexLine(filenameMemoryPage(bad, time.Time{})) + "\n- [plain](plain.md) — plain page gets this\n"
-	for rel, body := range map[string]string{"MEMORY.md": index, bad: "# Bad\n", "name.md": "# Name\n", "plain.md": "# Plain\n"} {
-		if err := os.WriteFile(filepath.Join(scope, rel), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := migrateMemoryScope(env); err != nil {
+	writeScope(t, scope, map[string]string{"MEMORY.md": index, bad: "# Bad\n", "name.md": "# Name\n", "plain.md": "# Plain\n"})
+	if err := MigrateScopeCtx(t.Context(), env); err != nil {
 		t.Fatal(err)
 	}
 	for rel, want := range map[string]string{bad: "# Bad\n", "name.md": "# Name\n", "plain.md": "---\ndescription: plain page gets this\n---\n# Plain\n", LegacyIndexBackup: index} {
