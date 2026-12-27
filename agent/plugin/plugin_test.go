@@ -154,6 +154,15 @@ func TestParsePluginManifest_InvalidName(t *testing.T) {
 	}
 }
 
+// TestValidatePluginName covers the name rules; one invalid manifest name
+// proves ParseManifest wires that validator.
+func TestParsePluginManifest_RejectsInvalidName(t *testing.T) {
+	_, err := ParseManifest([]byte(`{"name": "has spaces"}`))
+	if err == nil {
+		t.Fatal("ParseManifest with an invalid name: expected error, got nil")
+	}
+}
+
 func TestParsePluginManifest_InvalidJSON(t *testing.T) {
 	_, err := ParseManifest([]byte(`{invalid`))
 	if err == nil {
