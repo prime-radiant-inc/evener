@@ -37,9 +37,30 @@ To remove a skill, delete its folder and start a new session.
 
 Each skill is its own folder with a `SKILL.md` directly inside. **Evener doesn't read `.claude/skills/`.** Copy or link those into one of the places above, or add that folder under **Skill directories**.
 
-If two skills share a name, one replaces the other; the Skill directories page shows the order. Plugin skills are named `plugin:skill`.
+If two skills share a name, one replaces the other. The Skill
+directories page shows the order. Plugin skills use `plugin:skill`.
 
-If a skill is missing, start a new session and read the startup warnings, or ask Evener why it isn't listed.
+### Find a missing skill
+
+1. Check the folder on the machine running the session. A link
+   such as `skills/change-summary` can point to a folder outside
+   the project. That folder must contain `SKILL.md` directly. If
+   the link broke, restore its target and start a new session.
+   Removing the link leaves the target intact.
+2. Read the startup warnings. Check the declared name and quote
+   a description that contains a colon followed by a space, as
+   in `description: "Review: summarize a change"`. Evener can
+   recover some unquoted descriptions without editing the file.
+   Write switches as `true` or `false` without quotes.
+3. Check who can invoke it. A skill with `user-invocable: false`
+   stays out of your slash menu. Some skills also need particular
+   tools. For example, `gardening-memory` needs permission to
+   save memory. A session that can only read memory omits it.
+
+If a skill fails after you resume work, ask Evener which tools
+the skill needs and whether the session offers them. An earlier
+copy of the instructions can remain in history even when the new
+activation fails.
 
 ## Create a command with arguments
 
@@ -108,7 +129,10 @@ cannot read. Keep secrets out of arguments, files, and command output.
 
 ## Built-in skills
 
-Evener includes skills for its own tools, such as jobs, worktrees, memory, scheduled jobs, HTML previews and diagnosing a session. It loads them as needed. A skill of yours with the same name replaces the built-in one.
+Evener includes guides to jobs, worktrees, transcripts, Code Mode,
+memory, HTML previews, and troubleshooting. Evener can load a
+guide automatically after a tool runs. A skill of yours with
+the same name replaces the built-in one.
 
 <a id="reload-selection-at-compaction"></a>
 

@@ -1,5 +1,9 @@
 # Issue 3689 delivery evidence
 
+This record describes the original PR and its test environment.
+For current discovery and recovery, see [skill internals](../internals/skills.md#parsing-discovery-and-diagnostics).
+Evener now reads bundled skills directly from its embedded files.
+
 ## Authority and immutable inputs
 
 Jesse approved “Support across skill roots”, then “Approve the spec”. The
@@ -14,8 +18,7 @@ No amendments were made.
   `/home/jesse/.config/evener/skills/implementing-features/SKILL.md`.
   SHA-256: `5986fb7ed6dfd68eeb2862bd1446f0647033dcdad0a78f93bd5b80b2c92d46a2`.
   Installed source commit: `43c28c23603b5d2c34b7516b7934649672f11a3c`.
-- Approved spec copied byte-for-byte into
-  `docs/superpowers/specs/2026-10-03-skill-directory-links-design.md`.
+- The approved directory-link design survives in the history of [PR #3691](https://github.com/prime-radiant-inc/evener/pull/3691).
   SHA-256: `02e70073a932fe0a93137bab939b2e785afb388d6abbf38d74f40ed99e6e09c8`.
 
 ## Spec PAR

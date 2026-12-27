@@ -110,7 +110,7 @@ const gardeningMemorySkillName = skill.GardeningMemorySkillName
 // catalog skill. The gardening-memory skill corrects pages with the memory save
 // tools, so a session without them (a delegate, a memory-disabled session, or a
 // profile that denies a save tool) must neither see it in its catalog nor
-// activate it. Every other skill is available as the catalog advertises it.
+// activate it. skill.SessionAvailability also gates the other tool guides.
 func (s *Session) skillAvailableToSession(name string) bool {
 	if d, ok := s.skills.Entries[name]; ok {
 		return s.skillAvailability().DescriptorAvailable(d)
