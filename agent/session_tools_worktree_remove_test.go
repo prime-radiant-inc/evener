@@ -29,16 +29,20 @@ import (
 // through wtRepo's shared operation helpers). These stay on real git because
 // their subject IS git's observable behavior:
 //
-//   - TestWorktreeRemove_BasicDispositionMatrix, ...ForceDoesNotDiscardUncommitted
-//     — real dirty detection and git's own refusal to discard uncommitted work.
-//     The scripted model reports every tree CLEAN, so a converted dirty gate
-//     would invert silently while still passing.
+//   - TestWorktreeRemove_BasicDispositionMatrix (the clean and force-dirty
+//     arms) — clean proves real git deregistration and its porcelain registry;
+//     force_dirty proves evener passes git's own force flag, which the scripted
+//     remove ignores. Its untracked-dirty refusal arm runs on the scripted
+//     boundary because the model derives untracked dirtiness from disk.
+//   - TestWorktreeRemove_ForceDoesNotDiscardUncommitted — the dirty edit is to
+//     a tracked file; the scripted model derives only untracked dirtiness, so
+//     modified tracked files remain unmodeled and belong on real git.
 //   - TestWorktreeRemove_DeleteBranchMergedDeletesAfterGate,
 //     ...DeleteBranchUnmergedRefusesEvidenceSidecarKept,
 //     ...DeleteBranchMergeTargetUnknownRefusesWithEvidence,
 //     ...DetachedHeadReviewRefusesNeverInvokesLowercaseD — real ancestry. The
-//     model's `merge-base --is-ancestor` always succeeds, so every lane reads as
-//     merged and both verdicts of the gate would stop being distinguishable.
+//     scripted model has no commit graph and refuses `merge-base --is-ancestor`
+//     and `cherry` verdicts as unmodeled, so the real merge gate needs real git.
 //   - TestWorktreeRemove_BranchCheckedOutElsewhereSurfacesLocation — git's own
 //     one-checkout-per-branch rule and the location it reports
 //   - TestWorktreeRemove_OwnMarkerCrashResidueAutoUnlocksAndProceeds — the proof
@@ -253,9 +257,9 @@ func TestWorktreeRemove_UnmanagedProvenanceRefused(t *testing.T) {
 	}
 }
 
-// REAL git: the clean arm proves git really deregistered the worktree, and both
-// dirty arms turn on real dirty detection — the scripted model reports every tree
-// clean, so a converted dirty refusal would invert while still passing.
+// REAL git: the clean arm proves git really deregistered the worktree, and the
+// force_dirty arm proves evener actually passes git's force flag — the scripted
+// model's remove ignores force, so a converted force case would pass without it.
 func TestWorktreeRemove_BasicDispositionMatrix(t *testing.T) {
 	t.Run("clean", func(t *testing.T) {
 		t.Parallel()
@@ -536,9 +540,9 @@ func TestWorktreeRemove_MarkSidecarRemovedFailsOnPermissionDenied(t *testing.T) 
 
 // --- 5: delete_branch on an unmerged branch refuses with evidence, keeps the branch and sidecar ---
 
-// REAL git: the refusal needs a genuinely UNMERGED tip. The scripted model's
-// `merge-base --is-ancestor` always succeeds, so every lane reads as merged and
-// this assertion would invert while still passing.
+// REAL git: the refusal needs a genuinely UNMERGED tip. The scripted model has
+// no commit graph and refuses `merge-base --is-ancestor` and `cherry` verdicts
+// as unmodeled, so this ancestry arm stays on real git.
 func TestWorktreeRemove_DeleteBranchUnmergedRefusesEvidenceSidecarKept(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
@@ -1017,9 +1021,9 @@ func TestWorktreeRemove_CrossCreatorUnlockedLaneProceeds(t *testing.T) {
 // still refused (needs force_dirty), so forcing past a provenance refusal
 // cannot silently discard an edit. The live S5 eval caught exactly this loss.
 //
-// REAL git: the whole test turns on real dirty detection. The scripted model
-// reports every tree clean, so the force refusal would silently stop firing while
-// the test still "passed".
+// REAL git: the scripted model derives only untracked dirtiness; the edit here is
+// to a tracked file, whose modified status it leaves unmodeled, so real git is
+// needed to prove the refusal fires.
 func TestWorktreeRemove_ForceDoesNotDiscardUncommitted(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)

@@ -309,8 +309,8 @@ func sweepEntries(t *testing.T, out map[string]any, key string) []map[string]any
 	return raw
 }
 
-// findSweepEntry locates a prune-report entry by name across removed/skipped
-// lists, failing the test if absent.
+// findSweepEntry locates a sweep-report entry by name across removed/skipped
+// lists, returning nil when absent.
 func findSweepEntry(t *testing.T, entries []map[string]any, name string) map[string]any {
 	t.Helper()
 	for _, e := range entries {
@@ -535,13 +535,11 @@ func TestWorktreeList_GitUnavailableLifecycleOpsErrorClearly(t *testing.T) {
 	}
 }
 
-// TestWorktreeSweep_Sweep1ErrorPropagatesWhenGitUnavailable covers
+// TestWorktreeSweep_ListErrorPropagatesWhenGitUnavailable covers
 // error-propagation from worktreeSweep's own first `worktree list --porcelain`
 // call: with every git call failing, that listing fails and worktreeSweep must
-// surface it rather than continuing to sweep 2/3. The name predates this
-// coverage: the listing fails before collectRegisteredLanes, the first sweep,
-// is called, so the sweep-1 error path is not what this test exercises.
-func TestWorktreeSweep_Sweep1ErrorPropagatesWhenGitUnavailable(t *testing.T) {
+// surface it rather than continuing to collect registered lanes.
+func TestWorktreeSweep_ListErrorPropagatesWhenGitUnavailable(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	failAllWorktreeGit(r.s)
