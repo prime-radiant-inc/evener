@@ -1542,7 +1542,20 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			response.Thread.Turns = nil
 			return &hubThreadReadResult{response: response}, nil
 		}
-		return relays.readThreadWithSubscription(readCtx, target, readParams, capture)
+		timing, _ := readCtx.Value(messageWindowTimingKey{}).(*messageWindowTiming)
+		var started time.Time
+		if timing != nil {
+			started = time.Now()
+		}
+		result, err := relays.readThreadWithSubscription(readCtx, target, readParams, capture)
+		if timing != nil {
+			var turns []appwire.Turn
+			if result != nil {
+				turns = result.response.Thread.Turns
+			}
+			timing.record(target, started, turns)
+		}
+		return result, err
 	}
 	readStart := relays.beginRead(ctx, source, sourceParams)
 	read, err := liveThreadRead(ctx, relays, source, params, func(readCtx context.Context) (*hubThreadReadResult, error) {
