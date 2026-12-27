@@ -1147,10 +1147,9 @@ func TestGlobalGitConfigGrantStaysFileExact(t *testing.T) {
 	}
 }
 
-// TestResolveWithoutOptionalReadGrantsStillStarts: a Mac with no toolchain
-// installed (and every non-darwin host) contributes no developer roots, and a
-// host where neither global config file exists contributes no git config roots.
-// Both must resolve normally — a missing path is never a session-start failure.
+// TestResolveWithoutOptionalReadGrantsStillStarts: resolving a restricted policy
+// against a host with no optional read-grant paths set succeeds and still
+// carries the default system read roots.
 func TestResolveWithoutOptionalReadGrantsStillStarts(t *testing.T) {
 	t.Parallel()
 	cwd := mainRepo(t)
