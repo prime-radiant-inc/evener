@@ -1004,20 +1004,6 @@ jobs:
         if: startsWith(matrix.scope, 'root-')
         uses: ./.github/actions/enforcing-sandbox
 
-      # The agent module's tests of a real bwrap need unprivileged user
-      # namespaces too, which only the root parts provision; nonroot-rest runs
-      # these packages with -short and no bwrap, so they skip there. The root
-      # parts cover the root module alone, so the packages are named directly,
-      # in a part that runs for every change. The variable fails a test that
-      # skips instead of using bwrap; needsOverlayBwrap in
-      # agent/sandbox/bwrap_integration_test.go names the exceptions.
-      - name: Sandbox tests that need a real bwrap
-        if: matrix.scope == 'root-repo'
-        working-directory: agent
-        env:
-          EVENER_TEST_REAL_BWRAP_REQUIRED: "1"
-        run: go test -count=1 ./sandbox ./execenv ./internal/hooks
-
       - name: Retirement timing environment
         if: ${{ startsWith(matrix.scope, 'root-') }}
         run: |
@@ -1059,6 +1045,22 @@ jobs:
           retention-days: 7
           overwrite: true
           if-no-files-found: error
+
+      # The gate runs these packages with -short, which starts no bwrap. This
+      # part has just built them, so it runs them again in full. bwrap comes
+      # after the gate, so the timing rows don't depend on it. The variable
+      # fails a test that skips instead of using bwrap; needsOverlayBwrap in
+      # agent/sandbox/bwrap_integration_test.go names the exceptions.
+      - name: Prepare enforcing sandbox for agent tests
+        if: matrix.scope == 'nonroot-rest'
+        uses: ./.github/actions/enforcing-sandbox
+
+      - name: Agent tests that need a real bwrap
+        if: matrix.scope == 'nonroot-rest'
+        working-directory: agent
+        env:
+          EVENER_TEST_REAL_BWRAP_REQUIRED: "1"
+        run: go test -count=1 ./sandbox ./execenv ./internal/hooks
 
       # As in race-root: the saver, whose own tests build the shipped binaries,
       # also builds every other root part's test binaries.
