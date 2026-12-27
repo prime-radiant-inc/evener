@@ -364,7 +364,7 @@ func TestHubRPCThreadStartPassesNonInteractive(t *testing.T) {
 		params  appwire.ThreadStartParams
 	}{
 		{
-			name: "explicit non-interactive parameter",
+			name: "explicit parameter passes non-interactive to the spawn",
 			spawner: func(got *hubcore.SpawnRequest) hubcore.Spawner {
 				return &fakeRPCSpawner{spawn: captureSpawnRequest(got, rendezvous.Entry{
 					PID:       107,
@@ -381,7 +381,7 @@ func TestHubRPCThreadStartPassesNonInteractive(t *testing.T) {
 			},
 		},
 		{
-			name: "non-interactive launch override",
+			name: "launch override passes non-interactive to the spawn",
 			spawner: func(got *hubcore.SpawnRequest) hubcore.Spawner {
 				return &fakeRPCSpawner{spawn: captureSpawnRequest(got, rendezvous.Entry{
 					PID:       108,
