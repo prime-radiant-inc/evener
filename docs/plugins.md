@@ -301,4 +301,33 @@ evener --enabled-plugins=evener-feedback --model provider/model "..."
 
 <a id="package-format-reference"></a>
 
-Layout, fields and every command are in the [plugin reference](../internal/bundled/skills/operating-evener/references/plugins.md).
+See the [plugin reference](../internal/bundled/skills/operating-evener/references/plugins.md)
+for the layout, fields, and commands.
+
+## Control automatic upgrades
+
+Check the installed name and marketplace, then inspect the source
+in the catalog. Replace `MARKETPLACE` with the marketplace name.
+
+```sh
+evener plugin list --json
+evener plugin marketplace browse --json MARKETPLACE
+```
+
+An upgrade uses the current catalog entry. The marketplace can
+redirect a plugin to a different repository without asking again.
+Only if you trust both the plugin and the marketplace's future
+source choices, run `evener plugin auto-upgrade PLUGIN@MARKETPLACE`
+with the installed name and marketplace.
+
+To stop automatic upgrades for that plugin, run
+`evener plugin auto-upgrade --off PLUGIN@MARKETPLACE`.
+Check `autoUpgrade` in the list again. Disabling a plugin for new
+sessions leaves this choice unchanged. A disabled plugin can still
+receive updates.
+
+By default, a running hub [refreshes marketplaces](evener-hub.md#automatic-plugin-upgrades)
+at startup and every 12 hours. **`evener plugin check-now` can install
+updates** for every plugin you've opted in. The command uses existing
+catalogs without refreshing them all first. Refresh a Git marketplace
+before running it if you want the latest catalog.

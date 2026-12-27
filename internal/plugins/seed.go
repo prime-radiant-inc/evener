@@ -8,7 +8,7 @@ import (
 )
 
 // DefaultMarketplaceSeeds is the set of marketplaces seeded on first run
-// (pointers only — cloned lazily on first use).
+// (pointers only — refresh, browse, or install can fetch them).
 func DefaultMarketplaceSeeds() map[string]Source {
 	return map[string]Source{
 		"claude-plugins-official": {Kind: SourceGitHub, Repo: "anthropics/claude-plugins-official"},
@@ -19,7 +19,7 @@ func DefaultMarketplaceSeeds() map[string]Source {
 // SeedDefaultMarketplaces writes the default marketplaces IFF known_marketplaces.json
 // does not yet exist. It is a no-op once the file exists, so a user who removes a
 // seeded marketplace never gets it back. Seeded entries are unfetched pointers
-// (empty InstallLocation), cloned lazily on first Browse/Install.
+// (empty InstallLocation), which the hub can fetch during its startup refresh.
 func (m *Manager) SeedDefaultMarketplaces(ctx context.Context) (bool, error) {
 	// Every path under an unresolved root is relative, so seeding would write
 	// the marketplaces file and take its lock in whatever directory the
