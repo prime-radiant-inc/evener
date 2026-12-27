@@ -1241,6 +1241,10 @@ test("renders the focused pane's component full-screen, with focused=true", asyn
   workspaceStore.getState().openPane("doc", { ref: "ref_a" });
   render(<StackHost />);
   expect(await screen.findByText(/doc pane: ref_a \(focused=true\)/)).toBeTruthy();
+  // The popout affordance lives only in DockHost's dockview group headers
+  // (see PopoutHeaderAction); the StackHost has no group chrome to host it,
+  // and popOutPane is a no-op with no dockview api registered anyway.
+  expect(screen.queryByRole("button", { name: "Pop out" })).toBeNull();
 });
 
 test("renders no 'Pop out' affordance - popout is a desktop dockview capability, absent on the mobile stack", async () => {
@@ -1260,6 +1264,9 @@ test("renders only the focused pane - a second open pane is not mounted at all",
 
   await screen.findByText(/doc pane: ref_b/);
   expect(screen.queryByText(/doc pane: ref_a/)).toBeNull();
+  const foreground = await screen.findByTestId("doc-visibility-ref_b");
+  expect(foreground.getAttribute("data-pane-visible")).toBe("true");
+  expect(screen.queryByTestId("doc-visibility-ref_a")).toBeNull();
 });
 
 test("publishes only the rendered mobile foreground pane as visible", async () => {
@@ -1652,6 +1659,7 @@ test("back walks multiple levels deep, one pane per tap", async () => {
   workspaceStore.getState().openPane("doc", { ref: "ref_a" });
   render(<StackHost />);
   await screen.findByText(/doc pane: ref_a/);
+  expect(await screen.findByRole("button", { name: "Back" })).toBeTruthy();
   act(() => {
     workspaceStore.getState().openPane("doc", { ref: "ref_b" });
   });
@@ -1758,6 +1766,10 @@ test.each([false, true])(
     const retained = workspaceStore.getState().panes;
     render(<StackHost />);
     const user = userEvent.setup();
+    if (!nested) {
+      await screen.findByTestId("topbar-title");
+      expect(screen.queryByRole("button", { name: "Sessions" })).toBeNull();
+    }
     if (nested) {
       await user.click(screen.getByRole("button", { name: "Back" }));
       expect(workspaceStore.getState().focusedPaneId).toBe(child);

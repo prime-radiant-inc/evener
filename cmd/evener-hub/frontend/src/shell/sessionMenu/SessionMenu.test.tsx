@@ -364,3 +364,43 @@ test("a caller that passes only one turn verb gets only that item", async () => 
   expect(screen.getByRole("menuitem", { name: "Stop" })).toBeTruthy();
   expect(screen.queryByRole("menuitem", { name: "Steer" })).toBeNull();
 });
+
+test.each([
+  {
+    name: "rename dialog onClose closes the dialog",
+    menuItem: "Rename",
+    dialogName: "Rename session",
+    action: "onRename" as const,
+  },
+  {
+    name: "shutdown dialog onClose closes the dialog",
+    menuItem: "Shut down",
+    dialogName: "Shut down this session?",
+    action: "onShutdown" as const,
+  },
+  {
+    name: "delete dialog onClose closes the dialog",
+    menuItem: /Delete/i,
+    dialogName: "Delete session?",
+    action: "onDelete" as const,
+  },
+])("$name", async ({ menuItem, dialogName, action }) => {
+  const user = userEvent.setup();
+  const actions = renderMenu(action === "onDelete" ? { session: navigationSession() } : {});
+  await openMenu(user);
+  await user.click(screen.getByRole("menuitem", { name: menuItem }));
+  expect(screen.getByRole("dialog", { name: dialogName })).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: dialogName })).toBeNull());
+  expect(actions[action]).not.toHaveBeenCalled();
+});
+
+test("shutdown dialog Cancel button closes the dialog", async () => {
+  const user = userEvent.setup();
+  const actions = renderMenu();
+  await openMenu(user);
+  await user.click(screen.getByRole("menuitem", { name: "Shut down" }));
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Shut down this session?" })).toBeNull());
+  expect(actions.onShutdown).not.toHaveBeenCalled();
+});
