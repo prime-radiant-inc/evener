@@ -812,10 +812,7 @@ test("a delayed applied outcome after authoritative absence cannot leave a remov
   });
   // The authoritative absence closes the sheet on its own.
   await waitFor(() => expect(screen.queryByRole("dialog", { name: ACME.name })).toBeNull());
-  await act(async () => {
-    rejectRemoval(cloneLitterError([ACME]));
-    await Promise.resolve();
-  });
+  await settleLateOutcome(rejectRemoval, cloneLitterError([ACME]));
   await waitFor(() => expect(getToasts().some((toast) => toast.kind === "warning")).toBe(true));
 
   fake.on("evener/marketplace/list", () => ({ marketplaces: [ACME] }));
