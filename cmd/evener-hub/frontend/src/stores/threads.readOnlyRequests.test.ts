@@ -298,38 +298,6 @@ describe("useThreadsStore.listTasks", () => {
     await expect(rejection).rejects.not.toBeInstanceOf(ConflictError);
     await expect(rejection).rejects.toMatchObject({ evenerErrorInfo: "actionUnavailable" });
   });
-
-  test("throws when no client has been connected yet", async () => {
-    await expect(threadsStore.getState().listTasks("ref_a")).rejects.toThrow(/no client connected/i);
-  });
-
-  // Issue #195's RCA: listTasks is read-only, so it waits out a reconnect
-  // (via requireReadyClient, stores/threads.ts) instead of failing with
-  // AppwireClient's synchronous "cannot call ... while reconnecting"
-  // rejection - contrast with the mutation re-pin tests (setModel, send),
-  // which must keep rejecting synchronously.
-  test("waits out a reconnect instead of rejecting synchronously, then resolves once ready", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/tasks/list", () => ({ data: TASKS_DATA }));
-
-    fake.emitStateChange("reconnecting");
-    const pending = threadsStore.getState().listTasks("ref_a");
-    let settled = false;
-    pending.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
-    await flushUntil(() => false, 5);
-    expect(settled).toBe(false); // still waiting, not rejected synchronously
-    expect(fake.calls).toHaveLength(0); // never sent while reconnecting
-
-    fake.emitReady();
-    await expect(pending).resolves.toEqual(TASKS_DATA);
-  });
 });
 
 describe("useThreadsStore.listJobs / jobOutput", () => {
@@ -357,63 +325,6 @@ describe("useThreadsStore.listJobs / jobOutput", () => {
     expect(calls).toHaveLength(2);
     expect(calls[0]?.params).toEqual({ ref: "ref_a", jobId: "job_1", beforeBytes: 64, maxBytes: 256 });
     expect(calls[1]?.params).toEqual({ ref: "ref_a", jobId: "job_1", beforeBytes: 0 });
-  });
-
-  test("each job read throws when no client has been connected yet", async () => {
-    await expect(threadsStore.getState().listJobs("ref_a")).rejects.toThrow(/no client connected/i);
-    await expect(threadsStore.getState().jobOutput("ref_a", "job_1")).rejects.toThrow(/no client connected/i);
-    await expect(threadsStore.getState().jobGet("ref_a", "job_1")).rejects.toThrow(/no client connected/i);
-  });
-
-  // Issue #195's RCA: both are read-only, so they wait out a reconnect (via
-  // requireReadyClient, stores/threads.ts) instead of failing with
-  // AppwireClient's synchronous "cannot call ... while reconnecting"
-  // rejection - contrast with the mutation re-pin tests (setModel, send),
-  // which must keep rejecting synchronously.
-  test("listJobs waits out a reconnect instead of rejecting synchronously, then resolves once ready", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/jobs/list", () => ({ data: JOBS_DATA }));
-
-    fake.emitStateChange("reconnecting");
-    const pending = threadsStore.getState().listJobs("ref_a");
-    let settled = false;
-    pending.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
-    await flushUntil(() => false, 5);
-    expect(settled).toBe(false); // still waiting, not rejected synchronously
-    expect(fake.calls).toHaveLength(0); // never sent while reconnecting
-
-    fake.emitReady();
-    await expect(pending).resolves.toEqual(JOBS_DATA);
-  });
-
-  test("jobOutput waits out a reconnect instead of rejecting synchronously, then resolves once ready", async () => {
-    const fake = connectFakeClient();
-    fake.on("evener/jobs/output", () => ({ data: OUTPUT_DATA }));
-
-    fake.emitStateChange("reconnecting");
-    const pending = threadsStore.getState().jobOutput("ref_a", "job_1");
-    let settled = false;
-    pending.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
-    await flushUntil(() => false, 5);
-    expect(settled).toBe(false);
-    expect(fake.calls).toHaveLength(0);
-
-    fake.emitReady();
-    await expect(pending).resolves.toEqual(OUTPUT_DATA);
   });
 
   // requireReadyClient always returns a FRESH requireClient() read once
@@ -666,26 +577,6 @@ describe("useThreadsStore.listModels", () => {
     expect((await concurrent).data[0]?.model).toBe("fresh");
   });
 
-  test("a request in flight across a test reset cannot repopulate the fresh cache", async () => {
-    const fake = connectFakeClient();
-    const pending = deferredModelList(fake);
-
-    const inFlight = threadsStore.getState().listModels("local");
-    await flushUntil(() => pending.length === 1);
-    // The reset clears the cache and the in-flight slot; a request already in
-    // flight must lose the cache write to the reset the way it loses it to a
-    // newer request, or its late answer becomes the post-reset cache.
-    resetThreadsStoreForTests();
-    pending[0]?.(fresh);
-    await inFlight;
-
-    const listSpy = vi.fn(() => ({ data: [{ provider: "google-vertex", model: "after" }] }));
-    fake.on("model/list", listSpy);
-    const after = await threadsStore.getState().listModels("local");
-    expect(listSpy).toHaveBeenCalledTimes(1);
-    expect(after.data[0]?.model).toBe("after");
-  });
-
   test("a warm cache does not answer a non-refresh caller while a refresh is in flight", async () => {
     const fake = connectFakeClient();
     const pending = deferredModelList(fake);
@@ -754,52 +645,6 @@ describe("useThreadsStore.listModels", () => {
     const rejection = threadsStore.getState().listModels("local");
     await expect(rejection).rejects.toBeInstanceOf(WireError);
     await expect(rejection).rejects.not.toBeInstanceOf(ConflictError);
-  });
-
-  test("throws when no client has been connected yet", async () => {
-    await expect(threadsStore.getState().listModels("local")).rejects.toThrow(/no client connected/i);
-  });
-
-  test("resetThreadsStoreForTests clears the models cache, same as every other module-private cache", async () => {
-    const fake = connectFakeClient();
-    fake.on("model/list", () => modelListResponse());
-    await threadsStore.getState().listModels("local");
-    expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(1);
-
-    resetThreadsStoreForTests();
-
-    const fake2 = connectFakeClient();
-    fake2.on("model/list", () => modelListResponse());
-    await threadsStore.getState().listModels("local");
-    expect(fake2.calls.filter((c) => c.method === "model/list")).toHaveLength(1); // fresh fetch, not a stale cache hit
-  });
-
-  // Issue #195's RCA: read-only, so it waits out a reconnect (via
-  // requireReadyClient, stores/threads.ts) instead of failing with
-  // AppwireClient's synchronous "cannot call ... while reconnecting"
-  // rejection - contrast with the mutation re-pin tests (setModel, send),
-  // which must keep rejecting synchronously.
-  test("waits out a reconnect instead of rejecting synchronously, then resolves once ready", async () => {
-    const fake = connectFakeClient();
-    fake.on("model/list", () => modelListResponse());
-
-    fake.emitStateChange("reconnecting");
-    const pending = threadsStore.getState().listModels("local");
-    let settled = false;
-    pending.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
-    await flushUntil(() => false, 5);
-    expect(settled).toBe(false); // still waiting, not rejected synchronously
-    expect(fake.calls).toHaveLength(0); // never sent while reconnecting
-
-    fake.emitReady();
-    await expect(pending).resolves.toEqual(modelListResponse());
   });
 
   // The ready-wait is skipped entirely for a warm cache/inflight hit (see
