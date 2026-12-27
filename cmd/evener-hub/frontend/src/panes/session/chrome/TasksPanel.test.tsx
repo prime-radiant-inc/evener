@@ -327,6 +327,42 @@ test("every row carries a visually hidden status word beside its aria-hidden gly
   await expectWord("Prepare release notes", "pending");
 });
 
+// The panel shares the transcript card's TaskCheck glyph family (the
+// 2026-09 task-rendering unification), so the status-to-glyph mapping is the
+// one place the two surfaces could drift. The mapping keeps the cancellation
+// rule the legacy chain already settled (renderer-format.js:496-506 +
+// style.css:3324-3329): a cancelled task's glyph reads as the same dim
+// neutral as pending's, never danger - in this design system's
+// color-is-attention rule, danger-tinting a routine cancellation would make
+// reprioritized work indistinguishable from a real failure. The ✕ mark
+// alone carries the "won't happen" distinction.
+test.each([
+  { description: "Implement artifact store", touch: "done", statusWord: "done", struck: null },
+  { description: "Extend transcript API", touch: "started", statusWord: "started", struck: null },
+  { description: "Transition to implementation plan", touch: "cancelled", statusWord: "cancelled", struck: "true" },
+  { description: "Prepare release notes", touch: "pending", statusWord: "pending", struck: null },
+])(
+  'row "$description" shows $touch touch, "$statusWord" status word, and struck=$struck',
+  async ({ description, touch, statusWord, struck }) => {
+    // TaskCheck is a picture of state, deliberately aria-hidden; the row's
+    // status rides along visually hidden instead (the same word the card's
+    // rows carry), or a screen reader cannot tell done from cancelled.
+    const user = userEvent.setup();
+    const fake = connectReadyFakeClient();
+    fake.on("evener/tasks/list", () => ({ data: DATED_TASKS }));
+
+    render(<TasksPanelBody sessionRef="ref_a" model={testModel()} />);
+    await user.click(await screen.findByTestId("task-settled-group-summary"));
+
+    const descriptionNode = await screen.findByText(description);
+    const row = descriptionNode.closest("[data-testid='task-row']");
+    expect(row?.querySelector('[data-testid="task-check"]')?.getAttribute("data-touch")).toBe(touch);
+    const srWord = row?.querySelector(`.${VISUALLY_HIDDEN_CLASS}`);
+    expect(srWord?.textContent).toBe(statusWord);
+    expect(descriptionNode.getAttribute("data-struck")).toBe(struck);
+  },
+);
+
 test("a task with an unrecognized status stays in the list, with a neutral glyph and its raw status word", async () => {
   // A newer daemon can mint a status this client has no glyph or word for.
   // The aggregate counts it as remaining, so dropping it made the list
