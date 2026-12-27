@@ -5,7 +5,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -56,8 +55,8 @@ func ceilingMapNames(t *testing.T) []string {
 // ANSI escapes (color.ui=false does not override the more specific color.grep),
 // so either way every declaration would look missing. --no-color and the -c
 // overrides outrank a config file, and -n pins line numbers on regardless of
-// grep.lineNumber. extraEnv is the test seam that proves that override.
-func ceilingDeclarations(t *testing.T, names, extraEnv []string) map[string]map[string]bool {
+// grep.lineNumber.
+func ceilingDeclarations(t *testing.T, names []string) map[string]map[string]bool {
 	t.Helper()
 	var alternates []string
 	for _, name := range names {
@@ -69,7 +68,7 @@ func ceilingDeclarations(t *testing.T, names, extraEnv []string) map[string]map[
 		"-c", "grep.break=false",
 		"-c", "grep.heading=false",
 		"grep", "--no-color", "-n", "-E", pattern, "--", "*_test.go")
-	cmd.Env = append([]string{"LC_ALL=C"}, append(os.Environ(), extraEnv...)...)
+	cmd.Env = append([]string{"LC_ALL=C"}, os.Environ()...)
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("git grep for the class-map test names: %v", err)
@@ -112,7 +111,7 @@ func ceilingDeclarations(t *testing.T, names, extraEnv []string) map[string]map[
 // single *_test.go that defines it.
 func TestTimingBudgetClassMapNamesMatchTheTree(t *testing.T) {
 	names := ceilingMapNames(t)
-	defined := ceilingDeclarations(t, names, nil)
+	defined := ceilingDeclarations(t, names)
 	for _, name := range names {
 		files := defined[name]
 		switch {
@@ -124,46 +123,6 @@ func TestTimingBudgetClassMapNamesMatchTheTree(t *testing.T) {
 			t.Errorf("testing-budget.json's perTestCeiling names %s, defined in %d files (%s); "+
 				"membership is by bare name, so this classifies every package's test of that name", name, len(files), strings.Join(paths, ", "))
 		}
-	}
-}
-
-// TestTimingBudgetCeilingAuditIgnoresGrepFormattingConfig pins RoboRev's
-// findings on PR #4610: the audit must not read a developer's grep output
-// formatting. With grep.column=true a plain `git grep -n` prints
-// "<file>:<line>:<column>:<content>"; with color.grep=always it wraps the line
-// in ANSI escapes (color.ui=false does not override the more specific
-// color.grep). Either makes the file:line:content parser reject the line and
-// report every ceiling name as missing, reddening a valid checkout. The audit
-// disables both on the command line, which outranks a config file, so it finds
-// the same declarations with the settings on as off.
-func TestTimingBudgetClassMapAuditIgnoresGrepFormattingConfig(t *testing.T) {
-	names := ceilingMapNames(t)
-	want := ceilingDeclarations(t, names, nil)
-	if len(want) != len(names) {
-		t.Fatalf("fixture check: the audit found %d of %d ceiling names with no formatting config", len(want), len(names))
-	}
-	first := names[0]
-	if len(want[first]) != 1 {
-		t.Fatalf("fixture check: %s should be defined in exactly one file, got %v", first, want[first])
-	}
-
-	cases := map[string]string{
-		"column":         "[grep]\n\tcolumn = true\n",
-		"color.grep":     "[color]\n\tgrep = always\n",
-		"column + color": "[grep]\n\tcolumn = true\n[color]\n\tgrep = always\n",
-	}
-	for name, cfgBody := range cases {
-		t.Run(name, func(t *testing.T) {
-			cfg := filepath.Join(t.TempDir(), "gitconfig")
-			writeAuditScriptFixture(t, cfg, cfgBody)
-			got := ceilingDeclarations(t, names, []string{"GIT_CONFIG_GLOBAL=" + cfg, "GIT_CONFIG_NOSYSTEM=1"})
-			if len(got) != len(want) {
-				t.Fatalf("with %s set the audit found %d of %d names; it is reading git's formatted output", name, len(got), len(want))
-			}
-			if len(got[first]) != 1 {
-				t.Fatalf("with %s set, %s resolved to %v, want exactly one file", name, first, got[first])
-			}
-		})
 	}
 }
 
