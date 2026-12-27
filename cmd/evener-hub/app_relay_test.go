@@ -90,18 +90,15 @@ func TestHubAtomicRejoinUsesRelaySessionRead(t *testing.T) {
 // forever, for a subscriber the shutdown never unregisters. The idle interval
 // is an hour here so the only thing that can end the relay is the shutdown.
 func TestHubRelayEndsWithItsServer(t *testing.T) {
-	previousInterval := hubRelayIdleInterval
-	hubRelayIdleInterval = time.Hour
-	t.Cleanup(func() { hubRelayIdleInterval = previousInterval })
+	setRelayIdleInterval(t, time.Hour)
 
 	thread := appwire.Thread{ID: "thread", SessionID: "session", Source: "remote", Evener: appwire.EvenerThread{Ref: "remote:thread"}}
 	source := &exactRPCSource{scriptedAppSource: &scriptedAppSource{id: "remote", thread: thread}, canceled: make(chan struct{})}
 	sources := appsource.NewRegistry()
 	sources.Add(source)
-	var relays *hubRelay
-	observeHubRelay = func(got *hubRelay) { relays = got }
+	capture := captureHubRelay(t)
 	server := newHubAppServer(hubcore.WebConfig{HubStateRoot: t.TempDir()}, sources)
-	observeHubRelay = nil
+	relays := capture()
 	seedSubscription(t, server, "remote:thread")
 	if err := relays.startRelay(context.Background(), source, appwire.ThreadReadParams{}, thread); err != nil {
 		t.Fatalf("startRelay: %v", err)
@@ -125,9 +122,7 @@ func TestHubRelayEndsWithItsServer(t *testing.T) {
 // blocked must cancel that subscribe itself, and the relay must end instead of
 // going on to start a supervisor.
 func TestHubRelayInitialSubscribeEndsWithItsServer(t *testing.T) {
-	previousInterval := hubRelayIdleInterval
-	hubRelayIdleInterval = time.Hour
-	t.Cleanup(func() { hubRelayIdleInterval = previousInterval })
+	setRelayIdleInterval(t, time.Hour)
 
 	thread := appwire.Thread{ID: "thread", SessionID: "session", Source: "remote", Evener: appwire.EvenerThread{Ref: "remote:thread"}}
 	source := &exactRPCSource{
@@ -137,10 +132,9 @@ func TestHubRelayInitialSubscribeEndsWithItsServer(t *testing.T) {
 	}
 	sources := appsource.NewRegistry()
 	sources.Add(source)
-	var relays *hubRelay
-	observeHubRelay = func(got *hubRelay) { relays = got }
+	capture := captureHubRelay(t)
 	server := newHubAppServer(hubcore.WebConfig{HubStateRoot: t.TempDir()}, sources)
-	observeHubRelay = nil
+	relays := capture()
 	seedSubscription(t, server, "remote:thread")
 	started := make(chan error, 1)
 	go func() {
@@ -168,9 +162,7 @@ func TestHubRelayInitialSubscribeEndsWithItsServer(t *testing.T) {
 // for a RelaySession source, whose relay is a canonical fan-out rather than a
 // per-key supervisor.
 func TestHubRelayCanonicalEndsWithItsServer(t *testing.T) {
-	previousInterval := hubRelayIdleInterval
-	hubRelayIdleInterval = time.Hour
-	t.Cleanup(func() { hubRelayIdleInterval = previousInterval })
+	setRelayIdleInterval(t, time.Hour)
 
 	const rootRef = "local:canonical-root"
 	leaseClosed := make(chan struct{})
@@ -191,15 +183,8 @@ func TestHubRelayCanonicalEndsWithItsServer(t *testing.T) {
 			return appwire.ParseRef(rootRef)
 		},
 	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: rootRef, Subscribe: true}); err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	hub, appServer := newRelayTestServerWithApp(t, source)
+	subscribeRelayRoute(t, context.Background(), hub, rootRef)
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -214,9 +199,7 @@ func TestHubRelayCanonicalEndsWithItsServer(t *testing.T) {
 }
 
 func TestHubRelayCanonicalIdleRetiresChildBeforeRoot(t *testing.T) {
-	previousInterval := hubRelayIdleInterval
-	hubRelayIdleInterval = time.Millisecond
-	t.Cleanup(func() { hubRelayIdleInterval = previousInterval })
+	setRelayIdleInterval(t, time.Millisecond)
 
 	const (
 		rootRef  = "local:canonical-root"
@@ -224,53 +207,22 @@ func TestHubRelayCanonicalIdleRetiresChildBeforeRoot(t *testing.T) {
 	)
 	deliveries := make(chan appsource.RelayDelivery)
 	leaseClosed := make(chan struct{})
-	lease := &scriptedRelaySessionLease{
-		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			ref, err := appwire.ParseRef(params.Ref)
-			if err != nil {
-				return appsource.RelayReadResult{}, err
-			}
-			return appsource.RelayReadResult{
-				Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: ref.ThreadID, Source: ref.SourceID,
-					Evener: appwire.EvenerThread{Ref: params.Ref},
-				}},
-				Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-			}, nil
-		},
-		deliveries: deliveries,
-		closeHook:  func() { close(leaseClosed) },
-	}
+	lease := echoRelayLease(deliveries)
+	lease.closeHook = func() { close(leaseClosed) }
 	source := &relaySessionTestSource{
 		lease: lease,
 		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
 			return appwire.ParseRef(rootRef)
 		},
 	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
 	idleDeletes := make(chan string, 2)
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{
+	hub, appServer := newRelayTestServerWithConfig(t, hubcore.WebConfig{
 		RelayHooks: hubcore.RelayLifecycleHooks{
 			AfterIdleDelete: func(threadID string) { idleDeletes <- threadID },
 		},
-	}), sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
+	}, source)
 
-	root := dialHubRPC(t, hub)
-	defer root.Close()
-	child := dialHubRPC(t, hub)
-	defer child.Close()
-	for _, client := range []*appwire.Client{root, child} {
-		mustInitializeHubClient(t, client)
-	}
-	if _, err := root.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: rootRef, Subscribe: true}); err != nil {
-		t.Fatalf("root ThreadRead: %v", err)
-	}
-	if _, err := child.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: childRef, Subscribe: true}); err != nil {
-		t.Fatalf("child ThreadRead: %v", err)
-	}
+	root, child := subscribeRelayRootAndChild(t, context.Background(), hub, rootRef, childRef)
 	if got := lease.listenCallCount(); got != 1 {
 		t.Fatalf("RelaySession Listen calls = %d, want one canonical listener", got)
 	}
@@ -338,22 +290,7 @@ func TestHubRelayReconnectRoutesOneResyncThroughCanonicalListener(t *testing.T) 
 		childRef = "local:reconnect-child"
 	)
 	deliveries := make(chan appsource.RelayDelivery)
-	lease := &scriptedRelaySessionLease{
-		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			ref, err := appwire.ParseRef(params.Ref)
-			if err != nil {
-				return appsource.RelayReadResult{}, err
-			}
-			return appsource.RelayReadResult{
-				Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: ref.ThreadID, Source: ref.SourceID,
-					Evener: appwire.EvenerThread{Ref: params.Ref},
-				}},
-				Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-			}, nil
-		},
-		deliveries: deliveries,
-	}
+	lease := echoRelayLease(deliveries)
 	source := &relaySessionTestSource{
 		lease: lease,
 		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
@@ -361,19 +298,7 @@ func TestHubRelayReconnectRoutesOneResyncThroughCanonicalListener(t *testing.T) 
 		},
 	}
 	hub, appServer := newRelayTestServerWithApp(t, source)
-	root := dialHubRPC(t, hub)
-	defer root.Close()
-	child := dialHubRPC(t, hub)
-	defer child.Close()
-	for _, client := range []*appwire.Client{root, child} {
-		mustInitializeHubClient(t, client)
-	}
-	if _, err := root.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: rootRef, Subscribe: true}); err != nil {
-		t.Fatalf("root ThreadRead: %v", err)
-	}
-	if _, err := child.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: childRef, Subscribe: true}); err != nil {
-		t.Fatalf("child ThreadRead: %v", err)
-	}
+	root, child := subscribeRelayRootAndChild(t, context.Background(), hub, rootRef, childRef)
 
 	awaitLiveHubSubscriptions(t, appServer, 2)
 	acknowledged := make(chan struct{})
@@ -413,22 +338,7 @@ func TestHubRelayDaemonGoneResyncReachesEveryRouteWithItsOwnRef(t *testing.T) {
 		childRef = "local:gone-child"
 	)
 	deliveries := make(chan appsource.RelayDelivery)
-	lease := &scriptedRelaySessionLease{
-		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			ref, err := appwire.ParseRef(params.Ref)
-			if err != nil {
-				return appsource.RelayReadResult{}, err
-			}
-			return appsource.RelayReadResult{
-				Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: ref.ThreadID, Source: ref.SourceID,
-					Evener: appwire.EvenerThread{Ref: params.Ref},
-				}},
-				Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-			}, nil
-		},
-		deliveries: deliveries,
-	}
+	lease := echoRelayLease(deliveries)
 	source := &relaySessionTestSource{
 		lease: lease,
 		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
@@ -436,19 +346,7 @@ func TestHubRelayDaemonGoneResyncReachesEveryRouteWithItsOwnRef(t *testing.T) {
 		},
 	}
 	hub := newRelayTestServer(t, source)
-	root := dialHubRPC(t, hub)
-	defer root.Close()
-	child := dialHubRPC(t, hub)
-	defer child.Close()
-	for _, client := range []*appwire.Client{root, child} {
-		mustInitializeHubClient(t, client)
-	}
-	if _, err := root.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: rootRef, Subscribe: true}); err != nil {
-		t.Fatalf("root ThreadRead: %v", err)
-	}
-	if _, err := child.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: childRef, Subscribe: true}); err != nil {
-		t.Fatalf("child ThreadRead: %v", err)
-	}
+	root, child := subscribeRelayRootAndChild(t, context.Background(), hub, rootRef, childRef)
 
 	acknowledged := make(chan struct{})
 	deliveries <- appsource.RelayDelivery{
@@ -494,40 +392,16 @@ func TestHubRelayPublicationGuardTimeoutBroadcastsResync(t *testing.T) {
 		threadID = "guard-held"
 	)
 	deliveries := make(chan appsource.RelayDelivery)
-	lease := &scriptedRelaySessionLease{
-		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			parsed, err := appwire.ParseRef(params.Ref)
-			if err != nil {
-				return appsource.RelayReadResult{}, err
-			}
-			return appsource.RelayReadResult{
-				Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: parsed.ThreadID, Source: parsed.SourceID,
-					Evener: appwire.EvenerThread{Ref: params.Ref},
-				}},
-				Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-			}, nil
-		},
-		deliveries: deliveries,
-	}
+	lease := echoRelayLease(deliveries)
 	source := &relaySessionTestSource{
 		lease: lease,
 		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
 			return appwire.ParseRef(ref)
 		},
 	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
 	locks := hubcore.NewResumeLocks()
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{
-		ResumeLocks: locks,
-	}), sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	hub, _ := newRelayTestServerWithConfig(t, hubcore.WebConfig{ResumeLocks: locks}, source)
+	client := subscribeRelayRoute(t, context.Background(), hub, ref)
 	// An explicit Resume holds the session's ownership alias past the guard.
 	locks.For(threadID).Lock()
 	defer locks.For(threadID).Unlock()
@@ -612,22 +486,7 @@ func TestHubRelayDoesNotPromoteAMalformedDaemonResync(t *testing.T) {
 		childRef = "local:malformed-child"
 	)
 	deliveries := make(chan appsource.RelayDelivery)
-	lease := &scriptedRelaySessionLease{
-		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			ref, err := appwire.ParseRef(params.Ref)
-			if err != nil {
-				return appsource.RelayReadResult{}, err
-			}
-			return appsource.RelayReadResult{
-				Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: ref.ThreadID, Source: ref.SourceID,
-					Evener: appwire.EvenerThread{Ref: params.Ref},
-				}},
-				Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-			}, nil
-		},
-		deliveries: deliveries,
-	}
+	lease := echoRelayLease(deliveries)
 	source := &relaySessionTestSource{
 		lease: lease,
 		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
@@ -635,19 +494,7 @@ func TestHubRelayDoesNotPromoteAMalformedDaemonResync(t *testing.T) {
 		},
 	}
 	hub := newRelayTestServer(t, source)
-	root := dialHubRPC(t, hub)
-	defer root.Close()
-	child := dialHubRPC(t, hub)
-	defer child.Close()
-	for _, client := range []*appwire.Client{root, child} {
-		mustInitializeHubClient(t, client)
-	}
-	if _, err := root.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: rootRef, Subscribe: true}); err != nil {
-		t.Fatalf("root ThreadRead: %v", err)
-	}
-	if _, err := child.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: childRef, Subscribe: true}); err != nil {
-		t.Fatalf("child ThreadRead: %v", err)
-	}
+	root, child := subscribeRelayRootAndChild(t, context.Background(), hub, rootRef, childRef)
 
 	const malformed = `{"ref":null}`
 	acknowledged := make(chan struct{})
@@ -765,25 +612,13 @@ func TestHubRelayDaemonGoneReachesARouteBoundDuringTheFanOut(t *testing.T) {
 	)
 	deliveries := make(chan appsource.RelayDelivery)
 	childReadEntered, releaseChildRead := make(chan struct{}), make(chan struct{})
-	lease := &scriptedRelaySessionLease{
-		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			if params.Ref == childRef {
-				close(childReadEntered)
-				<-releaseChildRead
-			}
-			ref, err := appwire.ParseRef(params.Ref)
-			if err != nil {
-				return appsource.RelayReadResult{}, err
-			}
-			return appsource.RelayReadResult{
-				Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: ref.ThreadID, Source: ref.SourceID,
-					Evener: appwire.EvenerThread{Ref: params.Ref},
-				}},
-				Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-			}, nil
-		},
-		deliveries: deliveries,
+	lease := echoRelayLease(deliveries)
+	lease.readFunc = func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
+		if params.Ref == childRef {
+			close(childReadEntered)
+			<-releaseChildRead
+		}
+		return echoRelayRead(params)
 	}
 	source := &relaySessionTestSource{
 		lease: lease,
@@ -792,16 +627,8 @@ func TestHubRelayDaemonGoneReachesARouteBoundDuringTheFanOut(t *testing.T) {
 		},
 	}
 	hub := newRelayTestServer(t, source)
-	root := dialHubRPC(t, hub)
-	defer root.Close()
-	child := dialHubRPC(t, hub)
-	defer child.Close()
-	for _, client := range []*appwire.Client{root, child} {
-		mustInitializeHubClient(t, client)
-	}
-	if _, err := root.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: rootRef, Subscribe: true}); err != nil {
-		t.Fatalf("root ThreadRead: %v", err)
-	}
+	root := subscribeRelayRoute(t, context.Background(), hub, rootRef)
+	child := dialHubRPCInitialized(t, hub)
 	childRead := make(chan error, 1)
 	go func() {
 		_, err := child.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: childRef, Subscribe: true})
@@ -850,25 +677,13 @@ func TestHubRelayDaemonGoneReachesARouteBoundWhileAnotherRouteIsServed(t *testin
 
 	deliveries := make(chan appsource.RelayDelivery)
 	childReadEntered, releaseChildRead := make(chan struct{}), make(chan struct{})
-	lease := &scriptedRelaySessionLease{
-		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			if params.Ref == childRef {
-				close(childReadEntered)
-				<-releaseChildRead
-			}
-			ref, err := appwire.ParseRef(params.Ref)
-			if err != nil {
-				return appsource.RelayReadResult{}, err
-			}
-			return appsource.RelayReadResult{
-				Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: ref.ThreadID, Source: ref.SourceID,
-					Evener: appwire.EvenerThread{Ref: params.Ref},
-				}},
-				Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-			}, nil
-		},
-		deliveries: deliveries,
+	lease := echoRelayLease(deliveries)
+	lease.readFunc = func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
+		if params.Ref == childRef {
+			close(childReadEntered)
+			<-releaseChildRead
+		}
+		return echoRelayRead(params)
 	}
 	source := &relaySessionTestSource{
 		lease: lease,
@@ -882,7 +697,7 @@ func TestHubRelayDaemonGoneReachesARouteBoundWhileAnotherRouteIsServed(t *testin
 	// own publish, could bind its route.
 	publicationEntered, releasePublication := make(chan struct{}), make(chan struct{})
 	var armed atomic.Bool
-	cfg := testWebConfig(t, hubcore.WebConfig{})
+	cfg := hubcore.WebConfig{}
 	cfg.RelayHooks.AfterCanonicalPublishEntry = func(relayKey string, notification appwire.Notification) {
 		if relayKey == rootRef && notification.Method == appwire.NotifyEvenerThreadResync && armed.CompareAndSwap(true, false) {
 			close(publicationEntered)
@@ -890,25 +705,11 @@ func TestHubRelayDaemonGoneReachesARouteBoundWhileAnotherRouteIsServed(t *testin
 		}
 	}
 
-	var relays *hubRelay
-	previousObserveRelay := observeHubRelay
-	observeHubRelay = func(r *hubRelay) { relays = r }
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(cfg, sources)
-	observeHubRelay = previousObserveRelay
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	root := dialHubRPC(t, hub)
-	defer root.Close()
-	child := dialHubRPC(t, hub)
-	defer child.Close()
-	for _, client := range []*appwire.Client{root, child} {
-		mustInitializeHubClient(t, client)
-	}
-	if _, err := root.ThreadRead(ctx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true}); err != nil {
-		t.Fatalf("root ThreadRead: %v", err)
-	}
+	capture := captureHubRelay(t)
+	hub, appServer := newRelayTestServerWithConfig(t, cfg, source)
+	relays := capture()
+	root := subscribeRelayRoute(t, ctx, hub, rootRef)
+	child := dialHubRPCInitializedContext(ctx, t, hub)
 	if relays == nil {
 		t.Fatal("hub relay was not observed")
 	}
@@ -968,25 +769,13 @@ func TestHubRelayDaemonGoneSurvivesAnOrdinaryDeliverySelectedFirst(t *testing.T)
 
 	deliveries := make(chan appsource.RelayDelivery)
 	childReadEntered, releaseChildRead := make(chan struct{}), make(chan struct{})
-	lease := &scriptedRelaySessionLease{
-		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			if params.Ref == childRef {
-				close(childReadEntered)
-				<-releaseChildRead
-			}
-			ref, err := appwire.ParseRef(params.Ref)
-			if err != nil {
-				return appsource.RelayReadResult{}, err
-			}
-			return appsource.RelayReadResult{
-				Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: ref.ThreadID, Source: ref.SourceID,
-					Evener: appwire.EvenerThread{Ref: params.Ref},
-				}},
-				Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-			}, nil
-		},
-		deliveries: deliveries,
+	lease := echoRelayLease(deliveries)
+	lease.readFunc = func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
+		if params.Ref == childRef {
+			close(childReadEntered)
+			<-releaseChildRead
+		}
+		return echoRelayRead(params)
 	}
 	source := &relaySessionTestSource{
 		lease: lease,
@@ -1007,25 +796,11 @@ func TestHubRelayDaemonGoneSurvivesAnOrdinaryDeliverySelectedFirst(t *testing.T)
 	}
 	t.Cleanup(installAtomicObserver(&observeHubRelayAcceptEntry, acceptObservation))
 
-	var relays *hubRelay
-	previousObserveRelay := observeHubRelay
-	observeHubRelay = func(r *hubRelay) { relays = r }
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), sources)
-	observeHubRelay = previousObserveRelay
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	root := dialHubRPC(t, hub)
-	defer root.Close()
-	child := dialHubRPC(t, hub)
-	defer child.Close()
-	for _, client := range []*appwire.Client{root, child} {
-		mustInitializeHubClient(t, client)
-	}
-	if _, err := root.ThreadRead(ctx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true}); err != nil {
-		t.Fatalf("root ThreadRead: %v", err)
-	}
+	capture := captureHubRelay(t)
+	hub, appServer := newRelayTestServerWithApp(t, source)
+	relays := capture()
+	root := subscribeRelayRoute(t, ctx, hub, rootRef)
+	child := dialHubRPCInitializedContext(ctx, t, hub)
 	if relays == nil {
 		t.Fatal("hub relay was not observed")
 	}
@@ -1112,54 +887,28 @@ func TestHubRelayDaemonGoneAnnouncedBetweenPublishAndSubscribeStillArrives(t *te
 		childRef = "local:gap-child"
 	)
 	deliveries := make(chan appsource.RelayDelivery)
-	lease := &scriptedRelaySessionLease{
-		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			ref, err := appwire.ParseRef(params.Ref)
-			if err != nil {
-				return appsource.RelayReadResult{}, err
-			}
-			return appsource.RelayReadResult{
-				Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: ref.ThreadID, Source: ref.SourceID,
-					Evener: appwire.EvenerThread{Ref: params.Ref},
-				}},
-				Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-			}, nil
-		},
-		deliveries: deliveries,
-	}
+	lease := echoRelayLease(deliveries)
 	source := &relaySessionTestSource{
 		lease: lease,
 		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
 			return appwire.ParseRef(rootRef)
 		},
 	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), sources)
 	// The gate fires right before each subscription registers; armed for the
 	// child's read only, it holds that read in the publish-to-subscribe
 	// window while the departure is announced.
 	var gateArmed atomic.Bool
 	gateEntered, gateRelease := make(chan struct{}, 1), make(chan struct{})
-	appServer.SetBeforeSubscriptionGate(func() {
-		if gateArmed.CompareAndSwap(true, false) {
-			gateEntered <- struct{}{}
-			<-gateRelease
-		}
+	hub, _ := newRelayTestServerWithConfig(t, hubcore.WebConfig{}, source, func(appServer *appserver.Server) {
+		appServer.SetBeforeSubscriptionGate(func() {
+			if gateArmed.CompareAndSwap(true, false) {
+				gateEntered <- struct{}{}
+				<-gateRelease
+			}
+		})
 	})
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	root := dialHubRPC(t, hub)
-	defer root.Close()
-	child := dialHubRPC(t, hub)
-	defer child.Close()
-	for _, client := range []*appwire.Client{root, child} {
-		mustInitializeHubClient(t, client)
-	}
-	if _, err := root.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: rootRef, Subscribe: true}); err != nil {
-		t.Fatalf("root ThreadRead: %v", err)
-	}
+	root := subscribeRelayRoute(t, context.Background(), hub, rootRef)
+	child := dialHubRPCInitialized(t, hub)
 	gateArmed.Store(true)
 	childRead := make(chan error, 1)
 	go func() {
@@ -1217,11 +966,7 @@ func TestHubRelayDaemonGoneReachesJoiningSubscriberOnTheSameRoute(t *testing.T) 
 	hub := openSubscribedHubWithSetup(ctx, t, daemon.entry, sessionID, nil, func(server *appserver.Server) {
 		gateArmed, gateEntered, gateRelease = installRelayProgressGate(ctx, server)
 	})
-	joining := dialHubRPC(t, hub.wire)
-	t.Cleanup(func() { _ = joining.Close() })
-	if _, err := joining.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
+	joining := dialHubRPCInitializedContext(ctx, t, hub.wire)
 	gateArmed.Store(true)
 	joiningRead := make(chan error, 1)
 	go func() {
@@ -1281,10 +1026,7 @@ func TestHubRelayDaemonGoneRetainsDeferredRouteAfterJoiningReadReleases(t *testi
 	defer cancel()
 	rootRef := appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String()
 
-	var relays *hubRelay
-	previousObserveRelay := observeHubRelay
-	observeHubRelay = func(r *hubRelay) { relays = r }
-	t.Cleanup(func() { observeHubRelay = previousObserveRelay })
+	capture := captureHubRelay(t)
 
 	// Park the fan-out after it deferred the joining route and before it
 	// reads retention, then release the read's command owner while parked.
@@ -1297,14 +1039,11 @@ func TestHubRelayDaemonGoneRetainsDeferredRouteAfterJoiningReadReleases(t *testi
 	hub := openSubscribedHubWithSetup(ctx, t, daemon.entry, sessionID, nil, func(server *appserver.Server) {
 		gateArmed, gateEntered, gateRelease = installRelayProgressGate(ctx, server)
 	})
+	relays := capture()
 	if relays == nil {
 		t.Fatal("hub relay was not observed")
 	}
-	joining := dialHubRPC(t, hub.wire)
-	t.Cleanup(func() { _ = joining.Close() })
-	if _, err := joining.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
+	joining := dialHubRPCInitializedContext(ctx, t, hub.wire)
 	gateArmed.Store(true)
 	joiningRead := make(chan error, 1)
 	go func() {
@@ -1350,14 +1089,9 @@ func TestHubRelayDaemonGoneRetainsRouteAwaitingItsFirstSubscriber(t *testing.T) 
 	)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	previousIdleInterval := hubRelayIdleInterval
-	hubRelayIdleInterval = time.Hour
-	t.Cleanup(func() { hubRelayIdleInterval = previousIdleInterval })
+	setRelayIdleInterval(t, time.Hour)
 
-	var relays *hubRelay
-	previousObserveRelay := observeHubRelay
-	observeHubRelay = func(r *hubRelay) { relays = r }
-	t.Cleanup(func() { observeHubRelay = previousObserveRelay })
+	capture := captureHubRelay(t)
 
 	var retained atomic.Int64
 	t.Cleanup(installAtomicObserver(&observeHubRelayPending, func(n int) {
@@ -1369,46 +1103,22 @@ func TestHubRelayDaemonGoneRetainsRouteAwaitingItsFirstSubscriber(t *testing.T) 
 	retentionReached, releaseRetention := parkDaemonGoneRetention(ctx, t)
 
 	deliveries := make(chan appsource.RelayDelivery)
-	lease := &scriptedRelaySessionLease{
-		readFunc: func(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
-			ref, err := appwire.ParseRef(params.Ref)
-			if err != nil {
-				return appsource.RelayReadResult{}, err
-			}
-			return appsource.RelayReadResult{
-				Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
-					ID: ref.ThreadID, Source: ref.SourceID,
-					Evener: appwire.EvenerThread{Ref: params.Ref},
-				}},
-				Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
-			}, nil
-		},
-		deliveries: deliveries,
-	}
+	lease := echoRelayLease(deliveries)
 	source := &relaySessionTestSource{
 		lease: lease,
 		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
 			return appwire.ParseRef(rootRef)
 		},
 	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), sources)
-	gateArmed, gateEntered, gateRelease := installRelayProgressGate(ctx, appServer)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	root := dialHubRPC(t, hub)
-	defer root.Close()
-	child := dialHubRPC(t, hub)
-	defer child.Close()
-	for _, client := range []*appwire.Client{root, child} {
-		if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-			t.Fatalf("Initialize: %v", err)
-		}
-	}
-	if _, err := root.ThreadRead(ctx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true}); err != nil {
-		t.Fatalf("root ThreadRead: %v", err)
-	}
+	var gateArmed *atomic.Bool
+	var gateEntered <-chan struct{}
+	var gateRelease func()
+	hub, appServer := newRelayTestServerWithConfig(t, hubcore.WebConfig{}, source, func(appServer *appserver.Server) {
+		gateArmed, gateEntered, gateRelease = installRelayProgressGate(ctx, appServer)
+	})
+	relays := capture()
+	subscribeRelayRoute(t, ctx, hub, rootRef)
+	child := dialHubRPCInitializedContext(ctx, t, hub)
 	if relays == nil {
 		t.Fatal("hub relay was not observed")
 	}
@@ -1517,19 +1227,8 @@ func TestHubAtomicRejoinFansOutAndAcknowledgesAfterResponse(t *testing.T) {
 		thread: thread,
 		lease:  lease,
 	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{
-		Ref:       thread.Evener.Ref,
-		Subscribe: true,
-	}); err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	hub, appServer := newRelayTestServerWithApp(t, source)
+	client := subscribeRelayRoute(t, context.Background(), hub, thread.Evener.Ref)
 	if got := appServer.SubscriberCount("local:" + thread.ID); got != 1 {
 		t.Fatalf("qualified relay subscriber count = %d, want 1", got)
 	}
@@ -1671,11 +1370,7 @@ func TestHubAtomicRejoinDoesNotConfirmSnapshotWhenLiveHandoffCannotPrepare(t *te
 		thread: thread,
 		lease:  lease,
 	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
+	hub, appServer := newRelayTestServerWithApp(t, source)
 
 	client := dialHubRPCInitialized(t, hub)
 	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{
@@ -2087,11 +1782,7 @@ func TestHubStartRelayRecovery(t *testing.T) {
 }
 
 func TestHubRelayIdleRetirementYieldsToConcurrentActorCommand(t *testing.T) {
-	previousInterval := hubRelayIdleInterval
-	hubRelayIdleInterval = time.Millisecond
-	t.Cleanup(func() {
-		hubRelayIdleInterval = previousInterval
-	})
+	setRelayIdleInterval(t, time.Millisecond)
 
 	thread := appwire.Thread{
 		ID:     "thread-idle-command",
@@ -2161,9 +1852,7 @@ func TestHubRelayIdleRetirementYieldsToConcurrentActorCommand(t *testing.T) {
 }
 
 func TestHubRelayIdleRetirementYieldsToSubscriptionAtCaptureBoundary(t *testing.T) {
-	previousInterval := hubRelayIdleInterval
-	hubRelayIdleInterval = time.Millisecond
-	t.Cleanup(func() { hubRelayIdleInterval = previousInterval })
+	setRelayIdleInterval(t, time.Millisecond)
 
 	thread := appwire.Thread{
 		ID:     "thread-idle-subscribe",
@@ -2178,12 +1867,10 @@ func TestHubRelayIdleRetirementYieldsToSubscriptionAtCaptureBoundary(t *testing.
 		deliveries: make(chan appsource.RelayDelivery),
 	}
 	source := &relaySessionTestSource{thread: thread, lease: lease}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
 	idleEntered := make(chan struct{})
 	releaseIdle := make(chan struct{})
 	var idleOnce sync.Once
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{
+	hub, appServer := newRelayTestServerWithConfig(t, hubcore.WebConfig{
 		RelayHooks: hubcore.RelayLifecycleHooks{
 			IdleExit: func(string) {
 				idleOnce.Do(func() {
@@ -2192,15 +1879,9 @@ func TestHubRelayIdleRetirementYieldsToSubscriptionAtCaptureBoundary(t *testing.
 				})
 			},
 		},
-	}), sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
+	}, source)
 
-	initial := dialHubRPC(t, hub)
-	mustInitializeHubClient(t, initial)
-	if _, err := initial.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: thread.Evener.Ref, Subscribe: true}); err != nil {
-		t.Fatalf("initial ThreadRead: %v", err)
-	}
+	initial := subscribeRelayRoute(t, context.Background(), hub, thread.Evener.Ref)
 	if _, err := initial.ThreadUnsubscribe(context.Background(), appwire.ThreadUnsubscribeParams{Ref: thread.Evener.Ref}); err != nil {
 		t.Fatalf("initial ThreadUnsubscribe: %v", err)
 	}
@@ -2215,9 +1896,7 @@ func TestHubRelayIdleRetirementYieldsToSubscriptionAtCaptureBoundary(t *testing.
 			<-releaseSubscription
 		})
 	})
-	rejoin := dialHubRPC(t, hub)
-	defer rejoin.Close()
-	mustInitializeHubClient(t, rejoin)
+	rejoin := dialHubRPCInitialized(t, hub)
 	rejoinResult := make(chan error, 1)
 	go func() {
 		_, err := rejoin.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: thread.Evener.Ref, Subscribe: true})
@@ -2333,12 +2012,11 @@ func TestHubRelayIdleIntervalStaysABackstop(t *testing.T) {
 }
 
 func TestHubRelayStaleRelayKeyReleaseDoesNotAffectReplacement(t *testing.T) {
-	previousInterval := hubRelayIdleInterval
-	hubRelayIdleInterval = time.Millisecond
-	t.Cleanup(func() { hubRelayIdleInterval = previousInterval })
+	setRelayIdleInterval(t, time.Millisecond)
 
 	const relayKey = "local:remapped-key"
-	canonicalRef := appwire.Ref{SourceID: "local", ThreadID: "canonical-old"}
+	canonicalOld := appwire.Ref{SourceID: "local", ThreadID: "canonical-old"}
+	canonicalNew := appwire.Ref{SourceID: "local", ThreadID: "canonical-replacement"}
 	thread := appwire.Thread{
 		ID:     "remapped-key",
 		Source: "local",
@@ -2363,18 +2041,9 @@ func TestHubRelayStaleRelayKeyReleaseDoesNotAffectReplacement(t *testing.T) {
 		<-releaseStaleRead
 	}
 	replacementLease := newLease()
-	source := &relaySessionTestSource{
-		thread: thread,
-		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
-			return canonicalRef, nil
-		},
-		acquireRelay: func(ref appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
-			if ref.ThreadID == "canonical-old" {
-				return routeAwareTestLease(oldLease), nil
-			}
-			return routeAwareTestLease(replacementLease), nil
-		},
-	}
+	fixture := newRelayRemapFixture(canonicalOld, canonicalNew, oldLease, replacementLease)
+	source := fixture.source()
+	source.thread = thread
 	relays := newHubRelay(
 		appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"}),
 		hubcore.WebConfig{},
@@ -2392,7 +2061,7 @@ func TestHubRelayStaleRelayKeyReleaseDoesNotAffectReplacement(t *testing.T) {
 		staleResult <- readResult{read: read, err: err}
 	}()
 	<-staleReadEntered
-	canonicalRef = appwire.Ref{SourceID: "local", ThreadID: "canonical-replacement"}
+	fixture.switchToNew()
 	replacementRead, err := relays.readThread(context.Background(), source, params)
 	if err != nil {
 		close(releaseStaleRead)
@@ -2462,25 +2131,12 @@ func TestHubRelayRemapFencesOldFanoutBeforeBroadcast(t *testing.T) {
 	}
 	oldLease := newLease(oldTargetRef)
 	replacementLease := newLease(newTargetRef)
-	var resolveMu sync.Mutex
-	resolved := canonicalOld
-	source := &relaySessionTestSource{
-		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
-			resolveMu.Lock()
-			defer resolveMu.Unlock()
-			return resolved, nil
-		},
-		acquireRelay: func(ref appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
-			if ref == canonicalOld {
-				return routeAwareTestLease(oldLease), nil
-			}
-			return routeAwareTestLease(replacementLease), nil
-		},
-	}
+	fixture := newRelayRemapFixture(canonicalOld, canonicalNew, oldLease, replacementLease)
+	source := fixture.source()
 	oldFanoutLookedUp := make(chan struct{})
 	releaseOldFanout := make(chan struct{})
 	var parkOnce sync.Once
-	cfg := testWebConfig(t, hubcore.WebConfig{})
+	cfg := hubcore.WebConfig{}
 	cfg.RelayHooks.BeforeCanonicalPublish = func(_ string, notification appwire.Notification) {
 		var params appwire.OverlayDeltaParams
 		if json.Unmarshal(notification.Params, &params) != nil || params.Delta != "stale old publication" {
@@ -2491,15 +2147,8 @@ func TestHubRelayRemapFencesOldFanoutBeforeBroadcast(t *testing.T) {
 			<-releaseOldFanout
 		})
 	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(cfg, sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	if _, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: downstreamRef, Subscribe: true}); err != nil {
-		t.Fatalf("initial ThreadRead: %v", err)
-	}
+	hub, _ := newRelayTestServerWithConfig(t, cfg, source)
+	client := subscribeRelayRoute(t, t.Context(), hub, downstreamRef)
 
 	oldAcknowledged := make(chan struct{})
 	go func() {
@@ -2515,9 +2164,7 @@ func TestHubRelayRemapFencesOldFanoutBeforeBroadcast(t *testing.T) {
 	}()
 	<-oldFanoutLookedUp
 
-	resolveMu.Lock()
-	resolved = canonicalNew
-	resolveMu.Unlock()
+	fixture.switchToNew()
 	replacementResult := make(chan error, 1)
 	go func() {
 		_, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
@@ -2581,21 +2228,8 @@ func TestHubRelayCanceledRemapStopsWaitingForPublicationDrain(t *testing.T) {
 	}
 	oldLease := &scriptedRelaySessionLease{readResult: resultFor(oldTarget), deliveries: make(chan appsource.RelayDelivery)}
 	newLease := &scriptedRelaySessionLease{readResult: resultFor(newTarget), deliveries: make(chan appsource.RelayDelivery)}
-	var resolveMu sync.Mutex
-	resolved := canonicalOld
-	source := &relaySessionTestSource{
-		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
-			resolveMu.Lock()
-			defer resolveMu.Unlock()
-			return resolved, nil
-		},
-		acquireRelay: func(ref appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
-			if ref == canonicalOld {
-				return routeAwareTestLease(oldLease), nil
-			}
-			return routeAwareTestLease(newLease), nil
-		},
-	}
+	fixture := newRelayRemapFixture(canonicalOld, canonicalNew, oldLease, newLease)
+	source := fixture.source()
 	publicationEntered := make(chan struct{})
 	releasePublication := make(chan struct{})
 	var entryOnce sync.Once
@@ -2630,9 +2264,7 @@ func TestHubRelayCanceledRemapStopsWaitingForPublicationDrain(t *testing.T) {
 		}
 	}()
 	<-publicationEntered
-	resolveMu.Lock()
-	resolved = canonicalNew
-	resolveMu.Unlock()
+	fixture.switchToNew()
 	drainWait := make(chan struct{})
 	var drainOnce sync.Once
 	restoreWait := installObserveHubRelayWait(func() { drainOnce.Do(func() { close(drainWait) }) })
@@ -2687,21 +2319,8 @@ func TestHubRelayRouteCallbackPanicRestoresDisplacedOwnershipAndReleasesCommand(
 	}
 	oldLease := &scriptedRelaySessionLease{readResult: resultFor(relayKey), deliveries: make(chan appsource.RelayDelivery)}
 	newLease := &scriptedRelaySessionLease{readResult: resultFor("local:hub-route-panic-new-target"), deliveries: make(chan appsource.RelayDelivery)}
-	var resolveMu sync.Mutex
-	resolved := canonicalOld
-	source := &relaySessionTestSource{
-		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
-			resolveMu.Lock()
-			defer resolveMu.Unlock()
-			return resolved, nil
-		},
-		acquireRelay: func(ref appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
-			if ref == canonicalOld {
-				return routeAwareTestLease(oldLease), nil
-			}
-			return routeAwareTestLease(newLease), nil
-		},
-	}
+	fixture := newRelayRemapFixture(canonicalOld, canonicalNew, oldLease, newLease)
+	source := fixture.source()
 	publicationEntered := make(chan struct{})
 	restoredRouteEntered := make(chan struct{})
 	releasePublication := make(chan struct{})
@@ -2736,9 +2355,7 @@ func TestHubRelayRouteCallbackPanicRestoresDisplacedOwnershipAndReleasesCommand(
 		}
 	}()
 	<-publicationEntered
-	resolveMu.Lock()
-	resolved = canonicalNew
-	resolveMu.Unlock()
+	fixture.switchToNew()
 	restoreWait := installObserveHubRelayWait(func() { panic("route drain observer panic") })
 	t.Cleanup(restoreWait)
 	recovered := make(chan any, 1)
@@ -3197,33 +2814,11 @@ func TestHubRelayRemapRetainsAuthoritativeRouteDuringReplacementRead(t *testing.
 		close(replacementReadEntered)
 		<-releaseReplacementRead
 	}
-	var resolveMu sync.Mutex
-	resolved := canonicalOld
-	source := &relaySessionTestSource{
-		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
-			resolveMu.Lock()
-			defer resolveMu.Unlock()
-			return resolved, nil
-		},
-		acquireRelay: func(ref appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
-			if ref == canonicalOld {
-				return routeAwareTestLease(oldLease), nil
-			}
-			return routeAwareTestLease(replacementLease), nil
-		},
-	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: downstreamRef, Subscribe: true}); err != nil {
-		t.Fatalf("initial ThreadRead: %v", err)
-	}
-	resolveMu.Lock()
-	resolved = canonicalNew
-	resolveMu.Unlock()
+	fixture := newRelayRemapFixture(canonicalOld, canonicalNew, oldLease, replacementLease)
+	source := fixture.source()
+	hub, appServer := newRelayTestServerWithApp(t, source)
+	client := subscribeRelayRoute(t, context.Background(), hub, downstreamRef)
+	fixture.switchToNew()
 	replacementResult := make(chan error, 1)
 	deliveryPending := make(chan struct{})
 	restoreWait := installObserveHubRelayWait(func() { close(deliveryPending) })
@@ -3344,42 +2939,18 @@ func TestHubRelayRemapDoesNotStealSiblingRouteCollision(t *testing.T) {
 		},
 		deliveries: make(chan appsource.RelayDelivery),
 	}
-	var resolveMu sync.Mutex
-	remapCanonical := canonicalA
-	source := &relaySessionTestSource{
-		resolveRelay: func(params appwire.ThreadReadParams) (appwire.Ref, error) {
-			if params.Ref == siblingRef {
-				return canonicalB, nil
-			}
-			resolveMu.Lock()
-			defer resolveMu.Unlock()
-			return remapCanonical, nil
-		},
-		acquireRelay: func(ref appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
-			if ref == canonicalA {
-				return routeAwareTestLease(leaseA), nil
-			}
-			return routeAwareTestLease(leaseB), nil
-		},
+	fixture := newRelayRemapFixture(canonicalA, canonicalB, leaseA, leaseB)
+	source := fixture.source()
+	resolveRemap := source.resolveRelay
+	source.resolveRelay = func(params appwire.ThreadReadParams) (appwire.Ref, error) {
+		if params.Ref == siblingRef {
+			return canonicalB, nil
+		}
+		return resolveRemap(params)
 	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	sibling := dialHubRPC(t, hub)
-	defer sibling.Close()
-	remap := dialHubRPC(t, hub)
-	defer remap.Close()
-	for _, client := range []*appwire.Client{sibling, remap} {
-		mustInitializeHubClient(t, client)
-	}
-	if _, err := sibling.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: siblingRef, Subscribe: true}); err != nil {
-		t.Fatalf("sibling ThreadRead: %v", err)
-	}
-	if _, err := remap.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: remapRef, Subscribe: true}); err != nil {
-		t.Fatalf("remap initial ThreadRead: %v", err)
-	}
+	hub := newRelayTestServer(t, source)
+	sibling := subscribeRelayRoute(t, context.Background(), hub, siblingRef)
+	remap := subscribeRelayRoute(t, context.Background(), hub, remapRef)
 
 	replacementReadEntered := make(chan struct{})
 	releaseReplacementRead := make(chan struct{})
@@ -3392,9 +2963,7 @@ func TestHubRelayRemapDoesNotStealSiblingRouteCollision(t *testing.T) {
 		<-releaseReplacementRead
 	}
 	leaseB.mu.Unlock()
-	resolveMu.Lock()
-	remapCanonical = canonicalB
-	resolveMu.Unlock()
+	fixture.switchToNew()
 	replacementResult := make(chan error, 1)
 	go func() {
 		_, err := remap.ThreadRead(context.Background(), appwire.ThreadReadParams{
@@ -3434,9 +3003,7 @@ func TestHubRelayRemapDoesNotStealSiblingRouteCollision(t *testing.T) {
 }
 
 func TestHubRelayRemapMovesDownstreamAndTargetRouteOwnership(t *testing.T) {
-	previousInterval := hubRelayIdleInterval
-	hubRelayIdleInterval = time.Millisecond
-	t.Cleanup(func() { hubRelayIdleInterval = previousInterval })
+	setRelayIdleInterval(t, time.Millisecond)
 
 	const (
 		downstreamRef = "local:remap-downstream"
@@ -3463,29 +3030,14 @@ func TestHubRelayRemapMovesDownstreamAndTargetRouteOwnership(t *testing.T) {
 	oldClosed := make(chan struct{})
 	oldLease.closeHook = func() { close(oldClosed) }
 	newLeaseValue := newLease(newTargetRef)
-	var resolveMu sync.Mutex
-	resolved := canonicalOld
-	source := &relaySessionTestSource{
-		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
-			resolveMu.Lock()
-			defer resolveMu.Unlock()
-			return resolved, nil
-		},
-		acquireRelay: func(ref appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
-			if ref == canonicalOld {
-				return routeAwareTestLease(oldLease), nil
-			}
-			return routeAwareTestLease(newLeaseValue), nil
-		},
-	}
+	fixture := newRelayRemapFixture(canonicalOld, canonicalNew, oldLease, newLeaseValue)
+	source := fixture.source()
 	hub, appServer := newRelayTestServerWithApp(t, source)
 	client := dialHubRPCInitialized(t, hub)
 	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: downstreamRef, Subscribe: true}); err != nil {
 		t.Fatalf("old ThreadRead: %v", err)
 	}
-	resolveMu.Lock()
-	resolved = canonicalNew
-	resolveMu.Unlock()
+	fixture.switchToNew()
 	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{
 		Ref: downstreamRef, Subscribe: true, ReplaceSubscription: true,
 	}); err != nil {
@@ -3637,14 +3189,10 @@ func TestHubAtomicRejoinExcludesDeletionAtHandoffPrepareBoundary(t *testing.T) {
 			deliveries: make(chan appsource.RelayDelivery),
 		},
 	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{
+	hub, _ := newRelayTestServerWithConfig(t, hubcore.WebConfig{
 		DeletionStore: store,
 		ResumeLocks:   resumeLocks,
-	}), sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
+	}, source)
 	client := dialHubRPCInitialized(t, hub)
 
 	_, readErr := client.ThreadRead(context.Background(), appwire.ThreadReadParams{
@@ -3686,21 +3234,11 @@ func TestHubAtomicRelayPublicationStopsAfterDeletionWins(t *testing.T) {
 			deliveries: deliveries,
 		},
 	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{
+	hub, appServer := newRelayTestServerWithConfig(t, hubcore.WebConfig{
 		DeletionStore: store,
 		ResumeLocks:   hubcore.NewResumeLocks(),
-	}), sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{
-		Ref:       ref,
-		Subscribe: true,
-	}); err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	}, source)
+	client := subscribeRelayRoute(t, context.Background(), hub, ref)
 
 	if _, err := store.Begin("project-atomic-publication-0123456789", []hubcore.DeletionTarget{{
 		Ref:      ref,
@@ -3754,22 +3292,12 @@ func TestHubRelayPublicationWaitsForHeldTargetAlias(t *testing.T) {
 			deliveries: deliveries,
 		},
 	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
 	locks := hubcore.NewResumeLocks()
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{
+	hub, _ := newRelayTestServerWithConfig(t, hubcore.WebConfig{
 		DeletionStore: store,
 		ResumeLocks:   locks,
-	}), sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{
-		Ref:       ref,
-		Subscribe: true,
-	}); err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
+	}, source)
+	client := subscribeRelayRoute(t, context.Background(), hub, ref)
 	// Hold the alias exactly as a long-running Resume request does. The
 	// subscription above must have released it first.
 	held := locks.For(threadID)
@@ -3853,33 +3381,11 @@ func TestHubRelayPendingFrameWakesOnARoutePublishItRaced(t *testing.T) {
 		close(replacementReadEntered)
 		<-releaseReplacementRead
 	}
-	var resolveMu sync.Mutex
-	resolved := canonicalOld
-	source := &relaySessionTestSource{
-		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
-			resolveMu.Lock()
-			defer resolveMu.Unlock()
-			return resolved, nil
-		},
-		acquireRelay: func(ref appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
-			if ref == canonicalOld {
-				return routeAwareTestLease(oldLease), nil
-			}
-			return routeAwareTestLease(replacementLease), nil
-		},
-	}
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), sources)
-	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: downstreamRef, Subscribe: true}); err != nil {
-		t.Fatalf("initial ThreadRead: %v", err)
-	}
-	resolveMu.Lock()
-	resolved = canonicalNew
-	resolveMu.Unlock()
+	fixture := newRelayRemapFixture(canonicalOld, canonicalNew, oldLease, replacementLease)
+	source := fixture.source()
+	hub := newRelayTestServer(t, source)
+	client := subscribeRelayRoute(t, context.Background(), hub, downstreamRef)
+	fixture.switchToNew()
 
 	// Hold the listener between parking the frame and waiting for its wake-up,
 	// so the replacement read's route publication lands inside that gap.
