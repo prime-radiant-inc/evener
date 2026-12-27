@@ -1,8 +1,12 @@
 # Session replies and quiet waits
 
-Use the session's result tool (`communicate` by default) to send a
-message or end a turn. Choose `next` by what should happen after the
-call. A final reply that says “Waiting for tests” can settle a report.
+In a native Evener session, use the result tool (`communicate` by
+default) to send a message or end a turn. An [ACP harness](acp-harnesses.md)
+handles its own replies. Even in full mode, its Evener tool host
+omits `communicate`.
+
+Choose `next` by what should happen after the call. A final reply
+that says “Waiting for tests” can settle a report.
 If you need the test result before you can answer, yield quietly.
 
 ## Choose a call
