@@ -62,6 +62,44 @@ To look around without starting a model task, use `evener --list-sessions`, `eve
 
 Starting sessions from your own program? See [Integrations](integrations.md).
 
+## Check saved sessions for repeated failures
+
+Look for repeated tool errors and loop warnings without a hub or a
+model call. These commands scan recent sessions across projects on
+this host. For a separate history directory, add the same `--state-dir`
+to both commands. A directory under `evener/projects` can still
+include sibling projects in the scan.
+
+```sh
+evener doctor sessions --since 24h --json
+evener doctor audit --runbook error-loop --since 24h --json
+```
+
+The window selects sessions by the transcript's last modification
+time. Doctor checks the **whole session**. If you resumed an old
+session, inspect the relevant turns before attributing an error to
+the latest run.
+
+For a known batch, replace `--since 24h` on `audit` with `--sessions`
+and a comma-separated list of distinct session selectors. Prefer
+qualified references from `transcript_ref`. Keep reports private.
+
+1. Check `sessions_checked` and `unreadable`. Confirm that the audit
+   covered the sessions you intended to check. Repeated selectors can
+   count the same session more than once.
+2. Read `findings` and `summary`. The same session can trigger both
+   checks. A successful command can return findings.
+3. Complete the steps in `manual` before drawing a conclusion. Even
+   when the text report says “no findings — healthy”, manual work
+   or unreadable sessions can remain.
+
+The other automated runbooks are `assistant-fabrication`,
+`run-timeout-waste`, `stale-notification`, and `truncation-waste`.
+The two watch runbooks, `observer-self-loop` and `watch-delivery-health`,
+return instructions for manual checks. Ask an agent with the
+`doctoring-evener` skill to perform those checks, or inspect the
+sessions with `evener doctor watches` yourself.
+
 ## Scheduled jobs
 
 The hub can run a task on a timetable, so you don't need `cron` or a CI schedule. Ask Evener to set one up, and manage jobs at `/schedules` in the web app. See [Scheduled jobs](schedules.md).

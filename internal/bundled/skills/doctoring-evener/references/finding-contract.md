@@ -1,134 +1,117 @@
 # The Finding contract
 
-A Finding is the atomic output of a doctor audit — structured, emitted as JSON.
-It adapts meta-doctor's finding contract and evener's own diagnostic DTO
-(`subagent-management/10-runtime-contracts.md` Contract 3) to forensic
-diagnosis. Read this before you emit.
+Report a confirmed problem that someone can act on. A healthy run
+emits zero findings. Explain missing evidence, incomplete checks,
+and normal behavior separately. Read `references/repair-guardrails.md`
+before proposing a repair.
 
-**The one rule above all:** a healthy run emits **zero** findings. A finding is
-emitted only for a real, confirmed, actionable problem. No PASS findings, no
-informational metrics, no "looks fine" notes. When in doubt, do not emit — a
-missed note costs nothing; a spurious finding makes a human triage noise.
+## Read an audit
 
----
+`doctor_evener` with `command: "audit"` returns the same structured
+report as `evener doctor audit --json`. The driver reports threshold
+matches immediately. Finish the `manual` steps and inspect the affected
+sessions before explaining the cause. Report false alarms as such.
+Check `sessions_checked` and `unreadable` even if `findings` is empty.
+Empty lists in CLI JSON can be `null`.
 
-## Schema
+The tool can clip the start of a report longer than 600,000 characters.
+If it reports truncation, rerun with smaller lists of selectors or ask
+the operator for the CLI JSON on the same state root. Do not infer
+coverage or the absence of findings from a partial result.
 
-| Field | Type | Req | Notes |
-|---|---|---|---|
-| `signature` | string | yes | **stable dedup key**, deterministic for a given root cause across runs (formats below). |
-| `severity` | `low` \| `medium` \| `high` | yes | impact level. |
-| `category` | enum | yes | classification (below) — consumers key on this, never on parsing `description`. |
-| `title` | string | yes | one-line label. |
-| `description` | string | yes | what was observed + why it is a problem. |
-| `evidence` | object | yes | carries the always-present `doctorCommand` (empty when every affected session is non-reproducible — see below) plus the other sub-fields when they apply. An all-non-reproducible finding carries `sessionLocations` and `totalSessionRefs`, with `sessionRefs` empty and no runnable `doctorCommand` — and that is not malformation: `description` is the prose disclosure channel, and a machine consumer must treat such a finding as valid, keying on `category`/`signature` per this contract (never on evidence shape). |
-| `suggestedFix` | object | yes | the **routing** directive (below). |
+## Report a finding
 
-`evidence` sub-fields: `sessionRefs[]`, `totalSessionRefs` (the overall
-distinct-session count the finding reached — reproducible plus
-non-reproducible, and including any omitted from the capped lists below; `0`
-means no cap and no dedup discrepancy), `sessionLocations[]` (one
-`{bucket, sessionId}` pair per non-reproducible session — the lossless
-identity of sessions whose bare id is ambiguous across shell-unsafe buckets,
-so they cannot enter `sessionRefs` and `doctorCommand` cannot reproduce them;
-the structured form of the bucket+session context that otherwise appears in
-`description` prose. It draws on the same shared per-finding budget as the
-prose — reproducible refs first, then non-reproducible sessions — so a
-fleet-wide finding truncates it at `evidenceSessionRefCap` (200) and lists
-exactly the non-reproducible sessions the prose names, never one the prose
-omitted. The count dropped from the capped lists is disclosed in
-`description` prose, not per channel), `watchIds[]`, `deliveryIds[]`,
-`transcriptTurns[]`, `doctorCommand` (the reproduction command — an
-`evener doctor <cmd> …` line a human can run to reproduce what the
-`doctor_evener` call surfaced; empty when every affected session is
-non-reproducible — not executable, and the non-reproducibility disclosure
-lives in `description` prose, not in the command. Consumers must check for
-empty before assuming executability), `logSnippets[]`. Redact secrets from
-evidence.
-
-### Category
-
-Adopt the diagnostic categories from Contract 3 where they apply — `validation`,
-`policy_denied`, `unavailable`, `timeout`, `cancellation`, `provider_error`,
-`hook_blocked`, `hook_failed`, `transcript_unavailable` — plus the forensic
-shapes this skill adds: `watch_runaway`, `dropped_delivery`, `provenance_gap`,
-`stuck_processing`, `orphaned_runtime`, `assistant_fabrication`, `legacy_state`. Use `legacy_state` only
-for the exact fail-closed `legacy_delegate_state` or
-`legacy_delegate_watch_state` codes reported by `doctor_evener` `jobs`; do not infer it
-from prose or historical transcript rendering. The category routes and groups.
-
-### Signature formats
-
-Stable and deterministic so dedup can suppress repeats:
-
-- structural defect: `{shape}:{sessionID}:{watchID|turn}` — e.g.
-  `watch_runaway:01J…:w_42`.
-- recurring audit finding: `{runbook}:{category}:{bucket}` where bucket is an ISO
-  week/date/month — e.g. `watch-delivery-health:dropped_delivery:2026-W25`.
-
-When unsure, **bucket broader** — a false dedup is cheaper than a duplicate
-finding. If two signatures would point a human at the same fix, use one.
-
-### suggestedFix routing
-
-This is where meta-doctor's PR/ticket/heal-script triage collapses into evener's
-three capabilities:
-
-| `type` | Means | Capability |
-|---|---|---|
-| `diagnosis` | report-only — the durable record explains it; no change | (none — just report) |
-| `runbook` | propose/extend a runbook to catch this class henceforth | Extend |
-| `skill` | propose a core-skill / persona / doctor-tool repair | Heal (gated — see `repair-guardrails.md`) |
-
-Optional: `fileHint`, `symbolHint`.
-
-**Accepted scope limit (not a clean equivalence).** meta-doctor has a fourth
-route the collapse drops: "repair the *target system* under audit." evener's doctor
-has no such route — a finding that is a genuine bug in **evener itself** can only
-route to `diagnosis` (report-only), because the doctor's Heal authority covers
-its *own* machinery (runbooks / its Go tools / core skills), not evener's product
-code. That is an honest limit of an on-demand forensic doctor.
-
----
-
-## JSON example
+Use all seven fields. The example illustrates one recorded runaway
+drop. Replace the sample identifiers with the actual ones.
 
 ```json
 {
-  "signature": "watch_runaway:01JABCWORKER:w_42",
+  "signature": "watch_runaway:035LpJGZLfkCGj8xJFd48t:watch_035LpJGZRi9HnwUCURj6JY",
   "severity": "high",
   "category": "watch_runaway",
-  "title": "Watch w_42 self-influence went unbounded — runaway fuse fired",
-  "description": "Watch w_42 reached max_self_influence_depth 8 and the machinery cut it: 3 sends were dropped with diagnostic_reason \"runaway\" (runaway_drops=3). Self-influence is normal, but this watch kept reacting to its own influence without backing off until the depth fuse had to terminate the loop — a sidecar/watch-topology problem to investigate.",
+  "title": "Watch reached the self-influence limit",
+  "description": "The runtime dropped delivery wd_035LpJGZRj6oyrEdKJA9WA as runaway. The watch reached depth 8 and recorded one runaway drop. Check which responses fed the watch again.",
   "evidence": {
-    "sessionRefs": ["proj:6f…:01JABCWORKER"],
-    "watchIds": ["w_42"],
-    "deliveryIds": ["dl_9"],
-    "doctorCommand": "evener doctor watches proj:6f…:01JABCWORKER --self-loops"
+    "sessionRefs": ["035LpJGZLfkCGj8xJFd48t"],
+    "watchIds": ["watch_035LpJGZRi9HnwUCURj6JY"],
+    "deliveryIds": ["wd_035LpJGZRj6oyrEdKJA9WA"],
+    "doctorCommand": "evener doctor watches 035LpJGZLfkCGj8xJFd48t --self-loops --json"
   },
   "suggestedFix": { "type": "diagnosis" }
 }
 ```
 
----
+- Give the finding a short `title`. State what happened and why it
+  matters in `description`. Choose `low`, `medium`, or `high` severity.
+- Use `category` for the kind of problem and `signature` to group
+  occurrences. Consumers should read those fields directly.
+- Include `evidence.doctorCommand` even when empty. Use `sessionRefs`,
+  `watchIds`, `deliveryIds`, `transcriptTurns`, and `logSnippets` only
+  where relevant. Redact credentials, private prompts, and sensitive
+  output from the entire report.
+- Set `suggestedFix.type`. Add `fileHint` and `symbolHint` inside
+  `suggestedFix` if they help locate the problem.
 
-## Dedup & structured-fields discipline
+| Route | What to propose |
+| --- | --- |
+| `diagnosis` | Report the cause or next check. Use this for defects in Evener itself. |
+| `runbook` | Add or improve an audit. |
+| `skill` | Review a change to the persona, skill, or doctor tools. |
 
-- **Dedup** by `signature` (stem-matched), applied per `suggestedFix.type`.
-  Within a single run, the first occurrence of a signature stem wins.
-- **Structured fields over string-matching**: consumers key on `category` /
-  `signature`, never on parsing `description`. Keep machine-meaningful facts in
-  fields, not prose.
-- **Secret redaction**: never put credentials/tokens in `evidence` or
-  `description`.
+A route grants no authority to edit the product or the saved records.
 
-## When NOT to emit
+## Choose a category
 
-- A watch reacting to its own influence at a **bounded** depth (the fuse never
-  fired, `runaway_drops == 0`) — self-influence is normal under inform+breaker;
-  that is HEALTHY, emit nothing.
-- Informational / visibility metrics the runbook itself labels non-violations
-  (e.g. expected coalescing: "8 pending lines → 4 deliveries").
-- Clean scorecards, healthy funnels, expected baselines.
+The parser requires a nonempty category. Reuse a name when the same
+investigation applies.
 
-Absence of a problem is not a finding.
+- The bundled checks use `error_loop`, `timeout`, `stale_notification`,
+  `truncation`, and `assistant_fabrication`.
+- Manual checks use `watch_runaway`, `dropped_delivery`, and
+  `stuck_processing`. Reserve `legacy_state` for `legacy_delegate_state`
+  or `legacy_delegate_watch_state` in `jobs.failures[].code`.
+- Other diagnostic categories include `validation`, `policy_denied`,
+  `unavailable`, `cancellation`, `provider_error`, `hook_blocked`,
+  `hook_failed`, `transcript_unavailable`, `provenance_gap`, and
+  `orphaned_runtime`. A missing record alone cannot prove a failure.
+
+## Group repeated observations
+
+For a manual finding, use the runbook's signature. A single defect
+can use `shape:sessionID:watchID` or `shape:sessionID:turn`. For a
+recurring issue, pick a stable interval, such as an ISO week. Combine
+the evidence for repeated observations of the same problem and route.
+
+The batch driver groups by the full signature within one invocation.
+It joins the runbook name, category, normalized title, and ISO week of
+the audit, for example
+`error-loop:error_loop:runtime-loop-detector-fired:2026-W25`.
+The route and severity are outside the key. The driver does not
+remember earlier runs. Two threshold matches with different signatures
+can describe one incident.
+
+## Reproduce a batch finding
+
+Check the corresponding `summary` row for the distinct session count.
+The driver counts each project and session ID pair once per signature.
+
+- `sessionRefs` holds up to 200 distinct handles. A legacy project may
+  have only a bare ID. Two legacy projects can share one bare ID. If
+  that ID also names a session in a canonical project, the driver omits
+  the ambiguous bare ID. Never guess which session a bare ID denotes.
+- `totalSessionRefs` gives the full count when the list falls short,
+  including omissions and duplicate handles. Otherwise the field is
+  absent.
+- `doctorCommand` selects up to 200 affected sessions. It can include
+  qualified legacy selectors absent from `sessionRefs`. Review the
+  command before use. Restore the original `--state-dir` if needed
+  and add `--json` for structured output. A rerun can produce other
+  findings too.
+- If a project name cannot safely enter the command and the bare ID is
+  ambiguous, the driver omits that session from the command and handle
+  list. `sessionLocations` gives its `bucket` and `sessionId` when space
+  permits. The description and location list use the slots left after
+  reproducible selectors take priority in a shared budget of 200.
+- An empty `doctorCommand` means none of the affected sessions could
+  enter the command. The finding remains valid. Use the locations to
+  identify the records and describe what you could not reproduce.

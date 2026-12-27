@@ -37,6 +37,8 @@ Keep those references current when changing the behavior they describe.
 - **[system-prompting.md](system-prompting.md):** designing, gating,
   disclosing, and testing Evener's system prompt, tool surface, bundled
   skills, and runtime tool results.
+- **[Doctor runbooks](doctor-runbooks.md)** — how the CLI and agent read
+  saved records, run checks, and report incomplete evidence.
 - **[environment.md](environment.md)** — every environment variable evener
   reads, keyed to the `envvars` package that's their source of truth.
 - **[config-knobs.md](config-knobs.md)** — generated: every environment
