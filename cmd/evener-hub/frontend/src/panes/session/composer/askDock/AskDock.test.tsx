@@ -1,4 +1,4 @@
-import type { ActivityJob, ActivityTree, Thread, ThreadReadResponse } from "@evener/appwire-client";
+import type { ActivityJob, ActivityTree } from "@evener/appwire-client";
 import { buildEntityView, type EntityView, hydrateThread } from "@evener/appwire-client";
 import { askUserArgs } from "@evener/appwire-client/testing/askUserFixtures";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -17,42 +17,13 @@ import {
   threadsStore,
 } from "../../../../stores/threads";
 import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
-import { ALL_CAPABILITIES as CAPABILITIES } from "../../../../threadTestUtils";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import "../../../doc";
 import { resetComposerFocusStoreForTests, useComposerFocusRequest } from "../composerFocus";
 import { flushPendingTurnsProjectionForTests } from "../queue/testing/flushPendingTurnsProjection";
 import { AskDock, AskDockAnnouncements } from "./AskDock";
 import { askDockStore, resetAskDockStoreForTests } from "./askDockStore";
-import { ackAskUserCall, ONE_QUESTION } from "./askDockTestUtils";
-
-// --- fixtures (mirrors askDockStore.test.ts's own harness) ---------------
-
-function testThread(ref: string): Thread {
-  return {
-    id: `thr_${ref}`,
-    sessionId: `sess_${ref}`,
-    preview: "test",
-    ephemeral: false,
-    modelProvider: "anthropic/claude-sonnet-4-5",
-    createdAt: 1000,
-    updatedAt: 1000,
-    status: { type: "idle" },
-    cwd: "/tmp/project",
-    cliVersion: "1.0.0",
-    source: "evener",
-    evener: { ref, capabilities: CAPABILITIES, queue: { revision: 0 } },
-  };
-}
-
-function readResponse(ref: string): ThreadReadResponse {
-  return {
-    thread: testThread(ref),
-    bootGeneration: "1",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 0 },
-  };
-}
+import { ackAskUserCall, ONE_QUESTION, readResponse, startTurn } from "./askDockTestUtils";
 
 // The footer's answered-of-total count.
 function answeredCount(): { answered: string | undefined; total: string | undefined } {
@@ -82,20 +53,6 @@ function nextMutationPersistence(targetRef: string): Promise<void> {
       resolve();
     });
     onTestFinished(unsubscribe);
-  });
-}
-
-function startTurn(fake: FakeClient, ref: string, turnId: string): void {
-  fake.emitNotification({
-    method: "history/updated",
-    params: {
-      threadId: `thr_${ref}`,
-      ref: "ref-1",
-      bootGeneration: "1",
-      epoch: 1,
-      snapshot: { incarnation: "inc-1", length: 1 },
-      turns: [{ id: turnId, status: "inProgress", itemsView: "" }],
-    },
   });
 }
 

@@ -4,6 +4,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, describe, expect, test } from "vitest";
 import type { MutationRecoveryRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
+import { idSequence } from "./mutationOutboxTestUtils";
 
 // A refused promote whose queue entry another transition already delivered
 // must not outlive the proof: render-side suppression alone resurrects the
@@ -24,7 +25,7 @@ describe("MutationOutboxIndexedDB retireDeliveredPromoteRecoveries", () => {
   });
 
   function store() {
-    return new MutationOutboxIndexedDB({ indexedDB, databaseName, createMutationId: idSequence() });
+    return new MutationOutboxIndexedDB({ indexedDB, databaseName, createMutationId: idSequence("cmid") });
   }
 
   async function refusedPromote(
@@ -96,7 +97,7 @@ describe("MutationOutboxIndexedDB retireDeliveredPromoteRecoveries", () => {
     const reopened = new MutationOutboxIndexedDB({
       indexedDB,
       databaseName,
-      createMutationId: idSequence(),
+      createMutationId: idSequence("cmid"),
     });
     const again = await reopened.retireDeliveredPromoteRecoveries(TARGET, new Set(["m_source"]));
     expect(again).toEqual([]);
@@ -169,11 +170,3 @@ describe("MutationOutboxIndexedDB retireDeliveredPromoteRecoveries", () => {
     storage.close();
   });
 });
-
-function idSequence(): () => string {
-  let counter = 0;
-  return () => {
-    counter += 1;
-    return `cmid-${counter}`;
-  };
-}
