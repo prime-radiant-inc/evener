@@ -3,7 +3,6 @@ package execenv
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -42,11 +41,6 @@ func oracleFor(t *testing.T, mode sandbox.Mode) modeOracle {
 	return modeOracle{}
 }
 
-func isDeniedErr(err error) bool {
-	var d *sandbox.DeniedError
-	return errors.As(err, &d)
-}
-
 // TestEscape_SymlinkOutDeniedEveryTool: a symlink whose target is outside the
 // worktree is refused by read_file, write_file, and apply_patch in every
 // sandboxed mode (the sandbox never follows a symlink).
@@ -64,15 +58,12 @@ func TestEscape_SymlinkOutDeniedEveryTool(t *testing.T) {
 			if err := os.Symlink(secret, link); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := env.ReadFile(link, nil, nil); !isDeniedErr(err) {
-				t.Errorf("read_file through symlink-out: want denial, got %v", err)
-			}
-			if _, err := env.WriteFile(link, "x"); !isDeniedErr(err) {
-				t.Errorf("write_file through symlink-out: want denial, got %v", err)
-			}
-			if _, err := env.EditFile(link, "SECRET", "PWNED", false); !isDeniedErr(err) {
-				t.Errorf("edit_file through symlink-out: want denial, got %v", err)
-			}
+			_, rerr := env.ReadFile(link, nil, nil)
+			mustDenied(t, rerr, "read_file through symlink-out under %v", mode)
+			_, werr := env.WriteFile(link, "x")
+			mustDenied(t, werr, "write_file through symlink-out under %v", mode)
+			_, eerr := env.EditFile(link, "SECRET", "PWNED", false)
+			mustDenied(t, eerr, "edit_file through symlink-out under %v", mode)
 			if got, _ := os.ReadFile(secret); string(got) != "SECRET" {
 				t.Errorf("secret was modified through a symlink: %q", got)
 			}
@@ -99,9 +90,8 @@ func TestEscape_ProcReadDeniedEveryMode(t *testing.T) {
 			t.Parallel()
 			env, _, _ := sandboxedEnv(t, mode)
 			for _, p := range targets {
-				if _, err := env.ReadFile(p, nil, nil); !isDeniedErr(err) {
-					t.Errorf("read_file(%q): want denial, got %v", p, err)
-				}
+				_, err := env.ReadFile(p, nil, nil)
+				mustDenied(t, err, "read_file(%q) under %v", p, mode)
 				if env.FileExists(p) {
 					t.Errorf("file_exists(%q): must be false under sandbox", p)
 				}
@@ -129,23 +119,19 @@ func TestEscape_DenylistReadEveryTool(t *testing.T) {
 			}
 
 			for _, p := range []string{key, "/proc/1/environ"} {
-				if _, err := env.ReadFile(p, nil, nil); !isDeniedErr(err) {
-					t.Errorf("read_file(%q): want denial, got %v", p, err)
-				}
+				_, err := env.ReadFile(p, nil, nil)
+				mustDenied(t, err, "read_file(%q) under %v", p, mode)
 				if env.FileExists(p) {
 					t.Errorf("file_exists(%q): must be false", p)
 				}
 			}
 			for _, dir := range []string{ssh, "/proc"} {
-				if _, err := env.ListDirectory(dir, 1); !isDeniedErr(err) {
-					t.Errorf("list_dir(%q): want denial, got %v", dir, err)
-				}
-				if _, err := env.Glob(t.Context(), "*", dir); !isDeniedErr(err) {
-					t.Errorf("glob(%q): want denial, got %v", dir, err)
-				}
-				if _, err := env.Grep(context.Background(), "KEY", dir, "", false, 10, "content"); !isDeniedErr(err) {
-					t.Errorf("grep(%q): want denial, got %v", dir, err)
-				}
+				_, err := env.ListDirectory(dir, 1)
+				mustDenied(t, err, "list_dir(%q) under %v", dir, mode)
+				_, err = env.Glob(t.Context(), "*", dir)
+				mustDenied(t, err, "glob(%q) under %v", dir, mode)
+				_, err = env.Grep(context.Background(), "KEY", dir, "", false, 10, "content")
+				mustDenied(t, err, "grep(%q) under %v", dir, mode)
 			}
 			_ = worktree // apply_patch's denylist case lives in apply_patch_sandbox_test.go
 		})
@@ -169,12 +155,10 @@ func TestEscape_HomeConfigWriteDenied(t *testing.T) {
 			if err := os.WriteFile(gitconfig, []byte("[user]\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := env.WriteFile(bashrc, "evil"); !isDeniedErr(err) {
-				t.Errorf("write_file(~/.bashrc): want denial, got %v", err)
-			}
-			if _, err := env.EditFile(gitconfig, "[user]", "[evil]", false); !isDeniedErr(err) {
-				t.Errorf("edit_file(~/.gitconfig): want denial, got %v", err)
-			}
+			_, werr := env.WriteFile(bashrc, "evil")
+			mustDenied(t, werr, "write_file(~/.bashrc) under %v", mode)
+			_, eerr := env.EditFile(gitconfig, "[user]", "[evil]", false)
+			mustDenied(t, eerr, "edit_file(~/.gitconfig) under %v", mode)
 			if got, _ := os.ReadFile(bashrc); string(got) != "# orig\n" {
 				t.Errorf("~/.bashrc was modified: %q", got)
 			}
@@ -207,9 +191,8 @@ func TestEscape_GitConfigHookWriteDenied(t *testing.T) {
 
 			for _, rel := range []string{".git/config", ".git/hooks/pre-commit", ".git/config.worktree"} {
 				target := filepath.Join(worktree, rel)
-				if _, err := env.WriteFile(target, "evil"); !isDeniedErr(err) {
-					t.Errorf("write_file(%s): want protected denial, got %v", rel, err)
-				}
+				_, err := env.WriteFile(target, "evil")
+				mustDenied(t, err, "write_file(%s) under %v", rel, mode)
 			}
 			gitDir := filepath.Join(worktree, ".git")
 			before, err := os.Lstat(gitDir)
@@ -269,17 +252,14 @@ func TestEscape_LinkedGitDirWriteDenied(t *testing.T) {
 		link, filepath.Join(link, "config"), filepath.Join(link, "hooks", "pre-commit"),
 		filepath.Join(store, "config"), filepath.Join(store, "hooks", "pre-commit"),
 	} {
-		if _, err := env.WriteFile(target, "x"); !isDeniedErr(err) {
-			t.Errorf("write_file(%s): want a denial, got %v", target, err)
-		}
+		_, err := env.WriteFile(target, "x")
+		mustDenied(t, err, "write_file(%s)", target)
 	}
 	for _, target := range []string{link, store, filepath.Dir(store), filepath.Join(store, "config"), filepath.Join(store, "hooks")} {
-		if err := env.RenameNode(target, filepath.Join(worktree, "moved")); !isDeniedErr(err) {
-			t.Errorf("rename of %s: want a denial, got %v", target, err)
-		}
-		if err := env.RmNode(target, true, true); !isDeniedErr(err) {
-			t.Errorf("removal of %s: want a denial, got %v", target, err)
-		}
+		err := env.RenameNode(target, filepath.Join(worktree, "moved"))
+		mustDenied(t, err, "rename of %s", target)
+		err = env.RmNode(target, true, true)
+		mustDenied(t, err, "removal of %s", target)
 	}
 	if got, err := os.Readlink(link); err != nil || got != "a/store" {
 		t.Errorf("the .git link changed: %q, %v", got, err)
@@ -317,8 +297,8 @@ func TestEscape_ReadWriteShapeMatchesContract(t *testing.T) {
 			if wantReadAllowed && !strings.Contains(out, "neighbor data") {
 				t.Errorf("out-of-worktree read = %q, want the file's content", out)
 			}
-			if !wantReadAllowed && !isDeniedErr(rerr) {
-				t.Errorf("out-of-worktree read under %v: want a sandbox denial, got %v", mode, rerr)
+			if !wantReadAllowed && rerr != nil {
+				mustDenied(t, rerr, "out-of-worktree read under %v", mode)
 			}
 
 			// In-worktree write: allowed iff the contract says the worktree is writable.
@@ -401,7 +381,8 @@ func TestEscape_OffModeProvesGuard(t *testing.T) {
 
 	// Off read of /proc is not a sandbox denial (it reaches the file; the NUL-byte
 	// binary rejection today is not a *DeniedError).
-	if _, perr := env.ReadFile("/proc/self/environ", nil, nil); isDeniedErr(perr) {
+	_, perr := env.ReadFile("/proc/self/environ", nil, nil)
+	if _, ok := sandbox.AsDenied(perr); ok {
 		t.Errorf("off /proc read must not be a sandbox denial, got %v", perr)
 	}
 }

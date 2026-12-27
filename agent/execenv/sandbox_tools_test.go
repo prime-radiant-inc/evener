@@ -24,15 +24,17 @@ var symlinkDiagRe = regexp.MustCompile(`"([^"]+)" is a symlink to "([^"]+)"`)
 // sandboxedModes are the three enforced modes M2 must satisfy.
 var sandboxedModes = []sandbox.Mode{sandbox.ModeReadOnly, sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted}
 
-func mustDenied(t *testing.T, err error, whatf string, args ...any) {
+func mustDenied(t *testing.T, err error, whatf string, args ...any) *sandbox.DeniedError {
 	t.Helper()
 	what := fmt.Sprintf(whatf, args...)
 	if err == nil {
 		t.Fatalf("%s: expected a denial, got nil", what)
 	}
-	if _, ok := errors.AsType[*sandbox.DeniedError](err); !ok {
+	denied, ok := errors.AsType[*sandbox.DeniedError](err)
+	if !ok {
 		t.Fatalf("%s: expected *sandbox.DeniedError, got %T: %v", what, err, err)
 	}
+	return denied
 }
 
 // TestReadFileRefusesProcEnviron is the named containment hole: reading evener's own
@@ -135,11 +137,7 @@ func TestSymlinkDenialNamesComponentAndTarget(t *testing.T) {
 			target := filepath.Join(link, "leaf.txt")
 
 			_, err := env.ReadFile(target, nil, nil)
-			mustDenied(t, err, "%v read through a symlinked component", mode)
-			var denied *sandbox.DeniedError
-			if !errors.As(err, &denied) {
-				t.Fatalf("expected *sandbox.DeniedError, got %T", err)
-			}
+			denied := mustDenied(t, err, "%v read through a symlinked component", mode)
 			if strings.Contains(denied.Reason, "leaf.txt") {
 				t.Errorf("%v: message should not merely name the requested path's basename: %q", mode, denied.Reason)
 			}
@@ -207,11 +205,7 @@ func TestSymlinkDenialIgnoresAncestorSymlink(t *testing.T) {
 			target := filepath.Join(worktree, "linked-component", "leaf.txt")
 
 			_, err := env.ReadFile(target, nil, nil)
-			mustDenied(t, err, "%v read through a symlinked component inside the root", mode)
-			var denied *sandbox.DeniedError
-			if !errors.As(err, &denied) {
-				t.Fatalf("expected *sandbox.DeniedError, got %T", err)
-			}
+			denied := mustDenied(t, err, "%v read through a symlinked component inside the root", mode)
 			// Extract exactly which component the message claims is the symlink and
 			// what it resolves to, rather than substring-matching: the full quoted
 			// component path legitimately CONTAINS "ancestor-link" as a leading path
