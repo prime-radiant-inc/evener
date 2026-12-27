@@ -205,8 +205,8 @@ SCRIPT_NAME=manual-hub
 repo_root=$PWD
 . scripts/lib/e2e-lib.sh
 e2e_make_run_dir evener-manual .manual-hub
-readonly run
-trap '(e2e_stop_run "$run" .manual-hub "$run/hub.pid")' EXIT
+readonly owner_run="$run"
+trap '(e2e_stop_run "$owner_run" .manual-hub "$owner_run/hub.pid")' EXIT
 cp ./evener "$run/evener"
 e2e_isolate_home "$run"
 ```
