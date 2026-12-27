@@ -80,7 +80,7 @@ api_log = false
 | `daemon_nice` | `0` | Niceness `0` to `19` for session processes and the commands they run. |
 | `peer_messaging` | `true` | Whether sessions on this hub, and on hubs connected to it, can message each other and see each other's name, project, status, tasks and whiteboard. Both hubs must have it on. Applies to every session when the hub restarts. |
 | `resume_killed_sessions_on_boot` | `false` | At boot, resume every session whose process died with the previous hub, and allow unattended crash restart of turns interrupted mid-run. Sessions that crashed with unstarted accepted messages start again without this setting. A resumed interrupted turn can repeat a tool call that already had an effect, so the user chooses. |
-| `api_log` | `false` | Record full provider requests and responses for new sessions. Grows fast and contains private content. A launch setting that sets `api_log` wins. |
+| `api_log` | `false` | Save provider attempts when the hub starts an Evener process, including on resume. Explicit launch settings win. Running processes keep their setting. |
 | `plugin_auto_upgrade` | `true` | Background upgrades for plugins that opted in. |
 | `plugin_auto_upgrade_interval` | `"12h"` | How often to check. |
 | `navigation_cache_bytes` | 64 MiB | Cache for sidebar updates. |
@@ -88,6 +88,14 @@ api_log = false
 | `host_probe_timeout` | `"10s"` | Deadline for one remote-host health check. |
 | `host_min_free_space_bytes` | 512 MiB | Free space needed to report healthy. |
 | `host_tombstone_retention` | `"168h"` | How long removed hosts are remembered. |
+
+Let the user decide whether to record provider traffic. Prefer a single
+launch over changing the hub default. A resumed process can pick up a
+different setting, and a launch file that fails to resolve on resume can
+leave the hub default in effect. Logs can grow large and contain private
+prompts and replies. Use `evener doctor apilog SESSION --summary` on the
+session host first. An empty file can simply mean the process held the
+session lock with recording off. Turning recording off preserves past records.
 
 Write durations as strings. A bare integer means nanoseconds: `daemon_idle_timeout`, `host_probe_timeout` and `host_tombstone_retention` refuse it, others accept it silently. Retired `status_poll_interval` and other `host_*` retention keys are ignored with a warning. `codex_sources` and `codex_launches` stop startup until removed.
 

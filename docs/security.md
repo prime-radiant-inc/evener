@@ -71,8 +71,21 @@ Restoring old state over newer state can lose work or bring back old tokens. Kee
 
 ## Share diagnostics safely
 
-API logging is off by default. Turning it on (`api_log` or `--api-log on`) records full provider requests and responses in session `.api.jsonl` files, which can include private source, prompts and tool results. Turning it off doesn't delete existing logs.
+Leave API logging off unless you need to investigate a provider call.
+The log can include whole prompts, source files, tool results, images, and
+responses. Evener filters known provider credentials, but a password in a
+prompt or an ordinary header can still reach disk. Protect the log and
+its backups as you would the original material. Delegates can write
+their own `.api.jsonl` files. An early model listing can also leave a
+record in `unattributed.api.jsonl`. Protect these files too.
+
+If you need a recording, enable `api_log` for one new Evener session or
+pass `--api-log on` for one CLI run. Find the session with
+`evener doctor sessions --json` on the session host. Replace `SESSION`
+in `evener doctor apilog SESSION --summary` with its ID or full selector.
+A failed connection can leave a partial recording. Turning logging off
+preserves earlier records and the conversation transcript.
 
 Start with timestamps, version numbers and the smallest failing command, and read the output yourself before you share it. Redacted credential fields don't mean every error, URL, header, transcript or third-party error message is safe. Hub startup output can include an authorization link; keep it private.
 
-See [Troubleshooting](troubleshooting.md) for checks that change nothing, and [hub upgrades](evener-hub.md#upgrading-and-migrating-safely) for maintenance.
+See [Troubleshooting](troubleshooting.md) for diagnostic steps, and [hub upgrades](evener-hub.md#upgrading-and-migrating-safely) for maintenance.
