@@ -189,20 +189,6 @@ func loadIgnoreSetFromLines(t *testing.T, dir string, lines ...string) *ignoreSe
 	return set
 }
 
-// countCompiles swaps the matcher compile seam for the duration of a test and
-// returns a pointer to the number of compiles it has seen.
-func countCompiles(t *testing.T) *int {
-	t.Helper()
-	compiles := new(int)
-	orig := compileIgnoreLines
-	compileIgnoreLines = func(lines ...string) *gitignore.GitIgnore {
-		*compiles++
-		return orig(lines...)
-	}
-	t.Cleanup(func() { compileIgnoreLines = orig })
-	return compiles
-}
-
 // TestIgnoreMatcherCacheReusesACompiledMatcher covers the lifetime change the
 // cache exists for: an operation over a tree another operation already read
 // compiles no rules file again, and the reused matchers answer exactly as the
@@ -216,23 +202,23 @@ func TestIgnoreMatcherCacheReusesACompiledMatcher(t *testing.T) {
 		"keep.log":       {Data: []byte("x")},
 		"a.go":           {Data: []byte("x")},
 	}
-	compiles := countCompiles(t)
+	count, _ := countEntryPointCompiles(t)
 	cache := newIgnoreMatcherCache()
 
 	first, err := loadIgnoreSetCached(t.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope(), "", cache)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *compiles != 2 {
-		t.Fatalf("compiles = %d after the first call, want 2: one per rules file", *compiles)
+	if count() != 2 {
+		t.Fatalf("compiles = %d after the first call, want 2: one per rules file", count())
 	}
 
 	second, err := loadIgnoreSetCached(t.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope(), "", cache)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *compiles != 2 {
-		t.Fatalf("compiles = %d after the second call, want 2 unchanged: the cache recompiled a rules file whose size and mtime had not changed", *compiles)
+	if count() != 2 {
+		t.Fatalf("compiles = %d after the second call, want 2 unchanged: the cache recompiled a rules file whose size and mtime had not changed", count())
 	}
 
 	probes := []struct {
@@ -279,7 +265,7 @@ func TestIgnoreMatcherCacheRecompilesOnAChangedRulesFile(t *testing.T) {
 				"a.tmp":      {Data: []byte("x")},
 				"a.bak":      {Data: []byte("x")},
 			}
-			compiles := countCompiles(t)
+			count, _ := countEntryPointCompiles(t)
 			cache := newIgnoreMatcherCache()
 			set, err := loadIgnoreSetCached(t.Context(), old, nil, newGlobBudget("glob"), wholeBaseIgnoreScope(), "", cache)
 			if err != nil {
@@ -299,8 +285,8 @@ func TestIgnoreMatcherCacheRecompilesOnAChangedRulesFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if *compiles != 2 {
-				t.Fatalf("compiles = %d after the rules file changed, want 2: the cache served a matcher built from the old bytes", *compiles)
+			if count() != 2 {
+				t.Fatalf("compiles = %d after the rules file changed, want 2: the cache served a matcher built from the old bytes", count())
 			}
 			if tc.name == "appended rule" {
 				if !set.matches("a.tmp", false) {
@@ -414,7 +400,7 @@ func TestIgnoreMatcherCacheStillRefusesAHitWhenTheBudgetIsSpent(t *testing.T) {
 	if _, err := loadIgnoreSetCached(t.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope(), "", cache); err != nil {
 		t.Fatal(err)
 	}
-	compiles := countCompiles(t)
+	count, _ := countEntryPointCompiles(t)
 	stubMaxGlobIgnoreTotalBytes(t, 1)
 	set, err := loadIgnoreSetCached(t.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope(), "", cache)
 	if err == nil {
@@ -427,8 +413,8 @@ func TestIgnoreMatcherCacheStillRefusesAHitWhenTheBudgetIsSpent(t *testing.T) {
 	if budgetErr.kind != budgetRulesTotal {
 		t.Fatalf("globBudgetError.kind = %v, want budgetRulesTotal", budgetErr.kind)
 	}
-	if *compiles != 0 {
-		t.Fatalf("compiles = %d while refusing a hit, want 0: the refusal should come from the charge, not from a recompile", *compiles)
+	if count() != 0 {
+		t.Fatalf("compiles = %d while refusing a hit, want 0: the refusal should come from the charge, not from a recompile", count())
 	}
 }
 
@@ -704,12 +690,12 @@ func TestIgnoreMatcherCacheDropsEverythingAtTheRetentionBound(t *testing.T) {
 	if len(cache.entries) != 1 {
 		t.Fatalf("cache holds %d entries after one search, want 1: this test proves nothing unless the entry under the bound is retained", len(cache.entries))
 	}
-	reset := countCompiles(t)
+	count, reset := countEntryPointCompiles(t)
 	if _, err := loadIgnoreSetCached(t.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope(), "", cache); err != nil {
 		t.Fatal(err)
 	}
-	if *reset != 0 {
-		t.Fatalf("a repeated search of the same tree under the bound compiled %d rules file(s), want 0: the ceiling must not defeat reuse below it", *reset)
+	if count() != 0 {
+		t.Fatalf("a repeated search of the same tree under the bound compiled %d rules file(s), want 0: the ceiling must not defeat reuse below it", count())
 	}
 	// Distinct roots give the same rules file three distinct keys, which is how
 	// one environment accumulating many trees is modeled here. The second fills
@@ -734,9 +720,9 @@ func TestIgnoreMatcherCacheDropsEverythingAtTheRetentionBound(t *testing.T) {
 	}
 	// The clear is a ceiling, not a switch: the tree that is now cached still
 	// hits, so the next search recompiles nothing.
-	*reset = 0
+	reset()
 	read("/three")
-	if *reset != 0 {
-		t.Fatalf("a search of the tree cached by the evicting store compiled %d rules file(s), want 0: the clear must not stop the cache from working", *reset)
+	if count() != 0 {
+		t.Fatalf("a search of the tree cached by the evicting store compiled %d rules file(s), want 0: the clear must not stop the cache from working", count())
 	}
 }
