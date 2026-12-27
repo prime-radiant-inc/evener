@@ -371,40 +371,60 @@ describe("useSpawnSlashCatalog", () => {
     expect(result.current.state).toEqual({ status: "ready", response: RESPONSE });
     expect(client.calls.filter((call) => call.method === "evener/spawn/slashCatalog")).toHaveLength(1);
   });
-});
 
-test("drops a late response from a replaced client", async () => {
-  vi.useFakeTimers();
-  const clientA = new FakeClient();
-  const clientB = new FakeClient();
-  let resolveA!: (response: SpawnSlashCatalogResponse) => void;
-  clientA.on("evener/spawn/slashCatalog", () => new Promise((done) => (resolveA = done)));
-  clientB.on("evener/spawn/slashCatalog", () => RESPONSE);
-  const { result, rerender } = renderHook(
-    ({ client }: { client: FakeClient }) =>
-      useSpawnSlashCatalog({ client, cwd: "/repo", harness: "evener", launchOverrides: {}, pluginRevision: 0 }),
-    { initialProps: { client: clientA } },
-  );
-  // Fire A's request, then swap the client before it resolves.
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(250);
-  });
-  expect(clientA.calls.filter((call) => call.method === "evener/spawn/slashCatalog")).toHaveLength(1);
-  rerender({ client: clientB });
-  await act(async () => {
-    resolveA({
-      commands: [{ name: "stale-client", source: "test" }],
-      skills: [],
+  test("drops a late response from a replaced client", async () => {
+    vi.useFakeTimers();
+    const clientA = new FakeClient();
+    const clientB = new FakeClient();
+    let resolveA!: (response: SpawnSlashCatalogResponse) => void;
+    clientA.on("evener/spawn/slashCatalog", () => new Promise((done) => (resolveA = done)));
+    clientB.on("evener/spawn/slashCatalog", () => RESPONSE);
+    const { result, rerender } = renderHook(
+      ({ client }: { client: FakeClient }) =>
+        useSpawnSlashCatalog({ client, cwd: "/repo", harness: "evener", launchOverrides: {}, pluginRevision: 0 }),
+      { initialProps: { client: clientA } },
+    );
+    // Fire A's request, then swap the client before it resolves.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
     });
-    await flush();
+    expect(clientA.calls.filter((call) => call.method === "evener/spawn/slashCatalog")).toHaveLength(1);
+    rerender({ client: clientB });
+    await act(async () => {
+      resolveA({
+        commands: [{ name: "stale-client", source: "test" }],
+        skills: [],
+      });
+      await flush();
+    });
+    // A's late response commits nothing; B's request serves the state.
+    expect(result.current.state.status).not.toBe("ready");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+      await flush();
+    });
+    expect(result.current.state).toEqual({ status: "ready", response: RESPONSE });
   });
-  // A's late response commits nothing; B's request serves the state.
-  expect(result.current.state.status).not.toBe("ready");
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(250);
-    await flush();
+
+  // Component 07b: the slash catalog is host-dependent, so a remote selection
+  // resolves it through evener/host/request on the selected host.
+  test("resolves the catalog on the selected remote host through the proxy", async () => {
+    vi.useFakeTimers();
+    const client = new FakeClient();
+    client.on("evener/host/request", (params) => {
+      expect(params).toEqual({ host: "buildbox", method: "evener/spawn/slashCatalog", params: { cwd: "/repo" } });
+      return { commands: [], skills: [] };
+    });
+    const { result } = renderHook(() =>
+      useSpawnSlashCatalog({ client, cwd: "/repo", host: "buildbox", launchOverrides: {}, pluginRevision: 0 }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SCOPED_HOST_READ_DEBOUNCE_MS);
+      await flush();
+    });
+    expect(result.current.state).toEqual({ status: "ready", response: RESPONSE });
+    expect(client.calls.map((call) => call.method)).toEqual(["evener/host/request"]);
   });
-  expect(result.current.state).toEqual({ status: "ready", response: RESPONSE });
 });
 
 // RoboRev PR1131 finding 7: the cached-reuse guard checked only cwd, not client
@@ -435,24 +455,4 @@ test("does not reuse the previous client's catalog as the loading response after
   rerender({ client: clientB });
   // B's own request is still in flight: A's catalog has no authority to stand in.
   expect(result.current.state).toEqual({ status: "loading" });
-});
-
-// Component 07b: the slash catalog is host-dependent, so a remote selection
-// resolves it through evener/host/request on the selected host.
-test("resolves the catalog on the selected remote host through the proxy", async () => {
-  vi.useFakeTimers();
-  const client = new FakeClient();
-  client.on("evener/host/request", (params) => {
-    expect(params).toEqual({ host: "buildbox", method: "evener/spawn/slashCatalog", params: { cwd: "/repo" } });
-    return { commands: [], skills: [] };
-  });
-  const { result } = renderHook(() =>
-    useSpawnSlashCatalog({ client, cwd: "/repo", host: "buildbox", launchOverrides: {}, pluginRevision: 0 }),
-  );
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(SCOPED_HOST_READ_DEBOUNCE_MS);
-    await flush();
-  });
-  expect(result.current.state).toEqual({ status: "ready", response: RESPONSE });
-  expect(client.calls.map((call) => call.method)).toEqual(["evener/host/request"]);
 });
