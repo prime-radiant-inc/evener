@@ -187,29 +187,58 @@ func TestSandboxedDefaultDirUnderTmpRetiresManagedLanes(t *testing.T) {
 	r.assertOnlyRegistered(t, []string{bystander})
 }
 
-// REAL bwrap: sweep 3 of sweep clears prunable registry entries for managed
-// default-dir lanes whose directory was deleted out of band.
+// REAL bwrap: sweep 3 of sweep clears prunable registry entries for both
+// record-backed default-dir lanes and record-less legacy records-dir lanes
+// whose directories were deleted out of band.
 func TestSandboxedDefaultDirSweepClearsPrunableRegistryEntry(t *testing.T) {
 	// Serial: newSandboxedWorktreeRepo adjusts the process-wide close pass budget.
-	r, _ := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
-	bystander := r.createAndLeave(t, "sibling")
-	if err := os.WriteFile(filepath.Join(bystander, "kept"), nil, 0o644); err != nil {
-		t.Fatalf("write kept: %v", err)
-	}
-	path := r.createAndLeave(t, "vanished")
-	// Remove only the lane folder so the sidecar remains and git marks the
-	// registration prunable.
-	if err := os.RemoveAll(path); err != nil {
-		t.Fatalf("RemoveAll: %v", err)
-	}
-	res, err := r.s.worktreeSweep(context.Background(), 0)
-	if err != nil {
-		t.Fatalf("worktreeSweep: %v", err)
-	}
-	if !res.RegistryPruned {
-		t.Fatalf("RegistryPruned = false, skipReason=%q", res.RegistrySkipReason)
-	}
-	r.assertOnlyRegistered(t, []string{bystander})
+	t.Run("record-backed default dir", func(t *testing.T) {
+		r, _ := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
+		bystander := r.createAndLeave(t, "sibling")
+		if err := os.WriteFile(filepath.Join(bystander, "kept"), nil, 0o644); err != nil {
+			t.Fatalf("write kept: %v", err)
+		}
+		path := r.createAndLeave(t, "vanished")
+		// Remove only the lane folder so the sidecar remains and git marks the
+		// registration prunable.
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatalf("RemoveAll: %v", err)
+		}
+		res, err := r.s.worktreeSweep(context.Background(), 0)
+		if err != nil {
+			t.Fatalf("worktreeSweep: %v", err)
+		}
+		if !res.RegistryPruned {
+			t.Fatalf("RegistryPruned = false, skipReason=%q", res.RegistrySkipReason)
+		}
+		r.assertOnlyRegistered(t, []string{bystander})
+	})
+
+	t.Run("record-less legacy records dir", func(t *testing.T) {
+		r, _ := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
+		bystander := r.createAndLeave(t, "sibling")
+		if err := os.WriteFile(filepath.Join(bystander, "kept"), nil, 0o644); err != nil {
+			t.Fatalf("write kept: %v", err)
+		}
+		st := r.s.worktreeStateSnapshot()
+		legacyDir := filepath.Join(st.recordsRoot, st.project.ID)
+		legacyPath := filepath.Join(legacyDir, "legacy-gone")
+		r.addUnmanagedWorktreeAt(t, legacyPath, "legacy-branch")
+		if err := os.RemoveAll(legacyDir); err != nil {
+			t.Fatalf("RemoveAll legacy dir: %v", err)
+		}
+		res, err := r.s.worktreeSweep(context.Background(), 0)
+		if err != nil {
+			t.Fatalf("worktreeSweep: %v", err)
+		}
+		if !res.RegistryPruned {
+			t.Fatalf("RegistryPruned = false, skipReason=%q", res.RegistrySkipReason)
+		}
+		if !r.branchExists(t, "legacy-branch") {
+			t.Fatal("legacy-branch was deleted while clearing its stale registration")
+		}
+		r.assertOnlyRegistered(t, []string{bystander})
+	})
 }
 
 // REAL bwrap: ModeReadOnly, symlinked lanes, symlinked holder directories, and

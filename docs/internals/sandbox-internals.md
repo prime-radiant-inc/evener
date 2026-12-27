@@ -1088,8 +1088,12 @@ session's worktrees:
   and the registry — or, for an Evener-managed worktree outside the main checkout
   under a trusted project worktree directory, under a temporary scoped control
   policy over that holder directory used solely for the descriptor-safe host
-  removal (no shell or git subprocess runs with that grant). `read-only` refuses,
-  and paths outside the main checkout and those trusted project directories refuse.
+  removal (no shell or git subprocess runs with that grant). The one registry-only
+  exception is sweep 3 clearing a prunable Git registration under the legacy
+  records directory after both the lane folder and its sidecar are gone, and only
+  after verifying the registration holds no detached-HEAD commits unreachable from
+  any ref. `read-only` refuses, and paths outside the main checkout and those
+  trusted project directories refuse.
 - It deletes only the one registry entry that names the worktree, and only when the
   worktree's `.git` file names that entry in return.
 - It opens every directory without following links and deletes relative to what it
