@@ -42,7 +42,7 @@ func TestMigrateMemoryScopeKeepsIndexWhenAPageWriteFails(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	if err := migrateMemoryScope(env); err == nil {
+	if err := MigrateScopeCtx(t.Context(), env); err == nil {
 		t.Fatal("migration of an unwritable page returned nil")
 	}
 	if _, err := os.Stat(index); err != nil {
@@ -55,7 +55,7 @@ func TestMigrateMemoryScopeKeepsIndexWhenAPageWriteFails(t *testing.T) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrateMemoryScope(env); err != nil {
+	if err := MigrateScopeCtx(t.Context(), env); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(page)
@@ -80,8 +80,9 @@ func TestMigrateMemoryScopeSkipsAFIFOPage(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	ctx := t.Context()
 	done := make(chan error, 1)
-	go func() { done <- migrateMemoryScope(env) }()
+	go func() { done <- MigrateScopeCtx(ctx, env) }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -106,8 +107,9 @@ func TestMigrateMemoryScopeSkipsAFIFOIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	ctx := t.Context()
 	done := make(chan error, 1)
-	go func() { done <- migrateMemoryScope(env) }()
+	go func() { done <- MigrateScopeCtx(ctx, env) }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -132,7 +134,7 @@ func TestMigrateMemoryScopeTreatsASymlinkBackupAsTaken(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(scope, "MEMORY.md"), []byte("- [a](a.md) — index\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrateMemoryScope(env); err != nil {
+	if err := MigrateScopeCtx(t.Context(), env); err != nil {
 		t.Fatal(err)
 	}
 	if target, err := os.Readlink(link); err != nil || target != "gone" {
