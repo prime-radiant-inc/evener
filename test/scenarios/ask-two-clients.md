@@ -58,11 +58,13 @@ the first answer runs.
 
 For a collision, one reply starts work. The other reports
 `error.data.mutationOutcome` of `notAccepted`. Only the accepted
-answer appears as a delivered user message. Once both clients
-have seen the answer, neither offers the resolved question again.
-The refused text stays available for recovery. Do not resend it
-to test the refusal. A refused mutation that starts a turn fails
-this check.
+answer appears as a delivered user message. A refused mutation
+that starts a turn fails this check. The [daemon](../../agent/session_client_mutation_queue.go)
+records the rejection and drops the payload.
+
+In the browser check, neither profile offers the resolved question
+after it sees the delivered answer. In the profile that received a
+refusal, check that you can recover the refused text. Leave it unsent.
 
 ## Sharp edges
 

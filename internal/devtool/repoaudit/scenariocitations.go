@@ -532,9 +532,9 @@ func scenarioSourceLineCount(cache map[string]int, path string) (int, error) {
 
 // A broken matcher and a clean corpus can both produce zero findings.
 // The cards and the testing guide name controls and symbols in place
-// of nine bare anchors. Allow for the two more replaced in the browser
+// of twelve bare anchors. Allow for the two more replaced in the browser
 // answer scenario. Keep the floor in step with changes to the corpus.
-const scenarioMinBareLineAnchors = 71
+const scenarioMinBareLineAnchors = 68
 
 // scenarioBareLineAnchorsResolve reads the citation shape the rest of this
 // file cannot see: a `:NNN` anchor with the path left implicit. It resolves

@@ -86,10 +86,8 @@ the area they exercise.
 - `web-thread-clear-replaces-session.md` — web command-palette clear replaces
   the live instance while preserving the stable session ref and keeping the
   pane usable for a new turn (issue `#139`).
-- `status-vocabulary-roundtrip.md` — the attainable needs-you and
-  question-waiting states read the same across the web rail and the
-  session title HoverCard; a deterministic gate pins
-  the whole `hubapi.StateWord` vocabulary (Track A §1-2).
+- [Status labels](status-vocabulary-roundtrip.md) compares question
+  forms and reply requests in AppWire, the sidebar, and hover cards.
 
 ## Compaction (the `compact` tool)
 
