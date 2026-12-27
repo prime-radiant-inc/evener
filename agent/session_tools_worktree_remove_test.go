@@ -100,6 +100,19 @@ func TestWorktreeRemove_NotInGitRepo(t *testing.T) {
 	}
 }
 
+// TestWorktreeRemove_DispatchRequiresName covers the manage_worktree tool
+// dispatch layer's own "name is required" guard for the "remove" operation,
+// mirroring TestWorktreeCreate_RejectsInvalidName's empty-name case for
+// create but for remove's own case arm.
+func TestWorktreeRemove_DispatchRequiresName(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+	_, err := r.removeOp(t, map[string]any{"name": ""})
+	if err == nil || !strings.Contains(err.Error(), "name is required") {
+		t.Fatalf("remove with empty name: err = %v, want it to contain %q", err, "name is required")
+	}
+}
+
 // TestWorktreeRemove_TargetLockInspectionErrorsWhenGitUnavailable covers a
 // remove that cannot read git's worktree list, which says whether the target is
 // locked and what else is inside it: it keeps the target.
@@ -189,6 +202,54 @@ func TestWorktreeRemove_DirtyCheckErrorsWhenStatusFails(t *testing.T) {
 	_, err := sr.wt().removeOp(t, map[string]any{"name": "lane"})
 	if err == nil || !strings.Contains(err.Error(), "checking for uncommitted changes") {
 		t.Fatalf("remove with the dirtiness-check status call failing: err = %v, want the checking-for-uncommitted-changes error", err)
+	}
+}
+
+// TestWorktreeRemove_UnmanagedProvenanceRefused covers remove targets that
+// resolve to no managed sidecar record and are refused before any removal.
+func TestWorktreeRemove_UnmanagedProvenanceRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		args     map[string]any
+		arrange  func(t *testing.T, r *wtRepo)
+		wantText string
+	}{
+		{
+			name: "nonexistent lane",
+			args: map[string]any{"name": "never-created"},
+		},
+		{
+			name: "target escapes managed dir through symlink",
+			args: map[string]any{"name": "escape", "force": true},
+			arrange: func(t *testing.T, r *wtRepo) {
+				canonicalMain := r.canonicalMain(t)
+				target := r.managedPath(t, canonicalMain, "escape")
+				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+					t.Fatalf("mkdir managed dir: %v", err)
+				}
+				outside := t.TempDir()
+				if err := os.Symlink(outside, target); err != nil {
+					t.Fatalf("symlink escape: %v", err)
+				}
+			},
+			wantText: "is not a managed worktree",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newScriptedLaneRepo(t).wt()
+			if tc.arrange != nil {
+				tc.arrange(t, r)
+			}
+			_, err := r.removeOp(t, tc.args)
+			if err == nil {
+				t.Fatalf("remove of %s: expected an error", tc.name)
+			}
+			if tc.wantText != "" && !strings.Contains(err.Error(), tc.wantText) {
+				t.Errorf("error = %q, want it to contain %q", err.Error(), tc.wantText)
+			}
+		})
 	}
 }
 

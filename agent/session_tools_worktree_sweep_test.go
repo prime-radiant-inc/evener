@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -465,6 +466,72 @@ func TestWorktreeSweep_NotInGitRepo(t *testing.T) {
 	_, err := s.worktreeSweep(context.Background(), 0)
 	if err == nil || !strings.Contains(err.Error(), "not in a git repository") {
 		t.Fatalf("prune outside a git repo: err = %v, want the not-in-a-git-repository error", err)
+	}
+}
+
+// TestWorktreeSweep_DispatchPropagatesNonLocalEnvError covers the
+// manage_worktree tool DISPATCH layer's own `if err != nil { return nil, err
+// }` for the "sweep" operation specifically: sweep is documented as "never
+// errors" for every scenario reachable through real git state, so the only way
+// to observe this dispatch-level error-propagation branch is the
+// non-local-execution-environment guard, driven through rt.Exec exactly as the
+// model would invoke it.
+func TestWorktreeSweep_DispatchPropagatesNonLocalEnvError(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+	r.s.mu.Lock()
+	r.s.env = &timeoutEnv{wd: r.mainRoot}
+	r.s.mu.Unlock()
+
+	_, err := r.sweepOp(t)
+	if !errors.Is(err, errWorktreeLocalEnvRequired) {
+		t.Fatalf("sweep via dispatch: err = %v, want the shared local-execution-environment refusal", err)
+	}
+}
+
+// TestWorktreeList_GitUnavailableLifecycleOpsErrorClearly stays on REAL git:
+// its subject is the absence of a git binary — ResolveMainRepoRoot's structural
+// walk succeeding over a real repo with PATH emptied, and a lifecycle op failing
+// through a real absent subprocess. A scripted runner would answer every command
+// and there would be no missing binary to prove anything about.
+func TestWorktreeList_GitUnavailableLifecycleOpsErrorClearly(t *testing.T) {
+	r := newWorktreeRepo(t)
+	if _, err := r.create(t, map[string]any{"name": "lane"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+
+	// Hide git entirely.
+	t.Setenv("PATH", t.TempDir())
+	if _, lookErr := exec.LookPath("git"); lookErr == nil {
+		t.Skip("git still resolvable after PATH override; cannot prove the no-git path")
+	}
+
+	// ResolveMainRepoRoot's structural walk needs no git binary at all (the
+	// execenv-level guarantee is proven directly in
+	// agent/execenv/gitpath_mainroot_test.go's
+	// TestResolveMainRepoRoot_StructuralWithoutGit; this corroborates it at
+	// the manage_worktree call site, over the main checkout root itself).
+	got := execenv.ResolveMainRepoRoot(r.s.currentEnv().(*execenv.LocalExecutionEnvironment), r.mainRoot)
+	if got != r.canonicalMain(t) {
+		t.Fatalf("ResolveMainRepoRoot without git = %q, want %q (main root, resolved structurally)", got, r.canonicalMain(t))
+	}
+
+	// A lifecycle operation (list) needs an actual git subprocess and must
+	// fail cleanly (a non-nil error, not a panic and not a silent empty
+	// success) when it is unavailable.
+	rt := r.s.reg.Get("manage_worktree")
+	if rt == nil {
+		t.Fatal("registry is missing manage_worktree")
+	}
+	_, err := rt.Exec(t.Context(), r.s.currentEnv(), map[string]any{"operation": "list"})
+	if err == nil {
+		t.Fatal("expected list to error cleanly when git is unavailable")
+	}
+	if !strings.Contains(err.Error(), "manage_worktree list:") {
+		t.Errorf("error = %q, want it to carry the manage_worktree list: prefix", err.Error())
 	}
 }
 

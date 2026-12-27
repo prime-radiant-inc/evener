@@ -946,11 +946,34 @@ func TestWorktreeCreate_BranchExistsSuggestsSwitchOnlyWhenManaged(t *testing.T) 
 
 func TestWorktreeCreate_RejectsInvalidName(t *testing.T) {
 	t.Parallel()
-	r := newScriptedLaneRepo(t).wt()
-	for _, bad := range []string{"", "-lead", "has space", "a..b", "trailing/"} {
-		if _, err := r.create(t, map[string]any{"name": bad}); err == nil {
-			t.Errorf("expected create to reject name %q", bad)
-		}
+	for _, tc := range []struct{ name, bad string }{
+		{"empty", ""},
+		{"leading-dash", "-lead"},
+		{"space", "has space"},
+		{"double-dot", "a..b"},
+		{"trailing-slash", "trailing/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sr := newScriptedLaneRepo(t)
+			if _, err := sr.wt().create(t, map[string]any{"name": tc.bad}); err == nil {
+				t.Errorf("expected create to reject name %q", tc.bad)
+			}
+		})
+	}
+}
+
+func TestWorktreeCreate_NotInGitRepo(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir() // no `git init`
+	s := newSession(t, withDir(dir))
+
+	_, err := s.worktreeCreate(context.Background(), "x", "")
+	if err == nil {
+		t.Fatal("expected create outside a git repo to error")
+	}
+	if !strings.Contains(err.Error(), "not in a git repository") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "not in a git repository")
 	}
 }
 

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -597,13 +596,6 @@ func TestWorktreeErrors_GitUnavailableLifecycleOpsErrorClearly(t *testing.T) {
 // --- §2 same-response ordering: a read-only call BEFORE manage_worktree in
 // the same model response sees the old env; a read-only call AFTER it sees
 // the new env ---
-
-// mkToolCall builds an llm.ToolCallData with args JSON-encoded, matching the
-// shape execToolBatch/execTool consume (see session_tools_dispatch_fuzz_test.go).
-func mkToolCall(id, name string, args map[string]any) llm.ToolCallData {
-	b, _ := json.Marshal(args)
-	return llm.ToolCallData{ID: id, Name: name, Arguments: json.RawMessage(b), Type: "function"}
-}
 
 func TestWorktreeOrdering_ReadBeforeSeesOldEnvReadAfterSeesNewEnv(t *testing.T) {
 	t.Parallel()
