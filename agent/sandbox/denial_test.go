@@ -1,6 +1,57 @@
 package sandbox
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
+
+func TestAsDenied(t *testing.T) {
+	t.Parallel()
+	for _, err := range []error{nil, errors.New("other")} {
+		d, ok := AsDenied(err)
+		if ok || d != nil {
+			t.Fatalf("AsDenied(%v) = (%v, %v), want (nil, false)", err, d, ok)
+		}
+	}
+
+	original := &DeniedError{Tool: "read_file", Reason: "outside read roots"}
+	d, ok := AsDenied(original)
+	if !ok || d != original {
+		t.Fatalf("AsDenied(original) = (%v, %v), want original pointer and true", d, ok)
+	}
+
+	wrapped := errors.Join(errors.New("outer"), original)
+	d, ok = AsDenied(wrapped)
+	if !ok || d != original {
+		t.Fatalf("AsDenied(wrapped) = (%v, %v), want original pointer and true", d, ok)
+	}
+}
+
+func TestDenialReasonCurable(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		reason DenialReason
+		want   bool
+	}{
+		{name: "outside read roots", reason: DenialOutsideReadRoots, want: true},
+		{name: "outside write roots", reason: DenialOutsideWriteRoots, want: true},
+		{name: "writes disabled", reason: DenialWritesDisabled, want: true},
+		{name: "root target", reason: DenialRootTarget, want: false},
+		{name: "masked", reason: DenialMasked, want: false},
+		{name: "git protected", reason: DenialGitProtected, want: false},
+		{name: "symlink", reason: DenialSymlink, want: false},
+		{name: "escape", reason: DenialEscape, want: false},
+		{name: "unspecified", reason: DenialUnspecified, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.reason.Curable(); got != tc.want {
+				t.Errorf("%v.Curable() = %v, want %v", tc.reason, got, tc.want)
+			}
+		})
+	}
+}
 
 func TestDeniedErrorMessageOmitsFullPath(t *testing.T) {
 	e := &DeniedError{

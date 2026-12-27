@@ -13,6 +13,7 @@ import (
 // bwrap user-namespace check answers from a script (one entry per run, the last
 // repeating) and whose uname answers with kernelErr.
 type checkScriptSystem struct {
+	stubProbeSystem
 	osName     string
 	home       string
 	bwrapFound bool
@@ -22,15 +23,7 @@ type checkScriptSystem struct {
 }
 
 func (s checkScriptSystem) goos() string                 { return s.osName }
-func (checkScriptSystem) getenv(string) string           { return "" }
-func (checkScriptSystem) environ() []string              { return nil }
 func (s checkScriptSystem) userHomeDir() (string, error) { return s.home, nil }
-func (checkScriptSystem) loginHomeDir() (string, error)  { return "", errors.New("no login home") }
-func (checkScriptSystem) nonDirectoryFile(string) bool   { return false }
-func (checkScriptSystem) userConfigDir() (string, error) { return "", errors.New("no config dir") }
-func (checkScriptSystem) readFile(string) ([]byte, error) {
-	return nil, errors.New("no file")
-}
 
 func (s checkScriptSystem) lookPath(name string) (string, error) {
 	if name == "bwrap" && s.bwrapFound {
