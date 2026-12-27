@@ -223,7 +223,7 @@ func TestExpand_AtFileMissing(t *testing.T) {
 	}
 }
 
-// TestExpand_AtFileConfinement locks in finding #2's containment guard:
+// TestExpand_AtFileConfinement verifies the containment guard:
 // @file expansion runs with no hook/permission visibility (unlike the model's
 // Read tool), so a directive whose path escapes the working directory is
 // refused rather than read, even though the template itself authored it.
@@ -443,7 +443,7 @@ func TestExpand_AtFileBoundNeverSplitsRune(t *testing.T) {
 	}
 }
 
-// --- @file boundary and trailing-punctuation handling (finding #3) ---
+// --- @file boundary and trailing-punctuation handling ---
 
 // TestExpand_AtFileEmailNotTreatedAsFile proves a mid-token "@" (the shape of
 // an email address) is left as inert literal text rather than being resolved
@@ -498,12 +498,10 @@ func TestExpand_AtFileTrailingPeriodResolvesWithoutPunctuation(t *testing.T) {
 	}
 }
 
-// TestExpand_ArgumentsDoNotOpenAtFileDirective locks in the finding-#1 fix:
-// a directive's interior is resolved from the RAW template only, so argument
-// text substituted into a "@$1"-shaped template can never turn into a live
-// file read. (This used to be the intentional "@$1 reads the arg's path"
-// feature; it was greenfield and is dropped rather than hardened, per
-// review.) Since args never reach the directive interior, the literal digit
+// TestExpand_ArgumentsDoNotOpenAtFileDirective verifies that a directive's
+// interior is resolved from the RAW template only, so argument text
+// substituted into a "@$1"-shaped template can never turn into a live file
+// read. Since args never reach the directive interior, the literal digit
 // template "$1" is what gets looked up — which doesn't exist here — rather
 // than the caller-supplied "target.txt".
 func TestExpand_ArgumentsDoNotOpenAtFileDirective(t *testing.T) {
@@ -521,7 +519,7 @@ func TestExpand_ArgumentsDoNotOpenAtFileDirective(t *testing.T) {
 	}
 }
 
-// --- Injection safety property (finding #1, CRITICAL) ---
+// --- Injection safety property ---
 //
 // argument text (from $ARGUMENTS/$1..$9) must never be able to open a NEW
 // !`cmd`/@file directive that the template author didn't write. Expand must

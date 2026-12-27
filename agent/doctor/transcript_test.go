@@ -222,7 +222,7 @@ func TestCount_PreservesCustomResultToolAndCustomSameNamedTools(t *testing.T) {
 }
 
 // TestCount_PrefersExactResolvedToolNameWhenWireAliasNamesACustomTool covers
-// #6241: a session that invoked BOTH a tool whose resolved name stays the
+// A session that invoked BOTH a tool whose resolved name stays the
 // literal wire alias (a custom tool, or a rejected call whose result echoed
 // the call name) and the built-in tool that alias canonically maps to must,
 // for a query by the alias, count only the exact resolved tool — the same
@@ -440,10 +440,7 @@ func TestTranscript_ToolCallShowsRejectedRawArguments(t *testing.T) {
 	}
 }
 
-// TestTranscript_ToolCallIntentFallsBackToPurpose (issue #709 round 2,
-// roborev Medium): evener-doctor's transcript renderer previously showed
-// only a truncated raw ArgPreview, with no dedicated intent line at all, so
-// it could not have honored a legacy "purpose" key either. Tool calls
+// TestTranscript_ToolCallIntentFallsBackToPurpose verifies that tool calls
 // recorded before the purpose->intent rename (7512a736e, 2026-08-29) carry
 // the model's stated reason under "purpose", not "intent" -- doctor must
 // surface that reason the same way the hub, the read_transcript agent tool,

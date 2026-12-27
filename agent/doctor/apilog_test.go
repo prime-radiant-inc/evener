@@ -149,10 +149,9 @@ func TestAPILogCanonicalTotalsFiltersAndSettlementIdentity(t *testing.T) {
 	}
 }
 
-// TestAPILogMetadataOnlyDecodeMatchesStrictDecode pins the Task 2 perf
-// switch: APILog now decodes metadata-only (kata ws1/task-2), but its
-// summary over a fixture log must be byte-for-byte identical to what strict
-// decoding would have produced, across every opts filter combination the
+// TestAPILogMetadataOnlyDecodeMatchesStrictDecode verifies that APILog's
+// metadata-only decoding produces a summary over a fixture log byte-for-byte
+// identical to strict decoding, across every opts filter combination the
 // other APILog tests exercise.
 func TestAPILogMetadataOnlyDecodeMatchesStrictDecode(t *testing.T) {
 	base, sid, _ := apilogFixture(t)
@@ -672,10 +671,10 @@ func TestValidateAPILog_MissingAPILogFileErrors(t *testing.T) {
 	}
 }
 
-// TestValidateAPILog_ReportsInteriorCorruptionWithOffsetAndKeepsScanning is
-// the load-bearing proof of kata 7x84's headline behavior: unlike APILog
-// (which hard-stops at the first decode error), ValidateAPILog must keep
-// decoding past a corrupt record and still find the good record after it.
+// TestValidateAPILog_ReportsInteriorCorruptionWithOffsetAndKeepsScanning
+// verifies that unlike APILog (which hard-stops at the first decode error),
+// ValidateAPILog keeps decoding past a corrupt record and still finds the
+// good record after it.
 func TestValidateAPILog_ReportsInteriorCorruptionWithOffsetAndKeepsScanning(t *testing.T) {
 	base := t.TempDir()
 	bucket := stateHomeBucket(base, hash1)
@@ -1048,7 +1047,7 @@ func apiHealthAttempt(group string, index int, outcome apilog.AttemptOutcomeClas
 	}
 }
 
-// TestAPIHealthVerdict is the WS9 Task 4 Step 1 fixture: a 4-attempt group
+// TestAPIHealthVerdict is the API health fixture: a 4-attempt group
 // (a retry storm), an unsettled tail (no settlement record at all), and a
 // 403 (a permanent provider error) -- covering every APIHealthResult field.
 func TestAPIHealthVerdict(t *testing.T) {
@@ -1146,6 +1145,49 @@ func TestAPIHealthVerdict(t *testing.T) {
 	// quota's confident-zero trap -- never more than that.
 	if strings.Count(human, "\n") != 2 {
 		t.Fatalf("verdict must be a summary line plus one footnote line, got:\n%s", human)
+	}
+}
+
+func TestAPIHealthCountsExplicitQuotaExceeded(t *testing.T) {
+	// An explicit error_class=="quota_exceeded" overrides the 429 or 402
+	// status that would otherwise read as retryable. That is the value the
+	// transport layer records for a quota-exhausted 429
+	// (explicitAPIAttemptErrorClass classifies from the adapter's typed
+	// error), so this bucket counts real traffic rather than reading as
+	// an unsupported class.
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{name: "429 explicit quota_exceeded", status: http.StatusTooManyRequests},
+		{name: "402 explicit quota_exceeded", status: http.StatusPaymentRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			bucket := stateHomeBucket(base, hash1)
+			attempt := apiHealthAttempt("ag_quota", 1, apilog.AttemptProviderReject)
+			attempt.ErrorClass = llm.KindQuotaExceeded.String()
+			attempt.ErrorMessage = "quota exceeded"
+			attempt.Response = &apilog.APIAttemptResponse{
+				StatusCode: intp(tc.status),
+				Body:       apilog.EncodeBody([]byte("{}")),
+			}
+			writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt, doctorSettlement(attempt, 1)}, schema.SessionMeta{})
+
+			res, err := APIHealth(context.Background(), base, sidA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.ErrorsByClass[apiErrorClassQuota] != 1 {
+				t.Fatalf("quota errors = %d, want 1 (explicit error_class=quota_exceeded overrides status %d)", res.ErrorsByClass[apiErrorClassQuota], tc.status)
+			}
+			if res.ErrorsByClass[apiErrorClassRetryable] != 0 {
+				t.Fatalf("retryable errors = %d, want 0", res.ErrorsByClass[apiErrorClassRetryable])
+			}
+			if res.ErrorsByClass[apiErrorClassPermanent] != 0 {
+				t.Fatalf("permanent errors = %d, want 0", res.ErrorsByClass[apiErrorClassPermanent])
+			}
+		})
 	}
 }
 
@@ -1261,79 +1303,6 @@ func TestAPIHealth_ModelFallbacks(t *testing.T) {
 	}
 }
 
-// TestAPIHealthQuotaClassCountsExplicitQuotaExceeded proves the quota bucket
-// is reached by an explicit error_class=="quota_exceeded", overriding the 429
-// status that would otherwise read as retryable. That is the value the
-// transport layer records for a quota-exhausted 429 (explicitAPIAttemptError
-// Class classifies from the adapter's typed error), so this bucket counts real
-// traffic rather than standing reserved for a future fix.
-func TestAPIHealthQuotaClassCountsExplicitQuotaExceeded(t *testing.T) {
-	for _, status := range []int{http.StatusTooManyRequests, http.StatusPaymentRequired} {
-		t.Run(fmt.Sprintf("status_%d", status), func(t *testing.T) {
-			base := t.TempDir()
-			bucket := stateHomeBucket(base, hash1)
-			attempt := apiHealthAttempt("ag_quota", 1, apilog.AttemptProviderReject)
-			attempt.ErrorClass = llm.KindQuotaExceeded.String()
-			attempt.ErrorMessage = "quota exceeded"
-			attempt.Response = &apilog.APIAttemptResponse{
-				StatusCode: intp(status),
-				Body:       apilog.EncodeBody([]byte("{}")),
-			}
-			writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt, doctorSettlement(attempt, 1)}, schema.SessionMeta{})
-
-			res, err := APIHealth(context.Background(), base, sidA)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if res.ErrorsByClass[apiErrorClassQuota] != 1 {
-				t.Fatalf("quota errors = %d, want 1 (explicit error_class=quota_exceeded overrides status %d)", res.ErrorsByClass[apiErrorClassQuota], status)
-			}
-			if res.ErrorsByClass[apiErrorClassRetryable] != 0 {
-				t.Fatalf("retryable errors = %d, want 0", res.ErrorsByClass[apiErrorClassRetryable])
-			}
-			if res.ErrorsByClass[apiErrorClassPermanent] != 0 {
-				t.Fatalf("permanent errors = %d, want 0", res.ErrorsByClass[apiErrorClassPermanent])
-			}
-		})
-	}
-}
-
-func TestAPIHealth_UnrecordedWhenZeroAttemptsAndTurnsRan(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	turns := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{assistantText("hello")}}),
-		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{assistantText("hi")}}),
-	}
-	writeRichSession(t, bucket, sidA, turns, nil, schema.SessionMeta{TurnCount: 1})
-	// 0-byte API log file as created by NewSessionOwnershipAPILogger when discardRecords is true
-	apiPath := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
-	if err := os.WriteFile(apiPath, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	res, err := APIHealth(context.Background(), base, sidA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Attempts != 0 {
-		t.Fatalf("attempts = %d, want 0", res.Attempts)
-	}
-	if res.APILogEnabled {
-		t.Errorf("api_log_enabled = true, want false")
-	}
-	if !res.Unrecorded {
-		t.Errorf("unrecorded = false, want true")
-	}
-	if res.Status != "not_recorded" {
-		t.Errorf("status = %q, want not_recorded", res.Status)
-	}
-	human := RenderAPIHealth(res)
-	if !strings.Contains(human, "api_log=not_recorded") {
-		t.Errorf("RenderAPIHealth missing api_log=not_recorded:\n%s", human)
-	}
-}
-
 func TestRenderAPIHealth_OmitsUnrecordedOnZeroValuedStructWithAttempts(t *testing.T) {
 	// A struct literal omitting APILogEnabled must not render api_log=not_recorded
 	// when attempts were made.
@@ -1382,98 +1351,103 @@ func TestAPIHealth_MissingAPILogFileHandledAsUnrecorded(t *testing.T) {
 	}
 }
 
-func TestAPIHealth_RecordedWhenZeroAttemptsAndNoTurnsRan(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	writeRichSession(t, bucket, sidA, nil, nil, schema.SessionMeta{TurnCount: 0})
+// writeEmptyAPILogFile writes the 0-byte API log file created by
+// NewSessionOwnershipAPILogger when discardRecords is true.
+func writeEmptyAPILogFile(t *testing.T, bucket string) {
+	t.Helper()
 	apiPath := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
 	if err := os.WriteFile(apiPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	res, err := APIHealth(context.Background(), base, sidA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Attempts != 0 {
-		t.Fatalf("attempts = %d, want 0", res.Attempts)
-	}
-	if !res.APILogEnabled {
-		t.Errorf("api_log_enabled = false, want true")
-	}
-	if res.Unrecorded {
-		t.Errorf("unrecorded = true, want false")
-	}
-	if res.Status != "recorded" {
-		t.Errorf("status = %q, want recorded", res.Status)
-	}
 }
 
-func TestAPIHealth_UnrecordedWhenZeroAttemptsAndAssistantTurnInTranscript(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	// Meta has TurnCount: 0, but transcript has assistant turn
-	turns := []schema.Turn{
+// TestAPIHealth_Status checks whether an API log counts as recorded from the
+// transcript turns, recorded metadata turn count, and presence of the log file.
+func TestAPIHealth_Status(t *testing.T) {
+	userAndAssistant := []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{assistantText("hello")}}),
 		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{assistantText("hi")}}),
 	}
-	writeRichSession(t, bucket, sidA, turns, nil, schema.SessionMeta{TurnCount: 0})
-	apiPath := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
-	if err := os.WriteFile(apiPath, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	res, err := APIHealth(context.Background(), base, sidA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Attempts != 0 {
-		t.Fatalf("attempts = %d, want 0", res.Attempts)
-	}
-	if res.APILogEnabled {
-		t.Errorf("api_log_enabled = true, want false")
-	}
-	if !res.Unrecorded {
-		t.Errorf("unrecorded = false, want true")
-	}
-	if res.Status != "not_recorded" {
-		t.Errorf("status = %q, want not_recorded", res.Status)
-	}
-	human := RenderAPIHealth(res)
-	if !strings.Contains(human, "api_log=not_recorded") {
-		t.Errorf("RenderAPIHealth missing api_log=not_recorded:\n%s", human)
-	}
-}
-
-func TestAPIHealth_UnrecordedWhenZeroAttemptsAndTurnFailureInTranscript(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	// Meta TurnCount is 0, but transcript records a TurnFailure from a rejected initial request
-	turns := []schema.Turn{
+	userAndTurnFailure := []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{assistantText("hello")}}),
 		schema.NewTurn(schema.TurnFailure, llm.Message{Role: llm.RoleSystem, Content: []llm.ContentPart{assistantText("provider 401 unauthorized")}}),
 	}
-	writeRichSession(t, bucket, sidA, turns, nil, schema.SessionMeta{TurnCount: 0})
-	apiPath := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
-	if err := os.WriteFile(apiPath, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	for _, tc := range []struct {
+		name              string
+		turns             []schema.Turn
+		metaTurnCount     int
+		wantAPILogEnabled bool
+		wantUnrecorded    bool
+		wantStatus        string
+		wantHuman         string
+	}{
+		{
+			name:              "zero attempts with turns ran",
+			turns:             userAndAssistant,
+			metaTurnCount:     1,
+			wantAPILogEnabled: false,
+			wantUnrecorded:    true,
+			wantStatus:        "not_recorded",
+			wantHuman:         "api_log=not_recorded",
+		},
+		{
+			name:              "zero attempts and no turns ran",
+			turns:             nil,
+			metaTurnCount:     0,
+			wantAPILogEnabled: true,
+			wantUnrecorded:    false,
+			wantStatus:        "recorded",
+			wantHuman:         "attempts=0",
+		},
+		{
+			// Meta TurnCount is 0, but the transcript has an assistant turn.
+			name:              "assistant turn in transcript",
+			turns:             userAndAssistant,
+			metaTurnCount:     0,
+			wantAPILogEnabled: false,
+			wantUnrecorded:    true,
+			wantStatus:        "not_recorded",
+			wantHuman:         "api_log=not_recorded",
+		},
+		{
+			// Meta TurnCount is 0, but the transcript records a TurnFailure from
+			// a rejected initial request.
+			name:              "failure turn in transcript",
+			turns:             userAndTurnFailure,
+			metaTurnCount:     0,
+			wantAPILogEnabled: false,
+			wantUnrecorded:    true,
+			wantStatus:        "not_recorded",
+			wantHuman:         "api_log=not_recorded",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			bucket := stateHomeBucket(base, hash1)
+			writeRichSession(t, bucket, sidA, tc.turns, nil, schema.SessionMeta{TurnCount: tc.metaTurnCount})
+			writeEmptyAPILogFile(t, bucket)
 
-	res, err := APIHealth(context.Background(), base, sidA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Attempts != 0 {
-		t.Fatalf("attempts = %d, want 0", res.Attempts)
-	}
-	if res.APILogEnabled {
-		t.Errorf("api_log_enabled = true, want false")
-	}
-	if !res.Unrecorded {
-		t.Errorf("unrecorded = false, want true")
-	}
-	if res.Status != "not_recorded" {
-		t.Errorf("status = %q, want not_recorded", res.Status)
+			res, err := APIHealth(context.Background(), base, sidA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Attempts != 0 {
+				t.Fatalf("attempts = %d, want 0", res.Attempts)
+			}
+			if res.APILogEnabled != tc.wantAPILogEnabled {
+				t.Errorf("api_log_enabled = %t, want %t", res.APILogEnabled, tc.wantAPILogEnabled)
+			}
+			if res.Unrecorded != tc.wantUnrecorded {
+				t.Errorf("unrecorded = %t, want %t", res.Unrecorded, tc.wantUnrecorded)
+			}
+			if res.Status != tc.wantStatus {
+				t.Errorf("status = %q, want %q", res.Status, tc.wantStatus)
+			}
+			human := RenderAPIHealth(res)
+			if !strings.Contains(human, tc.wantHuman) {
+				t.Errorf("RenderAPIHealth missing %q:\n%s", tc.wantHuman, human)
+			}
+		})
 	}
 }
 

@@ -395,8 +395,8 @@ func TestListSessions_BucketFilter(t *testing.T) {
 	}
 }
 
-// TestListSessions_UnreadableSessionIsListedNotFatal is Finding 3's core
-// assertion: one corrupt session must not abort the whole sweep. It's listed
+// TestListSessions_UnreadableSessionIsListedNotFatal verifies that one corrupt
+// session does not abort the whole sweep. It's listed
 // in Unreadable, by name, with its error — and every other session in the
 // same bucket still comes back in Sessions.
 func TestListSessions_UnreadableSessionIsListedNotFatal(t *testing.T) {
@@ -481,8 +481,8 @@ func TestRenderSessions_ListsUnreadable(t *testing.T) {
 	}
 }
 
-// TestRenderSessions_TimesRenderedInUTC is the final-review minor fix:
-// StartedAt (doc.Header.CreatedAt) and LastActivity (a file mtime, which
+// TestRenderSessions_TimesRenderedInUTC verifies that StartedAt
+// (doc.Header.CreatedAt) and LastActivity (a file mtime, which
 // time.Stat returns local-zoned on most platforms) come from different
 // clocks -- RenderSessions must normalize both to UTC rather than mixing
 // zones across the two time columns.
@@ -569,15 +569,12 @@ func hashTree(t testing.TB, root string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// TestListSessions_CorruptMetaListedAsUnreadable is DATA-10's regression: a
-// session whose .meta.json is present but unparseable must appear in
-// Unreadable, not vanish from the enumeration. Before the fix, ListSessions
-// delegated discovery to schema.ListSessionMetas, which silently skips corrupt
-// metadata, so a corrupt session produced zero Sessions, zero Unreadable and a
-// nil error — a clean-looking undercount of the sessions most in need of
-// recovery. The forensic contract (see UnreadableSession) is that every
-// primary identity is reported readable or unreadable exactly once, and the
-// read-only sweep must not mutate the tree.
+// TestListSessions_CorruptMetaListedAsUnreadable verifies that a session
+// whose .meta.json is present but unparseable appears in Unreadable with a
+// non-nil error rather than vanishing from the enumeration. The forensic
+// contract (see UnreadableSession) is that every primary identity is
+// reported readable or unreadable exactly once, and the read-only sweep
+// must not mutate the tree.
 func TestListSessions_CorruptMetaListedAsUnreadable(t *testing.T) {
 	base := t.TempDir()
 	bucket := stateHomeBucket(base, hash1)
@@ -643,7 +640,7 @@ func TestListSessions_CorruptMetaListedAsUnreadable(t *testing.T) {
 }
 
 // TestListSessions_SymlinkedMetaListedAsUnreadable covers the other
-// present-but-unloadable metadata shape the DATA-10 contract names: a
+// present-but-unloadable metadata shape: a
 // valid-id .meta.json that is a symlink. The sweep must not follow the link
 // (the security refusal is unchanged) but must still name the session in
 // Unreadable rather than silently dropping it.
