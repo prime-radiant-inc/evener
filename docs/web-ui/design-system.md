@@ -1473,37 +1473,108 @@ current gap:
 
 ## 9. Command surfaces: palette vs. composer
 
-**The principle (2026-08-14): the palette is where you go; the composer is where you act on this
-session.** Every command in the registry (`shell/palette/commands.ts`) carries a `scope` field
-(`CommandScope`: `"global"` or `"session"`), which decides both whether a session needs to be
-focused and which surface runs it (`appGlobalCommandsInScope` for the palette,
-`sessionBuiltinCommands` for the composer). An **app-global** command (new session, spawn, theme, dashboard, search,
-help, upgrade, next-needs-you, open settings) needs no session and stays palette-native: it is
-listed, filtered, and run entirely inside the command palette (`Mod+K`), exactly as before. A
-**session** command — every mutation or read that acts on the focused session, built-in (goal,
-model, reasoning effort, status, compact, clear, steer, queue, interrupt, shutdown, aside,
-drain-as-steer, copy-id, tasks, project) or a plugin's own slash command — runs ONLY from that
-session's composer, never the palette.
+The [registry](../../cmd/evener-hub/frontend/src/shell/palette/commands.ts)
+assigns each built-in a stable ID, title, hint, keywords, scope, and
+action. Use `global` for app actions and `session` for actions on the
+focused session. A session command can still work after a session ends.
+Check its capabilities, current state, and recovery restrictions. Keep
+menu actions and keyboard commands on the same stores and AppWire methods.
 
-**The composer is the session's own command line, Slack-model.** Its inline `/` menu
-(`slashCompletion.ts`'s `mergeSlashCommands`) lists the session-scoped built-ins merged with the
-plugin catalog — one list, each row stating what it does or, for a plugin command with no
-description, naming its plugin provenance. Submitting a message that PARSES as a known built-in
-invocation (a leading `/name` with optional args) runs that command's RPC instead of sending the
-text — a literal message that happens to start with a recognized `/command` executes rather than
-sends, matching the muscle memory Slack and Discord users already have. Feedback is a toast plus
-whatever live chrome the mutation already drives (the goal chip, the status row); the draft clears
-on success and is preserved verbatim on failure, so a rejected command never costs the user their
-typed text. Anything that does NOT parse as a known built-in — an unrecognized `/foo`, or a
-plugin's own slash command — sends as an ordinary chat message: that's the escape hatch, and it's
-deliberate, not a gap.
+### Global commands
 
-**The palette delists every session command and offers a handoff instead.** Typing a `/`-prefixed
-filter that matches a session command's name (built-in or plugin) shows exactly ONE row —
-"Continue in the composer: /goal …" — carrying the raw text as typed. Activating it inserts that
-text into the focused session's composer and moves focus there, closing the palette; the palette
-itself never executes a session mutation or makes a wire call for one. With no session focused,
-the same row explains that there's nowhere to hand off to yet, rather than silently doing nothing.
+The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
+opens with `Mod+K` by default. Search, command filtering, and argument
+entry share one dialog. A leading slash selects command filtering in
+the keyboard palette. See the touch exception below.
+
+| ID | Result |
+| --- | --- |
+| `new`, `settings`, `schedules`, `dashboard` | Open the new-session form, settings, schedules, or the root route |
+| `spawn` | Collect a prompt and open `/new?prompt=…` with a draft |
+| `theme` | Choose Dark or Light and update preferences |
+| `help`, `search` | Show shortcuts or return to search without closing |
+| `next-needs-you` | Defer the hop until the dialog releases the shared controller |
+| `upgrade` | Request an Evener upgrade |
+
+Plain search matches global IDs and titles by prefix. Slash filtering
+[ranks](../../cmd/evener-hub/frontend/src/shell/palette/commandScore.ts)
+substrings and subsequences across IDs, titles, and keywords. Registry
+order breaks ties. With an empty filter, list recent commands once.
+[Recents](../../cmd/evener-hub/frontend/src/shell/palette/recentCommands.ts)
+keep up to five unique successful command IDs in local storage. Only
+commands without arguments that close the dialog qualify.
+
+Selecting `spawn` or `theme` enters argument mode with an empty field.
+Collect free text for `spawn`. Filter theme choices by ID or label.
+Escape or the back control restores the slash filter (or `/` after a
+plain search). Elsewhere Escape closes the dialog. A bare `?` shows
+help in the keyboard palette. Typing again restores results. Help has
+no active result. Keep `aria-activedescendant` and `aria-selected` in
+sync with arrow navigation. Test click and Enter, refusal, focus
+restoration on dismissal, and dispatch from the focused pane.
+
+**Prompt and task.** Call the initial message a prompt. The CLI
+takes `<prompt>`. The [form](../../cmd/evener-hub/frontend/src/panes/spawn/urlPrefill.ts)
+reads `prompt`, `dir`, and `host` from the URL. A nonempty prompt
+survives URL decoding with whitespace intact. It can appear in browser
+history. [Draft selection](../../cmd/evener-hub/frontend/src/panes/spawn/spawnDrafts.ts)
+applies the prompt to the directory's draft. It detaches pending shares
+and clears selections, but unrelated attachments survive. Verify both
+the editor and the input items sent to `thread/start`.
+[Session metadata](../../agent/schema/snapshot.go) uses `original_prompt`.
+Keep tasks distinct. They are work items in the session's task list.
+Avoid the former `?task=`, `original_task`, and HTTP spawn examples.
+
+### Session commands
+
+A slash typed in the web composer stays in the draft. Its inline menu
+combines available built-ins, commands, and user-invocable skills.
+Selecting a built-in inserts text. Selecting a skill or command from
+the inventory inserts a chip. See [command discovery](../internals/skills.md).
+
+| Built-in | Effect |
+| --- | --- |
+| `/status`, `/tasks`, `/notes` | Open About, toggle the tasks pane, or toggle shared notes |
+| `/copy-id`, `/project`, `/find` | Copy the session ref, reveal the session in the sidebar, or open Find |
+| `/goal objective` | Set the goal. An empty argument clears it |
+| `/model provider/model`, `/reasoning-effort high` | Request a model or effort change |
+| `/steer text`, `/queue text` | Steer a running turn or queue input for a later turn |
+| `/drain-as-steer` | Deliver the queued messages as steering |
+| `/interrupt`, `/shutdown` | Interrupt the turn or shut down the session |
+| `/compact`, `/clear` | Compact the transcript or clear context under the same session ref |
+| `/aside` | Fork a side thread. Use the message action to fork at a particular turn |
+
+[Submission](../../cmd/evener-hub/frontend/src/panes/session/composer/useBuiltinSubmission.ts)
+checks built-ins on native session drafts without attachments, command
+chips, or skill chips. [Matching](../../appwire-client/typescript/builtinInvocation.ts)
+requires a leading slash and the exact case-sensitive ID. Separate
+arguments with spaces or tabs. Extra nonblank text makes an argumentless
+command miss. A missed command can reach the worker as input. Use
+introductory prose to quote slash commands.
+
+Check against the full list so an unavailable built-in can explain a
+refusal. For choices, match an ID or label ignoring case. The model list
+comes from the session's host. An empty effort argument can match the
+default option. Check [the runner](../../cmd/evener-hub/frontend/src/panes/session/composer/builtinCommand.ts)
+for errors and toasts. Clear only an unchanged draft on success. Nonempty
+`/steer` and `/queue` use the composer's submission path.
+
+### From the palette to the composer
+
+A first token that prefixes a session built-in or visible catalog command
+offers one **Continue in the composer** row. Match names ignoring case.
+A qualified prefix can include the plugin. The palette's catalog differs
+from the live inventory. A match does not prove availability. Require a
+focused session with a composer for the handoff. Prefix the draft with
+the raw query, add a space when needed, and focus the editor. Leave
+completion and submission to the user.
+
+In command-filter mode, check the selected row first. Without an activated row,
+`enterPressed` can still recognize an exact global ID or a session
+prefix. In the ordinary keyboard palette, a nonempty unrecognized
+slash token with a focused session can send the entire query as input.
+A refused send keeps the palette open. Test this path with a disposable
+session. Search-first mode suppresses this send.
 
 **Body, listing and selection.** The palette body is 520px wide
 (`commandpalette.module.css` `.palette`, shrinking to the viewport below it). An empty query

@@ -982,36 +982,17 @@ mutation on a session it wasn't showing, the composer's menu never offered
 the built-ins at all, and a plugin command picked from the palette inserted
 a qualified invocation the composer's own menu had no part in resolving.
 
-The fix picks ONE place per command, keyed on what the command is *for*:
-"the palette is where you go; the composer is where you act on this
-session" (design-system.md §9 has the full mechanics). App-global commands
-(new session, settings, theme, search, …) need no session and stay
-palette-native. Every session-scoped command now runs from that session's
-own composer, Slack-model — the composer becomes the session's real command
-line, not just a text box beside it.
+We kept the keyboard shortcut and one place to discover app actions.
+The palette can direct the user to the focused session without applying
+a session command to the wrong conversation. A single handoff row moves
+the query into the composer. The user can then inspect the draft and
+the target before submitting. A missing target leaves the palette open.
 
-**The interception trade-off was accepted deliberately.** Making the
-composer intercept a submitted message that PARSES as a known `/command`
-means a literal chat message starting with, say, `/goal` no longer sends as
-written — it runs `/goal` instead. This is exactly Slack/Discord's own
-behavior, and it's the behavior most users bring with them already; the
-escape hatch (anything that doesn't parse as a known built-in, including
-every plugin catalog command, sends as plain text unchanged) covers the
-"I actually meant to say that" case without requiring an explicit "run as
-command" gesture. The alternative — a confirmation step, or requiring some
-other prefix to distinguish "run" from "send" — was rejected as friction
-the muscle-memory case doesn't need and the rare literal-message case can
-route around by rephrasing.
-
-**The handoff row is the bridge.** A user who still reaches for the palette
-out of habit and types a `/`-prefixed session command name isn't met with a
-missing command (which reads as a bug or a memory slip) or a command that
-runs against whatever session happens to be focused (which is exactly the
-"palette can mutate a session it isn't showing" problem this decision
-closes) — they get ONE row, "Continue in the composer: /goal …", that
-inserts their own typed text into the focused session's composer and moves
-focus there. With no session focused, the row says so instead of silently
-doing nothing. The palette never executes a session mutation itself again.
+We accepted the risk of interpreting a leading slash as an instruction
+to avoid an extra confirmation for every command. The old assumption
+that unrecognized input was harmless no longer holds. A palette miss
+can send text, and the worker can expand a command that the browser
+doesn't know. See [the current routing rules](design-system.md#9-command-surfaces-palette-vs-composer).
 
 ## 2026-08-16 light-theme --attention goes from salmon to true amber
 

@@ -96,7 +96,37 @@ A saved conversation doesn't mean its processes still run, so check **Jobs**. **
 
 ## Try another direction
 
-**Fork from here** on one of your messages branches the conversation at that point. For a tangent, open the command palette (`Cmd+K` or `Ctrl+K`) and run **Aside: fork to side thread**. A fork doesn't copy or restore your files, so earlier edits are still on disk. Use a [worktree](worktrees.md) when you need two versions of the code.
+**Fork from here** on one of your messages branches the conversation at that point.
+For a tangent in a native Evener session, send `/aside` in an empty
+message box without attachments or chips.
+A fork leaves earlier edits on disk. Use a [worktree](worktrees.md) when you need two versions of the code.
+
+## Use browser commands
+
+Open the command palette with `Cmd+K` or `Ctrl+K` by default. Type
+`settings` and choose **Open settings**, or type `/` to browse app
+commands. **Start with prompt** opens a draft in **New session**.
+Save any draft text you need first. The shortcut replaces the text in
+the form and puts the new prompt in the URL. Keep private text out of
+it. Check the host, folder, and attachments before starting. A file
+from the old draft can go with the new prompt.
+
+In a native Evener session, start with an empty message box. Leave
+out attachments and skill or command chips. With any of those present,
+or in an external harness, a built-in can go through as a message.
+Type `/` to see available commands. Choose a built-in command with
+Tab or Enter, check the draft, then send it. For example, `/status`
+opens the session's details. `/find` searches its messages. To discuss
+a command, put words before it, as in “What does /compact do?”
+
+If the palette offers **Continue in the composer**, it puts what you
+typed at the front of the draft. Check the whole draft before sending.
+Use Escape to leave the palette if you don't recognize the highlighted
+action. In the keyboard palette, pressing Enter on an unmatched slash
+command can send it to the focused session.
+
+You can also [write your own commands](skills.md) and use commands
+from [plugins](plugins.md).
 
 <a id="try-a-cli-continuation"></a>
 
