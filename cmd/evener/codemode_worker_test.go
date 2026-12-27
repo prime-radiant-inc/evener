@@ -147,16 +147,8 @@ func runCodeCell(t *testing.T, env execenv.ExecutionEnvironment, code string) st
 }
 
 func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("OS code-worker sandbox supported on linux/darwin only")
-	}
+	requireRealCodeWorker(t)
 	t.Parallel()
-
-	exePath, err := os.Executable()
-	if err != nil {
-		t.Fatalf("os.Executable: %v", err)
-	}
-	workerCmd := []string{exePath, "_code-worker"}
 
 	stateDir := t.TempDir()
 	workDir := t.TempDir()
@@ -165,85 +157,24 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 		scriptedProvider: &scriptedProvider{
 			name: "openai",
 			steps: []func(llm.Request) llm.Response{
-				func(req llm.Request) llm.Response {
-					return llm.Response{
-						Provider: "openai",
-						Model:    req.Model,
-						Message: llm.Message{
-							Role: llm.RoleAssistant,
-							Content: []llm.ContentPart{{
-								Kind: llm.ContentToolCall,
-								ToolCall: &llm.ToolCallData{
-									ID:        "rc-1",
-									Name:      "run_code",
-									Type:      "function",
-									Arguments: json.RawMessage(`{"code":"await phase('seed'); const base = 40; store('label', 'alpha'); const big = '😀' + 'x'.repeat(300000); const hi = big.slice(0, 1); const lo = big.slice(1, 2); const keyed = { [hi]: lo }; const bytes = new Uint8Array([7, 8, 9]); return base + 2;"}`),
-								},
-							}},
-						},
-						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
-					}
+				func(llm.Request) llm.Response {
+					return scriptedToolCalls(scriptedRunCodeCall("rc-1", `await phase('seed'); const base = 40; store('label', 'alpha'); const big = '😀' + 'x'.repeat(300000); const hi = big.slice(0, 1); const lo = big.slice(1, 2); const keyed = { [hi]: lo }; const bytes = new Uint8Array([7, 8, 9]); return base + 2;`))
 				},
 				func(req llm.Request) llm.Response {
-					lastMsg := req.Messages[len(req.Messages)-1]
-					var gotText strings.Builder
-					for _, p := range lastMsg.Content {
-						if p.ToolResult != nil {
-							if s, ok := p.ToolResult.Content.(string); ok {
-								gotText.WriteString(s)
-							}
-						}
-					}
-					return scriptedCommunicate("seeded:" + gotText.String())
+					return scriptedCommunicate("seeded:" + lastToolResultText(req.Messages))
+				},
+				func(llm.Request) llm.Response {
+					return scriptedToolCalls(scriptedRunCodeCall("rc-2", `const mapped = await llm.map(['alpha', 'beta', 'gamma'], (item) => 'upper:' + item, { concurrency: 3 }); return { base, label: load('label'), sum: base + 8, bigLen: big.length, rejoined: (hi + lo) === '😀', keyedOK: (hi + keyed[hi]) === '😀', bytesOK: bytes.length === 3 && bytes[0] === 7 && bytes[2] === 9, mapped };`))
 				},
 				func(req llm.Request) llm.Response {
-					return llm.Response{
-						Provider: "openai",
-						Model:    req.Model,
-						Message: llm.Message{
-							Role: llm.RoleAssistant,
-							Content: []llm.ContentPart{{
-								Kind: llm.ContentToolCall,
-								ToolCall: &llm.ToolCallData{
-									ID:        "rc-2",
-									Name:      "run_code",
-									Type:      "function",
-									Arguments: json.RawMessage(`{"code":"const mapped = await llm.map(['alpha', 'beta', 'gamma'], (item) => 'upper:' + item, { concurrency: 3 }); return { base, label: load('label'), sum: base + 8, bigLen: big.length, rejoined: (hi + lo) === '😀', keyedOK: (hi + keyed[hi]) === '😀', bytesOK: bytes.length === 3 && bytes[0] === 7 && bytes[2] === 9, mapped };"}`),
-								},
-							}},
-						},
-						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
-					}
-				},
-				func(req llm.Request) llm.Response {
-					lastMsg := req.Messages[len(req.Messages)-1]
-					var gotText strings.Builder
-					for _, p := range lastMsg.Content {
-						if p.ToolResult != nil {
-							if s, ok := p.ToolResult.Content.(string); ok {
-								gotText.WriteString(s)
-							}
-						}
-					}
-					return scriptedCommunicate(gotText.String())
+					return scriptedCommunicate(lastToolResultText(req.Messages))
 				},
 			},
 		},
 	}
 
-	client := llm.NewClient()
-	client.Register(prov)
-	profile := provider.NewOpenAIProfile("gpt-test")
-
-	sess1, err := agent.NewSession(client, profile, execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{
-		StateDir:          stateDir,
-		CodeMode:          true,
-		CodeWorkerCommand: workerCmd,
-		ForceRealIO:       true,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	client, profile := realWorkerClient(prov)
+	sess1 := newRealWorkerSession(t, client, profile, execenv.NewLocalExecutionEnvironment(workDir), stateDir)
 	sessID := sess1.ID()
 	seedMsg, err := sess1.ProcessInput(context.Background(), "seed workspace", nil)
 	if err != nil {
@@ -256,18 +187,7 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 	}
 	sess1.Close()
 
-	meta, err := schema.LoadSessionMeta(stateDir, sessID)
-	if err != nil {
-		t.Fatalf("LoadSessionMeta: %v", err)
-	}
-	sess2, err := agent.RestoreSessionFromMetaWithConfig(client, profile, execenv.NewLocalExecutionEnvironment(workDir), meta, agent.RestoreSessionConfig{
-		StateDir:          stateDir,
-		CodeWorkerCommand: workerCmd,
-		ForceRealIO:       true,
-	})
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
+	sess2 := restoreRealWorkerSession(t, client, profile, execenv.NewLocalExecutionEnvironment(workDir), stateDir, sessID)
 	defer sess2.Close()
 
 	finalMsg, err := sess2.ProcessInput(context.Background(), "read restored workspace", nil)
