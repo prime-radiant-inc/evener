@@ -165,13 +165,28 @@ Runtime tool results teach the model how Evener's machinery works at the exact m
 
 Auto-backgrounding a long foreground shell command is the canonical example. Running builds and tests in the foreground by default avoids spurious background jobs, while Evener's 120-second foreground wait (`DefaultCommandTimeoutMS` in [`agent/session_config.go`](../../agent/session_config.go)) promotes genuinely long commands automatically. Raising foreground timeouts blindly traps wedged or interactive commands for minutes without feedback, while unexplained promotions cause models to mistake a healthy build or computation for a hang.
 
-When a foreground shell command promotes to a background job, the tool result rendered by `formatShellResult` in [`agent/session_tools_shell.go`](../../agent/session_tools_shell.go) must make three facts unmistakable:
+[Shell result text](../../agent/session_tools_shell.go) explains
+why a promoted command can still be healthy. Keep its job ID and
+measured wait visible. Explain how to wait through the tools this
+session actually offers.
 
-1. **The command is still running:** State the `job_...` ID, explain that the foreground wait ended while the process continues, and note that empty or quiet output commonly reflects normal stdout or pipe buffering from an active process.
-2. **How completion surfaces:** Explain that completion wakes the session automatically through `<job-notification>` ([`agent/job_notify.go`](../../agent/job_notify.go)), carrying exit status, a bounded head+tail or retained output excerpt, and the `job:<job_id>` `transcript_ref` for paging full output via `read_transcript`.
-3. **The exact wait sequence:** Spell out how to wait cleanly once no independent work remains:
-   - In **persistent sessions**, yield quietly with `communicate` (`next="log_quietly_and_end_turn"`, brief wait note).
-   - In **one-shot (`TurnEndsProcess`) runs**, attach `job_watch` first (for example `progress_interval_ms` of a few minutes or `output_match`) so the background job survives turn end, then yield quietly with `communicate` (`next="log_quietly_and_end_turn"`). Avoid calling `sleep`, polling `job_status`, or stopping a healthy buffered job.
+- A persistent native session normally gets a completion notice.
+  Use the configured result tool to yield quietly once independent
+  work runs out.
+- In [one-shot runs](../internals/job-control.md#one-shot-runs),
+  watch each needed job through completion. A progress watch
+  survives its own ticks. Use an output match for readiness.
+- An ACP tool host has no Evener result tool. A delegated ACP
+  child also has no automatic wake or `job_watch`. Keep its
+  foreground checks within the [prompt deadline](../internals/acp-children.md).
+  Give this instruction in the `ToolsOnlyChild` branch of the launch
+  template. The skill can arrive too late. The parent should own
+  longer checks. The child's two-minute
+  budget can expire before the foreground wait yields a job ID.
+
+Use the environment's [detach capability](../internals/job-control.md#detached-launch)
+when describing services. The template omits the detached instruction
+when the capability is absent.
 
 ## Testing and evaluating prompt changes
 

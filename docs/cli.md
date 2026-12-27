@@ -42,7 +42,7 @@ Bare `evener` in a terminal lists the commands and exits 1. An empty piped promp
 
 | Channel or status | Meaning |
 | --- | --- |
-| stdout | The final answer and a newline, after background jobs finish and the session closes. Subcommands have their own output. |
+| stdout | The final answer and a newline, after Evener finishes waiting and closes the session. Subcommands have their own output. |
 | stderr | Progress, warnings and errors. With `--verbose`, events as NDJSON, mixed with some plain-text notices. |
 | 0 | No error. This doesn't mean the result is correct. |
 | 1 | Runtime or setup failure, empty input, or a failed subcommand. |
@@ -69,7 +69,16 @@ schema. A resumed session keeps its saved tool name.
 
 ### Deadlines and background work
 
-`--timeout` covers the whole run, including background jobs; `0` disables it. It can't force-kill a stuck process. A supervisor can do that with SIGTERM, a pause for cleanup, then a second SIGTERM. A forced exit can lose saved state and exports.
+Wait for Evener to exit before you use the result. A job can
+finish after the agent answers. Evener can give the agent another
+turn and print the updated answer. To make a test result part of
+the answer, ask the agent to watch the job through completion and
+report its exit code. Exit stops remaining managed jobs.
+
+`--timeout` covers the whole run, including that wait. Set it to
+`0` to disable it. It can't force-kill a stuck process. A supervisor
+can send SIGTERM, allow time for cleanup, then send a second SIGTERM
+to force exit. A forced exit can lose saved state and exports.
 
 `--provider-idle-timeout` limits silence from the provider, not total time. `--max-rounds` limits tool rounds per input, not time or spend. Detached processes aren't waited for. A one-shot run doesn't wait out a provider usage limit; it fails.
 

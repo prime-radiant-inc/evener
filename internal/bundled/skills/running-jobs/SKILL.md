@@ -20,11 +20,12 @@ wait for their managed shell jobs.
 
 ## ACP delegates
 
-With ACP, reply and end turns through the harness. There is no
-`communicate`. As a child, run needed commands in the foreground.
-You have no `job_watch` or automatic wake. Collect final results
-before ending the turn. If a command moves to the background and
-remains unfinished, report the job ID and pending status to the parent.
+With ACP, reply through the harness. There is no `communicate`.
+A child has two minutes per prompt and no `job_watch` or automatic
+wake. Use the foreground for commands that fit the time left.
+Leave longer checks to the parent. If work is already in the
+background, collect the result or report the pending job ID to
+the parent before ending the turn.
 
 - Call `delegate_read` with no arguments for each child's `latest_run`.
   Pass it as `run` for `phase`, `resumable`, and any outcome and report.
@@ -50,9 +51,18 @@ delegates, watch `events: ["job.notification"]` on a granted `parent`
 or running direct delegate. Recheck your job after registration and
 on any signal. A later completion can replace an earlier frame.
 
-Keep requested services running. Stop unneeded helpers. In one-shot runs,
-use `job_watch(operation="create", source=<job_id>, progress_interval_ms=180000)`
-to wait for completion. Use `output_match` for readiness.
+In one-shot runs, watch every needed job, including foreground
+commands promoted to the background. Use `job_watch(operation="create", source=<job_id>, progress_interval_ms=180000)`
+to wait for completion. Use `output_match` for readiness. After a match,
+add a progress watch if you still need completion. A matched or
+cleared watch alone can't keep a run waiting. Exit can stop remaining
+jobs after two warnings about unwatched work. Stop unneeded helpers.
+
+To leave a requested service running beyond the session, use
+`mode="detached"` only where supported. Stop any managed copy first.
+Use absolute paths, redirect logs, check readiness and give the user
+the PID and shutdown instructions. Evener can't stop it. If you
+can only run a managed job, explain when it will stop.
 
 ## Wait without reporting early
 
