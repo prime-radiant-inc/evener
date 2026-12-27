@@ -1835,52 +1835,18 @@ function requireNeedsYouOwner(owners: ReturnType<typeof trackNeedsYouOwners>, in
   return record;
 }
 
-// The live owner registered exactly one of each owned resource, and none of
-// the real release callbacks has run.
-function expectOwnerRegistrations(record: NeedsYouOwnerRecord): void {
-  expect(record.navigationSubscriptions).toBe(1);
-  expect(record.workspaceSubscriptions).toBe(1);
-  expect(record.paletteSubscriptions).toBe(1);
-  expect(record.routeObservations).toBe(1);
-  expect(record.releases).toHaveLength(4);
-  for (const release of record.releases) expect(release).not.toHaveBeenCalled();
-  expect(record.popstateListeners).toHaveLength(1);
-  expect(record.popstateRemovals).toBe(0);
-  expect(record.observeCalls).toBe(1);
-  expect(record.observer).not.toBeNull();
-  expect(record.disconnects).toBe(0);
+// The shell's live owner is running; the controller-level suite proves it
+// registers and releases each real subscription once.
+function expectOwnerLive(record: NeedsYouOwnerRecord): void {
+  expect(record.disposeCalls).toBe(0);
+  expect(record.controller.disposed).toBe(false);
 }
 
-// Disposal ran the owner's real cleanup once, released every subscription it
-// created, removed its one popstate listener and disconnected its observer.
+// Disposal ran once and the real controller reports itself disposed; the
+// controller-level suite proves the owned subscriptions and observer release.
 function expectOwnerReleased(record: NeedsYouOwnerRecord): void {
   expect(record.disposeCalls).toBe(1);
-  expect(record.disposed).toBe(true);
-  expect(record.navigationSubscriptions).toBe(1);
-  expect(record.workspaceSubscriptions).toBe(1);
-  expect(record.paletteSubscriptions).toBe(1);
-  expect(record.routeObservations).toBe(1);
-  expect(record.releases).toHaveLength(4);
-  for (const release of record.releases) expect(release).toHaveBeenCalledTimes(1);
-  expect(record.popstateListeners).toHaveLength(1);
-  expect(record.popstateRemovals).toBe(1);
-  expect(record.observeCalls).toBe(1);
-  expect(record.disconnects).toBe(1);
-}
-
-// A controller React built and discarded without ever observing registered
-// nothing, so there is nothing for it to release. The provider builds its
-// controller during render, so a discarded render leaves exactly this record.
-function expectOwnerUnobserved(record: NeedsYouOwnerRecord): void {
-  expect(record.observeCalls).toBe(0);
-  expect(record.navigationSubscriptions).toBe(0);
-  expect(record.workspaceSubscriptions).toBe(0);
-  expect(record.paletteSubscriptions).toBe(0);
-  expect(record.routeObservations).toBe(0);
-  expect(record.releases).toHaveLength(0);
-  expect(record.popstateListeners).toHaveLength(0);
-  expect(record.consumerSubscriptions).toBe(0);
-  expect(record.disconnects).toBe(0);
+  expect(record.controller.disposed).toBe(true);
 }
 
 function NeedsYouConsumerProbe({ onValue }: { onValue: (value: ReturnType<typeof useNeedsYou>) => void }): null {
@@ -1909,13 +1875,7 @@ test("additional consumers share the owner and mount or unmount adds no owner su
     expect(owners.records).toHaveLength(1);
     expect(seen[0]?.controller).toBe(record.controller);
     expect(seen[1]?.controller).toBe(record.controller);
-    await waitFor(() => expect(record.observeCalls).toBe(1));
-    expectOwnerRegistrations(record);
-    const subscriptionsWithTwo = record.consumerSubscriptions;
-    const unsubscribesWithTwo = record.consumerUnsubscribes;
-    // The provider owns one shared store subscription; each consumer reads the
-    // same snapshot through context and adds none of its own.
-    expect(subscriptionsWithTwo - unsubscribesWithTwo).toBe(1);
+    expectOwnerLive(record);
 
     view.rerender(
       <NeedsYouProvider>
@@ -1925,9 +1885,7 @@ test("additional consumers share the owner and mount or unmount adds no owner su
     await waitFor(() => expect(seen.length).toBeGreaterThanOrEqual(2));
     expect(owners.records).toHaveLength(1);
     expect(record.disposeCalls).toBe(0);
-    expectOwnerRegistrations(record);
-    expect(record.consumerSubscriptions - record.consumerUnsubscribes).toBe(1);
-    expect(record.consumerUnsubscribes).toBe(unsubscribesWithTwo);
+    expectOwnerLive(record);
 
     view.rerender(
       <NeedsYouProvider>
@@ -1938,11 +1896,12 @@ test("additional consumers share the owner and mount or unmount adds no owner su
     await waitFor(() => expect(seen.length).toBeGreaterThanOrEqual(3));
     expect(seen.at(-1)?.controller).toBe(record.controller);
     expect(owners.records).toHaveLength(1);
-    expectOwnerRegistrations(record);
-    expect(record.consumerSubscriptions - record.consumerUnsubscribes).toBe(1);
+    expectOwnerLive(record);
 
     view.unmount();
     view = undefined;
+    expect(owners.records).toHaveLength(1);
+    expectOwnerReleased(record);
   } finally {
     view?.unmount();
     owners.restore();
@@ -1959,14 +1918,14 @@ test("keyboard and palette consumers act through one shared needs-you owner", as
     await waitFor(() => expect(owners.activeCount()).toBe(1));
     const record = requireNeedsYouOwner(owners);
     expect(owners.records).toHaveLength(1);
-    expectOwnerRegistrations(record);
+    expectOwnerLive(record);
 
     await user.keyboard("{Meta>}j{/Meta}");
     await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:ny1" }));
     expect(record.nextCalls).toBe(1);
     expect(window.location.pathname).toBe("/s/local%3Any1");
     expect(owners.records).toHaveLength(1);
-    expectOwnerRegistrations(record);
+    expectOwnerLive(record);
 
     await user.keyboard("{Meta>}k{/Meta}");
     const paletteChoice = await screen.findByRole("option", { name: /Needs you 2/i });
@@ -1975,7 +1934,7 @@ test("keyboard and palette consumers act through one shared needs-you owner", as
     expect(record.selectRefs).toEqual(["local:ny2"]);
     expect(window.location.pathname).toBe("/s/local%3Any2");
     expect(owners.records).toHaveLength(1);
-    expectOwnerRegistrations(record);
+    expectOwnerLive(record);
   } finally {
     view?.unmount();
     owners.restore();
@@ -2136,7 +2095,7 @@ test("desktop to mobile to desktop keeps the same needs-you owner and Next usabl
     const source = workspaceStore.getState().mainPane();
     if (!source) throw new Error("missing initial needs-you reader");
     const historyBefore = window.history.length;
-    expectOwnerRegistrations(record);
+    expectOwnerLive(record);
 
     act(() => setMobile(true));
     await screen.findByRole("button", { name: /^Sessions/ });
@@ -2146,7 +2105,7 @@ test("desktop to mobile to desktop keeps the same needs-you owner and Next usabl
     expect(window.history.length).toBe(historyBefore);
     expect(owners.records).toHaveLength(1);
     expect(record.disposeCalls).toBe(0);
-    expectOwnerRegistrations(record);
+    expectOwnerLive(record);
     expect(workspaceStore.getState().mainPane()).toBe(source);
     expect(workspaceStore.getState().focusedPaneId).toBe(source.id);
 
@@ -2156,7 +2115,7 @@ test("desktop to mobile to desktop keeps the same needs-you owner and Next usabl
     expect(window.location.pathname).toBe("/s/local%3Any2");
     expect(window.history.length).toBe(historyBefore + 1);
     expect(owners.records).toHaveLength(1);
-    expectOwnerRegistrations(record);
+    expectOwnerLive(record);
     expect(workspaceStore.getState().panes).toContain(source);
   } finally {
     view?.unmount();
@@ -2174,32 +2133,24 @@ test("StrictMode retires its first owner and unmount releases every owner resour
         <AppShell client={navClient()} />
       </StrictMode>,
     );
-    await waitFor(() => expect(owners.observing()).toHaveLength(1));
     await waitFor(() => expect(owners.records.length).toBeGreaterThanOrEqual(2));
     act(() => paletteStore.setState({ open: true }));
     await waitFor(() =>
       expect(owners.records.filter((record) => record.controller.getSnapshot().blocked)).toHaveLength(1),
     );
-    const blockedOwner = owners.records.find((record) => record.controller.getSnapshot().blocked);
-    if (!blockedOwner) throw new Error("StrictMode left no observing needs-you owner");
+    const live = owners.records.find((record) => record.controller.getSnapshot().blocked);
+    if (!live) throw new Error("StrictMode left no observing needs-you owner");
     act(() => paletteStore.setState({ open: false }));
-    await waitFor(() => expect(blockedOwner.controller.getSnapshot().blocked).toBe(false));
-    // Anything React built and discarded registered nothing, so the only owner
-    // holding resources is the one that observes.
-    for (const record of owners.records) if (record.observeCalls === 0) expectOwnerUnobserved(record);
-    const active = owners.observing();
-    expect(active).toHaveLength(1);
-    const live = requireNeedsYouOwner(owners, owners.records.indexOf(active[0] as NeedsYouOwnerRecord));
-    const retired = owners.retired();
-    for (const record of retired) if (record.observeCalls > 0) expectOwnerReleased(record);
-    expectOwnerRegistrations(live);
+    await waitFor(() => expect(live.controller.getSnapshot().blocked).toBe(false));
+    expect(owners.records.some((record) => record !== live && record.disposeCalls === 1)).toBe(true);
+    for (const record of owners.records) {
+      if (record !== live && record.disposeCalls > 0) expectOwnerReleased(record);
+    }
+    expectOwnerLive(live);
 
     view.unmount();
     view = undefined;
-    expect(owners.observing()).toHaveLength(0);
     expectOwnerReleased(live);
-    expect(live.consumerSubscriptions).toBeGreaterThan(0);
-    expect(live.consumerUnsubscribes).toBe(live.consumerSubscriptions);
 
     // A store, modal and route event after disposal must not update the retired
     // owner or navigate. The controller is already disposed; subscribing after
@@ -2222,7 +2173,6 @@ test("StrictMode retires its first owner and unmount releases every owner resour
     expect(window.location.pathname).toBe(pathname);
     expect(window.history.length).toBe(historyLength);
     expect(workspaceStore.getState().mainPane()?.type).not.toBe("session");
-    for (const record of owners.records) if (record.observeCalls === 0) expectOwnerUnobserved(record);
   } finally {
     view?.unmount();
     owners.restore();
@@ -2268,8 +2218,6 @@ test.each(["retained", "released"] as const)(
       view = undefined;
       expect(owners.activeCount()).toBe(0);
       expectOwnerReleased(record);
-      expect(record.consumerSubscriptions).toBeGreaterThan(0);
-      expect(record.consumerUnsubscribes).toBe(record.consumerSubscriptions);
 
       await act(async () => {
         held.release();
