@@ -22,15 +22,16 @@ opt-in and test credentials. Keep other work off the hub.
 
 ## Steps
 
-1. [Sign in](../../docs/developing-evener/agentic-testing.md#authenticated-navigation).
-   Open **Settings → Preferences → Notifications**. Check that
-   **Title bar count** starts on and turn on **Browser tab indicator**.
-   Close Settings. Watch this tab's AppWire frames.
-2. [Start a session](../../docs/developing-evener/agentic-testing.md#starting-a-session-via-appwire)
-   with `input: []`. Save the returned `ref`. Open it in the tab.
-   Call `thread/read` with that reference and `includeTurns: true`.
-   Save `result.thread.evener.instanceId`. Check that the new session
-   is idle and the title has no count.
+1. [Start a session](../../docs/developing-evener/agentic-testing.md#starting-a-session-via-appwire)
+   with `input: []`. Save the returned `ref`. Call `thread/read` with
+   that reference and `includeTurns: true`. Save
+   `result.thread.evener.instanceId`. Check that the session is idle.
+2. [Sign in](../../docs/developing-evener/agentic-testing.md#authenticated-navigation)
+   and open that session in the tab. Open **Settings → Preferences →
+   Notifications**. Check that **Title bar count** starts on and turn
+   on **Browser tab indicator**. Return to the session. Verify its
+   reference and check that the title has no count. Watch the tab's
+   AppWire frames.
 3. Send [`turn/start`](../../docs/developing-evener/agentic-testing.md#session-operations)
    with the reference, the current `expectedInstanceId`, a fresh
    `clientMutationId`, and the following text input.

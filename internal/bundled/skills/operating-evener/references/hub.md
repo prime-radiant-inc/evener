@@ -140,8 +140,9 @@ The user rotates by stopping the hub, moving `auth-token` aside and starting the
    message or a job waiting in the background need not raise either.
    Check that the host is online and that the user hasn't archived
    the session or its project.
-2. If the count changed, check **Settings → Preferences →
-   Notifications** in the affected browser. The title count starts
+2. If the session entered **Needs you** or its reason changed,
+   check **Settings → Preferences → Notifications** in that browser
+   even if the count held steady. The title count starts
    on. The icon, desktop alerts, and sound start off. Ask before
    changing preferences or browser permissions. A saved desktop
    preference alone cannot grant permission.

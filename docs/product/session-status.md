@@ -138,14 +138,20 @@ when the sum is positive and the count is enabled. Only this channel
 starts on. The optional tab icon checks error, needs you, then
 working. Waiting alone leaves the icon plain.
 
-The [notification engine](../../cmd/evener-hub/frontend/src/notifications/index.ts)
-compares entries by `threadId`. In navigation v3 the first nonempty
-change list establishes a silent baseline. A manifest alone can
-update the count without establishing it. After reconnect the
-next attention update also refreshes the baseline silently. The
-engine can rebuild it from loaded Live and Needs you pages if
-both have settled in the current connection. Otherwise it keeps
-the prior map. In either case it applies the changes last.
+In navigation v3, the [notification engine](../../cmd/evener-hub/frontend/src/notifications/index.ts)
+uses the first nonempty change list as a silent baseline. A manifest
+alone can update the count. On reconnect the engine refreshes the
+baseline silently on the next attention update. If both Live and
+Needs you have settled pages for the current navigation generation,
+it rebuilds the map from those pages. A reconnect with the same
+generation and sequence can reuse pages from before the disconnect.
+Without settled pages for both sections, the engine keeps the prior
+map. It applies the changes last.
+
+Compare the exact keys when tracing a reconnect. The [page snapshot](../../cmd/evener-hub/frontend/src/notifications/attention.ts)
+uses each row's qualified `ref`. Updates use `changed.threadId`.
+A local change can carry a bare ID. The same session can occupy two
+keys, and a departure under one key can leave the other in the map.
 
 [Alert detection](../../cmd/evener-hub/frontend/src/notifications/attention.ts)
 looks for entries that newly qualify under **Loud for**. The
