@@ -22,7 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpdiag"
@@ -52,31 +52,13 @@ func TestDoctorTurnIDsToolAppliesSinceAndBucket(t *testing.T) {
 	turnA := schema.NewTurn(schema.TurnUserInput, llm.User("ask"))
 	turnA.ClientMutationID = "cm-turn_11"
 	turnA.StableTurnID = "turn_11"
-	twA, err := transcript.NewWriter(schema.SessionTranscriptPath(bucketA, sidA), transcript.Header{SessionID: sidA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := twA.Record(turnA, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatal(err)
-	}
-	if err := twA.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, bucketA, schema.SessionMeta{ID: sidA}, turnA)
 
 	// Write a reserved turn into sidB's transcript
 	turnB := schema.NewTurn(schema.TurnUserInput, llm.User("ask"))
 	turnB.ClientMutationID = "cm-turn_12"
 	turnB.StableTurnID = "turn_12"
-	twB, err := transcript.NewWriter(schema.SessionTranscriptPath(bucketB, sidB), transcript.Header{SessionID: sidB})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := twB.Record(turnB, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatal(err)
-	}
-	if err := twB.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, bucketB, schema.SessionMeta{ID: sidB}, turnB)
 
 	// Set sidA's transcript mtime to 10 days ago
 	oldTime := time.Now().Add(-10 * 24 * time.Hour)
@@ -955,26 +937,15 @@ func TestDoctorTranscriptTurnNumbersAgreeWithReadTranscript(t *testing.T) {
 	stateHome := newStateHome(t)
 	bucket := newBucketUnder(t, stateHome)
 	sid := doctorTestSID(t)
-	tw, err := transcript.NewWriter(transcriptPath(bucket, sid), transcript.Header{SessionID: sid})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, turn := range []schema.Turn{
+	transcripttest.SeedTranscript(t, bucket, schema.SessionMeta{ID: sid},
 		schema.NewTurn(schema.TurnUserInput, llm.User("first ask")),
-		{Kind: schema.TurnNotice, Notice: &schema.NoticeInfo{
+		schema.Turn{Kind: schema.TurnNotice, Notice: &schema.NoticeInfo{
 			Kind:       schema.NoticeToolRepair,
 			ToolRepair: &schema.ToolRepairNotice{ToolName: "shell", CallID: "call_shell_1", Changes: []string{"drop_unknown:timeout:dropped timeout"}},
 		}},
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("the reply")),
 		schema.NewTurn(schema.TurnUserInput, llm.User("second ask")),
-	} {
-		if _, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatal(err)
-	}
+	)
 	saveFindMeta(t, bucket, findMetaSpec{id: sid, name: "coordinates", updated: time.Now().UTC()})
 
 	whole, err := doctor.Transcript(t.Context(), stateHome, sid, doctor.TranscriptOpts{})
