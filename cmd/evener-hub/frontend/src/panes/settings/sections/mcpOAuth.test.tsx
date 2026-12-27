@@ -971,63 +971,6 @@ test.each([
   },
 );
 
-test("a successful redirect retry clears the previous failure notice", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha" })));
-  fake.on("mcpServer/oauth/login", () => ({
-    name: "alpha",
-    authUrl: "https://auth.example/start",
-    flowId: "flow-1",
-  }));
-  let completeCalls = 0;
-  fake.on("mcpServer/oauth/complete", () => {
-    completeCalls += 1;
-    if (completeCalls === 1) throw new WireError("redirect rejected", -32602);
-    return { name: "alpha" };
-  });
-  render(<McpSection />);
-  const user = userEvent.setup();
-
-  const dialog = await openRedirectDialog(user);
-  await completeRedirect(user, dialog, "http://127.0.0.1:18901/callback?code=bad");
-  await waitFor(() => expect(document.querySelector('[data-reason="mcp-oauth-complete-failed"]')).not.toBeNull());
-  expect(screen.getByRole("dialog")).toBeTruthy();
-
-  await user.clear(input(screen.getByRole("dialog"), "#mcp-oauth-redirect-url"));
-  await completeRedirect(user, screen.getByRole("dialog"), "http://127.0.0.1:18901/callback?code=good");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(document.querySelector('[data-reason="mcp-oauth-complete-failed"]')).toBeNull();
-});
-
-test("a successful client-registration retry clears the previous failure notice", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha" })));
-  let loginCalls = 0;
-  fake.on("mcpServer/oauth/login", () => {
-    loginCalls += 1;
-    if (loginCalls === 1) return { name: "alpha", clientRequired: true, continuation: "cont-1" };
-    if (loginCalls === 2) throw new WireError("client rejected", -32602);
-    return { name: "alpha", authUrl: "https://auth.example/after-client", flowId: "flow-client" };
-  });
-  render(<McpSection />);
-  const user = userEvent.setup();
-
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "sign-in"));
-  let dialog = await screen.findByRole("dialog");
-  await user.type(input(dialog, "#mcp-oauth-client-id"), "client-1");
-  await user.click(button(dialog, 'button[data-action="oauth-client-submit"]'));
-  await waitFor(() => expect(document.querySelector('[data-reason="mcp-oauth-login-failed"]')).not.toBeNull());
-  expect(screen.getByRole("dialog")).toBeTruthy();
-
-  dialog = screen.getByRole("dialog");
-  await user.type(input(dialog, "#mcp-oauth-client-id"), "client-2");
-  await user.click(button(dialog, 'button[data-action="oauth-client-submit"]'));
-  await waitFor(() => expect(document.querySelector("#mcp-oauth-redirect-url")).not.toBeNull());
-  expect(document.querySelector('[data-reason="mcp-oauth-login-failed"]')).toBeNull();
-  expect(input(document.body, "#mcp-oauth-redirect-url")).toBeTruthy();
-});
-
 test.each([
   [
     "redirect",
