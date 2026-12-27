@@ -17,6 +17,7 @@ import {
   OVERVIEW_WIDTH_MIN_TOUCH,
   overviewWidthMax,
   overviewWidthMin,
+  type PrefsStoreState,
   prefsStore,
   readLegacyPreference,
   readTranscriptDisplayLocal,
@@ -199,6 +200,111 @@ describe("corrupted/unrecognized localStorage values fall back to the documented
     localStorage.setItem(KEY("enterToSend"), "true");
     resetPrefsStoreForTests();
     expect(prefsStore.getState().enterToSend).toBe(false); // default, not true
+  });
+});
+
+describe("preference defaults, storage round-trips and bad-value fallback", () => {
+  type PrefValue = string | boolean;
+  type PrefAccess = { read: (state: PrefsStoreState) => PrefValue; save: (value: PrefValue) => void };
+  type PrefCase = { key: keyof typeof accessors; fallback: PrefValue; value: PrefValue; stored: string; bad: string };
+
+  const accessors = {
+    theme: { read: (s) => s.theme, save: (v) => prefsStore.getState().setTheme(v as "system" | "light" | "dark") },
+    phoneDensity: {
+      read: (s) => s.phoneDensity,
+      save: (v) => prefsStore.getState().setPhoneDensity(v as "compact" | "comfortable"),
+    },
+    fontSize: { read: (s) => s.fontSize, save: (v) => prefsStore.getState().setFontSize(v as "s" | "m" | "l" | "xl") },
+    transcriptMeasure: {
+      read: (s) => s.transcriptMeasure,
+      save: (v) => prefsStore.getState().setTranscriptMeasure(v as "reading" | "wide"),
+    },
+    notificationsLoudScope: {
+      read: (s) => s.notificationsLoudScope,
+      save: (v) => prefsStore.getState().setNotificationsLoudScope(v as "asks" | "all"),
+    },
+    sidebarGrouping: {
+      read: (s) => s.sidebarGrouping,
+      save: (v) => prefsStore.getState().setSidebarGrouping(v as "host-project" | "project-host"),
+    },
+    projectSessionOrder: {
+      read: (s) => s.projectSessionOrder,
+      save: (v) => prefsStore.getState().setProjectSessionOrder(v as "createdAt" | "lastActivity"),
+    },
+    liveSessionOrder: {
+      read: (s) => s.liveSessionOrder,
+      save: (v) => prefsStore.getState().setLiveSessionOrder(v as "createdAt" | "lastActivity"),
+    },
+    enterToSend: { read: (s) => s.enterToSend, save: (v) => prefsStore.getState().setEnterToSend(v as boolean) },
+    openAtUnreadReplies: {
+      read: (s) => s.openAtUnreadReplies,
+      save: (v) => prefsStore.getState().setOpenAtUnreadReplies(v as boolean),
+    },
+    characterKeyTriggers: {
+      read: (s) => s.characterKeyTriggers,
+      save: (v) => prefsStore.getState().setCharacterKeyTriggers(v as boolean),
+    },
+    notificationsOs: {
+      read: (s) => s.notifications.os,
+      save: (v) => prefsStore.getState().setNotification("os", v as boolean),
+    },
+  } satisfies Record<string, PrefAccess>;
+
+  // A non-"1"/"0" boolean value must read as the preference's fallback
+  // rather than as a truthy "something is stored here"; readBool's fallback
+  // argument carries whichever default each preference declares.
+  const cases: PrefCase[] = [
+    { key: "theme", fallback: "system", value: "light", stored: "light", bad: "not-a-real-theme" },
+    { key: "phoneDensity", fallback: "compact", value: "comfortable", stored: "comfortable", bad: "giant" },
+    { key: "fontSize", fallback: "m", value: "xl", stored: "xl", bad: "xxl" },
+    { key: "transcriptMeasure", fallback: "reading", value: "wide", stored: "wide", bad: "huge" },
+    { key: "notificationsLoudScope", fallback: "asks", value: "all", stored: "all", bad: "sometimes" },
+    // sidebarGrouping: how the rail's session tree groups - "host-project"
+    // (hosts are the top groups) or "project-host" (today's shape, hosts nested
+    // inside projects). The default keeps single-host projects and hubs flat,
+    // but a multi-host project changes shape out of the box - its rows sit
+    // behind collapsed per-host branches - because the grouping is the
+    // feature, not something the control must unlock first.
+    { key: "sidebarGrouping", fallback: "project-host", value: "host-project", stored: "host-project", bad: "by-vibe" },
+    // projectSessionOrder: the order a project's session rows read in. "Newest
+    // created" is the unchanged default; "recent activity" is opt-in, so an
+    // empty or unrecognized store must keep today's order.
+    {
+      key: "projectSessionOrder",
+      fallback: "createdAt",
+      value: "lastActivity",
+      stored: "lastActivity",
+      bad: "by-vibes",
+    },
+    { key: "liveSessionOrder", fallback: "createdAt", value: "lastActivity", stored: "lastActivity", bad: "by-vibes" },
+    // Defaults off, so "1" is the value that actually proves the stored value
+    // wins over the fallback rather than coinciding with it.
+    { key: "enterToSend", fallback: false, value: true, stored: "1", bad: "yes" },
+    // #4845's ruling: landing at unread replies is opt-in on the web, so the
+    // absent-key default is off even though the phone defaults it on.
+    { key: "openAtUnreadReplies", fallback: false, value: true, stored: "1", bad: "yes" },
+    // The WCAG 2.1.4 character-key turn-off (the p4 plan's Design decision 3):
+    // the turn-off exists, and the default is ON.
+    { key: "characterKeyTriggers", fallback: true, value: false, stored: "0", bad: "yes" },
+    { key: "notificationsOs", fallback: false, value: true, stored: "1", bad: "yes" },
+  ];
+
+  test.each(cases)("$key reads $fallback by default, round-trips $value as $stored, and falls back on $bad", (row) => {
+    const { read, save } = accessors[row.key];
+    expect(read(prefsStore.getState())).toBe(row.fallback);
+    localStorage.setItem(KEY(row.key), row.stored);
+    resetPrefsStoreForTests();
+    expect(read(prefsStore.getState())).toBe(row.value);
+    localStorage.clear();
+    resetPrefsStoreForTests();
+    save(row.value);
+    expect(localStorage.getItem(KEY(row.key))).toBe(row.stored);
+    expect(read(prefsStore.getState())).toBe(row.value);
+    resetPrefsStoreForTests();
+    expect(read(prefsStore.getState())).toBe(row.value);
+    localStorage.setItem(KEY(row.key), row.bad);
+    resetPrefsStoreForTests();
+    expect(read(prefsStore.getState())).toBe(row.fallback);
   });
 });
 
