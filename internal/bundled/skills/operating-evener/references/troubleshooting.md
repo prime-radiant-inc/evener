@@ -231,8 +231,10 @@ and any raw controls there. It omits browser-added exit lines and
 truncation notes. For background work, use the arrow leaving a
 square below the preview (**Open job log**, tooltip **Open**).
 
-Verify the exit code in the recorded call. A nonzero exit can be
-expected, as with `grep` and no matches.
+For a foreground command, check the exit footer when present.
+A background launch only confirms that the job started. Check
+the settled status in the preview or log and any reported exit
+code. A nonzero exit can be expected, as with `grep` and no matches.
 
 ## Recover local shell output
 
