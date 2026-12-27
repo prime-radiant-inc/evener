@@ -15,6 +15,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { hostOpsStore } from "../../../stores/hostOps";
 import { hostsStore } from "../../../stores/hosts";
+import { hostRow } from "../../../stores/hostsTestUtils";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { enterText } from "../../../textEntryTestUtils";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
@@ -22,18 +23,6 @@ import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { HostsSection, OPERATION_POLL_MS } from "./hosts";
 import { statusReasons } from "./reasonTestUtils";
-
-function row(overrides: Partial<HostRow> & Pick<HostRow, "name">): HostRow {
-  return {
-    generation: 1,
-    incarnationId: "inc-1",
-    origin: "hub.toml",
-    attached: false,
-    midAttach: false,
-    removed: false,
-    ...overrides,
-  };
-}
 
 /** The refusal kind of each alert inside `container`, in document order. */
 function refusalReasons(container: HTMLElement): (string | null)[] {
@@ -79,22 +68,18 @@ beforeEach(() => {
 });
 
 test("lists each host as one row that opens its sheet, where the host's actions live", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [
-      row({
-        name: "alpha",
-        address: "a.example",
-        attached: true,
-        hubVersion: "1.2.3",
-        generation: 1,
-        incarnationId: "inc-1",
-        origin: "hub.toml",
-      }),
-      row({ name: "beta", address: "b.example", attached: false }),
-    ],
-  }));
-  render(<HostsSection sectionId="hosts" />);
+  renderHosts([
+    hostRow({
+      name: "alpha",
+      address: "a.example",
+      attached: true,
+      hubVersion: "1.2.3",
+      generation: 1,
+      incarnationId: "inc-1",
+      origin: "hub.toml",
+    }),
+    hostRow({ name: "beta", address: "b.example", attached: false }),
+  ]);
   expect(await screen.findByText("alpha")).toBeTruthy();
   expect(await screen.findByText("beta")).toBeTruthy();
   // design-system §10: a row is one target and never a cluster of actions.
@@ -117,10 +102,8 @@ test("lists each host as one row that opens its sheet, where the host's actions 
 });
 
 test("a host's sheet closes itself when the host leaves the listing", async () => {
-  const fake = connectReadyFakeClient();
   let listed = true;
-  fake.on("evener/host/list", () => ({ hosts: listed ? [row({ name: "beta", address: "b.example" })] : [] }));
-  render(<HostsSection sectionId="hosts" />);
+  renderHosts(() => (listed ? [hostRow({ name: "beta", address: "b.example" })] : []));
   await openHost("beta");
 
   listed = false;
@@ -140,16 +123,12 @@ test("a host's sheet closes itself when the host leaves the listing", async () =
 });
 
 test("an offline row keeps rendering its retained facts", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [
-      // Offline rows carry the last-known facts the attach machinery retains
-      // (HostRow's wire contract); the pane must keep displaying them once
-      // the host goes offline instead of dropping version/OS/arch.
-      row({ name: "beta", address: "b.example", attached: false, hubVersion: "1.4.2", os: "linux", arch: "arm64" }),
-    ],
-  }));
-  render(<HostsSection sectionId="hosts" />);
+  renderHosts([
+    // Offline rows carry the last-known facts the attach machinery retains
+    // (HostRow's wire contract); the pane must keep displaying them once
+    // the host goes offline instead of dropping version/OS/arch.
+    hostRow({ name: "beta", address: "b.example", attached: false, hubVersion: "1.4.2", os: "linux", arch: "arm64" }),
+  ]);
   expect(await screen.findByText("beta")).toBeTruthy();
   expect(screen.getByText(/hub 1\.4\.2/)).toBeTruthy();
   expect(screen.getByText(/linux\/arm64/)).toBeTruthy();
@@ -163,7 +142,7 @@ test("Connect renders the remote build and clears it when a later connection has
   });
   let attached = false;
   let hubVersion: string | undefined = "remote-build-a";
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", attached, hubVersion })] }));
+  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached, hubVersion })] }));
   fake.on("evener/host/attach", () => {
     attached = true;
     return { host: "beta", attached, hubVersion };
@@ -189,12 +168,10 @@ test("Connect renders the remote build and clears it when a later connection has
 
 test("the add dialog submits every entry field", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [] }));
+  const fake = renderHosts([]);
   // The registry mutations return the mutation-result union (registry spec 08
   // §11), so a fake answers with the committed arm rather than a bare row.
-  fake.on("evener/host/add", () => ({ outcome: "committed", host: row({ name: "gamma", address: "g.example" }) }));
-  render(<HostsSection sectionId="hosts" />);
+  fake.on("evener/host/add", () => ({ outcome: "committed", host: hostRow({ name: "gamma", address: "g.example" }) }));
   await user.click(await screen.findByRole("button", { name: "Add host" }));
   await user.type(screen.getByLabelText("Name"), "gamma");
   await enterText(user, screen.getByLabelText("SSH address"), "operator@g.example");
@@ -233,12 +210,10 @@ test("the add dialog submits every entry field", async () => {
 
 test("a rejected optional host field opens for correction without dropping the draft", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [] }));
+  const fake = renderHosts([]);
   fake.on("evener/host/add", () => {
     throw new WireError("invalid path", -32602, { evenerErrorInfo: "invalidHostField", field: "keyPath" });
   });
-  render(<HostsSection sectionId="hosts" />);
   await user.click(await screen.findByRole("button", { name: "Add host" }));
   const options = screen.getByTestId("host-connection-options").querySelector("summary")!;
   await user.click(options);
@@ -253,19 +228,12 @@ test("a rejected optional host field opens for correction without dropping the d
 
 test("a host row offers Edit, prefills the whole entry, and sends no name input", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "beta", address: "b.example", user: "bob", roots: ["/srv/b"] })],
-  }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example", user: "bob", roots: ["/srv/b"] })]);
   fake.on("evener/host/update", () => ({
     outcome: "committed",
-    host: row({ name: "beta", address: "b2.example" }),
+    host: hostRow({ name: "beta", address: "b2.example" }),
   }));
-  render(<HostsSection sectionId="hosts" />);
-  const sheet = await openHost("beta");
-  await user.click(within(sheet).getByRole("button", { name: "Edit" }));
-
-  const dialog = await screen.findByRole("dialog", { name: "Edit beta" });
+  const dialog = await openHostAction(user, "beta", "Edit", "Edit beta");
   // The prefilled entry, and no name input: the name is the dialog's title.
   expect((within(dialog).getByLabelText("SSH address") as HTMLInputElement).value).toBe("bob@b.example");
   expect(within(dialog).queryByLabelText("User")).toBeNull();
@@ -286,18 +254,14 @@ test("a host row offers Edit, prefills the whole entry, and sends no name input"
 
 test("a validation refusal lands on the input the hub blamed", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/update", () => {
     throw new WireError('host "beta": missing ssh destination', -32602, {
       evenerErrorInfo: "invalidHostField",
       field: "address",
     });
   });
-  render(<HostsSection sectionId="hosts" />);
-  const sheet = await openHost("beta");
-  await user.click(within(sheet).getByRole("button", { name: "Edit" }));
-  const dialog = await screen.findByRole("dialog", { name: "Edit beta" });
+  const dialog = await openHostAction(user, "beta", "Edit", "Edit beta");
   await user.clear(within(dialog).getByLabelText("SSH address"));
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
 
@@ -316,9 +280,8 @@ test("a validation refusal lands on the input the hub blamed", async () => {
 
 test("an edit made while someone else changed the host is refused and never saved over theirs", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  let current = row({ name: "beta", address: "b.example", generation: 1, incarnationId: "inc-1" });
-  fake.on("evener/host/list", () => ({ hosts: [current] }));
+  let current = hostRow({ name: "beta", address: "b.example", generation: 1, incarnationId: "inc-1" });
+  const fake = renderHosts(() => [current]);
   // The hub's guard: only the current pair may change the entry.
   const sentGenerations: number[] = [];
   fake.on("evener/host/update", (params: { expectedGeneration: number }) => {
@@ -331,14 +294,11 @@ test("an edit made while someone else changed the host is refused and never save
     }
     return { outcome: "committed", host: current };
   });
-  render(<HostsSection sectionId="hosts" />);
-  const sheet = await openHost("beta");
-  await user.click(within(sheet).getByRole("button", { name: "Edit" }));
-  const dialog = await screen.findByRole("dialog", { name: "Edit beta" });
+  const dialog = await openHostAction(user, "beta", "Edit", "Edit beta");
 
   // Another client edits beta, and the section's poll brings it in while this
   // dialog is still open on generation 1.
-  current = row({ name: "beta", address: "b-other.example", generation: 2, incarnationId: "inc-1" });
+  current = hostRow({ name: "beta", address: "b-other.example", generation: 2, incarnationId: "inc-1" });
   await act(async () => {
     await hostsStore.getState().refresh();
   });
@@ -355,18 +315,14 @@ test("an edit made while someone else changed the host is refused and never save
 
 test("an edit refusal blaming the unrendered name is form-level", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/update", () => {
     throw new WireError('host "beta": invalid host name', -32602, {
       evenerErrorInfo: "invalidHostField",
       field: "name",
     });
   });
-  render(<HostsSection sectionId="hosts" />);
-  const sheet = await openHost("beta");
-  await user.click(within(sheet).getByRole("button", { name: "Edit" }));
-  const dialog = await screen.findByRole("dialog", { name: "Edit beta" });
+  const dialog = await openHostAction(user, "beta", "Edit", "Edit beta");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));
 
   const alert = await within(dialog).findByRole("alert");
@@ -378,12 +334,10 @@ test("an edit refusal blaming the unrendered name is form-level", async () => {
 
 test("add validation error renders inline", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [] }));
+  const fake = renderHosts([]);
   fake.on("evener/host/add", () => {
     throw new Error("host gamma: invalid host name");
   });
-  render(<HostsSection sectionId="hosts" />);
   await user.click(await screen.findByRole("button", { name: "Add host" }));
   await user.type(screen.getByLabelText("Name"), "gamma");
   await enterText(user, screen.getByLabelText("SSH address"), "g.example");
@@ -396,14 +350,12 @@ test("add validation error renders inline", async () => {
 
 test("Connect drives evener/host/attach and fails with retry intact", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   let attaches = 0;
   fake.on("evener/host/attach", () => {
     attaches += 1;
     throw new Error("dial tcp: connection refused");
   });
-  render(<HostsSection sectionId="hosts" />);
   const betaSheet = await openHost("beta");
   await user.click(within(betaSheet).getByRole("button", { name: "Connect" }));
   await waitFor(() => expect(attaches).toBe(1));
@@ -414,16 +366,12 @@ test("Connect drives evener/host/attach and fails with retry intact", async () =
 test("an external detach converges via the mounted poll: attached -> Connect offered", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
-    const fake = connectReadyFakeClient();
     let detached = false;
-    fake.on("evener/host/list", () => ({
-      hosts: [
-        detached
-          ? row({ name: "beta", address: "b.example", attached: false })
-          : row({ name: "beta", address: "b.example", attached: true }),
-      ],
-    }));
-    render(<HostsSection sectionId="hosts" />);
+    renderHosts(() => [
+      detached
+        ? hostRow({ name: "beta", address: "b.example", attached: false })
+        : hostRow({ name: "beta", address: "b.example", attached: true }),
+    ]);
     const betaSheet = await openHost("beta");
     expect(within(betaSheet).queryByRole("button", { name: "Connect" })).toBeNull();
 
@@ -442,15 +390,13 @@ test("an external detach converges via the mounted poll: attached -> Connect off
 
 test("remove confirms then calls evener/host/remove", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   // remove's committed arm carries the dedicated removed row, whose shape
   // spells `attached: false` and `midEnsure: false` explicitly.
   fake.on("evener/host/remove", () => ({
     outcome: "committed",
-    host: { ...row({ name: "beta" }), removed: true, attached: false, midEnsure: false },
+    host: { ...hostRow({ name: "beta" }), removed: true, attached: false, midEnsure: false },
   }));
-  render(<HostsSection sectionId="hosts" />);
   const betaSheet = await openHost("beta");
   await user.click(within(betaSheet).getByRole("button", { name: "Remove" }));
   const dialog = await screen.findByRole("dialog", { name: /Remove beta/ });
@@ -522,16 +468,12 @@ test("a client-unreachable load failure never shows the client's raw wiring mess
 test("a server-side mid-attach row settles via the poll: in-progress -> failed re-enables Connect", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
-    const fake = connectReadyFakeClient();
     let settled = false;
-    fake.on("evener/host/list", () => ({
-      hosts: [
-        settled
-          ? row({ name: "beta", address: "b.example", lastAttachError: "dial tcp: connection refused" })
-          : row({ name: "beta", address: "b.example", midAttach: true }),
-      ],
-    }));
-    render(<HostsSection sectionId="hosts" />);
+    renderHosts(() => [
+      settled
+        ? hostRow({ name: "beta", address: "b.example", lastAttachError: "dial tcp: connection refused" })
+        : hostRow({ name: "beta", address: "b.example", midAttach: true }),
+    ]);
     const betaSheet = await openHost("beta");
     const connecting = within(betaSheet).getByRole("button", { name: "Connecting…" }) as HTMLButtonElement;
     expect(connecting.disabled).toBe(true);
@@ -563,10 +505,8 @@ test("a server-side mid-attach row settles via the poll: in-progress -> failed r
 // rather than resting on the disabled button (Chrome drops that to <body>).
 test("Enter on the sheet's initially focused Connect keeps focus inside the sheet", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/attach", () => new Promise(() => {}));
-  render(<HostsSection sectionId="hosts" />);
   const sheet = await openHost("beta");
   const connect = within(sheet).getByRole("button", { name: "Connect" });
   await waitFor(() => expect(document.activeElement).toBe(connect));
@@ -582,15 +522,11 @@ test("Enter on the sheet's initially focused Connect keeps focus inside the shee
 // shows it in both, and an attached host - whose stale error no longer
 // explains anything - in neither.
 test("the row and the sheet show the last attach error under the same rule", async () => {
-  const fake = connectReadyFakeClient();
   const staleError = "dial tcp: connection refused";
-  fake.on("evener/host/list", () => ({
-    hosts: [
-      row({ name: "alpha", attached: true, lastAttachError: staleError }),
-      row({ name: "beta", attached: false, lastAttachError: staleError }),
-    ],
-  }));
-  render(<HostsSection sectionId="hosts" />);
+  renderHosts([
+    hostRow({ name: "alpha", attached: true, lastAttachError: staleError }),
+    hostRow({ name: "beta", attached: false, lastAttachError: staleError }),
+  ]);
   await screen.findByText("beta");
   expect(listRowFor("alpha").textContent).not.toContain(staleError);
   expect(listRowFor("beta").textContent).toContain(staleError);
@@ -605,18 +541,14 @@ test("the row and the sheet show the last attach error under the same rule", asy
 // §5.3: a structured attach diagnostic leads with its summary everywhere and
 // keeps the raw technical text folded behind the sheet's Technical details.
 test("a structured attach diagnostic shows its summary and hides the raw detail until expanded", async () => {
-  const fake = connectReadyFakeClient();
   const diagnostic = {
     code: "ssh-host-key",
     summary: 'host "beta"\'s SSH host key could not be verified',
     detail: "sshconn: run failed: exit status 255: Host key verification failed.",
   };
-  fake.on("evener/host/list", () => ({
-    hosts: [
-      row({ name: "beta", attached: false, lastAttachError: diagnostic.summary, lastAttachDiagnostic: diagnostic }),
-    ],
-  }));
-  render(<HostsSection sectionId="hosts" />);
+  renderHosts([
+    hostRow({ name: "beta", attached: false, lastAttachError: diagnostic.summary, lastAttachDiagnostic: diagnostic }),
+  ]);
   await screen.findByText("beta");
   expect(listRowFor("beta").textContent).toContain(diagnostic.summary);
   expect(listRowFor("beta").textContent).not.toContain("sshconn:");
@@ -635,11 +567,10 @@ test("a structured attach diagnostic shows its summary and hides the raw detail 
 // --- S14: the Deploy/Restart actions, plan confirmation, and refusals --------
 
 test("a live row offers Deploy and Restart; a tombstone row renders both disabled and they never fire", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "beta", address: "b.example" }), row({ name: "gamma", removed: true })],
-  }));
-  render(<HostsSection sectionId="hosts" />);
+  const fake = renderHosts([
+    hostRow({ name: "beta", address: "b.example" }),
+    hostRow({ name: "gamma", removed: true }),
+  ]);
   const betaSheet = await openHost("beta");
   const gammaSheet = await openHost("gamma");
   expect(within(betaSheet).getByRole("button", { name: "Deploy" })).toBeTruthy();
@@ -657,12 +588,11 @@ test("a live row offers Deploy and Restart; a tombstone row renders both disable
 
 test("the host sheet's Deploy plans only the selected host and deploys only the confirmed review", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   const hosts = [
-    row({ name: "alpha", hubVersion: "1.2.3" }),
-    row({ name: "beta", attached: true, hubVersion: "1.4.2" }),
+    hostRow({ name: "alpha", hubVersion: "1.2.3" }),
+    hostRow({ name: "beta", attached: true, hubVersion: "1.4.2" }),
   ];
-  fake.on("evener/host/list", () => ({ hosts }));
+  const fake = renderHosts(hosts);
   fake.on("evener/host/plan", ({ name }) => ({
     outcome: "planned",
     plan: planFixture({ host: name }),
@@ -672,16 +602,13 @@ test("the host sheet's Deploy plans only the selected host and deploys only the 
   fake.on("evener/host/operations", ({ id }) => ({ operations: id ? [operationRecord()] : [] }));
   const plans = () => fake.calls.filter((c) => c.method === "evener/host/plan").map((c) => c.params);
   const deploys = () => fake.calls.filter((c) => c.method === "evener/host/deploy").map((c) => c.params);
-  render(<HostsSection sectionId="hosts" />);
 
   // The first load renders the rows; nothing plans until a Deploy is opened.
   await screen.findByText("alpha");
   expect(plans()).toEqual([]);
   for (const host of hosts) expect(listRowFor(host.name).textContent).toContain(host.hubVersion);
 
-  const alphaSheet = await openHost("alpha");
-  await user.click(within(alphaSheet).getByRole("button", { name: "Deploy" }));
-  const first = await screen.findByRole("dialog", { name: "Deploy alpha" });
+  const first = await openHostAction(user, "alpha", "Deploy");
   expect(plans()).toEqual([{ name: "alpha" }]);
   await user.click(within(first).getByRole("button", { name: "Cancel" }));
   expect(hostOpsStore.getState().plans.alpha).toBeUndefined();
@@ -706,11 +633,9 @@ test("the host sheet's Deploy plans only the selected host and deploys only the 
 });
 
 test("a deployment started elsewhere shows in the host sheet without requesting another plan", async () => {
-  const fake = connectReadyFakeClient();
   const active = operationRecord();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "alpha" }), row({ name: active.host })] }));
+  const fake = renderHosts([hostRow({ name: "alpha" }), hostRow({ name: active.host })]);
   fake.on("evener/host/operations", () => ({ operations: [active] }));
-  render(<HostsSection sectionId="hosts" />);
   const sheet = await openHost(active.host);
   // The sheet's own hydration read surfaces the running deployment; nothing on
   // the list plans or deploys.
@@ -727,14 +652,9 @@ test("a deployment started elsewhere shows in the host sheet without requesting 
 
 test("Deploy opens the plan confirmation and renders the controller-minted plan", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
   // Registry spec 08 §13: target host, controller revision, resolved remote
   // target path, whether a restart follows, the running build, and facts
@@ -748,6 +668,7 @@ test("Deploy opens the plan confirmation and renders the controller-minted plan"
 });
 
 test("Deploy confirmation distinguishes remote-installer mutable snapshot tip from pinned release and push plans", async () => {
+  const user = userEvent.setup();
   const planRows = (dialog: HTMLElement): Array<[string, string]> => {
     const terms = Array.from(dialog.querySelectorAll("dt")).map((el) => el.textContent?.trim() ?? "");
     const defs = Array.from(dialog.querySelectorAll("dd")).map((el) => el.textContent?.trim() ?? "");
@@ -755,14 +676,11 @@ test("Deploy confirmation distinguishes remote-installer mutable snapshot tip fr
   };
 
   const renderPlanDialog = async (plan: ReturnType<typeof planFixture>) => {
-    const user = userEvent.setup();
     const fake = connectReadyFakeClient();
-    fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+    fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", address: "b.example" })] }));
     fake.on("evener/host/plan", () => ({ outcome: "planned", token: "tok-plan", plan }));
     const view = render(<HostsSection sectionId="hosts" />);
-    const betaSheet = await openHost("beta");
-    await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-    const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+    const dialog = await openHostAction(user, "beta", "Deploy");
     await waitFor(() => expect(dialog.querySelectorAll("dt").length).toBeGreaterThan(0));
     const rows = planRows(dialog);
     view.unmount();
@@ -813,14 +731,10 @@ test("Deploy confirmation distinguishes remote-installer mutable snapshot tip fr
 
 test("the confirmation submits exactly the displayed plan's token and operation ID", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
   fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
 
@@ -834,8 +748,7 @@ test("the confirmation submits exactly the displayed plan's token and operation 
 
 test("a stale token re-plans and re-renders the confirmation before any retry", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   let plans = 0;
   fake.on("evener/host/plan", () => {
     plans += 1;
@@ -849,10 +762,7 @@ test("a stale token re-plans and re-renders the confirmation before any retry", 
     }
     return { id: "op-2", clientOperationId: "client-op-2", state: "pending" };
   });
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText("/t1")).toBeTruthy());
 
   await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
@@ -873,18 +783,14 @@ test("a stale token re-plans and re-renders the confirmation before any retry", 
 
 test("a no-token plan's raw sshconn error hides its raw detail until Technical details is expanded", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   const rawMessage = "sshconn: run failed: preflight exited: branch main has uncommitted changes";
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/plan", () => ({
     outcome: "no-token",
     staleFacts: { message: rawMessage, attached: true, reason: "refresh-failed" },
     terminal: false,
   }));
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  const dialog = await openHostAction(user, "beta", "Deploy");
 
   await waitFor(() =>
     expect(within(dialog).getByRole("alert").textContent).toContain("branch main has uncommitted changes"),
@@ -997,8 +903,7 @@ const noTokenScenarios: NoTokenScenario[] = [
 
 test.each(noTokenScenarios)("the no-token $reason arm $outcome", async (scenario) => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   let plans = 0;
   fake.on("evener/host/plan", () => {
     plans += 1;
@@ -1023,14 +928,11 @@ test.each(noTokenScenarios)("the no-token $reason arm $outcome", async (scenario
     fake.on("evener/host/teardown-retry", () => ({
       outcome: "teardown-complete",
       hostKind: "live",
-      host: row({ name: "beta", address: "b.example" }),
+      host: hostRow({ name: "beta", address: "b.example" }),
       remnantId: "remnant-7",
     }));
   }
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  const dialog = await openHostAction(user, "beta", "Deploy");
   if (scenario.showsAlert) {
     const alert = await within(dialog).findByRole("alert");
     expect(alert.textContent?.trim()).not.toBe("");
@@ -1088,16 +990,12 @@ test.each(noTokenScenarios)("the no-token $reason arm $outcome", async (scenario
 
 test("host-busy-operation renders the running operation and offers no bare retry", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
   fake.on("evener/host/deploy", () => {
     throw new WireError("busy", -32013, { evenerErrorInfo: "host-busy-operation", operationId: "op-42" });
   });
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
 
@@ -1112,8 +1010,7 @@ test("host-busy-operation renders the running operation and offers no bare retry
 
 test("host-detached offers Connect and re-plan", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   let plans = 0;
   fake.on("evener/host/plan", () => {
     plans += 1;
@@ -1123,10 +1020,7 @@ test("host-detached offers Connect and re-plan", async () => {
     throw new WireError("no live attached channel", -32014, { evenerErrorInfo: "host-detached" });
   });
   fake.on("evener/host/attach", () => ({ attached: true, host: "beta" }));
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
 
@@ -1138,8 +1032,7 @@ test("host-detached offers Connect and re-plan", async () => {
 
 test("a lost response can be retried under the same operation ID", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
   let deploys = 0;
   fake.on("evener/host/deploy", () => {
@@ -1147,10 +1040,7 @@ test("a lost response can be retried under the same operation ID", async () => {
     if (deploys === 1) throw new RequestTimeoutError("no response");
     return { id: "op-1", clientOperationId: "client-op-1", state: "pending" };
   });
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
 
@@ -1167,13 +1057,9 @@ test("a lost response can be retried under the same operation ID", async () => {
 
 test("Restart confirms then submits the intended pair and a client operation ID", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/restart", () => ({ id: "op-9", clientOperationId: "client-op-9", state: "pending" }));
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Restart" }));
-  const dialog = await screen.findByRole("dialog", { name: "Restart beta?" });
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
 
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "evener/host/restart")).toHaveLength(1));
@@ -1186,15 +1072,11 @@ test("Restart confirms then submits the intended pair and a client operation ID"
 
 test("a restart busy refusal renders concretely and disables its retry", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/restart", () => {
     throw new WireError("busy", -32013, { evenerErrorInfo: "host-busy-operation", operationId: "op-42" });
   });
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Restart" }));
-  const dialog = await screen.findByRole("dialog", { name: "Restart beta?" });
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
 
   await waitFor(() =>
@@ -1205,10 +1087,7 @@ test("a restart busy refusal renders concretely and disables its retry", async (
 
 test("a restart stale-entry re-reads and retries once with the fresh pair", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "beta", address: "b.example", generation: 4, incarnationId: "inc-4" })],
-  }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example", generation: 4, incarnationId: "inc-4" })]);
   let restarts = 0;
   fake.on("evener/host/restart", () => {
     restarts += 1;
@@ -1217,10 +1096,7 @@ test("a restart stale-entry re-reads and retries once with the fresh pair", asyn
     }
     return { id: "op-10", clientOperationId: "client-op-10", state: "pending" };
   });
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Restart" }));
-  const dialog = await screen.findByRole("dialog", { name: "Restart beta?" });
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
 
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "evener/host/restart")).toHaveLength(2));
@@ -1234,17 +1110,14 @@ test("a restart stale-entry re-reads and retries once with the fresh pair", asyn
 
 test("a host-detached restart offers Connect and restart, never a bare repeat", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   let advanced = false;
-  fake.on("evener/host/list", () => ({
-    hosts: [
-      {
-        ...row({ name: "beta", address: "b.example" }),
-        generation: advanced ? 4 : 1,
-        incarnationId: advanced ? "inc-4" : "inc-1",
-      },
-    ],
-  }));
+  const fake = renderHosts(() => [
+    {
+      ...hostRow({ name: "beta", address: "b.example" }),
+      generation: advanced ? 4 : 1,
+      incarnationId: advanced ? "inc-4" : "inc-1",
+    },
+  ]);
   let restarts = 0;
   fake.on("evener/host/restart", () => {
     restarts += 1;
@@ -1254,10 +1127,7 @@ test("a host-detached restart offers Connect and restart, never a bare repeat", 
     return { id: "op-13", clientOperationId: "client-op-13", state: "pending" };
   });
   fake.on("evener/host/attach", () => ({ attached: true, host: "beta" }));
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Restart" }));
-  const dialog = await screen.findByRole("dialog", { name: "Restart beta?" });
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
 
   await waitFor(() => expect(refusalReasons(dialog)).toEqual(["host-detached"]));
@@ -1285,13 +1155,9 @@ test("a host-detached restart offers Connect and restart, never a bare repeat", 
 
 test("the Deploy confirmation cannot submit before a plan is rendered", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   const plans = gateSettlements(fake, "evener/host/plan");
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  const dialog = await openHostAction(user, "beta", "Deploy");
 
   // The plan is still in flight: there is no confirmed plan to submit.
   await waitFor(() => expect(plans.length).toBe(1));
@@ -1305,13 +1171,9 @@ test("the Deploy confirmation cannot submit before a plan is rendered", async ()
 
 test("the Restart confirm is disabled while no attempt is seeded, so it can never no-op", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/restart", () => ({ id: "op-15", clientOperationId: "client-op-15", state: "pending" }));
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Restart" }));
-  const dialog = await screen.findByRole("dialog", { name: "Restart beta?" });
+  const dialog = await openHostAction(user, "beta", "Restart");
   // No attempt to submit: the confirm is inert (restart() is a no-op without
   // one), exactly as it is on the first frame before the seeding effect runs.
   act(() => {
@@ -1326,14 +1188,12 @@ test("the Restart confirm is disabled while no attempt is seeded, so it can neve
 
 test("a surfaced restart stale-entry names the operation, not a plan", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   // The pair never moves, so the single automatic retry refuses stale-entry
   // again and the refusal surfaces in the dialog.
   fake.on("evener/host/restart", () => {
     throw new WireError('host "beta": registration moved; retry', -32013, { evenerErrorInfo: "stale-entry" });
   });
-  render(<HostsSection sectionId="hosts" />);
   const betaSheet = await openHost("beta");
   await user.click(within(betaSheet).getByRole("button", { name: "Restart" }));
   const dialog = await screen.findByRole("dialog", { name: "Restart beta?" });
@@ -1363,10 +1223,35 @@ function operationRecord(overrides: Partial<OperationRecord> = {}): OperationRec
   };
 }
 
+// renderHosts mounts the hosts section against `rows` - or a provider that
+// answers each refresh, for rows that change out-of-band - and returns the
+// fake client it connected.
+function renderHosts(rows: HostRow[] | (() => HostRow[])): FakeClient {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({ hosts: typeof rows === "function" ? rows() : rows }));
+  render(<HostsSection sectionId="hosts" />);
+  return fake;
+}
+
+// openHostAction opens a host's sheet from the list, activates `action` on it,
+// and returns the dialog it opens. Deploy and Restart confirmations are titled
+// for the host; the repair dialog's remnant name is passed as `dialogName`.
+async function openHostAction(
+  user: ReturnType<typeof userEvent.setup>,
+  name: string,
+  action: string,
+  dialogName?: string,
+): Promise<HTMLElement> {
+  const sheet = await openHost(name);
+  await user.click(within(sheet).getByRole("button", { name: action }));
+  const title = dialogName ?? (action === "Restart" ? `Restart ${name}?` : `Deploy ${name}`);
+  return screen.findByRole("dialog", { name: title });
+}
+
 // startDeploy drives one Deploy dialog to a started operation, the row the
 // operations poll then tracks.
 async function startDeploy(fake: FakeClient): Promise<{ betaSheet: HTMLElement; view: ReturnType<typeof render> }> {
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", address: "b.example" })] }));
   fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
   fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
   const view = render(<HostsSection sectionId="hosts" />);
@@ -1435,7 +1320,7 @@ test("a failed deploy states its reason on the list row and announces it, sheet 
 
 test("reopening a host sheet after journal retention clears the cached failure everywhere", async () => {
   const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta" })] }));
+  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta" })] }));
   fake.on("evener/host/operations", () => ({ operations: [] }));
   // The failure the store loaded before journal retention passed the record and
   // its tombstone: the sheet's own re-hydrate is the only reader left to ask.
@@ -1489,11 +1374,7 @@ test("a stopped operation read is announced at the list level, sheet closed", as
 // the host: the row carries a state the remnant-free twin does not, and the
 // list announces it.
 test("an open remnant shows on its list row and is announced, without opening the sheet", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "alpha" }), row({ name: "beta", openRemnantId: "remnant-7" })],
-  }));
-  render(<HostsSection sectionId="hosts" />);
+  renderHosts([hostRow({ name: "alpha" }), hostRow({ name: "beta", openRemnantId: "remnant-7" })]);
   await screen.findByText("beta");
   await waitFor(() => expect(listAnnouncements()).toEqual(["beta:remnant-open"]));
   const rowState = (name: string) => listRowFor(name).textContent?.replace(name, "");
@@ -1563,7 +1444,6 @@ test("a failed operation's structured diagnostic hides its raw detail until Tech
 });
 
 test("a replacement failure starts its Technical details collapsed and an identical re-render keeps it open", async () => {
-  const fake = connectReadyFakeClient();
   const first = {
     code: "restart-failed",
     summary: 'restarting the hub on host "beta" failed',
@@ -1576,18 +1456,15 @@ test("a replacement failure starts its Technical details collapsed and an identi
   };
   let diagnostic = first;
   let address = "b.example";
-  fake.on("evener/host/list", () => ({
-    hosts: [
-      row({
-        name: "beta",
-        address,
-        attached: false,
-        lastAttachError: diagnostic.summary,
-        lastAttachDiagnostic: diagnostic,
-      }),
-    ],
-  }));
-  render(<HostsSection sectionId="hosts" />);
+  renderHosts(() => [
+    hostRow({
+      name: "beta",
+      address,
+      attached: false,
+      lastAttachError: diagnostic.summary,
+      lastAttachDiagnostic: diagnostic,
+    }),
+  ]);
   const betaSheet = await openHost("beta");
   const disclosure = () => betaSheet.querySelector('[data-testid="host-attach-diagnostic:beta"]') as HTMLDetailsElement;
   await waitFor(() => expect(within(betaSheet).getByRole("alert").textContent).toContain(first.summary));
@@ -1641,8 +1518,7 @@ test("a legacy raw operation message folds behind Technical details without a st
 test("a replayed operation renders its past terminal outcome, never a fresh Deploying row", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+    const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
     fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
     // The dedup hit answers the existing record (08b §10): the retry reuses the
     // client operation ID and the hub returns this operation, not a new one.
@@ -1657,7 +1533,6 @@ test("a replayed operation renders its past terminal outcome, never a fresh Depl
         } as unknown as OperationRecord,
       ],
     }));
-    render(<HostsSection sectionId="hosts" />);
     const betaSheet = await openHost("beta");
     fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
     const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
@@ -1743,8 +1618,7 @@ test("a stopped read renders a visible progress state on the row, never a silent
 test("a slow read is not re-issued by later ticks, and still publishes when it lands", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+    const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
     fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
     fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
     const settlements: Array<{
@@ -1759,7 +1633,6 @@ test("a slow read is not re-issued by later ticks, and still publishes when it l
         settlements.push({ resolve, reject });
       });
     });
-    render(<HostsSection sectionId="hosts" />);
     const betaSheet = await openHost("beta");
     fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
     const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
@@ -1789,23 +1662,19 @@ test("a slow read is not re-issued by later ticks, and still publishes when it l
 test("an operation from a previous incarnation is not rendered, and still settles", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
-    const fake = connectReadyFakeClient();
     let reCreated = false;
     let record = operationRecord({
       state: "running",
       progress: [{ ts: "t", message: "old incarnation work" }],
     });
-    fake.on("evener/host/list", () => ({
-      hosts: [
-        reCreated
-          ? row({ name: "beta", address: "b.example", generation: 9, incarnationId: "inc-9" })
-          : row({ name: "beta", address: "b.example" }),
-      ],
-    }));
+    const fake = renderHosts(() => [
+      reCreated
+        ? hostRow({ name: "beta", address: "b.example", generation: 9, incarnationId: "inc-9" })
+        : hostRow({ name: "beta", address: "b.example" }),
+    ]);
     fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
     fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
     fake.on("evener/host/operations", () => ({ operations: [record] }));
-    render(<HostsSection sectionId="hosts" />);
     const betaSheet = await openHost("beta");
     fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
     const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
@@ -1839,14 +1708,12 @@ test("an operation from a previous incarnation is not rendered, and still settle
 });
 
 test("a dedup hit that is still running does not toast a fresh start", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
   // 08b §10: a fresh create reports `pending`; a dedup hit answers the existing
   // record's actual state — a still-running operation is a replay too.
   fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "running" }));
   fake.on("evener/host/operations", () => ({ operations: [operationRecord({ state: "running" })] }));
-  render(<HostsSection sectionId="hosts" />);
   const betaSheet = await openHost("beta");
   fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
   const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
@@ -1864,24 +1731,21 @@ test("a dedup hit that is still running does not toast a fresh start", async () 
 
 test("a remnant-gated row carries the teardown-retry affordance and submits its remnantId", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "alpha", address: "a.example" }), row({ name: "beta", openRemnantId: "remnant-7" })],
-  }));
+  const fake = renderHosts([
+    hostRow({ name: "alpha", address: "a.example" }),
+    hostRow({ name: "beta", openRemnantId: "remnant-7" }),
+  ]);
   fake.on("evener/host/teardown-retry", () => ({
     outcome: "teardown-complete",
     hostKind: "live",
-    host: row({ name: "beta" }),
+    host: hostRow({ name: "beta" }),
     remnantId: "remnant-7",
   }));
-  render(<HostsSection sectionId="hosts" />);
   const alphaSheet = await openHost("alpha");
   // Only a row whose name holds an open remnant carries the repair.
   expect(within(alphaSheet).queryByRole("button", { name: "Teardown retry" })).toBeNull();
 
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Teardown retry" }));
-  const dialog = await screen.findByRole("dialog", { name: "Repair remnant remnant-7" });
+  const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
 
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "evener/host/teardown-retry")).toHaveLength(1));
@@ -1893,17 +1757,13 @@ test("a remnant-gated row carries the teardown-retry affordance and submits its 
 
 test("a live-attempt busy refusal renders the typed busy with retry-later, never a silent no-op", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", openRemnantId: "remnant-7" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", openRemnantId: "remnant-7" })]);
   fake.on("evener/host/teardown-retry", () => {
     throw new WireError('host "beta" is busy: a live teardown attempt owns the remnant', -32014, {
       evenerErrorInfo: "host-busy-transient",
     });
   });
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Teardown retry" }));
-  const dialog = await screen.findByRole("dialog", { name: "Repair remnant remnant-7" });
+  const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
 
   await waitFor(() => expect(refusalReasons(dialog)).toEqual(["host-busy-transient"]));
@@ -1914,10 +1774,7 @@ test("a live-attempt busy refusal renders the typed busy with retry-later, never
 
 test("an escalated row offers the audited recover and collects its attestation", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "beta", openRemnantId: "remnant-7", escalationAgeSec: 7200 })],
-  }));
+  const fake = renderHosts([hostRow({ name: "beta", openRemnantId: "remnant-7", escalationAgeSec: 7200 })]);
   fake.on("evener/host/teardown-recover", (params) => ({
     outcome: "recovered-cleared",
     remnantId: params.remnantId,
@@ -1925,7 +1782,6 @@ test("an escalated row offers the audited recover and collects its attestation",
     clearedAt: "2026-09-28T09:30:00Z",
     hostKind: "live",
   }));
-  render(<HostsSection sectionId="hosts" />);
   const betaSheet = await openHost("beta");
   // §13: past the escalation bound the row carries the recover affordance.
   await user.click(within(betaSheet).getByRole("button", { name: "Recover remnant" }));
@@ -1952,11 +1808,7 @@ test("an escalated row offers the audited recover and collects its attestation",
 });
 
 test("a tombstone row with an open remnant carries the retry affordance while live actions stay disabled", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "beta", removed: true, openRemnantId: "remnant-7", retainedRows: 0 })],
-  }));
-  render(<HostsSection sectionId="hosts" />);
+  renderHosts([hostRow({ name: "beta", removed: true, openRemnantId: "remnant-7", retainedRows: 0 })]);
   const betaSheet = await openHost("beta");
 
   // §13: a tombstone row's live-host actions render disabled (never firing);
@@ -1971,19 +1823,17 @@ test("a tombstone row with an open remnant carries the retry affordance while li
 
 test("a failed retry arm past the escalation bound escalates to the recover affordance", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   // The row was stamped inside the bound (escalationAgeSec absent); the retry
   // arm itself reports the remnant past it, so the escalation must still show.
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", openRemnantId: "remnant-7" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", openRemnantId: "remnant-7" })]);
   fake.on("evener/host/teardown-retry", () => ({
     outcome: "committed-with-teardown-failure",
     hostKind: "live",
-    host: row({ name: "beta", openRemnantId: "remnant-7" }),
+    host: hostRow({ name: "beta", openRemnantId: "remnant-7" }),
     remnantId: "remnant-7",
     seam: "update-host",
     escalationAgeSec: 7200,
   }));
-  render(<HostsSection sectionId="hosts" />);
   const betaSheet = await openHost("beta");
   expect(within(betaSheet).queryByRole("button", { name: "Recover remnant" })).toBeNull();
 
@@ -2005,24 +1855,20 @@ test("a failed retry arm past the escalation bound escalates to the recover affo
 
 test("a failed retry arm converges the row, so the row-level recover affordance appears", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   let escalation: number | undefined;
-  fake.on("evener/host/list", () => ({
-    hosts: [
-      {
-        ...row({ name: "beta", openRemnantId: "remnant-7" }),
-        ...(escalation === undefined ? {} : { escalationAgeSec: escalation }),
-      },
-    ],
-  }));
+  const fake = renderHosts(() => [
+    {
+      ...hostRow({ name: "beta", openRemnantId: "remnant-7" }),
+      ...(escalation === undefined ? {} : { escalationAgeSec: escalation }),
+    },
+  ]);
   fake.on("evener/host/teardown-retry", () => ({
     outcome: "committed-with-teardown-failure",
     hostKind: "live",
-    host: row({ name: "beta", openRemnantId: "remnant-7" }),
+    host: hostRow({ name: "beta", openRemnantId: "remnant-7" }),
     remnantId: "remnant-7",
     seam: "update-host",
   }));
-  render(<HostsSection sectionId="hosts" />);
   const betaSheet = await openHost("beta");
   expect(within(betaSheet).queryByRole("button", { name: "Recover remnant" })).toBeNull();
 
@@ -2039,20 +1885,14 @@ test("a failed retry arm converges the row, so the row-level recover affordance 
 
 test("the repair dialog follows the live row: an escalation lands while it is open", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   let escalation: number | undefined;
-  fake.on("evener/host/list", () => ({
-    hosts: [
-      {
-        ...row({ name: "beta", openRemnantId: "remnant-7" }),
-        ...(escalation === undefined ? {} : { escalationAgeSec: escalation }),
-      },
-    ],
-  }));
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Teardown retry" }));
-  const dialog = await screen.findByRole("dialog", { name: "Repair remnant remnant-7" });
+  renderHosts(() => [
+    {
+      ...hostRow({ name: "beta", openRemnantId: "remnant-7" }),
+      ...(escalation === undefined ? {} : { escalationAgeSec: escalation }),
+    },
+  ]);
+  const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   expect(within(dialog).queryByRole("button", { name: "Recover remnant" })).toBeNull();
 
   // The pane's poll learns the remnant passed the escalation bound: the dialog
@@ -2066,18 +1906,14 @@ test("the repair dialog follows the live row: an escalation lands while it is op
 
 test("a different remnant on the name renders neutral, never the previous remnant's refusal", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   let remnant = "remnant-7";
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", openRemnantId: remnant })] }));
+  const fake = renderHosts(() => [hostRow({ name: "beta", openRemnantId: remnant })]);
   fake.on("evener/host/teardown-retry", () => {
     throw new WireError('host "beta" is busy: a live teardown attempt owns the remnant', -32014, {
       evenerErrorInfo: "host-busy-transient",
     });
   });
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Teardown retry" }));
-  const first = await screen.findByRole("dialog", { name: "Repair remnant remnant-7" });
+  const first = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(first).getByRole("button", { name: "Teardown retry" }));
   await waitFor(() => expect(refusalReasons(first)).toEqual(["host-busy-transient"]));
 
@@ -2094,8 +1930,7 @@ test("a different remnant on the name renders neutral, never the previous remnan
 
 test("the restart surface continues after the remnant resolves, against a fresh pair", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   let fenced = true;
   fake.on("evener/host/restart", () => {
     if (fenced) {
@@ -2109,13 +1944,10 @@ test("the restart surface continues after the remnant resolves, against a fresh 
   fake.on("evener/host/teardown-retry", () => ({
     outcome: "teardown-complete",
     hostKind: "live",
-    host: row({ name: "beta" }),
+    host: hostRow({ name: "beta" }),
     remnantId: "remnant-7",
   }));
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Restart" }));
-  const dialog = await screen.findByRole("dialog", { name: "Restart beta?" });
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
   await waitFor(() => expect(within(dialog).getByText(/remnant-7/)).toBeTruthy());
   expect((within(dialog).getByRole("button", { name: "Restart" }) as HTMLButtonElement).disabled).toBe(true);
@@ -2141,9 +1973,7 @@ test("the restart surface continues after the remnant resolves, against a fresh 
 });
 
 test("a row whose remnant id is empty carries no repair affordance", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", openRemnantId: "" })] }));
-  render(<HostsSection sectionId="hosts" />);
+  renderHosts([hostRow({ name: "beta", openRemnantId: "" })]);
   const betaSheet = await openHost("beta");
   expect(within(betaSheet).queryByRole("button", { name: "Teardown retry" })).toBeNull();
   expect(within(betaSheet).queryByRole("button", { name: "Recover remnant" })).toBeNull();
@@ -2151,14 +1981,12 @@ test("a row whose remnant id is empty carries no repair affordance", async () =>
 
 test("closing the repair dialog drops its refusal, so a later opening starts clean", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", openRemnantId: "remnant-7" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", openRemnantId: "remnant-7" })]);
   fake.on("evener/host/teardown-retry", () => {
     throw new WireError('host "beta" is busy: a live teardown attempt owns the remnant', -32014, {
       evenerErrorInfo: "host-busy-transient",
     });
   });
-  render(<HostsSection sectionId="hosts" />);
   const betaSheet = await openHost("beta");
   await user.click(within(betaSheet).getByRole("button", { name: "Teardown retry" }));
   let dialog = await screen.findByRole("dialog", { name: "Repair remnant remnant-7" });
@@ -2180,8 +2008,7 @@ test("closing the repair dialog drops its refusal, so a later opening starts cle
 
 test("closing the deploy dialog drops its remnant repair state", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/plan", () => ({
     outcome: "no-token",
     staleFacts: {
@@ -2197,10 +2024,7 @@ test("closing the deploy dialog drops its remnant repair state", async () => {
       evenerErrorInfo: "host-busy-transient",
     });
   });
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText(/remnant-7/)).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
   await waitFor(() => expect(refusalReasons(dialog)).toEqual(["host-busy-transient"]));
@@ -2215,19 +2039,15 @@ test("closing the deploy dialog drops its remnant repair state", async () => {
 
 test("a resolved remnant's state never suppresses a new remnant's repair", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   let remnant = "remnant-7";
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", openRemnantId: remnant })] }));
+  const fake = renderHosts(() => [hostRow({ name: "beta", openRemnantId: remnant })]);
   fake.on("evener/host/teardown-retry", () => ({
     outcome: "teardown-complete",
     hostKind: "live",
-    host: row({ name: "beta" }),
+    host: hostRow({ name: "beta" }),
     remnantId: "remnant-7",
   }));
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Teardown retry" }));
-  const dialog = await screen.findByRole("dialog", { name: "Repair remnant remnant-7" });
+  const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
   await waitFor(() =>
     expect(within(dialog).getByText(/Teardown completed; remnant remnant-7 is resolved\./)).toBeTruthy(),
@@ -2246,12 +2066,10 @@ test("a resolved remnant's state never suppresses a new remnant's repair", async
 
 test("a dialog whose remnant disappeared does not auto-open for a later remnant", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   let remnant: string | undefined = "remnant-7";
-  fake.on("evener/host/list", () => ({
-    hosts: [remnant === undefined ? row({ name: "beta" }) : row({ name: "beta", openRemnantId: remnant })],
-  }));
-  render(<HostsSection sectionId="hosts" />);
+  renderHosts(() => [
+    remnant === undefined ? hostRow({ name: "beta" }) : hostRow({ name: "beta", openRemnantId: remnant }),
+  ]);
   const betaSheet = await openHost("beta");
   await user.click(within(betaSheet).getByRole("button", { name: "Teardown retry" }));
   expect(await screen.findByRole("dialog", { name: "Repair remnant remnant-7" })).toBeTruthy();
@@ -2274,8 +2092,7 @@ test("a dialog whose remnant disappeared does not auto-open for a later remnant"
 
 test("a resolved remnant's inline state never suppresses a new remnant's repair", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   let plans = 0;
   fake.on("evener/host/plan", () => {
     plans += 1;
@@ -2293,13 +2110,10 @@ test("a resolved remnant's inline state never suppresses a new remnant's repair"
   fake.on("evener/host/teardown-retry", () => ({
     outcome: "teardown-complete",
     hostKind: "live",
-    host: row({ name: "beta" }),
+    host: hostRow({ name: "beta" }),
     remnantId: "remnant-7",
   }));
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText(/remnant-7/)).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
   await waitFor(() =>
@@ -2317,20 +2131,14 @@ test("a resolved remnant's inline state never suppresses a new remnant's repair"
 
 test("a refusal that forbids recovery never offers the recover escalation", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "beta", openRemnantId: "remnant-7", escalationAgeSec: 7200 })],
-  }));
+  const fake = renderHosts([hostRow({ name: "beta", openRemnantId: "remnant-7", escalationAgeSec: 7200 })]);
   fake.on("evener/host/teardown-retry", () => {
     throw new WireError('teardown remnant "remnant-7" is unknown or purged', -32001, {
       evenerErrorInfo: "teardown-unknown-key",
       remnantId: "remnant-7",
     });
   });
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Teardown retry" }));
-  const dialog = await screen.findByRole("dialog", { name: "Repair remnant remnant-7" });
+  const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
 
   await waitFor(() => expect(within(dialog).getByText(/does not know teardown remnant remnant-7/)).toBeTruthy());
@@ -2341,10 +2149,9 @@ test("a refusal that forbids recovery never offers the recover escalation", asyn
 
 test("a successful recovery leaves the attestation form and shows the continuation", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "beta", address: "b.example", openRemnantId: "remnant-7", escalationAgeSec: 7200 })],
-  }));
+  const fake = renderHosts([
+    hostRow({ name: "beta", address: "b.example", openRemnantId: "remnant-7", escalationAgeSec: 7200 }),
+  ]);
   fake.on("evener/host/restart", () => {
     throw new WireError('host "beta" is fenced by an open teardown remnant', -32013, {
       evenerErrorInfo: "remnant-open",
@@ -2358,10 +2165,7 @@ test("a successful recovery leaves the attestation form and shows the continuati
     clearedAt: "2026-09-28T09:30:00Z",
     hostKind: "live",
   }));
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Restart" }));
-  const dialog = await screen.findByRole("dialog", { name: "Restart beta?" });
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
   await waitFor(() => expect(within(dialog).getByText(/remnant-7/)).toBeTruthy());
 
@@ -2381,10 +2185,7 @@ test("a successful recovery leaves the attestation form and shows the continuati
 
 test("a refused recovery resumes the recovery with its attestation, never a bare teardown retry", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "beta", openRemnantId: "remnant-7", escalationAgeSec: 7200 })],
-  }));
+  const fake = renderHosts([hostRow({ name: "beta", openRemnantId: "remnant-7", escalationAgeSec: 7200 })]);
   let recovers = 0;
   fake.on("evener/host/teardown-recover", (params) => {
     recovers += 1;
@@ -2401,10 +2202,7 @@ test("a refused recovery resumes the recovery with its attestation, never a bare
       hostKind: "live",
     };
   });
-  render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Recover remnant" }));
-  const dialog = await screen.findByRole("dialog", { name: "Repair remnant remnant-7" });
+  const dialog = await openHostAction(user, "beta", "Recover remnant", "Repair remnant remnant-7");
   await user.type(within(dialog).getByLabelText("Operator"), "operator-1");
   await user.click(within(dialog).getByRole("button", { name: "Recover remnant" }));
   await waitFor(() => expect(refusalReasons(dialog)).toEqual(["host-busy-transient"]));
@@ -2424,11 +2222,8 @@ test("a refused recovery resumes the recovery with its attestation, never a bare
 test("a resolved repair still offers its continuation after a later poll", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
-    const fake = connectReadyFakeClient();
     let plans = 0;
-    fake.on("evener/host/list", () => ({
-      hosts: [row({ name: "beta", address: "b.example", openRemnantId: "remnant-7" })],
-    }));
+    const fake = renderHosts([hostRow({ name: "beta", address: "b.example", openRemnantId: "remnant-7" })]);
     fake.on("evener/host/operations", () => ({
       operations: [operationRecord({ state: "running" })],
     }));
@@ -2450,10 +2245,9 @@ test("a resolved repair still offers its continuation after a later poll", async
     fake.on("evener/host/teardown-retry", () => ({
       outcome: "teardown-complete",
       hostKind: "live",
-      host: row({ name: "beta" }),
+      host: hostRow({ name: "beta" }),
       remnantId: "remnant-7",
     }));
-    render(<HostsSection sectionId="hosts" />);
     const betaSheet = await openHost("beta");
 
     // A tracked operation exists (the deploy the row's dialog started).
@@ -2488,7 +2282,7 @@ test("a teardown-unknown-key refusal offers a re-read path out, not a dead end",
   let lists = 0;
   fake.on("evener/host/list", () => {
     lists += 1;
-    return { hosts: [row({ name: "beta", openRemnantId: "remnant-7" })] };
+    return { hosts: [hostRow({ name: "beta", openRemnantId: "remnant-7" })] };
   });
   fake.on("evener/host/teardown-retry", () => {
     throw new WireError('teardown remnant "remnant-7" is unknown or purged', -32001, {
@@ -2497,9 +2291,7 @@ test("a teardown-unknown-key refusal offers a re-read path out, not a dead end",
     });
   });
   render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Teardown retry" }));
-  const dialog = await screen.findByRole("dialog", { name: "Repair remnant remnant-7" });
+  const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
   await waitFor(() => expect(within(dialog).getByText(/does not know teardown remnant remnant-7/)).toBeTruthy());
 
@@ -2514,14 +2306,17 @@ test("a teardown-unknown-key refusal offers a re-read path out, not a dead end",
 // The row's meta is one truncated line, so the sheet carries the host's facts
 // in full: a long address must be readable once the host is opened.
 test("the host sheet lists the host's retained facts in full", async () => {
-  const fake = connectReadyFakeClient();
   const longAddress = `deploy-target-${"x".repeat(80)}.internal.example:2222`;
-  fake.on("evener/host/list", () => ({
-    hosts: [
-      row({ name: "beta", address: longAddress, hubVersion: "9.9.9", os: "linux", arch: "arm64", origin: "hub.toml" }),
-    ],
-  }));
-  render(<HostsSection sectionId="hosts" />);
+  renderHosts([
+    hostRow({
+      name: "beta",
+      address: longAddress,
+      hubVersion: "9.9.9",
+      os: "linux",
+      arch: "arm64",
+      origin: "hub.toml",
+    }),
+  ]);
   const sheet = await openHost("beta");
   const field = (name: string) => sheet.querySelector(`[data-field="${name}"] dd`)?.textContent;
   expect(field("address")).toBe(longAddress);
@@ -2532,13 +2327,12 @@ test("the host sheet lists the host's retained facts in full", async () => {
 });
 
 test("opening a host sheet without a locally tracked operation loads the host's saved latest failure", async () => {
-  const fake = connectReadyFakeClient();
   const detail = "sshconn: hub restart failed: selected owner evidence missing";
   const summary = 'host "m5max" runs a different binary than configured';
   const opCalls: unknown[] = [];
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "m5max", address: "m5max.example", attached: true, generation: 2, incarnationId: "inc-2" })],
-  }));
+  const fake = renderHosts([
+    hostRow({ name: "m5max", address: "m5max.example", attached: true, generation: 2, incarnationId: "inc-2" }),
+  ]);
   fake.on("evener/host/operations", (params) => {
     opCalls.push(params);
     return {
@@ -2569,7 +2363,6 @@ test("opening a host sheet without a locally tracked operation loads the host's 
     };
   });
 
-  render(<HostsSection sectionId="hosts" />);
   const sheet = await openHost("m5max");
 
   await waitFor(() => expect(within(sheet).getByTestId("host-operation")).toBeTruthy());
@@ -2585,12 +2378,9 @@ test("opening a host sheet without a locally tracked operation loads the host's 
 
 test("a Connect refusal inside DeployDialog folds raw sshconn details behind Technical details", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   const rawAttachError =
     'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; the build the host now holds was not built from this controller\'s tree — set -deploy-binary <path>';
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "flower-garden", address: "fg.example", attached: false })],
-  }));
+  const fake = renderHosts([hostRow({ name: "flower-garden", address: "fg.example", attached: false })]);
   fake.on("evener/host/plan", () => ({
     outcome: "no-token",
     staleFacts: { message: 'host "flower-garden" is not attached', attached: false, reason: "unattached" },
@@ -2600,10 +2390,7 @@ test("a Connect refusal inside DeployDialog folds raw sshconn details behind Tec
     throw new WireError(rawAttachError, -32001, { evenerErrorInfo: "hub-launch-failed" });
   });
 
-  render(<HostsSection sectionId="hosts" />);
-  const sheet = await openHost("flower-garden");
-  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy flower-garden" });
+  const dialog = await openHostAction(user, "flower-garden", "Deploy");
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy());
 
   await user.click(within(dialog).getByRole("button", { name: "Connect and plan" }));
@@ -2624,7 +2411,6 @@ test("a Connect refusal inside DeployDialog folds raw sshconn details behind Tec
 
 test("connecting a detached host replaces a previously loaded failed operation with the newer persisted record", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   let attached = false;
   let latestRecord = operationRecord({
     id: "op-1",
@@ -2638,9 +2424,9 @@ test("connecting a detached host replaces a previously loaded failed operation w
       diagnostic: { code: "deploy-failed", summary: "old provisioning failure", detail: "raw old detail" },
     },
   });
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "m5max", address: "m5max.example", attached, generation: 2, incarnationId: "inc-2" })],
-  }));
+  const fake = renderHosts(() => [
+    hostRow({ name: "m5max", address: "m5max.example", attached, generation: 2, incarnationId: "inc-2" }),
+  ]);
   fake.on("evener/host/operations", () => ({ operations: [latestRecord] }));
   fake.on("evener/host/attach", () => {
     attached = true;
@@ -2655,7 +2441,6 @@ test("connecting a detached host replaces a previously loaded failed operation w
     return { attached: true, host: "m5max" };
   });
 
-  render(<HostsSection sectionId="hosts" />);
   const sheet = await openHost("m5max");
   await waitFor(() => expect(within(sheet).getByRole("alert").textContent).toBe("old provisioning failure"));
 
@@ -2675,7 +2460,7 @@ test("a failed Connect toast on HostSheet shows only the concise summary, not th
     listCalls += 1;
     return {
       hosts: [
-        row({
+        hostRow({
           name: "flower-garden",
           address: "fg.example",
           attached: false,
@@ -2714,17 +2499,13 @@ test("a failed Connect toast on HostSheet shows only the concise summary, not th
 
 test("a failed Connect toast falls back to normalizing the raw RPC refusal when the row carries no diagnostic", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   const rawAttachError =
     'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; set -deploy-binary <path>';
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "flower-garden", address: "fg.example", attached: false })],
-  }));
+  const fake = renderHosts([hostRow({ name: "flower-garden", address: "fg.example", attached: false })]);
   fake.on("evener/host/attach", () => {
     throw new WireError(rawAttachError, -32001, { evenerErrorInfo: "hub-launch-failed" });
   });
 
-  render(<HostsSection sectionId="hosts" />);
   const sheet = await openHost("flower-garden");
   await user.click(within(sheet).getByRole("button", { name: "Connect" }));
   await waitFor(() => expect(toastKinds()).toEqual(["error"]));
@@ -2735,12 +2516,11 @@ test("a failed Connect toast falls back to normalizing the raw RPC refusal when 
 });
 
 test("HostSheet reissues latest-operation hydration when a reconnecting connection recovers", async () => {
-  const fake = connectReadyFakeClient();
   const savedSummary = "saved deploy failure on m5max";
   const savedDetail = 'sshconn: deploy failed: host "m5max" push /opt/evener: exit status 1: disk full';
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "m5max", address: "m5.example", attached: true, generation: 2, incarnationId: "inc-2" })],
-  }));
+  const fake = renderHosts([
+    hostRow({ name: "m5max", address: "m5.example", attached: true, generation: 2, incarnationId: "inc-2" }),
+  ]);
   let allowOperations = false;
   fake.on("evener/host/operations", () => {
     if (!allowOperations) throw new Error("socket reconnecting");
@@ -2762,7 +2542,6 @@ test("HostSheet reissues latest-operation hydration when a reconnecting connecti
     };
   });
 
-  render(<HostsSection sectionId="hosts" />);
   await screen.findByText("m5max");
 
   // Drop into reconnecting before opening the host sheet.
@@ -2784,12 +2563,9 @@ test("HostSheet reissues latest-operation hydration when a reconnecting connecti
 
 test("DeployDialog Connect-and-plan folds raw sshconn deploy push failures behind Technical details", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   const rawPushFailure =
     'host attach deploy failed: sshconn: deploy failed: host "m5max" push /opt/evener/evener: run failed: exit status 1: mv: permission denied';
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "m5max", address: "m5.example", attached: false })],
-  }));
+  const fake = renderHosts([hostRow({ name: "m5max", address: "m5.example", attached: false })]);
   fake.on("evener/host/plan", () => ({
     outcome: "no-token",
     staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
@@ -2799,10 +2575,7 @@ test("DeployDialog Connect-and-plan folds raw sshconn deploy push failures behin
     throw new WireError(rawPushFailure, -32001, { evenerErrorInfo: "hub-launch-failed" });
   });
 
-  render(<HostsSection sectionId="hosts" />);
-  const sheet = await openHost("m5max");
-  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  const dialog = await openHostAction(user, "m5max", "Deploy");
   await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
 
   const alert = await within(dialog).findByRole("alert");
@@ -2821,7 +2594,6 @@ test("DeployDialog Connect-and-plan folds raw sshconn deploy push failures behin
 
 test("DeployDialog Connect-and-plan surfaces the refreshed row's structured ssh-host-key diagnostic inline", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   const rawHostKeyErr =
     'remote hub unavailable: m5max: sshconn: ssh channel start failed: host "m5max" preflight: exit status 255: Host key verification failed.';
   const structuredSummary =
@@ -2832,16 +2604,14 @@ test("DeployDialog Connect-and-plan surfaces the refreshed row's structured ssh-
     detail: rawHostKeyErr,
   };
   let attachFailed = false;
-  fake.on("evener/host/list", () => ({
-    hosts: [
-      row({
-        name: "m5max",
-        address: "m5.example",
-        attached: false,
-        ...(attachFailed ? { lastAttachError: rawHostKeyErr, lastAttachDiagnostic: structuredDiag } : {}),
-      }),
-    ],
-  }));
+  const fake = renderHosts(() => [
+    hostRow({
+      name: "m5max",
+      address: "m5.example",
+      attached: false,
+      ...(attachFailed ? { lastAttachError: rawHostKeyErr, lastAttachDiagnostic: structuredDiag } : {}),
+    }),
+  ]);
   fake.on("evener/host/plan", () => ({
     outcome: "no-token",
     staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
@@ -2852,10 +2622,7 @@ test("DeployDialog Connect-and-plan surfaces the refreshed row's structured ssh-
     throw new WireError(rawHostKeyErr, -32001, { evenerErrorInfo: "hub-launch-failed" });
   });
 
-  render(<HostsSection sectionId="hosts" />);
-  const sheet = await openHost("m5max");
-  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  const dialog = await openHostAction(user, "m5max", "Deploy");
   await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
 
   const alert = await within(dialog).findByRole("alert");
@@ -2871,24 +2638,21 @@ test("DeployDialog Connect-and-plan surfaces the refreshed row's structured ssh-
 
 test("DeployDialog Connect-and-plan ignores an unchanged stale row diagnostic and falls back to the fresh refusal", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   const staleDiag = {
     code: "ssh-unreachable",
     summary: "stale network timeout from an earlier attempt",
     detail: "sshconn: dial timeout",
   };
   const freshRefusal = "sshconn: ssh channel start failed: exit status 255: Permission denied (publickey).";
-  fake.on("evener/host/list", () => ({
-    hosts: [
-      row({
-        name: "m5max",
-        address: "m5.example",
-        attached: false,
-        lastAttachError: staleDiag.detail,
-        lastAttachDiagnostic: staleDiag,
-      }),
-    ],
-  }));
+  const fake = renderHosts([
+    hostRow({
+      name: "m5max",
+      address: "m5.example",
+      attached: false,
+      lastAttachError: staleDiag.detail,
+      lastAttachDiagnostic: staleDiag,
+    }),
+  ]);
   fake.on("evener/host/plan", () => ({
     outcome: "no-token",
     staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
@@ -2898,10 +2662,7 @@ test("DeployDialog Connect-and-plan ignores an unchanged stale row diagnostic an
     throw new WireError(freshRefusal, -32001, { evenerErrorInfo: "hub-launch-failed" });
   });
 
-  render(<HostsSection sectionId="hosts" />);
-  const sheet = await openHost("m5max");
-  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  const dialog = await openHostAction(user, "m5max", "Deploy");
   await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
 
   const alert = await within(dialog).findByRole("alert");
@@ -2911,9 +2672,8 @@ test("DeployDialog Connect-and-plan ignores an unchanged stale row diagnostic an
 
 test("DeployDialog refresh-failed with Go %q-escaped preflight command keeps the SSH failure inline and Retry plan visible", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   const rawRefusal = `refreshing host "beta"'s facts failed: sshconn: ssh channel start failed: host "beta" command "case \\"\${HOME-}\${XDG_STATE_HOME-}\${XDG_CONFIG_HOME-}\\" in *'\\n'*) exit 1 ;; esac; printf '%s\\\\n' \\"HOME=\${HOME-}\\" \\"XDG_STATE_HOME=\${XDG_STATE_HOME-}\\" \\"XDG_CONFIG_HOME=\${XDG_CONFIG_HOME-}\\"": run failed: exit status 255: Connection closed by remote host`;
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   fake.on("evener/host/plan", () => ({
     outcome: "no-token",
     staleFacts: {
@@ -2924,10 +2684,7 @@ test("DeployDialog refresh-failed with Go %q-escaped preflight command keeps the
     terminal: false,
   }));
 
-  render(<HostsSection sectionId="hosts" />);
-  const sheet = await openHost("beta");
-  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  const dialog = await openHostAction(user, "beta", "Deploy");
 
   const alert = await within(dialog).findByRole("alert");
   expect(alert.textContent).toBe("Connection closed by remote host");
@@ -2943,13 +2700,10 @@ test("DeployDialog refresh-failed with Go %q-escaped preflight command keeps the
 
 test("HostSheet shows a retryable Connect SSH refusal behind Technical details and clears it on retry and attach", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   const rawHostKeyErr = "sshconn: ssh channel start failed: exit status 255: Host key verification failed.";
   let attached = false;
   let shouldFail = true;
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "flower-garden", address: "fg.example", attached })],
-  }));
+  const fake = renderHosts(() => [hostRow({ name: "flower-garden", address: "fg.example", attached })]);
   fake.on("evener/host/attach", () => {
     if (shouldFail) {
       throw new WireError(rawHostKeyErr, -32001, { evenerErrorInfo: "session-unavailable" });
@@ -2958,7 +2712,6 @@ test("HostSheet shows a retryable Connect SSH refusal behind Technical details a
     return { attached: true, host: "flower-garden" };
   });
 
-  render(<HostsSection sectionId="hosts" />);
   const sheet = await openHost("flower-garden");
   await user.click(within(sheet).getByRole("button", { name: "Connect" }));
 
@@ -2982,7 +2735,6 @@ test("HostSheet shows a retryable Connect SSH refusal behind Technical details a
 
 test("Connect and plan refreshes HostSheet's saved operation failure when Connect provisions the host", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   let attached = false;
   let latestRecord = operationRecord({
     id: "op-old-fail",
@@ -3000,9 +2752,9 @@ test("Connect and plan refreshes HostSheet's saved operation failure when Connec
       },
     },
   });
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "flower-garden", address: "fg.example", attached, generation: 2, incarnationId: "inc-2" })],
-  }));
+  const fake = renderHosts(() => [
+    hostRow({ name: "flower-garden", address: "fg.example", attached, generation: 2, incarnationId: "inc-2" }),
+  ]);
   fake.on("evener/host/operations", () => ({ operations: [latestRecord] }));
   fake.on("evener/host/plan", () => {
     if (!attached) {
@@ -3027,7 +2779,6 @@ test("Connect and plan refreshes HostSheet's saved operation failure when Connec
     return { attached: true, host: "flower-garden" };
   });
 
-  render(<HostsSection sectionId="hosts" />);
   const sheet = await openHost("flower-garden");
   await waitFor(() => expect(within(sheet).getByText("old provisioning failure")).toBeTruthy());
 
@@ -3042,7 +2793,6 @@ test("Connect and plan refreshes HostSheet's saved operation failure when Connec
 });
 
 test("HostSheet refreshes the latest operation when a detached host attaches in the background", async () => {
-  const fake = connectReadyFakeClient();
   let attached = false;
   let latestRecord = operationRecord({
     id: "op-bg-fail",
@@ -3060,12 +2810,11 @@ test("HostSheet refreshes the latest operation when a detached host attaches in 
       },
     },
   });
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "flower-garden", address: "fg.example", attached, generation: 2, incarnationId: "inc-2" })],
-  }));
+  const fake = renderHosts(() => [
+    hostRow({ name: "flower-garden", address: "fg.example", attached, generation: 2, incarnationId: "inc-2" }),
+  ]);
   fake.on("evener/host/operations", () => ({ operations: [latestRecord] }));
 
-  render(<HostsSection sectionId="hosts" />);
   const sheet = await openHost("flower-garden");
   await waitFor(() => expect(within(sheet).getByText("old background failure")).toBeTruthy());
 
@@ -3089,20 +2838,14 @@ test("HostSheet refreshes the latest operation when a detached host attaches in 
 
 test("RestartDialog folds a raw sshconn refusal behind Technical details", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   const rawRestartRefusal =
     'sshconn: ssh channel start failed: host "m5max" command "uname -s": run failed: exit status 255: Host key verification failed.';
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "m5max", address: "m5.example", attached: true })],
-  }));
+  const fake = renderHosts([hostRow({ name: "m5max", address: "m5.example", attached: true })]);
   fake.on("evener/host/restart", () => {
     throw new WireError(rawRestartRefusal, -32001);
   });
 
-  render(<HostsSection sectionId="hosts" />);
-  const sheet = await openHost("m5max");
-  await user.click(within(sheet).getByRole("button", { name: "Restart" }));
-  const dialog = await screen.findByRole("dialog", { name: "Restart m5max?" });
+  const dialog = await openHostAction(user, "m5max", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
 
   const alert = await within(dialog).findByRole("alert");
@@ -3120,8 +2863,7 @@ test.each([
   { reason: "endpoint-migration", attached: false, action: "Connect and plan" },
 ])("DeployDialog explains $reason (attached: $attached) and offers only its own recovery", async (scenario) => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "m5max", address: "m5max.ts.net", attached: true })] }));
+  const fake = renderHosts([hostRow({ name: "m5max", address: "m5max.ts.net", attached: true })]);
   fake.on("evener/host/plan", () => ({
     outcome: "no-token",
     terminal: false,
@@ -3129,10 +2871,7 @@ test.each([
     diagnostic: { code: scenario.reason, summary: "plan refused summary", detail: "raw refusal detail" },
   }));
 
-  render(<HostsSection sectionId="hosts" />);
-  const sheet = await openHost("m5max");
-  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  const dialog = await openHostAction(user, "m5max", "Deploy");
 
   await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toBe("plan refused summary"));
   const recoveries = ["Retry plan", "Retry deploy", "Connect and plan"].filter(
@@ -3148,19 +2887,16 @@ test.each([
 });
 
 test("removed host sheet keeps its historical failure summary visible", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [
-      row({
-        name: "m5max",
-        address: "m5max.ts.net",
-        attached: false,
-        removed: true,
-        generation: 4,
-        incarnationId: "inc-4",
-      }),
-    ],
-  }));
+  const fake = renderHosts([
+    hostRow({
+      name: "m5max",
+      address: "m5max.ts.net",
+      attached: false,
+      removed: true,
+      generation: 4,
+      incarnationId: "inc-4",
+    }),
+  ]);
   fake.on("evener/host/operations", () => ({
     operations: [
       {
@@ -3186,7 +2922,6 @@ test("removed host sheet keeps its historical failure summary visible", async ()
     ],
   }));
 
-  render(<HostsSection sectionId="hosts" />);
   const sheet = await openHost("m5max");
   await waitFor(() => expect(within(sheet).getByText("path mismatch before removal")).toBeTruthy());
 });
@@ -3219,12 +2954,11 @@ function provisionOperation(overrides: Partial<OperationRecord> = {}): Operation
 
 test("the host sheet offers Provision for a live host, disabled on a tombstone, and it plans the host", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "beta", address: "b.example", attached: true }), row({ name: "gamma", removed: true })],
-  }));
+  const fake = renderHosts([
+    hostRow({ name: "beta", address: "b.example", attached: true }),
+    hostRow({ name: "gamma", removed: true }),
+  ]);
   fake.on("evener/host/provision/plan", () => provisionPlan());
-  render(<HostsSection sectionId="hosts" />);
 
   const betaSheet = await openHost("beta");
   await user.click(within(betaSheet).getByRole("button", { name: "Provision" }));
@@ -3246,17 +2980,15 @@ test("the host sheet offers Provision for a live host, disabled on a tombstone, 
 
 test("Add & provision adds the host, selects its sheet, and auto-connects before planning", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   let hosts: HostRow[] = [];
-  fake.on("evener/host/list", () => ({ hosts }));
+  const fake = renderHosts(() => hosts);
   fake.on("evener/host/add", () => {
-    const added = row({ name: "gamma", address: "g.example" });
+    const added = hostRow({ name: "gamma", address: "g.example" });
     hosts = [added];
     return { outcome: "committed", host: added };
   });
   fake.on("evener/host/attach", () => ({ host: "gamma", attached: true }));
   fake.on("evener/host/provision/plan", () => provisionPlan({ host: "gamma" }));
-  render(<HostsSection sectionId="hosts" />);
 
   await user.click(await screen.findByRole("button", { name: "Add host" }));
   await user.type(screen.getByLabelText("Name"), "gamma");
@@ -3277,9 +3009,9 @@ test("Add & provision adds the host, selects its sheet, and auto-connects before
 
 test("a provision operation offers View progress while unsettled and View report once settled", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   let record = provisionOperation({ state: "running" });
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example", attached: true })] }));
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", address: "b.example", attached: true })] }));
   fake.on("evener/host/operations", () => ({ operations: [record] }));
   hostOpsStore.setState({
     operations: {
@@ -3344,7 +3076,6 @@ test("a provision operation offers View progress while unsettled and View report
 
 test("a settled provision run does not hijack the next Provision click with its old report", async () => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
   const settled = provisionOperation({
     result: { ok: true, message: "provision complete" },
     provision: {
@@ -3357,7 +3088,7 @@ test("a settled provision run does not hijack the next Provision click with its 
       items: [],
     },
   });
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example", attached: true })] }));
+  const fake = renderHosts([hostRow({ name: "beta", address: "b.example", attached: true })]);
   fake.on("evener/host/provision/plan", () =>
     provisionPlan({
       items: [
@@ -3382,7 +3113,6 @@ test("a settled provision run does not hijack the next Provision click with its 
   fake.on("evener/host/operations", () => ({
     operations: [{ ...settled, clientOperationId: submittedOperationId }],
   }));
-  render(<HostsSection sectionId="hosts" />);
 
   const sheet = await openHost("beta");
   await user.click(within(sheet).getByRole("button", { name: "Provision" }));
