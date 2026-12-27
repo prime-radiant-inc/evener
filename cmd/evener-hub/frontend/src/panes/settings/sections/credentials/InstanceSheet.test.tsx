@@ -128,37 +128,6 @@ describe("visibility", () => {
   // The sheet is the whole screen on mobile and the only place Remove would
   // have been, so the badge explaining an environment-backed instance has to
   // be here too - not only on the row behind it.
-  test("an environment-backed instance is badged 'from environment'", () => {
-    renderSheet(instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "env:GROQ_API_KEY" }));
-    expect(chipKinds()).toContain("environment");
-  });
-
-  test("an implicit instance credentialed through the UI carries no badge", () => {
-    renderSheet(
-      instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "store", hasStoredFile: true }),
-    );
-    expect(chipKinds()).not.toContain("environment");
-  });
-
-  test("a signed-in Codex account carries no badge", () => {
-    renderSheet(
-      instance({
-        name: "openai-codex",
-        providerId: "openai-codex",
-        auth: "oauth-openai-codex",
-        implicit: true,
-        activeSource: "oauth",
-        hasStoredOAuth: true,
-      }),
-    );
-    expect(chipKinds()).not.toContain("environment");
-  });
-
-  test("a non-implicit instance carries no such badge", () => {
-    renderSheet(instance({ name: "work", providerId: "groq", base: "groq", implicit: false }));
-    expect(chipKinds()).not.toContain("environment");
-  });
-
   test.each<[string, InstanceEntry, boolean]>([
     [
       "an environment-backed instance is badged 'from environment'",
@@ -256,48 +225,6 @@ describe("credential display", () => {
 });
 
 describe("actions are conditionally rendered", () => {
-  test("Set key only when authModes includes apiKey", () => {
-    renderSheet(instance({ name: "a", providerId: "x", authModes: ["oauth"] }));
-    expect(screen.queryByRole("button", { name: /set key|replace key/i })).toBeNull();
-  });
-
-  test("Sign in… only when authModes includes oauth", () => {
-    renderSheet(instance({ name: "a", providerId: "x", authModes: ["apiKey"] }));
-    expect(screen.queryByRole("button", { name: /sign in|refresh oauth/i })).toBeNull();
-  });
-
-  test("Clear only when activeSource is store or oauth", () => {
-    renderSheet(instance({ name: "a", providerId: "x", activeSource: "env:X_API_KEY", envVar: "X_API_KEY" }));
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-  });
-
-  test("Clear once a stored key is what resolves", () => {
-    renderSheet(instance({ name: "a", providerId: "x", activeSource: "store", hasStoredFile: true }));
-    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
-  });
-
-  // #713: a stray stored key can sit shadowed behind an active oauth/adc
-  // login - Clear stored key is the sheet's narrow affordance for exactly
-  // that state, distinct from Clear (which for a signed-in Codex row would
-  // drop the login instead of the stray key).
-  test("Clear stored key when a stored key is shadowed behind an active OAuth login", () => {
-    renderSheet(
-      instance({
-        name: "a",
-        providerId: "openai-codex",
-        activeSource: "oauth",
-        hasStoredFile: true,
-        hasStoredOAuth: true,
-      }),
-    );
-    expect(screen.getByRole("button", { name: "Clear stored key" })).toBeTruthy();
-  });
-
-  test("Clear stored key when a stored key is shadowed behind ADC", () => {
-    renderSheet(instance({ name: "a", providerId: "x", activeSource: "adc", hasStoredFile: true }));
-    expect(screen.getByRole("button", { name: "Clear stored key" })).toBeTruthy();
-  });
-
   // A gcp-adc instance's stored credential is a JSON document, not an API
   // key - the danger-zone button must call it that, same as the sheet's own
   // Set/Replace credential JSON action above (roborev round 3, F3).
@@ -316,21 +243,6 @@ describe("actions are conditionally rendered", () => {
     expect(screen.queryByRole("button", { name: "Clear stored key" })).toBeNull();
   });
 
-  test("no Clear stored key when the stored key IS the active source", () => {
-    renderSheet(instance({ name: "a", providerId: "x", activeSource: "store", hasStoredFile: true }));
-    expect(screen.queryByRole("button", { name: "Clear stored key" })).toBeNull();
-  });
-
-  test("no Clear stored key when nothing is stored", () => {
-    renderSheet(instance({ name: "a", providerId: "x", activeSource: "oauth", hasStoredFile: false }));
-    expect(screen.queryByRole("button", { name: "Clear stored key" })).toBeNull();
-  });
-
-  test("Remove is offered for a non-implicit instance", () => {
-    renderSheet(instance({ name: "a", providerId: "x" }));
-    expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
-  });
-
   // Removing an environment-backed instance is refused server-side: the
   // variable that makes it exist would put it straight back. The form stays,
   // since editing it writes a shadow rather than changing the instance.
@@ -338,23 +250,6 @@ describe("actions are conditionally rendered", () => {
     renderSheet(instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "env:GROQ_API_KEY" }));
     expect(screen.getByLabelText("Base URL")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
-  });
-
-  // The account a user adds through the UI is theirs to remove: the credential
-  // is a file under the instance name (auth/<name>.json, credentials.toml), so
-  // removing the instance is exactly how the account goes away.
-  test("an implicit instance credentialed through the UI offers Remove", () => {
-    renderSheet(
-      instance({
-        name: "openai-codex",
-        providerId: "openai-codex",
-        auth: "oauth-openai-codex",
-        implicit: true,
-        activeSource: "oauth",
-        hasStoredOAuth: true,
-      }),
-    );
-    expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
   });
 
   // An instance that exists without a credential is not the user's to remove,
@@ -414,16 +309,6 @@ describe("actions are conditionally rendered", () => {
     expect(document.querySelectorAll("hr").length).toBe(1);
     expect(screen.getByRole("button", { name: "Clear stored key" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-  });
-
-  test("make default only when not already default", () => {
-    renderSheet(instance({ name: "a", providerId: "x", isDefault: false }));
-    expect(screen.getByRole("button", { name: /make default/i })).toBeTruthy();
-  });
-
-  test("make default hidden when already default", () => {
-    renderSheet(instance({ name: "a", providerId: "x", isDefault: true }));
-    expect(screen.queryByRole("button", { name: /make default/i })).toBeNull();
   });
 
   test.each<[string, InstanceEntry, string | RegExp, boolean]>([
@@ -2103,37 +1988,6 @@ describe("the form", () => {
     expect(field("Base URL").value).toBe("https://gw.example.test/v1/x");
   });
 
-  // A superseded save that edited an endpoint-affecting field lands in the
-  // store's own listing: the derived endpointFingerprint is the digest of the
-  // change this save produced, so the seeded identity anchor — taken before the
-  // save — no longer matches the entry that carries it. Without re-anchoring,
-  // the next Save refuses with the replacement error for an instance nothing
-  // replaced. The draft is the user's own landed change: re-anchoring keeps it
-  // and rebases the diff baseline to what landed, so the next Save is not
-  // refused and is not spuriously dirty either.
-  test("a superseded endpoint save re-anchors so the next save is not refused as a replacement", async () => {
-    const { fake, finish, before } = await supersededEndpointSave();
-    expect(await sentEditParams(fake)).toEqual({
-      expectedEndpointFingerprint: "fp-before",
-      name: "work",
-      baseUrl: "https://gw.example.test/v1/x",
-      originClientId: "test-tab",
-    });
-
-    // The refresh that started after the save answers first, so the store
-    // discards the save's own response as superseded while its listing already
-    // holds the endpoint the save produced.
-    const landed = { ...before, baseUrl: "https://gw.example.test/v1/x", endpointFingerprint: "fp-after" };
-    await refreshList(fake, [landed]);
-    await act(async () => finish({ instances: [landed], availableProviders: [OPENAI] }));
-
-    // The draft now equals the landed row, so no replacement error appears and
-    // Save is clean (disabled) rather than re-sending the same edit.
-    expect(refusalShown("instance-replaced")).toBe(false);
-    expect(saveButton().disabled).toBe(true);
-    expect(fake.calls.filter((c) => c.method === "evener/instance/edit")).toHaveLength(1);
-  });
-
   // The re-anchor above turns on the listing carrying THIS save's declaration.
   // A same-name replacement that matches every untouched identity field but
   // differs in the very field the save edited is not this save's landing:
@@ -2216,6 +2070,14 @@ describe("the form", () => {
     });
   });
 
+  // A superseded save that edited an endpoint-affecting field lands in the
+  // store's own listing: the derived endpointFingerprint is the digest of the
+  // change this save produced, so the seeded identity anchor — taken before the
+  // save — no longer matches the entry that carries it. Without re-anchoring,
+  // the next Save refuses with the replacement error for an instance nothing
+  // replaced. The draft is the user's own landed change: re-anchoring keeps it
+  // and rebases the diff baseline to what landed, so the next Save is not
+  // refused and is not spuriously dirty either.
   // A confirmed re-anchor rebases the diff baseline to the landed row, so the
   // draft is clean; reverting the landed edit to its pre-save value must then be
   // dirty and writable rather than a Save the sheet cannot press.
