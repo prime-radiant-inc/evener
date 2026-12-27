@@ -1598,7 +1598,22 @@ func TestProjectDeletePreservesDecisionsWhenAPILogRemovalFails(t *testing.T) {
 func TestProjectDeleteRetainsSkippedDecisionsAndRemovesOnlyDeletedDecisions(t *testing.T) {
 	deletedID := projectDeleteCanonicalSessionIDs[0]
 	skippedID := projectDeleteCanonicalSessionIDs[1]
-	f := newProjectDeleteFixture(t, deletedID, skippedID)
+	f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{noWeb: true}, deletedID, skippedID)
+	pins := closeOnCleanup(t, hubcore.NewPinSectionStore(f.dbPath))
+	section, _, err := pins.CreateOrReuseAndAssign("Research", "", deletedID, timeNowForTest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pins.Assign(section.ID, "", skippedID, timeNowForTest()); err != nil {
+		t.Fatal(err)
+	}
+	f.web = NewWebServer(hubcore.WebConfig{
+		Past:        f.past,
+		Archive:     f.archive,
+		Favorite:    f.favorite,
+		PinSections: pins,
+		Roster:      hubcore.NewRosterWithEntries(),
+	})
 	if err := f.archive.Set("", "session", "unrelated-session", true, timeNowForTest()); err != nil {
 		t.Fatal(err)
 	}
