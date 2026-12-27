@@ -799,14 +799,43 @@ func peakLiveShards(t *testing.T, dir string) int {
 }
 
 func TestAgentShardsMissingAgentDirRefuses(t *testing.T) {
-	cfg, _, stderr, _ := e2eConfig(t)
-	cfg.pkgDir = filepath.Join(t.TempDir(), "no-such-module")
-	if rc := runShards(cfg); rc != 2 {
-		t.Fatalf("missing agent dir rc = %d, want 2", rc)
-	}
-	// The refusal names the directory it looked for, not the runner's label.
-	if !strings.Contains(stderr.String(), "agent-shards: no "+cfg.pkgDir+" dir") {
-		t.Fatalf("missing agent dir not explained:\n%s", stderr)
+	bin := buildEvenerDev(t)
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "explicit missing module directory",
+			run: func(t *testing.T) {
+				cfg, _, stderr, _ := e2eConfig(t)
+				cfg.pkgDir = filepath.Join(t.TempDir(), "no-such-module")
+				if rc := runShards(cfg); rc != 2 {
+					t.Fatalf("missing agent dir rc = %d, want 2", rc)
+				}
+				// The refusal names the directory it looked for, not the runner's label.
+				if !strings.Contains(stderr.String(), "agent-shards: no "+cfg.pkgDir+" dir") {
+					t.Fatalf("missing agent dir not explained:\n%s", stderr)
+				}
+			},
+		},
+		{
+			name: "default agent directory",
+			run: func(t *testing.T) {
+				cmd := exec.Command(bin, "dev", "agent-shards")
+				cmd.Dir = t.TempDir()
+				cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir(), "AGENT_SHARD_COUNT=1", "AGENT_SHARD_PARALLEL=1")
+				out, err := cmd.CombinedOutput()
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+					t.Fatalf("missing default agent dir exit = %v, want 2; output:\n%s", err, out)
+				}
+				if !strings.Contains(string(out), "no agent dir") {
+					t.Fatalf("missing default agent dir output = %q, want 'no agent dir'", out)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) { tc.run(t) })
 	}
 }
 
@@ -873,6 +902,9 @@ func TestAgentShardsEnvValidation(t *testing.T) {
 		{"AGENT_SHARD_COUNT", "banana", nil},
 		{"AGENT_SHARD_COUNT", "0", nil},
 		{"AGENT_SHARD_PARALLEL", "-3", nil},
+		// The survey pass's width is parsed by the same positive-int check as
+		// the shard width.
+		{"AGENT_SHARD_SURVEY_PARALLEL", "-2", []string{"AGENT_SHARD_COUNT=2", "AGENT_SHARD_PARALLEL=1"}},
 		{"AGENT_SHARD_CONCURRENCY", "banana", nil},
 		{"AGENT_SHARD_CONCURRENCY", "-1", nil},
 		{"AGENT_SHARD_PART", "banana", noSurvey},
