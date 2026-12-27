@@ -10,6 +10,7 @@ import { parseSkillDocument, skillAtomMentions } from "../panes/session/composer
 import { setMutationClientIdentityForTests } from "./mutationClientIdentity";
 import { type MutationIntent, MutationOutbox } from "./mutationOutbox";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
+import { idSequence } from "./mutationOutboxTestUtils";
 import { rewriteOutboxRowWithoutFields } from "./testing/legacyOutboxRows";
 import { holdIndexedDBEvent } from "./testing/stalledIndexedDB";
 
@@ -42,11 +43,6 @@ function intent(text: string, targetRef = TARGET): MutationIntent {
     attachments: [],
     optimisticDisplay: { text },
   };
-}
-
-function idSequence(prefix = "mutation") {
-  let next = 0;
-  return () => `${prefix}-${++next}`;
 }
 
 class TestBroadcastChannel extends EventTarget {

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import { setMutationClientIdentityForTests } from "./mutationClientIdentity";
 import type { MutationIntent, MutationOutboxRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
+import { idSequence, interruptIntent } from "./mutationOutboxTestUtils";
 import { rewriteOutboxRowWithoutFields } from "./testing/legacyOutboxRows";
 
 // Stop's cancellation is a durable record state, not in-memory bookkeeping:
@@ -25,16 +26,6 @@ function intent(text: string, targetRef = TARGET): MutationIntent {
   };
 }
 
-function interruptIntent(targetRef = TARGET): MutationIntent {
-  return {
-    targetRef,
-    method: "turn/interrupt",
-    payload: { ref: targetRef },
-    attachments: [],
-    optimisticDisplay: { method: "turn/interrupt" },
-  };
-}
-
 function noteIntent(note: string, targetRef = TARGET): MutationIntent {
   return {
     targetRef,
@@ -44,11 +35,6 @@ function noteIntent(note: string, targetRef = TARGET): MutationIntent {
     attachments: [],
     optimisticDisplay: null,
   };
-}
-
-function idSequence(prefix = "mutation") {
-  let next = 0;
-  return () => `${prefix}-${++next}`;
 }
 
 describe("MutationOutboxIndexedDB cancellation", () => {
@@ -77,7 +63,7 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     await storage.markUnknown(attemptedBlocked.clientMutationId, "blockedUnknown");
     const otherRef = await storage.enqueueIntent(intent("other ref", OTHER));
 
-    const interrupt = await storage.enqueueInterruptAndCancel(interruptIntent());
+    const interrupt = await storage.enqueueInterruptAndCancel(interruptIntent(TARGET));
 
     expect(interrupt).toMatchObject({
       method: "turn/interrupt",
@@ -106,7 +92,9 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     });
     const queued = await crashing.enqueueIntent(intent("queued"));
 
-    await expect(crashing.enqueueInterruptAndCancel(interruptIntent())).rejects.toThrow("tab crashed before commit");
+    await expect(crashing.enqueueInterruptAndCancel(interruptIntent(TARGET))).rejects.toThrow(
+      "tab crashed before commit",
+    );
 
     const recovered = store();
     expect(await recovered.getOutbox(queued.clientMutationId)).toMatchObject({ state: "submitting" });
@@ -164,7 +152,7 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     expect(capture).toBe(0);
 
     const stopper = store({ createMutationId: ids });
-    const interrupt = await stopper.enqueueInterruptAndCancel(interruptIntent());
+    const interrupt = await stopper.enqueueInterruptAndCancel(interruptIntent(TARGET));
     stopper.close();
 
     const raced = await sender.enqueueIntent(intent("raced the stop"), { stopEpoch: capture });
@@ -217,7 +205,7 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     // The second tab's Stop: its scan skips the canceled row, and its bump is
     // the one trace the mint's birth compare must catch.
     const stopper = store({ createMutationId: ids });
-    const interrupt = await stopper.enqueueInterruptAndCancel(interruptIntent());
+    const interrupt = await stopper.enqueueInterruptAndCancel(interruptIntent(TARGET));
     stopper.close();
 
     const crossed = await retrier.mintRetryFromRow(canceled.clientMutationId, capture);
@@ -250,7 +238,7 @@ describe("MutationOutboxIndexedDB cancellation", () => {
 
     const reloaded = store({ createMutationId: ids });
     expect(await reloaded.readStopEpoch(TARGET)).toBe(1);
-    await reloaded.enqueueInterruptAndCancel(interruptIntent());
+    await reloaded.enqueueInterruptAndCancel(interruptIntent(TARGET));
     expect(await reloaded.readStopEpoch(TARGET)).toBe(2);
     await reloaded.cancelUnattempted(TARGET);
     expect(await reloaded.readStopEpoch(TARGET)).toBe(3);
@@ -314,7 +302,7 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     // Evidence first, so the Stop's own cancel scan skips the row: the
     // row crosses the Stop as evidenced work.
     expect(await storage.markAttempted(record.clientMutationId)).toBe(true);
-    await storage.enqueueInterruptAndCancel(interruptIntent());
+    await storage.enqueueInterruptAndCancel(interruptIntent(TARGET));
     // The row reaches this build as a pre-capture legacy row of this shape.
     await rewriteOutboxRowWithoutFields(indexedDB, databaseName, record.clientMutationId, [...fields]);
     // A second tab's mark on the same row: the choke-point fence must
@@ -727,7 +715,7 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     // ahead of it: a Stop whose own interrupt never went out would stop nothing.
     const interruptStorage = store({ databaseName: `mutation-outbox-interrupt-${crypto.randomUUID()}` });
     await interruptStorage.enqueueIntent(intent("canceled by stop"));
-    const interrupt = await interruptStorage.enqueueInterruptAndCancel(interruptIntent());
+    const interrupt = await interruptStorage.enqueueInterruptAndCancel(interruptIntent(TARGET));
     expect((await interruptStorage.nextDispatchable(TARGET))?.clientMutationId).toBe(interrupt.clientMutationId);
 
     storage.close();
