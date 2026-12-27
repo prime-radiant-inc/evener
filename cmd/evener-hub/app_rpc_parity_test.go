@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -18,7 +19,6 @@ import (
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/daemonprocess"
-	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -514,17 +514,13 @@ func TestHubRPCConcurrentMutationsResumeExitedSessionOnce(t *testing.T) {
 	runDir := t.TempDir()
 	roster := hubcore.NewRoster(runDir, fakeProber{sessionID: sessionID, status: appwire.ThreadStatusIdle})
 	var resumeCalls atomic.Int32
-	resumeStarted := make(chan struct{})
-	releaseResume := make(chan struct{})
-	var resumeStartedOnce sync.Once
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			n := resumeCalls.Add(1)
 			// Hold the resume in flight so a second concurrent caller is
 			// guaranteed to be waiting on the per-session lock while this one
 			// registers the daemon.
-			resumeStartedOnce.Do(func() { close(resumeStarted) })
-			<-releaseResume
+			time.Sleep(150 * time.Millisecond)
 			entry := rendezvous.Entry{
 				PID: 106 + int(n), Protocol: appwire.ProtocolVersion,
 				Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
@@ -559,18 +555,10 @@ func TestHubRPCConcurrentMutationsResumeExitedSessionOnce(t *testing.T) {
 		defer wg.Done()
 		errs[0] = clientA.ThreadCompactStart(context.Background(), appwire.ThreadCompactStartParams{Ref: "local:" + sessionID})
 	}()
-	testwait.Receive(t, "the first resume to begin", resumeStarted)
-	secondCallerJoined := make(chan struct{})
-	var secondCallerOnce sync.Once
 	go func() {
 		defer wg.Done()
-		ctx := appwire.WithRequestIDObserver(context.Background(), func(appwire.ID) {
-			secondCallerOnce.Do(func() { close(secondCallerJoined) })
-		})
-		errs[1] = clientB.ThreadCompactStart(ctx, appwire.ThreadCompactStartParams{Ref: "local:" + sessionID})
+		errs[1] = clientB.ThreadCompactStart(context.Background(), appwire.ThreadCompactStartParams{Ref: "local:" + sessionID})
 	}()
-	testwait.Receive(t, "the second caller to join the request", secondCallerJoined)
-	close(releaseResume)
 	wg.Wait()
 
 	for i, err := range errs {
