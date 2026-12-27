@@ -95,6 +95,13 @@ Which test failed before the repair and passed after it? Separate checks you
 ran from checks you only recommend. List changes outside the requested files.
 ```
 
+If a tool shows only part of a result, ask the agent to recover the
+missing lines before it repeats the action. A `Full output: artifact:…`
+reference lets it read what the tool returned while the original
+session is still running. Ask for a short, redacted extract if you
+need to keep the evidence. A session can shut down or retire while
+idle. Reopening the conversation won't restore that temporary copy.
+
 Commit after review. If you want the agent to deploy, publish or merge, say so.
 
 <a id="return-after-a-break"></a>
