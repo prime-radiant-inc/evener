@@ -97,10 +97,12 @@ func TestHubRPCTurnStartAfterSuccessfulResumeStaysCorrelated(t *testing.T) {
 }
 
 // TestHubRPCTurnStartRetryCorrelation covers what a turn/start that resumed an
-// exited session reports when the post-resume retry fails in ways other than a
-// plain uncorrelated failure. Each failure must keep the meaning its caller can
-// act on; only a failure that names a different (or no) mutation is wrapped as
-// this caller's blocked-unknown outcome.
+// exited session reports when the post-resume retry fails. Each failure must
+// keep the meaning its caller can act on: an uncorrelated session-unavailable
+// refusal is reported not-accepted for automatic retry, a shape refusal and a
+// refusal already naming this caller's mutation keep their own meaning, and
+// only a failure naming a different mutation is wrapped as this caller's
+// blocked-unknown outcome.
 func TestHubRPCTurnStartRetryCorrelation(t *testing.T) {
 	const mutationID = "mutation-retry-correlation"
 
@@ -109,6 +111,19 @@ func TestHubRPCTurnStartRetryCorrelation(t *testing.T) {
 		retryErr error
 		check    func(t *testing.T, wire appwire.WireError, data appwire.ErrorData)
 	}{
+		{
+			// The reported scenario: the auto-resume succeeds and the retry
+			// fails because the replacement daemon is not ready to take the
+			// prompt yet. The failure names no clientMutationId, so the client's
+			// outbox must be told the mutation was not accepted rather than
+			// left submitting forever.
+			name:     "uncorrelated retry refusal is reported not-accepted for retry",
+			retryErr: appwire.SessionUnavailable("session is not ready to accept a turn yet"),
+			check: func(t *testing.T, wire appwire.WireError, data appwire.ErrorData) {
+				t.Helper()
+				requireUnsentForRetry(t, wire, mutationID)
+			},
+		},
 		{
 			name:     "shape refusal keeps its own meaning",
 			retryErr: appwire.InvalidParams("input item type is not supported"),
@@ -153,73 +168,30 @@ func TestHubRPCTurnStartRetryCorrelation(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			oldResolve, oldResume := resolveTurnStartSource, resumeTurnStartThread
-			t.Cleanup(func() {
-				resolveTurnStartSource, resumeTurnStartThread = oldResolve, oldResume
-			})
-
-			// The ref must be one the hub knows, or the handler returns the first
-			// failure unchanged and never resumes at all.
-			root := t.TempDir()
-			workingDir := t.TempDir()
-			stateDir := filepath.Join(root, "projects", "project-past-0000000000")
-			sessionID := buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
-			past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
-			if _, err := past.Rebuild(); err != nil {
-				t.Fatal(err)
-			}
-			ref := "local:" + sessionID
-
-			startCalls := 0
-			source := &scriptedAppSource{
-				id: "local",
-				thread: appwire.Thread{
-					ID:        sessionID,
-					SessionID: sessionID,
-					Source:    "local",
-					Evener: appwire.EvenerThread{
-						Ref:          ref,
-						Capabilities: appwire.ThreadCapabilities{Send: true},
-					},
-				},
-				startTurn: func(context.Context, appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-					startCalls++
-					if startCalls == 1 {
+			run := startAfterResume(t, startAfterResumePlan{
+				mutationID: mutationID,
+				start: func(call int, _ startAfterResumeEnv) (appwire.TurnStartResponse, error) {
+					if call == 1 {
 						// The first send finds the exited session and triggers the resume.
 						return appwire.TurnStartResponse{}, appwire.SessionUnavailable("session has exited")
 					}
 					return appwire.TurnStartResponse{}, tc.retryErr
 				},
-			}
-			resolveTurnStartSource = func(*appsource.Registry, string, string) (appsource.Source, error) {
-				return source, nil
-			}
-			resumeCalls := 0
-			resumeTurnStartThread = func(context.Context, hubcore.WebConfig, *appsource.Registry, appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-				resumeCalls++
-				// The resume SUCCEEDS: the session is live again when this returns.
-				return appwire.ThreadResumeResponse{Thread: source.thread}, nil
-			}
-
-			server := newHubAppServer(hubcore.WebConfig{Past: past}, appsource.NewRegistry())
-			_, err := exactDispatch(context.Background(), t, server, appwire.MethodTurnStart, appwire.TurnStartParams{
-				Ref:              ref,
-				ClientMutationID: mutationID,
-				Input:            []appwire.InputItem{{Type: "text", Text: "do the thing"}},
+				resume: resumeSucceeds,
 			})
-			if err == nil {
+			if run.err == nil {
 				t.Fatal("turn/start reported success although neither attempt was accepted")
 			}
-			if resumeCalls != 1 {
-				t.Fatalf("resume calls=%d, want 1", resumeCalls)
+			if run.resumeCalls != 1 {
+				t.Fatalf("resume calls=%d, want 1", run.resumeCalls)
 			}
-			if startCalls != 2 {
-				t.Fatalf("start calls=%d, want 2 (the original and the post-resume retry)", startCalls)
+			if run.startCalls != 2 {
+				t.Fatalf("start calls=%d, want 2 (the original and the post-resume retry)", run.startCalls)
 			}
 
 			var wire appwire.WireError
-			if !errors.As(err, &wire) {
-				t.Fatalf("turn/start error %T=%v, want a WireError", err, err)
+			if !errors.As(run.err, &wire) {
+				t.Fatalf("turn/start error %T=%v, want a WireError", run.err, run.err)
 			}
 			data, ok := wire.Data.(appwire.ErrorData)
 			if !ok {
@@ -227,6 +199,127 @@ func TestHubRPCTurnStartRetryCorrelation(t *testing.T) {
 			}
 			tc.check(t, wire, data)
 		})
+	}
+}
+
+// startAfterResumeEnv names the saved past session a scripted StartTurn or
+// resume call runs against.
+type startAfterResumeEnv struct {
+	ref       string
+	sessionID string
+}
+
+// startAfterResumePlan scripts one turn/start request that resumed an exited
+// session and retried the start.
+type startAfterResumePlan struct {
+	// mutationID is the request's clientMutationId.
+	mutationID string
+	// start returns the StartTurn result for the 1-based call.
+	start func(call int, env startAfterResumeEnv) (appwire.TurnStartResponse, error)
+	// resume scripts the resume call. A nil error resumes successfully with the
+	// source's thread. A nil resume leaves resumeTurnStartThread at its
+	// production implementation.
+	resume func(env startAfterResumeEnv) error
+	// resolve, when non-nil, scripts source resolution for the 1-based call; a
+	// nil error resolves to the scripted source.
+	resolve func(call int, env startAfterResumeEnv) error
+	// readErr, when non-nil, makes the source's preflight ThreadRead fail.
+	readErr error
+	// store, when non-nil, is installed as WebConfig.DeletionStore.
+	store *hubcore.DeletionStore
+}
+
+// startAfterResumeResult records what one driven turn/start request returned
+// and how many times it resolved the source, called StartTurn and resumed.
+type startAfterResumeResult struct {
+	raw          any
+	err          error
+	sessionID    string
+	startCalls   int
+	resumeCalls  int
+	resolveCalls int
+}
+
+// resumeSucceeds scripts a resume that reports the session live again with the
+// source's thread.
+func resumeSucceeds(startAfterResumeEnv) error { return nil }
+
+// startAfterResume seeds a saved past session, builds the scripted source
+// thread literal and installs the scripted source resolver and resume hooks,
+// then dispatches turn/start with plan.mutationID.
+func startAfterResume(t *testing.T, plan startAfterResumePlan) startAfterResumeResult {
+	t.Helper()
+	oldResolve, oldResume := resolveTurnStartSource, resumeTurnStartThread
+	t.Cleanup(func() {
+		resolveTurnStartSource, resumeTurnStartThread = oldResolve, oldResume
+	})
+
+	// The ref must be one the hub knows, or the handler returns the first
+	// failure unchanged and never resumes at all.
+	root := t.TempDir()
+	workingDir := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-past-0000000000")
+	sessionID := buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
+	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	ref := "local:" + sessionID
+	env := startAfterResumeEnv{ref: ref, sessionID: sessionID}
+
+	startCalls := 0
+	source := &scriptedAppSource{
+		id: "local",
+		thread: appwire.Thread{
+			ID:        sessionID,
+			SessionID: sessionID,
+			Source:    "local",
+			Evener: appwire.EvenerThread{
+				Ref:          ref,
+				Capabilities: appwire.ThreadCapabilities{Send: true},
+			},
+		},
+		startTurn: func(context.Context, appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+			startCalls++
+			return plan.start(startCalls, env)
+		},
+	}
+	var registered appsource.Source = source
+	if plan.readErr != nil {
+		registered = &deletionPreflightSource{scriptedAppSource: source, readErr: plan.readErr}
+	}
+
+	resolveCalls := 0
+	resolveTurnStartSource = func(*appsource.Registry, string, string) (appsource.Source, error) {
+		resolveCalls++
+		if plan.resolve != nil {
+			if err := plan.resolve(resolveCalls, env); err != nil {
+				return nil, err
+			}
+		}
+		return registered, nil
+	}
+	resumeCalls := 0
+	if plan.resume != nil {
+		resumeTurnStartThread = func(context.Context, hubcore.WebConfig, *appsource.Registry, appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
+			resumeCalls++
+			if err := plan.resume(env); err != nil {
+				return appwire.ThreadResumeResponse{}, err
+			}
+			return appwire.ThreadResumeResponse{Thread: source.thread}, nil
+		}
+	}
+
+	server := newHubAppServer(hubcore.WebConfig{Past: past, DeletionStore: plan.store}, appsource.NewRegistry())
+	raw, err := exactDispatch(context.Background(), t, server, appwire.MethodTurnStart, appwire.TurnStartParams{
+		Ref:              ref,
+		ClientMutationID: plan.mutationID,
+		Input:            []appwire.InputItem{{Type: "text", Text: "do the thing"}},
+	})
+	return startAfterResumeResult{
+		raw:          raw,
+		err:          err,
+		sessionID:    sessionID,
+		startCalls:   startCalls,
+		resumeCalls:  resumeCalls,
+		resolveCalls: resolveCalls,
 	}
 }
 
