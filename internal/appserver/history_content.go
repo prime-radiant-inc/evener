@@ -47,6 +47,12 @@ func HandleThreadHistory(router *Router, read apphistory.ReadFunc, list apphisto
 	})
 }
 
+// HistoryDiagnosticsRequested keeps the client's preference available inside
+// the projection gate after window normalization consumes the coarse flags.
+func HistoryDiagnosticsRequested(ctx context.Context) bool {
+	return historyContent(ctx).Selection().Diagnostics()
+}
+
 func historyContent(ctx context.Context) *apphistory.Filter {
 	request, _ := ctx.Value(historyContentContextKey{}).(historyContentRequest)
 	return request.filter

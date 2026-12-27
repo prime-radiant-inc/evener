@@ -230,10 +230,14 @@ func trimDiscoveryRows(rows []appwire.Thread) {
 }
 
 func (o *sessionOperations) turnsFromRead(ctx context.Context, p appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-	read, err := o.read(ctx, appwire.ThreadReadParams{
+	mode := readThread
+	if p.MessagesOnly() {
+		mode = readMessageWindow
+	}
+	read, err := o.readCore(ctx, appwire.ThreadReadParams{
 		Ref: p.Ref, ThreadID: p.ThreadID, IncludeTurns: true, ItemLimit: p.ItemLimit,
 		ThreadWindowParams: p.ThreadWindowParams,
-	}, false)
+	}, false, mode)
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
 	}
@@ -245,7 +249,7 @@ func (o *sessionOperations) turnsFromRead(ctx context.Context, p appwire.ThreadT
 func (o *sessionOperations) turns(ctx context.Context, p appwire.ThreadTurnsListParams) (result appwire.ThreadTurnsListResponse, resultErr error) {
 	p.Ref = canonicalTurnsListRef(p.Ref, p.ThreadID)
 	if p.Cursor == "" {
-		messagesOnly := p.TurnWindow != nil && slices.Equal(p.ItemTypes, []string{"messages"})
+		messagesOnly := p.MessagesOnly()
 		if messagesOnly && o.relays != nil {
 			timing := &messageWindowTiming{started: time.Now(), source: "none"}
 			ctx = context.WithValue(ctx, messageWindowTimingKey{}, timing)

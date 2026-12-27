@@ -3156,7 +3156,7 @@ func TestSessionOperationsTurnsPreservesWindowSelectorsOnInitialRead(t *testing.
 		t.Fatalf("initial windowed turns read: %v", err)
 	}
 	got := <-readParams
-	if !got.IncludeTurns || got.Ref != "local:windowed" || got.ItemLimit != 7 {
+	if !got.IncludeTurns || got.Ref != "local:windowed" || got.ItemLimit != 7 || !got.Selection().Diagnostics() {
 		t.Fatalf("base read params = %+v", got)
 	}
 	if got.TurnWindow == nil || *got.TurnWindow != *window.TurnWindow ||
@@ -3170,6 +3170,9 @@ func TestSessionOperationsTurnsPreservesWindowSelectorsOnInitialRead(t *testing.
 func TestSessionOperationsTurnsPacksWindowByExactType(t *testing.T) {
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		if params.Selection().Diagnostics() || params.Subscribe {
+			t.Error("message window requested diagnostics or a subscription")
+		}
 		turnID := "turn_1"
 		items := []appwire.ThreadItem{
 			{Type: "agentMessage", ID: "message", TurnID: turnID, TranscriptKey: "message", Position: &appwire.ThreadItemPosition{Entry: 1}, Text: strings.Repeat("answer", 2_000), Version: 1},

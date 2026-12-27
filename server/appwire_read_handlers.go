@@ -244,7 +244,8 @@ var threadReadAfterCutHook func()
 // projection gate. Projection and disk reads happen only after releasing it.
 // Legacy calls retain their existing capture behavior.
 func (s *Server) appThreadReadCutForRequest(ctx context.Context, params appwire.ThreadReadParams) (cut appThreadReadCut) {
-	capture := func() { cut = s.appThreadReadCutForTarget(params, s.appThreadIDForRead(params)) }
+	messagesOnly := params.IncludeTurns && !params.Subscribe && params.MessagesOnly() && !appserver.HistoryDiagnosticsRequested(ctx)
+	capture := func() { cut = s.captureThreadRead(params, s.appThreadIDForRead(params), messagesOnly) }
 	if appwire.HistoryServingFactsRequested(ctx) {
 		s.appServer.CommitProjection(func() []appserver.SequencedNotification { capture(); return nil })
 	} else {
@@ -257,10 +258,11 @@ func (s *Server) appThreadReadCutForRequest(ctx context.Context, params appwire.
 // the thread envelope, and the thread's overlay and resync epoch. Its history
 // is projected after the cut (finishAppThreadRead).
 type appThreadReadCut struct {
-	response appwire.ThreadReadResponse
-	found    bool
-	history  *threadHistory
-	capture  historyCapture
+	messagesOnly bool
+	response     appwire.ThreadReadResponse
+	found        bool
+	history      *threadHistory
+	capture      historyCapture
 }
 
 // appThreadReadCutForTarget captures the exact target selected under the
@@ -288,9 +290,18 @@ type appThreadReadCut struct {
 // leaf lock, and this capture never calls the session. Explicit pending-ask
 // pages sample their owner separately, outside the read cut and projection locks.
 func (s *Server) appThreadReadCutForTarget(params appwire.ThreadReadParams, threadID string) appThreadReadCut {
+	return s.captureThreadRead(params, threadID, false)
+}
+
+func (s *Server) captureThreadRead(params appwire.ThreadReadParams, threadID string, messagesOnly bool) appThreadReadCut {
 	var thread appwire.Thread
 	var ok bool
-	if params.ItemsView == appwire.ItemsViewOutline {
+	if messagesOnly {
+		thread, ok = s.appThreadForIDWithDiagnostics(threadID, func(DetailedStatus) *appwire.EvenerDiagnostics { return nil })
+		// A descendant already has a materialized projection. Drop its diagnostics
+		// on this copy, leaving the live row intact.
+		thread.Evener.Diagnostics = nil
+	} else if params.ItemsView == appwire.ItemsViewOutline {
 		thread, ok = s.appThreadForIDWithDiagnostics(threadID, appOutlineDiagnosticsFromDetailedStatus)
 	} else {
 		thread, ok = s.appThreadForID(threadID)
@@ -302,12 +313,17 @@ func (s *Server) appThreadReadCutForTarget(params appwire.ThreadReadParams, thre
 	// addressed child's durable queue and mutation receipts.
 	thread.Evener.MutationStateAuthoritative = threadID == s.appProjectionThreadID()
 	cut := appThreadReadCut{
-		response: appwire.ThreadReadResponse{Thread: thread, RequestGeneration: params.RequestGeneration, BootGeneration: s.bootGenerationFor(threadID), ServingFacts: &appwire.HistoryServingFacts{ServedFrom: "live-daemon", AsOf: time.Now().UTC().Format(time.RFC3339Nano), InstanceID: thread.Evener.InstanceID}},
-		found:    true,
-		history:  s.appHistoryForID(threadID),
+		messagesOnly: messagesOnly,
+		response:     appwire.ThreadReadResponse{Thread: thread, RequestGeneration: params.RequestGeneration, BootGeneration: s.bootGenerationFor(threadID), ServingFacts: &appwire.HistoryServingFacts{ServedFrom: "live-daemon", AsOf: time.Now().UTC().Format(time.RFC3339Nano), InstanceID: thread.Evener.InstanceID}},
+		found:        true,
+		history:      s.appHistoryForID(threadID),
 	}
 	if cut.history != nil {
-		cut.capture = cut.history.capture()
+		if messagesOnly {
+			cut.capture.epoch = cut.history.Epoch()
+		} else {
+			cut.capture = cut.history.capture()
+		}
 		cut.response.Epoch = cut.capture.epoch
 		cut.response.BootGeneration = cut.history.bootGeneration
 	}
@@ -336,7 +352,7 @@ func (s *Server) finishAppThreadRead(params appwire.ThreadReadParams, cut appThr
 			var err error
 			if params.TurnWindow != nil {
 				var transfer *appwire.ThreadWindowResult
-				turns, snapshot, latestExecutionTurnID, transfer, overlay, err = cut.history.turnWindow(cut.capture, cut.history.ref, *params.TurnWindow, params.WindowTransfer)
+				turns, snapshot, latestExecutionTurnID, transfer, overlay, err = cut.history.turnWindow(cut.capture, cut.history.ref, *params.TurnWindow, params.WindowTransfer, cut.messagesOnly)
 				response.Window = transfer
 			} else {
 				turns, olderCursor, snapshot, latestExecutionTurnID, overlay, err = cut.history.latest(cut.capture, cut.history.ref, params.ItemLimit, params.ItemsView)

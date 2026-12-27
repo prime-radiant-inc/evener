@@ -1398,7 +1398,7 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	// A live window is authoritative. Read saved turns only as the compatibility
 	// fallback for a live source that returned none; the metadata merged below
 	// does not use pastThreadForRead's full-transcript usage or failure scans.
-	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
+	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline && params.Selection().Diagnostics()
 	needsSavedDiagnostics := live.Evener.Diagnostics == nil || liveDiagnosticsArePartial(live)
 	meta, err := entry.MetaFor()
 	if err != nil {

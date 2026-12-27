@@ -144,6 +144,20 @@ func ThreadWindowSourceIncarnation(incarnation string) (string, bool) {
 
 func (s ThreadContentSelection) Diagnostics() bool { return s&excludeDiagnostics == 0 }
 
+// MessageContent requests conversation text and human steering without diagnostics.
+func MessageContent() ThreadContentParams {
+	no := false
+	return ThreadContentParams{
+		IncludeThinking: &no, IncludeToolCalls: &no, IncludeToolCallIntents: &no,
+		IncludeSystemMessages: &no, IncludeDiagnostics: &no,
+	}
+}
+
+// MessagesOnly reports a window that selects exactly the conversation.
+func (p ThreadWindowParams) MessagesOnly() bool {
+	return p.TurnWindow != nil && slices.Equal(p.ItemTypes, []string{"messages"})
+}
+
 // NormalizeWindowContent translates the one coarse window selection with an
 // exact-type equivalent — the messages shape — into itemTypes and clears the
 // coarse flags. A windowed request carries exactly one content filter: the
@@ -153,12 +167,7 @@ func NormalizeWindowContent(window *ThreadTurnWindow, params ThreadContentParams
 	if window == nil || params == (ThreadContentParams{}) {
 		return params, itemTypes, nil
 	}
-	no := false
-	messagesOnly := ThreadContentParams{
-		IncludeThinking: &no, IncludeToolCalls: &no, IncludeToolCallIntents: &no,
-		IncludeSystemMessages: &no, IncludeDiagnostics: &no,
-	}
-	if params.Selection() != messagesOnly.Selection() {
+	if params.Selection() != MessageContent().Selection() {
 		return ThreadContentParams{}, nil, InvalidParams("window content selection must use exact itemTypes")
 	}
 	types := slices.Clone(itemTypes)

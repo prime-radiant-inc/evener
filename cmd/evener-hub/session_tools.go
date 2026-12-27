@@ -1316,7 +1316,7 @@ func isMetadataRead(ctx context.Context) bool {
 // readMetadata answers evener/thread/metadata/read with one non-subscribing
 // metadata snapshot (without turns, overlays, or diagnostics). It reuses the
 // shared read ladder (validation, deletion fence, roster/restart recovery,
-// saved-history fallback, and response normalization) in directSnapshot mode so
+// saved-history fallback, and response normalization) in readDirectSnapshot mode so
 // live sources read with Subscribe:false without spawning or mutating any hub
 // relay session.
 func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.ThreadMetadataReadParams) (appwire.ThreadReadResponse, error) {
@@ -1332,7 +1332,7 @@ func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.Thr
 		IncludeTurns: false,
 		Subscribe:    false,
 	}
-	resp, err := o.readCore(withMetadataRead(ctx), readParams, false, true)
+	resp, err := o.readCore(withMetadataRead(ctx), readParams, false, readDirectSnapshot)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
@@ -1405,10 +1405,18 @@ func (o *sessionOperations) retainedFetchRead(ctx context.Context, params appwir
 }
 
 func (o *sessionOperations) read(ctx context.Context, params appwire.ThreadReadParams, capture bool) (appwire.ThreadReadResponse, error) {
-	return o.readCore(ctx, params, capture, false)
+	return o.readCore(ctx, params, capture, readThread)
 }
 
-func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadReadParams, capture, directSnapshot bool) (appwire.ThreadReadResponse, error) {
+type threadReadMode uint8
+
+const (
+	readThread threadReadMode = iota
+	readDirectSnapshot
+	readMessageWindow
+)
+
+func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadReadParams, capture bool, mode threadReadMode) (appwire.ThreadReadResponse, error) {
 	appserver.MarkSlowRead(ctx, "resolve", appwire.Ref{})
 	cfg, sources, relays := o.cfg, o.sources, o.relays
 	if err := params.ValidateAnswerContinuation(); err != nil {
@@ -1520,7 +1528,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
 	}
 	readSource := func(readCtx context.Context, target appsource.Source, readParams appwire.ThreadReadParams) (*hubThreadReadResult, error) {
-		if directSnapshot {
+		if mode == readDirectSnapshot {
 			readParams.Subscribe = false
 			var response appwire.ThreadReadResponse
 			var err error
@@ -1541,6 +1549,12 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			// for readMetadata to discard them.
 			response.Thread.Turns = nil
 			return &hubThreadReadResult{response: response}, nil
+		}
+		// The owner packs exclusions and continuations, but never returns
+		// the thread envelope for a turns list. Request only message bodies
+		// on the local window transfer, keeping every other read unchanged.
+		if _, local := target.(*appsource.LocalDaemonSource); local && mode == readMessageWindow && readParams.MessagesOnly() {
+			readParams.ThreadContentParams = appwire.MessageContent()
 		}
 		timing, _ := readCtx.Value(messageWindowTimingKey{}).(*messageWindowTiming)
 		var started time.Time
@@ -1799,6 +1813,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	if savedPageMerged {
 		resp.Thread = mergeSavedPastThreadForRead(resp.Thread, *pastPage, wantPastTurns)
 	} else {
+		if mode == readMessageWindow {
+			// Saved roots can still be needed for attachment routes. Do not
+			// reconstruct a diagnostics block that the daemon omitted.
+			savedParams.ThreadContentParams = appwire.MessageContent()
+		}
 		resp.Thread, err = mergePastThreadForRead(ctx, cfg, savedParams, resp.Thread, wantPastTurns)
 	}
 	resp.Thread = applyThreadResumeRequirement(ctx, cfg, params.Ref, params.ThreadID, resp.Thread)
