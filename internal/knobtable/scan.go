@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"primeradiant.com/evener/identifier"
 )
 
 // goSource is one non-test Go file: where it lives and what it says.
@@ -28,7 +30,10 @@ func (s goSource) dir() string { return filepath.ToSlash(filepath.Dir(s.path)) }
 // to hold.
 func RepoFiles(root string, pathspecs ...string) ([]string, error) {
 	args := append([]string{"-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"}, pathspecs...)
-	listing, err := exec.CommandContext(context.Background(), "git", args...).Output()
+	cmd := exec.CommandContext(context.Background(), "git", args...)
+	// The root names the repository; an exported GIT_DIR must not redirect it.
+	cmd.Env = identifier.FilteredGitEnvironment(os.Environ())
+	listing, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("listing %v in %s: %w", pathspecs, root, err)
 	}

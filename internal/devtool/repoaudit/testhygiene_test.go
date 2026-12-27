@@ -228,6 +228,24 @@ func TestTestHygieneRatchetsAreRegistered(t *testing.T) {
 	t.Errorf("test-hygiene-ratchets is not in checks")
 }
 
+// TestHygieneCountsIgnoreAmbientRepositorySelection proves the inventory
+// reads the fixture's own repository even when the environment selects
+// another one, as a worktree wrapper's exported GIT_DIR does.
+func TestHygieneCountsIgnoreAmbientRepositorySelection(t *testing.T) {
+	sleepy := "package pkg\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestSleepy(t *testing.T) { time.Sleep(time.Second) }\n"
+	fixture := writeTestTree(t, map[string]string{"pkg/sleepy_test.go": sleepy})
+	other := writeTestTree(t, map[string]string{"elsewhere/quiet_test.go": "package elsewhere\n"})
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+	counts, err := countTestHygieneSites(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := counts.realSleep; got != 1 {
+		t.Fatalf("real sleeps = %d, want 1 from the fixture's own repository", got)
+	}
+}
+
 func TestHygieneCountsLeaveOutGitIgnoredTestTrees(t *testing.T) {
 	t.Parallel()
 	sleepy := "package pkg\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestSleepy(t *testing.T) { time.Sleep(time.Second) }\n"
