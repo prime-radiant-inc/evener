@@ -783,6 +783,77 @@ func TestOutputRecoversPendingMetadataWhenFinalSidecarIsStale(t *testing.T) {
 	}
 }
 
+func TestOutputRecoversPendingMetadataAcrossCompaction(t *testing.T) {
+	tests := []struct {
+		name           string
+		content        string
+		finalMeta      outputMeta
+		pendingMeta    outputMeta
+		reopenCap      int64
+		wantStatsTotal int64
+		wantStatsStart int64
+		wantData       string
+		wantTotal      int64
+	}{
+		{
+			// The pending compaction keeps only "new\n", so readers already start there.
+			name: "before destructive prune", content: "old\nnew\n",
+			finalMeta:   outputMeta{TotalBytes: int64(len("old\n")), RetainedStart: 0, RetainedSHA256: outputBytesSHA256([]byte("old\n"))},
+			pendingMeta: outputMeta{TotalBytes: int64(len("old\nnew\n")), RetainedStart: int64(len("old\n")), RetainedSHA256: outputBytesSHA256([]byte("new\n"))},
+			reopenCap:   int64(len("new\n")), wantStatsTotal: int64(len("old\nnew\n")), wantStatsStart: int64(len("old\n")), wantData: "new\n", wantTotal: int64(len("old\nnew\n")),
+		},
+		{
+			name: "final retained exceeds discarded prefix", content: "bcdefg",
+			finalMeta:   outputMeta{TotalBytes: int64(len("abcdef")), RetainedStart: int64(len("a")), RetainedSHA256: outputBytesSHA256([]byte("bcdef"))},
+			pendingMeta: outputMeta{TotalBytes: int64(len("abcdefg")), RetainedStart: int64(len("ab")), RetainedSHA256: outputBytesSHA256([]byte("cdefg"))},
+			reopenCap:   int64(len("cdefg")), wantStatsTotal: int64(len("abcdefg")), wantStatsStart: int64(len("ab")), wantData: "cdefg", wantTotal: int64(len("abcdefg")),
+		},
+		{
+			name: "discarded prefix exceeds final retained", content: "bcdefghijkl",
+			finalMeta:   outputMeta{TotalBytes: int64(len("abcdef")), RetainedStart: int64(len("a")), RetainedSHA256: outputBytesSHA256([]byte("bcdef"))},
+			pendingMeta: outputMeta{TotalBytes: int64(len("abcdefghijkl")), RetainedStart: int64(len("abcdefg")), RetainedSHA256: outputBytesSHA256([]byte("hijkl"))},
+			reopenCap:   int64(len("hijkl")), wantStatsTotal: int64(len("abcdefghijkl")), wantStatsStart: int64(len("abcdefg")), wantData: "hijkl", wantTotal: int64(len("abcdefghijkl")),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "job_A.log")
+			if err := os.WriteFile(path, []byte(tt.content), 0o644); err != nil {
+				t.Fatalf("write unpruned output: %v", err)
+			}
+			if err := writeOutputMetaFile(outputMetaPath(path), tt.finalMeta); err != nil {
+				t.Fatalf("write stale final metadata: %v", err)
+			}
+			if err := writeOutputMetaFile(outputPendingMetaPath(outputMetaPath(path)), tt.pendingMeta); err != nil {
+				t.Fatalf("write pending metadata: %v", err)
+			}
+
+			total, visibleStart, err := OutputFileStats(path)
+			if err != nil {
+				t.Fatalf("stats with pending metadata: %v", err)
+			}
+			if total != tt.wantStatsTotal || visibleStart != tt.wantStatsStart {
+				t.Fatalf("stats total=%d visibleStart=%d, want %d/%d", total, visibleStart, tt.wantStatsTotal, tt.wantStatsStart)
+			}
+
+			o, err := OpenOutput(path, tt.reopenCap)
+			if err != nil {
+				t.Fatalf("reopen with pending metadata: %v", err)
+			}
+			data, total, truncated, err := o.Tail(1024)
+			if err != nil {
+				t.Fatalf("tail: %v", err)
+			}
+			if !bytes.Equal(data, []byte(tt.wantData)) {
+				t.Fatalf("tail = %q, want %q", data, tt.wantData)
+			}
+			if total != tt.wantTotal || !truncated {
+				t.Fatalf("total=%d truncated=%v, want %d/true", total, truncated, tt.wantTotal)
+			}
+		})
+	}
+}
+
 func TestOutputRecoversPendingMetadataBeforeDestructivePrune(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "job_A.log")
 	retained := []byte("new\n")
