@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -75,8 +76,9 @@ func TestTerminalDrainExitsDespiteWatchSendResidue(t *testing.T) {
 	}))
 
 	// TRIPWIRE: scripted adapter, in-memory residue, no real I/O. The fixed
-	// drain returns on its first pass; 10s only fires on the #329 livelock.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// drain returns on its first pass; testwait.Budget is the shared hang
+	// ceiling and only fires on the #329 livelock.
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "do the task", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
