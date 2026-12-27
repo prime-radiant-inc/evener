@@ -23,6 +23,16 @@ Commands for finding out what a session did, and recovering a lost transcript. [
 
 A failed or interrupted call does not show that nothing happened. Check the recorded outcome and the files before repeating anything that writes, spends money or changes a remote host.
 
+## Check a quiet session
+
+If a working row says **Quiet** or **May be stuck**, check the
+last turn, pending requests, running subagents, and job status.
+The three- and ten-minute hints measure session activity across
+the tree. A long model call can be healthy. A tool can print
+output without finishing. For a shell job, `quiet_for_ms` measures
+that command's silence. Check its retained output before deciding
+whether to ask for a stop or retry.
+
 ## Separate a failed read from a lost connection
 
 Preserve the exact error, the session reference, and the host. Reconnect
