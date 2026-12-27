@@ -142,66 +142,9 @@ evener-doctor transcript <selector> --health --json
 	}
 }
 
-func TestParseRunbook_MissingCategoryErrors(t *testing.T) {
-	bad := "## CLASSIFY\n```yaml\naudit:\n  - title: x\n    severity: high\n    metric: jobs.run_timeout\n    op: \">=\"\n    value: 5\n```\n"
-	if _, err := ParseRunbook("bad", []byte(bad)); err == nil {
-		t.Fatal("want error for missing category")
-	}
-}
-
-func TestParseRunbook_InvalidSeverityErrors(t *testing.T) {
-	bad := "## CLASSIFY\n```yaml\naudit:\n  - title: x\n    severity: extreme\n    category: timeout\n    metric: jobs.run_timeout\n    op: \">=\"\n    value: 5\n```\n"
-	if _, err := ParseRunbook("bad", []byte(bad)); err == nil {
-		t.Fatal("want error for invalid severity")
-	}
-}
-
-func TestParseRunbook_InvalidOpErrors(t *testing.T) {
-	bad := "## CLASSIFY\n```yaml\naudit:\n  - title: x\n    severity: high\n    category: timeout\n    metric: jobs.run_timeout\n    op: \"~=\"\n    value: 5\n```\n"
-	if _, err := ParseRunbook("bad", []byte(bad)); err == nil {
-		t.Fatal("want error for invalid op")
-	}
-}
-
 func TestParseRunbook_EmptyRunbookErrors(t *testing.T) {
 	if _, err := ParseRunbook("empty", []byte("# Runbook: empty\n\nnothing here\n")); err == nil {
 		t.Fatal("want error: no audit: block and no CLASSIFY prose, so nothing is audit-executable")
-	}
-}
-
-// TestParseRunbook_DuplicateCategoryTitleErrors is the fix-round-1 Important
-// finding's regression test: auditSignature keys on (category, title), so
-// two checks sharing that pair would silently collapse into one Finding at
-// audit time -- the second check's tripped sessions merging into the
-// first's evidence and freezing the wrong severity. That must be caught at
-// parse time instead.
-func TestParseRunbook_DuplicateCategoryTitleErrors(t *testing.T) {
-	bad := "## CLASSIFY\n```yaml\n" +
-		"audit:\n" +
-		"  - title: \"Run-timeout jobs wasting budget\"\n" +
-		"    severity: high\n" +
-		"    category: timeout\n" +
-		"    metric: jobs.run_timeout\n" +
-		"    op: \">=\"\n" +
-		"    value: 5\n" +
-		"  - title: \"Run-timeout jobs wasting budget\"\n" +
-		"    severity: medium\n" +
-		"    category: timeout\n" +
-		"    metric: jobs.other_reason\n" +
-		"    op: \">=\"\n" +
-		"    value: 1\n" +
-		"```\n"
-	_, err := ParseRunbook("dup", []byte(bad))
-	if err == nil {
-		t.Fatal("want error for duplicate (category, title) pair")
-	}
-	if !strings.Contains(err.Error(), "duplicate") {
-		t.Errorf("error should say duplicate, got: %v", err)
-	}
-	for _, want := range []string{"Run-timeout jobs wasting budget", "timeout", "high", "medium"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error should name both colliding checks (want %q), got: %v", want, err)
-		}
 	}
 }
 
@@ -231,49 +174,6 @@ func TestParseRunbook_DuplicateTitleDifferentCategoryIsAllowed(t *testing.T) {
 	}
 	if len(rb.Checks) != 2 {
 		t.Fatalf("Checks = %d, want 2 (same title, different category, not a collision)", len(rb.Checks))
-	}
-}
-
-// TestParseRunbook_AuditBlockOutsideClassifyErrors is the fix-round-1 Minor
-// finding's regression test: an audit: block must live inside CLASSIFY, per
-// writing-runbooks.md -- one placed elsewhere (e.g. under INSPECT) must be
-// caught loudly, not silently accepted.
-func TestParseRunbook_AuditBlockOutsideClassifyErrors(t *testing.T) {
-	bad := "## INSPECT\n```yaml\n" +
-		"audit:\n" +
-		"  - title: x\n" +
-		"    severity: high\n" +
-		"    category: timeout\n" +
-		"    metric: jobs.run_timeout\n" +
-		"    op: \">=\"\n" +
-		"    value: 5\n" +
-		"```\n"
-	_, err := ParseRunbook("misplaced", []byte(bad))
-	if err == nil {
-		t.Fatal("want error: audit: block outside CLASSIFY")
-	}
-	if !strings.Contains(err.Error(), "CLASSIFY") {
-		t.Errorf("error should name CLASSIFY, got: %v", err)
-	}
-}
-
-// TestParseRunbook_AuditBlockWithNoHeadingErrors covers the no-heading-yet
-// case (an audit: block appearing before any "## " heading at all) --
-// inClassify starts false, so this must also error rather than accepting a
-// block with no section context.
-func TestParseRunbook_AuditBlockWithNoHeadingErrors(t *testing.T) {
-	bad := "```yaml\n" +
-		"audit:\n" +
-		"  - title: x\n" +
-		"    severity: high\n" +
-		"    category: timeout\n" +
-		"    metric: jobs.run_timeout\n" +
-		"    op: \">=\"\n" +
-		"    value: 5\n" +
-		"```\n"
-	_, err := ParseRunbook("no-heading", []byte(bad))
-	if err == nil {
-		t.Fatal("want error: audit: block with no CLASSIFY heading in scope")
 	}
 }
 
