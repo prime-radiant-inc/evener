@@ -890,6 +890,7 @@ func TestAgentShardsEnvValidation(t *testing.T) {
 		{"AGENT_SHARD_COUNT", "banana", nil},
 		{"AGENT_SHARD_COUNT", "0", nil},
 		{"AGENT_SHARD_PARALLEL", "-3", nil},
+		{"AGENT_SHARD_PARALLEL", "0", nil},
 		// The survey pass's width is parsed by the same positive-int check as
 		// the shard width.
 		{"AGENT_SHARD_SURVEY_PARALLEL", "-2", []string{"AGENT_SHARD_COUNT=2", "AGENT_SHARD_PARALLEL=1"}},
