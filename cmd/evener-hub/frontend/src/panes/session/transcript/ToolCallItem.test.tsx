@@ -1550,6 +1550,266 @@ function expectOpenedDocument(
   expect(documentPaneState(document)?.reference).toEqual(reference);
 }
 
+const openBesideScratchDir = "/private/var/folders/evener-501/scratch/sess/sess";
+const openBesideArtifactsDir = "/state/p/sessions/s1/artifacts";
+
+type OpenedDocument = Parameters<typeof expectOpenedDocument>[1];
+type OpenedDocumentReference = Parameters<typeof expectOpenedDocument>[2];
+
+type OpenBesideOpeningRow = [
+  name: string,
+  cwd: string,
+  served: { artifactsDir?: string; scratchDir?: string },
+  level: "activity" | "full",
+  scope: string,
+  rowItem: ItemModel,
+  params: OpenedDocument,
+  reference: OpenedDocumentReference,
+];
+
+const openBesideOpeningRows: OpenBesideOpeningRow[] = [
+  [
+    "a read_file card in the session cwd shows an Open beside control that opens the doc pane",
+    "/home/proj",
+    {},
+    "activity",
+    "test:open-beside-file",
+    item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/src/a.ts" }) }),
+    { session: "ref_a", path: "src/a.ts", kind: "file" },
+    {
+      path: "src/a.ts",
+      cwd: "/home/proj",
+      readTarget: "/home/proj/src/a.ts",
+      provenance: "absolute",
+    },
+  ],
+  [
+    "an outlined write_file whose stripped path is the tool name opens that file",
+    "/home/proj",
+    {},
+    "activity",
+    "test:open-beside-outlined-tool-named-file",
+    outlinedItem("write_file stripped named write_file"),
+    { session: "ref_a", path: "write_file", kind: "file" },
+    {
+      path: "write_file",
+      cwd: "/home/proj",
+      readTarget: "/home/proj/write_file",
+      provenance: "relative",
+    },
+  ],
+  [
+    "a write_file card outside the cwd opens its scratch file beside, not a workspace twin",
+    "/home/proj",
+    { scratchDir: openBesideScratchDir },
+    "activity",
+    "test:open-beside-write-scratch",
+    item({
+      toolName: "write_file",
+      argumentsJSON: JSON.stringify({
+        file_path: `${openBesideScratchDir}/report.md`,
+        content: "# Written in scratch\n",
+      }),
+      output: `wrote 21 bytes to ${openBesideScratchDir}/report.md`,
+      status: "completed",
+    }),
+    {
+      session: "ref_a",
+      path: "report.md",
+      root: "scratch",
+      scratchTarget: `${openBesideScratchDir}/report.md`,
+      kind: "file",
+    },
+    {
+      path: "report.md",
+      cwd: openBesideScratchDir,
+      readTarget: `${openBesideScratchDir}/report.md`,
+      provenance: "absolute",
+      root: "scratch",
+    },
+  ],
+  [
+    "a urls_add file link inside the session's artifacts opens beside",
+    "/home/proj",
+    { artifactsDir: openBesideArtifactsDir },
+    "full",
+    "test:urls-add-artifacts",
+    item({
+      toolName: "urls_add",
+      argumentsJSON: JSON.stringify({ url: `file://${openBesideArtifactsDir}/reports/audit.md` }),
+      status: "completed",
+    }),
+    {
+      session: "ref_a",
+      path: "reports/audit.md",
+      root: "artifacts",
+      artifactTarget: `${openBesideArtifactsDir}/reports/audit.md`,
+      kind: "file",
+    },
+    {
+      path: "reports/audit.md",
+      cwd: openBesideArtifactsDir,
+      readTarget: `${openBesideArtifactsDir}/reports/audit.md`,
+      provenance: "absolute",
+      root: "artifacts",
+    },
+  ],
+  [
+    "a read_file card on an image file opens beside as an image (DECISION C: kind:image)",
+    "/home/proj",
+    {},
+    "activity",
+    "test:open-beside-image",
+    item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/assets/logo.png" }) }),
+    { session: "ref_a", path: "assets/logo.png", kind: "image" },
+    {
+      path: "assets/logo.png",
+      cwd: "/home/proj",
+      readTarget: "/home/proj/assets/logo.png",
+      provenance: "absolute",
+    },
+  ],
+];
+
+test.each(openBesideOpeningRows)("%s", (_name, cwd, served, level, scope, rowItem, params, reference) => {
+  const source = seedSourceThread("ref_a", cwd, served);
+  renderAtLevel(
+    makeTranscriptDisplayConfig({ kind: "preset", level }),
+    scope,
+    <ToolCallItem item={rowItem} turn={turn} live={false} sessionRef="ref_a" />,
+    source,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
+  expectOpenedDocument(source.sourcePaneId, params, reference);
+});
+
+function mountOpenBesideRefusal(
+  scope: string,
+  rowItem: ItemModel,
+  served?: { artifactsDir?: string; scratchDir?: string },
+): void {
+  const source = seedSourceThread("ref_a", "/home/proj", served);
+  renderAtLevel(
+    makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+    scope,
+    <ToolCallItem item={rowItem} turn={turn} live={false} sessionRef="ref_a" />,
+    source,
+  );
+}
+
+type OpenBesideRefusalRow = [name: string, mount: () => void, trailingWrapper: boolean];
+
+const openBesideRefusalRows: OpenBesideRefusalRow[] = [
+  [
+    "a read_file card outside the session cwd renders no Open beside control or trailing-anchor wrapper",
+    () =>
+      mountOpenBesideRefusal(
+        "test:open-beside-outside",
+        item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/etc/passwd" }) }),
+      ),
+    false,
+  ],
+  [
+    "an outlined write_file truncated arguments row whose arguments name no file shows no Open beside control",
+    () =>
+      mountOpenBesideRefusal(
+        "test:open-beside-outlined-no-path:write_file truncated arguments",
+        outlinedItem("write_file truncated arguments"),
+      ),
+    false,
+  ],
+  [
+    "an outlined write_file stripped truncated arguments row whose arguments name no file shows no Open beside control",
+    () =>
+      mountOpenBesideRefusal(
+        "test:open-beside-outlined-no-path:write_file stripped truncated arguments",
+        outlinedItem("write_file stripped truncated arguments"),
+      ),
+    false,
+  ],
+  [
+    "a write_file card outside every served root shows no Open beside control",
+    () =>
+      mountOpenBesideRefusal(
+        "test:open-beside-write-unserved",
+        item({
+          toolName: "write_file",
+          argumentsJSON: JSON.stringify({ file_path: "/etc/passwd", content: "no" }),
+          output: "wrote 2 bytes to /etc/passwd",
+          status: "completed",
+        }),
+        {
+          artifactsDir: openBesideArtifactsDir,
+          scratchDir: "/tmp/evener-1000/scratch/s1/s1",
+        },
+      ),
+    false,
+  ],
+  [
+    "a read_file card with no session ref shows no Open beside control",
+    () => {
+      const source = seedSourceThread("ref_a", "/home/proj");
+      const context = createTranscriptRenderContext({
+        config: makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+        surface: "readOnly",
+        thread: source.thread,
+        sourcePaneId: source.sourcePaneId,
+      });
+      render(
+        <TranscriptRenderProvider value={context}>
+          <ToolCallItem
+            item={item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/a.ts" }) })}
+            turn={turn}
+            live={false}
+            thread={source.thread}
+            renderContext={context}
+          />
+        </TranscriptRenderProvider>,
+      );
+    },
+    false,
+  ],
+  [
+    "a read_file card with no owning source pane shows no Open beside control",
+    () => {
+      const thread = seedThreadCwd("ref_a", "/home/proj");
+      const context = createTranscriptRenderContext({
+        config: makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+        surface: "readOnly",
+        thread,
+      });
+      render(
+        <TranscriptRenderProvider value={context}>
+          <ToolCallItem
+            item={item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/a.ts" }) })}
+            turn={turn}
+            live={false}
+            sessionRef="ref_a"
+            thread={thread}
+            renderContext={context}
+          />
+        </TranscriptRenderProvider>,
+      );
+    },
+    true,
+  ],
+  [
+    "a grep card (a directory/pattern tool, not a single file) shows no Open beside control",
+    () =>
+      mountOpenBesideRefusal(
+        "test:open-beside-grep",
+        item({ toolName: "grep", argumentsJSON: JSON.stringify({ pattern: "foo", path: "/home/proj/src" }) }),
+      ),
+    false,
+  ],
+];
+
+test.each(openBesideRefusalRows)("%s", (_name, mount, trailingWrapper) => {
+  mount();
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
+  expect(screen.queryByTestId("tool-row-trailing") !== null).toBe(trailingWrapper);
+});
+
 test("a read_file card in the session cwd shows an Open beside control that opens the doc pane", () => {
   resetThreadsStoreForTests();
   const source = seedSourceThread("ref_a", "/home/proj");
