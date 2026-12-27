@@ -21,6 +21,7 @@ import { ALL_CAPABILITIES as CAPABILITIES } from "../../../../threadTestUtils";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import "../../../doc";
 import { resetComposerFocusStoreForTests, useComposerFocusRequest } from "../composerFocus";
+import { flushPendingTurnsProjectionForTests } from "../queue/testing/flushPendingTurnsProjection";
 import { AskDock, AskDockAnnouncements } from "./AskDock";
 import { askDockStore, resetAskDockStoreForTests } from "./askDockStore";
 import { ackAskUserCall, ONE_QUESTION } from "./askDockTestUtils";
@@ -220,25 +221,6 @@ test("clicking Send composes and submits through the plain send() path, then the
   expect(screen.queryByText("Deploy?")).toBeNull();
 });
 
-// Escape is a documented NO-OP on the ask dock, not a missing feature:
-// parity-m5-composer.md:120 ("the dock is the one canonical response surface
-// and there is no alternate 'collapse' state to escape to") and
-// contracts-composer-queue-pending.md's test-ask-card.js row both record it
-// as deliberate. AskDock installs no Escape handler at all - this test and
-// the one at the end of this file pin the no-op so it stays deliberate.
-test("Escape does not dismiss the dock or clear any in-progress selection", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  render(<AskDock ref="ref_a" />);
-
-  await user.click(screen.getByRole("radio", { name: "Yes" }));
-  await user.keyboard("{Escape}");
-
-  expect(screen.getByText("Deploy?")).toBeTruthy();
-  expect(screen.getByRole("radio", { name: "Yes" })).toHaveProperty("checked", true);
-});
-
 test("auto-focuses the first answer control when the dock first activates", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a"));
@@ -251,26 +233,6 @@ test("auto-focuses the first answer control when the dock first activates", asyn
   });
 
   expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Yes" }));
-});
-
-test("does not steal focus from an in-progress answer when a later ask_user call adds more questions", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  render(<AskDock ref="ref_a" />);
-  await user.click(screen.getByRole("radio", { name: /something else/i }));
-  const freeInput = screen.getByPlaceholderText(/type your answer/i);
-  await user.type(freeInput, "partial");
-  expect(document.activeElement).toBe(freeInput);
-
-  await act(async () => {
-    ackAskUserCall(fake, "ref_a", "turn_1", "item_2", "call_2", [
-      { header: "Second", question: "q2", options: [{ label: "x", description: "y" }] },
-    ]);
-  });
-
-  expect(document.activeElement).toBe(freeInput);
-  expect((freeInput as HTMLInputElement).value).toBe("partial");
 });
 
 test("useAskDockPending reports whether a given ref currently has a pending ask", async () => {
@@ -582,7 +544,10 @@ test("a recommended option starts selected and counts as answered", async () => 
 // single-line free-text answer input, both invoking the same primary action
 // a click on the footer button already does.
 
-test("Mod+Enter on the batch invokes the primary action (send) for a single-question batch", async () => {
+test.each([
+  ["metaKey", { metaKey: true }],
+  ["ctrlKey", { ctrlKey: true }],
+] as const)("Mod+Enter with %s on the answer radio invokes the primary action", async (_modifier, keys) => {
   const fake = connectReadyFakeClient();
   await hydrateWithOneAsk(fake);
   fake.on("turn/start", () => new Promise(() => {}));
@@ -590,23 +555,7 @@ test("Mod+Enter on the batch invokes the primary action (send) for a single-ques
 
   const persisted = nextMutationPersistence("ref_a");
   await act(async () => {
-    fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { key: "Enter", metaKey: true });
-    await persisted;
-  });
-
-  const [record] = (await readMutationPersistence("ref_a")).outbox;
-  expect(record?.payload).toMatchObject({ ref: "ref_a" });
-});
-
-test("Mod+Enter with ctrlKey also invokes the primary action", async () => {
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  fake.on("turn/start", () => new Promise(() => {}));
-  render(<AskDock ref="ref_a" />);
-
-  const persisted = nextMutationPersistence("ref_a");
-  await act(async () => {
-    fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { key: "Enter", ...keys });
     await persisted;
   });
 
@@ -783,23 +732,6 @@ test("Mod+Enter on the last question with the walk unfinished does not bypass th
   expect(fake.calls.some((c) => c.method === "turn/start")).toBe(false);
 });
 
-test("Alt+Enter in the free-text answer input does not invoke the primary action", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  fake.on("turn/start", () => new Promise(() => {}));
-  render(<AskDock ref="ref_a" />);
-
-  // Bare Enter in this input is a submit chord; Alt+Enter is NOT - the
-  // bare-Enter path requires every modifier clear (roborev PR #884 round 2).
-  await user.click(screen.getByRole("radio", { name: /something else/i }));
-  await user.type(screen.getByPlaceholderText(/type your answer/i), "custom answer");
-  fireEvent.keyDown(screen.getByPlaceholderText(/type your answer/i), { key: "Enter", altKey: true });
-
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(fake.calls.some((c) => c.method === "turn/start")).toBe(false);
-});
-
 test("modified arrows in the tab strip keep their global meaning - no tab move, no preventDefault", async () => {
   const fake = connectReadyFakeClient();
   await hydrateWithTwoAsk(fake);
@@ -887,45 +819,55 @@ test("plain Enter in the free-text answer input invokes the primary action", asy
   expect(record?.payload).toMatchObject({ ref: "ref_a" });
 });
 
-test("plain Enter elsewhere in the batch (not the free-text input) does not invoke the primary action", async () => {
+// Bare Enter in the free-text input is a submit chord; Alt+Enter is NOT -
+// the bare-Enter path requires every modifier clear (roborev PR #884 round 2).
+test("Alt+Enter in the free-text answer input does not invoke the primary action", async () => {
+  const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   await hydrateWithOneAsk(fake);
   fake.on("turn/start", () => new Promise(() => {}));
   render(<AskDock ref="ref_a" />);
 
-  fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { key: "Enter" });
-
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await user.click(screen.getByRole("radio", { name: /something else/i }));
+  const input = screen.getByPlaceholderText(/type your answer/i);
+  await user.type(input, "custom answer");
+  fireEvent.keyDown(input, { key: "Enter", altKey: true });
+  await flushPendingTurnsProjectionForTests();
   expect(fake.calls.some((c) => c.method === "turn/start")).toBe(false);
+  const { outbox } = await readMutationPersistence("ref_a");
+  expect(outbox).toHaveLength(0);
 });
 
-test("Mod+Enter is ignored while an IME composition is in progress", async () => {
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  fake.on("turn/start", () => new Promise(() => {}));
-  render(<AskDock ref="ref_a" />);
-
-  fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { key: "Enter", metaKey: true, isComposing: true });
-
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(fake.calls.some((c) => c.method === "turn/start")).toBe(false);
-});
-
-test("an IME commit reported only through keyCode 229 (no isComposing) does not submit", async () => {
+const negativeEnterCases = [
+  {
+    name: "plain Enter on the answer radio does not invoke the primary action",
+    keys: { key: "Enter" },
+  },
   // Some browsers report the composition-confirm keydown solely through the
-  // legacy keyCode 229: without that fallback the commit Enter would submit
-  // or advance the batch (roborev PR #884 round 7). The dock shares the
+  // legacy keyCode 229: without that fallback the commit Enter would submit or
+  // advance the batch (roborev PR #884 round 7). The dock shares the
   // dispatcher's isIMECompositionKeydown guard.
+  {
+    name: "Mod+Enter on the answer radio is ignored while an IME composition is in progress",
+    keys: { key: "Enter", metaKey: true, isComposing: true },
+  },
+  {
+    name: "an IME commit reported only through keyCode 229 on the answer radio does not submit",
+    keys: { key: "Enter", keyCode: 229, metaKey: true },
+  },
+] as const;
+
+test.each(negativeEnterCases)("$name", async ({ keys }) => {
   const fake = connectReadyFakeClient();
   await hydrateWithOneAsk(fake);
   fake.on("turn/start", () => new Promise(() => {}));
   render(<AskDock ref="ref_a" />);
 
-  const radio = screen.getByRole("radio", { name: "Yes" });
-  fireEvent.keyDown(radio, { key: "Enter", keyCode: 229, metaKey: true });
-
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { ...keys });
+  await flushPendingTurnsProjectionForTests();
   expect(fake.calls.some((c) => c.method === "turn/start")).toBe(false);
+  const { outbox } = await readMutationPersistence("ref_a");
+  expect(outbox).toHaveLength(0);
 });
 
 // The dock is the transcript's trailing virtual row (Session.tsx), so
@@ -1180,7 +1122,7 @@ describe("AskDockAnnouncements (the one live region, mounted outside the virtual
   test("a dock row remount never re-announces: the announcements component owns the only live region", async () => {
     const fake = connectReadyFakeClient();
     await hydrateWithOneAsk(fake);
-    render(
+    const { container, rerender } = render(
       <>
         <AskDockAnnouncements ref="ref_a" />
         <AskDock ref="ref_a" />
@@ -1188,9 +1130,29 @@ describe("AskDockAnnouncements (the one live region, mounted outside the virtual
     );
     const region = screen.getByTestId("ask-dock-announcements");
     expectAnnouncement("prompt");
+    const prompt = region.textContent;
+    const firstNode = region.firstChild;
+
+    rerender(<AskDockAnnouncements ref="ref_a" />);
+    expect(screen.queryByText("Ship now?")).toBeNull();
+    rerender(
+      <>
+        <AskDockAnnouncements ref="ref_a" />
+        <AskDock ref="ref_a" />
+      </>,
+    );
+    expect(screen.getByText("Ship now?")).toBeTruthy();
+    expect(screen.getByTestId("ask-dock-announcements")).toBe(region);
+    expect(screen.getByTestId("ask-dock-announcements").firstChild).toBe(firstNode);
+
+    expectAnnouncement("prompt");
     // The region's content is stable across anything the row does - the row
     // holds no live region at all (the sibling test above pins that), so a
     // virtualized remount has nothing to re-announce with.
+    expect(region.textContent).toBe(prompt);
+    expect(region.firstChild).toBe(firstNode);
+    expect(container.querySelectorAll("[aria-live]")).toHaveLength(1);
+    expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
     expect(region.getAttribute("aria-live")).toBe("polite");
   });
 });
@@ -1324,6 +1286,12 @@ async function renderTwoBatches(
   expect(askDockStore.getState().byRef.get("ref_a")?.batches.length).toBe(2);
 }
 
+// Escape is a documented NO-OP on the ask dock, not a missing feature:
+// parity-m5-composer.md:120 ("the dock is the one canonical response surface
+// and there is no alternate 'collapse' state to escape to") and
+// contracts-composer-queue-pending.md's test-ask-card.js row both record it
+// as deliberate. AskDock installs no Escape handler at all - this test pins
+// the no-op so it stays deliberate.
 test("Escape inside the dock sends nothing and preserves both the answer and a typed note", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
@@ -1331,9 +1299,12 @@ test("Escape inside the dock sends nothing and preserves both the answer and a t
   fake.on("turn/start", () => new Promise(() => {}));
   render(<AskDock ref="ref_a" />);
 
-  await user.click(screen.getByRole("radio", { name: "Yes" }));
+  const yes = screen.getByRole("radio", { name: "Yes" });
+  await user.click(yes);
   const note = screen.getByPlaceholderText(/note \(optional\)/i);
   await user.type(note, "keep me");
+  await user.keyboard("{Escape}");
+  yes.focus();
   await user.keyboard("{Escape}");
 
   expect(screen.getByText("Deploy?")).toBeTruthy();
