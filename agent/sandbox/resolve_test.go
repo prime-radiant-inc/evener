@@ -806,6 +806,434 @@ func TestCacheRootsNeverCoverTheWorktree(t *testing.T) {
 
 // --- session infrastructure (hook + MCP-server) roots ----------------------
 
+// --- spawned-only read grants -----------------------------------------------
+
+// readGrantSource is one grant source's fixtures: the hosts and policies with
+// and without the grant, the roots the grant adds, the spawned read surface the
+// non-granting modes keep, and the shared-tree and denylist cases.
+type readGrantSource struct {
+	bareHost            HostFacts
+	grantHost           HostFacts
+	barePolicy          func(Mode) SandboxPolicy
+	grantPolicy         func(Mode) SandboxPolicy
+	roots               []string
+	unrestrictedSpawned []string
+	sharedTreeHost      HostFacts
+	sharedTreePolicy    SandboxPolicy
+	sharedTreeRefused   []string
+	sharedTreeGranted   []string
+	denied              []readGrantDeniedCase
+}
+
+// readGrantDeniedCase is one denylist-precedence fixture: a grant configured to
+// name paths the denylist (or default credential mask) covers.
+type readGrantDeniedCase struct {
+	host   HostFacts
+	policy func(Mode) SandboxPolicy
+	modes  []Mode
+	denied []string
+}
+
+// TestSpawnedOnlyReadGrants pins the resolver half of the 2026-08-06 and
+// 2026-08-07 rulings: a restricted session's spawned processes may read the
+// developer toolchain (macOS ships git as an xcrun shim that execs the real
+// binary out of it), the user's global git config (git fatals on a
+// present-but-unreadable one), and the session's hook/MCP-server paths. Those
+// grants never reach the model's file tools, which stay confined to the
+// worktree — the model gains no browse grant over anything in the home
+// directory or the plugin cache — and never become a write root in any mode.
+//
+// The read-only half of the rulings: adding a grant leaves both layers' write
+// roots, the protected git surfaces, the file-tool read surface and the
+// denylist byte-identical. The anti-hook-planting argument in
+// docs/internals/sandbox-internals.md rests on config being unWRITABLE, not on
+// it being unreadable.
+//
+// The other modes' spawned layer already reads anywhere-minus-the-denylist, so
+// the developer-tool and git-config grants add nothing there (a stray root list
+// would turn ReadAnywhere into a roots-only surface for a backend that consults
+// ReadRoots). The list is not empty by mode alone: the session's InfraReadRoots
+// (#6208) ride in Spawned.ReadRoots in these modes too, because a root under
+// /tmp is shadowed by the backend's private mount and only a ReadRoots entry
+// re-binds it; the infrastructure row expects its root there in every mode.
+func TestSpawnedOnlyReadGrants(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		layouts []func(*testing.T) string
+		setup   func(t *testing.T, cwd string) readGrantSource
+	}{
+		{
+			// A restricted session's spawned processes may read the developer
+			// toolchain while the model's file tools stay confined to the worktree.
+			//
+			// The grant reuses the RootGuard: a developer directory that names the
+			// home directory, an ancestor of it, the worktree, a temp root, or a
+			// one-component path is refused outright. Such a value would hand a
+			// spawned process a whole multi-tenant tree, and the denylist could not
+			// catch it — filterMasked drops roots at or BENEATH a masked path, and
+			// these sit ABOVE them. The value is host-derived but not host-fixed:
+			// `xcode-select -p` honours $DEVELOPER_DIR, so it is treated as
+			// untrusted input like any other configured root.
+			//
+			// Resolve's filterMasked must drop a developer root that is at or
+			// beneath a user-added secret directory.
+			name:    "developer tools grant stays on the spawned layer",
+			layouts: []func(*testing.T) string{mainRepo},
+			setup: func(t *testing.T, cwd string) readGrantSource {
+				xcode, clt := developerToolDirs(t)
+				home := filepath.Dir(cwd) // make the worktree sit under the resolved home
+				sharedHost := darwinHostWithDeveloperTools(
+					"/",
+					"/Applications",
+					home,
+					filepath.Dir(home),
+					cwd,
+					os.TempDir(),
+					"relative/not/absolute",
+				)
+				sharedHost.Home = home
+				secretDir := t.TempDir()
+				inSecret := filepath.Join(secretDir, "Xcode.app")
+				if err := os.MkdirAll(inSecret, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return readGrantSource{
+					bareHost:   darwinSeatbeltHost(),
+					grantHost:  darwinHostWithDeveloperTools(xcode, clt),
+					barePolicy: func(mode Mode) SandboxPolicy { return SandboxPolicy{Mode: mode} },
+					grantPolicy: func(mode Mode) SandboxPolicy {
+						return SandboxPolicy{Mode: mode}
+					},
+					roots:               []string{xcode, clt},
+					unrestrictedSpawned: nil,
+					sharedTreeHost:      sharedHost,
+					sharedTreePolicy:    SandboxPolicy{Mode: ModeRestricted},
+					sharedTreeRefused:   []string{"/", "/Applications", home, filepath.Dir(home), os.TempDir(), "relative/not/absolute"},
+					sharedTreeGranted:   []string{cwd},
+					denied: []readGrantDeniedCase{{
+						host: darwinHostWithDeveloperTools(inSecret),
+						policy: func(mode Mode) SandboxPolicy {
+							return SandboxPolicy{Mode: mode, DenylistAdd: []string{secretDir}}
+						},
+						modes:  []Mode{ModeRestricted},
+						denied: []string{inSecret},
+					}},
+				}
+			},
+		},
+		{
+			// A restricted session's spawned processes may read the user's global
+			// git config, while the model's file tools stay confined to the
+			// worktree — the model gains no browse grant over anything in the home
+			// directory. Both the GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM overrides
+			// reach the spawned layer (git must read the file the environment
+			// names) and neither reaches the file tools.
+			//
+			// The grant reuses the RootGuard: a configured config path that names
+			// the home directory, an ancestor of it, or a one-component path is
+			// refused outright rather than granted. Such a value would hand a
+			// spawned process a whole multi-tenant tree, and the denylist could not
+			// catch it — filterMasked drops roots at or BENEATH a masked path, and
+			// these sit ABOVE them.
+			//
+			// The denylist precedence keeps the grant safe: a global config file the
+			// denylist covers never survives as a read root. The live counterpart
+			// (TestSeatbeltLiveGitCredentialsStayMasked) proves the same thing
+			// against the real kernel for ~/.git-credentials, the file a readable
+			// `credential.helper` line points at. The env-named system file is
+			// subject to the same denylist precedence as the global files.
+			name:    "global git configuration grant stays on the spawned layer",
+			layouts: []func(*testing.T) string{mainRepo},
+			setup: func(t *testing.T, cwd string) readGrantSource {
+				home, dotfile, xdgFile := gitGlobalConfigFiles(t)
+				systemConfig := filepath.Join(home, "gitconfig-system")
+				if err := os.WriteFile(systemConfig, []byte("[user]\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				bareHost := darwinSeatbeltHost()
+				bareHost.Home = home
+				grantHost := darwinHostWithGitGlobalConfig(xdgFile, dotfile)
+				grantHost.Home = home
+				grantHost.GitSystemConfigPaths = []string{systemConfig}
+				sharedHost := darwinHostWithGitGlobalConfig(home, filepath.Dir(home), "/etc", dotfile)
+				sharedHost.Home = home
+				deniedGlobalHost := darwinHostWithGitGlobalConfig(dotfile)
+				deniedGlobalHost.Home = home
+				deniedSystemHost := darwinHostWithGitGlobalConfig(dotfile)
+				deniedSystemHost.Home = home
+				deniedSystemHost.GitSystemConfigPaths = []string{systemConfig}
+				return readGrantSource{
+					bareHost:   bareHost,
+					grantHost:  grantHost,
+					barePolicy: func(mode Mode) SandboxPolicy { return SandboxPolicy{Mode: mode} },
+					grantPolicy: func(mode Mode) SandboxPolicy {
+						return SandboxPolicy{Mode: mode}
+					},
+					roots:               []string{xdgFile, dotfile, systemConfig},
+					unrestrictedSpawned: nil,
+					sharedTreeHost:      sharedHost,
+					sharedTreePolicy:    SandboxPolicy{Mode: ModeRestricted},
+					sharedTreeRefused:   []string{home, filepath.Dir(home)},
+					sharedTreeGranted:   []string{dotfile},
+					denied: []readGrantDeniedCase{
+						{
+							host: deniedGlobalHost,
+							policy: func(mode Mode) SandboxPolicy {
+								return SandboxPolicy{Mode: mode, DenylistAdd: []string{dotfile}}
+							},
+							modes:  []Mode{ModeRestricted},
+							denied: []string{dotfile},
+						},
+						{
+							host: deniedSystemHost,
+							policy: func(mode Mode) SandboxPolicy {
+								return SandboxPolicy{Mode: mode, DenylistAdd: []string{systemConfig}}
+							},
+							modes:  []Mode{ModeRestricted},
+							denied: []string{systemConfig},
+						},
+					},
+				}
+			},
+		},
+		{
+			// The session's hook/MCP paths join the SPAWNED read surface (which is
+			// what execs a hook script), and nothing else. They never reach the
+			// file-tool layer — the model must not gain a browse grant over the
+			// plugin cache just because a hook lives there — and never a write root
+			// in any mode. The spawned layer must carry the root explicitly in
+			// EVERY mode: reading anywhere is not enough, because the bwrap
+			// backends mount a private /tmp that shadows infra roots living there
+			// (#6208).
+			//
+			// Adding the session's hook/MCP paths changes NOTHING about what a
+			// session may write, in any mode or layout.
+			//
+			// The credential denylist is authoritative over the infrastructure
+			// grant, not the other way round: a hook or MCP server configured to
+			// live at (or under) a denylisted path does not get that path back.
+			name:    "infrastructure roots grant stays on the spawned layer",
+			layouts: []func(*testing.T) string{mainRepo, linkedWorktreeRepo},
+			setup: func(t *testing.T, cwd string) readGrantSource {
+				infra := clean(t.TempDir())
+				home := bwrapHost().Home
+				return readGrantSource{
+					bareHost:  bwrapHost(),
+					grantHost: bwrapHost(),
+					barePolicy: func(mode Mode) SandboxPolicy {
+						return SandboxPolicy{Mode: mode, Network: new(true)}
+					},
+					grantPolicy: func(mode Mode) SandboxPolicy {
+						return SandboxPolicy{Mode: mode, Network: new(true), InfraReadRoots: []string{infra}}
+					},
+					roots:               []string{infra},
+					unrestrictedSpawned: []string{infra},
+					sharedTreeHost:      bwrapHost(),
+					sharedTreePolicy:    SandboxPolicy{Mode: ModeRestricted, Network: new(true), InfraReadRoots: []string{infra}},
+					sharedTreeRefused:   nil,
+					sharedTreeGranted:   []string{infra},
+					denied: []readGrantDeniedCase{{
+						host: bwrapHost(),
+						policy: func(mode Mode) SandboxPolicy {
+							return SandboxPolicy{
+								Mode:    mode,
+								Network: new(true),
+								InfraReadRoots: []string{
+									filepath.Join(home, ".ssh"),
+									filepath.Join(home, ".ssh", "nested"),
+								},
+							}
+						},
+						modes:  []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted},
+						denied: []string{filepath.Join(home, ".ssh"), filepath.Join(home, ".ssh", "nested")},
+					}},
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, layout := range tc.layouts {
+				cwd := layout(t)
+				src := tc.setup(t, cwd)
+
+				for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite} {
+					without := mustResolve(t, src.barePolicy(mode), src.bareHost, cwd)
+					with := mustResolve(t, src.grantPolicy(mode), src.grantHost, cwd)
+					assertReadGrantChangesNoSurface(t, mode, without, with)
+					assertReadGrantOnlyOnSpawned(t, mode.String(), with, src.roots)
+					if !slices.Equal(with.Spawned.ReadRoots, src.unrestrictedSpawned) {
+						t.Errorf("%v spawned read roots must be %v (ReadAnywhere), got %v", mode, src.unrestrictedSpawned, with.Spawned.ReadRoots)
+					}
+				}
+
+				without := mustResolve(t, src.barePolicy(ModeRestricted), src.bareHost, cwd)
+				with := mustResolve(t, src.grantPolicy(ModeRestricted), src.grantHost, cwd)
+				assertReadGrantChangesNoSurface(t, ModeRestricted, without, with)
+				assertReadGrantOnlyOnSpawned(t, ModeRestricted.String(), with, src.roots)
+				for _, root := range src.roots {
+					if !slices.Contains(with.Spawned.ReadRoots, root) {
+						t.Errorf("restricted spawned read roots must include grant root %q, got %v", root, with.Spawned.ReadRoots)
+					}
+				}
+
+				shared := mustResolve(t, src.sharedTreePolicy, src.sharedTreeHost, cwd)
+				for _, refused := range src.sharedTreeRefused {
+					if slices.Contains(shared.Spawned.ReadRoots, refused) {
+						t.Errorf("the guard must refuse shared tree %q, got read roots %v", refused, shared.Spawned.ReadRoots)
+					}
+				}
+				for _, granted := range src.sharedTreeGranted {
+					if !slices.Contains(shared.Spawned.ReadRoots, granted) {
+						t.Errorf("the legitimate root %q must still be granted: %v", granted, shared.Spawned.ReadRoots)
+					}
+				}
+				// The worktree is granted on its own merits (it is the session's lane), never
+				// as a developer root — so its presence here is not a guard failure. What must
+				// not happen is any root ABOVE it appearing.
+				for _, root := range shared.Spawned.ReadRoots {
+					if root != cwd && identifier.PathUnder(cwd, root) {
+						t.Errorf("a granted root %q is an ancestor of the worktree %q", root, cwd)
+					}
+				}
+
+				for _, dc := range src.denied {
+					for _, mode := range dc.modes {
+						denied := mustResolve(t, dc.policy(mode), dc.host, cwd)
+						for _, root := range dc.denied {
+							if slices.Contains(denied.Spawned.ReadRoots, root) {
+								t.Errorf("%v: masked grant root %q must be dropped, got roots %v", mode, root, denied.Spawned.ReadRoots)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// assertReadGrantChangesNoSurface checks that adding a read grant leaves both
+// layers' write roots, the protected git surfaces, the file-tool read surface
+// and the denylist byte-identical.
+func assertReadGrantChangesNoSurface(t *testing.T, mode Mode, without, with ResolvedPolicy) {
+	t.Helper()
+	if !slices.Equal(without.Spawned.WriteRoots, with.Spawned.WriteRoots) {
+		t.Errorf("%v: the grant changed the spawned write surface:\n without: %v\n with:    %v", mode, without.Spawned.WriteRoots, with.Spawned.WriteRoots)
+	}
+	if !slices.Equal(without.FileTool.WriteRoots, with.FileTool.WriteRoots) {
+		t.Errorf("%v: the grant changed the file-tool write surface:\n without: %v\n with:    %v", mode, without.FileTool.WriteRoots, with.FileTool.WriteRoots)
+	}
+	if !slices.Equal(without.FileTool.ReadRoots, with.FileTool.ReadRoots) {
+		t.Errorf("%v: the grant changed the file-tool read surface:\n without: %v\n with:    %v", mode, without.FileTool.ReadRoots, with.FileTool.ReadRoots)
+	}
+	if !slices.Equal(without.Git.ProtectedPaths, with.Git.ProtectedPaths) {
+		t.Errorf("%v: the grant changed the protected git surfaces:\n without: %v\n with:    %v", mode, without.Git.ProtectedPaths, with.Git.ProtectedPaths)
+	}
+	if !slices.Equal(without.MaskedPaths, with.MaskedPaths) {
+		t.Errorf("%v: the grant changed the denylist:\n without: %v\n with:    %v", mode, without.MaskedPaths, with.MaskedPaths)
+	}
+}
+
+// assertReadGrantOnlyOnSpawned checks that no grant root reached the file-tool
+// layer and none became a write root.
+func assertReadGrantOnlyOnSpawned(t *testing.T, label string, rp ResolvedPolicy, roots []string) {
+	t.Helper()
+	for _, root := range roots {
+		if slices.Contains(rp.FileTool.ReadRoots, root) {
+			t.Errorf("%s: grant root %q must NOT reach the file-tool layer: %v", label, root, rp.FileTool.ReadRoots)
+		}
+		for _, w := range slices.Concat(rp.FileTool.WriteRoots, rp.Spawned.WriteRoots) {
+			if w == root {
+				t.Errorf("%s: grant root %q must never become a write root: %v / %v", label, root, rp.FileTool.WriteRoots, rp.Spawned.WriteRoots)
+			}
+		}
+	}
+}
+
+// TestGlobalGitConfigGrantStaysFileExact pins that the global git config grant
+// is the config FILES, never the directories holding them — a home read (or a
+// whole ~/.config read) is exactly what the ruling did not authorize.
+func TestGlobalGitConfigGrantStaysFileExact(t *testing.T) {
+	t.Parallel()
+	home, dotfile, xdgFile := gitGlobalConfigFiles(t)
+	cwd := mainRepo(t)
+	host := darwinHostWithGitGlobalConfig(xdgFile, dotfile)
+	host.Home = home
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, host, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	for _, dir := range []string{home, filepath.Join(home, ".config"), filepath.Dir(xdgFile)} {
+		if slices.Contains(rp.Spawned.ReadRoots, dir) {
+			t.Errorf("the grant must stay file-exact, but directory %q became a read root: %v", dir, rp.Spawned.ReadRoots)
+		}
+	}
+}
+
+// TestResolveWithoutOptionalReadGrantsStillStarts: a Mac with no toolchain
+// installed (and every non-darwin host) contributes no developer roots, and a
+// host where neither global config file exists contributes no git config roots.
+// Both must resolve normally — a missing path is never a session-start failure.
+func TestResolveWithoutOptionalReadGrantsStillStarts(t *testing.T) {
+	t.Parallel()
+	cwd := mainRepo(t)
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted}, darwinSeatbeltHost(), cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	for _, want := range defaultSystemReadRoots {
+		if !slices.Contains(rp.Spawned.ReadRoots, want) {
+			t.Fatalf("system read root %q missing: %v", want, rp.Spawned.ReadRoots)
+		}
+	}
+}
+
+// TestDeveloperToolRootsLoseToTheNonRemovableProcFloor pins the non-removable
+// pseudo-filesystem floor half of the developer-root denylist precedence:
+// "/proc" is on the non-removable floor; DenylistRemove must not free it, and
+// Resolve's filterMasked must drop a developer root at or beneath it.
+func TestDeveloperToolRootsLoseToTheNonRemovableProcFloor(t *testing.T) {
+	t.Parallel()
+	cwd := mainRepo(t)
+	host := darwinHostWithDeveloperTools("/proc", "/proc/self")
+	policy := SandboxPolicy{
+		Mode:           ModeRestricted,
+		DenylistRemove: []string{"/proc"},
+	}
+	rp, err := Resolve(policy, host, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if !slices.Contains(rp.MaskedPaths, "/proc") {
+		t.Fatalf("the pseudo-filesystem floor must be non-removable; masked = %v", rp.MaskedPaths)
+	}
+	for _, denied := range []string{"/proc", "/proc/self"} {
+		if slices.Contains(rp.Spawned.ReadRoots, denied) {
+			t.Errorf("masked developer root %q must be dropped, got roots %v", denied, rp.Spawned.ReadRoots)
+		}
+	}
+}
+
+// TestInfraReadRootsNeverUnmaskTheNonRemovableProcFloor pins the floor half of
+// the infrastructure-grant denylist precedence: a hook or MCP server configured
+// to live at (or under) a non-removable pseudo-filesystem path does not get that
+// path back. The credential denylist is authoritative over the infrastructure
+// grant, not the other way round.
+func TestInfraReadRootsNeverUnmaskTheNonRemovableProcFloor(t *testing.T) {
+	t.Parallel()
+	root := mainRepo(t)
+	host := bwrapHost()
+	for _, masked := range []string{"/proc", "/proc/self"} {
+		for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+			pol := SandboxPolicy{Mode: mode, Network: new(true), InfraReadRoots: []string{masked}}
+			rp := mustResolve(t, pol, host, root)
+			if slices.Contains(rp.Spawned.ReadRoots, masked) {
+				t.Errorf("%v: denylisted path %q was granted as a hook/MCP root: %v", mode, masked, rp.Spawned.ReadRoots)
+			}
+		}
+	}
+}
+
 // TestInfraReadRootsReachTheSpawnedLayerOnly pins the shape of the 2026-08-06
 // ruling's grant: the session's hook/MCP paths join the SPAWNED read surface
 // (which is what execs a hook script), and nothing else. They never reach the
