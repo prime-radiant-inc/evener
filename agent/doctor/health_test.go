@@ -264,6 +264,153 @@ func healthFixture(t *testing.T) (base, sid string) {
 	return base, sid
 }
 
+// Not parallel: rows share one fixture built once.
+func TestTranscriptHealth_Report(t *testing.T) {
+	base, sid := healthFixture(t)
+	h, err := TranscriptHealth(context.Background(), base, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		check func(t *testing.T)
+	}{
+		{
+			name: "tool calls and error classes",
+			check: func(t *testing.T) {
+				wantCalls := map[string]int{"read_file": 2, "shell": 5, "grep": 2, "some_tool": 2, "communicate": 1}
+				for name, want := range wantCalls {
+					if got := h.ToolCalls[name]; got != want {
+						t.Errorf("ToolCalls[%q] = %d, want %d (all: %+v)", name, got, want, h.ToolCalls)
+					}
+				}
+
+				shellErrs := h.ToolErrors["shell"]
+				if shellErrs["denied"] != 4 {
+					t.Errorf("shell denied errors = %d, want 4: %+v", shellErrs["denied"], shellErrs)
+				}
+				if shellErrs["timeout"] != 1 {
+					t.Errorf("shell timeout errors = %d, want 1: %+v", shellErrs["timeout"], shellErrs)
+				}
+
+				someErrs := h.ToolErrors["some_tool"]
+				if someErrs["schema-rejection"] != 1 {
+					t.Errorf("some_tool schema-rejection errors = %d, want 1: %+v", someErrs["schema-rejection"], someErrs)
+				}
+				if someErrs["other"] != 1 {
+					t.Errorf("some_tool other errors = %d, want 1: %+v", someErrs["other"], someErrs)
+				}
+
+				if _, ok := h.ToolErrors["read_file"]; ok {
+					t.Errorf("read_file should have no errors, got: %+v", h.ToolErrors["read_file"])
+				}
+			},
+		},
+		{
+			name: "longest identical run",
+			check: func(t *testing.T) {
+				run := h.LongestIdenticalRun
+				if run.Tool != "shell" {
+					t.Errorf("LongestIdenticalRun.Tool = %q, want shell", run.Tool)
+				}
+				if run.Length != 4 {
+					t.Errorf("LongestIdenticalRun.Length = %d, want 4", run.Length)
+				}
+				if !run.AllErrors {
+					t.Error("LongestIdenticalRun.AllErrors = false, want true (all 4 shell calls errored)")
+				}
+			},
+		},
+		{
+			name: "truncation warnings",
+			check: func(t *testing.T) {
+				if h.TruncationWarnings != 1 {
+					t.Errorf("TruncationWarnings = %d, want 1", h.TruncationWarnings)
+				}
+			},
+		},
+		{
+			name: "steering by kind",
+			check: func(t *testing.T) {
+				if h.Steering[events.SteeringKindLoopDetected] != 1 {
+					t.Errorf("Steering[loop-detected] = %d, want 1: %+v", h.Steering[events.SteeringKindLoopDetected], h.Steering)
+				}
+				if h.Steering[events.SteeringKindNotification] != 1 {
+					t.Errorf("Steering[notification] = %d, want 1: %+v", h.Steering[events.SteeringKindNotification], h.Steering)
+				}
+			},
+		},
+		{
+			name: "jobs",
+			check: func(t *testing.T) {
+				if h.Jobs.ByTerminalReason["run_timeout"] != 1 {
+					t.Errorf("Jobs.ByTerminalReason[run_timeout] = %d, want 1: %+v", h.Jobs.ByTerminalReason["run_timeout"], h.Jobs.ByTerminalReason)
+				}
+				if h.Jobs.ZeroOutputTerminal != 1 {
+					t.Errorf("Jobs.ZeroOutputTerminal = %d, want 1 (only the run_timeout job has zero output)", h.Jobs.ZeroOutputTerminal)
+				}
+			},
+		},
+		{
+			name: "stale notifications and user corrections",
+			check: func(t *testing.T) {
+				if h.StaleNotifications != 1 {
+					t.Errorf("StaleNotifications = %d, want 1", h.StaleNotifications)
+				}
+				// user_corrections is the proxy count: the stale notification steering
+				// turn AND the post-done USER_INPUT turn, both after the final
+				// end_turn=true communicate. The mid-session loop-detected steering turn
+				// (before the final communicate) must NOT count.
+				if h.UserCorrections != 2 {
+					t.Errorf("UserCorrections = %d, want 2", h.UserCorrections)
+				}
+			},
+		},
+		{
+			name: "JSON fields",
+			check: func(t *testing.T) {
+				b, err := json.Marshal(h)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var m map[string]any
+				if err := json.Unmarshal(b, &m); err != nil {
+					t.Fatal(err)
+				}
+				for _, key := range []string{
+					"session_id", "tool_calls", "tool_errors", "longest_identical_run",
+					"truncation_warnings", "steering", "jobs", "stale_notifications", "user_corrections",
+					"assistant_fabrications",
+				} {
+					if _, ok := m[key]; !ok {
+						t.Errorf("HealthResult JSON missing field %q: %s", key, string(b))
+					}
+				}
+			},
+		},
+		{
+			name: "compact table render",
+			check: func(t *testing.T) {
+				out := RenderHealth(h)
+				for _, want := range []string{
+					sid, "shell", "denied=4", "timeout=1", "longest_identical_run: tool=shell length=4 all_errors=true",
+					"truncation_warnings: 1", "loop-detected=1", "notification=1",
+					"run_timeout=1", "zero_output_terminal=1", "stale_notifications: 1", "user_corrections (proxy): 2",
+					"assistant_fabrications: 0 (-)",
+				} {
+					if !strings.Contains(out, want) {
+						t.Errorf("rendered health missing %q:\n%s", want, out)
+					}
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t)
+		})
+	}
+}
+
 func TestTranscriptHealth_ToolCallsAndErrorClasses(t *testing.T) {
 	base, sid := healthFixture(t)
 	h, err := TranscriptHealth(context.Background(), base, sid)
