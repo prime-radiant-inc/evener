@@ -1105,6 +1105,36 @@ func TestOutputGrepLimitSkipsOverlongLine(t *testing.T) {
 	}
 }
 
+func TestOutputGrepLimitLineBytesBoundary(t *testing.T) {
+	line := strings.Repeat("x", 63) + "ready"
+	tests := []struct {
+		name      string
+		content   string
+		wantLines []string
+	}{
+		{name: "exact content with LF", content: line + "\n", wantLines: []string{line}},
+		{name: "exact content with CRLF", content: line + "\r\n", wantLines: []string{line}},
+		{name: "content beyond the limit is skipped", content: strings.Repeat("x", 64) + "ready\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := newOutput(t, 1<<20, tt.content)
+			matches, err := o.GrepLimitLineBytes(regexp.MustCompile(`ready$`), 1024, 10, 68)
+			if err != nil {
+				t.Fatalf("grep: %v", err)
+			}
+			if len(matches) != len(tt.wantLines) {
+				t.Fatalf("matches = %+v, want %d lines", matches, len(tt.wantLines))
+			}
+			for i, want := range tt.wantLines {
+				if matches[i].Line != want {
+					t.Fatalf("matches[%d].Line = %q, want %q", i, matches[i].Line, want)
+				}
+			}
+		})
+	}
+}
+
 func TestOutputGrepLineLimitAllowsExactContentWithLF(t *testing.T) {
 	line := strings.Repeat("x", 63) + "ready"
 	o := newOutput(t, 1<<20, line+"\n")
