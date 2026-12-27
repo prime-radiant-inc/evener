@@ -857,6 +857,8 @@ test("clicking steer with a non-empty queue routes to drain-as-steer, carrying t
   await flushPendingTurnsProjectionForTests();
   const call = fake.calls.find((c) => c.method === "turn/drainAsSteer");
   expect(call?.params).toMatchObject({ ref: "ref_a", input: [{ type: "text", text: "dm" }] });
+  await waitFor(() => expect(textarea()?.textContent).toBe(""));
+  await waitFor(() => expect(readComposerDraft("ref_a")).toEqual({ text: "", skillNames: [] }));
 });
 
 // The window after status flips "active" and before activeTurnId arrives:
