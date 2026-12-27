@@ -280,6 +280,52 @@ func TestListDirBudgetWalkStopsOnMidWalkCancellation(t *testing.T) {
 	}
 }
 
+// TestListDirBudgetWalkClampsRequestedDepth pins the depth bound on both arms:
+// depth is model-supplied and previously unbounded, so the budgeted walk clamps
+// it to MaxListDirDepth — a depth of 1000 over a 24-level chain returns exactly
+// the depth-16 listing, and depth <= 0 still means 1 as the legacy walk treats
+// it.
+func TestListDirBudgetWalkClampsRequestedDepth(t *testing.T) {
+	t.Parallel()
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			env, root := arm.build(t)
+			writeListDirChain(t, root, 24)
+
+			want, err := env.ListDirectory(root, MaxListDirDepth)
+			if err != nil {
+				t.Fatalf("legacy walk at the clamp: %v", err)
+			}
+			got, err := env.ListDirectoryWithBudget(t.Context(), root, 1000, NewDirListBudget(0, 1000, 0))
+			if err != nil {
+				t.Fatalf("budgeted walk at depth 1000: %v", err)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("depth 1000 = %d entries, want the clamped depth-%d listing of %d", len(got), MaxListDirDepth, len(want))
+			}
+			unclamped, err := env.ListDirectory(root, 24)
+			if err != nil {
+				t.Fatalf("legacy walk past the clamp: %v", err)
+			}
+			if slices.Equal(got, unclamped) {
+				t.Fatalf("depth 1000 walked past the clamp: %d entries, same as the full depth-24 chain", len(got))
+			}
+			shallow, err := env.ListDirectory(root, 1)
+			if err != nil {
+				t.Fatalf("legacy shallow walk: %v", err)
+			}
+			zeroDepth, err := env.ListDirectoryWithBudget(t.Context(), root, 0, NewDirListBudget(0, 1000, 0))
+			if err != nil {
+				t.Fatalf("budgeted walk at depth 0: %v", err)
+			}
+			if !slices.Equal(zeroDepth, shallow) {
+				t.Fatalf("depth 0 = %v, want the legacy depth-1 listing %v", zeroDepth, shallow)
+			}
+		})
+	}
+}
+
 // TestListDirBudgetClampsModelSuppliedDepth pins the depth bound: depth is
 // model-supplied and previously unbounded, so the budgeted walk clamps it to
 // MaxListDirDepth — a depth of 1000 over a 24-level chain returns exactly the
