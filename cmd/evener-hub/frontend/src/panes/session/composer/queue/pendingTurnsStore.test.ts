@@ -110,6 +110,40 @@ async function connectSkillCapable(): Promise<FakeClient> {
   });
 }
 
+// Holds durable-store reads open until the test releases them, so a test can
+// assert against the projection while a read is in flight. `first` holds the
+// first matching read only; `count` holds that many and resolves `reached`
+// once the last has started; otherwise every matching read is held and
+// `reached` resolves on the first.
+function holdStoreReads(store: "recovery" | "outbox", options: { first?: boolean; count?: number } = {}) {
+  const getAll = IDBObjectStore.prototype.getAll;
+  const limit = options.first ? 1 : (options.count ?? Number.POSITIVE_INFINITY);
+  const announceAt = options.first ? 1 : (options.count ?? 1);
+  const holds: ReturnType<typeof holdIndexedDBEvent>[] = [];
+  let announce: (() => void) | undefined;
+  const reached = new Promise<void>((resolve) => {
+    announce = resolve;
+  });
+  const spy = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
+    const request = getAll.apply(this, args);
+    if (this.name === store && holds.length < limit) {
+      const hold = holdIndexedDBEvent(request, "success");
+      holds.push(hold);
+      if (holds.length === announceAt) announce?.();
+    }
+    return request;
+  });
+  return {
+    reached,
+    holds,
+    spy,
+    release: () => {
+      for (const hold of holds) hold.release();
+    },
+    restore: () => spy.mockRestore(),
+  };
+}
+
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
   setMutationClientIdentityForTests(undefined);
@@ -173,21 +207,7 @@ test("a committed submission releases its caller while recovery projection reads
   const fake = await connect();
   fake.on("turn/steer", () => new Promise<never>(() => undefined));
   await flushPendingTurnsProjectionForTests();
-  const getAll = IDBObjectStore.prototype.getAll;
-  const held: ReturnType<typeof holdIndexedDBEvent>[] = [];
-  let firstRead: (() => void) | undefined;
-  const readStarted = new Promise<void>((resolve) => {
-    firstRead = resolve;
-  });
-  const spy = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
-    const request = getAll.apply(this, args);
-    if (this.name === "recovery") {
-      const hold = holdIndexedDBEvent(request, "success");
-      held.push(hold);
-      void hold.reached.then(() => firstRead?.());
-    }
-    return request;
-  });
+  const reads = holdStoreReads("recovery");
   let accepted = false;
   const onFailure = vi.fn();
   const submit = submitWithPendingTracking({ ref: "ref_a", text: "one send", onFailure }, () =>
@@ -196,13 +216,13 @@ test("a committed submission releases its caller while recovery projection reads
     accepted = true;
   });
   try {
-    await readStarted;
+    await reads.reached;
     expect(await storage.listOutbox()).toHaveLength(1);
     expect(accepted).toBe(true);
     expect(onFailure).not.toHaveBeenCalled();
   } finally {
-    spy.mockRestore();
-    for (const hold of held) hold.release();
+    reads.restore();
+    reads.release();
     await submit;
     await flushPendingTurnsProjectionForTests();
   }
@@ -226,36 +246,23 @@ test.each([
     attachments: [],
     optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "settled send" }] },
   });
-  const getAll = IDBObjectStore.prototype.getAll;
-  let hold: ReturnType<typeof holdIndexedDBEvent> | undefined;
-  let reached: () => void = () => {};
-  const reading = new Promise<void>((resolve) => {
-    reached = resolve;
-  });
-  const spy = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
-    const request = getAll.apply(this, args);
-    if (this.name === "recovery" && !hold) {
-      hold = holdIndexedDBEvent(request, "success");
-      void hold.reached.then(reached);
-    }
-    return request;
-  });
+  const reads = holdStoreReads("recovery", { first: true });
   const older = refreshPendingTurnsProjection(olderRef);
   try {
-    await reading;
+    await reads.reached;
     await storage.settleApplied(record.clientMutationId);
-    spy.mockImplementationOnce(() => {
+    reads.spy.mockImplementationOnce(() => {
       throw new Error("storage read failed");
     });
     expect(await refreshPendingTurnsProjection(ref)).toBe(false);
     await act(async () => {
-      hold?.release();
+      reads.release();
       await older;
     });
     expect(pending.result.current).toEqual([]);
   } finally {
-    spy.mockRestore();
-    hold?.release();
+    reads.restore();
+    reads.release();
     await older;
     await flushPendingTurnsProjectionForTests();
   }
@@ -266,33 +273,20 @@ test("an older all-target projection cannot erase a newly committed send", async
   fake.on("turn/start", () => new Promise<never>(() => undefined));
   const pending = renderHook(() => usePendingTurnEntries("ref_a", "send"));
   await flushPendingTurnsProjectionForTests();
-  const getAll = IDBObjectStore.prototype.getAll;
-  let hold: ReturnType<typeof holdIndexedDBEvent> | undefined;
-  let announceRead: (() => void) | undefined;
-  const readHeld = new Promise<void>((resolve) => {
-    announceRead = resolve;
-  });
-  const spy = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
-    const request = getAll.apply(this, args);
-    if (this.name === "recovery" && !hold) {
-      hold = holdIndexedDBEvent(request, "success");
-      void hold.reached.then(() => announceRead?.());
-    }
-    return request;
-  });
+  const reads = holdStoreReads("recovery", { first: true });
   const oldRead = refreshPendingTurnsProjection();
   try {
-    await readHeld;
+    await reads.reached;
     await act(async () => threadsStore.getState().send("ref_a", "keep the committed send"));
     expect(pending.result.current).toHaveLength(1);
     await act(async () => {
-      hold?.release();
+      reads.release();
       await oldRead;
     });
     expect(pending.result.current).toHaveLength(1);
   } finally {
-    spy.mockRestore();
-    hold?.release();
+    reads.restore();
+    reads.release();
     await flushPendingTurnsProjectionForTests();
   }
 });
@@ -317,48 +311,35 @@ test("a durable read a newer read superseded does not mark its ref loaded", asyn
   await refreshPendingTurnsProjection(ref);
   for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
   resetPendingTurnsStoreForTests();
-  const holds: ReturnType<typeof holdIndexedDBEvent>[] = [];
-  let announceSecondHold: (() => void) | undefined;
-  const secondHold = new Promise<void>((resolve) => {
-    announceSecondHold = resolve;
-  });
-  const getAll = IDBObjectStore.prototype.getAll;
-  const spy = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
-    const request = getAll.apply(this, args);
-    if (this.name === "recovery") {
-      holds.push(holdIndexedDBEvent(request, "success"));
-      // One durable read issues TWO recovery-store getAll requests on this
-      // tree - the target's own rows, then the displayed-ref half of the
-      // persistence read - so the two reads together hold four, and the
-      // fourth is the newer read's pair completing.
-      if (holds.length === 4) announceSecondHold?.();
-    }
-    return request;
-  });
+  // One durable read issues TWO recovery-store getAll requests on this tree -
+  // the target's own rows, then the displayed-ref half of the persistence
+  // read - so the two reads together hold four, and the fourth is the newer
+  // read's pair completing.
+  const reads = holdStoreReads("recovery", { count: 4 });
   try {
     const older = refreshPendingTurnsProjection(ref);
     const newer = refreshPendingTurnsProjection(ref);
-    await secondHold;
-    await Promise.all(holds.map((hold) => hold.reached));
+    await reads.reached;
+    await Promise.all(reads.holds.map((hold) => hold.reached));
     // Neither read has resolved yet: the ref is not loaded, so the predicate
     // fails closed.
     expect(hasBlockedUnknown(ref)).toBe(true);
     // The older read resolves first, already superseded by the newer one.
     // Both of its recovery getAlls release together.
-    holds[0]?.release();
-    holds[1]?.release();
+    reads.holds[0]?.release();
+    reads.holds[1]?.release();
     await older;
     // The superseded read must NOT mark the ref loaded: the winning read is
     // still outstanding, and its rows are not visible yet.
     expect(hasBlockedUnknown(ref)).toBe(true);
-    holds[2]?.release();
-    holds[3]?.release();
+    reads.holds[2]?.release();
+    reads.holds[3]?.release();
     await newer;
     // The winning read is now the current word for the ref, so it loads.
     expect(hasBlockedUnknown(ref)).toBe(false);
   } finally {
-    spy.mockRestore();
-    for (const hold of holds) hold.release();
+    reads.restore();
+    reads.release();
     await flushPendingTurnsProjectionForTests();
   }
 });
@@ -1106,21 +1087,7 @@ test("a recovery resend publishes its handoff without waiting for recovery proje
   await flushPendingTurnsProjectionForTests();
   expect(recovery.result.current).toHaveLength(1);
 
-  const getAll = IDBObjectStore.prototype.getAll;
-  const held: ReturnType<typeof holdIndexedDBEvent>[] = [];
-  let announceRead: (() => void) | undefined;
-  const readHeld = new Promise<void>((resolve) => {
-    announceRead = resolve;
-  });
-  const spy = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
-    const request = getAll.apply(this, args);
-    if (this.name === "recovery") {
-      const hold = holdIndexedDBEvent(request, "success");
-      held.push(hold);
-      void hold.reached.then(() => announceRead?.());
-    }
-    return request;
-  });
+  const reads = holdStoreReads("recovery");
   let accepted = false;
   const resend = resendRecoveryPendingTurn(
     original.clientMutationId,
@@ -1138,15 +1105,15 @@ test("a recovery resend publishes its handoff without waiting for recovery proje
   });
   try {
     await act(async () => {
-      await readHeld;
+      await reads.reached;
       await storage.listOutbox();
     });
     expect(accepted).toBe(true);
     expect(recovery.result.current).toHaveLength(0);
     expect(pending.result.current).toHaveLength(1);
   } finally {
-    spy.mockRestore();
-    for (const hold of held) hold.release();
+    reads.restore();
+    reads.release();
     await resend;
     await flushPendingTurnsProjectionForTests();
   }
@@ -1571,29 +1538,16 @@ test("useRetryPendingState stays unloaded until the ref's durable read resolves"
   await connect();
   await flushPendingTurnsProjectionForTests();
 
-  const getAll = IDBObjectStore.prototype.getAll;
-  let hold: ReturnType<typeof holdIndexedDBEvent> | undefined;
-  let announceRead: (() => void) | undefined;
-  const readStarted = new Promise<void>((resolve) => {
-    announceRead = resolve;
-  });
-  const spy = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
-    const request = getAll.apply(this, args);
-    if (this.name === "recovery" && !hold) {
-      hold = holdIndexedDBEvent(request, "success");
-      void hold.reached.then(() => announceRead?.());
-    }
-    return request;
-  });
+  const reads = holdStoreReads("recovery", { first: true });
   const pending = renderHook(() => useRetryPendingState("ref_a"));
   try {
-    await readStarted;
+    await reads.reached;
     // Unknown, not empty.
     expect(pending.result.current).toEqual({ loaded: false, unresolved: false });
   } finally {
-    spy.mockRestore();
+    reads.restore();
     await act(async () => {
-      hold?.release();
+      reads.release();
     });
   }
   await flushPendingTurnsProjectionForTests();
