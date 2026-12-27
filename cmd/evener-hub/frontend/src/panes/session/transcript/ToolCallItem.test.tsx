@@ -1026,34 +1026,6 @@ test("an errored tool row at tools level stays collapsed, then opens on the read
   expect(rowIsOpen(details)).toBe(true);
 });
 
-test("an errored tool row earns a failure marker in its summary", () => {
-  registerToolRenderer({ match: "tci_err_glyph", summary: () => "did a thing" });
-  render(<ToolCallItem item={item({ toolName: "tci_err_glyph", error: "nope" })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
-  expect(screen.getByTestId("failure-glyph")).toBeTruthy();
-});
-
-test("a clean tool call earns NO failure marker and stays collapsed (success recedes)", () => {
-  registerToolRenderer({ match: "tci_ok_glyph", summary: () => "did a thing", body: () => <div>b</div> });
-  // At activity level the body auto-expands; use tools level to verify a
-  // clean call stays collapsed.
-  renderTools(<ToolCallItem item={item({ toolName: "tci_ok_glyph" })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe(null);
-  expect(screen.queryByTestId("failure-glyph")).toBe(null);
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(false);
-});
-
-test("a descriptor's own failed() predicate marks the row even with no wire error (nonzero shell exit)", () => {
-  registerToolRenderer({
-    match: "tci_descriptor_failed",
-    summary: () => "s",
-    failed: (it) => it.exitCode === 1,
-  });
-  render(<ToolCallItem item={item({ toolName: "tci_descriptor_failed", exitCode: 1 })} turn={turn} live={false} />);
-  expect(screen.getByTestId("failure-glyph")).toBeTruthy();
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
-});
-
 test("a descriptor's summary stays the row's only hover-visible text - no row-level native title", () => {
   registerToolRenderer({ match: "tci_detail", summary: () => "Ran false" });
   render(<ToolCallItem item={item({ toolName: "tci_detail" })} turn={turn} live={false} />);
@@ -1263,17 +1235,6 @@ test("a foldByDefault descriptor stays folded under the full preset's open basel
   expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(true);
 });
 
-test('honest status:"failed" corroborates a failure even with no error text', () => {
-  registerToolRenderer({ match: "tci_status_failed", summary: () => "s", body: () => <div>b</div> });
-  renderTools(
-    <ToolCallItem item={item({ toolName: "tci_status_failed", status: "failed" })} turn={turn} live={false} />,
-  );
-  const details = screen.getByTestId("tool-call-item");
-  expect(details.getAttribute("data-failed")).toBe("true");
-  // The honest status marks the row; it does not open it.
-  expect(rowIsOpen(details)).toBe(false);
-});
-
 test('old-daemon reload: error present but status still "completed" is treated as failed (error presence is primary)', () => {
   registerToolRenderer({ match: "tci_old_daemon", summary: () => "s" });
   render(
@@ -1287,56 +1248,11 @@ test('old-daemon reload: error present but status still "completed" is treated a
   expect(screen.getByText("old daemon denial")).toBeTruthy();
 });
 
-test("an interrupted tool call is a failure, exactly as the transcript projector classifies it", () => {
-  registerToolRenderer({ match: "tci_interrupted", summary: () => "s", body: () => <div>b</div> });
-  render(<ToolCallItem item={item({ toolName: "tci_interrupted", status: "interrupted" })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
-});
-
 test("a whitespace-only error renders no error block at all", () => {
   registerToolRenderer({ match: "tci_blank_err_body", summary: () => "s", body: () => <div>b</div> });
   render(<ToolCallItem item={item({ toolName: "tci_blank_err_body", error: "  \n " })} turn={turn} live={false} />);
   const body = screen.getByTestId("tool-call-body");
   expect(body.querySelector(`.${itemStyles.error}`)).toBeNull();
-});
-
-test("a whitespace-only error is not a failure (the shared predicate trims before it decides)", () => {
-  registerToolRenderer({ match: "tci_blank_err", summary: () => "s", body: () => <div>b</div> });
-  renderTools(<ToolCallItem item={item({ toolName: "tci_blank_err", error: "  \n " })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe(null);
-});
-
-test("a nonzero exit code alone is not a failure even for a descriptor with no exitCode() hook", () => {
-  registerToolRenderer({ match: "tci_exit_code", summary: () => "s", body: () => <div>b</div> });
-  render(<ToolCallItem item={item({ toolName: "tci_exit_code", exitCode: 2 })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe(null);
-  expect(screen.getByTestId("tool-row-exit").querySelector("svg")?.getAttribute("data-tone")).toBe("attention");
-});
-
-test("an error text still fails a call with a nonzero exit, and the row shows no exit mark", () => {
-  registerToolRenderer({ match: "tci_exit_err", summary: () => "s", body: () => <div>b</div> });
-  render(
-    <ToolCallItem item={item({ toolName: "tci_exit_err", error: "boom", exitCode: 3 })} turn={turn} live={false} />,
-  );
-  const details = screen.getByTestId("tool-call-item");
-  expect(details.getAttribute("data-failed")).toBe("true");
-  expect(screen.getByTestId("failure-glyph")).toBeTruthy();
-  expect(screen.queryByTestId("tool-row-exit")).toBe(null);
-});
-
-test("a zero exit gets no exit mark", () => {
-  registerToolRenderer({ match: "tci_exit_zero", summary: () => "s", body: () => <div>b</div> });
-  render(<ToolCallItem item={item({ toolName: "tci_exit_zero", exitCode: 0 })} turn={turn} live={false} />);
-  expect(screen.queryByTestId("tool-row-exit")).toBe(null);
-});
-
-test("an empty-string error is not a failure (the wire only stamps failed when error is non-empty)", () => {
-  registerToolRenderer({ match: "tci_empty_err", summary: () => "s", body: () => <div>b</div> });
-  // At activity level the body auto-expands; use tools level to verify a
-  // non-failed row stays collapsed.
-  renderTools(<ToolCallItem item={item({ toolName: "tci_empty_err", error: "" })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe(null);
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(false);
 });
 
 type FailureExitMarkRow = [
