@@ -563,6 +563,62 @@ test("mcp add with duplicate name shows error", async () => {
   });
 });
 
+test.each([
+  {
+    outcome: "an env entry without an equals sign is refused",
+    option: option({ wireField: "env", kind: "envMap", label: "Environment variables" }),
+    placeholder: "NAME=value",
+    preceding: "",
+    precedingText: null,
+    rejected: "noequals",
+    accepted: [],
+  },
+  {
+    outcome: "an MCP entry without an equals sign is refused",
+    option: option({ wireField: "mcpServers", kind: "mcpServerList", label: "MCP servers" }),
+    placeholder: "name=command arg1 arg2",
+    preceding: "",
+    precedingText: null,
+    rejected: "noequals",
+    accepted: [],
+  },
+  {
+    outcome: "an MCP entry with an empty command is refused",
+    option: option({ wireField: "mcpServers", kind: "mcpServerList", label: "MCP servers" }),
+    placeholder: "name=command arg1 arg2",
+    preceding: "",
+    precedingText: null,
+    rejected: "myserver=",
+    accepted: [],
+  },
+  {
+    outcome: "a duplicate MCP server name is refused",
+    option: option({ wireField: "mcpServers", kind: "mcpServerList", label: "MCP servers" }),
+    placeholder: "name=command arg1 arg2",
+    preceding: "myserver=npx -y server",
+    precedingText: /myserver: npx -y server/i,
+    rejected: "myserver=other-command",
+    accepted: [{ mcpServers: [{ name: "myserver", command: "npx", args: ["-y", "server"] }] }],
+  },
+])("$outcome", async ({ option: fieldOption, placeholder, preceding, precedingText, rejected, accepted }) => {
+  const user = userEvent.setup();
+  const { onOverridesChange } = renderPanel([fieldOption]);
+
+  await user.click(screen.getByText("Advanced"));
+  const addInput = screen.getByPlaceholderText(placeholder);
+  if (preceding) {
+    await user.type(addInput, `${preceding}{Enter}`);
+    await waitFor(() => expect(screen.getByText(precedingText as RegExp)).toBeTruthy());
+  }
+  await user.type(addInput, `${rejected}{Enter}`);
+
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(onOverridesChange).toHaveBeenCalledTimes(accepted.length);
+  accepted.forEach((call, index) => {
+    expect(onOverridesChange).toHaveBeenNthCalledWith(index + 1, call);
+  });
+});
+
 test("model list control removes an entry", async () => {
   const user = userEvent.setup();
   const { onOverridesChange } = renderPanel([
@@ -717,6 +773,22 @@ test("show resolved config shows error with non-Error throw", async () => {
 
   await waitFor(() => {
     expect(screen.getByRole("alert").textContent).toContain("string error");
+  });
+});
+
+test.each([
+  { outcome: "an Error rejection shows its message", failure: new Error("resolve failed"), shown: "resolve failed" },
+  { outcome: "a non-Error rejection shows its value", failure: "string error", shown: "string error" },
+])("show resolved config reports $outcome", async ({ failure, shown }) => {
+  const user = userEvent.setup();
+  const resolveConfig = vi.fn().mockRejectedValue(failure);
+  renderPanel([option({ wireField: "maxRounds", kind: "integer", label: "Max rounds" })], { resolveConfig });
+
+  await user.click(screen.getByText("Advanced"));
+  await user.click(screen.getByRole("button", { name: "Show resolved config" }));
+
+  await waitFor(() => {
+    expect(screen.getByRole("alert").textContent).toContain(shown);
   });
 });
 
