@@ -442,7 +442,7 @@ func TestMessageWindowTransferSkipsDiagnosticsAndExcludedBodies(t *testing.T) {
 	})
 	conn := newAppWireTestConn(t, st.srv)
 	params := appwire.ThreadReadParams{ThreadID: st.threadID, IncludeTurns: true,
-		ThreadWindowParams: appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"messages"}}}
+		TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"messages"}}
 	read := func() appwire.ThreadReadResponse {
 		return appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, params)
 	}

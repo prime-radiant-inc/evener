@@ -326,7 +326,7 @@ func TestServerAppWireThreadReadIncludesInProgressOverlay(t *testing.T) {
 	}
 	window := appWireCall[appwire.ThreadReadResponse](t, newAppWireTestConn(t, srv), appwire.MethodThreadRead, appwire.ThreadReadParams{
 		ThreadID: st.threadID, IncludeTurns: true, ThreadContentParams: appwire.MessageContent(),
-		ThreadWindowParams: appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"messages"}},
+		TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"messages"},
 	})
 	if len(window.Overlay) != len(data.Overlay) {
 		t.Fatalf("message window carried %d of %d live items", len(window.Overlay), len(data.Overlay))

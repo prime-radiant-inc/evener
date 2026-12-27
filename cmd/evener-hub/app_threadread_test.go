@@ -121,9 +121,7 @@ func TestPastThreadReadCarriesSkillCatalog(t *testing.T) {
 	params := appwire.ThreadReadParams{
 		Ref: "local:" + entry.Row().ID, IncludeTurns: true,
 		ThreadContentParams: appwire.MessageContent(),
-		ThreadWindowParams: appwire.ThreadWindowParams{
-			TurnWindow: &appwire.ThreadTurnWindow{Latest: 2}, ItemTypes: []string{"messages"},
-		},
+		TurnWindow:          &appwire.ThreadTurnWindow{Latest: 2}, ItemTypes: []string{"messages"},
 	}
 	live := appwire.Thread{ID: entry.Row().ID, SessionID: entry.Row().ID}
 	merged, err := mergePastThreadForRead(t.Context(), cfg, params, live, false)
