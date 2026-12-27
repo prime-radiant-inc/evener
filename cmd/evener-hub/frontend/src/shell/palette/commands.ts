@@ -1,13 +1,6 @@
-// The command registry: the 22-command palette (23 real entries; /fork is
-// intentionally omitted - see below) ported from search.js:326-518. Every
-// session mutation goes through Wave-5's threadsStore actions (each already
-// Conflict-typed), navigation through shell/routing, /theme through
-// prefsStore.setTheme (the hazard-#1 FIX: visible immediately, unlike the
-// legacy's dead body-class toggle), /project through the rail's imperative
-// reveal seam, /upgrade through the evener/upgrade wire method. Failures surface
-// either as a blocked sentinel (inline .palette-error strip, palette stays
-// open) for an idle-guarded action or a Conflict, or as a useToasts() toast
-// for a fire-and-report action - never a silent swallow.
+// Shared registry for the web palette, session composer, and launch form.
+// Keep a stable ID for matching, shortcuts, and recent commands. Session
+// actions use the target pane and qualified session ref.
 
 import type { CommandDescriptor, ThreadCapabilities, ThreadModel } from "@evener/appwire-client";
 import {
@@ -39,24 +32,9 @@ import { commandScore } from "./commandScore";
 import { focusedModel, type OnPage, type PaletteContext, type PaletteNeedsYouAction } from "./paletteContext";
 import { readRecentCommandIds } from "./recentCommands";
 
-// A command is either global (no session needed) or session-scoped (a session
-// pane must be focused). There is deliberately no third "works on an ended
-// session too" scope: whether a session command can run is the hub's per-
-// action capability flag, which it publishes for cold exited threads as
-// readily as for live ones - see commandsInScope.
-//
-// CommandScope doubles as the 2026-08-14 surface split (decisions.md): "the
-// palette is where you go; the composer is where you act on this session".
-// A "session" command - every mutation or read that acts on the focused
-// session, built-in (goal, model, effort, status, compact, steer, queue,
-// clear, compact, interrupt, shutdown, aside, drain-as-steer, copy-id,
-// tasks, project) or plugin-catalog - now executes ONLY from the session's
-// own composer (panes/session/composer/builtinCommand.ts's interception,
-// SlashCompletionMenu's merged catalog): the palette delists it and offers a
-// one-row handoff instead (CommandPalette.tsx's buildView). A "global"
-// command (new session, spawn, settings, theme, dashboard, search, help,
-// upgrade, next-needs-you) needs no session and stays palette-native, exactly
-// as before.
+// The palette runs global commands. For a session command prefix it
+// offers a handoff to the composer. The receiving session controls
+// availability through capabilities and live state.
 export type CommandScope = "global" | "session";
 
 export interface CommandArgsEnumItem {
@@ -146,11 +124,8 @@ export interface Command {
   run?(ctx: PaletteRunContext): CommandResult;
 }
 
-// A registry Command resolved against the focused session. unavailableReason
-// is set when the wire's capability flag for this command is false: the row
-// still renders (disabled, carrying the reason) rather than vanishing, so a
-// keyboard user's motor pattern survives and a missing command is never
-// indistinguishable from one they misremembered.
+// The inline menu omits unavailable commands. Typed submission still
+// matches them so it can explain a refusal.
 export interface ScopedCommand extends Command {
   unavailableReason?: string;
 }
@@ -166,7 +141,7 @@ export const UNAVAILABLE_REASON = "not available right now";
 const stopAvailable = (model: ThreadModel) => controlsFor(model).reason.stop;
 const steerAvailable = (model: ThreadModel) => controlsFor(model).reason.steer;
 const queueAvailable = (model: ThreadModel) => controlsFor(model).reason.queue;
-// The palette's drain is argless (it submits no text of its own), so its rule
+// /drain-as-steer supplies no text of its own, so its rule
 // is drainQueue: the drain rule plus a queue to drain.
 const drainQueueAvailable = (model: ThreadModel) => controlsFor(model).reason.drainQueue;
 
@@ -247,13 +222,8 @@ function upgrade(ctx: PaletteRunContext): CommandResult {
   );
 }
 
-// buildCommands rebuilds the registry fresh on every call (search.js:326:
-// "The command registry is rebuilt fresh on every call"). All 24 entries: 9
-// global (8 from search.js plus the UX-fix "Go to next session needing
-// you"), 11 session mutations, 4 read-only session commands. /fork is
-// intentionally OMITTED (floor §2.5, search.js:497-499) - it needs an edited
-// message the palette has no UI to collect; the transcript row's own edit
-// affordance is the entry point.
+// buildCommands returns fresh command descriptors. Use the transcript
+// action to fork at a selected turn. /aside forks a side thread.
 export function buildCommands(): Command[] {
   return [
     // --- global ---
@@ -470,13 +440,8 @@ export function buildCommands(): Command[] {
             hint: m.provider,
           }));
         },
-        // No client-side turn-in-flight guard: only the daemon knows, and it
-        // answers. It resumes a cold session behind the call and retries
-        // (app_model.go's setThreadModelWithResume), and refuses a genuine
-        // mid-turn switch with a Conflict (server/appwire_thread_settings.go's
-        // handleAppThreadModelSet), which surfaces below as the error toast
-        // plus the palette's own error strip. Guessing here refused switches
-        // the hub would have accepted - the same mistake ModelSwitch.tsx made.
+        // A queued change usually waits for the turn boundary. During
+        // a quota wait it can apply before retry (agent/session_quota_wait.go).
         run: (ctx, item) => {
           if (!ctx.sessionRef) return undefined;
           const { provider, model: modelId } = splitModelId(item.id);
@@ -599,7 +564,7 @@ export function buildCommands(): Command[] {
         runWhenAvailable(ctx, "drain", drainQueueAvailable, (ref) => threadsStore.getState().drainAsSteer(ref, "")),
     },
 
-    // --- session: read-only, no capability to gate on ---
+    // --- session navigation and inspection ---
     {
       id: "copy-id",
       title: "Copy session ID",
@@ -721,24 +686,10 @@ export function rememberableId(command: Command): string {
   return command.stayOpen ? "" : command.id;
 }
 
-// commandsInScope resolves the registry against the focused session: global
-// commands always, session commands whenever a session pane is focused, each
-// carrying the hub's own verdict on whether it can run.
-//
-// Session LIVENESS is not a gate here, and that is the point (katas cjzc,
-// zshh). The palette used to hide every session command for an ended session,
-// which took /model /goal /clear /compact /aside away from exactly the
-// sessions the hub advertises them for: pastEntryThread (app_threadread.go)
-// publishes ChangeModel/Send/Compact/Clear/Shutdown/Goal/Rename for a cold
-// exited thread and the handlers resume it behind the call, while deliberately
-// leaving Steer/Interrupt/Queue false because those need a turn no cold
-// session has. Reading those flags gives the user the same answer the hub
-// would, and spares them having to know whether a session is "running".
-//
-// An unhydrated model (no snapshot in the store yet) leaves everything
-// enabled: unknown is not the same as refused, and the hub still gets the
-// final word on the call itself. Notes is the exception: its reader requires
-// a known capability, rather than opening a blank pane before hydration.
+// commandsInScope includes session entries for a focused ref. A cold
+// session can support actions that resume it. Check the model rather
+// than hiding all actions on an ended session. Until hydration only
+// notes require a known capability here.
 export function commandsInScope(ctx: PaletteContext, catalog = useCommandCatalog.getState().commands): ScopedCommand[] {
   const model = focusedModel(ctx.sessionRef);
   const catalogEntries = ctx.sessionRef === null ? [] : catalogCommands(catalog);
@@ -747,17 +698,9 @@ export function commandsInScope(ctx: PaletteContext, catalog = useCommandCatalog
     .map((c) => scopeCommand(c, model));
 }
 
-// sessionBuiltinCommands: the composer's own view of the registry - every
-// BUILT-IN (never plugin-catalog: those carry slashCommandInvocation, which
-// is what distinguishes a catalogCommands() entry from a buildCommands() one
-// here) session-scoped command, resolved against the focused session the
-// exact same way the palette used to resolve its whole list -
-// unavailableReason included. Composer.tsx's inline slash menu (merged with
-// the plugin catalog separately - slashCompletion.ts's mergeSlashCommands)
-// and its Enter/submit interception (builtinCommand.ts's
-// matchBuiltinInvocation) both read this SAME resolved list, so which
-// commands the composer offers and which it will actually run for a typed
-// "/name" can never drift apart.
+// sessionBuiltinCommands supplies the full built-in list for typed
+// matching. Completion filters unavailable rows and merges the session
+// inventory separately.
 export function sessionBuiltinCommands(ctx: PaletteContext): ScopedCommand[] {
   return commandsInScope(ctx).filter((c) => c.scope === "session" && c.slashCommandInvocation === undefined);
 }

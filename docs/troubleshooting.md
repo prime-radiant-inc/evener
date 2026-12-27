@@ -67,7 +67,7 @@ If the file is missing, follow [A transcript is gone](#a-transcript-is-gone).
 | Saved key, but the check failed | The key is still saved. Fix the endpoint or account access and check again. |
 | Waiting for quota | The session continues at the reset time by itself. Switch models or send a message to try now, or **Stop** to give up. |
 | Rate limit or quota error | Wait, or raise the limit on your account. Retrying won't help an exhausted quota. |
-| Context length error | Run **Compact transcript** from the command palette, send less, or correct the model's context window. |
+| Context length error | In a native session, send `/compact` without attachments or chips, shorten the message, or correct the model's context window. |
 | Timed out or stream stopped | By default Evener gives up after ten minutes of silence. Check files and the transcript before sending the task again. |
 | Unknown model or unknown instance on resume | Restore the provider the session was saved with, or start a new session. Codex only accepts models it knows. |
 | Ollama connection refused | See [Ollama troubleshooting](ollama.md#troubleshooting). |
