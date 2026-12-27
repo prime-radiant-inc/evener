@@ -74,8 +74,13 @@ History reads are paged. Pass cursors back unchanged with the same selection, an
 
 ### Page through a shell log
 
-Call `evener/jobs/output` with the job owner's `ref` and the raw
-`jobId`. Omit `beforeBytes` to read the latest output. Evener
+Call `evener/jobs/output` with the job row's `ownerRef` unchanged
+as `ref` and its raw `jobId`. A forwarded row can name the original
+session in `ownerSessionId` while `ownerRef` routes the request
+to an ancestor with a forwarded job record. Evener still reads
+the log from the session that ran the job.
+
+Omit `beforeBytes` to read the latest output. Evener
 returns up to `maxBytes` of source data, 4 KiB by default and
 64 KiB at most.
 
@@ -88,7 +93,8 @@ returns up to `maxBytes` of source data, 4 KiB by default and
 3. Add `bytesReturned` to `offsetBytes` for the page's exclusive
    end. The log ends at `totalBytes` in this snapshot. A running job
    can append more even if the two ends match. Check
-   `response.data.job` when present or call `evener/jobs/get`.
+   `response.data.job` when present or call `evener/jobs/get` with
+   the same `ref` and `jobId`.
 4. After the job finishes, read the latest page again. If its
    `offsetBytes` exceeds your last cached end, page backward until
    the ranges meet or you reach `retainedStartBytes`. Merge pages

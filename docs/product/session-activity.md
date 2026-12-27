@@ -1303,7 +1303,10 @@ for these shared ownership contracts.
 
 The browser's [Chat preset](../../appwire-client/typescript/transcriptDisplayConfig.ts)
 hides daemon steering, including shell completion notices. Intent and
-more detailed presets show the notice where the agent received it. The
+more detailed presets include the notice where the agent received it.
+Consecutive quiet turns can place it inside a collapsed
+[quiet yields group](../../cmd/evener-hub/frontend/src/panes/session/transcript/TurnBlock.tsx).
+Expand the count before inspecting an individual notice. The
 [steering renderer](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/SteeringItem.tsx)
 keeps user and parent messages separate. Quoting a notification there
 cannot create a card. For eligible steering, keep complete blocks,

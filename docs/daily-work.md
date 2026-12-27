@@ -183,8 +183,10 @@ then expand the command summary. The arrow leaving a square
 produce output.
 
 If you use **Chat**, switch to **Intent** or a more detailed
-preset to see completion notices. Expand the notice for the
-reason and any recorded exit code. **Job cancelled** can show `-1` after an intentional stop.
+preset to see completion notices. If several quiet turns share a
+row, expand the **quiet yields** count first. Expand the notice
+for the reason and any recorded exit code. **Job cancelled** can
+show `-1` after an intentional stop.
 For **Job stopped**, check whether the command reached a runtime
 limit or the session lost its runtime.
 
