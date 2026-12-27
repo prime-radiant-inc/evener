@@ -18,6 +18,12 @@ import (
 )
 
 func TestEmbeddedScriptMatchesReviewedInstallers(t *testing.T) {
+	if len(Script) == 0 {
+		t.Fatal("the embedded installer is empty")
+	}
+	if !bytes.HasPrefix(Script, []byte("#!/bin/sh\n")) {
+		t.Fatalf("the embedded installer does not start with a /bin/sh shebang: %q", Script)
+	}
 	want, err := os.ReadFile("../../install.sh")
 	if err != nil {
 		t.Fatalf("read the repository's install.sh: %v", err)
@@ -26,30 +32,201 @@ func TestEmbeddedScriptMatchesReviewedInstallers(t *testing.T) {
 		t.Fatalf("the embedded installer (%d bytes) differs from the repository's install.sh (%d bytes); the fix is to re-copy the reviewed script into internal/remoteinstall/install.sh",
 			len(Script), len(want))
 	}
-}
-
-func TestCommandChecksTheEmbeddedScriptSize(t *testing.T) {
-	command := Command("snapshot", "/tmp/evener;do-not-run", "", "")
-	if !bytes.Contains([]byte(command), []byte("[ \"$v\" = "+strconv.Itoa(len(Script)))) {
-		t.Fatalf("command does not check the embedded script size: %q", command)
-	}
-	if !bytes.Contains([]byte(command), []byte("PREFIX='/tmp/evener;do-not-run'")) {
-		t.Fatalf("command does not quote PREFIX: %q", command)
-	}
-}
-
-// TestCommandPinsUnsetPathVariablesToEmpty pins the property the hub earned in
-// round twelve, now shared with the CLI path: install.sh honors inherited
-// PREFIX/BINDIR/EVENER_SHARE_BINDIR, and a remote login shell can export any of
-// them, so an omitted flag must pin its variable to empty — where install.sh
-// computes the documented default — rather than leave it to whatever the
-// session environment carries.
-func TestCommandPinsUnsetPathVariablesToEmpty(t *testing.T) {
-	got := Command("snapshot", "", "", "")
-	for _, want := range []string{"PREFIX=''", "BINDIR=''", "EVENER_SHARE_BINDIR=''"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("an omitted path flag can be overridden by the remote environment (%s missing): %q", want, got)
+	for _, line := range []string{
+		"bindir=${BINDIR:-$prefix/bin}",
+		"share_bindir=${EVENER_SHARE_BINDIR:-$prefix/share/evener/bin}",
+	} {
+		if !bytes.Contains(Script, []byte(line)) {
+			t.Fatalf("install.sh no longer treats BINDIR/EVENER_SHARE_BINDIR as the override for PREFIX (missing %q); an inherited PREFIX could install outside the recorded run target", line)
 		}
+	}
+}
+
+func TestCommandTextContract(t *testing.T) {
+	sizeCheck := "v=$(wc -c < \"$tmp\" | tr -d '[:space:]') && [ \"$v\" = " + strconv.Itoa(len(Script)) + " ]"
+	for _, tc := range []struct {
+		name       string
+		command    string
+		want       []string
+		wantAbsent []string
+		wantSuffix string
+		check      func(t *testing.T, command string)
+	}{
+		{
+			name:    "release ref with explicit install directories",
+			command: Command("v1.2.3", "", "/opt/evener/bin", "/opt/evener/share/evener/bin"),
+			want: []string{
+				"cat > \"$tmp\" && " + sizeCheck + " && env ",
+				"EVENER_INSTALL_VERSION=v1.2.3",
+				"BINDIR=/opt/evener/bin",
+				"EVENER_SHARE_BINDIR=/opt/evener/share/evener/bin",
+				"env EVENER_INSTALL_VERSION=v1.2.3 PREFIX='' BINDIR=/opt/evener/bin EVENER_SHARE_BINDIR=/opt/evener/share/evener/bin sh \"$tmp\"",
+				"[ \"$v\" = " + strconv.Itoa(len(Script)) + " ]",
+			},
+			wantAbsent: []string{"| env ", "| sh", "http", "curl"},
+			wantSuffix: "env EVENER_INSTALL_VERSION=v1.2.3 PREFIX='' BINDIR=/opt/evener/bin EVENER_SHARE_BINDIR=/opt/evener/share/evener/bin sh \"$tmp\"",
+			check: func(t *testing.T, command string) {
+				writeIdx := strings.Index(command, "cat > \"$tmp\"")
+				checkIdx := strings.Index(command, sizeCheck)
+				shIdx := strings.Index(command, "sh \"$tmp\"")
+				if writeIdx < 0 || checkIdx < 0 || shIdx < 0 {
+					t.Fatalf("the installer command lost a step of the handoff: %q", command)
+				}
+				if writeIdx >= checkIdx || checkIdx >= shIdx {
+					t.Fatalf("byte-count check is not between the write and the execution: %q", command)
+				}
+				if !strings.Contains(command[writeIdx:shIdx], "&& "+sizeCheck+" && env ") {
+					t.Fatalf("the byte-count check does not gate the execution: %q", command)
+				}
+			},
+		},
+		{
+			name:    "shell-unsafe prefix is quoted",
+			command: Command("snapshot", "/tmp/evener;do-not-run", "", ""),
+			want: []string{
+				"[ \"$v\" = " + strconv.Itoa(len(Script)),
+				"PREFIX='/tmp/evener;do-not-run'",
+			},
+		},
+		{
+			name:    "omitted path flags pin empty defaults",
+			command: Command("snapshot", "", "", ""),
+			want: []string{
+				"PREFIX=''",
+				"BINDIR=''",
+				"EVENER_SHARE_BINDIR=''",
+				"EVENER_INSTALL_VERSION=snapshot",
+			},
+			wantAbsent: []string{"latest"},
+		},
+		{
+			name:    "installer default directories are pinned explicitly",
+			command: Command("snapshot", "", "/home/dev/.local/bin", "/home/dev/.local/share/evener/bin"),
+			want: []string{
+				"BINDIR=/home/dev/.local/bin",
+				"EVENER_SHARE_BINDIR=/home/dev/.local/share/evener/bin",
+				"PREFIX=''",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, want := range tc.want {
+				if !strings.Contains(tc.command, want) {
+					t.Fatalf("remoteinstall.Command = %q, want %q", tc.command, want)
+				}
+			}
+			for _, absent := range tc.wantAbsent {
+				if strings.Contains(tc.command, absent) {
+					t.Fatalf("remoteinstall.Command = %q, must not contain %q", tc.command, absent)
+				}
+			}
+			if tc.wantSuffix != "" && !strings.HasSuffix(tc.command, tc.wantSuffix) {
+				t.Fatalf("remoteinstall.Command = %q, want suffix %q", tc.command, tc.wantSuffix)
+			}
+			if tc.check != nil {
+				tc.check(t, tc.command)
+			}
+		})
+	}
+}
+
+func TestCommandInstallsFromStandardInput(t *testing.T) {
+	requireInstallScriptHost(t)
+	bins := map[string]string{"evener": "#!/bin/sh\necho evener binary\n"}
+	archiveName, archiveBytes, sum := buildInstallScriptArchive(t, []string{"evener"}, bins)
+	firstLine := Script[:bytes.IndexByte(Script, '\n')+1]
+	for _, tc := range []struct {
+		name       string
+		stdin      []byte
+		hostileEnv bool
+		wantErr    bool
+		check      func(t *testing.T, home, hostile string)
+	}{
+		{
+			name:  "full stream installs into the documented defaults",
+			stdin: Script,
+			check: func(t *testing.T, home, _ string) {
+				requireInstalledInHome(t, home, bins["evener"])
+			},
+		},
+		{
+			name:    "short stream is refused before the installer runs",
+			stdin:   firstLine,
+			wantErr: true,
+			check: func(t *testing.T, home, _ string) {
+				if _, err := os.Stat(filepath.Join(home, ".local", "share", "evener")); !os.IsNotExist(err) {
+					t.Fatalf("the truncated stream created the install directory (stat err %v)", err)
+				}
+			},
+		},
+		{
+			name:       "hostile inherited path variables cannot move the install",
+			stdin:      Script,
+			hostileEnv: true,
+			check: func(t *testing.T, home, hostile string) {
+				requireInstalledInHome(t, home, bins["evener"])
+				for _, path := range []string{
+					filepath.Join(hostile, "bin", "evener"),
+					filepath.Join(hostile, "share", "evener", "bin", "evener"),
+				} {
+					if _, err := os.Lstat(path); !os.IsNotExist(err) {
+						t.Fatalf("the inherited environment moved the install to %s (lstat err %v)", path, err)
+					}
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runDir := t.TempDir()
+			home := t.TempDir()
+			hostile := t.TempDir()
+			archivePath, checksumsPath := stageInstallScriptRelease(t, runDir, archiveName, archiveBytes,
+				hex.EncodeToString(sum[:])+"  "+archiveName+"\n")
+			fakeBin := stageInstallScriptTools(t, map[string]string{"curl": installScriptTestCurlShim})
+			cmd := exec.Command("sh", "-c", Command("snapshot", "", "", ""))
+			cmd.Dir = runDir
+			cmd.Stdin = bytes.NewReader(tc.stdin)
+			env := installScriptEnv(home, runDir, fakeBin, archivePath, checksumsPath)
+			if tc.hostileEnv {
+				env = append(env,
+					"PREFIX="+filepath.Join(hostile, "prefix"),
+					"BINDIR="+filepath.Join(hostile, "bin"),
+					"EVENER_SHARE_BINDIR="+filepath.Join(hostile, "share", "evener", "bin"),
+				)
+			}
+			cmd.Env = env
+			out, err := cmd.CombinedOutput()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("the installer command accepted a short stream:\n%s", out)
+				}
+			} else if err != nil {
+				t.Fatalf("installer command: %v\n%s", err, out)
+			}
+			tc.check(t, home, hostile)
+		})
+	}
+}
+
+func requireInstalledInHome(t *testing.T, home, body string) {
+	t.Helper()
+	installed := filepath.Join(home, ".local", "share", "evener", "bin", "evener")
+	got, err := os.ReadFile(installed)
+	if err != nil {
+		t.Fatalf("installer did not install the binary at %s: %v", installed, err)
+	}
+	if string(got) != body {
+		t.Fatalf("installed binary = %q, want %q", got, body)
+	}
+	if fi, err := os.Stat(installed); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("installed binary is not executable (0755): %v", err)
+	}
+	link, err := os.Readlink(filepath.Join(home, ".local", "bin", "evener"))
+	if err != nil {
+		t.Fatalf("installer did not symlink the binary into the bin dir: %v", err)
+	}
+	if link != installed {
+		t.Fatalf("binary symlink = %q, want %q", link, installed)
 	}
 }
 

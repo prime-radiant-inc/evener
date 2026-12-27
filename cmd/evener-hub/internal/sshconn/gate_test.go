@@ -304,33 +304,49 @@ type ensureCommandSighting struct {
 	recordOpen bool
 }
 
-// ensureDeployTestHarness builds the Ensure ladder for a host whose on-disk
-// build is this controller's predecessor: the ladder deploys this controller's
-// build and then restarts the hub onto it. The hook creates a real record and
-// returns its scope plus a finish that transitions the record the way the hub's
-// own finish does. restartErr, when non-nil, fails the restart leg's
-// relaunch.
-func ensureDeployTestHarness(t *testing.T, restartErr error) (*Manager, *hostops.Store, *string, *[]ensureCommandSighting) {
-	t.Helper()
-	return ensureDeployTestHarnessInstalling(t, restartErr, "newsha")
-}
-
-// ensureDeployTestHarnessInstalling is ensureDeployTestHarness for a deploy whose
-// installed executable reports installedVersion when the ladder re-reads it.
-func ensureDeployTestHarnessInstalling(t *testing.T, restartErr error, installedVersion string) (*Manager, *hostops.Store, *string, *[]ensureCommandSighting) {
+// ensureGateTestHarness builds the Ensure ladder under its deploy or restart
+// hook, whose real operation record stays open until the hook's finish runs.
+// The deploy kind installs this controller's build and restarts onto it;
+// installedVersion is the build the freshly installed executable reports when
+// the ladder re-reads it. The restart kind resumes a recorded replacement.
+// restartErr, when non-nil, fails the restart leg's relaunch.
+func ensureGateTestHarness(t *testing.T, kind hostops.Kind, restartErr error, installedVersion string) (*Manager, *hostops.Store, *string, *[]ensureCommandSighting) {
 	t.Helper()
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := deployRunner(t,
-		func(call int) ([]byte, error) {
-			if call == 0 {
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
-			}
-			return launchContract(installedVersion), nil
-		},
-		func(int) ([]byte, error) {
-			return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		},
-	)
+	deploy := kind == hostops.KindDeploy
+	opts := Options{
+		controllerVersionOverride: "newsha",
+		sleep:                     func(context.Context, time.Duration) error { return nil },
+	}
+	var fr *fakeRunner
+	if deploy {
+		opts.BuildBinary = writeStageBinary
+		fr = deployRunner(t,
+			func(call int) ([]byte, error) {
+				if call == 0 {
+					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
+				}
+				return launchContract(installedVersion), nil
+			},
+			func(int) ([]byte, error) {
+				return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
+			},
+		)
+	} else {
+		fr = deployRunner(t,
+			func(int) ([]byte, error) {
+				return []byte(`{"hub_endpoint_schema":1,"protocol":"` + appwire.ProtocolVersion + `","version":"newsha","launch_flags":["api-log"]}`), nil
+			},
+			func(call int) ([]byte, error) {
+				// The pre-decision probe sees the stale process; the probes after
+				// the restart see the replacement.
+				if call == 0 {
+					return []byte(`{"version":"oldsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
+				}
+				return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
+			},
+		)
+	}
 	store := ensureDeployTestStore(t)
 	var recordID string
 	var seen []ensureCommandSighting
@@ -351,17 +367,19 @@ func ensureDeployTestHarnessInstalling(t *testing.T, restartErr error, installed
 		}
 		return innerRun(ctx, argv, stdin)
 	}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		controllerVersionOverride: "newsha",
-		BuildBinary:               writeStageBinary,
-		sleep:                     func(context.Context, time.Duration) error { return nil },
-	})
-	m.storePendingRestart(host.Name, pendingRestartState{deployment: true, restart: true, expectedVersion: "newsha"})
-	m.SetEnsureDeployHook(func(host hostreg.Host) (func(error), error) {
+	m := newTestManager(t, testRegistry(t, host), fr, opts)
+	clientOperationID, completeMessage := "ensure-restart-1", "Ensure-triggered restart complete"
+	if deploy {
+		clientOperationID, completeMessage = "ensure-1", "Ensure-triggered deploy complete"
+		m.storePendingRestart(host.Name, pendingRestartState{deployment: true, restart: true, expectedVersion: "newsha"})
+	} else {
+		m.setPendingStart(host.Name, "newsha", "", nil)
+	}
+	hook := func(host hostreg.Host) (func(error), error) {
 		outcome, err := store.Create(hostops.OperationCreateRequest{
-			ClientOperationID: "ensure-1",
+			ClientOperationID: clientOperationID,
 			Host:              host.Name,
-			Kind:              hostops.KindDeploy,
+			Kind:              kind,
 			Pair:              hostops.OperationPair{Generation: host.Generation, IncarnationID: host.IncarnationID},
 			BootID:            "test-boot",
 			SequenceBefore:    store.Sequence(),
@@ -374,13 +392,18 @@ func ensureDeployTestHarnessInstalling(t *testing.T, restartErr error, installed
 		return func(err error) {
 			if err == nil {
 				_, _ = store.TransitionToState(record.ID, hostops.StateComplete,
-					&hostops.Result{OK: true, Message: "Ensure-triggered deploy complete"}, "complete")
+					&hostops.Result{OK: true, Message: completeMessage}, "complete")
 				return
 			}
 			_, _ = store.TransitionToState(record.ID, hostops.StateFailed,
 				&hostops.Result{OK: false, Message: err.Error()}, "failed")
 		}, nil
-	})
+	}
+	if deploy {
+		m.SetEnsureDeployHook(hook)
+	} else {
+		m.SetEnsureRestartHook(hook)
+	}
 	return m, store, &recordID, &seen
 }
 
@@ -410,7 +433,7 @@ func restartSightings(seen []ensureCommandSighting) []ensureCommandSighting {
 // that deploys and then restarts keeps the deploy record non-terminal through
 // the restart leg, and the record completes only after the leg.
 func TestEnsureDeployKeepsTheRecordOpenThroughTheRestartLeg(t *testing.T) {
-	m, store, recordID, seen := ensureDeployTestHarness(t, nil)
+	m, store, recordID, seen := ensureGateTestHarness(t, hostops.KindDeploy, nil, "newsha")
 
 	if _, err := m.Ensure(context.Background(), "alpha"); err != nil {
 		t.Fatalf("Ensure: %v", err)
@@ -437,7 +460,7 @@ func TestEnsureDeployKeepsTheRecordOpenThroughTheRestartLeg(t *testing.T) {
 // restart leg that fails must record the failure on the record the deploy kept
 // open — never a `complete` record for an operation that did not finish.
 func TestEnsureRestartLegFailureFailsTheStillOpenRecord(t *testing.T) {
-	m, store, recordID, seen := ensureDeployTestHarness(t, errors.New("relaunch failed"))
+	m, store, recordID, seen := ensureGateTestHarness(t, hostops.KindDeploy, errors.New("relaunch failed"), "newsha")
 
 	_, err := m.Ensure(context.Background(), "alpha")
 	if err == nil || !strings.Contains(err.Error(), "relaunch failed") {
@@ -468,7 +491,7 @@ func TestEnsureRestartLegFailureFailsTheStillOpenRecord(t *testing.T) {
 // deploy leaving a build other than the controller's ends its record failed and
 // never reaches the restart leg the record was kept open for.
 func TestEnsureUnstampedDeployFailsTheOpenRecordBeforeTheRestartLeg(t *testing.T) {
-	m, store, recordID, seen := ensureDeployTestHarnessInstalling(t, nil, "othersha")
+	m, store, recordID, seen := ensureGateTestHarness(t, hostops.KindDeploy, nil, "othersha")
 
 	_, err := m.Ensure(context.Background(), "alpha")
 	if !errors.Is(err, ErrDeployUnstamped) {
@@ -486,79 +509,12 @@ func TestEnsureUnstampedDeployFailsTheOpenRecordBeforeTheRestartLeg(t *testing.T
 	}
 }
 
-// ensureRestartTestHarness resumes a recorded replacement. The restart hook
-// creates a real operation record and keeps it open throughout recovery.
-func ensureRestartTestHarness(t *testing.T, restartErr error) (*Manager, *hostops.Store, *string, *[]ensureCommandSighting) {
-	t.Helper()
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	fr := deployRunner(t,
-		func(int) ([]byte, error) {
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"` + appwire.ProtocolVersion + `","version":"newsha","launch_flags":["api-log"]}`), nil
-		},
-		func(call int) ([]byte, error) {
-			// The pre-decision probe sees the stale process; the probes after
-			// the restart see the replacement.
-			if call == 0 {
-				return []byte(`{"version":"oldsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-			}
-			return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		},
-	)
-	store := ensureDeployTestStore(t)
-	var recordID string
-	var seen []ensureCommandSighting
-	ep := modelEndpoint(t, fr, "newsha", "")
-	ep.stopped = true
-	innerRun := fr.runFn
-	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		command := strings.Join(argv, " ")
-		open := false
-		if recordID != "" {
-			if record, ok := store.Record(recordID); ok {
-				open = !record.State.Terminal()
-			}
-		}
-		seen = append(seen, ensureCommandSighting{command: command, recordOpen: open})
-		if classifyRemote(argv) == opRelaunch && restartErr != nil {
-			return nil, restartErr
-		}
-		return innerRun(ctx, argv, stdin)
-	}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha", sleep: func(context.Context, time.Duration) error { return nil }})
-	m.setPendingStart(host.Name, "newsha", "", nil)
-	m.SetEnsureRestartHook(func(host hostreg.Host) (func(error), error) {
-		outcome, err := store.Create(hostops.OperationCreateRequest{
-			ClientOperationID: "ensure-restart-1",
-			Host:              host.Name,
-			Kind:              hostops.KindRestart,
-			Pair:              hostops.OperationPair{Generation: host.Generation, IncarnationID: host.IncarnationID},
-			BootID:            "test-boot",
-			SequenceBefore:    store.Sequence(),
-		})
-		if err != nil {
-			return nil, err
-		}
-		record := outcome.Record
-		recordID = record.ID
-		return func(err error) {
-			if err == nil {
-				_, _ = store.TransitionToState(record.ID, hostops.StateComplete,
-					&hostops.Result{OK: true, Message: "Ensure-triggered restart complete"}, "complete")
-				return
-			}
-			_, _ = store.TransitionToState(record.ID, hostops.StateFailed,
-				&hostops.Result{OK: false, Message: err.Error()}, "failed")
-		}, nil
-	})
-	return m, store, &recordID, &seen
-}
-
 // TestEnsureRestartOnlyMintsRecordAndKeepsItOpen pins the restart-only Ensure
 // path's record: a decision with no deploy still mints a durable restart record
 // through the hook, keeps the record non-terminal while the leg runs, and
 // completes it after.
 func TestEnsureRestartOnlyMintsRecordAndKeepsItOpen(t *testing.T) {
-	m, store, recordID, seen := ensureRestartTestHarness(t, nil)
+	m, store, recordID, seen := ensureGateTestHarness(t, hostops.KindRestart, nil, "")
 	m.SetEnsureDeployHook(func(hostreg.Host) (func(error), error) {
 		t.Error("the deploy hook ran for a restart-only decision")
 		return nil, errors.New("no deploy expected")
@@ -592,7 +548,7 @@ func TestEnsureRestartOnlyMintsRecordAndKeepsItOpen(t *testing.T) {
 // restart-only leg records `failed` on the record the hook minted, never a
 // `complete` record for an operation that did not finish.
 func TestEnsureRestartOnlyLegFailureRecordsFailed(t *testing.T) {
-	m, store, recordID, seen := ensureRestartTestHarness(t, errors.New("relaunch failed"))
+	m, store, recordID, seen := ensureGateTestHarness(t, hostops.KindRestart, errors.New("relaunch failed"), "")
 
 	_, err := m.Ensure(context.Background(), "alpha")
 	if err == nil || !strings.Contains(err.Error(), "relaunch failed") {
