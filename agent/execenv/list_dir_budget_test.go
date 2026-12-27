@@ -733,54 +733,6 @@ func TestListDirBudgetListsNonUTF8DirectoryNames(t *testing.T) {
 	}
 }
 
-// TestListDirBudgetListsDirectoriesWhoseNamesAreNotValidUTF8 pins the
-// traverse a directory whose name io/fs path validation rejects, exactly as
-// the legacy walk's raw OS paths did, instead of failing the whole page on
-// it.
-func TestListDirBudgetListsDirectoriesWhoseNamesAreNotValidUTF8(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	writeListDirBadName(t, root)
-	env := NewLocalExecutionEnvironment(root)
-
-	legacy, err := env.ListDirectory(root, 2)
-	if err != nil {
-		t.Fatalf("legacy walk over a non-UTF-8 name: %v", err)
-	}
-	got, err := env.ListDirectoryWithBudget(t.Context(), root, 2, NewDirListBudget(0, 1000, 0))
-	if err != nil {
-		t.Fatalf("a recursive listing must traverse a non-UTF-8 directory name the way the legacy walk does, not error on it: %v", err)
-	}
-	if !slices.Equal(got, legacy) {
-		t.Fatalf("budgeted walk = %v, want exactly the legacy listing %v", got, legacy)
-	}
-	if !slices.ContainsFunc(got, func(e DirEntry) bool { return e.Name == "bad\xff" && e.IsDir }) {
-		t.Fatalf("the non-UTF-8 directory is missing from the listing: %v", got)
-	}
-}
-
-// TestSandboxedListDirBudgetListsDirectoriesWhoseNamesAreNotValidUTF8 pins
-// the same contract for the confined arm, which reads through descriptors and
-// openat with raw names and never consults io/fs path validation — so a
-// non-UTF-8 name must list identically on both walks.
-func TestSandboxedListDirBudgetListsDirectoriesWhoseNamesAreNotValidUTF8(t *testing.T) {
-	t.Parallel()
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	writeListDirBadName(t, worktree)
-
-	legacy, err := env.ListDirectory(worktree, 2)
-	if err != nil {
-		t.Fatalf("legacy confined walk over a non-UTF-8 name: %v", err)
-	}
-	got, err := env.ListDirectoryWithBudget(t.Context(), worktree, 2, NewDirListBudget(0, 1000, 0))
-	if err != nil {
-		t.Fatalf("confined budgeted walk over a non-UTF-8 name: %v", err)
-	}
-	if !slices.Equal(got, legacy) {
-		t.Fatalf("confined budgeted walk = %v, want exactly the legacy confined listing %v", got, legacy)
-	}
-}
-
 // listDirLookaheadFixture builds the reviewer's #2375 scenario: a root holding
 // a.txt and b/, where b holds more files than the per-directory entry budget
 // a test shrinks to. A page whose need is met at b — a.txt collected, b
