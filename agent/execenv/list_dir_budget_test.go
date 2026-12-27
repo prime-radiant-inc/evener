@@ -672,62 +672,6 @@ func TestListDirBudgetStopsAtRenderedCharacterBudget(t *testing.T) {
 	}
 }
 
-// TestListDirBudgetStopsAtTheRenderedCharacterBudget pins the character half
-// of the window contract on the unconfined arm: the walk must stop once the
-// page's rendered size is full plus one lookahead, exactly where the rendered
-// page will cut — so an oversized directory beyond the rendered page is never
-// opened and cannot fail a call whose page is already complete.
-func TestListDirBudgetStopsAtTheRenderedCharacterBudget(t *testing.T) {
-	stubMaxGlobDirEntries(t, 10)
-	root := t.TempDir()
-	listDirCharWindowFixture(t, root, 30)
-	env := NewLocalExecutionEnvironment(root)
-
-	// Each 5-character name renders as 21 budgeted characters, so a
-	// 100-character page fits four entries and retains the fifth as its
-	// lookahead; zz/ sits beyond both and must never be opened.
-	budget := NewDirListBudget(0, 1000, 100)
-	got, err := env.ListDirectoryWithBudget(t.Context(), root, 2, budget)
-	if err != nil {
-		t.Fatalf("a page the character budget already filled must not be failed by the directory beyond it: %v", err)
-	}
-	if len(got) != 5 {
-		t.Fatalf("character-budgeted walk collected %d entries, want the 4-entry page plus its lookahead", len(got))
-	}
-	if got[4].Name != "e.txt" {
-		t.Fatalf("the character budget's lookahead = %q, want the 5th file", got[4].Name)
-	}
-	if budget.TruncatedAt() != 5 {
-		t.Fatalf("character-budgeted walk reported truncatedAt=%d, want 5 (the visit position where the rendered page filled)", budget.TruncatedAt())
-	}
-	if budget.listings != 1 {
-		t.Fatalf("the walk listed %d directories, want 1 (the root only; the oversized directory beyond the rendered page must not be opened)", budget.listings)
-	}
-}
-
-// TestSandboxedListDirBudgetStopsAtTheRenderedCharacterBudget is the
-// character-budget regression for the confined arm.
-func TestSandboxedListDirBudgetStopsAtTheRenderedCharacterBudget(t *testing.T) {
-	stubMaxGlobDirEntries(t, 10)
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	listDirCharWindowFixture(t, worktree, 30)
-
-	budget := NewDirListBudget(0, 1000, 100)
-	got, err := env.ListDirectoryWithBudget(t.Context(), worktree, 2, budget)
-	if err != nil {
-		t.Fatalf("a confined page the character budget already filled must not be failed by the directory beyond it: %v", err)
-	}
-	if len(got) != 5 {
-		t.Fatalf("confined character-budgeted walk collected %d entries, want the 4-entry page plus its lookahead", len(got))
-	}
-	if budget.TruncatedAt() != 5 {
-		t.Fatalf("confined character-budgeted walk reported truncatedAt=%d, want 5", budget.TruncatedAt())
-	}
-	if budget.listings != 1 {
-		t.Fatalf("the confined walk listed %d directories, want 1 (the root only; the oversized directory beyond the rendered page must not be opened)", budget.listings)
-	}
-}
-
 // writeListDirBadName builds the non-UTF-8 scenario: a root holding plain.txt
 // and a directory whose name contains a byte sequence that is a legal Linux
 // filename but not valid UTF-8, which io/fs path validation rejects. The
