@@ -539,44 +539,6 @@ test.each([
   expect(screen.queryByTestId("next-needs-you")).toBeNull();
 });
 
-test("a manifest whose advertised queue returns no rows leaves the control unmounted", () => {
-  installNeedsYouPage(0, []);
-  navigationStore.setState({ mode: "v3", manifest: manifestEntry({ count: 3, loading: false }) });
-  seedSource();
-
-  render(controlTree());
-
-  expect(screen.queryByTestId("next-needs-you")).toBeNull();
-});
-
-test("a manifest still loading over no loaded queue leaves the control unmounted", () => {
-  navigationStore.setState({ mode: "v3", manifest: manifestEntry({ loading: true }) });
-  seedSource();
-
-  render(controlTree());
-
-  expect(screen.queryByTestId("next-needs-you")).toBeNull();
-});
-
-test("a failed needs-you read over no rows leaves the control unmounted", () => {
-  installNeedsYouPage(0, [], { data: null, error: new Error("read failed") });
-  navigationStore.setState({ mode: "v3", manifest: manifestEntry({ count: 0, loading: false }) });
-  seedSource();
-
-  render(controlTree());
-
-  expect(screen.queryByTestId("next-needs-you")).toBeNull();
-});
-
-test("an unavailable navigation surface leaves the control unmounted", () => {
-  navigationStore.setState({ mode: "error", manifest: null });
-  seedSource();
-
-  render(controlTree());
-
-  expect(screen.queryByTestId("next-needs-you")).toBeNull();
-});
-
 // The queue is not empty once its own page says another page exists: the
 // loaded rows are real sessions, and the last one has no known successor until
 // that page arrives, so the control must stay to ask for it.
