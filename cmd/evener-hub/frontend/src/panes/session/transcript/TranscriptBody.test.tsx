@@ -48,7 +48,6 @@ import {
   transitionTranscriptViews,
 } from "./flow/transcriptViewRegistry";
 import * as flowModule from "./flow/useTranscriptScroll";
-import * as registrationModule from "./flow/useTranscriptViewRegistration";
 import {
   TranscriptBody,
   type TranscriptBodyRow,
@@ -1619,40 +1618,6 @@ describe("append height stability", () => {
 });
 
 describe("trailingRow scroll coordination", () => {
-  test("the view registration's rendered row count includes the trailing row", async () => {
-    const realRegistration = registrationModule.useTranscriptViewRegistration;
-    const capturedCounts: Array<number | undefined> = [];
-    const spy = vi
-      .spyOn(registrationModule, "useTranscriptViewRegistration")
-      .mockImplementation((options: Parameters<typeof realRegistration>[0]) => {
-        capturedCounts.push(options.renderedRowCount);
-        return realRegistration(options);
-      });
-    try {
-      await act(async () =>
-        render(
-          <TranscriptBody
-            model={fixture}
-            config={preset("tools")}
-            surface="live"
-            disclosureScope="live:trailing-count"
-            trailingRow={{ id: "live-edge", content: <div data-testid="trailing-sentinel" /> }}
-          />,
-        ),
-      );
-      // Every transcript row + the synthetic trailing row + the end inset
-      // row: the inset is always last (the floating-composer reserve on the
-      // phone), so following-bottom view's restore target of
-      // renderedRowCount - 1 lands on it - showing the last turn clear of the
-      // composer - and the count must cover both synthetic rows or the dock
-      // restores one row short.
-      const renderedRows = screen.getAllByTestId("transcript-row");
-      expect(capturedCounts.at(-1)).toBe(renderedRows.length + 1);
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
   test("following-bottom restore targets the end inset after the trailing row", async () => {
     const listRef = createRef<VirtualListHandle>();
     const external = installTranscriptGeometry(() => ({
@@ -1694,72 +1659,6 @@ describe("trailingRow scroll coordination", () => {
 });
 
 describe("prepared view", () => {
-  test("consumes a prepared view without re-deriving it", async () => {
-    const project = vi.spyOn(appwireClient, "projectThread");
-    const projection = appwireClient.projectThread(fixture, preset("tools"));
-    const rows = transcriptRowsForProjection(projection);
-    const anchorEntries = transcriptAnchorEntriesForRows(rows);
-    project.mockClear();
-
-    await act(async () =>
-      render(
-        <TranscriptBody
-          model={fixture}
-          config={preset("tools")}
-          preparedView={{ projection, rows, anchorEntries }}
-          surface="live"
-          disclosureScope="live:prepared"
-        />,
-      ),
-    );
-
-    expect(project).not.toHaveBeenCalled();
-    expect(screen.getByTestId("tool-row-intent").textContent).toBe("Inspect the tree");
-  });
-
-  test("consumes a prepared view without re-deriving rows when its seen divider matches", async () => {
-    const project = vi.spyOn(appwireClient, "projectThread");
-    const deriveRows = vi.spyOn(transcriptRowsModule, "transcriptRowsForProjection");
-    const projection = appwireClient.projectThread(fixture, preset("tools"));
-    const rows = transcriptRowsForProjection(projection, "turn_1");
-    const anchorEntries = transcriptAnchorEntriesForRows(rows);
-    project.mockClear();
-    deriveRows.mockClear();
-
-    try {
-      await act(async () =>
-        render(
-          <TranscriptBody
-            model={fixture}
-            config={preset("tools")}
-            preparedView={{ projection, rows, anchorEntries, seenDividerTurnId: "turn_1" }}
-            showSeenDividerTurnId="turn_1"
-            surface="live"
-            disclosureScope="live:prepared-divider"
-          />,
-        ),
-      );
-
-      expect(project).not.toHaveBeenCalled();
-      expect(deriveRows).not.toHaveBeenCalled();
-      expect(screen.getByTestId("seen-divider")).toBeTruthy();
-    } finally {
-      project.mockRestore();
-      deriveRows.mockRestore();
-    }
-  });
-
-  test("a caller without a prepared view still derives its own (preview/read-only unchanged)", () => {
-    const project = vi.spyOn(appwireClient, "projectThread");
-
-    render(
-      <TranscriptBody model={fixture} config={preset("tools")} surface="preview" disclosureScope="preview:own-view" />,
-    );
-
-    expect(project).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("tool-row-intent").textContent).toBe("Inspect the tree");
-  });
-
   test.each([
     ["without a seen divider", undefined, false, "live:prepared"],
     ["with a matching seen divider", "turn_1", true, "live:prepared-divider"],
