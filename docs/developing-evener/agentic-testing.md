@@ -75,14 +75,20 @@ A final verifier infrastructure error stops before another stage or pair.
 The shared terminal error also refuses further admission, with no retry.
 Stage deadline exhaustion remains a planned budget limitation, not a pass.
 
+The expensive checker, verifier and scripted episode self-tests require the
+`eval` build tag. Session and child isolation, cancellation, credential
+privacy, source discovery, route/model admission, redaction and spending
+controls remain in the default suite. The tag does not enable live requests;
+the live evaluation still requires its explicit opt-in.
+
 Run offline with the repository's Go toolchain. Host-dependent isolation and
 episode cases skip without working Linux bwrap, while source, route and pure
 admission checks remain active. Opted-in live evaluation refuses an unsupported
 host before source discovery or paid work, with no isolation fallback:
 
 ```sh
-env -u EVENER_LIVE_TESTS GOPROXY=off GOMAXPROCS=4 go test -p 2 ./agent -run '^TestMemoryEval' -count=1 -v
-env -u EVENER_LIVE_TESTS GOPROXY=off GOMAXPROCS=4 go test -race -p 2 ./agent -run '^TestMemoryEval' -count=1
+env -u EVENER_LIVE_TESTS GOPROXY=off GOMAXPROCS=4 go test -tags eval -p 2 ./agent -run '^TestMemoryEval' -count=1 -v
+env -u EVENER_LIVE_TESTS GOPROXY=off GOMAXPROCS=4 go test -tags eval -race -p 2 ./agent -run '^TestMemoryEval' -count=1
 env -u EVENER_LIVE_TESTS GOPROXY=off GOMAXPROCS=4 go test -p 2 ./agent -run '^TestMemoryEvalLivePairs$' -count=1 -v
 ```
 

@@ -197,7 +197,7 @@ func TestCIRootLanesRunEveryRootPackageOnce(t *testing.T) {
 					if !ok {
 						continue
 					}
-					pkg := map[string]string{"hub": packages[2], "cli": packages[1]}[label]
+					pkg := map[string]string{"hub": packages[2], "cli": packages[1], "index": packages[5]}[label]
 					part := run.env[prefix+"_SHARD_PART"]
 					if part == "" {
 						whole[pkg]++

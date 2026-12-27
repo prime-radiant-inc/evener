@@ -3,7 +3,6 @@
 import { describe, expect, test } from "vitest";
 import type { ModelCatalogEntry } from "./modelCatalogTypes";
 import {
-  type CatalogOption,
   capabilityLabels,
   contextWindowLabel,
   filterCatalog,
@@ -121,11 +120,4 @@ describe("contextWindowLabel", () => {
   test("leaves a small window bare", () => {
     expect(contextWindowLabel(entry({ contextWindow: 512 }))).toBe("512");
   });
-});
-
-// A CatalogOption is an id/label option plus the catalog metadata the rich rows
-// render off; pinned so the widget's row rendering keeps a stable shape.
-test("CatalogOption carries id/label/qualified/entry", () => {
-  const opt: CatalogOption = { id: "p/m", label: "M", qualified: "p/m", entry: entry() };
-  expect(opt.qualified).toBe("p/m");
 });

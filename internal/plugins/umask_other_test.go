@@ -10,3 +10,6 @@ func pinPermissiveUmask(t *testing.T) {
 	t.Helper()
 	t.Skip("no process umask on this platform")
 }
+
+// There is no process umask here. Publication still checks the copied bytes.
+func pinUmask(*testing.T, int) {}

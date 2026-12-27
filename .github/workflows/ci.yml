@@ -761,10 +761,10 @@ jobs:
   # The root module's race run in parts, each on its own runner (RACE_ROOT_PART
   # in make/testing.mk): cmd/evener-hub's ~2100 mostly serial tests as eight
   # parts of 64 equally weighted shards, cmd/evener, the repository's own test
-  # package, internal/transcriptindex, the other packages under internal/, and
-  # the rest. On one 4-core runner they competed for the same cores under
-  # -race's slowdown. `race-root`, the required check, passes only when every
-  # part does.
+  # package, internal/transcriptindex as two equal-count shard parts, the
+  # other packages under internal/, and the rest. On one 4-core runner they
+  # competed for the same cores under -race's slowdown. `race-root`, the
+  # required check, passes only when every part does.
   race-root-parts:
     name: race-root / ${{ matrix.part }}
     needs: [changes]
@@ -772,7 +772,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [hub-1, hub-2, hub-3, hub-4, hub-5, hub-6, hub-7, hub-8, cli, repo, index, internal, rest]
+        part: [hub-1, hub-2, hub-3, hub-4, hub-5, hub-6, hub-7, hub-8, cli, repo, index-1, index-2, internal, rest]
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_race_root_parts || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -822,6 +822,7 @@ jobs:
         run: |
           case "$PART" in
           hub-*) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART/8" ;;
+          index-*) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART/2" ;;
           *) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART" ;;
           esac
 

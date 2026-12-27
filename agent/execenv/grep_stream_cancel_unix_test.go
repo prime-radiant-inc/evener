@@ -5,6 +5,7 @@ package execenv
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -23,11 +24,17 @@ func TestGrepCancelsABlockedAdmittedStream(t *testing.T) {
 	defer env.Cleanup()
 	env.lookPath = func(string) (string, error) { return "", errors.New("rg unavailable") }
 
+	// On some hosts /dev/ptmx is a symlink. Name the device itself so the
+	// search reaches the blocking read even when it ignores symlink entries.
+	device, err := filepath.EvalSymlinks("/dev/ptmx")
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := env.Grep(ctx, "needle", "/dev/ptmx", "", false, 100, "content")
+		_, err := env.Grep(ctx, "needle", device, "", false, 100, "content")
 		done <- err
 	}()
 	// No awaitable marks the moment the read blocks, so cancellation rides a
