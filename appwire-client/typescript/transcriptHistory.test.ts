@@ -10,6 +10,7 @@ import {
   positionedFragmentTurn,
   quotaRetry,
   SHA_IMAGE,
+  type TestThreadOverrides,
   testEscalation,
   testHydrate,
   testHydrateV6,
@@ -37,7 +38,14 @@ import {
   withoutEphemeralFlushRows,
 } from "./transcriptHistory";
 import { itemIsIdentityOnly, markItemIdentityOnly, markItemTextOmitted } from "./transcriptItems";
-import type { OverlayItem, Thread, ThreadHistoryTurnsListResponse, ThreadReadResponse, Turn } from "./types.gen";
+import type {
+  OverlayItem,
+  Thread,
+  ThreadHistoryTurnsListResponse,
+  ThreadItem,
+  ThreadReadResponse,
+  Turn,
+} from "./types.gen";
 
 // A v6 read response for the standard test thread. `olderCursor` absent is a
 // source read that named no older history; a value is the opaque continuation.
@@ -1040,6 +1048,206 @@ test("hydrateThread trims a whitespace-padded sessionId and falls back to the tr
   expect(blankPadded.imageSessionId).toBe("thr_t");
   const padded = testHydrate({ id: "  thr_t  ", sessionId: "  sess_t  " });
   expect(padded.imageSessionId).toBe("sess_t");
+});
+
+type HydrateItemFieldRow = {
+  name: string;
+  field: keyof ItemModel;
+  turnId: string;
+  itemsView: "full" | "default";
+  wireItem: ThreadItem;
+  expected: unknown;
+};
+
+const hydrateItemFieldRows: HydrateItemFieldRow[] = [
+  {
+    name: "hydrateThread leaves images unset when the wire carries an empty input-images list",
+    field: "images",
+    turnId: "turn_1",
+    itemsView: "default",
+    wireItem: {
+      id: "user-item",
+      turnId: "turn_1",
+      type: "userMessage",
+      text: "look",
+      status: "completed",
+      images: [],
+    },
+    expected: undefined,
+  },
+  {
+    name: "hydrateThread maps a settled item's error onto the model",
+    field: "error",
+    turnId: "turn_1",
+    itemsView: "full",
+    wireItem: {
+      type: "commandExecution",
+      id: "item_tool",
+      turnId: "turn_1",
+      toolName: "run_tests",
+      callId: "call_1",
+      error: "exit status 1",
+      status: "completed",
+    },
+    expected: "exit status 1",
+  },
+  {
+    name: "hydrateThread maps a settled item's exitCode onto the model",
+    field: "exitCode",
+    turnId: "turn_1",
+    itemsView: "full",
+    wireItem: {
+      type: "commandExecution",
+      id: "item_tool",
+      turnId: "turn_1",
+      toolName: "shell",
+      callId: "call_1",
+      output: "ok",
+      exitCode: 0,
+      status: "completed",
+    },
+    expected: 0,
+  },
+  {
+    name: "hydrateThread maps the wire description onto the item",
+    field: "description",
+    turnId: "turn_1",
+    itemsView: "full",
+    wireItem: {
+      id: "item_tool_1_0",
+      type: "commandExecution",
+      toolName: "delegate",
+      callId: "c1",
+      description: "audit the reducer",
+      status: "completed",
+    },
+    expected: "audit the reducer",
+  },
+  {
+    name: "hydrateThread maps the wire eventKind onto the item",
+    field: "eventKind",
+    turnId: "turn_system",
+    itemsView: "full",
+    wireItem: {
+      id: "item_system_prompt",
+      type: "systemMessage",
+      text: "You are Evener.",
+      eventKind: "system_prompt",
+      status: "completed",
+    },
+    expected: "system_prompt",
+  },
+  {
+    name: "hydrateThread maps the wire conversationInputIds onto the item",
+    field: "conversationInputIds",
+    turnId: "turn_1",
+    itemsView: "full",
+    wireItem: {
+      id: "item_user_1",
+      type: "userMessage",
+      text: "promoted message",
+      clientMutationId: "promotion-control",
+      conversationInputIds: ["client:original-queue"],
+      status: "completed",
+    },
+    expected: ["client:original-queue"],
+  },
+  {
+    name: "hydrateThread maps the wire observation's answerToTurnIds onto the item",
+    field: "answerToTurnIds",
+    turnId: "turn_2",
+    itemsView: "full",
+    wireItem: {
+      id: "item_user_2",
+      type: "userMessage",
+      turnId: "turn_2",
+      text: '[answers]\n1. [Deploy?] → "Yes"',
+      status: "completed",
+      observation: { ref: "", turnId: "turn_2", answerToTurnIds: ["turn_1"], causalKnown: false },
+    },
+    expected: ["turn_1"],
+  },
+  {
+    name: "hydrateThread leaves answerToTurnIds absent when the wire carries no observation",
+    field: "answerToTurnIds",
+    turnId: "turn_1",
+    itemsView: "full",
+    wireItem: {
+      id: "item_user_1",
+      type: "userMessage",
+      text: "plain message",
+      status: "completed",
+    },
+    expected: undefined,
+  },
+  {
+    name: "hydrateThread maps the wire raw detail onto the item",
+    field: "raw",
+    turnId: "turn_timings",
+    itemsView: "full",
+    wireItem: {
+      id: "item_round_timings_1",
+      type: "systemMessage",
+      text: "Round 0 total=1.5s llm=1.2s",
+      eventKind: "round_timings",
+      raw: { roundTimings: { round: 0, total_round_ns: 1_500_000_000, llm_call_ns: 1_200_000_000 } },
+      status: "completed",
+    },
+    expected: { roundTimings: { round: 0, total_round_ns: 1_500_000_000, llm_call_ns: 1_200_000_000 } },
+  },
+  {
+    name: "hydrateThread maps the wire steeringKind onto the item",
+    field: "steeringKind",
+    turnId: "turn_0",
+    itemsView: "full",
+    wireItem: {
+      id: "item_steering_0",
+      type: "steering",
+      text: "done",
+      steeringKind: "tasks-done",
+      status: "completed",
+    },
+    expected: "tasks-done",
+  },
+  {
+    name: "hydrateThread preserves clientMutationId on the item",
+    field: "clientMutationId",
+    turnId: "turn_1",
+    itemsView: "full",
+    wireItem: {
+      id: "item_a",
+      turnId: "turn_1",
+      type: "userMessage",
+      text: "hello",
+      clientMutationId: "mutation-a",
+    },
+    expected: "mutation-a",
+  },
+];
+
+test.each(hydrateItemFieldRows)("$name", (row) => {
+  const model = hydrateThread(
+    {
+      thread: testThread({
+        turns: [
+          {
+            id: row.turnId,
+            status: "completed",
+            itemsView: row.itemsView,
+            items: [row.wireItem],
+          },
+        ],
+      }),
+    },
+    "ref_t",
+    1000,
+  );
+  const actual = itemAt(turnAt(model, 0), 0)[row.field];
+  if (row.expected === undefined) {
+    expect(actual).toBeUndefined();
+  } else {
+    expect(actual).toEqual(row.expected);
+  }
 });
 
 // A hydrate reads an empty input-images list the same way a live frame does: as
@@ -2463,6 +2671,312 @@ test("reload merges a tool RESULT's raw state into the CALL item (hydration pres
   const items = model.turns.flatMap((t) => t.items).filter((i) => i.callId === "call_B");
   expect(items).toHaveLength(1);
   expect(items[0]?.raw).toEqual(delegateRaw); // raw from the RESULT survives the merge
+});
+
+type HydrateThreadFieldRow = {
+  name: string;
+  field: keyof ThreadModel;
+  source?: "evener" | "thread";
+  wireValue: unknown;
+  expected: unknown;
+  whenAbsent: unknown;
+  withdraw?: boolean;
+};
+
+const hydrateThreadFieldRows: HydrateThreadFieldRow[] = [
+  {
+    name: "hydrateThread maps conversationProvenance verbatim from thread.evener",
+    field: "conversationProvenance",
+    wireValue: {
+      version: 1,
+      authoritative: true,
+      instanceId: "instance_1",
+      revision: 7,
+      consumedFrontierId: "",
+      admittedInputs: [],
+      retiredInputs: ["client:canceled-message"],
+      frontiers: [],
+    },
+    expected: {
+      version: 1,
+      authoritative: true,
+      instanceId: "instance_1",
+      revision: 7,
+      consumedFrontierId: "",
+      admittedInputs: [],
+      retiredInputs: ["client:canceled-message"],
+      frontiers: [],
+    },
+    whenAbsent: undefined,
+  },
+  {
+    name: "hydrateThread maps visionModel from thread.evener and defaults absence to empty",
+    field: "visionModel",
+    wireValue: "anthropic/claude-haiku-4-5",
+    expected: "anthropic/claude-haiku-4-5",
+    whenAbsent: "",
+  },
+  {
+    name: "hydrateThread maps access from thread.evener and leaves absence absent",
+    field: "access",
+    wireValue: { sandbox: "workspace-write", network: false },
+    expected: { sandbox: "workspace-write", network: false },
+    whenAbsent: undefined,
+  },
+  {
+    name: "hydrateThread maps pendingEscalations from thread.evener and defaults absence to empty",
+    field: "pendingEscalations",
+    wireValue: [
+      {
+        threadId: "thr_t",
+        ref: "ref_t",
+        escalationId: "esc_1",
+        mode: "exempt_denied_path",
+        tool: "write_file",
+        kind: "file_tool",
+        deniedPath: "/etc/passwd",
+      },
+    ],
+    expected: [
+      {
+        threadId: "thr_t",
+        ref: "ref_t",
+        escalationId: "esc_1",
+        mode: "exempt_denied_path",
+        tool: "write_file",
+        kind: "file_tool",
+        deniedPath: "/etc/passwd",
+      },
+    ],
+    whenAbsent: [],
+  },
+  {
+    name: "hydrateThread maps kind from thread.evener and leaves absence absent",
+    field: "kind",
+    wireValue: "fork",
+    expected: "fork",
+    whenAbsent: undefined,
+  },
+  {
+    name: "hydrateThread maps cost from thread.evener and defaults absence to null",
+    field: "cost",
+    wireValue: "~$1.23",
+    expected: "~$1.23",
+    whenAbsent: null,
+  },
+  {
+    name: "hydrateThread maps tasks from thread.evener and defaults absence to null",
+    field: "tasks",
+    wireValue: { total: 0, done: 0 },
+    expected: { total: 0, done: 0 },
+    whenAbsent: null,
+  },
+  {
+    name: "hydrateThread maps goal from thread.evener and defaults absence to null",
+    field: "goal",
+    wireValue: { status: "active", iterations: 2 },
+    expected: { status: "active", iterations: 2 },
+    whenAbsent: null,
+  },
+  {
+    name: "hydrateThread maps contextUsed from thread.evener and defaults absence to zero",
+    field: "contextUsed",
+    wireValue: 12_000,
+    expected: 12_000,
+    whenAbsent: 0,
+  },
+  {
+    name: "hydrateThread maps contextWindow from thread.evener and defaults absence to zero",
+    field: "contextWindow",
+    wireValue: 200_000,
+    expected: 200_000,
+    whenAbsent: 0,
+  },
+  {
+    name: "hydrateThread maps contextPressure from thread.evener and defaults absence to zero",
+    field: "contextPressure",
+    wireValue: 0.06,
+    expected: 0.06,
+    whenAbsent: 0,
+  },
+  {
+    name: "hydrateThread maps contextAssumed from thread.evener and defaults absence to false",
+    field: "contextAssumed",
+    wireValue: true,
+    expected: true,
+    whenAbsent: false,
+  },
+  {
+    name: "hydrateThread maps usage from thread.evener and defaults absence to null",
+    field: "usage",
+    wireValue: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 10, totalTokens: 160 },
+    expected: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 10, totalTokens: 160 },
+    whenAbsent: null,
+  },
+  {
+    name: "hydrateThread maps workMillis from thread.evener and defaults absence to zero",
+    field: "workMillis",
+    wireValue: 45_000,
+    expected: 45_000,
+    whenAbsent: 0,
+  },
+  {
+    name: "hydrateThread maps activeTurnStartedAt from thread.evener to an ISO instant",
+    field: "activeTurnStartedAt",
+    wireValue: 1_000,
+    expected: new Date(1_000).toISOString(),
+    whenAbsent: undefined,
+  },
+  {
+    name: "hydrateThread maps reasoningEffortLevels from thread.evener and defaults absence to empty",
+    field: "reasoningEffortLevels",
+    wireValue: ["low", "medium", "high"],
+    expected: ["low", "medium", "high"],
+    whenAbsent: [],
+  },
+  {
+    name: "hydrateThread maps supportsReasoning from thread.evener and defaults absence to false",
+    field: "supportsReasoning",
+    wireValue: true,
+    expected: true,
+    whenAbsent: false,
+  },
+  {
+    name: "hydrateThread maps defaultReasoningEffort from thread.evener and leaves absence absent",
+    field: "defaultReasoningEffort",
+    wireValue: "high",
+    expected: "high",
+    whenAbsent: undefined,
+  },
+  {
+    name: "hydrateThread maps capabilities verbatim from thread.evener",
+    field: "capabilities",
+    wireValue: CAPABILITIES,
+    expected: CAPABILITIES,
+    whenAbsent: undefined,
+  },
+  {
+    name: "hydrateThread maps createdAt wire seconds to an ISO instant",
+    field: "createdAt",
+    source: "thread",
+    wireValue: 1_784_829_766,
+    expected: new Date(1_784_829_766_000).toISOString(),
+    whenAbsent: undefined,
+  },
+  {
+    name: "hydrateThread maps updatedAt wire seconds to an ISO instant",
+    field: "updatedAt",
+    source: "thread",
+    wireValue: 1_784_872_877,
+    expected: new Date(1_784_872_877_000).toISOString(),
+    whenAbsent: undefined,
+  },
+  {
+    name: "hydrateThread treats a zero createdAt stamp as absent",
+    field: "createdAt",
+    source: "thread",
+    wireValue: 0,
+    expected: undefined,
+    whenAbsent: undefined,
+  },
+  {
+    name: "hydrateThread treats a zero updatedAt stamp as absent",
+    field: "updatedAt",
+    source: "thread",
+    wireValue: 0,
+    expected: undefined,
+    whenAbsent: undefined,
+  },
+  {
+    name: "hydrateThread maps humanNote from thread.evener and defaults absence to empty",
+    field: "humanNote",
+    wireValue: "human hello",
+    expected: "human hello",
+    whenAbsent: "",
+  },
+  {
+    name: "hydrateThread maps agentNote from thread.evener and defaults absence to empty",
+    field: "agentNote",
+    wireValue: "agent hello",
+    expected: "agent hello",
+    whenAbsent: "",
+  },
+  {
+    name: "hydrateThread maps sessionUrls from thread.evener and defaults absence to empty",
+    field: "sessionUrls",
+    wireValue: [{ id: "u1", url: "https://x.test/y", label: "x", addedBy: "agent", addedAt: 7 }],
+    expected: [{ id: "u1", url: "https://x.test/y", label: "x", addedBy: "agent", addedAt: 7 }],
+    whenAbsent: [],
+  },
+  {
+    name: "hydrateThread maps resumeRequired from thread.evener and defaults absence to false",
+    field: "resumeRequired",
+    wireValue: true,
+    expected: true,
+    whenAbsent: false,
+  },
+  {
+    name: "hydrateThread maps resumeOnlyFoldable from thread.evener and defaults absence to false",
+    field: "resumeOnlyFoldable",
+    wireValue: true,
+    expected: true,
+    whenAbsent: false,
+  },
+  {
+    name: "hydrateThread maps artifactsDir from thread.evener and a withdrawn read clears it",
+    field: "artifactsDir",
+    wireValue: "/state/a/artifacts",
+    expected: "/state/a/artifacts",
+    whenAbsent: undefined,
+    withdraw: true,
+  },
+  {
+    name: "hydrateThread maps scratchDir from thread.evener and a withdrawn read clears it",
+    field: "scratchDir",
+    wireValue: "/tmp/evener-1000/scratch/a/a",
+    expected: "/tmp/evener-1000/scratch/a/a",
+    whenAbsent: undefined,
+    withdraw: true,
+  },
+];
+
+test.each(hydrateThreadFieldRows)("$name", (row) => {
+  const present =
+    row.source === "thread"
+      ? testHydrate({ [row.field]: row.wireValue } as TestThreadOverrides)
+      : testHydrate({ evener: { [row.field]: row.wireValue } } as TestThreadOverrides);
+  const absent =
+    row.source === "thread"
+      ? testHydrate({ [row.field]: undefined } as TestThreadOverrides)
+      : row.field === "capabilities"
+        ? testHydrate({ evener: { capabilities: undefined } } as TestThreadOverrides)
+        : testHydrate();
+
+  const actual = present[row.field];
+  if (row.expected === undefined) {
+    expect(actual).toBeUndefined();
+  } else {
+    expect(actual).toEqual(row.expected);
+  }
+  const actualAbsent = absent[row.field];
+  if (row.whenAbsent === undefined) {
+    expect(actualAbsent).toBeUndefined();
+  } else {
+    expect(actualAbsent).toEqual(row.whenAbsent);
+  }
+  if (row.withdraw) {
+    const clearedByModel = applyReadModel(present, testHydrate({ evener: {} }));
+    expect(clearedByModel[row.field]).toBeUndefined();
+    const clearedByResponse = applyReadResponse(
+      present,
+      {
+        thread: testThread({ evener: {} }),
+        requestGeneration: 1,
+      } as ThreadReadResponse,
+      2000,
+    );
+    expect(clearedByResponse[row.field]).toBeUndefined();
+  }
 });
 
 test("each authoritative read replaces the saved harness identity", () => {
