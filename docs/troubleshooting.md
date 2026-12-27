@@ -27,8 +27,8 @@ A health reply only means the hub is running. `providers list` shows what's conf
 | Sessions die when the service restarts | Set `KillMode=process`. See [Keep it running](evener-hub.md#keep-it-running). |
 | A session's process stopped after being idle | Expected. Send a message to resume it. |
 | The interface disconnected | Reconnect to the same session before starting another, and check what it did. |
-| Lost browser or phone | [Sign it out](evener-hub.md#cut-off-a-lost-browser). |
-| Leaked token | [Replace the token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). |
+| Lost browser or phone | [Sign it out](evener-hub.md#cut-off-a-lost-browser-phone-or-other-device). |
+| Leaked token | [Replace the token](evener-hub.md#replace-a-leaked-token). |
 
 ## Providers and models
 
@@ -61,9 +61,10 @@ you know what arrived. Clearing site data can destroy the only copy.
 | A refused message returns | First check whether a previous attempt already started the work. Editing and sending the returned text can repeat it. If you're writing something else, look for the refused message below the conversation. **Edit message** adds its text after your draft. Check the combined request before sending. |
 | **Destination deleted** | Use **Copy** to save the words. Keep the original files separately. |
 
-On iPhone, look above the message box for a waiting message and open
-**More** for extra actions. If Edit warns the message may still be
-queued, check the queue and conversation before sending the draft.
+On iPhone, look above the message box for a waiting card. **Discard**
+may be its only button. **More** appears when the card has several
+actions. If Edit warns the message may still be queued, check the
+queue and conversation before sending the draft.
 See [how to steer or stop work](daily-work.md#send-steer-or-stop).
 
 ## Settings and files

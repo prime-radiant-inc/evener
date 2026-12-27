@@ -503,8 +503,9 @@ instant can still overwrite one another.
 
 ## Change a waiting message
 
-Look above the message box for a waiting card. Tap **More** for
-additional actions. If the dock has no room, look in the transcript.
+Look above the message box for a waiting card. If it has several
+actions, tap **More** to see them all. If the dock has no room,
+look in the transcript.
 A message on its way appears there too. The phone shows at most
 three queued messages across both places and counts the rest.
 The queue can include messages from other devices.
@@ -530,8 +531,9 @@ The queue can include messages from other devices.
   If the hub refuses a promotion, the phone can restore a complete
   saved text and selection copy. A preview alone stays available
   for review.
-- For a message that hasn't left the phone, touch and hold it in
-  the transcript to look for **Discard**. If Stop held it, use
+- For a message that hasn't left the phone, look for **Discard** on
+  its waiting card. It may be the only button. If the message appears
+  in the transcript, touch and hold it there. If Stop held it, use
   **Send now** or **Discard** on its card. A held request to send
   the whole queue loses **Send now** if the queue changes.
 - If the phone cannot confirm delivery, check the conversation before

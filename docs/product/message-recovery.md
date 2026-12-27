@@ -13,7 +13,10 @@ from [its own pane](#browser-seat-and-selection-ownership).
 
 - For local messages, use `canEditQueuedMessage` and
   `canRemoveQueuedMessage` in [queuedMessages.ts](../../appwire-client/typescript/state/mutation/queuedMessages.ts).
-  Both check the row again in storage. An unattempted submission
+  Each tests the record it receives. The [IndexedDB transactions](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts)
+  `editQueuedMessage` and `removeQueuedMessage` read the stored row
+  again, compare it with the expected snapshot, and recheck eligibility
+  and the Stop epoch before writing. An unattempted submission
   (`attempted === false`), a canceled message, and a message of uncertain
   delivery qualify. An attempted submission still awaiting its response
   and a submitting row missing the attempt flag do not.
@@ -634,7 +637,8 @@ offers it again, in order with the messages behind it, until the session starts.
   and only what comes after the answer counts as sent since.
 - The cause may never pass, for example when the session's working directory is
   gone. The person can take the message back between two attempts: the browser
-  keeps its Edit and Remove, and the iPhone offers Discard on touch and hold.
+  keeps Edit and Remove. On iPhone, look for Discard on the waiting card
+  or touch and hold the message if it appears in the transcript.
 - A session that waits for a person keeps its fence, and the hub reports its
   messages as blocked: it was force-stopped, its daemon must be restarted, it
   runs an [ACP harness](acp-harnesses.md) that is disconnected, it is a delegate
