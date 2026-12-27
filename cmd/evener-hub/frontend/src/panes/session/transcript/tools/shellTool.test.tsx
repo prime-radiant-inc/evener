@@ -94,11 +94,6 @@ test("summary: a nonzero exit is NOT in the summary text - the inline mark carri
   expectSummaryEndsWithCommand(d.summary(withCommand("false", { output: out })), "false");
 });
 
-test("summary: no footer at all (still running, or backgrounded) shows no exit suffix", () => {
-  const d = toolRendererFor("shell");
-  expectSummaryEndsWithCommand(d.summary(withCommand("sleep 10", { output: "partial output so far" })), "sleep 10");
-});
-
 // The descriptor declares NO failure on its own (Jesse, 2026-10-16): a nonzero
 // exit is the inline mark's signal, never a failure.
 test("failed: the shell descriptor declares no failure hook - the exit is the inline mark, not a failure", () => {
@@ -106,36 +101,11 @@ test("failed: the shell descriptor declares no failure hook - the exit is the in
   expect(d.failed).toBeUndefined();
 });
 
-// Truncation is the ROW's presentation job, not the descriptor's: the row
-// middle-truncates when collapsed, and expanded shell rows drop the summary
-// entirely (the body renders the command pretty-printed), so the summary
-// hands over the whole command (Jesse's review call - an 80-char descriptor
-// clip made the full command unreachable).
-test("summary: a long command passes through UNCLIPPED - truncation is the row's job", () => {
-  const d = toolRendererFor("shell");
-  const longCmd = "x".repeat(100);
-  expectSummaryEndsWithCommand(d.summary(withCommand(longCmd)), longCmd);
-});
-
-test("summary: falls back to the `cmd` arg key when `command` is absent", () => {
-  const d = toolRendererFor("shell");
-  const args = JSON.stringify({ cmd: "ls" });
-  expectSummaryEndsWithCommand(d.summary(item({ toolName: "shell", argumentsJSON: args })), "ls");
-});
-
 test("summary: strips the redundant cd-cwd prefix when a ToolSummaryContext cwd is given", () => {
   const d = toolRendererFor("shell");
   const summary = d.summary(withCommand("cd /Users/jesse/work && make test"), { cwd: "/Users/jesse/work" });
   expectSummaryEndsWithCommand(summary, "make test");
   expect(summary).not.toContain("/Users/jesse/work");
-});
-
-test("summary: with no context (or no cwd), the prefix passes through unstripped", () => {
-  const d = toolRendererFor("shell");
-  expectSummaryEndsWithCommand(
-    d.summary(withCommand("cd /Users/jesse/work && make test")),
-    "cd /Users/jesse/work && make test",
-  );
 });
 
 test("exec_command and run_shell_command alias to the same descriptor as shell", () => {
@@ -155,16 +125,6 @@ test("autoExpand: the shell descriptor never auto-opens a row, clean or failed",
 });
 
 // --- body -----------------------------------------------------------------
-
-test("the command reads straight from a settled item's own argumentsJSON (the model preserves it through item/completed - see R2)", () => {
-  const d = toolRendererFor("shell");
-  const settled = item({
-    toolName: "shell",
-    argumentsJSON: JSON.stringify({ command: "echo settled" }),
-    output: "settled\n[exit 0]",
-  });
-  expectSummaryEndsWithCommand(d.summary(settled), "echo settled");
-});
 
 test("body renders the raw formatted command above the existing output block", () => {
   const Body = toolRendererFor("shell").body!;

@@ -512,6 +512,11 @@ test.each<[string, string, Record<string, unknown>, string | undefined, string]>
     "x",
     "Read a.ts · lines 1-1",
   ],
+  // A binary read's output is only the newline-free "[image: ...]" / "[document:
+  // ...]" header - one logical line of metadata, not file content. readLineRange
+  // counts logical lines and would report "lines 1-1" for it, so the summary
+  // must omit the range entirely rather than render "Read docs/shot.png ·
+  // lines 1-1".
   [
     "read_file image header for docs/shot.png reads without a line range",
     "read_file",
@@ -544,6 +549,11 @@ test.each<[string, string, Record<string, unknown>, string | undefined, string]>
     undefined,
     "Ran cd /Users/jesse/work && make test",
   ],
+  // Truncation is the ROW's presentation job, not the descriptor's: the row
+  // middle-truncates when collapsed, and expanded shell rows drop the summary
+  // entirely (the body renders the command pretty-printed), so the summary
+  // hands over the whole command (Jesse's review call - an 80-char descriptor
+  // clip made the full command unreachable).
   [
     "shell 100-char command passes through unclipped",
     "shell",
