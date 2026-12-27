@@ -849,6 +849,7 @@ test.each<[string, string, NonNullable<Thread["evener"]>["queue"], string, strin
   await waitFor(() => expect(toastKinds()).toEqual(["error"]));
   expect(fake.calls.filter((call) => call.method === forbiddenMethod)).toEqual([]);
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
+  expect(fake.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
   expect(await parkedOutboxFor(ref)).toEqual([]);
   // A refusal preserves the draft, like every other failed built-in run.
   expect(editor.textContent).toBe(command);
