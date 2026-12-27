@@ -1445,6 +1445,13 @@ describe("MutationDispatcher", () => {
       reason: "turn is not active",
     },
     {
+      // WireError with invalid-params code, no clientMutationId in data
+      name: "rejection with invalid-params and no clientMutationId transfers to recovery",
+      intent: queueIntent(),
+      error: () => new WireError("Invalid params", -32602, { some: "data" }),
+      reason: "Invalid params",
+    },
+    {
       name: "rejection with invalid-request and no clientMutationId transfers to recovery",
       intent: queueIntent(),
       error: () => new WireError("Invalid request", -32600, {}),
