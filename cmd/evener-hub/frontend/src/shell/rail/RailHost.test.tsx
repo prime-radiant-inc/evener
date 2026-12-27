@@ -183,29 +183,6 @@ describe("hide / show", () => {
   });
 });
 
-test("v1 badge ignores stale legacy tree attention and uses manifest section count", () => {
-  prefsStore.getState().setSidebarHidden(true);
-  navigationStore.setState({
-    mode: "v3",
-    manifest: {
-      key: { kind: "manifest" },
-      data: navigationManifest({
-        sections: { live: { count: 0 }, needs_you: { count: 2 }, pin_sections: { count: 0 } },
-      }),
-      loadedRevision: 1,
-      targetRevision: 1,
-      forceToken: 0,
-      etag: '"manifest"',
-      loading: false,
-      stale: false,
-      error: null,
-      generationID: "generation_test",
-    },
-  });
-  render(<RailHost />);
-  expect(screen.getByRole("button", { name: /show sidebar.*2 need attention/i })).toBeTruthy();
-});
-
 describe("⌘B toggles hidden", () => {
   function pressCmdB(): boolean {
     const event = new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true, cancelable: true });

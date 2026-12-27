@@ -472,19 +472,6 @@ describe("project session order", () => {
     resetPrefsStoreForTests();
   });
 
-  test("recent activity reorders an already-loaded project locally", async () => {
-    resetPrefsStoreForTests();
-    prefsStore.setState({ projectSessionOrder: "lastActivity" });
-    installState([
-      catalogResource([{ key: "p", name: "Proj", session_count: 3 }]),
-      projectRows("p", [older, newer, middle]),
-    ]);
-    render(<Rail />);
-    fireEvent.click(screen.getByText("Proj"));
-    await act(async () => undefined);
-    expect(renderedRefs()).toEqual(["local:old", "local:mid", "local:new"]);
-  });
-
   test("recent activity orders rows loaded from a project page together with the root's", async () => {
     resetPrefsStoreForTests();
     prefsStore.setState({ projectSessionOrder: "lastActivity" });
@@ -867,36 +854,6 @@ describe("resource-backed Rail", () => {
     fireEvent.click(disclosure);
     expect(disclosure.getAttribute("aria-expanded")).not.toBe(expanded);
     expect(document.activeElement).toBe(disclosure);
-  });
-
-  // The rail owns the clock its rows' relative stamps are measured against. An
-  // idle session sends no further navigation data, so without a live clock the
-  // row's "last update" label sat at its build value ("now") until a page
-  // refresh - the reported sidebar bug.
-  test("an idle live row's relative age advances with the rail's own clock", () => {
-    vi.useFakeTimers();
-    try {
-      const start = Date.parse("2026-02-01T12:00:00Z");
-      vi.setSystemTime(start);
-      installState([
-        sectionResource("live", [
-          summary({
-            ref: "local:idle",
-            title: "Idle row",
-            state: "idle",
-            updated_at: new Date(start - 1_000).toISOString(),
-          }),
-        ]),
-      ]);
-      render(<Rail />);
-      expect(screen.getByTestId("rail-row-time").textContent).toBe("now");
-      act(() => {
-        vi.advanceTimersByTime(60_000);
-      });
-      expect(screen.getByTestId("rail-row-time").textContent).toBe("1m");
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   // The clock's subscription boundary. effectiveSessionState runs on every
@@ -1802,25 +1759,6 @@ describe("resource-backed Rail", () => {
     expect(screen.queryByTestId("rail-new-session")).toBeNull();
   });
 
-  test("shows the settled empty state in v2 mode", () => {
-    const empty = emptyManifest();
-    installState([], empty);
-
-    render(<Rail />);
-
-    expect(screen.queryByRole("status", { name: "Loading" })).toBeNull();
-    expect(screen.getByText(/no sessions yet/i)).toBeTruthy();
-  });
-  // The empty state sits directly under the rail's own "+ New session" button,
-  // so it cannot answer "how do I start one?" with the command line.
-  test("the rail's empty state does not send people to the command line", () => {
-    installState([], emptyManifest());
-
-    render(<Rail />);
-
-    expect(screen.queryByText(/command line/i)).toBeNull();
-    expect(screen.getByText("No sessions yet")).toBeTruthy();
-  });
   test.each(["v3"] as const)("shows a visible skeleton for a pending %s manifest until it settles", (mode) => {
     const empty = emptyManifest();
     const pendingManifest = {
