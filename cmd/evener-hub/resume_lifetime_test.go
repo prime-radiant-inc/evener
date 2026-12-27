@@ -26,6 +26,96 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+// scriptedResumeChild scripts the launch boundary of resumeDaemon. Wait closes
+// waiting when the launcher waits for the child and returns after the test
+// releases it; Kill closes killed once and reports killErr. A successful kill
+// fails the test if the launcher kills it more than once; a configured kill
+// failure is retried until reaped.
+type scriptedResumeChild struct {
+	waiting, killed, allowExit chan struct{}
+	exit                       chan error
+	exited, reaped             chan struct{}
+	t                          *testing.T
+	killErr                    error
+	kills                      atomic.Int32
+	releaseOnce                sync.Once
+}
+
+func newScriptedResumeChild(t *testing.T) *scriptedResumeChild {
+	return &scriptedResumeChild{
+		t:         t,
+		waiting:   make(chan struct{}),
+		killed:    make(chan struct{}),
+		allowExit: make(chan struct{}),
+	}
+}
+
+func (c *scriptedResumeChild) install(t *testing.T) {
+	t.Helper()
+	installResumeChild(t, func(*exec.Cmd) (resumeChild, error) { return c.resumeChild(), nil })
+}
+
+func (c *scriptedResumeChild) resumeChild() resumeChild {
+	return resumeChild{pid: 4242, kill: c.kill, wait: c.wait}
+}
+
+func (c *scriptedResumeChild) kill() error {
+	if c.exited != nil {
+		select {
+		case <-c.exited:
+			return os.ErrProcessDone
+		default:
+		}
+	}
+	if n := c.kills.Add(1); n > 1 {
+		if c.killErr == nil {
+			c.t.Errorf("scripted resume child killed %d times", n)
+		}
+		return c.killErr
+	}
+	close(c.killed)
+	return c.killErr
+}
+
+func (c *scriptedResumeChild) wait() error {
+	close(c.waiting) // A second Wait panics rather than silently consuming twice.
+	if c.exit != nil {
+		err := <-c.exit
+		if c.exited != nil {
+			close(c.exited)
+		}
+		return err
+	}
+	<-c.allowExit
+	if c.reaped != nil {
+		close(c.reaped)
+	}
+	return nil
+}
+
+func (c *scriptedResumeChild) release() {
+	c.releaseOnce.Do(func() { close(c.allowExit) })
+}
+
+func installResumeChild(t *testing.T, start func(*exec.Cmd) (resumeChild, error)) {
+	t.Helper()
+	original := startResumeChild
+	t.Cleanup(func() { startResumeChild = original })
+	startResumeChild = start
+}
+
+// confirmedStoppedLocks stages durable confirmed-stopped authority for aliases
+// on locks: the force-stop fence persists current, confirms its exit, and
+// finishes while ResumeRequired remains set with ExitConfirmed true.
+func confirmedStoppedLocks(t *testing.T, locks *hubcore.ResumeLocks, aliases []string, current string) {
+	t.Helper()
+	finish := beginForceStopRecoveryForTest(t, locks, aliases, current)
+	if err := locks.ConfirmForceStop(current); err != nil {
+		t.Fatal(err)
+	}
+	finish.Finish(true)
+}
+
 // The registration models an active launch at its ownership boundary; real hub
 // RPC dispatch and forceStopThread must cancel it and await cleanup before the
 // scripted external process controller may inspect or signal a ready daemon.
@@ -111,33 +201,17 @@ func TestLongRunningResumeCompletionPolicyAndLateOutcome(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				runDir := t.TempDir()
 				sessionID := hubtest.SessionID(t)
-				exit := make(chan error, 1)
-				defer close(exit)
-				waiting := make(chan struct{})
-				exited := make(chan struct{})
-				killed := make(chan struct{}, 1)
-				original := startResumeChild
-				defer func() { startResumeChild = original }()
 				const diagnostic = "FIXTURE_LATE_RESTORE_DIAGNOSTIC"
-				startResumeChild = func(cmd *exec.Cmd) (resumeChild, error) {
+				child := newScriptedResumeChild(t)
+				child.exit = make(chan error, 1)
+				defer close(child.exit)
+				child.exited = make(chan struct{})
+				installResumeChild(t, func(cmd *exec.Cmd) (resumeChild, error) {
 					if _, err := fmt.Fprintln(cmd.Stderr, diagnostic); err != nil {
 						return resumeChild{}, err
 					}
-					return resumeChild{pid: 4242, kill: func() error {
-						select {
-						case <-exited:
-							return os.ErrProcessDone
-						default:
-							killed <- struct{}{}
-							return nil
-						}
-					}, wait: func() error {
-						close(waiting) // A second Wait would panic instead of silently consuming twice.
-						err := <-exit
-						close(exited)
-						return err
-					}}, nil
-				}
+					return child.resumeChild(), nil
+				})
 				type result struct {
 					entry rendezvous.Entry
 					err   error
@@ -150,7 +224,7 @@ func TestLongRunningResumeCompletionPolicyAndLateOutcome(t *testing.T) {
 					}, budget, io.Discard)
 					completed <- result{entry, err}
 				}()
-				<-waiting
+				<-child.waiting
 				time.Sleep(budget) // synctest advances the existing startup deadline.
 				synctest.Wait()
 				select {
@@ -159,15 +233,15 @@ func TestLongRunningResumeCompletionPolicyAndLateOutcome(t *testing.T) {
 				default:
 				}
 				if outcome == "budgeted timeout" {
-					<-killed
-					exit <- nil
+					<-child.killed
+					child.exit <- nil
 					if got := <-completed; !errors.Is(got.err, errRendezvousTimeout) {
 						t.Fatalf("budgeted resume lost its budget: %v", got.err)
 					}
 					return
 				}
 				select {
-				case <-killed:
+				case <-child.killed:
 					t.Fatal("explicit Resume killed at ordinary startup deadline")
 				default:
 				}
@@ -178,15 +252,15 @@ func TestLongRunningResumeCompletionPolicyAndLateOutcome(t *testing.T) {
 						t.Fatalf("late readiness: %+v", got)
 					}
 					select {
-					case <-killed:
+					case <-child.killed:
 						t.Fatal("successful daemon was killed instead of handed off")
 					default:
 					}
-					exit <- nil
-					<-exited
+					child.exit <- nil
+					<-child.exited
 				} else {
 					failure := errors.New("fixture child exit failure")
-					exit <- failure
+					child.exit <- failure
 					got := <-completed
 					if !errors.Is(got.err, failure) || !strings.Contains(got.err.Error(), diagnostic) {
 						t.Fatalf("late child failure lost its cause/diagnostic: %v", got.err)
@@ -199,16 +273,8 @@ func TestLongRunningResumeCompletionPolicyAndLateOutcome(t *testing.T) {
 
 func TestLongRunningResumeCancellationWaitsForReaping(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		original := startResumeChild
-		defer func() { startResumeChild = original }()
-		waiting, killed, allowExit := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		startResumeChild = func(*exec.Cmd) (resumeChild, error) {
-			return resumeChild{pid: 4242, kill: func() error { close(killed); return nil }, wait: func() error {
-				close(waiting)
-				<-allowExit
-				return nil
-			}}, nil
-		}
+		child := newScriptedResumeChild(t)
+		child.install(t)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		completed := make(chan error, 1)
@@ -217,16 +283,16 @@ func TestLongRunningResumeCancellationWaitsForReaping(t *testing.T) {
 			_, err := resumeDaemon(ctx, "fixture-evener", runDir, hubcore.ResumeRequest{SessionID: sessionID, CompletionOwned: true}, DefaultConfig().SpawnTimeout, io.Discard)
 			completed <- err
 		}()
-		<-waiting
+		<-child.waiting
 		cancel()
-		<-killed
+		<-child.killed
 		synctest.Wait()
 		select {
 		case err := <-completed:
 			t.Fatalf("Resume returned before child reaping: %v", err)
 		default:
 		}
-		close(allowExit)
+		child.release()
 		if err := <-completed; !errors.Is(err, errRendezvousCanceled) || errors.Is(err, errRendezvousTimeout) {
 			t.Fatalf("cancellation sentinel was replaced: %v", err)
 		}
@@ -237,11 +303,7 @@ func TestLongRunningResumeCanceledAliasWaitReleasesAcquiredPrefix(t *testing.T) 
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()
 		aliases := []string{"a-stable", "z-current"}
-		finish := locks.BeginForceStop(aliases)
-		if _, err := locks.PersistForceStop(aliases, "z-current", daemonprocess.Target{}); err != nil {
-			t.Fatal(err)
-		}
-		finish.Finish(true)
+		beginForceStopRecoveryForTest(t, locks, aliases, "z-current").Finish(true)
 		blocked := locks.For("z-current")
 		blocked.Lock()
 		defer blocked.Unlock()
@@ -287,14 +349,7 @@ func TestLongRunningResumeRepeatStopUsesDurableConfirmedAuthority(t *testing.T) 
 			}
 			stable, current := hubtest.SessionID(t), hubtest.SessionID(t)
 			aliases := []string{stable, current}
-			finish := locks.BeginForceStop(aliases)
-			if _, err := locks.PersistForceStop(aliases, current, daemonprocess.Target{}); err != nil {
-				t.Fatal(err)
-			}
-			if err := locks.ConfirmForceStop(current); err != nil {
-				t.Fatal(err)
-			}
-			finish.Finish(true)
+			confirmedStoppedLocks(t, locks, aliases, current)
 			// No rendezvous remains; confirmed authority must survive hub recreation.
 			if recreated {
 				locks, err = hubcore.NewPersistentResumeLocks(root)
@@ -332,16 +387,12 @@ func TestLongRunningResumeConfirmedStopDoesNotHideOtherAliasClaims(t *testing.T)
 		t.Run(kind, func(t *testing.T) {
 			locks := hubcore.NewResumeLocks()
 			stable, current := hubtest.SessionID(t), hubtest.SessionID(t)
-			finish := locks.BeginForceStop([]string{stable, current})
-			if _, err := locks.PersistForceStop([]string{stable, current}, current, daemonprocess.Target{}); err != nil {
-				t.Fatal(err)
+			aliases := []string{stable, current}
+			if kind == "unconfirmed exit" {
+				beginForceStopRecoveryForTest(t, locks, aliases, current).Finish(true)
+			} else {
+				confirmedStoppedLocks(t, locks, aliases, current)
 			}
-			if kind != "unconfirmed exit" {
-				if err := locks.ConfirmForceStop(current); err != nil {
-					t.Fatal(err)
-				}
-			}
-			finish.Finish(true)
 			runDir := t.TempDir()
 			if kind != "unconfirmed exit" {
 				entry := rendezvous.Entry{PID: 4242, SessionID: current, ThreadID: current, StartedAt: time.Now()}
@@ -424,16 +475,8 @@ func TestLongRunningResumeHubCancelsOwnedChild(t *testing.T) {
 			}
 			binary := filepath.Join(root, "fixture-evener")
 			writeFakeEvener(t, binary, "#!/bin/sh\nif [ \"$1\" = launch-check ]; then\n printf '%s\\n' '{\"protocol\":\"evener-appwire-v7\",\"launch_flags\":[\"api-log\",\"peer-messaging\"]}'\n exit 0\nfi\nexit 2\n")
-			waiting, killed, allowExit := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			original := startResumeChild
-			defer func() { startResumeChild = original }()
-			startResumeChild = func(*exec.Cmd) (resumeChild, error) {
-				return resumeChild{pid: 4242, kill: func() error { close(killed); return nil }, wait: func() error {
-					close(waiting)
-					<-allowExit
-					return nil
-				}}, nil
-			}
+			child := newScriptedResumeChild(t)
+			child.install(t)
 			locks := hubcore.NewResumeLocks()
 			spawner := &HubSpawner{Cfg: DefaultConfig(), RunDir: runDir, EvenerBinary: binary}
 			hub := newHubRPCTestServer(t, hubcore.WebConfig{RunDir: runDir, ResumeLocks: locks, Spawner: spawner})
@@ -450,7 +493,7 @@ func TestLongRunningResumeHubCancelsOwnedChild(t *testing.T) {
 				resumed <- client.Request(t.Context(), "thread/resume", appwire.ThreadResumeParams{Ref: "local:" + sessionID}, &response)
 			}()
 			select {
-			case <-waiting:
+			case <-child.waiting:
 			case err := <-resumed:
 				t.Fatalf("Resume did not reach child launch: %v", err)
 			}
@@ -464,16 +507,16 @@ func TestLongRunningResumeHubCancelsOwnedChild(t *testing.T) {
 					t.Fatal("canceled Resume reported success")
 				}
 				select {
-				case <-killed:
+				case <-child.killed:
 					t.Fatal("departing caller killed the restoring child")
 				default:
 				}
 				if _, ok := locks.PendingLaunch(sessionID); !ok {
 					t.Fatal("departing caller dropped the pending-launch claim")
 				}
-				close(allowExit)
+				child.release()
 				locks.Close()
-				<-killed
+				<-child.killed
 			} else {
 				recovery := dialHubRPC(t, hub)
 				defer recovery.Close()
@@ -485,8 +528,8 @@ func TestLongRunningResumeHubCancelsOwnedChild(t *testing.T) {
 					var response appwire.EmptyResponse
 					stopped <- recovery.Request(t.Context(), appwire.MethodEvenerThreadForceStop, appwire.ThreadForceStopParams{Ref: "local:" + sessionID}, &response)
 				}()
-				<-killed
-				close(allowExit)
+				<-child.killed
+				child.release()
 				if err := <-resumed; err == nil {
 					t.Fatal("canceled Resume reported success")
 				}
@@ -517,23 +560,9 @@ func TestForceStopKillsDetachedRestoringChild(t *testing.T) {
 	}
 	binary := filepath.Join(root, "fixture-evener")
 	writeFakeEvener(t, binary, "#!/bin/sh\nif [ \"$1\" = launch-check ]; then\n printf '%s\\n' '{\"protocol\":\"evener-appwire-v7\",\"launch_flags\":[\"api-log\",\"peer-messaging\"]}'\n exit 0\nfi\nexit 2\n")
-	waiting, killed, allowExit := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	original := startResumeChild
-	defer func() { startResumeChild = original }()
-	startResumeChild = func(*exec.Cmd) (resumeChild, error) {
-		return resumeChild{pid: 4242, kill: func() error { close(killed); return nil }, wait: func() error {
-			close(waiting)
-			<-allowExit
-			return nil
-		}}, nil
-	}
-	released := false
-	release := func() {
-		if !released {
-			released = true
-			close(allowExit)
-		}
-	}
+	child := newScriptedResumeChild(t)
+	child.install(t)
+	release := child.release
 	defer release()
 	locks := hubcore.NewResumeLocks()
 	defer locks.Close()
@@ -551,7 +580,7 @@ func TestForceStopKillsDetachedRestoringChild(t *testing.T) {
 		resumed <- client.Request(t.Context(), "thread/resume", appwire.ThreadResumeParams{Ref: "local:" + sessionID}, &response)
 	}()
 	select {
-	case <-waiting:
+	case <-child.waiting:
 	case err := <-resumed:
 		t.Fatalf("Resume did not reach child launch: %v", err)
 	}
@@ -575,7 +604,7 @@ func TestForceStopKillsDetachedRestoringChild(t *testing.T) {
 		stopped <- recovery.Request(t.Context(), appwire.MethodEvenerThreadForceStop, appwire.ThreadForceStopParams{Ref: "local:" + sessionID}, &response)
 	}()
 	select {
-	case <-killed:
+	case <-child.killed:
 	case <-time.After(10 * time.Second):
 		t.Fatal("force stop did not kill the detached restoring child")
 	}
@@ -593,14 +622,7 @@ func TestLongRunningResumeShutdownProofNeverCancelsOrKills(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			locks := hubcore.NewResumeLocks()
 			sessionID := hubtest.SessionID(t)
-			finish := locks.BeginForceStop([]string{sessionID})
-			if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-				t.Fatal(err)
-			}
-			if err := locks.ConfirmForceStop(sessionID); err != nil {
-				t.Fatal(err)
-			}
-			finish.Finish(true)
+			confirmedStoppedLocks(t, locks, []string{sessionID}, sessionID)
 			before := locks.RecoveryState(sessionID)
 			runDir := t.TempDir()
 			var active *hubcore.ActiveResume
@@ -633,18 +655,11 @@ func TestLongRunningResumeShutdownProofNeverCancelsOrKills(t *testing.T) {
 
 func TestLongRunningResumeCleanupErrorPreservesCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		original := startResumeChild
-		defer func() { startResumeChild = original }()
-		waiting, allowExit := make(chan struct{}), make(chan struct{})
-		defer close(allowExit)
 		killErr := errors.New("fixture kill denied")
-		startResumeChild = func(*exec.Cmd) (resumeChild, error) {
-			return resumeChild{pid: 4242, kill: func() error { return killErr }, wait: func() error {
-				close(waiting)
-				<-allowExit
-				return nil
-			}}, nil
-		}
+		child := newScriptedResumeChild(t)
+		child.killErr = killErr
+		child.install(t)
+		defer child.release()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		completed := make(chan error, 1)
@@ -653,7 +668,7 @@ func TestLongRunningResumeCleanupErrorPreservesCancellation(t *testing.T) {
 			_, err := resumeDaemon(ctx, "fixture-evener", runDir, hubcore.ResumeRequest{SessionID: sessionID, CompletionOwned: true}, DefaultConfig().SpawnTimeout, io.Discard)
 			completed <- err
 		}()
-		<-waiting
+		<-child.waiting
 		cancel()
 		err := <-completed
 		var cleanup *resumeCleanupError
@@ -670,18 +685,11 @@ func TestLongRunningResumeCleanupErrorPreservesCancellation(t *testing.T) {
 // duplicating the "cleanup is unconfirmed" text.
 func TestLongRunningResumeCleanupErrorIsNotNested(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		original := startResumeChild
-		defer func() { startResumeChild = original }()
-		waiting, allowExit := make(chan struct{}), make(chan struct{})
-		defer close(allowExit)
 		killErr := errors.New("fixture kill denied")
-		startResumeChild = func(*exec.Cmd) (resumeChild, error) {
-			return resumeChild{pid: 4242, kill: func() error { return killErr }, wait: func() error {
-				close(waiting)
-				<-allowExit
-				return nil
-			}}, nil
-		}
+		child := newScriptedResumeChild(t)
+		child.killErr = killErr
+		child.install(t)
+		defer child.release()
 		locks := hubcore.NewResumeLocks()
 		sessionID := hubtest.SessionID(t)
 		active, err := locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: locks.RecoveryState(sessionID).Epoch})
@@ -696,7 +704,7 @@ func TestLongRunningResumeCleanupErrorIsNotNested(t *testing.T) {
 			_, err := resumeDaemon(ctx, "fixture-evener", runDir, hubcore.ResumeRequest{SessionID: sessionID, CompletionOwned: true, ActiveResume: active}, DefaultConfig().SpawnTimeout, io.Discard)
 			completed <- err
 		}()
-		<-waiting
+		<-child.waiting
 		cancel()
 		err = <-completed
 		var cleanup *resumeCleanupError
@@ -728,33 +736,20 @@ func TestLongRunningResumeFailedCleanupRetainsOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	sessionID := hubtest.SessionID(t)
-	finish := locks.BeginForceStop([]string{sessionID})
-	if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := locks.ConfirmForceStop(sessionID); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
-	waiting, allowExit, reaped := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	releaseChild := sync.OnceFunc(func() { close(allowExit) })
-	defer releaseChild()
-	var launches atomic.Int32
+	confirmedStoppedLocks(t, locks, []string{sessionID}, sessionID)
 	killErr := errors.New("FIXTURE_KILL_DENIED")
 	retryErr := errors.New("FIXTURE_RETRY_REACHED_LAUNCHER")
-	original := startResumeChild
-	defer func() { startResumeChild = original }()
-	startResumeChild = func(*exec.Cmd) (resumeChild, error) {
+	child := newScriptedResumeChild(t)
+	child.killErr = killErr
+	child.reaped = make(chan struct{})
+	defer child.release()
+	var launches atomic.Int32
+	installResumeChild(t, func(*exec.Cmd) (resumeChild, error) {
 		if launches.Add(1) != 1 {
 			return resumeChild{}, retryErr
 		}
-		return resumeChild{pid: 4242, kill: func() error { return killErr }, wait: func() error {
-			close(waiting)
-			<-allowExit
-			close(reaped)
-			return nil
-		}}, nil
-	}
+		return child.resumeChild(), nil
+	})
 	spawner := &HubSpawner{Cfg: DefaultConfig(), RunDir: runDir, EvenerBinary: binary}
 	operations := make(chan *hubcore.ActiveResume, 1)
 	cfg := hubcore.WebConfig{RunDir: runDir, ResumeLocks: locks, Spawner: &fakeRPCSpawner{resume: func(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
@@ -765,7 +760,7 @@ func TestLongRunningResumeFailedCleanupRetainsOwnership(t *testing.T) {
 		return spawner.Resume(ctx, req)
 	}}}
 	hub := newHubRPCTestServer(t, cfg)
-	defer func() { releaseChild(); hub.Close() }()
+	defer func() { child.release(); hub.Close() }()
 	newClient := func() *appwire.Client {
 		client := dialHubRPC(t, hub)
 		t.Cleanup(func() { _ = client.Close() })
@@ -781,7 +776,7 @@ func TestLongRunningResumeFailedCleanupRetainsOwnership(t *testing.T) {
 		resumed <- primary.Request(t.Context(), "thread/resume", appwire.ThreadResumeParams{Ref: "local:" + sessionID}, &response)
 	}()
 	select {
-	case <-waiting:
+	case <-child.waiting:
 	case err := <-resumed:
 		t.Fatalf("initial Resume did not launch its child: %v", err)
 	}
@@ -807,8 +802,8 @@ func TestLongRunningResumeFailedCleanupRetainsOwnership(t *testing.T) {
 			t.Errorf("%s launched a replacement before child reaping: launches=%d", method, launches.Load())
 		}
 	}
-	releaseChild()
-	<-reaped
+	child.release()
+	<-child.reaped
 	<-active.CleanupDone()
 	var out appwire.EmptyResponse
 	err = newClient().Request(t.Context(), "thread/resume", map[string]string{"ref": "local:" + sessionID}, &out)
@@ -817,14 +812,11 @@ func TestLongRunningResumeFailedCleanupRetainsOwnership(t *testing.T) {
 	}
 }
 
-// TestResumeStopRetriesFailedChildKillUntilReaped is the Medium RoboRev
-// reported against reapResumeChild: when the child kill failed, the launcher
-// returned immediately and the kill handle was lost with it, while the
-// active Resume stayed retained on its unconfirmed cleanup — refusing every
-// later resume and the force stop that canceled the launch — with a
-// potentially live child and no recovery path. The stop that drains the
-// Resume is that recovery path: it must retry the retained handle until the
-// child is confirmed reaped, releasing the aliases for the next Resume.
+// A failed child kill leaves the kill handle retained on the active Resume
+// after the launcher returns, so the Resume stays retained on unconfirmed
+// cleanup and refuses later resumes and force stops while the child may live.
+// The stop that drains that Resume retries the retained handle until the child
+// is confirmed reaped, then releases the aliases for the next Resume.
 func TestResumeStopRetriesFailedChildKillUntilReaped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		runDir := t.TempDir()
@@ -834,34 +826,24 @@ func TestResumeStopRetriesFailedChildKillUntilReaped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		waiting, retryKilled, abandon := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		defer close(abandon)
+		child := newScriptedResumeChild(t)
+		defer child.release()
 		var kills atomic.Int32
-		original := startResumeChild
-		defer func() { startResumeChild = original }()
-		startResumeChild = func(*exec.Cmd) (resumeChild, error) {
+		installResumeChild(t, func(*exec.Cmd) (resumeChild, error) {
 			return resumeChild{pid: 4242, kill: func() error {
 				if kills.Add(1) == 1 {
 					return errors.New("FIXTURE_KILL_DENIED")
 				}
-				close(retryKilled)
+				child.release()
 				return nil
-			}, wait: func() error {
-				close(waiting)
-				select {
-				case <-retryKilled:
-					return nil
-				case <-abandon:
-					return nil
-				}
-			}}, nil
-		}
+			}, wait: child.wait}, nil
+		})
 		launched := make(chan error, 1)
 		go func() {
 			_, err := resumeDaemon(active.Context(), "fixture-evener", runDir, hubcore.ResumeRequest{SessionID: sessionID, ActiveResume: active, CompletionOwned: true}, time.Hour, io.Discard)
 			launched <- err
 		}()
-		<-waiting
+		<-child.waiting
 		stop := locks.BeginActiveResumeStop(sessionID)
 		if stop == nil {
 			t.Fatal("force stop found no active Resume to drain")
@@ -933,14 +915,7 @@ func TestRegisterResumeCleanupFailureIsUnavailable(t *testing.T) {
 func TestShutdownRefusesCleanupBeforeHandlerDone(t *testing.T) {
 	locks := hubcore.NewResumeLocks()
 	sessionID := hubtest.SessionID(t)
-	finish := locks.BeginForceStop([]string{sessionID})
-	if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := locks.ConfirmForceStop(sessionID); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
+	confirmedStoppedLocks(t, locks, []string{sessionID}, sessionID)
 	active, err := locks.RegisterResume(t.Context(), sessionID, []string{sessionID}, map[string]uint64{sessionID: locks.RecoveryState(sessionID).Epoch})
 	if err != nil {
 		t.Fatal(err)
@@ -973,27 +948,16 @@ func (s *shutdownScriptedSource) ShutdownThread(context.Context, appwire.ThreadS
 	return nil
 }
 
-// TestShutdownUncertainDiscoveryAttemptsSource pins the unreachable-fallback
-// RoboRev finding: when strict rendezvous discovery fails for a session already
-// confirmed exited, confirmedStoppedWithoutClaim falls through to the tolerant
-// source attempt — but the fall-through used to die at the session-action
-// ownership gate, which refuses every action while the session stays
-// ResumeRequired, so thread/shutdown failed with the spurious
-// explicit-resume refusal instead of attempting the source operation.
-// Shutdown never resurrects the session and its goal (a stopped daemon) is
-// what durable authority already asserts, so the uncertain-discovery
-// fall-through must reach the source shutdown under deletion-fence ownership.
+// When strict rendezvous discovery fails for a session already confirmed
+// exited, confirmedStoppedWithoutClaim falls through to the tolerant source
+// attempt. The session-action ownership gate refuses every action while the
+// session stays ResumeRequired, so the fall-through must reach the source
+// shutdown under deletion-fence ownership: shutdown never resurrects the
+// session, and durable authority already asserts the stopped daemon's goal.
 func TestShutdownUncertainDiscoveryAttemptsSource(t *testing.T) {
 	locks := hubcore.NewResumeLocks()
 	sessionID := hubtest.SessionID(t)
-	finish := locks.BeginForceStop([]string{sessionID})
-	if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := locks.ConfirmForceStop(sessionID); err != nil {
-		t.Fatal(err)
-	}
-	finish.Finish(true)
+	confirmedStoppedLocks(t, locks, []string{sessionID}, sessionID)
 	runDir := t.TempDir()
 	// A pid-named but undecodable rendezvous file fails the strict read.
 	if err := os.WriteFile(filepath.Join(runDir, "9999.json"), []byte("{"), 0o600); err != nil {
@@ -1021,11 +985,10 @@ func TestShutdownUncertainDiscoveryAttemptsSource(t *testing.T) {
 	}
 }
 
-// TestShutdownRechecksCleanupUnderOwnership pins the race RoboRev found: the
-// pre-ownership ResumeCleanupErrorStrict check has already passed when a
-// Resume retains failed child cleanup while shutdown is still waiting for
-// alias ownership. The under-ownership recheck must refuse the shutdown
-// rather than let the source action report the session stopped.
+// The pre-ownership ResumeCleanupErrorStrict check has already passed when a
+// Resume retains failed child cleanup while shutdown waits for alias
+// ownership. The under-ownership recheck refuses the shutdown instead of
+// letting the source action report the session stopped.
 func TestShutdownRechecksCleanupUnderOwnership(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()
@@ -1077,30 +1040,20 @@ func TestShutdownRechecksCleanupUnderOwnership(t *testing.T) {
 	})
 }
 
-// TestShutdownUncertainDiscoveryInvalidatesWaitingResumeRegistration pins the
-// admission race RoboRev found between the uncertain-discovery decision and
-// the tolerant shutdown attempt: checkConfirmedStoppedWithoutClaim releases the
-// alias reservations when it reports the discovery uncertainty, and the
-// tolerant attempt reacquires only the request's alias afterwards, so a Resume
-// registration waiting for those reservations lands inside the gap and is
-// already registered while the source attempt runs — the session then either
-// launches after shutdown has reported success, or the daemon the Resume just
-// started gets shut down. Like the confirmed-stopped no-op, the uncertain
-// decision must publish itself while it still holds the reservations, so the
-// waiting registration re-admits on a snapshot taken after the decision instead
-// of launching on one taken before it.
+// checkConfirmedStoppedWithoutClaim releases the alias reservations when it
+// reports discovery uncertainty, and the tolerant attempt reacquires only the
+// request's alias afterwards. A Resume registration waiting for those
+// reservations can land inside that gap and already be registered while the
+// source attempt runs, so the session either launches after shutdown reports
+// success or the daemon the Resume started gets shut down. The uncertain
+// decision publishes itself while it still holds the reservations, so the
+// waiting registration re-admits on a snapshot taken after the decision
+// instead of launching on one taken before it.
 func TestShutdownUncertainDiscoveryInvalidatesWaitingResumeRegistration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()
 		sessionID := hubtest.SessionID(t)
-		finish := locks.BeginForceStop([]string{sessionID})
-		if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-			t.Fatal(err)
-		}
-		if err := locks.ConfirmForceStop(sessionID); err != nil {
-			t.Fatal(err)
-		}
-		finish.Finish(true)
+		confirmedStoppedLocks(t, locks, []string{sessionID}, sessionID)
 		runDir := t.TempDir()
 		// A pid-named but undecodable rendezvous file fails the strict read, so
 		// the confirmed-exited session resolves through the uncertain path.
@@ -1206,31 +1159,19 @@ func TestShutdownUncertainOwnershipRefusesRegisteredResume(t *testing.T) {
 	}
 }
 
-// The Low RoboRev reported against resumeDaemon's CompletionOwned timeout=0:
-// a completion-owned resume whose client never cancels held the session's
-// ownership aliases indefinitely while the child never published rendezvous.
-// The hub now bounds the wait itself (resumeRendezvousTimeout, mirroring
-// the client's RESUME_REQUEST_TIMEOUT_MS), so the lock lifetime does not
-// depend on caller behavior.
+// A completion-owned resume whose client never cancels must not hold the
+// session's ownership aliases indefinitely while the child never publishes
+// rendezvous. The hub bounds the wait itself (resumeRendezvousTimeout,
+// mirroring the client's RESUME_REQUEST_TIMEOUT_MS), so the lock lifetime
+// does not depend on caller behavior.
 func TestCompletionOwnedResumeRendezvousWaitIsHubBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		runDir := t.TempDir()
 		sessionID := hubtest.SessionID(t)
-		exit := make(chan error, 1)
-		defer close(exit)
-		waiting := make(chan struct{})
-		killed := make(chan struct{}, 1)
-		original := startResumeChild
-		defer func() { startResumeChild = original }()
-		startResumeChild = func(cmd *exec.Cmd) (resumeChild, error) {
-			return resumeChild{pid: 4242, kill: func() error {
-				killed <- struct{}{}
-				return nil
-			}, wait: func() error {
-				close(waiting)
-				return <-exit
-			}}, nil
-		}
+		child := newScriptedResumeChild(t)
+		child.exit = make(chan error, 1)
+		defer close(child.exit)
+		child.install(t)
 		originalBudget := resumeRendezvousTimeout
 		defer func() { resumeRendezvousTimeout = originalBudget }()
 		resumeRendezvousTimeout = time.Second
@@ -1245,7 +1186,7 @@ func TestCompletionOwnedResumeRendezvousWaitIsHubBounded(t *testing.T) {
 			}, DefaultConfig().SpawnTimeout, io.Discard)
 			completed <- result{entry, err}
 		}()
-		<-waiting
+		<-child.waiting
 		// Inside the budget the launcher keeps waiting even though the caller
 		// has no deadline of its own.
 		time.Sleep(500 * time.Millisecond)
@@ -1259,8 +1200,8 @@ func TestCompletionOwnedResumeRendezvousWaitIsHubBounded(t *testing.T) {
 		// child, exactly like the ordinary spawn timeout does.
 		time.Sleep(time.Second)
 		synctest.Wait()
-		<-killed
-		exit <- nil
+		<-child.killed
+		child.exit <- nil
 		if got := <-completed; !errors.Is(got.err, errRendezvousTimeout) {
 			t.Fatalf("completion-owned resume did not settle on the hub cap: %+v", got)
 		}
