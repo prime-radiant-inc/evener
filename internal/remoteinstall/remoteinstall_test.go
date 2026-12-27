@@ -49,6 +49,7 @@ func TestCommandTextContract(t *testing.T) {
 		command    string
 		want       []string
 		wantAbsent []string
+		wantSuffix string
 		check      func(t *testing.T, command string)
 	}{
 		{
@@ -63,6 +64,7 @@ func TestCommandTextContract(t *testing.T) {
 				"[ \"$v\" = " + strconv.Itoa(len(Script)) + " ]",
 			},
 			wantAbsent: []string{"| env ", "| sh", "http", "curl"},
+			wantSuffix: "env EVENER_INSTALL_VERSION=v1.2.3 PREFIX='' BINDIR=/opt/evener/bin EVENER_SHARE_BINDIR=/opt/evener/share/evener/bin sh \"$tmp\"",
 			check: func(t *testing.T, command string) {
 				writeIdx := strings.Index(command, "cat > \"$tmp\"")
 				checkIdx := strings.Index(command, sizeCheck)
@@ -117,6 +119,9 @@ func TestCommandTextContract(t *testing.T) {
 				if strings.Contains(tc.command, absent) {
 					t.Fatalf("remoteinstall.Command = %q, must not contain %q", tc.command, absent)
 				}
+			}
+			if tc.wantSuffix != "" && !strings.HasSuffix(tc.command, tc.wantSuffix) {
+				t.Fatalf("remoteinstall.Command = %q, want suffix %q", tc.command, tc.wantSuffix)
 			}
 			if tc.check != nil {
 				tc.check(t, tc.command)
