@@ -510,7 +510,7 @@ func TestReadFileEmptyAndPastEOFNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	off = 999
-	out, meta = readBothWays(t, env, largePath, &off, nil)
+	_, meta = readBothWays(t, env, largePath, &off, nil)
 	if !meta.PastEOF || meta.TotalLines != 50 || meta.StartLine != 0 {
 		t.Fatalf("over-cap past EOF meta = %+v, want PastEOF=true TotalLines=50", meta)
 	}
