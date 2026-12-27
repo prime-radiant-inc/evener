@@ -26,7 +26,7 @@ import {
   type ThreadModel,
   type TurnModel,
 } from "@evener/appwire-client";
-import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { FakeClient, type RequestHandler } from "@evener/appwire-client/testing/fakeClient";
 import { FakeSocket } from "@evener/appwire-client/testing/fakeSocket";
 import type { DockviewApi } from "dockview-core";
 import { ActivityBoundaryObserver } from "../../../../shell/activitybar/activityPagingTestUtils";
@@ -572,6 +572,25 @@ function childThreadRead(params: unknown, childStatus: string) {
   };
 }
 
+// Mounts a delegate card against one scripted child thread: the card tests
+// differ in the child history they serve and the launch receipt they render.
+function mountDelegateCard({
+  child,
+  item,
+  now,
+}: {
+  child: RequestHandler<"thread/read">;
+  item: ItemModel;
+  now?: number;
+}) {
+  const fake = new FakeClient("ready");
+  fake.on("thread/read", child);
+  connectionStore.getState().connect(fake);
+  const Body = toolRendererFor("delegate").body!;
+  const card = <Body item={item} live={false} />;
+  render(now === undefined ? card : <SessionNowContext.Provider value={now}>{card}</SessionNowContext.Provider>);
+}
+
 test("mounted delegate cards only watch child history while in view", async () => {
   vi.stubGlobal("IntersectionObserver", ActivityBoundaryObserver);
   const socket = new FakeSocket({ autoInitialize: true });
@@ -645,14 +664,10 @@ test("mounted delegate cards only watch child history while in view", async () =
 test.each(["running", "completed"])(
   "a historical %s receipt preserves child reports without inventing current body lifecycle",
   async (status) => {
-    const fake = new FakeClient("ready");
-    fake.on("thread/read", (params) => childThreadRead(params, "active"));
-    connectionStore.getState().connect(fake);
-    const Body = toolRendererFor("delegate").body!;
     const receipt = delegateItem({
       output: JSON.stringify({ delegate_id: "dlg_old", status, transcript_ref: "local:old_child" }),
     });
-    render(<Body item={receipt} live={false} />);
+    mountDelegateCard({ child: (params) => childThreadRead(params, "active"), item: receipt });
     const row = screen.getByTestId("subagent-row");
     expect((await within(row).findByTestId("subagent-quote")).textContent).toBe("all done");
     expect(row.dataset.kind).toBe("unknown");
@@ -668,18 +683,13 @@ test.each(["running", "completed"])(
 );
 
 test("a folded card quotes the child's newest own words from the full event stream - verbatim, no quote-mark dressing", async () => {
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", (params) => childThreadRead(params, "active"));
-  connectionStore.getState().connect(fake);
-
-  const Body = toolRendererFor("delegate").body!;
   const running = delegateItem({
     id: "d_quote",
     callId: "call_quote",
     argumentsJSON: JSON.stringify({ prompt: "audit the reducer" }),
     output: JSON.stringify({ delegate_id: "job_q", status: "running", transcript_ref: "ref_quote_child" }),
   });
-  render(<Body item={running} live={false} />);
+  mountDelegateCard({ child: (params) => childThreadRead(params, "active"), item: running });
 
   const row = screen.getByTestId("subagent-row");
   // The newest child-authored line overall is its final agent message. The
@@ -691,8 +701,7 @@ test("a folded card quotes the child's newest own words from the full event stre
 });
 
 test("the folded quote prefers the child's stated intent for its latest tool use, never the action", async () => {
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", (params) => {
+  const child: RequestHandler<"thread/read"> = (params) => {
     const base = childThreadRead(params, "active");
     if ((params as { includeTurns: boolean }).includeTurns) {
       base.thread.turns[0]!.items = [
@@ -709,17 +718,15 @@ test("the folded quote prefers the child's stated intent for its latest tool use
       ] as never;
     }
     return base;
-  });
-  connectionStore.getState().connect(fake);
+  };
 
-  const Body = toolRendererFor("delegate").body!;
   const running = delegateItem({
     id: "d_intent",
     callId: "call_intent",
     argumentsJSON: JSON.stringify({ prompt: "quote my latest tool use" }),
     output: JSON.stringify({ delegate_id: "job_intent", status: "running", transcript_ref: "ref_intent_child" }),
   });
-  render(<Body item={running} live={false} />);
+  mountDelegateCard({ child, item: running });
 
   const quote = await within(screen.getByTestId("subagent-row")).findByTestId("subagent-quote");
   // The stated intent is the quote - the tool name and the command it ran
@@ -730,8 +737,7 @@ test("the folded quote prefers the child's stated intent for its latest tool use
 });
 
 test("expanding a card lists recent quotes - intents plain, messages italic - each with its runtime and timestamp", async () => {
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", (params) => {
+  const child: RequestHandler<"thread/read"> = (params) => {
     const base = childThreadRead(params, "active");
     if ((params as { includeTurns: boolean }).includeTurns) {
       const items = base.thread.turns[0]!.items as { startedAt?: string; completedAt?: string }[];
@@ -740,10 +746,8 @@ test("expanding a card lists recent quotes - intents plain, messages italic - ea
       items[0]!.completedAt = new Date(2026, 7, 20, 9, 41, 8).toISOString();
     }
     return base;
-  });
-  connectionStore.getState().connect(fake);
+  };
 
-  const Body = toolRendererFor("delegate").body!;
   const running = delegateItem({
     id: "d_quotes",
     callId: "call_quotes",
@@ -761,11 +765,7 @@ test("expanding a card lists recent quotes - intents plain, messages italic - ea
     hour12: false,
   }).format(stepStart);
   const user = userEvent.setup();
-  render(
-    <SessionNowContext.Provider value={fixedNow}>
-      <Body item={running} live={false} />
-    </SessionNowContext.Provider>,
-  );
+  mountDelegateCard({ child, item: running, now: fixedNow });
 
   const row = screen.getByTestId("subagent-row");
   await user.click(within(row).getByRole("button", { name: /show recent activity/i }));
@@ -870,11 +870,6 @@ function manyStepsThreadRead(params: unknown, stepCount: number) {
 }
 
 test("mhcf: the Activity feed caps to the 5 most recent steps, not the first 5", async () => {
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", (params) => manyStepsThreadRead(params, 20));
-  connectionStore.getState().connect(fake);
-
-  const Body = toolRendererFor("delegate").body!;
   const running = delegateItem({
     id: "d_cap",
     callId: "call_cap",
@@ -882,7 +877,7 @@ test("mhcf: the Activity feed caps to the 5 most recent steps, not the first 5",
     output: JSON.stringify({ delegate_id: "job_cap", status: "running", transcript_ref: "ref_cap_child" }),
   });
   const user = userEvent.setup();
-  render(<Body item={running} live={false} />);
+  mountDelegateCard({ child: (params) => manyStepsThreadRead(params, 20), item: running });
 
   const row = screen.getByTestId("subagent-row");
   await user.click(within(row).getByRole("button", { name: /show recent activity/i }));
@@ -899,8 +894,7 @@ test("mhcf: the Activity feed caps to the 5 most recent steps, not the first 5",
 // elided by eventKind, and the remaining steps keep contiguous true ordinals
 // (the elided items never counted as steps at all).
 test("the Activity feed elides round_timings items and ordinals count only real steps", async () => {
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", (params) => {
+  const child: RequestHandler<"thread/read"> = (params) => {
     const base = manyStepsThreadRead(params, 6);
     const includeTurns = (params as { includeTurns: boolean }).includeTurns;
     if (includeTurns) {
@@ -934,10 +928,8 @@ test("the Activity feed elides round_timings items and ordinals count only real 
       );
     }
     return base;
-  });
-  connectionStore.getState().connect(fake);
+  };
 
-  const Body = toolRendererFor("delegate").body!;
   const running = delegateItem({
     id: "d_rt",
     callId: "call_rt",
@@ -945,7 +937,7 @@ test("the Activity feed elides round_timings items and ordinals count only real 
     output: JSON.stringify({ delegate_id: "job_rt", status: "running", transcript_ref: "ref_rt_child" }),
   });
   const user = userEvent.setup();
-  render(<Body item={running} live={false} />);
+  mountDelegateCard({ child, item: running });
 
   const row = screen.getByTestId("subagent-row");
   await user.click(within(row).getByRole("button", { name: /show recent activity/i }));
@@ -1024,8 +1016,7 @@ test("a resumable delegate renders no Job section; exhaustion evidence still ren
 // --- stats line: turns · calls · tokens · clock ------------------------------
 
 test("the stats line counts the child's turns and tool calls from the full-turns watch, excluding the synthetic prelude turn", async () => {
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", (params) => {
+  const child: RequestHandler<"thread/read"> = (params) => {
     const base = childThreadRead(params, "active");
     if ((params as { includeTurns: boolean }).includeTurns) {
       // The system prelude is not a turn the child took.
@@ -1037,17 +1028,15 @@ test("the stats line counts the child's turns and tool calls from the full-turns
       } as never);
     }
     return base;
-  });
-  connectionStore.getState().connect(fake);
+  };
 
-  const Body = toolRendererFor("delegate").body!;
   const running = delegateItem({
     id: "d_counts",
     callId: "call_counts",
     argumentsJSON: JSON.stringify({ prompt: "count my work" }),
     output: JSON.stringify({ delegate_id: "job_counts", status: "running", transcript_ref: "ref_counts_child" }),
   });
-  render(<Body item={running} live={false} />);
+  mountDelegateCard({ child, item: running });
 
   const row = screen.getByTestId("subagent-row");
   const stats = await within(row).findByTestId("subagent-stats");
@@ -1060,8 +1049,7 @@ test("the stats line counts the child's turns and tool calls from the full-turns
 });
 
 test("the stats line singularizes a single turn and a single call", async () => {
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", (params) => {
+  const child: RequestHandler<"thread/read"> = (params) => {
     const base = childThreadRead(params, "active");
     if ((params as { includeTurns: boolean }).includeTurns) {
       base.thread.turns = [
@@ -1084,10 +1072,8 @@ test("the stats line singularizes a single turn and a single call", async () => 
       ] as never;
     }
     return base;
-  });
-  connectionStore.getState().connect(fake);
+  };
 
-  const Body = toolRendererFor("delegate").body!;
   const running = delegateItem({
     id: "d_single_counts",
     callId: "call_single_counts",
@@ -1098,7 +1084,7 @@ test("the stats line singularizes a single turn and a single call", async () => 
       transcript_ref: "ref_single_counts",
     }),
   });
-  render(<Body item={running} live={false} />);
+  mountDelegateCard({ child, item: running });
 
   const stats = await within(screen.getByTestId("subagent-row")).findByTestId("subagent-stats");
   await waitFor(() => {
@@ -1538,18 +1524,13 @@ test("multiple cards schedule no intervals of their own", () => {
 // the line must join what it has - a trailing "·" advertises a segment that
 // never came.
 test("the stats line joins its present segments - never a dangling separator", async () => {
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", (params) => childThreadRead(params, "active"));
-  connectionStore.getState().connect(fake);
-
-  const Body = toolRendererFor("delegate").body!;
   const running = delegateItem({
     id: "d_seps",
     callId: "call_seps",
     argumentsJSON: JSON.stringify({ prompt: "counts only, no tokens, no clock" }),
     output: JSON.stringify({ delegate_id: "job_seps", status: "running", transcript_ref: "ref_seps_child" }),
   });
-  render(<Body item={running} live={false} />);
+  mountDelegateCard({ child: (params) => childThreadRead(params, "active"), item: running });
 
   const stats = await within(screen.getByTestId("subagent-row")).findByTestId("subagent-stats");
   await waitFor(() => expect(stats.dataset.calls).toBe("3"));
@@ -1691,8 +1672,7 @@ test("a terminal delegate without a parseable run window shows the projection's 
 // first substantive plain-text line - skipping blank and heading-only lines,
 // stripped of inline emphasis markers.
 test("the folded quote of a markdown final report lands on its first substantive line, plain text", async () => {
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", (params) => {
+  const child: RequestHandler<"thread/read"> = (params) => {
     const base = childThreadRead(params, "closed");
     if ((params as { includeTurns: boolean }).includeTurns) {
       base.thread.turns[0]!.items.push({
@@ -1704,17 +1684,15 @@ test("the folded quote of a markdown final report lands on its first substantive
       } as never);
     }
     return base;
-  });
-  connectionStore.getState().connect(fake);
+  };
 
-  const Body = toolRendererFor("delegate").body!;
   const done = delegateItem({
     id: "d_md_quote",
     callId: "call_md_quote",
     argumentsJSON: JSON.stringify({ prompt: "fix the findings" }),
     output: JSON.stringify({ delegate_id: "job_md", status: "completed", transcript_ref: "ref_md_child" }),
   });
-  render(<Body item={done} live={false} />);
+  mountDelegateCard({ child, item: done });
 
   const quote = await within(screen.getByTestId("subagent-row")).findByTestId("subagent-quote");
   expect(quote.textContent).toBe("Fixed 9 test files across 9 commits. All tests pass.");
