@@ -79,8 +79,12 @@ its backups as you would the original material. Delegates can write
 their own `.api.jsonl` files. An early model listing can also leave a
 record in `unattributed.api.jsonl`. Protect these files too.
 
-If you need a recording, enable `api_log` for one new Evener session or
-pass `--api-log on` for one CLI run. Find the session with
+In **New session**, open **Advanced**, select the Evener harness,
+and set **Log API requests** to **On**. The browser can reuse this
+choice for the directory. To limit recording to one launch, reopen
+the form for the same directory and choose **Off** before starting
+another session. Changing `api_log` in `hub.toml` can affect other
+launches. For a single CLI run, pass `--api-log on`. Find the session with
 `evener doctor sessions --json` on the session host. Replace `SESSION`
 in `evener doctor apilog SESSION --summary` with its ID or full selector.
 A failed connection can leave a partial recording. Turning logging off
@@ -88,4 +92,4 @@ preserves earlier records and the conversation transcript.
 
 Start with timestamps, version numbers and the smallest failing command, and read the output yourself before you share it. Redacted credential fields don't mean every error, URL, header, transcript or third-party error message is safe. Hub startup output can include an authorization link; keep it private.
 
-See [Troubleshooting](troubleshooting.md) for diagnostic steps, and [hub upgrades](evener-hub.md#upgrading-and-migrating-safely) for maintenance.
+See [Troubleshooting](troubleshooting.md) for diagnostic steps, and [hub upgrades](evener-hub.md#upgrade-the-hub) for maintenance.

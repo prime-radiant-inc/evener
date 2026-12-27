@@ -53,7 +53,8 @@ audit:
 
 Doctor compares consecutive recorded requests by resolved name and a
 hash of the sent arguments. A change to `intent` alone can break a run.
-A successful quiet communication breaks the sequence. Ties favor the
+A successful reply breaks the sequence when its tool state marks it
+quiet. A quiet flag in the result text alone won't break it. Ties favor the
 earliest longest run, so a later run of failures can go unseen. Missing
 results and failures described only in successful output do not set
 `all_errors`.

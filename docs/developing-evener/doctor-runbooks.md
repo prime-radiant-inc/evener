@@ -51,6 +51,20 @@ is `sessions/ID/jobs.jsonl`. Stable delegates use the root session's
 `delegates.jsonl`. Avoid deriving project names or file paths from the
 working directory.
 
+A [session sweep](../../agent/doctor/sessions.go) starts with metadata.
+For a known transcript without metadata, select it explicitly. In an
+ambiguous search, `bucket` identifies the project on a readable row.
+An `unreadable` row lacks that field. Inspect `error` and list one
+candidate project at a time with `sessions --bucket PROJECT_ID --json`.
+[RefFor](../../agent/internal/bucketref/bucketref.go) leaves `transcript_ref`
+empty for legacy names outside the agent's project ID alphabet. Doctor's
+[selector parser](../../agent/doctor/selector.go) accepts a broader set
+of directory names. Keep that distinction when presenting a follow-up
+command. A comma in a name can split an `audit --sessions` list.
+The parser rejects backslashes even in a single quoted selector.
+For those names, isolate a private copy of the project directory outside
+`evener/projects/` and use `--state-dir` with the bare ID.
+
 Use `runaway_drops` to identify sends stopped by the depth limit.
 A prior hop in a diagnostic chain can reflect normal feedback. The
 chain can also lose entries. The

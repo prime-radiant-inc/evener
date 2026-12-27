@@ -76,8 +76,10 @@ evener doctor sessions --since 24h --json
 evener doctor audit --runbook error-loop --since 24h --json
 ```
 
-The window selects sessions by the transcript's last modification
-time. Checks can use complete records from any point in those sessions.
+Both commands look for session metadata first, then apply the time
+window to the transcript's last modification time. A transcript without
+its `.meta.json` file can be missing from both reports. If you know its
+selector, try `audit --sessions` for that transcript. Checks can use complete records from any point in those sessions.
 If you resumed an old session, inspect the relevant turns before
 attributing an error to the latest run.
 

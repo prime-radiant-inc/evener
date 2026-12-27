@@ -12,7 +12,7 @@
 
 Date: 2026-06-20
 Status: archived, superseded in part
-Builds on: `docs/superpowers/specs/2026-06-11-job-control-watch-mailbox-design.md`, `docs/superpowers/specs/2026-06-18-observer-watch-origin-loop-design.md`, `docs/superpowers/specs/2026-06-19-evener-doctor-unified-design.md`
+Builds on: `docs/superpowers/specs/2026-06-11-job-control-watch-mailbox-design.md`, `docs/superpowers/specs/2026-06-18-observer-watch-origin-loop-design.md`, [Doctor runbooks](../../developing-evener/doctor-runbooks.md)
 
 ## Problem
 
