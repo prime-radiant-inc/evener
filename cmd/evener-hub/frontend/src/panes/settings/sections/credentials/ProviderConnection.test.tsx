@@ -1107,6 +1107,83 @@ async function unconfirmedEdit(
   });
   expect(await alertReason()).toBe("save-unconfirmed");
 }
+/** Runs the settings editor save until its edit is unconfirmed, returning the
+ * authored row and listing the reload will confirm. */
+async function startUnconfirmedSettingsSave(): Promise<{
+  user: ReturnType<typeof userEvent.setup>;
+  client: FakeClient;
+  authored: InstanceEntry;
+  authoredListing: InstanceListResponse;
+}> {
+  const { user, client } = setup(savedList());
+  await choose(user);
+  await user.click(screen.getByText("All connection settings"));
+  await enterText(user, screen.getByLabelText("API key env"), "TEAM_KEY");
+
+  const authored: InstanceEntry = { ...savedList().instances[0]!, apiKeyEnv: "TEAM_KEY" };
+  const authoredListing: InstanceListResponse = {
+    instances: [authored],
+    availableProviders: structuredClone(catalogue),
+  };
+  await unconfirmedEdit(
+    client,
+    async () => {
+      await user.click(screen.getByRole("button", { name: "Save settings" }));
+    },
+    authoredListing,
+  );
+  return { user, client, authored, authoredListing };
+}
+type OAuthFlow = "device" | "redirect";
+function scriptOAuthFlow(client: FakeClient, flow: OAuthFlow) {
+  if (flow === "device") {
+    client.on("evener/auth/device/start", () => ({
+      provider: "openai-codex",
+      flowId: "device",
+      userCode: "CODE",
+      verificationUrl: "https://auth.example",
+      intervalSeconds: 1,
+    }));
+    client.on("evener/auth/device/poll", () => ({ provider: "openai-codex", state: "authorized" }));
+    return;
+  }
+  client.on("evener/auth/device/start", () => ({
+    provider: "openai-codex",
+    fallback: true,
+    flowId: "redirect",
+    userCode: "",
+    verificationUrl: "",
+    intervalSeconds: 5,
+  }));
+  client.on("evener/auth/login/start", () => ({
+    provider: "openai-codex",
+    flowId: "redirect",
+    url: "https://auth.example/authorize",
+  }));
+  client.on("evener/auth/login/complete", () => ({
+    status: {
+      provider: "openai-codex",
+      supported: true,
+      signedIn: true,
+      activeSource: "oauth",
+      hasStoredOAuth: true,
+    },
+  }));
+  vi.spyOn(window, "open").mockReturnValue(null);
+}
+async function clickOAuthSignIn(user: ReturnType<typeof userEvent.setup>, flow: OAuthFlow) {
+  if (flow === "device") {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    });
+    return;
+  }
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+}
+async function finishRedirectSignIn(user: ReturnType<typeof userEvent.setup>) {
+  await enterText(user, screen.getByLabelText("Redirect URL"), "https://auth.example/callback?code=1");
+  await user.click(screen.getByRole("button", { name: "Finish" }));
+}
 /** The create's own answer and the listing a concurrent read reconciled it to. */
 function supersededCreateFixtures(rowFp: string | undefined): {
   authored: InstanceListResponse;
@@ -2953,23 +3030,7 @@ test("an unconfirmed create offers only Reload connection, never a second create
 // The same gate covers a settings write: Save settings is disabled and Enter in
 // a settings field cannot issue a second edit until a listing read lands.
 test("an unconfirmed settings write cannot issue a second edit before a read lands", async () => {
-  const { user, client } = setup(savedList());
-  await choose(user);
-  await user.click(screen.getByText("All connection settings"));
-  await enterText(user, screen.getByLabelText("API key env"), "TEAM_KEY");
-
-  const authored: InstanceEntry = { ...savedList().instances[0]!, apiKeyEnv: "TEAM_KEY" };
-  const authoredListing: InstanceListResponse = {
-    instances: [authored],
-    availableProviders: structuredClone(catalogue),
-  };
-  await unconfirmedEdit(
-    client,
-    async () => {
-      await user.click(screen.getByRole("button", { name: "Save settings" }));
-    },
-    authoredListing,
-  );
+  const { user, client, authoredListing } = await startUnconfirmedSettingsSave();
 
   expect(screen.getByRole("button", { name: "Save settings" })).toHaveProperty("disabled", true);
   await user.type(screen.getByLabelText("API key env"), "{Enter}");
@@ -2987,23 +3048,7 @@ test("an unconfirmed settings write cannot issue a second edit before a read lan
 // confirmed row becomes the baseline for the next save: a same-destination
 // settings change stays an edit of that row.
 test("a changed settings field is saved after the reload confirms the row", async () => {
-  const { user, client } = setup(savedList());
-  await choose(user);
-  await user.click(screen.getByText("All connection settings"));
-  await enterText(user, screen.getByLabelText("API key env"), "TEAM_KEY");
-
-  const authored: InstanceEntry = { ...savedList().instances[0]!, apiKeyEnv: "TEAM_KEY" };
-  const authoredListing: InstanceListResponse = {
-    instances: [authored],
-    availableProviders: structuredClone(catalogue),
-  };
-  await unconfirmedEdit(
-    client,
-    async () => {
-      await user.click(screen.getByRole("button", { name: "Save settings" }));
-    },
-    authoredListing,
-  );
+  const { user, client, authored, authoredListing } = await startUnconfirmedSettingsSave();
 
   const field = screen.getByLabelText("API key env");
   await user.clear(field);
@@ -3221,23 +3266,7 @@ test("a failed follow-up after a reload keeps the confirmed claim", async () => 
 // A settings edit whose confirming read failed is re-anchored on the confirmed
 // row by the reload; the next save clears the field the write set.
 test("a settings reload re-anchors the clear on the confirmed row", async () => {
-  const { user, client } = setup(savedList());
-  await choose(user);
-  await user.click(screen.getByText("All connection settings"));
-  await enterText(user, screen.getByLabelText("API key env"), "TEAM_KEY");
-
-  const authored: InstanceEntry = { ...savedList().instances[0]!, apiKeyEnv: "TEAM_KEY" };
-  const authoredListing: InstanceListResponse = {
-    instances: [authored],
-    availableProviders: structuredClone(catalogue),
-  };
-  await unconfirmedEdit(
-    client,
-    async () => {
-      await user.click(screen.getByRole("button", { name: "Save settings" }));
-    },
-    authoredListing,
-  );
+  const { user, client, authored, authoredListing } = await startUnconfirmedSettingsSave();
 
   await user.clear(screen.getByLabelText("API key env"));
   scriptListing(client, authoredListing);
@@ -3264,22 +3293,7 @@ test("a settings reload re-anchors the clear on the confirmed row", async () => 
 // Matching settings are not a destination proof. A hidden endpoint change is
 // still a moved destination and must go through the review.
 test("a query-only endpoint change is reviewed even when the settings draft matches", async () => {
-  const { user, client } = setup(savedList());
-  await choose(user);
-  await user.click(screen.getByText("All connection settings"));
-  await enterText(user, screen.getByLabelText("API key env"), "TEAM_KEY");
-  const authored: InstanceEntry = { ...savedList().instances[0]!, apiKeyEnv: "TEAM_KEY" };
-  const authoredListing: InstanceListResponse = {
-    instances: [authored],
-    availableProviders: structuredClone(catalogue),
-  };
-  await unconfirmedEdit(
-    client,
-    async () => {
-      await user.click(screen.getByRole("button", { name: "Save settings" }));
-    },
-    authoredListing,
-  );
+  const { user, client, authored, authoredListing } = await startUnconfirmedSettingsSave();
 
   const moved: InstanceEntry = { ...authored, endpointFingerprint: "fp-hidden" };
   scriptListing(client, { instances: [moved], availableProviders: structuredClone(catalogue) });
