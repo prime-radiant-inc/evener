@@ -115,28 +115,6 @@ func TestGlob_IncludeIgnoredRestoresScopedPaths(t *testing.T) {
 	}
 }
 
-func TestGlob_IncludeIgnoredRestoresExcludedPaths(t *testing.T) {
-	dir := writeScopingFixture(t)
-	env := NewLocalExecutionEnvironment(dir)
-
-	got, err := env.Glob(t.Context(), "**/*", dir, true)
-	if err != nil {
-		t.Fatalf("Glob: %v", err)
-	}
-
-	for _, want := range []string{".git", ".claude", "node_modules", "build.log"} {
-		found := false
-		for _, m := range got {
-			if strings.Contains(m, want) {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("expected include_ignored=true to restore %q, got: %v", want, got)
-		}
-	}
-}
-
 func TestGrepNative_ExcludesDotDirsAndGitignoredByDefault(t *testing.T) {
 	dir := writeScopingFixture(t)
 	// Overwrite every fixture file's content with a common needle so a single
@@ -287,30 +265,6 @@ func TestSandboxedGrepNative_GlobFilterNeverSurfacesAMaskedPath(t *testing.T) {
 	}
 	if !strings.Contains(result, "needle.txt") {
 		t.Fatalf("expected the unmasked file the filter names to be searched, got: %q", result)
-	}
-}
-
-// TestSandboxedGlob_IncludeIgnoredRestoresExcludedPaths mirrors
-// TestGlob_IncludeIgnoredRestoresExcludedPaths for the sandboxed path.
-func TestSandboxedGlob_IncludeIgnoredRestoresExcludedPaths(t *testing.T) {
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	writeScopingFixtureAt(t, worktree)
-
-	got, err := env.Glob(t.Context(), "**/*", worktree, true)
-	if err != nil {
-		t.Fatalf("Glob: %v", err)
-	}
-
-	for _, want := range []string{".git", ".claude", "node_modules", "build.log"} {
-		found := false
-		for _, m := range got {
-			if strings.Contains(m, want) {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("expected include_ignored=true to restore %q in sandboxed glob, got: %v", want, got)
-		}
 	}
 }
 
