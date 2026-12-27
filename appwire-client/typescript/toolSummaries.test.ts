@@ -493,6 +493,75 @@ test.each<[string, Record<string, unknown>, string]>([
   expect(toolStepSummary({ toolName, argumentsJSON: JSON.stringify(args), output: "" })).toBe(summary);
 });
 
+// Summary cases whose output or argument shape carries its own behavior: alias
+// fallbacks, explicit bounds, binary headers, pattern clipping, and the shell
+// command passing through whole.
+test.each<[string, string, Record<string, unknown>, string | undefined, string]>([
+  ["read_file alone reads path b.ts as Read b.ts", "read_file", { path: "b.ts" }, undefined, "Read b.ts"],
+  [
+    "read_file offset 10 and limit 5 reads a.ts as lines 10-14 despite one output line",
+    "read_file",
+    { file_path: "a.ts", offset: 10, limit: 5 },
+    "only one line",
+    "Read a.ts · lines 10-14",
+  ],
+  [
+    "read_file offset 0 reads a.ts as lines 1-1",
+    "read_file",
+    { file_path: "a.ts", offset: 0 },
+    "x",
+    "Read a.ts · lines 1-1",
+  ],
+  [
+    "read_file image header for docs/shot.png reads without a line range",
+    "read_file",
+    { file_path: "docs/shot.png" },
+    "[image: PNG, 123 bytes, base64 data follows]",
+    "Read docs/shot.png",
+  ],
+  [
+    "read_file document header for docs/report.pdf reads without a line range",
+    "read_file",
+    { file_path: "docs/report.pdf" },
+    "[document: pdf, 90210 bytes, base64 data follows]",
+    "Read docs/report.pdf",
+  ],
+  ["grep with no path reads in .", "grep", { pattern: "x" }, "", 'Searched "x" in .'],
+  [
+    "grep clips a 60-char pattern to 50 chars in .",
+    "grep",
+    { pattern: "x".repeat(60) },
+    "",
+    `Searched "${"x".repeat(50)}…" in .`,
+  ],
+  ["list_dir with only pattern *.css reads Listed . (*.css)", "list_dir", { pattern: "*.css" }, "", "Listed . (*.css)"],
+  ["glob with only glob *.ts reads Matched *.ts", "glob", { glob: "*.ts" }, "", "Matched *.ts"],
+  ["shell with only cmd ls reads Ran ls", "shell", { cmd: "ls" }, undefined, "Ran ls"],
+  [
+    "shell command cd /Users/jesse/work && make test without context stays unstripped",
+    "shell",
+    { command: "cd /Users/jesse/work && make test" },
+    undefined,
+    "Ran cd /Users/jesse/work && make test",
+  ],
+  [
+    "shell 100-char command passes through unclipped",
+    "shell",
+    { command: "x".repeat(100) },
+    undefined,
+    `Ran ${"x".repeat(100)}`,
+  ],
+  [
+    "shell sleep 10 with partial output shows no exit suffix",
+    "shell",
+    { command: "sleep 10" },
+    "partial output so far",
+    "Ran sleep 10",
+  ],
+])("summarises %s", (_, toolName, args, output, summary) => {
+  expect(toolStepSummary({ toolName, argumentsJSON: JSON.stringify(args), output })).toBe(summary);
+});
+
 // The tray says what a running step is doing, in the same words' live form.
 test.each<[string, Record<string, unknown> | undefined, string]>([
   ["read_file", { file_path: "agent/tree.go" }, "Reading agent/tree.go"],
