@@ -1,26 +1,10 @@
 import type { DockviewApi } from "dockview-core";
-import { type ComponentType, lazy } from "react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { prefsStore, resetPrefsStoreForTests } from "../stores/prefs";
 import { inheritOpenerTheme, openBeside, popOutPane } from "./paneActions";
-import { type PaneDescriptor, type PaneProps, registerPaneForTests } from "./paneRegistry";
+import { registerPaneForTests } from "./paneRegistry";
 import { registerDockviewApi, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
-
-// A never-resolving lazy component: openBeside/popOutPane never render a pane,
-// they only mutate the workspace store / call the dockview api, so the fixture
-// pane type needs a real descriptor shape but never a real component (mirrors
-// workspace.test.ts's own fixtureDescriptor).
-function fixtureDescriptor<P>(
-  id: PaneDescriptor<P>["id"],
-  overrides: Partial<PaneDescriptor<P>> = {},
-): PaneDescriptor<P> {
-  return {
-    id,
-    title: () => `title for ${id}`,
-    component: lazy(() => new Promise<{ default: ComponentType<PaneProps<P>> }>(() => {})),
-    ...overrides,
-  };
-}
+import { fixtureDescriptor } from "./workspaceTestUtils";
 
 // "doc" is a real (non-singleton) PaneTypeId - the union is closed, so an
 // open-beside fixture must be drawn from it. The read-only "transcript" pane
