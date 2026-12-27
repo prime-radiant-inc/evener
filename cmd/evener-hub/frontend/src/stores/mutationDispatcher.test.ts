@@ -959,6 +959,173 @@ describe("MutationDispatcher", () => {
     expect((recovery as { wireDeliveryUncertain?: boolean })?.wireDeliveryUncertain).toBe(true);
   });
 
+  type RefusalWireCertaintyCase = {
+    name: string;
+    method: "turn/queue" | "notes/human/set" | "turn/steer";
+    intent: MutationIntent;
+    error: (params: { clientMutationId: string }) => WireError;
+    wireDeliveryUncertain: boolean;
+    expectedRecovery: {
+      recoveryKind: "rejected";
+      wireDeliveryUncertain?: boolean;
+      originalWirePayload?: { ref: string };
+    };
+  };
+  test.each<RefusalWireCertaintyCase>([
+    {
+      // Round-5 review H1 (classification half): the pre-daemon refusal - the hub
+      // refused the request's shape without executing any of it, so the daemon
+      // journaled nothing for the wire - leaves the wire delivery-uncertain, and
+      // the recovery it creates must carry that uncertainty so the resend can
+      // inherit the wire identity (the journal then replays an outstanding
+      // sibling instead of applying the composition twice).
+      name: "a pre-daemon refusal marks its recovery's wire delivery-uncertain",
+      method: "turn/queue",
+      intent: queueIntent("ref-a", "shape refused"),
+      error: () => new WireError("expectedTurnId is required", -32602, { evenerErrorInfo: "invalidParams" }),
+      wireDeliveryUncertain: true,
+      expectedRecovery: {
+        recoveryKind: "rejected",
+        wireDeliveryUncertain: true,
+        originalWirePayload: { ref: "ref-a" },
+      },
+    },
+    {
+      // Round-6 review H (dispatcher): a NAMED notAccepted refusal that never
+      // reached the daemon's journal - the server's admission refusals (stale
+      // instance, a clear in progress) - leaves the wire delivery-uncertain, the
+      // same as the unattributable pre-daemon arm: an outstanding attempt of the
+      // same wire can still apply, and a fresh-id resend would double-deliver.
+      name: "a server-admission named refusal preserves the wire's uncertainty",
+      method: "turn/queue",
+      intent: queueIntent("ref-a", "stale instance"),
+      error: (params) =>
+        new WireError("thread instance is stale", -32011, {
+          evenerErrorInfo: "conflict",
+          clientMutationId: params.clientMutationId,
+          mutationOutcome: "notAccepted",
+          retryDisposition: "none",
+        }),
+      wireDeliveryUncertain: true,
+      expectedRecovery: {
+        recoveryKind: "rejected",
+        wireDeliveryUncertain: true,
+        originalWirePayload: { ref: "ref-a" },
+      },
+    },
+    {
+      // The complementary pin: an in-band rejection the daemon JOURNALED (naming
+      // this mutation, mutationOutcome notAccepted) is authoritative for the wire
+      // - it will never be applied - so the recovery keeps a CERTAIN wire identity
+      // and its resend takes a fresh id. Green before and after.
+      name: "a journaled in-band rejection keeps its recovery's wire identity certain",
+      method: "turn/queue",
+      intent: queueIntent("ref-a", "refused in band"),
+      error: (params) =>
+        new WireError("refused", -32010, {
+          clientMutationId: params.clientMutationId,
+          mutationOutcome: "notAccepted",
+          retryDisposition: "blocked",
+          cause: "journaledRejection",
+        }),
+      wireDeliveryUncertain: false,
+      expectedRecovery: { recoveryKind: "rejected" },
+    },
+    {
+      // The journaled twin pin: a rejection the daemon journaled carries no
+      // pre-journaling cause, and its recovery keeps a CERTAIN wire identity -
+      // the journal's verdict is authoritative and the resend takes a fresh id.
+      name: "a journaled named rejection keeps its recovery's wire identity certain",
+      method: "turn/queue",
+      intent: queueIntent("ref-a", "journal rejected"),
+      error: (params) =>
+        new WireError("turn interrupt is pending", -32011, {
+          evenerErrorInfo: "conflict",
+          clientMutationId: params.clientMutationId,
+          mutationOutcome: "notAccepted",
+          retryDisposition: "none",
+          cause: "journaledRejection",
+        }),
+      wireDeliveryUncertain: false,
+      expectedRecovery: { recoveryKind: "rejected" },
+    },
+    {
+      // Round-14 (the R13 interleaving, closed by the polarity flip): every
+      // outbox verb's daemon-down entry refusal - the generic localForwardMutation
+      // path AND the direct arms - marks the refusal notAccepted with NO cause:
+      // the daemon's journal never saw the wire, so nothing can vouch for it.
+      // The old default classified these CERTAIN (a fresh-id resend could
+      // double-deliver while an outstanding attempt of the same wire applied);
+      // the flip makes absence mean UNCERTAIN - the recovery carries the wire's
+      // uncertainty identity, so an unchanged resend replays under the inherited
+      // id (the inheritance and replay halves are the pinned contract of the
+      // round-5 test below). RED on the pre-flip tree: the entry refusal
+      // classified certain.
+      name: "a daemon-down entry refusal leaves the wire delivery-uncertain (the generic localForwardMutation path)",
+      method: "notes/human/set",
+      intent: {
+        targetRef: "ref-a",
+        method: "notes/human/set",
+        payload: { ref: "ref-a", note: "daemon down" },
+        attachments: [],
+        optimisticDisplay: null,
+      },
+      error: (params) =>
+        new WireError("session is unavailable", -32014, {
+          evenerErrorInfo: "sessionUnavailable",
+          clientMutationId: params.clientMutationId,
+          mutationOutcome: "notAccepted",
+          retryDisposition: "none",
+        }),
+      wireDeliveryUncertain: true,
+      expectedRecovery: {
+        recoveryKind: "rejected",
+        wireDeliveryUncertain: true,
+        originalWirePayload: { ref: "ref-a" },
+      },
+    },
+    {
+      name: "a daemon-down entry refusal leaves the wire delivery-uncertain (a direct steer arm)",
+      method: "turn/steer",
+      intent: {
+        targetRef: "ref-a",
+        method: "turn/steer",
+        payload: { ref: "ref-a", input: [{ type: "text", text: "steer this" }] },
+        attachments: [],
+        optimisticDisplay: null,
+      },
+      error: (params) =>
+        new WireError("session is unavailable", -32014, {
+          evenerErrorInfo: "sessionUnavailable",
+          clientMutationId: params.clientMutationId,
+          mutationOutcome: "notAccepted",
+          retryDisposition: "none",
+        }),
+      wireDeliveryUncertain: true,
+      expectedRecovery: {
+        recoveryKind: "rejected",
+        wireDeliveryUncertain: true,
+        originalWirePayload: { ref: "ref-a" },
+      },
+    },
+  ])("$name", async ({ method, intent, error, wireDeliveryUncertain, expectedRecovery }) => {
+    const outbox = storage(new IDBFactory(), "refusal-wire-certainty", ["mutation-a"]);
+    const record = await outbox.enqueueIntent(intent);
+    const client = new FakeClient();
+    client.on(method, (params) => {
+      throw error(params);
+    });
+    const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
+
+    await dispatcher.dispatchTargets(["ref-a"]);
+
+    const recovery = await outbox.getRecovery(record.clientMutationId);
+    expect(recovery).toMatchObject(expectedRecovery);
+    expect(Boolean((recovery as { wireDeliveryUncertain?: boolean } | undefined)?.wireDeliveryUncertain)).toBe(
+      wireDeliveryUncertain,
+    );
+  });
+
   // Round-14 asymmetric-safety pin: the uncertainty classification is
   // conservative, not a fact - a row can be classified uncertain while the
   // journal actually holds a REJECTED record for the wire. The unchanged
@@ -1445,6 +1612,74 @@ describe("MutationDispatcher", () => {
     expect(await outbox.getRecovery(record.clientMutationId)).toMatchObject({
       recoveryKind: "rejected",
       recoveryReason: "turn is not active",
+    });
+  });
+
+  type RejectionReasonCase = {
+    name: string;
+    intent: MutationIntent;
+    error: (params: { clientMutationId: string }) => WireError;
+    reason: string;
+  };
+  test.each<RejectionReasonCase>([
+    {
+      // Kata 2f41. The daemon sends BOTH a category (evenerErrorInfo: "conflict") and
+      // its own sentence ("turn is not active"). Showing the category tells the
+      // user the class of failure instead of the failure, so the message wins.
+      name: "a rejection records the daemon's message, not its error category",
+      intent: queueIntent("ref-a", "steer that lost its turn"),
+      error: (params) =>
+        new WireError("turn is not active", -32013, {
+          evenerErrorInfo: "conflict",
+          clientMutationId: params.clientMutationId,
+          mutationOutcome: "notAccepted",
+        }),
+      reason: "turn is not active",
+    },
+    {
+      name: "rejection with invalid-request and no clientMutationId transfers to recovery",
+      intent: queueIntent(),
+      error: () => new WireError("Invalid request", -32600, {}),
+      reason: "Invalid request",
+    },
+    {
+      name: "rejection with WireError and empty message falls back to evenerErrorInfo",
+      intent: queueIntent(),
+      error: () =>
+        new WireError("", -32013, {
+          evenerErrorInfo: "sessionUnavailable",
+          clientMutationId: "mutation-a",
+          mutationOutcome: "notAccepted",
+        }),
+      reason: "sessionUnavailable",
+    },
+    {
+      // rejectionReason falls back to data?.mutationOutcome when WireError
+      // has empty message and no evenerErrorInfo but has mutationOutcome in data
+      name: "rejection with WireError empty message and no evenerErrorInfo falls back to mutationOutcome",
+      intent: queueIntent(),
+      error: (params) =>
+        new WireError("", -32013, {
+          clientMutationId: params.clientMutationId,
+          mutationOutcome: "notAccepted",
+        }),
+      reason: "notAccepted",
+    },
+  ])("$name", async ({ intent, error, reason }) => {
+    const outbox = storage(new IDBFactory(), "rejected-reason", ["mutation-a"]);
+    const record = await outbox.enqueueIntent(intent);
+    const client = new FakeClient();
+    client.on("turn/queue", (params) => {
+      throw error(params);
+    });
+    const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
+
+    await dispatcher.dispatchTargets(["ref-a"]);
+
+    expect(await outbox.getOutbox(record.clientMutationId)).toBeUndefined();
+    expect(await outbox.getRecovery(record.clientMutationId)).toMatchObject({
+      recoveryKind: "rejected",
+      recoveryReason: reason,
     });
   });
 
