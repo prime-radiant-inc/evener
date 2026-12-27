@@ -23,11 +23,12 @@ struct TranscriptEndRoomTests {
         return try #require(findScrollView(in: controller.view))
     }
 
-    @Test func pagingDownAtTheEndKeepsFollowing() async throws {
+    @Test(arguments: [DemoSessionAlias.working, .waiting])
+    func keyboardScrollingOnlyLeavesTheEndWhenMovingBack(_ alias: DemoSessionAlias) async throws {
         // A streaming reply could move the end and restore following on its own.
         app.exploreDemo(.steadyBands)
         defer { app.leaveDemo() }
-        let session = try #require(app.hub).open(DemoHub.ref(of: .working))
+        let session = try #require(app.hub).open(DemoHub.ref(of: alias))
         defer { session.release() }
         let presentation = session.scope.presentation
         for _ in 0..<500 where !presentation.isReady {
@@ -45,28 +46,37 @@ struct TranscriptEndRoomTests {
         let scroll = try await settledScrollView(in: controller)
         // Paging up lets the lazy list measure rows it had only estimated.
         var end: CGFloat { scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height }
-        func page(_ arrow: String) async throws {
+        func press(_ input: String, _ modifiers: UIKeyModifierFlags) async throws {
             let command = try #require(controller.keyCommands?.first {
-                $0.input == arrow && $0.modifierFlags == [.alternate, .shift]
+                $0.input == input && $0.modifierFlags == modifiers
             })
             _ = controller.perform(command.action, with: command)
             _ = try await settledScrollView(in: controller)
         }
 
-        try #require(end > 0)
-        try #require(abs(scroll.contentOffset.y - end) < 1)
+        let top = -scroll.adjustedContentInset.top
         try #require(presentation.isFollowing)
+        if alias == .waiting {
+            try #require(end <= top)
+            try #require(abs(scroll.contentOffset.y - top) < 1)
+        } else {
+            try #require(end > 0)
+            try #require(abs(scroll.contentOffset.y - end) < 1)
+            try await press(UIKeyCommand.inputDownArrow, [.alternate, .shift])
+            #expect(abs(scroll.contentOffset.y - end) < 1)
+            #expect(presentation.isFollowing)
+            let bottom = scroll.contentOffset.y
+            try await press(UIKeyCommand.inputUpArrow, [.alternate, .shift])
+            #expect(scroll.contentOffset.y < bottom - 1)
+            #expect(!presentation.isFollowing)
+            try await press(UIKeyCommand.inputDownArrow, [.alternate, .shift])
+            #expect(abs(scroll.contentOffset.y - end) < 1)
+            #expect(presentation.isFollowing)
+        }
 
-        try await page(UIKeyCommand.inputDownArrow)
-        #expect(abs(scroll.contentOffset.y - end) < 1)
-        #expect(presentation.isFollowing)
-        let bottom = scroll.contentOffset.y
-        try await page(UIKeyCommand.inputUpArrow)
-        #expect(scroll.contentOffset.y < bottom - 1)
-        #expect(!presentation.isFollowing)
-        try await page(UIKeyCommand.inputDownArrow)
-        #expect(abs(scroll.contentOffset.y - end) < 1)
-        #expect(presentation.isFollowing)
+        try await press(UIKeyCommand.inputHome, .alternate)
+        #expect(abs(scroll.contentOffset.y - top) < 1)
+        #expect(presentation.isFollowing == (alias == .waiting))
     }
 
     /// The floating Needs you button rests under the failed turn's card, and
