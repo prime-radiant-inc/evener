@@ -43,7 +43,7 @@ caller-supplied span of seconds), the text and
 argument helpers a tool call's rendering is built from, the marketplace
 source label both apps show beside a registered marketplace,
 the short lowercase session-state gloss a session row's second line leads
-with, the browser's [pulse meter](../../docs/product/pulse-meter.md)
+with, the browser's [pulse meter](https://github.com/prime-radiant-inc/evener/blob/main/docs/product/pulse-meter.md)
 decoder and quiet thresholds (`decodeActivityRead`, `quietState`), the
 credential labels both apps describe a provider instance's active
 credential source, shadowed layers and test outcome with, the path picker's
