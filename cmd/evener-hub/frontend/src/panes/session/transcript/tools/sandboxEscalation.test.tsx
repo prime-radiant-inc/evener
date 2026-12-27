@@ -1,4 +1,4 @@
-import type { SandboxEscalationRequested, Thread, ThreadReadResponse } from "@evener/appwire-client";
+import type { EmptyResponse, SandboxEscalationRequested, Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
@@ -65,6 +65,44 @@ function readResponseWithEscalation(ref: string, escalation: SandboxEscalationRe
   return readResponse(ref, {
     evener: { ref, capabilities: CAPABILITIES, queue: { revision: 0 }, pendingEscalations: [escalation] },
   });
+}
+
+function readResponseWithEscalations(ref: string, escalations: SandboxEscalationRequested[]): ThreadReadResponse {
+  return readResponse(ref, {
+    evener: { ref, capabilities: CAPABILITIES, queue: { revision: 0 }, pendingEscalations: escalations },
+  });
+}
+
+type ResolveHandler = () => EmptyResponse | Promise<EmptyResponse>;
+
+// connectThread connects a ready fake client to ref_a with an optional
+// snapshot of pending escalations and an optional resolve script, and
+// hydrates the thread so the hook and the rail start from the same state.
+async function connectThread(snapshot: SandboxEscalationRequested[] = [], resolve?: ResolveHandler) {
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () =>
+    snapshot.length === 0 ? readResponse("ref_a") : readResponseWithEscalations("ref_a", snapshot),
+  );
+  if (resolve !== undefined) fake.on("evener/sandbox/escalation/resolve", resolve);
+  await threadsStore.getState().ensureThread("ref_a");
+  return fake;
+}
+
+// mountRail renders SandboxEscalationRail for ref_a after connectThread, then
+// emits the given escalations as live notifications, returning the render
+// result alongside the fake client for tests that emit more later.
+async function mountRail(
+  escalations: SandboxEscalationRequested[] = [],
+  { snapshot = [], resolve }: { snapshot?: SandboxEscalationRequested[]; resolve?: ResolveHandler } = {},
+) {
+  const fake = await connectThread(snapshot, resolve);
+  const view = render(<SandboxEscalationRail sessionRef="ref_a" />);
+  act(() => {
+    for (const escalation of escalations) {
+      fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: escalation });
+    }
+  });
+  return { ...view, fake };
 }
 
 beforeEach(() => {
@@ -338,6 +376,33 @@ test("a rejected resolve renders its failure through the shared inline notice wi
   expect(notice.querySelector("p")).not.toBeNull();
 });
 
+// handleResolve's onApprove/onDeny call sites fire-and-forget
+// (`() => void handleResolve(...)`), so a rejection MUST be caught inside
+// handleResolve itself - an uncaught one becomes an unhandled promise
+// rejection (vitest fails the run on those by default) and the user sees
+// nothing at all. This is the wave's only interactive surface, so a failure
+// has to be visible and the card has to stay answerable (retry possible).
+test("a rejected resolve renders its failure notice, re-enables the buttons, and leaves the card pending", async () => {
+  await mountRail([requested()], { resolve: () => Promise.reject(new Error("sandbox offline")) });
+  const user = userEvent.setup();
+
+  const allow = await screen.findByRole("button", { name: /allow/i });
+  await user.click(allow);
+
+  const notice = await screen.findByTestId("sandbox-escalation-error");
+  expect(notice.textContent).toContain("sandbox offline");
+  expect(await screen.findByText(/sandbox offline/)).toBeTruthy();
+  // The card is already a labelled group, so the notice stays silent rather
+  // than opening a second live region.
+  expect(notice.getAttribute("role")).toBeNull();
+  // "Failed" stays a visible title above the message, not colour alone.
+  expect(notice.querySelector("p")).not.toBeNull();
+  expect((screen.getByRole("button", { name: /allow/i }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole("button", { name: /deny/i }) as HTMLButtonElement).disabled).toBe(false);
+  // The card stays: a rejection is local UI state, not a store mutation.
+  expect(threadsStore.getState().threads.get("ref_a")?.pendingEscalations).toHaveLength(1);
+});
+
 test("a subsequent successful resolve clears a previously shown error", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a"));
@@ -604,4 +669,57 @@ test("Mod+Enter from a focused action button does not approve", async () => {
   fireEvent.keyDown(screen.getByRole("button", { name: /deny/i }), { key: "Enter", metaKey: true });
   fireEvent.keyDown(screen.getByRole("button", { name: /allow/i }), { key: "Enter", ctrlKey: true });
   expect(onApprove).not.toHaveBeenCalled();
+});
+
+type KeyPress = {
+  target: { role: "group" | "button"; name?: RegExp };
+  event: KeyboardEventInit;
+};
+
+test.each<{ name: string; resolved?: boolean; presses: KeyPress[] }>([
+  {
+    name: "a plain Enter does not approve",
+    presses: [{ target: { role: "group" }, event: { key: "Enter" } }],
+  },
+  // An IME composition's confirm keystroke also fires as "Enter": it is text
+  // input, never activation, so it must not approve the card. AskDock has
+  // carried this guard (isIMECompositionKeydown) since PR #884; the shared
+  // useCardPrimaryAction extends it here too.
+  {
+    name: "an IME-confirm Enter does not approve",
+    presses: [{ target: { role: "group" }, event: { key: "Enter", metaKey: true, isComposing: true } }],
+  },
+  {
+    name: "an IME commit reported only through keyCode 229 does not approve",
+    presses: [{ target: { role: "group" }, event: { key: "Enter", metaKey: true, keyCode: 229 } }],
+  },
+  // Denial must never be one accidental keypress away: Escape is deliberately
+  // NOT wired to Deny - it stays mouse/tab-reachable only.
+  {
+    name: "Escape does not deny",
+    presses: [{ target: { role: "group" }, event: { key: "Escape" } }],
+  },
+  {
+    name: "Mod+Enter does nothing once the card is resolved",
+    resolved: true,
+    presses: [{ target: { role: "group" }, event: { key: "Enter", metaKey: true } }],
+  },
+  // A focused control keeps its own keys: Mod+Enter from Deny must never turn
+  // a denial into a grant.
+  {
+    name: "Mod+Enter from a focused action button does not approve",
+    presses: [
+      { target: { role: "button", name: /deny/i }, event: { key: "Enter", metaKey: true } },
+      { target: { role: "button", name: /allow/i }, event: { key: "Enter", ctrlKey: true } },
+    ],
+  },
+])("sandbox escalation keydown: $name", ({ resolved = false, presses }) => {
+  const onApprove = vi.fn();
+  const onDeny = vi.fn();
+  render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={onDeny} resolved={resolved} />);
+  for (const { target, event } of presses) {
+    fireEvent.keyDown(screen.getByRole(target.role, { name: target.name }), event);
+  }
+  expect(onApprove).not.toHaveBeenCalled();
+  expect(onDeny).not.toHaveBeenCalled();
 });
