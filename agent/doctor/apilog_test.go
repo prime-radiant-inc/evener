@@ -886,20 +886,38 @@ func TestRenderAPILogValidation_PartialTailRendersOffsetAndLine(t *testing.T) {
 		PartialTail: &APILogPartialTail{Offset: 88, Line: 5},
 	}
 	out := RenderAPILogValidation(res)
+	withoutTail := res
+	withoutTail.PartialTail = nil
+	withoutTailOut := RenderAPILogValidation(withoutTail)
+	if withoutTailOut == out {
+		t.Errorf("render ignores PartialTail:\n%s", out)
+	}
+	baseLines := make(map[string]int)
+	for line := range strings.SplitSeq(withoutTailOut, "\n") {
+		baseLines[line]++
+	}
+	var added []string
+	for line := range strings.SplitSeq(out, "\n") {
+		if baseLines[line] > 0 {
+			baseLines[line]--
+			continue
+		}
+		added = append(added, line)
+	}
+	if len(added) != 1 {
+		t.Fatalf("partial tail should add exactly one line, got %d:\n%s", len(added), out)
+	}
+	numeric := make(map[string]bool)
+	for field := range strings.FieldsSeq(added[0]) {
+		numeric[strings.Trim(field, "(),:;.")] = true
+	}
 	for _, want := range []string{
-		"88",
-		"partial",
 		strconv.FormatInt(res.PartialTail.Offset, 10),
 		strconv.Itoa(res.PartialTail.Line),
 	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("render missing partial tail datum %q:\n%s", want, out)
+		if !numeric[want] {
+			t.Errorf("partial tail line missing numeric token %q: %q", want, added[0])
 		}
-	}
-	withoutTail := res
-	withoutTail.PartialTail = nil
-	if RenderAPILogValidation(withoutTail) == out {
-		t.Errorf("render ignores PartialTail:\n%s", out)
 	}
 }
 
