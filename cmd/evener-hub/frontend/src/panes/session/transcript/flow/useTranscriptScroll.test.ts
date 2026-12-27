@@ -4651,7 +4651,7 @@ describe("opening at the unseen reply", () => {
     withScrollToOffset(list);
     const handle = list.ref.current;
     const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { rerender } = renderHook(
+    const { result, rerender } = renderHook(
       ({ m }: { m: ThreadModel | undefined }) =>
         useTranscriptScroll({
           ref: "ref_a",
