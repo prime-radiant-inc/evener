@@ -93,7 +93,8 @@ type GitLayout struct {
 
 	// otherConfigs are the places the linked config files of other linked
 	// worktrees lead through and to. The file tools write none of them. A
-	// Seatbelt profile denies them as it finds them (linkedWorktreeConfigs).
+	// Seatbelt profile denies them as it finds them (linkedWorktreeConfigs), so
+	// there ProtectedPaths has none; bubblewrap mounts those listed there too.
 	otherConfigs []string
 
 	// narrowedFrom is the repository's worktree root when WorktreeRoot is only a

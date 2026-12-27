@@ -383,9 +383,6 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 	// A link is denied at its own place.
 	denyLink := func(p string) { deny(filepath.Join(ps.canon(filepath.Dir(p)), filepath.Base(p))) }
 	for _, p := range others {
-		if slices.Contains(rp.Git.otherConfigs, p) {
-			continue // denied below, by the links that lead there now
-		}
 		if link := rp.Git.linkAt(p); link != (gitLink{}) {
 			denyLink(p)
 			if isRealDir(link.place) {
