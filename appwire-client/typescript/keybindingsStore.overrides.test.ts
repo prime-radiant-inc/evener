@@ -8,7 +8,7 @@ import { createKeybindingsStore, type KeybindingsStore } from "./keybindingsStor
 import { deferred } from "./testing/deferred";
 import { deferRequest, FakeClient } from "./testing/fakeClient";
 import { registryWithDefaults } from "./testing/keybindingRegistry";
-import { bindingsFor, defaultChordOf, payload, readyStore } from "./testing/keybindingsStoreTestHarness";
+import { bindingsFor, defaultChordOf, payload, readyStore } from "./testing/keybindingsStoreTestUtils";
 import { nextMacrotask } from "./testing/macrotask";
 import type { KeybindingsOverrides, KeybindingsRule } from "./types.gen";
 

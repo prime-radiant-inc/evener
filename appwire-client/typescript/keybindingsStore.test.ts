@@ -19,7 +19,7 @@ import { deferred } from "./testing/deferred";
 import { memoryDraftStorage } from "./testing/draftStorage";
 import { FakeClient, gateSettlements, type Settlement } from "./testing/fakeClient";
 import { registryWithDefaults } from "./testing/keybindingRegistry";
-import { bindingIdsFor, payload, readyStore } from "./testing/keybindingsStoreTestHarness";
+import { bindingIdsFor, payload, readyStore } from "./testing/keybindingsStoreTestUtils";
 import { nextMacrotask } from "./testing/macrotask";
 import type { KeybindingsOverrides, KeybindingsRule } from "./types.gen";
 
