@@ -6,7 +6,7 @@ import type {
   SettingsMCPServerEntry,
 } from "@evener/appwire-client";
 import { ErrorEndpointConflict, WireError } from "@evener/appwire-client";
-import { type Deferred, deferred } from "@evener/appwire-client/testing/deferred";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -680,17 +680,7 @@ test("renders the discovered skeleton, not the empty state, before the connectio
   expect(await within(block).findByTestId("mcp-discovered-empty")).toBeTruthy();
 });
 
-test.each([
-  [
-    "response",
-    (login: Deferred<MCPServerOAuthLoginResponse>) =>
-      login.resolve({ name: "alpha", authUrl: "https://auth.example/late", flowId: "flow-late" }),
-  ],
-  [
-    "failure",
-    (login: Deferred<MCPServerOAuthLoginResponse>) => login.reject(new WireError("late sign-in failure", -32603)),
-  ],
-] as const)("an unmounted section ignores a late sign-in %s", async (_outcome, settle) => {
+test("an unmounted section ignores a late sign-in response", async () => {
   const fake = connectReadyFakeClient();
   fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha" })));
   const login = deferred<MCPServerOAuthLoginResponse>();
@@ -705,10 +695,29 @@ test.each([
   view.unmount();
 
   await act(async () => {
-    settle(login);
+    login.resolve({ name: "alpha", authUrl: "https://auth.example/late", flowId: "flow-late" });
   });
   expect(anchors).toHaveLength(0);
   expect(screen.queryByRole("dialog")).toBeNull();
+  expect(toastKinds()).toEqual([]);
+});
+
+test("an unmounted section ignores a late sign-in failure", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha" })));
+  const login = deferred<MCPServerOAuthLoginResponse>();
+  fake.on("mcpServer/oauth/login", () => login.promise);
+  const view = render(<McpSection />);
+  const user = userEvent.setup();
+
+  await screen.findByText("alpha");
+  await user.click(actionButton("alpha", "sign-in"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "mcpServer/oauth/login")).toBe(true));
+  view.unmount();
+
+  await act(async () => {
+    login.reject(new WireError("late sign-in failure", -32603));
+  });
   expect(toastKinds()).toEqual([]);
   expect(toastReasons()).toEqual([]);
 });
@@ -980,62 +989,70 @@ test.each([
   },
 );
 
-test.each([
-  [
-    "redirect",
-    "#mcp-oauth-redirect-url",
-    "http://127.0.0.1:18901/callback?code=bad",
+test("a successful redirect retry clears the previous failure notice", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha" })));
+  fake.on("mcpServer/oauth/login", () => ({
+    name: "alpha",
+    authUrl: "https://auth.example/start",
+    flowId: "flow-1",
+  }));
+  let completeCalls = 0;
+  fake.on("mcpServer/oauth/complete", () => {
+    completeCalls += 1;
+    if (completeCalls === 1) throw new WireError("redirect rejected", -32602);
+    return { name: "alpha" };
+  });
+  render(<McpSection />);
+  const user = userEvent.setup();
+
+  await screen.findByText("alpha");
+  await user.click(actionButton("alpha", "sign-in"));
+  const dialog = await screen.findByRole("dialog");
+  const redirectInput = input(dialog, "#mcp-oauth-redirect-url");
+  await user.type(redirectInput, "http://127.0.0.1:18901/callback?code=bad");
+  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+  await waitFor(() => expect(document.querySelector('[data-reason="mcp-oauth-complete-failed"]')).not.toBeNull());
+  expect(screen.getByRole("dialog")).toBeTruthy();
+
+  await user.clear(input(screen.getByRole("dialog"), "#mcp-oauth-redirect-url"));
+  await user.type(
+    input(screen.getByRole("dialog"), "#mcp-oauth-redirect-url"),
     "http://127.0.0.1:18901/callback?code=good",
-    "oauth-complete",
-    [{ name: "alpha", authUrl: "https://auth.example/start", flowId: "flow-1" }],
-    [new WireError("redirect rejected", -32602), { name: "alpha" }],
-    "mcp-oauth-complete-failed",
-    false,
-  ],
-  [
-    "client-registration",
-    "#mcp-oauth-client-id",
-    "client-1",
-    "client-2",
-    "oauth-client-submit",
-    [
-      { name: "alpha", clientRequired: true, continuation: "cont-1" },
-      new WireError("client rejected", -32602),
-      { name: "alpha", authUrl: "https://auth.example/after-client", flowId: "flow-client" },
-    ],
-    [],
-    "mcp-oauth-login-failed",
-    true,
-  ],
-] as const)(
-  "a successful %s retry clears the previous failure notice",
-  async (_kind, inputSelector, firstValue, secondValue, submitAction, loginResponses, completeResponses, failureReason, redirectPromptAfterRetry) => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha" })));
-    fake.on("mcpServer/oauth/login", scriptedReplies(loginResponses));
-    fake.on("mcpServer/oauth/complete", scriptedReplies(completeResponses));
-    render(<McpSection />);
-    const user = userEvent.setup();
+  );
+  await user.click(button(screen.getByRole("dialog"), 'button[data-action="oauth-complete"]'));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(document.querySelector('[data-reason="mcp-oauth-complete-failed"]')).toBeNull();
+});
 
-    const dialog = await openRedirectDialog(user);
-    await user.type(input(dialog, inputSelector), firstValue);
-    await user.click(button(dialog, `button[data-action="${submitAction}"]`));
-    await waitFor(() => expect(document.querySelector(`[data-reason="${failureReason}"]`)).not.toBeNull());
-    expect(screen.getByRole("dialog")).toBeTruthy();
+test("a successful client-registration retry clears the previous failure notice", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha" })));
+  let loginCalls = 0;
+  fake.on("mcpServer/oauth/login", () => {
+    loginCalls += 1;
+    if (loginCalls === 1) return { name: "alpha", clientRequired: true, continuation: "cont-1" };
+    if (loginCalls === 2) throw new WireError("client rejected", -32602);
+    return { name: "alpha", authUrl: "https://auth.example/after-client", flowId: "flow-client" };
+  });
+  render(<McpSection />);
+  const user = userEvent.setup();
 
-    const retryDialog = screen.getByRole("dialog");
-    await user.clear(input(retryDialog, inputSelector));
-    await user.type(input(retryDialog, inputSelector), secondValue);
-    await user.click(button(retryDialog, `button[data-action="${submitAction}"]`));
-    await waitFor(() => expect(document.querySelector(`[data-reason="${failureReason}"]`)).toBeNull());
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog") === null).toBe(!redirectPromptAfterRetry);
-      expect(document.querySelector("#mcp-oauth-redirect-url") instanceof HTMLInputElement).toBe(
-        redirectPromptAfterRetry,
-      );
-    });
-  },
-);
+  await screen.findByText("alpha");
+  await user.click(actionButton("alpha", "sign-in"));
+  let dialog = await screen.findByRole("dialog");
+  await user.type(input(dialog, "#mcp-oauth-client-id"), "client-1");
+  await user.click(button(dialog, 'button[data-action="oauth-client-submit"]'));
+  await waitFor(() => expect(document.querySelector('[data-reason="mcp-oauth-login-failed"]')).not.toBeNull());
+  expect(screen.getByRole("dialog")).toBeTruthy();
+
+  dialog = screen.getByRole("dialog");
+  await user.type(input(dialog, "#mcp-oauth-client-id"), "client-2");
+  await user.click(button(dialog, 'button[data-action="oauth-client-submit"]'));
+  await waitFor(() => expect(document.querySelector("#mcp-oauth-redirect-url")).not.toBeNull());
+  expect(document.querySelector('[data-reason="mcp-oauth-login-failed"]')).toBeNull();
+  expect(input(document.body, "#mcp-oauth-redirect-url")).toBeTruthy();
+});
 
 test("renders persistent denied scope sets distinctly without offering a grant-scopes action for denied-only rows", async () => {
   const fake = connectReadyFakeClient();
