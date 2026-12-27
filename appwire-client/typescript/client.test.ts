@@ -766,6 +766,7 @@ describe("AppwireClient", () => {
     await flushUntil(() => client.state === "closed");
 
     expect(client.state).toBe("closed");
+    expect(reconnectSocket.closeRequests).toHaveLength(1);
     expect(client.terminalReason).toBe(terminalReason);
     await vi.runAllTimersAsync();
     expect(sockets).toHaveLength(2);
