@@ -132,6 +132,30 @@ test("a boolean control collects true/false and drops the (default)", async () =
   expect(onOverridesChange).toHaveBeenLastCalledWith({ apiLog: true });
 });
 
+test("a radio control renders with choices", async () => {
+  const user = userEvent.setup();
+  const { onOverridesChange } = renderPanel([
+    option({
+      wireField: "sandbox",
+      kind: "radio",
+      label: "Sandbox mode",
+      choices: [
+        { value: "off", label: "Off" },
+        { value: "seatbelt", label: "Seatbelt" },
+      ],
+    }),
+  ]);
+
+  await user.click(screen.getByText("Advanced"));
+  expect(screen.getByText("Sandbox mode")).toBeTruthy();
+  expect(screen.getByText("Off")).toBeTruthy();
+  expect(screen.getByText("Seatbelt")).toBeTruthy();
+
+  // Click a radio option
+  await user.click(screen.getByText("Seatbelt"));
+  await waitFor(() => expect(onOverridesChange).toHaveBeenLastCalledWith({ sandbox: "seatbelt" }));
+});
+
 // --- resolved-default labels -------------------------------------------------
 //
 // The panel receives the effective layer of the pane's own launch/resolve as
@@ -222,6 +246,28 @@ test("a select control without a resolved default dedupes the schema's own empty
   expect(Array.from(select.options).map((o) => o.value)).toEqual(["", "high"]);
   expect(select.options[0]?.textContent ?? "").not.toBe("");
   expect(select.options[0]?.textContent).not.toContain("high");
+});
+
+test("a select control renders with choices and default option", async () => {
+  const user = userEvent.setup();
+  const { onOverridesChange } = renderPanel([
+    option({
+      wireField: "accessMode",
+      kind: "select",
+      label: "Access mode",
+      choices: [
+        { value: "sandboxed", label: "Sandboxed" },
+        { value: "workspace", label: "Workspace" },
+      ],
+    }),
+  ]);
+
+  await user.click(screen.getByText("Advanced"));
+  const select = screen.getByLabelText("Access mode");
+  expect(select).toBeTruthy();
+
+  await user.selectOptions(select, "workspace");
+  await waitFor(() => expect(onOverridesChange).toHaveBeenLastCalledWith({ accessMode: "workspace" }));
 });
 
 test("a modelPicker control names the resolved default model", async () => {
@@ -400,6 +446,144 @@ test("an mcpServerList control ghosts inherited servers", async () => {
   expect(within(ghost).queryByRole("button")).toBeNull();
 });
 
+test("env map control removes an entry", async () => {
+  const user = userEvent.setup();
+  const { onOverridesChange } = renderPanel([
+    option({ wireField: "env", kind: "envMap", label: "Environment variables" }),
+  ]);
+
+  await user.click(screen.getByText("Advanced"));
+  // The env control renders inside a collection editor
+  // Add an entry first
+  const addInput = screen.getByPlaceholderText("NAME=value");
+  await user.type(addInput, "FOO=bar{Enter}");
+
+  await waitFor(() => expect(onOverridesChange).toHaveBeenLastCalledWith({ env: { FOO: "bar" } }));
+
+  // Remove it
+  const removeButton = screen.getByRole("button", { name: /Remove FOO/i });
+  await user.click(removeButton);
+
+  await waitFor(() => expect(onOverridesChange).toHaveBeenLastCalledWith({}));
+});
+
+test("env map add without equals sign shows error", async () => {
+  const user = userEvent.setup();
+  const { onOverridesChange } = renderPanel([
+    option({ wireField: "env", kind: "envMap", label: "Environment variables" }),
+  ]);
+
+  await user.click(screen.getByText("Advanced"));
+  const addInput = screen.getByPlaceholderText("NAME=value");
+  await user.type(addInput, "noequals{Enter}");
+
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(onOverridesChange).not.toHaveBeenCalled();
+});
+
+test("mcp server list renders entries with name and command", async () => {
+  const user = userEvent.setup();
+  const { onOverridesChange } = renderPanel([
+    option({ wireField: "mcpServers", kind: "mcpServerList", label: "MCP servers" }),
+  ]);
+
+  await user.click(screen.getByText("Advanced"));
+  const addInput = screen.getByPlaceholderText("name=command arg1 arg2");
+  await user.type(addInput, "myserver=npx -y server{Enter}");
+
+  await waitFor(() =>
+    expect(onOverridesChange).toHaveBeenLastCalledWith({
+      mcpServers: [{ name: "myserver", command: "npx", args: ["-y", "server"] }],
+    }),
+  );
+});
+
+test("mcp server list removes an entry", async () => {
+  const user = userEvent.setup();
+  const { onOverridesChange } = renderPanel([
+    option({ wireField: "mcpServers", kind: "mcpServerList", label: "MCP servers" }),
+  ]);
+
+  await user.click(screen.getByText("Advanced"));
+  const addInput = screen.getByPlaceholderText("name=command arg1 arg2");
+  await user.type(addInput, "myserver=npx -y server{Enter}");
+
+  await waitFor(() => expect(screen.getByText(/myserver: npx -y server/i)).toBeTruthy());
+  const removeButton = screen.getByRole("button", { name: /Remove myserver/i });
+  await user.click(removeButton);
+
+  await waitFor(() => expect(onOverridesChange).toHaveBeenLastCalledWith({}));
+});
+
+test("mcp add without equals sign shows error", async () => {
+  const user = userEvent.setup();
+  const { onOverridesChange } = renderPanel([
+    option({ wireField: "mcpServers", kind: "mcpServerList", label: "MCP servers" }),
+  ]);
+
+  await user.click(screen.getByText("Advanced"));
+  const addInput = screen.getByPlaceholderText("name=command arg1 arg2");
+  await user.type(addInput, "noequals{Enter}");
+
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(onOverridesChange).not.toHaveBeenCalled();
+});
+
+test("mcp add with empty command shows error", async () => {
+  const user = userEvent.setup();
+  const { onOverridesChange } = renderPanel([
+    option({ wireField: "mcpServers", kind: "mcpServerList", label: "MCP servers" }),
+  ]);
+
+  await user.click(screen.getByText("Advanced"));
+  const addInput = screen.getByPlaceholderText("name=command arg1 arg2");
+  await user.type(addInput, "myserver={Enter}");
+
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(onOverridesChange).not.toHaveBeenCalled();
+});
+
+test("mcp add with duplicate name shows error", async () => {
+  const user = userEvent.setup();
+  const { onOverridesChange } = renderPanel([
+    option({ wireField: "mcpServers", kind: "mcpServerList", label: "MCP servers" }),
+  ]);
+
+  await user.click(screen.getByText("Advanced"));
+  const addInput = screen.getByPlaceholderText("name=command arg1 arg2");
+  await user.type(addInput, "myserver=npx -y server{Enter}");
+  await waitFor(() => expect(screen.getByText(/myserver: npx -y server/i)).toBeTruthy());
+
+  // Add same name again
+  await user.type(addInput, "myserver=other-command{Enter}");
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(onOverridesChange).toHaveBeenCalledTimes(1);
+  expect(onOverridesChange).toHaveBeenLastCalledWith({
+    mcpServers: [{ name: "myserver", command: "npx", args: ["-y", "server"] }],
+  });
+});
+
+test("model list control removes an entry", async () => {
+  const user = userEvent.setup();
+  const { onOverridesChange } = renderPanel([
+    option({ wireField: "modelFallbacks", kind: "modelList", label: "Model fallbacks" }),
+  ]);
+
+  await user.click(screen.getByText("Advanced"));
+  // Add a model
+  await user.click(screen.getByRole("button", { name: /change model/i }));
+  await user.click(await screen.findByText("Claude Sonnet 4.5"));
+  await user.click(screen.getByRole("button", { name: "Add" }));
+
+  await waitFor(() => expect(screen.getByText("anthropic/claude-sonnet-4-5")).toBeTruthy());
+
+  // Remove it
+  const removeButton = screen.getByRole("button", { name: /Remove anthropic\/claude-sonnet-4-5/i });
+  await user.click(removeButton);
+
+  await waitFor(() => expect(onOverridesChange).toHaveBeenLastCalledWith({}));
+});
+
 test("an integer control collects a parsed number", async () => {
   const user = userEvent.setup();
   const { onOverridesChange } = renderPanel([option({ wireField: "maxRounds", kind: "integer", label: "Max rounds" })]);
@@ -425,6 +609,56 @@ test("a failing path validation flags the field invalid so it is dropped from th
   await waitFor(() => expect(validatePath).toHaveBeenCalledWith("/etc", "file"));
   // Collected overrides must not include the invalid field.
   await waitFor(() => expect(onOverridesChange).toHaveBeenLastCalledWith({}));
+});
+
+test("a failing path validator clears the error (fail-open)", async () => {
+  const user = userEvent.setup();
+  const validatePath = vi.fn((path: string) =>
+    path === "/invalid/path"
+      ? Promise.resolve({ valid: false, error: "path is invalid" })
+      : Promise.reject(new Error("network error")),
+  );
+  const { onOverridesChange } = renderPanel(
+    [option({ wireField: "traceFile", kind: "path", label: "Trace file", pathKind: "file" })],
+    { validatePath },
+  );
+
+  await user.click(screen.getByText("Advanced"));
+  await user.click(screen.getByRole("button", { name: /Trace file/i }));
+  await screen.findByRole("combobox", { name: "Path" });
+  await user.keyboard("/invalid/path{Enter}");
+  expect(await screen.findByText("path is invalid")).toBeTruthy();
+
+  await user.click(screen.getByRole("button", { name: /Trace file/i }));
+  await screen.findByRole("combobox", { name: "Path" });
+  await user.keyboard("/unverifiable/path{Enter}");
+
+  await waitFor(() => expect(screen.queryByText("path is invalid")).toBeNull());
+  expect(validatePath).toHaveBeenLastCalledWith("/unverifiable/path", "file");
+  expect(onOverridesChange).toHaveBeenLastCalledWith({ traceFile: "/unverifiable/path" });
+});
+
+test("a path field with empty value clears the error", async () => {
+  const user = userEvent.setup();
+  const validatePath = vi.fn().mockResolvedValue({ valid: false, error: "path is invalid" });
+  const { onOverridesChange } = renderPanel(
+    [option({ wireField: "traceFile", kind: "path", label: "Trace file", pathKind: "file" })],
+    { validatePath },
+  );
+
+  await user.click(screen.getByText("Advanced"));
+  await user.click(screen.getByRole("button", { name: /Trace file/i }));
+  await screen.findByRole("combobox", { name: "Path" });
+  await user.keyboard("/invalid/path{Enter}");
+  expect(await screen.findByText("path is invalid")).toBeTruthy();
+
+  await user.click(screen.getByRole("button", { name: /Trace file/i }));
+  await screen.findByRole("combobox", { name: "Path" });
+  await user.keyboard("{Backspace}{Enter}");
+
+  await waitFor(() => expect(screen.queryByText("path is invalid")).toBeNull());
+  expect(validatePath).toHaveBeenLastCalledWith("/invalid/path", "file");
+  expect(onOverridesChange).toHaveBeenLastCalledWith({});
 });
 
 // evener/path/validate spells the output-file kind "output-file"; the schema
@@ -458,6 +692,32 @@ test("show resolved config previews the effective launch config", async () => {
   expect(pre.textContent).toContain('"sandbox": "off"');
   expect(pre.textContent).toContain('"maxRounds": 5');
   expect(within(pre).getByRole("button", { name: "Copy" })).toBeTruthy();
+});
+
+test("show resolved config shows error when resolveConfig fails", async () => {
+  const user = userEvent.setup();
+  const resolveConfig = vi.fn().mockRejectedValue(new Error("resolve failed"));
+  renderPanel([option({ wireField: "maxRounds", kind: "integer", label: "Max rounds" })], { resolveConfig });
+
+  await user.click(screen.getByText("Advanced"));
+  await user.click(screen.getByRole("button", { name: "Show resolved config" }));
+
+  await waitFor(() => {
+    expect(screen.getByRole("alert").textContent).toContain("resolve failed");
+  });
+});
+
+test("show resolved config shows error with non-Error throw", async () => {
+  const user = userEvent.setup();
+  const resolveConfig = vi.fn().mockRejectedValue("string error");
+  renderPanel([option({ wireField: "maxRounds", kind: "integer", label: "Max rounds" })], { resolveConfig });
+
+  await user.click(screen.getByText("Advanced"));
+  await user.click(screen.getByRole("button", { name: "Show resolved config" }));
+
+  await waitFor(() => {
+    expect(screen.getByRole("alert").textContent).toContain("string error");
+  });
 });
 
 test("renders children inside the expanded panel, before any schema control (9ct0)", async () => {
