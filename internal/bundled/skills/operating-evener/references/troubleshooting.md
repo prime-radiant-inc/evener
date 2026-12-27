@@ -66,13 +66,23 @@ evener doctor apilog SESSION --health     # one-line verdict
 evener doctor apilog SESSION --validate   # whole-history integrity
 ```
 
-Logging is off by default, so the log may be empty or missing. It has to be on before reproducing: the hub's `api_log` setting, or `--api-log on` for a one-shot run. It records full request and response bodies, so turning it on is the user's decision. An attempt record shows what Evener observed; after an interrupted stream the provider's side is unknown.
+Logging defaults to off. An empty or missing log says nothing about
+whether the provider received a request. Only record a reproduction
+with the user's approval. Enable `api_log` for that launch or use
+`--api-log on` for a one-shot run. Logs can contain private prompts and
+responses. Protect delegate logs and `unattributed.api.jsonl` too.
 
-Row filters leave whole-session totals intact. Check `matching_calls` and
-`calls_truncated` in JSON. The report keeps the last 100 matches.
-`--cache-spikes` compares the threshold with the recorded uncached input.
-Subtracting cache reads again would undercount. A retry group contains
-several attempts, so count distinct groups when investigating repeated work.
+Row filters leave totals for the whole log intact. In JSON, check
+`matching_calls`, `calls_truncated`, and `settlements.truncated`. Doctor
+keeps the last 100 matching attempts and the last 100 settlements
+independently. Group retries by `attempt_group_id`. A group can also
+represent a model listing. `--cache-spikes` uses uncached input tokens.
+Subtracting cache reads again would undercount.
+
+An interrupted stream leaves the provider's outcome uncertain.
+`--validate --json` can report `clean: true` with a `partial_tail`.
+If that fragment matters, preserve a private copy before resuming.
+Opening the log for session ownership can truncate an incomplete tail.
 
 ## Reconstruct a lost transcript
 

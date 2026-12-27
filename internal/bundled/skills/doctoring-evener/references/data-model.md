@@ -112,26 +112,28 @@ A hook can block a request after the model issued it.
 
 ## The API log (`apilog.APILogRecord`)
 
-`<SID>.api.jsonl` is the canonical private provider-forensics stream. Each
-completed transport attempt is appended immediately as an
-`apilog.APIAttemptRecord` (`kind: "api_attempt"`) with exact non-credential
-headers, request body, raw response body, endpoint, timing, identity, and
-outcome. Once the outer logical model call settles, an
-`apilog.APIAttemptGroupSettlement` (`kind: "attempt_group_settlement"`) records
-the final attempt and count. A clean EOF after an attempt without its settlement
-is an explicitly unsettled group; a partial tail has unknown finality.
+Recording defaults to off. The process still locks `<SID>.api.jsonl`,
+which may be empty or hold earlier runs. Check `api_log` or `--api-log`
+for the run in question. A new recording cannot recover earlier calls.
 
-**Recording is opt-in.** API-request logging is off by default, so an empty
-or missing `<SID>.api.jsonl` is expected for most sessions — the file is still
-created and flock-held for session ownership, it just carries no records. A
-session records only when it was launched with `--api-log on` (or the `api_log`
-launch option / the hub's `hub.toml` `api_log` default). An empty log with
-live forensics needed means the session must be relaunched with logging
-enabled; it is not evidence of log corruption.
+Use `doctor_evener` with `command: "apilog"` for attempt metadata and totals.
+To trace a particular turn, find the session with `find_session_transcripts`
+and use its ref with `read_transcript`. Start with `format: "outline"`,
+then request `format: "jsonl"` for a narrow range around the turn.
+Check `meta.truncated` and `meta.range_warning`. Look in `content` for
+`turn.attempt_group_id` on the entry, if present. Match that ID to
+`attempt_group_id` in the API report. Each attempted request in the group
+has its own `attempt_id` and one-based `attempt_index`.
 
-Use `apilog` for metadata and totals. Neither this report nor
-`read_transcript` exposes the stored provider bodies. Treat the underlying
-file as private. Prompts and responses can contain secrets.
+An `attempt_group_settlement` gives the final count and, for a nonempty
+group, the final attempt ID. Check `forensic_incomplete` for a failed
+append. Doctor marks a missing settlement `unsettled` at clean EOF and
+`unknown_outside_range` at an incomplete tail. Neither proves a crash or
+tells you whether the provider billed the call.
+
+Neither tool exposes the provider bodies or certifies complete capture.
+A request can fail without a response. The log may contain partial bytes
+or omit a body to protect credentials. Treat the file as private.
 
 ## jobs.jsonl — a folded event log (`jobstore`)
 

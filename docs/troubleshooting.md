@@ -107,9 +107,10 @@ before you send the request again.
 
 Evener leaves API logging off by default. An empty or missing log tells you
 nothing about how many requests reached the provider. If you need a new
-recording, review what the task will send first. Logging includes private
-request and response bodies. Enable `api_log` for a new session or use
-`--api-log on` for a one-shot run. Repeating a request can incur charges.
+recording, review what the task will send first. Logs may contain private
+request and response bodies, including in separate delegate files. Enable
+`api_log` for a new session or use `--api-log on` for a one-shot run.
+Repeating a request can incur charges.
 
 Run `evener doctor apilog SESSION --summary` for totals. Use `--errors` to
 inspect failed attempts and `--health` to see retries and unsettled groups.
