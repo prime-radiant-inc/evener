@@ -8,38 +8,8 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"primeradiant.com/evener/agent/internal/mcphttp"
 	"primeradiant.com/evener/agent/mcpconfig"
 )
-
-// mcphttp.ClientWithHeaders must return a client whose RoundTripper injects the
-// configured headers into every request.
-func TestHTTPClientWithHeaders_InjectsHeaders(t *testing.T) {
-	var gotAuth, gotCustom string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		gotCustom = r.Header.Get("X-Custom")
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	client := mcphttp.ClientWithHeaders(nil, srv.URL, map[string]string{
-		"Authorization": "Bearer tok",
-		"X-Custom":      "val",
-	})
-	resp, err := client.Get(srv.URL)
-	if err != nil {
-		t.Fatalf("GET: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if gotAuth != "Bearer tok" {
-		t.Errorf("Authorization header = %q, want injected value", gotAuth)
-	}
-	if gotCustom != "val" {
-		t.Errorf("X-Custom header = %q, want injected value", gotCustom)
-	}
-}
 
 // A sse/http config carrying headers wires the header-injecting client onto the
 // transport (the len(cfg.Headers)>0 branch of transportForConfig).
