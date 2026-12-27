@@ -428,7 +428,7 @@ func requireRetainedJournal(t *testing.T, operations *sessionOperations, ref, fe
 
 // startInProcessClient starts a client over transport, initializes it, and
 // closes it when the test ends.
-func startInProcessClient(t *testing.T, ctx context.Context, transport appwire.Transport) *appwire.Client {
+func startInProcessClient(ctx context.Context, t *testing.T, transport appwire.Transport) *appwire.Client {
 	t.Helper()
 	client := appwire.NewClient(transport)
 	client.Start(ctx)
@@ -445,7 +445,7 @@ func newCompatAppWireClient(t *testing.T, operations *sessionOperations) *appwir
 	if err != nil {
 		t.Fatalf("in-process AppWire transport: %v", err)
 	}
-	return startInProcessClient(t, t.Context(), transport)
+	return startInProcessClient(t.Context(), t, transport)
 }
 
 // fetchThreadReadItemBytes drains a truncated item's fetch pages through the
@@ -644,7 +644,7 @@ func coldPeerController(t *testing.T, peerCfg hubcore.WebConfig, peerSources *ap
 	if err != nil {
 		t.Fatal(err)
 	}
-	peerClient := startInProcessClient(t, ctx, peerTransport)
+	peerClient := startInProcessClient(ctx, t, peerTransport)
 	peerSource := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
 		return peerClient, nil
 	})
@@ -926,7 +926,7 @@ func TestColdPeerSubscriptionRefOnlyUnsubscribeClearsOwningHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peerClient := startInProcessClient(t, ctx, peerTransport)
+	peerClient := startInProcessClient(ctx, t, peerTransport)
 
 	peerSource := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
 		return peerClient, nil
@@ -939,7 +939,7 @@ func TestColdPeerSubscriptionRefOnlyUnsubscribeClearsOwningHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controllerClient := startInProcessClient(t, ctx, controllerTransport)
+	controllerClient := startInProcessClient(ctx, t, controllerTransport)
 
 	controllerRef := "peer:" + coldPreClearThreadID
 	read, err := controllerClient.ThreadRead(ctx, appwire.ThreadReadParams{
@@ -1010,7 +1010,7 @@ func TestColdCanceledPeerSubscribeReleasesOwningHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	slow := &slowRecvTransport{Transport: peerTransport, delay: 300 * time.Millisecond}
-	peerClient := startInProcessClient(t, ctx, slow)
+	peerClient := startInProcessClient(ctx, t, slow)
 	slow.slow.Store(true)
 
 	source := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
