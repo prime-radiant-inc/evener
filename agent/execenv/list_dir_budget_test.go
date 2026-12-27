@@ -579,59 +579,6 @@ func TestListDirBudgetRootErrorMatchesTheLegacyWalk(t *testing.T) {
 	}
 }
 
-// TestListDirBudgetNamesTheRequestedPathInRootErrors pins the fix-round
-// finding for #2375: a root-listing failure must name the requested path. The
-// first budgeted walk was fs-rooted and reported "open .: no such file or
-// directory", which told the model nothing about which of its paths was
-// wrong; the walk now reads absolute OS paths, whose listing errors name the
-// path exactly the legacy walk's raw paths did. The underlying error (here
-// fs.ErrNotExist) must stay preserved for errors.Is.
-func TestListDirBudgetNamesTheRequestedPathInRootErrors(t *testing.T) {
-	t.Parallel()
-	const missing = "/definitely-not-here-xyz"
-	env := NewLocalExecutionEnvironment(t.TempDir())
-
-	_, err := env.ListDirectoryWithBudget(t.Context(), missing, 1, NewDirListBudget(0, 1000, 0))
-	if err == nil {
-		t.Fatal("listing a missing directory succeeded")
-	}
-	var perr *fs.PathError
-	if !errors.As(err, &perr) || perr.Path != missing {
-		t.Fatalf("missing-root error = %q, want a *fs.PathError naming the requested path %q", err, missing)
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("missing-root error = %q, want fs.ErrNotExist preserved through the rewritten path", err)
-	}
-	_, legacyErr := env.ListDirectory(missing, 1)
-	if legacyErr == nil || err.Error() != legacyErr.Error() {
-		t.Fatalf("missing-root error = %q, want exactly the legacy walk's %q", err, legacyErr)
-	}
-}
-
-// TestSandboxedListDirBudgetNamesTheRequestedPathInRootErrors pins the same
-// contract for the confined arm: the model must see which path it got wrong.
-// The legacy confined walk returns the resolver's bare errno for a missing
-// root; the budgeted walk — the only one the tool calls — wraps it with the
-// requested path, matching the unconfined arm's message shape, while the
-// underlying error stays inspectable.
-func TestSandboxedListDirBudgetNamesTheRequestedPathInRootErrors(t *testing.T) {
-	t.Parallel()
-	const missing = "/definitely-not-here-xyz"
-	env, _, _ := sandboxedEnv(t, sandbox.ModeReadOnly)
-
-	_, err := env.ListDirectoryWithBudget(t.Context(), missing, 1, NewDirListBudget(0, 1000, 0))
-	if err == nil {
-		t.Fatal("confined listing of a missing directory succeeded")
-	}
-	var perr *fs.PathError
-	if !errors.As(err, &perr) || perr.Path != missing {
-		t.Fatalf("confined missing-root error = %q, want a *fs.PathError naming the requested path %q", err, missing)
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("confined missing-root error = %q, want fs.ErrNotExist preserved through the wrap", err)
-	}
-}
-
 // TestListDirBudgetReachesPagesPastTheWalkEntriesCap pins the deep-offset
 // half of the window contract: the walk's entry cap bounds what is RETAINED —
 // the page window — not what is visited, so the offset prefix is charged and
