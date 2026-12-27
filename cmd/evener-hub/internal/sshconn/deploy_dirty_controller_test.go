@@ -2,95 +2,13 @@ package sshconn
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 )
-
-// A required protocol upgrade cannot compile an unrepeatable dirty controller
-// tree. That source refusal is terminal, so reconnect does not retry forever.
-// The own-executable exception is covered by TestDirtyControllerDeploysItsOwnExecutable.
-func TestDirtyControllerDeployRefusalIsTerminal(t *testing.T) {
-	const dirty = "abc1234-dirty"
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	builds := 0
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		joined := strings.Join(argv, " ")
-		switch {
-		case strings.HasSuffix(joined, "uname -s"):
-			return []byte("Linux\n"), nil
-		case strings.HasSuffix(joined, "uname -m"):
-			return []byte("x86_64\n"), nil
-		case strings.HasSuffix(joined, "id -u"):
-			return []byte("1000\n"), nil
-		case argv[len(argv)-1] == envProbeScript:
-			return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
-		case strings.Contains(joined, "launch-check"):
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"` + dirty + `","launch_flags":["api-log"]}`), nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}, startFn: goodStartFn(t)}
-	ep := modelEndpoint(t, fr, dirty, "")
-	ep.stopped = true
-	m := newTestManager(t, testRegistry(t, host), fr, Options{
-		controllerVersionOverride: dirty,
-		BuildBinary: func(_ context.Context, _, _, out string) error {
-			builds++
-			return os.WriteFile(out, []byte("staged-binary"), 0o755)
-		},
-		sleep: func(context.Context, time.Duration) error { return nil },
-	})
-	testDeployRecorder(t, m)
-	testRestartRecorder(t, m)
-
-	// An incompatible protocol still requires deployment, regardless of build labels.
-	if !m.deployRequired(Preflight{
-		Host:             host.Name,
-		LaunchCheckKnown: true,
-		Protocol:         "evener-appwire-v5",
-		Version:          dirty,
-		LaunchFlags:      []string{requiredLaunchFlag},
-	}) {
-		t.Fatal("an incompatible protocol did not require deployment")
-	}
-
-	_, err := m.Ensure(context.Background(), "alpha")
-	if !errors.Is(err, ErrControllerDirty) {
-		t.Fatalf("Ensure err = %v, want ErrControllerDirty", err)
-	}
-	if !isTerminal(err) {
-		t.Fatalf("Ensure err = %v, want a terminal refusal (a retryable one loops the supervisor forever)", err)
-	}
-	if errors.Is(err, ErrDeploy) {
-		t.Fatalf("Ensure err = %v still wraps ErrDeploy, so the supervisor would retry the same refusal forever", err)
-	}
-	if !strings.Contains(err.Error(), "dirty tree") {
-		t.Fatalf("error does not name the dirty-tree cause: %v", err)
-	}
-	if builds != 0 {
-		t.Fatalf("build attempts = %d, want 0 (a dirty controller has no deployable source build)", builds)
-	}
-	requireNoAttach(t, fr)
-	requireNoRemoteOps(t, fr, "the refused deploy still started a hub", opRelaunch)
-
-	// The supervisor's own iteration must stand down. If this returned true the
-	// reconnect loop would repeat the terminal refusal forever.
-	hostGate := m.hostLock(host.Name)
-	defer m.releaseHostLock(host.Name)
-	if more := m.reconnectOnce(context.Background(), host, hostGate); more {
-		t.Fatal("reconnectOnce asked for another attempt, so the supervisor would loop on the terminal refusal")
-	}
-	if builds != 0 {
-		t.Fatalf("build attempts after the supervisor iteration = %d, want 0", builds)
-	}
-}
 
 // Deployment follows the selected executable, never a listener's argv.
 func TestDeployTargetUsesSelectedExecutable(t *testing.T) {
@@ -170,7 +88,7 @@ func TestBootstrapStartStillVerifiesAnUnverifiableBuild(t *testing.T) {
 	}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "dev",
-		sleep:                     func(context.Context, time.Duration) error { return nil },
+		sleep:                     newStartupSleepRecorder(false).sleep,
 	})
 
 	ch, err := m.Ensure(context.Background(), "alpha")

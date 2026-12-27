@@ -4,17 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/execsupport/shellquote"
-	"primeradiant.com/evener/gittest"
 )
 
 // TestPushDeployReturnsResolvedTarget pins the round-eight High that the
@@ -102,7 +98,7 @@ func TestEnsureFreshHostPushDeployRecordsTarget(t *testing.T) {
 	ep.stopped = true
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "newsha",
-		sleep:                     func(context.Context, time.Duration) error { return nil },
+		sleep:                     newStartupSleepRecorder(false).sleep,
 		BuildBinary:               writeStageBinary,
 	})
 	testDeployRecorder(t, m)
@@ -172,60 +168,5 @@ func TestInstallerPreservesSymlinkedInstallLayout(t *testing.T) {
 	}
 	if strings.Contains(installerJoined, "share/evener/bin/share/evener") {
 		t.Fatalf("installer targeted a nested, wrong layout: %q", installerJoined)
-	}
-}
-
-// TestIgnoredGoFileRefusedInBuildSource pins the round-eight Medium that
-// `git status --porcelain` omits ignored untracked files, so an ignored .go source
-// file could be compiled into the build while the deployed binary kept the
-// repository's unchanged clean SHA. The revision check must refuse ignored Go
-// sources; the ignored (and required) embedded frontend dist must still not count.
-func TestIgnoredGoFileRefusedInBuildSource(t *testing.T) {
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module primeradiant.com/evener\n\ngo 1.27\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "cmd", "evener"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("*.gen.go\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gittest.Run(t, root, "init", "-q")
-	gittest.Run(t, root, "add", ".")
-	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "first")
-	short := gittest.Run(t, root, "rev-parse", "HEAD")[:7]
-
-	orig := buildinfo.GitSHA
-	t.Cleanup(func() { buildinfo.GitSHA = orig })
-	buildinfo.GitSHA = short
-
-	if _, err := verifyBuildSource(root); err != nil {
-		t.Fatalf("verifyBuildSource(clean source): %v", err)
-	}
-
-	// An ignored generated Go file is invisible to `git status --porcelain` but is
-	// still part of what `go build` compiles.
-	if err := os.WriteFile(filepath.Join(root, "generated.gen.go"), []byte("package extra\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if status := gittest.Run(t, root, "status", "--porcelain"); status != "" {
-		t.Fatalf("the generated file was not ignored; porcelain status = %q", status)
-	}
-	_, err := verifyBuildSource(root)
-	if err == nil {
-		t.Fatal("verifyBuildSource accepted a build source with an ignored Go file")
-	}
-	if !strings.Contains(err.Error(), "ignored") || !strings.Contains(err.Error(), "refusing to deploy") {
-		t.Fatalf("error does not explain the ignored Go source: %v", err)
-	}
-
-	// Removing it returns the source to a deployable state, so the refusal is keyed
-	// off the ignored Go input and not the checkout.
-	if err := os.Remove(filepath.Join(root, "generated.gen.go")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := verifyBuildSource(root); err != nil {
-		t.Fatalf("verifyBuildSource(clean again): %v", err)
 	}
 }
