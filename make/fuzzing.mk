@@ -221,7 +221,7 @@ fuzz-oracle-audit:
 # fuzz-mutation-score (Phase 10 W5) measures detection sufficiency with gremlins:
 # the per-package kill rate, and the surviving (LIVED) mutants are the weak-oracle
 # worklist. Nightly/manual (slow); needs gremlins installed. Pass FUZZ_ARGS to
-# score specific packages, e.g. `make fuzz-mutation-score FUZZ_ARGS="llm:./providercfg"`.
+# score specific packages, e.g. `make fuzz-mutation-score FUZZ_ARGS="llm:./registry"`.
 ## Measure detection sufficiency with gremlins: the per-package kill rate,
 ## where the surviving (LIVED) mutants are the weak-oracle worklist.
 ## Nightly/manual; needs gremlins installed.
