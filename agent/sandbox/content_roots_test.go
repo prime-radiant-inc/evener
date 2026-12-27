@@ -159,6 +159,159 @@ func TestEvenerContentRootsUnderAWriteRootAreRefused(t *testing.T) {
 	}
 }
 
+// A user denylist entry over a config root, under any spelling or case the
+// filesystem treats as that directory, is the user's boundary: no content root
+// under it is carved out and its content stays masked.
+func TestEvenerContentRootsHonourUserMasksOverTheConfigRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) userMaskBoundaryFixture
+	}{
+		{
+			// The carve-out cuts only Evener's own config mask. A denylist entry the user
+			// added above it (masking all of ~/.config) keeps the content masked.
+			name: "user mask above the default config root",
+			setup: func(t *testing.T) userMaskBoundaryFixture {
+				rp := resolveContentCarveOut(t, contentCarveOutOptions{
+					home:   testHome,
+					policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistAdd: []string{"~/.config"}},
+				}).rp
+				return userMaskBoundaryFixture{
+					rp:     rp,
+					masked: filepath.Join(testHome, ".config", "evener", "plugins", "cache", "x"),
+				}
+			},
+		},
+		{
+			// A denylist entry the user added for a relocated config root is the user's
+			// boundary, not Evener's automatic config mask, so it is not carved.
+			name: "user mask on the relocated config root",
+			setup: func(t *testing.T) userMaskBoundaryFixture {
+				rp := resolveContentCarveOut(t, contentCarveOutOptions{
+					home:   testHome,
+					config: "/xdg/evener",
+					roots:  []string{"/xdg/evener/plugins/cache"},
+					policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistAdd: []string{"/xdg/evener"}},
+				}).rp
+				return userMaskBoundaryFixture{
+					rp:     rp,
+					masked: "/xdg/evener/plugins/cache/x",
+				}
+			},
+		},
+		{
+			// Adding ~/.config/evener to the denylist yourself is your own boundary, so
+			// nothing is carved out of it.
+			name: "explicit mask of the default config root",
+			setup: func(t *testing.T) userMaskBoundaryFixture {
+				rp := resolveContentCarveOut(t, contentCarveOutOptions{
+					home:   testHome,
+					policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistAdd: []string{".config/evener"}},
+				}).rp
+				return userMaskBoundaryFixture{
+					rp:     rp,
+					masked: filepath.Join(testHome, ".config", "evener", "plugins", "cache", "x"),
+				}
+			},
+		},
+		{
+			// An explicit denylist entry naming the real location of a symlinked config
+			// root is the user's boundary under both spellings, so nothing is carved.
+			name: "explicit mask of the real location of a symlinked config root",
+			setup: func(t *testing.T) userMaskBoundaryFixture {
+				home := clean(t.TempDir())
+				realConfig := filepath.Join(clean(t.TempDir()), "real-evener")
+				rp := resolveContentCarveOut(t, contentCarveOutOptions{
+					home: home,
+					dirs: []contentCarveOutDir{
+						{filepath.Join(realConfig, "plugins", "cache"), 0o755},
+						{filepath.Join(home, ".config"), 0o755},
+					},
+					roots:  []string{filepath.Join(home, ".config", "evener", "plugins", "cache")},
+					policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistAdd: []string{realConfig}},
+					prepare: func(t *testing.T, _ contentCarveOut) {
+						if err := os.Symlink(realConfig, filepath.Join(home, ".config", "evener")); err != nil {
+							t.Fatal(err)
+						}
+					},
+				}).rp
+				return userMaskBoundaryFixture{
+					rp:     rp,
+					masked: filepath.Join(home, ".config", "evener", "plugins", "cache", "x"),
+				}
+			},
+		},
+		{
+			// On a case-insensitive volume (macOS's default), denylisting the config root
+			// under another case is the same directory, so nothing is carved from it.
+			name: "case-variant mask of the config root",
+			setup: func(t *testing.T) userMaskBoundaryFixture {
+				home := clean(t.TempDir())
+				cache := filepath.Join(home, ".config", "evener", "plugins", "cache")
+				rp := resolveContentCarveOut(t, contentCarveOutOptions{
+					home:   home,
+					dirs:   []contentCarveOutDir{{cache, 0o755}},
+					roots:  []string{cache},
+					policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistAdd: []string{".CONFIG/EVENER"}},
+					prepare: func(t *testing.T, _ contentCarveOut) {
+						if _, err := os.Stat(filepath.Join(home, ".CONFIG", "EVENER")); err != nil {
+							t.Skip("this volume is case-sensitive")
+						}
+					},
+				}).rp
+				return userMaskBoundaryFixture{
+					rp:     rp,
+					masked: filepath.Join(cache, "x"),
+				}
+			},
+		},
+		{
+			// An explicit denylist entry spelling the config root as it is stored on disk,
+			// while home is configured in another case and the config directory does not
+			// exist yet, is still the user's boundary: nothing is carved from it.
+			name: "stored-spelling mask of the config root before it exists",
+			setup: func(t *testing.T) userMaskBoundaryFixture {
+				parent := clean(t.TempDir())
+				stored := filepath.Join(parent, "casehome")
+				spelled := filepath.Join(parent, "CASEHOME")
+				skills := filepath.Join(spelled, ".config", "evener", "skills")
+				rp := resolveContentCarveOut(t, contentCarveOutOptions{
+					home:   spelled,
+					dirs:   []contentCarveOutDir{{stored, 0o755}},
+					roots:  []string{skills},
+					policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistAdd: []string{filepath.Join(stored, ".config", "evener")}},
+					prepare: func(t *testing.T, _ contentCarveOut) {
+						if _, err := os.Stat(spelled); err != nil {
+							t.Skip("this volume is case-sensitive")
+						}
+					},
+				}).rp
+				return userMaskBoundaryFixture{
+					rp:     rp,
+					masked: filepath.Join(skills, "x"),
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := tc.setup(t)
+			if len(fx.rp.UnmaskedRoots) != 0 {
+				t.Errorf("a user denylist entry over the config root must leave no unmasked content root, got %v", fx.rp.UnmaskedRoots)
+			}
+			if !fx.rp.Masks(fx.masked) {
+				t.Errorf("content under the user's boundary must stay masked")
+			}
+		})
+	}
+}
+
+// userMaskBoundaryFixture is one resolved user-mask boundary case and a path
+// under the denied config root that must stay masked.
+type userMaskBoundaryFixture struct {
+	rp     ResolvedPolicy
+	masked string
+}
+
 // The carve-out cuts only Evener's own config mask. A denylist entry the user
 // added above it (masking all of ~/.config) keeps the content masked.
 func TestEvenerContentRootsHonourAUserMaskAboveThem(t *testing.T) {
