@@ -12,6 +12,10 @@ function model(status: string, askPending = false, awaitingAnswer = false): Thre
   } as unknown as ThreadModel;
 }
 
+test("an undefined model is not attention-worthy", () => {
+  expect(isAttentionWorthy(undefined)).toBe(false);
+});
+
 test("a finished awaiting turn is not attention-worthy", () => {
   expect(isAttentionWorthy(model("awaiting"))).toBe(false);
 });
