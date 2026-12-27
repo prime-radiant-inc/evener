@@ -194,6 +194,60 @@ test("a deliberate retry recovers a failed boundary page", async () => {
   controller.dispose();
 });
 
+test("next retries a failed boundary page and opens its recovered row", async () => {
+  const client = new FakeClient("ready");
+  const reads: Array<{ offset?: number; limit?: number }> = [];
+  client.on("evener/navigation/read", (params) => {
+    if (params.resource === "manifest") {
+      return wireSnapshot(
+        params,
+        manifest({
+          generation_id: "next-retry-generation",
+          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
+        }),
+        '"manifest"',
+        1,
+        "next-retry-generation",
+      );
+    }
+    if (params.resource === "section") {
+      reads.push({ offset: params.offset, limit: params.limit });
+      if (reads.length === 1) throw new Error("transport failure");
+      return wireSnapshot(
+        params,
+        { sessions: [{ ref: "local:recovered" }], remaining: 0 },
+        '"recovered"',
+        1,
+        "next-retry-generation",
+      );
+    }
+    throw new Error(`unexpected resource ${params.resource}`);
+  });
+  navigationStore.init(client, capability("next-retry-generation"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const controller = createNeedsYouController();
+  expect(reads).toEqual([{ offset: 0, limit: 50 }]);
+  expect(
+    [...navigationStore.getState().resources.values()].some(
+      (resource) => resource.key.kind === "section" && resource.error !== null,
+    ),
+  ).toBe(true);
+  // Failure is contained: the shell stays put with no session opened.
+  expect(window.location.pathname).toBe("/");
+  expect(workspaceStore.getState().mainPane()?.type).not.toBe("session");
+
+  await controller.next();
+
+  expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:recovered" });
+  expect(reads).toEqual([
+    { offset: 0, limit: 50 },
+    { offset: 0, limit: 50 },
+  ]);
+  expect(window.location.pathname).toBe("/s/local%3Arecovered");
+  expect(focusedSessionRef()).toBe("local:recovered");
+  controller.dispose();
+});
+
 test("demand retries a failed later page at its own offset before advancing", async () => {
   const client = new FakeClient("ready");
   const offsets: number[] = [];
@@ -759,6 +813,48 @@ test("complete empty and self-only resources hide unavailable navigation without
   expect(controller.getSnapshot().choices).toEqual([]);
   expect(controller.getSnapshot().nextRef).toBeNull();
   expect(controller.getSnapshot().canLoadMore).toBe(false);
+  controller.dispose();
+});
+
+test("next on a complete empty page navigates nowhere and spends no page read", async () => {
+  const client = new FakeClient("ready");
+  const reads: Array<{ offset?: number; limit?: number }> = [];
+  client.on("evener/navigation/read", (params) => {
+    if (params.resource === "manifest") {
+      return wireSnapshot(
+        params,
+        manifest({
+          generation_id: "empty-next",
+          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
+        }),
+        '"manifest"',
+        1,
+        "empty-next",
+      );
+    }
+    if (params.resource === "section") {
+      reads.push({ offset: params.offset, limit: params.limit });
+      return wireSnapshot(params, { sessions: [], remaining: 0 }, '"empty"', 1, "empty-next");
+    }
+    throw new Error(`unexpected resource ${params.resource}`);
+  });
+  navigationStore.init(client, capability("empty-next"));
+  await whenNavigation((state) =>
+    [...state.resources.values()].some(
+      (resource) => resource.key.kind === "section" && !resource.loading && !!resource.data,
+    ),
+  );
+  const controller = createNeedsYouController();
+  expect(controller.getSnapshot().choices).toEqual([]);
+  expect(controller.getSnapshot().nextRef).toBeNull();
+  expect(controller.getSnapshot().canLoadMore).toBe(false);
+
+  await controller.next();
+  await controller.next();
+
+  expect(reads).toEqual([{ offset: 0, limit: 50 }]);
+  expect(window.location.pathname).toBe("/");
+  expect(workspaceStore.getState().mainPane()?.type).not.toBe("session");
   controller.dispose();
 });
 
