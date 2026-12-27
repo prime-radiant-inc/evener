@@ -1,7 +1,13 @@
 // @vitest-environment node
 
 import { describe, expect, test } from "vitest";
-import { ConnectionClosedError, friendlyErrorMessage, GENERIC_ERROR_MESSAGE, WireError } from "./errors";
+import {
+  ConnectionClosedError,
+  friendlyErrorMessage,
+  GENERIC_ERROR_MESSAGE,
+  HUB_UNREACHABLE_MESSAGE,
+  WireError,
+} from "./errors";
 import { createFrameworkFreeStore } from "./frameworkFreeStore";
 import {
   APPLY_TIMEOUT_MS,
@@ -92,10 +98,14 @@ describe("runCheck", () => {
   test("asks for the selected channel, or the hub's own with none, and keeps the answer", async () => {
     const hub = scripted();
     const first = hub.controller.runCheck();
+    expect(hub.pending.map(({ method, params }) => ({ method, params }))).toEqual([
+      { method: "evener/update/check", params: { channel: "" } },
+    ]);
     const plain = hub.take("evener/update/check");
     expect(plain.params).toEqual({ channel: "" });
     plain.resolve(UP_TO_DATE);
     await first;
+    expect(hub.controller.getState().check).toEqual(UP_TO_DATE);
     expect(hub.controller.getState()).toMatchObject({ check: UP_TO_DATE, checking: false, checkError: null });
     hub.controller.setChannel("release");
     const second = hub.controller.runCheck();
@@ -153,6 +163,12 @@ describe("runCheck", () => {
 });
 
 describe("setChannel", () => {
+  test("changing the channel clears a stored check result", async () => {
+    const hub = await checked(UP_TO_DATE);
+    hub.controller.setChannel("release");
+    expect(hub.controller.getState()).toMatchObject({ channel: "release", check: null });
+  });
+
   test("clears the result and a stale timed-out restart, and retires a check in flight", async () => {
     const hub = await checked(WAITING);
     const applying = hub.controller.apply();
@@ -322,6 +338,24 @@ describe("apply", () => {
       applyError: friendlyErrorMessage(error),
     });
     expect(hub.restarts).toHaveLength(0);
+  });
+
+  test("keeps the hub's own refusal text when apply is refused by the hub", async () => {
+    const hub = await checked(WAITING);
+    const applying = hub.controller.apply();
+    hub.take("evener/update/apply").reject(new WireError("this hub is a dev build", -1));
+    await applying;
+    expect(hub.controller.getState().applyError).toContain("dev build");
+  });
+
+  test("shows the hub-unreachable message when apply fails on the transport", async () => {
+    const hub = await checked(WAITING);
+    const applying = hub.controller.apply();
+    hub
+      .take("evener/update/apply")
+      .reject(new Error('AppwireClient: cannot call "evener/update/apply" while state is "closed"'));
+    await applying;
+    expect(hub.controller.getState().applyError).toBe(HUB_UNREACHABLE_MESSAGE);
   });
 
   test("waits for the restart when the answer was lost on the way", async () => {
