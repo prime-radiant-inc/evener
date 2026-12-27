@@ -820,6 +820,28 @@ describe("the form", () => {
     connectionStore.getState().connect(fake);
     return { fake, finish: (list) => resolve(list), fail: (err) => reject(err) };
   }
+  /** Opens the shared `before` instance, types `/x` into Base URL, and clicks
+   * Save, leaving the edit request in flight for a superseded-save case. */
+  async function supersededEndpointSave(): Promise<{
+    fake: FakeClient;
+    finish: (list: InstanceListResponse) => void;
+    before: InstanceEntry;
+    user: ReturnType<typeof userEvent.setup>;
+  }> {
+    const before = instance({
+      name: "work",
+      providerId: "openai",
+      protocol: "openai-responses",
+      baseUrl: "https://gw.example.test/v1",
+      endpointFingerprint: "fp-before",
+    });
+    const { fake, finish } = deferredEdit();
+    renderSheet(before, {}, [OPENAI]);
+    const user = userEvent.setup();
+    await user.type(field("Base URL"), "/x");
+    await user.click(saveButton());
+    return { fake, finish, before, user };
+  }
   /** Watches the document for the removal of nodes that have to stay put, and
    * answers with the labels of the ones that were taken out. A before/after
    * snapshot cannot see a transient unmount, and the transient frame is the
@@ -2090,18 +2112,7 @@ describe("the form", () => {
   // and rebases the diff baseline to what landed, so the next Save is not
   // refused and is not spuriously dirty either.
   test("a superseded endpoint save re-anchors so the next save is not refused as a replacement", async () => {
-    const before = instance({
-      name: "work",
-      providerId: "openai",
-      protocol: "openai-responses",
-      baseUrl: "https://gw.example.test/v1",
-      endpointFingerprint: "fp-before",
-    });
-    const { fake, finish } = deferredEdit();
-    renderSheet(before, {}, [OPENAI]);
-    const user = userEvent.setup();
-    await user.type(field("Base URL"), "/x");
-    await user.click(saveButton());
+    const { fake, finish, before } = await supersededEndpointSave();
     expect(await sentEditParams(fake)).toEqual({
       expectedEndpointFingerprint: "fp-before",
       name: "work",
@@ -2129,18 +2140,7 @@ describe("the form", () => {
   // re-anchoring there would pin the draft to the replacement and let the next
   // Save write onto it.
   test("a superseded save is not re-anchored onto a concurrent write in the same field it touched", async () => {
-    const before = instance({
-      name: "work",
-      providerId: "openai",
-      protocol: "openai-responses",
-      baseUrl: "https://gw.example.test/v1",
-      endpointFingerprint: "fp-before",
-    });
-    const { fake, finish } = deferredEdit();
-    renderSheet(before, {}, [OPENAI]);
-    const user = userEvent.setup();
-    await user.type(field("Base URL"), "/x");
-    await user.click(saveButton());
+    const { fake, finish, before, user } = await supersededEndpointSave();
     expect(await sentEditParams(fake)).toEqual({
       expectedEndpointFingerprint: "fp-before",
       name: "work",
@@ -2220,18 +2220,7 @@ describe("the form", () => {
   // draft is clean; reverting the landed edit to its pre-save value must then be
   // dirty and writable rather than a Save the sheet cannot press.
   test("a confirmed superseded re-anchor lets a landed edit be reverted", async () => {
-    const before = instance({
-      name: "work",
-      providerId: "openai",
-      protocol: "openai-responses",
-      baseUrl: "https://gw.example.test/v1",
-      endpointFingerprint: "fp-before",
-    });
-    const { fake, finish } = deferredEdit();
-    renderSheet(before, {}, [OPENAI]);
-    const user = userEvent.setup();
-    await user.type(field("Base URL"), "/x");
-    await user.click(saveButton());
+    const { fake, finish, before, user } = await supersededEndpointSave();
     expect(await sentEditParams(fake)).toEqual({
       expectedEndpointFingerprint: "fp-before",
       name: "work",
@@ -2313,18 +2302,7 @@ describe("the form", () => {
   // the pre-save listing when the edit's await resolves, and the sheet must
   // settle a post-write read before comparing.
   test("a superseded save re-anchors when the superseding read lands after the edit response", async () => {
-    const before = instance({
-      name: "work",
-      providerId: "openai",
-      protocol: "openai-responses",
-      baseUrl: "https://gw.example.test/v1",
-      endpointFingerprint: "fp-before",
-    });
-    const { fake, finish } = deferredEdit();
-    renderSheet(before, {}, [OPENAI]);
-    const user = userEvent.setup();
-    await user.type(field("Base URL"), "/x");
-    await user.click(saveButton());
+    const { fake, finish, before } = await supersededEndpointSave();
 
     const landed = { ...before, baseUrl: "https://gw.example.test/v1/x", endpointFingerprint: "fp-after" };
     const resolvers: ((value: InstanceListResponse) => void)[] = [];
@@ -2349,18 +2327,7 @@ describe("the form", () => {
   // report a failed save: the write may have landed, and the follow-up read is
   // only a confirmation (it throws when no client is connected).
   test("a superseded save does not report a failed save when the connection is gone", async () => {
-    const before = instance({
-      name: "work",
-      providerId: "openai",
-      protocol: "openai-responses",
-      baseUrl: "https://gw.example.test/v1",
-      endpointFingerprint: "fp-before",
-    });
-    const { fake, finish } = deferredEdit();
-    renderSheet(before, {}, [OPENAI]);
-    const user = userEvent.setup();
-    await user.type(field("Base URL"), "/x");
-    await user.click(saveButton());
+    const { fake, finish, before } = await supersededEndpointSave();
 
     // A read starts after the write and supersedes its answer; the connection
     // is then torn down before the edit's response arrives.
@@ -2426,18 +2393,7 @@ describe("the form", () => {
   // then resolves without applying anything. The sheet must re-read until one
   // applies, not sample the pre-save listing.
   test("a superseded save re-reads when the store's own refetch supersedes the confirmation read", async () => {
-    const before = instance({
-      name: "work",
-      providerId: "openai",
-      protocol: "openai-responses",
-      baseUrl: "https://gw.example.test/v1",
-      endpointFingerprint: "fp-before",
-    });
-    const { fake, finish } = deferredEdit();
-    renderSheet(before, {}, [OPENAI]);
-    const user = userEvent.setup();
-    await user.type(field("Base URL"), "/x");
-    await user.click(saveButton());
+    const { fake, finish, before } = await supersededEndpointSave();
 
     const landed = { ...before, baseUrl: "https://gw.example.test/v1/x", endpointFingerprint: "fp-after" };
     const resolvers: ((value: InstanceListResponse) => void)[] = [];
