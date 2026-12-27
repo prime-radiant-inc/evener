@@ -683,6 +683,44 @@ test("automatic connection completion still refuses a foreign credential generat
   expect(modelState()).toBe("required");
 });
 
+test.each([
+  ["same-page", () => ownClientId(), "own-echo", "/tmp/own-echo"],
+  ["foreign", () => "another-page", "foreign-generation", "/tmp/foreign-generation"],
+] as const)(
+  "automatic connection completion retires on a %s credential generation change",
+  async (_case, originClientId, prompt, dir) => {
+    const user = setupUser();
+    const pendingCatalog = deferred<ModelListResponse>();
+    const client = teamConnectClient({
+      catalog: (params) => (params.refresh ? pendingCatalog.promise : { data: TEAM_SAVED_MODELS }),
+      effective: { model: "other/global-default" },
+    });
+    renderSpawn(client);
+    await settled();
+    await fillPrompt(user, prompt);
+    await setWorkingDir(user, dir);
+
+    await openTeamProvider(user);
+    await saveAndCheckProvider();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // A credential write from this same page while the completion's fresh
+    // catalogue is in flight is still a credential generation change: page
+    // identity is not operation identity, so it retires the completion.
+    act(() =>
+      client.emitNotification({
+        method: "evener/auth/updated",
+        params: { originClientId: originClientId(), provider: "team-local", activeSource: "store" },
+      }),
+    );
+    await act(async () => pendingCatalog.resolve({ data: TEAM_SAVED_MODELS }));
+    await settled();
+
+    expect(screen.getByTestId("spawn-model-value").textContent).not.toBe("team-local/chosen");
+    expect(modelState()).toBe("required");
+  },
+);
+
 test("automatic connection completion accepts its own fresh catalogue's launch-model announcement", async () => {
   const user = setupUser();
   const pendingCatalog = deferred<ModelListResponse>();
