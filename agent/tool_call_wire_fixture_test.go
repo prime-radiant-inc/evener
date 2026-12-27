@@ -41,6 +41,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +53,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -178,6 +180,21 @@ func toolWireWorkspace(t *testing.T) (string, *Session) {
 		AgentsDocPath:           filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 		StateDir:                stateDir,
 	}))
+	// A command can outlast its foreground wait before it has printed anything
+	// on a loaded machine, so the wait ends only once there is output to record.
+	jm := s.jobManager
+	jm.shellBeforeBlockTimeoutDecision = func(*atomic.Bool) {
+		testwait.Until(t, "output from the command whose foreground wait ended", func() bool {
+			jm.mu.Lock()
+			defer jm.mu.Unlock()
+			for _, run := range jm.running {
+				if run.output.Len() > 0 {
+					return true
+				}
+			}
+			return false
+		})
+	}
 	skillDir := filepath.Join(dir, "skills", "systematic-debugging")
 	s.skills.Entries["systematic-debugging"] = skill.Descriptor{
 		CatalogName: "systematic-debugging",

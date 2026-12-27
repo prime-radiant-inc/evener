@@ -80,7 +80,7 @@ func assertYAMLDoSRegenerates(t *testing.T) {
 		t.Fatalf("invalid regenerated corpus lengths: %d and %d", len(want), len(got))
 	}
 	for i := range want {
-		if want[i].Name == "" || len(want[i].YAML) == 0 || want[i].ErrSubstr == "" {
+		if want[i].Name == "" || len(want[i].YAML) == 0 || len(want[i].Within) == 0 {
 			t.Fatalf("incomplete YAML DoS case at index %d", i)
 		}
 	}

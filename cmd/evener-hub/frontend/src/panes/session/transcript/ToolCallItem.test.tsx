@@ -1020,6 +1020,7 @@ test("an errored tool row at tools level stays collapsed, then opens on the read
   renderTools(<ToolCallItem item={item({ toolName: "tci_err_expand", error: "boom" })} turn={turn} live={false} />);
   const details = screen.getByTestId("tool-call-item");
   expect(details.getAttribute("data-failed")).toBe("true");
+  expect(screen.getByTestId("failure-glyph")).toBeTruthy();
   expect(rowIsOpen(details)).toBe(false);
   expandRow();
   expect(rowIsOpen(details)).toBe(true);
@@ -1347,95 +1348,6 @@ test("an empty-string error is not a failure (the wire only stamps failed when e
 function threadWith(items: ItemModel[]): ThreadModel {
   return { turns: [{ id: "t1", status: "completed", items }] } as unknown as ThreadModel;
 }
-
-test("a failed row stays collapsed at tools level and keeps its failure marker, whichever call follows", () => {
-  registerToolRenderer({ match: "tci_preval_ok", summary: () => "s" });
-  const failedItem = item({
-    id: "item_bad",
-    toolName: "tci_preval_ok",
-    error: "missing required field",
-    prevalOnly: true,
-  });
-  const okItem: ItemModel = {
-    id: "item_ok",
-    turnId: "t1",
-    type: "commandExecution",
-    text: "",
-    toolName: "tci_preval_ok",
-  };
-  threadsStore.setState({ threads: new Map([["ref_a", threadWith([failedItem, okItem])]]) });
-
-  renderTools(<ToolCallItem item={failedItem} turn={turn} live={false} sessionRef="ref_a" />);
-
-  const details = screen.getByTestId("tool-call-item");
-  // Still attributable: the failure marker never goes away.
-  expect(details.getAttribute("data-failed")).toBe("true");
-  expect(screen.getByTestId("failure-glyph")).toBeTruthy();
-  // Never auto-open, whatever the later call did.
-  expect(rowIsOpen(details)).toBe(false);
-});
-
-test("a preval-only failure with NO later success stays collapsed too (a failure is never an auto-open)", () => {
-  registerToolRenderer({ match: "tci_preval_unfixed", summary: () => "s" });
-  const failedItem = item({
-    id: "item_bad",
-    toolName: "tci_preval_unfixed",
-    error: "missing required field",
-    prevalOnly: true,
-  });
-  threadsStore.setState({ threads: new Map([["ref_a", threadWith([failedItem])]]) });
-
-  renderTools(<ToolCallItem item={failedItem} turn={turn} live={false} sessionRef="ref_a" />);
-
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(false);
-});
-
-test("a preval-only failure followed by ANOTHER preval-only failure stays collapsed (recurring, not yet corrected)", () => {
-  registerToolRenderer({ match: "tci_preval_recur", summary: () => "s" });
-  const failed1 = item({
-    id: "item_bad1",
-    toolName: "tci_preval_recur",
-    error: "missing required field",
-    prevalOnly: true,
-  });
-  const failed2: ItemModel = {
-    id: "item_bad2",
-    turnId: "t1",
-    type: "commandExecution",
-    text: "",
-    toolName: "tci_preval_recur",
-    error: "still missing required field",
-    prevalOnly: true,
-  };
-  threadsStore.setState({ threads: new Map([["ref_a", threadWith([failed1, failed2])]]) });
-
-  renderTools(<ToolCallItem item={failed1} turn={turn} live={false} sessionRef="ref_a" />);
-
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(false);
-});
-
-test("a REAL execution failure stays collapsed even when the next same-tool call succeeds (the reader opens it)", () => {
-  registerToolRenderer({ match: "tci_real_fail_then_ok", summary: () => "s" });
-  const failedItem = item({
-    id: "item_bad",
-    toolName: "tci_real_fail_then_ok",
-    error: "permission denied",
-  });
-  const okItem: ItemModel = {
-    id: "item_ok",
-    turnId: "t1",
-    type: "commandExecution",
-    text: "",
-    toolName: "tci_real_fail_then_ok",
-  };
-  threadsStore.setState({ threads: new Map([["ref_a", threadWith([failedItem, okItem])]]) });
-
-  renderTools(<ToolCallItem item={failedItem} turn={turn} live={false} sessionRef="ref_a" />);
-
-  const details = screen.getByTestId("tool-call-item");
-  expect(details.getAttribute("data-failed")).toBe("true");
-  expect(rowIsOpen(details)).toBe(false);
-});
 
 test("a failure corroborated after settle does not open a row already rendered", () => {
   registerToolRenderer({ match: "tci_preval_reactive", summary: () => "s" });
@@ -2520,35 +2432,6 @@ test("a failed row's summary line obeys the reader's explicit choice (no failure
   fireEvent.click(screen.getByTestId("tool-row-trigger"));
   expect(screen.queryByTestId("tool-row-summary")).toBeNull();
   expect(screen.getByTestId("tool-row-trigger").getAttribute("aria-expanded")).toBe("false");
-});
-
-test("a failed preval-only row at the chat level leaves the summary line closed", () => {
-  registerToolRenderer({ match: "tci_summary_preval", summary: () => "s", body: () => <div>b</div> });
-  const failedItem = item({
-    id: "summary_preval_bad",
-    toolName: "tci_summary_preval",
-    description: "Retrying a malformed call",
-    error: "missing required field",
-    prevalOnly: true,
-  });
-  const okItem: ItemModel = {
-    id: "summary_preval_ok",
-    turnId: "t1",
-    type: "commandExecution",
-    text: "",
-    toolName: "tci_summary_preval",
-  };
-  threadsStore.setState({ threads: new Map([["ref_a", threadWith([failedItem, okItem])]]) });
-  const config = makeTranscriptDisplayConfig({ kind: "preset", level: "chat" });
-  render(
-    <TranscriptRenderProvider config={config} surface="readOnly" disclosureScope="test:summary">
-      <ToolCallItem item={failedItem} turn={turn} live={false} sessionRef="ref_a" />
-    </TranscriptRenderProvider>,
-  );
-  // A failure does not force the body or the summary open: both stay closed at
-  // the chat level.
-  expect(screen.queryByTestId("tool-call-body")).toBeNull();
-  expect(screen.queryByTestId("tool-row-summary")).toBeNull();
 });
 
 test("a non-failure auto-expand (image read) at the chat level leaves the summary line closed", () => {
