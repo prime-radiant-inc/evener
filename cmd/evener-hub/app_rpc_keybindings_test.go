@@ -341,24 +341,6 @@ func TestHubRPCKeybindingsMalformedStateUsesFallbackAndRemainsReadOnly(t *testin
 	}
 }
 
-func receiveKeybindingsChanged(t *testing.T, client *appwire.Client) appwire.KeybindingsChangedParams {
-	t.Helper()
-	select {
-	case notification := <-client.Notifications():
-		if notification.Method != appwire.NotifyEvenerSettingsKeybindingsChanged {
-			t.Fatalf("notification method = %q, want %q", notification.Method, appwire.NotifyEvenerSettingsKeybindingsChanged)
-		}
-		var params appwire.KeybindingsChangedParams
-		if err := json.Unmarshal(notification.Params, &params); err != nil {
-			t.Fatalf("decode notification: %v", err)
-		}
-		return params
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for keybindings notification")
-		return appwire.KeybindingsChangedParams{}
-	}
-}
-
 func receiveNotification[T any](t *testing.T, client *appwire.Client, method, waitingFor string) T {
 	t.Helper()
 	select {
@@ -376,11 +358,6 @@ func receiveNotification[T any](t *testing.T, client *appwire.Client, method, wa
 		var zero T
 		return zero
 	}
-}
-
-func assertKeybindingsWireCode(t *testing.T, err error, code int) {
-	t.Helper()
-	requireWireError(t, err, code)
 }
 
 func equalKeybindingsOverrides(a, b appwire.KeybindingsOverrides) bool {

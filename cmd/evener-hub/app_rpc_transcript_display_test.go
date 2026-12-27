@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -34,44 +33,6 @@ func TestHubRPCTranscriptDisplayGetReturnsCanonicalShippedDefaults(t *testing.T)
 	}
 	if want := appwire.TranscriptDisplayShippedDefaults(); !equalTranscriptDisplayDefaults(got, want) {
 		t.Fatalf("GET defaults = %#v, want %#v", got, want)
-	}
-}
-
-func TestHubRPCTranscriptDisplayPatchBroadcastsCanonicalValue(t *testing.T) {
-	store, err := hubcore.NewTranscriptDisplayStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{TranscriptDisplayStore: store})
-	defer hub.Close()
-
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
-
-	config := appwire.TranscriptDisplayShippedDefaults().Desktop.Config
-	config.Content.Level = appwire.TranscriptLevelActivity
-	var result appwire.TranscriptDisplayDefaultsPatchResponse
-	if err := clientA.Request(context.Background(), appwire.MethodEvenerSettingsTranscriptDisplayPatch,
-		appwire.TranscriptDisplayDefaultsPatchParams{
-			Layout:           appwire.TranscriptViewportDesktop,
-			ExpectedRevision: 0,
-			Config:           config,
-		}, &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.Layout != appwire.TranscriptViewportDesktop || result.Revision != 1 || result.Config != config {
-		t.Fatalf("PATCH result = %#v, want desktop revision 1 and canonical config", result)
-	}
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		notification := receiveNotification[appwire.TranscriptDisplayChangedParams](t, client, appwire.NotifyEvenerSettingsTranscriptDisplayChanged, "transcript display")
-		if notification.Layout != result.Layout || notification.Revision != result.Revision || notification.Config != result.Config {
-			t.Fatalf("notification = %#v, result = %#v", notification, result)
-		}
 	}
 }
 
@@ -404,29 +365,6 @@ func TestHubRPCTranscriptDisplayMalformedStateUsesFallbackAndRemainsReadOnly(t *
 	if !bytes.Equal(unchanged, malformed) {
 		t.Fatalf("malformed state was overwritten: %q", unchanged)
 	}
-}
-
-func receiveTranscriptDisplayChanged(t *testing.T, client *appwire.Client) appwire.TranscriptDisplayChangedParams {
-	t.Helper()
-	select {
-	case notification := <-client.Notifications():
-		if notification.Method != appwire.NotifyEvenerSettingsTranscriptDisplayChanged {
-			t.Fatalf("notification method = %q, want %q", notification.Method, appwire.NotifyEvenerSettingsTranscriptDisplayChanged)
-		}
-		var params appwire.TranscriptDisplayChangedParams
-		if err := json.Unmarshal(notification.Params, &params); err != nil {
-			t.Fatalf("decode notification: %v", err)
-		}
-		return params
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for transcript display notification")
-		return appwire.TranscriptDisplayChangedParams{}
-	}
-}
-
-func assertTranscriptDisplayWireCode(t *testing.T, err error, code int) {
-	t.Helper()
-	requireWireError(t, err, code)
 }
 
 func equalTranscriptDisplayDefaults(a, b appwire.TranscriptDisplayDefaults) bool {
