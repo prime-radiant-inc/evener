@@ -234,10 +234,6 @@ func listDirReadOS(ctx context.Context, absPath, dir string, budget *GlobBudget)
 	return readDirChunked(ctx, f, dir, budget)
 }
 
-// listDirRead is the seam over one directory's listing, a variable so tests
-// can interpose on the walk — count its listings, or cancel at a chosen one.
-var listDirRead = listDirReadOS
-
 // newDirEntry builds the DirEntry for ent named relName from its type bits
 // alone; setFileInfo adds what a stat reports for a non-directory.
 func newDirEntry(relName string, ent fs.DirEntry) DirEntry {
@@ -316,7 +312,7 @@ func listDirWalk(ctx context.Context, absDir, prefix string, depth int, out *[]D
 			return berr
 		}
 		var err error
-		ents, err = listDirRead(ctx, absDir, listDirListingName(prefix), budget.glob)
+		ents, err = listDirReadOS(ctx, absDir, listDirListingName(prefix), budget.glob)
 		if err != nil {
 			return err
 		}

@@ -57,17 +57,6 @@ func envArms() []envArm {
 	return []envArm{plainEnvArm(), sandboxedEnvArm()}
 }
 
-// stubListDirRead interposes on the directory-listing seam the off-sandbox
-// list_dir walk reads through, so a test can drive the exported entry point
-// while counting — or cancelling at — each real listing, and restores the
-// seam when the test ends. Not parallel: the seam is a package variable.
-func stubListDirRead(t *testing.T, read func(ctx context.Context, absPath, dir string, budget *GlobBudget) ([]fs.DirEntry, error)) {
-	t.Helper()
-	orig := listDirRead
-	listDirRead = read
-	t.Cleanup(func() { listDirRead = orig })
-}
-
 // stubMaxListDirWalkEntries lowers the entry-visit cap of one list_dir walk
 // for a test and restores it when the test ends, so a truncation case does
 // not need a tree as large as the production cap. Not parallel: package
