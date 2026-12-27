@@ -2,7 +2,6 @@ package jobstore
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -598,12 +597,7 @@ func TestStoreCursorVerifiesPrefixWhenMTimeCannotResolveWrites(t *testing.T) {
 	// land in it.
 	fs := frozenTimeFs{Fs: afero.NewMemMapFs()}
 	const path = "/jobs.jsonl"
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("first append: %v", err)
 	}
@@ -680,12 +674,7 @@ func TestStoreCursorReleasesPrefixVerificationWhenMTimeMoves(t *testing.T) {
 	clock := &adjustableTimeFs{Fs: afero.NewMemMapFs(), now: time.Unix(1700000000, 0).UTC()}
 	fs := countingFs{Fs: clock, bytesRead: &bytesRead}
 	const path = "/jobs.jsonl"
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("first append: %v", err)
 	}
@@ -708,10 +697,7 @@ func TestStoreCursorReleasesPrefixVerificationWhenMTimeMoves(t *testing.T) {
 	if !s.cursor.valid {
 		t.Fatal("an append that moved the mtime must keep the cursor and its decoded prefix")
 	}
-	state, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	state := mustCommitted(t, s, "CommittedJournal")
 	if !state.MetadataResolvesWrites {
 		t.Fatal("the calibration must report that size and mtime resolve writes again")
 	}
@@ -746,12 +732,7 @@ func TestStoreCursorSeesRewriteThatPrecedesCalibration(t *testing.T) {
 	t.Parallel()
 	fs := &adjustableTimeFs{Fs: afero.NewMemMapFs(), now: time.Unix(1700000000, 0).UTC()}
 	const path = "/jobs.jsonl"
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 	for i := range 4 {
 		if err := s.Append(incrementalTestEvent(i)); err != nil {
 			t.Fatalf("append %d: %v", i, err)
@@ -803,12 +784,7 @@ func TestStoreLoadSeesAppendedEventDespiteStaleStat(t *testing.T) {
 	const path = "/jobs.jsonl"
 	base := afero.NewMemMapFs()
 	fs := &staleStatFs{Fs: base}
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 
 	// Prime the cursor on an empty log, which is the worst case: the cursor holds
 	// no events and a stale size of 0 would say there is nothing to read.
@@ -925,12 +901,7 @@ func TestStoreReloadReadsOnlyNewBytes(t *testing.T) {
 	var bytesRead int64
 	fs := countingFs{Fs: afero.NewMemMapFs(), bytesRead: &bytesRead}
 	const path = "/jobs.jsonl"
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 	seed := make([]Event, 0, 200)
 	for i := range 200 {
 		seed = append(seed, incrementalTestEvent(i))
@@ -1094,12 +1065,7 @@ func TestStoreFoldCacheSeesForeignAppendAfterStaleStat(t *testing.T) {
 	const path = "/jobs.jsonl"
 	base := afero.NewMemMapFs()
 	fs := &staleStatFs{Fs: base}
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)

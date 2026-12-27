@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,23 @@ import (
 
 	"github.com/spf13/afero"
 )
+
+// truncateJournal cuts the journal at path down to size bytes through a
+// separate read-write handle, closing it again.
+func truncateJournal(t *testing.T, fs afero.Fs, path string, size int64) {
+	t.Helper()
+	f, err := fs.OpenFile(path, os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatalf("open journal to truncate: %v", err)
+	}
+	if err := f.Truncate(size); err != nil {
+		_ = f.Close()
+		t.Fatalf("truncate journal: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close truncated journal: %v", err)
+	}
+}
 
 // The committed boundary is the seam the live activity fold reads through: it
 // says how far a reader outside the store may fold, and it carries the content
@@ -36,10 +54,7 @@ func TestCommittedJournalOrdinaryAppendKeepsTheGeneration(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 
-	before, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal before any append: %v", err)
-	}
+	before := mustCommitted(t, s, "CommittedJournal before any append")
 	if before.Path != path {
 		t.Fatalf("boundary path = %q, want the journal's own %q", before.Path, path)
 	}
@@ -53,10 +68,7 @@ func TestCommittedJournalOrdinaryAppendKeepsTheGeneration(t *testing.T) {
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("first append: %v", err)
 	}
-	first, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after first append: %v", err)
-	}
+	first := mustCommitted(t, s, "CommittedJournal after first append")
 	if first.Size <= before.Size {
 		t.Fatalf("boundary size = %d after an append, want it past the %d it started at", first.Size, before.Size)
 	}
@@ -74,10 +86,7 @@ func TestCommittedJournalOrdinaryAppendKeepsTheGeneration(t *testing.T) {
 
 	// A second read of an unchanged journal reports the same thing again: the
 	// boundary is a sample, not a one-shot event a reader consumes.
-	again, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("repeated CommittedJournal: %v", err)
-	}
+	again := mustCommitted(t, s, "repeated CommittedJournal")
 	if again.Size != first.Size || again.Generation != first.Generation {
 		t.Fatalf("repeated boundary read = (size %d, gen %d), want the unchanged (size %d, gen %d)", again.Size, again.Generation, first.Size, first.Generation)
 	}
@@ -86,10 +95,7 @@ func TestCommittedJournalOrdinaryAppendKeepsTheGeneration(t *testing.T) {
 	if err := s.Append(incrementalTestEvent(1)); err != nil {
 		t.Fatalf("second append: %v", err)
 	}
-	second, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after second append: %v", err)
-	}
+	second := mustCommitted(t, s, "CommittedJournal after second append")
 	if second.Generation != first.Generation {
 		t.Fatalf("generation moved %d -> %d across a second ordinary append", first.Generation, second.Generation)
 	}
@@ -115,10 +121,7 @@ func TestCommittedJournalTruncationMovesTheGeneration(t *testing.T) {
 			t.Fatalf("append %d: %v", i, err)
 		}
 	}
-	full, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	full := mustCommitted(t, s, "CommittedJournal")
 
 	// Cut the journal in place, keeping the first record whole.
 	raw, err := afero.ReadFile(afero.NewOsFs(), path)
@@ -133,10 +136,7 @@ func TestCommittedJournalTruncationMovesTheGeneration(t *testing.T) {
 		t.Fatalf("truncate journal: %v", err)
 	}
 
-	after, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after truncation: %v", err)
-	}
+	after := mustCommitted(t, s, "CommittedJournal after truncation")
 	if after.Generation <= full.Generation {
 		t.Fatalf("generation = %d after a truncation, want it past the %d it reported for the longer journal: a fold would extend a prefix the file no longer has", after.Generation, full.Generation)
 	}
@@ -160,10 +160,7 @@ func TestCommittedJournalSameLengthRewriteMovesTheGeneration(t *testing.T) {
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	first, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	first := mustCommitted(t, s, "CommittedJournal")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read journal: %v", err)
@@ -183,10 +180,7 @@ func TestCommittedJournalSameLengthRewriteMovesTheGeneration(t *testing.T) {
 		t.Fatalf("stamp rewritten journal: %v", err)
 	}
 
-	after, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after rewrite: %v", err)
-	}
+	after := mustCommitted(t, s, "CommittedJournal after rewrite")
 	if after.Generation <= first.Generation {
 		t.Fatalf("generation = %d after a same-length rewrite, want it past the %d it reported before: a fold would keep the rows the rewrite removed", after.Generation, first.Generation)
 	}
@@ -209,10 +203,7 @@ func TestCommittedJournalRepairsATornTail(t *testing.T) {
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	committed, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	committed := mustCommitted(t, s, "CommittedJournal")
 
 	// Leave a fragment of a record behind the committed prefix, the way an
 	// out-of-band writer that was cut off mid-write does.
@@ -225,10 +216,7 @@ func TestCommittedJournalRepairsATornTail(t *testing.T) {
 		t.Fatalf("write torn tail: %v", err)
 	}
 
-	repaired, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal over a torn tail: %v", err)
-	}
+	repaired := mustCommitted(t, s, "CommittedJournal over a torn tail")
 	if repaired.Size != committed.Size {
 		t.Fatalf("boundary size = %d over a torn tail, want the %d that decodes", repaired.Size, committed.Size)
 	}
@@ -298,10 +286,7 @@ func TestCommittedJournalAppendAfterSameLengthRewriteMovesTheGeneration(t *testi
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	first, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	first := mustCommitted(t, s, "CommittedJournal")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read journal: %v", err)
@@ -324,10 +309,7 @@ func TestCommittedJournalAppendAfterSameLengthRewriteMovesTheGeneration(t *testi
 	if err := s.Append(incrementalTestEvent(1)); err != nil {
 		t.Fatalf("append after rewrite: %v", err)
 	}
-	after, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after the append: %v", err)
-	}
+	after := mustCommitted(t, s, "CommittedJournal after the append")
 	if after.Generation <= first.Generation {
 		t.Fatalf("generation = %d after a same-length rewrite and an append, want it past the %d it reported before: a fold would extend the rewritten prefix instead of rebuilding it", after.Generation, first.Generation)
 	}
@@ -353,10 +335,7 @@ func TestCommittedJournalAppendAfterTruncationMovesTheGeneration(t *testing.T) {
 			t.Fatalf("append %d: %v", i, err)
 		}
 	}
-	full, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	full := mustCommitted(t, s, "CommittedJournal")
 	// Keep the first record whole and cut the rest.
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -374,10 +353,7 @@ func TestCommittedJournalAppendAfterTruncationMovesTheGeneration(t *testing.T) {
 		t.Fatalf("append after truncation: %v", err)
 	}
 
-	after, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after the append: %v", err)
-	}
+	after := mustCommitted(t, s, "CommittedJournal after the append")
 	if after.Generation <= full.Generation {
 		t.Fatalf("generation = %d after a truncation and an append (size %d against the earlier %d), want it past %d: a fold would keep the deleted rows and miss the new one", after.Generation, after.Size, full.Size, full.Generation)
 	}
@@ -419,10 +395,7 @@ func TestCommittedJournalBlankTailKeepsTheGeneration(t *testing.T) {
 			if err := s.Append(incrementalTestEvent(0)); err != nil {
 				t.Fatalf("append: %v", err)
 			}
-			committed, err := s.CommittedJournal(context.Background())
-			if err != nil {
-				t.Fatalf("CommittedJournal: %v", err)
-			}
+			committed := mustCommitted(t, s, "CommittedJournal")
 			f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
 			if err != nil {
 				t.Fatalf("open journal: %v", err)
@@ -435,10 +408,7 @@ func TestCommittedJournalBlankTailKeepsTheGeneration(t *testing.T) {
 				t.Fatalf("close journal: %v", err)
 			}
 
-			settled, err := s.CommittedJournal(context.Background())
-			if err != nil {
-				t.Fatalf("CommittedJournal over a blank tail: %v", err)
-			}
+			settled := mustCommitted(t, s, "CommittedJournal over a blank tail")
 			// The record before the tail must still decode. This is the claim the
 			// terminating implementation broke: a whitespace tail it appended a
 			// newline to stayed a non-empty line, and every read that followed failed
@@ -469,10 +439,7 @@ func TestCommittedJournalBlankTailKeepsTheGeneration(t *testing.T) {
 			}
 			// From here the file is unchanged, so nothing may move again.
 			for i := range 3 {
-				again, err := s.CommittedJournal(context.Background())
-				if err != nil {
-					t.Fatalf("repeated CommittedJournal %d: %v", i, err)
-				}
+				again := mustCommitted(t, s, fmt.Sprintf("repeated CommittedJournal %d", i))
 				if again.Generation != settled.Generation {
 					t.Fatalf("repeated read %d of an unchanged journal moved the generation %d -> %d: a fold discards its completed scan and retries", i, settled.Generation, again.Generation)
 				}
@@ -528,12 +495,7 @@ func TestCommittedJournalLaggedNameKeepsTheAppendEnd(t *testing.T) {
 	const path = "/jobs.jsonl"
 	base := afero.NewMemMapFs()
 	fs := &staleStatFs{Fs: base}
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
@@ -545,10 +507,7 @@ func TestCommittedJournalLaggedNameKeepsTheAppendEnd(t *testing.T) {
 		t.Fatalf("stat: %v", err)
 	}
 	fs.stale = snapshotInfo(frozen)
-	before, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	before := mustCommitted(t, s, "CommittedJournal")
 	if err := s.Append(incrementalTestEvent(1)); err != nil {
 		t.Fatalf("append under a lagging name: %v", err)
 	}
@@ -558,10 +517,7 @@ func TestCommittedJournalLaggedNameKeepsTheAppendEnd(t *testing.T) {
 	}
 
 	// The durable bytes are the boundary, not the name's stale length.
-	after, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal under a lagging name: %v", err)
-	}
+	after := mustCommitted(t, s, "CommittedJournal under a lagging name")
 	if after.Size != onDisk.Size() {
 		t.Fatalf("boundary size = %d under a lagging name, want the durable %d: the job the append committed is hidden until the attributes catch up", after.Size, onDisk.Size())
 	}
@@ -584,21 +540,8 @@ func TestCommittedJournalLaggedNameKeepsTheAppendEnd(t *testing.T) {
 
 	// A real truncation is still a truncation even while a claim about the
 	// append's end is outstanding: the file's own EOF decides.
-	cutter, err := base.OpenFile(path, os.O_RDWR, 0o644)
-	if err != nil {
-		t.Fatalf("open durable journal to truncate: %v", err)
-	}
-	if err := cutter.Truncate(before.Size); err != nil {
-		_ = cutter.Close()
-		t.Fatalf("truncate durable journal: %v", err)
-	}
-	if err := cutter.Close(); err != nil {
-		t.Fatalf("close durable journal: %v", err)
-	}
-	truncated, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after truncation: %v", err)
-	}
+	truncateJournal(t, base, path, before.Size)
+	truncated := mustCommitted(t, s, "CommittedJournal after truncation")
 	if truncated.Size != before.Size {
 		t.Fatalf("boundary size = %d after truncation, want the %d the file now holds", truncated.Size, before.Size)
 	}
@@ -657,12 +600,7 @@ func TestCommittedJournalTailSearchReadsBoundedly(t *testing.T) {
 	var bytesRead int64
 	fs := handleCountingFs{Fs: afero.NewMemMapFs(), bytesRead: &bytesRead}
 	const path = "/jobs.jsonl"
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 
 	seed := make([]Event, 0, 2000)
 	for i := range 2000 {
@@ -671,9 +609,7 @@ func TestCommittedJournalTailSearchReadsBoundedly(t *testing.T) {
 	if err := s.AppendBatch(seed); err != nil {
 		t.Fatalf("append batch: %v", err)
 	}
-	if _, err := s.CommittedJournal(context.Background()); err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	mustCommitted(t, s, "CommittedJournal")
 	info, err := fs.Stat(path)
 	if err != nil {
 		t.Fatalf("stat journal: %v", err)
@@ -698,9 +634,7 @@ func TestCommittedJournalTailSearchReadsBoundedly(t *testing.T) {
 	}
 
 	bytesRead = 0
-	if _, err := s.CommittedJournal(context.Background()); err != nil {
-		t.Fatalf("CommittedJournal over a torn tail: %v", err)
-	}
+	mustCommitted(t, s, "CommittedJournal over a torn tail")
 	// The search reads bounded windows from the end, and the repair then reads the
 	// tail it found. Both are fixed-size: the total must be a small multiple of the
 	// chunk, not a fraction of the journal. Stating it against the chunk is what
@@ -759,10 +693,7 @@ func TestCommittedJournalTailSearchHonoursCancellation(t *testing.T) {
 	// recoverTrailingLineLocked), and doing it here would be testing a
 	// behaviour this change does not add. What this asserts is that the abandoned
 	// call did not poison the state a later one depends on.
-	repaired, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after a canceled boundary read: %v", err)
-	}
+	repaired := mustCommitted(t, s, "CommittedJournal after a canceled boundary read")
 	if repaired.Size == 0 {
 		t.Fatalf("boundary size = 0 after the repair, want the record that decodes")
 	}
@@ -859,19 +790,12 @@ func TestCommittedJournalTailSearchReadsEachBlockOnce(t *testing.T) {
 	t.Parallel()
 	const path = "/jobs.jsonl"
 	fs := &recordingFs{Fs: afero.NewMemMapFs()}
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	if _, err := s.CommittedJournal(context.Background()); err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	mustCommitted(t, s, "CommittedJournal")
 	// A torn record several chunks long: the search must walk back through all of
 	// it, which is where a growing-window search re-reads.
 	const chunks = 12
@@ -950,19 +874,11 @@ func TestCommittedJournalLeavesAWideNonRecordTailInPlace(t *testing.T) {
 	t.Parallel()
 	const path = "/jobs.jsonl"
 	fs := afero.NewMemMapFs()
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	committed, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	committed := mustCommitted(t, s, "CommittedJournal")
 
 	// One wide unterminated line that is not JSON: extending the file fills it
 	// with zero bytes, and the byte written behind them makes it more than room an
@@ -1070,12 +986,7 @@ func TestCommittedJournalTruncatesOnlyTheFragmentWhenStatsLagEOF(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.jsonl")
 	base := afero.NewOsFs()
 	fs := &frozenStatFs{Fs: base}
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
@@ -1111,10 +1022,7 @@ func TestCommittedJournalTruncatesOnlyTheFragmentWhenStatsLagEOF(t *testing.T) {
 	}
 	fs.arm(preBatch)
 
-	repaired, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal over a truncated batch: %v", err)
-	}
+	repaired := mustCommitted(t, s, "CommittedJournal over a truncated batch")
 	if repaired.Size != preBatch.Size() {
 		t.Fatalf("boundary size = %d after a truncated batch, want the %d of complete records", repaired.Size, preBatch.Size())
 	}
@@ -1154,12 +1062,7 @@ func TestCommittedJournalStaleLargerStatKeepsTheGenerationStable(t *testing.T) {
 	const path = "/jobs.jsonl"
 	base := afero.NewMemMapFs()
 	fs := &staleStatFs{Fs: base}
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 
 	if err := s.AppendBatch([]Event{incrementalTestEvent(0), incrementalTestEvent(1)}); err != nil {
 		t.Fatalf("seed append: %v", err)
@@ -1197,22 +1100,9 @@ func TestCommittedJournalStaleLargerStatKeepsTheGenerationStable(t *testing.T) {
 	if survivingEnd >= confirmed {
 		t.Fatalf("fixture survivor ends at %d, not below the confirmed %d", survivingEnd, confirmed)
 	}
-	cutter, err := base.OpenFile(path, os.O_RDWR, 0o644)
-	if err != nil {
-		t.Fatalf("open journal to truncate: %v", err)
-	}
-	if err := cutter.Truncate(survivingEnd); err != nil {
-		_ = cutter.Close()
-		t.Fatalf("truncate journal: %v", err)
-	}
-	if err := cutter.Close(); err != nil {
-		t.Fatalf("close truncated journal: %v", err)
-	}
+	truncateJournal(t, base, path, survivingEnd)
 
-	first, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after truncation: %v", err)
-	}
+	first := mustCommitted(t, s, "CommittedJournal after truncation")
 	if first.Size != survivingEnd {
 		t.Fatalf("boundary size = %d after truncation, want the %d that survived", first.Size, survivingEnd)
 	}
@@ -1221,10 +1111,7 @@ func TestCommittedJournalStaleLargerStatKeepsTheGenerationStable(t *testing.T) {
 	// read rediscovered the same EOF, treated it as a fresh change, and moved the
 	// generation.
 	for i := range 3 {
-		again, err := s.CommittedJournal(context.Background())
-		if err != nil {
-			t.Fatalf("repeated CommittedJournal %d: %v", i, err)
-		}
+		again := mustCommitted(t, s, fmt.Sprintf("repeated CommittedJournal %d", i))
 		if again.Generation != first.Generation {
 			t.Fatalf("repeated read %d moved the generation %d -> %d over the same surviving prefix: every scan is discarded and retried", i, first.Generation, again.Generation)
 		}
@@ -1237,29 +1124,13 @@ func TestCommittedJournalStaleLargerStatKeepsTheGenerationStable(t *testing.T) {
 	// end is zero: a claim keyed on a non-zero end cannot see it, so the stale
 	// report would be answered as the boundary and the empty file would look like a
 	// journal of that length on every read.
-	emptier, err := base.OpenFile(path, os.O_RDWR, 0o644)
-	if err != nil {
-		t.Fatalf("open journal to empty it: %v", err)
-	}
-	if err := emptier.Truncate(0); err != nil {
-		_ = emptier.Close()
-		t.Fatalf("empty the journal: %v", err)
-	}
-	if err := emptier.Close(); err != nil {
-		t.Fatalf("close emptied journal: %v", err)
-	}
-	emptied, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal over an emptied journal: %v", err)
-	}
+	truncateJournal(t, base, path, 0)
+	emptied := mustCommitted(t, s, "CommittedJournal over an emptied journal")
 	if emptied.Size != 0 {
 		t.Fatalf("boundary size = %d over an emptied journal, want 0: a claim keyed on a nonzero end misses it", emptied.Size)
 	}
 	for i := range 3 {
-		again, err := s.CommittedJournal(context.Background())
-		if err != nil {
-			t.Fatalf("repeated CommittedJournal %d over an emptied journal: %v", i, err)
-		}
+		again := mustCommitted(t, s, fmt.Sprintf("repeated CommittedJournal %d over an emptied journal", i))
 		if again.Generation != emptied.Generation {
 			t.Fatalf("repeated read %d of an emptied journal moved the generation %d -> %d", i, emptied.Generation, again.Generation)
 		}
@@ -1294,10 +1165,7 @@ func TestCommittedJournalAbsenceMovesTheGenerationOnce(t *testing.T) {
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	live, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	live := mustCommitted(t, s, "CommittedJournal")
 	if live.Size == 0 {
 		t.Fatalf("boundary size = 0 over a journal with a record")
 	}
@@ -1306,10 +1174,7 @@ func TestCommittedJournalAbsenceMovesTheGenerationOnce(t *testing.T) {
 		t.Fatalf("move journal aside: %v", err)
 	}
 
-	gone, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal with the journal absent: %v", err)
-	}
+	gone := mustCommitted(t, s, "CommittedJournal with the journal absent")
 	if gone.Size != 0 {
 		t.Fatalf("boundary size = %d with the journal absent, want 0", gone.Size)
 	}
@@ -1317,10 +1182,7 @@ func TestCommittedJournalAbsenceMovesTheGenerationOnce(t *testing.T) {
 		t.Fatalf("generation = %d when the journal went missing, want it past the %d it was: the return would look like an unchanged file", gone.Generation, live.Generation)
 	}
 	// A second read while it is still gone is the same absence, not a new one.
-	stillGone, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("repeated CommittedJournal with the journal absent: %v", err)
-	}
+	stillGone := mustCommitted(t, s, "repeated CommittedJournal with the journal absent")
 	if stillGone.Generation != gone.Generation {
 		t.Fatalf("repeated read with the journal absent moved the generation %d -> %d: an unchanged absent journal must not invalidate a fold on every poll", gone.Generation, stillGone.Generation)
 	}
@@ -1329,10 +1191,7 @@ func TestCommittedJournalAbsenceMovesTheGenerationOnce(t *testing.T) {
 	if err := os.Rename(aside, path); err != nil {
 		t.Fatalf("restore journal: %v", err)
 	}
-	restored, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after restoring the journal: %v", err)
-	}
+	restored := mustCommitted(t, s, "CommittedJournal after restoring the journal")
 	if restored.Generation <= gone.Generation {
 		t.Fatalf("generation = %d after the journal came back, want it past the %d it was while absent: the return looks like an unchanged file", restored.Generation, gone.Generation)
 	}
@@ -1340,10 +1199,7 @@ func TestCommittedJournalAbsenceMovesTheGenerationOnce(t *testing.T) {
 		t.Fatalf("boundary size = %d after the journal came back, want the %d it held", restored.Size, live.Size)
 	}
 	// The return is one change, and reads of the same restored file are stable.
-	again, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("repeated CommittedJournal after the return: %v", err)
-	}
+	again := mustCommitted(t, s, "repeated CommittedJournal after the return")
 	if again.Generation != restored.Generation {
 		t.Fatalf("repeated read after the return moved the generation %d -> %d", restored.Generation, again.Generation)
 	}
@@ -1400,22 +1256,14 @@ func TestCommittedJournalStableWhenTheWriterHandleCannotBeSampled(t *testing.T) 
 	t.Parallel()
 	const path = "/jobs.jsonl"
 	fs := &unreachableHandleFs{Fs: afero.NewMemMapFs(), handleStatErr: os.ErrInvalid}
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	// From here the writer's handle cannot be interrogated; the name can.
 	fs.failing.Store(true)
 
-	first, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	first := mustCommitted(t, s, "CommittedJournal")
 	// The record is there and the boundary covers it, even though nothing could
 	// confirm it through the handle.
 	if first.Size == 0 {
@@ -1425,10 +1273,7 @@ func TestCommittedJournalStableWhenTheWriterHandleCannotBeSampled(t *testing.T) 
 	// spin fails: with the handle's blindness folded into the change test, every
 	// read bumps the generation.
 	for i := range 3 {
-		again, err := s.CommittedJournal(context.Background())
-		if err != nil {
-			t.Fatalf("repeated CommittedJournal %d: %v", i, err)
-		}
+		again := mustCommitted(t, s, fmt.Sprintf("repeated CommittedJournal %d", i))
 		if again.Generation != first.Generation {
 			t.Fatalf("repeated read %d moved the generation %d -> %d with an unsamplable handle: a fold discards each completed scan and retries until it is canceled", i, first.Generation, again.Generation)
 		}
@@ -1516,22 +1361,14 @@ func TestCommittedJournalAppendAfterTruncationWithBlindPreStatMovesTheGeneration
 	t.Parallel()
 	const path = "/jobs.jsonl"
 	fs := &preStatBlindFs{Fs: afero.NewMemMapFs()}
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 
 	for i := range 4 {
 		if err := s.Append(incrementalTestEvent(i)); err != nil {
 			t.Fatalf("append %d: %v", i, err)
 		}
 	}
-	full, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	full := mustCommitted(t, s, "CommittedJournal")
 	// Cut the journal back to its first record.
 	raw, err := afero.ReadFile(fs.Fs, path)
 	if err != nil {
@@ -1541,27 +1378,14 @@ func TestCommittedJournalAppendAfterTruncationWithBlindPreStatMovesTheGeneration
 	if cut < 0 {
 		t.Fatalf("fixture journal holds no complete record")
 	}
-	cutter, err := fs.Fs.OpenFile(path, os.O_RDWR, 0o644)
-	if err != nil {
-		t.Fatalf("open journal to truncate: %v", err)
-	}
-	if err := cutter.Truncate(int64(cut + 1)); err != nil {
-		_ = cutter.Close()
-		t.Fatalf("truncate journal: %v", err)
-	}
-	if err := cutter.Close(); err != nil {
-		t.Fatalf("close truncated journal: %v", err)
-	}
+	truncateJournal(t, fs.Fs, path, int64(cut+1))
 
 	// From here the append's pre-write handle stat fails.
 	fs.blind.Store(true)
 	if err := s.Append(incrementalTestEvent(9)); err != nil {
 		t.Fatalf("append after truncation: %v", err)
 	}
-	after, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after the append: %v", err)
-	}
+	after := mustCommitted(t, s, "CommittedJournal after the append")
 	if after.Generation <= full.Generation {
 		t.Fatalf("generation = %d after a truncation and an append whose pre-write stat failed (size %d against the earlier %d), want it past %d: the fold keeps the deleted rows and misses the new job", after.Generation, after.Size, full.Size, full.Generation)
 	}
@@ -1584,12 +1408,7 @@ func TestCommittedJournalPartialBatchTruncationKeepsSurvivingRows(t *testing.T) 
 	const path = "/jobs.jsonl"
 	base := afero.NewMemMapFs()
 	fs := &staleStatFs{Fs: base}
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("first append: %v", err)
@@ -1630,31 +1449,15 @@ func TestCommittedJournalPartialBatchTruncationKeepsSurvivingRows(t *testing.T) 
 	if survivingEnd <= staleSize || survivingEnd >= confirmed {
 		t.Fatalf("fixture cut at %d is not between the stale %d and the confirmed %d", survivingEnd, staleSize, confirmed)
 	}
-	cutter, err := base.OpenFile(path, os.O_RDWR, 0o644)
-	if err != nil {
-		t.Fatalf("open journal to truncate: %v", err)
-	}
-	if err := cutter.Truncate(survivingEnd); err != nil {
-		_ = cutter.Close()
-		t.Fatalf("truncate journal: %v", err)
-	}
-	if err := cutter.Close(); err != nil {
-		t.Fatalf("close truncated journal: %v", err)
-	}
+	truncateJournal(t, base, path, survivingEnd)
 
-	after, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after a partial batch truncation: %v", err)
-	}
+	after := mustCommitted(t, s, "CommittedJournal after a partial batch truncation")
 	if after.Size != survivingEnd {
 		t.Fatalf("boundary size = %d after a partial batch truncation, want the %d that survived: the rows past it are already gone and the ones before it are hidden", after.Size, survivingEnd)
 	}
 	// And it keeps answering the same way while the attributes stay stale, so a
 	// later validation pass does not restore the pre-batch length.
-	again, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("repeated CommittedJournal: %v", err)
-	}
+	again := mustCommitted(t, s, "repeated CommittedJournal")
 	if again.Size != survivingEnd {
 		t.Fatalf("repeated boundary size = %d, want the unchanged %d: validation would reject every scan of this journal", again.Size, survivingEnd)
 	}
@@ -1677,22 +1480,14 @@ func TestCommittedJournalAppendAfterTruncationWithStalePreStatMovesTheGeneration
 	t.Parallel()
 	const path = "/jobs.jsonl"
 	fs := &preStatBlindFs{Fs: afero.NewMemMapFs()}
-	s, err := openFs(fs, path)
-	if err != nil {
-		t.Fatalf("openFs: %v", err)
-	}
-	s.disableSync = true
-	defer func() { _ = s.Close() }()
+	s := openMemStoreFs(t, fs, path)
 
 	for i := range 4 {
 		if err := s.Append(incrementalTestEvent(i)); err != nil {
 			t.Fatalf("append %d: %v", i, err)
 		}
 	}
-	full, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal: %v", err)
-	}
+	full := mustCommitted(t, s, "CommittedJournal")
 	// The attributes to report as "still current" after the truncation, captured
 	// before it: a caching layer that has not learned about the cut answers with
 	// exactly this.
@@ -1710,26 +1505,13 @@ func TestCommittedJournalAppendAfterTruncationWithStalePreStatMovesTheGeneration
 	if cut < 0 {
 		t.Fatalf("fixture journal holds no complete record")
 	}
-	cutter, err := fs.Fs.OpenFile(path, os.O_RDWR, 0o644)
-	if err != nil {
-		t.Fatalf("open journal to truncate: %v", err)
-	}
-	if err := cutter.Truncate(int64(cut + 1)); err != nil {
-		_ = cutter.Close()
-		t.Fatalf("truncate journal: %v", err)
-	}
-	if err := cutter.Close(); err != nil {
-		t.Fatalf("close truncated journal: %v", err)
-	}
+	truncateJournal(t, fs.Fs, path, int64(cut+1))
 
 	fs.blind.Store(true)
 	if err := s.Append(incrementalTestEvent(9)); err != nil {
 		t.Fatalf("append after truncation: %v", err)
 	}
-	after, err := s.CommittedJournal(context.Background())
-	if err != nil {
-		t.Fatalf("CommittedJournal after the append: %v", err)
-	}
+	after := mustCommitted(t, s, "CommittedJournal after the append")
 	if after.Generation <= full.Generation {
 		t.Fatalf("generation = %d after a truncation and an append whose pre-write sample reported stale attributes (size %d against the earlier %d), want it past %d: the fold keeps the deleted rows and misses the new job", after.Generation, after.Size, full.Size, full.Generation)
 	}

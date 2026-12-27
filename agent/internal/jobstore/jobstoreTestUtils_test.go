@@ -1,14 +1,40 @@
 package jobstore
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/provenance"
 )
+
+// openMemStoreFs opens a sync-disabled store over fs at path and closes it when
+// the test finishes.
+func openMemStoreFs(t *testing.T, fs afero.Fs, path string) *Store {
+	t.Helper()
+	s, err := openFs(fs, path)
+	if err != nil {
+		t.Fatalf("openFs: %v", err)
+	}
+	s.disableSync = true
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+// mustCommitted reads s's committed journal boundary, failing the test with
+// what when the read fails.
+func mustCommitted(t *testing.T, s *Store, what string) CommittedJournalState {
+	t.Helper()
+	state, err := s.CommittedJournal(context.Background())
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	return state
+}
 
 // incrementalTestEvent builds a payload-carrying event of a kind chosen by i, so
 // the generated logs exercise every fold and every pointer-bearing field rather
