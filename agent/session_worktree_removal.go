@@ -185,7 +185,7 @@ func (s *Session) worktreeLaneReadRunner(ctx context.Context, run worktree.GitRu
 			argPath := filepath.Clean(args[2])
 			if argPath == cleanLane || argPath == resolvedLane {
 				rewritten := append([]string{"worktree", "unlock", resolvedLane}, args[3:]...)
-				return readRun(rewritten...)
+				return run(rewritten...)
 			}
 		}
 		return run(args...)
