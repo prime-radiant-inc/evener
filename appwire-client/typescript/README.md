@@ -319,8 +319,10 @@ Keep `Band` and `LiveBands` compatible with three-band consumers.
 turn end first among waits. The [web rail](../../docs/product/attention-navigation.md#live-bands-on-the-rail)
 splits out Waiting before it sorts each group. The iPhone Board implements
 the classification in Swift. Waiting needs no new wire state or alert.
-The web shows the working indicator for a wait on running subagents. A
-wait on a job or watch alone has no status dot.
+A Waiting row on the web shows a working indicator only when its
+running-subagent count is positive. The hub can set `wake_pending`
+from a child's state alone. That flag can put the row in Waiting
+without giving it a status dot.
 
 ## Search grouping
 

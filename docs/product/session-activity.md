@@ -321,8 +321,10 @@ armed-watch count, or running-subagent tally on a live session row.
 The counts work with older hubs and still count when `wake_pending` is
 false. A session between turns with a wake source and no request for
 attention belongs in [Waiting](attention-navigation.md#live-bands-on-the-rail).
-A running delegate gives it the working indicator. A job or watch alone
-leaves it unmarked. Waiting can keep a phone subscription and counts as
+Both clients show the working indicator on a Waiting row only when
+its running-subagent count is positive. A child's state can set
+`wake_pending` without raising that count. A job or watch alone also
+leaves the row unmarked. Waiting can keep a phone subscription and counts as
 work in flight for stop notifications. The session's own turn has ended,
 so Waiting alone doesn't enable Stop.
 

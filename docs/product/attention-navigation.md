@@ -124,8 +124,9 @@ the order of failures. **Next needs you** still follows the hub's queue.
   as an approval blocks the turn. It also includes warnings with a wake
   source unless a question, awaited reply, or approval blocks the warning.
 - **Waiting** means the turn ended and a job, delegate, or watch can wake
-  the session. A running delegate gives the row a working dot. A job or
-  watch alone adds no dot. Entering Waiting sends no alert.
+  the session. The working dot appears only when the row lists at least
+  one running subagent. Even a wait on a child can lack the dot if the
+  hub reports only that a wake is pending. Entering Waiting sends no alert.
 - **Idle** includes sessions at rest with nothing armed. The web rail also
   sorts unavailable Live rows into Idle. The shared classifier gives
   offline, ended, and never-loaded sessions no band of their own.
