@@ -117,6 +117,27 @@ function readOnlyEntityThread(ref: string, text: string): ThreadReadResponse {
   });
 }
 
+// A subagent read whose parent owns it: no mutation authority, and an
+// instanceId unless `instanceId: null` models a parent-served delegate read
+// that predates instance ids.
+function retainedChildRead(
+  ref: string,
+  { status = "active", instanceId = "parent-instance" }: { status?: string; instanceId?: string | null } = {},
+): ThreadReadResponse {
+  return readResponse(ref, {
+    status: { type: status },
+    evener: {
+      ref,
+      capabilities: CAPABILITIES,
+      kind: "subagent",
+      parentRef: "local:parent",
+      ...(instanceId === null ? {} : { instanceId }),
+      mutationStateAuthoritative: false,
+      queue: { revision: 1 },
+    },
+  });
+}
+
 // jsdom performs no real layout (every element's offsetHeight is 0, no
 // ResizeObserver) - VirtualList's own test suite stubs this for the exact
 // same reason (see widgets/virtuallist/virtuallist.test.tsx's file-level
@@ -678,20 +699,7 @@ test.each(["active", "idle"])(
   async (status) => {
     vi.mocked(ComposerModule.Composer).mockRestore();
     const fake = connectReadyFakeClient();
-    fake.on("thread/read", () =>
-      readResponse("local:quiet-child", {
-        status: { type: status },
-        evener: {
-          ref: "local:quiet-child",
-          capabilities: CAPABILITIES,
-          kind: "subagent",
-          parentRef: "local:parent",
-          instanceId: "parent-instance",
-          mutationStateAuthoritative: false,
-          queue: { revision: 1 },
-        },
-      }),
-    );
+    fake.on("thread/read", () => retainedChildRead("local:quiet-child", { status }));
     render(
       <ClientProvider client={fake}>
         <Session params={{ ref: "local:quiet-child" }} paneId="p1" focused={true} />
@@ -713,19 +721,7 @@ test.each(["active", "idle"])(
 test("a parent-served delegate without instanceId keeps the handoff", async () => {
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("local:legacy-child", {
-      status: { type: "active" },
-      evener: {
-        ref: "local:legacy-child",
-        capabilities: CAPABILITIES,
-        kind: "subagent",
-        parentRef: "local:parent",
-        mutationStateAuthoritative: false,
-        queue: { revision: 1 },
-      },
-    }),
-  );
+  fake.on("thread/read", () => retainedChildRead("local:legacy-child", { instanceId: null }));
   render(
     <ClientProvider client={fake}>
       <Session params={{ ref: "local:legacy-child" }} paneId="p1" focused={true} />
@@ -822,20 +818,7 @@ test("a retained child keeps Verbosity reachable while the handoff replaces its 
   vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("local:quiet-child", {
-      status: { type: "active" },
-      evener: {
-        ref: "local:quiet-child",
-        capabilities: CAPABILITIES,
-        kind: "subagent",
-        parentRef: "local:parent",
-        instanceId: "parent-instance",
-        mutationStateAuthoritative: false,
-        queue: { revision: 1 },
-      },
-    }),
-  );
+  fake.on("thread/read", () => retainedChildRead("local:quiet-child"));
   render(
     <ClientProvider client={fake}>
       <Session params={{ ref: "local:quiet-child" }} paneId="p1" focused={true} />
@@ -854,20 +837,7 @@ test("a retained child keeps Verbosity reachable while the handoff replaces its 
 test("Open parent focuses an existing parent pane while the address bar already names it", async () => {
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("local:quiet-child", {
-      status: { type: "active" },
-      evener: {
-        ref: "local:quiet-child",
-        capabilities: CAPABILITIES,
-        kind: "subagent",
-        parentRef: "local:parent",
-        instanceId: "parent-instance",
-        mutationStateAuthoritative: false,
-        queue: { revision: 1 },
-      },
-    }),
-  );
+  fake.on("thread/read", () => retainedChildRead("local:quiet-child"));
   const parentPane = workspaceStore.getState().openPane("session", { ref: "local:parent" }, { slot: "main" });
   const childPane = workspaceStore.getState().openPane("session", { ref: "local:quiet-child" }, { slot: "secondary" });
   workspaceStore.getState().focusPane(childPane);
