@@ -225,7 +225,10 @@ The result is readable history only. It does not recover jobs, delegates, task l
 
 Check the session that ran the command. **Jobs** lists its
 background work. A completed foreground command can have retained
-output without appearing there. Ask for the full job ID.
+output without appearing there. Look for the full job ID in the
+shell result, a notice, or the job list. Ask the user for the ID
+only if the evidence is missing or fits several jobs.
+
 An immediate `job_stop` receipt can say `cancelled` while the
 process is still stopping. Check for a terminal record or completion
 notice. A cancelled job can end with exit `-1`. For `stopped`,
