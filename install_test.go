@@ -1226,6 +1226,11 @@ func installTestEnv(t *testing.T, home string, extra map[string]string) []string
 		"GOMODCACHE": goEnv(t, "GOMODCACHE"),
 		"GOCACHE":    goEnv(t, "GOCACHE"),
 		"GOPATH":     goEnv(t, "GOPATH"),
+		// The fixture is a new directory on every run, and Go's build cache keys
+		// a package on its directory unless the paths are trimmed: without this
+		// each run compiles the whole module. Only the paths recorded in the
+		// binary differ from what the install recipe builds by itself.
+		"GOFLAGS": strings.TrimSpace(os.Getenv("GOFLAGS") + " -trimpath"),
 		// The Makefile stages binaries through INSTALL_BUILD_DIR, which
 		// defaults to .build/install. The install integration test runs from
 		// a temporary tracked-working-tree fixture, so this explicit home
