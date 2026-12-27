@@ -108,6 +108,7 @@ test("pane-only Verbosity follows Overview, precedes the first separator, and di
       .getAllByRole("menuitem")
       .map((item) => item.textContent),
   ).toEqual(["Overview", "Verbosity…", "Rename", "Shut down"]);
+  expect(within(menu).getAllByRole("separator")).toHaveLength(2);
 
   await user.click(verbosity);
   expect(onOpenVerbosity).toHaveBeenCalledOnce();
@@ -126,6 +127,7 @@ test("pane-only Find sits with the inspection actions and dispatches its callbac
       .getAllByRole("menuitem")
       .map((item) => item.textContent),
   ).toEqual(["Overview", "Find in session…", "Rename", "Shut down"]);
+  expect(within(menu).getAllByRole("separator")).toHaveLength(2);
 
   await user.click(find);
   expect(onFind).toHaveBeenCalledOnce();
