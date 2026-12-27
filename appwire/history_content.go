@@ -205,6 +205,18 @@ func (item ThreadItem) IsMessage() bool {
 	return item.Type == "userMessage" || item.Type == "agentMessage" || (item.Type == "steering" && item.Source == "user")
 }
 
+// ForMessageWindow preserves selected bodies and the identities needed to
+// count excluded items, merge overlays and resume a bounded transfer.
+func (item ThreadItem) ForMessageWindow() ThreadItem {
+	if item.IsMessage() {
+		return item
+	}
+	return ThreadItem{
+		Type: item.Type, Source: item.Source, ID: item.ID, TurnID: item.TurnID,
+		TranscriptKey: item.TranscriptKey, Version: item.Version, Position: item.Position,
+	}
+}
+
 // Item projects a value copy. Kept payloads share immutable slices with the
 // source; no shared transcript or another subscriber's view is mutated.
 func (s ThreadContentSelection) Item(item ThreadItem) (ThreadItem, bool) {

@@ -450,6 +450,9 @@ func liveTranscriptWindowOwned(
 				Ref: params.Ref, ThreadID: params.ThreadID, IncludeTurns: true, ItemLimit: itemLimit,
 				ThreadWindowParams: windowParams,
 			}
+			if _, local := source.(*appsource.LocalDaemonSource); local && readParams.MessagesOnly() {
+				readParams.ThreadContentParams = appwire.MessageContent()
+			}
 			loadedRead, loadErr := source.ReadThread(ctx, readParams)
 			if loadErr != nil {
 				return transcriptWindowLoadedRange{}, loadErr

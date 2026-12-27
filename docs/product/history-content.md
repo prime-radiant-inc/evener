@@ -269,8 +269,9 @@ can supply the latest execution turn ID. Truncated items with fetch cursors
 still use the retained item store.
 
 For a live local message page the owning hub requests the conversation-only
-content selection from the daemon. The daemon omits diagnostics and the live
-overlay for this non-subscribing window. The index uses stored outlines to
+content selection from the daemon. The daemon omits diagnostics while
+retaining in-progress messages and the live keys for merging tool updates.
+The index uses stored outlines to
 identify large excluded items without loading their journal bodies. It reads
 selected messages in full, including human steering. The transfer keeps the
 type and position of each excluded item so the hub can count omissions and
@@ -279,7 +280,9 @@ Ordinary thread reads and subscriptions keep their own content selection.
 
 Each hub logs a cursorless message window taking at least 500 ms. Compare
 `total_ms` with `source_ms` across `attempts` to separate the hub's own time
-and retry waits from time awaiting the remote hub or daemon. The source and
+and retry waits from time awaiting the remote hub or daemon. Source timing
+covers initial requests and retries. It excludes older-page recovery reads.
+The source and
 returned counts cover turns, items and inline body bytes. They exclude
 attachment arrays, the thread envelope and wire framing. These measurements
 contain no session identifiers, message text or error details.

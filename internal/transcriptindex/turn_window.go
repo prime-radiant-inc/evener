@@ -130,18 +130,11 @@ func (x *Index) resolveTurnWindow(r *reader, selector appwire.ThreadTurnWindow) 
 		result.Candidates[len(result.Candidates)-1].HasLaterItems = true
 	}
 	result.Candidates = append(result.Candidates, selectedFlush...)
-	if !r.messagesOnly {
-		return result, nil
-	}
-	// Include the prelude and unpaired communicate items, which have no index record.
-	for i := range result.Candidates {
-		item := &result.Candidates[i].Item
-		if item.IsMessage() {
-			continue
-		}
-		*item = appwire.ThreadItem{
-			Type: item.Type, Source: item.Source, ID: item.ID, TurnID: item.TurnID,
-			TranscriptKey: item.TranscriptKey, Version: item.Version, Position: item.Position,
+	if r.messagesOnly {
+		// Include the prelude and unpaired communicate items, which have no index record.
+		for i := range result.Candidates {
+			item := &result.Candidates[i].Item
+			*item = item.ForMessageWindow()
 		}
 	}
 	return result, nil

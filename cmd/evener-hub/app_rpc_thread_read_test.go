@@ -3233,6 +3233,9 @@ func TestSessionOperationsTurnsPacksWindowByExactType(t *testing.T) {
 func TestSessionOperationsTurnsContinuesInsideWindowedTurn(t *testing.T) {
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		if params.Selection().Diagnostics() {
+			t.Error("message page requested daemon diagnostics")
+		}
 		items := make([]appwire.ThreadItem, 25)
 		for i := range items {
 			position := appwire.ThreadItemPosition{Entry: uint64(i)}

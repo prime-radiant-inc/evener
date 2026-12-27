@@ -324,6 +324,20 @@ func TestServerAppWireThreadReadIncludesInProgressOverlay(t *testing.T) {
 	if toolItem == nil || toolItem.Output != "ok done" || toolItem.Status != appwire.TurnStatusInProgress {
 		t.Fatalf("tool overlay item=%+v", toolItem)
 	}
+	window := appWireCall[appwire.ThreadReadResponse](t, newAppWireTestConn(t, srv), appwire.MethodThreadRead, appwire.ThreadReadParams{
+		ThreadID: st.threadID, IncludeTurns: true, ThreadContentParams: appwire.MessageContent(),
+		ThreadWindowParams: appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"messages"}},
+	})
+	if len(window.Overlay) != len(data.Overlay) {
+		t.Fatalf("message window carried %d of %d live items", len(window.Overlay), len(data.Overlay))
+	}
+	for i, live := range data.Overlay {
+		got := window.Overlay[i]
+		if got.Key != live.Key || got.HistoryKey != live.HistoryKey || got.Item.Type != live.Item.Type ||
+			got.Item.Text != live.Item.Text || got.Item.Output != "" {
+			t.Errorf("lost live identity, message or exclusion at %d", i)
+		}
+	}
 	if texts := readTexts(data); len(texts) != 1 || texts[0] != "run" {
 		t.Fatalf("history items %q, want only the recorded input", texts)
 	}

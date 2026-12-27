@@ -199,8 +199,13 @@ func (h *threadHistory) turnWindow(c historyCapture, threadRef string, selector 
 		return nil, appwire.SnapshotIdentity{}, "", nil, nil, err
 	}
 	turns = appitempaging.PreserveSelectedTurnShells(turns, servedTurnIDs)
-	if !messagesOnly {
-		overlay = h.capturedOverlay(c)
+	overlay = h.capturedOverlay(c)
+	if messagesOnly {
+		// A streaming reply may not have a journal entry yet. Keep overlay
+		// keys so the Hub can merge a running tool with its recorded call.
+		for i := range overlay {
+			overlay[i].Item = overlay[i].Item.ForMessageWindow()
+		}
 	}
 	return turns, snapshot, resolved.LatestExecutionTurnID, transfer, overlay, nil
 }

@@ -319,11 +319,7 @@ func (s *Server) captureThreadRead(params appwire.ThreadReadParams, threadID str
 		history:      s.appHistoryForID(threadID),
 	}
 	if cut.history != nil {
-		if messagesOnly {
-			cut.capture.epoch = cut.history.Epoch()
-		} else {
-			cut.capture = cut.history.capture()
-		}
+		cut.capture = cut.history.capture()
 		cut.response.Epoch = cut.capture.epoch
 		cut.response.BootGeneration = cut.history.bootGeneration
 	}
