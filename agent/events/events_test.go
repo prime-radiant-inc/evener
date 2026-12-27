@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
@@ -119,9 +120,31 @@ func TestNewDerivesCorrectKind(t *testing.T) {
 			Phase:       "load",
 			Status:      "started",
 		}, events.EventCodeCallActivity},
+		{"SessionActivityChanged", events.SessionActivityChangedData{ThreadID: "parent", SessionID: "parent", Ref: "local:parent", Resources: []appwire.SessionActivityResource{appwire.SessionActivityResourceSummary, appwire.SessionActivityResourceWatches}}, events.EventSessionActivityChanged},
+		{"SessionNameChanged", events.SessionNameChangedData{Name: "new name", Source: "user"}, events.EventSessionNameChanged},
+		{"ModelChanged", events.ModelChangedData{OldProvider: "old-provider", OldModel: "old-model", NewProvider: "new-provider", NewModel: "new-model", ReasoningEffortLevels: []string{"low", "high"}, SupportsReasoning: true, MarkerText: "model changed"}, events.EventModelChanged},
+		{"NextModelChanged", events.NextModelChangedData{Provider: "openai", Model: "gpt-queued", ReasoningEffortLevels: []string{"low", "high"}, SupportsReasoning: true}, events.EventNextModelChanged},
+		{"ReasoningEffortChanged", events.ReasoningEffortChangedData{ReasoningEffort: "high"}, events.EventReasoningEffortChanged},
+		{"SandboxEscalationRequested", events.SandboxEscalationRequestedData{EscalationID: "esc_1", Mode: "workspace-write", Tool: "write_file", Kind: "write", DeniedPath: "/outside/file", Command: "write", OutputSoFar: "partial", PartiallyRan: true}, events.EventSandboxEscalationRequested},
+		{"SandboxEscalationResolved", events.SandboxEscalationResolvedData{EscalationID: "esc_1"}, events.EventSandboxEscalationResolved},
+		{"RoundStarted", events.RoundStartedData{RoundID: "r_1"}, events.EventRoundStarted},
+		{"RoundEnded", events.RoundEndedData{RoundID: "r_1"}, events.EventRoundEnded},
+		{"ExecutionStarted", events.ExecutionStartedData{TurnID: "t_1"}, events.EventExecutionStarted},
+		{"ExecutionEnded", events.ExecutionEndedData{TurnID: "t_1", Status: "completed"}, events.EventExecutionEnded},
+		// A notification turn announces itself through this event and nothing
+		// else, so a mismatched binding routes the one thing that makes such a
+		// turn addressable as some other event entirely.
+		{"TurnStarted", events.TurnStartedData{}, events.EventTurnStarted},
+		{"TurnEnded", events.TurnEndedData{TurnDurationMS: 1234}, events.EventTurnEnded},
+		{"ToolCallRepaired", events.ToolCallRepairedData{ToolName: "edit_file", CallID: "c1", Changes: []string{"alias:old_string:old_str→old_string"}}, events.EventToolCallRepaired},
+		{"NotesUpdated", events.NotesUpdatedData{}, events.EventNotesUpdated},
+		{"UrlsUpdated", events.UrlsUpdatedData{}, events.EventUrlsUpdated},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if got := events.KindOf(tt.data); got != tt.wantKind {
+				t.Errorf("KindOf(%T) = %q, want %q", tt.data, got, tt.wantKind)
+			}
 			ev := events.New(tt.data)
 			if ev.Kind != tt.wantKind {
 				t.Errorf("New(%T).Kind = %q, want %q", tt.data, ev.Kind, tt.wantKind)
