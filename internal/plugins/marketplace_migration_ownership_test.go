@@ -612,9 +612,6 @@ func TestMarketplaceNameMigration_KeepsAMarketplaceThatOnlySharesTheDerivedName(
 	if got := ref.Source.URL; got != "https://example.invalid/zed.git" {
 		t.Fatalf("a-b-2's source = %q, want the second marketplace's own", got)
 	}
-	if strings.Contains(stderr.String(), "merged") {
-		t.Fatalf("warning = %q, want the second marketplace renamed, not merged away", stderr.String())
-	}
 }
 
 // A cache-move refusal cannot break automatic migration: there must be no

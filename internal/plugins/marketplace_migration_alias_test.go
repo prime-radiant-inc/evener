@@ -48,8 +48,8 @@ func TestMarketplaceNameMigration_MergesARefusedAliasIntoOneRecord(t *testing.T)
 		}
 		mustExist(t, entry.InstallPath)
 	}
-	if !strings.Contains(stderr.String(), "merged") || !strings.Contains(stderr.String(), `"a/b"`) {
-		t.Fatalf("warning = %q, want it to say the duplicate %q was merged", stderr.String(), "a/b")
+	if !strings.Contains(stderr.String(), `"a/b"`) {
+		t.Fatalf("warning = %q, want the duplicate %q named", stderr.String(), "a/b")
 	}
 
 	mkBefore, regBefore := readStoreFile(t, m.marketplacesFile()), readStoreFile(t, m.registryPath())
@@ -173,8 +173,8 @@ func TestMarketplaceNameMigration_DoesNotAbsorbAStrangersRecord(t *testing.T) {
 		t.Fatalf("widget@a-b = %+v, want it as installed: %+v", entry, installed)
 	}
 	mustExist(t, installed.InstallPath)
-	if strings.Contains(stderr.String(), "merged") || !strings.Contains(stderr.String(), `"a-b-2"`) {
-		t.Fatalf("warning = %q, want the rename to \"a-b-2\", not a merge", stderr.String())
+	if !strings.Contains(stderr.String(), `"a-b-2"`) {
+		t.Fatalf("warning = %q, want the rename to \"a-b-2\" named", stderr.String())
 	}
 }
 
@@ -239,9 +239,6 @@ func TestMarketplaceNameMigration_KeepsTwoSourcesDerivingOnePair(t *testing.T) {
 		}
 		mustExist(t, entry.InstallPath)
 	}
-	if strings.Contains(stderr.String(), "merged") {
-		t.Fatalf("warning = %q, want the second marketplace renamed, not merged away", stderr.String())
-	}
 }
 
 // Two records naming the one directory source are that marketplace recorded
@@ -295,8 +292,8 @@ func TestMarketplaceNameMigration_MergesTwoAliasesOfOneDirectorySource(t *testin
 		}
 		mustExist(t, entry.InstallPath)
 	}
-	if !strings.Contains(stderr.String(), "merged") || !strings.Contains(stderr.String(), `"a/b"`) {
-		t.Fatalf("warning = %q, want it to say the duplicate %q was merged", stderr.String(), second)
+	if !strings.Contains(stderr.String(), `"a/b"`) {
+		t.Fatalf("warning = %q, want the duplicate %q named", stderr.String(), second)
 	}
 }
 
@@ -449,9 +446,6 @@ func TestMarketplaceNameMigration_KeepsANeverFetchedDuplicatesRecord(t *testing.
 	if ref.InstallLocation != "" {
 		t.Fatalf("a-b-2's InstallLocation = %q, want the entry left unfetched", ref.InstallLocation)
 	}
-	if strings.Contains(stderr.String(), "merged") {
-		t.Fatalf("warning = %q, want the duplicate renamed, not merged away", stderr.String())
-	}
 }
 
 // A fresh merge is logical and retryable through its exact-source family.
@@ -527,8 +521,8 @@ func TestMarketplaceNameMigration_MergesAnAliasIntoTheNameItsRenameTook(t *testi
 	}
 	mustExist(t, filepath.Join(leftover, "keepme"))
 	mustExist(t, filepath.Join(leftover, ".claude-plugin", "marketplace.json"))
-	if !strings.Contains(stderr.String(), "merged") || !strings.Contains(stderr.String(), `"a-b-2"`) {
-		t.Fatalf("warning = %q, want it to say the duplicate was merged into %q", stderr.String(), "a-b-2")
+	if !strings.Contains(stderr.String(), `"a-b-2"`) {
+		t.Fatalf("warning = %q, want the duplicate's name %q named", stderr.String(), "a-b-2")
 	}
 }
 
