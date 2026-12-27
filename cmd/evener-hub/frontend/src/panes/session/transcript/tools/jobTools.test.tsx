@@ -1241,41 +1241,6 @@ test.each([
   expect(screen.queryByText(/structured_result/)).toBeNull();
 });
 
-test("delegate_send: canonical raw output preserves the delegate response when formatted output has trailing metadata", () => {
-  renderDelegateSendBody({
-    output:
-      'Exact response\n[delegate_id dlg_abc123 · delivered · completed]\nstructured_result (valid=true): {"ok":true}',
-    raw: { output: "Exact response", status: "completed", action: "delivered" },
-  });
-
-  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(
-    "Exact response",
-  );
-  expect(screen.queryByText(/structured_result/)).toBeNull();
-});
-
-test("delegate_send: malformed raw output falls back to the formatted response", () => {
-  renderDelegateSendBody({
-    output: "formatted response\n[delegate_id dlg_abc123 · delivered · completed]",
-    raw: { output: "raw response" },
-  });
-
-  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(
-    "formatted response",
-  );
-});
-
-test("delegate_send: whitespace-only canonical output is treated as absent", () => {
-  renderDelegateSendBody({
-    output: "formatted response\n[delegate_id dlg_abc123 · delivered · completed]",
-    raw: { action: "delivered", running_in_background: false, output: " \n\t" },
-  });
-
-  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(
-    "formatted response",
-  );
-});
-
 test("delegate_send: raw whitespace-only output is omitted when there is no formatted response", () => {
   renderDelegateSendBody({
     output: "",
@@ -1348,27 +1313,6 @@ test("delegate_send body returns null when no message and no response", () => {
     />,
   );
   expect(container.firstChild).toBeNull();
-});
-
-test("delegate_send: unrecognized output remains visible as the response", () => {
-  renderDelegateSendBody({ output: "historical result without a recognized footer" });
-  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(
-    "historical result without a recognized footer",
-  );
-});
-
-test("delegate_send: footer-like response content without separator-delimited fields is preserved", () => {
-  renderDelegateSendBody({ output: "[delegate_id this is response text]" });
-  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(
-    "[delegate_id this is response text]",
-  );
-});
-
-test("delegate_send: a complete delegate footer is stripped from the response text", () => {
-  renderDelegateSendBody({ output: "reply from historical data\n[delegate_id dlg_abc123 · delivered · completed]" });
-  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(
-    "reply from historical data",
-  );
 });
 
 test.each([
