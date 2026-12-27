@@ -1550,8 +1550,19 @@ func dedupeRoots(roots []string) []string {
 // through symlinks and the missing rest appended, so a path that does not exist
 // yet is still placed where creating it would land.
 func resolveExistingPrefix(p string) string {
-	return StripDataVolumeAlias(canonicalizeLongestPrefix(p, evalSymlinksSharingParents(os.Lstat)))
+	return resolvePrefixWith(p, evalSymlinksSharingParents(prefixLstat))
 }
+
+// resolvePrefixWith is resolveExistingPrefix over eval, so the paths of one
+// judgment can share eval and read each ancestor once between them.
+func resolvePrefixWith(p string, eval func(string) (string, error)) string {
+	return StripDataVolumeAlias(canonicalizeLongestPrefix(p, eval))
+}
+
+// prefixLstat reads a path without following it, to find where the path's
+// existing prefix resolves through symlinks. A test swaps it to count how
+// often one resolution rereads a path.
+var prefixLstat = os.Lstat
 
 // withResolvedMasks adds the symlink-resolved location of each masked path that
 // is reached through a symlink (for one not created yet, where creating it
@@ -1702,6 +1713,9 @@ func underByIdentity(p, dir string) bool {
 type pathReads struct {
 	identities map[string]os.FileInfo // a nil entry: the path does not exist
 	prefixes   map[string]string
+	// one walk for the whole judgment, so the ancestors of the paths it
+	// resolves are each read once between them
+	eval func(string) (string, error)
 }
 
 // sameFile reports whether a and b both exist and are the same file.
@@ -1744,7 +1758,10 @@ func (reads *pathReads) existingPrefix(p string) string {
 	if prefix, read := reads.prefixes[p]; read {
 		return prefix
 	}
-	prefix := resolveExistingPrefix(p)
+	if reads.eval == nil {
+		reads.eval = evalSymlinksSharingParents(prefixLstat)
+	}
+	prefix := resolvePrefixWith(p, reads.eval)
 	if reads.prefixes == nil {
 		reads.prefixes = map[string]string{}
 	}
@@ -1842,7 +1859,7 @@ func unmaskedContentRoots(candidates, masked, configMasks, writeRoots []string, 
 		// One not created yet resolves to where creating it would land.
 		resolved := resolveExistingPrefix(root)
 		if slices.ContainsFunc(writeRoots, func(w string) bool { return identifier.PathUnder(w, resolved) || identifier.PathUnder(resolved, w) }) ||
-			carveOutEscapes(resolved, root, masked) {
+			carveOutEscapes(resolved, root, masked, reads) {
 			continue
 		}
 		// The checks above compare spellings; on a case-insensitive volume a
@@ -1982,7 +1999,8 @@ func (rp ResolvedPolicy) maskOverlapsCarveOut(root string) bool {
 // its own mask through a symlink at or below that mask.
 // The backends re-grant a carve-out at its real path, so such a root would
 // re-expose that other mask. Masks are compared both as written and resolved.
-func carveOutEscapes(resolved, root string, masked []string) bool {
+// reads holds what the judgments of one resolution have read.
+func carveOutEscapes(resolved, root string, masked []string, reads *pathReads) bool {
 	if isUnderAnyRoot(resolved, defaultPseudoFSPaths) {
 		return true
 	}
@@ -1997,14 +2015,14 @@ func carveOutEscapes(resolved, root string, masked []string) bool {
 	var own []string
 	for _, m := range masked {
 		if identifier.PathUnder(root, m) {
-			own = append(own, resolveExistingPrefix(m))
+			own = append(own, reads.existingPrefix(m))
 		}
 	}
 	isOwn := func(m string) bool {
 		if slices.Contains(own, m) {
 			return true
 		}
-		return slices.Contains(own, resolveExistingPrefix(m))
+		return slices.Contains(own, reads.existingPrefix(m))
 	}
 	for _, m := range masked {
 		if !identifier.PathUnder(root, m) && isOwn(m) {
@@ -2015,7 +2033,7 @@ func carveOutEscapes(resolved, root string, masked []string) bool {
 			// place inside it, so a symlink at or below the mask cannot redirect
 			// the re-grant to the config root or the store's metadata.
 			rel, err := filepath.Rel(m, root)
-			if err != nil || resolved != filepath.Join(resolveExistingPrefix(m), rel) {
+			if err != nil || resolved != filepath.Join(reads.existingPrefix(m), rel) {
 				return true
 			}
 			continue
@@ -2023,7 +2041,7 @@ func carveOutEscapes(resolved, root string, masked []string) bool {
 		if identifier.PathUnder(resolved, m) {
 			return true
 		}
-		if identifier.PathUnder(resolved, resolveExistingPrefix(m)) {
+		if identifier.PathUnder(resolved, reads.existingPrefix(m)) {
 			return true
 		}
 	}
