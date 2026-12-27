@@ -106,7 +106,12 @@ version can conceal a change. Compare the full revision instead.
   can advance it.
 - For a relative plugin in a Git marketplace, it is the tree ID
   of the selected path. A catalog-only change outside that tree
-  can leave the installed manifest unchanged.
+  can leave the installed manifest unchanged. A symlink in the
+  plugin can point to a regular file elsewhere in the same checkout.
+  Installation copies the target's bytes. A change to that file
+  alone leaves the plugin tree ID unchanged, so Upgrade keeps the
+  old copy. Keep shared release files in the plugin tree or change a
+  tracked file there, such as the manifest version, with each release.
 - A directory served in place has no recorded revision, even if
   the directory itself is a Git working tree.
 

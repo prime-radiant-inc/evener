@@ -96,7 +96,11 @@ Evener does not prepend `metadata.pluginRoot`.
    revision. The CLI list shows an empty `gitCommitSha` in that case.
 4. To test a relative source, register a test catalog on a moving
    Git branch. Confirm the commit changing the plugin's files is
-   available on that branch at the registered source. Then run
+   available on that branch at the registered source. Check that
+   the plugin directory's tree ID changed. If a symlink in the
+   plugin points outside it, changing only the target can leave
+   the old bytes installed. Ask the publisher to keep the file in the plugin
+   tree or commit a tracked change there too. Then run
    `evener plugin marketplace refresh MARKETPLACE`. Review the change
    and use `evener plugin upgrade PLUGIN@MARKETPLACE` for the approved
    test. Compare revisions even if the version stays the same. After a failed
