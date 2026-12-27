@@ -97,7 +97,10 @@ Change defaults for new sessions under **Settings → Agent setup**, or ask Even
 
 The hub's own options live in `~/.config/evener/hub.toml`, which you only need to change a default. Every key is in the [hub settings reference](../internal/bundled/skills/operating-evener/references/hub.md). Restart the hub after editing it.
 
-`api_log` records every request to your model provider, including your code and prompts. It's off by default.
+Leave `api_log` off unless you need to [diagnose a provider call](security.md#share-diagnostics-safely).
+It can save your prompts, code, and the model's replies. The hub default
+applies when it starts a new Evener process, including on resume. An explicit
+launch setting takes precedence. Running processes keep their own setting.
 
 To dictate prompts, open **Settings → Hub** and pick a provider and transcription model. Your audio goes to that provider and is billed to your account there.
 

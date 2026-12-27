@@ -131,12 +131,9 @@ type Config struct {
 	// knob is on, and a boot with the knob off discards it, so sessions that
 	// stopped before the knob was enabled are never resumed.
 	ResumeKilledSessionsOnBoot bool `toml:"resume_killed_sessions_on_boot"`
-	// APILog is the hub's default for durable API-request logging on the
-	// evener serve daemons it spawns: true passes --api-log on, so every
-	// provider request and response body is recorded to the session's
-	// .api.jsonl. It is a floor, not a force: launch config layers that set
-	// api_log explicitly (either direction) win over it. Defaults to false —
-	// API-request logging is opt-in because its records are large.
+	// APILog selects --api-log on or off for spawned daemons when no
+	// launch layer makes an explicit choice. Recording defaults to off
+	// because the session's .api.jsonl can contain large, private bodies.
 	APILog bool `toml:"api_log"`
 	// HostProbeTimeout is the owner-adjustable deadline for one
 	// evener/host/running round trip (deploy pipeline 08b §6 step 2: the plan's

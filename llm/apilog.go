@@ -112,8 +112,7 @@ func NewSessionAPILogger(stateDir string) (*APILogger, error) {
 // NewSessionAPILogger routes — creating and privately locking each session's
 // file so ReserveSession/ReleaseSession ownership behaves identically — but
 // discards durable appends. This is the attach mode for sessions that did not
-// opt into API-request logging: the ownership file stays empty instead of
-// persisting every provider request and response body.
+// opt into API-request logging. The file may hold earlier records.
 func NewSessionOwnershipAPILogger(stateDir string) (*APILogger, error) {
 	return newSessionAPILogger(stateDir, true)
 }
@@ -355,7 +354,8 @@ func (s *apiAttemptSettlementStream) Close() error {
 	return err
 }
 
-// AppendAttempt durably appends one canonical provider-attempt record.
+// AppendAttempt writes one attempt in recording mode. Settlement, release,
+// or close syncs the file.
 func (l *APILogger) AppendAttempt(ctx context.Context, rec apilog.APIAttemptRecord) error {
 	failure := APILogFailure{
 		Operation: "append_attempt", SessionID: apiLogSessionID(ctx),

@@ -93,22 +93,22 @@ directory name contains glob characters such as brackets.
 
 ## API request logging
 
+The hub passes `--api-log on` or `--api-log off` to each `evener serve`
+process it starts. An explicit launch setting wins in either direction.
+Otherwise `applyHubAPILogDefault` uses `api_log` from `hub.toml` (default
+`false`). The `evener/launch/resolve` preview reports `hub` provenance
+for this default. The hub requires `launch-check` to advertise `api-log`
+so an older binary cannot silently enable recording.
 
-`api_log` controls the hub's default for durable API-request logging on the
-`evener serve` daemons it spawns: `true` passes `--api-log on`, recording every
-provider request and response body to the session's
-`<state-dir>/sessions/<SID>.api.jsonl` for post-mortem inspection. It defaults to
-`false` because those records grow with every model call. The hub's value is
-always passed explicitly (`--api-log on` or `--api-log off`) rather than left to
-the spawned binary's own default, so the opt-out cannot be defeated by an older
-`evener` on `PATH` that still records by default. The hub also refuses to launch
-a binary whose `launch-check` does not advertise the `api-log` flag (see
-`launch_flags` in the launch contract), reporting an upgrade error up front
-instead of letting the launch die on the unknown flag. It is a floor, not a
-force: launch config layers that set `api_log` explicitly (either direction)
-win over the hub-wide value. The `evener/launch/resolve` preview reports the
-same floor (provenance `hub`), so what the Launch settings show matches what a
-spawned session actually runs with.
+A running daemon keeps its setting across hub restarts. When the hub
+spawns a replacement for a saved session, `resumeRequestForConfig` can
+resolve launch files again. A failed resolution leaves the hub default
+in effect. A one-time override on the original launch may therefore
+differ from the setting on resume.
+
+See [Provider attempts](../../llm/apilog/README.md) for the private file,
+its role in session ownership even with logging off, and the limits of
+request and response capture.
 
 ## Session plugin selection
 

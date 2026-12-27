@@ -210,7 +210,7 @@ These apply to this run only. For saved settings, see [Configuration](configurat
 | `--provider-idle-timeout` | `10m` | longest silence from the provider; no total limit |
 | `--openai-responses-continuation` | `off` | `off` or `auto` |
 | `--commit-provenance` | `coauthor` | record session details in commit messages the model writes: `coauthor` or `off` |
-| `--api-log` | `off` | `on` records every provider request and response to `<state-dir>/sessions/<id>.api.jsonl` |
+| `--api-log` | `off` | `on` saves provider attempts in `<state-dir>/sessions/<id>.api.jsonl`. [Keep the log private](security.md#share-diagnostics-safely). |
 | `--export-atif` | unset | write an ATIF v1.7 trajectory here when the session closes. OpenAI's per-item `usage.attribution` is exported only for turns recorded with this flag on |
 | `--export-atif-provider-handles` | `redacted` | `redacted` or `raw-local` |
 | `--cpu-profile` | unset | write a CPU profile to this file |
