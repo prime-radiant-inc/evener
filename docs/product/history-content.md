@@ -268,8 +268,9 @@ serving facts still opens with a windowed thread read so that older hubs
 can supply the latest execution turn ID. Truncated items with fetch cursors
 still use the retained item store.
 
-For a live local message page the owning hub requests the conversation-only
-content selection from the daemon. The daemon omits diagnostics while
+For live message pages the owning hub requests conversation content from
+the daemon. The controller also forwards this selection when it needs a
+snapshot from the owning hub for serving facts. The daemon omits diagnostics while
 retaining in-progress messages and the live keys for merging tool updates.
 The index uses stored outlines to
 identify large excluded items without loading their journal bodies. It reads
@@ -282,9 +283,9 @@ Each hub logs a cursorless message window taking at least 500 ms. Compare
 `total_ms` with `source_ms` across `attempts` to separate the hub's own time
 and retry waits from time awaiting the remote hub or daemon. Source timing
 covers initial requests and retries. It excludes older-page recovery reads.
-The source and
-returned counts cover turns, items and inline body bytes. They exclude
-attachment arrays, the thread envelope and wire framing. These measurements
+Source counts include incoming turns and live overlay items. Returned counts
+cover the packed turns. Both count inline body bytes and exclude attachment
+arrays, the thread envelope and wire framing. These measurements
 contain no session identifiers, message text or error details.
 
 Window and item cursors are hub-owned and bind the requested ref, source

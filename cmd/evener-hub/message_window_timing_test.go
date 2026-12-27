@@ -24,7 +24,11 @@ func TestSlowMessageWindowAcrossHubs(t *testing.T) {
 		thread := appwire.Thread{ID: "private-thread", SessionID: "private-thread", Source: "local", Evener: appwire.EvenerThread{Ref: "local:private-thread"}}
 		daemon := &windowReadCapableManagerSource{&managerReadSource{
 			scriptedAppSource: &scriptedAppSource{id: "local", thread: thread},
-			pages: map[string]appwire.ThreadTurnsListResponse{"": {Data: []appwire.Turn{{
+			overlay: []appwire.OverlayItem{{
+				Kind: appwire.OverlayStream, Key: "stream:private-id:agentMessage", TurnID: "private-turn",
+				Item: appwire.ThreadItem{Type: "agentMessage", Text: "private-live"},
+			}},
+			pages: map[string]appwire.ThreadTurnsListResponse{"": {LatestExecutionTurnID: "private-turn", Data: []appwire.Turn{{
 				ID: "private-turn", Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFull,
 				Items: []appwire.ThreadItem{
 					{Type: "reasoning", ID: "private-a", Text: "private-trace", TranscriptKey: "private-a", Position: &appwire.ThreadItemPosition{Entry: 1}},
@@ -33,47 +37,73 @@ func TestSlowMessageWindowAcrossHubs(t *testing.T) {
 			}}}},
 		}}
 		owner := newProjectReadOperations(t, cfg, daemon)
-		appserver.HandleTyped(owner.server.Router(), appwire.MethodThreadTurnsList, owner.turns)
+		appserver.HandleThreadHistory(owner.server.Router(), func(ctx context.Context, p appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			return owner.Read(withHostRoutingOrigin(ctx, hostRoutingOriginBridge), p)
+		}, owner.turns)
 		peer := slowReadTestClient(t, owner.server)
 		defer peer.Close()
 		remote := appsource.NewRemoteHubSource("private-host", nil, func(context.Context, string) (*appwire.Client, error) {
 			time.Sleep(100 * time.Millisecond)
 			return peer, nil
 		})
+		cfg.RelayHooks.BeforeReadThread = nil
 		controller := newProjectReadOperations(t, cfg, remote)
 		params := appwire.ThreadTurnsListParams{
 			Ref: "private-host:private-thread", TurnWindow: &appwire.ThreadTurnWindow{Latest: 2},
 			ItemTypes: []string{"messages"},
 		}
-		page, err := controller.turns(t.Context(), params)
-		if err != nil || len(page.Data) != 1 || len(page.Data[0].Items) != 1 {
-			t.Fatalf("message window = %+v, %v", page, err)
-		}
-		if bytes.Contains(logs.Bytes(), []byte("private-")) {
-			t.Fatal("window log includes private request or response data")
-		}
-		dec := json.NewDecoder(&logs)
-		for _, want := range []struct {
-			source               string
-			ms, items, bodyBytes float64
-		}{
-			{"daemon", 600, 2, 23},
-			{"remote", 700, 1, 10},
-		} {
-			var got map[string]any
-			if err := dec.Decode(&got); err != nil {
-				t.Fatalf("%s timing: %v", want.source, err)
+		for _, servingFacts := range []bool{false, true} {
+			ctx := t.Context()
+			remoteItems, remoteBytes := 2.0, 22.0
+			if servingFacts {
+				ctx = appwire.WithHistoryServingFacts(ctx)
+				// The snapshot includes the live overlay alongside its packed turns.
+				remoteItems, remoteBytes = 3, 34
 			}
-			if got["source"] != want.source || got["source_ms"] != want.ms || got["total_ms"] != want.ms ||
-				got["source_items"] != want.items || got["source_body_bytes"] != want.bodyBytes ||
-				got["items"] != float64(1) || got["body_bytes"] != float64(10) || got["failed"] != false {
-				t.Errorf("%s timing = %v", want.source, got)
+			page, err := controller.turns(ctx, params)
+			if err != nil || len(page.Data) != 1 || len(page.Data[0].Items) != 2 || page.Data[0].Items[1].Text != "private-live" {
+				t.Fatalf("message window = %+v, %v", page, err)
 			}
-		}
-		if dec.More() {
-			t.Fatal("duplicate window timings")
+			if servingFacts && (page.LatestExecutionTurnID != "private-turn" || page.ServingFacts == nil || page.ServingFacts.ServedFrom != "live-daemon") {
+				t.Fatalf("missing execution frontier or serving identity: %+v", page)
+			}
+			if p := daemon.readParams[len(daemon.readParams)-1]; p.Selection().Diagnostics() || p.Subscribe {
+				t.Errorf("message window (serving facts = %v) requested diagnostics or a subscription", servingFacts)
+			}
+			if bytes.Contains(logs.Bytes(), []byte("private-")) {
+				t.Fatal("window log includes private request or response data")
+			}
+			dec := json.NewDecoder(&logs)
+			for _, want := range []struct {
+				source               string
+				ms, items, bodyBytes float64
+			}{
+				{"daemon", 600, 3, 35},
+				{"remote", 700, remoteItems, remoteBytes},
+			} {
+				var got map[string]any
+				if err := dec.Decode(&got); err != nil {
+					t.Fatalf("%s timing: %v", want.source, err)
+				}
+				if got["source"] != want.source || got["source_ms"] != want.ms || got["total_ms"] != want.ms ||
+					got["source_items"] != want.items || got["source_body_bytes"] != want.bodyBytes ||
+					got["items"] != float64(2) || got["body_bytes"] != float64(22) || got["failed"] != false {
+					t.Errorf("%s timing = %v", want.source, got)
+				}
+			}
+			if dec.More() {
+				t.Fatal("duplicate window timings")
+			}
 		}
 		daemonDelay = 0
+		if _, err := peer.ThreadRead(t.Context(), appwire.ThreadReadParams{
+			Ref: thread.Evener.Ref, IncludeTurns: true, ThreadWindowParams: params.ThreadWindowParams,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !daemon.readParams[len(daemon.readParams)-1].Selection().Diagnostics() {
+			t.Error("ordinary snapshot dropped diagnostics")
+		}
 		if _, err := controller.turns(t.Context(), params); err != nil || logs.Len() != 0 {
 			t.Fatalf("fast window returned %v and logged %d bytes", err, logs.Len())
 		}

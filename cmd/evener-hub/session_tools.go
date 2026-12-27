@@ -1296,6 +1296,14 @@ func (o *sessionOperations) Read(ctx context.Context, params appwire.ThreadReadP
 	// bridge-connection subscription no hub owns a consumer for and no side
 	// can retire.
 	if hostRoutingOrigin(ctx) == hostRoutingOriginBridge && !params.Subscribe {
+		// Manager needs a snapshot for serving facts and the execution frontier.
+		// Normalization keeps its diagnostics preference in the request context.
+		if appserver.IsMessageWindowSnapshot(ctx, params) {
+			ctx, timing := startMessageWindowTiming(ctx)
+			read, err := o.readCore(ctx, params, false, readMessageWindow)
+			timing.log(o.relays, read.Thread.Turns, err != nil)
+			return read, err
+		}
 		return o.read(ctx, params, false)
 	}
 	return o.read(ctx, params, true)
@@ -1550,10 +1558,9 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			response.Thread.Turns = nil
 			return &hubThreadReadResult{response: response}, nil
 		}
-		// The owner packs exclusions and continuations, but never returns
-		// the thread envelope for a turns list. Request only message bodies
-		// on the local window transfer, keeping every other read unchanged.
-		if _, local := target.(*appsource.LocalDaemonSource); local && mode == readMessageWindow && readParams.MessagesOnly() {
+		// Carry the conversation selection across a snapshot bridge as well
+		// as on the owning hub's daemon read. The owner still packs the page.
+		if mode == readMessageWindow && readParams.MessagesOnly() {
 			readParams.ThreadContentParams = appwire.MessageContent()
 		}
 		timing, _ := readCtx.Value(messageWindowTimingKey{}).(*messageWindowTiming)
@@ -1564,10 +1571,12 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		result, err := relays.readThreadWithSubscription(readCtx, target, readParams, capture)
 		if timing != nil {
 			var turns []appwire.Turn
+			var overlay []appwire.OverlayItem
 			if result != nil {
 				turns = result.response.Thread.Turns
+				overlay = result.response.Overlay
 			}
-			timing.record(target, started, turns)
+			timing.record(target, started, turns, overlay)
 		}
 		return result, err
 	}

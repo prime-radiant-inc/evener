@@ -244,7 +244,7 @@ var threadReadAfterCutHook func()
 // projection gate. Projection and disk reads happen only after releasing it.
 // Legacy calls retain their existing capture behavior.
 func (s *Server) appThreadReadCutForRequest(ctx context.Context, params appwire.ThreadReadParams) (cut appThreadReadCut) {
-	messagesOnly := params.IncludeTurns && !params.Subscribe && params.MessagesOnly() && !appserver.HistoryDiagnosticsRequested(ctx)
+	messagesOnly := appserver.IsMessageWindowSnapshot(ctx, params)
 	capture := func() { cut = s.captureThreadRead(params, s.appThreadIDForRead(params), messagesOnly) }
 	if appwire.HistoryServingFactsRequested(ctx) {
 		s.appServer.CommitProjection(func() []appserver.SequencedNotification { capture(); return nil })

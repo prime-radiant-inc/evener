@@ -250,10 +250,10 @@ func (o *sessionOperations) turns(ctx context.Context, p appwire.ThreadTurnsList
 	p.Ref = canonicalTurnsListRef(p.Ref, p.ThreadID)
 	if p.Cursor == "" {
 		messagesOnly := p.MessagesOnly()
-		if messagesOnly && o.relays != nil {
-			timing := &messageWindowTiming{started: time.Now(), source: "none"}
-			ctx = context.WithValue(ctx, messageWindowTimingKey{}, timing)
-			defer func() { timing.log(o.relays.log, result.Data, resultErr != nil) }()
+		if messagesOnly {
+			var timing *messageWindowTiming
+			ctx, timing = startMessageWindowTiming(ctx)
+			defer func() { timing.log(o.relays, result.Data, resultErr != nil) }()
 		}
 		// A messages-only client needs no thread metadata. A caller asking
 		// for serving facts also needs the execution frontier, which only
@@ -364,7 +364,7 @@ func liveTranscriptWindowOwned(
 				started := time.Now()
 				response, err := remote.ListTurns(readCtx, params)
 				if timing != nil {
-					timing.record(remote, started, response.Data)
+					timing.record(remote, started, response.Data, nil)
 				}
 				return response, err
 			})

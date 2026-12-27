@@ -47,10 +47,11 @@ func HandleThreadHistory(router *Router, read apphistory.ReadFunc, list apphisto
 	})
 }
 
-// HistoryDiagnosticsRequested keeps the client's preference available inside
-// the projection gate after window normalization consumes the coarse flags.
-func HistoryDiagnosticsRequested(ctx context.Context) bool {
-	return historyContent(ctx).Selection().Diagnostics()
+// IsMessageWindowSnapshot distinguishes a compact transfer from an ordinary
+// read that still needs diagnostics. Window normalization consumes the coarse
+// flags, but the request filter retains the original diagnostics selection.
+func IsMessageWindowSnapshot(ctx context.Context, params appwire.ThreadReadParams) bool {
+	return params.IncludeTurns && !params.Subscribe && params.MessagesOnly() && !historyContent(ctx).Selection().Diagnostics()
 }
 
 func historyContent(ctx context.Context) *apphistory.Filter {
