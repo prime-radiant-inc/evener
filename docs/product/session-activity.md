@@ -1285,9 +1285,13 @@ clears both windows and marks the read as failed. For a finished
 job still on screen, it retries a failed tail read with backoff.
 
 The [job log](../../ios/Packages/EvenerUI/Sources/EvenerUI/Evidence/JobLogView.swift)
-loads earlier output as its upper boundary comes into view. It distinguishes
-an unloaded gap from bytes Evener no longer keeps. Scrolling back
-pauses automatic following. Tail reads continue. If more than 4 KiB
+loads earlier output as its upper boundary comes into view. Once the
+reader reaches the retained limit, “Earlier output is no longer kept”
+means the hub discarded the start of the log. Between two loaded
+sections, “not loaded” counts all the missing bytes. The hub may
+already have discarded some of them.
+
+Scrolling back pauses automatic following. Tail reads continue. If more than 4 KiB
 arrives between reads, the new page can replace the live window,
 including lines on screen. A separate older window survives if its
 bytes still agree with the log. Jump to the end resumes following.
