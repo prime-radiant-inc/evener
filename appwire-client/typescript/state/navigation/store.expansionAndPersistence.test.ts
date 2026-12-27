@@ -1,37 +1,12 @@
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { FakeClient } from "../../testing/fakeClient";
 import { capability, manifest, wireSnapshot } from "../../testing/navigation";
 import { memoryNavigationPersistence } from "../../testing/navigationPersistence";
+import { emptyManifest, flush, init, registerNavigationStoreLifecycle, store } from "../../testing/navigationStore";
 import type { NavigationReadParams, NavigationReadResponse } from "../../types.gen";
 import { createNavigationStore, type NavigationStore, projectNodeExpansionKey } from "./store";
 
-// One store per test: the contract is about a store instance, not a singleton.
-let store: NavigationStore;
-
-beforeEach(() => {
-  store = createNavigationStore({ persistence: memoryNavigationPersistence() });
-});
-
-const flush = async () => {
-  for (let i = 0; i < 64; i++) await Promise.resolve();
-};
-
-const emptyManifest = (overrides = {}) => manifest(overrides);
-
-type NavigationScript = (params: NavigationReadParams) => NavigationReadResponse | Promise<NavigationReadResponse>;
-
-const init = async (script: NavigationScript) => {
-  const client = new FakeClient("ready");
-  client.on("evener/navigation/read", script);
-  store.init(client, capability());
-  await flush();
-  return client;
-};
-
-afterEach(() => {
-  store.reset();
-  vi.unstubAllGlobals();
-});
+registerNavigationStoreLifecycle();
 
 // The instance capabilities the contract above does not reach: two stores at
 // once, and the persistence port's own reads and writes.

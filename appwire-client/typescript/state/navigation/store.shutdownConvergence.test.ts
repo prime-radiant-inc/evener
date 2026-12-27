@@ -1,42 +1,19 @@
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { deferred } from "../../testing/deferred";
-import { FakeClient } from "../../testing/fakeClient";
-import { capability, manifest, wireSnapshot } from "../../testing/navigation";
-import { memoryNavigationPersistence } from "../../testing/navigationPersistence";
+import { wireSnapshot } from "../../testing/navigation";
+import {
+  emptyManifest,
+  flush,
+  generation,
+  init,
+  registerNavigationStoreLifecycle,
+  store,
+} from "../../testing/navigationStore";
 import { navigationInvalidatedNotification } from "../../testing/notifications";
-import type { NavigationInvalidatedPayload, NavigationReadParams, NavigationReadResponse } from "../../types.gen";
+import type { NavigationInvalidatedPayload, NavigationReadParams } from "../../types.gen";
 import { selectGlobalRows } from "./selectors";
-import { createNavigationStore, type NavigationStore } from "./store";
 
-// One store per test: the contract is about a store instance, not a singleton.
-let store: NavigationStore;
-
-beforeEach(() => {
-  store = createNavigationStore({ persistence: memoryNavigationPersistence() });
-});
-
-const generation = "generation_test";
-
-const flush = async () => {
-  for (let i = 0; i < 64; i++) await Promise.resolve();
-};
-
-const emptyManifest = (overrides = {}) => manifest(overrides);
-
-type NavigationScript = (params: NavigationReadParams) => NavigationReadResponse | Promise<NavigationReadResponse>;
-
-const init = async (script: NavigationScript) => {
-  const client = new FakeClient("ready");
-  client.on("evener/navigation/read", script);
-  store.init(client, capability());
-  await flush();
-  return client;
-};
-
-afterEach(() => {
-  store.reset();
-  vi.unstubAllGlobals();
-});
+registerNavigationStoreLifecycle();
 
 test("shutdown convergence follows the invalidation receipt when one arrives", async () => {
   let revision = 1;

@@ -1,28 +1,9 @@
 import { expect, test } from "vitest";
 import type { ItemModel, ThreadModel, TurnModel } from "./model";
-import { applyHistory, testHydrateV6 } from "./testing/reducerTestKit";
+import { applyHistory, testHydrateV6, toolModelTurn } from "./testing/reducerTestKit";
 import { markItemTextOmitted } from "./transcriptItems";
 import { mergeTurnHistory, mergeTurnHistoryWithFolds } from "./turnHistoryMerge";
 import type { ThreadItem } from "./types.gen";
-
-function toolModelTurn(turnId: string, item: Partial<ItemModel> & Pick<ItemModel, "id" | "callId">): TurnModel {
-  const { id, callId, ...overrides } = item;
-  return {
-    id: turnId,
-    status: "completed",
-    items: [
-      {
-        ...overrides,
-        id,
-        turnId,
-        type: overrides.type ?? "commandExecution",
-        text: overrides.text ?? "",
-        toolName: overrides.toolName ?? "shell",
-        callId,
-      },
-    ],
-  };
-}
 
 function orderedHistoryTurn(id: string, entry?: number): TurnModel {
   return {

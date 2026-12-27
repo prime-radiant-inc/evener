@@ -3,6 +3,7 @@ import { decodeHistoryServingResponse } from "./historyServing";
 import type { ItemModel, ThreadModel, TurnModel } from "./model";
 import { applyNotification } from "./reducer";
 import { applyHistory, positionedFragmentTurn, testHydrateV6, testThread } from "./testing/reducerTestKit";
+import { historyRead, normalHistoryPage } from "./testing/transcriptHistoryTestKit";
 import { currentTranscriptState, decodeCurrentTranscriptState } from "./transcriptCache";
 import {
   applyReadModel,
@@ -20,31 +21,6 @@ import {
 } from "./transcriptHistory";
 import { itemIsIdentityOnly, markItemIdentityOnly, markItemTextOmitted } from "./transcriptItems";
 import type { OverlayItem, ThreadHistoryTurnsListResponse, ThreadReadResponse, Turn } from "./types.gen";
-
-// A v6 read response for the standard test thread. `olderCursor` absent is a
-// source read that named no older history; a value is the opaque continuation.
-function historyRead(olderCursor?: string): ThreadReadResponse {
-  return {
-    thread: testThread(),
-    bootGeneration: "",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 1 },
-    ...(olderCursor === undefined ? {} : { olderCursor }),
-  } as ThreadReadResponse;
-}
-
-function normalHistoryPage(length: number, data: Turn[]): ThreadHistoryTurnsListResponse {
-  return {
-    data,
-    bootGeneration: "",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length },
-    servedFrom: "live-daemon",
-    instanceId: "daemon",
-    asOf: "2026-11-08T00:00:00Z",
-    nextCursor: "older-page",
-  };
-}
 
 function itemIds(model: ThreadModel): string[] {
   return (model.history?.turns ?? model.turns).flatMap((turn) => turn.items.map((item) => item.id));

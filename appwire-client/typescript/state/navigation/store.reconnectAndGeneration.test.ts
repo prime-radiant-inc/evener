@@ -1,11 +1,10 @@
-import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import { APPWIRE_PROTOCOL_VERSION } from "../../client";
 import { WireError } from "../../errors";
 import { deferred } from "../../testing/deferred";
 import { FakeClient } from "../../testing/fakeClient";
 import {
   capability,
-  manifest,
   reconnectLocationKey,
   reconnectManifestKey,
   reconnectSectionKey,
@@ -13,68 +12,21 @@ import {
   reconnectSnapshotResponse,
   wireSnapshot,
 } from "../../testing/navigation";
-import { memoryNavigationPersistence } from "../../testing/navigationPersistence";
+import {
+  emptyManifest,
+  flush,
+  generation,
+  init,
+  initialize,
+  registerNavigationStoreLifecycle,
+  store,
+} from "../../testing/navigationStore";
 import { navigationInvalidatedNotification } from "../../testing/notifications";
-import type {
-  InitializeResponse,
-  NavigationCapability,
-  NavigationReadParams,
-  NavigationReadResponse,
-} from "../../types.gen";
+import type { NavigationReadParams, NavigationReadResponse } from "../../types.gen";
 import { selectGlobalRows, selectLocation } from "./selectors";
-import { createNavigationStore, type NavigationStore } from "./store";
 import { isNavigationUnavailable, keyID, navigationRootContainerKey } from "./types";
 
-// One store per test: the contract is about a store instance, not a singleton.
-let store: NavigationStore;
-
-beforeEach(() => {
-  store = createNavigationStore({ persistence: memoryNavigationPersistence() });
-});
-
-const generation = "generation_test";
-
-const flush = async () => {
-  for (let i = 0; i < 64; i++) await Promise.resolve();
-};
-
-const emptyManifest = (overrides = {}) => manifest(overrides);
-
-type NavigationScript = (params: NavigationReadParams) => NavigationReadResponse | Promise<NavigationReadResponse>;
-
-const init = async (script: NavigationScript) => {
-  const client = new FakeClient("ready");
-  client.on("evener/navigation/read", script);
-  store.init(client, capability());
-  await flush();
-  return client;
-};
-
-const initialize = (navigation: NavigationCapability): InitializeResponse => ({
-  serverInfo: { name: "fake", version: "1" },
-  protocolVersion: APPWIRE_PROTOCOL_VERSION,
-  sourceId: "fake",
-  features: {
-    threadList: false,
-    threadTurnsList: false,
-    turnStart: false,
-    turnSteer: false,
-    threadClear: false,
-    threadShutdown: false,
-    forkFromTurn: false,
-    tasks: false,
-    transcriptList: false,
-    modelList: false,
-    directoryComplete: false,
-    auth: false,
-  },
-  navigation,
-});
-
-afterEach(() => {
-  store.reset();
-  vi.unstubAllGlobals();
-});
+registerNavigationStoreLifecycle();
 
 test("stale client completion cannot overwrite newer client", async () => {
   const old = deferred<NavigationReadResponse>();

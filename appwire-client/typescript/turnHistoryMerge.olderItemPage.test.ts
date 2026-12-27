@@ -8,6 +8,7 @@ import {
   SHA_IMAGE,
   testHydrate,
   testThread,
+  toolModelTurn,
 } from "./testing/reducerTestKit";
 import { hydrateThread, mergeOlderItemPage, prependOlderTurns } from "./transcriptHistory";
 import type { ThreadItem, ThreadTurnsListResponse, Turn } from "./types.gen";
@@ -25,25 +26,6 @@ function toolWireTurn(turnId: string, itemId: string, callId: string, overrides:
         toolName: "shell",
         callId,
         ...overrides,
-      },
-    ],
-  };
-}
-
-function toolModelTurn(turnId: string, item: Partial<ItemModel> & Pick<ItemModel, "id" | "callId">): TurnModel {
-  const { id, callId, ...overrides } = item;
-  return {
-    id: turnId,
-    status: "completed",
-    items: [
-      {
-        ...overrides,
-        id,
-        turnId,
-        type: overrides.type ?? "commandExecution",
-        text: overrides.text ?? "",
-        toolName: overrides.toolName ?? "shell",
-        callId,
       },
     ],
   };

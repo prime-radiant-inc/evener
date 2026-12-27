@@ -6,13 +6,13 @@ import {
   applyHistory,
   CAPABILITIES,
   hydrateWithShaImage,
-  positionedFragmentTurn,
   SHA_IMAGE,
   type TestThreadOverrides,
   testHydrate,
   testHydrateV6,
   testThread,
 } from "./testing/reducerTestKit";
+import { historyRead, versionedFragmentTurn } from "./testing/transcriptHistoryTestKit";
 import {
   applyReadModel,
   applyReadResponse,
@@ -26,29 +26,6 @@ import {
 } from "./transcriptHistory";
 import { itemIsIdentityOnly, markItemIdentityOnly, markItemTextOmitted } from "./transcriptItems";
 import type { Thread, ThreadItem, ThreadReadResponse, Turn } from "./types.gen";
-
-// A v6 read response for the standard test thread. `olderCursor` absent is a
-// source read that named no older history; a value is the opaque continuation.
-function historyRead(olderCursor?: string): ThreadReadResponse {
-  return {
-    thread: testThread(),
-    bootGeneration: "",
-    epoch: 1,
-    snapshot: { incarnation: "inc-1", length: 1 },
-    ...(olderCursor === undefined ? {} : { olderCursor }),
-  } as ThreadReadResponse;
-}
-
-// Item versions are entry ordinals; a response's snapshot length is transcript
-// bytes. A bounded read therefore states its own omission boundary with the
-// highest entry ordinal it returned, never with that byte count.
-function versionedFragmentTurn(entries: number[]): Turn {
-  const turn = positionedFragmentTurn(
-    "paged",
-    entries.map((entry) => [`entry-${entry}`, entry] as const),
-  );
-  return { ...turn, items: (turn.items ?? []).map((item) => ({ ...item, version: item.position?.entry })) };
-}
 
 test("hydration omits unavailable serving facts from the model shape", () => {
   for (const response of [historyRead(), { thread: testThread() }]) {

@@ -1,6 +1,6 @@
 // Shared builders and fixtures for the reducer test files.
 
-import type { ThreadModel } from "../model";
+import type { ItemModel, ThreadModel, TurnModel } from "../model";
 import { applyNotification } from "../reducer";
 import { hydrateThread } from "../transcriptHistory";
 import type {
@@ -162,13 +162,16 @@ export function testEscalation(overrides: Partial<SandboxEscalationRequested> = 
 
 type QuotaRetryOverrides = {
   attempt?: number;
+  maxAttempts?: number;
   waitStartedAt?: number;
   resumesAt?: number;
   turnId?: string;
   model?: string;
   delayMs?: number;
   errorClass?: string;
+  statusCode?: number;
   groupElapsedMs?: number;
+  attemptCap?: number;
   threadId?: string;
   ref?: string;
 };
@@ -180,16 +183,36 @@ export function quotaRetry(overrides: QuotaRetryOverrides): AnyNotification {
       threadId: overrides.threadId ?? "thr_t",
       ref: overrides.ref ?? "ref_t",
       attempt: overrides.attempt ?? 1,
-      maxAttempts: 0,
+      maxAttempts: overrides.maxAttempts ?? 0,
       delayMs: overrides.delayMs ?? 21_600_000,
       errorClass: overrides.errorClass ?? "quota_exceeded",
       groupElapsedMs: overrides.groupElapsedMs ?? 5_000,
-      attemptCap: 0,
+      attemptCap: overrides.attemptCap ?? 0,
       ...(overrides.turnId !== undefined ? { turnId: overrides.turnId } : {}),
       ...(overrides.model !== undefined ? { model: overrides.model } : {}),
+      ...(overrides.statusCode !== undefined ? { statusCode: overrides.statusCode } : {}),
       ...(overrides.waitStartedAt !== undefined ? { waitStartedAt: overrides.waitStartedAt } : {}),
       ...(overrides.resumesAt !== undefined ? { resumesAt: overrides.resumesAt } : {}),
     },
+  };
+}
+
+export function toolModelTurn(turnId: string, item: Partial<ItemModel> & Pick<ItemModel, "id" | "callId">): TurnModel {
+  const { id, callId, ...overrides } = item;
+  return {
+    id: turnId,
+    status: "completed",
+    items: [
+      {
+        ...overrides,
+        id,
+        turnId,
+        type: overrides.type ?? "commandExecution",
+        text: overrides.text ?? "",
+        toolName: overrides.toolName ?? "shell",
+        callId,
+      },
+    ],
   };
 }
 
