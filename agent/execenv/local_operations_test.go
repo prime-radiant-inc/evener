@@ -383,6 +383,79 @@ func TestInjectLocalVenvPath_DedupesWhenAlreadyPresent(t *testing.T) {
 	}
 }
 
+// --- fuzzy edit matching -------------------------------------------------
+
+func TestEditFile_FuzzyMultiLineWindow(t *testing.T) {
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	original := "line one\n    indented two\n\tindented three\nline four\n"
+	if _, err := env.WriteFile("m.txt", original); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	// old_string spans two lines but with normalized (single-space) whitespace.
+	old := "indented two\nindented three"
+	res, err := env.EditFile("m.txt", old, "REPLACED", false)
+	if err != nil {
+		t.Fatalf("EditFile multi-line fuzzy: %v", err)
+	}
+	if !strings.Contains(res, "whitespace normalization") {
+		t.Fatalf("expected whitespace-normalization note, got %q", res)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "m.txt"))
+	if !strings.Contains(string(b), "REPLACED") {
+		t.Fatalf("multi-line fuzzy replacement not applied: %q", string(b))
+	}
+}
+
+func TestEditFile_GenuinelyAbsent_NoNearest(t *testing.T) {
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	if _, err := env.WriteFile("z.txt", "aaaa\nbbbb\ncccc\n"); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	_, err := env.EditFile("z.txt", "qqqqqqqqzzzzzzzz", "X", false)
+	if err == nil {
+		t.Fatal("expected not-found error")
+	}
+	if strings.Contains(err.Error(), "nearest text") {
+		t.Fatalf("should not surface a nearest region for a wholly-dissimilar string: %v", err)
+	}
+	if !strings.Contains(err.Error(), "old_string not found") {
+		t.Fatalf("expected 'old_string not found', got %v", err)
+	}
+}
+
+func TestEditFile_NonUnique_WithoutReplaceAll(t *testing.T) {
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	if _, err := env.WriteFile("dup.txt", "dup\ndup\n"); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	_, err := env.EditFile("dup.txt", "dup", "X", false)
+	if err == nil || !strings.Contains(err.Error(), "not unique") {
+		t.Fatalf("expected 'not unique' error, got %v", err)
+	}
+}
+
+func TestEditFile_ReplaceAll(t *testing.T) {
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	if _, err := env.WriteFile("all.txt", "x\nx\nx\n"); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	res, err := env.EditFile("all.txt", "x", "Y", true)
+	if err != nil {
+		t.Fatalf("EditFile replaceAll: %v", err)
+	}
+	if !strings.Contains(res, "3 replacements") {
+		t.Fatalf("expected 3 replacements, got %q", res)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "all.txt"))
+	if string(b) != "Y\nY\nY\n" {
+		t.Fatalf("replaceAll result = %q", string(b))
+	}
+}
+
 func TestLineSimilarity_Cases(t *testing.T) {
 	// Contains-case -> 1.0
 	if got := lineSimilarity("the quick brown fox", "quick brown"); got != 1 {
