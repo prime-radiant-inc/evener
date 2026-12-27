@@ -132,37 +132,6 @@ test.each([
   expect(d.summary(item({ toolName: "job_status", argumentsJSON: args, output }))).toBe(summary);
 });
 
-test("job_status: summary reads current target/id and lifecycle status", () => {
-  const d = toolRendererFor("job_status");
-  const args = JSON.stringify({ target: "dlg_42" });
-  const output = JSON.stringify({ id: "dlg_42", type: "delegate", status: "idle" });
-  expect(d.summary(item({ toolName: "job_status", argumentsJSON: args, output }))).toBe("Checked dlg_42 · idle");
-});
-
-test("job_status: summary states the command-outcome statuses under the card's display words", () => {
-  const d = toolRendererFor("job_status");
-  const args = JSON.stringify({ target: "job_44" });
-  const output = JSON.stringify({ id: "job_44", type: "shell", status: "command_exited_nonzero" });
-  expect(d.summary(item({ toolName: "job_status", argumentsJSON: args, output }))).toBe(
-    "Checked job_44 · Command failed",
-  );
-});
-
-test("job_status: summary joins a legacy failed record to the display word by its reason", () => {
-  const d = toolRendererFor("job_status");
-  const args = JSON.stringify({ target: "job_44" });
-  const output = JSON.stringify({ id: "job_44", type: "shell", status: "failed", reason: "exit_nonzero" });
-  expect(d.summary(item({ toolName: "job_status", argumentsJSON: args, output }))).toBe(
-    "Checked job_44 · Command failed",
-  );
-});
-
-test("job_status: falls back to the target arg with no status suffix when output isn't parseable yet", () => {
-  const d = toolRendererFor("job_status");
-  const args = JSON.stringify({ target: "job_43" });
-  expect(d.summary(item({ toolName: "job_status", argumentsJSON: args, output: "" }))).toBe("Checked job_43");
-});
-
 test("job controls keep same-owner job suffixes distinct in summaries", () => {
   const owner = "02wMz5TxvEMoJEDTDGOTil";
   const first = `job_${owner}_000000000001`;
@@ -175,15 +144,6 @@ test("job controls keep same-owner job suffixes distinct in summaries", () => {
     expect(summary(second)).toContain("000000000002");
     expect(summary(first)).not.toBe(summary(second));
   }
-});
-
-test("job_status: summary renders the full job id, never a clipped one", () => {
-  const d = toolRendererFor("job_status");
-  const id = "job_02wMz5TxvEMoJEDTDGOTil_000000000123";
-  const output = JSON.stringify({ id, type: "shell", status: "running" });
-  expect(d.summary(item({ toolName: "job_status", argumentsJSON: JSON.stringify({ target: id }), output }))).toBe(
-    `Checked ${id} · running`,
-  );
 });
 
 // Shell job output has no id+status delegate shape, so the structured body
