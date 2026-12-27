@@ -232,7 +232,7 @@ func TestEvenerContentRootsRefuseASymlinkWithinTheConfigMask(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !carveOutEscapes(resolved, cache, rp.MaskedPaths) {
+			if !carveOutEscapes(resolved, cache, rp.MaskedPaths, &pathReads{}) {
 				t.Errorf("the backends' re-check must refuse %q resolving to %q", cache, resolved)
 			}
 		})

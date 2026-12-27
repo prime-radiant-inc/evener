@@ -1,0 +1,70 @@
+package sandbox
+
+import (
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+)
+
+// TestResolveDoesNotRereadPaths proves one resolution reads a directory's
+// identity, and resolves a path through symlinks, a bounded number of times
+// however many masks and content roots it judges. The same ancestors were once
+// compared or resolved with every mask and every content root, rereading each
+// of them per pair, and those reads were the larger part of what resolving a
+// policy costs, which is what the test suite's CPU budget measures.
+func TestResolveDoesNotRereadPaths(t *testing.T) {
+	home := t.TempDir()
+	cache := filepath.Join(home, ".config", "evener", "plugins", "cache")
+	skills := filepath.Join(home, ".config", "evener", "skills")
+	for _, dir := range []string{filepath.Join(cache, "mkt", "plugin", "abc"), filepath.Join(skills, "mine")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	originalStat, originalLstat := identityStat, prefixLstat
+	var mu sync.Mutex
+	identities, links := map[string]int{}, map[string]int{}
+	countReads := func(tally map[string]int, read func(string) (fs.FileInfo, error)) func(string) (fs.FileInfo, error) {
+		return func(p string) (fs.FileInfo, error) {
+			mu.Lock()
+			tally[p]++
+			mu.Unlock()
+			return read(p)
+		}
+	}
+	identityStat = countReads(identities, originalStat)
+	prefixLstat = countReads(links, originalLstat)
+	t.Cleanup(func() { identityStat, prefixLstat = originalStat, originalLstat })
+
+	facts := bwrapFacts(home)
+	facts.EvenerContentRoots = []string{cache, skills}
+	facts.EvenerManagedContentRoots = []string{cache}
+	if _, err := Resolve(SandboxPolicy{Mode: ModeRestricted, Network: new(true)}, facts, materializeWorkspace(t, MainCheckout)); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	// A path's identity is read once per resolution. The judgments of one
+	// resolution that resolve a path each walk from the root, so the
+	// most-read path, the home directory, is walked about 28 times.
+	// Rereading either per mask and content root took that past 60.
+	const mostIdentityReadsAllowed = 1
+	const mostLinkReadsAllowed = 30
+	for _, kind := range []struct {
+		name  string
+		tally map[string]int
+		most  int
+	}{{"the identity of", identities, mostIdentityReadsAllowed}, {"the symlinks above", links, mostLinkReadsAllowed}} {
+		for _, p := range slices.Sorted(maps.Keys(kind.tally)) {
+			if kind.tally[p] > kind.most {
+				t.Errorf("resolution read %s %s %d times, at most %d allowed", kind.name, p, kind.tally[p], kind.most)
+			}
+		}
+	}
+}

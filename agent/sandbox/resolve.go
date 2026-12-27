@@ -1550,8 +1550,19 @@ func dedupeRoots(roots []string) []string {
 // through symlinks and the missing rest appended, so a path that does not exist
 // yet is still placed where creating it would land.
 func resolveExistingPrefix(p string) string {
-	return StripDataVolumeAlias(canonicalizeLongestPrefix(p, filepath.EvalSymlinks))
+	return resolvePrefixWith(p, evalSymlinksSharingParents(prefixLstat))
 }
+
+// resolvePrefixWith is resolveExistingPrefix over eval, so the paths of one
+// judgment can share eval and read each ancestor once between them.
+func resolvePrefixWith(p string, eval func(string) (string, error)) string {
+	return StripDataVolumeAlias(canonicalizeLongestPrefix(p, eval))
+}
+
+// prefixLstat reads a path without following it, to find where the path's
+// existing prefix resolves through symlinks. A test swaps it to count how
+// often one resolution rereads a path.
+var prefixLstat = os.Lstat
 
 // withResolvedMasks adds the symlink-resolved location of each masked path that
 // is reached through a symlink (for one not created yet, where creating it
@@ -1676,18 +1687,62 @@ func sameDir(a, b string) bool {
 		onDiskSpelling(resolveExistingPrefix(a)) == onDiskSpelling(resolveExistingPrefix(b))
 }
 
+// identityStat reads a path's identity for the checks that compare
+// directories by file. A test swaps it to count how often one resolution
+// rereads a directory.
+var identityStat = os.Stat
+
 // sameFile reports whether a and b both exist and are the same file.
 func sameFile(a, b string) bool {
-	fa, aerr := os.Stat(a)
-	fb, berr := os.Stat(b)
+	fa, aerr := identityStat(a)
+	fb, berr := identityStat(b)
 	return aerr == nil && berr == nil && os.SameFile(fa, fb)
 }
 
 // underByIdentity reports whether p, or a directory above it, is the existing
 // directory dir (sameFile), so containment holds under any spelling of either.
 func underByIdentity(p, dir string) bool {
+	var reads pathReads
+	return reads.underByIdentity(p, dir)
+}
+
+// pathReads holds what one judgment read: each path's file identity and where
+// its existing prefix resolves. The same ancestors are compared with every
+// mask, so a path is read once here, not once per mask, and a path's first
+// answer stands for the whole judgment.
+type pathReads struct {
+	identities map[string]os.FileInfo // a nil entry: the path does not exist
+	prefixes   map[string]string
+	// one walk for the whole judgment, so the ancestors of the paths it
+	// resolves are each read once between them
+	eval func(string) (string, error)
+}
+
+// sameFile reports whether a and b both exist and are the same file.
+func (reads *pathReads) sameFile(a, b string) bool {
+	fa, aOK := reads.identity(a)
+	fb, bOK := reads.identity(b)
+	return aOK && bOK && os.SameFile(fa, fb)
+}
+
+// identity returns the stat of p as identityStat gives it, reading it once.
+func (reads *pathReads) identity(p string) (os.FileInfo, bool) {
+	if info, read := reads.identities[p]; read {
+		return info, info != nil
+	}
+	info, err := identityStat(p)
+	if reads.identities == nil {
+		reads.identities = map[string]os.FileInfo{}
+	}
+	reads.identities[p] = info
+	return info, err == nil
+}
+
+// underByIdentity reports whether p, or a directory above it, is the existing
+// directory dir by file identity.
+func (reads *pathReads) underByIdentity(p, dir string) bool {
 	for {
-		if p == dir || sameFile(p, dir) {
+		if p == dir || reads.sameFile(p, dir) {
 			return true
 		}
 		parent := filepath.Dir(p)
@@ -1698,12 +1753,29 @@ func underByIdentity(p, dir string) bool {
 	}
 }
 
+// existingPrefix is resolveExistingPrefix, read once for the judgment.
+func (reads *pathReads) existingPrefix(p string) string {
+	if prefix, read := reads.prefixes[p]; read {
+		return prefix
+	}
+	if reads.eval == nil {
+		reads.eval = evalSymlinksSharingParents(prefixLstat)
+	}
+	prefix := resolvePrefixWith(p, reads.eval)
+	if reads.prefixes == nil {
+		reads.prefixes = map[string]string{}
+	}
+	reads.prefixes[p] = prefix
+	return prefix
+}
+
 // overlapsMaskByIdentity reports whether any of masked, other than the entries
 // standing for Evener's config mask (configMasks, as resolution listed them),
 // is by file identity at, above or inside the directory at. Only those exact
 // entries are exempt: a user's entry naming the same directory in another
-// case is theirs, and wins.
-func overlapsMaskByIdentity(masked, configMasks []string, at string) bool {
+// case is theirs, and wins. reads holds what the judgments of one resolution
+// have read.
+func overlapsMaskByIdentity(masked, configMasks []string, at string, reads *pathReads) bool {
 	return slices.ContainsFunc(masked, func(m string) bool {
 		if slices.Contains(configMasks, m) {
 			return false
@@ -1711,7 +1783,7 @@ func overlapsMaskByIdentity(masked, configMasks []string, at string) bool {
 		// The mask (through any symlink: os.Stat follows it) at or above the
 		// directory, the mask's spelling inside it, or where it now resolves
 		// inside it.
-		return underByIdentity(at, m) || underByIdentity(m, at) || underByIdentity(resolveExistingPrefix(m), at)
+		return reads.underByIdentity(at, m) || reads.underByIdentity(m, at) || reads.underByIdentity(reads.existingPrefix(m), at)
 	})
 }
 
@@ -1763,6 +1835,16 @@ func unmaskedContentRoots(candidates, masked, configMasks, writeRoots []string, 
 	var out []string
 	at := map[string]string{}
 	missing := map[string]bool{}
+	reads := &pathReads{}
+	// A mask that is itself a symlink into a content root (~/.ssh pointing
+	// under the skills dir) would make its secrets readable through the
+	// carve-out. Where a mask resolves does not depend on the root.
+	maskTargets := map[string]string{}
+	for _, m := range masked {
+		if target, err := filepath.EvalSymlinks(m); err == nil {
+			maskTargets[m] = target
+		}
+	}
 	for _, root := range guardedHostRoots(candidates, home, worktree) {
 		switch {
 		case isUnderAnyRoot(root, defaultPseudoFSPaths),
@@ -1777,21 +1859,19 @@ func unmaskedContentRoots(candidates, masked, configMasks, writeRoots []string, 
 		// One not created yet resolves to where creating it would land.
 		resolved := resolveExistingPrefix(root)
 		if slices.ContainsFunc(writeRoots, func(w string) bool { return identifier.PathUnder(w, resolved) || identifier.PathUnder(resolved, w) }) ||
-			carveOutEscapes(resolved, root, masked) {
+			carveOutEscapes(resolved, root, masked, reads) {
 			continue
 		}
 		// The checks above compare spellings; on a case-insensitive volume a
 		// mask spelled in another case (~/.config/evener/SKILLS) is the same
 		// directory, so overlap with any mask but Evener's config mask is also
 		// judged by file identity.
-		if overlapsMaskByIdentity(masked, configMasks, resolved) {
+		if overlapsMaskByIdentity(masked, configMasks, resolved, reads) {
 			continue
 		}
-		// A mask that is itself a symlink into this root (~/.ssh pointing under
-		// the skills dir) would make its secrets readable through the carve-out.
 		if slices.ContainsFunc(masked, func(m string) bool {
-			rm, merr := filepath.EvalSymlinks(m)
-			return merr == nil && (identifier.PathUnder(rm, root) || identifier.PathUnder(rm, resolved))
+			target, isLink := maskTargets[m]
+			return isLink && (identifier.PathUnder(target, root) || identifier.PathUnder(target, resolved))
 		}) {
 			continue
 		}
@@ -1910,7 +1990,7 @@ func (rp ResolvedPolicy) maskOverlapsCarveOut(root string) bool {
 		_, err := os.Lstat(m)
 		return err == nil == rp.maskExistedAt[m] && resolveExistingPrefix(m) == rp.maskResolvedAt[m]
 	})
-	return overlapsMaskByIdentity(candidates, rp.configMasks, at)
+	return overlapsMaskByIdentity(candidates, rp.configMasks, at, &pathReads{})
 }
 
 // carveOutEscapes reports whether resolved, the symlink-resolved location of the
@@ -1919,7 +1999,8 @@ func (rp ResolvedPolicy) maskOverlapsCarveOut(root string) bool {
 // its own mask through a symlink at or below that mask.
 // The backends re-grant a carve-out at its real path, so such a root would
 // re-expose that other mask. Masks are compared both as written and resolved.
-func carveOutEscapes(resolved, root string, masked []string) bool {
+// reads holds what the judgments of one resolution have read.
+func carveOutEscapes(resolved, root string, masked []string, reads *pathReads) bool {
 	if isUnderAnyRoot(resolved, defaultPseudoFSPaths) {
 		return true
 	}
@@ -1934,14 +2015,14 @@ func carveOutEscapes(resolved, root string, masked []string) bool {
 	var own []string
 	for _, m := range masked {
 		if identifier.PathUnder(root, m) {
-			own = append(own, resolveExistingPrefix(m))
+			own = append(own, reads.existingPrefix(m))
 		}
 	}
 	isOwn := func(m string) bool {
 		if slices.Contains(own, m) {
 			return true
 		}
-		return slices.Contains(own, resolveExistingPrefix(m))
+		return slices.Contains(own, reads.existingPrefix(m))
 	}
 	for _, m := range masked {
 		if !identifier.PathUnder(root, m) && isOwn(m) {
@@ -1952,7 +2033,7 @@ func carveOutEscapes(resolved, root string, masked []string) bool {
 			// place inside it, so a symlink at or below the mask cannot redirect
 			// the re-grant to the config root or the store's metadata.
 			rel, err := filepath.Rel(m, root)
-			if err != nil || resolved != filepath.Join(resolveExistingPrefix(m), rel) {
+			if err != nil || resolved != filepath.Join(reads.existingPrefix(m), rel) {
 				return true
 			}
 			continue
@@ -1960,7 +2041,7 @@ func carveOutEscapes(resolved, root string, masked []string) bool {
 		if identifier.PathUnder(resolved, m) {
 			return true
 		}
-		if identifier.PathUnder(resolved, resolveExistingPrefix(m)) {
+		if identifier.PathUnder(resolved, reads.existingPrefix(m)) {
 			return true
 		}
 	}
