@@ -975,9 +975,9 @@ test("a retired pending acquisition is superseded while another holder remains",
 });
 
 // Reacquiring after the last holder departed while a subscribe is pending
-// supersedes the dead acquisition (round-21 medium 1): the fresh lease's
-// ensure issues its own request instead of joining — and inheriting the
-// failure of — a request whose owner is gone.
+// supersedes the dead acquisition: the fresh lease's ensure issues its own
+// request instead of joining — and inheriting the failure of — a request
+// whose owner is gone.
 test("reacquiring after a departed holder's pending subscribe supersedes it", async () => {
   const client = activityClient(),
     old = deferred<ThreadReadResponse>(),
@@ -1040,7 +1040,7 @@ test("last release cleans a subscription that completes late", async () => {
 // fails and that holder departs, the membership must survive the original
 // request's outstanding flight — its late success is then the only thing
 // holding the wire subscription, and the settle must unsubscribe it
-// (round-20 medium 2's superseded sibling of the test above).
+// (the superseded sibling of the test above).
 test("a superseded acquisition's late success tears down the subscription nobody owns", async () => {
   const client = activityClient(),
     original = deferred<ThreadReadResponse>(),

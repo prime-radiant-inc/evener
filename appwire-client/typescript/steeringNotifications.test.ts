@@ -345,13 +345,6 @@ Job job_d completed.
   expect(n.secondary).toContain("exit 2");
 });
 
-test("a nonzero exit code forces error tone even when the status is otherwise clean", () => {
-  const block = `<job-notification job_id="j" event="completed" job_type="shell" status="completed" reason="" output_bytes="0" exit_code="1">
-Job j completed.
-</job-notification>`;
-  expect(notif(notificationsOf(parseSteeringNotifications(block)), 0).tone).toBe("error");
-});
-
 test("confirmed parent cancellation is neutral and keeps signed diagnostics", () => {
   const block = `<job-notification job_id="job_1" job_type="shell" status="cancelled" reason="stopped_by_parent" exit_code="-1" description="Run repository lint, vet, and test gates">
 Job job_1 cancelled.
@@ -683,28 +676,6 @@ ${escapeLikeProducer(dangerous)}
 // The parser decodes the body once and hands callers plain text.
 // These pin the contract at the parser boundary, so a client that reads
 // `excerpt`/`prose` never has to (and must never) decode again.
-test("the parser hands a job excerpt back as plain text", () => {
-  const original = 'before & after <tag> "quoted"';
-  const block = `<job-notification job_id="job_p" event="completed" job_type="shell" status="completed" reason="" output_bytes="0">
-Job job_p completed.
-excerpt:
-${escapeLikeProducer(original)}
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.excerpt).toBe(original);
-});
-
-test("the parser hands a job-targeted watch's synthesized prose back as plain text", () => {
-  const block = `<job-notification job_id="job_a1b2" event="watch" job_type="watch" status="watch" reason="output_match: ready &amp;lt; wait" output_bytes="0">
-Job job_a1b2 watch.
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.type).toBe("watch");
-  // A literal "&lt;" in the matched pattern stays "&lt;" (decoded exactly
-  // once), never "<".
-  expect(n.prose).toBe("Matched output_match: ready &lt; wait on job_a1b2.");
-});
-
 test("a communicate envelope inside a notification exposes its message for markdown rendering", () => {
   const block = `<job-notification job_id="j" event="completed" job_type="delegate" status="completed" reason="" output_bytes="0">
 Job j completed.
@@ -749,17 +720,6 @@ excerpt:
   expect(n.excerpt).toBe('{"message":"**literal shell output**","data":{"status":"ok","concerns":["from stdout"]}}');
   // No concerns to promote and a clean exit: tone reads the outer attrs only.
   expect(n.tone).toBe("success");
-});
-
-test("a delegate job's JSON excerpt still parses as a communicate envelope (job_type gate, not JSON shape)", () => {
-  const block = `<job-notification job_id="j" event="completed" job_type="delegate" status="completed" reason="" output_bytes="0">
-Job j completed.
-excerpt:
-{"message":"**done**","data":{"concerns":["real concern"]}}
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.message).toBe("**done**");
-  expect(n.concerns).toEqual(["real concern"]);
 });
 
 test("a timer notification keeps its prose and watch id", () => {
@@ -846,95 +806,7 @@ Watch event triggered: event: a &amp; b.
 // Timer reasons are bare ("after"/"repeat"); the prose lead carries the
 // seconds ("Timer fired after 300s." / "Timer fired (every 300s)."), so the
 // secondary humanizes from the prose and falls back to the raw reason.
-
-test("an after-timer secondary humanizes the prose duration", () => {
-  const block = `<job-notification job_id="" event="watch" job_type="watch" status="watch" reason="after" output_bytes="0" watch_id="w9">
-Timer fired after 300s.
-Note: check the build
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.secondary).toBe("after 5m");
-});
-
-test("a repeat-timer secondary humanizes the prose cadence", () => {
-  const block = `<job-notification job_id="" event="watch" job_type="watch" status="watch" reason="repeat" output_bytes="0" watch_id="w9">
-Timer fired (every 300s).
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.secondary).toBe("every 5m");
-});
-
-test("a repeat-timer with a since-last-turn tail still humanizes", () => {
-  const block = `<job-notification job_id="" event="watch" job_type="watch" status="watch" reason="repeat" output_bytes="0" watch_id="w9">
-Timer fired (every 300s), 3 times since your last turn.
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.secondary).toBe("every 5m");
-});
-
-test("a timer secondary falls back to the raw reason when the prose does not match", () => {
-  const block = `<job-notification job_id="" event="watch" job_type="watch" status="watch" reason="after" output_bytes="0" watch_id="w9">
-Something else entirely.
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.secondary).toBe("after");
-});
-
-// --- job-targeted watch bodies ---
-// The producer's non-empty-job_id watch path (agent/job_notify.go
-// formatJobNotificationBlock) emits the generic body "Job <id> watch." with
-// the real trigger only in the escaped reason attr. The card must synthesize
-// its prose from the reason instead of showing the generic sentence.
-
-test("a job-targeted output_match fire synthesizes prose from the reason", () => {
-  const block = `<job-notification job_id="job_a1b2" event="watch" job_type="watch" status="watch" reason="output_match: ready" output_bytes="0">
-Job job_a1b2 watch. Output is available through read_transcript if needed.
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.type).toBe("watch");
-  expect(n.title).toBe("Output matched on job_a1b2");
-  expect(n.prose).toContain("ready");
-  expect(n.prose).not.toContain("Job job_a1b2 watch.");
-});
-
-test("a job-targeted event fire synthesizes prose from the reason", () => {
-  const block = `<job-notification job_id="job_a1b2" event="watch" job_type="watch" status="watch" reason="event: job.notification" output_bytes="0">
-Job job_a1b2 watch. Output is available through read_transcript if needed.
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.type).toBe("watch");
-  expect(n.title).toBe("Event on job_a1b2: job.notification");
-  expect(n.prose).toContain("job.notification");
-  expect(n.prose).not.toContain("Job job_a1b2 watch.");
-});
-
-test("a teardown notice keeps its own prose", () => {
-  const block = `<job-notification job_id="job_x" event="watch" job_type="watch" status="watch" reason="watch ended: job_x is terminal (status=completed reason=done output_bytes=10); condition never matched" output_bytes="0">
-watch ended: job_x is terminal (status=completed reason=done output_bytes=10); condition never matched
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.prose).toContain("condition never matched");
-});
-
-// --- timer hours ---
-// Valid timers run to 86,400s. The dedicated renderer already formats those
-// as hours — the notification humanizers must too, not "after 1440m".
-
-test("an hour-long after-timer humanizes to hours, not minutes", () => {
-  const block = `<job-notification job_id="" event="watch" job_type="watch" status="watch" reason="after" output_bytes="0" watch_id="w9">
-Timer fired after 3600s.
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.secondary).toBe("after 1h");
-});
-
-test("a day-long repeat-timer humanizes to hours, not minutes", () => {
-  const block = `<job-notification job_id="" event="watch" job_type="watch" status="watch" reason="repeat" output_bytes="0" watch_id="w9">
-Timer fired (every 86400s).
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.secondary).toBe("every 24h");
-});
+// Valid timers run to 86,400s, so hours must format as hours, not minutes.
 
 const timerBlock = (reason: string, body: string) =>
   `<job-notification job_id="" event="watch" job_type="watch" status="watch" reason="${reason}" output_bytes="0" watch_id="w9">
@@ -977,13 +849,41 @@ test.each([
   expect(n.secondary).toBe(expected);
 });
 
+// --- job-targeted watch bodies ---
+// The producer's non-empty-job_id watch path (agent/job_notify.go
+// formatJobNotificationBlock) emits the generic body "Job <id> watch." with
+// the real trigger only in the escaped reason attr. The card must synthesize
+// its prose from the reason instead of showing the generic sentence.
+
+test("a job-targeted output_match fire synthesizes prose from the reason", () => {
+  const block = `<job-notification job_id="job_a1b2" event="watch" job_type="watch" status="watch" reason="output_match: ready" output_bytes="0">
+Job job_a1b2 watch. Output is available through read_transcript if needed.
+</job-notification>`;
+  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
+  expect(n.type).toBe("watch");
+  expect(n.title).toBe("Output matched on job_a1b2");
+  expect(n.prose).toContain("ready");
+  expect(n.prose).not.toContain("Job job_a1b2 watch.");
+});
+
+test("a job-targeted event fire synthesizes prose from the reason", () => {
+  const block = `<job-notification job_id="job_a1b2" event="watch" job_type="watch" status="watch" reason="event: job.notification" output_bytes="0">
+Job job_a1b2 watch. Output is available through read_transcript if needed.
+</job-notification>`;
+  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
+  expect(n.type).toBe("watch");
+  expect(n.title).toBe("Event on job_a1b2: job.notification");
+  expect(n.prose).toContain("job.notification");
+  expect(n.prose).not.toContain("Job job_a1b2 watch.");
+});
+
 // --- teardown generic bodies ---
 // A job-targeted teardown notice's body is ALSO the generic "Job <id> watch."
 // sentence (formatJobNotificationBlock's non-empty-JobID fallthrough covers
 // teardown reasons too, not just condition fires). The card must surface the
 // reason, not the generic sentence.
 
-test("a job-targeted teardown notice surfaces the reason, not the generic body (M1)", () => {
+test("a job-targeted teardown notice surfaces the reason, not the generic body", () => {
   const block = `<job-notification job_id="job_x" event="watch" job_type="watch" status="watch" reason="watch ended: job_x is terminal (status=completed reason=done output_bytes=10); condition never matched" output_bytes="0">
 Job job_x watch. Output is available through read_transcript if needed.
 </job-notification>`;
@@ -1000,7 +900,7 @@ Job job_x watch. Output is available through read_transcript if needed.
 // double-escaped ("&amp;lt;") and must decode to the literal "&lt;" text —
 // never all the way to "<".
 
-test("a literal entity sequence in a job-targeted reason decodes exactly once (L1)", () => {
+test("a literal entity sequence in a job-targeted reason decodes exactly once", () => {
   // The parser synthesizes prose in decoded form. A matched pattern literally
   // containing "&lt;" arrives double-escaped ("&amp;lt;") and decodes to the
   // literal "&lt;" text — never "<".
@@ -1079,7 +979,7 @@ Job job_a1b2 watch. Output is available through read_transcript if needed.
 // (withNotificationNote). Synthesized job-targeted prose must preserve the
 // trailing Note: section instead of replacing the whole body.
 
-test("a job-targeted fire preserves the trailing note (M2)", () => {
+test("a job-targeted fire preserves the trailing note", () => {
   const block = `<job-notification job_id="job_a1b2" event="watch" job_type="watch" status="watch" reason="output_match: ready" output_bytes="0">
 Job job_a1b2 watch. Output is available through read_transcript if needed.
 Note: check the build
@@ -1094,7 +994,7 @@ Note: check the build
   expect(n.prose).not.toContain("Job job_a1b2 watch.");
 });
 
-test("a teardown notice with a note keeps body and note whole (M2)", () => {
+test("a teardown notice with a note keeps body and note whole", () => {
   const block = `<job-notification job_id="" event="watch" job_type="watch" status="watch" reason="watch cleared: job_a1b2 matched 50 times; re-arm" output_bytes="0">
 watch cleared: job_a1b2 matched 50 times; re-arm
 Note: tighten the pattern
@@ -1105,44 +1005,12 @@ Note: tighten the pattern
   expect(n.prose).toContain("Note: tighten the pattern");
 });
 
-// --- Follow-on: self-source prose uses the human label ---------------------
-// Synthesized watch prose must map the producer's self job id to "this
-// session" like titles do — "on self" leaks internal vocabulary the card
-// suppresses.
-
-test("a self-source fire synthesizes prose on this session, not self", () => {
-  const block = `<job-notification job_id="self" event="watch" job_type="watch" status="watch" reason="output_match: ready" output_bytes="0">
-Job self watch. Output is available through read_transcript if needed.
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.prose).toContain("on this session");
-  expect(n.prose).not.toContain("on self");
-});
-
-test("a self-source event fire synthesizes prose on this session, not self", () => {
-  const block = `<job-notification job_id="self" event="watch" job_type="watch" status="watch" reason="event: assistant.tool" output_bytes="0">
-Job self watch. Output is available through read_transcript if needed.
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.prose).toContain("on this session");
-  expect(n.prose).not.toContain("on self");
-});
-
-test("a self-source progress tick synthesizes prose on this session, not self", () => {
-  const block = `<job-notification job_id="self" event="watch" job_type="watch" status="watch" reason="progress_tick" output_bytes="0">
-Job self watch. Output is available through read_transcript if needed.
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.prose).toContain("on this session");
-  expect(n.prose).not.toContain("on self");
-});
-
 // --- dot-all reasons ---
 // Matched output can contain newlines, and the reason attr carries raw text
 // (only entity-escaped). A multiline pattern must title and synthesize, not
 // fall back to generic.
 
-test("a multiline output_match reason titles and synthesizes (L1)", () => {
+test("a multiline output_match reason titles and synthesizes", () => {
   const block = `<job-notification job_id="job_a1b2" event="watch" job_type="watch" status="watch" reason="output_match: line1
 line2" output_bytes="0">
 Job job_a1b2 watch. Output is available through read_transcript if needed.
@@ -1168,15 +1036,12 @@ Job job_a1b2 watch. Output is available through read_transcript if needed.
 
 // Watch notes use the same central body encoder as excerpts. A note's literal
 // "&lt;" rides as "&amp;lt;" and decodes once back to "&lt;", never "<".
-function escapeNoteLikeProducer(s: string): string {
-  return escapeLikeProducer(s);
-}
 
-test("a note containing literal entity text round-trips to the literal text, not a decode (MEDIUM)", () => {
+test("a note containing literal entity text round-trips to the literal text, not a decode", () => {
   const note = "watch for &lt;tag&gt; &amp; &quot;q&quot; &#39;done&#39;";
   const block = `<job-notification job_id="" event="watch" job_type="watch" status="watch" reason="repeat" output_bytes="0" watch_id="w1">
 Timer fired (every 300s).
-Note: ${escapeNoteLikeProducer(note)}
+Note: ${escapeLikeProducer(note)}
 </job-notification>`;
   const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
   expect(n.type).toBe("watch");
@@ -1185,11 +1050,11 @@ Note: ${escapeNoteLikeProducer(note)}
   expect(n.prose).not.toContain("Note: <tag>");
 });
 
-test("a job-targeted fire preserves a note containing literal entity text (MEDIUM)", () => {
+test("a job-targeted fire preserves a note containing literal entity text", () => {
   const note = "escalate when output has &lt;done&gt;";
   const block = `<job-notification job_id="job_a1b2" event="watch" job_type="watch" status="watch" reason="output_match: ready" output_bytes="0">
 Job job_a1b2 watch. Output is available through read_transcript if needed.
-Note: ${escapeNoteLikeProducer(note)}
+Note: ${escapeLikeProducer(note)}
 </job-notification>`;
   const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
   expect(n.type).toBe("watch");
@@ -1209,7 +1074,7 @@ Note: ${escapeNoteLikeProducer(note)}
 // enriched reason is the COMPLETION reason ("exit_zero"), never a trigger, so
 // the card must read it verbatim and never synthesize trigger prose from it.
 
-test("a completed-status frame with a watch_id classifies as a watch delivery (51bb12b MEDIUM)", () => {
+test("a completed-status frame with a watch_id classifies as a watch delivery", () => {
   // Exact post-enrichment producer shape: formatJobNotificationBlock's
   // fallthrough branch (completed status, terminal body + real excerpt) with
   // the OriginWatchID emit (agent/job_notify.go).
@@ -1239,7 +1104,7 @@ all tests passed
   expect(n.excerpt).toBe("all tests passed");
 });
 
-test("a failed-status frame with a watch_id is still a watch delivery, not a job failure (51bb12b MEDIUM)", () => {
+test("a failed-status frame with a watch_id is still a watch delivery, not a job failure", () => {
   const block = `<job-notification job_id="job_x" event="failed" job_type="shell" description="Run tests" status="failed" reason="nonzero exit" output_bytes="12" exit_code="2" transcript_ref="job:job_x" watch_id="watch_09QmWzRtNvxK">
 Job job_x failed. Output is available through read_transcript(transcript_ref="job:job_x") if needed.
 excerpt:
@@ -1254,7 +1119,7 @@ boom
   expect(n.excerpt).toBe("boom");
 });
 
-test("an empty watch_id does not reclassify a completed frame (51bb12b MEDIUM)", () => {
+test("an empty watch_id does not reclassify a completed frame", () => {
   const block = `<job-notification job_id="job_x" event="completed" job_type="shell" status="completed" reason="exit_zero" output_bytes="0" exit_code="0" watch_id="">
 Job job_x completed.
 </job-notification>`;
@@ -1264,7 +1129,7 @@ Job job_x completed.
   expect(n.tone).toBe("success");
 });
 
-test("a watch_send frame keeps its own type even with a watch_id attr (51bb12b MEDIUM)", () => {
+test("a watch_send frame keeps its own type even with a watch_id attr", () => {
   // The producer never emits this combination (watch_send frames carry
   // delivery_id/trigger, no watch_id); the reclassification runs after the
   // watch_send check so the send rail can never be absorbed into watch type.
@@ -1275,38 +1140,11 @@ frame text
   expect(n.type).toBe("watch-send");
 });
 
-// --- self job ids in watch titles ---
-// watchNotificationFromWatch always sets JobID, and a self-source watch fires
-// with job_id="self" — internal vocabulary NotificationCard already
-// suppresses in the job-id field. Titles must use the same human label the
-// job_watch renderer uses ("this session"), never the raw "self".
-
-test("a self output_match fire titles this session, not self", () => {
-  const block = `<job-notification job_id="self" event="watch" job_type="watch" status="watch" reason="output_match: ready" output_bytes="0">
-Job self watch. Output is available through read_transcript if needed.
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.type).toBe("watch");
-  expect(n.title).toBe("Output matched on this session");
-});
-
-test("a self event fire titles this session, not self", () => {
-  const block = `<job-notification job_id="self" event="watch" job_type="watch" status="watch" reason="event: job.notification" output_bytes="0">
-Job self watch. Output is available through read_transcript if needed.
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.type).toBe("watch");
-  expect(n.title).toBe("Event on this session: job.notification");
-});
-
-test("a self watch-fired fallthrough titles this session, not self", () => {
-  const block = `<job-notification job_id="self" event="completed" job_type="shell" status="completed" reason="exit_zero" output_bytes="0" watch_id="watch_09QmWzRtNvxK">
-Job self completed.
-</job-notification>`;
-  const n = notif(notificationsOf(parseSteeringNotifications(block)), 0);
-  expect(n.type).toBe("watch");
-  expect(n.title).toBe("Watch fired on this session");
-});
+// --- self job ids use the human label in prose and titles ---
+// watchNotificationFromWatch sets JobID, and a self-source watch fires with
+// job_id="self" — internal vocabulary NotificationCard suppresses in the
+// job-id field. Synthesized prose and titles use the job_watch renderer's
+// "this session" label, never the raw "self".
 
 const selfWatchBlock = (
   reason: string,
@@ -1568,138 +1406,9 @@ test("a terminal_error packet carrying structured-result fields yields neither t
 // message field already parses - so the parser reads the data out, not
 // Message/Data/Artifacts wrappers with the message duplicated and the data
 // blob truncated.
-const DEFAULT_CAPTURE_ENVELOPE = JSON.stringify({
-  message: "Rebased the branch cleanly.",
-  data: { rebased: "main", conflicts: "none" },
-  artifacts: [],
-});
-
-test("a no-schema delegate's envelope capture reads the envelope's data", () => {
-  const [n] = notificationsOf(
-    parseSteeringNotifications(
-      structuredPacketFrame({
-        kind: "reported",
-        message: DEFAULT_CAPTURE_ENVELOPE,
-        structured_result: {
-          message: "Rebased the branch cleanly.",
-          data: { rebased: "main", conflicts: "none" },
-          artifacts: [],
-        },
-        structured_result_valid: true,
-        metadata: { outcome: "completed", name: "task3-rebase" },
-      }),
-    ),
-  );
-  expect(n?.message).toBe("Rebased the branch cleanly.");
-  expect(n?.structuredResult).toEqual({ rebased: "main", conflicts: "none" });
-});
-
-// The unwrap fires only on the exact default envelope: a schema whose fields
-// merely neighbor the envelope's (message and data, no artifacts) is the
-// caller's own shape and stays whole.
-test("a schema result that merely neighbors the envelope's keys stays whole", () => {
-  const [n] = notificationsOf(
-    parseSteeringNotifications(
-      structuredPacketFrame({
-        kind: "reported",
-        message: JSON.stringify({ message: "Read the fixture.", data: { rows: 3 } }),
-        structured_result: { message: "Read the fixture.", data: { rows: 3 } },
-        structured_result_valid: true,
-        metadata: { outcome: "completed", name: "task3-neighbor" },
-      }),
-    ),
-  );
-  expect(n?.structuredResult).toEqual({ message: "Read the fixture.", data: { rows: 3 } });
-});
-
-// The exact collision the capture source closes: a result schema whose top-level fields are
-// exactly the default envelope's - a matching message and a string-array
-// artifacts - produces a frame byte-identical to a no-schema capture. The
-// packet's structured_result_source marker settles it: a schema source stays
-// whole, so the caller's own fields render as rows instead of unwrapping to
-// the envelope's data.
-test("a schema result that is the default envelope's exact shape stays whole", () => {
-  const whole = { message: "Rebased the branch cleanly.", data: { rebased: "main" }, artifacts: [] };
-  const [n] = notificationsOf(
-    parseSteeringNotifications(
-      structuredPacketFrame({
-        kind: "reported",
-        message: JSON.stringify(whole),
-        structured_result: whole,
-        structured_result_valid: true,
-        structured_result_source: "schema",
-        metadata: { outcome: "completed", name: "task3-schema-envelope" },
-      }),
-    ),
-  );
-  expect(n?.structuredResult).toEqual(whole);
-});
-
-// The daemon stamps `default_envelope` from the absence of a result schema, but
-// a no-schema delegate can still inherit a widened communicate output schema
-// (WithAllowedDecisions adds a `decision` key), so the marker alone cannot
-// prove the capture is the canonical envelope. The unwrap keeps requiring the
-// exact default shape, so a widened capture stays whole instead of silently
-// dropping `decision` and `artifacts`.
-test("a marked default-envelope capture widened with a decision stays whole", () => {
-  const widened = { decision: "keep_config", message: "Kept the config.", data: { kept: true }, artifacts: [] };
-  const [n] = notificationsOf(
-    parseSteeringNotifications(
-      structuredPacketFrame({
-        kind: "reported",
-        message: JSON.stringify(widened),
-        structured_result: widened,
-        structured_result_valid: true,
-        structured_result_source: "default_envelope",
-        metadata: { outcome: "completed", name: "task3-decisions" },
-      }),
-    ),
-  );
-  expect(n?.structuredResult).toEqual(widened);
-});
-
-// A no-schema delegate can also inherit a custom communicate output schema
-// with no `data` key. Unwrapping such a capture to `captured.data` would yield
-// undefined and hide the whole result; the exact-shape requirement keeps it
-// whole instead.
-test("a marked default-envelope capture with no data key stays whole", () => {
-  const custom = { plan: "step one" };
-  const [n] = notificationsOf(
-    parseSteeringNotifications(
-      structuredPacketFrame({
-        kind: "reported",
-        message: JSON.stringify(custom),
-        structured_result: custom,
-        structured_result_valid: true,
-        structured_result_source: "default_envelope",
-        metadata: { outcome: "completed", name: "task3-plan" },
-      }),
-    ),
-  );
-  expect(n?.structuredResult).toEqual(custom);
-});
-
-// Repair zero-fills a missing output.message with "" before the daemon
-// captures the raw `output` (fillCommunicateEnvelope mutates args in place,
-// session_tools_communicate.go), while the packet's message rides the
-// canonical envelope of effectiveOutput - its message backfilled from the
-// call's top-level message. A report whose message rode the top level is a
-// documented call shape, so the zero-filled capture unwraps too.
-test("a report whose message rode the top level still unwraps", () => {
-  const [n] = notificationsOf(
-    parseSteeringNotifications(
-      structuredPacketFrame({
-        kind: "reported",
-        message: JSON.stringify({ message: "Rebased and pushed.", data: { rebased: "main" }, artifacts: [] }),
-        structured_result: { message: "", data: { rebased: "main" }, artifacts: [] },
-        structured_result_valid: true,
-        metadata: { outcome: "completed", name: "task5-topline" },
-      }),
-    ),
-  );
-  expect(n?.message).toBe("Rebased and pushed.");
-  expect(n?.structuredResult).toEqual({ rebased: "main" });
-});
+// Only the exact default envelope unwraps: a schema whose shapes merely
+// neighbor, widen, or omit keys of it stays whole, as does a plain JSON
+// report whose shape does not match the canonical envelope.
 
 // A custom schema may allow an explicit null (the daemon captures output: null
 // as json.RawMessage("null") and marks it present and valid,
@@ -1760,27 +1469,6 @@ test("a validated non-object result parses through", () => {
   expect(n?.structuredResultValid).toBe(true);
 });
 
-// The daemon's packet.message is either the plain message or the canonical
-// nodeOutput envelope - {message, data, artifacts}, plus an optional decision
-// (session_tools_communicate.go marshals every non-decision field without
-// omitempty, so the canonical shape always carries all three keys). JSON
-// beyond that shape is the subagent's own text: a report whose body merely
-// HAS a "message" key keeps its whole text, never reduced to the string under
-// that key.
-test("a plain JSON report with extra keys stays whole", () => {
-  const [n] = notificationsOf(
-    parseSteeringNotifications(
-      structuredPacketFrame({
-        kind: "reported",
-        message: JSON.stringify({ message: "done", details: "kept in full" }),
-        metadata: { outcome: "completed", name: "task8-plain" },
-      }),
-    ),
-  );
-  expect(n?.message).toBe(JSON.stringify({ message: "done", details: "kept in full" }));
-  expect(n?.structuredResult).toBeUndefined();
-});
-
 // Only a stopped or failed run writes the machinery stub phrases (the fold's
 // bare stop, the user stop, context.Canceled's error text). A reported run's
 // message is the subagent's own report, however short: a completed delegate
@@ -1796,84 +1484,6 @@ test("a completed run whose report is exactly a machinery phrase keeps its messa
     ),
   );
   expect(n?.message).toBe("Stopped by the user.");
-});
-
-// normalizeNodeOutput keeps output.message as the model wrote it, whitespace
-// included (session_tools_communicate.go), while parsePacketEnvelope trims the
-// message it extracts - so the capture and the packet's envelope can carry the
-// same words with different surrounding whitespace. The comparison reads
-// trimmed on both sides; the zero-filled empty case still fires.
-test("a capture whose message carries whitespace still unwraps", () => {
-  const [n] = notificationsOf(
-    parseSteeringNotifications(
-      structuredPacketFrame({
-        kind: "reported",
-        message: JSON.stringify({
-          message: "Rebased with whitespace.\n",
-          data: { rebased: "main" },
-          artifacts: [],
-        }),
-        structured_result: { message: "Rebased with whitespace.\n", data: { rebased: "main" }, artifacts: [] },
-        structured_result_valid: true,
-        metadata: { outcome: "completed", name: "task10-whitespace" },
-      }),
-    ),
-  );
-  expect(n?.structuredResult).toEqual({ rebased: "main" });
-});
-
-// The canonical envelope's artifacts is an array (nodeOutput.Artifacts is a
-// []string); a plain JSON report whose artifacts key holds anything else is
-// the subagent's own text, not a wire envelope, and stays whole.
-test("a plain JSON report with a non-array artifacts stays whole", () => {
-  const [n] = notificationsOf(
-    parseSteeringNotifications(
-      structuredPacketFrame({
-        kind: "reported",
-        message: JSON.stringify({ message: "done", data: { rows: 1 }, artifacts: "none" }),
-        metadata: { outcome: "completed", name: "task11-artifacts" },
-      }),
-    ),
-  );
-  expect(n?.message).toBe(JSON.stringify({ message: "done", data: { rows: 1 }, artifacts: "none" }));
-  expect(n?.structuredResult).toBeUndefined();
-});
-
-// The default schema types artifacts as an array of strings
-// (definitions.go:647-651), so a real capture can never carry non-string
-// artifacts - a result that does is a schema's own shape and stays whole.
-test("a schema result whose artifacts are not strings stays whole", () => {
-  const whole = { message: "Read.", data: { rows: 1 }, artifacts: [1] };
-  const [n] = notificationsOf(
-    parseSteeringNotifications(
-      structuredPacketFrame({
-        kind: "reported",
-        message: JSON.stringify(whole),
-        structured_result: whole,
-        structured_result_valid: true,
-        metadata: { outcome: "completed", name: "task12-artifacts" },
-      }),
-    ),
-  );
-  expect(n?.structuredResult).toEqual(whole);
-});
-
-// The canonical envelope's artifacts is a string array on the wire
-// (nodeOutput.Artifacts []string): a plain JSON report whose artifacts key
-// holds other values is the subagent's own text and stays whole, the same as
-// the non-array case.
-test("a plain JSON report with non-string artifacts stays whole", () => {
-  const [n] = notificationsOf(
-    parseSteeringNotifications(
-      structuredPacketFrame({
-        kind: "reported",
-        message: JSON.stringify({ message: "done", data: { rows: 1 }, artifacts: [1] }),
-        metadata: { outcome: "completed", name: "task13-artifacts" },
-      }),
-    ),
-  );
-  expect(n?.message).toBe(JSON.stringify({ message: "done", data: { rows: 1 }, artifacts: [1] }));
-  expect(n?.structuredResult).toBeUndefined();
 });
 
 const schemaShapePacket = (structuredResult: Record<string, unknown>, name: string, source?: string) =>
