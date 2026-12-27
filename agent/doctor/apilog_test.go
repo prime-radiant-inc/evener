@@ -1477,6 +1477,122 @@ func TestAPIHealth_UnrecordedWhenZeroAttemptsAndTurnFailureInTranscript(t *testi
 	}
 }
 
+// writeEmptyAPILogFile writes the 0-byte API log file created by
+// NewSessionOwnershipAPILogger when discardRecords is true.
+func writeEmptyAPILogFile(t *testing.T, bucket string) {
+	t.Helper()
+	apiPath := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
+	if err := os.WriteFile(apiPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAPIHealth_Status checks whether an API log counts as recorded from the
+// transcript turns, recorded metadata turn count, and presence of the log file.
+func TestAPIHealth_Status(t *testing.T) {
+	userAndAssistant := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{assistantText("hello")}}),
+		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{assistantText("hi")}}),
+	}
+	userAndTurnFailure := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{assistantText("hello")}}),
+		schema.NewTurn(schema.TurnFailure, llm.Message{Role: llm.RoleSystem, Content: []llm.ContentPart{assistantText("provider 401 unauthorized")}}),
+	}
+	for _, tc := range []struct {
+		name              string
+		turns             []schema.Turn
+		metaTurnCount     int
+		writeAPILog       func(*testing.T, string)
+		wantAPILogEnabled bool
+		wantUnrecorded    bool
+		wantStatus        string
+		wantHuman         string
+	}{
+		{
+			name:              "zero attempts with turns ran",
+			turns:             userAndAssistant,
+			metaTurnCount:     1,
+			writeAPILog:       writeEmptyAPILogFile,
+			wantAPILogEnabled: false,
+			wantUnrecorded:    true,
+			wantStatus:        "not_recorded",
+			wantHuman:         "api_log=not_recorded",
+		},
+		{
+			name:          "missing api log file",
+			turns:         userAndAssistant,
+			metaTurnCount: 1,
+			// No .api.jsonl file exists.
+			writeAPILog:       func(*testing.T, string) {},
+			wantAPILogEnabled: false,
+			wantUnrecorded:    true,
+			wantStatus:        "not_recorded",
+			wantHuman:         "api_log=not_recorded",
+		},
+		{
+			name:              "zero attempts and no turns ran",
+			turns:             nil,
+			metaTurnCount:     0,
+			writeAPILog:       writeEmptyAPILogFile,
+			wantAPILogEnabled: true,
+			wantUnrecorded:    false,
+			wantStatus:        "recorded",
+			wantHuman:         "attempts=0",
+		},
+		{
+			// Meta TurnCount is 0, but the transcript has an assistant turn.
+			name:              "assistant turn in transcript",
+			turns:             userAndAssistant,
+			metaTurnCount:     0,
+			writeAPILog:       writeEmptyAPILogFile,
+			wantAPILogEnabled: false,
+			wantUnrecorded:    true,
+			wantStatus:        "not_recorded",
+			wantHuman:         "api_log=not_recorded",
+		},
+		{
+			// Meta TurnCount is 0, but the transcript records a TurnFailure from
+			// a rejected initial request.
+			name:              "failure turn in transcript",
+			turns:             userAndTurnFailure,
+			metaTurnCount:     0,
+			writeAPILog:       writeEmptyAPILogFile,
+			wantAPILogEnabled: false,
+			wantUnrecorded:    true,
+			wantStatus:        "not_recorded",
+			wantHuman:         "api_log=not_recorded",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			bucket := stateHomeBucket(base, hash1)
+			writeRichSession(t, bucket, sidA, tc.turns, nil, schema.SessionMeta{TurnCount: tc.metaTurnCount})
+			tc.writeAPILog(t, bucket)
+
+			res, err := APIHealth(context.Background(), base, sidA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Attempts != 0 {
+				t.Fatalf("attempts = %d, want 0", res.Attempts)
+			}
+			if res.APILogEnabled != tc.wantAPILogEnabled {
+				t.Errorf("api_log_enabled = %t, want %t", res.APILogEnabled, tc.wantAPILogEnabled)
+			}
+			if res.Unrecorded != tc.wantUnrecorded {
+				t.Errorf("unrecorded = %t, want %t", res.Unrecorded, tc.wantUnrecorded)
+			}
+			if res.Status != tc.wantStatus {
+				t.Errorf("status = %q, want %q", res.Status, tc.wantStatus)
+			}
+			human := RenderAPIHealth(res)
+			if !strings.Contains(human, tc.wantHuman) {
+				t.Errorf("RenderAPIHealth missing %q:\n%s", tc.wantHuman, human)
+			}
+		})
+	}
+}
+
 // TestAPIHealthToleratesCorruptProviderBody pins APIHealth's metadata-only
 // contract: it reads scalar recorded fields, so a provider body that cannot
 // be decoded must not fail the health scan. The refusal and model-fallback
