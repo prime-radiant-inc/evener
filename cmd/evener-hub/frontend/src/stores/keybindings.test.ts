@@ -166,6 +166,12 @@ describe("keybindings store: client replacement (stale-hub window)", () => {
    * stale window. */
   async function rewireToHangingClient(): Promise<FakeClient> {
     const client = new FakeClient("ready");
+    const initialize = client.initializeResult;
+    if (initialize === null) throw new Error("FakeClient has no cached initialize result");
+    client.scriptHandshake({
+      ...initialize,
+      features: { ...initialize.features, keybindingsSettings: true },
+    });
     client.on("evener/settings/keybindings/get", () => new Promise<KeybindingsOverrides>(() => {}));
     connectionStore.getState().connect(client);
     connectionStore.setState({
