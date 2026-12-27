@@ -1440,7 +1440,11 @@ describe("the direct write", () => {
     ["a missing config", { layout: "mobile", revision: 3 }],
     [
       "an invalid preset",
-      { layout: "mobile", revision: 3, config: { version: 1, content: { kind: "preset", level: "wat" } } },
+      {
+        layout: "mobile",
+        revision: 3,
+        config: { ...toWireConfig(proposed), content: { kind: "preset", level: "wat" } },
+      },
     ],
     ["null", null],
     ["a string", "not an object"],

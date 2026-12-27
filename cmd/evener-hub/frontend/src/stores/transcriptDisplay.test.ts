@@ -341,7 +341,11 @@ describe("effective transcript display state", () => {
       ["a missing config", { layout: "desktop", revision: 2 }],
       [
         "an invalid preset",
-        { layout: "desktop", revision: 2, config: { version: 1, content: { kind: "preset", level: "wat" } } },
+        {
+          layout: "desktop",
+          revision: 2,
+          config: { ...toWireConfig(preset("activity")), content: { kind: "preset", level: "wat" } },
+        },
       ],
       ["null", null],
       ["a string", "not an object"],
