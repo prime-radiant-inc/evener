@@ -1,7 +1,9 @@
 # Web UI keybindings
 
-The web hub uses a shared binding map, one registry per window,
-and a window-level dispatcher. [Input & shortcuts](#shortcut-editor)
+Each web app instance has a shortcut registry. Its dispatcher
+listens on the main app window. A [Dockview popout](../../cmd/evener-hub/frontend/src/shell/paneActions.ts)
+moves the pane into another document without installing another
+dispatcher there. [Input & shortcuts](#shortcut-editor)
 edits the connected hub's overrides. On desktop, the keyboard shortcuts
 overlay (Cmd+/ or Ctrl+/ by default) lists the current bindings.
 
@@ -76,7 +78,7 @@ factory.
   palette, composer and ask dock's own key handling.
 
 The one wiring point that touches React and the app's stores is
-`src/shell/installKeybindings.ts`: an idempotent per-window installer that
+[`installKeybindings`](../../cmd/evener-hub/frontend/src/shell/installKeybindings.ts), an idempotent installer that
 registers the default bindings, installs the character-key-trigger
 reconcile (the `?` pref gating), and attaches the dispatcher with the real
 predicates injected. AppShell calls it at mount; every component that

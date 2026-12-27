@@ -25,10 +25,13 @@ Choose the printed workspace and `fake/fake-test-model`.
    AppWire `thread/read` with that `ref` and `includeTurns: false`.
    Record `thread.evener.ref` and `thread.evener.instanceId`. Check that
    the session is idle, supports clear, and has no pending work.
-3. With an empty composer, open the command palette (`Cmd+K` or
-   `Ctrl+K` by default). Type `/clear` and choose **Continue in the
-   composer**. Verify the draft and the unchanged transcript. Submit
-   `/clear` from that composer. Wait for `thread/clear` to settle
+3. Watch the browser's outgoing AppWire frames. With an empty
+   composer, open the command palette (`Cmd+K` or `Ctrl+K` by default).
+   Type `/clear` and choose **Continue in the composer**. Verify the
+   draft and the unchanged transcript. Before submitting, check
+   that the browser sent no `thread/clear` or `turn/start` for this
+   action. Submit `/clear` from that composer. Check the outgoing
+   `thread/clear` request and wait for it to settle
    without navigating or reloading.
 4. Check the active transcript, session route, and sidebar. Repeat
    `thread/read` on the original ref and compare instance IDs.
