@@ -247,6 +247,39 @@ func TestListDirBudgetPagesCoherentlyAcrossCalls(t *testing.T) {
 	}
 }
 
+// TestListDirBudgetWalkStopsOnMidWalkCancellation is the issue's cancellation
+// regression proof for both arms: cancelling the context mid-walk must abort
+// the traversal and surface the cancellation, not let the walk run to
+// completion. The budget's onListing hook cancels on the second listing,
+// after the walk has already collected the root's entries.
+func TestListDirBudgetWalkStopsOnMidWalkCancellation(t *testing.T) {
+	t.Parallel()
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			env, root := arm.build(t)
+			writeListDirTree(t, root)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			budget := NewDirListBudget(0, 1000, 0)
+			listings := 0
+			budget.onListing = func() {
+				listings++
+				if listings == 2 {
+					cancel()
+				}
+			}
+			entries, err := env.ListDirectoryWithBudget(ctx, root, 4, budget)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("mid-walk cancellation = (%v, %v), want context.Canceled", entries, err)
+			}
+			if listings > 2 {
+				t.Fatalf("walk kept going after cancellation: %d listings", listings)
+			}
+		})
+	}
+}
+
 // TestListDirBudgetStopsOnCancellationMidWalk is the issue's cancellation
 // regression proof for the unconfined arm: cancelling the context mid-walk
 // must abort the traversal and surface the cancellation, not let the walk
