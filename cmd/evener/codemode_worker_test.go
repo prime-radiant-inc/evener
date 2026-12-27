@@ -630,16 +630,8 @@ func TestCodeMode_RealQuickJSWorkerShellReturnNotDoubleSerialized(t *testing.T) 
 }
 
 func TestCodeMode_RealQuickJSWorkerRawShellHeredocRuntimeHint(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("OS code-worker sandbox supported on linux/darwin only")
-	}
+	requireRealCodeWorker(t)
 	t.Parallel()
-
-	exePath, err := os.Executable()
-	if err != nil {
-		t.Fatalf("os.Executable: %v", err)
-	}
-	workerCmd := []string{exePath, "_code-worker"}
 
 	stateDir := t.TempDir()
 	workDir := t.TempDir()
@@ -648,58 +640,24 @@ func TestCodeMode_RealQuickJSWorkerRawShellHeredocRuntimeHint(t *testing.T) {
 	prov := &scriptedProvider{
 		name: "openai",
 		steps: []func(llm.Request) llm.Response{
-			func(req llm.Request) llm.Response {
-				args, _ := json.Marshal(map[string]any{
-					"code":   "cat <<EOF\nhello\nEOF",
-					"intent": "Testing raw shell heredoc runtime error hint",
-				})
-				return llm.Response{
-					Provider: "openai",
-					Model:    req.Model,
-					Message: llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{{
-							Kind: llm.ContentToolCall,
-							ToolCall: &llm.ToolCallData{
-								ID:        "rc-heredoc-rt",
-								Name:      "run_code",
-								Type:      "function",
-								Arguments: args,
-							},
-						}},
-					},
-					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
-				}
+			func(llm.Request) llm.Response {
+				return scriptedToolCalls(scriptedRunCodeCall("rc-heredoc-rt", "cat <<EOF\nhello\nEOF", "Testing raw shell heredoc runtime error hint"))
 			},
 			func(req llm.Request) llm.Response {
-				for _, msg := range slices.Backward(req.Messages) {
-					for _, p := range msg.Content {
-						if p.ToolResult != nil && p.ToolResult.ToolCallID == "rc-heredoc-rt" {
-							cellErrResult, _ = p.ToolResult.Content.(string)
-						}
-					}
-				}
+				cellErrResult = toolResultTextForCall(req.Messages, "rc-heredoc-rt")
 				return scriptedCommunicate("done")
 			},
 		},
 	}
 
-	client := llm.NewClient()
-	client.Register(prov)
-	sess, err := agent.NewSession(client, provider.NewOpenAIProfile("gpt-test"), execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{
-		StateDir:          stateDir,
-		CodeMode:          true,
-		CodeWorkerCommand: workerCmd,
-		ForceRealIO:       true,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	client, profile := realWorkerClient(prov)
+	sess := newRealWorkerSession(t, client, profile, execenv.NewLocalExecutionEnvironment(workDir), stateDir)
 	defer sess.Close()
 
 	if _, err := sess.ProcessInput(context.Background(), "run heredoc", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
+
 	if !strings.Contains(cellErrResult, "ReferenceError") || !strings.Contains(cellErrResult, "tools.shell") {
 		t.Fatalf("cellErrResult = %q, want ReferenceError and tools.shell hint", cellErrResult)
 	}
