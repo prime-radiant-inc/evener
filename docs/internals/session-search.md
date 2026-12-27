@@ -10,7 +10,9 @@ see [hub state](evener-hub-state.md#inventory-before-copying).
 
 Send `evener/search` over the authenticated AppWire connection. Go callers
 can use `appwire.Client.Search`. The hub combines its roster and indexes.
-It sends no search to a session daemon. The palette has no HTTP fallback.
+It sends no search to a session daemon or attached hub. Navigation can
+show sessions that the connected hub's roster and indexes do not cover.
+The palette has no HTTP fallback.
 Keep `thread/list` independent of this search.
 
 ```json

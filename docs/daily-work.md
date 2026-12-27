@@ -46,7 +46,11 @@ The sidebar groups sessions into **Needs you**, **Working**, **Waiting** and **I
 
 ### Find a conversation by what someone said
 
-Press `Cmd+K` on macOS or `Ctrl+K` on Linux. In the web palette, type
+The web palette searches across the connected hub's own sessions.
+For a session on an attached host, open it from the sidebar and use
+**Find in session**.
+
+Press `Cmd+K` on macOS or `Ctrl+K` on Linux. In the palette, type
 a session name, ID, part of the opening prompt, or words from a reply.
 For a directory, type a fragment such as `work/repo`. Avoid a leading
 `/`. It starts a command, and pressing Enter on an unknown command

@@ -54,7 +54,10 @@ Moving `hub_state_root` does not move `run_dir`, `state_glob`, `past_index_db` o
 
 ## Check a missing search result
 
-Verify the service account, config, `state_glob`, and session ID first.
+Check which hub owns the session. Cross-session search uses the
+connected hub's own roster and indexes. For an attached host, open
+the session in the sidebar and use **Find in session**. On the owner,
+verify the service account, config, `state_glob`, and session ID.
 A match in the web palette can come from the roster, saved metadata,
 or messages. In **Found in messages**, unquoted words match prefixes
 in one message. Quote consecutive whole words. Tool output and reasoning

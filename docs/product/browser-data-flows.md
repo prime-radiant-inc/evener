@@ -159,7 +159,7 @@ The palette groups Live and Past hits by family. It adds the newest
 matching message snippet to a listed session by qualified ref. It puts
 the remaining matches in **Found in messages**, preserving hub order.
 It skips a separate message row for the focused session when **In
-session** or Find offers a local match. Selecting a remote result opens
+session** or Find offers a local match. Selecting a hub result opens
 the session. A local match opens Find if it can show the item in the
 active transcript. Otherwise selecting the row just closes the palette.
 
