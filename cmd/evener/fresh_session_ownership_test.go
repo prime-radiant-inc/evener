@@ -19,7 +19,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/plugins"
@@ -44,7 +43,7 @@ func TestRunResumeWithFailedReservationPreservesForeignOwnedChild(t *testing.T) 
 		return plugins.LaunchPluginResolution{}, nil
 	}
 	runRestoreSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
-		return nil, errors.New("stop after resume-with restore")
+		return nil, errStopAfterResumeWithRestore
 	}
 
 	stateDir := t.TempDir()
@@ -91,23 +90,9 @@ func TestRunResumeWithFailedReservationPreservesForeignOwnedChild(t *testing.T) 
 	})
 
 	const sourceID = "02wMz5Txv1C3Hut0M8GCeC"
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID: sourceID, ProfileID: "openai", Model: "gpt-test",
-	}); err != nil {
-		t.Fatalf("SaveSessionMeta: %v", err)
-	}
-	writer, err := transcript.NewWriter(
-		filepath.Join(stateDir, "sessions", sourceID+".transcript.jsonl"),
-		transcript.Header{SessionID: sourceID, ProfileID: "openai", Model: "gpt-test", WorkingDir: stateDir},
-	)
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("Close writer: %v", err)
-	}
+	seedResumableSession(t, stateDir, sourceID, sourceID)
 
-	err = run(context.Background(), runConfig{
+	err := run(context.Background(), runConfig{
 		resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
 		noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
 	})
