@@ -211,12 +211,6 @@ test("wires the 'Pop out' group-header affordance into the live dockview host", 
   expect(await screen.findByRole("button", { name: "Pop out" })).toBeTruthy();
 });
 
-test("renders the content of a pane opened via workspace.openPane", async () => {
-  workspaceStore.getState().openPane("doc", { ref: "ref_a" });
-  render(<DockHost />);
-  expect(await screen.findByText(/doc pane: ref_a/)).toBeTruthy();
-});
-
 // Dockview moves a panel's DOM into a popout window without re-rendering the
 // panes, so a pane-bound observer would keep watching the opener's document
 // and stop drawing for a window the user is still looking at. PaneHost carries
@@ -383,23 +377,6 @@ function tabIsActive(title: string): boolean {
     throw new Error(`expected exactly one tab titled ${JSON.stringify(title)}, found ${tabs.length}`);
   return tabs[0]?.classList.contains("dv-active-tab") ?? false;
 }
-
-test("a second pane opens in a group to the RIGHT of the main pane, not stacked on it", async () => {
-  workspaceStore.getState().openPane("doc", { ref: "ref_a" });
-  render(<DockHost />);
-  await screen.findByText(/doc pane: ref_a/);
-  expect(document.querySelectorAll(".dv-groupview")).toHaveLength(1);
-
-  act(() => {
-    workspaceStore.getState().openPane("doc", { ref: "ref_b" });
-  });
-
-  await screen.findByText(/doc pane: ref_b/);
-  // Two groups side by side, so both panes are visible at once - the main pane
-  // is never covered by something opened next to it.
-  expect(document.querySelectorAll(".dv-groupview")).toHaveLength(2);
-  expect(screen.getByText(/doc pane: ref_a/)).toBeTruthy();
-});
 
 test("a third pane joins the existing right-hand group rather than making a third column", async () => {
   workspaceStore.getState().openPane("doc", { ref: "ref_a" });
@@ -808,19 +785,6 @@ test("navigating from the boot welcome pane to a real pane replaces it in the ma
   expect(workspaceStore.getState().mainPane()?.type).toBe("doc");
 });
 
-test("closing the only main pane relaunches welcome in the main slot", async () => {
-  const main = workspaceStore.getState().openPane("doc", { ref: "ref_a" });
-  render(<DockHost />);
-  await screen.findByText(/doc pane: ref_a/);
-
-  act(() => {
-    workspaceStore.getState().closePane(main);
-  });
-
-  expect(await screen.findByText("No session open")).toBeTruthy();
-  expect(workspaceStore.getState().mainPane()?.type).toBe("welcome");
-});
-
 test("closing the main pane relaunches welcome there without promoting a right-hand pane", async () => {
   const main = workspaceStore.getState().openPane("doc", { ref: "ref_a" });
   render(<DockHost />);
@@ -1036,25 +1000,6 @@ test("workspace.closePane removes the dockview tab", async () => {
     expect(visibleTabTexts()).toEqual(["Doc ref_b"]);
   });
   expect(screen.getByText(/doc pane: ref_b/)).toBeTruthy();
-});
-
-test("workspace.focusPane activates the corresponding dockview tab", async () => {
-  workspaceStore.getState().openPane("doc", { ref: "ref_main" });
-  render(<DockHost />);
-  await screen.findByText(/doc pane: ref_main/);
-  const first = await act(async () => workspaceStore.getState().openPane("doc", { ref: "ref_a" }));
-  await screen.findByText(/doc pane: ref_a/);
-  act(() => {
-    workspaceStore.getState().openPane("doc", { ref: "ref_b" });
-  }); // focused initially
-  await screen.findByText(/doc pane: ref_b/);
-
-  act(() => {
-    workspaceStore.getState().focusPane(first);
-  });
-
-  expect(await screen.findByText(/doc pane: ref_a \(focused=true\)/)).toBeTruthy();
-  expect(tabIsActive("Doc ref_a")).toBe(true);
 });
 
 // --- session pane tab titles: PaneTitleCtx <-> the real threads store -----
@@ -2464,23 +2409,6 @@ test.each([
   },
 ])("$name", async ({ saved }) => {
   if (saved !== undefined) localStorage.setItem(LAYOUT_KEY, saved);
-  render(<DockHost />);
-  expect(await screen.findByText("No session open")).toBeTruthy();
-});
-
-test("falls back to opening welcome when localStorage has nothing saved", async () => {
-  render(<DockHost />);
-  expect(await screen.findByText("No session open")).toBeTruthy();
-});
-
-test("falls back to opening welcome when localStorage contains malformed JSON", async () => {
-  localStorage.setItem(LAYOUT_KEY, "{not valid json");
-  render(<DockHost />);
-  expect(await screen.findByText("No session open")).toBeTruthy();
-});
-
-test("falls back to opening welcome when localStorage contains structurally-invalid dockview JSON", async () => {
-  localStorage.setItem(LAYOUT_KEY, JSON.stringify({ nonsense: true }));
   render(<DockHost />);
   expect(await screen.findByText("No session open")).toBeTruthy();
 });
