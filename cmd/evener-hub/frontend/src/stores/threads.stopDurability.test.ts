@@ -207,13 +207,12 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // Hold the interrupt's RPC on the wire: the Stop is already durably
     // canceled (the click committed), tab A's dispatch of the interrupt is
     // parked, and tab B wakes and runs its scan in that window.
-    let releaseInterrupt!: () => void;
+    const releaseInterrupt = deferred<void>();
     let interruptOnWire = false;
-    clientA.on("turn/interrupt", (params) => {
+    clientA.on("turn/interrupt", async (params) => {
       interruptOnWire = true;
-      return new Promise((resolve) => {
-        releaseInterrupt = () => resolve({ receipt: mutationReceipt(params.clientMutationId) });
-      });
+      await releaseInterrupt.promise;
+      return { receipt: mutationReceipt(params.clientMutationId) };
     });
 
     await threadsStore.getState().interrupt("ref_a");
@@ -243,7 +242,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // Tab A's interrupt settles, and its own store-level reconciliation over
     // the same shared rows (the wakeup's targeted resync) cannot resurrect
     // them either.
-    releaseInterrupt();
+    releaseInterrupt.resolve();
     await flushUntilArrived("the interrupt record to settle out of the outbox", async () =>
       (await tabA.listOutbox("ref_a")).every((record) => record.method !== "turn/interrupt"),
     );
@@ -1654,20 +1653,14 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     onTurnStart(fake);
 
     const realEnqueue = storage.enqueueIntent.bind(storage);
-    let releaseWrite: () => void = () => {};
-    const writeGate = new Promise<void>((resolve) => {
-      releaseWrite = resolve;
-    });
-    let writeReached: () => void = () => {};
-    const reached = new Promise<void>((resolve) => {
-      writeReached = resolve;
-    });
+    const releaseWrite = deferred<void>();
+    const reached = deferred<void>();
     let held = false;
     storage.enqueueIntent = async (intent, barrier) => {
       if (!held) {
         held = true;
-        writeReached();
-        await writeGate;
+        reached.resolve();
+        await releaseWrite.promise;
       }
       return realEnqueue(intent, barrier);
     };
@@ -1685,13 +1678,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       armedAtCommit = dispatchTargets.mock.calls.length > before;
     });
     try {
-      await reached;
+      await reached.promise;
       // A refresh during the in-flight write leaves a hydration in flight across
       // the commit (its own resync is still reconciling), so the replay gate is
       // closed at the commit.
       await threadsStore.getState().refreshThread("ref_a");
       await nextMacrotask();
-      releaseWrite();
+      releaseWrite.resolve();
       await send;
     } finally {
       unsubscribe();
@@ -1722,25 +1715,16 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     onTurnStart(fake);
 
     let aAttempts = 0;
-    let releaseA: () => void = () => {};
-    const aGate = new Promise<void>((resolve) => {
-      releaseA = resolve;
-    });
-    let bStarted: () => void = () => {};
-    const bReached = new Promise<void>((resolve) => {
-      bStarted = resolve;
-    });
-    let releaseB: () => void = () => {};
-    const bGate = new Promise<void>((resolve) => {
-      releaseB = resolve;
-    });
+    const releaseA = deferred<void>();
+    const bReached = deferred<void>();
+    const releaseB = deferred<void>();
     storage.enqueueIntent = async (intent) => {
       if (intent.composerText === "A") {
         aAttempts += 1;
-        if (aAttempts === 1) await aGate;
+        if (aAttempts === 1) await releaseA.promise;
       } else {
-        bStarted();
-        await bGate;
+        bReached.resolve();
+        await releaseB.promise;
       }
       throw new MutationStorageTimeoutError();
     };
@@ -1749,13 +1733,13 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     const sendA = threadsStore.getState().send("ref_a", "A");
     await flushUntil(() => aAttempts === 1);
     const sendB = threadsStore.getState().send("ref_a", "B");
-    await bReached;
-    releaseA();
+    await bReached.promise;
+    releaseA.resolve();
     // A's fallback refuses (B is in flight), so it must leave the arm.
     await expect(sendA).rejects.toBeInstanceOf(MutationStorageTimeoutError);
     // B's fallback runs with nothing in flight and no undelivered work: it
     // dispatches directly and must drop the now-idle arm.
-    releaseB();
+    releaseB.resolve();
     await sendB;
     // The ref is idle, so the arm must be gone: the scheduler acts only on
     // armed refs, and it must not be asked to dispatch ref_a.
@@ -1921,21 +1905,15 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // projection's read also reads recovery rows, so arming the hold on the
     // recovery read lets the projection's optimistic read through and parks
     // the refresh's.
-    let rejectRead: (error: unknown) => void = () => {};
-    const readGate = new Promise<never>((_resolve, reject) => {
-      rejectRead = reject;
-    });
-    let readReached: () => void = () => {};
-    const reached = new Promise<void>((resolve) => {
-      readReached = resolve;
-    });
+    const readGate = deferred<never>();
+    const reached = deferred<void>();
     const realListOptimistic = storage.listOptimistic.bind(storage);
     let holdNextRead = false;
     storage.listOptimistic = (ref) => {
       if (holdNextRead) {
         holdNextRead = false;
-        readReached();
-        return readGate;
+        reached.resolve();
+        return readGate.promise;
       }
       return realListOptimistic(ref);
     };
@@ -1961,7 +1939,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     await threadsStore.getState().send("ref_a", "A");
     const probe = new MutationOutboxIndexedDB({ indexedDB, databaseName });
     for (let i = 0; i < 80 && !settled; i += 1) await probe.listOutbox();
-    await reached;
+    await reached.promise;
     expect(settled).toBe(true);
 
     // B's durable commit lands while that read is still parked: it marks the
@@ -1975,7 +1953,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // The parked, now-stale read rejects (the same failure a wedged storage
     // produces). It must NOT clear the marker B's commit wrote, and the wedge
     // follows before any later successful read could mask a clear.
-    rejectRead(new MutationStorageTimeoutError());
+    readGate.reject(new MutationStorageTimeoutError());
     await nextMacrotask();
     probe.close();
 
@@ -2089,10 +2067,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     onTurnStart(fake);
     // The refresh's outbox read parks on a gate; listOptimistic stays real, so
     // the read's Promise.all waits on the outbox half alone.
-    let releaseRead: (rows: MutationOutboxRecord[]) => void = () => {};
-    const readGate = new Promise<MutationOutboxRecord[]>((resolve) => {
-      releaseRead = resolve;
-    });
+    const readGate = deferred<MutationOutboxRecord[]>();
     let parked = false;
     const realListOutbox = storage.listOutbox.bind(storage);
     const realMarkAttempted = storage.markAttempted.bind(storage);
@@ -2100,7 +2075,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
       const marked = await realMarkAttempted(id);
       if (!parked) {
         parked = true;
-        storage.listOutbox = () => readGate;
+        storage.listOutbox = () => readGate.promise;
       }
       return marked;
     };
@@ -2117,7 +2092,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     expect(await storage.settleReceipt(snapshot[0]!.clientMutationId, "pending")).toBe(true);
     // Let the parked read land with its pre-settlement snapshot, then stop
     // stubbing reads so nothing later re-serves it.
-    releaseRead(snapshot);
+    readGate.resolve(snapshot);
     storage.listOutbox = realListOutbox;
     for (let i = 0; i < 10; i += 1) await probe.listOutbox("ref_a");
     probe.close();
@@ -2144,10 +2119,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     held: () => number;
     restore: () => void;
   } {
-    let releaseRead: (rows: MutationOutboxRecord[]) => void = () => {};
-    const readGate = new Promise<MutationOutboxRecord[]>((resolve) => {
-      releaseRead = resolve;
-    });
+    const readGate = deferred<MutationOutboxRecord[]>();
     const realOutbox = storage.listOutbox.bind(storage);
     const realNextDispatchable = storage.nextDispatchable.bind(storage);
     let armed = false;
@@ -2162,10 +2134,10 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     storage.listOutbox = (ref) => {
       if (!armed) return realOutbox(ref);
       held += 1;
-      return readGate;
+      return readGate.promise;
     };
     return {
-      release: releaseRead,
+      release: readGate.resolve,
       held: () => held,
       restore: () => {
         storage.listOutbox = realOutbox;
