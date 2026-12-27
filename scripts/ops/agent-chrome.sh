@@ -90,7 +90,8 @@ if [ -L "$root" ] || { [ -e "$root" ] && [ ! -d "$root" ]; }; then
 	exit 1
 fi
 if [ ! -e "$root" ]; then
-	mkdir -m 0700 "$root" || {
+	# shellcheck disable=SC2174 # a name may contain a slash; only $root, the deepest directory, must be 0700
+	mkdir -p -m 0700 "$root" || {
 		echo "agent-chrome: cannot create $root" >&2
 		exit 1
 	}

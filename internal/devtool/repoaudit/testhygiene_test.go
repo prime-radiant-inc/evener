@@ -39,13 +39,40 @@ func TestRealSleepCountExcludesSynctestBubblesAndNonTestFiles(t *testing.T) {
 			"func TestTimeout(t *testing.T) {\n\tselect {\n\tcase <-done:\n\tcase <-time.After(time.Second):\n\t\tt.Fatal(\"timeout\")\n\t}\n}\n\nvar done = make(chan struct{})\n",
 		"pkg/testdata/fixture_test.go": "package fixture\n\nimport \"time\"\n\nvar _ = func() { time.Sleep(time.Second) }\n",
 		"pkg/production.go":            "package pkg\n\nimport \"time\"\n\nfunc Wait() { time.Sleep(time.Second) }\n",
+		// A bubble named by a helper in a sibling test file runs on the virtual
+		// clock too; a name declared nowhere in the package is not a bubble.
+		// A bubble named by a helper in a sibling test file runs on the virtual
+		// clock too; a name declared nowhere in the package is not a bubble. The
+		// body is read with its own file's imports, which the caller's file
+		// does not share.
+		"pkg/named_test.go": `package pkg
+
+import (
+	"testing"
+	"testing/synctest"
+)
+
+func TestNamedBubble(t *testing.T) {
+	synctest.Test(t, bubbleBody)
+	synctest.Run(otherpkg.Body)
+}
+`,
+		"pkg/named_body_test.go": `package pkg
+
+import (
+	clock "time"
+	"testing"
+)
+
+func bubbleBody(t *testing.T) { clock.Sleep(clock.Hour) }
+`,
 	})
 	counts, err := countTestHygieneSites(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := counts.realSleep; got != 3 {
-		t.Fatalf("real sleeps outside a synctest bubble = %d, want 3 (two in plain_test.go, one in aliased_test.go)", got)
+		t.Fatalf("real sleeps outside a synctest bubble = %d, want 3 (two in plain_test.go, one in aliased_test.go; the named bubble body stays out)", got)
 	}
 }
 
@@ -58,13 +85,26 @@ func TestFuzzHomeCountCoversOnlyFuzzTargetBodies(t *testing.T) {
 			"func TestPerTest(t *testing.T) {\n\tt.Setenv(\"HOME\", t.TempDir())\n\tos.Setenv(\"HOME\", t.TempDir())\n}\n",
 		"pkg/per_fuzz_run_test.go": "package pkg\n\nimport \"testing\"\n\n" +
 			"func FuzzWholeRun(f *testing.F) {\n\tf.Setenv(\"HOME\", f.TempDir())\n\tf.Fuzz(func(t *testing.T, in string) { _ = in })\n}\n",
+		// A target body named from a sibling test file is resolved.
+		"pkg/named_target_test.go": `package pkg
+
+import "testing"
+
+func FuzzNamed(f *testing.F) { f.Fuzz(namedTarget) }
+`,
+		"pkg/named_target_body_test.go": `package pkg
+
+import "testing"
+
+func namedTarget(t *testing.T, in string) { t.Setenv("HOME", t.TempDir()) }
+`,
 	})
 	counts, err := countTestHygieneSites(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := counts.fuzzHome; got != 2 {
-		t.Fatalf("HOME forks inside fuzz target bodies = %d, want 2 (both in per_iteration_test.go)", got)
+	if got := counts.fuzzHome; got != 3 {
+		t.Fatalf("HOME forks inside fuzz target bodies = %d, want 3 (two in per_iteration_test.go, one in the named target body)", got)
 	}
 }
 

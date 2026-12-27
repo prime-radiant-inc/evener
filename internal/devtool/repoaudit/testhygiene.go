@@ -22,9 +22,11 @@ type testHygieneCounts struct {
 
 // countTestHygieneSites parses every test file under root and counts the
 // sites of every pattern. testdata is pruned: its files are fixtures, not
-// tests the build runs.
+// tests the build runs. Files are counted per directory with that directory's
+// test functions indexed, so a bubble or fuzz target named by a helper in a
+// sibling test file resolves to its body.
 func countTestHygieneSites(root string) (testHygieneCounts, error) {
-	var counts testHygieneCounts
+	var paths []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -39,24 +41,100 @@ func countTestHygieneSites(root string) (testHygieneCounts, error) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, "_test.go") {
-			return nil
+		if strings.HasSuffix(path, "_test.go") {
+			paths = append(paths, path)
 		}
-		file, parseErr := parser.ParseFile(token.NewFileSet(), path, nil, 0)
-		if parseErr != nil {
-			return fmt.Errorf("parse %s: %w", path, parseErr)
-		}
-		counts.add(file)
 		return nil
 	})
-	return counts, err
+	if err != nil {
+		return testHygieneCounts{}, err
+	}
+	var counts testHygieneCounts
+	for first := 0; first < len(paths); {
+		dir := filepath.Dir(paths[first])
+		last := first
+		for last < len(paths) && filepath.Dir(paths[last]) == dir {
+			last++
+		}
+		if err := counts.addTree(paths[first:last]); err != nil {
+			return testHygieneCounts{}, err
+		}
+		first = last
+	}
+	return counts, nil
 }
 
-// add counts the sites in one parsed test file.
-func (c *testHygieneCounts) add(file *ast.File) {
+// testFiles is one directory's parsed test files with the functions they
+// declare, indexed by name.
+type testFiles struct {
+	files []*ast.File
+	funcs map[string]declaredFunc
+}
+
+// declaredFunc is a function one of a directory's test files declares, with
+// the file that declares it: a body reached by name is read with that file's
+// imports, not the caller's.
+type declaredFunc struct {
+	decl *ast.FuncDecl
+	file *ast.File
+}
+
+// parseTestFiles parses the given files, which must share one directory, and
+// indexes the functions they declare.
+func parseTestFiles(paths []string) (testFiles, error) {
+	// One file set for the directory: a bubble resolved from a sibling file is
+	// matched to its sites by position, which must be unique across the files.
+	fset := token.NewFileSet()
+	tf := testFiles{funcs: map[string]declaredFunc{}}
+	for _, path := range paths {
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return testFiles{}, fmt.Errorf("parse %s: %w", path, err)
+		}
+		tf.files = append(tf.files, file)
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				tf.funcs[fn.Name.Name] = declaredFunc{decl: fn, file: file}
+			}
+		}
+	}
+	return tf, nil
+}
+
+// addTree counts the sites in one directory's test files.
+func (c *testHygieneCounts) addTree(paths []string) error {
+	tf, err := parseTestFiles(paths)
+	if err != nil {
+		return err
+	}
+	// Bubbles are resolved per directory, so the positions they cover are
+	// collected across all of its files before any file is counted.
+	inBubble := map[token.Pos]bool{}
+	for _, file := range tf.files {
+		for _, bubble := range synctestBubbles(file, tf.funcs) {
+			bubbleTimeAlias, _ := importedAs(bubble.file, "time")
+			for _, site := range realSleepSites(bubble.body, bubbleTimeAlias) {
+				inBubble[site] = true
+			}
+		}
+	}
+	for _, file := range tf.files {
+		c.add(file, tf.funcs, inBubble)
+	}
+	return nil
+}
+
+// add counts the sites in one parsed test file; funcs are the functions its
+// own package's test files declare, which a bubble or fuzz target may name
+// instead of inlining its body.
+func (c *testHygieneCounts) add(file *ast.File, funcs map[string]declaredFunc, inBubble map[token.Pos]bool) {
 	timeAlias, _ := importedAs(file, "time")
-	c.realSleep += realSleepsOutsideBubbles(file, timeAlias)
-	for _, body := range fuzzTargetBodies(file) {
+	for _, site := range realSleepSites(file, timeAlias) {
+		if !inBubble[site] {
+			c.realSleep++
+		}
+	}
+	for _, body := range fuzzTargetBodies(file, funcs) {
 		ast.Inspect(body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
@@ -90,28 +168,6 @@ func (c *testHygieneCounts) add(file *ast.File) {
 		}
 		return true
 	})
-}
-
-// errorTextFunctions are the strings functions that match a hardcoded phrase
-// against the text passed first; isStringFunction names one of them through
-// the local strings package name.
-// realSleepsOutsideBubbles counts, in file, the wall-clock waits that run on
-// the real clock: every realSleepSites position outside the bodies
-// testing/synctest runs on its virtual clock.
-func realSleepsOutsideBubbles(file *ast.File, timeAlias string) int {
-	inBubble := map[token.Pos]bool{}
-	for _, bubble := range synctestBubbles(file) {
-		for _, site := range realSleepSites(bubble.Body, timeAlias) {
-			inBubble[site] = true
-		}
-	}
-	outside := 0
-	for _, site := range realSleepSites(file, timeAlias) {
-		if !inBubble[site] {
-			outside++
-		}
-	}
-	return outside
 }
 
 // realSleepSites returns the position of every wall-clock wait in n: a
@@ -150,14 +206,40 @@ func realSleepSites(n ast.Node, timeAlias string) []token.Pos {
 	return sites
 }
 
-// synctestBubbles returns the function literals that testing/synctest runs on
-// its virtual clock: the bodies passed to synctest.Test and synctest.Run.
-func synctestBubbles(file *ast.File) []*ast.FuncLit {
+// calledBodies returns the bodies of the functions a call passes as
+// arguments: an inlined function literal, or the test function a bare name
+// refers to, as declared somewhere in funcs. A name declared elsewhere, in
+// another package, cannot be resolved and yields no body.
+func calledBodies(call *ast.CallExpr, caller *ast.File, funcs map[string]declaredFunc) []calledBody {
+	var bodies []calledBody
+	for _, arg := range call.Args {
+		switch arg := arg.(type) {
+		case *ast.FuncLit:
+			bodies = append(bodies, calledBody{body: arg.Body, file: caller})
+		case *ast.Ident:
+			if fn, ok := funcs[arg.Name]; ok && fn.decl.Body != nil {
+				bodies = append(bodies, calledBody{body: fn.decl.Body, file: fn.file})
+			}
+		}
+	}
+	return bodies
+}
+
+// calledBody is a function body passed as an argument, with the file that
+// declares it.
+type calledBody struct {
+	body ast.Node
+	file *ast.File
+}
+
+// synctestBubbles returns the bodies that testing/synctest runs on its
+// virtual clock: those passed to synctest.Test and synctest.Run.
+func synctestBubbles(file *ast.File, funcs map[string]declaredFunc) []calledBody {
 	alias, ok := importedAs(file, "testing/synctest")
 	if !ok {
 		return nil
 	}
-	var bubbles []*ast.FuncLit
+	var bubbles []calledBody
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -170,20 +252,16 @@ func synctestBubbles(file *ast.File) []*ast.FuncLit {
 		if id, ok := sel.X.(*ast.Ident); !ok || id.Name != alias || (sel.Sel.Name != "Test" && sel.Sel.Name != "Run") {
 			return true
 		}
-		for _, arg := range call.Args {
-			if lit, ok := arg.(*ast.FuncLit); ok {
-				bubbles = append(bubbles, lit)
-			}
-		}
+		bubbles = append(bubbles, calledBodies(call, file, funcs)...)
 		return true
 	})
 	return bubbles
 }
 
-// fuzzTargetBodies returns the function literals a testing.F runs once per
-// fuzz iteration: the bodies passed to Fuzz.
-func fuzzTargetBodies(file *ast.File) []*ast.FuncLit {
-	var bodies []*ast.FuncLit
+// fuzzTargetBodies returns the bodies a testing.F runs once per fuzz
+// iteration: those passed to Fuzz.
+func fuzzTargetBodies(file *ast.File, funcs map[string]declaredFunc) []ast.Node {
+	var bodies []ast.Node
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -193,10 +271,8 @@ func fuzzTargetBodies(file *ast.File) []*ast.FuncLit {
 		if !ok || sel.Sel.Name != "Fuzz" {
 			return true
 		}
-		for _, arg := range call.Args {
-			if lit, ok := arg.(*ast.FuncLit); ok {
-				bodies = append(bodies, lit)
-			}
+		for _, passed := range calledBodies(call, file, funcs) {
+			bodies = append(bodies, passed.body)
 		}
 		return true
 	})
@@ -321,12 +397,13 @@ func (r testHygieneRule) check(a *audit) {
 // realSleepRatchet holds the wall-clock waits in tests that run on the real
 // clock. Such a wait makes the outcome depend on machine load: the wait is
 // long enough for the code under test, or the test fails (#166, #9063).
-// testing/synctest runs a wait on a virtual clock that costs nothing. The
-// count cannot follow a call into a helper, so a real wait in a helper a
-// bubble calls is counted like any other.
+// testing/synctest runs a wait on a virtual clock that costs nothing. A
+// bubble's body may be inlined or named, and a name resolves to the function
+// the same package's test files declare; a helper a bubble body calls is a
+// call the count cannot follow, so a real wait in it is counted like any other.
 var realSleepRatchet = testHygieneRule{
 	what:   "waits on the wall clock in tests outside a synctest bubble",
-	pinned: 228,
+	pinned: 226,
 	advice: "Run the wait on testing/synctest's virtual clock, in a synctest.Test or synctest.Run body, or wait on the event the code under test produces.",
 	count:  func(c testHygieneCounts) int { return c.realSleep },
 }

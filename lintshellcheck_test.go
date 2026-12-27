@@ -1,6 +1,7 @@
 package evener_test
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -27,5 +28,27 @@ func TestLintShellcheckRejectsWarningDefect(t *testing.T) {
 	gittest.Run(t, fixture, "add", "--", "scripts/bad.sh")
 	if out, err := target("lint-shellcheck").CombinedOutput(); err == nil {
 		t.Fatalf("lint-shellcheck accepted a script with an unassigned-variable warning:\n%s", out)
+	}
+
+	// A tracked script with no extension is held to the same rule through its
+	// shebang; a script for another interpreter is not a shell script.
+	gittest.Run(t, fixture, "rm", "-q", "--cached", "--", "scripts/bad.sh")
+	if err := os.Remove(filepath.Join(fixture, "scripts", "bad.sh")); err != nil {
+		t.Fatal(err)
+	}
+	hook := []byte("#!/bin/sh\nif [ \"$undefined_value\" = yes ]; then echo ok; fi\n")
+	writeTestFile(t, filepath.Join(fixture, "scripts", "pre-commit"), hook, 0o644)
+	gittest.Run(t, fixture, "add", "--", "scripts/pre-commit")
+	python := []byte("#!/usr/bin/env python3\nif [ \"$undefined_value\" = yes ]; then echo ok; fi\n")
+	writeTestFile(t, filepath.Join(fixture, "scripts", "tool"), python, 0o644)
+	gittest.Run(t, fixture, "add", "--", "scripts/tool")
+	if out, err := target("lint-shellcheck").CombinedOutput(); err == nil {
+		t.Fatalf("lint-shellcheck accepted an extensionless sh script with an unassigned-variable warning:\n%s", out)
+	}
+	if err := os.WriteFile(filepath.Join(fixture, "scripts", "pre-commit"), []byte("#!/bin/sh\nexit 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := target("lint-shellcheck").CombinedOutput(); err != nil {
+		t.Fatalf("lint-shellcheck rejected a python script or a clean extensionless sh script: %v\n%s", err, out)
 	}
 }
