@@ -153,9 +153,9 @@ endef
 ## proves: Root short-mode tests, other module tests, and frontend
 ##   typecheck/Vitest/Biome all pass.
 ## trigger: Local quick check; included by the merge gate.
-## requires: Scripted/fake external boundaries for default tests; runs ZERO
-##   fuzz-family tests, even at reduced depth. WEB=0 skips the frontend
-##   stream.
+## requires: An executable /usr/bin/time with -p support. Default tests use
+##   scripted external services and exclude fuzz runs. WEB=0 skips the
+##   frontend stream.
 ##   TEST_SCOPE picks the Go modules: all (default), root (the root module
 ##   alone), agent (the agent module alone) or nonroot (every module but the
 ##   root one). TEST_ROOT_PART (root scope only)
