@@ -244,6 +244,9 @@ func TestHubRPCProjectDeleteCanceledAliasWaitReleasesAcquiredPrefix(t *testing.T
 		f := newProjectDeleteCancellationFixture(t, first, second)
 		workDir, project, stateDir := f.workDir, f.project, f.stateDir
 		locks, web := f.locks, f.web
+		if _, ok := web.cfg.DeletionStore.DeletingProject(project.ID); !ok {
+			t.Fatal("fixture did not commit a deletion record for the retry path")
+		}
 		blocked := locks.For(second)
 		blocked.Lock()
 		release := sync.OnceFunc(blocked.Unlock)
@@ -272,11 +275,8 @@ func TestHubRPCProjectDeleteCanceledAliasWaitReleasesAcquiredPrefix(t *testing.T
 		synctest.Wait()
 		select {
 		case got := <-completed:
-			if got.err == nil {
-				response, ok := got.response.(appwire.ProjectDeleteResponse)
-				if !ok || len(response.Deleted) != 0 || len(response.Skipped) == 0 {
-					t.Errorf("canceled deletion did not report its refusal: %+v", got.response)
-				}
+			if !errors.Is(got.err, context.Canceled) {
+				t.Fatalf("canceled retry deletion error = %v, want context.Canceled (response %+v)", got.err, got.response)
 			}
 		default:
 			t.Error("canceled project deletion still waits for the later target")
