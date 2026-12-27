@@ -1617,6 +1617,159 @@ func TestMutationResumeFailureError(t *testing.T) {
 	}
 }
 
+// TestHubRPCTurnStartResumeFailureDeletionOutcomes drives BOTH of turn/start's
+// own resume-failure sites: the post-attempt resume (the source's startTurn
+// fails session-unavailable, so the handler resumes after the attempt) and the
+// pre-dispatch resume (source resolution fails, so the handler resumes before
+// any attempt reached a source). A resume that fails because the target was
+// deleted must come back as that deletion, named for this caller; an ordinary
+// resume failure leaves the mutation not accepted, and a deletion naming a
+// different mutation keeps blocked-unknown.
+func TestHubRPCTurnStartResumeFailureDeletionOutcomes(t *testing.T) {
+	const verbatim = " mutation-padded "
+	const normalized = "mutation-padded"
+
+	deletion := func(id string) error {
+		return appwire.WireError{
+			Code:    appwire.CodeUnavailable,
+			Message: "target has been deleted: local:th",
+			Data: appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+				ClientMutationID: id,
+				MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			},
+		}
+	}
+
+	cases := []struct {
+		name string
+		// resolveErr, when set, fails source resolution so the handler resumes
+		// from the pre-dispatch site; otherwise the source's startTurn fails
+		// session-unavailable and the handler resumes after the attempt.
+		resolveErr error
+		resumeErr  error
+		// recordTarget records the caller's requested target as deleted. Without
+		// it the resume's deletion (if any) names a sibling alias of the ownership
+		// group, which is not this caller's to reconcile.
+		recordTarget    bool
+		wantID          string
+		wantOutcome     appwire.MutationOutcome
+		wantDisposition appwire.RetryDisposition
+		wantStartCalls  int
+	}{
+		{
+			name:            "post-attempt resume failing on an id-less deletion keeps the deletion",
+			resumeErr:       deletion(""),
+			recordTarget:    true,
+			wantID:          verbatim,
+			wantOutcome:     appwire.MutationOutcomeTargetDeleted,
+			wantDisposition: appwire.RetryDispositionNone,
+			wantStartCalls:  1,
+		},
+		{
+			name:            "pre-dispatch resume failing on an id-less deletion keeps the deletion",
+			resolveErr:      appwire.SessionUnavailable("session has exited"),
+			resumeErr:       deletion(""),
+			recordTarget:    true,
+			wantID:          verbatim,
+			wantOutcome:     appwire.MutationOutcomeTargetDeleted,
+			wantDisposition: appwire.RetryDispositionNone,
+			wantStartCalls:  0,
+		},
+		{
+			name:            "a resume deletion of the caller's target is named with the verbatim id even when the resume named the normalized form",
+			resumeErr:       deletion(normalized),
+			recordTarget:    true,
+			wantID:          verbatim,
+			wantOutcome:     appwire.MutationOutcomeTargetDeleted,
+			wantDisposition: appwire.RetryDispositionNone,
+			wantStartCalls:  1,
+		},
+		{
+			name:            "a resume deletion of a sibling alias stays blocked-unknown",
+			resumeErr:       deletion(""),
+			recordTarget:    false,
+			wantID:          verbatim,
+			wantOutcome:     appwire.MutationOutcomeUnknown,
+			wantDisposition: appwire.RetryDispositionBlocked,
+			wantStartCalls:  1,
+		},
+		{
+			name:            "an ordinary resume failure leaves the mutation not accepted",
+			resumeErr:       appwire.InternalError("resume failed for an unrelated reason"),
+			wantID:          verbatim,
+			wantOutcome:     appwire.MutationOutcomeNotAccepted,
+			wantDisposition: appwire.RetryDispositionAutomatic,
+			wantStartCalls:  1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The store decides whether the deletion the resume reported is the
+			// caller's own target's: it starts empty (the attempt's own fence must
+			// pass) and the resume records the deletion when this case wants it to
+			// be the caller's (see mutationResumeFailureError).
+			store, err := hubcore.NewDeletionStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := startAfterResume(t, startAfterResumePlan{
+				mutationID: verbatim,
+				store:      store,
+				start: func(int, startAfterResumeEnv) (appwire.TurnStartResponse, error) {
+					return appwire.TurnStartResponse{}, appwire.SessionUnavailable("session has exited")
+				},
+				resolve: func(int, startAfterResumeEnv) error {
+					return tc.resolveErr
+				},
+				resume: func(env startAfterResumeEnv) error {
+					// The target is deleted at the resume: after the attempt's own
+					// deletion fence passed and before the resume (or, in production,
+					// its fences) reads the store. With recordTarget the deletion is
+					// the caller's own target's, so the caller reconciles it; without
+					// it the resume's deletion stands for a sibling alias of the
+					// ownership group, which is not this caller's to claim.
+					if tc.recordTarget {
+						if _, err := store.Begin("project-fence-0123456789", []hubcore.DeletionTarget{{
+							Ref:      env.ref,
+							ThreadID: env.sessionID,
+						}}); err != nil {
+							t.Fatalf("record the deletion: %v", err)
+						}
+					}
+					return tc.resumeErr
+				},
+			})
+			if run.err == nil {
+				t.Fatal("turn/start reported success although the resume failed")
+			}
+			if run.resumeCalls != 1 {
+				t.Fatalf("resume calls=%d, want 1", run.resumeCalls)
+			}
+			if run.startCalls != tc.wantStartCalls {
+				t.Fatalf("start calls=%d, want %d", run.startCalls, tc.wantStartCalls)
+			}
+
+			var wire appwire.WireError
+			if !errors.As(run.err, &wire) {
+				t.Fatalf("turn/start error %T=%v, want a WireError", run.err, run.err)
+			}
+			data := relayedWireDataMap(t, wire.Data)
+			if gotID, _ := data["clientMutationId"].(string); gotID != tc.wantID {
+				t.Fatalf("error names clientMutationId %q, want %q: the client cannot correlate it (wire=%+v)", gotID, tc.wantID, wire)
+			}
+			if gotOutcome, _ := data["mutationOutcome"].(string); gotOutcome != string(tc.wantOutcome) {
+				t.Fatalf("mutationOutcome=%q, want %q (wire=%+v)", gotOutcome, tc.wantOutcome, wire)
+			}
+			if gotDisposition, _ := data["retryDisposition"].(string); gotDisposition != string(tc.wantDisposition) {
+				t.Fatalf("retryDisposition=%q, want %q (wire=%+v)", gotDisposition, tc.wantDisposition, wire)
+			}
+		})
+	}
+}
+
 // TestHubRPCTurnStartResumeFailureKeepsDeletionOutcome drives BOTH of
 // turn/start's own resume-failure sites: the post-attempt resume (the source's
 // startTurn fails session-unavailable, so the handler resumes after the attempt)
@@ -1809,6 +1962,97 @@ func TestHubRPCTurnStartResumeFailureKeepsDeletionOutcome(t *testing.T) {
 	}
 }
 
+// TestHubRPCTurnStartRetirementResumeFailures pins what turn/start reports when
+// its retirement resume fails.
+//
+// A daemon that refuses a mutation because it is retiring is resolved by
+// resumeAfterConfirmedRetirement, whose failures name no mutation at all: the
+// "retiring" lifecycle refusal (appwire.LifecycleUnavailable carries no
+// clientMutationId), admission fences, ownership and roster errors. Returning
+// one raw leaves the client's record submitting with nothing to settle it, so the
+// path now goes through mutationResumeFailureError like every other resume site:
+// an unnamed failure leaves the mutation not accepted under the caller's own id,
+// and a deletion is kept only when it is the caller's own target's (which the
+// retirement path's own fence reports, named for the caller).
+func TestHubRPCTurnStartRetirementResumeFailures(t *testing.T) {
+	const verbatim = " mutation-padded "
+
+	cases := []struct {
+		name string
+		// recordTarget makes the caller's requested target the thing that is
+		// deleted: the refusal then names a deletion of the caller's own target.
+		recordTarget    bool
+		wantID          string
+		wantOutcome     appwire.MutationOutcome
+		wantDisposition appwire.RetryDisposition
+	}{
+		{
+			name:            "an unnamed retiring resume failure is correlated for the caller",
+			wantID:          verbatim,
+			wantOutcome:     appwire.MutationOutcomeNotAccepted,
+			wantDisposition: appwire.RetryDispositionAutomatic,
+		},
+		{
+			name:            "a deletion of the caller's own target keeps the deletion outcome",
+			recordTarget:    true,
+			wantID:          verbatim,
+			wantOutcome:     appwire.MutationOutcomeTargetDeleted,
+			wantDisposition: appwire.RetryDispositionNone,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := hubcore.NewDeletionStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// No ResumeLocks: the retirement resume cannot proceed and fails with
+			// its own unnamed "retiring" refusal (app_retirement_resume.go's
+			// lifecycle guard), which is the shape under test.
+			run := startAfterResume(t, startAfterResumePlan{
+				mutationID: verbatim,
+				store:      store,
+				start: func(_ int, env startAfterResumeEnv) (appwire.TurnStartResponse, error) {
+					if tc.recordTarget {
+						// The target is deleted after the attempt's own deletion
+						// fence passed, so the retirement fence is what reports it.
+						if _, err := store.Begin("project-fence-0123456789", []hubcore.DeletionTarget{{
+							Ref:      env.ref,
+							ThreadID: env.sessionID,
+						}}); err != nil {
+							t.Fatalf("record the deletion: %v", err)
+						}
+					}
+					// The owning daemon refuses because it is retiring.
+					return appwire.TurnStartResponse{}, appwire.LifecycleUnavailable("retiring")
+				},
+			})
+			if run.err == nil {
+				t.Fatal("turn/start reported success although the retirement resume failed")
+			}
+			if run.startCalls != 1 {
+				t.Fatalf("start calls=%d, want 1 (a failed retirement resume does not retry)", run.startCalls)
+			}
+
+			var wire appwire.WireError
+			if !errors.As(run.err, &wire) {
+				t.Fatalf("turn/start error %T=%v, want a WireError", run.err, run.err)
+			}
+			data := relayedWireDataMap(t, wire.Data)
+			if gotID, _ := data["clientMutationId"].(string); gotID != tc.wantID {
+				t.Fatalf("error names clientMutationId %q, want %q: a retirement-resume failure must be correlatable (wire=%+v)", gotID, tc.wantID, wire)
+			}
+			if gotOutcome, _ := data["mutationOutcome"].(string); gotOutcome != string(tc.wantOutcome) {
+				t.Fatalf("mutationOutcome=%q, want %q (wire=%+v)", gotOutcome, tc.wantOutcome, wire)
+			}
+			if gotDisposition, _ := data["retryDisposition"].(string); gotDisposition != string(tc.wantDisposition) {
+				t.Fatalf("retryDisposition=%q, want %q (wire=%+v)", gotDisposition, tc.wantDisposition, wire)
+			}
+		})
+	}
+}
+
 // TestHubRPCTurnStartRetirementResumeFailureIsCorrelated pins what turn/start
 // reports when its retirement resume fails.
 //
@@ -1933,6 +2177,50 @@ func TestHubRPCTurnStartRetirementResumeFailureIsCorrelated(t *testing.T) {
 				t.Fatalf("retryDisposition=%q, want %q (wire=%+v)", gotDisposition, tc.wantDisposition, wire)
 			}
 		})
+	}
+}
+
+// TestHubRPCTurnStartDirectRefusalCallerID drives a DIRECT refusal (no resume
+// in play) through turn/start with a padded caller id: the source's startTurn
+// refuses naming the id the daemon normalized, and the caller must get that
+// refusal back carrying its own verbatim id with its outcome intact.
+func TestHubRPCTurnStartDirectRefusalCallerID(t *testing.T) {
+	const verbatim = " mutation-padded "
+	const normalized = "mutation-padded"
+
+	run := startAfterResume(t, startAfterResumePlan{
+		mutationID: verbatim,
+		start: func(int, startAfterResumeEnv) (appwire.TurnStartResponse, error) {
+			// A direct refusal: the daemon names the id it trimmed.
+			return appwire.TurnStartResponse{}, appwire.MutationNotAccepted(normalized, "the session refused the send")
+		},
+		resume: resumeSucceeds,
+	})
+	if run.err == nil {
+		t.Fatal("turn/start reported success although the source refused")
+	}
+	if run.startCalls != 1 {
+		t.Fatalf("start calls=%d, want 1 (a direct refusal needs no retry)", run.startCalls)
+	}
+	if run.resumeCalls != 0 {
+		t.Fatalf("resume calls=%d, want 0 (a refusal is not a session-unavailable failure)", run.resumeCalls)
+	}
+
+	var wire appwire.WireError
+	if !errors.As(run.err, &wire) {
+		t.Fatalf("turn/start error %T=%v, want a WireError", run.err, run.err)
+	}
+	data, ok := wire.Data.(appwire.ErrorData)
+	if !ok {
+		t.Fatalf("wire data %#v is not appwire.ErrorData", wire.Data)
+	}
+	if data.ClientMutationID != verbatim {
+		t.Fatalf("refusal names clientMutationId %q, want the caller's verbatim %q: the client cannot settle its record (wire=%+v)",
+			data.ClientMutationID, verbatim, wire)
+	}
+	if data.MutationOutcome != appwire.MutationOutcomeNotAccepted || data.RetryDisposition != appwire.RetryDispositionNone {
+		t.Fatalf("outcome=%q retryDisposition=%q, want notAccepted/none (wire=%+v)",
+			data.MutationOutcome, data.RetryDisposition, wire)
 	}
 }
 
@@ -2087,6 +2375,66 @@ func TestHubRPCUrlsRemoveDirectRefusalKeepsPaddedCallerID(t *testing.T) {
 	if data.MutationOutcome != appwire.MutationOutcomeNotAccepted || data.RetryDisposition != appwire.RetryDispositionNone {
 		t.Fatalf("outcome=%q retryDisposition=%q, want notAccepted/none (wire=%+v)",
 			data.MutationOutcome, data.RetryDisposition, wire)
+	}
+}
+
+// TestHubRPCTurnStartResumedSuccessCallerID drives the success path through
+// the real turn/start resume flow: the caller submits a padded clientMutationId,
+// the hub resumes the exited session, and the resumed daemon's receipt names the
+// id the daemon trimmed. The response must carry the caller's own, verbatim id
+// so its outbox record settles, and the receipt's other fields must be the
+// daemon's.
+func TestHubRPCTurnStartResumedSuccessCallerID(t *testing.T) {
+	const verbatim = " mutation-padded "
+	const normalized = "mutation-padded"
+
+	run := startAfterResume(t, startAfterResumePlan{
+		mutationID: verbatim,
+		start: func(call int, env startAfterResumeEnv) (appwire.TurnStartResponse, error) {
+			if call == 1 {
+				// The first send finds the exited session and triggers the resume.
+				return appwire.TurnStartResponse{}, appwire.SessionUnavailable("session has exited")
+			}
+			// The resumed daemon mints its receipt naming the id it normalized at
+			// its own boundary.
+			return appwire.TurnStartResponse{
+				Turn: appwire.Turn{ID: "turn_1"},
+				Receipt: appwire.MutationReceipt{
+					ClientMutationID: normalized,
+					Disposition:      appwire.MutationDispositionApplied,
+					ThreadID:         env.sessionID,
+					InstanceID:       env.sessionID,
+					TurnID:           "turn_1",
+					ProjectionState:  appwire.MutationProjectionReflected,
+				},
+			}, nil
+		},
+		resume: resumeSucceeds,
+	})
+	if run.err != nil {
+		t.Fatalf("turn/start: %v", run.err)
+	}
+	if run.startCalls != 2 {
+		t.Fatalf("start calls=%d, want 2 (the original and the post-resume retry)", run.startCalls)
+	}
+	if run.resumeCalls != 1 {
+		t.Fatalf("resume calls=%d, want 1", run.resumeCalls)
+	}
+
+	resp, ok := run.raw.(appwire.TurnStartResponse)
+	if !ok {
+		t.Fatalf("turn/start response %T=%v, want appwire.TurnStartResponse", run.raw, run.raw)
+	}
+	if resp.Receipt.ClientMutationID != verbatim {
+		t.Fatalf("receipt names clientMutationId %q, want the caller's verbatim %q: the client cannot settle its record (receipt=%+v)",
+			resp.Receipt.ClientMutationID, verbatim, resp.Receipt)
+	}
+	if resp.Receipt.Disposition != appwire.MutationDispositionApplied ||
+		resp.Receipt.ThreadID != run.sessionID ||
+		resp.Receipt.InstanceID != run.sessionID ||
+		resp.Receipt.TurnID != "turn_1" ||
+		resp.Receipt.ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("receipt = %+v, want the daemon's own fields with only the id adopted", resp.Receipt)
 	}
 }
 
