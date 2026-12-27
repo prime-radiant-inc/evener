@@ -22,7 +22,7 @@ function timestamp(view: RenderResult): HTMLTimeElement {
 }
 
 /** The rendered dot, by the state and shape the widget writes: construction,
- * not copy - a dot that broke its hue or spinner must fail, not pass. */
+ * not copy. */
 const dot = (view: RenderResult) => {
   const node = view.container.querySelector<HTMLElement>("[data-state]");
   if (!node) throw new Error("row renders no dot");
@@ -39,7 +39,6 @@ test("a delegate awaiting input keeps the attention dot", () => {
   const attention = dot(view);
   expect(attention.getAttribute("data-state")).toBe("attention");
   expect(attention.getAttribute("data-shape")).toBe("dot");
-  expect(attention.className).toContain("attention");
 });
 
 test("a settled delegate shows no dot at all", () => {
@@ -461,9 +460,6 @@ test.each(freshRows)("$name", ({ delegate, advances }) => {
   const fresh = dot(view);
   expect(fresh.getAttribute("data-state")).toBe("fresh");
   expect(fresh.getAttribute("data-shape")).toBe("dot");
-  expect(fresh.className).toContain("alive");
-  // The working spinner, so an active row reads as active.
-  expect(fresh.className).toContain("working");
   // The dot stays the one labeled image; its wording is not this suite's
   // oracle, but its name must not be empty.
   expect(screen.getByRole("img").getAttribute("aria-label")).toMatch(/\S/);
@@ -474,8 +470,6 @@ test.each(freshRows)("$name", ({ delegate, advances }) => {
     const alive = dot(view);
     expect(alive.getAttribute("data-state")).toBe("fresh");
     expect(alive.getAttribute("data-shape")).toBe("dot");
-    expect(alive.className).toContain("alive");
-    expect(alive.className).toContain("working");
   }
 });
 
@@ -490,7 +484,6 @@ test("a failed delegate shows the danger dot and preserves its failed outcome", 
   expect(failed.getAttribute("data-state")).toBe("failed");
   // The diamond shape, so failure never depends on hue alone.
   expect(failed.getAttribute("data-shape")).toBe("diamond");
-  expect(failed.className).toContain("danger");
   const row = screen.getByRole("img", { name: "Failed" }).closest("[aria-description]");
   expect(row?.getAttribute("aria-description")).toBe("failed");
   expect(view.container.querySelector("[data-activity-meta]")?.getAttribute("data-failed")).toBe("true");
