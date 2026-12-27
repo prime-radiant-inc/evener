@@ -32,11 +32,6 @@ const bwrapProbeOrphanHelperEnv = "EVENER_TEST_BWRAP_PROBE_ORPHAN_HELPER"
 // plain namespaced run passed" must reach it as a failure.
 const bwrapProbeOrphanReportEnv = "EVENER_TEST_BWRAP_PROBE_ORPHAN_REPORT"
 
-// bwrapProbeRequiredEnv turns a prerequisite skip into a failure. CI sets it in
-// the lane that provisions bubblewrap, where this regression is the point of
-// the step: a skip there would report success for a measurement never taken.
-const bwrapProbeRequiredEnv = "EVENER_TEST_BWRAP_PROBE_REQUIRED"
-
 // probeStart classifies how a bwrap invocation ended before any exit status
 // existed. probeRan means the command ran and answered, so its exit status is
 // the whole story; every other value means there is no answer to report —
@@ -544,11 +539,11 @@ func TestProbeOutcomeSeparatesFailedLaunchFromSilentExit(t *testing.T) {
 }
 
 // unmeasurable reports a prerequisite this host lacks. It fails instead of
-// skipping where bwrapProbeRequiredEnv is set, because a lane that provisions
+// skipping where realBwrapRequiredEnv is set, because a lane that provisions
 // the sandbox has no legitimate reason to reach here.
 func unmeasurable(t *testing.T, reason string) {
 	t.Helper()
-	if os.Getenv(bwrapProbeRequiredEnv) != "" {
+	if os.Getenv(realBwrapRequiredEnv) != "" {
 		t.Fatalf("this lane must exercise the probe regression, but it is unmeasurable: %s", reason)
 	}
 	t.Skipf("the probe regression is unmeasurable here: %s", reason)

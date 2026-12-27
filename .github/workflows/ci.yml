@@ -1004,34 +1004,19 @@ jobs:
         if: startsWith(matrix.scope, 'root-')
         uses: ./.github/actions/enforcing-sandbox
 
-      # These regressions need a real bwrap and unprivileged user namespaces,
-      # which only the root parts provision; nonroot-rest runs the agent
-      # module's packages but has no bwrap, so they skip there. The root parts
-      # cover the root module alone, so the agent package is named directly, in
-      # a part that runs for every change.
-      - name: Sandbox regressions that need a real bwrap
+      # The agent module's tests of a real bwrap need unprivileged user
+      # namespaces too, which only the root parts provision; nonroot-rest runs
+      # these packages with -short and no bwrap, so they skip there. The root
+      # parts cover the root module alone, so the packages are named directly,
+      # in a part that runs for every change. The variable fails a test that
+      # skips instead of using bwrap; needsOverlayBwrap in
+      # agent/sandbox/bwrap_integration_test.go names the exceptions.
+      - name: Sandbox tests that need a real bwrap
         if: matrix.scope == 'root-repo'
         working-directory: agent
         env:
-          EVENER_TEST_BWRAP_PROBE_REQUIRED: "1"
-        run: |
-          status=0
-          tests=(TestBwrapProbeLeavesNoAdoptedChild TestBwrapWorkspaceGitDirStays)
-          selector="^($(IFS='|'; echo "${tests[*]}"))$"
-          go test ./sandbox -run "$selector" -count=1 -json \
-            > /tmp/real-bwrap.json || status=$?
-          cat /tmp/real-bwrap.json
-          test "$status" -eq 0
-          # -run exits 0 when its selector matches nothing, and a test that
-          # cannot use bwrap may skip, so a renamed, removed or skipped test
-          # would leave this step green without a measurement. Demand a pass
-          # event from each.
-          # stderr stays out of the file: a cold module cache writes download
-          # notices to it, and they are not JSON.
-          for test in "${tests[@]}"; do
-            jq -e --arg test "$test" 'select(.Action == "pass" and .Test == $test)' \
-              /tmp/real-bwrap.json > /dev/null
-          done
+          EVENER_TEST_REAL_BWRAP_REQUIRED: "1"
+        run: go test -count=1 ./sandbox ./execenv ./internal/hooks
 
       - name: Retirement timing environment
         if: ${{ startsWith(matrix.scope, 'root-') }}

@@ -98,7 +98,7 @@ func TestSandboxTestChangeRunsTheRealBwrapStep(t *testing.T) {
 	}
 	cell := ""
 	for _, step := range workflow.Jobs["tests-parts"].Steps {
-		if step.Env["EVENER_TEST_BWRAP_PROBE_REQUIRED"] != "" {
+		if step.Env["EVENER_TEST_REAL_BWRAP_REQUIRED"] != "" {
 			if match := regexp.MustCompile(`^matrix\.scope == '([\w-]+)'$`).FindStringSubmatch(step.If); match != nil {
 				cell = match[1]
 			}
@@ -109,7 +109,7 @@ func TestSandboxTestChangeRunsTheRealBwrapStep(t *testing.T) {
 	}
 	// The packages that decide the answer: the changed one, and the root
 	// package, whose tests the cell runs. Parsing them all takes seconds.
-	tracked, err := gitPaths("../..", "ls-files", "-z", "--", ":(glob)*", ":(glob)**/go.mod", "agent/sandbox")
+	tracked, err := gitPaths("../..", "ls-files", "-z", "--", ":(glob)*", ":(glob)**/go.mod", "agent/sandbox", "agent/execenv", "agent/internal/hooks")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,10 @@ func TestSandboxTestChangeRunsTheRealBwrapStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{"agent/sandbox/bwrap_integration_test.go", "agent/sandbox/probe_adoption_linux_test.go"} {
+	for _, file := range []string{
+		"agent/sandbox/bwrap_integration_test.go", "agent/sandbox/probe_adoption_linux_test.go",
+		"agent/execenv/sandbox_wrap_test.go", "agent/internal/hooks/sandbox_test.go",
+	} {
 		if !slices.Contains(tracked, file) {
 			t.Fatalf("%s is not a tracked file", file)
 		}
