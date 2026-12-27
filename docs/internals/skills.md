@@ -3,6 +3,7 @@
 How skill discovery, activation, delivery, selection input, and compaction reload work inside Evener. [Skills](../skills.md) describes the behaviour for users.
 
 ## Parsing, discovery, and diagnostics
+
 A `SKILL.md` whose frontmatter block is missing only its opening `---` — it
 begins directly with a mapping entry such as `name:` and still closes on a whole
 `---` line — is read tolerantly: Evener treats the leading block as frontmatter
@@ -61,6 +62,7 @@ host. The Home and User config rows are session defaults: the host resolves them
 from its own environment with the global launch layer applied, and per-project
 or per-launch overrides can change where a particular session looks. The same
 pane edits step 5's `skills_dirs` list in place.
+
 Each public root scans its immediate children, including readable directory
 symlinks. Absolute and relative links may point outside the root; discovery does
 not recurse into nested collections. Symlinked roots and linked `SKILL.md` files
@@ -77,7 +79,21 @@ candidate. Discovery is a snapshot: restoring a target makes it discoverable on
 the next catalog read or session startup, not through a new live refresh. A
 retained descriptor can load again after its target returns, provided the
 declared identity still matches; loading uses the current bytes. Discovery and
-loading do not alter the installed links or targets.
+loading do not alter the installed links or targets. Neither pins an
+inode. A replacement at the same path with the same declared name
+can supply new bytes.
+
+[Discover](../../agent/skill/discovery.go) and the older
+[ScanSkillsDir](../../agent/skill/skills.go) share a
+[directory check](../../agent/skill/candidate.go). Use the former
+for diagnostics. The latter silently skips unreadable or invalid
+candidates and writes valid metadata into a map. Test discovery
+with real [links](../../agent/skill/directory_links_test.go) and
+[headers](../../agent/skill/description_test.go). Compare the
+delivered body with the expected text and the digest with the
+original bytes. Keep a healthy sibling beside the broken source.
+Check the restored link both by loading a saved descriptor and
+by discovering the directory again.
 
 Plugins use first-valid-manifest reservation: later manifests with the same
 plugin name are skipped even if the selected plugin has malformed unrelated
@@ -114,6 +130,49 @@ activation of it, and only a server-created user slash or selection grants
 ordinary authorization, so an agent session cannot slash-test the skill on its
 own. Verify the installed source by reading its `SKILL.md` frontmatter on disk
 or through full metadata inspection.
+
+### Which catalog can offer a skill
+
+Separate discovery from [session availability](../../agent/skill/availability.go).
+Check the winning descriptor. A file can parse correctly and
+still be absent from one or both menus.
+
+| Reader | Where to check |
+| --- | --- |
+| [Live model](../../agent/session_prompts.go) | Start with model entries. Apply the session's capability check. Omit the five bundled guides that load after tool calls. |
+| [Live user completion](../../agent/status.go) | Check availability and `user-invocable` in the owning session. |
+| [Fresh native launch](../../cmd/evener-hub/app_spawn_slashcatalog.go) | Apply the effective launch layer. Memory defaults to on. An explicit `memory_enabled = false` removes `gardening-memory`. HTML authoring also needs an interactive launch bound to the project's default state directory. |
+| [Saved native session](../../cmd/evener-hub/app_threadread.go) | Discover current sources and filter user entries with saved HTML and memory flags. The hub skips this attachment for a thread with an external harness. |
+
+Both hub builders use the hub's home and config roots and
+include configured plugin sources. A [native session](../../agent/session_init.go)
+with `EVENER_NO_USER_SKILLS=1` skips all three. Check the live
+session before relying on a preview.
+
+The two hub builders leave the other capability flags false.
+The five automatic guides already disable user invocation.
+A user-invocable override of `running-jobs`, `reading-transcripts`,
+or `using-worktrees` can therefore appear in a capable live
+session but disappear from these hub lists. Only `using-code-mode`
+and `writing-code-workflows` limit their capability checks to
+bundled winners. Replacing a guide disables automatic disclosure.
+
+For `gardening-memory`, [the session](../../agent/session_memory.go)
+needs memory enabled, a bound state root, `memory_read`, and the
+write, edit, and delete tools. Registry membership can include a
+tool reachable only through Code Mode. Each [metadata save](../../agent/session_state.go)
+records `memory_save_unavailable` when the session cannot save.
+The hub also excludes delegates and sessions with memory disabled.
+An older root without that flag can still appear capable even
+when its profile removed a save tool. Check the running session.
+
+A [fork](../../agent/fork.go) starts with the child's memory
+setting and inherits a recorded restriction from a root parent.
+It skips a delegate parent's restriction because the child starts
+as a root. The child's own registry determines its next save.
+Test both [parent cases](../../agent/fork_test.go), a
+[disabled launch](../../cmd/evener-hub/app_spawn_slashcatalog_availability_test.go),
+and [saved sessions](../../cmd/evener-hub/app_threadread_skillavailability_test.go).
 
 ## Activation identity and persistence
 
@@ -202,8 +261,8 @@ detail into reference files under the skill directory; the body should hold
 the core instructions and point at collateral the model reads lazily with
 `read_file` only when the task needs it.
 
-The session inventory (loaded previously) is tracked separately from complete
-content currently present, and only the latter permits deduplication. A repeat
+In a native tool round, only the complete instructions in context can
+satisfy a repeat. The inventory alone cannot. A repeat
 `use_skill` for identical content returns a provisional already-present notice
 and keeps a pending delivery obligation. That obligation is revalidated
 against the final outgoing request: if compaction or projection removed the
@@ -221,6 +280,18 @@ removed save tool, records the same typed `policy_denied` failure a fresh
 activation produces, records no successful activation, and leaves the earlier
 body as ordinary history. A failed reinvocation never erases an earlier
 successful record.
+
+[Dispatch preparation](../../agent/session_skill_delivery.go)
+checks each pending invocation separately, before checking whether
+its instructions remain in the request. A durable denial retires
+that invocation immediately. A later cancellation leaves the other
+obligations pending. The rebuilt request can include both the
+earlier instructions and the explanation. Neither constitutes a
+fresh activation. In the [restore tests](../../agent/session_skill_delivery_test.go),
+match the invocation ID in the recorded outcome. Check that the
+outgoing request includes the same notification text. Verify the
+absence of a new success event and the inventory after retry.
+Keep a capable control case with the same body already present.
 
 ## Explicit selection versus typed inline mentions
 
@@ -245,7 +316,30 @@ Every route a skill can take, and what each one means:
 | `user_selection` | Canonical skill item selected on the input | yes — runtime preparation at consumption | yes | tracked ordinary activation |
 | `model_tool` | Model calls `use_skill` | no — model choice under current controls | no; a same-source continuation reuses the prior record's answer | tracked ordinary activation |
 | `compaction_reload` | Reload selection honored at the next dispatch after compaction | yes, once the selection is recorded | no; reuses the prior same-source answer | restores the recorded activation's body |
+| `auto_disclosure` | A tool result calls for a bundled guide | Subject to the result, availability, and live history | No new authorization | Tracked activation for the tool round |
 | `role_preload` | Delegate role declaration | Subject to preparation and child availability | No | Admitted bodies stay in the permanent prompt |
+
+### Automatic guides
+
+[After a native tool round](../../agent/session_guide_disclosures.go),
+Evener can prepare several guides together. A delegate launch or
+background shell job can request `running-jobs`. A worktree call
+can request `using-worktrees`. A failed cell can request
+`using-code-mode`, and recorded agent calls in a cell can request
+`writing-code-workflows`. Selected truncations and artifact
+references can request `reading-transcripts` if the session has
+`read_transcript`. Merely searching transcripts need not load it.
+
+Check both the result and the current winner. A frozen preload,
+a pending delivery, or matching live instructions can suppress a
+repeat. Deferred tool schemas have their own triggers. A schema
+in the request alone proves nothing about delivery of a guide.
+
+Full ACP's [tools-only host](../../agent/tools_only.go) returns the
+tool result directly. It skips this disclosure step. Each successful
+[explicit activation](../../agent/session_skill_activation.go) with
+`use_skill` records the skill and emits an activation event, even
+when the instructions match a previous call.
 
 ### Role preloads in child sessions
 
@@ -305,13 +399,14 @@ check that a second, available skill survives alongside the refusal.
 AppWire's input-bearing turn mutations (`turn/start`, `turn/steer`,
 `turn/queue`, `turn/drainAsSteer`, and `thread/start`) accept skill
 selections as input items alongside text and images. A skill item is
-canonical-only: it names the catalog skill and carries nothing else. The
-user's original text travels as its own item, so a selection never replaces
-or edits prose:
+just the type and the exact catalog name. Send the user's original
+text in a separate item. For [`turn/start`](../../appwire/types_turn.go),
+read the target first and use its current instance ID.
 
 ```json
 {
   "ref": "local:th_1",
+  "expectedInstanceId": "instance-1",
   "clientMutationId": "m-47",
   "input": [
     { "type": "text", "text": "draft the release notes from the diff" },
