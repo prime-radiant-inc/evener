@@ -74,6 +74,12 @@ function viewSnapshot(id: string): CapturedTranscriptView {
   };
 }
 
+async function connectSupportedHub(client: FakeClient): Promise<void> {
+  connectionStore.getState().connect(client);
+  connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
+  await transcriptDisplayStore.getState().refreshHubDefaults();
+}
+
 beforeEach(() => {
   // The default BroadcastChannel factory is deliberately inert in test mode.
   // These cases that install a fake channel exercise its production attempt.
@@ -319,6 +325,63 @@ describe("effective transcript display state", () => {
     expect(transcriptDisplayStore.getState().drafts.desktop).toBeUndefined();
   });
 
+  test.each([
+    [
+      "an extra top-level key",
+      { layout: "desktop", revision: 2, config: toWireConfig(preset("activity")), extra: true },
+    ],
+    ["a wrong layout", { layout: "mobile", revision: 2, config: toWireConfig(preset("activity")) }],
+  ] as Array<[string, unknown]>)(
+    "rejects a malformed PATCH success with %s without changing hub state or clearing the draft",
+    async (_name, response) => {
+      const client = new FakeClient("ready");
+      const confirmed = preset("tools");
+      const requested = preset("activity");
+      client.on("evener/settings/transcriptDisplay/get", () => ({
+        desktop: { revision: 1, config: toWireConfig(confirmed) },
+        mobile: { revision: 1, config: toWireConfig(shippedMobileConfig) },
+      }));
+      client.on("evener/settings/transcriptDisplay/patch", () => response as TranscriptDisplayPatchResponse);
+      await connectSupportedHub(client);
+
+      await expect(transcriptDisplayStore.getState().patchHubDefault("desktop", requested)).rejects.toThrow(
+        "malformed",
+      );
+      expect(transcriptDisplayStore.getState().hub.desktop).toEqual({ revision: 1, config: confirmed });
+      expect(transcriptDisplayStore.getState().drafts.desktop).toEqual(requested);
+    },
+  );
+
+  test("recovers after a malformed PATCH success and commits the following canonical replies", async () => {
+    const client = new FakeClient("ready");
+    const confirmed = preset("tools");
+    let response: unknown = {
+      layout: "desktop",
+      revision: 2,
+      config: toWireConfig(preset("activity")),
+      extra: true,
+    };
+    client.on("evener/settings/transcriptDisplay/get", () => ({
+      desktop: { revision: 1, config: toWireConfig(confirmed) },
+      mobile: { revision: 1, config: toWireConfig(shippedMobileConfig) },
+    }));
+    client.on("evener/settings/transcriptDisplay/patch", () => response as TranscriptDisplayPatchResponse);
+    await connectSupportedHub(client);
+
+    await expect(transcriptDisplayStore.getState().patchHubDefault("desktop", preset("activity"))).rejects.toThrow(
+      "malformed",
+    );
+
+    response = { layout: "desktop", revision: 1, config: toWireConfig(confirmed) };
+    await transcriptDisplayStore.getState().patchHubDefault("desktop", confirmed);
+    expect(transcriptDisplayStore.getState().drafts.desktop).toBeUndefined();
+    expect(transcriptDisplayStore.getState().hub.desktop).toEqual({ revision: 1, config: confirmed });
+
+    response = { layout: "desktop", revision: 2, config: toWireConfig(preset("full")) };
+    await transcriptDisplayStore.getState().patchHubDefault("desktop", preset("full"));
+    expect(transcriptDisplayStore.getState().hub.desktop).toEqual({ revision: 2, config: preset("full") });
+  });
+
   test("rejects every malformed PATCH success without changing hub state or clearing the draft", async () => {
     const client = new FakeClient("ready");
     const confirmed = preset("tools");
@@ -485,6 +548,7 @@ describe("effective transcript display state", () => {
     await second;
     expect(revision).toBe(2);
     expect(transcriptDisplayStore.getState().hub.desktop?.config).toEqual(preset("activity"));
+    expect(transcriptDisplayStore.getState().effective("desktop")).toEqual(preset("activity"));
   });
 
   test("ignores a deferred refresh and notification after the active client closes", async () => {
