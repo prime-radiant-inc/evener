@@ -82,7 +82,7 @@ func TestE2E_AgentStartsIndependentSessionsWithPermission(t *testing.T) {
 			t.Fatalf("%s saved opening = %q, want raw task %q", label, got, rawTask)
 		}
 		requestText := spawnUserText(t, call, marker, label)
-		taskPrefix := fmt.Sprintf(`<agent-session-task from="%s" authority="`, parent.Evener.Ref)
+		taskPrefix := fmt.Sprintf(`<agent-session-task from=%q authority="`, parent.Evener.Ref)
 		rest, ok := strings.CutPrefix(requestText, taskPrefix)
 		if !ok {
 			t.Fatalf("%s model opening lacks sender frame prefix %q: %q", label, taskPrefix, requestText)

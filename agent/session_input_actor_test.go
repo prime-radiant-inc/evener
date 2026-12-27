@@ -53,12 +53,7 @@ func TestManagerInputActorRetryAndPendingQuestion(t *testing.T) {
 }
 
 func TestSessionStarterTaskRemainsLiteralAcrossRetry(t *testing.T) {
-	adapter := newMessagingAdapter("WORKER-BRIEF")
-	adapter.script("root",
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
-	)
-	root := newMessagingRoot(t, adapter, nil)
+	root := newMessagingRoot(t, newMessagingAdapter(), nil)
 	root.pluginCommands = map[string]plugin.Command{
 		"review": {Name: "review", Body: "expanded $ARGUMENTS", Source: "project"},
 	}
