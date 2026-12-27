@@ -65,12 +65,18 @@ func TestReapVendorGroupEndsSurvivingGroupAndSpendsClaim(t *testing.T) {
 	if err := SaveVendorGroup(dir, "thread", cmd.Process.Pid, started); err != nil {
 		t.Fatal(err)
 	}
+	// The killed leader is a child of this test process: collect it as soon as it
+	// ends, as init does for a departed worker's vendor, so the reap can confirm
+	// the group is gone.
+	collected := make(chan struct{})
+	go func() {
+		defer close(collected)
+		_, _ = cmd.Process.Wait()
+	}()
 	if reaped := ReapVendorGroup(dir, "thread"); reaped != 1 {
 		t.Fatalf("reaped %d groups, want the claimed vendor", reaped)
 	}
-	// The killed leader is a child of this test process: reap it before a
-	// group probe can read it as still present.
-	_, _ = cmd.Process.Wait()
+	<-collected
 	vendorGroupGone(t, cmd.Process.Pid)
 	if reaped := ReapVendorGroup(dir, "thread"); reaped != 0 {
 		t.Fatalf("spent claim reaped %d groups", reaped)

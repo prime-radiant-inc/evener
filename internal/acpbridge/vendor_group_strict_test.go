@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/execsupport/procgroup"
@@ -77,10 +78,18 @@ func TestReapVendorGroupStrictReportsUnsignallableGroup(t *testing.T) {
 			t.Fatal(err)
 		}
 		vendorGroupProbe = func(int) error { return syscall.EPERM }
-		err := ReapVendorGroupStrict(dir, "thread")
-		if !errors.Is(err, syscall.EPERM) {
-			t.Fatalf("strict reap whose post-signal probe failed: %v, want EPERM", err)
-		}
+		// The refusal comes only after the whole exit bound, which passes on
+		// the bubble's clock.
+		synctest.Test(t, func(t *testing.T) {
+			begin := time.Now()
+			err := ReapVendorGroupStrict(dir, "thread")
+			if !errors.Is(err, syscall.EPERM) {
+				t.Fatalf("strict reap whose post-signal probe failed: %v, want EPERM", err)
+			}
+			if waited := time.Since(begin); waited < vendorGroupExitTimeout {
+				t.Fatalf("strict reap gave up after %v, want it to wait the %v exit bound: %v", waited, vendorGroupExitTimeout, err)
+			}
+		})
 		if _, statErr := os.Stat(filepath.Join(dir, "sessions", "thread", "acp-vendor-group.json")); statErr != nil {
 			t.Fatalf("unconfirmed strict reap spent the claim: %v", statErr)
 		}
