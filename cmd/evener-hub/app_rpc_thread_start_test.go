@@ -493,16 +493,12 @@ func TestHubRPCThreadStartAllowsIntentionallySkippedLaunchProvider(t *testing.T)
 }
 
 func TestHubRPCThreadStartRejectsBeforeSpawn(t *testing.T) {
-	emptyCWD := t.TempDir()
-	emptyLaunchRoot := t.TempDir()
 	tests := []struct {
-		name             string
-		spawner          func(*bool) hubcore.Spawner
-		params           appwire.ThreadStartParams
-		env              map[string]string
-		launchConfigRoot string
-		wantCode         int
-		wantErrorInfo    appwire.ErrorInfo
+		name          string
+		spawner       func(*bool) hubcore.Spawner
+		params        appwire.ThreadStartParams
+		wantCode      int
+		wantErrorInfo appwire.ErrorInfo
 	}{
 		{
 			name: "rejects a model outside the launch contract before spawn",
@@ -568,38 +564,14 @@ func TestHubRPCThreadStartRejectsBeforeSpawn(t *testing.T) {
 			wantCode:      appwire.CodeInvalidParams,
 			wantErrorInfo: appwire.ErrorInvalidParams,
 		},
-		{
-			// The counterpart to the env-model row: with no model in any layer,
-			// no EVENER_MODEL env, and no per-launch override, the spawn gate
-			// rejects with "model is required". This guards the branch the env
-			// path exists to satisfy.
-			name: "rejects an empty model before spawn",
-			spawner: func(spawnCalled *bool) hubcore.Spawner {
-				spawner := &fakeRPCModelContractSpawner{}
-				spawner.spawn = func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
-					*spawnCalled = true
-					return rendezvous.Entry{}, nil
-				}
-				return spawner
-			},
-			params:           appwire.ThreadStartParams{CWD: emptyCWD},
-			env:              map[string]string{"EVENER_MODEL": ""},
-			launchConfigRoot: emptyLaunchRoot,
-			wantCode:         appwire.CodeInvalidParams,
-			wantErrorInfo:    appwire.ErrorInvalidParams,
-		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			for key, value := range tc.env {
-				t.Setenv(key, value)
-			}
 			runDir := t.TempDir()
 			var spawnCalled bool
 			hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
-				RunDir:           runDir,
-				LaunchConfigRoot: tc.launchConfigRoot,
-				Spawner:          tc.spawner(&spawnCalled),
+				RunDir:  runDir,
+				Spawner: tc.spawner(&spawnCalled),
 			}))
 			defer hub.Close()
 			client := dialHubRPCInitialized(t, hub)
@@ -612,6 +584,38 @@ func TestHubRPCThreadStartRejectsBeforeSpawn(t *testing.T) {
 				t.Fatal("spawn was called for a request the model gate rejects")
 			}
 		})
+	}
+}
+
+func TestHubRPCThreadStartEmptyModelRejected(t *testing.T) {
+	// The counterpart to TestHubRPCThreadStartEnvModelSatisfiesRequiredGate:
+	// with no model in any layer, no EVENER_MODEL env, and no per-launch
+	// override, the spawn gate rejects with "model is required". This guards
+	// the branch the env path exists to satisfy.
+	t.Setenv("EVENER_MODEL", "") // ensure ambient env cannot leak a model in
+	runDir := t.TempDir()
+	launchRoot := t.TempDir()
+	spawner := &fakeRPCModelContractSpawner{
+		spawn: func(_ context.Context, _ hubcore.SpawnRequest) (rendezvous.Entry, error) {
+			t.Error("spawner should not be called when model is empty")
+			return rendezvous.Entry{}, nil
+		},
+	}
+	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
+		RunDir:           runDir,
+		LaunchConfigRoot: launchRoot,
+		Spawner:          spawner,
+	}))
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	_, err := appwiretest.ThreadStart(context.Background(), client, appwire.ThreadStartParams{
+		CWD: t.TempDir(),
+	})
+	if err == nil {
+		t.Fatal("ThreadStart should fail when model resolves to empty")
+	}
+	if wire, _ := wireErrorData(t, err); wire.Code != appwire.CodeInvalidParams {
+		t.Fatalf("error = %v, want the invalid-params refusal for a missing model", err)
 	}
 }
 
