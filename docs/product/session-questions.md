@@ -1,8 +1,9 @@
 # Session questions
 
-The session owns unanswered `ask_user` calls. Text and voice clients present the
-same questions and send ordinary free-text input. They do not own a second
-questionnaire or a conditional-answer API.
+A session can wait for a choice, a free-form answer, or both. It owns
+the pending `ask_user` calls. Clients present the same questions and
+send ordinary text. A caller can condition admission on the set it saw.
+The following path applies to a question form.
 
 ```mermaid
 flowchart LR
@@ -16,6 +17,142 @@ flowchart LR
     Admission --> Capture[Durable captured calls and legacy question count]
     Capture --> Session[Consumption resolves only the captured questions]
 ```
+
+## When a session needs an answer
+
+Use the session's result tool for a free-form request. Use `ask_user`
+when choices will help the person decide. The two calls share a
+resting state but have different wake and recovery rules.
+
+| | Question form | Free-form request |
+| --- | --- | --- |
+| Call | `ask_user` | `communicate` with `next="send_and_await_answer"`, or the configured result tool |
+| Evidence | `askPending`, plus the pending call references | `awaitingAnswer` and, when known, `awaitingAnswerTurnId` |
+| Input | The form composes an ordinary text reply | The message box stays open |
+| While waiting | Holds notification turns and automatic goal continuation | Allows notification turns and holds automatic goal continuation |
+| Manager | Read the pending set and use the observed revision and boot generation | Read the request in history and use ordinary session input |
+
+For example, after starting a test build, an agent might need the
+person to try it on a phone. Its result call can use these arguments.
+
+```json
+{"content":"Please open the build on your phone and tell me what appears after sign-in.","next":"send_and_await_answer"}
+```
+
+Asking the same question in an ordinary final reply leaves no request
+flag. Evener never infers a pause from punctuation. One `next` choice
+keeps a request separate from an update, a quiet wait, and a final
+result. It also keeps free text out of the question form and its
+paging protocol.
+
+### Admission and delivery
+
+[`canAwaitAnswer`](../../agent/session_tools_ask.go) requires a root
+with someone to answer and a process that outlives the turn. A
+one-shot [responder](../cli.md#answer-questions-in-a-script) can
+enable `ask_user` without enabling this option. Delegates report to
+their parent. An external ACP harness owns its own replies.
+
+Keep the eligibility check at [registration](../../agent/session_tools_communicate.go),
+[advertisement](../../agent/session_tool_definitions.go), and execution.
+The gate depends on fixed session settings. It needn't change the tool
+list between turns. Keep prompt guidance and repair hints in step with
+the advertised choices.
+
+Supply nonblank `content` and omit `output` even when a schema requires
+a final result. The request rejects meaningful output. With an explicit
+binding any supplied value counts. The text can stream like a final
+reply. The tool can return pending steering and a warning about work
+still running.
+
+The first terminal call to win [capture](../../agent/session.go)
+sets the outcome. A later request for an answer can replace an earlier
+draft that Stop blocked. The request bypasses the reply Stop hook.
+Reviewing it as a final answer could force the agent to proceed without
+the information it needs.
+
+The [round](../../agent/session_tool_round.go) publishes the pause and
+its execution ID before announcing the state transition. If it also
+posts a form, both flags can be set. Present the form first. A resolving
+reply clears the free-form pause even when an ask fence limits which
+form questions the reply resolves.
+
+### Wakes and resolution
+
+The [drain](../../agent/session_lifecycle.go) checks the two waits
+separately. A shell result, a delegate report, or a watch can start
+a notification turn during a free-form wait. The pause can remain
+set while the turn runs. A quiet end preserves it. A new accepted
+request replaces the paused turn ID. An accepted final reply can
+clear it. A failed wake can leave the request pending while the
+[wire state](../../agent/session_state.go) reports `systemError`.
+
+A human answer, resolving steer, or accepted interrupt can clear both
+kinds of wait. A note that supplies context leaves them alone. Setting
+an explicit [goal](../../agent/session_goal.go) can clear a free-form
+pause when no form question is pending. An existing goal waits.
+
+A free-form pause alone leaves manual compaction available. It also
+allows Clear on an otherwise eligible [local session](../../cmd/evener-hub/internal/appsource/local_daemon.go).
+Clear starts a replacement session. Compaction keeps the session and
+can fold the paused turn and later quiet wakes out of model context.
+
+### Restore the pause
+
+[`deriveRestoredAwaitingAnswer`](../../agent/session_tools_ask.go)
+scans the full transcript backward. Skip replay copies carrying
+`OriginalOrdinal` and respect the fork boundary for steering origins.
+Stop at the first decision.
+
+- A resolving input, interruption, resolving steering carrier failure,
+  recorded goal continuation, or accepted tool-free reply ends the wait.
+- For a successful result-tool call, require typed acceptance, end of
+  turn, and a nonquiet result. An awaited answer restores the pause.
+  Use the recorded execution ID, falling back to the nearest preceding
+  original assistant turn if necessary.
+- A final result ends the wait. If it awaited Stop review, require the
+  matching accepted call ID on the execution's completion record.
+  Continue past unconfirmed drafts.
+
+A quiet result, an update, a summary, or an ordinary failed wake
+supplies no decision. Keep scanning. No decision means no restored
+pause. Preserve the distinction between `await_answer` on a message and
+`communicate_await_answer` on its tool result. A visible request can
+lose capture. [Doctor](../../agent/doctor/sessions.go) reads the typed
+result when checking an awaited answer.
+
+### Follow the request across clients
+
+The [server envelope](../../server/thread_envelope.go) samples the
+flag and execution ID together under the session mutex. A status
+change can explicitly clear the flag. A missing flag on an older
+status update leaves the last value alone.
+
+At rest, the [hub](../../hubapi/attention.go) puts an awaited answer
+in Needs you. Navigation rows use `awaiting_answer`. Check the
+[web](../../appwire-client/typescript/sessionAttention.ts) and
+[iPhone](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/Attention.swift)
+classifiers against the [shared cases](../../testdata/attention).
+An active notification turn can read Working. A legacy bare
+`awaiting` without a question, answer request, or approval can read
+Idle or Waiting. The [browser](../../cmd/evener-hub/frontend/src/notifications/attention.ts)
+and [phone](../../ios/Packages/EvenerKit/Sources/EvenerCore/Notifications/SessionEvents.swift)
+use the request in alert decisions. A flag alone promises no alert.
+
+A [Manager](../../agent/job_watch_hub.go) can receive a new
+`needs_you` event when `awaitingAnswer` changes. An observation with
+`endReason="await_answer"` leaves a completion watch open. A fresh
+watch binds the active execution first. If none is active and a
+request is outstanding, use its paused turn ID. For older daemons,
+look for an accepted request on the snapshot page before falling
+back to the latest execution.
+
+Follow `AnswerToTurnIDs` through the reply. A notification admitted
+during a free-form wait can link its own reply to the paused execution.
+A quiet wake alone cannot complete the watch. Test
+[restore, compaction, and concurrent replies](../../agent/session_communicate_await_answer_test.go)
+with a scripted provider. Check acceptance, the paused ID, and the
+eventual completion after a quiet wake.
 
 ## Canonical content and origin
 

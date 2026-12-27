@@ -46,7 +46,29 @@ The sidebar groups sessions into **Needs you**, **Working**, **Waiting** and **I
 
 ## Answer questions and approvals
 
-When the agent asks a question, a form replaces the message box. Choose an option or write your own answer, then **Send answers**.
+In the browser, look for a question form at the end of the conversation.
+Review any preselected answers. You can pick one option or, when you
+see checkboxes, several.
+
+- To qualify your choice, type in **note (optional)** before you
+  choose. Picking an option can take you to the next question.
+  You can return to a numbered tab to edit its note.
+- To write your own answer, select **Something else…** first. Clear
+  any unwanted note before switching. The form can send that note
+  along with your answer even when you can no longer see it.
+- For several questions, use the numbered tabs or **Next question**.
+  Check each answer, then select **Send answers** on the last tab.
+  For a single question, sending with no choice and only a note
+  marks the question as skipped.
+
+If you see **Waiting for you** with the message box open, read the
+request and reply there. For example, the agent may need you to sign
+in and confirm that it worked. Keep passwords and sign-in codes out
+of the conversation.
+
+While the agent waits for a free-form reply alone, a job can finish
+and wake it. Read the latest messages before acting. The agent may
+have finished the task or asked a different question.
 
 An approval covers one action. When a sandboxed session's file read or edit reaches outside the sandbox, you may get **Allow** and **Deny**, and the call waits for you. Refused shell commands stay refused. See [sandbox denials](sandboxing.md#denials).
 
