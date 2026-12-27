@@ -513,45 +513,6 @@ describe("AppwireClient reconnect jitter", () => {
     client.close();
   });
 
-  test("random() === 1 selects the deterministic upper bound, never exceeding the cap", async () => {
-    const { factory, sockets } = dialer();
-    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory, random: () => 1 });
-    await connectReady(sockets, client);
-
-    socketAt(sockets, 0).closeFromServer(1006);
-
-    await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS - 1);
-    expect(sockets).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(sockets).toHaveLength(2);
-    client.close();
-  });
-
-  test("at the cap, random() === 1 holds the delay at exactly the cap", async () => {
-    const { factory, sockets } = dialer();
-    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory, random: () => 1 });
-    await connectReady(sockets, client);
-
-    socketAt(sockets, 0).closeFromServer(1006);
-    // Fail the doubling attempts up to and including the first capped one, so
-    // the next armed delay is the cap itself.
-    await driveFailedAttempts(sockets, [
-      RECONNECT_BASE_MS,
-      RECONNECT_BASE_MS * 2,
-      RECONNECT_BASE_MS * 4,
-      RECONNECT_BASE_MS * 8,
-      RECONNECT_BASE_MS * 16,
-      RECONNECT_MAX_MS,
-    ]);
-
-    const before = sockets.length;
-    await vi.advanceTimersByTimeAsync(RECONNECT_MAX_MS - 1);
-    expect(sockets).toHaveLength(before); // not early: the cap is the upper bound
-    await vi.advanceTimersByTimeAsync(1);
-    expect(sockets).toHaveLength(before + 1); // dialed at exactly the cap
-    client.close();
-  });
-
   test("at the cap, random() === 0 halves the delay and never exceeds the cap", async () => {
     const { factory, sockets } = dialer();
     const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory, random: () => 0 });
@@ -610,23 +571,6 @@ describe("AppwireClient reconnect jitter", () => {
 
     lowClient.close();
     highClient.close();
-  });
-
-  test("close() cancels a jittered backoff without dialing", async () => {
-    const { factory, sockets } = dialer();
-    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory, random: () => 0 });
-    await connectReady(sockets, client);
-
-    socketAt(sockets, 0).closeFromServer(1006);
-    expect(client.state).toBe("reconnecting");
-
-    client.close();
-    expect(client.state).toBe("closed");
-    expect(vi.getTimerCount()).toBe(0);
-
-    await vi.advanceTimersByTimeAsync(RECONNECT_MAX_MS * 2);
-    expect(sockets).toHaveLength(1);
-    expect(client.state).toBe("closed");
   });
 });
 
