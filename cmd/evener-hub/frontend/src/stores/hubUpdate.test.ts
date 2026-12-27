@@ -1,6 +1,7 @@
 import type { UpdateCheckResponse } from "@evener/appwire-client";
 import { HUB_UNREACHABLE_MESSAGE, WireError } from "@evener/appwire-client";
-import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { deferred } from "@evener/appwire-client/testing/deferred";
+import { gateSettlements, type Settlement } from "@evener/appwire-client/testing/fakeClient";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
@@ -50,26 +51,7 @@ function healthIdentityFetch(identities: { version: string; started_at: string }
   }) as unknown as typeof fetch;
 }
 
-interface CheckSettler {
-  resolve: (value: UpdateCheckResponse) => void;
-  reject: (err: unknown) => void;
-}
-
-// scriptedChecks holds every evener/update/check in flight so a test can
-// settle them in whatever order it wants.
-function scriptedChecks(fake: FakeClient): CheckSettler[] {
-  const settlers: CheckSettler[] = [];
-  fake.on(
-    "evener/update/check",
-    () =>
-      new Promise<UpdateCheckResponse>((resolve, reject) => {
-        settlers.push({ resolve, reject });
-      }),
-  );
-  return settlers;
-}
-
-function settler(settlers: CheckSettler[], index: number): CheckSettler {
+function settler(settlers: Settlement[], index: number): Settlement {
   const found = settlers[index];
   if (!found) throw new Error(`no check in flight at index ${index}`);
   return found;
@@ -168,11 +150,8 @@ describe("runCheck", () => {
   test("ignores stale runCheck response when channel changed during flight", async () => {
     vi.useFakeTimers();
     const fake = connectReadyFakeClient();
-    let resolveCheck: ((value: UpdateCheckResponse) => void) | undefined;
-    const checkPromise = new Promise<UpdateCheckResponse>((resolve) => {
-      resolveCheck = resolve;
-    });
-    fake.on("evener/update/check", () => checkPromise);
+    const check = deferred<UpdateCheckResponse>();
+    fake.on("evener/update/check", () => check.promise);
     hubUpdateStore.getState().setChannel("release");
 
     act(() => {
@@ -187,7 +166,7 @@ describe("runCheck", () => {
     expect(hubUpdateStore.getState().checking).toBe(false);
 
     act(() => {
-      if (resolveCheck) resolveCheck(UP_TO_DATE);
+      check.resolve(UP_TO_DATE);
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -201,7 +180,7 @@ describe("runCheck", () => {
   test("keeps the newest result when two checks on the same channel finish out of order", async () => {
     vi.useFakeTimers();
     const fake = connectReadyFakeClient();
-    const settlers = scriptedChecks(fake);
+    const settlers = gateSettlements(fake, "evener/update/check");
     hubUpdateStore.getState().setChannel("snapshot");
 
     act(() => {
@@ -234,7 +213,7 @@ describe("runCheck", () => {
   test("ignores a late failure from a superseded check on the same channel", async () => {
     vi.useFakeTimers();
     const fake = connectReadyFakeClient();
-    const settlers = scriptedChecks(fake);
+    const settlers = gateSettlements(fake, "evener/update/check");
     hubUpdateStore.getState().setChannel("snapshot");
 
     act(() => {
@@ -525,7 +504,7 @@ describe("stale check invalidation", () => {
   test("runCheck clears the previous result while checking", async () => {
     vi.useFakeTimers();
     const fake = connectReadyFakeClient();
-    const settlers = scriptedChecks(fake);
+    const settlers = gateSettlements(fake, "evener/update/check");
     hubUpdateStore.getState().setChannel("snapshot");
 
     // First check resolves so a previous result exists.
