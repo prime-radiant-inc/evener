@@ -4669,6 +4669,7 @@ describe("opening at the unseen reply", () => {
 
     (list.ref as { current: VirtualListHandle | null }).current = null;
     rerender({ m: undefined });
+    expect(result.current.pillNeedsYou).toBe(false);
     (list.ref as { current: VirtualListHandle | null }).current = handle;
     rerender({ m: THREE_TURNS() });
 
