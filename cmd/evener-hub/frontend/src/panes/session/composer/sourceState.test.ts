@@ -13,6 +13,7 @@ import { getToasts, pushToast, resetToastStoreForTests } from "../../../widgets/
 import { createTestComposerSource } from "../testing/composerSource";
 import { installControlledImageEncoding } from "../testing/imageEncoding";
 import { createAttachmentOperations, type PendingAttachment, useAttachments } from "./attachments/useAttachments";
+import { seedRejectedRecovery } from "./composerTestUtils";
 import {
   composerDraftStorageKey,
   draftStorageKey,
@@ -147,24 +148,15 @@ test("detached command-only recovery persists instead of being discarded", async
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
   const input = [{ type: "command" as const, name: "same" }];
-  const original = await storage.enqueueIntent({
-    targetRef: "root",
-    method: "turn/start",
-    payload: { ref: "root", input },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input },
-  });
-  await storage.transferToRecovery(original.clientMutationId, "rejected");
-  const recovery = await storage.getRecovery(original.clientMutationId);
-  if (!recovery) throw new Error("missing recovery fixture");
+  const recovery = await seedRejectedRecovery(storage, "root", "", { input });
   writeComposerDraft("root", { text: "", skillNames: [], commandNames: ["same"], mentions: [] });
   const source = createTestComposerSource("root");
   source.setActiveRecoveryId(recovery);
-  await source.queueRecoveryPersistence(original.clientMutationId, "", [], [], ["same"], []);
-  expect(source.getSnapshot().activeRecoveryId).toBe(original.clientMutationId);
+  await source.queueRecoveryPersistence(recovery.clientMutationId, "", [], [], ["same"], []);
+  expect(source.getSnapshot().activeRecoveryId).toBe(recovery.clientMutationId);
   expect(source.getSnapshot().commandNames).toEqual(["same"]);
-  expect(await storage.getRecovery(original.clientMutationId)).toMatchObject({
-    clientMutationId: original.clientMutationId,
+  expect(await storage.getRecovery(recovery.clientMutationId)).toMatchObject({
+    clientMutationId: recovery.clientMutationId,
     targetRef: "root",
     payload: { input },
     composerText: "",
@@ -183,14 +175,7 @@ test("the displayed composer activates a recovery record associated by displayed
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
   const input = [{ type: "text" as const, text: "retargeted" }];
-  const original = await storage.enqueueIntent({
-    targetRef: "root",
-    method: "turn/start",
-    payload: { ref: "root", input },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input },
-  });
-  await storage.transferToRecovery(original.clientMutationId, "rejected");
+  const original = await seedRejectedRecovery(storage, "root", "retargeted");
   await storage.retargetOutbox("root", "ref_b", { threadId: "thr_ref_b" });
   const sent = await storage.resendRecoveryResult(
     original.clientMutationId,
@@ -234,17 +219,7 @@ test("the displayed composer activates a recovery record associated by displayed
 test("an autosave finishing after goal replacement cannot restore the retired lease", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const input = [{ type: "text" as const, text: "recovered" }];
-  const original = await storage.enqueueIntent({
-    targetRef: "root",
-    method: "turn/start",
-    payload: { ref: "root", input },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input },
-  });
-  await storage.transferToRecovery(original.clientMutationId, "rejected");
-  const recovery = await storage.getRecovery(original.clientMutationId);
-  if (!recovery) throw new Error("missing recovery fixture");
+  const recovery = await seedRejectedRecovery(storage, "root", "recovered");
   const source = createTestComposerSource("root");
   await source.activateRecovery(recovery);
 
@@ -273,7 +248,7 @@ test("an autosave finishing after goal replacement cannot restore the retired le
   };
 
   try {
-    const saving = source.queueRecoveryPersistence(original.clientMutationId, "mid-flight", [], []);
+    const saving = source.queueRecoveryPersistence(recovery.clientMutationId, "mid-flight", [], []);
     await committedWrite;
     // Goal replacement retires the recovery owner while that write is in
     // flight, then the user keeps typing an ordinary goal draft.
@@ -413,14 +388,7 @@ test("a stale recovery refusal preserves image-bearing work under a fresh owner"
 test("failed source draft write cannot acquire another source's revision token", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const original = await storage.enqueueIntent({
-    targetRef: "root",
-    method: "turn/start",
-    payload: { ref: "root", input: [{ type: "text", text: "recovered" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "recovered" }] },
-  });
-  await storage.transferToRecovery(original.clientMutationId, "rejected");
+  const original = await seedRejectedRecovery(storage, "root", "recovered");
   const sourceA = createTestComposerSource("root");
   const sourceB = createTestComposerSource("root");
   sourceB.persistDraft("C");
@@ -451,14 +419,7 @@ test("failed source draft write cannot acquire another source's revision token",
 test("rebound composer adopts and consumes the exact persisted draft revision once", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const queued = await storage.enqueueIntent({
-    targetRef: "root",
-    method: "turn/start",
-    payload: { ref: "root", input: [{ type: "text", text: "B" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "B" }] },
-  });
-  await storage.transferToRecovery(queued.clientMutationId, "rejected");
+  const queued = await seedRejectedRecovery(storage, "root", "B");
 
   // The pane source exists before another owner writes the persisted draft.
   const source = createTestComposerSource("root");
@@ -649,14 +610,7 @@ test("an owning reader never adopts its own staged anchor", () => {
 test("rebound legacy draft is merged without claiming a missing revision", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const queued = await storage.enqueueIntent({
-    targetRef: "root",
-    method: "turn/start",
-    payload: { ref: "root", input: [{ type: "text", text: "B" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "B" }] },
-  });
-  await storage.transferToRecovery(queued.clientMutationId, "rejected");
+  const queued = await seedRejectedRecovery(storage, "root", "B");
   const source = createTestComposerSource("root");
   const detachInitialEditor = source.bindEditor({ read: () => source.editor.read(), write: () => {} });
   detachInitialEditor();
