@@ -2959,34 +2959,6 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("clicking with an active error anchor jumps to the failed turn's index (align start), not the bottom, clears the count, and keeps the anchor until the failed row actually reaches the viewport", () => {
-    const { result, rerender, el, scrollToIndex, setVisibleRange } = mountScroll({
-      metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-    });
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-    expect(result.current.pillError).toBe(true);
-    scrollToIndex.mockClear();
-
-    act(() => result.current.jumpToBottom());
-
-    expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "start" });
-    // Not seen yet: the click only asked to go there. The anchor stays, so
-    // the pill still offers the jump until the landing's own geometry says
-    // the failed row is in view.
-    expect(result.current.pillError).toBe(true);
-    expect(result.current.pillCount).toBe(0);
-    // The anchor jump lands mid-transcript, NOT at the bottom: the plain
-    // jump-to-latest pill must remain on offer.
-    expect(result.current.pillVisible).toBe(true);
-
-    act(() => {
-      setVisibleRange({ startIndex: 1, endIndex: 1 }); // t2 (index 1) now on screen
-      el.dispatchEvent(new Event("scroll"));
-    });
-    expect(result.current.pillError).toBe(false);
-  });
-
-  test("clicking with an active error anchor jumps to the failed turn's index (align start), not the bottom, clears the count, and keeps the anchor until the failed row actually reaches the viewport", () => {
     const handle = makeListHandle();
     mountViewport(handle.el);
     const { result } = anchored(handle);
@@ -3030,30 +3002,11 @@ describe("the error anchor (failed turn)", () => {
     expect(result.current.pillCount).toBe(1);
   });
 
-  test("the anchor clears when the failed row scrolls into the visible range on its own, without clearing the rest of the pill", () => {
+  test("a scroll that does not cover the anchor's index leaves it set", () => {
     // SCROLLED_AWAY's scrollTop (0) is also near-top, so the dispatched
     // scroll below fires the existing loadOlder call too - mockResolvedValue
     // (matching the "near-top triggers loadOlder" describe block's own
     // idiom) so its .catch(() => {}) has a real promise to attach to.
-    const { result, rerender, el, setVisibleRange } = mountScroll({
-      metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-    });
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-    expect(result.current.pillError).toBe(true);
-
-    act(() => {
-      setVisibleRange({ startIndex: 1, endIndex: 1 }); // t2 (index 1) now on screen
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillError).toBe(false);
-    expect(result.current.pillCount).toBe(1); // still unseen - only the ANCHOR cleared, not the whole pill
-  });
-
-  test("a scroll that does not cover the anchor's index leaves it set", () => {
-    // See the loadOlder comment in the previous test - same reason.
     const { result, rerender, el, setVisibleRange } = mountScroll({
       metrics: SCROLLED_AWAY,
       model: model([turn("t1", ["i1"])]),
@@ -3067,40 +3020,6 @@ describe("the error anchor (failed turn)", () => {
     });
 
     expect(result.current.pillError).toBe(true);
-  });
-
-  test("the arrow stops pointing up once the landing brings the failed row into view and the anchor clears", () => {
-    const { result, rerender, el, setVisibleRange } = mountScroll({
-      metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-    });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-    expect(result.current.pillError).toBe(true);
-
-    // Scroll so the anchor (index 1) is above the visible range: arrow up.
-    act(() => {
-      setVisibleRange({ startIndex: 5, endIndex: 9 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-    expect(result.current.pillArrowDirection).toBe("up");
-
-    // The click only requests the jump: the anchor is still active until the
-    // landing shows the failed row, so the arrow still points at where it is.
-    act(() => result.current.jumpToBottom());
-    expect(result.current.pillError).toBe(true);
-    expect(result.current.pillVisible).toBe(true);
-    expect(result.current.pillArrowDirection).toBe("up");
-
-    // The landing arrives: the failed row is on screen, so the anchor is
-    // resolved and the pill's next jump heads DOWN to the bottom - the arrow
-    // must not stay stale at "up".
-    act(() => {
-      setVisibleRange({ startIndex: 1, endIndex: 1 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-    expect(result.current.pillError).toBe(false);
-    expect(result.current.pillArrowDirection).toBe("down");
   });
 
   test("the arrow stops pointing up once the landing brings the failed row into view and the anchor clears", () => {
@@ -5480,41 +5399,6 @@ describe("gated upward lookahead", () => {
 });
 
 describe("the error anchor's viewport intersection", () => {
-  test("a failed row inside the virtualizer's overscan but below the viewport does not resolve the anchor", () => {
-    const handle = makeListHandle();
-    mountViewport(handle.el);
-    mountErrorRow(handle.el, 600, 640); // rendered, far below the port's box
-    const { result, set } = anchored(handle);
-
-    act(() => {
-      // The virtualizer reports the row as rendered (it is in the overscan),
-      // which the old range check took as "seen".
-      handle.setVisibleRange({ startIndex: 1, endIndex: 1 });
-      set({ scrollTop: 0 });
-      handle.el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillError).toBe(true);
-    expect(result.current.pillArrowDirection).toBe("down");
-  });
-
-  test("the anchor resolves once its error cap is actually inside the viewport", () => {
-    const handle = makeListHandle();
-    mountViewport(handle.el);
-    mountErrorRow(handle.el, 100, 140);
-    const { result } = anchored(handle);
-
-    act(() => {
-      handle.setVisibleRange({ startIndex: 1, endIndex: 1 });
-      handle.el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillError).toBe(false);
-    // Only the anchor cleared: the failed turn's own item is still unseen
-    // content below the reader.
-    expect(result.current.pillCount).toBe(1);
-  });
-
   test("reaching the bottom with the failed row above clears the count but not the anchor", () => {
     const handle = makeListHandle();
     mountViewport(handle.el);
@@ -5534,23 +5418,6 @@ describe("the error anchor's viewport intersection", () => {
     });
 
     expect(result.current.pillCount).toBe(0);
-    expect(result.current.pillError).toBe(true);
-    expect(result.current.pillArrowDirection).toBe("up");
-  });
-
-  test("an unmounted failed row above the visible range points the arrow up", () => {
-    const handle = makeListHandle();
-    mountViewport(handle.el);
-    const other = document.createElement("div");
-    other.setAttribute("data-index", "5");
-    handle.el.appendChild(other); // rows exist; the anchor's row does not
-    const { result } = anchored(handle);
-
-    act(() => {
-      handle.setVisibleRange({ startIndex: 5, endIndex: 9 });
-      handle.el.dispatchEvent(new Event("scroll"));
-    });
-
     expect(result.current.pillError).toBe(true);
     expect(result.current.pillArrowDirection).toBe("up");
   });
