@@ -1,23 +1,50 @@
-// Test-only fixtures for the needs-you navigation section. Production code
-// does not import this module.
+// Test-only fixtures shared by shell navigation tests. Production code does
+// not import this module.
 import type { NavigationSessionSummary } from "@evener/appwire-client";
-import { keyID, type ResourceState } from "@evener/appwire-client/state/navigation";
+import { keyID, type ResourceKey, type ResourceState } from "@evener/appwire-client/state/navigation";
 import { navigationStore } from "../stores/navigation/store";
 
 export const NEEDS_YOU_PAGE_LIMIT = 50;
 
-export function needsYouRow(ref: string, title = ref): NavigationSessionSummary {
+export function sessionSummary<T extends NavigationSessionSummary = NavigationSessionSummary>(
+  overrides: Partial<T> = {},
+): T {
   return {
-    ref,
+    ref: "local:a",
     host_id: "local",
-    session_id: ref,
-    title,
+    session_id: "a",
+    title: "Session A",
     project: "Proj",
-    state: "awaiting",
+    state: "idle",
     kind: "session",
     live: true,
     children: [],
-  };
+    ...overrides,
+  } as unknown as T;
+}
+
+export function settledResource<T = unknown>(
+  key: ResourceKey,
+  data: T,
+  overrides: Partial<ResourceState<unknown>> = {},
+): ResourceState<T> {
+  return {
+    key,
+    data,
+    loadedRevision: 1,
+    targetRevision: null,
+    forceToken: 0,
+    etag: "e",
+    loading: false,
+    stale: false,
+    error: null,
+    generationID: "generation_test",
+    ...overrides,
+  } as ResourceState<T>;
+}
+
+export function needsYouRow(ref: string, title = ref): NavigationSessionSummary {
+  return sessionSummary({ ref, session_id: ref, title, state: "awaiting" });
 }
 
 function needsYouPage(
@@ -25,19 +52,11 @@ function needsYouPage(
   rows: NavigationSessionSummary[],
   patch: Partial<ResourceState<unknown>>,
 ): ResourceState<unknown> {
-  return {
-    key: { kind: "section", section: "needs_you", offset, limit: NEEDS_YOU_PAGE_LIMIT },
-    data: { generation_id: "g", revision: 1, sessions: rows, remaining: 0, truncated: false },
-    loadedRevision: 1,
-    targetRevision: null,
-    forceToken: 0,
-    etag: `"test-${offset}"`,
-    loading: false,
-    stale: false,
-    error: null,
-    generationID: "g",
-    ...patch,
-  };
+  return settledResource(
+    { kind: "section", section: "needs_you", offset, limit: NEEDS_YOU_PAGE_LIMIT },
+    { generation_id: "g", revision: 1, sessions: rows, remaining: 0, truncated: false },
+    { etag: `"test-${offset}"`, generationID: "g", ...patch },
+  );
 }
 
 export function installNeedsYouPage(

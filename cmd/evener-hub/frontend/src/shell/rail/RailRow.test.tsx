@@ -30,6 +30,7 @@ import { LONG_PRESS_MS } from "../../widgets/hovercard";
 import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { Tree, type TreeRowInfo } from "../../widgets/tree";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
+import { sessionSummary, settledResource } from "../needsYouTestUtils";
 import { registerPaneForTests } from "../paneRegistry";
 import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY, SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
@@ -68,23 +69,16 @@ const generation = "generation_test";
 type LoadPinCatalogPages = (force?: boolean) => Promise<void>;
 
 function seedPinCatalogForPicker(): void {
-  const resource: ResourceState = {
-    key: pinKey,
-    data: {
+  const resource: ResourceState = settledResource(
+    pinKey,
+    {
       generation_id: generation,
       revision: 1,
       pin_sections: [{ id: "sec_1", name: "Client", count: 0 }],
       remaining: 0,
     },
-    loadedRevision: 1,
-    targetRevision: 1,
-    forceToken: 0,
-    etag: "a",
-    loading: false,
-    stale: false,
-    error: null,
-    generationID: generation,
-  };
+    { targetRevision: 1, etag: "a" },
+  );
   navigationStore.setState({ mode: "v3", resources: new Map([[keyID(resource.key), resource]]) });
   navigationStore.setState({ loadPinCatalogPages: vi.fn(async () => undefined) as LoadPinCatalogPages });
 }
@@ -96,19 +90,10 @@ function seedSources(
   sources: NavigationManifest["sources"],
   overrides: Partial<ResourceState<NavigationManifest>> = {},
 ): void {
-  const resource: ResourceState<NavigationManifest> = {
-    key: { kind: "manifest" },
-    data: manifest({ sources }),
-    loadedRevision: 1,
-    targetRevision: null,
-    forceToken: 0,
-    etag: "e",
-    loading: false,
-    stale: false,
-    error: null,
+  const resource: ResourceState<NavigationManifest> = settledResource({ kind: "manifest" }, manifest({ sources }), {
     generationID: generation,
     ...overrides,
-  };
+  });
   navigationStore.setState({ manifest: resource });
 }
 
@@ -206,16 +191,8 @@ afterEach(() => {
 
 function apiNode(overrides: Partial<RailSession> = {}): RailSession {
   return {
+    ...sessionSummary<Omit<RailSession, "row_id">>({ title: "Fix flaky test" }),
     row_id: "project:p1:local:a",
-    ref: "local:a",
-    host_id: "local",
-    session_id: "a",
-    title: "Fix flaky test",
-    project: "Proj",
-    state: "idle",
-    kind: "session",
-    live: true,
-    children: [],
     ...overrides,
   };
 }

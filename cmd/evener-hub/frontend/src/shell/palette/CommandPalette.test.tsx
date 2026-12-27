@@ -51,7 +51,7 @@ import chipStyles from "../../widgets/chip/chip.module.css";
 import { noteMermaidRender, resetMermaidRenderStateForTests } from "../../widgets/mermaid/renderState";
 import { getToasts, resetToastStoreForTests } from "../../widgets/toast/store";
 import { currentAttentionEntryToken } from "../attentionHistory";
-import { updateNeedsYouPage } from "../needsYouTestUtils";
+import { sessionSummary, settledResource, updateNeedsYouPage } from "../needsYouTestUtils";
 import { captureNewTabs, NEW_TAB_POLICY, openedNewTab } from "../openInNewTab.testSupport";
 import { navigate } from "../routing";
 import { isPaneOpen, resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
@@ -200,28 +200,20 @@ test("Escape closes the overlay when no command is selected", async () => {
 
 function needsYouRows(): NavigationSessionSummary[] {
   return [
-    {
+    sessionSummary({
       ref: "local:ny1",
-      host_id: "local",
       session_id: "ny1",
       title: "Session A",
       project: "P",
       state: "awaiting",
-      kind: "session",
-      live: true,
-      children: [],
-    },
-    {
+    }),
+    sessionSummary({
       ref: "local:ny2",
-      host_id: "local",
       session_id: "ny2",
       title: "Session B",
       project: "P",
       state: "awaiting",
-      kind: "session",
-      live: true,
-      children: [],
-    },
+    }),
   ];
 }
 function setNeedsYouRows(rows: NavigationSessionSummary[] | null): void {
@@ -236,18 +228,11 @@ function setNeedsYouRows(rows: NavigationSessionSummary[] | null): void {
         : new Map([
             [
               keyID(key),
-              {
+              settledResource(
                 key,
-                data: { generation_id: "generation_test", revision: 1, sessions: rows, remaining: 0, truncated: false },
-                loadedRevision: 1,
-                targetRevision: null,
-                forceToken: 0,
-                etag: "etag",
-                loading: false,
-                stale: false,
-                error: null,
-                generationID: "generation_test",
-              },
+                { generation_id: "generation_test", revision: 1, sessions: rows, remaining: 0, truncated: false },
+                { etag: "etag" },
+              ),
             ],
           ]),
   });
@@ -837,20 +822,13 @@ test("search mode keeps the side-effecting upgrade command behind the slash pref
 test("the empty-query view does not demand a page once a settled page owns completion", async () => {
   setNeedsYouRows([]);
   navigationStore.setState({
-    manifest: {
-      key: { kind: "manifest" },
-      data: manifest({
+    manifest: settledResource(
+      { kind: "manifest" },
+      manifest({
         sections: { live: { count: 0 }, needs_you: { count: 3 }, pin_sections: { count: 0 } },
       }),
-      loadedRevision: 1,
-      targetRevision: null,
-      forceToken: 0,
-      etag: "etag",
-      loading: false,
-      stale: false,
-      error: null,
-      generationID: "generation_test",
-    },
+      { etag: "etag" },
+    ),
   });
   const loadSection = vi.fn();
   navigationStore.setState({ loadSection });
