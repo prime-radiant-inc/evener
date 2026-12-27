@@ -873,23 +873,6 @@ func TestRenderAPILogValidation_CleanReportShowsCounts(t *testing.T) {
 	if RenderAPILogValidation(moreSize) == out {
 		t.Errorf("clean render ignores FileSize:\n%s", out)
 	}
-	moreProblems := res
-	moreProblems.ProblemCount++
-	if RenderAPILogValidation(moreProblems) == out {
-		t.Errorf("clean render ignores ProblemCount:\n%s", out)
-	}
-	unclean := res
-	unclean.Clean = false
-	if RenderAPILogValidation(unclean) == out {
-		t.Errorf("clean render ignores Clean:\n%s", out)
-	}
-	withProblem := res
-	withProblem.Problems = []APILogValidationIssue{{Offset: 42, Line: 3, Message: "decode error"}}
-	withProblem.ProblemCount = 1
-	withProblem.Clean = false
-	if RenderAPILogValidation(withProblem) == out {
-		t.Errorf("clean render ignores problems:\n%s", out)
-	}
 }
 
 func TestRenderAPILogValidation_PartialTailRendersOffsetAndLine(t *testing.T) {

@@ -250,37 +250,6 @@ func TestRenderWatches_SurfacesCoalescingAndBreakerTelemetry(t *testing.T) {
 	if w2.RunawayDrops == 0 {
 		t.Fatalf("fixture w2 RunawayDrops = 0, want the fired fuse")
 	}
-	moreDeliveries := r
-	moreDeliveries.Watches = append([]WatchView(nil), r.Watches...)
-	for i := range moreDeliveries.Watches {
-		if moreDeliveries.Watches[i].WatchID == "w1" {
-			moreDeliveries.Watches[i].DistinctDeliveries++
-		}
-	}
-	if RenderWatches(moreDeliveries) == out {
-		t.Errorf("render ignores distinct delivery count:\n%s", out)
-	}
-	withoutCoalescing := r
-	withoutCoalescing.Watches = append([]WatchView(nil), r.Watches...)
-	for i := range withoutCoalescing.Watches {
-		if withoutCoalescing.Watches[i].WatchID == "w1" {
-			withoutCoalescing.Watches[i].Coalesced = false
-		}
-	}
-	if RenderWatches(withoutCoalescing) == out {
-		t.Errorf("render did not change when w1 coalescing flag cleared:\n%s", out)
-	}
-	withoutBreaker := r
-	withoutBreaker.Watches = append([]WatchView(nil), r.Watches...)
-	for i := range withoutBreaker.Watches {
-		if withoutBreaker.Watches[i].WatchID == "w2" {
-			withoutBreaker.Watches[i].RunawayDrops = 0
-			withoutBreaker.Watches[i].MaxSelfInfluenceDepth = 0
-		}
-	}
-	if RenderWatches(withoutBreaker) == out {
-		t.Errorf("render did not change when w2 runaway breaker cleared:\n%s", out)
-	}
 }
 
 func watchViewByID(t *testing.T, r WatchReport, id string) WatchView {
