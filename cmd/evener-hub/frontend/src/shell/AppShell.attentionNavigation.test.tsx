@@ -1435,7 +1435,12 @@ type NeedsYouOwnerRecord = {
   selectRefs: string[];
 };
 
-function trackNeedsYouOwners() {
+type NeedsYouConsumerTally = {
+  subscriptions: number;
+  unsubscribes: number;
+};
+
+function trackNeedsYouOwners(consumers?: NeedsYouConsumerTally) {
   const realCreate = needsYouActionsModule.createNeedsYouController;
   const records: NeedsYouOwnerRecord[] = [];
 
@@ -1465,6 +1470,17 @@ function trackNeedsYouOwners() {
       record.disposeCalls += 1;
       realDispose();
     });
+    if (consumers) {
+      const realSubscribe = owner.subscribe.bind(owner);
+      vi.spyOn(owner, "subscribe").mockImplementation((listener) => {
+        consumers.subscriptions += 1;
+        const release = realSubscribe(listener);
+        return () => {
+          consumers.unsubscribes += 1;
+          release();
+        };
+      });
+    }
     return owner;
   });
 
@@ -1505,7 +1521,8 @@ function NeedsYouConsumerProbe({ onValue }: { onValue: (value: ReturnType<typeof
 }
 
 test("additional consumers share the owner and mount or unmount adds no owner subscription", async () => {
-  const owners = trackNeedsYouOwners();
+  const consumers: NeedsYouConsumerTally = { subscriptions: 0, unsubscribes: 0 };
+  const owners = trackNeedsYouOwners(consumers);
   installNeedsYouRows();
   const seen: Array<ReturnType<typeof useNeedsYou>> = [];
   const capture = (value: ReturnType<typeof useNeedsYou>) => seen.push(value);
