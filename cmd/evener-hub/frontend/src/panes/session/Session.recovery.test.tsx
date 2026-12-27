@@ -718,6 +718,46 @@ test.each(["active", "idle"])(
   },
 );
 
+test.each([
+  {
+    name: "a retained active child with nothing uncertain has no composer and no owner alert",
+    ref: "local:quiet-child",
+    status: "active",
+    instanceId: "parent-instance",
+  },
+  {
+    name: "a retained idle child with nothing uncertain has no composer and no owner alert",
+    ref: "local:quiet-child",
+    status: "idle",
+    instanceId: "parent-instance",
+  },
+  {
+    name: "a parent-served delegate without instanceId keeps the handoff",
+    ref: "local:legacy-child",
+    status: "active",
+    instanceId: null,
+  },
+] as const)("$name", async ({ ref, status, instanceId }) => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => retainedChildRead(ref, { status, instanceId }));
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
+  await flushPendingTurnsProjectionForTests();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByTestId("composer-form")).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Open parent" }));
+  await waitFor(() =>
+    expect(urlToPane(window.location.pathname)).toMatchObject({ type: "session", params: { ref: "local:parent" } }),
+  );
+});
+
 test("a parent-served delegate without instanceId keeps the handoff", async () => {
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
