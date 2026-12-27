@@ -515,6 +515,49 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     expect((failure as DOMException).name).toBe("VersionError");
   });
 
+  // An older tab opening the outbox database must fail with VersionError
+  // instead of silently sharing rows whose invariants it cannot uphold;
+  // every outbox read and write in the old tab then reports a storage error
+  // and projections degrade to "storage unavailable"
+  // (docs/design/stop-cancellation-outbox.md §8).
+  test.each([
+    {
+      oldVersion: 2,
+      rowText: "a row the old code cannot classify",
+      reason: "the old nextDispatchable stalls on a canceled head",
+    },
+    {
+      oldVersion: 3,
+      rowText: "a row the old code cannot count",
+      reason: "the old attempt counter cannot count a new tab's dispatch",
+    },
+    {
+      oldVersion: 4,
+      rowText: "a row the old code cannot fence",
+      reason: "the old tab cannot fence crossed Stop attempts or cancel displayed-ref rows",
+    },
+    {
+      oldVersion: 5,
+      rowText: "a row whose original attachments the old code cannot freeze",
+      reason: "the old code cannot freeze originalWireAttachments",
+    },
+  ])("an old tab's version-$oldVersion open fails closed: $reason", async ({ oldVersion, rowText }) => {
+    const storage = store();
+    await storage.enqueueIntent(intent(rowText));
+    storage.close();
+
+    const openRequest = indexedDB.open(databaseName, oldVersion);
+    const failure = await new Promise<unknown>((resolve, reject) => {
+      openRequest.addEventListener(
+        "success",
+        () => reject(new Error(`the version-${oldVersion} open unexpectedly succeeded`)),
+        { once: true },
+      );
+      openRequest.addEventListener("error", () => resolve(openRequest.error), { once: true });
+    });
+    expect((failure as DOMException).name).toBe("VersionError");
+  });
+
   // #4342 (round-5 review), under the mint: an explicit Retry is the user
   // deliberately sending after a Stop (§4's exemption), so it re-queues the
   // row's work past the Stop its fence held: the fresh row's birth baselines
