@@ -1,7 +1,8 @@
 // Package appwiretest exposes test helpers for driving appwire.Client
-// from external packages. The private memoryTransport in
-// appwire's own _test.go is not importable from other packages,
-// so this package provides an equivalent with an exported API.
+// and filling AppWire wire types from external packages. It provides
+// typed calls over appwire.Client.Request for tests that drive a real hub
+// or daemon through the client, and FillNonZero for populating fixture
+// structs.
 package appwiretest
 
 import (
