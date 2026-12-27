@@ -55,7 +55,7 @@ func TestMigrateMemoryScopeAlternatingWithAnOldBuild(t *testing.T) {
 			original = index
 		}
 		maps.Copy(want, described)
-		if err := migrateMemoryScope(env); err != nil {
+		if err := MigrateScopeCtx(t.Context(), env); err != nil {
 			t.Fatalf("round %d: %v", round, err)
 		}
 		for page, description := range want {
@@ -85,7 +85,7 @@ func TestMigrateMemoryScopeAlternatingWithAnOldBuild(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(scope, indexFile), []byte(index), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := migrateMemoryScope(env); err != nil {
+		if err := MigrateScopeCtx(t.Context(), env); err != nil {
 			t.Fatalf("round %d repeat: %v", round, err)
 		}
 		if again := memoryBackups(t, scope); !maps.Equal(again, backups) {
@@ -116,14 +116,14 @@ func TestMigrateMemoryScopeRaceKeepsTheOriginalBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A runs to completion: the same descriptions, then the move.
-	if err := migrateMemoryScope(env); err != nil {
+	if err := MigrateScopeCtx(t.Context(), env); err != nil {
 		t.Fatal(err)
 	}
 	// The old build finds no MEMORY.md and writes a fresh one.
 	recreatedIndex, _ := oldBuildRound(t, scope, 2)
 	// B moves the index it read, the original, to the name it chose before
 	// A's move.
-	if err := moveLegacyMemoryIndex(env, scope, legacy, []byte(original), backupB); !errors.Is(err, errLegacyMemoryIndexChanged) {
+	if err := moveLegacyMemoryIndexCtx(t.Context(), env, scope, legacy, []byte(original), backupB); !errors.Is(err, errLegacyMemoryIndexChanged) {
 		t.Fatalf("move of a rewritten index returned %v, want errLegacyMemoryIndexChanged", err)
 	}
 
@@ -147,12 +147,8 @@ func TestMoveLegacyMemoryIndexSkipsATakenBackupName(t *testing.T) {
 	index, earlier := "- [a](a.md) — this index\n", "- [b](b.md) — an earlier index\n"
 	legacy := filepath.Join(scope, indexFile)
 	chosen := filepath.Join(scope, LegacyIndexBackup)
-	for path, body := range map[string]string{legacy: index, chosen: earlier} {
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := moveLegacyMemoryIndex(env, scope, legacy, []byte(index), chosen); err != nil {
+	writeScope(t, scope, map[string]string{indexFile: index, LegacyIndexBackup: earlier})
+	if err := moveLegacyMemoryIndexCtx(t.Context(), env, scope, legacy, []byte(index), chosen); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{LegacyIndexBackup: earlier, LegacyIndexBackup + ".2": index}
@@ -175,7 +171,7 @@ func TestRemoveMigratedMemoryIndexRestoresARewrittenIndex(t *testing.T) {
 	if err := os.WriteFile(legacy, []byte(rewritten), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeMigratedMemoryIndex(env, scope, legacy, []byte("- [a](a.md) — what migration read\n")); !errors.Is(err, errLegacyMemoryIndexChanged) {
+	if err := removeMigratedMemoryIndexCtx(t.Context(), env, scope, legacy, []byte("- [a](a.md) — what migration read\n")); !errors.Is(err, errLegacyMemoryIndexChanged) {
 		t.Fatalf("removal of a rewritten index returned %v, want errLegacyMemoryIndexChanged", err)
 	}
 	if raw, err := os.ReadFile(legacy); err != nil || string(raw) != rewritten {
@@ -202,7 +198,7 @@ func TestBackUpMemoryIndexKeepsItsOwnCopy(t *testing.T) {
 	if err := os.WriteFile(legacy, []byte(index), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := backUpMemoryIndex(env, scope, []byte(index), filepath.Join(scope, LegacyIndexBackup)); err != nil {
+	if err := backUpMemoryIndexCtx(t.Context(), env, scope, []byte(index), filepath.Join(scope, LegacyIndexBackup)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(legacy, []byte("- [b](b.md) — rewritten in place\n"), 0o600); err != nil {
@@ -221,12 +217,8 @@ func TestMigrateMemoryScopeRecoversAStagedIndex(t *testing.T) {
 	t.Parallel()
 	env, scope := newMemoryMigrateScope(t)
 	index := "- [Fact](fact.md) — the staged fact\n"
-	for name, body := range map[string]string{memoryIndexStagingPrefix + "crashed": index, memoryBackupCopyPrefix + "crashed": index, "fact.md": "# Fact\n"} {
-		if err := os.WriteFile(filepath.Join(scope, name), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := migrateMemoryScope(env); err != nil {
+	writeScope(t, scope, map[string]string{memoryIndexStagingPrefix + "crashed": index, memoryBackupCopyPrefix + "crashed": index, "fact.md": "# Fact\n"})
+	if err := MigrateScopeCtx(t.Context(), env); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(scope, "fact.md"))
@@ -261,16 +253,12 @@ func TestMigrateMemoryScopeKeepsTheIndexWhenTheLinkFails(t *testing.T) {
 	}
 	env, scope := newMemoryMigrateScope(t)
 	index := "- [Fact](fact.md) — the fact\n"
-	for name, body := range map[string]string{indexFile: index, "fact.md": "---\ndescription: already described\n---\n"} {
-		if err := os.WriteFile(filepath.Join(scope, name), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeScope(t, scope, map[string]string{indexFile: index, "fact.md": "---\ndescription: already described\n---\n"})
 	if err := os.Chmod(scope, 0o555); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(scope, 0o700) })
-	err := migrateMemoryScope(env)
+	err := MigrateScopeCtx(t.Context(), env)
 	if err == nil || errors.Is(err, fs.ErrExist) {
 		t.Fatalf("migration with an unlinkable index returned %v, want the link error", err)
 	}
