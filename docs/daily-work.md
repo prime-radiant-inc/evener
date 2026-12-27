@@ -64,14 +64,16 @@ can send the text to the focused session.
 
 A message match for `search` includes “searching” and skips “research”.
 The palette shows the newest matching excerpt under the session title.
-Check **Live** and **Past** as well as **Found in messages**. Pick a
-session to open it, then use **Find in session** to locate the passage.
+Check **Live** and **Past** as well as **Found in messages**.
 
-**In session** scans the open conversation as you type. It ignores
-double quotes but keeps punctuation in the text. If a phrase matches
-only in the hub's index, try one distinctive word in Find. Choose
-**Search older messages in this session** when the passage predates
-the loaded history.
+In the palette, **In session** scans the open conversation as you type.
+It ignores double quotes but keeps punctuation in the text. Choose
+**Search older messages in this session** to look further back.
+
+To search within a result, open the session and use **Find in session**.
+Press Enter in the search field or click the up arrow to step through
+older matches and search earlier history. Press Shift+Enter to move
+forward. If punctuation breaks a phrase, try one distinctive word.
 
 The hub can return up to 20 past session matches and 20 sessions with
 matching messages. Use double quotes to narrow **Found in messages** to
