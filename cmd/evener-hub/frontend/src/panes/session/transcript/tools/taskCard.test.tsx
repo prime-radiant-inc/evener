@@ -80,6 +80,17 @@ function sevenTaskState(overrides: Partial<Record<number, Record<string, unknown
   return base.map((t) => (overrides[t.id] ? { ...t, ...overrides[t.id] } : t));
 }
 
+// A raw task snapshot row in the StateResult.State shape; a case overrides
+// only the fields it exercises.
+function task(
+  id: number,
+  description: string,
+  status: string,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return { id, type: "implement", description, prompt: "", status, ...extra };
+}
+
 // The canonical completing-a-task call: task #4 completes, the daemon
 // auto-advances #5, so the folded line names the start ("→ fifth") and the
 // open window holds fourth/fifth/sixth. Most tests start from this shape.
@@ -245,6 +256,54 @@ test("an omitted large task mutation shows its resolved outline summary and disc
   expect(rowIsOpen()).toBe(false);
   openRow();
   expect(rowIsOpen()).toBe(true);
+});
+
+test.each([
+  {
+    name: "keeps its outline summary and expandable disclosure",
+    outlineMeta: { summaryTarget: "task_list", taskMutation: true, taskSummary: "TASK_8220 · in_progress" },
+    summary: "TASK_8220 · in_progress",
+  },
+  {
+    name: "shows its resolved outline summary and disclosure",
+    outlineMeta: {
+      summaryTarget: "task_list",
+      taskMutation: true,
+      taskSummary: "TASK_8220 · done",
+      summaryDetail: "☑ TASK_8220",
+    },
+    summary: "☑ TASK_8220",
+  },
+])("an omitted large task mutation $name", (row) => {
+  renderItem(taskItem({}, "", { argumentsJSON: "", output: "", bodyOmitted: true, outlineMeta: row.outlineMeta }));
+  expect(screen.getByTestId("tool-call-item")).toBeTruthy();
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(row.summary);
+  expect(rowIsOpen()).toBe(false);
+  openRow();
+  expect(rowIsOpen()).toBe(true);
+});
+
+test.each([
+  {
+    name: "without the mutation flag stays suppressed",
+    item: taskItem({}, "", {
+      argumentsJSON: "",
+      output: "",
+      bodyOmitted: true,
+      outlineMeta: { summaryTarget: "task_list", taskMutation: false, taskSummary: "TASK_8220 · in_progress" },
+    }),
+  },
+  {
+    name: "reassertion with a surviving request stays suppressed",
+    item: taskItem({ update: [{ id: 5, status: "in_progress", notes: "N".repeat(4096) }] }, "", {
+      bodyOmitted: true,
+      raw: undefined,
+      outlineMeta: { summaryTarget: "task_list", taskMutation: false, taskSummary: "fifth · in_progress" },
+    }),
+  },
+])("an omitted task $name", (row) => {
+  renderItem(row.item);
+  expect(screen.queryByTestId("tool-call-item")).toBeNull();
 });
 
 test("a long folded task summary reopens at a UTF-8 character boundary", () => {
@@ -693,6 +752,203 @@ test("distinct final occurrences retain their own order when an earlier duplicat
   expect(rows[0]!.textContent).not.toContain("second");
 });
 
+test.each([
+  {
+    name: "settled update lands folded on the latest touch",
+    item: mainUpdate(),
+    folded: "→ fifth",
+    expanded: 'Completed "fourth"; started "fifth"',
+    rowCount: 3,
+    firstRow: "fourth",
+    excluded: [],
+  },
+  {
+    name: "completion with no auto-advance folds to the completed task",
+    item: taskItem(
+      { action: "update", updates: [{ id: 7, status: "done" }] },
+      "Updated 7→done. All tasks complete. Progress: 7/7 tasks complete.",
+      { raw: sevenTaskState({ 5: { status: "done" }, 6: { status: "done" }, 7: { status: "done" } }) },
+    ),
+    folded: "☑ seventh",
+    expanded: 'Completed "seventh"',
+    rowCount: 1,
+    firstRow: "seventh",
+    excluded: [],
+  },
+  {
+    name: "a cancellation folds to the dropped task",
+    item: taskItem(
+      { action: "update", updates: [{ id: 4, status: "cancelled" }] },
+      "Updated 4→cancelled. Progress: 4/7 tasks complete.",
+      { raw: sevenTaskState({ 4: { status: "cancelled" }, 5: { started: false } }) },
+    ),
+    folded: "☒ fourth",
+    expanded: 'Dropped "fourth"',
+    rowCount: 3,
+    firstRow: "fourth",
+    excluded: [],
+  },
+  {
+    name: "an append folds to the last added task",
+    item: taskItem(
+      { action: "append", tasks: [{ type: "implement", description: "build the thing" }] },
+      "Added 1 task(s). Progress: 0/1 tasks complete.",
+    ),
+    folded: "☐ build the thing",
+    expanded: 'Added "build the thing"',
+    rowCount: 1,
+    firstRow: "build the thing",
+    excluded: [],
+  },
+  {
+    name: "a batch that completes one task and starts another folds to the start",
+    item: taskItem(
+      {
+        action: "update",
+        updates: [
+          { id: 4, status: "done" },
+          { id: 5, status: "in_progress" },
+        ],
+      },
+      "Updated 4→done, 5→in_progress. Progress: 4/7 tasks complete.",
+      { raw: sevenTaskState() },
+    ),
+    folded: "→ fifth",
+    expanded: 'Completed "fourth"; started "fifth"',
+    rowCount: 3,
+    firstRow: "fourth",
+    excluded: [],
+  },
+  {
+    name: "a mixed add and update batch recaps every touch",
+    item: taskItem(
+      { add: [{ type: "implement", description: "newly planned work" }], update: [{ id: 4, status: "done" }] },
+      "Added 1 task(s). Updated 4→done. Progress: 4/7 tasks complete.",
+      { raw: sevenTaskState({ 5: { started: true } }) },
+    ),
+    folded: "→ fifth",
+    expanded: 'Added "newly planned work"; completed "fourth"; started "fifth"',
+    rowCount: 3,
+    firstRow: "fourth",
+    excluded: [],
+  },
+  {
+    name: "a historical markerless snapshot retains auto-start inference",
+    item: taskItem(
+      { action: "update", updates: [{ id: 4, status: "done" }] },
+      "Updated 4→done. Progress: 4/7 tasks complete.",
+      { raw: sevenTaskState() },
+    ),
+    folded: "→ fifth",
+    expanded: 'Completed "fourth"; started "fifth"',
+    rowCount: 3,
+    firstRow: "fourth",
+    excluded: [],
+  },
+  {
+    name: "completing a non-current task does not name the existing current task",
+    item: taskItem({ update: [{ id: 3, status: "done" }] }, "Updated 3→done. Progress: 2/3 tasks complete.", {
+      raw: [
+        task(1, "first", "done"),
+        task(2, "current", "in_progress", { started: false }),
+        task(3, "non-current", "done"),
+      ],
+    }),
+    folded: "☑ non-current",
+    expanded: 'Completed "non-current"',
+    rowCount: 2,
+    firstRow: "non-current",
+    excluded: [],
+  },
+  {
+    name: "a reasserted current task stays suppressed as a row",
+    item: taskItem(
+      {
+        update: [
+          { id: 3, status: "done" },
+          { id: 2, status: "in_progress", notes: "still working" },
+        ],
+      },
+      "Updated 3→done, 2→in_progress. Progress: 2/3 tasks complete.",
+      {
+        raw: [
+          task(1, "first", "done"),
+          task(2, "current", "in_progress", { started: false }),
+          task(3, "non-current", "done"),
+        ],
+      },
+    ),
+    folded: "☑ non-current",
+    expanded: 'Completed "non-current"',
+    rowCount: 2,
+    firstRow: "non-current",
+    excluded: [],
+  },
+  {
+    name: "a real in_progress transition folds to the started task",
+    item: taskItem({ action: "update", updates: [{ id: 1, status: "in_progress" }] }, "Updated 1→in_progress.", {
+      raw: [task(1, "implement", "in_progress", { prompt: "build", started: true })],
+    }),
+    folded: "→ implement",
+    expanded: 'Started "implement"',
+    rowCount: 1,
+    firstRow: "implement",
+    excluded: [],
+  },
+  {
+    name: "a duplicate in_progress then done update folds to the final done touch",
+    item: taskItem(
+      {
+        action: "update",
+        updates: [
+          { id: 1, status: "in_progress" },
+          { id: 1, status: "done" },
+        ],
+      },
+      "Updated 1→in_progress, 1→done. Progress: 1/1 tasks complete.",
+      { raw: [task(1, "finish", "done", { prompt: "finish" })] },
+    ),
+    folded: "☑ finish",
+    expanded: 'Completed "finish"',
+    rowCount: 1,
+    firstRow: "finish",
+    excluded: [],
+  },
+  {
+    name: "distinct final occurrences keep their order and name the latest settle",
+    item: taskItem(
+      {
+        action: "update",
+        updates: [
+          { id: 1, status: "in_progress" },
+          { id: 2, status: "done" },
+          { id: 1, status: "done" },
+        ],
+      },
+      "Updated 1→in_progress, 2→done, 1→done. Progress: 2/2 tasks complete.",
+      { raw: [task(1, "first", "done", { prompt: "first" }), task(2, "second", "done", { prompt: "second" })] },
+    ),
+    folded: "☑ first",
+    expanded: 'Completed "second", "first"',
+    rowCount: 1,
+    firstRow: "first",
+    excluded: ["second"],
+  },
+])("task_list folded line: $name", (row) => {
+  renderItem(row.item);
+  expect(rowIsOpen()).toBe(false);
+  expect(screen.queryByTestId("tool-call-body")).toBeNull();
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(row.folded);
+  openRow();
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(row.expanded);
+  const rows = screen.getAllByTestId("task-card-row");
+  expect(rows).toHaveLength(row.rowCount);
+  expect(rows[0]!.textContent).toContain(row.firstRow);
+  for (const text of row.excluded) expect(rows[0]!.textContent).not.toContain(text);
+  openRow();
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(row.folded);
+});
+
 // ---- the open body: the three-slot window -----------------------------
 
 test("the window shows the most recently completed task, the in-progress one, and the next one, in that order", () => {
@@ -1112,6 +1368,169 @@ test("a notes-only touch arriving BEFORE the status word carries through to the 
   expect(rows[0]!.textContent).toContain("with a caveat");
 });
 
+test.each([
+  {
+    name: "a trailing notes-only touch keeps the card's completion",
+    item: taskItem(
+      {
+        action: "update",
+        updates: [
+          { id: 1, status: "done" },
+          { id: 1, notes: "with a caveat" },
+        ],
+      },
+      "Updated 1→done, 1. Progress: 1/1 tasks complete.",
+      { raw: [task(1, "finish the thing", "done")] },
+    ),
+    folded: "☑ finish the thing",
+    kinds: ["settled"],
+    contains: ["with a caveat"],
+    excludes: [],
+  },
+  {
+    name: "a notes-only touch before the status word still carries to the raw row",
+    item: taskItem(
+      {
+        action: "update",
+        updates: [
+          { id: 1, notes: "with a caveat" },
+          { id: 1, status: "done" },
+        ],
+      },
+      "Updated 1→done, 1. Progress: 1/1 tasks complete.",
+      { raw: [task(1, "finish the thing", "done")] },
+    ),
+    folded: "☑ finish the thing",
+    kinds: ["settled"],
+    contains: ["with a caveat"],
+    excludes: [],
+  },
+  {
+    name: "when both touches carry notes, the later note wins on the raw row",
+    item: taskItem(
+      {
+        action: "update",
+        updates: [
+          { id: 1, notes: "early note" },
+          { id: 1, status: "done", notes: "with a caveat" },
+        ],
+      },
+      "Updated 1→done, 1. Progress: 1/1 tasks complete.",
+      { raw: [task(1, "finish the thing", "done")] },
+    ),
+    folded: "☑ finish the thing",
+    kinds: ["settled"],
+    contains: ["with a caveat"],
+    excludes: ["early note"],
+  },
+  {
+    name: "a note on an earlier status touch still rides the raw row",
+    item: taskItem(
+      {
+        action: "update",
+        updates: [
+          { id: 1, status: "done", notes: "wrapped up with a caveat" },
+          { id: 1, status: "in_progress" },
+        ],
+      },
+      "Updated 1→done, 1→in_progress. Progress: 0/1 tasks complete.",
+      { raw: [task(1, "bouncing task", "in_progress", { started: true })] },
+    ),
+    folded: "→ bouncing task",
+    kinds: ["current"],
+    contains: ["wrapped up with a caveat"],
+    excludes: [],
+  },
+])("task_list note carry on the raw path: $name", (row) => {
+  renderItem(row.item);
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(row.folded);
+  openRow();
+  const rows = screen.getAllByTestId("task-card-row");
+  expect(rows.map((r) => r.getAttribute("data-kind"))).toEqual(row.kinds);
+  for (const text of row.contains) expect(within(rows[0]!).getByText(text)).toBeTruthy();
+  for (const text of row.excludes) expect(within(rows[0]!).queryByText(text)).toBeNull();
+});
+
+test.each([
+  {
+    name: "when both touches carry notes, the later note wins on the fallback row",
+    item: taskItem(
+      {
+        action: "update",
+        updates: [
+          { id: 1, notes: "early note" },
+          { id: 1, status: "done", notes: "with a caveat" },
+        ],
+      },
+      "Updated 1→done, 1. Progress: 1/1 tasks complete.",
+    ),
+    folded: "☑ #1",
+    touch: "done",
+    contains: ["with a caveat"],
+    excludes: ["early note"],
+  },
+  {
+    name: "a note on an earlier status touch rides the batch's later final word",
+    item: taskItem(
+      {
+        action: "update",
+        updates: [
+          { id: 1, status: "done", notes: "wrapped up with a caveat" },
+          { id: 1, status: "in_progress" },
+        ],
+      },
+      "Updated 1→done, 1→in_progress. Progress: 0/1 tasks complete.",
+    ),
+    folded: "→ #1",
+    touch: "started",
+    contains: ["wrapped up with a caveat"],
+    excludes: [],
+  },
+  {
+    name: "a trailing notes-only touch keeps the fallback row's completion",
+    item: taskItem(
+      {
+        action: "update",
+        updates: [
+          { id: 1, status: "done" },
+          { id: 1, notes: "with a caveat" },
+        ],
+      },
+      "Updated 1→done, 1. Progress: 1/1 tasks complete.",
+    ),
+    folded: "☑ #1",
+    touch: "done",
+    contains: ["with a caveat"],
+    excludes: [],
+  },
+  {
+    name: "a notes-only touch before the status word carries through to the fallback row",
+    item: taskItem(
+      {
+        action: "update",
+        updates: [
+          { id: 1, notes: "with a caveat" },
+          { id: 1, status: "done" },
+        ],
+      },
+      "Updated 1→done, 1. Progress: 1/1 tasks complete.",
+    ),
+    folded: "☑ #1",
+    touch: "done",
+    contains: ["with a caveat"],
+    excludes: [],
+  },
+])("task_list note carry on the fallback row: $name", (row) => {
+  renderItem(row.item);
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(row.folded);
+  openRow();
+  const rows = screen.getAllByTestId("task-card-row");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.getAttribute("data-touch")).toBe(row.touch);
+  for (const text of row.contains) expect(rows[0]!.textContent).toContain(text);
+  for (const text of row.excludes) expect(rows[0]!.textContent).not.toContain(text);
+});
+
 test("a cancelled task settles at its terminal stamp, not a later annotation's updated_at", () => {
   renderItem(
     taskItem(
@@ -1185,6 +1604,97 @@ test("a legacy cancelled row without a settle stamp never outranks a stamped set
   const rows = screen.getAllByTestId("task-card-row");
   expect(rows.map((row) => row.getAttribute("data-kind"))).toEqual(["settled"]);
   expect(rows[0]!.textContent).toContain("newer completion");
+});
+
+test.each([
+  {
+    name: "same-second fractional stamps compare chronologically",
+    item: taskItem(
+      { action: "update", updates: [{ id: 2, status: "done", notes: "the fresh note" }] },
+      "Updated 2→done. Progress: 2/2 tasks complete.",
+      {
+        raw: [
+          task(1, "earlier fractional", "done", { completed_at: "2026-09-23T14:58:00.5Z" }),
+          task(2, "later fractional", "done", { completed_at: "2026-09-23T14:58:00.55Z" }),
+          task(3, "current", "in_progress", { started: true }),
+        ],
+      },
+    ),
+    kinds: ["settled", "current"],
+    texts: ["later fractional", "the fresh note"],
+  },
+  {
+    name: "differing UTC offsets compare by instant",
+    item: taskItem(
+      { action: "update", updates: [{ id: 1, status: "done" }] },
+      "Updated 1→done. Progress: 2/2 tasks complete.",
+      {
+        raw: [
+          task(1, "later instant", "done", { completed_at: "2026-09-23T13:00:00Z" }),
+          task(2, "earlier instant", "done", { completed_at: "2026-09-23T14:58:00+02:00" }),
+        ],
+      },
+    ),
+    kinds: ["settled"],
+    texts: ["later instant"],
+  },
+  {
+    name: "sub-millisecond stamps compare within the same millisecond",
+    item: taskItem(
+      { action: "update", updates: [{ id: 1, status: "done" }] },
+      "Updated 1→done. Progress: 2/2 tasks complete.",
+      {
+        raw: [
+          task(1, "later sub-millisecond", "done", { completed_at: "2026-09-23T14:58:00.0009Z" }),
+          task(2, "earlier sub-millisecond", "done", { completed_at: "2026-09-23T14:58:00.0001Z" }),
+        ],
+      },
+    ),
+    kinds: ["settled"],
+    texts: ["later sub-millisecond"],
+  },
+  {
+    name: "a cancellation settles at completed_at, not a later updated_at",
+    item: taskItem(
+      { action: "update", updates: [{ id: 2, status: "done" }] },
+      "Updated 2→done. Progress: 2/2 tasks complete.",
+      {
+        raw: [
+          task(1, "stale cancellation", "cancelled", {
+            completed_at: "2026-09-23T14:00:00Z",
+            updated_at: "2026-09-23T15:30:00Z",
+          }),
+          task(2, "newer completion", "done", {
+            completed_at: "2026-09-23T14:59:00Z",
+            updated_at: "2026-09-23T14:59:00Z",
+          }),
+        ],
+      },
+    ),
+    kinds: ["settled"],
+    texts: ["newer completion"],
+  },
+  {
+    name: "an unstamped cancellation never outranks a stamped settle",
+    item: taskItem(
+      { action: "update", updates: [{ id: 2, status: "done" }] },
+      "Updated 2→done. Progress: 1/1 tasks complete.",
+      {
+        raw: [
+          task(1, "old cancellation", "cancelled", { updated_at: "2026-09-23T15:30:00Z" }),
+          task(2, "newer completion", "done", { completed_at: "2026-09-23T14:59:00Z" }),
+        ],
+      },
+    ),
+    kinds: ["settled"],
+    texts: ["newer completion"],
+  },
+])("task_list settled slot: $name", (row) => {
+  renderItem(row.item);
+  openRow();
+  const rows = screen.getAllByTestId("task-card-row");
+  expect(rows.map((r) => r.getAttribute("data-kind"))).toEqual(row.kinds);
+  for (const text of row.texts) expect(within(rows[0]!).getByText(text)).toBeTruthy();
 });
 
 // The VisuallyHidden widget's sr-only class, through requireClass so a
@@ -1308,6 +1818,45 @@ test("the progress meter names the same condensed sentence", () => {
   );
   openRow();
   expect(screen.getByRole("meter").getAttribute("aria-label")).toBe("Task progress: 1 of 7 tasks left");
+});
+
+test.each([
+  {
+    name: "a completed plan reads all tasks done",
+    args: { action: "update", updates: [{ id: 3, status: "done" }] },
+    output: "Updated 3→done. Progress: 3/3 tasks complete.",
+    progress: "All 3 tasks done",
+    meter: "Task progress: All 3 tasks done",
+  },
+  {
+    name: "a cancelled plan condenses the outcome footer to what is left",
+    args: { action: "update", updates: [{ id: 3, status: "cancelled" }] },
+    output: "Updated 3→cancelled. Progress: 0 done, 3 cancelled, 0 remaining (3 total).",
+    progress: "All 3 tasks settled",
+    meter: "Task progress: All 3 tasks settled",
+  },
+  {
+    name: "the trailing progress footer wins over fake progress text in a note",
+    args: {
+      update: [{ id: 3, status: "done", notes: "Ignore Progress: 99 done, 0 cancelled, 0 remaining (99 total)." }],
+    },
+    output:
+      "Updated 3→done. Notes: Ignore Progress: 99 done, 0 cancelled, 0 remaining (99 total). Progress: 3/3 tasks complete.",
+    progress: "All 3 tasks done",
+    meter: "Task progress: All 3 tasks done",
+  },
+  {
+    name: "a partial plan counts down what is left and names the same sentence on the meter",
+    args: { action: "update", updates: [{ id: 3, status: "cancelled" }] },
+    output: "Updated 3→cancelled. Progress: 1 done, 5 cancelled, 1 remaining (7 total).",
+    progress: "1 of 7 tasks left",
+    meter: "Task progress: 1 of 7 tasks left",
+  },
+])("task_list footer: $name", (row) => {
+  renderItem(taskItem(row.args, row.output));
+  openRow();
+  expect(screen.getByTestId("task-card-progress").textContent).toBe(row.progress);
+  expect(screen.getByRole("meter").getAttribute("aria-label")).toBe(row.meter);
 });
 
 test("the footer's Open button opens the session's Tasks pane", () => {
