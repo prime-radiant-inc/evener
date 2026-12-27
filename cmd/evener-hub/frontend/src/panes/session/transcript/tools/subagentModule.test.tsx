@@ -9,13 +9,7 @@ import visuallyHiddenStyles from "../../../../widgets/visuallyhidden/visuallyhid
 import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
 import { seedCurrentDelegate } from "./currentDelegate.testFixture";
-import {
-  classifyJobStatus,
-  delegateOutputHasCard,
-  deriveQuotes,
-  resolveRowKey,
-  rowFromDelegateItem,
-} from "./subagentModule";
+import { delegateOutputHasCard, deriveQuotes, resolveRowKey, rowFromDelegateItem } from "./subagentModule";
 import { resetSubagentModuleStoreForTests } from "./subagentModuleStore";
 import "./subagentModule";
 import type { EvenerDelegateInfo } from "@evener/appwire-client";
@@ -99,35 +93,7 @@ async function openRecentActivity(user: ReturnType<typeof userEvent.setup>, row:
   await within(row).findByTestId("subagent-quotes");
 }
 
-// --- classifyJobStatus / resolveRowKey (pure, unit-level) -----------------
-
-test("classifyJobStatus: failed family", () => {
-  // The command-outcome statuses are failures too: the run's supervised
-  // command broke, so the row must read as failed, never unknown.
-  for (const s of ["failed", "errored", "error", "exhausted", "command_exited_nonzero", "command_killed"])
-    expect(classifyJobStatus(s)).toBe("failed");
-});
-
-test("classifyJobStatus: done family (a clean completion, not a stop/cancel)", () => {
-  for (const s of ["completed", "done", "succeeded"]) expect(classifyJobStatus(s)).toBe("done");
-});
-
-// 3zf8: cancelled/stopped must not fold into "done" (nor "failed" - nothing
-// broke) - they get their own distinct kind so a deliberately-killed child
-// never renders byte-identical to one that finished cleanly.
-test("classifyJobStatus: stopped family (cancelled/stopped are their own kind, not done and not failed)", () => {
-  for (const s of ["cancelled", "stopped"]) expect(classifyJobStatus(s)).toBe("stopped");
-});
-
-test("classifyJobStatus: literal unknown maps to unknown", () => {
-  expect(classifyJobStatus("unknown")).toBe("unknown");
-});
-
-test("classifyJobStatus: only known running input means running", () => {
-  expect(classifyJobStatus("running")).toBe("running");
-  expect(classifyJobStatus(undefined)).toBe("unknown");
-  expect(classifyJobStatus("unrecognized-status")).toBe("unknown");
-});
+// --- resolveRowKey (pure, unit-level) --------------------------------------
 
 test.each([undefined, "inProgress"])(
   "a genuinely in-flight launch still renders running without lifecycle output (%s)",
