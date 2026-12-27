@@ -1735,6 +1735,13 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				}
 				if isSpawn {
 					agentReq.OnHookStop = notifyHookStop
+					// The synchronous spawn wait covers the child's first
+					// turn and its PostToolUse hooks; the cell budget
+					// measures the cell's own progress, not host-side wait
+					// machinery, so the timer stays paused until the spawn
+					// reply is sent.
+					timer.Pause(true)
+					defer timer.Pause(false)
 					spawned, err := req.Host.AgentSpawn(cellCtx, agentReq)
 					if err != nil {
 						if !hookStoppedFlag.Load() {

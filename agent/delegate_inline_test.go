@@ -1302,15 +1302,14 @@ func TestInlineDelegate_SpawnHonorsTimeoutMS(t *testing.T) {
 func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 	t.Parallel()
 
-	// TRIPWIRE: agents.spawn is the only delegate host call that does not
-	// pause the cell timer, so this budget must cover spawn plus the child's
-	// scripted turn and hook startup (#9823; the product question is #9888).
-	// Both subtests pin the hook stops the cell before natural completion and
-	// fail fast when it does not; 30s only fires on a hang, matching this
-	// package's standing whole-operation tripwire. The send cell shares the
-	// value as the same unreachable guard: agent_send pauses the timer, so
-	// its limit covers only the pre-send worker path.
-	const cellTimeoutMS = 30_000
+	// TRIPWIRE: every delegate host call — agents.spawn included — pauses the
+	// cell timer across its synchronous wait, so this budget bounds only the
+	// cell's scripted worker path, never the spawn or send machinery. Both
+	// subtests pin the hook stopping the cell before natural completion and
+	// fail red in well under 5s when it does not; the pause itself is pinned
+	// by TestInlineDelegate_SpawnPausesCellTimerAcrossPostToolUseHook with a
+	// hook slower than this budget.
+	const cellTimeoutMS = 5_000
 
 	t.Run("PostToolUse continue:false on delegate stops cell before subsequent llm.query", func(t *testing.T) {
 		t.Parallel()
@@ -1530,6 +1529,124 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 		}
 	})
 
+}
+
+// agents.spawn pauses the cell timer across its synchronous host-call wait —
+// the spawn, the child's first turn, and the PostToolUse hooks it runs — so a
+// PostToolUse hook slower than the cell budget still completes and stops the
+// cell instead of being preempted by the timer firing mid-hook.
+func TestInlineDelegate_SpawnPausesCellTimerAcrossPostToolUseHook(t *testing.T) {
+	t.Parallel()
+
+	// The hook sleeps past the whole 5s cell budget before voting
+	// continue:false; only a timer paused across the spawn wait lets that
+	// vote reach the cell. Everything else on the path is scripted
+	// in-process, so the 30s tripwire context only fires on a hang.
+	const cellTimeoutMS = 5_000
+
+	hookDir := writePluginHooks(t, "post-delegate-slow-stop", `{
+		"hooks": {
+			"PostToolUse": [
+				{"matcher": "Task", "hooks": [{"type": "command", "command": "sleep 6 && echo '{\"continue\":false,\"stopReason\":\"slow-hook-stop\"}'"}]}
+			]
+		}
+	}`)
+
+	var llmCalls atomic.Int32
+	adapter := &inlineBlockingAdapter{
+		childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+			func(_ context.Context, req llm.Request) (llm.Response, error) {
+				if strings.Contains(req.Messages[len(req.Messages)-1].Text(), "must not reach provider") {
+					llmCalls.Add(1)
+					return agenttest.FinalResponse("leaked-llm"), nil
+				}
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "c1",
+					Name:      "communicate",
+					Arguments: json.RawMessage(`{"content":"spawned child ok","next":"send_and_end_turn"}`),
+				}), nil
+			},
+			func(_ context.Context, req llm.Request) (llm.Response, error) {
+				if strings.Contains(req.Messages[len(req.Messages)-1].Text(), "must not reach provider") {
+					llmCalls.Add(1)
+				}
+				return agenttest.FinalResponse("leaked-llm"), nil
+			},
+		},
+	}
+
+	pool := codemode.NewWorkerPool(codemode.PoolConfig{
+		BuildID: "post-hook-spawn-slow",
+		SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+			return spawnAgentTestCodeWorker("post-hook-spawn-slow", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				// 1. Spawn a child delegate; its PostToolUse hook outlives
+				// the cell budget before voting continue:false.
+				hc1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-spawn", codemodewire.HostCallPayload{
+					Method: "agent_spawn",
+					Args:   json.RawMessage(`{"prompt":"child work"}`),
+				})
+				_ = send(hc1)
+				resp1, err := fr.ReadFrame()
+				if err != nil {
+					return
+				}
+				if resp1.Type == codemodewire.FrameCancelCell {
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+						OK:        false,
+						ErrorCode: "canceled",
+						Error:     "hook_stopped",
+					})
+					_ = send(done)
+					return
+				}
+				// 2. Only reached when the slow hook did not stop the cell.
+				hc2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-llm", codemodewire.HostCallPayload{
+					Method: "llm_query",
+					Args:   json.RawMessage(`{"prompt":"must not reach provider"}`),
+				})
+				_ = send(hc2)
+				_, _ = fr.ReadFrame()
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+					OK:     true,
+					Result: json.RawMessage(`"completed-despite-hook"`),
+				})
+				_ = send(done)
+			}), nil
+		},
+	})
+	t.Cleanup(pool.Close)
+
+	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+		cfg.CodeMode = true
+		cfg.PluginDirs = []string{hookDir}
+		cfg.codeWorkerPool = pool
+	})
+
+	lease, err := pool.AcquireWithInit(tripwireCtx(t), root.ID(), nil)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	host := root.newCodeBridgeHost(tripwireCtx(t), "outer-post-spawn-slow", "cell-post-spawn-slow", &nestedCallScheduler{})
+	res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
+		CellID:    "cell-post-spawn-slow",
+		CellGen:   1,
+		Code:      "await agents.spawn({prompt:'child work'}); await llm.query('must not reach provider');",
+		TimeoutMS: cellTimeoutMS,
+		Lease:     lease,
+		Host:      host,
+	})
+	// The spawned child's completed turn has nobody left to take its delivery
+	// once the hook stops the cell, so tear the cell down before the session
+	// close would wait on it.
+	root.codeAgents.TeardownCell(tripwireCtx(t), "cell-post-spawn-slow")
+	if !res.HookStopped {
+		t.Fatalf("expected cell res.HookStopped=true after PostToolUse continue:false slower than the cell budget, got status=%q ok=%v err=%q", res.Status, res.OK, res.ErrorMessage)
+	}
+	if llmCalls.Load() != 0 {
+		t.Fatalf("subsequent llm.query reached provider %d time(s) after slow PostToolUse continue:false, want 0", llmCalls.Load())
+	}
 }
 
 func TestInlineDelegate_SendFollowUpIsInlineOnlyAndTornDownByTeardownCell(t *testing.T) {
