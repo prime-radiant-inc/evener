@@ -4,13 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +24,7 @@ import (
 	"primeradiant.com/evener/agent/internal/mcphttp"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
+	"primeradiant.com/evener/internal/oauthservertest"
 )
 
 // recordingRoundTripper records the request it was handed so a test can assert
@@ -82,7 +80,7 @@ func TestBuildServerTransport_DiscoveryUsesBaseClientStaticHeaders(t *testing.T)
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
-	authHTTP := newMCPHTTPTLSClient(t, srv)
+	authHTTP := oauthservertest.NewTLSClient(t, srv)
 	authCounter := &countingRoundTripper{base: authHTTP.Transport}
 	authHTTP.Transport = authCounter
 	auth := mcpauth.NewAuthenticator(store, authHTTP)
@@ -96,7 +94,7 @@ func TestBuildServerTransport_DiscoveryUsesBaseClientStaticHeaders(t *testing.T)
 		OAuth:   &mcpauth.Config{ClientID: "mcphttp-test-client"},
 	}
 	transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
-		BaseClient: newMCPHTTPTLSClient(t, srv),
+		BaseClient: oauthservertest.NewTLSClient(t, srv),
 		Auth:       auth,
 	})
 	if err != nil {
@@ -487,34 +485,12 @@ func startMCPHTTPTestServer(t *testing.T, kind string, wrap func(http.Handler) h
 	if wrap != nil {
 		handler = wrap(handler)
 	}
-	var srv *httptest.Server
 	if useTLS {
-		srv = httptest.NewUnstartedServer(handler)
-		srv.Config.ErrorLog = log.New(io.Discard, "", 0)
-		srv.StartTLS()
-	} else {
-		srv = httptest.NewServer(handler)
+		return oauthservertest.QuietTLSServer(t, handler)
 	}
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return srv
-}
-
-// newMCPHTTPTLSClient returns a client trusting the supplied TLS test servers'
-// certificates.
-func newMCPHTTPTLSClient(t *testing.T, servers ...*httptest.Server) *http.Client {
-	t.Helper()
-	pool := x509.NewCertPool()
-	for _, srv := range servers {
-		cert := srv.Certificate()
-		if cert == nil {
-			t.Fatalf("test server %s has no TLS certificate", srv.URL)
-		}
-		pool.AddCert(cert)
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{RootCAs: pool}
-	t.Cleanup(transport.CloseIdleConnections)
-	return &http.Client{Transport: transport}
 }
 
 // countingRoundTripper counts requests sent through the base client it wraps.
@@ -535,61 +511,6 @@ func (c *countingRoundTripper) requests() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.count
-}
-
-// testOAuthServer is a local TLS server for OAuth metadata routes with its
-// test CA wired into client().
-type testOAuthServer struct {
-	srv    *httptest.Server
-	mu     sync.Mutex
-	routes map[string]http.HandlerFunc
-	paths  []string
-}
-
-func newTestOAuthServer(t *testing.T) *testOAuthServer {
-	t.Helper()
-	s := &testOAuthServer{routes: make(map[string]http.HandlerFunc)}
-	s.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		s.mu.Lock()
-		s.paths = append(s.paths, request.URL.Path)
-		handler := s.routes[request.URL.Path]
-		s.mu.Unlock()
-		if handler == nil {
-			http.NotFound(w, request)
-			return
-		}
-		handler(w, request)
-	}))
-	s.srv.Config.ErrorLog = log.New(io.Discard, "", 0)
-	s.srv.StartTLS()
-	t.Cleanup(s.srv.Close)
-	return s
-}
-
-func (s *testOAuthServer) handle(path string, handler http.HandlerFunc) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.routes[path] = handler
-}
-
-func (s *testOAuthServer) serveMetadata(t *testing.T, endpoint string) {
-	t.Helper()
-	s.handle("/prm", func(w http.ResponseWriter, request *http.Request) {
-		writeTestJSON(t, w, map[string]any{
-			"resource":              endpoint,
-			"authorization_servers": []string{s.srv.URL},
-			"scopes_supported":      []string{"files:read", "files:write"},
-		})
-	})
-	s.handle("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, request *http.Request) {
-		writeTestJSON(t, w, map[string]any{
-			"issuer":                           s.srv.URL,
-			"authorization_endpoint":           s.srv.URL + "/authorize",
-			"token_endpoint":                   s.srv.URL + "/token",
-			"registration_endpoint":            s.srv.URL + "/register",
-			"code_challenge_methods_supported": []string{"S256"},
-		})
-	})
 }
 
 func writeTestJSON(t *testing.T, w http.ResponseWriter, value any) {
@@ -675,12 +596,7 @@ func TestBuildServerTransport_TokenRefreshIgnoresStaticContentType(t *testing.T)
 				tokenMu.Lock()
 				tokenContentTypes = append(tokenContentTypes, request.Header.Get("Content-Type"))
 				tokenMu.Unlock()
-				writeTestJSON(t, w, map[string]any{
-					"access_token":  refreshedToken,
-					"token_type":    "Bearer",
-					"refresh_token": "mcphttp-test-refresh",
-					"expires_in":    3600,
-				})
+				writeTestJSON(t, w, oauthservertest.TokenSuccess(refreshedToken, "mcphttp-test-refresh", ""))
 				return
 			}
 			recorder.record(request)
@@ -717,7 +633,7 @@ func TestBuildServerTransport_TokenRefreshIgnoresStaticContentType(t *testing.T)
 	if err != nil {
 		t.Fatalf("Save expired token record: %v", err)
 	}
-	tlsClient := newMCPHTTPTLSClient(t, srv)
+	tlsClient := oauthservertest.NewTLSClient(t, srv)
 	auth := mcpauth.NewAuthenticator(store, tlsClient)
 	cfg := mcpconfig.ServerConfig{
 		Name:    "refresh-static-content-type",
@@ -727,7 +643,7 @@ func TestBuildServerTransport_TokenRefreshIgnoresStaticContentType(t *testing.T)
 		OAuth:   &mcpauth.Config{ClientID: "mcphttp-test-client"},
 	}
 	transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
-		BaseClient: newMCPHTTPTLSClient(t, srv),
+		BaseClient: oauthservertest.NewTLSClient(t, srv),
 		Auth:       auth,
 	})
 	if err != nil {
@@ -837,13 +753,13 @@ func TestBuildServerTransport(t *testing.T) {
 			t.Run(kind, func(t *testing.T) {
 				t.Parallel()
 				const accessToken = "stored-access-token"
-				oauthServer := newTestOAuthServer(t)
+				oauthServer := oauthservertest.NewServer(t, nil)
 				recorder := &mcpHTTPRecorder{}
 				srv := newMCPHTTPTestServer(t, kind, func(next http.Handler) http.Handler {
 					return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 						recorder.record(request)
 						if request.Header.Get("Authorization") != "Bearer "+accessToken {
-							w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", oauthServer.srv.URL+"/prm", "files:read files:write"))
+							w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", oauthServer.URL+"/prm", "files:read files:write"))
 							w.WriteHeader(http.StatusUnauthorized)
 							return
 						}
@@ -854,9 +770,9 @@ func TestBuildServerTransport(t *testing.T) {
 				if err != nil {
 					t.Fatalf("CanonicalEndpoint: %v", err)
 				}
-				oauthServer.serveMetadata(t, endpoint)
-				store, auth := newMCPHTTPAuth(t, oauthServer.srv.Client())
-				saveMCPHTTPToken(t, store, oauthServer.srv.URL, endpoint, accessToken)
+				oauthServer.ServeMetadata(endpoint)
+				store, auth := newMCPHTTPAuth(t, oauthServer.Client)
+				saveMCPHTTPToken(t, store, oauthServer.URL, endpoint, accessToken)
 
 				cfg := mcpconfig.ServerConfig{
 					Name:  "oauth",
@@ -865,7 +781,7 @@ func TestBuildServerTransport(t *testing.T) {
 					OAuth: &mcpauth.Config{ClientID: "mcphttp-test-client"},
 				}
 				transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
-					BaseClient: oauthServer.srv.Client(),
+					BaseClient: oauthServer.Client,
 					Auth:       auth,
 				})
 				if err != nil {
@@ -893,13 +809,13 @@ func TestBuildServerTransport(t *testing.T) {
 	t.Run("static headers plus oauth apply on first and retried requests", func(t *testing.T) {
 		t.Parallel()
 		const accessToken = "stored-access-token"
-		oauthServer := newTestOAuthServer(t)
+		oauthServer := oauthservertest.NewServer(t, nil)
 		recorder := &mcpHTTPRecorder{}
 		srv := newMCPHTTPTestServer(t, "http", func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				recorder.record(request)
 				if request.Header.Get("Authorization") != "Bearer "+accessToken {
-					w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", oauthServer.srv.URL+"/prm", "files:read files:write"))
+					w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", oauthServer.URL+"/prm", "files:read files:write"))
 					w.WriteHeader(http.StatusUnauthorized)
 					return
 				}
@@ -910,9 +826,9 @@ func TestBuildServerTransport(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CanonicalEndpoint: %v", err)
 		}
-		oauthServer.serveMetadata(t, endpoint)
-		store, auth := newMCPHTTPAuth(t, oauthServer.srv.Client())
-		saveMCPHTTPToken(t, store, oauthServer.srv.URL, endpoint, accessToken)
+		oauthServer.ServeMetadata(endpoint)
+		store, auth := newMCPHTTPAuth(t, oauthServer.Client)
+		saveMCPHTTPToken(t, store, oauthServer.URL, endpoint, accessToken)
 
 		cfg := mcpconfig.ServerConfig{
 			Name:    "static-and-oauth",
@@ -922,7 +838,7 @@ func TestBuildServerTransport(t *testing.T) {
 			OAuth:   &mcpauth.Config{ClientID: "mcphttp-test-client"},
 		}
 		transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
-			BaseClient: oauthServer.srv.Client(),
+			BaseClient: oauthServer.Client,
 			Auth:       auth,
 		})
 		if err != nil {
@@ -957,13 +873,13 @@ func TestBuildServerTransport(t *testing.T) {
 	t.Run("oauth with static headers preserves auth HTTP client when base client is nil", func(t *testing.T) {
 		t.Parallel()
 		const accessToken = "stored-access-token"
-		oauthServer := newTestOAuthServer(t)
+		oauthServer := oauthservertest.NewServer(t, nil)
 		recorder := &mcpHTTPRecorder{}
 		srv := newMCPHTTPTLSTestServer(t, "http", func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				recorder.record(request)
 				if request.Header.Get("Authorization") != "Bearer "+accessToken {
-					w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", oauthServer.srv.URL+"/prm", "files:read files:write"))
+					w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", oauthServer.URL+"/prm", "files:read files:write"))
 					w.WriteHeader(http.StatusUnauthorized)
 					return
 				}
@@ -974,11 +890,11 @@ func TestBuildServerTransport(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CanonicalEndpoint: %v", err)
 		}
-		oauthServer.serveMetadata(t, endpoint)
-		authClient := newMCPHTTPTLSClient(t, oauthServer.srv, srv)
+		oauthServer.ServeMetadata(endpoint)
+		authClient := oauthservertest.NewTLSClient(t, oauthServer.HTTPServer, srv)
 		authClient.Timeout = 5 * time.Second
 		store, auth := newMCPHTTPAuth(t, authClient)
-		saveMCPHTTPToken(t, store, oauthServer.srv.URL, endpoint, accessToken)
+		saveMCPHTTPToken(t, store, oauthServer.URL, endpoint, accessToken)
 
 		cfg := mcpconfig.ServerConfig{
 			Name:    "static-and-oauth-tls",
