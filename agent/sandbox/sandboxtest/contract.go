@@ -9,8 +9,7 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// TestingT is the subset of *testing.T the contract harness needs, allowing
-// callers like recordingT to intercept failures when verifying oracle rejections.
+// TestingT is the subset of *testing.T the contract harness needs.
 type TestingT interface {
 	Helper()
 	Errorf(format string, args ...any)
@@ -191,24 +190,13 @@ func netTag(net bool) string {
 // per the spec floor matrix AND the universal containment invariants (an enforced
 // policy masks the pseudo-fs floor; no granted root is at/under a masked path).
 func AssertResolve(t TestingT, resolve ResolveFunc) {
-	assertResolveWith(t, resolve, MaterializeWorkspace)
-}
-
-// contractWorkspaceMaterializer is the external filesystem/Git boundary the
-// resolver contract needs. Production tests use MaterializeWorkspace; an offline
-// caller can provide the same structural .git layouts directly under a temp root.
-// Keeping this boundary explicit lets the contract assertions exercise the real
-// resolver without requiring an ambient Git binary.
-type contractWorkspaceMaterializer func(TestingT, sandbox.WorkspaceKind) string
-
-func assertResolveWith(t TestingT, resolve ResolveFunc, materialize contractWorkspaceMaterializer) {
 	t.Helper()
 	// Resolving only reads the workspace, so the cases of one kind share it.
 	workspaces := map[sandbox.WorkspaceKind]string{}
 	for _, tc := range ContractCases() {
 		cwd, ok := workspaces[tc.Workspace]
 		if !ok {
-			cwd = materialize(t, tc.Workspace)
+			cwd = MaterializeWorkspace(t, tc.Workspace)
 			workspaces[tc.Workspace] = cwd
 		}
 		host := tc.Host
@@ -377,18 +365,8 @@ func ReRootCases() []ReRootCase {
 // real main checkout and two linked worktrees (no mocks; skips when git is
 // unavailable).
 func AssertReRoot(t TestingT, cases []ReRootCase) {
-	assertReRootWith(t, cases, materializeReRootLanes)
-}
-
-// contractReRootMaterializer is the external Git-layout boundary for the
-// re-root contract. The production implementation below shells out to Git;
-// offline callers can materialize the equivalent linked-worktree pointers
-// directly beneath their own temp root.
-type contractReRootMaterializer func(TestingT) (main, laneA, laneB string)
-
-func assertReRootWith(t TestingT, cases []ReRootCase, materialize contractReRootMaterializer) {
 	t.Helper()
-	main, laneA, laneB := materialize(t)
+	main, laneA, laneB := materializeReRootLanes(t)
 
 	for _, tc := range cases {
 		host := tc.Host
@@ -450,29 +428,16 @@ func assertRerooted(t TestingT, tc ReRootCase, rerooted *sandbox.ResolvedPolicy,
 	}
 }
 
-// contractGitRunner is the external git boundary used by the contract
-// materializers.
-type contractGitRunner func(TestingT, string, ...string)
-
-func defaultGitRunner(t TestingT) contractGitRunner {
-	requireGitHarness(t)
-	return gitHarness
-}
-
 func materializeReRootLanes(t TestingT) (main, laneA, laneB string) {
 	t.Helper()
-	return materializeReRootLanesWith(t, defaultGitRunner(t))
-}
-
-func materializeReRootLanesWith(t TestingT, run contractGitRunner) (main, laneA, laneB string) {
-	t.Helper()
+	requireGitHarness(t)
 	main = identifier.ResolveClean(t.TempDir())
-	run(t, main, "init", "-q")
-	run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	gitHarness(t, main, "init", "-q")
+	gitHarness(t, main, "commit", "-q", "--allow-empty", "-m", "init")
 	laneA = main + "-a"
 	laneB = main + "-b"
-	run(t, main, "worktree", "add", "-q", laneA)
-	run(t, main, "worktree", "add", "-q", laneB)
+	gitHarness(t, main, "worktree", "add", "-q", laneA)
+	gitHarness(t, main, "worktree", "add", "-q", laneB)
 	laneA = identifier.ResolveClean(laneA)
 	laneB = identifier.ResolveClean(laneB)
 	return main, laneA, laneB
@@ -485,32 +450,21 @@ func MaterializeWorkspace(t TestingT, kind sandbox.WorkspaceKind) string {
 	t.Helper()
 	switch kind {
 	case sandbox.NonGit:
-		return materializeWorkspaceWith(t, kind, nil)
-	case sandbox.MainCheckout, sandbox.LinkedWorktree:
-		return materializeWorkspaceWith(t, kind, defaultGitRunner(t))
-	default:
-		t.Fatalf("MaterializeWorkspace: unsupported kind %v", kind)
-		return ""
-	}
-}
-
-func materializeWorkspaceWith(t TestingT, kind sandbox.WorkspaceKind, run contractGitRunner) string {
-	t.Helper()
-	switch kind {
-	case sandbox.NonGit:
 		return identifier.ResolveClean(t.TempDir())
 	case sandbox.MainCheckout:
+		requireGitHarness(t)
 		root := identifier.ResolveClean(t.TempDir())
-		run(t, root, "init", "-q")
+		gitHarness(t, root, "init", "-q")
 		return root
 	case sandbox.LinkedWorktree:
+		requireGitHarness(t)
 		main := identifier.ResolveClean(t.TempDir())
-		run(t, main, "init", "-q")
-		run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+		gitHarness(t, main, "init", "-q")
+		gitHarness(t, main, "commit", "-q", "--allow-empty", "-m", "init")
 		// A sibling path derived from the unique temp `main`, so repeated
 		// LinkedWorktree materializations in one run never collide.
 		wt := main + "-wt"
-		run(t, main, "worktree", "add", "-q", wt)
+		gitHarness(t, main, "worktree", "add", "-q", wt)
 		return identifier.ResolveClean(wt)
 	default:
 		t.Fatalf("MaterializeWorkspace: unsupported kind %v", kind)
