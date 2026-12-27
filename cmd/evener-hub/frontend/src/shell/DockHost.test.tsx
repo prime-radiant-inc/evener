@@ -1448,6 +1448,19 @@ function inspectionRecord(id: string): OpenPaneRecord {
   return pane;
 }
 
+async function reloadDockHost(
+  view: { unmount: () => void },
+  saved: SerializedDockview,
+  mount: () => ReturnType<typeof render>,
+  beforeMount?: () => void,
+): Promise<void> {
+  view.unmount();
+  resetWorkspaceStoreForTests();
+  localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
+  beforeMount?.();
+  await act(async () => mount());
+}
+
 async function mountedSecondaryInspector() {
   const client = cascadeClient((ref) =>
     cascadeContext(ref, ref === "grandchild" ? ["root", "child"] : ref === "child" ? ["root"] : []),
@@ -1483,6 +1496,9 @@ async function mountedSecondaryInspector() {
     api,
     view,
     mount,
+    reloadWith(saved: SerializedDockview, beforeMount?: () => void) {
+      return reloadDockHost(view, saved, mount, beforeMount);
+    },
     dispose() {
       cleanup();
       resetConnectionStoreForTests();
@@ -1622,12 +1638,10 @@ test.each([
     expect(saved.panels[neighborId]?.title).toBe(savedTitle);
     expect(document.querySelector(`[data-pane-scaffold="session:${ref}"]`)).toBeNull();
 
-    view.unmount();
-    resetWorkspaceStoreForTests();
-    resetThreadsStoreForTests();
-    resetNavigationStoreForTests();
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-    await act(async () => mount());
+    await reloadDockHost(view, saved, mount, () => {
+      resetThreadsStoreForTests();
+      resetNavigationStoreForTests();
+    });
     const restored = getDockviewApi();
     if (!restored) throw new Error("Missing restored Dockview API");
     expect(threadsStore.getState().threads.has(ref)).toBe(false);
@@ -1676,11 +1690,9 @@ test.each([false, true])(
         inspection: { origin: { paneId: mainId, type: "session", ref: "root" } },
       });
       expect(saved.activeGroup).toBe(fixture.api.getPanel(inspectorId)?.group.id);
-      fixture.view.unmount();
-      resetWorkspaceStoreForTests();
-      localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-      if (routed) openTopLevelSession("root");
-      await act(async () => fixture.mount());
+      await fixture.reloadWith(saved, () => {
+        if (routed) openTopLevelSession("root");
+      });
       const api = getDockviewApi();
       if (!api) throw new Error("Missing restored Dockview API");
       act(() => api.layout(1200, 700));
@@ -1836,15 +1848,13 @@ test.each(["different root", "missing child"] as const)(
     const fixture = await mountedSecondaryInspector();
     try {
       const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
-      fixture.view.unmount();
-      resetWorkspaceStoreForTests();
-      localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
       const routedRef = routeKind === "different root" ? "fresh-root" : "child";
-      openTopLevelSession(routeKind === "different root" ? routedRef : "root");
-      if (routeKind === "missing child") {
-        workspaceStore.getState().openPane("session", { ref: routedRef }, { slot: "secondary" });
-      }
-      await act(async () => fixture.mount());
+      await fixture.reloadWith(saved, () => {
+        openTopLevelSession(routeKind === "different root" ? routedRef : "root");
+        if (routeKind === "missing child") {
+          workspaceStore.getState().openPane("session", { ref: routedRef }, { slot: "secondary" });
+        }
+      });
       const conversations = workspaceStore
         .getState()
         .panes.filter((pane) => pane.type === "session" && (pane.params as { ref: string }).ref === routedRef);
@@ -1893,10 +1903,7 @@ test("secondary inspector saves a retired locator before host reconciliation and
     });
     expect(originalLifetime.alive).toBe(false);
     expect(conversationPaneLifetime(replacement)).not.toBe(originalLifetime);
-    fixture.view.unmount();
-    resetWorkspaceStoreForTests();
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-    await act(async () => fixture.mount());
+    await fixture.reloadWith(saved!);
     const restored = inspectionRecord(mainId);
     const inspector = inspectionRecord(inspectorId);
     expect(cascadeOrigin(inspector)).toBeNull();
@@ -1926,10 +1933,7 @@ test.each([
     const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
     const panel = inspectorPanel(saved, inspectorId);
     panel.params = { ...panel.params, paneParams: { ...panel.params?.paneParams, inspection: { origin: locator } } };
-    fixture.view.unmount();
-    resetWorkspaceStoreForTests();
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-    await act(async () => fixture.mount());
+    await fixture.reloadWith(saved);
     const main = inspectionRecord(mainId);
     const inspector = inspectionRecord(inspectorId);
     expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId, inspectorId]);
@@ -1963,10 +1967,7 @@ test("a legacy transcript locator restores its origin binding against the surviv
         inspection: { origin: { paneId: mainId, type: "transcript", ref: "root" } },
       },
     };
-    fixture.view.unmount();
-    resetWorkspaceStoreForTests();
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-    await act(async () => fixture.mount());
+    await fixture.reloadWith(saved);
     const api = getDockviewApi();
     if (!api) throw new Error("Missing restored Dockview API");
     const main = inspectionRecord(mainId);
@@ -1997,10 +1998,7 @@ test("secondary inspector and real source survive an unloadable unrelated saved 
     const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
     const neighbor = inspectorPanel(saved, neighborId);
     neighbor.params = { paneType: "sessionNotes", paneParams: { ref: "retired-neighbor" } };
-    fixture.view.unmount();
-    resetWorkspaceStoreForTests();
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-    await act(async () => fixture.mount());
+    await fixture.reloadWith(saved);
     const main = inspectionRecord(mainId);
     const inspector = inspectionRecord(inspectorId);
     expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, inspectorId]);
@@ -2129,10 +2127,9 @@ test.each([
       expect(saved).not.toContain("data:image");
       expect(saved).not.toContain("olderCursor");
       vi.useRealTimers();
-      view.unmount();
-      resetWorkspaceStoreForTests();
-      if (routedRef) workspaceStore.getState().openPane("session", { ref: routedRef });
-      await act(async () => mount());
+      await reloadDockHost(view, layout as unknown as SerializedDockview, mount, () => {
+        if (routedRef) workspaceStore.getState().openPane("session", { ref: routedRef });
+      });
       if (routedRef === "other-root") {
         expect(workspaceStore.getState().panes).toHaveLength(1);
         expect(workspaceStore.getState().mainPane()).toMatchObject({
