@@ -113,7 +113,9 @@ test('"New session" is styled as a button (secondary variant, not quiet)', () =>
 test('clicking "New session" navigates to /new', async () => {
   const user = userEvent.setup();
   render(<Welcome params={{}} paneId="welcome" focused={true} />);
-  await user.click(screen.getByRole("button", { name: "New session" }));
+  const button = screen.getByRole("button", { name: "New session" });
+  expect(button).toBeTruthy();
+  await user.click(button);
   expect(window.location.pathname).toBe("/new");
 });
 
