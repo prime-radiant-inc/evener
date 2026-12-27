@@ -146,6 +146,34 @@ func TestProjectDeleteReportsExactlyTheReachSet(t *testing.T) {
 	}
 }
 
+func TestProjectDeleteReachesExactlyProjectSessionsAcrossDirectories(t *testing.T) {
+	f := newReachFixture(t)
+	resp := f.deleteProjectA(t)
+	want := []string{f.rootA, f.roamingChild, f.orphanA}
+	got := append([]string(nil), resp.Deleted...)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("deleted = %v, want %v", got, want)
+	}
+	for _, tc := range []struct {
+		name     string
+		stateDir string
+		id       string
+		want     bool
+	}{
+		{"root in project A", f.stateA, f.rootA, false},
+		{"subagent that ran from project B's directory", f.stateB, f.roamingChild, false},
+		{"orphan subagent in project A's directory", f.stateA, f.orphanA, false},
+		{"root of project B", f.stateB, f.rootB, true},
+		{"subagent of project B", f.stateB, f.childB, true},
+	} {
+		if got := f.metaExists(tc.stateDir, tc.id); got != tc.want {
+			t.Fatalf("%s: meta exists = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestProjectDeleteScrubsDecisionsOfReachedSubagent(t *testing.T) {
 	f := newReachFixture(t)
 	now := timeNowForTest()
