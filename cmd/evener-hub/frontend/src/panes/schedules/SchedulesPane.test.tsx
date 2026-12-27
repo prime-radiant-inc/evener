@@ -8,25 +8,7 @@ import { resetWorkspaceStoreForTests } from "../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { openSchedules } from "./openSchedules";
 import SchedulesPane from "./SchedulesPane";
-
-function makeJob(overrides: Partial<ScheduleJobView> = {}): ScheduleJobView {
-  return {
-    id: "morning",
-    name: "Morning PR review",
-    enabled: true,
-    cron: "30 8 * * MON-FRI",
-    timezone: "America/Los_Angeles",
-    session: "sticky",
-    model: "anthropic/claude-sonnet-4-5",
-    cwd: "/home/jesse/git/repo",
-    prompt: "Review pull requests opened since the last run.",
-    grace: "6h",
-    maxRun: "45m",
-    keepRuns: 20,
-    createdBy: "file",
-    ...overrides,
-  };
-}
+import { makeJob } from "./schedulesTestUtils";
 
 let client: FakeClient;
 
