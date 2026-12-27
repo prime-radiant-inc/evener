@@ -458,6 +458,32 @@ test("a scroll does not close the open picker", async () => {
   expect(screen.getByRole("combobox")).toBeTruthy();
 });
 
+// The picker is dismissable by an outside click as well as by Escape and its
+// own Cancel button (parity with the legacy live picker's dismiss affordances).
+test("a click outside the open picker closes it", async () => {
+  const user = userEvent.setup();
+  render(
+    <div>
+      <button type="button" data-testid="outside">
+        outside
+      </button>
+      <ModelSwitchTrigger
+        label="anthropic/claude-sonnet-4-5"
+        value="anthropic/claude-sonnet-4-5"
+        loadCatalog={vi.fn(async () => catalog())}
+        onPick={vi.fn()}
+        data-testid="trigger"
+        valueTestId="trigger-value"
+      />
+    </div>,
+  );
+  await user.click(screen.getByTestId("trigger"));
+  await screen.findByRole("combobox");
+  await user.click(screen.getByTestId("outside"));
+
+  await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
+});
+
 // --- mobile: the same trigger opens a bottom Sheet, not a Popover -------------
 // docs/web-ui/design-system.md §11: mobile choice controls use the bottom Sheet
 // pattern with >=48px options and no search input. Both surfaces that mount this
