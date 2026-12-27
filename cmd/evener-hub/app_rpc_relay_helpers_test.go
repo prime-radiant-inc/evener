@@ -64,8 +64,8 @@ type relaySubscribeResult struct {
 type scriptedRelaySource struct {
 	relayLifecycleSource
 	id             string
-	results        <-chan relaySubscribeResult
-	subscribeCalls chan<- struct{}
+	results        chan relaySubscribeResult
+	subscribeCalls chan struct{}
 }
 
 func (s *scriptedRelaySource) ID() string {
@@ -89,6 +89,40 @@ func (s *scriptedRelaySource) SubscribeThread(ctx context.Context, _ appwire.Thr
 	}
 }
 
+func (s *scriptedRelaySource) relaySubscribeResults() chan<- relaySubscribeResult {
+	return s.results
+}
+
+func (s *scriptedRelaySource) relaySubscribeCalls() <-chan struct{} {
+	return s.subscribeCalls
+}
+
+// scriptedRelayHandshakeSource is a relay source whose SubscribeThread calls
+// drain subscribeCalls and take their answer from the relaySubscribeResults
+// channel, so a test can handshake one subscription at a time.
+type scriptedRelayHandshakeSource interface {
+	relaySubscribeResults() chan<- relaySubscribeResult
+	relaySubscribeCalls() <-chan struct{}
+}
+
+// openScriptedRelay opens one subscribed ThreadRead for client and runs the
+// first-subscribe handshake against source: wait for the source call, answer it
+// with a notifications channel, and wait for the read to finish. It returns the
+// channel the test drives notifications through.
+func openScriptedRelay(t *testing.T, client *appwire.Client, source scriptedRelayHandshakeSource, params appwire.ThreadReadParams) chan appwire.Notification {
+	t.Helper()
+	readErr := make(chan error, 1)
+	go func() {
+		_, err := client.ThreadRead(context.Background(), params)
+		readErr <- err
+	}()
+	awaitRelaySubscribeCall(t, source.relaySubscribeCalls())
+	notifications := make(chan appwire.Notification)
+	source.relaySubscribeResults() <- relaySubscribeResult{notifications: notifications}
+	awaitRelayThreadRead(t, readErr)
+	return notifications
+}
+
 func awaitRelaySubscribeCall(t *testing.T, calls <-chan struct{}) {
 	t.Helper()
 	select {
@@ -98,13 +132,13 @@ func awaitRelaySubscribeCall(t *testing.T, calls <-chan struct{}) {
 	}
 }
 
-func relayDeltaNotification(t *testing.T, threadID, delta string) appwire.Notification {
+func relayDeltaNotification(t *testing.T, threadID, ref, delta string) appwire.Notification {
 	t.Helper()
 	return appwire.Notification{
 		Method: appwire.NotifyOverlayDelta,
 		Params: testRawJSON(t, appwire.OverlayDeltaParams{
 			ThreadID: threadID,
-			Ref:      "codex:" + threadID,
+			Ref:      ref,
 			Delta:    delta,
 		}),
 	}
@@ -143,10 +177,7 @@ func requireOffRelay(t *testing.T, srv *httptest.Server, web *WebServer, source 
 	expectRelaySubscription(t, source.subscribed)
 	awaitLiveHubSubscriptions(t, web.appRPC, 1)
 	for _, delta := range []string{"after unsubscribe", "and again"} {
-		source.notifications <- appwire.Notification{
-			Method: appwire.NotifyOverlayDelta,
-			Params: testRawJSON(t, appwire.OverlayDeltaParams{ThreadID: source.thread.ID, Ref: ref, Delta: delta}),
-		}
+		source.notifications <- relayDeltaNotification(t, source.thread.ID, ref, delta)
 		expectRelayDelta(t, subscriber.Notifications(), delta)
 	}
 	requireNothingDelivered(t, web.appRPC, client)

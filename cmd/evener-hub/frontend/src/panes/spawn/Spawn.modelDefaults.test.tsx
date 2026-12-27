@@ -8,6 +8,7 @@ import type {
   ModelListResponse,
   ThreadStartParams,
 } from "@evener/appwire-client";
+import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
@@ -198,14 +199,8 @@ test("kata xgk8: an Advanced-options model override satisfies the requirement wi
   expectModelReadsDefault(); // top-level chip untouched
 });
 
-// roborev: the Advanced-options model override used to win at submit even
-// after the user touched the visible top-level Model control, so the chip
-// displayed one model while thread/start launched another. Touching the
-// top-level control is the user's newest intent and must clear the stale
-// Advanced override (and its displayed value).
-test("changing the top-level Model clears a standing Advanced-options model override (roborev)", async () => {
-  const user = setupUser();
-  const fake = readyClient((f) => {
+function modelOverrideClient(): FakeClient {
+  return readyClient((f) => {
     f.on("evener/launch/schema", () => ({
       options: [
         { field: "model", wireField: "model", label: "Model", group: "general", kind: "modelPicker", perLaunch: true },
@@ -213,6 +208,37 @@ test("changing the top-level Model clears a standing Advanced-options model over
     }));
     f.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
   });
+}
+
+function effortOverrideClient(): FakeClient {
+  return readyClient((f) =>
+    f.on("evener/launch/schema", () => ({
+      options: [
+        {
+          field: "reasoning_effort",
+          wireField: "reasoningEffort",
+          label: "Reasoning effort",
+          group: "model",
+          kind: "select",
+          perLaunch: true,
+          choices: [
+            { value: "low", label: "low" },
+            { value: "high", label: "high" },
+          ],
+        },
+      ],
+    })),
+  );
+}
+
+// roborev: the Advanced-options model override used to win at submit even
+// after the user touched the visible top-level Model control, so the chip
+// displayed one model while thread/start launched another. Touching the
+// top-level control is the user's newest intent and must clear the stale
+// Advanced override (and its displayed value).
+test("changing the top-level Model clears a standing Advanced-options model override (roborev)", async () => {
+  const user = setupUser();
+  const fake = modelOverrideClient();
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -247,24 +273,7 @@ test("changing the top-level Model clears a standing Advanced-options model over
 // was inert while an Advanced-options reasoning_effort override stood.
 test("changing the top-level Effort clears a standing Advanced-options effort override (roborev)", async () => {
   const user = setupUser();
-  const fake = readyClient((f) =>
-    f.on("evener/launch/schema", () => ({
-      options: [
-        {
-          field: "reasoning_effort",
-          wireField: "reasoningEffort",
-          label: "Reasoning effort",
-          group: "model",
-          kind: "select",
-          perLaunch: true,
-          choices: [
-            { value: "low", label: "low" },
-            { value: "high", label: "high" },
-          ],
-        },
-      ],
-    })),
-  );
+  const fake = effortOverrideClient();
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -291,14 +300,7 @@ test("changing the top-level Effort clears a standing Advanced-options effort ov
 // top-level control is the user's newest intent and still wins at submit.
 test("an Advanced-options model override set after the top-level Model still wins (roborev)", async () => {
   const user = setupUser();
-  const fake = readyClient((f) => {
-    f.on("evener/launch/schema", () => ({
-      options: [
-        { field: "model", wireField: "model", label: "Model", group: "general", kind: "modelPicker", perLaunch: true },
-      ],
-    }));
-    f.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
-  });
+  const fake = modelOverrideClient();
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -322,24 +324,7 @@ test("an Advanced-options model override set after the top-level Model still win
 
 test("an Advanced-options effort override set after the top-level Effort still wins (roborev)", async () => {
   const user = setupUser();
-  const fake = readyClient((f) =>
-    f.on("evener/launch/schema", () => ({
-      options: [
-        {
-          field: "reasoning_effort",
-          wireField: "reasoningEffort",
-          label: "Reasoning effort",
-          group: "model",
-          kind: "select",
-          perLaunch: true,
-          choices: [
-            { value: "low", label: "low" },
-            { value: "high", label: "high" },
-          ],
-        },
-      ],
-    })),
-  );
+  const fake = effortOverrideClient();
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -384,6 +369,12 @@ test("Effort, Model, and the mobile rows name the resolved default once launch/r
   // no effort.
   expect(effortOptionLabels()[0]).not.toContain("high");
   expect(modelState()).toBe("default");
+  // The visible effort readout names the effort a session started now would run
+  // at: once the resolve lands, an unset effort shows the resolved tier itself,
+  // not the bare "(default)" it shows before then. The open list keeps marking
+  // that tier as the default (expectEffortDefaultNames).
+  expect(effortReadout().textContent).not.toBe("");
+  expect(effortReadout().textContent).not.toContain("high");
 
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
@@ -393,31 +384,6 @@ test("Effort, Model, and the mobile rows name the resolved default once launch/r
   // The card's Model trigger names the inherited model.
   expect(modelTrigger().textContent).toContain("anthropic/claude-sonnet-4-5");
   expectResolvedDefaultModel("anthropic/claude-sonnet-4-5");
-});
-
-// The visible effort readout names the effort a session started now would run
-// at: once the resolve lands, an unset effort shows the resolved tier itself,
-// not the bare "(default)" it shows before then. The open list keeps marking
-// that tier as the default (expectEffortDefaultNames).
-test("the card's effort readout names the resolved default once launch/resolve lands", async () => {
-  const user = setupUser();
-  const fake = readyClient((f) => {
-    f.on("evener/launch/resolve", () => ({
-      effective: { model: "anthropic/claude-sonnet-4-5", reasoningEffort: "high" },
-      layers: {},
-      provenance: {},
-    }));
-  });
-  renderSpawn(fake);
-  await settled();
-
-  expect(effortReadout().textContent).not.toBe("");
-  expect(effortReadout().textContent).not.toContain("high");
-
-  await setWorkingDir(user, "/tmp/project");
-  await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
-
-  await waitFor(() => expectEffortDefaultNames("high"));
 });
 
 // Access mode is the chip-level face of the launch-config sandbox field

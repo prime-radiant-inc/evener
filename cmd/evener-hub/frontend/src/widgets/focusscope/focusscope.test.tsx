@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
+import { appendPopout } from "../internal/popoutTestUtils";
 import { FocusScope, LayerFocusScope } from "./index";
 
 test("renders its children", () => {
@@ -243,10 +244,7 @@ test("trap=true: Tab with zero tabbable descendants keeps focus on the scope its
 // keeps its original realm and prototype, so `instanceof` from either window
 // rejects it. The scope must still restore focus to an adopted trigger.
 test("a scope restores focus to a trigger adopted from another document", ({ onTestFinished }) => {
-  const frame = document.createElement("iframe");
-  document.body.appendChild(frame);
-  const popout = frame.contentDocument;
-  if (!popout) throw new Error("missing popout document");
+  const { frame, doc: popout } = appendPopout();
   // Created here, adopted there: exactly what a moved panel does.
   const adopted = document.createElement("button");
   adopted.textContent = "adopted trigger";
@@ -272,10 +270,7 @@ test("a scope restores focus to a trigger adopted from another document", ({ onT
 });
 
 test("a scope in a popout focuses and restores within its own document", ({ onTestFinished }) => {
-  const frame = document.createElement("iframe");
-  document.body.appendChild(frame);
-  const popout = frame.contentDocument;
-  if (!popout) throw new Error("missing popout document");
+  const { frame, doc: popout } = appendPopout();
   const host = popout.createElement("div");
   popout.body.appendChild(host);
   const opener = popout.createElement("button");

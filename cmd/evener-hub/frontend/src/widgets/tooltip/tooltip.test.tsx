@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { createPortal } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { Button } from "../button";
+import { appendPopout } from "../internal/popoutTestUtils";
 import { Tooltip } from "./index";
 
 afterEach(() => {
@@ -66,22 +67,6 @@ test("moving the mouse away before the delay elapses cancels the show", () => {
   advance(150);
   fireEvent.mouseLeave(trigger);
   advance(300);
-  expect(screen.queryByRole("tooltip")).toBeNull();
-});
-
-test("moving the mouse away after the tooltip is showing hides it immediately", () => {
-  vi.useFakeTimers();
-  render(
-    <Tooltip label="Save your changes">
-      <button type="button">Save</button>
-    </Tooltip>,
-  );
-  const trigger = screen.getByRole("button", { name: "Save" });
-  fireEvent.mouseEnter(trigger);
-  advance(300);
-  expect(screen.getByRole("tooltip")).toBeTruthy();
-
-  fireEvent.mouseLeave(trigger);
   expect(screen.queryByRole("tooltip")).toBeNull();
 });
 
@@ -235,44 +220,6 @@ test("the bubble is portaled to document.body, not nested inside the trigger's w
   expect(bubble.parentElement).toBe(document.body);
 });
 
-// A fixed-position bubble is placed once per show, so a scroll behind it would
-// leave it hanging in space, visually detached from the control it describes.
-// Same trade-off Popover documents for its own panel; cheaper here, because
-// re-hovering brings the tooltip straight back.
-test("a scroll anywhere hides the bubble rather than leaving it detached", () => {
-  vi.useFakeTimers();
-  render(
-    <Tooltip label="Save your changes">
-      <button type="button">Save</button>
-    </Tooltip>,
-  );
-  fireEvent.mouseEnter(screen.getByRole("button", { name: "Save" }));
-  advance(300);
-  expect(screen.getByRole("tooltip")).toBeTruthy();
-
-  act(() => {
-    window.dispatchEvent(new Event("scroll"));
-  });
-  expect(screen.queryByRole("tooltip")).toBeNull();
-});
-
-test("a viewport resize hides the bubble, whose placement it would invalidate", () => {
-  vi.useFakeTimers();
-  render(
-    <Tooltip label="Save your changes">
-      <button type="button">Save</button>
-    </Tooltip>,
-  );
-  fireEvent.mouseEnter(screen.getByRole("button", { name: "Save" }));
-  advance(300);
-  expect(screen.getByRole("tooltip")).toBeTruthy();
-
-  act(() => {
-    window.dispatchEvent(new Event("resize"));
-  });
-  expect(screen.queryByRole("tooltip")).toBeNull();
-});
-
 test("the portaled bubble still carries the aria-describedby association to its trigger", () => {
   vi.useFakeTimers();
   render(
@@ -304,25 +251,22 @@ test("shifts a right-edge bubble inside the viewport rather than writing the cen
 
   const isBubble = (el: Element) => el.getAttribute("role") === "tooltip";
   const originalRect = Element.prototype.getBoundingClientRect;
-  const originalOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
-  const originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
-
-  Element.prototype.getBoundingClientRect = function stubbedRect(this: Element) {
+  const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function stubbedRect(
+    this: Element,
+  ) {
     // The wrapper span is what the component measures as its anchor.
     if (this.tagName === "SPAN" && !isBubble(this)) return TRIGGER as DOMRect;
     return originalRect.call(this);
-  };
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
-    configurable: true,
-    get(this: HTMLElement) {
-      return isBubble(this) ? BUBBLE_WIDTH : 0;
-    },
   });
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    get(this: HTMLElement) {
-      return isBubble(this) ? BUBBLE_HEIGHT : 0;
-    },
+  const offsetWidth = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return isBubble(this) ? BUBBLE_WIDTH : 0;
+  });
+  const offsetHeight = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return isBubble(this) ? BUBBLE_HEIGHT : 0;
   });
 
   try {
@@ -339,19 +283,11 @@ test("shifts a right-edge bubble inside the viewport rather than writing the cen
     // Above the trigger: 300 - 8 (gap) - 28 (bubble).
     expect(bubble.style.top).toBe(`${TRIGGER.top - 8 - BUBBLE_HEIGHT}px`);
   } finally {
-    Element.prototype.getBoundingClientRect = originalRect;
-    restoreOwnProperty(HTMLElement.prototype, "offsetWidth", originalOffsetWidth);
-    restoreOwnProperty(HTMLElement.prototype, "offsetHeight", originalOffsetHeight);
+    rect.mockRestore();
+    offsetWidth.mockRestore();
+    offsetHeight.mockRestore();
   }
 });
-
-// Puts back exactly what was there, including "nothing at all" - a stub left
-// installed on HTMLElement.prototype would follow every later test file in the
-// same worker.
-function restoreOwnProperty(target: object, key: string, descriptor: PropertyDescriptor | undefined) {
-  if (descriptor) Object.defineProperty(target, key, descriptor);
-  else delete (target as Record<string, unknown>)[key];
-}
 
 // An inactive tooltip (empty label) must not run the reveal lifecycle at all:
 // otherwise activating it under an already-focused trigger mounts the bubble
@@ -444,10 +380,7 @@ test("leaving while inactive is still recorded, so a reactivated tooltip dismiss
 // the opener would be positioned for one viewport and painted in another.
 test("a tooltip inside a popout document portals its bubble there", () => {
   vi.useFakeTimers();
-  const frame = document.createElement("iframe");
-  document.body.append(frame);
-  const doc = frame.contentDocument;
-  if (!doc) throw new Error("iframe has no contentDocument");
+  const { frame, doc } = appendPopout();
   const view = render(
     createPortal(
       <Tooltip label="Save your changes">

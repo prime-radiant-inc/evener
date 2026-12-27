@@ -229,20 +229,6 @@ func assertEnvironmentNotReemitted(t *testing.T, sess *Session, retained []strin
 	assertEnvironmentTrackerMatchesModelHistory(t, sess)
 }
 
-// drainPendingEvents takes every event the session has already published,
-// without waiting for another.
-func drainPendingEvents(sess *Session) []events.SessionEvent {
-	var drained []events.SessionEvent
-	for {
-		select {
-		case event := <-sess.Events():
-			drained = append(drained, event)
-		default:
-			return drained
-		}
-	}
-}
-
 // environmentEventTurnIDs lists the turn IDs the live ENVIRONMENT events in
 // these carried, which is what a watching client projects.
 func environmentEventTurnIDs(t *testing.T, drained []events.SessionEvent) []string {
@@ -587,7 +573,7 @@ func TestEnvironmentUnestablishedDurabilityAdoptsTheRetainedRecord(t *testing.T)
 	rollbackFailure := errors.New("environment transcript rollback failure")
 	durabilityFailure := errors.New("environment transcript barrier failure")
 	attachEnvironmentUnverifiableWrite(t, sess, syncFailure, rollbackFailure, durabilityFailure)
-	seen, mu, done := collectEvents(sess)
+	collect := drainEvents(sess)
 
 	if err := sess.maybeAppendEnvironmentContext(); err != nil {
 		t.Fatalf("append error = %v, want nil: a retained record is adopted, not rejected", err)
@@ -604,11 +590,9 @@ func TestEnvironmentUnestablishedDurabilityAdoptsTheRetainedRecord(t *testing.T)
 	}
 
 	sess.Close()
-	<-done
-	mu.Lock()
-	defer mu.Unlock()
+	seen := collect()
 	surfaced := false
-	for _, ev := range *seen {
+	for _, ev := range seen {
 		if w, ok := ev.Data.(events.WarningData); ev.Kind == events.EventWarning && ok && strings.Contains(w.Message, durabilityFailure.Error()) {
 			surfaced = true
 		}
@@ -1401,10 +1385,10 @@ func TestClosingSessionRefusesEnvironmentPublication(t *testing.T) {
 			appendErr = sess.maybeAppendEnvironmentContext()
 		}
 	})
-	collected, eventsMu, done := collectEvents(sess)
+	collect := drainEvents(sess)
 
 	sess.Close()
-	<-done
+	collected := collect()
 
 	if !appended {
 		t.Fatal("the close seam never ran; this test is not in the state it means to be")
@@ -1418,10 +1402,8 @@ func TestClosingSessionRefusesEnvironmentPublication(t *testing.T) {
 	if got := durableEnvironmentTurnIDs(t, sess); len(got) != 0 {
 		t.Fatalf("durable environment entries written during shutdown = %v, want none behind the terminal boundary", got)
 	}
-	eventsMu.Lock()
-	defer eventsMu.Unlock()
 	end := -1
-	for i, event := range *collected {
+	for i, event := range collected {
 		switch event.Kind {
 		case events.EventSessionEnd:
 			end = i
@@ -1574,7 +1556,7 @@ func TestBufferedRetainedWriteDiagnosticReachesTheSink(t *testing.T) {
 	sess := newTestSessionForEnvctx(t)
 	fs := attachEnvironmentFailureFS(t, sess)
 	syncFailure := errors.New("buffered sync failure diagnostic")
-	seen, mu, done := collectEvents(sess)
+	collect := drainEvents(sess)
 
 	fs.mu.Lock()
 	fs.failure = syncFailure // one buffered fsync fails; the whole line still lands
@@ -1587,11 +1569,9 @@ func TestBufferedRetainedWriteDiagnosticReachesTheSink(t *testing.T) {
 	sess.surfaceTranscriptWarnings()
 
 	sess.Close()
-	<-done
-	mu.Lock()
-	defer mu.Unlock()
+	seen := collect()
 	surfaced := false
-	for _, ev := range *seen {
+	for _, ev := range seen {
 		if ev.Kind != events.EventWarning {
 			continue
 		}

@@ -50,20 +50,6 @@ async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
 }
 
 describe("notification routing", () => {
-  test("notifications for a never-tracked ref are dropped (same map reference preserved)", async () => {
-    const fake = connectFakeClient();
-    fake.on("thread/read", () => readResponse("ref_tracked"));
-    await threadsStore.getState().ensureThread("ref_tracked");
-
-    const before = threadsStore.getState().threads;
-    fake.emitNotification({
-      method: "thread/status/changed",
-      params: { threadId: "thr_untracked", ref: "ref_untracked", status: { type: "active" } },
-    });
-
-    expect(threadsStore.getState().threads).toBe(before);
-  });
-
   test("turn/completed is delivered only to the model whose activeTurnId matches (sibling immunity)", async () => {
     const fake = connectFakeClient();
     fake.on("thread/read", (params) => {
@@ -308,6 +294,11 @@ describe("notification routing index (ref / threadId fast path)", () => {
       method: "thread/status/changed",
       params: { threadId: "thr_nowhere", status: { type: "active" } },
     } as AnyNotification);
+    // A ref-carrying status frame for an unknown ref, too.
+    fake.emitNotification({
+      method: "thread/status/changed",
+      params: { threadId: "thr_nowhere", ref: "ref_nowhere", status: { type: "active" } },
+    });
 
     expect(threadsStore.getState().threads).toBe(before);
     expect(threadsStore.getState().watchedThreads).toBe(beforeWatched);

@@ -84,54 +84,6 @@ test("renders the panel's title", () => {
   expect(screen.getByText("A document")).toBeTruthy();
 });
 
-test("shows no status dot for a non-session pane", () => {
-  render(<PaneTab {...tabProps({ paneType: "doc", paneParams: { ref: "doc_a" } })} />);
-  expect(screen.queryByRole("img")).toBeNull();
-});
-
-test("shows no status dot for a session pane with no tracked thread", () => {
-  render(<PaneTab {...tabProps({ paneType: "session", paneParams: { ref: "ref_untracked" } })} />);
-  expect(screen.queryByRole("img")).toBeNull();
-});
-
-test("shows no status dot when the thread is idle", () => {
-  threadsStore.setState({ threads: new Map([["ref_a", fixtureThread("ref_a", { type: "idle" })]]) });
-  render(<PaneTab {...tabProps({ paneType: "session", paneParams: { ref: "ref_a" } })} />);
-  expect(screen.queryByRole("img")).toBeNull();
-});
-
-test("shows no status dot when the thread has ended", () => {
-  threadsStore.setState({ threads: new Map([["ref_a", fixtureThread("ref_a", { type: "closed" })]]) });
-  render(<PaneTab {...tabProps({ paneType: "session", paneParams: { ref: "ref_a" } })} />);
-  expect(screen.queryByRole("img")).toBeNull();
-});
-
-test("shows a 'needs you' dot when the thread is awaiting", () => {
-  threadsStore.setState({
-    threads: new Map([["ref_a", { ...fixtureThread("ref_a", { type: "awaiting" }), askPending: true }]]),
-  });
-  render(<PaneTab {...tabProps({ paneType: "session", paneParams: { ref: "ref_a" } })} />);
-  expect(screen.getByRole("img", { name: "Needs you" })).toBeTruthy();
-});
-
-test("shows no status dot for a finished awaiting turn", () => {
-  threadsStore.setState({ threads: new Map([["ref_a", fixtureThread("ref_a", { type: "awaiting" })]]) });
-  render(<PaneTab {...tabProps({ paneType: "session", paneParams: { ref: "ref_a" } })} />);
-  expect(screen.queryByRole("img")).toBeNull();
-});
-
-test("shows a 'working' dot when the thread is active", () => {
-  threadsStore.setState({ threads: new Map([["ref_a", fixtureThread("ref_a", { type: "active" })]]) });
-  render(<PaneTab {...tabProps({ paneType: "session", paneParams: { ref: "ref_a" } })} />);
-  expect(screen.getByRole("img", { name: "Working" })).toBeTruthy();
-});
-
-test("shows a 'failed' dot when the thread has a system error", () => {
-  threadsStore.setState({ threads: new Map([["ref_a", fixtureThread("ref_a", { type: "systemError" })]]) });
-  render(<PaneTab {...tabProps({ paneType: "session", paneParams: { ref: "ref_a" } })} />);
-  expect(screen.getByRole("img", { name: "Failed" })).toBeTruthy();
-});
-
 test("the dot re-renders when the thread's status changes, with no remount", async () => {
   threadsStore.setState({ threads: new Map([["ref_a", fixtureThread("ref_a", { type: "idle" })]]) });
   render(<PaneTab {...tabProps({ paneType: "session", paneParams: { ref: "ref_a" } })} />);
@@ -145,4 +97,69 @@ test("the dot re-renders when the thread's status changes, with no remount", asy
     });
   });
   expect(await screen.findByRole("img", { name: "Needs you" })).toBeTruthy();
+});
+
+const dotCases: Array<{
+  name: string;
+  pane: PanePanelParams;
+  threads: Array<[string, ThreadModel]>;
+  labels: string[];
+}> = [
+  {
+    name: "shows no status dot for a non-session pane",
+    pane: { paneType: "doc", paneParams: { ref: "doc_a" } },
+    threads: [],
+    labels: [],
+  },
+  {
+    name: "shows no status dot for a session pane with no tracked thread",
+    pane: { paneType: "session", paneParams: { ref: "ref_untracked" } },
+    threads: [],
+    labels: [],
+  },
+  {
+    name: "shows no status dot when the thread is idle",
+    pane: { paneType: "session", paneParams: { ref: "ref_a" } },
+    threads: [["ref_a", fixtureThread("ref_a", { type: "idle" })]],
+    labels: [],
+  },
+  {
+    name: "shows no status dot when the thread has ended",
+    pane: { paneType: "session", paneParams: { ref: "ref_a" } },
+    threads: [["ref_a", fixtureThread("ref_a", { type: "closed" })]],
+    labels: [],
+  },
+  {
+    name: "shows a 'needs you' dot when the thread is awaiting",
+    pane: { paneType: "session", paneParams: { ref: "ref_a" } },
+    threads: [["ref_a", { ...fixtureThread("ref_a", { type: "awaiting" }), askPending: true }]],
+    labels: ["Needs you"],
+  },
+  {
+    name: "shows no status dot for a finished awaiting turn",
+    pane: { paneType: "session", paneParams: { ref: "ref_a" } },
+    threads: [["ref_a", fixtureThread("ref_a", { type: "awaiting" })]],
+    labels: [],
+  },
+  {
+    name: "shows a 'working' dot when the thread is active",
+    pane: { paneType: "session", paneParams: { ref: "ref_a" } },
+    threads: [["ref_a", fixtureThread("ref_a", { type: "active" })]],
+    labels: ["Working"],
+  },
+  {
+    name: "shows a 'failed' dot when the thread has a system error",
+    pane: { paneType: "session", paneParams: { ref: "ref_a" } },
+    threads: [["ref_a", fixtureThread("ref_a", { type: "systemError" })]],
+    labels: ["Failed"],
+  },
+];
+
+test.each(dotCases)("$name", ({ pane, threads, labels }) => {
+  threadsStore.setState({ threads: new Map(threads) });
+  render(<PaneTab {...tabProps(pane)} />);
+  for (const label of labels) {
+    expect(screen.getByRole("img", { name: label })).toBeTruthy();
+  }
+  expect(screen.queryAllByRole("img")).toHaveLength(labels.length);
 });

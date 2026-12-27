@@ -14,6 +14,7 @@ import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { McpSectionHostScope } from "./mcp";
+import { discoveredBlock, forwardedMcpOverviewCalls } from "./mcpTestUtils";
 
 // The MCP settings surface's host scope (component 07b): the shared HostPicker
 // over the selected host, whose own global launch layer both shows and changes
@@ -61,6 +62,7 @@ test("with this hub selected the section issues the plain MCP calls and never th
 
   await screen.findByText("/controller/mcp.json");
   await screen.findByText(/controller-tool/);
+  expect(discoveredBlock()).not.toBeNull();
   expect(fake.calls.some((call) => call.method === "evener/host/request")).toBe(false);
   expect(controllerLayerCalls(fake)).toContain("evener/launch/getLayer");
   expect(fake.calls.some((call) => call.method === "evener/mcp/overview")).toBe(true);
@@ -111,16 +113,12 @@ test("a remote selection shows THAT host's own MCP lists, never this hub's", asy
 
   await screen.findByText("/beta/mcp.json");
   await screen.findByText(/beta-tool/);
+  expect(discoveredBlock()).not.toBeNull();
   expect(controllerLayerCalls(fake)).toEqual([]);
   expect(fake.calls.some((call) => call.method === "evener/mcp/overview")).toBe(false);
-  expect(
-    fake.calls.some(
-      (call) =>
-        call.method === "evener/host/request" &&
-        (call.params as { host: string; method: string }).host === "beta" &&
-        (call.params as { method: string }).method === "evener/mcp/overview",
-    ),
-  ).toBe(true);
+  expect(fake.calls.filter((call) => call.method === "evener/mcp/overview")).toHaveLength(0);
+  expect(forwardedMcpOverviewCalls(fake, "beta")).toBeGreaterThan(0);
+  expect(forwardedMcpOverviewCalls(fake, "beta")).toBe(1);
 });
 
 test("a remote MCP write goes through the proxy, never this hub's setLaunchLayer", async () => {

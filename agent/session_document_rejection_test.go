@@ -6,11 +6,9 @@ package agent
 // for the session, the round retries once, and the transcript keeps them.
 
 import (
-	"context"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
@@ -25,17 +23,6 @@ func documentToolResultMessage(callID string) llm.Message {
 			ImageData: []byte("%PDF-1.4"), ImageMediaType: "application/pdf",
 		},
 	}}}
-}
-
-func docRejectionToolResult(req llm.Request) *llm.ToolResultData {
-	for _, m := range req.Messages {
-		for _, p := range m.Content {
-			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.ToolCallID == "call_pdf" {
-				return p.ToolResult
-			}
-		}
-	}
-	return nil
 }
 
 func sessionHistoryHasDocument(sess *Session) bool {
@@ -103,9 +90,7 @@ func TestProviderDocumentRejectionDropsThePayloadAndContinues(t *testing.T) {
 		},
 	}}})
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -157,9 +142,7 @@ func TestProviderDocumentSuppressionRollsBackWhenRetryFailsForUnrelatedReason(t 
 	sess := newSession(t, withProfile(profile), withAdapter(adapter))
 	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
 		t.Fatalf("first ProcessInput: %v", err)
 	}
@@ -210,9 +193,7 @@ func TestProviderDocumentPayloadSizeRejectionRetriesWithoutDocuments(t *testing.
 	sess := newSession(t, withProfile(profile), withAdapter(adapter))
 	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -254,9 +235,7 @@ func TestProviderDocumentRejectionAnnotatesToolResultForTheModel(t *testing.T) {
 	sess := newSession(t, withProfile(profile), withAdapter(adapter))
 	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -264,7 +243,7 @@ func TestProviderDocumentRejectionAnnotatesToolResultForTheModel(t *testing.T) {
 	if len(reqs) < 2 {
 		t.Fatalf("requests = %d, want a rejected request and its retry", len(reqs))
 	}
-	tr := docRejectionToolResult(reqs[1])
+	tr := findToolResult(reqs[1], "call_pdf")
 	if tr == nil {
 		t.Fatal("the retry carried no tool result")
 	}
@@ -310,9 +289,7 @@ func TestProviderDocumentSuppressionIgnoresHintProse(t *testing.T) {
 	sess := newSession(t, withProfile(profile), withAdapter(adapter))
 	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
 		t.Fatalf("first ProcessInput: %v", err)
 	}
@@ -360,9 +337,7 @@ func TestProviderDocumentContextLengthRecoveryStripsAfterCompaction(t *testing.T
 	sess := newSession(t, withProfile(profile), withAdapter(adapter))
 	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -376,7 +351,7 @@ func TestProviderDocumentContextLengthRecoveryStripsAfterCompaction(t *testing.T
 	if docRejectionHasDocument(reqs[2]) {
 		t.Fatal("the post-compaction retry still carried the oversized document")
 	}
-	if tr := docRejectionToolResult(reqs[2]); tr == nil || !tr.IsError {
+	if tr := findToolResult(reqs[2], "call_pdf"); tr == nil || !tr.IsError {
 		t.Fatal("the document-stripped retry did not mark the tool result as a delivery failure")
 	}
 }
@@ -405,9 +380,7 @@ func TestFailedSpeculativeRetryRollsBackBeforeContextCompaction(t *testing.T) {
 	sess := newSession(t, withProfile(profile), withAdapter(adapter))
 	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -449,9 +422,7 @@ func TestProviderDocumentSpeculationClearedWhenRoundCapAbandonsRetry(t *testing.
 		withConfig(SessionConfig{MaxToolRoundsPerInput: 1, testOnly: testConfig{skipGitSnapshot: true}}))
 	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := tripwireCtx(t)
 	// The round cap abandons the retry, so this input ends without sending a
 	// second request.
 	_, _ = sess.ProcessInput(ctx, "continue", nil)

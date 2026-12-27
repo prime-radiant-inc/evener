@@ -1,10 +1,8 @@
 package agent
 
 import (
-	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/spf13/afero"
 
@@ -108,9 +106,7 @@ func TestFallbackChain_ClampsToFallbackModelLevels(t *testing.T) {
 				}
 			}()
 
-			// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
+			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
 				t.Fatalf("ProcessInput: %v (fallback should succeed)", err)
 			}
@@ -165,7 +161,7 @@ func TestFallbackChain_ClampsQualifiedDatedFallbackToFamilyLevels(t *testing.T) 
 		t.Fatalf("NewSession: %v", err)
 	}
 	defer sess.Close()
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {

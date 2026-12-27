@@ -42,8 +42,7 @@ func TestSession_StreamOpenFailureHonorsRetryBudget(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err = sess.ProcessInput(ctx, "hi", nil)
 	if err == nil {
 		t.Fatal("expected stream error")
@@ -86,8 +85,7 @@ func TestSession_StreamErrorReturnsSessionToIdle(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected stream-ended error")
 	}
@@ -128,8 +126,7 @@ func TestSession_RetriesMidStreamFailure(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected failure after exhausting the retry budget")
 	}
@@ -181,8 +178,7 @@ func TestSession_RetriesAfterPartialOutputAndResets(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected failure after exhausting the retry budget")
 	}
@@ -278,10 +274,9 @@ func TestSession_StreamErrorFlushesMetaJSON_AfterPauseTurnGap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected stream-ended error after pause_turn")
 	}
@@ -345,8 +340,7 @@ func TestSession_EmitsReasoningSummaryDelta(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -388,10 +382,9 @@ func TestSession_StreamErrorFlushesMetaJSON_FirstTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected stream-ended error")
 	}
@@ -465,10 +458,9 @@ func TestSession_StreamErrorFlushesMetaJSON_AfterHappyTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	// Turn 1: happy path → completed assistant turn, turn_count → 1.
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
@@ -520,10 +512,9 @@ func TestSession_EmptyResponseExhaustedFlushesMeta(t *testing.T) {
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "hi", nil)
 	if err == nil || !errors.Is(err, errEmptyResponseExhausted) {
 		t.Fatalf("expected emptyResponseExhaustedError, got %v", err)
@@ -557,10 +548,9 @@ func TestSession_BareTextWithoutResultToolFlushesMeta(t *testing.T) {
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "hi", nil)
 	if err == nil || !errors.Is(err, errBareTextWithoutResultTool) {
 		t.Fatalf("expected bareTextWithoutResultToolError, got %v", err)
@@ -616,10 +606,9 @@ func TestSession_MaxToolRoundsExitFlushesMeta(t *testing.T) {
 	sess.registerTool("my_loop_tool", "loops forever", map[string]any{"type": "object"}, func(ctx context.Context, args any) (any, error) {
 		return "ok", nil
 	})
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err = sess.ProcessInput(ctx, "hi", nil)
 	requireBudgetExhaustion(t, err, exhaustedBudgetToolRounds, 1, true)
 	sessID := sess.ID()
@@ -657,11 +646,10 @@ func TestSession_CtxCancellationFlushesMeta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
 	// Happy turn 1.
-	ctx1, cancel1 := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel1()
+	ctx1 := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx1, "hi", nil); err != nil {
 		t.Fatalf("turn 1: %v", err)
 	}
@@ -732,7 +720,7 @@ func TestSession_PanicFlushesMeta(t *testing.T) {
 	sess.registerTool("boom_tool", "panics on call", map[string]any{"type": "object"}, func(ctx context.Context, args any) (any, error) {
 		panic("ztne kata test panic")
 	})
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
 	sessID := sess.ID()
 	// Delete the initial meta.json so we can detect the panic-path flush.
@@ -747,8 +735,7 @@ func TestSession_PanicFlushesMeta(t *testing.T) {
 		defer func() {
 			panicked = recover()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-		defer cancel()
+		ctx := tripwireCtx(t)
 		_, _ = sess.ProcessInput(ctx, "hi", nil)
 	}()
 	if panicked == nil {
@@ -829,8 +816,7 @@ func TestSession_WebSearch_FlagSetOnRequest(t *testing.T) {
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "hello", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -895,8 +881,7 @@ func TestSession_WebSearch_FlagNotSetWhenBaseURLDiverges(t *testing.T) {
 	sess := newSession(t, withClient(c), withProfile(withTestSessionNamer(c, profile)), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "hello", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -940,8 +925,7 @@ func TestSession_PauseTurn_ContinuesLoop(t *testing.T) {
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	result, err := sess.ProcessInput(ctx, "search for something", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -1003,8 +987,7 @@ func TestSession_PauseTurn_DoesNotCountAsToolRound(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	result, err := sess.ProcessInput(ctx, "search for something", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -1302,8 +1285,7 @@ func TestSession_ContentFilterRecovery_CompactsAndRetries(t *testing.T) {
 		close(evDone)
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	out, err := sess.ProcessInput(ctx, "trigger content filter", nil)
 	if err != nil {
@@ -1370,10 +1352,9 @@ func TestSession_ContentFilterRecovery_FailsOnSecondFilterHit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	_, err = sess.ProcessInput(ctx, "trigger content filter twice", nil)
 	if err == nil {
@@ -1962,22 +1943,14 @@ func TestSession_AssistantTextStart_IncludesModel(t *testing.T) {
 
 	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model-42")), withDir(dir), withConfig(SessionConfig{}))
 
-	var evs []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	var found *events.SessionEvent
 	for i, ev := range evs {
@@ -2043,23 +2016,15 @@ func TestSession_StreamsCommunicateToolArgumentsAsAssistantDeltas(t *testing.T) 
 		t.Fatalf("NewSession: %v", err)
 	}
 
-	var evs []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	if out != "Hello" {
 		t.Fatalf("ProcessInput output = %q, want Hello", out)
@@ -2169,24 +2134,16 @@ func TestAssistantTextEnd_EnrichedData(t *testing.T) {
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
 	// Collect events.
-	var evs []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 
 	_, err := sess.ProcessInput(ctx, "test", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	// Find the ASSISTANT_TEXT_END event.
 	var found *events.SessionEvent
@@ -2274,10 +2231,9 @@ func TestSession_ProvideErrorReturnsErrorToCaller(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	defer sess.Close()
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err == nil {
 		t.Fatalf("ProcessInput: got nil error, want provider error (got output %q)", out)
@@ -2330,14 +2286,7 @@ func TestSession_NonRetryableProviderErrorLeavesSessionIdle(t *testing.T) {
 	t.Cleanup(func() { sess.Close() })
 	sess.getOrCreateGoalStore().Set("recover from provider failure", sess.sclock().Now())
 
-	var evs []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 
 	_, processErr := sess.ProcessInput(context.Background(), "trigger quota failure", nil)
 	if processErr == nil || !strings.Contains(processErr.Error(), "billing-cycle quota exhausted") {
@@ -2362,7 +2311,7 @@ func TestSession_NonRetryableProviderErrorLeavesSessionIdle(t *testing.T) {
 		t.Fatalf("second ProcessInput = (%q, %v), want (%q, nil)", out, secondErr, "recovered")
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	var errorEvents, turnEndedEvents, goalEndedEvents int
 	var blockedGoalEnded int
@@ -2404,10 +2353,9 @@ func TestSession_AgentQuiescenceReturnsNilError(t *testing.T) {
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: got error %v (output %q), want nil error", err, out)
@@ -2438,10 +2386,9 @@ func TestSession_ProviderErrorDoesNotRecordAssistantTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	_, err = sess.ProcessInput(ctx, "hi", nil)
 	if err == nil {
 		t.Fatal("ProcessInput: got nil error, want provider error")
@@ -2480,7 +2427,7 @@ func TestSession_SingleAttemptMetadataRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 	if _, err := sess.ProcessInput(context.Background(), "hi", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -2735,22 +2682,14 @@ func TestProviderErrorEmitsStructuredCause(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 
-	var evs []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected provider error from ProcessInput")
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	var found *events.SessionEvent
 	for i, ev := range evs {
@@ -2801,10 +2740,9 @@ func TestProviderErrorTranscriptRemainsSemanticOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainSessionEvents(sess)
+	drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected provider error from ProcessInput")
 	}
@@ -2847,17 +2785,9 @@ func TestNonProviderErrorOmitsCause(t *testing.T) {
 	}
 	sess.getOrCreateGoalStore().Set("preserve generic failure behavior", sess.sclock().Now())
 
-	var evs []events.SessionEvent
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs = append(evs, ev)
-		}
-	}()
+	collect := drainEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected non-nil error from ProcessInput")
 	}
@@ -2868,7 +2798,7 @@ func TestNonProviderErrorOmitsCause(t *testing.T) {
 		t.Fatalf("goal after non-provider failure = %+v, want blocked", snap)
 	}
 	sess.Close()
-	<-done
+	evs := collect()
 
 	var found *events.SessionEvent
 	for i, ev := range evs {
@@ -2928,8 +2858,7 @@ func TestSession_EmitsRetryEventWhenRateLimitedAtStreamOpen(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected failure after exhausting the retry budget")
 	}

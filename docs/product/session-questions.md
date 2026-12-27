@@ -250,7 +250,8 @@ preexisting restoration behavior.
 - `server/appwire_thread_projection.go`: bounded row references.
 - `cmd/evener-hub/session_input.go`: all-mode capability prepare gate.
 - `cmd/evener-hub/voice_speech.go`: paged speech membership recovery.
-- `appwire-client/typescript/client.test.ts`: additive-field transport retention.
+- `appwire-client/typescript/client.test.ts` and
+  `appwire-client/typescript/initializeDecoding.test.ts`: additive-field transport retention.
 - `internal/apptranscript` and `internal/transcriptindex`: matched item origin.
 - `TestVoicePendingAsk_*`: real tool execution, hook replacement, restore,
   durable answer retry, rejection, compaction and projection checks.

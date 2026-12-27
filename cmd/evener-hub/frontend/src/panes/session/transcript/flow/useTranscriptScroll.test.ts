@@ -1,7 +1,8 @@
-import type { ItemModel, ThreadCapabilities, ThreadModel, TurnModel } from "@evener/appwire-client";
+import type { ThreadModel, TurnModel } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { createElement, createRef } from "react";
-import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { RecordingResizeObserver } from "../../../../resizeObserverTestUtils";
 import { conversationPaneLifetime } from "../../../../shell/paneLifetime";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
 import { type CommittedVirtualListLayout, VirtualList, type VirtualListHandle } from "../../../../widgets/virtuallist";
@@ -9,6 +10,16 @@ import { mountReaderScene } from "../transcriptReaderTestUtils";
 import { installTranscriptGeometry } from "../transcriptReadingGeometryTestUtils";
 import { retainedTranscriptReadView } from "../transcriptReadView";
 import type { ScrollMetrics } from "./scrollMetrics";
+import {
+  definePort,
+  item,
+  makeListHandle,
+  makeMeasure,
+  model,
+  mountScroll,
+  nestedScroller,
+  turn,
+} from "./transcriptScrollTestUtils";
 import {
   type CapturedTranscriptView,
   resetTranscriptViewRegistryForTests,
@@ -23,125 +34,6 @@ import {
   restoreTopAnchor,
   type ViewAnchorPosition,
 } from "./viewAnchor";
-
-// --- fixtures ------------------------------------------------------------
-
-function item(id: string, turnId: string, overrides: Partial<ItemModel> = {}): ItemModel {
-  return { id, turnId, type: "agentMessage", text: "x", status: "completed", ...overrides };
-}
-
-function turn(id: string, itemIds: string[], overrides: Partial<TurnModel> = {}): TurnModel {
-  return { id, status: "completed", items: itemIds.map((iid) => item(iid, id)), ...overrides };
-}
-
-// This suite exercises scroll behavior, not capability gating - every field
-// here is false/empty, a plausible-but-inert snapshot.
-const NO_CAPABILITIES: ThreadCapabilities = {
-  send: false,
-  steer: false,
-  interrupt: false,
-  compact: false,
-  clear: false,
-  forkFromTurn: false,
-  shutdown: false,
-  changeModel: false,
-  changeVisionModel: false,
-  queue: false,
-  goal: false,
-  sharedNotes: false,
-  rename: false,
-};
-
-function model(turns: TurnModel[], overrides: Partial<ThreadModel> = {}): ThreadModel {
-  const { jobsTreeRevision = null, ...rest } = overrides;
-  return {
-    ref: "ref_a",
-    threadId: "thr_a",
-    name: "test",
-    status: { type: "idle" },
-    modelProvider: "anthropic/claude",
-    model: "anthropic/claude",
-    visionModel: "",
-    askPending: false,
-    awaitingAnswer: false,
-    turns,
-    queue: null,
-    tasks: null,
-    jobsUpdatedAt: null,
-    pendingEscalations: [],
-    lastFrameAt: 0,
-    capabilities: NO_CAPABILITIES,
-    goal: null,
-    humanNote: "",
-    agentNote: "",
-    sessionUrls: [],
-    contextUsed: 0,
-    contextWindow: 0,
-    contextPressure: 0,
-    contextAssumed: false,
-    compactionThreshold: 0,
-    usage: null,
-    workMillis: 0,
-    reasoningEffortLevels: [],
-    supportsReasoning: false,
-    cwd: "/tmp/project",
-    ...rest,
-    jobsTreeRevision,
-  };
-}
-
-// A fake VirtualListHandle: getScrollElement returns a real (bare) <div> so
-// scrollTop assignments are genuinely observable (jsdom's scrollTop is a
-// plain, real read/write slot - unlike offsetHeight/scrollHeight/
-// clientHeight, which jsdom hardcodes to 0 with no real layout behind them;
-// see VirtualList's own test suite doc comment). scrollToIndex is a spy -
-// this suite proves WHAT the hook asks the widget to do, not react-virtual's
-// own offset math (already covered by virtuallist.test.tsx).
-function makeListHandle(ownerDocument: Document = document): {
-  ref: React.RefObject<VirtualListHandle | null>;
-  el: HTMLDivElement;
-  scrollToIndex: ReturnType<typeof vi.fn>;
-  setVisibleRange: (range: { startIndex: number; endIndex: number } | null) => void;
-} {
-  const el = ownerDocument.createElement("div");
-  const scrollToIndex = vi.fn();
-  // getVisibleRange: scriptable, like makeMeasure below - defaults to null
-  // ("unknown/not visible"), which is exactly what every scenario that
-  // doesn't care about visibility wants (VirtualList itself already proves
-  // the REAL getVirtualItems()-backed answer - see virtuallist.test.tsx;
-  // this suite proves what the HOOK does with whatever answer it gets).
-  let visibleRange: { startIndex: number; endIndex: number } | null = null;
-  const ref = createRef<VirtualListHandle>() as React.RefObject<VirtualListHandle | null>;
-  (ref as { current: VirtualListHandle }).current = {
-    scrollToIndex,
-    getScrollElement: () => el,
-    isLayoutCurrent: () => true,
-    getVisibleRange: () => visibleRange,
-  };
-  return {
-    ref,
-    el,
-    scrollToIndex,
-    setVisibleRange: (range) => {
-      visibleRange = range;
-    },
-  };
-}
-
-// The injectable measurement seam (this task's own binding constraint:
-// "design the hook so the measurement seam is injectable and honestly test
-// the logic" - jsdom performs no real layout). Ignores the element argument
-// entirely and returns from test-controlled, freely-mutable state instead of
-// jsdom's fixed zeros.
-function makeMeasure(initial: ScrollMetrics) {
-  let current = initial;
-  return {
-    measure: () => current,
-    set: (next: Partial<ScrollMetrics>) => {
-      current = { ...current, ...next };
-    },
-  };
-}
 
 // A genuine reader wheel that moves the transcript UP, and the scroll event it
 // produces: the hook's real wheel handler records the gesture's starting offset
@@ -195,28 +87,6 @@ const MOUSE_DRAG: PointerEventInit = { pointerType: "mouse", button: -1, buttons
 // Native middle-button autoscroll: press, then the port scrolls continuously.
 const MIDDLE_DOWN: PointerEventInit = { pointerType: "mouse", button: 1, buttons: 4, isPrimary: true };
 const MIDDLE_DRAG: PointerEventInit = { pointerType: "mouse", button: -1, buttons: 4, isPrimary: true };
-
-// jsdom computes no layout, so the port's own geometry is defined outright -
-// the marker predicate reads it from the DOM, not through the `measure` seam.
-// Kept in step with what `measure` reports, since a browser could not disagree.
-function definePort(el: HTMLElement, metrics: ScrollMetrics): void {
-  Object.defineProperty(el, "scrollHeight", { value: metrics.scrollHeight, configurable: true });
-  Object.defineProperty(el, "clientHeight", { value: metrics.clientHeight, configurable: true });
-  el.scrollTop = metrics.scrollTop;
-}
-
-// An independently scrollable descendant, like the sandbox-escalation panel
-// (tools/sandboxescalation.module.css is overflow-y:auto inside the transcript).
-function nestedScroller(port: HTMLElement, metrics: ScrollMetrics): HTMLElement {
-  const inner = document.createElement("div");
-  inner.style.overflowY = "auto";
-  port.appendChild(inner);
-  // An element outside the document has no computed style.
-  document.body.append(port);
-  onTestFinished(() => port.remove());
-  definePort(inner, metrics);
-  return inner;
-}
 
 const AT_BOTTOM: ScrollMetrics = { scrollTop: 950, scrollHeight: 1000, clientHeight: 50 };
 const SCROLLED_AWAY: ScrollMetrics = { scrollTop: 0, scrollHeight: 5000, clientHeight: 500 };
@@ -564,23 +434,17 @@ test("an ungestured backward fall larger than the viewport leaves the end while 
 });
 
 test("upward wheel, touch, and key input at the top requests older history after a held landing", () => {
-  const handle = makeListHandle();
-  const m = makeMeasure({ scrollTop: 950, scrollHeight: 2000, clientHeight: 100 });
   const loadOlder = vi.fn().mockResolvedValue(undefined);
-  const { result } = renderHook(() =>
-    useTranscriptScroll({
-      ref: "ref_a",
-      model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
-      listRef: handle.ref,
-      loadOlder,
-      measure: m.measure,
-    }),
-  );
+  const { result, el, set } = mountScroll({
+    metrics: { scrollTop: 950, scrollHeight: 2000, clientHeight: 100 },
+    model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+    loadOlder,
+  });
   // The reader scrolls to the top, so the ordinary lookahead trigger asks once.
   act(() => {
-    m.set({ scrollTop: 0 });
-    handle.el.scrollTop = 0;
-    handle.el.dispatchEvent(new Event("scroll"));
+    set({ scrollTop: 0 });
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event("scroll"));
   });
   expect(loadOlder).toHaveBeenCalledTimes(1);
 
@@ -589,59 +453,53 @@ test("upward wheel, touch, and key input at the top requests older history after
   loadOlder.mockClear();
   act(() => result.current.jumpToRow(0));
   act(() => {
-    handle.el.scrollTop = 0;
-    handle.el.dispatchEvent(new Event("scroll"));
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event("scroll"));
   });
   expect(loadOlder).not.toHaveBeenCalled();
 
   // The port cannot move further up, so each input asks for the page itself.
   act(() => {
-    handle.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
   });
   expect(loadOlder).toHaveBeenCalledTimes(1);
   act(() => {
-    handle.el.dispatchEvent(touchEvent("touchstart", 200));
-    handle.el.dispatchEvent(touchEvent("touchmove", 300));
-    handle.el.dispatchEvent(touchEvent("touchend", 300));
+    el.dispatchEvent(touchEvent("touchstart", 200));
+    el.dispatchEvent(touchEvent("touchmove", 300));
+    el.dispatchEvent(touchEvent("touchend", 300));
   });
   expect(loadOlder).toHaveBeenCalledTimes(2);
   act(() => {
-    handle.el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
   });
   expect(loadOlder).toHaveBeenCalledTimes(3);
 });
 
 test("a wheel the compositor applies before the passive handler arms older-history lookahead", () => {
-  const handle = makeListHandle();
-  const m = makeMeasure({ scrollTop: 50, scrollHeight: 2000, clientHeight: 100 });
   const loadOlder = vi.fn().mockResolvedValue(undefined);
-  renderHook(() =>
-    useTranscriptScroll({
-      ref: "ref_a",
-      model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
-      listRef: handle.ref,
-      loadOlder,
-      measure: m.measure,
-    }),
-  );
+  const { el, set } = mountScroll({
+    metrics: { scrollTop: 50, scrollHeight: 2000, clientHeight: 100 },
+    model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+    loadOlder,
+  });
   // Establish the geometry the wheel starts from.
   act(() => {
-    handle.el.scrollTop = 50;
-    handle.el.dispatchEvent(new Event("scroll"));
+    el.scrollTop = 50;
+    el.dispatchEvent(new Event("scroll"));
   });
   expect(loadOlder).not.toHaveBeenCalled();
 
   // The reader wheels up; the compositor moves the port to the top before the
   // passive handler runs, so the handler sees the movement already applied.
   act(() => {
-    m.set({ scrollTop: 0 });
-    handle.el.scrollTop = 0;
-    handle.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+    set({ scrollTop: 0 });
+    el.scrollTop = 0;
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
   });
   // The scroll event that movement produces cannot attribute it to the marker,
   // which records the port's post-wheel offset.
   act(() => {
-    handle.el.dispatchEvent(new Event("scroll"));
+    el.dispatchEvent(new Event("scroll"));
   });
   expect(loadOlder).toHaveBeenCalledTimes(1);
 });
@@ -1156,105 +1014,76 @@ describe("stick-to-bottom vs. the new-content pill", () => {
   });
 
   test("a held arrival epoch bump while scrolled away surfaces the new-content pill once", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m, pendingRowsVisible, heldEpoch, rowCount }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(),
-          measure,
-          renderedRowCount: rowCount,
-          pendingRowsVisible,
-          heldEpoch,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]), pendingRowsVisible: false, heldEpoch: 0, rowCount: 1 } },
-    );
+    const { result, rerender } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(),
+      renderedRowCount: 1,
+      pendingRowsVisible: false,
+      heldEpoch: 0,
+    });
     expect(result.current.pillCount).toBe(0);
 
     // A held steer arrives while the reader is scrolled away: no turn/item
     // shape changed, so the epoch is the only edge. Pinned after roborev
     // #2140 found the edge effect had no observable-behavior test at all.
-    rerender({ m: model([turn("t1", ["i1"])]), pendingRowsVisible: true, heldEpoch: 1, rowCount: 2 });
+    rerender({ model: model([turn("t1", ["i1"])]), pendingRowsVisible: true, heldEpoch: 1, renderedRowCount: 2 });
     expect(result.current.pillCount).toBe(1);
 
     // The same epoch again (a plain rerender, or a departure - which never
     // bumps) adds nothing.
-    rerender({ m: model([turn("t1", ["i1"])]), pendingRowsVisible: true, heldEpoch: 1, rowCount: 2 });
+    rerender({ model: model([turn("t1", ["i1"])]), pendingRowsVisible: true, heldEpoch: 1, renderedRowCount: 2 });
     expect(result.current.pillCount).toBe(1);
   });
 
   test("initial end targeting uses the transformed row count", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"])]),
-        listRef: ref,
-        loadOlder: vi.fn(),
-        measure,
-        renderedRowCount: 1,
-        sourceTurnRowIndexes: new Map([
-          ["t1", 0],
-          ["t2", 0],
-          ["t3", 0],
-        ]),
-      }),
-    );
+    const { scrollToIndex } = mountScroll({
+      metrics: AT_BOTTOM,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"])]),
+      loadOlder: vi.fn(),
+      renderedRowCount: 1,
+      sourceTurnRowIndexes: new Map([
+        ["t1", 0],
+        ["t2", 0],
+        ["t3", 0],
+      ]),
+    });
 
     expect(scrollToIndex).toHaveBeenCalledWith(0, { align: "end" });
   });
 
   test("at the bottom before a mutation: the viewport sticks to the newly-last turn, no pill", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    const { result, rerender } = renderHook(
-      ({ m }) => useTranscriptScroll({ ref: "ref_a", model: m, listRef: ref, loadOlder: vi.fn(), measure }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender, scrollToIndex } = mountScroll({
+      metrics: AT_BOTTOM,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(),
+    });
     scrollToIndex.mockClear(); // drop the initial-mount positioning call
 
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
 
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
     expect(result.current.pillCount).toBe(0);
   });
 
   test("append-follow targets the final transformed row after three source turns coalesce", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    const { rerender } = renderHook(
-      ({ m, rowCount, rowIndexes }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(),
-          measure,
-          renderedRowCount: rowCount,
-          sourceTurnRowIndexes: rowIndexes,
-        }),
-      {
-        initialProps: {
-          m: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"])]),
-          rowCount: 1,
-          rowIndexes: new Map([
-            ["t1", 0],
-            ["t2", 0],
-            ["t3", 0],
-          ]),
-        },
-      },
-    );
+    const { rerender, scrollToIndex } = mountScroll({
+      metrics: AT_BOTTOM,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"])]),
+      loadOlder: vi.fn(),
+      renderedRowCount: 1,
+      sourceTurnRowIndexes: new Map([
+        ["t1", 0],
+        ["t2", 0],
+        ["t3", 0],
+      ]),
+    });
     scrollToIndex.mockClear();
 
     rerender({
-      m: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"]), turn("t4", ["i4"])]),
-      rowCount: 2,
-      rowIndexes: new Map([
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"]), turn("t4", ["i4"])]),
+      renderedRowCount: 2,
+      sourceTurnRowIndexes: new Map([
         ["t1", 0],
         ["t2", 0],
         ["t3", 0],
@@ -1266,45 +1095,42 @@ describe("stick-to-bottom vs. the new-content pill", () => {
   });
 
   test("scrolled away before a mutation: the viewport does not move, and the pill counts the newly-added items", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) => useTranscriptScroll({ ref: "ref_a", model: m, listRef: ref, loadOlder: vi.fn(), measure }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(),
+    });
     scrollToIndex.mockClear();
 
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2", "i3"])]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2", "i3"])]) });
 
     expect(scrollToIndex).not.toHaveBeenCalled();
     expect(result.current.pillCount).toBe(2);
   });
 
   test("scrolled away: consecutive append batches accumulate the pill count", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) => useTranscriptScroll({ ref: "ref_a", model: m, listRef: ref, loadOlder: vi.fn(), measure }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(),
+    });
 
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
     expect(result.current.pillCount).toBe(1);
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2", "i3"])]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2", "i3"])]) });
     expect(result.current.pillCount).toBe(2);
   });
 
   test("streaming text growth within an existing item (no new item) never bumps the pill", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
     const streamingItem = item("i1", "t1", { status: "inProgress", pendingText: ["he"] });
-    const { result, rerender } = renderHook(
-      ({ m }) => useTranscriptScroll({ ref: "ref_a", model: m, listRef: ref, loadOlder: vi.fn(), measure }),
-      { initialProps: { m: model([{ id: "t1", status: "inProgress", items: [streamingItem] }]) } },
-    );
+    const { result, rerender } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([{ id: "t1", status: "inProgress", items: [streamingItem] }]),
+      loadOlder: vi.fn(),
+    });
 
     const grownItem = { ...streamingItem, pendingText: ["he", "llo"] };
-    rerender({ m: model([{ id: "t1", status: "inProgress", items: [grownItem] }]) });
+    rerender({ model: model([{ id: "t1", status: "inProgress", items: [grownItem] }]) });
 
     expect(result.current.pillCount).toBe(0);
   });
@@ -1312,13 +1138,12 @@ describe("stick-to-bottom vs. the new-content pill", () => {
 
 describe("clearing the pill", () => {
   test("jumpToBottom scrolls to the last turn and clears the pill count", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) => useTranscriptScroll({ ref: "ref_a", model: m, listRef: ref, loadOlder: vi.fn(), measure }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
+    const { result, rerender, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(),
+    });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
     expect(result.current.pillCount).toBe(1);
     scrollToIndex.mockClear();
 
@@ -1329,13 +1154,12 @@ describe("clearing the pill", () => {
   });
 
   test("a manual scroll back to the bottom clears the pill on its own, without calling jumpToBottom", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) => useTranscriptScroll({ ref: "ref_a", model: m, listRef: ref, loadOlder: vi.fn(), measure }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
+    const { result, rerender, el, set } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(),
+    });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
     expect(result.current.pillCount).toBe(1);
 
     act(() => {
@@ -1354,17 +1178,7 @@ describe("clearing the pill", () => {
 // it on offer rather than stranding the reader with no affordance.
 describe("the pill while scrolled back (no new content)", () => {
   test("scrolling away from the bottom makes the pill visible even when nothing new arrived", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure(AT_BOTTOM);
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, set } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
     expect(result.current.pillVisible).toBe(false);
     expect(result.current.pillCount).toBe(0);
 
@@ -1380,17 +1194,7 @@ describe("the pill while scrolled back (no new content)", () => {
   });
 
   test("scrolling back to the bottom hides the pill again", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure(AT_BOTTOM);
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, set } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
 
     act(() => {
       set(SCROLLED_AWAY);
@@ -1406,19 +1210,7 @@ describe("the pill while scrolled back (no new content)", () => {
   });
 
   test("an attention-worthy thread upgrades the scrolled-back pill to needs-you even at count 0", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure(AT_BOTTOM);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender, el, set } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
 
     act(() => {
       set(SCROLLED_AWAY);
@@ -1428,42 +1220,25 @@ describe("the pill while scrolled back (no new content)", () => {
 
     // The awaiting flip can land after the reader scrolled away (no new
     // items at all) - the visible pill still upgrades in place.
-    rerender({ m: model([turn("t1", ["i1"])], { askPending: true }) });
+    rerender({ model: model([turn("t1", ["i1"])], { askPending: true }) });
     expect(result.current.pillNeedsYou).toBe(true);
   });
 
   test("at the bottom, an attention-worthy thread alone does not show the pill", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"])], { askPending: true }),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])], { askPending: true }) });
 
     expect(result.current.pillVisible).toBe(false);
     expect(result.current.pillNeedsYou).toBe(false);
   });
 
   test("a jump that lands short of the bottom leaves the pill on offer instead of stranding the reader", () => {
-    const { ref, el } = makeListHandle();
     // Start at the bottom with the pill hidden, then scroll away so the pill
     // appears - the test must prove the JUMP preserves that visibility across
     // a short landing, not merely that a pre-existing pill survives one.
-    const { measure, set } = makeMeasure(AT_BOTTOM);
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, set } = mountScroll({
+      metrics: AT_BOTTOM,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
 
     expect(result.current.pillVisible).toBe(false);
 
@@ -1488,19 +1263,10 @@ describe("the pill while scrolled back (no new content)", () => {
   });
 
   test("an append before the jump's landing is confirmed does not auto-stick on the unconfirmed jump", () => {
-    const { ref, el, scrollToIndex } = makeListHandle();
-    const { measure, set } = makeMeasure(AT_BOTTOM);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) } },
-    );
+    const { result, rerender, el, scrollToIndex, set } = mountScroll({
+      metrics: AT_BOTTOM,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
 
     // Scroll away: the pill appears and wasAtBottomRef is honestly false.
     act(() => {
@@ -1516,7 +1282,7 @@ describe("the pill while scrolled back (no new content)", () => {
     // counted on the pill, NOT auto-stuck. Auto-sticking here is exactly the
     // yank an optimistic wasAtBottomRef caused - the jump's arrival has not
     // been confirmed by any scroll event yet.
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"])]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"])]) });
     expect(scrollToIndex).not.toHaveBeenCalled();
     expect(result.current.pillCount).toBe(1);
 
@@ -1532,29 +1298,20 @@ describe("the pill while scrolled back (no new content)", () => {
     // ...and from then on appends stick to the bottom again.
     scrollToIndex.mockClear();
     rerender({
-      m: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"]), turn("t4", ["i4"])]),
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"]), turn("t4", ["i4"])]),
     });
     expect(scrollToIndex).toHaveBeenCalledWith(3, { align: "end" });
   });
 
   test("a jump with stale at-bottom trackers (DOM moved without a scroll event) still measures the reader as away", () => {
-    const { ref, scrollToIndex } = makeListHandle();
     // Mounted at the bottom: both trackers say at-bottom. Then the DOM moves
     // WITHOUT a scroll event (content growth above the viewport, measurement
     // corrections): the seam now reads scrolled-away, but the trackers are
     // stale - exactly the state roborev's race describes.
-    const { measure, set } = makeMeasure(AT_BOTTOM);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) } },
-    );
+    const { result, rerender, scrollToIndex, set } = mountScroll({
+      metrics: AT_BOTTOM,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     expect(result.current.pillVisible).toBe(false);
 
     set(SCROLLED_AWAY); // no scroll event: the trackers do not observe this
@@ -1567,7 +1324,7 @@ describe("the pill while scrolled back (no new content)", () => {
     // ...and an append in the landing window counts on the pill instead of
     // auto-sticking on the stale at-bottom state.
     scrollToIndex.mockClear();
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"])]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"])]) });
     expect(scrollToIndex).not.toHaveBeenCalled();
     expect(result.current.pillCount).toBe(1);
   });
@@ -1575,17 +1332,10 @@ describe("the pill while scrolled back (no new content)", () => {
 
 describe("jumpToBottom landing reliability", () => {
   test("jumpToBottom pins the scroll element to its true DOM maximum, not only the virtualizer's estimate-derived offset", () => {
-    const { ref, el, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     scrollToIndex.mockClear(); // drop the initial-mount positioning call
 
     act(() => result.current.jumpToBottom());
@@ -1611,17 +1361,10 @@ describe("jumpToBottom landing reliability", () => {
   // 3s), and a session the reader has not touched sits short of the latest
   // content offering a jump-to-latest pill.
   test("content measured in below a transcript already at the bottom re-pins to the new bottom rather than reading as the reader leaving", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 });
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     el.scrollTop = 16374;
     expect(result.current.pillVisible).toBe(false);
 
@@ -1643,17 +1386,10 @@ describe("jumpToBottom landing reliability", () => {
   // event can, which is why the classifier now takes a reader gesture in the
   // same frame as a veto.
   test("an upward gesture coalesced with a larger forward correction leaves the reader where they scrolled", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 });
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     el.scrollTop = 16374;
     expect(result.current.pillVisible).toBe(false);
 
@@ -1690,17 +1426,10 @@ describe("jumpToBottom landing reliability", () => {
       },
     ],
   ])("%s in the same frame vetoes the correction re-pin too", (_label, gesture) => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 });
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     el.scrollTop = 16374;
 
     act(() => {
@@ -1719,17 +1448,10 @@ describe("jumpToBottom landing reliability", () => {
     // useTranscriptScrollKeys, which then writes scrollTop directly - a port
     // listener never sees them (roborev medium 1 on f998582). So the marker is
     // exposed and called at the source instead of inferred from key names.
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 });
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     el.scrollTop = 16374;
 
     act(() => {
@@ -1750,17 +1472,10 @@ describe("jumpToBottom landing reliability", () => {
     // not neutral - the fall-through marks the reader away from the bottom, so
     // every later correction fails the at-bottom clause and the strand this PR
     // fixes comes back for good.
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 });
-    renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     const input = document.createElement("input");
     el.appendChild(input);
     el.scrollTop = 16374;
@@ -1781,17 +1496,10 @@ describe("jumpToBottom landing reliability", () => {
     // fired on it would put the strand back. (Keystrokes are no longer part of
     // this: the port has no keydown listener at all since the marker moved to
     // useTranscriptScrollKeys, which the Space test above pins.)
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 });
-    renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     el.scrollTop = 16374;
 
     act(() => {
@@ -1811,17 +1519,10 @@ describe("jumpToBottom landing reliability", () => {
     // two events alone therefore latches on forever, and every later pointermove
     // over the transcript marks a gesture - which, because a veto marks the
     // reader away from the bottom, disarms the correction for good.
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 });
-    renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     el.scrollTop = 16374;
 
     act(() => {
@@ -1847,17 +1548,10 @@ describe("jumpToBottom landing reliability", () => {
     // bottom (nothing to correct), and the correction that follows must re-pin.
     const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
     try {
-      const { ref, el } = makeListHandle();
-      const { measure, set } = makeMeasure({ scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 });
-      renderHook(() =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      );
+      const { el, set } = mountScroll({
+        metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+      });
       el.scrollTop = 16374;
 
       act(() => {
@@ -1901,17 +1595,10 @@ describe("jumpToBottom landing reliability", () => {
       },
     ],
   ])("%s does not scroll the transcript - the correction still re-pins", (_label, notAScroll) => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 });
-    renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     el.scrollTop = 16374;
 
     act(() => {
@@ -1935,19 +1622,12 @@ describe("jumpToBottom landing reliability", () => {
   const TRUE_BOTTOM_AFTER_GROWTH = PORT_AFTER_GROWTH.scrollHeight - PORT_AFTER_GROWTH.clientHeight;
 
   function mountAtBottom(start: ScrollMetrics = PORT_AT_BOTTOM) {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure(start);
-    const view = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, set } = mountScroll({
+      metrics: start,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     definePort(el, start);
-    return { el, set, result: view.result };
+    return { el, set, result };
   }
 
   /** The late measurement correction the gesture markers must not veto. */
@@ -2458,21 +2138,12 @@ describe("jumpToBottom landing reliability", () => {
   // run is exactly the reachable window (a wheel and a sidebar click in one
   // frame, or a wheel just as the tab is hidden, where rAF does not run at all).
   function mountSwitchable() {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure(PORT_AT_BOTTOM);
-    const view = renderHook(
-      ({ r }) =>
-        useTranscriptScroll({
-          ref: r,
-          model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { r: "ref_a" } },
-    );
+    const { rerender, el, set } = mountScroll({
+      metrics: PORT_AT_BOTTOM,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     definePort(el, PORT_AT_BOTTOM);
-    return { el, set, rerender: view.rerender };
+    return { el, set, rerender };
   }
 
   test.each([
@@ -2497,7 +2168,7 @@ describe("jumpToBottom landing reliability", () => {
       const { el, set, rerender } = mountSwitchable();
 
       act(() => gesture(el));
-      act(() => rerender({ r: "ref_b" }));
+      act(() => rerender({ ref: "ref_b" }));
       act(() => landCorrection(el, set));
 
       expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
@@ -2523,7 +2194,7 @@ describe("jumpToBottom landing reliability", () => {
       const forA = frames.scheduledBy(() => act(() => wheelUp()));
       expect(forA).toHaveLength(1);
 
-      act(() => rerender({ r: "ref_b" }));
+      act(() => rerender({ ref: "ref_b" }));
       expect(frames.cancelled).toContain(forA[0]);
 
       // The handle was nulled too, so this gesture gets a frame of its own.
@@ -2545,7 +2216,7 @@ describe("jumpToBottom landing reliability", () => {
       const { el, set, rerender } = mountSwitchable();
 
       act(() => el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN)));
-      act(() => rerender({ r: "ref_b" }));
+      act(() => rerender({ ref: "ref_b" }));
       act(() => {
         // The button is still down, but this drag belongs to the session that
         // is no longer on screen.
@@ -2565,7 +2236,7 @@ describe("jumpToBottom landing reliability", () => {
       const { el, set, rerender } = mountSwitchable();
 
       act(() => el.dispatchEvent(touchEvent("touchstart", 400)));
-      act(() => rerender({ r: "ref_b" }));
+      act(() => rerender({ ref: "ref_b" }));
       act(() => {
         el.dispatchEvent(touchEvent("touchmove", 460));
         landCorrection(el, set);
@@ -2582,17 +2253,10 @@ describe("jumpToBottom landing reliability", () => {
     // transcript away from the bottom, so this must not be re-pinned. This is
     // the discriminator the correction above turns on; without it the correction
     // would fire on any scroll-away that happened to carry grown geometry.
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 });
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     el.scrollTop = 12000;
 
     act(() => {
@@ -2609,17 +2273,10 @@ describe("jumpToBottom landing reliability", () => {
     // that moved means the box itself changed (a resized pane, or geometry
     // measured for the first time), which this must not silently re-pin away
     // from: the reader ends up away from the bottom and needs the offer.
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 });
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     el.scrollTop = 16374;
 
     act(() => {
@@ -2632,20 +2289,8 @@ describe("jumpToBottom landing reliability", () => {
   });
 
   test("the error-anchor jump does NOT pin to the bottom - it lands on the failed turn", () => {
-    const { ref, el } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    const { result, rerender, el } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     expect(result.current.pillError).toBe(true);
 
     act(() => result.current.jumpToBottom());
@@ -2686,37 +2331,18 @@ describe("late content growth with no scroll event", () => {
     };
   }
 
-  interface FakeObserver {
-    targets: Element[];
-    disconnected: boolean;
-    callback: ResizeObserverCallback;
-  }
-
   function installResizeObserver() {
-    const observers: FakeObserver[] = [];
-    class FakeResizeObserver {
-      targets: Element[] = [];
-      disconnected = false;
-      readonly callback: ResizeObserverCallback;
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-        observers.push(this);
-      }
-      observe(target: Element) {
-        this.targets.push(target);
-      }
-      unobserve() {}
-      disconnect() {
-        this.disconnected = true;
-      }
-    }
-    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+    RecordingResizeObserver.reset();
+    globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
     return {
-      observers,
+      observers: RecordingResizeObserver.instances,
       trigger: () => {
-        for (const observer of observers) observer.callback([], observer as unknown as ResizeObserver);
+        for (const observer of RecordingResizeObserver.instances) observer.resize();
       },
-      restore: () => Reflect.deleteProperty(globalThis, "ResizeObserver"),
+      restore: () => {
+        Reflect.deleteProperty(globalThis, "ResizeObserver");
+        RecordingResizeObserver.reset();
+      },
     };
   }
 
@@ -3118,21 +2744,9 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("a failed turn appended while scrolled away becomes the error anchor", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
 
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
 
     expect(result.current.pillError).toBe(true);
   });
@@ -3145,22 +2759,10 @@ describe("the error anchor (failed turn)", () => {
   // all (this first test) or at the moment it actually fails (the second,
   // which streams a real item first). Both must still anchor.
   test("a turn that fails via a bare stamp (itemsView:'', no items ever - the real wire's EventError shape) still becomes the error anchor", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
 
     rerender({
-      m: model([turn("t1", ["i1"]), { id: "t2", status: "failed", items: [], error: { message: "boom" } }]),
+      model: model([turn("t1", ["i1"]), { id: "t2", status: "failed", items: [], error: { message: "boom" } }]),
     });
 
     expect(result.current.pillError).toBe(true);
@@ -3171,33 +2773,21 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("a turn that streamed an item earlier, then settles via a bare failed stamp (no NEW items at the settle itself), still becomes the error anchor", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
 
     // t2 streams one item while inProgress - itemCount grows, so the
     // EXISTING itemCount dependency fires the effect here too. This render
     // must not "use up" its only chance to notice t2's LATER failure - the
     // regression a position-watermark-based scan would miss (it fires here
     // once, finds t2 not-yet-failed, and would never look at t2 again).
-    rerender({ m: model([turn("t1", ["i1"]), { id: "t2", status: "inProgress", items: [item("i2", "t2")] }]) });
+    rerender({ model: model([turn("t1", ["i1"]), { id: "t2", status: "inProgress", items: [item("i2", "t2")] }]) });
     expect(result.current.pillError).toBe(false);
 
     // t2 settles as failed - the settle stamp itself is bare (itemsView:"",
     // no items), so itemCount is UNCHANGED from the line above even though
     // the turn now fails.
     rerender({
-      m: model([
+      model: model([
         turn("t1", ["i1"]),
         { id: "t2", status: "failed", items: [item("i2", "t2")], error: { message: "boom" } },
       ]),
@@ -3207,85 +2797,40 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("a turn carrying an error object (status not necessarily 'failed') also anchors", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t1", ["i1"])]) });
 
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { error: { message: "rate limited" } })]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { error: { message: "rate limited" } })]) });
 
     expect(result.current.pillError).toBe(true);
   });
 
   test("a failed turn arriving while the reader is at the bottom never creates an anchor", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
 
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
 
     expect(result.current.pillError).toBe(false);
     expect(result.current.pillCount).toBe(0);
   });
 
   test("a bare-stamp failure (no item growth at all) arriving at the bottom still never anchors", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
 
     rerender({
-      m: model([turn("t1", ["i1"]), { id: "t2", status: "failed", items: [], error: { message: "boom" } }]),
+      model: model([turn("t1", ["i1"]), { id: "t2", status: "failed", items: [], error: { message: "boom" } }]),
     });
 
     expect(result.current.pillError).toBe(false);
   });
 
   test("the FIRST failed turn is remembered; a later failure does not overwrite the active anchor", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    const { result, rerender, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+    });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     rerender({
-      m: model([
+      model: model([
         turn("t1", ["i1"]),
         turn("t2", ["i2"], { status: "failed" }),
         turn("t3", ["i3"], { status: "failed" }),
@@ -3299,17 +2844,10 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("a landing on something already in view ends bottom-following without moving the reader", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, scrollToIndex } = mountScroll({
+      metrics: AT_BOTTOM,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     expect(result.current.isFollowingBottom()).toBe(true);
     scrollToIndex.mockClear();
 
@@ -3322,17 +2860,10 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("a held place stays held where the whole transcript fits, until the reader goes to the end", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 0, scrollHeight: 50, clientHeight: 50 });
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 0, scrollHeight: 50, clientHeight: 50 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     expect(result.current.isFollowingBottom()).toBe(true);
     expect(result.current.holdsPlace).toBe(false);
 
@@ -3409,17 +2940,10 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("a scroll command that moved the port before reporting it ends a held place", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 0, scrollHeight: 400, clientHeight: 50 });
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 0, scrollHeight: 400, clientHeight: 50 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     act(() => result.current.holdPosition());
     expect(result.current.holdsPlace).toBe(true);
 
@@ -3437,17 +2961,10 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("giving a held place back resumes following at the end, and nowhere else", () => {
-    const { ref } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 0, scrollHeight: 50, clientHeight: 50 });
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result, set } = mountScroll({
+      metrics: { scrollTop: 0, scrollHeight: 50, clientHeight: 50 },
+      model: model([turn("t1", ["i1"])]),
+    });
     act(() => result.current.holdPosition());
     act(() => result.current.releaseHold());
     expect(result.current.holdsPlace).toBe(false);
@@ -3463,17 +2980,10 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("jumping to latest ends a held place", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure({ scrollTop: 0, scrollHeight: 50, clientHeight: 50 });
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result } = mountScroll({
+      metrics: { scrollTop: 0, scrollHeight: 50, clientHeight: 50 },
+      model: model([turn("t1", ["i1"])]),
+    });
     act(() => result.current.holdPosition());
     expect(result.current.holdsPlace).toBe(true);
 
@@ -3484,19 +2994,12 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("a jump to a row lands there and ends bottom-following, so nothing pulls the reader back", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
     const onReaderIntent = vi.fn();
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        onReaderIntent,
-        measure,
-      }),
-    );
+    const { result, scrollToIndex } = mountScroll({
+      metrics: AT_BOTTOM,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"])]),
+      onReaderIntent,
+    });
     expect(result.current.isFollowingBottom()).toBe(true);
     scrollToIndex.mockClear();
 
@@ -3511,20 +3014,11 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("clicking with an active error anchor jumps to the failed turn's index (align start), not the bottom, clears the count, and keeps the anchor until the failed row actually reaches the viewport", () => {
-    const { ref, el, scrollToIndex, setVisibleRange } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    const { result, rerender, el, scrollToIndex, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+    });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     expect(result.current.pillError).toBe(true);
     scrollToIndex.mockClear();
 
@@ -3548,25 +3042,16 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("after jumping to an error anchor, the next append does not auto-stick to bottom (the reader is not actually there)", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    const { result, rerender, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+    });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     act(() => result.current.jumpToBottom());
     scrollToIndex.mockClear();
 
     rerender({
-      m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" }), turn("t3", ["i3"])]),
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" }), turn("t3", ["i3"])]),
     });
 
     expect(scrollToIndex).not.toHaveBeenCalled();
@@ -3574,24 +3059,16 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("the anchor clears when the failed row scrolls into the visible range on its own, without clearing the rest of the pill", () => {
-    const { ref, el, setVisibleRange } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
     // SCROLLED_AWAY's scrollTop (0) is also near-top, so the dispatched
     // scroll below fires the existing loadOlder call too - mockResolvedValue
     // (matching the "near-top triggers loadOlder" describe block's own
     // idiom) so its .catch(() => {}) has a real promise to attach to.
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    const { result, rerender, el, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+    });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     expect(result.current.pillError).toBe(true);
 
     act(() => {
@@ -3604,21 +3081,13 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("a scroll that does not cover the anchor's index leaves it set", () => {
-    const { ref, el, setVisibleRange } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
     // See the loadOlder comment in the previous test - same reason.
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    const { result, rerender, el, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+    });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
 
     act(() => {
       setVisibleRange({ startIndex: 5, endIndex: 9 }); // t2 (index 1) not in range
@@ -3629,21 +3098,13 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("the pill's arrow points down when there is no error anchor", () => {
-    const { ref, el, setVisibleRange } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender, el, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+    });
 
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
     expect(result.current.pillCount).toBe(1);
     expect(result.current.pillError).toBe(false); // No error anchor
 
@@ -3656,21 +3117,13 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("the pill's arrow points up when the error anchor is above the visible range", () => {
-    const { ref, el, setVisibleRange } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender, el, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+    });
 
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     expect(result.current.pillError).toBe(true);
     expect(result.current.pillArrowDirection).toBe("down"); // Initially no visible range
 
@@ -3684,21 +3137,12 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("the arrow stops pointing up once the landing brings the failed row into view and the anchor clears", () => {
-    const { ref, el, setVisibleRange } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender, el, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+    });
 
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     expect(result.current.pillError).toBe(true);
 
     // Scroll so the anchor (index 1) is above the visible range: arrow up.
@@ -3727,21 +3171,13 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("the pill's arrow points down when the error anchor is within or below the visible range", () => {
-    const { ref, el, setVisibleRange } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender, el, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+    });
 
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     expect(result.current.pillError).toBe(true);
 
     // Scroll so the visible range includes the anchor (index 1)
@@ -3754,21 +3190,13 @@ describe("the error anchor (failed turn)", () => {
   });
 
   test("the pill's arrow points down when the error anchor is below the visible range", () => {
-    const { ref, el, setVisibleRange } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { result, rerender, el, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+    });
 
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     expect(result.current.pillError).toBe(true);
 
     // Scroll so the visible range is above the anchor (index 1)
@@ -3785,27 +3213,18 @@ describe("the needs-you upgrade", () => {
   test.each(["awaiting", "warning", "restartRequired"] as const)(
     "the %s pill upgrades to needs-you in place when the status flip lands in a LATER render than the content that produced it",
     (statusType) => {
-      const { ref } = makeListHandle();
-      const { measure } = makeMeasure(SCROLLED_AWAY);
-      const { result, rerender } = renderHook(
-        ({ m }) =>
-          useTranscriptScroll({
-            ref: "ref_a",
-            model: m,
-            listRef: ref,
-            loadOlder: vi.fn(() => Promise.resolve()),
-            measure,
-          }),
-        { initialProps: { m: model([turn("t1", ["i1"])], { status: { type: "idle" } }) } },
-      );
+      const { result, rerender } = mountScroll({
+        metrics: SCROLLED_AWAY,
+        model: model([turn("t1", ["i1"])], { status: { type: "idle" } }),
+      });
 
-      rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"])], { status: { type: "idle" } }) });
+      rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"])], { status: { type: "idle" } }) });
       expect(result.current.pillCount).toBe(1);
       expect(result.current.pillNeedsYou).toBe(false);
 
       // Same content, later render: status alone requires attention.
       rerender({
-        m: model([turn("t1", ["i1"]), turn("t2", ["i2"])], {
+        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])], {
           status: { type: statusType },
           askPending: statusType === "awaiting",
         }),
@@ -3817,37 +3236,20 @@ describe("the needs-you upgrade", () => {
   );
 
   test("askPending alone (independent of status.type) also upgrades the pill", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])], { askPending: false }) } },
-    );
+    const { result, rerender } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])], { askPending: false }),
+    });
 
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"])], { askPending: true, status: { type: "idle" } }) });
+    rerender({
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])], { askPending: true, status: { type: "idle" } }),
+    });
 
     expect(result.current.pillNeedsYou).toBe(true);
   });
 
   test("needsYou is false while the pill is empty (nothing to upgrade)", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"])], { askPending: true }),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])], { askPending: true }) });
 
     expect(result.current.pillCount).toBe(0);
     expect(result.current.pillNeedsYou).toBe(false);
@@ -3856,18 +3258,12 @@ describe("the needs-you upgrade", () => {
 
 describe("near-top triggers loadOlder", () => {
   test("a scroll event landing near the top calls loadOlder", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure(SCROLLED_AWAY);
     const loadOlder = vi.fn().mockResolvedValue(undefined);
-    renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
-        listRef: ref,
-        loadOlder,
-        measure,
-      }),
-    );
+    const { el, set } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+      loadOlder,
+    });
 
     wheelUpAndScroll(el, set, 800, 50);
 
@@ -3878,22 +3274,16 @@ describe("near-top triggers loadOlder", () => {
   // page becomes if the hook does not catch it. loadOlder is a plain function
   // because vi.fn handles the promises it returns.
   test("a page that fails to load leaves near-top paging working", async () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure(SCROLLED_AWAY);
     let calls = 0;
     const loadOlder = async () => {
       calls += 1;
       if (calls === 1) throw new Error("offline");
     };
-    renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
-        listRef: ref,
-        loadOlder,
-        measure,
-      }),
-    );
+    const { el, set } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+      loadOlder,
+    });
 
     wheelUpAndScroll(el, set, 800, 50);
     expect(calls).toBe(1);
@@ -3903,18 +3293,12 @@ describe("near-top triggers loadOlder", () => {
   });
 
   test("a scroll event NOT near the top does not call loadOlder", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure(SCROLLED_AWAY);
     const loadOlder = vi.fn().mockResolvedValue(undefined);
-    renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
-        listRef: ref,
-        loadOlder,
-        measure,
-      }),
-    );
+    const { el, set } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+      loadOlder,
+    });
 
     act(() => {
       set({ scrollTop: 500 });
@@ -3979,8 +3363,6 @@ describe("near-top triggers loadOlder", () => {
   // settles (success, failure or no model) the store publishes, the hold lifts
   // and the hook's one-shot re-check resumes ordinary paging.
   test("holds near-top paging while the store reports the recorded opening, then resumes when it settles", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure(SCROLLED_AWAY);
     const loadOlder = vi.fn().mockResolvedValue(undefined);
     const markOpening = (pending: boolean) =>
       threadsStore.setState((state) => {
@@ -3991,15 +3373,11 @@ describe("near-top triggers loadOlder", () => {
       });
     markOpening(true);
     try {
-      renderHook(() =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
-          listRef: ref,
-          loadOlder,
-          measure,
-        }),
-      );
+      const { el, set } = mountScroll({
+        metrics: SCROLLED_AWAY,
+        model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+        loadOlder,
+      });
 
       wheelUpAndScroll(el, set, 800, 50);
       expect(loadOlder).not.toHaveBeenCalled();
@@ -4136,23 +3514,11 @@ describe("near-top triggers loadOlder", () => {
 
 describe("prepend anchoring (loadOlder resolving)", () => {
   test("a prepend (first turn id changes) does not bump the pill, even while scrolled away", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t2", ["i2"])]) } },
-    );
+    const { result, rerender } = mountScroll({ metrics: SCROLLED_AWAY, model: model([turn("t2", ["i2"])]) });
 
     // t1 (3 items) prepended above the existing t2 - this must read as
     // history backfilled by loadOlder, not "3 new items arrived below".
-    rerender({ m: model([turn("t1", ["i1a", "i1b", "i1c"]), turn("t2", ["i2"])]) });
+    rerender({ model: model([turn("t1", ["i1a", "i1b", "i1c"]), turn("t2", ["i2"])]) });
 
     expect(result.current.pillCount).toBe(0);
   });
@@ -4166,45 +3532,24 @@ describe("prepend anchoring (loadOlder resolving)", () => {
     // index shift - the other tests in this block); the DOM's scrollTop is
     // the list's to move, never the hook's. The sentinel below would be
     // stomped by the old math (200 + (800 - 500) = 500); it must survive.
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 200, scrollHeight: 500, clientHeight: 100 });
-    const { rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t2", ["i2"])]) } },
-    );
+    const { rerender, el, set } = mountScroll({
+      metrics: { scrollTop: 200, scrollHeight: 500, clientHeight: 100 },
+      model: model([turn("t2", ["i2"])]),
+    });
     el.scrollTop = 200;
 
     set({ scrollHeight: 800 });
-    rerender({ m: model([turn("t1", ["i1a", "i1b", "i1c"]), turn("t2", ["i2"])]) });
+    rerender({ model: model([turn("t1", ["i1a", "i1b", "i1c"]), turn("t2", ["i2"])]) });
 
     expect(el.scrollTop).toBe(200);
   });
 
   test("an append (no first-turn-id change) does NOT run the prepend scroll correction", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure(AT_BOTTOM);
-    const { rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
+    const { rerender, el, set } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
     el.scrollTop = 111; // arbitrary sentinel the stick/no-op path must not touch via the prepend math
 
     set({ scrollHeight: 2000 });
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
 
     // The stick-to-bottom path uses scrollToIndex (asserted elsewhere), not
     // a raw scrollTop write - this proves the PREPEND correction code path
@@ -4220,44 +3565,26 @@ describe("prepend anchoring (loadOlder resolving)", () => {
     // (reproduced in the browser), leaving the reader short of the latest
     // with the jump-to-latest pill showing. Re-issuing the end target with
     // the NEW last row is what keeps the reconcile pointed at the bottom.
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    const { rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) } },
-    );
+    const { rerender, scrollToIndex } = mountScroll({
+      metrics: AT_BOTTOM,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     scrollToIndex.mockClear(); // drop the initial-mount positioning call
 
     // t0 prepended above t1-t2, the reader still at the bottom.
-    rerender({ m: model([turn("t0", ["i0"]), turn("t1", ["i1"]), turn("t2", ["i2"])]) });
+    rerender({ model: model([turn("t0", ["i0"]), turn("t1", ["i1"]), turn("t2", ["i2"])]) });
 
     expect(scrollToIndex).toHaveBeenCalledWith(2, { align: "end" });
   });
 
   test("a prepend while scrolled away does NOT re-target the end", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) } },
-    );
+    const { rerender, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
     scrollToIndex.mockClear();
 
-    rerender({ m: model([turn("t0", ["i0"]), turn("t1", ["i1"]), turn("t2", ["i2"])]) });
+    rerender({ model: model([turn("t0", ["i0"]), turn("t1", ["i1"]), turn("t2", ["i2"])]) });
 
     expect(scrollToIndex).not.toHaveBeenCalled();
   });
@@ -4272,25 +3599,16 @@ describe("prepend anchoring (loadOlder resolving)", () => {
   // same function, same class of staleness bug the existing prepend tests
   // already guard against for other refs.
   test("a prepend shifts an active error anchor's index to keep pointing at the same turn", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]) } },
-    );
-    rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    const { result, rerender, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+    });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     expect(result.current.pillError).toBe(true);
 
     // loadOlder prepends t0 above t1 - t2 (the anchor, at index 1) must now
     // read as index 2.
-    rerender({ m: model([turn("t0", ["i0"]), turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    rerender({ model: model([turn("t0", ["i0"]), turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     scrollToIndex.mockClear();
 
     act(() => result.current.jumpToBottom());
@@ -4306,24 +3624,15 @@ describe("prepend anchoring (loadOlder resolving)", () => {
   // stale, already-known history instead of (or ahead of) a genuinely new,
   // live failure.
   test("a prepend bringing in an already-failed historical turn does not retroactively anchor it", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t2", ["i2"])]) } },
-    );
+    const { result, rerender, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t2", ["i2"])]),
+    });
 
     // loadOlder pages in t0 (already-failed HISTORY) and t1 above t2 - a
     // past error the reader is only now scrolling up into, not a live event.
     rerender({
-      m: model([
+      model: model([
         turn("t0", ["i0"], { status: "failed", error: { message: "old" } }),
         turn("t1", ["i1"]),
         turn("t2", ["i2"]),
@@ -4335,7 +3644,7 @@ describe("prepend anchoring (loadOlder resolving)", () => {
     // proving the prepend didn't corrupt tracking, just correctly ignored
     // the historical one.
     rerender({
-      m: model([
+      model: model([
         turn("t0", ["i0"], { status: "failed", error: { message: "old" } }),
         turn("t1", ["i1"]),
         turn("t2", ["i2"]),
@@ -4651,7 +3960,7 @@ describe("opening at the unseen reply", () => {
     withScrollToOffset(list);
     const handle = list.ref.current;
     const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { rerender } = renderHook(
+    const { result, rerender } = renderHook(
       ({ m }: { m: ThreadModel | undefined }) =>
         useTranscriptScroll({
           ref: "ref_a",
@@ -4669,6 +3978,7 @@ describe("opening at the unseen reply", () => {
 
     (list.ref as { current: VirtualListHandle | null }).current = null;
     rerender({ m: undefined });
+    expect(result.current.pillNeedsYou).toBe(false);
     (list.ref as { current: VirtualListHandle | null }).current = handle;
     rerender({ m: THREE_TURNS() });
 
@@ -4693,18 +4003,11 @@ describe("mount positioning", () => {
   // grows the content below an offset that advanced from 0; that is the
   // reader's place, not a correction below an end they were following.
   test("a retained placement's landing is the reader's place, not content measured in below the end", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 0, scrollHeight: 192, clientHeight: 400 });
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-        initialViewCapture: RETAINED_AWAY_FROM_BOTTOM,
-      }),
-    );
+    const { result, el, set } = mountScroll({
+      metrics: { scrollTop: 0, scrollHeight: 192, clientHeight: 400 },
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+      initialViewCapture: RETAINED_AWAY_FROM_BOTTOM,
+    });
 
     act(() => {
       el.scrollTop = 100;
@@ -4717,17 +4020,11 @@ describe("mount positioning", () => {
   });
 
   test("a fresh ref with no saved scroll position starts at the bottom", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_never_seen",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { scrollToIndex } = mountScroll({
+      metrics: AT_BOTTOM,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+      ref: "ref_never_seen",
+    });
 
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
   });
@@ -4741,17 +4038,10 @@ describe("mount positioning", () => {
     // scrolls to the last turn. SCROLLED_AWAY metrics stand in for "the
     // reader left this pane mid-history"; el.scrollTop staying 0 proves no
     // stored offset was written back.
-    const { ref, el, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { el, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+    });
 
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
     expect(el.scrollTop).toBe(0);
@@ -4825,75 +4115,53 @@ describe("ref change on a persistent pane instance (sidebar click to a different
   });
 
   test("changing ref re-runs the scroll-to-bottom for the new session", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    const { rerender } = renderHook(
-      ({ r }) =>
-        useTranscriptScroll({
-          ref: r,
-          model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { r: "ref_a" } },
-    );
+    const { rerender, scrollToIndex } = mountScroll({
+      metrics: AT_BOTTOM,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+      ref: "ref_a",
+    });
     // Initial mount scrolled to bottom for ref_a.
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
     scrollToIndex.mockClear();
 
     // Sidebar click to a different session reuses the same hook instance.
-    rerender({ r: "ref_b" });
+    rerender({ ref: "ref_b" });
 
     // The new session must also land at the bottom.
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
   });
 
   test("changing ref resets the pill count and baseline, so the new session doesn't inherit the old one's unseen count", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ r, m }) =>
-        useTranscriptScroll({ ref: r, model: m, listRef: ref, loadOlder: vi.fn(() => Promise.resolve()), measure }),
-      {
-        initialProps: {
-          r: "ref_a",
-          m: model([turn("t1", ["i1"])]),
-        },
-      },
-    );
+    const { result, rerender, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      ref: "ref_a",
+    });
     // Append while scrolled away -> pill counts for ref_a.
-    rerender({ r: "ref_a", m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
+    rerender({ ref: "ref_a", model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
     expect(result.current.pillCount).toBe(1);
 
     // Switch to ref_b (sidebar click). Pill must reset to 0 and the scroll-to-bottom must fire.
     scrollToIndex.mockClear();
-    rerender({ r: "ref_b", m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
+    rerender({ ref: "ref_b", model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
 
     expect(result.current.pillCount).toBe(0);
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
   });
 
   test("changing ref clears an active error anchor so the new session doesn't inherit the old one's failed-turn anchor", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ r, m }) =>
-        useTranscriptScroll({ ref: r, model: m, listRef: ref, loadOlder: vi.fn(() => Promise.resolve()), measure }),
-      {
-        initialProps: {
-          r: "ref_a",
-          m: model([turn("t1", ["i1"])]),
-        },
-      },
-    );
+    const { result, rerender, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      ref: "ref_a",
+    });
     // Append a failed turn on ref_a (scrolled away) -> becomes the error anchor.
-    rerender({ r: "ref_a", m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    rerender({ ref: "ref_a", model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     expect(result.current.pillError).toBe(true);
 
     // Switch to ref_b (no failed turn). The error anchor must clear.
     scrollToIndex.mockClear();
-    rerender({ r: "ref_b", m: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
+    rerender({ ref: "ref_b", model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
 
     expect(result.current.pillError).toBe(false);
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
@@ -5037,26 +4305,17 @@ describe("view-mode anchor preservation", () => {
   });
 
   test("captures the stable row crossing the viewport top, not the first rendered overscan row", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure({ scrollTop: 500, scrollHeight: 2000, clientHeight: 400 });
     let positions: ViewAnchorPosition[] = [
       { id: "overscan-1", sourceIndex: 1, index: 1, offset: -220, height: 80, isMessage: true },
       { id: "turn-4", sourceIndex: 4, index: 4, offset: -18, height: 96, isMessage: true },
       { id: "turn-5", sourceIndex: 5, index: 5, offset: 78, height: 96, isMessage: true },
     ];
-    const { result, rerender } = renderHook(
-      ({ viewKey }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: model([turn("t1", ["i1"])]),
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-          viewKey,
-          measureAnchors: () => positions,
-        }),
-      { initialProps: { viewKey: "everything" } },
-    );
+    const { result, rerender, ref } = mountScroll({
+      metrics: { scrollTop: 500, scrollHeight: 2000, clientHeight: 400 },
+      model: model([turn("t1", ["i1"])]),
+      viewKey: "everything",
+      measureAnchors: () => positions,
+    });
     const el = ref.current?.getScrollElement();
     if (el) el.scrollTop = 500;
 
@@ -5097,23 +4356,14 @@ describe("view-mode anchor preservation", () => {
   });
 
   test("a mode switch restores the stable entry after hidden tool rows change the list height", () => {
-    const { ref, el, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure({ scrollTop: 300, scrollHeight: 1200, clientHeight: 300 });
     let positions: ViewAnchorPosition[] = [{ id: "turn-4", sourceIndex: 4, index: 4, offset: 18, isMessage: true }];
     const measureAnchors = () => positions;
-    const { result, rerender } = renderHook(
-      ({ viewKey }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: model([turn("t1", ["i1"]), turn("turn-4", ["i4"])]),
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-          viewKey,
-          measureAnchors,
-        }),
-      { initialProps: { viewKey: "everything" } },
-    );
+    const { result, rerender, el, scrollToIndex } = mountScroll({
+      metrics: { scrollTop: 300, scrollHeight: 1200, clientHeight: 300 },
+      model: model([turn("t1", ["i1"]), turn("turn-4", ["i4"])]),
+      viewKey: "everything",
+      measureAnchors,
+    });
     scrollToIndex.mockClear();
     el.scrollTop = 300;
 
@@ -5126,8 +4376,6 @@ describe("view-mode anchor preservation", () => {
   });
 
   test("a mixed turn restores its actual top-visible message instead of the turn's first entry", () => {
-    const { ref, el, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure({ scrollTop: 300, scrollHeight: 1200, clientHeight: 300 });
     let positions: ViewAnchorPosition[] = [
       { id: "user-1", sourceIndex: 8, index: 3, offset: -240, height: 60, isMessage: true },
       { id: "tool-1", sourceIndex: 9, index: 3, offset: -180, height: 162, isMessage: false },
@@ -5138,20 +4386,13 @@ describe("view-mode anchor preservation", () => {
       { id: "tools:tool-1:tool-1", sourceIndex: 9, index: 3, isMessage: false },
       { id: "agent-1", sourceIndex: 10, index: 3, isMessage: true },
     ];
-    const { result, rerender } = renderHook(
-      ({ viewKey }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: model([turn("mixed-turn", ["user-1", "tool-1", "agent-1"])]),
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-          viewKey,
-          anchorEntries,
-          measureAnchors: () => positions,
-        }),
-      { initialProps: { viewKey: "everything" } },
-    );
+    const { result, rerender, el, scrollToIndex } = mountScroll({
+      metrics: { scrollTop: 300, scrollHeight: 1200, clientHeight: 300 },
+      model: model([turn("mixed-turn", ["user-1", "tool-1", "agent-1"])]),
+      viewKey: "everything",
+      anchorEntries,
+      measureAnchors: () => positions,
+    });
     scrollToIndex.mockClear();
     el.scrollTop = 300;
 
@@ -5196,26 +4437,17 @@ describe("view-mode anchor preservation", () => {
   });
 
   test("applies the saved pixel offset after an initially unmeasured fallback row is measured", () => {
-    const { ref, el, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure({ scrollTop: 300, scrollHeight: 1200, clientHeight: 300 });
     let positions: ViewAnchorPosition[] = [
       { id: "tool-4", sourceIndex: 4, index: 4, offset: 18, height: 40, isMessage: false },
     ];
     const anchorEntries = [{ id: "agent-5", sourceIndex: 5, index: 5, isMessage: true }];
-    const { result, rerender } = renderHook(
-      ({ viewKey }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: model([turn("t1", ["i1"])]),
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-          viewKey,
-          anchorEntries,
-          measureAnchors: () => positions,
-        }),
-      { initialProps: { viewKey: "everything" } },
-    );
+    const { result, rerender, el, scrollToIndex } = mountScroll({
+      metrics: { scrollTop: 300, scrollHeight: 1200, clientHeight: 300 },
+      model: model([turn("t1", ["i1"])]),
+      viewKey: "everything",
+      anchorEntries,
+      measureAnchors: () => positions,
+    });
 
     act(() => result.current.captureViewAnchor());
     positions = [];
@@ -5700,27 +4932,18 @@ describe("native key scrolling that begins a frame later", () => {
 
   function mountKeyReader(port: ScrollMetrics = PORT) {
     const frames = captureFrames();
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure(port);
     const onReaderMovement = vi.fn();
-    const view = renderHook(
-      ({ r }) =>
-        useTranscriptScroll({
-          ref: r,
-          model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-          onReaderMovement,
-        }),
-      { initialProps: { r: "ref_a" } },
-    );
+    const { measure, rerender, el, set } = mountScroll({
+      metrics: port,
+      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
+      onReaderMovement,
+    });
     definePort(el, port);
     const mountFrames = frames.pending();
     return {
       el,
       onReaderMovement,
-      rerender: view.rerender,
+      rerender,
       set,
       shiftSpace: () =>
         act(() => {
@@ -5861,7 +5084,7 @@ describe("native key scrolling that begins a frame later", () => {
         }
       },
     ],
-    ["a session switch", (reader: ReturnType<typeof mountKeyReader>) => act(() => reader.rerender({ r: "ref_b" }))],
+    ["a session switch", (reader: ReturnType<typeof mountKeyReader>) => act(() => reader.rerender({ ref: "ref_b" }))],
   ])("%s forgets the key's extra frames", (_label, forget) => {
     const reader = mountKeyReader();
     try {
@@ -5913,17 +5136,7 @@ describe("a native backward key arms the reading-point rule at keydown", () => {
 
 describe("no-model / not-yet-mounted safety", () => {
   test("model undefined (thread still loading): no crash, empty result", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: undefined,
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-      }),
-    );
+    const { result } = mountScroll({ metrics: AT_BOTTOM, model: undefined });
 
     expect(result.current.pillCount).toBe(0);
     expect(result.current.pillNeedsYou).toBe(false);
@@ -5954,28 +5167,25 @@ describe("ask dock activation edge (roborev PR #854)", () => {
   // scrolled-away reader while the composer's input row is hidden, leaving
   // no visible path to the answer controls.
   test("a dock activating while the reader is scrolled away surfaces the new-content pill as needs-you", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m, askDockPending, epoch, rowCount }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(),
-          measure,
-          askDockPending,
-          askDockActivationEpoch: epoch,
-          renderedRowCount: rowCount,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]), askDockPending: false, epoch: 0, rowCount: 1 } },
-    );
+    const { result, rerender, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(),
+      askDockPending: false,
+      askDockActivationEpoch: 0,
+      renderedRowCount: 1,
+    });
     expect(result.current.pillCount).toBe(0);
 
     // The item completes: the transcript's shape is unchanged, only the
     // dock activates (and the wire's askPending flips, which is what makes
     // the pill needs-you). The row count grows by the synthetic dock row.
-    rerender({ m: model([turn("t1", ["i1"])], { askPending: true }), askDockPending: true, epoch: 1, rowCount: 2 });
+    rerender({
+      model: model([turn("t1", ["i1"])], { askPending: true }),
+      askDockPending: true,
+      askDockActivationEpoch: 1,
+      renderedRowCount: 2,
+    });
 
     expect(result.current.pillCount).toBe(1);
     expect(result.current.pillNeedsYou).toBe(true);
@@ -5987,23 +5197,19 @@ describe("ask dock activation edge (roborev PR #854)", () => {
   });
 
   test("a dock activating while the reader is at the bottom adds no pill", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(AT_BOTTOM);
-    const { result, rerender } = renderHook(
-      ({ m, askDockPending, epoch }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(),
-          measure,
-          askDockPending,
-          askDockActivationEpoch: epoch,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])]), askDockPending: false, epoch: 0 } },
-    );
+    const { result, rerender } = mountScroll({
+      metrics: AT_BOTTOM,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(),
+      askDockPending: false,
+      askDockActivationEpoch: 0,
+    });
 
-    rerender({ m: model([turn("t1", ["i1"])], { askPending: true }), askDockPending: true, epoch: 1 });
+    rerender({
+      model: model([turn("t1", ["i1"])], { askPending: true }),
+      askDockPending: true,
+      askDockActivationEpoch: 1,
+    });
 
     // The end-anchored list already followed the appended row into view -
     // a pill would claim there is something unseen when there is not.
@@ -6011,46 +5217,32 @@ describe("ask dock activation edge (roborev PR #854)", () => {
   });
 
   test("a session opened with an already-pending ask does not fire the edge", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"])], { askPending: true }),
-        listRef: ref,
-        loadOlder: vi.fn(),
-        measure,
-        askDockPending: true,
-        askDockActivationEpoch: 1,
-      }),
-    );
+    const { result } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])], { askPending: true }),
+      loadOlder: vi.fn(),
+      askDockPending: true,
+      askDockActivationEpoch: 1,
+    });
     // Initial mount scrolls to the end (the dock row is visible) - nothing
     // is unseen, so no pill.
     expect(result.current.pillCount).toBe(0);
   });
 
   test("an atomic pending-set replacement re-fires the edge for a scrolled-away reader", () => {
-    const { ref } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m, epoch }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(),
-          measure,
-          askDockPending: true,
-          askDockActivationEpoch: epoch,
-        }),
-      // Pending throughout: a snapshot resync swapped the old (answered
-      // elsewhere) batch for a new one. askDockPending never leaves true,
-      // so a boolean edge could never re-fire - the epoch is the signal.
-      { initialProps: { m: model([turn("t1", ["i1"])], { askPending: true }), epoch: 1 } },
-    );
+    // Pending throughout: a snapshot resync swapped the old (answered
+    // elsewhere) batch for a new one. askDockPending never leaves true,
+    // so a boolean edge could never re-fire - the epoch is the signal.
+    const { result, rerender } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])], { askPending: true }),
+      loadOlder: vi.fn(),
+      askDockPending: true,
+      askDockActivationEpoch: 1,
+    });
     expect(result.current.pillCount).toBe(0); // mount: no edge
 
-    rerender({ m: model([turn("t1", ["i1"])], { askPending: true }), epoch: 2 });
+    rerender({ model: model([turn("t1", ["i1"])], { askPending: true }), askDockActivationEpoch: 2 });
 
     expect(result.current.pillCount).toBe(1);
     expect(result.current.pillNeedsYou).toBe(true);
@@ -6058,28 +5250,20 @@ describe("ask dock activation edge (roborev PR #854)", () => {
 });
 
 test("the pill is needs-you on the dock edge even when the wire's snapshot-only askPending has not landed", () => {
-  const { ref } = makeListHandle();
-  const { measure } = makeMeasure(SCROLLED_AWAY);
-  const { result, rerender } = renderHook(
-    ({ m, askDockPending, epoch }) =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: m,
-        listRef: ref,
-        loadOlder: vi.fn(),
-        measure,
-        askDockPending,
-        askDockActivationEpoch: epoch,
-      }),
-    // model.askPending stays FALSE throughout: the field is
-    // snapshot-authoritative (only hydrateThread sets it - no notification
-    // carries it, per reducer.test.ts), so a live-arriving ask leaves it
-    // unset until the next snapshot. The dock's own pending signal is the
-    // live one.
-    { initialProps: { m: model([turn("t1", ["i1"])]), askDockPending: false, epoch: 0 } },
-  );
+  // model.askPending stays FALSE throughout: the field is
+  // snapshot-authoritative (only hydrateThread sets it - no notification
+  // carries it, per reducer.test.ts), so a live-arriving ask leaves it
+  // unset until the next snapshot. The dock's own pending signal is the
+  // live one.
+  const { result, rerender } = mountScroll({
+    metrics: SCROLLED_AWAY,
+    model: model([turn("t1", ["i1"])]),
+    loadOlder: vi.fn(),
+    askDockPending: false,
+    askDockActivationEpoch: 0,
+  });
 
-  rerender({ m: model([turn("t1", ["i1"])]), askDockPending: true, epoch: 1 });
+  rerender({ model: model([turn("t1", ["i1"])]), askDockPending: true, askDockActivationEpoch: 1 });
 
   expect(result.current.pillCount).toBe(1);
   expect(result.current.pillNeedsYou).toBe(true);
@@ -6201,18 +5385,12 @@ describe("gated upward lookahead", () => {
   });
 
   test("a genuine upward scroll pages inside the three-viewport band and not outside it", () => {
-    const { ref, el } = makeListHandle();
-    const { measure, set } = makeMeasure({ scrollTop: 3000, scrollHeight: 9000, clientHeight: 500 });
     const loadOlder = vi.fn().mockResolvedValue(undefined);
-    renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
-        listRef: ref,
-        loadOlder,
-        measure,
-      }),
-    );
+    const { el, set } = mountScroll({
+      metrics: { scrollTop: 3000, scrollHeight: 9000, clientHeight: 500 },
+      model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+      loadOlder,
+    });
 
     // 1600px from the top of a 500px viewport: the band is three viewports
     // (1500px), so the reader is still outside it.
@@ -6429,22 +5607,13 @@ describe("prepend detection across the first item's identity", () => {
       after: [turn("t0", []), keyedTurn("t2", ["i1", "i2", "i3"])],
     },
   ])("$name is backfill, not new content", ({ before, after }) => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model(before, { olderCursor: "cursor" }) } },
-    );
+    const { result, rerender, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model(before, { olderCursor: "cursor" }),
+    });
     scrollToIndex.mockClear();
 
-    rerender({ m: model(after, { olderCursor: "cursor" }) });
+    rerender({ model: model(after, { olderCursor: "cursor" }) });
 
     expect(result.current.pillCount).toBe(0);
     // A reader who is scrolled away is left where they are reading.
@@ -6456,23 +5625,14 @@ describe("prepend detection across the first item's identity", () => {
   // leading turn's id. Its failure is history the reader is paging into, not a
   // live failure to anchor the pill on.
   test("an item-less failed turn prepended above a non-empty leading turn is backfill, not a live failure", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure(SCROLLED_AWAY);
-    const { result, rerender } = renderHook(
-      ({ m }) =>
-        useTranscriptScroll({
-          ref: "ref_a",
-          model: m,
-          listRef: ref,
-          loadOlder: vi.fn(() => Promise.resolve()),
-          measure,
-        }),
-      { initialProps: { m: model([turn("t1", ["i1"])], { olderCursor: "cursor" }) } },
-    );
+    const { result, rerender, scrollToIndex } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+    });
     scrollToIndex.mockClear();
 
     rerender({
-      m: model([{ id: "t0", status: "failed", items: [], error: { message: "boom" } }, turn("t1", ["i1"])], {
+      model: model([{ id: "t0", status: "failed", items: [], error: { message: "boom" } }, turn("t1", ["i1"])], {
         olderCursor: "cursor",
       }),
     });
@@ -6549,20 +5709,13 @@ describe("bounded reader window bindings", () => {
   });
 
   test("a row jump still lands on its row while newer history exists", () => {
-    const { ref, scrollToIndex } = makeListHandle();
-    const { measure } = makeMeasure({ scrollTop: 100, scrollHeight: 1000, clientHeight: 300 });
     const returnToLive = vi.fn();
-    const { result } = renderHook(() =>
-      useTranscriptScroll({
-        ref: "ref_a",
-        model: model([turn("t1", ["i1", "i2", "i3"])]),
-        listRef: ref,
-        loadOlder: vi.fn(() => Promise.resolve()),
-        measure,
-        hasNewer: true,
-        returnToLive,
-      }),
-    );
+    const { result, scrollToIndex } = mountScroll({
+      metrics: { scrollTop: 100, scrollHeight: 1000, clientHeight: 300 },
+      model: model([turn("t1", ["i1", "i2", "i3"])]),
+      hasNewer: true,
+      returnToLive,
+    });
     scrollToIndex.mockClear();
 
     act(() => result.current.jumpToRow(1));

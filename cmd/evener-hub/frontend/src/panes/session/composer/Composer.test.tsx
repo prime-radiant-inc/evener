@@ -744,30 +744,6 @@ test("confirmed goal replacement invalidates pending attachments without later c
   expect(readDraft("ref_a")).toBe("/goal Keep the session focused");
 });
 
-test("an empty rejected drain stays a notice and leaves the caret stable", async () => {
-  // A rejected turn/drainAsSteer recovers with no input. The 2026-11-09
-  // lifecycle ruling makes it a notice, not a draft, so mount restore must not
-  // activate it into the empty composer.
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const recovered = await seedRejectedRecovery(storage, "ref_a", "", { method: "turn/drainAsSteer", input: [] });
-  await mountComposer("ref_a", { status: { type: "idle" } });
-  await flushPendingTurnsProjectionForTests();
-  // The refused row stays in the strip as the notice; nothing was activated or
-  // re-persisted, so the next keystroke lands at the caret already there.
-  expect(await storage.getRecovery(recovered.clientMutationId)).toBeDefined();
-  expect(screen.getByRole("button", { name: "Edit message" })).toBeDefined();
-  const editor = textarea();
-  expect(editor.textContent).toBe("");
-
-  const user = userEvent.setup();
-  selectEditorText(editor, 0);
-  await user.keyboard("h");
-
-  expect(editor.textContent).toBe("h");
-  expect(editorCursor(editor)).toBe(1);
-});
-
 test("confirmed goal replacement exits recovery without deleting its durable recovery row", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);

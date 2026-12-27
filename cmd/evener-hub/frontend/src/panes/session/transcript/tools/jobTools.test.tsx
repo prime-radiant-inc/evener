@@ -1,8 +1,9 @@
 import type { ActivityTree, EvenerDelegateInfo, ItemModel, TurnModel } from "@evener/appwire-client";
 import { buildEntityView } from "@evener/appwire-client";
 import { subagentWireStep } from "@evener/appwire-client/testing/subagentWireFixtures";
-import { act, render, screen, within } from "@testing-library/react";
-import { beforeEach, expect, test, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetThreadsStoreForTests } from "../../../../stores/threads";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { ToolCallItem } from "../ToolCallItem";
@@ -16,6 +17,13 @@ import { resetSubagentModuleStoreForTests } from "./subagentModuleStore";
 beforeEach(() => {
   resetThreadsStoreForTests();
   resetSubagentModuleStoreForTests();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function item(overrides: Partial<ItemModel> = {}): ItemModel {
@@ -87,35 +95,41 @@ function delegateEntityViews(id: string) {
 // kept only as a defensive alias for the parity checklist's legacy name and
 // for stored transcripts that still carry such calls.
 
-test("job_status: summary reads current target/id and lifecycle status", () => {
+test.each([
+  {
+    label: "delegate idle",
+    target: "dlg_42",
+    output: JSON.stringify({ id: "dlg_42", type: "delegate", status: "idle" }),
+    summary: "Checked dlg_42 · idle",
+  },
+  {
+    label: "command-outcome status",
+    target: "job_44",
+    output: JSON.stringify({ id: "job_44", type: "shell", status: "command_exited_nonzero" }),
+    summary: "Checked job_44 · Command failed",
+  },
+  {
+    label: "legacy failed record by its reason",
+    target: "job_44",
+    output: JSON.stringify({ id: "job_44", type: "shell", status: "failed", reason: "exit_nonzero" }),
+    summary: "Checked job_44 · Command failed",
+  },
+  {
+    label: "unparseable output",
+    target: "job_43",
+    output: "",
+    summary: "Checked job_43",
+  },
+  {
+    label: "full job id",
+    target: "job_02wMz5TxvEMoJEDTDGOTil_000000000123",
+    output: JSON.stringify({ id: "job_02wMz5TxvEMoJEDTDGOTil_000000000123", type: "shell", status: "running" }),
+    summary: "Checked job_02wMz5TxvEMoJEDTDGOTil_000000000123 · running",
+  },
+])("job_status: summary for $label is $summary", ({ target, output, summary }) => {
   const d = toolRendererFor("job_status");
-  const args = JSON.stringify({ target: "dlg_42" });
-  const output = JSON.stringify({ id: "dlg_42", type: "delegate", status: "idle" });
-  expect(d.summary(item({ toolName: "job_status", argumentsJSON: args, output }))).toBe("Checked dlg_42 · idle");
-});
-
-test("job_status: summary states the command-outcome statuses under the card's display words", () => {
-  const d = toolRendererFor("job_status");
-  const args = JSON.stringify({ target: "job_44" });
-  const output = JSON.stringify({ id: "job_44", type: "shell", status: "command_exited_nonzero" });
-  expect(d.summary(item({ toolName: "job_status", argumentsJSON: args, output }))).toBe(
-    "Checked job_44 · Command failed",
-  );
-});
-
-test("job_status: summary joins a legacy failed record to the display word by its reason", () => {
-  const d = toolRendererFor("job_status");
-  const args = JSON.stringify({ target: "job_44" });
-  const output = JSON.stringify({ id: "job_44", type: "shell", status: "failed", reason: "exit_nonzero" });
-  expect(d.summary(item({ toolName: "job_status", argumentsJSON: args, output }))).toBe(
-    "Checked job_44 · Command failed",
-  );
-});
-
-test("job_status: falls back to the target arg with no status suffix when output isn't parseable yet", () => {
-  const d = toolRendererFor("job_status");
-  const args = JSON.stringify({ target: "job_43" });
-  expect(d.summary(item({ toolName: "job_status", argumentsJSON: args, output: "" }))).toBe("Checked job_43");
+  const args = JSON.stringify({ target });
+  expect(d.summary(item({ toolName: "job_status", argumentsJSON: args, output }))).toBe(summary);
 });
 
 test("job controls keep same-owner job suffixes distinct in summaries", () => {
@@ -132,35 +146,33 @@ test("job controls keep same-owner job suffixes distinct in summaries", () => {
   }
 });
 
-test("job_status: summary renders the full job id, never a clipped one", () => {
-  const d = toolRendererFor("job_status");
-  const id = "job_02wMz5TxvEMoJEDTDGOTil_000000000123";
-  const output = JSON.stringify({ id, type: "shell", status: "running" });
-  expect(d.summary(item({ toolName: "job_status", argumentsJSON: JSON.stringify({ target: id }), output }))).toBe(
-    `Checked ${id} · running`,
-  );
-});
-
-test("job_status: body falls back to raw text when item.raw is absent (legacy/stored transcript)", () => {
+// Shell job output has no id+status delegate shape, so the structured body
+// is bypassed and the raw text renders through HeadClippedOutputBody.
+test.each([
+  {
+    label: "item.raw is absent (legacy/stored transcript)",
+    output: JSON.stringify({ id: "dlg_42", type: "delegate", status: "idle" }),
+    raw: undefined,
+  },
+  {
+    label: "item.raw is not a delegate status (shell job)",
+    output: JSON.stringify({
+      job_id: "job_99",
+      kind: "shell",
+      status: "completed",
+      started_at: "2026-01-01T00:00:00Z",
+    }),
+    raw: {
+      job_id: "job_99",
+      kind: "shell",
+      status: "completed",
+      started_at: "2026-01-01T00:00:00Z",
+    },
+  },
+])("job_status: body falls back to raw text when $label", ({ output, raw }) => {
   const d = toolRendererFor("job_status");
   const Body = d.body!;
-  const output = JSON.stringify({ id: "dlg_42", type: "delegate", status: "idle" });
-  render(<Body item={item({ toolName: "job_status", output })} live={false} />);
-  expect(screen.getByText(output)).toBeTruthy();
-});
-
-test("job_status: body falls back to raw text when item.raw is not a delegate status (shell job)", () => {
-  const d = toolRendererFor("job_status");
-  const Body = d.body!;
-  const output = JSON.stringify({
-    job_id: "job_99",
-    kind: "shell",
-    status: "completed",
-    started_at: "2026-01-01T00:00:00Z",
-  });
-  render(<Body item={item({ toolName: "job_status", output, raw: JSON.parse(output) })} live={false} />);
-  // Shell job output has no id+status delegate shape, so the structured body
-  // is bypassed and the raw text renders through HeadClippedOutputBody.
+  render(<Body item={item({ toolName: "job_status", output, raw })} live={false} />);
   expect(screen.getByText(output)).toBeTruthy();
 });
 
@@ -223,18 +235,6 @@ test("job_status: delegate ID is a trigger and the footer remains the single Ope
   expect(screen.getAllByRole("button", { name: /Open/ })).toHaveLength(1);
 });
 
-test("job_status: body shows a running status pill", () => {
-  const d = toolRendererFor("job_status");
-  const Body = d.body!;
-  const raw = delegateStatusRaw();
-  const { container } = render(
-    <Body item={item({ toolName: "job_status", output: JSON.stringify(raw), raw })} live={false} />,
-  );
-  const chip = container.querySelector('[data-kind="running"]');
-  expect(chip).toBeTruthy();
-  expect(chip?.className).toContain("alive");
-});
-
 test("job_status: needs_attention stays plumbing - the lifecycle status leads the pill", () => {
   const d = toolRendererFor("job_status");
   const Body = d.body!;
@@ -246,36 +246,6 @@ test("job_status: needs_attention stays plumbing - the lifecycle status leads th
   // (rationale at delegateLifecycleLabel).
   expect(container.querySelector('[data-kind="running"]')).toBeTruthy();
   expect(screen.queryByText("Needs attention")).toBeNull();
-});
-
-test("job_status: idle status does not receive the alive/running tone", () => {
-  const d = toolRendererFor("job_status");
-  const Body = d.body!;
-  const raw = delegateStatusRaw({ status: "idle", running_for_ms: undefined, quiet_for_ms: undefined });
-  const { container } = render(
-    <Body item={item({ toolName: "job_status", output: JSON.stringify(raw), raw })} live={false} />,
-  );
-  // The idle lifecycle classifies as done: neutral tone, never alive/running.
-  const chip = container.querySelector('[data-kind="done"]');
-  expect(chip).toBeTruthy();
-  expect(chip?.className).not.toContain("alive");
-});
-
-test("job_status: idle delegate with failed last outcome shows danger tone", () => {
-  const d = toolRendererFor("job_status");
-  const Body = d.body!;
-  const raw = delegateStatusRaw({
-    status: "idle",
-    running_for_ms: undefined,
-    quiet_for_ms: undefined,
-    last_outcome: { status: "failed", ended_at: "2026-09-01T14:03:21Z" },
-  });
-  const { container } = render(
-    <Body item={item({ toolName: "job_status", output: JSON.stringify(raw), raw })} live={false} />,
-  );
-  const chip = container.querySelector('[data-kind="failed"]');
-  expect(chip).toBeTruthy();
-  expect(chip?.className).toContain("danger");
 });
 
 test("job_status: meta line separators are decoration", () => {
@@ -296,11 +266,31 @@ test("job_status: meta line separators are decoration", () => {
 // StatusDot cadence, and this card's Chip all come from the same row. A
 // finished delegate is idle with a settled last_outcome, and the settled word
 // is asserted directly so a chip stuck on the lifecycle word fails.
+// An idle lifecycle classifies as done: neutral tone, never alive/running;
+// an idle delegate with a failed last outcome shows the danger tone.
 test.each([
   {
-    label: "running",
+    label: "running resumed after prior completed outcome",
     lifecycle: "running",
     outcome: undefined,
+    lastOutcome: {
+      status: "completed",
+      ended_at: "2026-09-01T14:03:21.048695-07:00",
+    },
+    runningForMs: 103652,
+    quietForMs: 617,
+    kind: "running",
+    cadence: "working",
+    tone: "alive",
+    word: "Running",
+  },
+  {
+    label: "running first run with last_outcome omitted",
+    lifecycle: "running",
+    outcome: undefined,
+    lastOutcome: undefined,
+    runningForMs: 103652,
+    quietForMs: 617,
     kind: "running",
     cadence: "working",
     tone: "alive",
@@ -310,6 +300,9 @@ test.each([
     label: "completed",
     lifecycle: "idle",
     outcome: "completed",
+    lastOutcome: { status: "completed" },
+    runningForMs: undefined,
+    quietForMs: undefined,
     kind: "done",
     cadence: "ended",
     tone: "neutral",
@@ -319,6 +312,9 @@ test.each([
     label: "idle",
     lifecycle: "idle",
     outcome: undefined,
+    lastOutcome: undefined,
+    runningForMs: undefined,
+    quietForMs: undefined,
     kind: "done",
     cadence: "ended",
     tone: "neutral",
@@ -328,6 +324,9 @@ test.each([
     label: "stopped",
     lifecycle: "idle",
     outcome: "stopped",
+    lastOutcome: { status: "stopped" },
+    runningForMs: undefined,
+    quietForMs: undefined,
     kind: "stopped",
     cadence: "ended",
     tone: "neutral",
@@ -337,6 +336,9 @@ test.each([
     label: "failed",
     lifecycle: "idle",
     outcome: "failed",
+    lastOutcome: { status: "failed" },
+    runningForMs: undefined,
+    quietForMs: undefined,
     kind: "failed",
     cadence: "failed",
     tone: "danger",
@@ -346,6 +348,9 @@ test.each([
     label: "exhausted",
     lifecycle: "idle",
     outcome: "exhausted",
+    lastOutcome: { status: "exhausted" },
+    runningForMs: undefined,
+    quietForMs: undefined,
     kind: "failed",
     cadence: "failed",
     tone: "attention",
@@ -355,6 +360,9 @@ test.each([
     label: "unknown",
     lifecycle: "unknown",
     outcome: undefined,
+    lastOutcome: undefined,
+    runningForMs: undefined,
+    quietForMs: undefined,
     kind: "unknown",
     cadence: undefined,
     tone: "neutral",
@@ -390,9 +398,9 @@ test.each([
   const raw = delegateStatusRaw({
     id: delegateId,
     status: expected.lifecycle,
-    running_for_ms: undefined,
-    quiet_for_ms: undefined,
-    last_outcome: expected.outcome === undefined ? undefined : { status: expected.outcome },
+    running_for_ms: expected.runningForMs,
+    quiet_for_ms: expected.quietForMs,
+    last_outcome: expected.lastOutcome,
   });
   const statusCard = render(
     <Body item={item({ toolName: "job_status", output: JSON.stringify(raw), raw })} live={false} />,
@@ -570,47 +578,38 @@ test("job_status: body says a failed run's recorded cause, not its reason code",
   expect(screen.getByText(/Last run failed: provider returned 500/)).toBeTruthy();
 });
 
-test("job_status: body renders exhausted outcome reason without danger text", () => {
+// Soft stops are not errors — the diagnostic must not carry the danger class.
+// The reason is a code; the card says it in words (#3327).
+test.each([
+  {
+    label: "exhausted",
+    status: "exhausted",
+    reason: "budget limit reached",
+    text: /Last run exhausted: budget limit reached/,
+  },
+  {
+    label: "stopped",
+    status: "stopped",
+    reason: "stopped_by_parent",
+    text: /Last run stopped: stopped by its coordinator/,
+  },
+  {
+    label: "cancelled",
+    status: "cancelled",
+    reason: "user requested cancel",
+    text: /Last run cancelled: user requested cancel/,
+  },
+])("job_status: body renders $label outcome reason in words without danger text", ({ status, reason, text }) => {
   const d = toolRendererFor("job_status");
   const Body = d.body!;
   const raw = delegateStatusRaw({
     status: "idle",
-    last_outcome: { status: "exhausted", reason: "budget limit reached" },
+    last_outcome: { status, reason },
   });
   render(<Body item={item({ toolName: "job_status", output: JSON.stringify(raw), raw })} live={false} />);
   const diag = screen.getByTestId("delegate-outcome-reason");
   expect(diag).toBeTruthy();
-  expect(screen.getByText(/Last run exhausted: budget limit reached/)).toBeTruthy();
-  // Soft stops are not errors — the diagnostic must not carry the danger class.
-  expect(diag.querySelector("[class]")?.className).not.toMatch(/dangerText/);
-});
-
-test("job_status: body renders stopped outcome reason without danger text", () => {
-  const d = toolRendererFor("job_status");
-  const Body = d.body!;
-  const raw = delegateStatusRaw({
-    status: "idle",
-    last_outcome: { status: "stopped", reason: "stopped_by_parent" },
-  });
-  render(<Body item={item({ toolName: "job_status", output: JSON.stringify(raw), raw })} live={false} />);
-  const diag = screen.getByTestId("delegate-outcome-reason");
-  expect(diag).toBeTruthy();
-  // The reason is a code; the card says it in words (#3327).
-  expect(screen.getByText(/Last run stopped: stopped by its coordinator/)).toBeTruthy();
-  expect(diag.querySelector("[class]")?.className).not.toMatch(/dangerText/);
-});
-
-test("job_status: body renders cancelled outcome with cancelled label", () => {
-  const d = toolRendererFor("job_status");
-  const Body = d.body!;
-  const raw = delegateStatusRaw({
-    status: "idle",
-    last_outcome: { status: "cancelled", reason: "user requested cancel" },
-  });
-  render(<Body item={item({ toolName: "job_status", output: JSON.stringify(raw), raw })} live={false} />);
-  const diag = screen.getByTestId("delegate-outcome-reason");
-  expect(diag).toBeTruthy();
-  expect(screen.getByText(/Last run cancelled: user requested cancel/)).toBeTruthy();
+  expect(screen.getByText(text)).toBeTruthy();
   expect(diag.querySelector("[class]")?.className).not.toMatch(/dangerText/);
 });
 
@@ -651,6 +650,54 @@ test("job_list: body shows the tool's own formatted listing text", () => {
     />,
   );
   expect(screen.getByText(/1 job\(s\)\./)).toBeTruthy();
+});
+
+// Falls back to HeadClippedOutputBody
+test.each([
+  { label: "no items or jobs array", output: '{"status":"ok"}', raw: { status: "ok" } },
+  { label: "non-string id in item", output: '{"items":[{"id":123}]}', raw: { items: [{ id: 123 }] } },
+])("job_list: body with $label falls back to raw output", ({ output, raw }) => {
+  const d = toolRendererFor("job_list");
+  const Body = d.body!;
+  render(
+    <Body
+      item={item({
+        toolName: "job_list",
+        argumentsJSON: JSON.stringify({ target: "dlg_1" }),
+        output,
+        raw,
+      })}
+      live={false}
+    />,
+  );
+  expect(screen.getByText(output)).toBeTruthy();
+});
+
+test("job_list body with item having empty id string renders no row for it", () => {
+  const d = toolRendererFor("job_list");
+  const Body = d.body!;
+  render(
+    <Body
+      item={item({
+        toolName: "job_list",
+        argumentsJSON: JSON.stringify({ target: "dlg_1" }),
+        output: "",
+        raw: {
+          items: [
+            { id: "job_1", type: "shell" },
+            { id: "", description: "no id" },
+          ],
+          count: 2,
+          total: 2,
+        },
+      })}
+      live={false}
+    />,
+  );
+  // Should render one row (the one with non-empty id), not the one with empty id
+  const rows = screen.getAllByTestId("job-list-row");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.textContent).toContain("job_1");
 });
 
 test("stored job_list raw jobs/job_id state remains readable", () => {
@@ -1004,6 +1051,103 @@ test("delegate_send: expanded body renders the sent message as an outgoing chat 
   expect(screen.queryByText(/delegate_id dlg_abc123 · delivered · completed/)).toBeNull();
 });
 
+// CopyButton lives in the delegate_send body (UserMessageView actions slot),
+// NOT in the job_list body. We render the delegate_send body as JSX with proper
+// ToolRenderProps so the component receives { item, live } correctly.
+
+test("delegate_send copy button shows Copied feedback after successful clipboard write", async () => {
+  const user = userEvent.setup();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+
+  const d = toolRendererFor("delegate_send");
+  const Body = d.body!;
+  render(
+    <Body
+      item={item({
+        toolName: "delegate_send",
+        argumentsJSON: JSON.stringify({ message: "hello world" }),
+        output: "",
+      })}
+      live={false}
+    />,
+  );
+
+  const copyButton = screen.getByRole("button", { name: /copy message/i });
+  await user.click(copyButton);
+
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
+  });
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(writeText).toHaveBeenCalledWith("hello world");
+});
+
+// --- CopyButton: clipboard guard ---
+
+test("delegate_send copy button is a no-op when clipboard API is unavailable", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("navigator", {});
+
+  const d = toolRendererFor("delegate_send");
+  const Body = d.body!;
+  render(
+    <Body
+      item={item({
+        toolName: "delegate_send",
+        argumentsJSON: JSON.stringify({ message: "hello world" }),
+        output: "",
+      })}
+      live={false}
+    />,
+  );
+
+  const copyButton = screen.getByRole("button", { name: /copy message/i });
+  await user.click(copyButton);
+
+  // No "Copied" feedback
+  expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+});
+
+test("delegate_send copy button resets Copied state after timeout", async () => {
+  vi.useFakeTimers();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+
+  const d = toolRendererFor("delegate_send");
+  const Body = d.body!;
+  render(
+    <Body
+      item={item({
+        toolName: "delegate_send",
+        argumentsJSON: JSON.stringify({ message: "hello world" }),
+        output: "",
+      })}
+      live={false}
+    />,
+  );
+
+  const copyButton = screen.getByRole("button", { name: /copy message/i });
+  await act(async () => {
+    copyButton.click();
+    await Promise.resolve();
+  });
+
+  expect(writeText).toHaveBeenCalledWith("hello world");
+  expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1_999);
+  });
+  expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+});
+
 // A send whose wait carried results its caller had not yet received (#3906)
 // shows each as an earlier incoming bubble, oldest first, above the reply: a
 // failed one with no text by its reason, its status in the bubble's name.
@@ -1074,39 +1218,48 @@ test("delegate_send: an update a wait carried renders as an earlier update", () 
   expect(within(earlier!).getByTestId("user-bubble").textContent).toBe("Which table?");
 });
 
-test("delegate_send: canonical raw output preserves the delegate response when formatted output has trailing metadata", () => {
-  renderDelegateSendBody({
+test.each([
+  {
+    label: "canonical raw output with trailing metadata",
     output:
       'Exact response\n[delegate_id dlg_abc123 · delivered · completed]\nstructured_result (valid=true): {"ok":true}',
     raw: { output: "Exact response", status: "completed", action: "delivered" },
-  });
-
-  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(
-    "Exact response",
-  );
-  expect(screen.queryByText(/structured_result/)).toBeNull();
-});
-
-test("delegate_send: malformed raw output falls back to the formatted response", () => {
-  renderDelegateSendBody({
+    response: "Exact response",
+  },
+  {
+    label: "malformed raw output",
     output: "formatted response\n[delegate_id dlg_abc123 · delivered · completed]",
     raw: { output: "raw response" },
-  });
-
-  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(
-    "formatted response",
-  );
-});
-
-test("delegate_send: whitespace-only canonical output is treated as absent", () => {
-  renderDelegateSendBody({
+    response: "formatted response",
+  },
+  {
+    label: "whitespace-only canonical output",
     output: "formatted response\n[delegate_id dlg_abc123 · delivered · completed]",
     raw: { action: "delivered", running_in_background: false, output: " \n\t" },
-  });
-
-  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(
-    "formatted response",
-  );
+    response: "formatted response",
+  },
+  {
+    label: "unrecognized output",
+    output: "historical result without a recognized footer",
+    raw: undefined,
+    response: "historical result without a recognized footer",
+  },
+  {
+    label: "footer-like content without separator-delimited fields",
+    output: "[delegate_id this is response text]",
+    raw: undefined,
+    response: "[delegate_id this is response text]",
+  },
+  {
+    label: "complete delegate footer",
+    output: "reply from historical data\n[delegate_id dlg_abc123 · delivered · completed]",
+    raw: undefined,
+    response: "reply from historical data",
+  },
+])("delegate_send: response text for $label is $response", ({ output, raw, response }) => {
+  renderDelegateSendBody({ output, raw });
+  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(response);
+  expect(screen.queryByText(/structured_result/)).toBeNull();
 });
 
 test("delegate_send: raw whitespace-only output is omitted when there is no formatted response", () => {
@@ -1116,6 +1269,27 @@ test("delegate_send: raw whitespace-only output is omitted when there is no form
   });
 
   expect(screen.queryByTestId("delegate-send-response")).toBeNull();
+});
+
+test("delegate_send body with raw state and output renders the raw output as response", () => {
+  const d = toolRendererFor("delegate_send");
+  const Body = d.body!;
+  render(
+    <Body
+      item={item({
+        toolName: "delegate_send",
+        argumentsJSON: JSON.stringify({ message: "hello" }),
+        output: "",
+        raw: {
+          action: "test action",
+          running_in_background: false,
+          output: "delegate reply text",
+        },
+      })}
+      live={false}
+    />,
+  );
+  expect(screen.getByText("delegate reply text")).toBeTruthy();
 });
 
 test("delegate_send: footer-only and in-flight calls omit the Response section", () => {
@@ -1146,25 +1320,59 @@ test("delegate_send: footer-only and in-flight calls omit the Response section",
   expect(screen.queryByTestId("delegate-send-response")).toBeNull();
 });
 
-test("delegate_send: unrecognized output remains visible as the response", () => {
-  renderDelegateSendBody({ output: "historical result without a recognized footer" });
-  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(
-    "historical result without a recognized footer",
+test("delegate_send body returns null when no message and no response", () => {
+  const d = toolRendererFor("delegate_send");
+  const Body = d.body!;
+  const { container } = render(
+    <Body
+      item={item({
+        toolName: "delegate_send",
+        argumentsJSON: "{}",
+        output: "",
+      })}
+      live={false}
+    />,
   );
+  expect(container.firstChild).toBeNull();
 });
 
-test("delegate_send: footer-like response content without separator-delimited fields is preserved", () => {
-  renderDelegateSendBody({ output: "[delegate_id this is response text]" });
-  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(
-    "[delegate_id this is response text]",
-  );
+test.each([
+  ["missing delegate_id prefix", "not_delegate · some action · running in background"],
+  ["empty delegate_id", "delegate_id   · some action · running in background"],
+  ["empty action", "delegate_id dlg_1 ·   · running in background"],
+  ["empty started_job_id", "delegate_id dlg_1 · some action · started_job_id  · running in background"],
+  ["empty wait-ignored reason", "delegate_id dlg_1 · some action · running in background · wait ignored:  "],
+  ["unknown extra field", "delegate_id dlg_1 · some action · running in background · unknown_field"],
+])("delegate_send output with %s preserves the rejected footer as response text", (_case, footer) => {
+  const d = toolRendererFor("delegate_send");
+  const output = `Started delegate\n[${footer}]`;
+  const toolItem = item({ toolName: "delegate_send", argumentsJSON: "{}", output });
+
+  // The rejected footer names no delegate and no status on the line.
+  expect(d.summary(toolItem)).not.toMatch(/dlg_|running/);
+  const Body = d.body!;
+  render(<Body item={toolItem} live={false} />);
+  expect(screen.getByTestId("delegate-send-response").textContent).toContain(`[${footer}]`);
 });
 
-test("delegate_send: a complete delegate footer is stripped from the response text", () => {
-  renderDelegateSendBody({ output: "reply from historical data\n[delegate_id dlg_abc123 · delivered · completed]" });
-  expect(within(screen.getByTestId("delegate-send-response")).getByTestId("user-bubble").textContent).toBe(
-    "reply from historical data",
-  );
+test.each([
+  { label: "watching field", footer: "delegate_id dlg_1 · some action · running in background · watching" },
+  {
+    label: "started_job_id and watching and running",
+    footer: "delegate_id dlg_1 · some action · started_job_id job_42 · running in background · watching",
+  },
+])("delegate_send footer with $label parses", ({ footer }) => {
+  const d = toolRendererFor("delegate_send");
+  const output = `Started delegate\n[${footer}]`;
+  const toolItem = item({ toolName: "delegate_send", argumentsJSON: "{}", output });
+  expect(d.summary(toolItem)).toBe("Sent a message to a delegate · running");
+
+  const Body = d.body!;
+  render(<Body item={toolItem} live={false} />);
+  const response = screen.getByTestId("delegate-send-response");
+  expect(response.textContent).toContain("Started delegate");
+  expect(response.textContent).not.toContain("delegate_id dlg_1");
+  expect(response.textContent).not.toContain("started_job_id job_42");
 });
 
 test("delegate_send preserves wait_ignored_reason in result rendering without inventing a delegate job", () => {

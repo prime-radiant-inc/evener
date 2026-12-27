@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
@@ -249,7 +250,7 @@ func TestAsideSession_ChildRestoresAsSideThread(t *testing.T) {
 	// config-inheritance assertion itself is host-independent and covered by
 	// TestAsideSession_CopiesFullTranscriptAtTip.
 	if !sandbox.Prober(sandbox.RealProber{}).Probe().BwrapCapable && runtime.GOOS == "linux" {
-		t.Skip("no sandbox backend on this host (bubblewrap unavailable)")
+		sandboxtest.SkipWithoutBwrap(t, "no sandbox backend on this host (bubblewrap unavailable)")
 	}
 	stateDir, parentID := buildAsideParentSession(t)
 

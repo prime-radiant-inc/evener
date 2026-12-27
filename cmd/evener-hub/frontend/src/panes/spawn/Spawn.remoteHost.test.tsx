@@ -21,6 +21,7 @@ import { loadDefaultsBlob } from "./spawnDefaults";
 import { resetSpawnDraftsForTests, selectSpawnDirectory, setDraftField } from "./spawnDrafts";
 import {
   accessRowTrigger,
+  answerRemoteHost,
   chooseHost,
   completionDraft,
   expectModelReadsDefault,
@@ -39,8 +40,12 @@ import {
   openWorkingDir,
   pickModel,
   promptField,
+  REMOTE_CREDENTIALED_INSTANCE,
+  REMOTE_SOURCES,
   readyClient,
+  readyRemoteHost,
   renderSpawn,
+  resolvesTo,
   routedDiscoveryDefault,
   SPAWN_PLUGIN_PREVIEW,
   seedSources,
@@ -48,42 +53,14 @@ import {
   settled,
   setupUser,
   setWorkingDir,
+  startButton,
+  submitAndReadStart,
   waitForPluginPreviewState,
+  waitForStartReady,
+  workingDir,
 } from "./spawnTestUtils";
 
 installSpawnTestHooks();
-
-// A remote launch's cwd and model belong to the SELECTED HOST, not this
-// controller, so they must not be written to the global scalar defaults a later
-// LOCAL spawn reads - the remote cwd would default the next local Spawn to a
-// path that usually does not exist here.
-test("a remote launch does not persist its cwd as the controller's global working directory", async () => {
-  const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient();
-  window.history.pushState({}, "", "/new?dir=/srv/app");
-  renderSpawn(fake);
-  await settled();
-
-  // A model plus a cwd: both are host-scoped on a remote submit.
-  await act(async () => {
-    setDraftField(completionDraft("/srv/app"), "model", "openai/gpt-5");
-  });
-  await chooseHost("buildbox");
-  await fillPrompt(user, "run remotely");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-
-  const params = fake.calls.find((c) => c.method === "thread/start")?.params as ThreadStartParams;
-  expect(params.source).toBe("buildbox");
-  expect(params.cwd).toBe("/srv/app");
-  // The controller's global defaults a later LOCAL spawn consults are untouched.
-  expect(localStorage.getItem("evener-hub.spawn-defaults.global.working_dir")).toBeNull();
-  expect(localStorage.getItem("evener-hub.spawn-defaults.global.model")).toBeNull();
-});
 
 // --- remote target: host-scoped project defaults (Component 06b, round eight) ---
 
@@ -99,13 +76,10 @@ const MODEL_A_FALLBACK = "anthropic/claude-sonnet-4-5";
 // minus the host-specific model).
 test("a remote launch's model does not become the cwd's local project default", async () => {
   const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   const fake = readyClient();
   window.history.pushState({}, "", "/new?dir=/srv/app");
-  const mounted = renderSpawn(fake);
+  renderSpawn(fake);
   await settled();
 
   // A host-only model, as the remote hub's own catalog would offer it.
@@ -114,25 +88,13 @@ test("a remote launch's model does not become the cwd's local project default", 
   });
   await chooseHost("buildbox");
   await fillPrompt(user, "run remotely");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-
   // The launch still forwards the model the person configured - the selected
   // host resolves it against its own catalog.
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  const params = await submitAndReadStart(user, fake);
   expect(params.source).toBe("buildbox");
   expect(params.model).toBe("buildbox-only/gpt-5");
   // ...but it is not remembered as this path's local default.
   expect(loadDefaultsBlob("/srv/app").model).toBeUndefined();
-
-  // A later LOCAL spawn of the same path (a fresh page, so fresh drafts) reads
-  // exactly those persisted defaults: Model is untouched, not the host's.
-  mounted.unmount();
-  resetSpawnDraftsForTests();
-  renderSpawn(fake);
-  await settled();
-  expectModelReadsDefault();
-  expect(modelTrigger().textContent).not.toContain("gpt-5");
 });
 
 // The fallback marker is per DRAFT (round eight). SpawnForm is a singleton
@@ -142,10 +104,7 @@ test("a remote launch's model does not become the cwd's local project default", 
 // B's model.
 test("a fallback installed for one draft does not retire another draft's identical sticky model", async () => {
   const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   // Draft B's own sticky default - deliberately the exact string draft A's
   // fallback installs.
   localStorage.setItem("evener-hub.spawn-defaults./tmp/fallback-owner", JSON.stringify({ model: MODEL_A_FALLBACK }));
@@ -153,11 +112,8 @@ test("a fallback installed for one draft does not retire another draft's identic
     f.on("model/list", () => ({
       data: [{ provider: "anthropic", model: "claude-sonnet-4-5", displayName: MODEL_A_FALLBACK }],
     }));
-    f.on("evener/launch/resolve", () => ({
-      effective: { model: "openai/gpt-5.5" }, // openai is not launchable on THIS controller
-      layers: {},
-      provenance: {},
-    }));
+    // openai is not launchable on THIS controller
+    f.on("evener/launch/resolve", resolvesTo({ model: "openai/gpt-5.5" }));
   });
   window.history.pushState({}, "", "/new?dir=/tmp/fallback-installer");
   renderSpawn(fake);
@@ -176,57 +132,87 @@ test("a fallback installed for one draft does not retire another draft's identic
   expect(modelState()).toBe("chosen");
 
   await fillPrompt(user, "run remotely");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  const params = await submitAndReadStart(user, fake);
   expect(params.source).toBe("buildbox");
   expect(params.model).toBe(MODEL_A_FALLBACK);
 });
 
-// A pane remount re-derives the fallback from the complete scoped catalog.
-// The remote switch must still retire that derived controller-side model.
-test("a controller-catalog fallback model is still retired after a pane remount", async () => {
-  const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient((f) => {
-    f.on("model/list", () => ({
-      data: [{ provider: "anthropic", model: "claude-sonnet-4-5", displayName: MODEL_A_FALLBACK }],
-    }));
-    f.on("evener/launch/resolve", () => ({
-      effective: { model: "openai/gpt-5.5" },
-      layers: {},
-      provenance: {},
-    }));
-  });
-  window.history.pushState({}, "", "/new?dir=/tmp/fallback-remount");
-  const mounted = renderSpawn(fake);
-  await settled();
-  await waitFor(() => expect(modelTrigger().textContent).toContain(MODEL_A_FALLBACK));
+// A pane remount re-derives the fallback from the complete scoped catalog. The
+// remote switch must still retire that derived controller-side model. The same
+// defect from the other direction: a fallback installed while the target was
+// local must be retired when the person switches to a remote host. Only a
+// still-fallback-derived value is cleared - a person's own pick is not.
+test.each([
+  ["without a pane remount", "/new?dir=/tmp/remote-fallback-flip", 0],
+  ["after a pane remount", "/new?dir=/tmp/fallback-remount", 1],
+] as const)(
+  "a controller-catalog fallback model is retired when the target becomes remote (%s)",
+  async (_remountCase, dir, remounts) => {
+    const user = setupUser();
+    seedSources(REMOTE_SOURCES);
+    const fake = readyClient((f) => {
+      f.on("model/list", () => ({
+        data: [{ provider: "anthropic", model: "claude-sonnet-4-5", displayName: "anthropic/claude-sonnet-4-5" }],
+      }));
+      // openai is not launchable on THIS controller
+      f.on("evener/launch/resolve", resolvesTo({ model: "openai/gpt-5.5" }));
+      // The selected host also resolves a default this controller cannot serve,
+      // so a fallback that survives the switch would install the controller's
+      // first launchable model on the remote draft.
+      f.on("evener/host/request", (params) => {
+        const method = (params as HostRequestParams).method;
+        if (method === "model/list") {
+          return {
+            data: [{ provider: "anthropic", model: "claude-sonnet-4-5", displayName: "anthropic/claude-sonnet-4-5" }],
+          } as HostForwardedResult;
+        }
+        if (method === "evener/launch/resolve") {
+          return { effective: { model: "openai/gpt-5.5" }, layers: {}, provenance: {} } as HostForwardedResult;
+        }
+        return routedDiscoveryDefault(method);
+      });
+    });
+    window.history.pushState({}, "", dir);
+    const mounted = renderSpawn(fake);
+    await settled();
 
-  // A remount with no navigation keeps the same draft and re-derives its model.
-  mounted.unmount();
-  renderSpawn(fake);
-  await settled();
-  await waitFor(() => expect(modelTrigger().textContent).toContain(MODEL_A_FALLBACK));
+    // Local target: the fallback installs the controller's first launchable model.
+    await waitFor(() => expect(modelTrigger().textContent).toContain("anthropic/claude-sonnet-4-5"));
+    for (let index = 0; index < remounts; index += 1) {
+      // A remount with no navigation keeps the same draft and re-derives its model.
+      mounted.unmount();
+      renderSpawn(fake);
+      await settled();
+      await waitFor(() => expect(modelTrigger().textContent).toContain("anthropic/claude-sonnet-4-5"));
+    }
 
-  await chooseHost("buildbox");
-  await settled();
-  await waitFor(expectModelReadsDefault);
-  expect(modelTrigger().textContent).not.toContain("claude-sonnet-4-5");
+    // Switching to a remote host retires it: it is the controller's model, not
+    // the selected host's.
+    await chooseHost("buildbox");
+    await waitFor(() =>
+      expect(
+        fake.calls.some(
+          (call) =>
+            call.method === "evener/host/request" &&
+            (call.params as HostRequestParams).method === "evener/launch/resolve",
+        ),
+      ).toBe(true),
+    );
+    // Outlast the catalog settle window so a fallback that survives the switch
+    // would install before the retirement assertions run.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    await waitFor(expectModelReadsDefault);
+    expect(modelTrigger().textContent).not.toContain("claude-sonnet-4-5");
 
-  await fillPrompt(user, "run remotely");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
-  expect(params.source).toBe("buildbox");
-  expect(params.model).toBeUndefined();
-  expect(params.modelProvider).toBeUndefined();
-});
+    await fillPrompt(user, "run remotely");
+    const params = await submitAndReadStart(user, fake);
+    expect(params.source).toBe("buildbox");
+    expect(params.model).toBeUndefined();
+    expect(params.modelProvider).toBeUndefined();
+  },
+);
 
 // The complement of the retire rule, and the invariant that keeps it honest: a
 // model the person picked themselves is their own choice (handleModelChange
@@ -234,10 +220,7 @@ test("a controller-catalog fallback model is still retired after a pane remount"
 // not even in a draft where the fallback had installed a different model.
 test("a user's explicit model pick is preserved when the target becomes remote", async () => {
   const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   const fake = readyClient((f) => {
     f.on("model/list", () => ({
       data: [
@@ -247,11 +230,7 @@ test("a user's explicit model pick is preserved when the target becomes remote",
     }));
     // mistral is not launchable on THIS controller, so the fallback fires even
     // though openai (the person's own pick below) is launchable.
-    f.on("evener/launch/resolve", () => ({
-      effective: { model: "mistral/large" },
-      layers: {},
-      provenance: {},
-    }));
+    f.on("evener/launch/resolve", resolvesTo({ model: "mistral/large" }));
   });
   window.history.pushState({}, "", "/new?dir=/tmp/fallback-explicit");
   renderSpawn(fake);
@@ -269,34 +248,32 @@ test("a user's explicit model pick is preserved when the target becomes remote",
   expect(modelState()).toBe("chosen");
 
   await fillPrompt(user, "run remotely");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  const params = await submitAndReadStart(user, fake);
   expect(params.source).toBe("buildbox");
   expect(params.model).toBe("openai/gpt-5");
 });
 
 // The dir-picker's seed (GLOBAL_LAST_WORKING_DIR_KEY) is the CONTROLLER's own
 // browse history: recording a cwd picked while a remote host is selected would
-// open the next LOCAL picker at a path that usually does not exist here.
+// open the next LOCAL picker at a path that usually does not exist here. The
+// controller's own picks keep seeding it.
 test("a cwd picked for a remote target is not recorded as the controller's picker seed", async () => {
   const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   window.history.pushState({}, "", "/new?dir=/tmp/seed-local");
   // The path validator is host-routed (component 07b): the selected host
   // answers for its own filesystem, so the picker's acceptance of the remote
   // path below is the host's verdict.
   renderSpawn(
     readyClient((f) =>
-      f.on("evener/host/request", (params) =>
-        (params as HostRequestParams).method === "evener/path/validate"
-          ? ({ path: "/srv/remote-only", valid: true } as HostForwardedResult)
-          : routedDiscoveryDefault((params as HostRequestParams).method),
-      ),
+      f.on("evener/host/request", (params) => {
+        const method = (params as HostRequestParams).method;
+        if (method === "evener/projects/recent") return { data: ["/srv/remote-pick"] } as HostForwardedResult;
+        if (method === "evener/path/validate") {
+          return { path: (params as { path?: string }).path ?? "", valid: true } as HostForwardedResult;
+        }
+        return routedDiscoveryDefault(method);
+      }),
     ),
   );
   await settled();
@@ -309,6 +286,15 @@ test("a cwd picked for a remote target is not recorded as the controller's picke
   await chooseHost("buildbox");
   localStorage.removeItem(LAST_WORKING_DIR_KEY);
   await setWorkingDir(user, "/srv/remote-only");
+
+  // A remote host's recent folder is also a pick on that host.
+  await user.click(openWorkingDir());
+  await user.click(await screen.findByRole("button", { name: "Open recent /srv/remote-pick" }));
+  const confirm = screen.getByRole("button", { name: "Use this folder" });
+  await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
+  await user.click(confirm);
+
+  expect(workingDir().textContent).toContain("/srv/remote-pick");
   expect(localStorage.getItem(LAST_WORKING_DIR_KEY)).toBeNull();
 });
 
@@ -322,10 +308,7 @@ test("a cwd picked for a remote target is not recorded as the controller's picke
 // all (round nine).
 test("a remote target can select a directory this controller cannot see", async () => {
   const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   const fake = readyClient((f) => {
     // The controller's own filesystem cannot see the path...
     f.on("evener/path/validate", ({ path }) => ({ path, valid: false, error: "no such file or directory" }));
@@ -364,10 +347,7 @@ test("a remote target can select a directory this controller cannot see", async 
 // instead of materializing the folder on the controller.
 test("the picker creates a folder on the selected host, never on the controller", async () => {
   const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   const forwarded: string[] = [];
   const fake = readyClient((f) =>
     f.on("evener/host/request", (params) => {
@@ -410,10 +390,7 @@ test("the picker creates a folder on the selected host, never on the controller"
 // forwarded for the selected host to judge (round nine).
 test("a remote target's advanced path value is not dropped for being invisible here", async () => {
   const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   const schema = {
     options: [
       {
@@ -465,10 +442,7 @@ test("a remote target's advanced path value is not dropped for being invisible h
     agent: "remote-only-agent",
   });
   await fillPrompt(user, "run remotely");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  const params = await submitAndReadStart(user, fake);
   expect(params.source).toBe("buildbox");
   expect(params.launchOverrides).toMatchObject({ agent: "remote-only-agent" });
 });
@@ -479,10 +453,7 @@ test("a remote target's advanced path value is not dropped for being invisible h
 test.each([false, true])(
   "a path judged invalid on the previous host is re-judged once the registry lists the new host (older poll in flight: %s)",
   async (pollInFlight) => {
-    seedSources([
-      { id: "local", label: "Local", kind: "local", online: true },
-      { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-    ]);
+    seedSources(REMOTE_SOURCES);
     const schema = {
       options: [
         {
@@ -582,9 +553,7 @@ test("the host picker keeps its host while the manifest revalidates", async () =
   // Unsettled, the draft's host is still the launch target (only a settled
   // manifest may confirm a fallback), so what the picker shows is what submits.
   await fillPrompt(user, "run remotely");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  const params = await submitAndReadStart(user, fake);
   expect(params.source).toBe("buildbox");
 });
 
@@ -600,10 +569,7 @@ test("the host picker keeps its host while the manifest revalidates", async () =
 // existing sweep tests above.
 test("a remote target keeps the draft's model this controller's catalog calls stale", async () => {
   const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   window.history.pushState({}, "", "/new?dir=/tmp/remote-stale-model");
   localStorage.setItem(
     "evener-hub.spawn-defaults./tmp/remote-stale-model",
@@ -640,9 +606,7 @@ test("a remote target keeps the draft's model this controller's catalog calls st
 
   // A remote launch forwards the model for the selected host to resolve.
   await fillPrompt(user, "run remotely");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  const params = await submitAndReadStart(user, fake);
   expect(params.source).toBe("buildbox");
   expect(params.model).toBe("openai/retired");
 });
@@ -653,10 +617,7 @@ test("a remote target keeps the draft's model this controller's catalog calls st
 // request so the model is still in the draft, and the remount's request - the
 // registration the fix has to refuse - answers immediately.
 test("a draft already on a remote host is never swept by the controller's catalog", async () => {
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   window.history.pushState({}, "", "/new?dir=/tmp/remote-remount-model");
   localStorage.setItem(
     "evener-hub.spawn-defaults./tmp/remote-remount-model",
@@ -715,10 +676,7 @@ test("a draft already on a remote host is never swept by the controller's catalo
 // stale error. The mode change re-validates the stored value (round ten).
 test("a path marked invalid while local reaches the launch after switching host without re-typing", async () => {
   const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   const schema = {
     options: [
       {
@@ -786,9 +744,7 @@ test("a path marked invalid while local reaches the launch after switching host 
   );
 
   await fillPrompt(user, "run remotely");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  const params = await submitAndReadStart(user, fake);
   expect(params.source).toBe("buildbox");
   expect(params.launchOverrides).toMatchObject({ agent: "host-only-agent" });
 });
@@ -809,10 +765,7 @@ const MOUNT_DISCOVERY_METHODS = [
 ] as const;
 
 test("a selected remote host routes every discovery call through evener/host/request", async () => {
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   const fake = new FakeClient("ready");
   const forwarded: Record<string, unknown> = {
     "model/list": {
@@ -862,71 +815,6 @@ test("a selected remote host routes every discovery call through evener/host/req
     expect(fake.calls.some((call) => call.method === method)).toBe(false);
   }
 });
-
-// The "buildbox" host's answers for every discovery call the spawn form can
-// issue. `fail` names methods the remote host refuses (an offline host, a proxy
-// rejection); every other answer is a well-formed empty/minimal response.
-function answerRemoteHost(
-  fake: FakeClient,
-  options: { overrides?: Record<string, unknown>; fail?: readonly string[] } = {},
-): void {
-  const answers: Record<string, unknown> = {
-    "model/list": { data: [{ provider: "openai", model: "gpt-4o", displayName: "openai/gpt-4o" }] },
-    "evener/harnesses/list": { data: [{ id: "evener", label: "evener", kind: "evener" }] },
-    "evener/launch/schema": { options: [] },
-    "evener/launch/resolve": { effective: {}, layers: {}, provenance: {} },
-    "evener/git/head": { head: "main" },
-    "evener/instance/list": { instances: [], availableProviders: [] },
-    "evener/projects/recent": { data: [] },
-    "evener/paths/complete": { data: [] },
-    "evener/path/validate": { path: "", valid: true },
-    "evener/dirs/create": { path: "", created: true },
-    "evener/plugin/preview": { plugins: [] },
-    "evener/spawn/slashCatalog": { commands: [], skills: [] },
-    ...options.overrides,
-  };
-  fake.on("evener/host/request", (params) => {
-    const forwarded = params as HostRequestParams;
-    if (forwarded.host !== "buildbox") throw new Error(`unexpected host "${forwarded.host}"`);
-    if (options.fail?.includes(forwarded.method)) throw new Error(`remote ${forwarded.method} unavailable`);
-    const answer = answers[forwarded.method];
-    // A function answers per call: a host whose answer depends on what is asked
-    // (whether it has a directory, vs the verdict on a field's value).
-    if (typeof answer === "function") return (answer as (params: unknown) => HostForwardedResult)(forwarded.params);
-    return (answer ?? {}) as HostForwardedResult;
-  });
-}
-
-const REMOTE_SOURCES: NavigationManifest["sources"] = [
-  { id: "local", label: "Local", kind: "local", online: true },
-  { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-];
-
-// buildbox's own credentialed provider instance, the same shape readyClient
-// gives the controller. answerRemoteHost's default is an EMPTY registry (what the
-// provider-setup tests want: "configure one on that host to use a model"), so a
-// host that is launch-ready has to say so itself - otherwise providerRequired
-// holds Start disabled and nothing can be submitted.
-const REMOTE_CREDENTIALED_INSTANCE = {
-  name: "anthropic",
-  providerId: "anthropic",
-  protocol: "anthropic",
-  auth: "bearer",
-  implicit: false,
-  isDefault: true,
-  activeSource: "store",
-  hasStoredOAuth: false,
-  credentialRequired: true,
-};
-
-function readyRemoteHost(fake: FakeClient, overrides: Record<string, unknown> = {}): void {
-  answerRemoteHost(fake, {
-    overrides: {
-      "evener/instance/list": { instances: [REMOTE_CREDENTIALED_INSTANCE], availableProviders: [] },
-      ...overrides,
-    },
-  });
-}
 
 // A remote host's catalog describes only that host. The controller's persisted
 // spawn defaults are controller-scoped: sweeping them against another machine's
@@ -1249,7 +1137,7 @@ test("a remote spawn never offers the controller's Connect provider editor", asy
 
   // Controller with no usable instance: the dialog action is still offered.
   await screen.findByRole("button", { name: "Connect provider" });
-  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  expect(startButton().disabled).toBe(true);
 
   await chooseHost("buildbox");
   await waitFor(() => expect(selectedHost()).toBe("Host: buildbox"));
@@ -1258,7 +1146,7 @@ test("a remote spawn never offers the controller's Connect provider editor", asy
   // is a message naming the host, never the controller's editor.
   await screen.findByText(/configure one on that host to use a model/i);
   expect(screen.queryByRole("button", { name: "Connect provider" })).toBeNull();
-  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  expect(startButton().disabled).toBe(true);
 
   // Back on the controller, the editor returns.
   await chooseHost(localHostLabel());
@@ -1325,7 +1213,7 @@ test("switching hosts with the same directory drops the previous host's default-
   seedSources(REMOTE_SOURCES);
   const fake = readyClient((f) => {
     // The controller has no default model: Start reads as model-required.
-    f.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+    f.on("evener/launch/resolve", resolvesTo({}));
     // The remote host's resolve never lands, so only the host key can clear the
     // controller's stale "no default" verdict.
     answerRemoteHost(f, { overrides: { "evener/launch/resolve": new Promise(() => {}) } });
@@ -1387,21 +1275,19 @@ test("an ACP draft uses the remote harness's ID, plain text and no native launch
   expect.soft(routed.filter((call) => native.includes(call.method))).toEqual([]);
   // The remembered read-only choice cannot ride an ACP launch, so Start holds
   // until it is cleared; the start then carries no native launch settings.
-  await user.click(screen.getByTestId("spawn-submit"));
+  await user.click(startButton());
   await waitFor(() => expect(toastKinds()).toContain("error"));
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
   await user.click(accessRowTrigger());
   await user.selectOptions(screen.getByLabelText("Access mode"), "");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() =>
-    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
-      source: "buildbox",
-      harness: acp.id,
-      cwd,
-      input: [{ type: "text", text: prompt }],
-      clientMutationId: expect.any(String),
-    }),
-  );
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toEqual({
+    source: "buildbox",
+    harness: acp.id,
+    cwd,
+    input: [{ type: "text", text: prompt }],
+    clientMutationId: expect.any(String),
+  });
 });
 
 test("switching to a host missing the chosen harness holds Start until a runtime is picked", async () => {
@@ -1422,16 +1308,14 @@ test("switching to a host missing the chosen harness holds Start until a runtime
   const picker = screen.getByLabelText("Harness") as HTMLSelectElement;
   expect(picker.value).toBe("external");
   expect(draft.fields.getState().harness).toBe("external");
-  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  expect(startButton().disabled).toBe(true);
   fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
   await settled();
   expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
   await user.selectOptions(picker, "evener");
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  const started = fake.calls.find((entry) => entry.method === "thread/start");
-  expect(started?.params).toMatchObject({ source: "buildbox", harness: "evener" });
+  await waitForStartReady();
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({ source: "buildbox", harness: "evener" });
 });
 
 // The same defect class for Advanced options: the override map is keyed by the
@@ -1495,15 +1379,15 @@ test("Start is blocked only until the selected host's catalog answers settle", a
   renderSpawn(fake);
   await settled();
   // Nothing about the controller's own catalogs is pending.
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
+  await waitForStartReady();
 
   await chooseHost("buildbox");
   await waitFor(() => expect(selectedHost()).toBe("Host: buildbox"));
   await settled();
-  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  expect(startButton().disabled).toBe(true);
 
   act(() => releaseHarnesses({ data: [{ id: "evener", label: "evener", kind: "evener" }] }));
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
+  await waitForStartReady();
 });
 
 // The persisted defaults a submit writes are controller-scoped localStorage. A
@@ -1523,13 +1407,11 @@ test("a remote submit writes no controller spawn defaults", async () => {
   setDraftField(draft, "source", "buildbox");
   setDraftField(draft, "model", "openai/gpt-4o");
   window.history.pushState({}, "", "/new?dir=/srv/remote-submit");
-  renderSpawn(fake);
+  const mounted = renderSpawn(fake);
   await settled();
 
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  const started = fake.calls.find((entry) => entry.method === "thread/start");
-  expect(started?.params).toMatchObject({ source: "buildbox" });
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({ source: "buildbox", cwd: "/srv/remote-submit" });
 
   // The per-project blob a local spawn of the same path would read is untouched
   // (component 07b review, round four: the cwd key cannot distinguish the two;
@@ -1539,6 +1421,18 @@ test("a remote submit writes no controller spawn defaults", async () => {
   // And the controller-wide scalars a local spawn reads are untouched.
   expect(localStorage.getItem("evener-hub.spawn-defaults.global.model")).toBeNull();
   expect(localStorage.getItem("evener-hub.spawn-defaults.global.working_dir")).toBeNull();
+  // A later LOCAL spawn of the same path (a fresh page for the same directory,
+  // so fresh drafts) reads exactly those persisted defaults: Model is untouched,
+  // not the host's.
+  mounted.unmount();
+  resetSpawnDraftsForTests();
+  window.history.pushState({}, "", "/new?dir=/srv/remote-submit");
+  renderSpawn(fake);
+  await settled();
+  expectWorkingDir("/srv/remote-submit");
+  expect(selectedHost()).toBe(`Host: ${localHostLabel()}`);
+  expectModelReadsDefault();
+  expect(modelTrigger().textContent).not.toContain("gpt-4o");
 });
 
 // --- host-switch hardening (Component 07b review, round four) ---------------
@@ -1564,7 +1458,7 @@ test("the host picker is locked while a submit is in flight", async () => {
   await settled();
 
   await waitFor(() => expect(hostTrigger().getAttribute("aria-disabled")).toBeNull());
-  await user.click(screen.getByTestId("spawn-submit"));
+  await user.click(startButton());
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
 
   expect(hostTrigger().getAttribute("aria-disabled")).toBe("true");
@@ -1614,12 +1508,9 @@ test("a host switch drops an explicit plugin selection the new host never previe
   // The controller's selection is gone with the switch...
   expect(draft.fields.getState().pluginSelection).toEqual({ mode: "default" });
   // ...so the launch hands buildbox no selection at all.
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  const started = fake.calls.find((entry) => entry.method === "thread/start");
-  expect(started?.params).toMatchObject({ source: "buildbox" });
-  const startedParams = started?.params as ThreadStartParams;
-  expect(startedParams.launchOverrides?.enabledPlugins).toBeUndefined();
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({ source: "buildbox" });
+  expect(params.launchOverrides?.enabledPlugins).toBeUndefined();
 });
 
 // Drafts persist at module scope, so a mount can start on a remote host whose
@@ -1644,7 +1535,7 @@ test("a mount that starts on a remote draft waits for that host's catalogs", asy
   renderSpawn(fake);
   await settled();
 
-  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  expect(startButton().disabled).toBe(true);
   // The ⌘/Ctrl+Enter chord reaches the submit path directly, so the guard has to
   // hold there too: nothing may be preflighted while the catalogs are
   // outstanding.
@@ -1659,7 +1550,7 @@ test("a mount that starts on a remote draft waits for that host's catalogs", asy
   expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(0);
 
   act(() => releaseHarnesses({ data: [{ id: "evener", label: "evener", kind: "evener" }] }));
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
+  await waitForStartReady();
 });
 
 // A host change clears harnesses/schemaOptions, so the "settled" stamp for the
@@ -1709,32 +1600,6 @@ test("a switch away and back before the middle host answers keeps the draft", as
   await waitFor(() => expect(draft.fields.getState().harness).toBe("external"));
   expect(draft.fields.getState().advancedOverrides).toEqual({ agent: "controller-agent" });
   expect(draft.fields.getState().advancedValues).toEqual({ agent: { value: "controller-agent" } });
-});
-
-// The directory picker's "last accepted directory" seed is CONTROLLER-wide (the
-// fallback a later local picker opens at): a remote host's path stored there
-// would seed the next local spawn with a directory this hub usually does not
-// have. The controller's own picks keep seeding it.
-test("a remote directory pick never seeds the controller's last-working-dir", async () => {
-  const user = setupUser();
-  seedSources(REMOTE_SOURCES);
-  const fake = readyClient((f) =>
-    answerRemoteHost(f, { overrides: { "evener/projects/recent": { data: ["/srv/remote-pick"] } } }),
-  );
-  connectionStore.getState().connect(fake);
-  const draft = selectSpawnDirectory("/tmp/remote-dir-pick");
-  setDraftField(draft, "source", "buildbox");
-  window.history.pushState({}, "", "/new?dir=/tmp/remote-dir-pick");
-  renderSpawn(fake);
-  await settled();
-
-  await user.click(openWorkingDir());
-  await user.click(await screen.findByRole("button", { name: "Open recent /srv/remote-pick" }));
-  const confirm = screen.getByRole("button", { name: "Use this folder" });
-  await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
-  await user.click(confirm);
-
-  expect(localStorage.getItem(LAST_WORKING_DIR_KEY)).toBeNull();
 });
 
 // Host reconciliation filters the Advanced-options maps to the fields the
@@ -1863,7 +1728,7 @@ test.each([
   renderSpawn(fake);
   await settled();
   expect(routedHostCalls(fake, "evener/harnesses/list", source)).toHaveLength(1);
-  const start = screen.getByTestId("spawn-submit") as HTMLButtonElement;
+  const start = startButton();
   expect.soft(start.disabled).toBe(!starts);
   if (starts) await user.click(start);
   else fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
@@ -1900,8 +1765,7 @@ test.each(["fixture", "evener"])("an unavailable ACP draft starts on %s only aft
   window.history.pushState({}, "", `/new?dir=${cwd}`);
   renderSpawn(fake);
   await settled();
-  const start = screen.getByTestId("spawn-submit") as HTMLButtonElement;
-  expect(start.disabled).toBe(true);
+  expect(startButton().disabled).toBe(true);
   fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
   expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
   expect(draft.fields.getState()).toMatchObject({ harness: "fixture", prompt: "saved task" });
@@ -1914,16 +1778,14 @@ test.each(["fixture", "evener"])("an unavailable ACP draft starts on %s only aft
     await user.click(screen.getByText("Advanced"));
     await user.selectOptions(screen.getByLabelText("Harness"), chosen);
   }
-  await waitFor(() => expect(start.disabled).toBe(false));
-  await user.click(start);
-  await waitFor(() =>
-    expect(fake.calls.find((c) => c.method === "thread/start")?.params).toMatchObject({
-      source: "buildbox",
-      harness: chosen,
-      cwd,
-      input: [{ type: "text", text: "saved task" }],
-    }),
-  );
+  await waitForStartReady();
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
+    source: "buildbox",
+    harness: chosen,
+    cwd,
+    input: [{ type: "text", text: "saved task" }],
+  });
 });
 
 // A refused catalog read (the hub's forwarded-read pool was full, or the host
@@ -2082,10 +1944,9 @@ test("a host whose catalogs all fail still releases Start", async () => {
   renderSpawn(fake);
   await settled();
 
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({ source: "buildbox" });
+  await waitForStartReady();
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({ source: "buildbox" });
 });
 
 // An unavailable manifest is not evidence that the draft's host is gone: it is
@@ -2107,10 +1968,9 @@ test("a remote draft is not silently converted to local while the manifest is un
   // Every host-scoped call went to the draft's own host...
   await waitFor(() => expect(routedHostCalls(fake, "evener/harnesses/list")).toHaveLength(1));
   // ...and the launch carries it, so it runs on buildbox rather than here.
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({ source: "buildbox" });
+  await waitForStartReady();
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({ source: "buildbox" });
 });
 
 // The submit gate covered the harness/schema answers but not the model list, so
@@ -2131,7 +1991,7 @@ test("a previous host's model cannot be submitted while the new host's model lis
   renderSpawn(fake);
   await settled();
   // A local mount is not host-derived, so it stays startable exactly as before.
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
+  await waitForStartReady();
 
   await chooseHost("buildbox");
   await waitFor(() => expect(selectedHost()).toBe("Host: buildbox"));
@@ -2139,16 +1999,15 @@ test("a previous host's model cannot be submitted while the new host's model lis
   // model list is the only thing still outstanding.
   await waitFor(() => expect(routedHostCalls(fake, "evener/harnesses/list")).toHaveLength(1));
   expect(draft.fields.getState().model).toBe("openai/gpt-5");
-  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  expect(startButton().disabled).toBe(true);
   fireEvent.keyDown(promptField(), { key: "Enter", metaKey: true });
   await act(async () => {});
   expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(0);
 
   act(() => remoteModelList.resolve({ data: [{ provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" }] }));
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({ source: "buildbox" });
+  await waitForStartReady();
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({ source: "buildbox" });
 });
 
 // The pane's injected validatePath closes over the host selected when the field
@@ -2346,11 +2205,9 @@ test("a host can start its confirmed native runtime even when its schema rejects
   expect(draft.fields.getState().advancedOverrides).toEqual({ agent: "controller-agent" });
   expect(draft.fields.getState().advancedValues).toEqual({ agent: { value: "controller-agent" } });
 
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  const started = fake.calls.find((entry) => entry.method === "thread/start");
-  expect(started?.params).toMatchObject({
+  await waitForStartReady();
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
     source: "buildbox",
     harness: "custom",
     launchOverrides: { agent: "controller-agent" },
@@ -2399,7 +2256,7 @@ test("a host that answers its schema reconciles the advanced options even when i
   expect(draft.fields.getState().advancedValues).toEqual({ maxRounds: { value: "7" } });
   // ...while the harness whose request never answered stays put.
   expect(draft.fields.getState().harness).toBe("evener");
-  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  expect(startButton().disabled).toBe(true);
 });
 
 // --- round seven -----------------------------------------------------------
@@ -2445,7 +2302,7 @@ test("a host that drops offline while the create dialog is open never creates or
 
   // buildbox says the directory does not exist, so the pane offers to create it
   // - on buildbox, which is also where the draft's model came from.
-  await user.click(screen.getByTestId("spawn-submit"));
+  await user.click(startButton());
   expect(await screen.findByRole("dialog", { name: "Create directory?" })).toBeTruthy();
 
   await act(async () => {
@@ -2529,7 +2386,7 @@ test("a create confirmation waits for the selected host's catalogs before creati
   await settled();
 
   expect(selectedHost()).toBe("Host: buildbox");
-  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  expect(startButton().disabled).toBe(true);
   await user.click(screen.getByRole("button", { name: "Create & start" }));
 
   expect(createDirCallHosts(fake)).toEqual([]);
@@ -2537,7 +2394,7 @@ test("a create confirmation waits for the selected host's catalogs before creati
   expect(screen.getByRole("dialog", { name: "Create directory?" })).toBeTruthy();
 
   act(() => releaseHarnesses({ data: [{ id: "evener", label: "evener", kind: "evener" }] }));
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
+  await waitForStartReady();
 
   fireEvent.click(screen.getByRole("button", { name: "Create & start" }));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));

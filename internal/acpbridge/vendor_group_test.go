@@ -65,12 +65,18 @@ func TestReapVendorGroupEndsSurvivingGroupAndSpendsClaim(t *testing.T) {
 	if err := SaveVendorGroup(dir, "thread", cmd.Process.Pid, started); err != nil {
 		t.Fatal(err)
 	}
+	// The killed leader is a child of this test process: collect it as soon as it
+	// ends, as init does for a departed worker's vendor, so the reap can confirm
+	// the group is gone.
+	collected := make(chan struct{})
+	go func() {
+		defer close(collected)
+		_, _ = cmd.Process.Wait()
+	}()
 	if reaped := ReapVendorGroup(dir, "thread"); reaped != 1 {
 		t.Fatalf("reaped %d groups, want the claimed vendor", reaped)
 	}
-	// The killed leader is a child of this test process: reap it before a
-	// group probe can read it as still present.
-	_, _ = cmd.Process.Wait()
+	<-collected
 	vendorGroupGone(t, cmd.Process.Pid)
 	if reaped := ReapVendorGroup(dir, "thread"); reaped != 0 {
 		t.Fatalf("spent claim reaped %d groups", reaped)
@@ -107,37 +113,46 @@ func TestReapVendorGroupRefusesUnmatchedIdentity(t *testing.T) {
 	}
 }
 
-// A vendor that exits on its own while a descendant keeps running is the leak
-// the claim exists for: the leader is gone from /proc, the group is not, and
-// no new group can have formed under the departed leader's id.
-func TestReapVendorGroupEndsDescendantsAfterLeaderExit(t *testing.T) {
-	dir := t.TempDir()
-	marker := filepath.Join(t.TempDir(), "grandchild-pid")
-	cmd := vendorGroupFixture(t, fmt.Sprintf(`sh -c 'echo $$ > %q; exec sleep 300' & sleep 1`, marker))
+// claimedVendorSurvivor claims a vendor group whose leader has exited and been
+// collected while a descendant keeps running, and returns the group id and the
+// descendant's pid.
+func claimedVendorSurvivor(t *testing.T, stateDir string) (pgid, descendant int) {
+	t.Helper()
+	marker := filepath.Join(t.TempDir(), "descendant-pid")
+	cmd := vendorGroupFixture(t, fmt.Sprintf(`sh -c 'echo $$ > %q; exec sleep 300' & wait`, marker))
 	started, ok := procgroup.ProcessStartTime(cmd.Process.Pid)
 	if !ok {
 		t.Fatal("no group identity")
 	}
-	if err := SaveVendorGroup(dir, "thread", cmd.Process.Pid, started); err != nil {
+	if err := SaveVendorGroup(stateDir, "thread", cmd.Process.Pid, started); err != nil {
 		t.Fatal(err)
 	}
-	var grandchild int
 	testwait.Until(t, "vendor descendant to record its pid", func() bool {
 		data, err := os.ReadFile(marker)
 		if err != nil {
 			return false
 		}
-		grandchild, err = strconv.Atoi(strings.TrimSpace(string(data)))
+		descendant, err = strconv.Atoi(strings.TrimSpace(string(data)))
 		return err == nil
 	})
-	// The leader exits on its own; only the descendant holds the group.
-	if err := cmd.Wait(); err != nil {
+	// End the leader alone; only the descendant holds the group.
+	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
+	_, _ = cmd.Process.Wait()
+	return cmd.Process.Pid, descendant
+}
+
+// A vendor that exits on its own while a descendant keeps running is the leak
+// the claim exists for: the leader is gone from /proc, the group is not, and
+// no new group can have formed under the departed leader's id.
+func TestReapVendorGroupEndsDescendantsAfterLeaderExit(t *testing.T) {
+	dir := t.TempDir()
+	_, descendant := claimedVendorSurvivor(t, dir)
 	if reaped := ReapVendorGroup(dir, "thread"); reaped != 1 {
 		t.Fatalf("reaped %d groups with the leader gone, want the descendants", reaped)
 	}
-	processGone(t, grandchild)
+	processGone(t, descendant)
 }
 
 // A reap that cannot confirm the signaled group left the process table must

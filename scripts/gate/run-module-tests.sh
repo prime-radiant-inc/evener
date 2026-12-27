@@ -325,7 +325,9 @@ fail=0
 failed_modules=()
 
 logpath() { printf '%s/%s.log' "$logdir" "$(printf '%s' "$1" | tr '/.' '__')"; }
-tmppath() { printf '%s/%s/%s' "$logdir" tmp "$(printf '%s' "$1" | tr '/.' '__')"; }
+# Beside the log, not in a directory of its own: every level above the tests'
+# directories is one more that path resolution checks.
+tmppath() { printf '%s/tmp-%s' "$logdir" "$(printf '%s' "$1" | tr '/.' '__')"; }
 
 # --- The gate's single measured run (issue #144) -------------------------
 #

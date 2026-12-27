@@ -363,7 +363,10 @@ describe("the derived seat lifecycle matrix", () => {
       setMutationClientIdentityForTests("matrix-tab-b");
       resetWorkspaceStoreForTests();
       restorePanels({ p1: sessionPanel("p1", "local:shared") });
-      expect(seatOfPane("p1")).not.toBe(seatA);
+      const seatB = seatOfPane("p1");
+      expect(seatA).toBeDefined();
+      expect(seatB).toBeDefined();
+      expect(seatB).not.toBe(seatA);
       setMutationClientIdentityForTests("matrix-tab");
     });
   });
@@ -429,6 +432,7 @@ describe("the derived seat lifecycle matrix", () => {
           },
         },
       });
+      expect(workspaceStore.getState().panes.find((record) => record.id === "p1")?.type).toBe("sessionZoom");
       expect(seatOfPane("p1")).toBe("tab-seat");
     });
   });

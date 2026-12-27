@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ItemModel, ThreadModel, TurnModel } from "./model";
-import { applyHistory, testHydrateV6, toolModelTurn } from "./testing/reducerTestKit";
+import { applyHistory, testHydrateV6, toolModelTurn, wireTurn } from "./testing/reducerTestKit";
 import { markItemTextOmitted } from "./transcriptItems";
 import { mergeTurnHistory, mergeTurnHistoryWithFolds } from "./turnHistoryMerge";
 import type { ThreadItem } from "./types.gen";
@@ -330,7 +330,7 @@ test("mergeTurnHistory counts surviving result output beside a consumed shell's 
 
 test("mergeTurnHistory counts surviving output despite a folded result's discarded text", () => {
   let model = testHydrateV6({
-    turns: [{ id: "turn-live", status: "inProgress", itemsView: "full", items: [] }],
+    turns: [wireTurn("turn-live", [], { status: "inProgress" })],
   });
   const startItem = (item: ThreadItem, at: number): ThreadModel =>
     applyHistory(

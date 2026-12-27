@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { InstanceEntry } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { captureNewTabs, NEW_TAB_POLICY, openedNewTab } from "../../../../shell/openInNewTab.testSupport";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { resetCredentialsStoreForTests } from "../../../../stores/credentials";
+import { instance } from "./credentialsTestUtils";
 import {
   CODEX_AUTH_SCHEME,
   COPILOT_AUTH_SCHEME,
@@ -47,7 +47,15 @@ describe("device OAuth auth schemes cross-language pin", () => {
     // offer the action for each of them rather than for a literal of its own.
     for (const auth of shared) {
       expect(
-        supportsHostDeviceSignIn(instance({ name: `${auth}-instance`, providerId: auth, auth, authModes: ["oauth"] })),
+        supportsHostDeviceSignIn(
+          instance({
+            name: `${auth}-instance`,
+            providerId: auth,
+            protocol: "openai-responses",
+            auth,
+            authModes: ["oauth"],
+          }),
+        ),
       ).toBe(true);
     }
     // Each named scheme stays tied to its own provider's sign-in.
@@ -122,19 +130,6 @@ describe("startOAuthFlow", () => {
 // two fields: `auth` is the resolved transport scheme and `providerId` the
 // registry id the instance is built on (appwire-client's InstanceEntry;
 // cmd/evener-hub/app_instances.go's entryFor fills both).
-function instance(overrides: Partial<InstanceEntry> & Pick<InstanceEntry, "name" | "providerId">): InstanceEntry {
-  return {
-    protocol: "openai-responses",
-    auth: "bearer",
-    implicit: false,
-    isDefault: false,
-    activeSource: "none",
-    hasStoredOAuth: false,
-    credentialRequired: true,
-    ...overrides,
-  };
-}
-
 describe("supportsHostDeviceSignIn", () => {
   test("offers the action for the curated Codex provider", () => {
     expect(
@@ -142,6 +137,7 @@ describe("supportsHostDeviceSignIn", () => {
         instance({
           name: "openai-codex",
           providerId: "openai-codex",
+          protocol: "openai-responses",
           auth: "oauth-openai-codex",
           authModes: ["oauth"],
           implicit: true,
@@ -164,6 +160,7 @@ describe("supportsHostDeviceSignIn", () => {
           name: "work",
           base: "openai",
           providerId: "openai",
+          protocol: "openai-responses",
           auth: "oauth-openai-codex",
           authModes: ["oauth"],
         }),
@@ -200,6 +197,7 @@ describe("supportsHostDeviceSignIn", () => {
           name: "codex-gateway",
           base: "openai-codex",
           providerId: "openai-codex",
+          protocol: "openai-responses",
           auth: "bearer",
           authModes: ["apiKey"],
         }),

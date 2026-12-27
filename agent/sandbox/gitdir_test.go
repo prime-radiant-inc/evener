@@ -113,7 +113,7 @@ func TestClassifyLinkedWorktree(t *testing.T) {
 	main := clean(t.TempDir())
 	newRepository(t, main)
 	wt := filepath.Join(filepath.Dir(main), "linked-wt")
-	gittest.Run(t, main, "worktree", "add", "-q", wt)
+	newWorktree(t, main, wt)
 	wt = clean(wt)
 
 	got, err := ClassifyWorkspace(wt, nil)
@@ -178,16 +178,7 @@ func TestClassifyLinkedWorktree(t *testing.T) {
 func TestClassifySubmodule(t *testing.T) {
 	t.Parallel()
 	requireGit(t)
-	base := clean(t.TempDir())
-	upstream := filepath.Join(base, "upstream")
-	super := filepath.Join(base, "super")
-	gittest.Run(t, base, "init", "-q", "upstream")
-	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
-	gittest.Run(t, base, "init", "-q", "super")
-	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
-	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
-
-	subWT := clean(filepath.Join(super, "sub"))
+	_, subWT := submoduleAt(t, "sub")
 	got, err := ClassifyWorkspace(subWT, nil)
 	if err != nil {
 		t.Fatalf("ClassifyWorkspace: %v", err)
@@ -217,17 +208,8 @@ func TestClassifySubmodule(t *testing.T) {
 func TestClassifyNestedSubmodule(t *testing.T) {
 	t.Parallel()
 	requireGit(t)
-	base := clean(t.TempDir())
-	upstream := filepath.Join(base, "upstream")
-	super := filepath.Join(base, "super")
-	gittest.Run(t, base, "init", "-q", "upstream")
-	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
-	gittest.Run(t, base, "init", "-q", "super")
-	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
 	// A submodule at a subdirectory path → git dir ".git/modules/libs/foo".
-	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "libs/foo")
-
-	subWT := clean(filepath.Join(super, "libs", "foo"))
+	_, subWT := submoduleAt(t, "libs/foo")
 	got, err := ClassifyWorkspace(subWT, nil)
 	if err != nil {
 		t.Fatalf("ClassifyWorkspace: %v", err)
@@ -255,14 +237,7 @@ func TestClassifyNestedSubmodule(t *testing.T) {
 func TestClassifyMainCheckoutWithSubmoduleProtectsModuleConfig(t *testing.T) {
 	t.Parallel()
 	requireGit(t)
-	base := clean(t.TempDir())
-	upstream := filepath.Join(base, "upstream")
-	super := clean(filepath.Join(base, "super"))
-	gittest.Run(t, base, "init", "-q", "upstream")
-	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
-	gittest.Run(t, base, "init", "-q", "super")
-	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
-	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	super, _ := submoduleAt(t, "sub")
 
 	got, err := ClassifyWorkspace(super, nil)
 	if err != nil {
@@ -287,7 +262,7 @@ func TestClassifyMainCheckoutProtectsPerWorktreeConfig(t *testing.T) {
 	main := clean(t.TempDir())
 	newRepository(t, main)
 	wt := main + "-wt"
-	gittest.Run(t, main, "worktree", "add", "-q", wt)
+	newWorktree(t, main, wt)
 	// Force a real per-worktree config.worktree carrying a hooksPath redirect.
 	gittest.Run(t, wt, "config", "extensions.worktreeConfig", "true")
 	gittest.Run(t, wt, "config", "--worktree", "core.hooksPath", "/tmp/evil-hooks")

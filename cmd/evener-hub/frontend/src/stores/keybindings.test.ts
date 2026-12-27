@@ -8,7 +8,8 @@ import {
   serializeChord,
   WireError,
 } from "@evener/appwire-client";
-import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { deferred } from "@evener/appwire-client/testing/deferred";
+import { deferRequest, FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { keybindingsRegistry } from "../keybindings/appRegistry";
@@ -884,14 +885,12 @@ describe("keybindings store: atomic un-apply", () => {
     // Client replacement's un-apply must NOT throw and must roll back: the
     // registry keeps the wedged shape exactly.
     const clientB = new FakeClient("ready");
+    const getResponse = deferred<KeybindingsOverrides>();
     let resolveGet: ((payload: KeybindingsOverrides) => void) | undefined;
-    clientB.on(
-      "evener/settings/keybindings/get",
-      () =>
-        new Promise<KeybindingsOverrides>((resolve) => {
-          resolveGet = resolve;
-        }),
-    );
+    clientB.on("evener/settings/keybindings/get", () => {
+      resolveGet = getResponse.resolve;
+      return getResponse.promise;
+    });
     connectionStore.getState().connect(clientB);
     connectionStore.setState({
       features: { ...(await clientB.connect()).features, keybindingsSettings: true },
@@ -922,7 +921,6 @@ describe("keybindings store: atomic un-apply", () => {
 describe("keybindings store: patch gating", () => {
   test("a patch attempted while a refresh is in flight throws before any wire request", async () => {
     let pending: Promise<KeybindingsOverrides> | undefined;
-    let resolvePending: ((payload: KeybindingsOverrides) => void) | undefined;
     const client = new FakeClient("ready");
     client.on(
       "evener/settings/keybindings/get",
@@ -934,9 +932,8 @@ describe("keybindings store: patch gating", () => {
 
     // A refresh is in flight (hubLoading): its payload can land at ANY
     // revision, so a concurrent PATCH's expectedRevision would race it.
-    pending = new Promise<KeybindingsOverrides>((resolve) => {
-      resolvePending = resolve;
-    });
+    const pendingRefresh = deferred<KeybindingsOverrides>();
+    pending = pendingRefresh.promise;
     const refresh = keybindingsStore.getState().refreshOverrides();
     await nextMacrotask();
     expect(keybindingsStore.getState().hubLoading).toBe(true);
@@ -950,7 +947,7 @@ describe("keybindings store: patch gating", () => {
     // only for writes whose generation has ended (finding 22).
     expect(keybindingsStore.getState().hubError).toBe("Hub keybindings settings are unavailable.");
 
-    resolvePending?.(overridesPayload(1, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
+    pendingRefresh.resolve(overridesPayload(1, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
     await refresh;
     expect(keybindingsStore.getState().hubLoading).toBe(false);
   });
@@ -1255,10 +1252,8 @@ describe("keybindings store: support loss", () => {
     keybindingsRegistry.getState().unregisterBinding("foreign.squatter");
 
     // Support returns; the flap-back refresh hangs in flight.
-    let resolveGet: ((p: KeybindingsOverrides) => void) | undefined;
-    pending = new Promise<KeybindingsOverrides>((resolve) => {
-      resolveGet = resolve;
-    });
+    const pendingGet = deferred<KeybindingsOverrides>();
+    pending = pendingGet.promise;
     connectionStore.setState({
       features: { ...(await client.connect()).features, keybindingsSettings: true },
     });
@@ -1282,7 +1277,7 @@ describe("keybindings store: support loss", () => {
     // follow-up fetch, which lands the hub's truth (revision 4).
     payload = overridesPayload(4, [{ action: ACTIONS.paletteOpen, chord: "Control+Y" }]);
     const getCalls = () => client.calls.filter((c) => c.method === "evener/settings/keybindings/get").length;
-    resolveGet?.(overridesPayload(3, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
+    pendingGet.resolve(overridesPayload(3, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
     pending = undefined;
     await nextMacrotask();
     expect(keybindingsStore.getState().revision).toBe(4);
@@ -1445,14 +1440,12 @@ describe("keybindings store: support flap discards hub state", () => {
   test("a patch response landing after support loss does not apply", async () => {
     const client = new FakeClient("ready");
     client.on("evener/settings/keybindings/get", () => overridesPayload(1, []));
+    const patchResponse = deferred<KeybindingsOverrides>();
     let resolvePatch: ((value: KeybindingsOverrides) => void) | undefined;
-    client.on(
-      "evener/settings/keybindings/patch",
-      () =>
-        new Promise<KeybindingsOverrides>((resolve) => {
-          resolvePatch = resolve;
-        }),
-    );
+    client.on("evener/settings/keybindings/patch", () => {
+      resolvePatch = patchResponse.resolve;
+      return patchResponse.promise;
+    });
     await wireClient(client, true);
 
     const patch = keybindingsStore.getState().patchOverrides([{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
@@ -1480,13 +1473,11 @@ describe("keybindings store: support flap discards hub state", () => {
     // The FIRST get lands normally; the second hangs so support can drop
     // while the refresh is in flight.
     const client = new FakeClient("ready");
-    let rejectGet: ((error: Error) => void) | undefined;
+    const getResponse = deferred<KeybindingsOverrides>();
     let hang = false;
     client.on("evener/settings/keybindings/get", () => {
       if (!hang) return overridesPayload(1, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
-      return new Promise<KeybindingsOverrides>((_, reject) => {
-        rejectGet = reject;
-      });
+      return getResponse.promise;
     });
     await wireClient(client, true);
     expect(keybindingsStore.getState().loaded).toBe(true);
@@ -1508,7 +1499,7 @@ describe("keybindings store: support flap discards hub state", () => {
     // overwrite the support-drop cleanup with a stale "could not load"
     // hubError - the section claims the built-in defaults are in effect
     // (finding 23).
-    rejectGet?.(new Error("socket went away"));
+    getResponse.reject(new Error("socket went away"));
     await refresh;
 
     const state = keybindingsStore.getState();
@@ -1530,14 +1521,12 @@ describe("keybindings store: support flap generation fence", () => {
     const client = new FakeClient("ready");
     let current = overridesPayload(3, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
     client.on("evener/settings/keybindings/get", () => current);
+    const patchResponse = deferred<KeybindingsOverrides>();
     let resolvePatch: ((value: KeybindingsOverrides) => void) | undefined;
-    client.on(
-      "evener/settings/keybindings/patch",
-      () =>
-        new Promise<KeybindingsOverrides>((resolve) => {
-          resolvePatch = resolve;
-        }),
-    );
+    client.on("evener/settings/keybindings/patch", () => {
+      resolvePatch = patchResponse.resolve;
+      return patchResponse.promise;
+    });
     await wireClient(client, true);
 
     const patch = keybindingsStore.getState().patchOverrides([{ action: ACTIONS.paletteOpen, chord: "Control+Y" }]);
@@ -1577,14 +1566,7 @@ describe("keybindings store: support flap generation fence", () => {
   test("a write queued pre-flap rejects after the flap with no wire request", async () => {
     const client = new FakeClient("ready");
     client.on("evener/settings/keybindings/get", () => overridesPayload(1, []));
-    let resolvePatch: ((value: KeybindingsOverrides) => void) | undefined;
-    client.on(
-      "evener/settings/keybindings/patch",
-      () =>
-        new Promise<KeybindingsOverrides>((resolve) => {
-          resolvePatch = resolve;
-        }),
-    );
+    const releasePatch = deferRequest<KeybindingsOverrides>(client, "evener/settings/keybindings/patch");
     await wireClient(client, true);
 
     const first = keybindingsStore.getState().patchOverrides([{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
@@ -1614,7 +1596,7 @@ describe("keybindings store: support flap generation fence", () => {
     // must REJECT at the call-time fence - its generation ended with the
     // flap - having sent no request, and (finding 22) without stamping
     // hubError onto the refreshed state.
-    resolvePatch?.(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
+    releasePatch(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
     await first;
     await expect(second).rejects.toThrow(/unavailable/);
 
@@ -1627,13 +1609,11 @@ describe("keybindings store: support flap generation fence", () => {
     // The first get lands; the flap-back get hangs so a notification can
     // arrive inside the post-flap pre-refresh window.
     const client = new FakeClient("ready");
-    let resolveGet: ((value: KeybindingsOverrides) => void) | undefined;
+    const getResponse = deferred<KeybindingsOverrides>();
     let hang = false;
     client.on("evener/settings/keybindings/get", () => {
       if (!hang) return overridesPayload(3, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
-      return new Promise<KeybindingsOverrides>((resolve) => {
-        resolveGet = resolve;
-      });
+      return getResponse.promise;
     });
     await wireClient(client, true);
 
@@ -1664,7 +1644,7 @@ describe("keybindings store: support flap generation fence", () => {
 
     // The new generation's own refresh is NOT fenced out by the transition
     // bump: revision 5 applies ...
-    resolveGet?.(overridesPayload(5, [{ action: ACTIONS.composerFocus, chord: "Control+M" }]));
+    getResponse.resolve(overridesPayload(5, [{ action: ACTIONS.composerFocus, chord: "Control+M" }]));
     await nextMacrotask();
     expect(keybindingsStore.getState().loaded).toBe(true);
     expect(keybindingsStore.getState().revision).toBe(5);
@@ -1684,14 +1664,12 @@ describe("keybindings store: support flap generation fence", () => {
     client.on("evener/settings/keybindings/get", () =>
       overridesPayload(3, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]),
     );
+    const patchResponse = deferred<KeybindingsOverrides>();
     let resolvePatch: ((value: KeybindingsOverrides) => void) | undefined;
-    client.on(
-      "evener/settings/keybindings/patch",
-      () =>
-        new Promise<KeybindingsOverrides>((resolve) => {
-          resolvePatch = resolve;
-        }),
-    );
+    client.on("evener/settings/keybindings/patch", () => {
+      resolvePatch = patchResponse.resolve;
+      return patchResponse.promise;
+    });
     await wireClient(client, true);
 
     const patch = keybindingsStore.getState().patchOverrides([{ action: ACTIONS.paletteOpen, chord: "Control+Y" }]);
@@ -1809,14 +1787,7 @@ describe("keybindings store: write generation fence", () => {
     // Hub A: get lands immediately; the PATCH hangs so a second write queues.
     const clientA = new FakeClient("ready");
     clientA.on("evener/settings/keybindings/get", () => overridesPayload(1, []));
-    let resolvePatchA: ((value: KeybindingsOverrides) => void) | undefined;
-    clientA.on(
-      "evener/settings/keybindings/patch",
-      () =>
-        new Promise<KeybindingsOverrides>((resolve) => {
-          resolvePatchA = resolve;
-        }),
-    );
+    const releasePatchA = deferRequest<KeybindingsOverrides>(clientA, "evener/settings/keybindings/patch");
     await wireClient(clientA, true);
 
     const first = keybindingsStore.getState().patchOverrides([{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
@@ -1850,7 +1821,7 @@ describe("keybindings store: write generation fence", () => {
     // NO request to B. Without the call-time fence, run #2 would recompute
     // against B's now-loaded state, pass every execution-time guard, and
     // land the A-era edit on B.
-    resolvePatchA?.(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
+    releasePatchA(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
     await first;
     await expect(second).rejects.toThrow(/unavailable/);
 
@@ -1865,14 +1836,7 @@ describe("keybindings store: write generation fence", () => {
     // PATCH, the client is replaced mid-flight, hub B loads cleanly.
     const clientA = new FakeClient("ready");
     clientA.on("evener/settings/keybindings/get", () => overridesPayload(1, []));
-    let resolvePatchA: ((value: KeybindingsOverrides) => void) | undefined;
-    clientA.on(
-      "evener/settings/keybindings/patch",
-      () =>
-        new Promise<KeybindingsOverrides>((resolve) => {
-          resolvePatchA = resolve;
-        }),
-    );
+    const releasePatchA = deferRequest<KeybindingsOverrides>(clientA, "evener/settings/keybindings/patch");
     await wireClient(clientA, true);
 
     const first = keybindingsStore.getState().patchOverrides([{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
@@ -1897,7 +1861,7 @@ describe("keybindings store: write generation fence", () => {
     await nextMacrotask();
     expect(keybindingsStore.getState().loaded).toBe(true);
 
-    resolvePatchA?.(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
+    releasePatchA(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
     await first;
     await expect(second).rejects.toThrow(/unavailable/);
 
@@ -2001,14 +1965,11 @@ describe("keybindings store: notifications during the initial load", () => {
     // (revision 4) the notification announced. Follow-up gets serve the
     // latest.
     const client = new FakeClient("ready");
-    let resolveGet: ((value: KeybindingsOverrides) => void) | undefined;
+    const getResponse = deferred<KeybindingsOverrides>();
     let hang = true;
     const current = overridesPayload(4, [{ action: ACTIONS.railToggle, chord: "Control+R" }]);
     client.on("evener/settings/keybindings/get", () => {
-      if (hang)
-        return new Promise<KeybindingsOverrides>((resolve) => {
-          resolveGet = resolve;
-        });
+      if (hang) return getResponse.promise;
       return current;
     });
     connectionStore.getState().connect(client);
@@ -2031,7 +1992,7 @@ describe("keybindings store: notifications during the initial load", () => {
     // so the pin is exactly ONE additional get (the dirty-flag refetch).
     const getsBefore = client.calls.filter((c) => c.method === "evener/settings/keybindings/get").length;
     hang = false;
-    resolveGet?.(overridesPayload(3, []));
+    getResponse.resolve(overridesPayload(3, []));
     await nextMacrotask();
     expect(keybindingsStore.getState().revision).toBe(4);
 
@@ -2070,14 +2031,7 @@ describe("keybindings store: unsupported write rejection", () => {
   test("rejection due to unsupported support leaves hubError null, whether queued across the drop or composed in it", async () => {
     const client = new FakeClient("ready");
     client.on("evener/settings/keybindings/get", () => overridesPayload(1, []));
-    let resolvePatch: ((value: KeybindingsOverrides) => void) | undefined;
-    client.on(
-      "evener/settings/keybindings/patch",
-      () =>
-        new Promise<KeybindingsOverrides>((resolve) => {
-          resolvePatch = resolve;
-        }),
-    );
+    const releasePatch = deferRequest<KeybindingsOverrides>(client, "evener/settings/keybindings/patch");
     await wireClient(client, true);
 
     const first = keybindingsStore.getState().patchOverrides([{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
@@ -2097,7 +2051,7 @@ describe("keybindings store: unsupported write rejection", () => {
     connectionStore.setState({
       features: { ...(await client.connect()).features, keybindingsSettings: false },
     });
-    resolvePatch?.(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
+    releasePatch(overridesPayload(2, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]));
     await first;
     await expect(second).rejects.toThrow(/unavailable/);
     expect(client.calls.filter((c) => c.method === "evener/settings/keybindings/patch")).toHaveLength(1);
@@ -2134,14 +2088,12 @@ describe("keybindings store: rewire rollback retention (finding 32)", () => {
     // Client B's refresh hangs, so the ONLY hubError in the first phase is
     // the rewire's own rollback signal.
     const clientB = new FakeClient("ready");
+    const getResponse = deferred<KeybindingsOverrides>();
     let resolveGet: ((payload: KeybindingsOverrides) => void) | undefined;
-    clientB.on(
-      "evener/settings/keybindings/get",
-      () =>
-        new Promise<KeybindingsOverrides>((resolve) => {
-          resolveGet = resolve;
-        }),
-    );
+    clientB.on("evener/settings/keybindings/get", () => {
+      resolveGet = getResponse.resolve;
+      return getResponse.promise;
+    });
     connectionStore.getState().connect(clientB);
     connectionStore.setState({
       features: { ...(await clientB.connect()).features, keybindingsSettings: true },

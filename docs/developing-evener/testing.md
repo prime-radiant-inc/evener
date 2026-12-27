@@ -556,22 +556,14 @@ What each check needs beyond the shared contract:
   state root always survives, since `thread/shutdown` stops the daemon without
   deleting the session.
 
-### Live service coverage and host sandbox parity
+### Host sandbox parity
 
 ~~~sh
-EVENER_E2E_LIVE=1 scripts/coverage/e2e-cover.sh --merge-unit
 EVENER_SEATBELT_LIVE=1 go test ./agent/sandbox/ -run TestSeatbeltLive -count=1 -v
 ~~~
 
-These exercise real binaries and services, or the host Seatbelt backend, beyond
-what deterministic unit coverage reaches. Both are manual and platform-specific,
-and neither is required CI. The first needs provider and network services for the
-live scenario scripts; the second needs macOS Seatbelt.
-
-`EVENER_E2E_LIVE` is not a correctness gate, because the coverage script
-intentionally continues past a failing scenario. A missing platform or service is
-a limitation; a live scenario failure has to be read out of the script's output
-rather than treated as coverage success.
+This exercises the host Seatbelt backend, beyond what deterministic unit coverage
+reaches. It is manual, needs macOS Seatbelt, and is not required CI.
 
 ### Launcher health checks, managed-service restart, and SDD/Kata semantics
 
@@ -641,12 +633,25 @@ required aggregate job passes only when every part does:
 | `web` | `web-unit` (`make test-web WEB_PART=`) | `checks` (typecheck, lint and the script tests) and `k/5`, vitest's own shards |
 | | `web-browser` (`make test-web-browser`) | |
 | `tests` | `tests-parts` (`ROOT_FULL=1 WEB=0 make test TEST_SCOPE=root TEST_ROOT_PART=`) | `hub-1/2`, `hub-2/2`, `cli`, `repo`, `index`, `internal`, `rest` |
-| | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1`, `agent-2` |
+| | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1` to `agent-3` |
 | | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages`) | `nonroot-rest` (the agent module's subpackages and every other module) |
 | | `hub-integration` (`make test-hub-integration`) | |
 | `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/8` to `hub-8/8`, `cli`, `repo`, `index-1/2`, `index-2/2`, `internal`, `rest` |
 | `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/6` to `6/6`, `subpackages` |
 | | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
+
+`EVENER_TEST_REAL_BWRAP_REQUIRED=1` fails a test that needs bubblewrap and would
+skip. CI sets it wherever it installs bubblewrap for the agent module's tests:
+
+- `tests / agent-1` to `tests / agent-3` set it for the gate itself, because the
+  main agent package's tests of a sandboxed session run under `-short`. They skip
+  with `sandboxtest.SkipWithoutBwrap`.
+- `tests / nonroot-rest` sets it for a step after the gate, which runs
+  `agent/sandbox`, `agent/execenv`, `agent/internal/hooks` and
+  `agent/internal/mcp` in full. Those tests skip under `-short`; outside
+  `agent/sandbox`, gate one with `sandboxtest.RealBwrap`. The tests in
+  `needsOverlayBwrap` (`agent/sandbox/bwrap_integration_test.go`) may still skip,
+  because the runners' bubblewrap has no overlay support.
 
 `static-build` runs as the build, the vet and the
 `GOOS=windows` vet, `lint-golangci` as three package sets for each of its host

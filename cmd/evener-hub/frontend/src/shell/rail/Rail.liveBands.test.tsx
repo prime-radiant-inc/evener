@@ -23,6 +23,7 @@ import { toastKinds } from "../../widgets/toast/toastTestUtils";
 import { resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
 import { ClientProvider } from "../clientContext";
 import { NeedsYouProvider } from "../NeedsYouProvider";
+import { sessionSummary } from "../needsYouTestUtils";
 import { MOBILE_QUERY, resetMobileViewportForTests, TABLET_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests } from "../workspace";
 import { liveBandRefs, railLiveBands } from "./liveBands";
@@ -46,18 +47,13 @@ afterEach(() => {
 });
 
 function session(id: string, overrides: Partial<NavigationSessionSummary> = {}): NavigationSessionSummary {
-  return {
+  return sessionSummary({
     ref: `local:${id}`,
-    host_id: "local",
     session_id: id,
     title: `Session ${id}`,
     project: "",
-    state: "idle",
-    kind: "session",
-    live: true,
-    children: [],
     ...overrides,
-  };
+  });
 }
 
 // Only the hub boundary is scripted: the Live and needs-you sections it

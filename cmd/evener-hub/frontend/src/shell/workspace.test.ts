@@ -1055,85 +1055,83 @@ describe("layoutJSON / restoreLayout (against a fake DockviewApi)", () => {
     expect(workspaceStore.getState().focusedPaneId).toBeNull();
   });
 
-  test("restoreLayout skips a restored panel whose paneType isn't a real PaneTypeId and recovers the rest", () => {
-    const fake = new FakeDockviewApi();
-    fake.fromJSONBehavior = () => {
-      fake.panels = [
-        { id: "p1", params: { paneType: "not-a-real-type", paneParams: {} } },
-        { id: "p2", params: { paneType: "doc", paneParams: { ref: "a" } } },
-      ];
-      fake.activePanel = { id: "p1" };
-    };
-    registerDockviewApi(asDockviewApi(fake));
-
-    const ok = workspaceStore.getState().restoreLayout({});
-
-    expect(ok).toBe(true);
-    expect(fake.cleared).toBe(false);
-    expect(workspaceStore.getState().panes).toEqual([{ id: "p2", type: "doc", params: { ref: "a" }, slot: "main" }]);
+  const singleDocPane = { id: "p2", type: "doc", params: { ref: "a" }, slot: "main" };
+  const skippedPanelCases = [
     // The skipped panel was the active one; focus falls to the first survivor.
-    expect(workspaceStore.getState().focusedPaneId).toBe("p2");
     // The skipped panel must leave the LIVE api synchronously: the render
     // before DockHost's reconciliation runs every api panel through
     // paneFor(), which throws for the unregistered type.
-    expect(fake.panels.map((p) => p.id)).toEqual(["p2"]);
-    expect(fake.activePanel?.id ?? null).not.toBe("p1");
-  });
-
-  test("restoreLayout skips a restored panel that has no params at all, keeping the rest", () => {
-    const fake = new FakeDockviewApi();
-    fake.fromJSONBehavior = () => {
-      fake.panels = [
+    {
+      name: "restoreLayout skips a restored panel whose paneType isn't a real PaneTypeId and recovers the rest",
+      panels: [
+        { id: "p1", params: { paneType: "not-a-real-type", paneParams: {} } },
+        { id: "p2", params: { paneType: "doc", paneParams: { ref: "a" } } },
+      ],
+      activePanel: { id: "p1" },
+      expectedPanes: [singleDocPane],
+      expectedFocusedPaneId: "p2",
+      livePanelIds: ["p2"],
+      skippedActivePanelId: "p1",
+    },
+    {
+      name: "restoreLayout skips a restored panel that has no params at all, keeping the rest",
+      panels: [
         { id: "p1", params: undefined },
         { id: "p2", params: { paneType: "doc", paneParams: { ref: "a" } } },
-      ];
-      fake.activePanel = { id: "p2" };
-    };
-    registerDockviewApi(asDockviewApi(fake));
-
-    const ok = workspaceStore.getState().restoreLayout({});
-
-    expect(ok).toBe(true);
-    expect(fake.cleared).toBe(false);
-    expect(workspaceStore.getState().panes).toEqual([{ id: "p2", type: "doc", params: { ref: "a" }, slot: "main" }]);
-    expect(workspaceStore.getState().focusedPaneId).toBe("p2");
-  });
-
-  // A REMOVED pane type is the one unregistered-type case registration can
-  // never fix: a layout saved while "sessionNotes" still existed restores a
-  // panel this build can't render. Skipping that panel (DockHost's structural
-  // reconciliation then removes its orphaned dockview panel) recovers every
-  // other pane instead of discarding the whole workspace.
-  test("restoreLayout skips a panel whose paneType this build no longer registers, keeping every other pane", () => {
-    const fake = new FakeDockviewApi();
-    fake.fromJSONBehavior = () => {
-      // "sessionNotes" is no longer in the PaneTypeId union (removed with the
-      // notes sidebar pane); the cast simulates a layout persisted by a build
-      // that still shipped it.
-      fake.panels = [
+      ],
+      activePanel: { id: "p2" },
+      expectedPanes: [singleDocPane],
+      expectedFocusedPaneId: "p2",
+      livePanelIds: ["p2"],
+      skippedActivePanelId: "p1",
+    },
+    // A REMOVED pane type is the one unregistered-type case registration can
+    // never fix: a layout saved while "sessionNotes" still existed restores a
+    // panel this build can't render. Skipping that panel (DockHost's structural
+    // reconciliation then removes its orphaned dockview panel) recovers every
+    // other pane instead of discarding the whole workspace.
+    {
+      name: "restoreLayout skips a panel whose paneType this build no longer registers, keeping every other pane",
+      panels: [
         { id: "p1", params: { paneType: "doc", paneParams: { ref: "a" } } },
+        // "sessionNotes" is no longer in the PaneTypeId union (removed with the
+        // notes sidebar pane); the cast simulates a layout persisted by a build
+        // that still shipped it.
         { id: "p2", params: { paneType: "sessionNotes" as never, paneParams: { ref: "a" } } },
         { id: "p3", params: { paneType: "doc", paneParams: { ref: "b" } } },
-      ];
-      fake.activePanel = { id: "p2" };
-    };
-    registerDockviewApi(asDockviewApi(fake));
+      ],
+      activePanel: { id: "p2" },
+      expectedPanes: [
+        { id: "p1", type: "doc", params: { ref: "a" }, slot: "main" },
+        { id: "p3", type: "doc", params: { ref: "b" }, slot: "secondary" },
+      ],
+      expectedFocusedPaneId: "p1",
+      // ...and the skipped panel left the live api in the same restore, not in
+      // a later reconciliation pass.
+      livePanelIds: ["p1", "p3"],
+      skippedActivePanelId: "p2",
+    },
+  ];
+  test.each(skippedPanelCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    (_name, { panels, activePanel, expectedPanes, expectedFocusedPaneId, livePanelIds, skippedActivePanelId }) => {
+      const fake = new FakeDockviewApi();
+      fake.fromJSONBehavior = () => {
+        fake.panels = panels;
+        fake.activePanel = activePanel;
+      };
+      registerDockviewApi(asDockviewApi(fake));
 
-    const ok = workspaceStore.getState().restoreLayout({});
+      const ok = workspaceStore.getState().restoreLayout({});
 
-    expect(ok).toBe(true);
-    expect(fake.cleared).toBe(false);
-    expect(workspaceStore.getState().panes).toEqual([
-      { id: "p1", type: "doc", params: { ref: "a" }, slot: "main" },
-      { id: "p3", type: "doc", params: { ref: "b" }, slot: "secondary" },
-    ]);
-    // The active panel was the skipped one; focus falls to the first survivor.
-    expect(workspaceStore.getState().focusedPaneId).toBe("p1");
-    // ...and the skipped panel left the live api in the same restore, not in
-    // a later reconciliation pass.
-    expect(fake.panels.map((p) => p.id)).toEqual(["p1", "p3"]);
-    expect(fake.activePanel?.id ?? null).not.toBe("p2");
-  });
+      expect(ok).toBe(true);
+      expect(fake.cleared).toBe(false);
+      expect(workspaceStore.getState().panes).toEqual(expectedPanes);
+      expect(workspaceStore.getState().focusedPaneId).toBe(expectedFocusedPaneId);
+      expect(fake.panels.map((p) => p.id)).toEqual(livePanelIds);
+      expect(fake.activePanel?.id ?? null).not.toBe(skippedActivePanelId);
+    },
+  );
 
   // Restored ids come from a PREVIOUS page load's own independently-
   // numbered counter (nextPaneSeq resets to 0 on every fresh load - see

@@ -4,26 +4,8 @@ import { callsTo, FakeClient, gateSettlements } from "@evener/appwire-client/tes
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { makeJob } from "./schedulesTestUtils";
 import { useSchedules } from "./useSchedules";
-
-function makeJob(overrides: Partial<ScheduleJobView> = {}): ScheduleJobView {
-  return {
-    id: "morning",
-    name: "Morning PR review",
-    enabled: true,
-    cron: "30 8 * * MON-FRI",
-    timezone: "America/Los_Angeles",
-    session: "sticky",
-    model: "anthropic/claude-sonnet-4-5",
-    cwd: "/home/jesse/git/repo",
-    prompt: "Review pull requests opened since the last run.",
-    grace: "6h",
-    maxRun: "45m",
-    keepRuns: 20,
-    createdBy: "file",
-    ...overrides,
-  };
-}
 
 let client: FakeClient;
 

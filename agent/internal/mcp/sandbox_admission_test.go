@@ -20,13 +20,7 @@ import (
 // A stdio server confined by real bubblewrap is admitted as it starts, so it
 // answers the client's first message. The server here echoes what it reads.
 func TestSandboxedStdioServerAnswersItsFirstMessage(t *testing.T) {
-	if testing.Short() {
-		t.Skip("real-bwrap integration test skipped under -short")
-	}
-	facts := sandbox.RealProber{}.Probe()
-	if facts.OS != "linux" || !facts.BwrapCapable || facts.BwrapPath == "" {
-		t.Skip("bwrap not capable on this host")
-	}
+	facts := sandboxtest.RealBwrap(t)
 	facts.Home = t.TempDir()
 	cwd := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
 	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, facts, cwd)

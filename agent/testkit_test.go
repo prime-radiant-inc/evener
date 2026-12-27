@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -178,6 +179,59 @@ func newSession(t *testing.T, opts ...sessionOpt) *Session {
 	return sess
 }
 
+type restoreOpts struct {
+	client  *llm.Client
+	profile *provider.Profile
+	env     execenv.ExecutionEnvironment
+	cfg     RestoreSessionConfig
+}
+
+type restoreOpt func(*restoreOpts)
+
+func withRestoreClient(c *llm.Client) restoreOpt { return func(o *restoreOpts) { o.client = c } }
+func withRestoreProfile(p *provider.Profile) restoreOpt {
+	return func(o *restoreOpts) { o.profile = p }
+}
+func withRestoreEnv(env execenv.ExecutionEnvironment) restoreOpt {
+	return func(o *restoreOpts) { o.env = env }
+}
+func withRestoreConfig(cfg RestoreSessionConfig) restoreOpt {
+	return func(o *restoreOpts) { o.cfg = cfg }
+}
+
+// restoreSession restores the session meta describes from stateDir, failing
+// the test on error and registering Close with t.Cleanup. Without options it
+// restores with meta's model on a scripted "openai" client in a fresh temp
+// workspace.
+func restoreSession(t *testing.T, stateDir string, meta schema.SessionMeta, opts ...restoreOpt) *Session {
+	t.Helper()
+	var o restoreOpts
+	for _, fn := range opts {
+		fn(&o)
+	}
+	client := o.client
+	if client == nil {
+		client = llm.NewClient()
+		client.Register(newFakeAdapter("openai"))
+	}
+	profile := o.profile
+	if profile == nil {
+		profile = NewOpenAIProfile(meta.Model)
+	}
+	env := o.env
+	if env == nil {
+		env = execenv.NewLocalExecutionEnvironment(t.TempDir())
+	}
+	cfg := o.cfg
+	cfg.StateDir = stateDir
+	sess, err := RestoreSessionFromMetaWithConfig(client, profile, env, meta, cfg)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	return sess
+}
+
 // restoreBareResumeSubagent restores the session that meta names with an empty
 // spawn carrier: spawn is never persisted (json:"-"), so only the persisted
 // meta.IsSubagent flag reports the session kind. It is the unit-level shape a
@@ -297,6 +351,146 @@ func tripwireCtx(t *testing.T) context.Context {
 	return ctx
 }
 
+// --- request and history text ---
+
+func requestText(req llm.Request) string {
+	parts := make([]string, 0, len(req.Messages))
+	for _, msg := range req.Messages {
+		parts = append(parts, msg.Text())
+	}
+	return strings.Join(parts, "\n---\n")
+}
+
+func sessionHistoryText(sess *Session) string {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	parts := make([]string, 0, len(sess.history))
+	for _, turn := range sess.history {
+		parts = append(parts, turn.Message.Text())
+	}
+	return strings.Join(parts, "\n---\n")
+}
+
+func requireRequestContainsInOrder(t *testing.T, req llm.Request, needles ...string) {
+	t.Helper()
+	text := requestText(req)
+	pos := 0
+	for _, needle := range needles {
+		i := strings.Index(text[pos:], needle)
+		if i < 0 {
+			t.Fatalf("request text missing %q after offset %d; text:\n%s", needle, pos, text)
+		}
+		pos += i + len(needle)
+	}
+}
+
+func requestContainsText(req llm.Request, want string) bool {
+	for _, message := range req.Messages {
+		if strings.Contains(message.Text(), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func requestContainsUserMarker(req llm.Request, marker string) bool {
+	for _, msg := range req.Messages {
+		if msg.Role == llm.RoleUser && strings.Contains(msg.Text(), marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func conversationRequestContains(req llm.Request, sentinel string) bool {
+	for _, message := range req.Messages {
+		if message.Role == llm.RoleUser && strings.Contains(message.Text(), sentinel) {
+			return true
+		}
+	}
+	return false
+}
+
+// requestsContain reports whether any text content part across any recorded
+// request message contains every wanted substring.
+func requestsContain(reqs []llm.Request, wants ...string) bool {
+	for _, r := range reqs {
+		for _, m := range r.Messages {
+			text := m.Text()
+			all := true
+			for _, w := range wants {
+				if !strings.Contains(text, w) {
+					all = false
+					break
+				}
+			}
+			if all {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// --- tool results ---
+
+// findToolResult returns the tool result for callID in req, or nil.
+func findToolResult(req llm.Request, callID string) *llm.ToolResultData {
+	for _, message := range req.Messages {
+		for _, part := range message.Content {
+			if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
+				return part.ToolResult
+			}
+		}
+	}
+	return nil
+}
+
+func toolResultTextForCall(req llm.Request, callID string) string {
+	for _, message := range req.Messages {
+		for _, part := range message.Content {
+			if part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
+				return fmt.Sprint(part.ToolResult.Content)
+			}
+		}
+	}
+	return ""
+}
+
+// requestToolResult returns req's tool result content for callID.
+func requestToolResult(req llm.Request, callID string) string {
+	for _, message := range req.Messages {
+		for _, part := range message.Content {
+			if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
+				return fmt.Sprint(part.ToolResult.Content)
+			}
+		}
+	}
+	return ""
+}
+
+func findRequestToolResult(messages []llm.Message, callID string) *llm.ToolResultData {
+	for _, message := range messages {
+		for _, part := range message.Content {
+			if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
+				return part.ToolResult
+			}
+		}
+	}
+	return nil
+}
+
+func liveDelegateToolResult(req llm.Request, id string) (llm.ToolResultData, bool) {
+	for _, message := range req.Messages {
+		for _, part := range message.Content {
+			if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == id {
+				return *part.ToolResult, true
+			}
+		}
+	}
+	return llm.ToolResultData{}, false
+}
+
 // --- deterministic clock ---
 
 // frozenTestTime is the canonical fixed instant for tests that need a
@@ -390,4 +584,99 @@ func drainEvents(sess *Session) func() []events.SessionEvent {
 		defer mu.Unlock()
 		return evs
 	}
+}
+
+// drainEventsLossless collects every event without the best-effort channel's
+// full-buffer drops, for tests asserting exact event counts.
+func drainEventsLossless(sess *Session) func() []events.SessionEvent {
+	var evs []events.SessionEvent
+	var mu sync.Mutex
+	done := make(chan struct{})
+	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
+		mu.Lock()
+		evs = append(evs, ev)
+		mu.Unlock()
+	}, func() { close(done) })
+	return func() []events.SessionEvent {
+		<-done
+		mu.Lock()
+		defer mu.Unlock()
+		return evs
+	}
+}
+
+// drainPendingEvents takes every event the session has already published,
+// without waiting for another.
+func drainPendingEvents(sess *Session) []events.SessionEvent {
+	var drained []events.SessionEvent
+	for {
+		select {
+		case event := <-sess.Events():
+			drained = append(drained, event)
+		default:
+			return drained
+		}
+	}
+}
+
+func captureSessionEvents(sess *Session) <-chan []events.SessionEvent {
+	result := make(chan []events.SessionEvent, 1)
+	go func() {
+		var captured []events.SessionEvent
+		for event := range sess.Events() {
+			captured = append(captured, event)
+		}
+		result <- captured
+	}()
+	return result
+}
+
+// captureEvents records the session's events until stop closes the session
+// and drains the channel.
+func captureEvents(s *Session) (seen *[]events.SessionEvent, stop func()) {
+	evs := &[]events.SessionEvent{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ev := range s.Events() {
+			*evs = append(*evs, ev)
+		}
+	}()
+	return evs, func() { s.Close(); <-done }
+}
+
+// collectEvents drains Events() channel into a slice.
+// Returns a pointer to the slice so the goroutine's appends are visible to the caller.
+func collectEvents(sess *Session) (*[]events.SessionEvent, *sync.Mutex, <-chan struct{}) {
+	evs := &[]events.SessionEvent{}
+	var mu sync.Mutex
+	done := make(chan struct{})
+	go func() {
+		for ev := range sess.Events() {
+			mu.Lock()
+			*evs = append(*evs, ev)
+			mu.Unlock()
+		}
+		close(done)
+	}()
+	return evs, &mu, done
+}
+
+func drainSessionEvents(sess *Session) {
+	go func() {
+		for range sess.Events() {
+		}
+	}()
+}
+
+// transcriptWarningOrderingDrainAll closes sess and returns every event on
+// its stream in emission order (mirrors mcpWarningFlushDrainAll).
+func transcriptWarningOrderingDrainAll(t *testing.T, sess *Session) []events.SessionEvent {
+	t.Helper()
+	sess.Close()
+	var evs []events.SessionEvent
+	for ev := range sess.Events() {
+		evs = append(evs, ev)
+	}
+	return evs
 }

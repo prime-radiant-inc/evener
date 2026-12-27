@@ -17,6 +17,7 @@ import {
   OVERVIEW_WIDTH_MIN_TOUCH,
   overviewWidthMax,
   overviewWidthMin,
+  type PrefsStoreState,
   prefsStore,
   readLegacyPreference,
   readTranscriptDisplayLocal,
@@ -57,23 +58,6 @@ afterEach(() => {
 });
 
 describe("defaults (empty localStorage)", () => {
-  test("theme defaults to system", () => {
-    expect(prefsStore.getState().theme).toBe("system");
-  });
-  test("phoneDensity defaults to compact", () => {
-    expect(prefsStore.getState().phoneDensity).toBe("compact");
-  });
-  test("fontSize defaults to m", () => {
-    expect(prefsStore.getState().fontSize).toBe("m");
-  });
-  test("enterToSend defaults to false", () => {
-    expect(prefsStore.getState().enterToSend).toBe(false);
-  });
-  // #4845's ruling: landing at unread replies is opt-in on the web, so the
-  // absent-key default is off even though the phone defaults it on.
-  test("openAtUnreadReplies defaults to false (opt-in, as the phone's is not)", () => {
-    expect(prefsStore.getState().openAtUnreadReplies).toBe(false);
-  });
   // 2026-08-14 reversal (docs/web-ui/decisions.md): title-count is now the
   // one channel that defaults ON - the attention system was otherwise
   // invisible to anyone who never opened Settings. favicon/os/sound stay at
@@ -86,63 +70,15 @@ describe("defaults (empty localStorage)", () => {
       sound: false,
     });
   });
-  test("notificationsLoudScope defaults to asks", () => {
-    expect(prefsStore.getState().notificationsLoudScope).toBe("asks");
-  });
-  // The WCAG 2.1.4 character-key turn-off (the p4 plan's Design decision 3):
-  // the turn-off exists, and the default is ON.
-  test("characterKeyTriggers defaults to true", () => {
-    expect(prefsStore.getState().characterKeyTriggers).toBe(true);
-  });
 });
 
 describe("hydration from existing localStorage", () => {
-  test("reads a previously stored theme", () => {
-    localStorage.setItem(KEY("theme"), "light");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().theme).toBe("light");
-  });
-
-  test("reads a previously stored phoneDensity", () => {
-    localStorage.setItem(KEY("phoneDensity"), "comfortable");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().phoneDensity).toBe("comfortable");
-  });
-
-  test("reads a previously stored fontSize", () => {
-    localStorage.setItem(KEY("fontSize"), "xl");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().fontSize).toBe("xl");
-  });
-
-  // Defaults off, so "1" is the value that actually proves the stored
-  // value wins over the fallback rather than coinciding with it.
-  test("reads a previously stored enterToSend", () => {
-    localStorage.setItem(KEY("enterToSend"), "1");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().enterToSend).toBe(true);
-  });
-
   // Proves "0" never decodes truthy - not branch-reached:
   // the false fallback coincides with "0"'s own decoding.
   test("reads a previously stored enterToSend of '0' as false", () => {
     localStorage.setItem(KEY("enterToSend"), "0");
     resetPrefsStoreForTests();
     expect(prefsStore.getState().enterToSend).toBe(false);
-  });
-
-  test("reads a previously stored openAtUnreadReplies", () => {
-    localStorage.setItem(KEY("openAtUnreadReplies"), "1");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().openAtUnreadReplies).toBe(true);
-  });
-
-  test("reads previously stored notification toggles and loud scope", () => {
-    localStorage.setItem(KEY("notificationsOs"), "1");
-    localStorage.setItem(KEY("notificationsLoudScope"), "all");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().notifications.os).toBe(true);
-    expect(prefsStore.getState().notificationsLoudScope).toBe("all");
   });
 
   // The migration case the 2026-08-14 default flip must not break: a browser
@@ -160,35 +96,6 @@ describe("hydration from existing localStorage", () => {
 });
 
 describe("corrupted/unrecognized localStorage values fall back to the documented default", () => {
-  test("an unrecognized theme string falls back to system", () => {
-    localStorage.setItem(KEY("theme"), "not-a-real-theme");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().theme).toBe("system");
-  });
-
-  test("an unrecognized fontSize falls back to m", () => {
-    localStorage.setItem(KEY("fontSize"), "xxl");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().fontSize).toBe("m");
-  });
-
-  test("an unrecognized transcriptMeasure falls back to reading", () => {
-    localStorage.setItem(KEY("transcriptMeasure"), "huge");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().transcriptMeasure).toBe("reading");
-  });
-
-  test("a non-'1'/'0' boolean pref falls back to its default rather than reading as true", () => {
-    // Every boolean pref this store holds now defaults off, so the fallback
-    // is only observable in this direction: a garbage value must not read as
-    // a truthy "something is stored here" the way a naive `!== null` read
-    // would. readBool's fallback ARGUMENT is what carries the other
-    // direction, and it is a plain parameter shared by every caller.
-    localStorage.setItem(KEY("enterToSend"), "yes");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().enterToSend).toBe(false);
-  });
-
   // Pins the exact regression this store must never reintroduce: the
   // literal string "true" is NOT a valid encoding of true under the "1"/"0"
   // contract (see pinned-key-contract describe block below) - a stray
@@ -199,6 +106,111 @@ describe("corrupted/unrecognized localStorage values fall back to the documented
     localStorage.setItem(KEY("enterToSend"), "true");
     resetPrefsStoreForTests();
     expect(prefsStore.getState().enterToSend).toBe(false); // default, not true
+  });
+});
+
+describe("preference defaults, storage round-trips and bad-value fallback", () => {
+  type PrefValue = string | boolean;
+  type PrefAccess = { read: (state: PrefsStoreState) => PrefValue; save: (value: PrefValue) => void };
+  type PrefCase = { key: keyof typeof accessors; fallback: PrefValue; value: PrefValue; stored: string; bad: string };
+
+  const accessors = {
+    theme: { read: (s) => s.theme, save: (v) => prefsStore.getState().setTheme(v as "system" | "light" | "dark") },
+    phoneDensity: {
+      read: (s) => s.phoneDensity,
+      save: (v) => prefsStore.getState().setPhoneDensity(v as "compact" | "comfortable"),
+    },
+    fontSize: { read: (s) => s.fontSize, save: (v) => prefsStore.getState().setFontSize(v as "s" | "m" | "l" | "xl") },
+    transcriptMeasure: {
+      read: (s) => s.transcriptMeasure,
+      save: (v) => prefsStore.getState().setTranscriptMeasure(v as "reading" | "wide"),
+    },
+    notificationsLoudScope: {
+      read: (s) => s.notificationsLoudScope,
+      save: (v) => prefsStore.getState().setNotificationsLoudScope(v as "asks" | "all"),
+    },
+    sidebarGrouping: {
+      read: (s) => s.sidebarGrouping,
+      save: (v) => prefsStore.getState().setSidebarGrouping(v as "host-project" | "project-host"),
+    },
+    projectSessionOrder: {
+      read: (s) => s.projectSessionOrder,
+      save: (v) => prefsStore.getState().setProjectSessionOrder(v as "createdAt" | "lastActivity"),
+    },
+    liveSessionOrder: {
+      read: (s) => s.liveSessionOrder,
+      save: (v) => prefsStore.getState().setLiveSessionOrder(v as "createdAt" | "lastActivity"),
+    },
+    enterToSend: { read: (s) => s.enterToSend, save: (v) => prefsStore.getState().setEnterToSend(v as boolean) },
+    openAtUnreadReplies: {
+      read: (s) => s.openAtUnreadReplies,
+      save: (v) => prefsStore.getState().setOpenAtUnreadReplies(v as boolean),
+    },
+    characterKeyTriggers: {
+      read: (s) => s.characterKeyTriggers,
+      save: (v) => prefsStore.getState().setCharacterKeyTriggers(v as boolean),
+    },
+    notificationsOs: {
+      read: (s) => s.notifications.os,
+      save: (v) => prefsStore.getState().setNotification("os", v as boolean),
+    },
+  } satisfies Record<string, PrefAccess>;
+
+  // A non-"1"/"0" boolean value must read as the preference's fallback
+  // rather than as a truthy "something is stored here"; readBool's fallback
+  // argument carries whichever default each preference declares.
+  const cases: PrefCase[] = [
+    { key: "theme", fallback: "system", value: "light", stored: "light", bad: "not-a-real-theme" },
+    { key: "phoneDensity", fallback: "compact", value: "comfortable", stored: "comfortable", bad: "giant" },
+    { key: "fontSize", fallback: "m", value: "xl", stored: "xl", bad: "xxl" },
+    { key: "transcriptMeasure", fallback: "reading", value: "wide", stored: "wide", bad: "huge" },
+    { key: "notificationsLoudScope", fallback: "asks", value: "all", stored: "all", bad: "sometimes" },
+    // sidebarGrouping: how the rail's session tree groups - "host-project"
+    // (hosts are the top groups) or "project-host" (today's shape, hosts nested
+    // inside projects). The default keeps single-host projects and hubs flat,
+    // but a multi-host project changes shape out of the box - its rows sit
+    // behind collapsed per-host branches - because the grouping is the
+    // feature, not something the control must unlock first.
+    { key: "sidebarGrouping", fallback: "project-host", value: "host-project", stored: "host-project", bad: "by-vibe" },
+    // projectSessionOrder: the order a project's session rows read in. "Newest
+    // created" is the unchanged default; "recent activity" is opt-in, so an
+    // empty or unrecognized store must keep today's order.
+    {
+      key: "projectSessionOrder",
+      fallback: "createdAt",
+      value: "lastActivity",
+      stored: "lastActivity",
+      bad: "by-vibes",
+    },
+    { key: "liveSessionOrder", fallback: "createdAt", value: "lastActivity", stored: "lastActivity", bad: "by-vibes" },
+    // Defaults off, so "1" is the value that actually proves the stored value
+    // wins over the fallback rather than coinciding with it.
+    { key: "enterToSend", fallback: false, value: true, stored: "1", bad: "yes" },
+    // #4845's ruling: landing at unread replies is opt-in on the web, so the
+    // absent-key default is off even though the phone defaults it on.
+    { key: "openAtUnreadReplies", fallback: false, value: true, stored: "1", bad: "yes" },
+    // The WCAG 2.1.4 character-key turn-off (the p4 plan's Design decision 3):
+    // the turn-off exists, and the default is ON.
+    { key: "characterKeyTriggers", fallback: true, value: false, stored: "0", bad: "yes" },
+    { key: "notificationsOs", fallback: false, value: true, stored: "1", bad: "yes" },
+  ];
+
+  test.each(cases)("$key reads $fallback by default, round-trips $value as $stored, and falls back on $bad", (row) => {
+    const { read, save } = accessors[row.key];
+    expect(read(prefsStore.getState())).toBe(row.fallback);
+    localStorage.setItem(KEY(row.key), row.stored);
+    resetPrefsStoreForTests();
+    expect(read(prefsStore.getState())).toBe(row.value);
+    localStorage.clear();
+    resetPrefsStoreForTests();
+    save(row.value);
+    expect(localStorage.getItem(KEY(row.key))).toBe(row.stored);
+    expect(read(prefsStore.getState())).toBe(row.value);
+    resetPrefsStoreForTests();
+    expect(read(prefsStore.getState())).toBe(row.value);
+    localStorage.setItem(KEY(row.key), row.bad);
+    resetPrefsStoreForTests();
+    expect(read(prefsStore.getState())).toBe(row.fallback);
   });
 });
 
@@ -399,87 +411,6 @@ describe("stale sidebarMode key", () => {
     localStorage.setItem(KEY("sidebarMode"), "rail");
     resetPrefsStoreForTests();
     expect("sidebarMode" in prefsStore.getState()).toBe(false);
-  });
-});
-
-// sidebarGrouping: how the rail's session tree groups - "host-project"
-// (hosts are the top groups) or "project-host" (today's shape, hosts nested
-// inside projects). The default keeps single-host projects and hubs flat,
-// but a multi-host project changes shape out of the box - its rows sit
-// behind collapsed per-host branches - because the grouping is the
-// feature, not something the control must unlock first.
-describe("sidebarGrouping", () => {
-  test("defaults to project-host with nothing persisted", () => {
-    expect(prefsStore.getState().sidebarGrouping).toBe("project-host");
-  });
-
-  test("setSidebarGrouping persists the raw value and updates state", () => {
-    prefsStore.getState().setSidebarGrouping("host-project");
-    expect(localStorage.getItem(KEY("sidebarGrouping"))).toBe("host-project");
-    expect(prefsStore.getState().sidebarGrouping).toBe("host-project");
-  });
-
-  test("round-trips a persisted grouping across a fresh load", () => {
-    prefsStore.getState().setSidebarGrouping("host-project");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().sidebarGrouping).toBe("host-project");
-  });
-
-  test("an unrecognized stored value falls back to project-host", () => {
-    localStorage.setItem(KEY("sidebarGrouping"), "by-vibe");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().sidebarGrouping).toBe("project-host");
-  });
-});
-
-// projectSessionOrder: the order a project's session rows read in. "Newest
-// created" is the unchanged default; "recent activity" is opt-in, so an
-// empty or unrecognized store must keep today's order.
-describe("projectSessionOrder", () => {
-  test("defaults to newest-created with nothing persisted", () => {
-    expect(prefsStore.getState().projectSessionOrder).toBe("createdAt");
-  });
-
-  test("setProjectSessionOrder persists the raw value and updates state", () => {
-    prefsStore.getState().setProjectSessionOrder("lastActivity");
-    expect(localStorage.getItem(KEY("projectSessionOrder"))).toBe("lastActivity");
-    expect(prefsStore.getState().projectSessionOrder).toBe("lastActivity");
-  });
-
-  test("round-trips a persisted order across a fresh load", () => {
-    prefsStore.getState().setProjectSessionOrder("lastActivity");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().projectSessionOrder).toBe("lastActivity");
-  });
-
-  test("an unrecognized stored value falls back to newest-created", () => {
-    localStorage.setItem(KEY("projectSessionOrder"), "by-vibes");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().projectSessionOrder).toBe("createdAt");
-  });
-});
-
-describe("liveSessionOrder", () => {
-  test("defaults to newest-created with nothing persisted", () => {
-    expect(prefsStore.getState().liveSessionOrder).toBe("createdAt");
-  });
-
-  test("setLiveSessionOrder persists the raw value and updates state", () => {
-    prefsStore.getState().setLiveSessionOrder("lastActivity");
-    expect(localStorage.getItem(KEY("liveSessionOrder"))).toBe("lastActivity");
-    expect(prefsStore.getState().liveSessionOrder).toBe("lastActivity");
-  });
-
-  test("round-trips a persisted order across a fresh load", () => {
-    prefsStore.getState().setLiveSessionOrder("lastActivity");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().liveSessionOrder).toBe("lastActivity");
-  });
-
-  test("an unrecognized stored value falls back to newest-created", () => {
-    localStorage.setItem(KEY("liveSessionOrder"), "by-vibes");
-    resetPrefsStoreForTests();
-    expect(prefsStore.getState().liveSessionOrder).toBe("createdAt");
   });
 });
 

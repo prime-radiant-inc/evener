@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import type { SerializedDockview } from "dockview-core";
 import { lazy } from "react";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { MotionProvider } from "../motion";
 import { baseTitle } from "../notifications/title";
 import { openDocBeside } from "../panes/doc/openDoc";
@@ -211,12 +211,6 @@ test("wires the 'Pop out' group-header affordance into the live dockview host", 
   expect(await screen.findByRole("button", { name: "Pop out" })).toBeTruthy();
 });
 
-test("renders the content of a pane opened via workspace.openPane", async () => {
-  workspaceStore.getState().openPane("doc", { ref: "ref_a" });
-  render(<DockHost />);
-  expect(await screen.findByText(/doc pane: ref_a/)).toBeTruthy();
-});
-
 // Dockview moves a panel's DOM into a popout window without re-rendering the
 // panes, so a pane-bound observer would keep watching the opener's document
 // and stop drawing for a window the user is still looking at. PaneHost carries
@@ -224,18 +218,17 @@ test("renders the content of a pane opened via workspace.openPane", async () => 
 test("a pane moved to a popout publishes the popout's document to its subtree", async () => {
   const paneId = workspaceStore.getState().openPane("doc", { ref: "ref_pop" });
   const { frame, doc } = appendPopout();
-  try {
-    render(<DockHost />);
-    const probe = await screen.findByTestId("doc-document-ref_pop");
-    expect(probe.getAttribute("data-pane-document")).toBe("opener");
-
-    act(() => {
-      chromeStore.getState().setPaneDocumentFor(paneId, doc);
-    });
-    await waitFor(() => expect(probe.getAttribute("data-pane-document")).toBe("popout"));
-  } finally {
+  onTestFinished(() => {
     frame.remove();
-  }
+  });
+  render(<DockHost />);
+  const probe = await screen.findByTestId("doc-document-ref_pop");
+  expect(probe.getAttribute("data-pane-document")).toBe("opener");
+
+  act(() => {
+    chromeStore.getState().setPaneDocumentFor(paneId, doc);
+  });
+  await waitFor(() => expect(probe.getAttribute("data-pane-document")).toBe("popout"));
 });
 
 // kata fmtz: a pane's own component is React.lazy() (paneRegistry.ts's
@@ -281,41 +274,40 @@ test("cancels toggle-open focus when a panel deactivates before its lazy pane mo
   });
   registerPane({ ...originalDetails, component: lazy(() => pendingChunk) });
 
-  try {
-    const main = workspaceStore.getState().openPane("doc", { ref: "ref_main" });
-    render(<DockHost />);
-    await screen.findByText(/doc pane: ref_main/);
-
-    const delayed = await act(
-      async () => workspaceStore.getState().togglePane("sessionDetails", { ref: "ref_delayed" }).paneId,
-    );
-    expect(await screen.findByRole("status", { name: "Loading" })).toBeTruthy();
-    expect(screen.queryByText("delayed details body")).toBeNull();
-
-    act(() => {
-      workspaceStore.getState().focusPane(main);
-    });
-    await vi.waitFor(() => expect(tabIsActive("Doc ref_main")).toBe(true));
-
-    const previousFocus = document.createElement("button");
-    document.body.append(previousFocus);
-    previousFocus.focus();
-    act(() => {
-      workspaceStore.getState().focusPane(delayed);
-    });
-    expect(await screen.findByRole("status", { name: "Loading" })).toBeTruthy();
-    await act(async () => {
-      resolveChunk();
-      await pendingChunk;
-    });
-    expect(await screen.findByText("delayed details body")).toBeTruthy();
-
-    expect(document.activeElement).toBe(previousFocus);
-    expect(document.activeElement).not.toBe(document.querySelector('[data-pane-scaffold="delayed-details"]'));
-    previousFocus.remove();
-  } finally {
+  onTestFinished(() => {
     registerPane(originalDetails);
-  }
+  });
+  const main = workspaceStore.getState().openPane("doc", { ref: "ref_main" });
+  render(<DockHost />);
+  await screen.findByText(/doc pane: ref_main/);
+
+  const delayed = await act(
+    async () => workspaceStore.getState().togglePane("sessionDetails", { ref: "ref_delayed" }).paneId,
+  );
+  expect(await screen.findByRole("status", { name: "Loading" })).toBeTruthy();
+  expect(screen.queryByText("delayed details body")).toBeNull();
+
+  act(() => {
+    workspaceStore.getState().focusPane(main);
+  });
+  await vi.waitFor(() => expect(tabIsActive("Doc ref_main")).toBe(true));
+
+  const previousFocus = document.createElement("button");
+  document.body.append(previousFocus);
+  previousFocus.focus();
+  act(() => {
+    workspaceStore.getState().focusPane(delayed);
+  });
+  expect(await screen.findByRole("status", { name: "Loading" })).toBeTruthy();
+  await act(async () => {
+    resolveChunk();
+    await pendingChunk;
+  });
+  expect(await screen.findByText("delayed details body")).toBeTruthy();
+
+  expect(document.activeElement).toBe(previousFocus);
+  expect(document.activeElement).not.toBe(document.querySelector('[data-pane-scaffold="delayed-details"]'));
+  previousFocus.remove();
 });
 
 // A breakpoint crossing unmounts DockHost while the workspace still considers
@@ -327,22 +319,21 @@ test("a host teardown preserves the still-focused pane's pending focus marker", 
   const pendingChunk = new Promise<{ default: typeof FocusFixture }>(() => {});
   registerPane({ ...originalDetails, component: lazy(() => pendingChunk) });
 
-  try {
-    workspaceStore.getState().openPane("doc", { ref: "ref_main" });
-    const view = render(<DockHost />);
-    await screen.findByText(/doc pane: ref_main/);
-
-    const delayed = await act(
-      async () => workspaceStore.getState().togglePane("sessionDetails", { ref: "ref_swap" }).paneId,
-    );
-    expect(await screen.findByRole("status", { name: "Loading" })).toBeTruthy();
-    expect(workspaceStore.getState().focusedPaneId).toBe(delayed);
-
-    view.unmount();
-    expect(consumePaneFocus(delayed)).toBe(true);
-  } finally {
+  onTestFinished(() => {
     registerPane(originalDetails);
-  }
+  });
+  workspaceStore.getState().openPane("doc", { ref: "ref_main" });
+  const view = render(<DockHost />);
+  await screen.findByText(/doc pane: ref_main/);
+
+  const delayed = await act(
+    async () => workspaceStore.getState().togglePane("sessionDetails", { ref: "ref_swap" }).paneId,
+  );
+  expect(await screen.findByRole("status", { name: "Loading" })).toBeTruthy();
+  expect(workspaceStore.getState().focusedPaneId).toBe(delayed);
+
+  view.unmount();
+  expect(consumePaneFocus(delayed)).toBe(true);
 });
 
 // --- the two-slot layout: one main pane, everything else to its right ----
@@ -386,23 +377,6 @@ function tabIsActive(title: string): boolean {
     throw new Error(`expected exactly one tab titled ${JSON.stringify(title)}, found ${tabs.length}`);
   return tabs[0]?.classList.contains("dv-active-tab") ?? false;
 }
-
-test("a second pane opens in a group to the RIGHT of the main pane, not stacked on it", async () => {
-  workspaceStore.getState().openPane("doc", { ref: "ref_a" });
-  render(<DockHost />);
-  await screen.findByText(/doc pane: ref_a/);
-  expect(document.querySelectorAll(".dv-groupview")).toHaveLength(1);
-
-  act(() => {
-    workspaceStore.getState().openPane("doc", { ref: "ref_b" });
-  });
-
-  await screen.findByText(/doc pane: ref_b/);
-  // Two groups side by side, so both panes are visible at once - the main pane
-  // is never covered by something opened next to it.
-  expect(document.querySelectorAll(".dv-groupview")).toHaveLength(2);
-  expect(screen.getByText(/doc pane: ref_a/)).toBeTruthy();
-});
 
 test("a third pane joins the existing right-hand group rather than making a third column", async () => {
   workspaceStore.getState().openPane("doc", { ref: "ref_a" });
@@ -732,6 +706,7 @@ test("a lone secondary pane has a reachable native close control, and closing it
   const beside = await act(async () => workspaceStore.getState().openPane("doc", { ref: "ref_a" })); // e.g. a file's "Open beside"
   await screen.findByText(/doc pane: ref_a/);
   expect(document.querySelectorAll(".dv-groupview")).toHaveLength(2);
+  expect(screen.getByText(/doc pane: ref_main/)).toBeTruthy();
 
   // The affordance itself: a visible tab, with a close control inside it.
   expect(visibleTabTexts()).toEqual(["Doc ref_a"]);
@@ -758,7 +733,7 @@ test("a lone secondary pane has a reachable native close control, and closing it
 test("the main pane offers no way to close it - it is replaceable, not closeable", async () => {
   workspaceStore.getState().openPane("doc", { ref: "ref_a" });
   render(<DockHost />);
-  await screen.findByText(/doc pane: ref_a/);
+  expect(await screen.findByText(/doc pane: ref_a/)).toBeTruthy();
 
   // No tab bar, therefore no REACHABLE native (x), and no other close control.
   // Counted through the same visible-header filter visibleTabTexts uses, not a
@@ -777,7 +752,7 @@ test("the main pane offers no way to close it - it is replaceable, not closeable
   act(() => {
     workspaceStore.getState().closePane(workspaceStore.getState().mainPane()!.id);
   });
-  await screen.findByText("No session open");
+  expect(await screen.findByText("No session open")).toBeTruthy();
   expect(workspaceStore.getState().mainPane()?.type).toBe("welcome");
 });
 
@@ -808,19 +783,6 @@ test("navigating from the boot welcome pane to a real pane replaces it in the ma
   expect(screen.queryByText("No session open")).toBeNull();
   expect(document.querySelectorAll(".dv-groupview")).toHaveLength(1); // one column, not a split
   expect(workspaceStore.getState().mainPane()?.type).toBe("doc");
-});
-
-test("closing the only main pane relaunches welcome in the main slot", async () => {
-  const main = workspaceStore.getState().openPane("doc", { ref: "ref_a" });
-  render(<DockHost />);
-  await screen.findByText(/doc pane: ref_a/);
-
-  act(() => {
-    workspaceStore.getState().closePane(main);
-  });
-
-  expect(await screen.findByText("No session open")).toBeTruthy();
-  expect(workspaceStore.getState().mainPane()?.type).toBe("welcome");
 });
 
 test("closing the main pane relaunches welcome there without promoting a right-hand pane", async () => {
@@ -1038,25 +1000,6 @@ test("workspace.closePane removes the dockview tab", async () => {
     expect(visibleTabTexts()).toEqual(["Doc ref_b"]);
   });
   expect(screen.getByText(/doc pane: ref_b/)).toBeTruthy();
-});
-
-test("workspace.focusPane activates the corresponding dockview tab", async () => {
-  workspaceStore.getState().openPane("doc", { ref: "ref_main" });
-  render(<DockHost />);
-  await screen.findByText(/doc pane: ref_main/);
-  const first = await act(async () => workspaceStore.getState().openPane("doc", { ref: "ref_a" }));
-  await screen.findByText(/doc pane: ref_a/);
-  act(() => {
-    workspaceStore.getState().openPane("doc", { ref: "ref_b" });
-  }); // focused initially
-  await screen.findByText(/doc pane: ref_b/);
-
-  act(() => {
-    workspaceStore.getState().focusPane(first);
-  });
-
-  expect(await screen.findByText(/doc pane: ref_a \(focused=true\)/)).toBeTruthy();
-  expect(tabIsActive("Doc ref_a")).toBe(true);
 });
 
 // --- session pane tab titles: PaneTitleCtx <-> the real threads store -----
@@ -1309,37 +1252,36 @@ test("job tabs use their own hydrated titles without extra reads or cross-owner 
   connectionStore.getState().connect(fake);
   workspaceStore.getState().openPane("doc", { ref: "main" });
   const build = workspaceStore.getState().openPane("transcript", { ref: "job:same", parentRef: "owner:a" });
-  try {
-    await act(async () => {
-      render(
-        <ClientProvider client={fake}>
-          <DockHost />
-        </ClientProvider>,
-      );
-    });
-    await screen.findByRole("heading", { name: "Release build" });
-    expect(await screen.findByRole("tab", { name: "Release build" })).toBeTruthy();
-    act(() => {
-      workspaceStore.getState().openPane("transcript", { ref: "job:same", parentRef: "owner:b" });
-    });
-    await screen.findByRole("heading", { name: "Release monitor" });
-    expect(await screen.findByRole("tab", { name: "Release monitor" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Release build" })).toBeTruthy();
-    act(() => {
-      threadsStore.setState({ threads: new Map([["unrelated", fixtureThread("unrelated", { name: "Other work" })]]) });
-    });
-    expect(screen.getByRole("tab", { name: "Release monitor" })).toBeTruthy();
-    act(() => {
-      workspaceStore.getState().closePane(build);
-    });
-    expect(screen.queryByRole("tab", { name: "Release build" })).toBeNull();
-    expect(screen.getByRole("tab", { name: "Release monitor" })).toBeTruthy();
-    expect(fake.calls.filter((call) => call.method === "evener/jobs/get")).toHaveLength(2);
-    expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
-  } finally {
+  onTestFinished(() => {
     cleanup();
     resetConnectionStoreForTests();
-  }
+  });
+  await act(async () => {
+    render(
+      <ClientProvider client={fake}>
+        <DockHost />
+      </ClientProvider>,
+    );
+  });
+  await screen.findByRole("heading", { name: "Release build" });
+  expect(await screen.findByRole("tab", { name: "Release build" })).toBeTruthy();
+  act(() => {
+    workspaceStore.getState().openPane("transcript", { ref: "job:same", parentRef: "owner:b" });
+  });
+  await screen.findByRole("heading", { name: "Release monitor" });
+  expect(await screen.findByRole("tab", { name: "Release monitor" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Release build" })).toBeTruthy();
+  act(() => {
+    threadsStore.setState({ threads: new Map([["unrelated", fixtureThread("unrelated", { name: "Other work" })]]) });
+  });
+  expect(screen.getByRole("tab", { name: "Release monitor" })).toBeTruthy();
+  act(() => {
+    workspaceStore.getState().closePane(build);
+  });
+  expect(screen.queryByRole("tab", { name: "Release build" })).toBeNull();
+  expect(screen.getByRole("tab", { name: "Release monitor" })).toBeTruthy();
+  expect(fake.calls.filter((call) => call.method === "evener/jobs/get")).toHaveLength(2);
+  expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
 });
 
 // Fix 1: proof PaneTab is actually wired into the live dockview host (not
@@ -1447,7 +1389,24 @@ function inspectionRecord(id: string): OpenPaneRecord {
   return pane;
 }
 
+async function reloadDockHost(
+  view: { unmount: () => void },
+  saved: SerializedDockview,
+  mount: () => ReturnType<typeof render>,
+  beforeMount?: () => void,
+): Promise<void> {
+  view.unmount();
+  resetWorkspaceStoreForTests();
+  localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
+  beforeMount?.();
+  await act(async () => mount());
+}
+
 async function mountedSecondaryInspector() {
+  onTestFinished(() => {
+    cleanup();
+    resetConnectionStoreForTests();
+  });
   const client = cascadeClient((ref) =>
     cascadeContext(ref, ref === "grandchild" ? ["root", "child"] : ref === "child" ? ["root"] : []),
   );
@@ -1482,9 +1441,8 @@ async function mountedSecondaryInspector() {
     api,
     view,
     mount,
-    dispose() {
-      cleanup();
-      resetConnectionStoreForTests();
+    reloadWith(saved: SerializedDockview, beforeMount?: () => void) {
+      return reloadDockHost(view, saved, mount, beforeMount);
     },
   };
 }
@@ -1497,76 +1455,68 @@ function inspectorPanel(layout: SerializedDockview, id: string) {
 
 test("cascade tabs keep the selected leaf title across pop, drill and native reactivation", async () => {
   const fixture = await mountedSecondaryInspector();
-  try {
-    const { api, mainId, neighborId, inspectorId } = fixture;
-    expect(api.getPanel(inspectorId)?.title).toBe("child");
-    // The origin conversation never renders in the pane, so the cascade
-    // cannot pop to it; a deeper drill leaves a real ancestor to pop to.
-    await act(async () =>
-      enterAgentCascade(
-        activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "edge-grandchild" }),
-        inspectorId,
-      ),
-    );
-    expect(api.getPanel(inspectorId)?.title).toBe("grandchild");
-    await act(async () => popAgentCascade(inspectorId, "child"));
-    expect(api.getPanel(inspectorId)?.title).toBe("child");
-    await act(async () =>
-      enterAgentCascade(
-        activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "edge-grandchild" }),
-        inspectorId,
-      ),
-    );
-    expect(api.getPanel(inspectorId)?.title).toBe("grandchild");
-    const intent = inspectionRecord(inspectorId).params;
-    const savedTitle = api.getPanel(inspectorId)?.title;
-    await userEvent.click(screen.getByRole("tab", { name: "Doc neighbor" }));
-    expect(api.activePanel?.id).toBe(neighborId);
-    await userEvent.click(screen.getByRole("tab", { name: savedTitle }));
-    expect(api.activePanel?.id).toBe(inspectorId);
-    expect(workspaceStore.getState().focusedPaneId).toBe(inspectorId);
-    expect(inspectionRecord(inspectorId).params).toBe(intent);
-    expect(cascadeOrigin(inspectionRecord(inspectorId))).toBe(inspectionRecord(mainId));
-    // The origin conversation never renders in the pane: the drilled branch
-    // keeps the readable pair above the removed origin, with no origin spine.
-    expect(screen.getAllByTestId("cascade-column").map((column) => column.dataset.scopeRef)).toEqual([
-      "child",
-      "grandchild",
-    ]);
-    expect(screen.queryAllByTestId("cascade-spine")).toEqual([]);
-    expect(api.getPanel(inspectorId)?.title).toBe(savedTitle);
-  } finally {
-    fixture.dispose();
-  }
+  const { api, mainId, neighborId, inspectorId } = fixture;
+  expect(api.getPanel(inspectorId)?.title).toBe("child");
+  // The origin conversation never renders in the pane, so the cascade
+  // cannot pop to it; a deeper drill leaves a real ancestor to pop to.
+  await act(async () =>
+    enterAgentCascade(
+      activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "edge-grandchild" }),
+      inspectorId,
+    ),
+  );
+  expect(api.getPanel(inspectorId)?.title).toBe("grandchild");
+  await act(async () => popAgentCascade(inspectorId, "child"));
+  expect(api.getPanel(inspectorId)?.title).toBe("child");
+  await act(async () =>
+    enterAgentCascade(
+      activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "edge-grandchild" }),
+      inspectorId,
+    ),
+  );
+  expect(api.getPanel(inspectorId)?.title).toBe("grandchild");
+  const intent = inspectionRecord(inspectorId).params;
+  const savedTitle = api.getPanel(inspectorId)?.title;
+  await userEvent.click(screen.getByRole("tab", { name: "Doc neighbor" }));
+  expect(api.activePanel?.id).toBe(neighborId);
+  await userEvent.click(screen.getByRole("tab", { name: savedTitle }));
+  expect(api.activePanel?.id).toBe(inspectorId);
+  expect(workspaceStore.getState().focusedPaneId).toBe(inspectorId);
+  expect(inspectionRecord(inspectorId).params).toBe(intent);
+  expect(cascadeOrigin(inspectionRecord(inspectorId))).toBe(inspectionRecord(mainId));
+  // The origin conversation never renders in the pane: the drilled branch
+  // keeps the readable pair above the removed origin, with no origin spine.
+  expect(screen.getAllByTestId("cascade-column").map((column) => column.dataset.scopeRef)).toEqual([
+    "child",
+    "grandchild",
+  ]);
+  expect(screen.queryAllByTestId("cascade-spine")).toEqual([]);
+  expect(api.getPanel(inspectorId)?.title).toBe(savedTitle);
 });
 
 test("docking a secondary inspector into the main group unhides its header so tab close dismisses it and returns focus to its source", async () => {
   const fixture = await mountedSecondaryInspector();
-  try {
-    const { api, mainId, inspectorId } = fixture;
-    const mainPanel = api.getPanel(mainId);
-    const inspector = api.getPanel(inspectorId);
-    if (!mainPanel || !inspector) throw new Error("Missing main or inspector panel");
-    expect(mainPanel.group.model.header.hidden).toBe(true);
+  const { api, mainId, inspectorId } = fixture;
+  const mainPanel = api.getPanel(mainId);
+  const inspector = api.getPanel(inspectorId);
+  if (!mainPanel || !inspector) throw new Error("Missing main or inspector panel");
+  expect(mainPanel.group.model.header.hidden).toBe(true);
 
-    await act(async () => {
-      inspector.api.moveTo({ group: mainPanel.group, position: "center" });
-    });
+  await act(async () => {
+    inspector.api.moveTo({ group: mainPanel.group, position: "center" });
+  });
 
-    expect(inspector.group).toBe(mainPanel.group);
-    expect(mainPanel.group.model.header.hidden).toBe(false);
+  expect(inspector.group).toBe(mainPanel.group);
+  expect(mainPanel.group.model.header.hidden).toBe(false);
 
-    await act(async () => {
-      inspector.api.close();
-    });
+  await act(async () => {
+    inspector.api.close();
+  });
 
-    expect(workspaceStore.getState().panes.some((pane) => pane.id === inspectorId)).toBe(false);
-    expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
-    expect(api.activePanel?.id).toBe(mainId);
-    expect(mainPanel.group.model.header.hidden).toBe(true);
-  } finally {
-    fixture.dispose();
-  }
+  expect(workspaceStore.getState().panes.some((pane) => pane.id === inspectorId)).toBe(false);
+  expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
+  expect(api.activePanel?.id).toBe(mainId);
+  expect(mainPanel.group.model.header.hidden).toBe(true);
 });
 
 test.each([
@@ -1621,12 +1571,10 @@ test.each([
     expect(saved.panels[neighborId]?.title).toBe(savedTitle);
     expect(document.querySelector(`[data-pane-scaffold="session:${ref}"]`)).toBeNull();
 
-    view.unmount();
-    resetWorkspaceStoreForTests();
-    resetThreadsStoreForTests();
-    resetNavigationStoreForTests();
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-    await act(async () => mount());
+    await reloadDockHost(view, saved, mount, () => {
+      resetThreadsStoreForTests();
+      resetNavigationStoreForTests();
+    });
     const restored = getDockviewApi();
     if (!restored) throw new Error("Missing restored Dockview API");
     expect(threadsStore.getState().threads.has(ref)).toBe(false);
@@ -1664,252 +1612,217 @@ test.each([false, true])(
   "secondary inspector restores distinct panels and saved focus with captured route=%s",
   async (routed) => {
     const fixture = await mountedSecondaryInspector();
-    try {
-      const { mainId, neighborId, inspectorId } = fixture;
-      const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
-      const intent = inspectorPanel(saved, inspectorId).params?.paneParams;
-      expect(parseZoomParams(intent)).toMatchObject({
-        ref: "child",
-        source: { type: "session", params: { ref: "root" } },
-        edges: [{ ownerRef: "root", childRef: "child", delegateId: "edge-child" }],
-        inspection: { origin: { paneId: mainId, type: "session", ref: "root" } },
-      });
-      expect(saved.activeGroup).toBe(fixture.api.getPanel(inspectorId)?.group.id);
-      fixture.view.unmount();
-      resetWorkspaceStoreForTests();
-      localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
+    const { mainId, neighborId, inspectorId } = fixture;
+    const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
+    const intent = inspectorPanel(saved, inspectorId).params?.paneParams;
+    expect(parseZoomParams(intent)).toMatchObject({
+      ref: "child",
+      source: { type: "session", params: { ref: "root" } },
+      edges: [{ ownerRef: "root", childRef: "child", delegateId: "edge-child" }],
+      inspection: { origin: { paneId: mainId, type: "session", ref: "root" } },
+    });
+    expect(saved.activeGroup).toBe(fixture.api.getPanel(inspectorId)?.group.id);
+    await fixture.reloadWith(saved, () => {
       if (routed) openTopLevelSession("root");
-      await act(async () => fixture.mount());
-      const api = getDockviewApi();
-      if (!api) throw new Error("Missing restored Dockview API");
-      act(() => api.layout(1200, 700));
-      const main = inspectionRecord(mainId);
-      const inspector = inspectionRecord(inspectorId);
-      expect(workspaceStore.getState().panes.map((pane) => [pane.id, pane.type, pane.slot])).toEqual([
-        [mainId, "session", "main"],
-        [neighborId, "doc", "secondary"],
-        [inspectorId, "sessionZoom", "secondary"],
-      ]);
-      expect(api.getPanel(inspectorId)?.group).toBe(api.getPanel(neighborId)?.group);
-      expect(api.getPanel(inspectorId)?.group).not.toBe(api.getPanel(mainId)?.group);
-      expect(api.toJSON().grid).toEqual(saved.grid);
-      expect(inspector.params).toEqual(intent);
-      expect(cascadeOrigin(inspector)).toBe(main);
-      expect(associatedCascade(main)).toBe(inspector);
-      expect(workspaceStore.getState().focusedPaneId).toBe(inspectorId);
-      expect(api.activePanel?.id).toBe(inspectorId);
-      expect(window.location.pathname).toBe("/s/root");
-      expect(screen.getAllByTestId("cascade-column").map((column) => column.getAttribute("data-scope-ref"))).toEqual([
-        "child",
-      ]);
-      expect(screen.queryAllByTestId("cascade-spine")).toEqual([]);
-      await act(async () => returnFromAgentCascade(inspectorId));
-      expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId]);
-      expect(inspectionRecord(mainId)).toBe(main);
-      expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
-      expect(api.activePanel?.id).toBe(mainId);
-    } finally {
-      fixture.dispose();
-    }
+    });
+    const api = getDockviewApi();
+    if (!api) throw new Error("Missing restored Dockview API");
+    act(() => api.layout(1200, 700));
+    const main = inspectionRecord(mainId);
+    const inspector = inspectionRecord(inspectorId);
+    expect(workspaceStore.getState().panes.map((pane) => [pane.id, pane.type, pane.slot])).toEqual([
+      [mainId, "session", "main"],
+      [neighborId, "doc", "secondary"],
+      [inspectorId, "sessionZoom", "secondary"],
+    ]);
+    expect(api.getPanel(inspectorId)?.group).toBe(api.getPanel(neighborId)?.group);
+    expect(api.getPanel(inspectorId)?.group).not.toBe(api.getPanel(mainId)?.group);
+    expect(api.toJSON().grid).toEqual(saved.grid);
+    expect(inspector.params).toEqual(intent);
+    expect(cascadeOrigin(inspector)).toBe(main);
+    expect(associatedCascade(main)).toBe(inspector);
+    expect(workspaceStore.getState().focusedPaneId).toBe(inspectorId);
+    expect(api.activePanel?.id).toBe(inspectorId);
+    expect(window.location.pathname).toBe("/s/root");
+    expect(screen.getAllByTestId("cascade-column").map((column) => column.getAttribute("data-scope-ref"))).toEqual([
+      "child",
+    ]);
+    expect(screen.queryAllByTestId("cascade-spine")).toEqual([]);
+    await act(async () => returnFromAgentCascade(inspectorId));
+    expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId]);
+    expect(inspectionRecord(mainId)).toBe(main);
+    expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
+    expect(api.activePanel?.id).toBe(mainId);
   },
 );
 
 test("closing a secondary inspector tab returns focus to its surviving origin", async () => {
   const fixture = await mountedSecondaryInspector();
-  try {
-    const { mainId, neighborId, inspectorId } = fixture;
-    const api = getDockviewApi();
-    if (!api) throw new Error("expected dockview api");
-    const panel = api.getPanel(inspectorId);
-    if (!panel) throw new Error("expected inspector panel");
-    const outsider = document.createElement("button");
-    document.body.append(outsider);
-    try {
-      outsider.focus();
-      expect(document.activeElement).toBe(outsider);
-      await act(async () => panel.api.close());
-      expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId]);
-      expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
-      expect(api.activePanel?.id).toBe(mainId);
-      const originPane = document.querySelector('[data-pane-scaffold="session:root"]')?.parentElement;
-      expect(originPane?.contains(document.activeElement)).toBe(true);
-    } finally {
-      outsider.remove();
-    }
-  } finally {
-    fixture.dispose();
-  }
+  const { mainId, neighborId, inspectorId } = fixture;
+  const api = getDockviewApi();
+  if (!api) throw new Error("expected dockview api");
+  const panel = api.getPanel(inspectorId);
+  if (!panel) throw new Error("expected inspector panel");
+  const outsider = document.createElement("button");
+  document.body.append(outsider);
+  onTestFinished(() => {
+    outsider.remove();
+  });
+  outsider.focus();
+  expect(document.activeElement).toBe(outsider);
+  await act(async () => panel.api.close());
+  expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId]);
+  expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
+  expect(api.activePanel?.id).toBe(mainId);
+  const originPane = document.querySelector('[data-pane-scaffold="session:root"]')?.parentElement;
+  expect(originPane?.contains(document.activeElement)).toBe(true);
 });
 
 test("closing a background inspector while its source is already focused moves DOM focus to the source editor", async () => {
   const fixture = await mountedSecondaryInspector();
-  try {
-    const { mainId, inspectorId } = fixture;
-    const api = getDockviewApi();
-    if (!api) throw new Error("expected dockview api");
-    await act(async () => workspaceStore.getState().focusPane(mainId));
-    expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
-    const originPane = document.querySelector('[data-pane-scaffold="session:root"]')?.parentElement;
-    const originEditor = originPane?.querySelector<HTMLElement>('[role="textbox"]');
-    if (!originEditor) throw new Error("expected source composer textbox");
-    const outsider = document.createElement("button");
-    document.body.append(outsider);
-    try {
-      outsider.focus();
-      expect(document.activeElement).toBe(outsider);
-      await act(async () => api.getPanel(inspectorId)?.api.close());
-      expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
-      expect(document.activeElement).toBe(originEditor);
-    } finally {
-      outsider.remove();
-    }
-  } finally {
-    fixture.dispose();
-  }
+  const { mainId, inspectorId } = fixture;
+  const api = getDockviewApi();
+  if (!api) throw new Error("expected dockview api");
+  await act(async () => workspaceStore.getState().focusPane(mainId));
+  expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
+  const originPane = document.querySelector('[data-pane-scaffold="session:root"]')?.parentElement;
+  const originEditor = originPane?.querySelector<HTMLElement>('[role="textbox"]');
+  if (!originEditor) throw new Error("expected source composer textbox");
+  const outsider = document.createElement("button");
+  document.body.append(outsider);
+  onTestFinished(() => {
+    outsider.remove();
+  });
+  outsider.focus();
+  expect(document.activeElement).toBe(outsider);
+  await act(async () => api.getPanel(inspectorId)?.api.close());
+  expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
+  expect(document.activeElement).toBe(originEditor);
 });
 
 test("returning from a main-slot inspector keeps its surviving secondary source active and focused after Welcome fills main", async () => {
   const fixture = await mountedSecondaryInspector();
-  try {
-    const { mainId, inspectorId } = fixture;
-    const api = getDockviewApi();
-    if (!api) throw new Error("expected dockview api");
-    const sourcePane = inspectionRecord(mainId);
-    const inspectorPane = inspectionRecord(inspectorId);
-    await act(async () => {
-      sourcePane.slot = "secondary";
-      inspectorPane.slot = "main";
-      workspaceStore.setState({
-        panes: [...workspaceStore.getState().panes],
-        focusedPaneId: inspectorId,
-      });
+  const { mainId, inspectorId } = fixture;
+  const api = getDockviewApi();
+  if (!api) throw new Error("expected dockview api");
+  const sourcePane = inspectionRecord(mainId);
+  const inspectorPane = inspectionRecord(inspectorId);
+  await act(async () => {
+    sourcePane.slot = "secondary";
+    inspectorPane.slot = "main";
+    workspaceStore.setState({
+      panes: [...workspaceStore.getState().panes],
+      focusedPaneId: inspectorId,
     });
-    const returnButton = await screen.findByRole("button", { name: "Return to previous view" });
-    await act(async () => {
-      fireEvent.click(returnButton);
-    });
-    await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe("welcome"));
-    expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
-    expect(api.activePanel?.id).toBe(mainId);
-    const originPane = document.querySelector('[data-pane-scaffold="session:root"]')?.parentElement;
-    const originEditor = originPane?.querySelector<HTMLElement>('[role="textbox"]');
-    if (!originEditor) throw new Error("expected surviving source composer textbox");
-    expect(document.activeElement).toBe(originEditor);
-  } finally {
-    fixture.dispose();
-  }
+  });
+  const returnButton = await screen.findByRole("button", { name: "Return to previous view" });
+  await act(async () => {
+    fireEvent.click(returnButton);
+  });
+  await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe("welcome"));
+  expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
+  expect(api.activePanel?.id).toBe(mainId);
+  const originPane = document.querySelector('[data-pane-scaffold="session:root"]')?.parentElement;
+  const originEditor = originPane?.querySelector<HTMLElement>('[role="textbox"]');
+  if (!originEditor) throw new Error("expected surviving source composer textbox");
+  expect(document.activeElement).toBe(originEditor);
 });
 
 test("clicking an inactive group content area activates it even when DOM focus stayed inside that group", async () => {
   const fixture = await mountedSecondaryInspector();
-  try {
-    const { mainId, neighborId, inspectorId } = fixture;
-    const api = getDockviewApi();
-    if (!api) throw new Error("expected dockview api");
-    await act(async () => api.getPanel(inspectorId)?.api.close());
-    expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
-    const mainBody = document.querySelector<HTMLElement>('[data-pane-scaffold="session:root"]');
-    if (!mainBody) throw new Error("expected main session body");
-    expect(mainBody.parentElement?.contains(document.activeElement)).toBe(true);
+  const { mainId, neighborId, inspectorId } = fixture;
+  const api = getDockviewApi();
+  if (!api) throw new Error("expected dockview api");
+  await act(async () => api.getPanel(inspectorId)?.api.close());
+  expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
+  const mainBody = document.querySelector<HTMLElement>('[data-pane-scaffold="session:root"]');
+  if (!mainBody) throw new Error("expected main session body");
+  expect(mainBody.parentElement?.contains(document.activeElement)).toBe(true);
 
-    // Programmatic focus move to the secondary group leaves DOM focus inside
-    // the main group; clicking main's content must still activate main.
-    await act(async () => workspaceStore.getState().focusPane(neighborId));
-    expect(api.activePanel?.id).toBe(neighborId);
-    expect(mainBody.closest(".dv-groupview")?.classList.contains("dv-active-group")).toBe(false);
+  // Programmatic focus move to the secondary group leaves DOM focus inside
+  // the main group; clicking main's content must still activate main.
+  await act(async () => workspaceStore.getState().focusPane(neighborId));
+  expect(api.activePanel?.id).toBe(neighborId);
+  expect(mainBody.closest(".dv-groupview")?.classList.contains("dv-active-group")).toBe(false);
 
-    await act(async () => {
-      fireEvent.pointerDown(mainBody);
-    });
-    expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
-    expect(api.activePanel?.id).toBe(mainId);
-    expect(mainBody.closest(".dv-groupview")?.classList.contains("dv-active-group")).toBe(true);
-  } finally {
-    fixture.dispose();
-  }
+  await act(async () => {
+    fireEvent.pointerDown(mainBody);
+  });
+  expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
+  expect(api.activePanel?.id).toBe(mainId);
+  expect(mainBody.closest(".dv-groupview")?.classList.contains("dv-active-group")).toBe(true);
 });
 
 test.each(["different root", "missing child"] as const)(
   "secondary inspector cannot retain boot focus over a captured %s conversation",
   async (routeKind) => {
     const fixture = await mountedSecondaryInspector();
-    try {
-      const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
-      fixture.view.unmount();
-      resetWorkspaceStoreForTests();
-      localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-      const routedRef = routeKind === "different root" ? "fresh-root" : "child";
+    const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
+    const routedRef = routeKind === "different root" ? "fresh-root" : "child";
+    await fixture.reloadWith(saved, () => {
       openTopLevelSession(routeKind === "different root" ? routedRef : "root");
       if (routeKind === "missing child") {
         workspaceStore.getState().openPane("session", { ref: routedRef }, { slot: "secondary" });
       }
-      await act(async () => fixture.mount());
-      const conversations = workspaceStore
-        .getState()
-        .panes.filter((pane) => pane.type === "session" && (pane.params as { ref: string }).ref === routedRef);
-      expect(conversations).toHaveLength(1);
-      expect(conversations[0]?.slot).toBe(routeKind === "different root" ? "main" : "secondary");
-      expect(workspaceStore.getState().focusedPaneId).toBe(conversations[0]?.id);
-      expect(getDockviewApi()?.activePanel?.id).toBe(conversations[0]?.id);
-      expect(workspaceStore.getState().focusedPaneId).not.toBe(fixture.inspectorId);
-      if (routeKind === "missing child") {
-        expect(workspaceStore.getState().mainPane()).toMatchObject({
-          id: fixture.mainId,
-          type: "session",
-          params: { ref: "root" },
-        });
-        expect(cascadeOrigin(inspectionRecord(fixture.inspectorId))).toBe(inspectionRecord(fixture.mainId));
-      }
-    } finally {
-      fixture.dispose();
+    });
+    const conversations = workspaceStore
+      .getState()
+      .panes.filter((pane) => pane.type === "session" && (pane.params as { ref: string }).ref === routedRef);
+    expect(conversations).toHaveLength(1);
+    expect(conversations[0]?.slot).toBe(routeKind === "different root" ? "main" : "secondary");
+    expect(workspaceStore.getState().focusedPaneId).toBe(conversations[0]?.id);
+    expect(getDockviewApi()?.activePanel?.id).toBe(conversations[0]?.id);
+    expect(workspaceStore.getState().focusedPaneId).not.toBe(fixture.inspectorId);
+    if (routeKind === "missing child") {
+      expect(workspaceStore.getState().mainPane()).toMatchObject({
+        id: fixture.mainId,
+        type: "session",
+        params: { ref: "root" },
+      });
+      expect(cascadeOrigin(inspectionRecord(fixture.inspectorId))).toBe(inspectionRecord(fixture.mainId));
     }
   },
 );
 
 test("secondary inspector saves a retired locator before host reconciliation and cannot adopt a restored same-ID origin", async () => {
   const fixture = await mountedSecondaryInspector();
-  try {
-    const { mainId, neighborId, inspectorId, api } = fixture;
-    const original = inspectionRecord(mainId);
-    const originalLifetime = conversationPaneLifetime(original);
-    const replacement: OpenPaneRecord = { ...original, params: { ref: "root" } };
-    let saved: SerializedDockview | null = null;
-    act(() => {
-      workspaceStore.getState().closePane(mainId);
-      workspaceStore.setState({
-        panes: [replacement, ...workspaceStore.getState().panes],
-        focusedPaneId: inspectorId,
-      });
-      expect(parseZoomParams(api.getPanel(inspectorId)?.params?.paneParams)?.inspection?.origin).toEqual({
-        paneId: mainId,
-        type: "session",
-        ref: "root",
-      });
-      saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
-      expect(parseZoomParams(inspectorPanel(saved, inspectorId).params?.paneParams)?.inspection).toEqual({
-        origin: null,
-      });
+  const { mainId, neighborId, inspectorId, api } = fixture;
+  const original = inspectionRecord(mainId);
+  const originalLifetime = conversationPaneLifetime(original);
+  const replacement: OpenPaneRecord = { ...original, params: { ref: "root" } };
+  let saved: SerializedDockview | null = null;
+  act(() => {
+    workspaceStore.getState().closePane(mainId);
+    workspaceStore.setState({
+      panes: [replacement, ...workspaceStore.getState().panes],
+      focusedPaneId: inspectorId,
     });
-    expect(originalLifetime.alive).toBe(false);
-    expect(conversationPaneLifetime(replacement)).not.toBe(originalLifetime);
-    fixture.view.unmount();
-    resetWorkspaceStoreForTests();
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-    await act(async () => fixture.mount());
-    const restored = inspectionRecord(mainId);
-    const inspector = inspectionRecord(inspectorId);
-    expect(cascadeOrigin(inspector)).toBeNull();
-    expect(associatedCascade(restored)).toBeNull();
-    expect(parseZoomParams(inspector.params)?.inspection).toEqual({ origin: null });
-    await act(async () => returnFromAgentCascade(inspectorId));
-    expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId]);
-    expect(inspectionRecord(mainId)).toBe(restored);
-    expect(workspaceStore.getState().focusedPaneId).not.toBe(mainId);
-    expect(consumePaneFocus(mainId)).toBe(false);
-    expect(window.location.pathname).toBe("/s/root");
-  } finally {
-    fixture.dispose();
-  }
+    expect(parseZoomParams(api.getPanel(inspectorId)?.params?.paneParams)?.inspection?.origin).toEqual({
+      paneId: mainId,
+      type: "session",
+      ref: "root",
+    });
+    saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
+    expect(parseZoomParams(inspectorPanel(saved, inspectorId).params?.paneParams)?.inspection).toEqual({
+      origin: null,
+    });
+  });
+  expect(originalLifetime.alive).toBe(false);
+  expect(conversationPaneLifetime(replacement)).not.toBe(originalLifetime);
+  const savedLayout = saved;
+  if (savedLayout === null) throw new Error("the inspector layout was not saved");
+  await fixture.reloadWith(savedLayout);
+  const restored = inspectionRecord(mainId);
+  const inspector = inspectionRecord(inspectorId);
+  expect(cascadeOrigin(inspector)).toBeNull();
+  expect(associatedCascade(restored)).toBeNull();
+  expect(parseZoomParams(inspector.params)?.inspection).toEqual({ origin: null });
+  await act(async () => returnFromAgentCascade(inspectorId));
+  expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId]);
+  expect(inspectionRecord(mainId)).toBe(restored);
+  expect(workspaceStore.getState().focusedPaneId).not.toBe(mainId);
+  expect(consumePaneFocus(mainId)).toBe(false);
+  expect(window.location.pathname).toBe("/s/root");
 });
 
 test.each([
@@ -1920,100 +1833,79 @@ test.each([
   { name: "invalid ref", locator: { paneId: "pane_session_1", type: "session", ref: 42 } },
 ])("secondary inspector recovers a $name locator without binding the surviving source", async ({ locator }) => {
   const fixture = await mountedSecondaryInspector();
-  try {
-    const { mainId, neighborId, inspectorId } = fixture;
-    const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
-    const panel = inspectorPanel(saved, inspectorId);
-    panel.params = { ...panel.params, paneParams: { ...panel.params?.paneParams, inspection: { origin: locator } } };
-    fixture.view.unmount();
-    resetWorkspaceStoreForTests();
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-    await act(async () => fixture.mount());
-    const main = inspectionRecord(mainId);
-    const inspector = inspectionRecord(inspectorId);
-    expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId, inspectorId]);
-    expect(parseZoomParams(inspector.params)?.inspection).toEqual({ origin: null });
-    expect(cascadeOrigin(inspector)).toBeNull();
-    expect(associatedCascade(main)).toBeNull();
-    // The recovered inspector embeds the conversation, so it owns its own
-    // composer state for the source ref - never the surviving source pane's.
-    const composer = conversationPaneLifetime(inspector).composer;
-    expect(composer?.ref).toBe("root");
-    expect(composer).not.toBe(conversationPaneLifetime(main).composer);
-    await act(async () => returnFromAgentCascade(inspectorId));
-    expect(inspectionRecord(mainId)).toBe(main);
-    expect(workspaceStore.getState().focusedPaneId).not.toBe(mainId);
-    expect(consumePaneFocus(mainId)).toBe(false);
-  } finally {
-    fixture.dispose();
-  }
+  const { mainId, neighborId, inspectorId } = fixture;
+  const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
+  const panel = inspectorPanel(saved, inspectorId);
+  panel.params = { ...panel.params, paneParams: { ...panel.params?.paneParams, inspection: { origin: locator } } };
+  await fixture.reloadWith(saved);
+  const main = inspectionRecord(mainId);
+  const inspector = inspectionRecord(inspectorId);
+  expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId, inspectorId]);
+  expect(parseZoomParams(inspector.params)?.inspection).toEqual({ origin: null });
+  expect(cascadeOrigin(inspector)).toBeNull();
+  expect(associatedCascade(main)).toBeNull();
+  // The recovered inspector embeds the conversation, so it owns its own
+  // composer state for the source ref - never the surviving source pane's.
+  const composer = conversationPaneLifetime(inspector).composer;
+  expect(composer?.ref).toBe("root");
+  expect(composer).not.toBe(conversationPaneLifetime(main).composer);
+  await act(async () => returnFromAgentCascade(inspectorId));
+  expect(inspectionRecord(mainId)).toBe(main);
+  expect(workspaceStore.getState().focusedPaneId).not.toBe(mainId);
+  expect(consumePaneFocus(mainId)).toBe(false);
 });
 
 test("a legacy transcript locator restores its origin binding against the surviving conversation pane", async () => {
   const fixture = await mountedSecondaryInspector();
-  try {
-    const { mainId, neighborId, inspectorId } = fixture;
-    const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
-    const panel = inspectorPanel(saved, inspectorId);
-    panel.params = {
-      ...panel.params,
-      paneParams: {
-        ...panel.params?.paneParams,
-        inspection: { origin: { paneId: mainId, type: "transcript", ref: "root" } },
-      },
-    };
-    fixture.view.unmount();
-    resetWorkspaceStoreForTests();
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-    await act(async () => fixture.mount());
-    const api = getDockviewApi();
-    if (!api) throw new Error("Missing restored Dockview API");
-    const main = inspectionRecord(mainId);
-    const inspector = inspectionRecord(inspectorId);
-    expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId, inspectorId]);
-    // The locator names the pane the origin restored as: its legacy
-    // transcript claim reads as the session it always was, so the binding
-    // survives the restore instead of being recovered away.
-    expect(parseZoomParams(inspector.params)?.inspection).toEqual({
-      origin: { paneId: mainId, type: "session", ref: "root" },
-    });
-    expect(cascadeOrigin(inspector)).toBe(main);
-    expect(associatedCascade(main)).toBe(inspector);
-    await act(async () => returnFromAgentCascade(inspectorId));
-    expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId]);
-    expect(inspectionRecord(mainId)).toBe(main);
-    expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
-    expect(api.activePanel?.id).toBe(mainId);
-  } finally {
-    fixture.dispose();
-  }
+  const { mainId, neighborId, inspectorId } = fixture;
+  const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
+  const panel = inspectorPanel(saved, inspectorId);
+  panel.params = {
+    ...panel.params,
+    paneParams: {
+      ...panel.params?.paneParams,
+      inspection: { origin: { paneId: mainId, type: "transcript", ref: "root" } },
+    },
+  };
+  await fixture.reloadWith(saved);
+  const api = getDockviewApi();
+  if (!api) throw new Error("Missing restored Dockview API");
+  const main = inspectionRecord(mainId);
+  const inspector = inspectionRecord(inspectorId);
+  expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId, inspectorId]);
+  // The locator names the pane the origin restored as: its legacy
+  // transcript claim reads as the session it always was, so the binding
+  // survives the restore instead of being recovered away.
+  expect(parseZoomParams(inspector.params)?.inspection).toEqual({
+    origin: { paneId: mainId, type: "session", ref: "root" },
+  });
+  expect(cascadeOrigin(inspector)).toBe(main);
+  expect(associatedCascade(main)).toBe(inspector);
+  await act(async () => returnFromAgentCascade(inspectorId));
+  expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId]);
+  expect(inspectionRecord(mainId)).toBe(main);
+  expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
+  expect(api.activePanel?.id).toBe(mainId);
 });
 
 test("secondary inspector and real source survive an unloadable unrelated saved panel", async () => {
   const fixture = await mountedSecondaryInspector();
-  try {
-    const { mainId, neighborId, inspectorId } = fixture;
-    const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
-    const neighbor = inspectorPanel(saved, neighborId);
-    neighbor.params = { paneType: "sessionNotes", paneParams: { ref: "retired-neighbor" } };
-    fixture.view.unmount();
-    resetWorkspaceStoreForTests();
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify(saved));
-    await act(async () => fixture.mount());
-    const main = inspectionRecord(mainId);
-    const inspector = inspectionRecord(inspectorId);
-    expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, inspectorId]);
-    expect(getDockviewApi()?.panels.map((panel) => panel.id)).toEqual([mainId, inspectorId]);
-    expect(workspaceStore.getState().focusedPaneId).toBe(inspectorId);
-    expect(cascadeOrigin(inspector)).toBe(main);
-    expect(main).toMatchObject({ type: "session", slot: "main", params: { ref: "root" } });
-    expect(screen.queryByText("Couldn't load the workspace")).toBeNull();
-    await act(async () => returnFromAgentCascade(inspectorId));
-    expect(workspaceStore.getState().panes).toEqual([main]);
-    expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
-  } finally {
-    fixture.dispose();
-  }
+  const { mainId, neighborId, inspectorId } = fixture;
+  const saved = workspaceStore.getState().layoutJSON() as SerializedDockview;
+  const neighbor = inspectorPanel(saved, neighborId);
+  neighbor.params = { paneType: "sessionNotes", paneParams: { ref: "retired-neighbor" } };
+  await fixture.reloadWith(saved);
+  const main = inspectionRecord(mainId);
+  const inspector = inspectionRecord(inspectorId);
+  expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, inspectorId]);
+  expect(getDockviewApi()?.panels.map((panel) => panel.id)).toEqual([mainId, inspectorId]);
+  expect(workspaceStore.getState().focusedPaneId).toBe(inspectorId);
+  expect(cascadeOrigin(inspector)).toBe(main);
+  expect(main).toMatchObject({ type: "session", slot: "main", params: { ref: "root" } });
+  expect(screen.queryByText("Couldn't load the workspace")).toBeNull();
+  await act(async () => returnFromAgentCascade(inspectorId));
+  expect(workspaceStore.getState().panes).toEqual([main]);
+  expect(workspaceStore.getState().focusedPaneId).toBe(mainId);
 });
 
 test("secondary inspector boot with failed real fromJSON preserves live records, lifetimes and source draft", async () => {
@@ -2033,37 +1925,36 @@ test("secondary inspector boot with failed real fromJSON preserves live records,
   localStorage.setItem(LAYOUT_KEY, JSON.stringify({ nonsense: true }));
   const client = cascadeClient((ref) => cascadeContext(ref, ref === "child" ? ["root"] : []));
   connectionStore.getState().connect(client);
-  try {
-    await act(async () =>
-      render(
-        <ClientProvider client={client}>
-          <MotionProvider>
-            <DockHost />
-          </MotionProvider>
-        </ClientProvider>,
-      ),
-    );
-    await screen.findByTestId("cascade-column");
-    expect(inspectionRecord(mainId)).toBe(main);
-    expect(inspectionRecord(inspectorId)).toBe(inspector);
-    expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId, inspectorId]);
-    expect(conversationPaneLifetime(main)).toBe(lifetime);
-    expect(lifetime.alive).toBe(true);
-    expect(lifetime.composer).toBe(composer);
-    expect(composer.getSnapshot().text).toBe("keep the live source draft");
-    expect(conversationPaneLifetime(inspector)).toBe(inspectionLifetime);
-    expect(inspectionLifetime.alive).toBe(true);
-    expect(cascadeOrigin(inspector)).toBe(main);
-    expect(getDockviewApi()?.panels.map((panel) => panel.id)).toEqual([mainId, neighborId, inspectorId]);
-    expect(screen.queryByText("Couldn't load the workspace")).toBeNull();
-    await act(async () => returnFromAgentCascade(inspectorId));
-    expect(inspectionRecord(mainId)).toBe(main);
-    expect(lifetime.composer).toBe(composer);
-    expect(composer.getSnapshot().text).toBe("keep the live source draft");
-  } finally {
+  onTestFinished(() => {
     cleanup();
     resetConnectionStoreForTests();
-  }
+  });
+  await act(async () =>
+    render(
+      <ClientProvider client={client}>
+        <MotionProvider>
+          <DockHost />
+        </MotionProvider>
+      </ClientProvider>,
+    ),
+  );
+  await screen.findByTestId("cascade-column");
+  expect(inspectionRecord(mainId)).toBe(main);
+  expect(inspectionRecord(inspectorId)).toBe(inspector);
+  expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([mainId, neighborId, inspectorId]);
+  expect(conversationPaneLifetime(main)).toBe(lifetime);
+  expect(lifetime.alive).toBe(true);
+  expect(lifetime.composer).toBe(composer);
+  expect(composer.getSnapshot().text).toBe("keep the live source draft");
+  expect(conversationPaneLifetime(inspector)).toBe(inspectionLifetime);
+  expect(inspectionLifetime.alive).toBe(true);
+  expect(cascadeOrigin(inspector)).toBe(main);
+  expect(getDockviewApi()?.panels.map((panel) => panel.id)).toEqual([mainId, neighborId, inspectorId]);
+  expect(screen.queryByText("Couldn't load the workspace")).toBeNull();
+  await act(async () => returnFromAgentCascade(inspectorId));
+  expect(inspectionRecord(mainId)).toBe(main);
+  expect(lifetime.composer).toBe(composer);
+  expect(composer.getSnapshot().text).toBe("keep the live source draft");
 });
 
 test.each([
@@ -2086,80 +1977,78 @@ test.each([
           </MotionProvider>
         </ClientProvider>,
       );
-    try {
-      const view = await act(async () => mount());
-      await screen.findByRole("heading", { name: "root" });
-      const tab = document.querySelector(".dv-tab");
-      if (!tab) throw new Error("Missing real transcript tab");
-      const group = tab.closest(".dv-groupview");
-      act(() => workspaceStore.getState().openPane("doc", { ref: "kept-secondary" }));
-      await screen.findByText(/doc pane: kept-secondary/);
-      act(() => workspaceStore.getState().focusPane(id));
-      const before = workspaceStore.getState().layoutJSON() as { grid: unknown };
-      const sourceRecord = workspaceStore.getState().panes.find((pane) => pane.id === id);
-      if (!sourceRecord) throw new Error("Missing legacy source fixture");
-      await act(async () => {
-        workspaceStore.getState().retypePane(sourceRecord, "sessionZoom", {
-          ref: "grandchild",
-          source: { type: sourceType, params: sourceRecord.params },
-          edges: [
-            { ownerRef: "root", childRef: "child", delegateId: "edge-child" },
-            { ownerRef: "child", childRef: "grandchild", delegateId: "edge-grandchild" },
-          ],
-        });
-      });
-      expect(tab.isConnected).toBe(true);
-      expect(tab.closest(".dv-groupview")).toBe(group);
-      expect((workspaceStore.getState().layoutJSON() as { grid: unknown }).grid).toEqual(before.grid);
-      const intent = workspaceStore.getState().panes.find((pane) => pane.id === id)?.params as SessionZoomParams;
-      vi.useFakeTimers();
-      const current = workspaceStore.getState().panes.find((pane) => pane.id === id);
-      if (!current) throw new Error("Missing promoted record");
-      await act(async () => workspaceStore.getState().retypePane(current, "sessionZoom", { ...intent }));
-      advance(400);
-      const saved = localStorage.getItem(LAYOUT_KEY);
-      if (!saved) throw new Error("Missing real cascade save");
-      const layout = JSON.parse(saved) as {
-        grid: unknown;
-        panels: Record<string, { params: { paneType: string; paneParams: SessionZoomParams } }>;
-      };
-      expect(layout.panels[id]?.params).toEqual({ paneType: "sessionZoom", paneParams: intent });
-      expect(layout.grid).toEqual(before.grid);
-      expect(saved).not.toContain("data:image");
-      expect(saved).not.toContain("olderCursor");
-      vi.useRealTimers();
-      view.unmount();
-      resetWorkspaceStoreForTests();
-      if (routedRef) workspaceStore.getState().openPane("session", { ref: routedRef });
-      await act(async () => mount());
-      if (routedRef === "other-root") {
-        expect(workspaceStore.getState().panes).toHaveLength(1);
-        expect(workspaceStore.getState().mainPane()).toMatchObject({
-          type: "session",
-          params: { ref: "other-root" },
-        });
-        expect(screen.queryByTestId("cascade-column")).toBeNull();
-        expect(screen.queryByText(/doc pane: kept-secondary/)).toBeNull();
-        return;
-      }
-      await screen.findAllByTestId("cascade-column");
-      // A promoted legacy transcript restores with its saved source migrated
-      // to the conversation descriptor; the session fixture restores verbatim.
-      expect(workspaceStore.getState().panes.find((pane) => pane.id === id)?.params).toEqual(
-        sourceType === "transcript" ? { ...intent, source: { ...intent.source, type: "session" } } : intent,
-      );
-      expect((workspaceStore.getState().layoutJSON() as { grid: unknown }).grid).toEqual(before.grid);
-      expect(screen.getAllByTestId("cascade-column").map((column) => column.getAttribute("data-scope-ref"))).toEqual([
-        "child",
-        "grandchild",
-      ]);
-      const footer = screen.getByTestId("statusbar");
-      expect(within(footer).getByText("grandchild").getAttribute("aria-current")).toBe("page");
-      expect(screen.getByText(/doc pane: kept-secondary/)).toBeTruthy();
-    } finally {
+    onTestFinished(() => {
       cleanup();
       resetConnectionStoreForTests();
+    });
+    const view = await act(async () => mount());
+    await screen.findByRole("heading", { name: "root" });
+    const tab = document.querySelector(".dv-tab");
+    if (!tab) throw new Error("Missing real transcript tab");
+    const group = tab.closest(".dv-groupview");
+    act(() => workspaceStore.getState().openPane("doc", { ref: "kept-secondary" }));
+    await screen.findByText(/doc pane: kept-secondary/);
+    act(() => workspaceStore.getState().focusPane(id));
+    const before = workspaceStore.getState().layoutJSON() as { grid: unknown };
+    const sourceRecord = workspaceStore.getState().panes.find((pane) => pane.id === id);
+    if (!sourceRecord) throw new Error("Missing legacy source fixture");
+    await act(async () => {
+      workspaceStore.getState().retypePane(sourceRecord, "sessionZoom", {
+        ref: "grandchild",
+        source: { type: sourceType, params: sourceRecord.params },
+        edges: [
+          { ownerRef: "root", childRef: "child", delegateId: "edge-child" },
+          { ownerRef: "child", childRef: "grandchild", delegateId: "edge-grandchild" },
+        ],
+      });
+    });
+    expect(tab.isConnected).toBe(true);
+    expect(tab.closest(".dv-groupview")).toBe(group);
+    expect((workspaceStore.getState().layoutJSON() as { grid: unknown }).grid).toEqual(before.grid);
+    const intent = workspaceStore.getState().panes.find((pane) => pane.id === id)?.params as SessionZoomParams;
+    vi.useFakeTimers();
+    const current = workspaceStore.getState().panes.find((pane) => pane.id === id);
+    if (!current) throw new Error("Missing promoted record");
+    await act(async () => workspaceStore.getState().retypePane(current, "sessionZoom", { ...intent }));
+    advance(400);
+    const saved = localStorage.getItem(LAYOUT_KEY);
+    if (!saved) throw new Error("Missing real cascade save");
+    const layout = JSON.parse(saved) as {
+      grid: unknown;
+      panels: Record<string, { params: { paneType: string; paneParams: SessionZoomParams } }>;
+    };
+    expect(layout.panels[id]?.params).toEqual({ paneType: "sessionZoom", paneParams: intent });
+    expect(layout.grid).toEqual(before.grid);
+    expect(saved).not.toContain("data:image");
+    expect(saved).not.toContain("olderCursor");
+    vi.useRealTimers();
+    await reloadDockHost(view, layout as unknown as SerializedDockview, mount, () => {
+      if (routedRef) workspaceStore.getState().openPane("session", { ref: routedRef });
+    });
+    if (routedRef === "other-root") {
+      expect(workspaceStore.getState().panes).toHaveLength(1);
+      expect(workspaceStore.getState().mainPane()).toMatchObject({
+        type: "session",
+        params: { ref: "other-root" },
+      });
+      expect(screen.queryByTestId("cascade-column")).toBeNull();
+      expect(screen.queryByText(/doc pane: kept-secondary/)).toBeNull();
+      return;
     }
+    await screen.findAllByTestId("cascade-column");
+    // A promoted legacy transcript restores with its saved source migrated
+    // to the conversation descriptor; the session fixture restores verbatim.
+    expect(workspaceStore.getState().panes.find((pane) => pane.id === id)?.params).toEqual(
+      sourceType === "transcript" ? { ...intent, source: { ...intent.source, type: "session" } } : intent,
+    );
+    expect((workspaceStore.getState().layoutJSON() as { grid: unknown }).grid).toEqual(before.grid);
+    expect(screen.getAllByTestId("cascade-column").map((column) => column.getAttribute("data-scope-ref"))).toEqual([
+      "child",
+      "grandchild",
+    ]);
+    const footer = screen.getByTestId("statusbar");
+    expect(within(footer).getByText("grandchild").getAttribute("aria-current")).toBe("page");
+    expect(screen.getByText(/doc pane: kept-secondary/)).toBeTruthy();
   },
 );
 
@@ -2314,88 +2203,91 @@ test("desktop reconstruction retains the latest phone focus instead of the last 
   expect(tabIsActive("Doc spec")).toBe(true);
 });
 
+async function openPhoneDocuments(beforeDocuments?: () => void | Promise<void>) {
+  const restoreSession = registerPaneForTests({
+    ...paneFor("session"),
+    component: lazy(() => Promise.resolve({ default: DocFixture })),
+  });
+  const restoreTranscript = registerPaneForTests({
+    ...paneFor("transcript"),
+    component: lazy(() => Promise.resolve({ default: DocFixture })),
+  });
+  onTestFinished(() => {
+    cleanup();
+    restoreSession();
+    restoreTranscript();
+  });
+  await beforeDocuments?.();
+  const session = "local:02wMz5TxvEMoJEDTDGOTil";
+  const sessionId = workspaceStore.getState().openPane("session", { ref: session });
+  const transcriptId = workspaceStore.getState().openPane("transcript", { ref: session });
+  const reference = bindFilePath("/work/A/docs/spec.md", "/work/A");
+  const reviewReference = bindFilePath("docs/review.md", "/work/A");
+  if (!reference || !reviewReference) throw new Error("references did not bind");
+  openDocBeside({ session, reference, sourcePaneId: sessionId });
+  openDocBeside({ session, reference: reviewReference, sourcePaneId: sessionId });
+  const spec = workspaceStore
+    .getState()
+    .panes.find((pane) => (pane.params as { path?: string }).path === "docs/spec.md");
+  const review = workspaceStore
+    .getState()
+    .panes.find((pane) => (pane.params as { path?: string }).path === "docs/review.md");
+  if (!spec || !review) throw new Error("documents did not open");
+  return { session, transcriptId, reference, reviewReference, spec, review };
+}
+
 test.each(["retained", "phone-created"])(
   "desktop reconstruction keeps %s documents and the latest exact same-session opener",
   async (placement) => {
-    const restoreSession = registerPaneForTests({
-      ...paneFor("session"),
-      component: lazy(() => Promise.resolve({ default: DocFixture })),
-    });
-    const restoreTranscript = registerPaneForTests({
-      ...paneFor("transcript"),
-      component: lazy(() => Promise.resolve({ default: DocFixture })),
-    });
-    try {
-      const session = "local:02wMz5TxvEMoJEDTDGOTil";
-      const sessionId = workspaceStore.getState().openPane("session", { ref: session });
-      const transcriptId = workspaceStore.getState().openPane("transcript", { ref: session });
-      const reference = bindFilePath("/work/A/docs/spec.md", "/work/A");
-      const reviewReference = bindFilePath("docs/review.md", "/work/A");
-      if (!reference || !reviewReference) throw new Error("references did not bind");
-      openDocBeside({ session, reference, sourcePaneId: sessionId });
-      openDocBeside({ session, reference: reviewReference, sourcePaneId: sessionId });
-      const spec = workspaceStore
-        .getState()
-        .panes.find((pane) => (pane.params as { path?: string }).path === "docs/spec.md");
-      const review = workspaceStore
-        .getState()
-        .panes.find((pane) => (pane.params as { path?: string }).path === "docs/review.md");
-      if (!spec || !review) throw new Error("documents did not open");
-      const { unmount } = render(<DockHost />);
-      await screen.findByText(/doc pane: docs\/review.md/);
-      unmount();
+    const { session, transcriptId, reference, reviewReference, spec, review } = await openPhoneDocuments();
+    const { unmount } = render(<DockHost />);
+    await screen.findByText(/doc pane: docs\/review.md/);
+    unmount();
 
-      // A same-session transcript is a distinct exact Back owner, promoted
-      // on phone. A captured absolute A target must not be inferred again.
-      openDocBeside({ session, reference, sourcePaneId: transcriptId });
-      if (placement === "phone-created") {
-        workspaceStore.getState().closePane(review.id);
-        openDocBeside({ session, reference: reviewReference, sourcePaneId: transcriptId });
-      }
-      workspaceStore.getState().focusPane(spec.id);
-      const before = workspaceStore.getState();
-      const owner = before.panes.find((pane) => pane.id === transcriptId);
-      const metadata = before.panes
-        .filter((pane) => pane.type === "doc")
-        .map((pane) => ({ pane, state: documentPaneState(pane) }));
-      expect(documentPaneState(spec)).toEqual({ reference, origin: owner, reopen: 1 });
-      render(<DockHost />);
-      await screen.findByText(/doc pane: docs\/spec.md/);
-
-      for (const pane of before.panes)
-        expect(workspaceStore.getState().panes.find((candidate) => candidate.id === pane.id)).toBe(pane);
-      for (const { pane, state } of metadata) expect(documentPaneState(pane)).toBe(state);
-      expect(workspaceStore.getState().focusedPaneId).toBe(spec.id);
-      expect(workspaceStore.getState().mainPane()).toBe(owner);
-      expect(workspaceStore.getState().panes.filter((pane) => pane.slot === "main")).toHaveLength(1);
-      expect(document.querySelectorAll(".dv-groupview")).toHaveLength(2);
-      expect(workspaceStore.getState().panes.filter((pane) => pane.type === "doc")).toHaveLength(2);
-      const persisted = localStorage.getItem(LAYOUT_KEY);
-      expect(persisted).not.toContain("readTarget");
-      expect(persisted).not.toContain("provenance");
-      expect(persisted).not.toContain("origin");
-      expect(persisted).not.toContain("reopen");
-      if (placement === "phone-created") expect(documentPaneState(review)).toBeUndefined();
-    } finally {
-      cleanup();
-      restoreSession();
-      restoreTranscript();
+    // A same-session transcript is a distinct exact Back owner, promoted
+    // on phone. A captured absolute A target must not be inferred again.
+    openDocBeside({ session, reference, sourcePaneId: transcriptId });
+    if (placement === "phone-created") {
+      workspaceStore.getState().closePane(review.id);
+      openDocBeside({ session, reference: reviewReference, sourcePaneId: transcriptId });
     }
+    workspaceStore.getState().focusPane(spec.id);
+    const before = workspaceStore.getState();
+    const owner = before.panes.find((pane) => pane.id === transcriptId);
+    const metadata = before.panes
+      .filter((pane) => pane.type === "doc")
+      .map((pane) => ({ pane, state: documentPaneState(pane) }));
+    expect(documentPaneState(spec)).toEqual({ reference, origin: owner, reopen: 1 });
+    render(<DockHost />);
+    await screen.findByText(/doc pane: docs\/spec.md/);
+
+    for (const pane of before.panes)
+      expect(workspaceStore.getState().panes.find((candidate) => candidate.id === pane.id)).toBe(pane);
+    for (const { pane, state } of metadata) expect(documentPaneState(pane)).toBe(state);
+    expect(workspaceStore.getState().focusedPaneId).toBe(spec.id);
+    expect(workspaceStore.getState().mainPane()).toBe(owner);
+    expect(workspaceStore.getState().panes.filter((pane) => pane.slot === "main")).toHaveLength(1);
+    expect(document.querySelectorAll(".dv-groupview")).toHaveLength(2);
+    expect(workspaceStore.getState().panes.filter((pane) => pane.type === "doc")).toHaveLength(2);
+    const persisted = localStorage.getItem(LAYOUT_KEY);
+    expect(persisted).not.toContain("readTarget");
+    expect(persisted).not.toContain("provenance");
+    expect(persisted).not.toContain("origin");
+    expect(persisted).not.toContain("reopen");
+    if (placement === "phone-created") expect(documentPaneState(review)).toBeUndefined();
   },
 );
 
 test.each(["saved", "empty", "invalid", "malformed", "missing"])(
   "first phone workspace retains exact owners, binding and latest selection with %s geometry",
   async (geometry) => {
-    const restoreSession = registerPaneForTests({
-      ...paneFor("session"),
-      component: lazy(() => Promise.resolve({ default: DocFixture })),
-    });
-    const restoreTranscript = registerPaneForTests({
-      ...paneFor("transcript"),
-      component: lazy(() => Promise.resolve({ default: DocFixture })),
-    });
-    try {
+    const {
+      session,
+      transcriptId,
+      reference,
+      reviewReference,
+      review: closedReview,
+    } = await openPhoneDocuments(async () => {
       // Geometry belongs to a previous page. Reset after creating it so the
       // tested page has never registered desktop, including for lazy warmup.
       workspaceStore.getState().openPane("session", { ref: "local:old" });
@@ -2419,57 +2311,40 @@ test.each(["saved", "empty", "invalid", "malformed", "missing"])(
         );
       if (geometry === "invalid") localStorage.setItem(LAYOUT_KEY, "{}");
       if (geometry === "malformed") localStorage.setItem(LAYOUT_KEY, "{not json");
+    });
+    workspaceStore.getState().closePane(closedReview.id);
+    openDocBeside({ session, reference: reviewReference, sourcePaneId: transcriptId });
+    openDocBeside({ session, reference, sourcePaneId: transcriptId });
+    const before = workspaceStore.getState();
+    const spec = before.panes.find((pane) => (pane.params as { path?: string }).path === "docs/spec.md");
+    const owner = before.panes.find((pane) => pane.id === transcriptId);
+    if (!spec || !owner) throw new Error("source/spec did not survive phone opens");
+    const metadata = before.panes
+      .filter((pane) => pane.type === "doc")
+      .map((pane) => ({ pane, state: documentPaneState(pane) }));
+    expect(documentPaneState(spec)).toEqual({ reference, origin: owner, reopen: 1 });
+    expect(before.focusedPaneId).toBe(spec.id);
+    await act(async () => {
+      render(<DockHost />);
+    });
+    await screen.findByText(/doc pane: docs\/spec.md/);
 
-      const session = "local:02wMz5TxvEMoJEDTDGOTil";
-      const sourceId = workspaceStore.getState().openPane("session", { ref: session });
-      const transcriptId = workspaceStore.getState().openPane("transcript", { ref: session });
-      const reference = bindFilePath("/work/A/docs/spec.md", "/work/A");
-      const reviewReference = bindFilePath("docs/review.md", "/work/A");
-      if (!reference || !reviewReference) throw new Error("references did not bind");
-      openDocBeside({ session, reference, sourcePaneId: sourceId });
-      openDocBeside({ session, reference: reviewReference, sourcePaneId: sourceId });
-      const closedReview = workspaceStore
-        .getState()
-        .panes.find((pane) => (pane.params as { path?: string }).path === "docs/review.md");
-      if (!closedReview) throw new Error("review did not open");
-      workspaceStore.getState().closePane(closedReview.id);
-      openDocBeside({ session, reference: reviewReference, sourcePaneId: transcriptId });
-      openDocBeside({ session, reference, sourcePaneId: transcriptId });
-      const before = workspaceStore.getState();
-      const spec = before.panes.find((pane) => (pane.params as { path?: string }).path === "docs/spec.md");
-      const owner = before.panes.find((pane) => pane.id === transcriptId);
-      if (!spec || !owner) throw new Error("source/spec did not survive phone opens");
-      const metadata = before.panes
-        .filter((pane) => pane.type === "doc")
-        .map((pane) => ({ pane, state: documentPaneState(pane) }));
-      expect(documentPaneState(spec)).toEqual({ reference, origin: owner, reopen: 1 });
-      expect(before.focusedPaneId).toBe(spec.id);
-      await act(async () => {
-        render(<DockHost />);
-      });
-      await screen.findByText(/doc pane: docs\/spec.md/);
-
-      for (const pane of before.panes)
-        expect(workspaceStore.getState().panes.find((candidate) => candidate.id === pane.id)).toBe(pane);
-      for (const { pane, state } of metadata) expect(documentPaneState(pane)).toBe(state);
-      expect(workspaceStore.getState().focusedPaneId).toBe(spec.id);
-      expect(tabIsActive("Doc docs/spec.md")).toBe(true);
-      expect(workspaceStore.getState().mainPane()).toBe(owner);
-      expect(workspaceStore.getState().panes.filter((pane) => pane.slot === "main")).toHaveLength(1);
-      expect(document.querySelectorAll(".dv-groupview")).toHaveLength(2);
-      expect(documentPaneState(closedReview)).toBeUndefined();
-      expect(workspaceStore.getState().panes).not.toContain(closedReview);
-      expect(
-        workspaceStore.getState().panes.some((pane) => (pane.params as { path?: string }).path === "docs/stale.md"),
-      ).toBe(false);
-      const persisted = JSON.stringify(workspaceStore.getState().layoutJSON());
-      for (const runtimeField of ["readTarget", "provenance", "origin", "reopen"])
-        expect(persisted).not.toContain(runtimeField);
-    } finally {
-      cleanup();
-      restoreSession();
-      restoreTranscript();
-    }
+    for (const pane of before.panes)
+      expect(workspaceStore.getState().panes.find((candidate) => candidate.id === pane.id)).toBe(pane);
+    for (const { pane, state } of metadata) expect(documentPaneState(pane)).toBe(state);
+    expect(workspaceStore.getState().focusedPaneId).toBe(spec.id);
+    expect(tabIsActive("Doc docs/spec.md")).toBe(true);
+    expect(workspaceStore.getState().mainPane()).toBe(owner);
+    expect(workspaceStore.getState().panes.filter((pane) => pane.slot === "main")).toHaveLength(1);
+    expect(document.querySelectorAll(".dv-groupview")).toHaveLength(2);
+    expect(documentPaneState(closedReview)).toBeUndefined();
+    expect(workspaceStore.getState().panes).not.toContain(closedReview);
+    expect(
+      workspaceStore.getState().panes.some((pane) => (pane.params as { path?: string }).path === "docs/stale.md"),
+    ).toBe(false);
+    const persisted = JSON.stringify(workspaceStore.getState().layoutJSON());
+    for (const runtimeField of ["readTarget", "provenance", "origin", "reopen"])
+      expect(persisted).not.toContain(runtimeField);
   },
 );
 
@@ -2491,53 +2366,51 @@ test.each(["session", "explicit settings route"])(
       dispatchEvent: () => true,
     }));
     resetMobileViewportForTests();
-    try {
-      const sourceId = workspaceStore.getState().replacePrimary("session", { ref: "local:phone" });
-      const source = workspaceStore.getState().panes.find((pane) => pane.id === sourceId);
-      await act(async () => {
-        render(<StackHost />);
-      });
-      await screen.findByText(/doc pane: local:phone/);
-      cleanup();
-      if (intent === "explicit settings route")
-        workspaceStore.getState().replacePrimary("settings", { section: "models" });
-      const main = workspaceStore.getState().mainPane();
-      localStorage.setItem(LAYOUT_KEY, "{}");
-      vi.unstubAllGlobals();
-      resetMobileViewportForTests();
-      await act(async () => {
-        render(<DockHost />);
-      });
-      expect(workspaceStore.getState().mainPane()).toBe(main);
-      expect(workspaceStore.getState().focusedPaneId).toBe(main?.id);
-      if (intent === "session") expect(main).toBe(source);
-      else {
-        expect(main?.type).toBe("settings");
-        expect(main?.params).toEqual({ section: "models" });
-        expect(workspaceStore.getState().panes).not.toContain(source);
-      }
-    } finally {
+    onTestFinished(() => {
       cleanup();
       vi.unstubAllGlobals();
       resetMobileViewportForTests();
       restoreSession();
+    });
+    const sourceId = workspaceStore.getState().replacePrimary("session", { ref: "local:phone" });
+    const source = workspaceStore.getState().panes.find((pane) => pane.id === sourceId);
+    await act(async () => {
+      render(<StackHost />);
+    });
+    await screen.findByText(/doc pane: local:phone/);
+    cleanup();
+    if (intent === "explicit settings route")
+      workspaceStore.getState().replacePrimary("settings", { section: "models" });
+    const main = workspaceStore.getState().mainPane();
+    localStorage.setItem(LAYOUT_KEY, "{}");
+    vi.unstubAllGlobals();
+    resetMobileViewportForTests();
+    await act(async () => {
+      render(<DockHost />);
+    });
+    expect(workspaceStore.getState().mainPane()).toBe(main);
+    expect(workspaceStore.getState().focusedPaneId).toBe(main?.id);
+    if (intent === "session") expect(main).toBe(source);
+    else {
+      expect(main?.type).toBe("settings");
+      expect(main?.params).toEqual({ section: "models" });
+      expect(workspaceStore.getState().panes).not.toContain(source);
     }
   },
 );
 
-test("falls back to opening welcome when localStorage has nothing saved", async () => {
-  render(<DockHost />);
-  expect(await screen.findByText("No session open")).toBeTruthy();
-});
-
-test("falls back to opening welcome when localStorage contains malformed JSON", async () => {
-  localStorage.setItem(LAYOUT_KEY, "{not valid json");
-  render(<DockHost />);
-  expect(await screen.findByText("No session open")).toBeTruthy();
-});
-
-test("falls back to opening welcome when localStorage contains structurally-invalid dockview JSON", async () => {
-  localStorage.setItem(LAYOUT_KEY, JSON.stringify({ nonsense: true }));
+test.each([
+  { name: "falls back to opening welcome when localStorage has nothing saved", saved: undefined },
+  {
+    name: "falls back to opening welcome when localStorage contains malformed JSON",
+    saved: "{not valid json",
+  },
+  {
+    name: "falls back to opening welcome when localStorage contains structurally-invalid dockview JSON",
+    saved: JSON.stringify({ nonsense: true }),
+  },
+])("$name", async ({ saved }) => {
+  if (saved !== undefined) localStorage.setItem(LAYOUT_KEY, saved);
   render(<DockHost />);
   expect(await screen.findByText("No session open")).toBeTruthy();
 });
@@ -2583,30 +2456,29 @@ test("an empty-ref session route does not replace the restored layout on boot", 
     title: () => "Session fixture",
     component: lazy(() => Promise.resolve({ default: DocFixture })),
   });
-  try {
-    workspaceStore.getState().openPane("doc", { ref: "ref_restored" });
-    const first = render(<DockHost />);
-    await screen.findByText(/doc pane: ref_restored/);
-
-    vi.useFakeTimers();
-    act(() => {
-      workspaceStore.getState().openPane("doc", { ref: "ref_saved" });
-    });
-    await Promise.resolve();
-    advance(500);
-    expect(localStorage.getItem(LAYOUT_KEY)).not.toBeNull();
-    vi.useRealTimers();
-    first.unmount();
-    resetWorkspaceStoreForTests(); // fresh boot restores only the saved layout
-
-    workspaceStore.getState().openPane("session", { ref: "" });
-    render(<DockHost />);
-
-    expect(await screen.findByText(/doc pane: ref_saved/)).toBeTruthy();
-    expect(workspaceStore.getState().panes.map((pane) => pane.type)).toEqual(["doc", "doc"]);
-  } finally {
+  onTestFinished(() => {
     restoreSession();
-  }
+  });
+  workspaceStore.getState().openPane("doc", { ref: "ref_restored" });
+  const first = render(<DockHost />);
+  await screen.findByText(/doc pane: ref_restored/);
+
+  vi.useFakeTimers();
+  act(() => {
+    workspaceStore.getState().openPane("doc", { ref: "ref_saved" });
+  });
+  await Promise.resolve();
+  advance(500);
+  expect(localStorage.getItem(LAYOUT_KEY)).not.toBeNull();
+  vi.useRealTimers();
+  first.unmount();
+  resetWorkspaceStoreForTests(); // fresh boot restores only the saved layout
+
+  workspaceStore.getState().openPane("session", { ref: "" });
+  render(<DockHost />);
+
+  expect(await screen.findByText(/doc pane: ref_saved/)).toBeTruthy();
+  expect(workspaceStore.getState().panes.map((pane) => pane.type)).toEqual(["doc", "doc"]);
 });
 
 // A layout saved by a build that still shipped a pane type this one no
@@ -2707,74 +2579,73 @@ test.each([
     const client = activityClient();
     client.on("thread/read", ({ ref }) => activityDetailsThread(ref, { preview: "Restored session" }));
     connectionStore.getState().connect(client);
-    try {
-      const workspace = workspaceStore.getState();
-      let retired: string | undefined;
-      if (placement === "main") retired = workspace.openPane("doc", { ref: "retired" });
-      const session = workspace.openPane("session", { ref: "remote:a" });
-      const details = workspace.openPane("sessionDetails", { ref: "remote:a" }, { slot: "secondary" });
-      const doc = workspace.openPane("doc", { ref: "survivor" });
-      if (placement !== "main") retired = workspace.openPane("doc", { ref: "retired" });
-      if (retired === undefined) throw new Error("Retired placement was not created");
-      const retiredId = retired;
-      const saved = render(
-        <ClientProvider client={client}>
-          <DockHost />
-        </ClientProvider>,
-      );
-      await screen.findByText(/doc pane: retired/);
-      act(() => workspaceStore.getState().focusPane(placement === "focused" ? retiredId : session));
-      saved.unmount();
-      retireSavedActivityPane(retiredId);
-      resetWorkspaceStoreForTests();
-      resetThreadsStoreForTests();
-      activitySidebarStore.getState().retarget("remote:a");
-      activitySidebarStore.getState().openWith("about");
-      if (!overviewOpen) activitySidebarStore.getState().close();
-      resetActivitySidebarStoreForTests({ preserveStorage: true });
-      await act(async () => {
-        render(
-          <ClientProvider client={client}>
-            <MotionProvider>
-              <DockHost />
-              <ActivitySidebar />
-            </MotionProvider>
-          </ClientProvider>,
-        );
-      });
-      const panes = workspaceStore.getState().panes;
-      expect(panes.map((pane) => pane.id)).toEqual([session, details, doc]);
-      expect(panes.some((pane) => (pane.type as string) === "sessionActivity")).toBe(false);
-      expect(panes.find((pane) => pane.slot === "main")?.id).toBe(session);
-      expect(panes.some((pane) => pane.id === workspaceStore.getState().focusedPaneId)).toBe(true);
-      expect(document.querySelector('[data-pane-scaffold="session:remote:a"]')).toBeTruthy();
-      const user = userEvent.setup();
-      await user.click(screen.getByRole("tab", { name: "Doc survivor" }));
-      expect(await screen.findByText(/doc pane: survivor/)).toBeTruthy();
-      await user.click(screen.getByRole("tab", { name: /^Details ·/ }));
-      const detailsBody = document.querySelector(`[data-pane-id="${details}"]`);
-      if (!(detailsBody instanceof HTMLElement)) throw new Error("Restored Details body missing");
-      const body = within(detailsBody);
-      expect((await body.findByTestId("session-details-cost")).textContent).toContain("~$1.00");
-      expect(body.getByTestId("session-details-context").textContent).toContain("42K / 100K");
-      expect(body.getByText("/work/session")).toBeTruthy();
-      expect(activitySidebarStore.getState()).toMatchObject({ open: overviewOpen, tab: "about", ref: "remote:a" });
-      if (overviewOpen) {
-        const sidebar = within(await screen.findByTestId("activity-sidebar"));
-        expect(sidebar.getByRole("tab", { name: "About" }).getAttribute("aria-selected")).toBe("true");
-        expect(await sidebar.findByText("about-owner")).toBeTruthy();
-      } else expect(screen.queryByTestId("activity-sidebar")).toBeNull();
-      expect(screen.queryByText("Couldn't load the workspace")).toBeNull();
-      expect(document.querySelector('[data-pane-scaffold="session-panel:activity:remote:a"]')).toBeNull();
-      expect(visibleTabTexts()).toContain("Doc survivor");
-      expect(visibleTabTexts()).toHaveLength(placement === "main" ? 3 : 2);
-      expect(visibleCloseControlCount()).toBe(placement === "main" ? 3 : 2);
-      expectReadOnlyRestore(client);
-    } finally {
+    onTestFinished(() => {
       cleanup();
       resetActivitySidebarStoreForTests();
       resetConnectionStoreForTests();
-    }
+    });
+    const workspace = workspaceStore.getState();
+    let retired: string | undefined;
+    if (placement === "main") retired = workspace.openPane("doc", { ref: "retired" });
+    const session = workspace.openPane("session", { ref: "remote:a" });
+    const details = workspace.openPane("sessionDetails", { ref: "remote:a" }, { slot: "secondary" });
+    const doc = workspace.openPane("doc", { ref: "survivor" });
+    if (placement !== "main") retired = workspace.openPane("doc", { ref: "retired" });
+    if (retired === undefined) throw new Error("Retired placement was not created");
+    const retiredId = retired;
+    const saved = render(
+      <ClientProvider client={client}>
+        <DockHost />
+      </ClientProvider>,
+    );
+    await screen.findByText(/doc pane: retired/);
+    act(() => workspaceStore.getState().focusPane(placement === "focused" ? retiredId : session));
+    saved.unmount();
+    retireSavedActivityPane(retiredId);
+    resetWorkspaceStoreForTests();
+    resetThreadsStoreForTests();
+    activitySidebarStore.getState().retarget("remote:a");
+    activitySidebarStore.getState().openWith("about");
+    if (!overviewOpen) activitySidebarStore.getState().close();
+    resetActivitySidebarStoreForTests({ preserveStorage: true });
+    await act(async () => {
+      render(
+        <ClientProvider client={client}>
+          <MotionProvider>
+            <DockHost />
+            <ActivitySidebar />
+          </MotionProvider>
+        </ClientProvider>,
+      );
+    });
+    const panes = workspaceStore.getState().panes;
+    expect(panes.map((pane) => pane.id)).toEqual([session, details, doc]);
+    expect(panes.some((pane) => (pane.type as string) === "sessionActivity")).toBe(false);
+    expect(panes.find((pane) => pane.slot === "main")?.id).toBe(session);
+    expect(panes.some((pane) => pane.id === workspaceStore.getState().focusedPaneId)).toBe(true);
+    expect(document.querySelector('[data-pane-scaffold="session:remote:a"]')).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Doc survivor" }));
+    expect(await screen.findByText(/doc pane: survivor/)).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: /^Details ·/ }));
+    const detailsBody = document.querySelector(`[data-pane-id="${details}"]`);
+    if (!(detailsBody instanceof HTMLElement)) throw new Error("Restored Details body missing");
+    const body = within(detailsBody);
+    expect((await body.findByTestId("session-details-cost")).textContent).toContain("~$1.00");
+    expect(body.getByTestId("session-details-context").textContent).toContain("42K / 100K");
+    expect(body.getByText("/work/session")).toBeTruthy();
+    expect(activitySidebarStore.getState()).toMatchObject({ open: overviewOpen, tab: "about", ref: "remote:a" });
+    if (overviewOpen) {
+      const sidebar = within(await screen.findByTestId("activity-sidebar"));
+      expect(sidebar.getByRole("tab", { name: "About" }).getAttribute("aria-selected")).toBe("true");
+      expect(await sidebar.findByText("about-owner")).toBeTruthy();
+    } else expect(screen.queryByTestId("activity-sidebar")).toBeNull();
+    expect(screen.queryByText("Couldn't load the workspace")).toBeNull();
+    expect(document.querySelector('[data-pane-scaffold="session-panel:activity:remote:a"]')).toBeNull();
+    expect(visibleTabTexts()).toContain("Doc survivor");
+    expect(visibleTabTexts()).toHaveLength(placement === "main" ? 3 : 2);
+    expect(visibleCloseControlCount()).toBe(placement === "main" ? 3 : 2);
+    expectReadOnlyRestore(client);
   },
 );
 
@@ -2789,26 +2660,25 @@ test.each([false, true])(
     resetWorkspaceStoreForTests();
     const client = activityClient();
     connectionStore.getState().connect(client);
-    try {
-      if (routed) workspaceStore.getState().openPane("session", { ref: "remote:routed" });
-      await act(async () => {
-        render(
-          <ClientProvider client={client}>
-            <DockHost />
-          </ClientProvider>,
-        );
-      });
-      expect(workspaceStore.getState().panes.map((pane) => pane.type)).toEqual([routed ? "session" : "welcome"]);
-      if (routed) {
-        expect(document.querySelector('[data-pane-scaffold="session:remote:routed"]')).toBeTruthy();
-        expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "remote:routed" });
-        expect(screen.queryByText("No session open")).toBeNull();
-        expectReadOnlyRestore(client);
-      } else expect(await screen.findByText("No session open")).toBeTruthy();
-    } finally {
+    onTestFinished(() => {
       cleanup();
       resetConnectionStoreForTests();
-    }
+    });
+    if (routed) workspaceStore.getState().openPane("session", { ref: "remote:routed" });
+    await act(async () => {
+      render(
+        <ClientProvider client={client}>
+          <DockHost />
+        </ClientProvider>,
+      );
+    });
+    expect(workspaceStore.getState().panes.map((pane) => pane.type)).toEqual([routed ? "session" : "welcome"]);
+    if (routed) {
+      expect(document.querySelector('[data-pane-scaffold="session:remote:routed"]')).toBeTruthy();
+      expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "remote:routed" });
+      expect(screen.queryByText("No session open")).toBeNull();
+      expectReadOnlyRestore(client);
+    } else expect(await screen.findByText("No session open")).toBeTruthy();
   },
 );
 

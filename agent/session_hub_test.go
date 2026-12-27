@@ -57,9 +57,7 @@ func TestManagerAdmissionOrdinaryForgedDiscovery(t *testing.T) {
 		return agenttest.ToolCallResponse(llm.ToolCallData{ID: "forged-discovery", Name: "job_list", Arguments: json.RawMessage(`{"hub":{"mode":"discovery"}}`), Type: "function"})
 	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") })
 	root := newMessagingRoot(t, adapter, nil)
-	// TRIPWIRE: scripted responses complete immediately; this only guards a hung request.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 		t.Fatal(err)
 	}

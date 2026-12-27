@@ -266,6 +266,7 @@ func TestBwrapExtraRootIsReachableThroughALinkInAPrivateDirectory(t *testing.T) 
 	for _, private := range []string{"/tmp", "/dev/shm"} {
 		for kind, writable := range map[string]bool{"writable": true, "read-only": false} {
 			t.Run(private+" "+kind, func(t *testing.T) {
+				failIfSkipped(t)
 				links, err := os.MkdirTemp(private, "sbxgrant-")
 				if err != nil {
 					t.Skipf("create a fixture in %s: %v", private, err)
