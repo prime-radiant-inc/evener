@@ -791,6 +791,117 @@ test("mergeOlderItemPage combines duplicate fresh result fragments without older
   expect(item).toMatchObject({ output: "fresh output", error: "fresh error", raw: { source: "older" } });
 });
 
+type TraversalOrderRow = {
+  name: string;
+  freshTurns?: TurnModel[];
+  page: Turn[];
+  findCallId?: string;
+  expected: { id: string; output: string };
+};
+
+const traversalOrderRows: TraversalOrderRow[] = [
+  {
+    name: "mergeOlderItemPage keeps normalized same-source result traversal for older fragments",
+    page: [
+      toolWireTurn("turn-order-old", "item_tool_1_0", "call-order-old", { position: { entry: 1, item: 0 } }),
+      toolWireTurn("turn-order-old", "item_tool_result_3_0", "call-order-old", {
+        position: { entry: 1, item: 2 },
+        output: "later",
+      }),
+      toolWireTurn("turn-order-old", "item_tool_result_2_0", "call-order-old", {
+        position: { entry: 1, item: 1 },
+        output: "earlier",
+      }),
+    ],
+    expected: { id: "item_tool_1_0", output: "later" },
+  },
+  {
+    name: "mergeOlderItemPage keeps normalized fresh-only result traversal on an empty page",
+    freshTurns: [
+      toolModelTurn("turn-order-fresh", {
+        id: "item_tool_1_0",
+        callId: "call-order-fresh",
+        position: { entry: 1, item: 0 },
+      }),
+      toolModelTurn("turn-order-fresh", {
+        id: "item_tool_result_3_0",
+        callId: "call-order-fresh",
+        position: { entry: 1, item: 2 },
+        output: "later",
+      }),
+      toolModelTurn("turn-order-fresh", {
+        id: "item_tool_result_2_0",
+        callId: "call-order-fresh",
+        position: { entry: 1, item: 1 },
+        output: "earlier",
+      }),
+    ],
+    page: [],
+    expected: { id: "item_tool_1_0", output: "later" },
+  },
+  {
+    name: "mergeOlderItemPage keeps normalized fresh traversal when an older bridge joins fragments",
+    freshTurns: [
+      toolModelTurn("fresh-call", {
+        id: "item_tool_1_0",
+        callId: "call-order-bridge",
+        position: { entry: 1, item: 0 },
+      }),
+      toolModelTurn("fresh-late", {
+        id: "item_tool_result_3_0",
+        callId: "call-order-bridge",
+        position: { entry: 1, item: 2 },
+        output: "later",
+      }),
+      toolModelTurn("fresh-early", {
+        id: "item_tool_result_2_0",
+        callId: "call-order-bridge",
+        position: { entry: 1, item: 1 },
+        output: "earlier",
+      }),
+    ],
+    page: [
+      wireTurn("old-bridge", [
+        {
+          id: "item_tool_1_0",
+          turnId: "old-bridge",
+          type: "commandExecution",
+          callId: "call-order-bridge",
+          position: { entry: 1, item: 0 },
+        },
+        {
+          id: "item_tool_result_3_0",
+          turnId: "old-bridge",
+          type: "commandExecution",
+          callId: "call-order-bridge",
+          position: { entry: 1, item: 2 },
+          output: "older late",
+        },
+        {
+          id: "item_tool_result_2_0",
+          turnId: "old-bridge",
+          type: "commandExecution",
+          callId: "call-order-bridge",
+          position: { entry: 1, item: 1 },
+          output: "older early",
+        },
+      ]),
+    ],
+    findCallId: "call-order-bridge",
+    expected: { id: "item_tool_1_0", output: "later" },
+  },
+];
+
+test.each(traversalOrderRows)("$name", (row) => {
+  const model = testHydrate();
+  if (row.freshTurns) model.turns = row.freshTurns;
+  const merged = mergeOlderItemPage(model, { data: row.page });
+  const item = row.findCallId
+    ? merged.turns.flatMap((turn) => turn.items).find((candidate) => candidate.callId === row.findCallId)
+    : merged.turns[0]?.items[0];
+  expect(item).toMatchObject(row.expected);
+});
+
 test("mergeOlderItemPage keeps normalized same-source result traversal for older fragments", () => {
   const merged = mergeOlderItemPage(testHydrate(), {
     data: [
