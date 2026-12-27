@@ -183,39 +183,6 @@ func TestGrepNative_ScopedDefaultsExcludeDotAndIgnored(t *testing.T) {
 	}
 }
 
-func TestGrepNative_ExcludesDotDirsAndGitignoredByDefault(t *testing.T) {
-	dir := writeScopingFixture(t)
-	// Overwrite every fixture file's content with a common needle so a single
-	// grep pattern would match all of them if scoping failed to exclude any.
-	for _, rel := range []string{
-		".git/HEAD",
-		".claude/worktrees/x/scratch.txt",
-		"node_modules/pkg/index.js",
-		"build.log",
-		"src/main.go",
-	} {
-		full := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.WriteFile(full, []byte("needle\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	env := NewLocalExecutionEnvironment(dir)
-	result, err := env.grepNative(context.Background(), "needle", dir, "", false, 100, "files_with_matches")
-	if err != nil {
-		t.Fatalf("grepNative: %v", err)
-	}
-
-	if !strings.Contains(result, "main.go") {
-		t.Fatalf("expected tracked file to match, got: %q", result)
-	}
-	for _, noise := range []string{".git", ".claude", "node_modules", "build.log"} {
-		if strings.Contains(result, noise) {
-			t.Fatalf("expected %q to be excluded from grepNative results, got: %q", noise, result)
-		}
-	}
-}
-
 // TestGrepNative_GlobFilterOverridesHiddenAndGitignoredFiles pins the adopted
 // ripgrep -g override semantics (#6201): an explicit glob filter selects the
 // dot-prefixed and gitignored FILES it names, so they are searched instead of
@@ -423,42 +390,5 @@ func TestSandboxedGrepNative_ReportsExclusionWhenFullyFiltered(t *testing.T) {
 	}
 	if !strings.Contains(result, "0 matches") || !strings.Contains(result, "excluded") {
 		t.Fatalf("expected an exclusion explanation, got: %q", result)
-	}
-}
-
-// TestSandboxedGrepNative_ExcludesDotDirsAndGitignoredByDefault mirrors
-// TestGrepNative_ExcludesDotDirsAndGitignoredByDefault but routes through
-// sandboxFS.grepNative (env.Sandbox set), which is the code path a real
-// sandboxed session always uses for grep — see LocalExecutionEnvironment.Grep.
-func TestSandboxedGrepNative_ExcludesDotDirsAndGitignoredByDefault(t *testing.T) {
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	writeScopingFixtureAt(t, worktree)
-	// Overwrite every fixture file's content with a common needle so a single
-	// grep pattern would match all of them if scoping failed to exclude any.
-	for _, rel := range []string{
-		".git/HEAD",
-		".claude/worktrees/x/scratch.txt",
-		"node_modules/pkg/index.js",
-		"build.log",
-		"src/main.go",
-	} {
-		full := filepath.Join(worktree, filepath.FromSlash(rel))
-		if err := os.WriteFile(full, []byte("needle\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	result, err := env.Grep(context.Background(), "needle", worktree, "", false, 100, "files_with_matches")
-	if err != nil {
-		t.Fatalf("Grep: %v", err)
-	}
-
-	if !strings.Contains(result, "main.go") {
-		t.Fatalf("expected tracked file to match, got: %q", result)
-	}
-	for _, noise := range []string{".git", ".claude", "node_modules", "build.log"} {
-		if strings.Contains(result, noise) {
-			t.Fatalf("expected %q to be excluded from sandboxed grepNative results, got: %q", noise, result)
-		}
 	}
 }
