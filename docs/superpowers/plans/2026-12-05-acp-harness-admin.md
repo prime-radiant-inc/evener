@@ -1,14 +1,13 @@
 # External harnesses implementation plan
 
-> **For agentic workers:** Use superpowers:subagent-driven-development for isolated test-first slices.
+> Historical plan. Evener now installs connectors separately. See
+> [connector installation and recovery](../../internals/acp-connectors.md).
 
 **Goal:** Install and manage external agents on the host that will run them.
 
 **Architecture:** The owning hub serves a host-admin inventory and accepts fixed actions. New Session consumes the same merged executable registry; the Settings client owns no commands or credentials.
 
 **Tech stack:** Go, AppWire, React/TypeScript, existing Settings widgets.
-
-**Spec:** [External harnesses](../specs/2026-12-05-acp-harness-admin-design.md).
 
 ## Global constraints
 

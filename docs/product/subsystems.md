@@ -514,24 +514,20 @@ clients use the same grouping even when an older hub supplies a separate
 catalog. See the [navigation boundary](session-activity.md#navigation-boundary)
 for how clients route reads back to the right project.
 
-See [ACP harnesses](acp-harnesses.md) for the two-layer harness split: External
-harnesses in Settings install and repair only Evener's pinned ACP connector
-(`claude-agent-acp`, `codex-acp`, `pi-acp`), while the operator's own agent and
-Node resolve on the host service's `PATH`, and OpenCode and Antigravity speak
-ACP natively. Managed Pi runs Atrium’s connector with the host’s `pi` and
-leaves delegation to Evener. Replace a managed npm launcher with **Remove**
-then **Install connector**; the selection and saved sessions survive.
-The guide covers manual profile precedence, detached session
-ownership, permission requests on connected hubs, vendor session recovery,
-leftover pre-upgrade managed files and their confirm-guarded Remove action,
-independent MCP tool and child grants, `mode = "traditional"` versus
-`mode = "full"` (switchable in Settings via `evener/harness/setMode`, with an inline Pi `< 1.10.0` notice on the Pi row, replacing Antigravity, Claude Code, and Pi `>= 1.10.0` built-in
-prompts and tools with Evener's headless tools-only host, plugins/hooks,
-interactive `ask_user`, rich native tool cards, two-phase turn-seam
-`compact_context`, and full-mode child delegation), and [diagnosing a harness that will not
-start](acp-harnesses.md#diagnose-a-harness-that-will-not-start). New Session offers a harness's advertised config
-option selectors, and a `thread/start` for an ACP harness carries the chosen
-values to its worker.
+[External harnesses](acp-harnesses.md) run on the workspace host.
+The operator maintains the agent and Node. The hub owns
+[connector installation and repair](../internals/acp-connectors.md)
+for Claude, Codex, and Pi. OpenCode and Antigravity speak ACP
+directly. The host resolves profiles and reports available options.
+New Session passes the selected values to the worker.
+
+The detached worker owns permissions, observed history, and
+vendor session recovery. [Tool mode](acp-harnesses.md#give-the-harness-eveners-mcp-tools)
+controls prompt and tool replacement. Child grants remain separate.
+Full mode can also supply plugins, hooks, interactive questions, tool
+cards, and compaction where supported. See
+[launch diagnostics](acp-harnesses.md#diagnose-a-harness-that-will-not-start)
+for a failed start.
 
 | ID and responsibility | Entry points and implementation | State authority and recovery ownership | Owning references |
 | --- | --- | --- | --- |
