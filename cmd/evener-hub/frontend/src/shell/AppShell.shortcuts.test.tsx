@@ -57,7 +57,7 @@ beforeAll(async () => {
   // tripwire, rather than spending it inside a test's assertion window.
   await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
   await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => findShellLandmark("session", wait));
+  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
   await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
 });
 
@@ -156,7 +156,7 @@ test("Mod+I focuses the focused session pane's composer", async () => {
   window.history.pushState({}, "", "/s/local:ref_abc123");
   installLocationForRoute("local:ref_abc123");
   render(<AppShell client={new FakeClient("ready")} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
 
   await user.keyboard("{Meta>}i{/Meta}");
 
@@ -185,7 +185,7 @@ test("Mod+I is a no-op while the command palette is open", async () => {
   window.history.pushState({}, "", "/s/local:ref_abc123");
   installLocationForRoute("local:ref_abc123");
   render(<AppShell client={new FakeClient("ready")} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   await user.keyboard("{Meta>}k{/Meta}");
   await screen.findByRole("dialog", { name: "Command palette" });
 
@@ -326,7 +326,7 @@ test("Mod+J cycles from the focused needs-you session to the next one, wrapping"
   window.history.pushState({}, "", "/s/local:ny2");
   installLocationForRoute("local:ny2");
   render(<AppShell client={client} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   await waitFor(() => expect(navigationStore.getState().resources).not.toBeNull());
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:ny2" }));
   expect(workspaceStore.getState().focusedPaneId).toBe(workspaceStore.getState().mainPane()?.id);
@@ -730,7 +730,7 @@ test("Mod+I fires while an input is focused", async () => {
   window.history.pushState({}, "", "/s/local:ref_abc123");
   installLocationForRoute("local:ref_abc123");
   render(<AppShell client={new FakeClient("ready")} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   const { input, remove } = focusedInput();
 
   fireEvent.keyDown(input, { key: "i", metaKey: true });
@@ -813,7 +813,7 @@ test("Mod+I and Mod+J are suppressed while an [aria-modal] dialog is open", asyn
   window.history.pushState({}, "", "/s/local:ref_abc123");
   installLocationForRoute("local:ref_abc123");
   render(<AppShell client={navClient()} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   const { inside, close } = await openFakeModal();
 
   fireEvent.keyDown(inside, { key: "i", metaKey: true });

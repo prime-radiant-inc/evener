@@ -11,7 +11,6 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  friendlyErrorMessage,
   type HostOperationsResponse,
   type HostPlan,
   type HostProvisionPlanResponse,
@@ -88,23 +87,25 @@ beforeEach(() => {
 
 describe("hostOpRefusal", () => {
   test("the §11 vocabulary renders concrete copy, never the generic failure", () => {
-    const cases: Array<{ info: string; data?: Record<string, unknown> }> = [
-      { info: "token-missing" },
-      { info: "token-mismatched" },
-      { info: "token-superseded" },
-      { info: "token-expired" },
-      { info: "stale-entry" },
-      { info: "conflicting-operation-id" },
-      { info: "host-detached" },
-      { info: "probe-failed" },
-      { info: "host-busy-transient" },
+    const cases: Array<{ info: string; data?: Record<string, unknown>; want: string }> = [
+      { info: "token-missing", want: "This confirmation's plan token is no longer on the server." },
+      { info: "token-mismatched", want: "This confirmation does not match the server's plan token." },
+      { info: "token-superseded", want: "A newer plan has superseded this confirmation." },
+      { info: "token-expired", want: "This plan expired before the deploy was submitted." },
+      { info: "stale-entry", want: "The host changed since this operation was prepared." },
+      { info: "conflicting-operation-id", want: "This client operation ID is already used by another operation." },
+      { info: "host-detached", want: "The host has no live attached channel." },
+      { info: "probe-failed", want: "Probing the host's running state failed." },
+      { info: "host-busy-transient", want: "The host is busy right now." },
     ];
-    for (const { info, data } of cases) {
+    for (const { info, data, want } of cases) {
       const err = new WireError(`hub says: ${info}`, -32013, { evenerErrorInfo: info, ...data });
       const refusal = hostOpRefusal(err);
       expect(refusal.kind).toBe(info);
+      expect(refusal.message).toContain(want);
       // The hub's own prose rides along as the detail.
       expect(refusal.message).toContain(`hub says: ${info}`);
+      expect(refusal.message).not.toContain("Something went wrong.");
     }
   });
 
@@ -116,7 +117,7 @@ describe("hostOpRefusal", () => {
     const refusal = hostOpRefusal(err);
     expect(refusal.kind).toBe("remnant-open");
     expect(refusal.remnantId).toBe("remnant-7");
-    expect(refusal.message).toContain("remnant-7");
+    expect(refusal.message).toContain("An open teardown remnant is blocking this host (remnant-7).");
     expect(refusal.message).toContain('host "beta": fenced');
     expect(hostOpRefusalBlocksRetry(refusal.kind)).toBe(true);
   });
@@ -129,7 +130,7 @@ describe("hostOpRefusal", () => {
     const refusal = hostOpRefusal(err);
     expect(refusal.kind).toBe("host-busy-operation");
     expect(refusal.operationId).toBe("op-42");
-    expect(refusal.message).toContain("op-42");
+    expect(refusal.message).toContain("Another operation is running on this host (op-42).");
     expect(refusal.message).toContain("busy");
     expect(hostOpRefusalBlocksRetry(refusal.kind)).toBe(true);
   });
@@ -137,30 +138,31 @@ describe("hostOpRefusal", () => {
   test("a timeout says the retry repeats the same operation ID", () => {
     const refusal = hostOpRefusal(new RequestTimeoutError("deploy timed out"));
     expect(refusal.kind).toBe("unknown");
-    expect(deployRefusalAction(refusal.kind)).toBe("retry");
+    expect(refusal.message).toContain("did not answer before the request timed out");
+    expect(refusal.message).toContain("repeats the same operation ID");
   });
 
   test("a plan timeout never claims an operation ID", () => {
-    // plan mints a token and carries no operation ID, so the plan timeout
-    // offers a re-plan instead of an operation retry.
+    // plan mints a token and carries no operation ID: the timeout sentence is
+    // per call, so the plan arm says to retry planning instead.
     const refusal = hostOpRefusal(new RequestTimeoutError("plan timed out"), "plan");
     expect(refusal.kind).toBe("unknown");
+    expect(refusal.message).toContain("did not answer before the plan request timed out");
+    expect(refusal.message).toContain("retry planning");
+    expect(refusal.message).not.toContain("operation ID");
     expect(refusal.operationId).toBeUndefined();
-    expect(planRefusalAction(refusal.kind)).toBe("replan");
   });
 
   test("a Connect timeout names the Connect step", () => {
     const refusal = hostOpRefusal(new RequestTimeoutError("connect timed out"), "connect");
-    expect(refusal.kind).toBe("unknown");
+    expect(refusal.message).toContain("did not answer before the Connect request timed out");
+    expect(refusal.message).not.toContain("operation ID");
     expect(refusal.operationId).toBeUndefined();
-    expect(refusal.message).not.toBe(hostOpRefusal(new RequestTimeoutError("deploy timed out")).message);
   });
 
   test("a hub-unreachable rejection keeps the client's own sentence", () => {
-    const error = new Error('FakeClient: cannot call "evener/host/deploy" while state is "closed"');
-    const refusal = hostOpRefusal(error);
-    expect(refusal.kind).toBe("unknown");
-    expect(refusal.message).toBe(friendlyErrorMessage(error));
+    const refusal = hostOpRefusal(new Error('FakeClient: cannot call "evener/host/deploy" while state is "closed"'));
+    expect(refusal.message).toBe("Can't reach the hub right now.");
   });
 });
 
@@ -1832,37 +1834,39 @@ describe("operations polling (S15)", () => {
     };
     expect(hostOperationView(base)).toMatchObject({
       tone: "attention",
+      label: "Restarting…",
       line: "reconnecting the channel",
     });
     expect(
       hostOperationView({ ...base, state: "interrupted", result: { ok: false, message: "controller shutdown" } }),
-    ).toMatchObject({ tone: "danger", line: "controller shutdown" });
+    ).toMatchObject({ tone: "danger", label: "Restart interrupted", line: "controller shutdown" });
     // An interrupted record with no result message leaves the line empty rather
     // than presenting a stale mid-flight progress step as the interruption cause.
     expect(hostOperationView({ ...base, state: "interrupted" })).toMatchObject({
       tone: "danger",
+      label: "Restart interrupted",
       line: null,
     });
     // `orphan-unverified` is durable: render the state truthfully, nothing more.
     expect(hostOperationView({ ...base, state: "orphan-unverified" })).toMatchObject({
       tone: "attention",
+      label: "Restart orphan-unverified",
       line: null,
     });
     // A failure with no result message renders the chip alone rather than a
     // generic sentence.
-    expect(hostOperationView({ ...base, state: "failed" })).toMatchObject({ tone: "danger", line: null });
+    expect(hostOperationView({ ...base, state: "failed" })).toMatchObject({ label: "Restart failed", line: null });
+    expect(hostOperationView({ ...base, state: "failed" })).toMatchObject({ tone: "danger" });
     // A blank progress message is no line either: never an empty detail span.
     expect(hostOperationView({ ...base, progress: [{ ts: "t", message: "   " }] })).toMatchObject({ line: null });
     // An unknown future state renders its raw value, never a fabricated success.
-    expect(hostOperationView({ ...base, state: "paused" })).toMatchObject({
-      tone: "neutral",
-      line: "reconnecting the channel",
-    });
+    expect(hostOperationView({ ...base, state: "paused" })).toMatchObject({ tone: "neutral", label: "Restart paused" });
+    expect(hostOperationView({ ...base, state: "paused" })).toMatchObject({ line: "reconnecting the channel" });
     // ...and still shows the record's own prose when it has any: the newest
     // progress entry first, the result message otherwise.
     expect(
       hostOperationView({ ...base, state: "paused", progress: [{ ts: "t", message: "still working" }] }),
-    ).toMatchObject({ tone: "neutral", line: "still working" });
+    ).toMatchObject({ label: "Restart paused", line: "still working" });
     expect(
       hostOperationView({
         ...base,
@@ -1870,7 +1874,7 @@ describe("operations polling (S15)", () => {
         progress: [],
         result: { ok: false, message: "paused by the operator" },
       }),
-    ).toMatchObject({ tone: "neutral", line: "paused by the operator" });
+    ).toMatchObject({ label: "Restart paused", line: "paused by the operator" });
   });
 
   test("an operation tracks its host identity, and only renders on the incarnation it belongs to", () => {
@@ -2301,34 +2305,50 @@ describe("operations polling (S15)", () => {
 
     test("the repair outcome lines render each arm honestly, never an aggregate success", () => {
       const base = { remnantId: "remnant-7", hostKind: "live", hostName: "beta", hostRemoved: false };
-      const complete = { ...base, outcome: "teardown-complete" };
-      const alreadyCleared = { ...base, outcome: "already-cleared" };
-      const failure = {
-        ...base,
-        hostKind: "removed",
-        hostRemoved: true,
-        outcome: "committed-with-teardown-failure",
-        seam: "remove-host",
-      };
-      const future = { ...base, outcome: "teardown-deferred" };
-      expect(retryOutcomeLine(complete)).toContain("remnant-7");
-      expect(retryOutcomeLine(alreadyCleared)).toContain("remnant-7");
-      expect(retryOutcomeLine(failure)).toContain("remnant-7");
-      expect(retryOutcomeLine(failure)).toContain("remove-host");
-      // An unrecognized future arm renders its raw outcome, never a success claim.
-      expect(retryOutcomeLine(future)).toContain("teardown-deferred");
+      expect(retryOutcomeLine({ ...base, outcome: "teardown-complete" })).toContain("remnant-7");
+      expect(retryOutcomeLine({ ...base, outcome: "already-cleared" })).toContain("already cleared");
       expect(
-        new Set([
-          retryOutcomeLine(complete),
-          retryOutcomeLine(alreadyCleared),
-          retryOutcomeLine(failure),
-          retryOutcomeLine(future),
-        ]).size,
-      ).toBe(4);
-      expect(retryArmResolved(complete)).toBe(true);
-      expect(retryArmResolved(alreadyCleared)).toBe(true);
-      expect(retryArmResolved(failure)).toBe(false);
-      expect(retryArmResolved(future)).toBe(false);
+        retryOutcomeLine({
+          ...base,
+          hostKind: "removed",
+          hostRemoved: true,
+          outcome: "committed-with-teardown-failure",
+          seam: "remove-host",
+        }),
+      ).toContain("still open");
+      expect(retryOutcomeLine({ ...base, outcome: "already-cleared" })).toContain("remnant-7");
+      expect(
+        retryOutcomeLine({
+          ...base,
+          hostKind: "removed",
+          hostRemoved: true,
+          outcome: "committed-with-teardown-failure",
+          seam: "remove-host",
+        }),
+      ).toContain("remnant-7");
+      expect(
+        retryOutcomeLine({
+          ...base,
+          hostKind: "removed",
+          hostRemoved: true,
+          outcome: "committed-with-teardown-failure",
+          seam: "remove-host",
+        }),
+      ).toContain("remove-host");
+      // An unrecognized future arm renders its raw outcome, never a success claim.
+      expect(retryOutcomeLine({ ...base, outcome: "teardown-deferred" })).toContain("teardown-deferred");
+      expect(retryArmResolved({ ...base, outcome: "teardown-complete" })).toBe(true);
+      expect(retryArmResolved({ ...base, outcome: "already-cleared" })).toBe(true);
+      expect(
+        retryArmResolved({
+          ...base,
+          hostKind: "removed",
+          hostRemoved: true,
+          outcome: "committed-with-teardown-failure",
+          seam: "remove-host",
+        }),
+      ).toBe(false);
+      expect(retryArmResolved({ ...base, outcome: "teardown-deferred" })).toBe(false);
     });
 
     test("an empty remnant id publishes a refusal instead of a silent no-op", async () => {

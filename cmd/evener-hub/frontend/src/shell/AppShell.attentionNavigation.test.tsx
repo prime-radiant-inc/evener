@@ -71,7 +71,7 @@ beforeAll(async () => {
   // tripwire, rather than spending it inside a test's assertion window.
   await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
   await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => findShellLandmark("session", wait));
+  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
   await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
 });
 
@@ -125,7 +125,7 @@ test("Mod+J history Back and Forward restore the exact routed readers", async ()
   window.history.replaceState({}, "", "/s/local%3Aorigin");
   installLocationForRoute("local:origin");
   render(<AppShell client={navClient()} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:origin" }));
   const origin = workspaceStore.getState().mainPane();
   if (!origin) throw new Error("missing routed origin reader");
@@ -166,7 +166,7 @@ test("mobile initial mount restores a valid attention entry before StackHost pub
   window.history.replaceState({}, "", "/s/local%3Aorigin");
   installLocationForRoute("local:origin");
   const firstMount = render(<AppShell client={navClient()} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:origin" }));
   const origin = workspaceStore.getState().mainPane();
   if (!origin) throw new Error("missing initial routed reader");
@@ -271,7 +271,7 @@ test("a focus-only move after an already-restored attention entry publishes the 
   window.history.replaceState({}, "", "/s/local%3Aorigin");
   installLocationForRoute("local:origin");
   const firstMount = render(<AppShell client={navClient()} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:origin" }));
   act(() => openAttentionSession("local:destination"));
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:destination" }));
@@ -315,7 +315,7 @@ test("closing an attention target retires its route instead of reopening it", as
   window.history.replaceState({}, "", "/s/local%3Asource");
   installLocationForRoute("local:source");
   render(<AppShell client={navClient()} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:source" }));
   const source = workspaceStore.getState().mainPane();
   if (!source) throw new Error("missing source reader");
@@ -345,7 +345,7 @@ test("a secondary departure restores the exact reader without replacing its main
   window.history.replaceState({}, "", "/s/local%3Aowner");
   installLocationForRoute("local:owner");
   render(<AppShell client={navClient()} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:owner" }));
   const main = workspaceStore.getState().mainPane();
   if (!main) throw new Error("missing owner reader");
@@ -384,7 +384,7 @@ test("same-URL attention entries restore distinct cascade and session readers on
   window.history.replaceState({}, "", "/s/local%3Asame");
   installLocationForRoute("local:same");
   render(<AppShell client={navClient()} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:same" }));
   const session = workspaceStore.getState().mainPane();
   if (!session) throw new Error("missing same-URL session reader");
@@ -510,7 +510,7 @@ test.each(["session", "cascade"] as const)(
     window.history.replaceState({}, "", "/s/local%3Aorigin");
     installLocationForRoute("local:origin");
     render(<AppShell client={navClient()} />);
-    await findShellLandmark("session");
+    await screen.findByText(/loading transcript/i);
     await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:origin" }));
     const originOwner = workspaceStore.getState().mainPane();
     if (!originOwner) throw new Error("missing origin owner session");
@@ -621,7 +621,7 @@ test("attention restoration survives desktop→mobile→desktop host remount wit
   window.history.replaceState({}, "", "/s/local%3Aorigin");
   installLocationForRoute("local:origin");
   render(<AppShell client={navClient()} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:origin" }));
   const origin = workspaceStore.getState().mainPane();
   if (!origin) throw new Error("missing desktop origin reader");
@@ -652,7 +652,7 @@ test("restored secondary survives successful, failed, and refreshed location rea
   window.history.replaceState({}, "", "/s/local%3Aowner");
   installLocationForRoute("local:owner");
   render(<AppShell client={navClient()} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:owner" }));
   const owner = workspaceStore.getState().mainPane();
   if (!owner) throw new Error("missing location owner");
@@ -743,7 +743,7 @@ test("generic route placement does not focus a parked same-ref attention reader"
   window.history.replaceState({}, "", "/s/local%3Aorigin");
   installLocationForRoute("local:origin");
   render(<AppShell client={navClient()} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:origin" }));
   const parkedOrigin = workspaceStore.getState().mainPane();
   if (!parkedOrigin) throw new Error("missing routed origin");
@@ -764,7 +764,7 @@ test("focus-only attention departures restore a changed cascade leaf with exactl
   window.history.replaceState({}, "", "/s/local%3Aorigin");
   installLocationForRoute("local:origin");
   render(<AppShell client={navClient()} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:origin" }));
   expect(selectNeedsYouRows(navigationStore.getState()).map((row) => row.ref)).toEqual([
     "local:origin",
@@ -1774,7 +1774,7 @@ test("desktop to mobile to desktop keeps the same needs-you owner and Next usabl
   let view: ReturnType<typeof render> | undefined;
   try {
     view = render(<AppShell client={navClient()} />);
-    await findShellLandmark("session");
+    await screen.findByText(/loading transcript/i);
     await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:ny1" }));
     const record = requireNeedsYouOwner(owners);
     const source = workspaceStore.getState().mainPane();

@@ -380,18 +380,16 @@ export function installNeedsYouRows(refs = ["local:ny1", "local:ny2"]): void {
   navigationStore.setState({ mode: "v3", resources, visibleResourceKeys });
 }
 
-export type ShellLandmarkState = "welcome" | "session" | "not-found";
+export type ShellLandmarkState = "welcome" | "not-found";
 
 const SHELL_LANDMARK_SELECTORS: Record<ShellLandmarkState, string> = {
   welcome: '[data-testid="empty-state"][data-reason="no-session"]',
-  session: '[data-testid="session-loading-skeleton"]',
   "not-found": '[data-testid="empty-state"][data-reason="not-found"]',
 };
 
 /** Waits for the shell's landmark for `state` and returns it, reading only the
  * data the production component exposes: the empty-state test id plus its
- * reason for the welcome and not-found faces, and the loading skeleton's test
- * id for a session. */
+ * reason for the welcome and not-found faces. */
 export async function findShellLandmark(
   state: ShellLandmarkState,
   options: { timeout?: number } = {},

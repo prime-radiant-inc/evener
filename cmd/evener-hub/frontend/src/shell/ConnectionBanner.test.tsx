@@ -5,6 +5,7 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { SIGN_IN_PROMPT_MESSAGE } from "../auth";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
 import { connectionStore } from "../stores/connection";
 import { ConnectionBanner } from "./ConnectionBanner";
@@ -92,6 +93,7 @@ describe('state "reconnecting"', () => {
   test("shows a quiet, informative message", () => {
     vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise<Response>(() => {})));
     render(<ConnectionBanner state="reconnecting" delayMs={0} />);
+    expect(screen.getByText(/reconnecting to the server/i)).toBeTruthy();
     expect(screen.getByRole("status").getAttribute("data-reason")).toBeNull();
   });
 
@@ -140,8 +142,10 @@ describe('state "reconnecting"', () => {
 describe('state "closed" - generic (neither probe matches)', () => {
   test("shows the generic message immediately (not gated behind the probe), and it stays that way once both probes resolve without a match", async () => {
     render(<ConnectionBanner state="closed" delayMs={0} />);
+    expect(screen.getByText("Connection closed.")).toBeTruthy(); // synchronous: no dead spinner while probing
     expect(screen.getByRole("status").getAttribute("data-reason")).toBe("closed"); // synchronous: no dead spinner while probing
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(2)); // let checkAuthStatus + checkWebNotBuilt settle before the test ends
+    expect(screen.getByText("Connection closed.")).toBeTruthy();
     expect(screen.getByRole("status").getAttribute("data-reason")).toBe("closed");
   });
 
@@ -166,6 +170,7 @@ describe('state "closed" - protocol skew', () => {
 
     render(<ConnectionBanner state="closed" delayMs={0} />);
 
+    await waitFor(() => expect(screen.getByText(/Reload to continue/)).toBeTruthy());
     await waitFor(() => expect(screen.getByRole("status").getAttribute("data-reason")).toBe("protocol"));
     expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
@@ -260,6 +265,7 @@ describe('state "closed" - unauthenticated (401)', () => {
 
   test("still offers Retry - the user may authorize in another tab and come back", async () => {
     render(<ConnectionBanner state="closed" delayMs={0} />);
+    await screen.findByText(SIGN_IN_PROMPT_MESSAGE);
     await waitFor(() => expect(screen.getByRole("status").getAttribute("data-reason")).toBe("auth"));
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
@@ -477,12 +483,15 @@ describe("clicking Retry", () => {
     const fresh = new FakeClient("ready");
 
     render(<ConnectionBanner state="closed" delayMs={0} createClient={() => fresh} />);
+    await screen.findByText(SIGN_IN_PROMPT_MESSAGE);
     await waitFor(() => expect(screen.getByRole("status").getAttribute("data-reason")).toBe("auth"));
 
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Retry" }));
 
+    await screen.findByText("Connection closed.");
     await waitFor(() => expect(screen.getByRole("status").getAttribute("data-reason")).toBe("closed"));
+    expect(screen.queryByText(SIGN_IN_PROMPT_MESSAGE)).toBeNull();
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/", "/", "/", "/"]);
   });
 });
@@ -498,22 +507,27 @@ describe("reveal delay", () => {
     vi.useFakeTimers();
     render(<ConnectionBanner state="reconnecting" delayMs={10_000} />);
     // Immediately: hidden.
+    expect(screen.queryByText(/reconnecting to the server/i)).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
     // Just before the delay: still hidden.
     act(() => vi.advanceTimersByTime(9_999));
+    expect(screen.queryByText(/reconnecting to the server/i)).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
     // At the delay: revealed.
     act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByText(/reconnecting to the server/i)).toBeTruthy();
     expect(screen.getByRole("status").getAttribute("data-reason")).toBeNull();
   });
 
   test("never shows if the connection recovers before the delay elapses", () => {
     vi.useFakeTimers();
     const { rerender } = render(<ConnectionBanner state="reconnecting" delayMs={10_000} />);
+    expect(screen.queryByText(/reconnecting to the server/i)).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
     // Recover before the timer fires.
     rerender(<ConnectionBanner state="ready" delayMs={10_000} />);
     act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.queryByText(/reconnecting to the server/i)).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
   });
 
@@ -523,14 +537,17 @@ describe("reveal delay", () => {
     // Recover before the first delay fires - no banner.
     rerender(<ConnectionBanner state="ready" delayMs={10_000} />);
     act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.queryByText(/reconnecting to the server/i)).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
     // Drop again: the delay clock starts fresh.
     rerender(<ConnectionBanner state="closed" delayMs={10_000} />);
+    expect(screen.queryByText("Connection closed.")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
     await act(async () => {
       vi.advanceTimersByTime(10_000);
       await Promise.all(vi.mocked(fetch).mock.results.map((result) => result.value));
     });
+    expect(screen.getByText("Connection closed.")).toBeTruthy();
     expect(screen.getByRole("status").getAttribute("data-reason")).toBe("closed");
   });
 });

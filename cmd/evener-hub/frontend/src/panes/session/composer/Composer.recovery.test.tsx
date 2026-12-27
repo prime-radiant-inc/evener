@@ -545,6 +545,10 @@ test("a recovery Send refused after a peer revision keeps the composer and sourc
   expect(screen.getByRole("button", { name: "Remove proof.png" })).toBeTruthy();
   expect(source.getSnapshot().activeRecoveryId).toBe(recovered.clientMutationId);
   expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
+  expect(getToasts().map((toast) => toast.text)).toContain(
+    "This message changed in another tab. Refresh and try again.",
+  );
+  expect(getToasts().map((toast) => toast.text)).not.toContain("This message was already sent in another tab.");
   const toastReasons = getToasts().map((toast) => toast.reason);
   expect(toastReasons).toContain("changed");
   expect(toastReasons).not.toContain("consumed");
@@ -1210,15 +1214,28 @@ test("a busy session on a harness that can't interrupt renders Steer with conten
     expect(steerButton().disabled).toBe(false);
     expect(screen.queryByTestId("composer-stop")).toBeNull();
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(expect.any(String), {
-      ref: "ref_a",
-      status: "active",
-      activeTurnId: "turn_1",
-      capabilities: { ...FULL_CAPABILITIES, interrupt: false },
-      capabilitySource: "read",
-      showSteer: true,
-      ended: false,
-    });
+    expect(warn.mock.calls).toStrictEqual([
+      [
+        "[evener 5gdv] composer is showing a working session with no Stop. Please attach this to kata 5gdv:",
+        {
+          ref: "ref_a",
+          status: "active",
+          activeTurnId: "turn_1",
+          capabilities: { ...FULL_CAPABILITIES, interrupt: false },
+          capabilitySource: "read",
+          showSteer: true,
+          ended: false,
+        },
+      ],
+    ]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        ref: "ref_a",
+        status: "active",
+        capabilities: expect.objectContaining({ interrupt: false, steer: true }),
+      }),
+    );
   } finally {
     warn.mockRestore();
   }

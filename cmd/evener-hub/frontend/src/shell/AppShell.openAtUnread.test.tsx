@@ -44,7 +44,7 @@ beforeAll(async () => {
   await import("../panes/spawn/Spawn");
   await import("./DockHost");
   await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
-  await warmRoute("/s/local:ref_warm", (wait) => findShellLandmark("session", wait));
+  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
 });
 
 beforeEach(() => {

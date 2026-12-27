@@ -72,7 +72,7 @@ beforeAll(async () => {
   // tripwire, rather than spending it inside a test's assertion window.
   await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
   await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => findShellLandmark("session", wait));
+  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
   await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
 });
 
@@ -573,7 +573,7 @@ test("Opening the conversation retains focused child after settled parent route 
       <OpenTranscriptButton transcriptRef="local:child" parentRef="local:owner" />
     </>,
   );
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   const parent = paneFor("local:owner");
   expect(parent).toMatchObject({ type: "session", slot: "main", params: { ref: "local:owner" } });
   await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(parent?.id));
@@ -610,7 +610,7 @@ test("Opening the conversation retains focused child on desktop until explicit n
       <OpenTranscriptButton transcriptRef="local:child" parentRef="local:owner" />
     </>,
   );
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   const parent = paneFor("local:owner");
   await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(parent?.id));
 
@@ -642,7 +642,7 @@ test("Opening a nested conversation's job log retains focus on the settled paren
       <OpenTranscriptButton transcriptRef="job:child-run" parentRef="local:child" label="Open job log" />
     </>,
   );
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   const parent = paneFor("local:owner");
   await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(parent?.id));
 
@@ -678,7 +678,7 @@ test.each(["local:owner", "local:child"])(
         <OpenTranscriptButton transcriptRef="local:grandchild" parentRef="local:child" />
       </>,
     );
-    await findShellLandmark("session");
+    await screen.findAllByText(/loading transcript/i);
     await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(paneFor(routeRef)?.id));
     const owner = workspaceStore.getState().mainPane();
     expect(owner).toMatchObject({ type: "session", params: { ref: "local:owner" } });
@@ -743,7 +743,7 @@ test.each([
   window.history.pushState({}, "", `/s/${routeRef}`);
   installLocationForRoute(routeRef);
   render(<AppShell client={navClient()} />);
-  await findShellLandmark("session");
+  await screen.findAllByText(/loading transcript/i);
   await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(paneFor(routeRef)?.id));
   let unrelated!: string;
   act(() => {
@@ -779,7 +779,7 @@ test.each(["local:owner", "local:child"])(
         />
       </>,
     );
-    await findShellLandmark("session");
+    await screen.findAllByText(/loading transcript/i);
     await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(paneFor(routeRef)?.id));
     if (routeRef === "local:owner") {
       await user.click(screen.getByRole("button", { name: "Open child" }));
@@ -830,7 +830,7 @@ test.each(["missing", "cycle"])(
         <OpenTranscriptButton transcriptRef="local:next" parentRef="local:detached" />
       </>,
     );
-    await findShellLandmark("session");
+    await screen.findAllByText(/loading transcript/i);
     await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(paneFor("local:child")?.id));
     const originalMain = workspaceStore.getState().mainPane();
     act(() => {
@@ -883,7 +883,7 @@ test("crossing desktop → mobile → desktop preserves a focused panel and its 
   window.history.pushState({}, "", "/s/local:s1");
   installLocationForRoute("local:s1");
   const { unmount } = render(<AppShell client={new FakeClient("ready")} />);
-  await findShellLandmark("session");
+  await screen.findByText(/loading transcript/i);
   const root = document.documentElement;
   expect.soft(root.dataset.workspaceViewport).toBe("desktop");
 
