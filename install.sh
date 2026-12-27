@@ -156,7 +156,7 @@ fi
 
 # A login shell can export TAR_OPTIONS; the extraction must obey only the
 # verified archive's own layout, so the override is cleared for this tar.
-TAR_OPTIONS= tar -xzf "$archive" -C "$tmpdir"
+TAR_OPTIONS='' tar -xzf "$archive" -C "$tmpdir"
 
 extract_dir="$tmpdir/$archive_root"
 if [ ! -d "$extract_dir" ]; then

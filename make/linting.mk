@@ -1,4 +1,4 @@
-.PHONY: lint lint-naming lint-gofmt lint-goimports lint-evenerfuzz lint-eval lint-internal lint-golangci lint-generated lint-fuzz-registry lint-prompt-eval lint-package-imports lint-go-module-consumer lint-js-toolchain-pins lint-repo-audit lint-changed lint-cache-clean lint-cache-sweep secret-scan
+.PHONY: lint lint-naming lint-gofmt lint-goimports lint-evenerfuzz lint-eval lint-internal lint-golangci lint-generated lint-fuzz-registry lint-prompt-eval lint-package-imports lint-go-module-consumer lint-js-toolchain-pins lint-shellcheck lint-repo-audit lint-changed lint-cache-clean lint-cache-sweep secret-scan
 
 # secret-scan runs gitleaks over the whole working tree using the committed
 # .gitleaks.toml ruleset. Part of the gate (`make lint`); skips with a warning
@@ -369,6 +369,23 @@ lint-go-module-consumer:
 lint-js-toolchain-pins:
 	$(call run_quiet_lint,node scripts/sdk/js-toolchain-pins-check.mjs)
 
+lint-shellcheck: SHELL := /bin/bash
+# lint-shellcheck runs shellcheck over every tracked shell script at warning
+# severity, so errors and warnings gate while info and style findings stay
+# advisory. The -P SCRIPTDIR source path resolves script-relative source
+# directives, which lets shellcheck follow the libraries they name.
+## Run shellcheck over every tracked shell script, failing on errors and warnings.
+## proves: Every tracked .sh file passes shellcheck 0.9.0 with -x -P SCRIPTDIR
+##   at warning severity; errors and warnings gate, info and style do not.
+## trigger: Required CI (via make lint); local pre-merge. Included in make
+##   lint-changed's quick checks.
+## requires: shellcheck 0.9.0. Locally, a missing binary fails with a hint to
+##   run make tools-shellcheck; CI's ubuntu-24.04 runners preinstall it.
+## fails-when: shellcheck is not installed or reports an error or warning in
+##   any tracked .sh file.
+lint-shellcheck:
+	$(call run_quiet_lint,set -o pipefail; if ! command -v shellcheck >/dev/null 2>&1; then echo "lint-shellcheck: shellcheck not installed; run 'make tools-shellcheck'" >&2; exit 1; fi; git ls-files -z -- '*.sh' | xargs -0 shellcheck -x -P SCRIPTDIR --severity=warning)
+
 # lint-repo-audit holds the repository's own source, scripts and Makefile to
 # the rules that fail on what a change writes rather than on what the code
 # does, so they gate in lint instead of red-ing an unrelated package's tests.
@@ -403,22 +420,23 @@ lint-repo-audit: build-dev
 # ignores its arguments and exits 0 (issue #1406: every root-scoped "biome both
 # scopes" invocation reported green while checking nothing).
 
-LINT_TARGETS := lint-naming lint-gofmt lint-goimports lint-evenerfuzz lint-eval lint-internal lint-golangci lint-generated lint-fuzz-registry lint-prompt-eval lint-package-imports lint-go-module-consumer lint-js-toolchain-pins lint-repo-audit secret-scan
+LINT_TARGETS := lint-naming lint-gofmt lint-goimports lint-evenerfuzz lint-eval lint-internal lint-golangci lint-generated lint-fuzz-registry lint-prompt-eval lint-package-imports lint-go-module-consumer lint-js-toolchain-pins lint-shellcheck lint-repo-audit secret-scan
 
-## Go lint, formatting, tagged floors, generated outputs, imports, repository
-## source audits, and secrets. The frontend's Biome scopes run in `make
-## test-web`, not here.
+## Go lint, shell scripts, formatting, tagged floors, generated outputs,
+## imports, repository source audits, and secrets. The frontend's Biome scopes
+## run in `make test-web`, not here.
 ## proves: TOML naming; gofmt and goimports over every tracked .go file; the
 ##   evenerfuzz and eval compile floors; the internal-type check; golangci-lint across every
 ##   workspace module; generated-output freshness; the fuzz registry check;
 ##   that no web import names the AppWire TypeScript package by
-##   path; that Biome, Vitest, TypeScript and React are pinned to one exact
-##   version across the npm trees; the repository source audits in
-##   internal/devtool/repoaudit; the prompt-eval harness's own tests; and the
-##   repo secret scan.
+##   path; that tracked .sh files pass shellcheck at warning severity; that
+##   Biome, Vitest, TypeScript and React are pinned to one exact version across
+##   the npm trees; the repository source audits in internal/devtool/repoaudit;
+##   the prompt-eval harness's own tests; and the repo secret scan.
 ## trigger: Required CI; local pre-merge.
-## requires: golangci-lint, gitleaks, python3 with pytest, and the frontend
-##   node_modules install. `make tools` installs the first two and not pytest.
+## requires: golangci-lint, gitleaks, shellcheck, python3 with pytest, and the
+##   frontend node_modules install. `make tools` installs the first three and
+##   not pytest.
 ## fails-when: Any member of LINT_TARGETS exits nonzero.
 lint: $(LINT_TARGETS)
 
@@ -433,15 +451,16 @@ lint: $(LINT_TARGETS)
 ##   ruleset in any line added since the merge base, whether in a commit
 ##   (even if a later one removes it), uncommitted or untracked; and
 ##   lint-gofmt, lint-naming, lint-internal, lint-package-imports,
-##   lint-js-toolchain-pins and lint-repo-audit pass.
+##   lint-js-toolchain-pins, lint-shellcheck and lint-repo-audit pass.
 ## trigger: Local, before pushing. Fetch origin first if origin/main is old.
-## requires: golangci-lint, node, origin/main, and gitleaks, whose local
-##   absence only warns. Leaves to CI: unchanged packages that a change
+## requires: golangci-lint, node, origin/main and shellcheck; a missing
+##   golangci-lint or shellcheck fails, while gitleaks's local absence only
+##   warns. Leaves to CI: unchanged packages that a change
 ##   breaks, files for another OS, lint-evenerfuzz, lint-eval,
 ##   lint-generated, lint-fuzz-registry, lint-prompt-eval,
 ##   lint-go-module-consumer and secret-scan's whole-tree scan.
 ## fails-when: Any of those checks fails, or git or go cannot tell which
 ##   packages changed.
 # lint-changed runs part of what LINT_TARGETS runs, for local use; keep it out of LINT_TARGETS, which already covers every package.
-lint-changed: lint-gofmt lint-naming lint-internal lint-package-imports lint-js-toolchain-pins lint-repo-audit
+lint-changed: lint-gofmt lint-naming lint-internal lint-package-imports lint-js-toolchain-pins lint-shellcheck lint-repo-audit
 	$(call run_quiet_lint,set -e; scripts/ops/gitleaks-scan.sh changed; scripts/gate/goimports-check.sh changed; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)" GOFLAGS="$(LINT_GOFLAGS)"; scripts/gate/golangci-lint-scoped.sh changed "$(WORKSPACE_LINT_PATTERNS)" "$(APPWIRE_LINT_PATTERNS)",preserve-gitleaks-warning)

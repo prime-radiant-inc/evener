@@ -90,7 +90,7 @@ if [ -L "$root" ] || { [ -e "$root" ] && [ ! -d "$root" ]; }; then
 	exit 1
 fi
 if [ ! -e "$root" ]; then
-	mkdir -p -m 0700 "$root" || {
+	mkdir -m 0700 "$root" || {
 		echo "agent-chrome: cannot create $root" >&2
 		exit 1
 	}

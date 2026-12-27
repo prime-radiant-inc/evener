@@ -127,7 +127,7 @@ want() {
 }
 
 declare -a rotation=()
-while IFS=: read -r tag module pkg name _rest; do
+while IFS=: read -r tag module _pkg name _rest; do
 	[ "$tag" = native ] || continue
 	want "$module:$name" || continue
 	rotation+=("$module:$name")

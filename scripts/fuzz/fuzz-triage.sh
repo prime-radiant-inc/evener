@@ -404,8 +404,8 @@ promote_corpus() {
 	$dry_run && return 0
 	local gocache; gocache="$(go env GOCACHE 2>/dev/null || echo "")"
 	[ -n "$gocache" ] || return 0
-	local tag module pkg name cover focus
-	while IFS=: read -r tag module pkg name cover focus; do
+	local tag module pkg name _cover _focus
+	while IFS=: read -r tag module pkg name _cover _focus; do
 		# Only native targets keep a go-fuzz cache to promote seeds from.
 		[ "$tag" = native ] || continue
 		[ -n "$name" ] || continue

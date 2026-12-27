@@ -1,12 +1,13 @@
-.PHONY: tools tools-golangci tools-gitleaks hooks generate clean docs-check refresh-model-catalog help
+.PHONY: tools tools-golangci tools-gitleaks tools-shellcheck hooks generate clean docs-check refresh-model-catalog help
 
 # tools installs the CI-pinned lint/scanner versions from .tool-versions, so
 # a local `make lint` runs exactly what CI runs.
-## Install the CI-pinned golangci-lint and gitleaks versions from
+## Install the CI-pinned golangci-lint, gitleaks and shellcheck versions from
 ## .tool-versions, so a local make lint runs exactly what CI runs.
 tools:
 	@$(MAKE) --no-print-directory tools-golangci
 	@$(MAKE) --no-print-directory tools-gitleaks
+	@$(MAKE) --no-print-directory tools-shellcheck
 
 ## Install the CI-pinned golangci-lint version from .tool-versions.
 # Install through the Go module proxy and build with the go.work toolchain: the
@@ -34,6 +35,28 @@ tools-gitleaks:
 		if [ "$$delay" -gt 0 ]; then echo "tools-gitleaks: retrying in $${delay}s" >&2; sleep "$$delay"; fi; \
 	done; \
 	echo "tools-gitleaks: gitleaks install failed after 4 attempts" >&2; exit 1
+
+## Install the CI-pinned shellcheck version from .tool-versions.
+# Shellcheck's release tarballs are named by GOOS and uname architecture
+# (x86_64/aarch64). Download to a TMPDIR scratch file, extract the binary into
+# GOPATH/bin, and retry transient download failures like tools-golangci.
+tools-shellcheck:
+	@set -eu; \
+	shellcheck=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); \
+	if [ -z "$$shellcheck" ]; then echo "tools-shellcheck: .tool-versions has no shellcheck line" >&2; exit 1; fi; \
+	goos=$$(go env GOOS); \
+	case "$$goos" in linux|darwin) ;; *) echo "tools-shellcheck: unsupported OS $$goos" >&2; exit 1 ;; esac; \
+	case "$$(go env GOARCH)" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) echo "tools-shellcheck: unsupported architecture $$(go env GOARCH)" >&2; exit 1 ;; esac; \
+	gopath=$$(go env GOPATH); \
+	mkdir -p "$$gopath/bin"; \
+	attempt=0; for delay in 3 10 30 0; do attempt=$$((attempt+1)); \
+		archive=$$(mktemp "$${TMPDIR:-/tmp}/evener-shellcheck.XXXXXX") || exit 1; \
+		if curl -fsSL -o "$$archive" "https://github.com/koalaman/shellcheck/releases/download/v$$shellcheck/shellcheck-v$$shellcheck.$$goos.$$arch.tar.xz" && tar -xf "$$archive" --strip-components=1 -C "$$gopath/bin" "shellcheck-v$$shellcheck/shellcheck"; then rm -f "$$archive"; exit 0; fi; \
+		rm -f "$$archive"; \
+		echo "tools-shellcheck: attempt $$attempt of 4 failed" >&2; \
+		if [ "$$delay" -gt 0 ]; then echo "tools-shellcheck: retrying in $${delay}s" >&2; sleep "$$delay"; fi; \
+	done; \
+	echo "tools-shellcheck: shellcheck install failed after 4 attempts" >&2; exit 1
 
 # hooks points this clone's git at scripts/hooks, whose pre-commit formats the
 # staged TypeScript with each tree's own Biome. scripts/hooks/install.sh refuses
