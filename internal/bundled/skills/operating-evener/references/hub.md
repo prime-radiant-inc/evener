@@ -184,13 +184,16 @@ or a watch waits for an event. Don't send a reminder just to wake the
 agent. A job or watch alone can leave the row without a working indicator.
 
 Check the session named in the browser's **Overview**. **Agents**
-includes descendants at every depth. **Jobs** and **Watches** cover
-only the selected session. Check the child's recorded shell call
-for a foreground command and its Jobs tab for background work,
-including a command that moved to the background. An incomplete
-list can grow as you scroll.
-Read the command's exit status before reporting success. A Tasks
-count includes cancellations.
+includes descendants at every depth. Check **Jobs** on the session
+that ran the job and **Watches** on the one that receives the
+notification. If a parent watches a child's job, look for the job
+on the child and the watch on the parent. Scroll for older rows.
+
+For foreground work, check the recorded shell call. If the
+command moved to the background, follow it in Jobs. Read the exit
+status before reporting success. **Tasks** counts cancellations.
+When task sharing is on, parent and child can show the same list.
+Count it once.
 
 Distinguish **Waiting** from **Waiting for you**. The latter asks for a
 reply. Check the hub's Needs you queue separately. A warning can put a

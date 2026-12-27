@@ -5,8 +5,8 @@
 Jesse wants to open files named in Evener's replies without copying a path or asking the agent to display the file. These plain-text examples must work:
 
 ```text
-Spec: docs/superpowers/specs/2026-10-02-web-session-overview-design.md
-Review: docs/superpowers/specs/2026-10-02-web-session-overview-review.md
+Browser guide: docs/web-ui/README.md
+Session activity: docs/product/session-activity.md
 ```
 
 Jesse approved assistant messages first: plain paths, inline-code filenames and Markdown links, including remote sessions. Desktop opens the existing document pane beside the conversation. Mobile web opens that pane full-screen. Native opens its existing Reader, with Back returning to the originating conversation.
