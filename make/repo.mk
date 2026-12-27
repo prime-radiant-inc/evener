@@ -50,7 +50,7 @@ tools-shellcheck:
 	case "$$goos" in linux|darwin) ;; *) echo "tools-shellcheck: unsupported OS $$goos" >&2; exit 1 ;; esac; \
 	hostarch=$$(go env GOHOSTARCH); \
 	case "$$hostarch" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) echo "tools-shellcheck: unsupported architecture $$hostarch" >&2; exit 1 ;; esac; \
-	gopath=$$(go env GOPATH); \
+	gopath=$$(go env GOPATH); gopath=$${gopath%%:*}; \
 	mkdir -p "$$gopath/bin"; \
 	attempt=0; for delay in 3 10 30 0; do attempt=$$((attempt+1)); \
 		archive=$$(mktemp "$${TMPDIR:-/tmp}/evener-shellcheck.XXXXXX") || exit 1; \
