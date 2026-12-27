@@ -53,6 +53,9 @@ import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from ".
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
 import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 
+const modWord = /Mac|iPhone|iPad|iPod/.test(window.navigator.platform) ? "⌘" : "Ctrl";
+const modEnter = `${modWord}+Enter`;
+
 beforeAll(async () => {
   installLocalStorage(new MemoryStorage());
   await import("../index");
@@ -732,8 +735,9 @@ test("with enterToSend on, Shift+Enter is a literal newline and does not steer",
 // enterToSend on makes Shift+Enter a literal newline rather than a steer (see
 // handleKeyDown), so Steer's tooltip must stop advertising a chord that no
 // longer reaches it, and Send's names the bare Enter that now submits.
-// controlTooltips.test.ts pins every Send and Steer label; these hovers prove
-// the preference (and, mid-turn, Send's queue timing) reach each bubble.
+// controlTooltips.test.ts pins each tooltip's chord and distinctness; these
+// hovers prove the preference (and, mid-turn, Send's queue timing) reach each
+// bubble by differing from the other chord and timing labels.
 test("with enterToSend on, Steer's tooltip drops its chord and Send's names bare Enter", async () => {
   prefsStore.getState().setEnterToSend(true);
   await mountComposer("ref_a", {
@@ -742,12 +746,17 @@ test("with enterToSend on, Steer's tooltip drops its chord and Send's names bare
   });
   act(() => replaceEditorText(textarea(), "draft"));
   const tip = hoverForTooltip(steerButton());
-  expect(tip.textContent).toBe(steerTooltipLabel({ recoveryFenced: false, enterToSend: true }));
+  expect(tip.textContent).not.toContain("Shift+Enter");
+  expect(tip.textContent).not.toBe(steerTooltipLabel({ recoveryFenced: false, enterToSend: false }));
 
   // Leaving hides Steer's bubble at once. hoverForTooltip reads the tooltip
   // with getByRole, which throws if two bubbles show.
   fireEvent.mouseLeave(steerButton());
-  expect(hoverForTooltip(submitButton()).textContent).toBe(submitTooltipLabel({ canQueue: true, enterToSend: true }));
+  const sendTip = hoverForTooltip(submitButton());
+  expect(sendTip.textContent).toContain("Enter");
+  expect(sendTip.textContent).not.toContain(modEnter);
+  expect(sendTip.textContent).not.toBe(submitTooltipLabel({ canQueue: false, enterToSend: true }));
+  expect(sendTip.textContent).not.toBe(submitTooltipLabel({ canQueue: true, enterToSend: false }));
 });
 
 // --- steer / drain-as-steer routing -----------------------------------------

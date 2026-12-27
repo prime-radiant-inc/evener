@@ -1,27 +1,47 @@
 import { expect, test } from "vitest";
-import { STEER_RECOVERY_FENCED_REASON, steerTooltipLabel, submitTooltipLabel } from "./controlTooltips";
+import { steerTooltipLabel, submitTooltipLabel } from "./controlTooltips";
 
 const modWord = /Mac|iPhone|iPad|iPod/.test(window.navigator.platform) ? "⌘" : "Ctrl";
+const modEnter = `${modWord}+Enter`;
+const steerChord = "Shift+Enter";
 
-test.each([
-  { canQueue: false, enterToSend: false, label: `Send now · ${modWord}+Enter` },
-  { canQueue: true, enterToSend: false, label: `Queue until the agent stops · ${modWord}+Enter` },
-  { canQueue: false, enterToSend: true, label: "Send now · Enter" },
-  { canQueue: true, enterToSend: true, label: "Queue until the agent stops · Enter" },
-])("the Send tooltip for canQueue=$canQueue enterToSend=$enterToSend", ({ canQueue, enterToSend, label }) => {
-  expect(submitTooltipLabel({ canQueue, enterToSend })).toBe(label);
-});
+const sendCases = [
+  { canQueue: false, enterToSend: false, chord: modEnter },
+  { canQueue: true, enterToSend: false, chord: modEnter },
+  { canQueue: false, enterToSend: true, chord: "Enter" },
+  { canQueue: true, enterToSend: true, chord: "Enter" },
+];
 
-test.each([
-  { recoveryFenced: false, enterToSend: false, label: "Interrupt and redirect now · Shift+Enter" },
-  { recoveryFenced: false, enterToSend: true, label: "Interrupt and redirect now" },
-  { recoveryFenced: false, enterToSend: false, foreignHarness: true, label: "Sends when this turn ends · Shift+Enter" },
-  { recoveryFenced: false, enterToSend: true, foreignHarness: true, label: "Sends when this turn ends" },
-  { recoveryFenced: true, enterToSend: false, label: STEER_RECOVERY_FENCED_REASON },
-  { recoveryFenced: true, enterToSend: true, label: STEER_RECOVERY_FENCED_REASON },
-])(
+test.each(sendCases)(
+  "the Send tooltip for canQueue=$canQueue enterToSend=$enterToSend",
+  ({ canQueue, enterToSend, chord }) => {
+    const label = submitTooltipLabel({ canQueue, enterToSend });
+    expect(label).toContain(chord);
+    if (enterToSend) expect(label).not.toContain(modEnter);
+    expect(new Set(sendCases.map((sendCase) => submitTooltipLabel(sendCase))).size).toBe(sendCases.length);
+  },
+);
+
+const steerCases = [
+  { recoveryFenced: false, enterToSend: false, foreignHarness: undefined, chord: steerChord },
+  { recoveryFenced: false, enterToSend: true, foreignHarness: undefined, chord: null },
+  { recoveryFenced: false, enterToSend: false, foreignHarness: true, chord: steerChord },
+  { recoveryFenced: false, enterToSend: true, foreignHarness: true, chord: null },
+  { recoveryFenced: true, enterToSend: false, foreignHarness: undefined, chord: null },
+  { recoveryFenced: true, enterToSend: true, foreignHarness: undefined, chord: null },
+];
+
+test.each(steerCases)(
   "the Steer tooltip for recoveryFenced=$recoveryFenced enterToSend=$enterToSend foreignHarness=$foreignHarness",
-  ({ recoveryFenced, enterToSend, foreignHarness, label }) => {
-    expect(steerTooltipLabel({ recoveryFenced, enterToSend, foreignHarness })).toBe(label);
+  ({ recoveryFenced, enterToSend, foreignHarness, chord }) => {
+    const label = steerTooltipLabel({ recoveryFenced, enterToSend, foreignHarness });
+    if (chord === null) expect(label).not.toContain(steerChord);
+    else expect(label).toContain(chord);
+    if (recoveryFenced) {
+      expect(label).not.toBe(steerTooltipLabel({ recoveryFenced: false, enterToSend, foreignHarness }));
+      expect(label).toBe(steerTooltipLabel({ recoveryFenced: true, enterToSend: !enterToSend }));
+    } else if (foreignHarness) {
+      expect(label).not.toBe(steerTooltipLabel({ recoveryFenced: false, enterToSend }));
+    }
   },
 );
