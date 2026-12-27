@@ -270,7 +270,9 @@ still use the retained item store.
 
 For live message pages the owning hub requests conversation content from
 the daemon. The controller also forwards this selection when it needs a
-snapshot from the owning hub for serving facts. The daemon omits diagnostics while
+snapshot from the owning hub for serving facts. Saved reads retain the
+attachment roots and skip skill discovery for these requests, even when
+a live read fails or returns an empty window. The daemon omits diagnostics while
 retaining in-progress messages and the live keys for merging tool updates.
 The index uses stored outlines to
 identify large excluded items without loading their journal bodies. It reads

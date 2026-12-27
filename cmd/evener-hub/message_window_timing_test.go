@@ -15,6 +15,14 @@ import (
 	"primeradiant.com/evener/internal/appserver"
 )
 
+func messageWindowBridge(t *testing.T, owner *sessionOperations) *appwire.Client {
+	t.Helper()
+	appserver.HandleThreadHistory(owner.server.Router(), func(ctx context.Context, p appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		return owner.Read(withHostRoutingOrigin(ctx, hostRoutingOriginBridge), p)
+	}, owner.turns)
+	return slowReadTestClient(t, owner.server)
+}
+
 func TestSlowMessageWindowAcrossHubs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var logs bytes.Buffer
@@ -37,10 +45,7 @@ func TestSlowMessageWindowAcrossHubs(t *testing.T) {
 			}}}},
 		}}
 		owner := newProjectReadOperations(t, cfg, daemon)
-		appserver.HandleThreadHistory(owner.server.Router(), func(ctx context.Context, p appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-			return owner.Read(withHostRoutingOrigin(ctx, hostRoutingOriginBridge), p)
-		}, owner.turns)
-		peer := slowReadTestClient(t, owner.server)
+		peer := messageWindowBridge(t, owner)
 		defer peer.Close()
 		remote := appsource.NewRemoteHubSource("private-host", nil, func(context.Context, string) (*appwire.Client, error) {
 			time.Sleep(100 * time.Millisecond)

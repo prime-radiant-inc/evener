@@ -201,6 +201,45 @@ func TestPastThreadReadResponseCarriesSkillCatalog(t *testing.T) {
 	if response.Thread.Evener.Diagnostics == nil || !hasSkill(response.Thread.Evener.Diagnostics.Skills, "fixture-plugin:plugin-skill") {
 		t.Fatalf("bounded response diagnostics = %+v", response.Thread.Evener.Diagnostics)
 	}
+
+	previous := discoverPastThreadSkillCatalog
+	calls := 0
+	discoverPastThreadSkillCatalog = func(meta schema.SessionMeta) pastThreadSkillCatalog {
+		calls++
+		return previous(meta)
+	}
+	t.Cleanup(func() { discoverPastThreadSkillCatalog = previous })
+
+	thread := appwire.Thread{ID: entry.Row().ID, SessionID: entry.Row().ID, Source: "local", Evener: appwire.EvenerThread{Ref: "local:" + entry.Row().ID}}
+	empty := &windowReadCapableManagerSource{&managerReadSource{scriptedAppSource: &scriptedAppSource{id: "local", thread: thread}}}
+	for _, test := range []struct {
+		name   string
+		source appsource.Source
+	}{
+		{"archived", nil},
+		{"empty live window", empty},
+		{"failed live read", &pastFallbackRelaySource{readErr: appwire.SessionUnavailable("unavailable")}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			owner := newProjectReadOperations(t, cfg, test.source)
+			peer := messageWindowBridge(t, owner)
+			defer peer.Close()
+			before := calls
+			read, err := peer.ThreadRead(appwire.WithHistoryServingFacts(t.Context()), appwire.ThreadReadParams{
+				Ref: thread.Evener.Ref, IncludeTurns: true, ThreadContentParams: appwire.MessageContent(),
+				TurnWindow: &appwire.ThreadTurnWindow{Latest: 2}, ItemTypes: []string{"messages"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read.ServingFacts == nil || read.ServingFacts.ServedFrom != "saved-index" || read.Thread.CWD != entry.Row().WorkingDir {
+				t.Errorf("saved page facts=%+v cwd=%q", read.ServingFacts, read.Thread.CWD)
+			}
+			if calls != before || read.Thread.Evener.Diagnostics != nil {
+				t.Errorf("saved message page skill discoveries=%d diagnostics=%t", calls-before, read.Thread.Evener.Diagnostics != nil)
+			}
+		})
+	}
 }
 
 func TestPastThreadSkillCatalogLayerPrecedence(t *testing.T) {

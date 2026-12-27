@@ -1461,12 +1461,18 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			}
 		}
 	}
+	// Every saved path needs the attachment roots, including when no live
+	// source resolves. Keep the message page's diagnostics preference there.
+	savedParams := params
+	if mode == readMessageWindow {
+		savedParams.ThreadContentParams = appwire.MessageContent()
+	}
 	source, err := resolveReadSource(ctx, cfg, sources, params)
 	if err != nil {
 		if isTargetDeletedError(err) || params.IsPendingAskPage() {
 			return appwire.ThreadReadResponse{}, err
 		}
-		resp, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, params, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
+		resp, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
 			o.retainCanonicalWindowOptions(options)
 		})
 		if pastErr != nil {
@@ -1518,7 +1524,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 					// The admission refusal is a local route miss, which also
 					// happens for a confirmed incompatible owner the route
 					// lookup skips. The roster decides whether that is absence.
-					saved, found, savedErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, params, savedHistoryStampFor(ctx, cfg, params, admissionErr), func(options *transcriptWindowPackOptions) {
+					saved, found, savedErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, admissionErr), func(options *transcriptWindowPackOptions) {
 						o.retainCanonicalWindowOptions(options)
 					})
 					if savedErr != nil {
@@ -1561,7 +1567,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		// Carry the conversation selection across a snapshot bridge as well
 		// as on the owning hub's daemon read. The owner still packs the page.
 		if mode == readMessageWindow && readParams.MessagesOnly() {
-			readParams.ThreadContentParams = appwire.MessageContent()
+			readParams.ThreadContentParams = savedParams.ThreadContentParams
 		}
 		timing, _ := readCtx.Value(messageWindowTimingKey{}).(*messageWindowTiming)
 		var started time.Time
@@ -1719,11 +1725,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			wantAbsence := needsOwnSavedReadShape(params) || appwire.HistoryServingFactsRequested(ctx)
 			absenceConfirmed := wantAbsence && threadReadAbsence(ctx, cfg, params)
 			archived := needsOwnSavedReadShape(params) && absenceConfirmed
-			savedParams := savedFallbackReadParams(params)
-			if archived {
-				savedParams = params
+			fallbackParams := savedParams
+			if !archived {
+				fallbackParams = savedFallbackReadParams(savedParams)
 			}
-			saved, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
+			saved, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, fallbackParams, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
 				o.retainCanonicalWindowOptions(options)
 			})
 			if pastErr != nil {
@@ -1771,7 +1777,6 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 
 	// Clear keeps the workspace ref. Enrich a ref-only read from the journal
 	// of the session that answered, not the session that minted the ref.
-	savedParams := params
 	if source.ID() == appwire.LocalSourceID && strings.TrimSpace(params.ThreadID) == "" {
 		savedParams.ThreadID = resp.Thread.SessionID
 	}
@@ -1822,11 +1827,6 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	if savedPageMerged {
 		resp.Thread = mergeSavedPastThreadForRead(resp.Thread, *pastPage, wantPastTurns)
 	} else {
-		if mode == readMessageWindow {
-			// Saved roots can still be needed for attachment routes. Do not
-			// reconstruct a diagnostics block that the daemon omitted.
-			savedParams.ThreadContentParams = appwire.MessageContent()
-		}
 		resp.Thread, err = mergePastThreadForRead(ctx, cfg, savedParams, resp.Thread, wantPastTurns)
 	}
 	resp.Thread = applyThreadResumeRequirement(ctx, cfg, params.Ref, params.ThreadID, resp.Thread)
