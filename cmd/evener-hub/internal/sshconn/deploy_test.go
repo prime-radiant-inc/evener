@@ -1412,26 +1412,27 @@ func TestVerifyBuildSourceRefusals(t *testing.T) {
 		return dir
 	}
 	for _, tc := range []struct {
-		name     string
-		source   func(t *testing.T) string
-		validate bool
-		wantErr  error
-		wantPath string
-		wantOK   bool
+		name      string
+		source    func(t *testing.T) string
+		validate  bool
+		wantErr   error
+		wantCause error
+		wantPath  string
+		wantOK    bool
 	}{
-		{"empty source", func(*testing.T) string { return "" }, false, ErrNoBuildSource, "", false},
-		{"empty source through ValidateBuildSource", func(*testing.T) string { return "" }, true, ErrNoBuildSource, "", false},
-		{"whitespace-only source", func(*testing.T) string { return "   " }, false, ErrNoBuildSource, "", false},
-		{"missing directory", func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing") }, false, ErrBuildSourceUnusable, "", false},
-		{"directory without go.mod through ValidateBuildSource", func(t *testing.T) string { return t.TempDir() }, true, ErrBuildSourceUnusable, "", false},
-		{"foreign module checkout", func(t *testing.T) string { return sourceTree(t, "module example.com/other\n\ngo 1.27\n", false) }, false, ErrBuildSourceUnusable, "", false},
-		{"evener module without cmd/evener", func(t *testing.T) string { return sourceTree(t, evenerMod, false) }, false, ErrBuildSourceUnusable, "cmd/evener", false},
+		{"empty source", func(*testing.T) string { return "" }, false, ErrNoBuildSource, nil, "", false},
+		{"empty source through ValidateBuildSource", func(*testing.T) string { return "" }, true, ErrNoBuildSource, nil, "", false},
+		{"whitespace-only source", func(*testing.T) string { return "   " }, false, ErrNoBuildSource, nil, "", false},
+		{"missing directory", func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing") }, false, nil, fs.ErrNotExist, "", false},
+		{"directory without go.mod through ValidateBuildSource", func(t *testing.T) string { return t.TempDir() }, true, ErrBuildSourceNotEvenerCheckout, nil, "", false},
+		{"foreign module checkout", func(t *testing.T) string { return sourceTree(t, "module example.com/other\n\ngo 1.27\n", false) }, false, ErrBuildSourceNotEvenerCheckout, nil, "", false},
+		{"evener module without cmd/evener", func(t *testing.T) string { return sourceTree(t, evenerMod, false) }, false, ErrBuildSourceNoCmdEvenerPackage, fs.ErrNotExist, "cmd/evener", false},
 		{"cmd/evener is a file", func(t *testing.T) string {
 			dir := sourceTree(t, evenerMod, false)
 			writeCheckoutFile(t, dir, "cmd/evener", "")
 			return dir
-		}, false, ErrBuildSourceUnusable, "", false},
-		{"valid checkout", func(t *testing.T) string { return sourceTree(t, evenerMod, true) }, false, nil, "", true},
+		}, false, ErrBuildSourceCmdEvenerNotDir, nil, "", false},
+		{"valid checkout", func(t *testing.T) string { return sourceTree(t, evenerMod, true) }, false, nil, nil, "", true},
 		{"symlinked checkout root", func(t *testing.T) string {
 			dir := sourceTree(t, evenerMod, true)
 			link := filepath.Join(t.TempDir(), "checkout")
@@ -1439,7 +1440,7 @@ func TestVerifyBuildSourceRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 			return link
-		}, false, nil, "", true},
+		}, false, nil, nil, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := tc.source(t)
@@ -1462,6 +1463,9 @@ func TestVerifyBuildSourceRefusals(t *testing.T) {
 			}
 			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
 				t.Fatalf("build source %q error = %v, want %v", src, err, tc.wantErr)
+			}
+			if tc.wantCause != nil && !errors.Is(err, tc.wantCause) {
+				t.Fatalf("build source %q error = %v, want cause %v", src, err, tc.wantCause)
 			}
 			if tc.wantPath != "" {
 				var pathErr *fs.PathError
@@ -1615,7 +1619,7 @@ func TestVerifyBuildRevisionRefusals(t *testing.T) {
 		t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty = origSHA, origDirty })
 		buildinfo.GitSHA, buildinfo.GitDirty = sha, dirty
 	}
-	refuse := func(t *testing.T, root string, wantErr error, wants ...string) {
+	refuse := func(t *testing.T, root string, wantErr error, wants ...string) error {
 		t.Helper()
 		_, err := verifyBuildSource(root)
 		if err == nil {
@@ -1629,6 +1633,7 @@ func TestVerifyBuildRevisionRefusals(t *testing.T) {
 				t.Fatalf("verifyBuildSource error = %v, want it to name %q", err, want)
 			}
 		}
+		return err
 	}
 	accept := func(t *testing.T, root string) {
 		t.Helper()
@@ -1648,9 +1653,7 @@ func TestVerifyBuildRevisionRefusals(t *testing.T) {
 		{"dirty controller", func(t *testing.T) {
 			root, short := gitCheckout(t)
 			stamp(t, short, "true")
-			if _, err := verifyBuildSource(root); err == nil || !strings.Contains(err.Error(), "dirty") || !strings.Contains(err.Error(), "refusing to deploy") {
-				t.Fatalf("verifyBuildSource error = %v, want the base dirty-controller refusal", err)
-			}
+			refuse(t, root, ErrBuildSourceControllerDirty)
 			buildinfo.GitDirty = ""
 			accept(t, root)
 		}},
@@ -1659,12 +1662,15 @@ func TestVerifyBuildRevisionRefusals(t *testing.T) {
 			stamp(t, short, "")
 			writeCheckoutFile(t, root, "README.md", "second\n")
 			commitCheckout(t, root, "second")
-			refuse(t, root, ErrBuildSourceRevisionMismatch, short)
+			refuse(t, root, ErrBuildSourceDifferentCommit, short)
 		}},
 		{"unknown revision", func(t *testing.T) {
 			root, _ := gitCheckout(t)
 			stamp(t, "deadbee", "")
-			refuse(t, root, ErrBuildSourceRevisionMismatch, "deadbee")
+			err := refuse(t, root, ErrBuildSourceMissingBuildCommit, "deadbee")
+			if _, ok := errors.AsType[*exec.ExitError](err); !ok {
+				t.Fatalf("verifyBuildSource error = %v, want the Git exit error", err)
+			}
 		}},
 		{"dirty source worktree", func(t *testing.T) {
 			root, _ := gitCheckout(t)

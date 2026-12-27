@@ -158,38 +158,49 @@ const modulePath = "primeradiant.com/evener"
 // configured: an installed hub cannot locate its own source tree.
 var ErrNoBuildSource = errors.New("no build source configured")
 
-// ErrBuildSourceUnusable marks a build refused because the configured source
-// is not an evener checkout with a cmd/evener package.
-var ErrBuildSourceUnusable = errors.New("sshconn: build source is not a usable evener checkout")
+// ErrBuildSourceNotEvenerCheckout marks a build source whose go.mod does not
+// declare this module.
+var ErrBuildSourceNotEvenerCheckout = errors.New("is not the evener checkout")
 
-// ErrBuildSourceRevisionMismatch marks a build refused because the source
-// checkout cannot be matched to the controller's own build revision.
-var ErrBuildSourceRevisionMismatch = errors.New("sshconn: build source does not match this controller's build revision")
+// ErrBuildSourceNoCmdEvenerPackage marks a build source with no cmd/evener
+// package.
+var ErrBuildSourceNoCmdEvenerPackage = errors.New("has no cmd/evener package")
+
+// ErrBuildSourceCmdEvenerNotDir marks a build source whose cmd/evener path is
+// not a directory.
+var ErrBuildSourceCmdEvenerNotDir = errors.New("has a non-directory cmd/evener")
+
+// ErrBuildSourceControllerDirty marks a build source refusal because the
+// controller itself was built from a dirty tree.
+var ErrBuildSourceControllerDirty = errors.New("this controller was built from a dirty tree")
+
+// ErrBuildSourceHeadUnreadable marks a build source refusal because the
+// checkout's HEAD could not be read.
+var ErrBuildSourceHeadUnreadable = errors.New("cannot read HEAD to check it against this controller's build")
+
+// ErrBuildSourceMissingBuildCommit marks a build source refusal because the
+// checkout does not contain the controller's build commit.
+var ErrBuildSourceMissingBuildCommit = errors.New("does not contain this controller's build commit")
+
+// ErrBuildSourceDifferentCommit marks a build source refusal because the
+// checkout's HEAD is at a different commit from the controller's build.
+var ErrBuildSourceDifferentCommit = errors.New("is at commit")
+
+// ErrBuildSourceStatusUnreadable marks a build source refusal because the
+// checkout's working-tree status could not be read.
+var ErrBuildSourceStatusUnreadable = errors.New("cannot read its working-tree status to check it against this controller's build")
+
+// ErrBuildSourceIgnoredFilesUnreadable marks a build source refusal because
+// the checkout's ignored files could not be read.
+var ErrBuildSourceIgnoredFilesUnreadable = errors.New("cannot read its ignored files to check it against this controller's build")
 
 // ErrBuildSourceUncommitted marks a build refused because the source checkout
 // has uncommitted or untracked changes.
-var ErrBuildSourceUncommitted = errors.New("sshconn: build source has uncommitted changes")
+var ErrBuildSourceUncommitted = errors.New("has uncommitted changes")
 
 // ErrBuildSourceIgnoredGo marks a build refused because the source checkout has
 // ignored untracked Go files that would be compiled into the build.
-var ErrBuildSourceIgnoredGo = errors.New("sshconn: build source has ignored untracked Go files")
-
-// sentinelError attaches a sentinel to an existing error without changing the
-// text callers and logs read: Error returns the wrapped error's text.
-type sentinelError struct {
-	err      error
-	sentinel error
-}
-
-func (e *sentinelError) Error() string { return e.err.Error() }
-func (e *sentinelError) Unwrap() error { return e.err }
-func (e *sentinelError) Is(target error) bool {
-	return target != nil && target == e.sentinel
-}
-
-func withSentinel(sentinel, err error) error {
-	return &sentinelError{err: err, sentinel: sentinel}
-}
+var ErrBuildSourceIgnoredGo = errors.New("has ignored untracked Go files")
 
 // verifyBuildSource checks that source is an explicit, real evener checkout and
 // returns its absolute path. The source cannot be discovered: an installed hub
@@ -204,24 +215,24 @@ func verifyBuildSource(source string) (string, error) {
 	}
 	abs, err := filepath.Abs(source)
 	if err != nil {
-		return "", withSentinel(ErrBuildSourceUnusable, fmt.Errorf("build source %q: %w", source, err))
+		return "", fmt.Errorf("build source %q: %w", source, err)
 	}
 	// Canonicalize: on macOS t.TempDir (and /var/folders generally) lives under a
 	// symlinked /var, and a caller comparing this against EvalSymlinks would
 	// otherwise see two spellings of the same tree.
 	abs, err = filepath.EvalSymlinks(abs)
 	if err != nil {
-		return "", withSentinel(ErrBuildSourceUnusable, fmt.Errorf("build source %q: %w", source, err))
+		return "", fmt.Errorf("build source %q: %w", source, err)
 	}
 	if !declaresEvenerModule(abs) {
-		return "", withSentinel(ErrBuildSourceUnusable, fmt.Errorf("build source %q is not the evener checkout: no go.mod declaring %q", abs, modulePath))
+		return "", fmt.Errorf("build source %q %w: no go.mod declaring %q", abs, ErrBuildSourceNotEvenerCheckout, modulePath)
 	}
 	info, err := os.Stat(filepath.Join(abs, "cmd", "evener"))
 	if err != nil {
-		return "", withSentinel(ErrBuildSourceUnusable, fmt.Errorf("build source %q has no cmd/evener package: %w", abs, err))
+		return "", fmt.Errorf("build source %q %w: %w", abs, ErrBuildSourceNoCmdEvenerPackage, err)
 	}
 	if !info.IsDir() {
-		return "", withSentinel(ErrBuildSourceUnusable, fmt.Errorf("build source %q has a non-directory cmd/evener", abs))
+		return "", fmt.Errorf("build source %q %w", abs, ErrBuildSourceCmdEvenerNotDir)
 	}
 	if err := verifyBuildRevision(abs); err != nil {
 		return "", err
@@ -257,18 +268,18 @@ func verifyBuildRevision(root string) error {
 	// below cannot see that difference, so refuse rather than install code that
 	// deployment identity checks cannot verify.
 	if strings.TrimSpace(buildinfo.GitDirty) == "true" {
-		return fmt.Errorf("this controller was built from a dirty tree (version %q); the build source %q cannot be verified to match it, so refusing to deploy", buildinfo.Version(), root)
+		return fmt.Errorf("%w (version %q); the build source %q cannot be verified to match it, so refusing to deploy", ErrBuildSourceControllerDirty, buildinfo.Version(), root)
 	}
 	head, err := gitCommit(root, "HEAD")
 	if err != nil {
-		return withSentinel(ErrBuildSourceRevisionMismatch, fmt.Errorf("build source %q: cannot read HEAD to check it against this controller's build %q: %w", root, want, err))
+		return fmt.Errorf("build source %q: %w %q: %w", root, ErrBuildSourceHeadUnreadable, want, err)
 	}
 	got, err := gitCommit(root, want)
 	if err != nil {
-		return withSentinel(ErrBuildSourceRevisionMismatch, fmt.Errorf("build source %q does not contain this controller's build commit %q: %w", root, want, err))
+		return fmt.Errorf("build source %q %w %q: %w", root, ErrBuildSourceMissingBuildCommit, want, err)
 	}
 	if got != head {
-		return withSentinel(ErrBuildSourceRevisionMismatch, fmt.Errorf("build source %q is at commit %s, but this controller was built from %s; refusing to deploy code other than the controller's own", root, head, want))
+		return fmt.Errorf("build source %q %w %s, but this controller was built from %s; refusing to deploy code other than the controller's own", root, ErrBuildSourceDifferentCommit, head, want)
 	}
 	// HEAD equality does not pin the code: the builder compiles the working tree,
 	// so a modified or untracked file at that same commit produces a different
@@ -276,10 +287,10 @@ func verifyBuildRevision(root string) error {
 	// deployment identity checks. Require a clean worktree.
 	status, err := gitStatus(root)
 	if err != nil {
-		return withSentinel(ErrBuildSourceRevisionMismatch, fmt.Errorf("build source %q: cannot read its working-tree status to check it against this controller's build %q: %w", root, want, err))
+		return fmt.Errorf("build source %q: %w %q: %w", root, ErrBuildSourceStatusUnreadable, want, err)
 	}
 	if changes := strings.TrimSpace(status); changes != "" {
-		return withSentinel(ErrBuildSourceUncommitted, fmt.Errorf("build source %q has uncommitted changes (%s); refusing to deploy code other than the controller's own", root, firstLine(changes)))
+		return fmt.Errorf("build source %q %w (%s); refusing to deploy code other than the controller's own", root, ErrBuildSourceUncommitted, firstLine(changes))
 	}
 	// gitStatus's porcelain output omits ignored untracked files, so an ignored
 	// .go source file would slip past it and still be compiled into the build.
@@ -287,10 +298,10 @@ func verifyBuildRevision(root string) error {
 	// embedded frontend dist does not count as a change.
 	ignored, err := ignoredGoFiles(root)
 	if err != nil {
-		return withSentinel(ErrBuildSourceRevisionMismatch, fmt.Errorf("build source %q: cannot read its ignored files to check it against this controller's build %q: %w", root, want, err))
+		return fmt.Errorf("build source %q: %w %q: %w", root, ErrBuildSourceIgnoredFilesUnreadable, want, err)
 	}
 	if files := strings.TrimSpace(ignored); files != "" {
-		return withSentinel(ErrBuildSourceIgnoredGo, fmt.Errorf("build source %q has ignored untracked Go files (%s); refusing to deploy code other than the controller's own", root, firstLine(files)))
+		return fmt.Errorf("build source %q %w (%s); refusing to deploy code other than the controller's own", root, ErrBuildSourceIgnoredGo, firstLine(files))
 	}
 	return nil
 }
