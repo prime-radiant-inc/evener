@@ -618,15 +618,6 @@ func readWorkflowGrants(t *testing.T, path string) map[string]string {
 	return workflow.Permissions
 }
 
-// grantOf is the scope's permission at job level, or the workflow's when the
-// job declares no block of its own.
-func grantOf(job cacheWorkflowJob, workflow map[string]string, scope string) string {
-	if value, ok := job.Permissions[scope]; ok {
-		return value
-	}
-	return workflow[scope]
-}
-
 // Every job that saves through go-cache-save deletes the entry its save
 // supersedes first, so a main push holds one generation per kind instead of
 // two: at this fleet's size that is the difference between ~8.9GB and the
@@ -648,17 +639,20 @@ func TestCacheSavesReplaceTheirPredecessor(t *testing.T) {
 	for _, path := range goCacheWorkflows {
 		workflowGrants := readWorkflowGrants(t, path)
 		for name, job := range readCacheWorkflow(t, path) {
+			// An explicit job permissions block, even {}, replaces every scope.
+			grants := job.Permissions
+			if grants == nil {
+				grants = workflowGrants
+			}
 			for _, step := range job.Steps {
 				if step.Uses != "./.github/actions/go-cache-save" {
 					continue
 				}
 				saving++
-				if got := grantOf(job, workflowGrants, "actions"); got != "write" {
+				if got := grants["actions"]; got != "write" {
 					t.Errorf("%s %s: go-cache-save deletes a predecessor, actions %q, want write", path, name, got)
 				}
-				// A job-level permissions block replaces every scope, so the
-				// grant must keep the checkout's contents access too.
-				if got := grantOf(job, workflowGrants, "contents"); got != "read" && got != "write" {
+				if got := grants["contents"]; got != "read" && got != "write" {
 					t.Errorf("%s %s: go-cache-save job needs contents to check out, contents %q", path, name, got)
 				}
 			}
