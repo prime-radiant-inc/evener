@@ -700,20 +700,23 @@ func (s *Store) record(turn schema.Turn, p transcript.Placement) error {
 	return nil
 }
 
-// settleRecordDurabilityLocked fsyncs the recorded prefix so a row that
-// reached the file stops being page cache only. It latches nothing: its
-// callers are the points where a recorded row licenses discarding the
-// journal's recovery copy, and a row the barrier cannot settle must keep
-// that copy for reopen reconciliation instead of wedging the store.
+// settleRecordDurabilityLocked settles the writer's unsynced debt so a row
+// that reached the file stops being page cache only. It latches nothing, and
+// a writer whose rows already synced is durable with nothing to settle: the
+// barrier would verify nothing over it and add only a fresh chance to fail.
+// Its callers are the points where a recorded row licenses discarding the
+// journal's recovery copy, and a row the barrier cannot settle must keep that
+// copy for reopen reconciliation instead of wedging the store.
 func (s *Store) settleRecordDurabilityLocked() error {
-	return s.writer.EstablishDurability()
+	return s.writer.SettleUnsyncedDebt()
 }
 
-// SettleDurability fsyncs the recorded transcript prefix so a recovery pass
-// may acknowledge an outcome only once the rows that settle it are durable:
-// an acknowledged outcome is gone from the journal, and a crash that loses
-// its unsynced rows would otherwise drop the turn from both the transcript
-// and the journal. It latches nothing.
+// SettleDurability settles the writer's unsynced debt so a recovery pass may
+// acknowledge an outcome only once the rows that settle it are durable: an
+// acknowledged outcome is gone from the journal, and a crash that loses its
+// unsynced rows would otherwise drop the turn from both the transcript and
+// the journal. Rows that already synced are durable with nothing to settle. It
+// latches nothing.
 func (s *Store) SettleDurability() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -20,7 +20,9 @@ import (
 // back out fails too, so the whole line stays in the file. Every
 // EstablishDurability barrier call that follows -- the one recordSynced makes
 // inline, and any later retry -- fails as long as remaining > 0, decrementing
-// it each time; once remaining reaches 0 a barrier call succeeds. The same
+// it each time; once remaining reaches 0 a barrier call succeeds. armSyncBlip
+// arms an unrelated shape: the next pass syncs succeed, then blips sync calls
+// fail outright, a transient blip on a writer with no unsynced debt. The same
 // injection lives in agent/session_fail_closed_test.go; test helpers do not
 // cross package boundaries.
 type retainedBarrierFs struct {
@@ -31,6 +33,8 @@ type retainedBarrierFs struct {
 	rollback   bool // the marked line's rollback still owed, after its sync failed
 	armed      bool // the marked line is now retained; barrier calls start counting
 	remaining  int
+	blipPass   int // let this many sync calls succeed before the blips start
+	blips      int // fail this many sync calls outright, marker or not
 	barrierErr error
 }
 
@@ -58,6 +62,17 @@ func (file *retainedBarrierFile) Write(p []byte) (int, error) {
 
 func (file *retainedBarrierFile) Sync() error {
 	file.fs.mu.Lock()
+	if file.fs.blipPass > 0 {
+		file.fs.blipPass--
+		file.fs.mu.Unlock()
+		return file.File.Sync()
+	}
+	if file.fs.blips > 0 {
+		file.fs.blips--
+		err := errors.New("injected sync blip")
+		file.fs.mu.Unlock()
+		return err
+	}
 	if file.fs.pending {
 		file.fs.pending = false
 		file.fs.rollback = true
@@ -84,6 +99,15 @@ func (file *retainedBarrierFile) Truncate(size int64) error {
 	}
 	file.fs.mu.Unlock()
 	return file.File.Truncate(size)
+}
+
+// armSyncBlip lets the next pass sync calls succeed, then fails the next
+// blips sync calls outright: a transient blip on a writer with no unsynced
+// debt, the shape a re-verify barrier adds over already-durable rows.
+func (fs *retainedBarrierFs) armSyncBlip(pass, blips int) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.blipPass, fs.blips = pass, blips
 }
 
 // attachStoreRetainedBarrierWrite swaps s's transcript writer for one whose
@@ -357,5 +381,47 @@ func TestSettleDurabilityReportsAndRecovers(t *testing.T) {
 	}
 	if err := s.RecordSystemObservation("still recording"); err != nil {
 		t.Fatalf("store latched the unsettled durability: %v", err)
+	}
+}
+
+// A sync blip on the barrier's re-verify must not fail a turn whose rows are
+// already durable: the barrier exists to settle unsynced debt, and a writer
+// whose rows synced has none. Failing the re-verify would report the
+// completed turn as uncertain, leave its input execution pending, and close
+// the harness over a durable outcome.
+func TestFinishPromptTurnSurvivesABlipAfterDurableRows(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	// The steering marker matches no row this test writes, so the twin only
+	// supplies the blip: one sync passes (the completion row's own), the next
+	// fails (the barrier's re-verify over the durable prefix).
+	fs := attachStoreRetainedBarrierWrite(t, s, schema.TurnSteering, 0)
+	if err := s.BeginPromptTurn("turn_blip"); err != nil {
+		t.Fatalf("BeginPromptTurn: %v", err)
+	}
+	user := schema.NewTurn(schema.TurnUserInput, llm.User("settled text"))
+	user.ClientMutationID = "blip"
+	user.StableTurnID = "turn_blip"
+	if err := s.RecordPromptTurn(user); err != nil {
+		t.Fatalf("RecordPromptTurn: %v", err)
+	}
+	fs.armSyncBlip(1, 1)
+	if err := s.FinishPromptTurn("turn_blip", StatusCompleted, "end_turn"); err != nil {
+		t.Fatalf("Finish failed an already-durable turn on the barrier's re-verify blip: %v", err)
+	}
+	// The turn settled normally: the slot freed and the next prompt begins.
+	if err := s.BeginPromptTurn("turn_after"); err != nil {
+		t.Fatalf("the settled turn left the prompt slot wedged: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	reopened := openStore(t, dir)
+	index := reopened.TranscriptMutationIndex()
+	if _, ok := index.Completions["turn_blip"]; !ok {
+		t.Fatal("reopen is missing the settled turn's completion row")
+	}
+	if mark, ok := index.Turns["blip"]; !ok || !mark.User {
+		t.Fatalf("reopened settled user row mark = %+v ok=%t", mark, ok)
 	}
 }
