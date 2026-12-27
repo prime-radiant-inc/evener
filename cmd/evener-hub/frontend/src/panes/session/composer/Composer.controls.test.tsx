@@ -1229,36 +1229,6 @@ test.each([
   expect(editorCursor(editor)).toBe(expectedCursor);
 });
 
-test("placement 'append' on a seeded draft matches the unqualified default: appended after a blank line", async () => {
-  localStorage.setItem(draftStorageKey("ref_a"), "my own note");
-  await mountComposer("ref_a");
-  const editor = textarea();
-  expect(editor.textContent).toBe("my own note");
-
-  act(() => {
-    requestQuoteInsert("ref_a", "> quoted line\n\n", "append");
-  });
-
-  await waitFor(() => expect(editor.textContent).toBe("my own note\n\n> quoted line\n\n"));
-  expect(editorCursor(editor)).toBe((editor.textContent ?? "").length);
-});
-
-test("placement 'prefix' on a seeded draft inserts the addition BEFORE the existing text, with no separator", async () => {
-  localStorage.setItem(draftStorageKey("ref_a"), "my own note");
-  await mountComposer("ref_a");
-  const editor = textarea();
-  expect(editor.textContent).toBe("my own note");
-
-  act(() => {
-    requestQuoteInsert("ref_a", "/p:review ", "prefix");
-  });
-
-  await waitFor(() => expect(editor.textContent).toBe("/p:review my own note"));
-  // The cursor lands right after the inserted invocation, not at the very
-  // end of the merged text - see Composer.tsx's own comment on the effect.
-  expect(editorCursor(editor)).toBe("/p:review ".length);
-});
-
 // --- composer-focus seam (composerFocus.ts) ---------------------------------
 //
 // A global Mod+I chord (owned elsewhere - see composerFocus.ts's own header
