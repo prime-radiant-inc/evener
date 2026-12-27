@@ -1132,6 +1132,29 @@ describe("keybindings store: support flap discards hub state", () => {
     expect(state.hubError).toBeNull();
   });
 
+  test("a changed notification arriving during transient unknown support is ignored", async () => {
+    const client = new FakeClient("ready");
+    client.on("evener/settings/keybindings/get", () =>
+      payload(3, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]),
+    );
+    await wireClient(client, true);
+    keybindingsStore.setSupport("unknown");
+
+    client.emitNotification({
+      method: "evener/settings/keybindings/changed",
+      params: payload(8, [{ action: ACTIONS.paletteOpen, chord: "Control+Y" }]),
+    });
+
+    expect(bindingsFor(keybindingsRegistry, ACTIONS.paletteOpen).map((b) => b.id)).toEqual([
+      `${ACTIONS.paletteOpen}#override`,
+    ]);
+    expect(serializeChord(bindingsFor(keybindingsRegistry, ACTIONS.paletteOpen)[0]?.chord ?? [])).toBe("Control+P");
+    const state = keybindingsStore.getState();
+    expect(state.revision).toBe(3);
+    expect(state.loaded).toBe(true);
+    expect(state.hubError).toBeNull();
+  });
+
   test("a patch response landing after support loss does not apply", async () => {
     const client = new FakeClient("ready");
     client.on("evener/settings/keybindings/get", () => payload(1, []));
