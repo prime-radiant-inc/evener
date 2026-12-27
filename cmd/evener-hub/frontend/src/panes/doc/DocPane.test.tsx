@@ -1020,6 +1020,71 @@ function expectDownloadAnchor(anchor: HTMLAnchorElement, path: string, name: str
   expect(anchor.getAttribute("download")).toBe(name);
 }
 
+test.each<[string, string, () => Promise<void>, string, string, boolean]>([
+  [
+    "a local binary file offers one whole-file download above its content",
+    "local:document",
+    async () => {
+      respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
+      renderDoc("out/blob.bin");
+      expect(await screen.findByTestId("empty-state")).toBeTruthy();
+    },
+    "/work/a/out/blob.bin",
+    "blob.bin",
+    false,
+  ],
+  [
+    "a local truncated file keeps one whole-file download above its preview",
+    "local:document",
+    async () => {
+      respond(`partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`, 200, {
+        "X-Doc-Truncated": "true",
+        "X-Doc-Total-Size": `${2 * 1024 * 1024}`,
+      });
+      renderDoc("logs/huge.log");
+      expect(await screen.findByTestId("doc-truncated-notice")).toBeTruthy();
+    },
+    "/work/a/logs/huge.log",
+    "huge.log",
+    false,
+  ],
+  [
+    "a host-qualified binary preview downloads through its owning host",
+    remoteRef,
+    async () => {
+      respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
+      renderDoc("out/blob.bin");
+      expect(await screen.findByTestId("empty-state")).toBeTruthy();
+    },
+    "/work/a/out/blob.bin",
+    "blob.bin",
+    true,
+  ],
+  [
+    "a local image's action area downloads its original whole-file bytes",
+    "local:document",
+    async () => {
+      renderDoc("out/pic.png", "image");
+      await loadImage();
+    },
+    "/work/a/out/pic.png",
+    "pic.png",
+    false,
+  ],
+])("%s", async (_name, sessionRef, arrange, expectedPath, expectedName, describedBy) => {
+  ref = sessionRef;
+  await arrange();
+  const buttons = screen.getAllByRole("button", { name: "Download" });
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0]?.hasAttribute("aria-describedby")).toBe(describedBy);
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(buttons[0] as HTMLElement);
+
+  expect(anchors).toHaveLength(1);
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, expectedPath, expectedName);
+});
+
 test("a local binary file offers one whole-file download above its content", async () => {
   ref = "local:document";
   respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
