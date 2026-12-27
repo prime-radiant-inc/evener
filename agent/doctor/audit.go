@@ -38,15 +38,15 @@ type Finding struct {
 // is populated per Finding; doctorCommand is either a runnable command or
 // empty. When every affected session is non-reproducible (bare sid
 // ambiguous across unsafe buckets), doctorCommand is empty — not runnable,
-// and the non-reproducibility disclosure lives in Description prose (round 9
-// finding 2: the previous "# not reproducible:" comment form is gone because
-// cmd.exe does not treat # as a comment).
+// and the non-reproducibility disclosure lives in Description prose; no
+// "# not reproducible:" comment form is emitted because cmd.exe does not
+// treat # as a comment.
 type FindingEvidence struct {
 	SessionRefs []string `json:"sessionRefs,omitempty"` //nolint:tagliatelle // doctor Finding wire contract is camelCase (finding-contract.md)
 	// TotalSessionRefs is the true distinct-session count when SessionRefs
 	// was structurally capped at evidenceSessionRefCap, or when the ref
 	// list was shorter than the true count (deduped bare sids across
-	// non-canonical buckets — round 7 finding 2); 0 means not capped and
+	// non-canonical buckets); 0 means not capped and
 	// no dedup discrepancy.
 	TotalSessionRefs int `json:"totalSessionRefs,omitempty"` //nolint:tagliatelle // doctor Finding wire contract is camelCase (finding-contract.md)
 	// SessionLocations carries the lossless (bucket, sessionId) identity of
@@ -64,7 +64,7 @@ type FindingEvidence struct {
 	WatchIDs         []string          `json:"watchIds,omitempty"`         //nolint:tagliatelle // doctor Finding wire contract is camelCase (finding-contract.md)
 	DeliveryIDs      []string          `json:"deliveryIds,omitempty"`      //nolint:tagliatelle // doctor Finding wire contract is camelCase (finding-contract.md)
 	TranscriptTurns  []int             `json:"transcriptTurns,omitempty"`  //nolint:tagliatelle // doctor Finding wire contract is camelCase (finding-contract.md)
-	DoctorCommand    string            `json:"doctorCommand"`              //nolint:tagliatelle // doctor Finding wire contract is camelCase — always present per finding-contract.md (round 10 finding 2: empty when all sessions non-reproducible, not omitted)
+	DoctorCommand    string            `json:"doctorCommand"`              //nolint:tagliatelle // doctor Finding wire contract is camelCase — always present per finding-contract.md (empty when all sessions are non-reproducible, not omitted)
 	LogSnippets      []string          `json:"logSnippets,omitempty"`      //nolint:tagliatelle // doctor Finding wire contract is camelCase (finding-contract.md)
 }
 
@@ -384,8 +384,8 @@ func (c AuditCheck) evaluate(source metricSource) (bool, error) {
 	return true, nil
 }
 
-// metricSource is one session's resolved metric values: Task 2's health
-// result always, plus apilog totals (Runbook.needsAPILog) and/or apilog
+// metricSource is one session's resolved metric values: the health result
+// always, plus apilog totals (Runbook.needsAPILog) and/or apilog
 // health (Runbook.needsAPIHealth) when a check needs them — each decode is
 // skipped otherwise.
 type metricSource struct {
@@ -638,7 +638,7 @@ type AuditResult struct {
 // — one whose bare sid is ambiguous across shell-unsafe buckets so
 // DoctorCommand cannot reproduce it via --sessions. The disclosure comment
 // names each session with its bucket so distinct sessions sharing a SID
-// across different unsafe buckets are distinguishable (finding 2).
+// across different unsafe buckets are distinguishable.
 type nonReproSession struct {
 	bucket string
 	sid    string
@@ -646,11 +646,11 @@ type nonReproSession struct {
 
 // formatNonReproSessions formats non-reproducible sessions for Description
 // prose, each named with bucket context so distinct sessions sharing a SID
-// across different unsafe buckets are distinguishable (finding 2). Sorted
-// by bucket then sid for deterministic output. The budget parameter is the
-// remaining slot count in the shared evidenceSessionRefCap budget after
-// reproducible refs are accounted for (round 10 finding 3: Description has
-// one 200-entry budget across all session references, not independent caps).
+// across different unsafe buckets are distinguishable. Sorted by bucket then
+// sid for deterministic output. The budget parameter is the remaining slot
+// count in the shared evidenceSessionRefCap budget after reproducible refs
+// are accounted for (Description has one shared budget across all session
+// references, not independent caps).
 // Returns the formatted disclosure, the capped sessions it named (in output
 // order, so the caller can emit the identical set as structured evidence),
 // and the number of non-reproducible sessions omitted past the remaining
@@ -703,9 +703,9 @@ func sortedNonReproKeys(sessions map[string]nonReproSession) []string {
 // directories (e.g. 0123456789abcdef) that ValidateProjectID rejects.
 // Names that fail even the reproduction-safety check — commas, whitespace,
 // shell metacharacters, path separators, NUL — fall back to the bare
-// session id, preserving pre-FU2 behavior for them.
-// Round 9 finding 1: followSelector is the EMISSION selector (DoctorCommand
-// only). Internal reads (the --since sweep, TranscriptHealth, APILog,
+// session id.
+// followSelector is the EMISSION selector (DoctorCommand only). Internal
+// reads (the --since sweep, TranscriptHealth, APILog,
 // APIHealth) use readSelector, which gates on projectTokenOK (wider than
 // safeTokenForRepro) because no shell is involved — so colliding sessions
 // in shell-unsafe buckets resolve via the bucket-qualified form instead of
@@ -729,11 +729,11 @@ func followSelector(projectID, sessionID string) string {
 // than followSelector (which gates proj: emission on safeTokenForRepro for
 // shell safety in DoctorCommand) because internal reads involve no shell —
 // the selector only needs to resolve via Locate, not round-trip a command
-// line. Round 9 finding 1: the --since sweep previously used followSelector,
-// so colliding unsafe-bucket sessions (names passing projectTokenOK but
-// failing safeTokenForRepro) fell back to the bare sid, which is ambiguous
-// across buckets, landing both as Unreadable. readSelector emits the
-// bucket-qualified form so Locate resolves each session unambiguously.
+// line. The --since sweep must resolve colliding unsafe-bucket sessions
+// (names passing projectTokenOK but failing safeTokenForRepro) without
+// falling back to an ambiguous bare sid; readSelector emits the
+// bucket-qualified form so Locate resolves each colliding session
+// unambiguously.
 func readSelector(projectID, sessionID string) string {
 	if projectID == "" {
 		return sessionID
@@ -752,10 +752,10 @@ func readSelector(projectID, sessionID string) string {
 // ValidateProjectID. The predicate rejects: empty, the dot components,
 // path separators, NUL (path-escape defense, same as projectTokenOK);
 // commas (the CLI splits --sessions on ','); whitespace (shell
-// word-break, including vertical tab and form feed — round 13 finding 1); shell metacharacters that alter command behavior
+// word-break, including vertical tab and form feed); shell metacharacters that alter command behavior
 // including glob expansion ($, backtick, ;, |, &, (, ), <, >, !, #, ~, ",
 // ', {, }, =, *, ?, [, ]); and cmd.exe metacharacters: % (variable
-// expansion %VAR%) and ^ (escape character — round 10 finding 1).
+// expansion %VAR%) and ^ (escape character).
 func safeTokenForRepro(name string) bool {
 	if name == "" || name == "." || name == ".." {
 		return false
@@ -764,7 +764,7 @@ func safeTokenForRepro(name string) bool {
 }
 
 // RunAudit resolves opts' session set, runs runbook's mechanical checks
-// against each session's Task 2 health metrics (and apilog totals, only
+// against each session's health metrics (and apilog totals, only
 // decoded when a check needs them), and dedups tripped checks into Findings
 // by signature: one Finding per (runbook, category, title) tripped this run,
 // with every affected session listed in its evidence. A session RunAudit
@@ -817,25 +817,25 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 	// doctorRefsBySig tracks the doctor-CLI-safe reproducible selectors per
 	// finding signature for DoctorCommand's --sessions reproduction line.
 	// These are followSelector outputs that resolve via Locate (not
-	// ambiguous across buckets). Separate from SessionRefs (finding 3):
+	// ambiguous across buckets). Separate from SessionRefs:
 	// SessionRefs carries the honest session identifier (canonical proj: ref
 	// or bare sid for non-canonical buckets) for a doctor-CLI/human handle on
 	// this tree, while DoctorCommand carries doctor-CLI-safe selectors
 	// (proj:<safe-name>:<sid> via safeTokenForRepro) for the doctor CLI's
 	// --sessions grammar. Cross-bucket agent resolution of bare sids from
-	// non-canonical buckets arrives when #2205 (fu-transcript-lookup) lands.
+	// non-canonical buckets is not available.
 	doctorRefsBySig := map[string][]string{}
 	// nonReproBySig tracks non-reproducible sessions per finding signature
 	// with bucket context, so DoctorCommand's disclosure names each
-	// individually (finding 2): distinct sessions sharing a SID across
-	// different unsafe buckets must each be disclosed, not collapsed into
-	// one bare-id entry. Keyed by projectID+"\x00"+sessionID for dedup.
+	// individually: distinct sessions sharing a SID across different unsafe
+	// buckets must each be disclosed, not collapsed into one bare-id entry.
+	// Keyed by projectID+"\x00"+sessionID for dedup.
 	nonReproBySig := map[string]map[string]nonReproSession{}
 	// sessionsBySig tracks the true count of distinct sessions per finding
 	// signature (keyed by projectID+"\x00"+sessionID), so the summary and
-	// Description reflect every audited session even when SessionRefs
-	// carries a deduped bare id (finding 2: two sessions sharing a SID
-	// across different buckets each count).
+	// Description reflect every audited session even when SessionRefs carries
+	// a deduped bare id; two sessions sharing a SID across different buckets
+	// each count.
 	sessionsBySig := map[string]map[string]bool{}
 
 	for _, ref := range refs {
@@ -852,23 +852,23 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		// inputs, ref is the user-supplied selector that already resolved via
 		// Locate, so it is safe for re-resolution. For the --since sweep, ref
 		// is readSelector output (proj:<name>:<sid> or bare sid) — the widest
-		// form that resolves, including shell-unsafe bucket names (round 9
-		// finding 1: the sweep previously used followSelector, which falls back
-		// to the bare sid for shell-unsafe names, making colliding sessions
-		// ambiguous and Unreadable; readSelector emits the bucket-qualified
-		// form so Locate resolves each unambiguously).
+		// form that resolves, including shell-unsafe bucket names; readSelector
+		// emits the bucket-qualified form so Locate resolves each
+		// colliding session unambiguously instead of falling back to the
+		// ambiguous bare sid that followSelector would emit for those
+		// names.
 		sel := ref
 		// agentSel is the honest session identifier for SessionRefs:
 		// refFor's transcript ref (proj:<canonical>:<sid> or local:<sid>)
 		// when refFor produced one, or the bare session id as a last resort
-		// (finding 3: agent-side read_transcript validates the project token
-		// with ValidateProjectID, so proj:<non-canonical>:<sid> refs that
+		// agent-side read_transcript validates the project token with
+		// ValidateProjectID, so proj:<non-canonical>:<sid> refs that
 		// followSelector's safeTokenForRepro branch emits are rejected —
 		// SessionRefs carries the bare sid instead, the honest session
 		// identifier and a doctor-CLI/human handle on this tree. Cross-bucket
-		// agent resolution of bare sids from non-canonical buckets arrives
-		// when #2205 (fu-transcript-lookup) removes the ValidateProjectID
-		// filter from enumerateBuckets).
+		// agent resolution of bare sids from non-canonical buckets is not
+		// available without removing the ValidateProjectID filter from
+		// enumerateBuckets.
 		agentSel := refFor(paths.ProjectID, paths.SessionID)
 		if agentSel == "" {
 			agentSel = paths.SessionID
@@ -886,19 +886,19 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		// whether the bare id resolves uniquely. If it is ambiguous across
 		// buckets, it cannot reproduce the session in DoctorCommand — track
 		// it as non-reproducible so DoctorCommand omits it and discloses
-		// the non-reproducibility in the Description prose (round 9 finding 2).
-		// This triggers for the explicit --sessions path with shell-unsafe
-		// bucket names; the --since sweep now resolves those via readSelector
-		// (round 9 finding 1), but the emission selector (followSelector) still
-		// falls back to the bare sid for DoctorCommand.
+		// the non-reproducibility in the Description prose. This triggers for
+		// the explicit --sessions path with shell-unsafe bucket names; the
+		// --since sweep resolves those via readSelector, but the emission
+		// selector (followSelector) still falls back to the bare sid for
+		// DoctorCommand.
 		nonReproducible := false
 		if doctorSel == paths.SessionID {
 			if _, err := locate(doctorSel); err != nil {
 				nonReproducible = true
 			}
 		}
-		// Round 12 finding 1: a bare sid in SessionRefs (agentSel) is
-		// colliding when it also exists in a canonical bucket. The agent-side
+		// A bare sid in SessionRefs (agentSel) is colliding when it also
+		// exists in a canonical bucket. The agent-side
 		// resolver (enumerateBuckets) filters by ValidateProjectID, so it
 		// skips non-canonical buckets — a bare sid from a hex bucket that
 		// also exists in a canonical bucket resolves silently to the wrong
@@ -995,7 +995,7 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 				checkBySignature[sig] = check
 				signatureOrder = append(signatureOrder, sig)
 			}
-			// Track the true distinct session count per signature (finding 2):
+			// Track the true distinct session count per signature:
 			// keyed by (projectID, sessionID) so two sessions sharing a SID
 			// across different buckets each count, even when SessionRefs
 			// carries a deduped bare id.
@@ -1004,17 +1004,17 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 				sessionsBySig[sig] = map[string]bool{}
 			}
 			sessionsBySig[sig][sessionKey] = true
-			// SessionRefs carries the honest session identifier (finding 3):
+			// SessionRefs carries the honest session identifier:
 			// refFor's transcript ref for canonical names, or the bare
 			// session id for non-canonical names (agent-side read_transcript
 			// rejects proj:<non-canonical>:<sid> via ValidateProjectID). The
 			// bare id is the honest session handle and a doctor-CLI/human
-			// identifier on this tree (cross-bucket agent resolution arrives
-			// with #2205). It is deduped when distinct sessions share a SID —
+			// identifier on this tree. It is deduped when distinct sessions
+			// share a SID —
 			// the true count is in sessionsBySig and the Description, not in
 			// len(SessionRefs).
 			// SessionRefs carries the honest session identifier — except when
-			// the bare sid is colliding (round 12 finding 1): a bare sid from
+			// the bare sid is colliding: a bare sid from
 			// a non-canonical bucket that also exists in a canonical bucket
 			// resolves silently to the wrong session on the agent side. Omit
 			// it from SessionRefs; the Description's reproducible portion
@@ -1025,12 +1025,12 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 			if !nonReproducible && !collidingBareSid {
 				f.Evidence.SessionRefs = appendUniqueString(f.Evidence.SessionRefs, agentSel)
 			}
-			// DoctorCommand carries doctor-CLI-safe selectors (finding 3):
+			// DoctorCommand carries doctor-CLI-safe selectors:
 			// followSelector's output (canonical proj:, safeTokenForRepro
 			// proj:, or bare sid). Reproducible selectors go into
 			// doctorRefsBySig for --sessions; non-reproducible sessions
 			// (bare id ambiguous across buckets) go into nonReproBySig
-			// with bucket context for the disclosure comment (finding 2).
+			// with bucket context for the disclosure comment.
 			if nonReproducible {
 				if nonReproBySig[sig] == nil {
 					nonReproBySig[sig] = map[string]nonReproSession{}
@@ -1050,7 +1050,7 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 	for _, sig := range signatureOrder {
 		f := findingsBySignature[sig]
 		check := checkBySignature[sig]
-		// True distinct session count (round 7 finding 2): sessionsBySig
+		// True distinct session count: sessionsBySig
 		// tracks each session by (projectID, sessionID), so two sessions
 		// sharing a SID across different buckets each count. len(SessionRefs)
 		// may be smaller because the bare sid dedups distinct sessions
@@ -1077,8 +1077,8 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		}
 		reproRefs := doctorRefsBySig[sig]
 		nonRepro := nonReproBySig[sig]
-		// Description prose (round 10 findings 3+4, round 11 finding 1, round 14
-		// finding 2): one shared evidenceSessionRefCap budget covers all session
+		// Description prose: one shared evidenceSessionRefCap budget covers
+		// all session
 		// references — reproducible refs first, then non-reproducible disclosures
 		// in the remaining slots. Each portion emits its own omission marker when
 		// it overflows its budget. The reproducible portion uses reproRefs
@@ -1089,7 +1089,7 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		// entries). The reproducible-over-cap omission is disclosed once by
 		// the reproducible-portion cap marker ("…and N more") — DoctorCommand
 		// truncates reproRefs at the same cap with the same refs, so a separate
-		// command-side clause would double-report the same N (round 14 finding 2).
+		// command-side clause would double-report the same N.
 		reproCount := len(reproRefs)
 		// Reproducible refs take the first portion of the budget.
 		reproBudget := min(evidenceSessionRefCap, reproCount)
@@ -1104,8 +1104,8 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		// Build the non-reproducible disclosure in the remaining budget.
 		totalOmitted := 0
 		nonReproListed := false // whether any non-reproducible sessions were
-		// actually named in the Description (round 13 finding 4: the omission
-		// wording says "more" only when a preceding list exists).
+		// actually named in the Description (the omission wording says "more"
+		// only when a preceding list exists).
 		if len(nonRepro) > 0 {
 			nonReproDesc, nonReproListedSet, nonReproOmitted := formatNonReproSessions(nonRepro, nonReproBudget)
 			// SessionLocations carries the lossless identity of exactly the
@@ -1136,10 +1136,10 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		// reproCount > cap). DoctorCommand truncates reproRefs at the same
 		// evidenceSessionRefCap with the same reproRefs, so the command-side
 		// truncation is the same N — a separate clause would double-report
-		// it (round 14 finding 2). Round 10 finding 4's contract (command-side
-		// omission honestly disclosed) is carried by this single marker: it
-		// names the exact count omitted from both the Description ref list and
-		// the DoctorCommand --sessions value.
+		// it. Command-side omission is honestly disclosed by this
+		// single marker: it names the exact count omitted from
+		// both the Description ref list and the DoctorCommand
+		// --sessions value.
 		if totalOmitted > 0 {
 			if nonReproListed {
 				desc += fmt.Sprintf("; %d more non-reproducible sessions omitted (cap %d)", totalOmitted, evidenceSessionRefCap)
@@ -1148,13 +1148,13 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 			}
 		}
 		f.Description = desc
-		// DoctorCommand is a pure runnable command or empty (round 9 finding 2):
+		// DoctorCommand is a pure runnable command or empty:
 		// the # shell comment form is gone because cmd.exe does not treat # as
 		// a comment. When some sessions are reproducible, the command carries
 		// the capped reproducible refs (no # comment appended). When ALL
 		// sessions are non-reproducible, the command is empty — the disclosure
 		// lives in Description prose above. The reproducible refs are capped at
-		// evidenceSessionRefCap (round 7 finding 1); the cap count is disclosed
+		// evidenceSessionRefCap; the cap count is disclosed
 		// in Description, not in the command.
 		var cmd string
 		if len(reproRefs) > 0 {
@@ -1176,27 +1176,27 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 }
 
 // evidenceSessionRefCap bounds how many session refs a Finding carries —
-// the structured SessionRefs list, the DoctorCommand reproduction line
-// (round 7 finding 1), and the Description prose (round 10 finding 3:
-// one shared budget across reproducible refs and non-reproducible
-// disclosures — not independent 200-entry caps for each). A fleet-wide trip
-// can carry thousands of refs, which would overflow any envelope carrying
-// the Finding. The cut is disclosed: TotalSessionRefs carries the true
-// count, the prose appends markers for reproducible and non-reproducible
-// omissions. The reproducible-portion cap marker ("…and N more") is the sole
-// disclosure of the reproducible-over-cap omission — DoctorCommand truncates
-// reproRefs at the same cap with the same refs, so a separate command-side
-// clause would double-report the same N (round 14 finding 2 superseded round
-// 10 finding 4's separate command-side truncation disclosure). DoctorCommand
-// carries only the capped reproducible refs (no trailing comment — round 9
-// finding 2 removed # comments, which cmd.exe does not treat as comments).
+// the structured SessionRefs list, the DoctorCommand reproduction line,
+// and the Description prose (one shared budget across reproducible refs and
+// non-reproducible disclosures — not independent 200-entry caps for each).
+// A fleet-wide trip can carry thousands of refs, which would overflow any
+// envelope carrying the Finding. The cut is disclosed: TotalSessionRefs
+// carries the true count, the prose appends markers for reproducible and
+// non-reproducible omissions. The reproducible-portion cap marker ("…and N
+// more") is the sole disclosure of the reproducible-over-cap omission —
+// DoctorCommand truncates reproRefs at the same cap with the same refs, so
+// a separate command-side clause would double-report the same N.
+// DoctorCommand carries only the capped reproducible refs (no trailing
+// comment, since cmd.exe does not treat # as a comment); its reproduction
+// line applies the same cap to the same refs, so both lists disclose the
+// same reproducible-over-cap omission.
 const evidenceSessionRefCap = 200
 
 // joinSessionRefs joins refs comma-separated for Description prose,
 // appending an "…and N more" marker past the cap. (DoctorCommand must stay
 // runnable, so it joins the capped list plainly instead. The cap here is
-// the reproducible-ref portion of the shared Description budget — round 10
-// finding 3: non-reproducible disclosures fill the remaining slots via
+// the reproducible-ref portion of the shared Description budget;
+// non-reproducible disclosures fill the remaining slots via
 // formatNonReproSessions.)
 func joinSessionRefs(refs []string, budget int) string {
 	if len(refs) <= budget {
