@@ -636,9 +636,9 @@ required aggregate job passes only when every part does:
 
 The agent module's tests of a real bubblewrap skip under `-short`, so the gate
 never starts one. After the gate, `tests / nonroot-rest` installs bubblewrap and
-runs `agent/sandbox`, `agent/execenv` and `agent/internal/hooks` in full, with
-`EVENER_TEST_REAL_BWRAP_REQUIRED=1`: a test that needs bubblewrap and skips then
-fails. The exceptions are the tests in `needsOverlayBwrap`
+runs `agent/sandbox`, `agent/execenv`, `agent/internal/hooks` and
+`agent/internal/mcp` in full, with `EVENER_TEST_REAL_BWRAP_REQUIRED=1`: a test
+that needs bubblewrap and skips then fails. The exceptions are the tests in `needsOverlayBwrap`
 (`agent/sandbox/bwrap_integration_test.go`), because the runners' bubblewrap has
 no overlay support. In a package outside `agent/sandbox`, gate such a test with
 `sandboxtest.RealBwrap`.

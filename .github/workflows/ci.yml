@@ -1060,7 +1060,7 @@ jobs:
         working-directory: agent
         env:
           EVENER_TEST_REAL_BWRAP_REQUIRED: "1"
-        run: go test -count=1 ./sandbox ./execenv ./internal/hooks
+        run: go test -count=1 ./sandbox ./execenv ./internal/hooks ./internal/mcp
 
       # As in race-root: the saver, whose own tests build the shipped binaries,
       # also builds every other root part's test binaries.

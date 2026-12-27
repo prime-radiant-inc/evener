@@ -108,7 +108,7 @@ func TestSandboxTestChangeRunsTheRealBwrapStep(t *testing.T) {
 	}
 	// Only the packages the step runs decide the answer. Parsing them all takes
 	// seconds.
-	tracked, err := gitPaths("../..", "ls-files", "-z", "--", ":(glob)*", ":(glob)**/go.mod", "agent/sandbox", "agent/execenv", "agent/internal/hooks")
+	tracked, err := gitPaths("../..", "ls-files", "-z", "--", ":(glob)*", ":(glob)**/go.mod", "agent/sandbox", "agent/execenv", "agent/internal/hooks", "agent/internal/mcp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +119,7 @@ func TestSandboxTestChangeRunsTheRealBwrapStep(t *testing.T) {
 	for _, file := range []string{
 		"agent/sandbox/bwrap_integration_test.go", "agent/sandbox/probe_adoption_linux_test.go",
 		"agent/execenv/sandbox_wrap_test.go", "agent/internal/hooks/sandbox_test.go",
+		"agent/internal/mcp/sandbox_admission_test.go",
 	} {
 		if !slices.Contains(tracked, file) {
 			t.Fatalf("%s is not a tracked file", file)
