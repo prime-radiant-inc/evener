@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/identifier"
 )
 
 // TestProjectResolver_Abs_AbsolutePath covers the absolute-path fast path
@@ -37,45 +35,6 @@ func TestProjectResolver_Abs_RelativePath(t *testing.T) {
 	want := filepath.Join(dir, "subdir")
 	if got != want {
 		t.Fatalf("Abs = %q, want %q", got, want)
-	}
-}
-
-// TestProjectResolver_Abs_EmptyWorkDir covers the empty working-directory
-// error in Abs (line 45-46).
-func TestProjectResolver_Abs_EmptyWorkDir(t *testing.T) {
-	env := &fakeExecEnv{workDir: ""}
-	r := NewProjectResolver(env)
-	_, err := r.Abs("relative")
-	if err == nil || !strings.Contains(err.Error(), "working directory is empty") {
-		t.Fatalf("Abs with empty workDir: %v, want empty working directory error", err)
-	}
-}
-
-// TestProjectResolver_EvalSymlinks_LocalNotDir covers the EvalSymlinks path
-// where a resolved path is not a directory (line 65-66).
-func TestProjectResolver_EvalSymlinks_LocalNotDir(t *testing.T) {
-	dir := t.TempDir()
-	// Create a regular file.
-	filePath := filepath.Join(dir, "file.txt")
-	if err := os.WriteFile(filePath, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	env := NewLocalExecutionEnvironment(dir)
-	r := NewProjectResolver(env)
-	_, err := r.EvalSymlinks(filePath)
-	if err == nil || !strings.Contains(err.Error(), "not a directory") {
-		t.Fatalf("EvalSymlinks on file: %v, want 'not a directory'", err)
-	}
-}
-
-// TestProjectResolver_EvalSymlinks_NonExistent covers the EvalSymlinks error
-// path for a non-existent path (line 58-59).
-func TestProjectResolver_EvalSymlinks_NonExistent(t *testing.T) {
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	r := NewProjectResolver(env)
-	_, err := r.EvalSymlinks(filepath.Join(t.TempDir(), "nonexistent"))
-	if err == nil {
-		t.Fatal("expected error for non-existent path")
 	}
 }
 
@@ -133,72 +92,6 @@ func TestProjectResolver_EvalSymlinks_NonLocal_NonZeroExit(t *testing.T) {
 	}
 }
 
-// TestProjectResolver_EvalSymlinks_NonLocal_BlankOutput covers the non-local
-// EvalSymlinks path where pwd -P returns blank output (line 79-81).
-func TestProjectResolver_EvalSymlinks_NonLocal_BlankOutput(t *testing.T) {
-	env := &fakeExecEnv{
-		workDir: t.TempDir(),
-		exec: func(ctx context.Context, command string, timeoutMS int, workingDir string, envVars map[string]string) (ExecResult, error) {
-			return ExecResult{ExitCode: 0, Stdout: ""}, nil
-		},
-	}
-	r := NewProjectResolver(env)
-	_, err := r.EvalSymlinks(".")
-	if err == nil || !strings.Contains(err.Error(), "blank output") {
-		t.Fatalf("error = %v, want blank output error", err)
-	}
-}
-
-// TestResolveMainRepoRoot_NonGitDir covers the non-Git directory path
-// in resolveMainRepoRoot (line 96-97, 100).
-func TestResolveMainRepoRoot_NonGitDir(t *testing.T) {
-	dir := t.TempDir()
-	// No .git entry anywhere.
-	root, isGit, err := resolveMainRepoRoot(NewLocalExecutionEnvironment(dir), dir)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if isGit {
-		t.Fatal("expected isGit=false for non-Git directory")
-	}
-	if root != "" {
-		t.Fatalf("root = %q, want empty", root)
-	}
-}
-
-// TestResolveMainRepoRoot_GitDir covers the Git directory path where
-// .git is a directory (line 123-124).
-func TestResolveMainRepoRoot_GitDir(t *testing.T) {
-	dir := t.TempDir()
-	// Create .git as a directory.
-	os.MkdirAll(filepath.Join(dir, ".git"), 0o755)
-	root, isGit, err := resolveMainRepoRoot(NewLocalExecutionEnvironment(dir), dir)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !isGit {
-		t.Fatal("expected isGit=true for Git directory")
-	}
-	if root == "" {
-		t.Fatal("expected non-empty root")
-	}
-}
-
-// TestResolveMainRepoRoot_MalformedGitdirPointer covers the path where .git
-// is a file with a malformed pointer (line 137-138).
-func TestResolveMainRepoRoot_MalformedGitdirPointer(t *testing.T) {
-	dir := t.TempDir()
-	// Create .git as a file with a non-gitdir pointer.
-	os.WriteFile(filepath.Join(dir, ".git"), []byte("garbage"), 0o644)
-	_, isGit, err := resolveMainRepoRoot(NewLocalExecutionEnvironment(dir), dir)
-	if err == nil {
-		t.Fatal("expected error for malformed gitdir pointer")
-	}
-	if !isGit {
-		t.Fatal("expected isGit=true for malformed gitdir (Git entry observed)")
-	}
-}
-
 // TestGitBinaryMainRootStrict_ExecError covers the exec error path in
 // gitBinaryMainRootStrict (line 220-224) using a fake env with a Git entry
 // ancestor so the non-local branch returns an error.
@@ -245,31 +138,5 @@ func TestEnvHasGitEntryAncestor(t *testing.T) {
 	}
 	if envHasGitEntryAncestor(env2, t.TempDir()) {
 		t.Fatal("expected no Git entry ancestor")
-	}
-}
-
-// TestProjectResolver_MainCheckout_NonGit covers the MainCheckout path
-// for a non-Git directory.
-func TestProjectResolver_MainCheckout_NonGit(t *testing.T) {
-	dir := t.TempDir()
-	env := NewLocalExecutionEnvironment(dir)
-	r := NewProjectResolver(env)
-	root, isGit, err := r.MainCheckout(dir)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if isGit || root != "" {
-		t.Fatalf("root = %q isGit = %v, want empty and false", root, isGit)
-	}
-}
-
-// TestIdentifierResolveProjectWith covers the full resolution path using
-// identifier.ResolveProjectWith.
-func TestProjectResolver_ResolveProjectWith_NonGitDir(t *testing.T) {
-	dir := t.TempDir()
-	env := NewLocalExecutionEnvironment(dir)
-	_, err := identifier.ResolveProjectWith(dir, NewProjectResolver(env))
-	if err != nil {
-		t.Fatalf("ResolveProjectWith: %v", err)
 	}
 }

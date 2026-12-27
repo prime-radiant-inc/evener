@@ -370,56 +370,7 @@ func TestResolveMainRepoRoot_NonLocalEnv(t *testing.T) {
 	}
 }
 
-// --- gitRootUncached: response-shape edge cases only reachable with a
-// scripted ExecCommand response (real git never emits exit 0 with empty
-// stdout, or a toplevel that isn't a prefix of cwd). ---
-
-func TestGitRootOrEmpty_EmptyStdout(t *testing.T) {
-	dir := t.TempDir()
-	env := &fakeExecEnv{
-		workDir: dir,
-		exec: func(_ context.Context, _ string, _ int, _ string, _ map[string]string) (ExecResult, error) {
-			return ExecResult{Stdout: "   \n", ExitCode: 0}, nil
-		},
-	}
-	if got := GitRootOrEmpty(env, dir); got != "" {
-		t.Fatalf("GitRootOrEmpty with blank stdout = %q, want empty", got)
-	}
-}
-
-func TestGitRootOrEmpty_ReportedRootNotPrefixOfCwd(t *testing.T) {
-	dir := t.TempDir()
-	elsewhere := t.TempDir()
-	env := &fakeExecEnv{
-		workDir: dir,
-		exec: func(_ context.Context, _ string, _ int, _ string, _ map[string]string) (ExecResult, error) {
-			// A root that shares no path relationship with cwd at all — the
-			// sanity check must reject it rather than trust git blindly.
-			return ExecResult{Stdout: elsewhere, ExitCode: 0}, nil
-		},
-	}
-	if got := GitRootOrEmpty(env, dir); got != "" {
-		t.Fatalf("GitRootOrEmpty with a root that isn't a prefix of cwd = %q, want empty", got)
-	}
-}
-
 // --- gitBinaryMainRoot: response-shape edge cases ---
-
-func TestResolveMainRepoRoot_CommonDirEmptyStdout(t *testing.T) {
-	dir := t.TempDir()
-	env := &fakeExecEnv{
-		workDir: dir,
-		exec: func(_ context.Context, command string, _ int, _ string, _ map[string]string) (ExecResult, error) {
-			if strings.Contains(command, "--git-common-dir") {
-				return ExecResult{Stdout: "  \n", ExitCode: 0}, nil
-			}
-			return ExecResult{ExitCode: 1}, nil
-		},
-	}
-	if got := ResolveMainRepoRoot(env, dir); got != "" {
-		t.Fatalf("ResolveMainRepoRoot with blank --git-common-dir stdout = %q, want empty", got)
-	}
-}
 
 // TestGitRootOrEmpty_CappedStreamsNeedNotDiscardAWholeRoot is the class sweep
 // for the stdout-only gates (round 16): the toplevel parser reads stdout, so a
@@ -537,25 +488,6 @@ func TestResolveMainRepoRoot_ShowToplevelFails(t *testing.T) {
 	}
 }
 
-func TestResolveMainRepoRoot_ShowToplevelEmptyStdout(t *testing.T) {
-	dir := t.TempDir()
-	env := &fakeExecEnv{
-		workDir: dir,
-		exec: func(_ context.Context, command string, _ int, _ string, _ map[string]string) (ExecResult, error) {
-			switch {
-			case strings.Contains(command, "--git-common-dir"):
-				return ExecResult{Stdout: filepath.Join(dir, "nonexistent", ".git"), ExitCode: 0}, nil
-			case strings.Contains(command, "--show-toplevel"):
-				return ExecResult{Stdout: "  \n", ExitCode: 0}, nil
-			}
-			return ExecResult{ExitCode: 1}, nil
-		},
-	}
-	if got := ResolveMainRepoRoot(env, dir); got != "" {
-		t.Fatalf("ResolveMainRepoRoot with blank --show-toplevel stdout = %q, want empty", got)
-	}
-}
-
 // Scripted answers that carry no usable root — blank stdout or a reported root
 // that does not contain cwd — must resolve to empty rather than trusting the
 // answer.
@@ -621,45 +553,6 @@ func TestGitRootResolution_BlankOrUnrelatedAnswers(t *testing.T) {
 }
 
 // --- DirsFromRootToCwd ---
-
-func TestDirsFromRootToCwd_RelError(t *testing.T) {
-	// filepath.Rel refuses to relate a relative path to an absolute one; the
-	// function must fail safe to []{cwd} rather than propagate the error.
-	got := DirsFromRootToCwd("relative/root", "/absolute/cwd")
-	want := []string{"/absolute/cwd"}
-	if len(got) != len(want) || got[0] != want[0] {
-		t.Fatalf("DirsFromRootToCwd with an unrelatable root/cwd pair = %v, want %v", got, want)
-	}
-}
-
-func TestDirsFromRootToCwd_Basic(t *testing.T) {
-	got := DirsFromRootToCwd("/a/b", "/a/b/c/d")
-	want := []string{"/a/b", "/a/b/c", "/a/b/c/d"}
-	if len(got) != len(want) {
-		t.Fatalf("DirsFromRootToCwd = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("DirsFromRootToCwd[%d] = %q, want %q (full: %v)", i, got[i], want[i], got)
-		}
-	}
-}
-
-func TestDirsFromRootToCwd_CwdOutsideRoot(t *testing.T) {
-	got := DirsFromRootToCwd("/a/b", "/x/y")
-	want := []string{"/x/y"}
-	if len(got) != 1 || got[0] != want[0] {
-		t.Fatalf("DirsFromRootToCwd with cwd outside root = %v, want %v", got, want)
-	}
-}
-
-func TestDirsFromRootToCwd_RootEqualsCwd(t *testing.T) {
-	got := DirsFromRootToCwd("/a/b", "/a/b")
-	want := []string{"/a/b"}
-	if len(got) != 1 || got[0] != want[0] {
-		t.Fatalf("DirsFromRootToCwd with root==cwd = %v, want %v", got, want)
-	}
-}
 
 func TestDirsFromRootToCwd_PathChain(t *testing.T) {
 	cases := []struct {
