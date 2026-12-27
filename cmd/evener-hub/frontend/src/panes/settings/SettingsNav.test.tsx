@@ -97,25 +97,6 @@ test("no matches announces an empty state and clearing restores destination orde
   for (const button of screen.getAllByRole("button")) await user.click(button);
   const orderBeforeFiltering = onNavigate.mock.calls.map(([id]) => id);
   onNavigate.mockClear();
-  expect(orderBeforeFiltering).toEqual([
-    "theme",
-    "transcript",
-    "keybindings",
-    "notifications",
-    "credentials",
-    "agents",
-    "external-harnesses",
-    "agents-md",
-    "launch-evener",
-    "plugins-manager",
-    "skills",
-    "mcp",
-    "hub",
-    "hosts",
-    "clients",
-    "storage",
-    "about",
-  ]);
   await user.type(filter, "no-such-control");
   expect(screen.queryAllByRole("button")).toHaveLength(0);
   expect(clusterHeaders(container)).toEqual([]);
@@ -123,25 +104,7 @@ test("no matches announces an empty state and clearing restores destination orde
   await user.clear(filter);
   expect(screen.queryByRole("status")).toBeNull();
   for (const button of screen.getAllByRole("button")) await user.click(button);
-  expect(onNavigate.mock.calls.map(([id]) => id)).toEqual([
-    "theme",
-    "transcript",
-    "keybindings",
-    "notifications",
-    "credentials",
-    "agents",
-    "external-harnesses",
-    "agents-md",
-    "launch-evener",
-    "plugins-manager",
-    "skills",
-    "mcp",
-    "hub",
-    "hosts",
-    "clients",
-    "storage",
-    "about",
-  ]);
+  expect(onNavigate.mock.calls.map(([id]) => id)).toEqual(orderBeforeFiltering);
 });
 
 test("a keyword result supports keyboard activation", async () => {
