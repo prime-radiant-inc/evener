@@ -88,6 +88,57 @@ Two ship with Evener and load only when you name them:
 evener --enabled-plugins=evener-feedback --model provider/model "..."
 ```
 
+## Share a plugin through a marketplace
+
+Use a marketplace when you want teammates to find a plugin by name
+and upgrade it later. For a single folder, you can also
+[load a local plugin](#load-a-local-plugin).
+
+1. Put your plugin in `plugins/release-check` inside a new directory.
+   Give it a `.claude-plugin/plugin.json` with the name `release-check`
+   and a version. Include the files it needs, and leave out secrets.
+2. Beside `plugins`, create a second folder called `.claude-plugin`.
+   Save this catalog as `marketplace.json` inside it.
+
+```json
+{
+  "name": "team-tools",
+  "owner": { "name": "Release team" },
+  "plugins": [
+    {
+      "name": "release-check",
+      "description": "Review the release checklist",
+      "source": "./plugins/release-check"
+    }
+  ]
+}
+```
+
+Write the whole relative path from the catalog root. Evener ignores
+`metadata.pluginRoot` when locating a plugin. Use the same unique
+name in the catalog and the plugin manifest. Keep it stable across
+releases. If the name disappears,
+upgrades by the old name fail.
+
+Test the catalog in a separate account with no marketplace named
+`team-tools`. Run these commands from the new directory after reviewing
+both the catalog and the plugin. The last command installs the plugin
+and enables it by default for new sessions in that account.
+
+```bash
+evener plugin marketplace add --yes "$PWD/"
+evener plugin marketplace browse --json team-tools
+evener plugin install --yes release-check@team-tools
+```
+
+Check `evener plugin list --json`. The installed path should lead
+to the folder you just created. A local catalog uses that folder in
+place, so changes affect anyone using it. To distribute revisions,
+share the directory as a Git repository. Give teammates its reviewed
+URL and the name `release-check@team-tools`. Each person can then
+[install the plugin](#install-from-a-marketplace) on their
+own host. Keep your account's plugin registry out of the repository.
+
 <a id="package-format-reference"></a>
 
 Layout, fields and every command are in the [plugin reference](../internal/bundled/skills/operating-evener/references/plugins.md).

@@ -250,8 +250,8 @@ func gitClone(ctx context.Context, url, dir, ref, sha string) error {
 	return nil
 }
 
-// gitSparseClone does a blobless, sparse clone of url into dir limited to
-// subdir, then pins ref/sha. Falls back to a full checkout of subdir contents.
+// gitSparseClone requests a blobless clone and sets cone-mode sparse
+// checkout for subdir. A supplied sha takes precedence over ref.
 func gitSparseClone(ctx context.Context, url, dir, subdir, ref, sha string) error {
 	if err := guardGitArg("url", url); err != nil {
 		return err

@@ -69,6 +69,43 @@ The body is the role's instructions. In `tools`, `all` works only on its own (no
 
 To check a role, start a new session and ask for a delegate with the `hello-plugin:reviewer` role. A reply that only describes a review is not evidence that the delegate ran.
 
+## Check a catalog before sharing it
+
+Use a clean account on the intended host. Keep any credentials out of
+the catalog and Git URLs. Use `.claude-plugin/marketplace.json` under
+the catalog root. Give each plugin a stable, unique name and a source
+such as `"./plugins/release-check"`. Include the full relative path.
+Evener does not prepend `metadata.pluginRoot`.
+
+1. Confirm the source with the user. Register the reviewed catalog
+   with `evener plugin marketplace add --yes SOURCE`. Use `--ref TAG`
+   before the source for a Git tag. Verify the registration using
+   `evener plugin marketplace list --json`. This returns an object
+   keyed by name.
+2. Use `evener plugin marketplace browse --json MARKETPLACE`. Compare
+   `plugins` with the intended entries. Check `skippedPlugins` and
+   reject duplicates. An unsupported object such as a `git` or `npm`
+   source can disappear from the installable list. Use `url` for a
+   Git URL.
+3. After the user approves a test install, run
+   `evener plugin install --yes PLUGIN@MARKETPLACE`. Compare the
+   path and full revision in `evener plugin list --json` with the
+   expected files. For a relative source in a Git marketplace, compare
+   the Git tree of the plugin directory. For a separate Git source,
+   compare the commit. A local folder used in place has no recorded
+   revision. The CLI list shows an empty `gitCommitSha` in that case.
+4. To test a relative source, register a test catalog on a moving
+   Git branch. Confirm the commit changing the plugin's files is
+   available on that branch at the registered source. Then run
+   `evener plugin marketplace refresh MARKETPLACE`. Review the change
+   and use `evener plugin upgrade PLUGIN@MARKETPLACE` for the approved
+   test. Compare revisions even if the version stays the same. After a failed
+   `evener plugin upgrade --all`, list again. Other pairs can succeed.
+   Retry just the failures after diagnosing them.
+5. If the publisher changed a plugin's name, review the replacement
+   as a new installation. Evener does not follow a `renames` map.
+   Preserve the old installation for sessions still using it.
+
 ## Loading a local plugin
 
 ```sh

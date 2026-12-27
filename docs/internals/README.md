@@ -4,6 +4,8 @@ These files are for whoever is changing Evener's code, person or agent. They hol
 
 Every page at the top of `docs/` is published and written for people using Evener, running a hub or building on it. Exact detail that an agent needs while it's using Evener goes in a [bundled skill](../../internal/bundled/skills/) reference.
 
+For a plugin authoring example, see [Share a plugin through a marketplace](../plugins.md#share-a-plugin-through-a-marketplace). For parsing, persistence, and compatibility, see [Plugin catalogs and installations](plugin-catalog-format.md).
+
 Start with [architecture](architecture.md), or find the owner of a behavior in [the subsystem map](../product/subsystems.md).
 
 - **Agent runtime:** [job control](job-control.md), [delegates](subagent-runtime-contracts.md), [sandbox](sandbox-internals.md), [session naming](session-auto-naming.md)
