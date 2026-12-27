@@ -38,9 +38,9 @@ test("defaults to side=right", () => {
   );
   const panel = screen.getByRole("dialog");
   const defaultClass = panel.className;
-  // side is expressed as a CSS module class, not a DOM attribute - assert
-  // through the class the "right" variant's own test below also checks,
-  // rather than a brittle exact-className match here.
+  // side is expressed as a CSS module class, not a DOM attribute - compare
+  // the default panel's class with an explicit side=right panel below so a
+  // wrong default fails even while the class stays non-empty.
   expect(panel.className).not.toBe("");
   expect(container.firstElementChild).toBeTruthy();
 
@@ -50,6 +50,7 @@ test("defaults to side=right", () => {
     </Sheet>,
   );
   const explicitRightClass = screen.getByRole("dialog").className;
+  expect(defaultClass).toBe(explicitRightClass);
 });
 
 test("defaults to size=standard and wide adds a distinct sizing class while preserving side wiring", () => {
