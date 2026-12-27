@@ -292,6 +292,8 @@ for the background queue.
    notifications across the read's snapshot boundary and publishes the model.
    For an agent-started session, the shared client validates the opening
    input's `agentRef` and `agentSessionId` and keeps the task text verbatim.
+   The transcript identifies the starting agent in the speaker header,
+   separate from the task body.
    The [model-only frame](history-content.md#request-only-frame-escaping)
    stays out of browser history.
    An answer of whole rows, as a daemon without outline history sends it, names

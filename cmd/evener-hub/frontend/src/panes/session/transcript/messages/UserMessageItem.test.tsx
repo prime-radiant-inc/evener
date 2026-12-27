@@ -66,6 +66,19 @@ test("renders the slack-lean speaker header: avatar tile + 'You', no stacked eye
   expect(root.querySelector("[class*=eyebrow]")).toBeNull();
 });
 
+test("an assigned task credits the starting agent and keeps its reference out of the body", () => {
+  const actor = { kind: "agent", agentRef: "east:parent", agentSessionId: "instance" } as const;
+  const text = "Compare the two reports";
+  const { rerender } = render(<UserMessageItem item={item({ text })} turn={turn} live={false} />);
+  const body = screen.getByTestId("user-bubble").textContent;
+  expect(body).toContain(text);
+  rerender(<UserMessageItem item={item({ actor, text })} turn={turn} live={false} />);
+  const root = screen.getByTestId("user-message-item");
+  expect(root.dataset.speaker).toBe("agent");
+  expect(root.querySelector(`.${speakerStyles.header}`)?.textContent).toContain(actor.agentRef);
+  expect(screen.getByTestId("user-bubble").textContent).toBe(body);
+});
+
 test("the avatar tile is decorative (aria-hidden) - the header already names the speaker in words", () => {
   render(<UserMessageView item={item({ text: "hello" })} />);
   const avatar = screen.getByTestId("speaker-avatar");
