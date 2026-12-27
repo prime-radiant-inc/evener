@@ -3,10 +3,11 @@
 // (testModel with capability overrides); the body renders directly here
 // (no Sheet trigger to click through - the desktop pane mounts the body).
 
-import type { ThreadModel } from "@evener/appwire-client";
-import { WireError } from "@evener/appwire-client";
+import { type MethodTypes, type ThreadModel, WireError } from "@evener/appwire-client";
+import { deferred } from "@evener/appwire-client/testing/deferred";
+import type { FakeClient, RequestHandler } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useStore } from "zustand";
@@ -20,6 +21,7 @@ import {
   setMutationStorageForTests,
   threadsStore,
 } from "../../../stores/threads";
+import { flushIndexedDBUntil } from "../../../stores/threadsSessionActionsTestUtils";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
 import { Toast } from "../../../widgets";
@@ -125,28 +127,52 @@ async function advance(ms: number) {
   });
 }
 
-// Drive real IndexedDB turns until a condition arrives: fake timers own this
-// suite's setTimeout, so a waitFor poll budget is not an honest clock for a
-// chain whose every step is a real storage round trip (a parked-save replay
-// through enqueue and dispatch, §4's click-time stop-epoch capture included).
-// Each probe read is a real round trip that lets pending work complete; the
-// turn bound is a tripwire that fails loudly, never the mechanism awaited —
-// threads.test.ts's flushIndexedDBUntil rule. Each turn runs in its own act()
-// so the panel re-renders the completed work settles into land inside it, and
-// the render is committed before `done` looks at the DOM.
-async function flushIndexedDBUntil(done: () => boolean, maxTurns = 60): Promise<void> {
-  const probe = new MutationOutboxIndexedDB();
-  try {
-    for (let turn = 0; turn < maxTurns && !done(); turn += 1) {
-      await act(async () => {
-        await probe.listTargetRefs();
-      });
-    }
-  } finally {
-    probe.close();
-  }
-  if (!done()) throw new Error(`never arrived after ${maxTurns} IndexedDB turns`);
+// Focus the editor, replace its words and blur it, arming the debounce. The
+// caller advances the fake clock so it can observe the window at its own edge.
+async function saveDraft(user: UserEvent, text: string, { click = true }: { click?: boolean } = {}): Promise<void> {
+  if (click) await user.click(editor());
+  await user.clear(editor());
+  await user.type(editor(), text);
+  await user.tab();
 }
+
+type NoteSaveParams = MethodTypes["notes/human/set"]["params"];
+type NoteSaveHandler = RequestHandler<"notes/human/set">;
+
+// Script the fake notes/human/set endpoint: record every request and answer
+// through `respond` with its attempt number.
+function scriptedSaves(
+  fake: FakeClient,
+  respond: (params: NoteSaveParams, attempt: number) => ReturnType<NoteSaveHandler> = (params) => noteResponse(params),
+): NoteSaveParams[] {
+  const seen: NoteSaveParams[] = [];
+  fake.on("notes/human/set", (params) => {
+    seen.push(params);
+    return respond(params, seen.length);
+  });
+  return seen;
+}
+
+beforeEach(() => {
+  resetConnectionStoreForTests();
+  resetThreadsStoreForTests();
+  resetWorkspaceStoreForTests();
+  // Draft records persist across renders by design, and most tests here
+  // share one default session ref: a leftover record from the previous
+  // test would be the one the eviction sweep (scheduled by the workspace
+  // reset above) races against the fresh mount to reclaim, and whichever
+  // lands last decides whether this test's edits find a record at all.
+  // Each test starts with none (TopNotesPanel.test.tsx does the same).
+  resetHumanNoteDrafts();
+  resetToastStoreForTests();
+});
+
+afterEach(() => {
+  cleanup();
+  resetThreadsStoreForTests();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 test("an actual blur retains the last pane's subscription through the deadline", async () => {
   const { fake, user } = clockClient();
@@ -292,7 +318,9 @@ test("a note due while the session takes none shows no error and is saved when i
   expect(seen).toHaveLength(0);
 
   act(() => threadsStore.setState({ threads: new Map([[model.ref, model]]) }));
-  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null);
+  await act(async () => {
+    await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null, 60);
+  });
   expect(screen.queryByTestId("shared-notes-unsaved")).toBeNull();
   await advance(60_000);
   expect(seen).toHaveLength(1);
@@ -349,7 +377,9 @@ test("a panel closed and reopened while its note waits for the connection keeps 
   expect(seen).toHaveLength(0);
 
   act(() => fake.emitStateChange("ready"));
-  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null);
+  await act(async () => {
+    await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null, 60);
+  });
   await advance(60_000);
   expect(seen).toHaveLength(1);
   expect(seen[0]).toMatchObject({ ref: model.ref, note: "kept sentinel" });
@@ -412,7 +442,9 @@ test("a definite refusal stays visible and keeps its draft across close and reop
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-error") !== null);
+  await act(async () => {
+    await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-error") !== null, 60);
+  });
   expect(await screen.findByTestId("shared-notes-error")).toBeTruthy();
   panel.unmount();
   render(<LivePanel sessionRef={model.ref} />);
@@ -439,27 +471,6 @@ test("a definite refusal stays visible and keeps its draft across close and reop
   patch({ status: { type: "ended" }, humanNote: "failed sentinel" });
   expect(screen.getByTestId("shared-notes-human").textContent).toBe("failed sentinel");
   expect(screen.queryByTestId("shared-notes-error")).toBeNull();
-});
-
-beforeEach(() => {
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetWorkspaceStoreForTests();
-  // Draft records persist across renders by design, and most tests here
-  // share one default session ref: a leftover record from the previous
-  // test would be the one the eviction sweep (scheduled by the workspace
-  // reset above) races against the fresh mount to reclaim, and whichever
-  // lands last decides whether this test's edits find a record at all.
-  // Each test starts with none (TopNotesPanel.test.tsx does the same).
-  resetHumanNoteDrafts();
-  resetToastStoreForTests();
-});
-
-afterEach(() => {
-  cleanup();
-  resetThreadsStoreForTests();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
 });
 
 test("dirty blur sends nothing at 9999ms and one raw note at 10000ms", async () => {
@@ -629,6 +640,23 @@ test("notes panel is read-only when restartRequired: values shown, no editor", (
   expect(screen.queryByRole("textbox", { name: "Human note" })).toBeNull();
 });
 
+test.each<[string, ThreadModel["status"]]>([
+  ["ended", { type: "ended" }],
+  ["restartRequired", { type: "restartRequired" }],
+])("notes panel is read-only when %s: values shown, no editor", (_name, status) => {
+  openPanel(
+    testModel({
+      status,
+      humanNote: "human hello",
+      agentNote: "agent hello",
+    }),
+  );
+  expect(screen.getByTestId("shared-notes-section")).toBeTruthy();
+  expect(screen.getByTestId("shared-notes-human").textContent).toMatch(/human hello/);
+  expect(screen.getByTestId("shared-notes-agent").textContent).toMatch(/agent hello/);
+  expect(screen.queryByRole("textbox", { name: "Human note" })).toBeNull();
+});
+
 // The recovery fence reads as live+idle with the SharedNotes capability
 // retained, so it is a case of its own beside the statuses. In every one the
 // hub refuses edits, so the panel is read-only, and the words typed before it
@@ -753,10 +781,7 @@ test("blurring the editor saves through the threads store", async () => {
   threadsStore.setState({ threads: new Map([[model.ref, model]]) });
   void threadsStore.getState().ensureThread(model.ref);
   openPanel(model);
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "saved note");
-  await user.tab();
+  await saveDraft(user, "saved note");
   await advance(10_000);
 
   await waitFor(() => expect(called).toMatchObject({ ref: model.ref, note: "saved note" }));
@@ -814,40 +839,24 @@ test("a push while unfocused reseeds the draft", async () => {
 
 test("reverting to the stored text during an in-flight save still persists the revert", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let first = true;
-  fake.on("notes/human/set", (params) => {
-    seen.push(params);
-    if (first) {
-      first = false;
-      return gate.then(() => noteResponse(params));
-    }
-    return noteResponse(params);
-  });
+  const gate = deferred<void>();
+  const seen = scriptedSaves(fake, (params, attempt) =>
+    attempt === 1 ? gate.promise.then(() => noteResponse(params)) : noteResponse(params),
+  );
 
   const model = testModel({ humanNote: "stored A" });
   threadsStore.setState({ threads: new Map([[model.ref, model]]) });
   void threadsStore.getState().ensureThread(model.ref);
   openPanel(model);
   // A save of B is in flight...
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft B");
-  await user.tab();
+  await saveDraft(user, "draft B");
   await advance(10_000);
   await waitFor(() => expect(seen).toHaveLength(1));
   // ...and the user reverts to the currently-stored A before B lands. The
   // revert equals the store mid-flight, but dropping it would leave B
   // persisted instead: the queue must hold it and the drain must persist it.
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "stored A");
-  await user.tab();
-  release();
+  await saveDraft(user, "stored A");
+  gate.resolve();
   await waitFor(() => expect(threadsStore.getState().threads.get(model.ref)?.humanNote).toBe("draft B"));
   expect(editor().value).toBe("stored A");
   expect(screen.queryByTestId("shared-notes-saved")).toBeNull();
@@ -864,35 +873,30 @@ test("older B success followed by C rejection keeps C visible and recoverable", 
   const model = testModel({ humanNote: "A" });
   threadsStore.setState({ threads: new Map([[model.ref, model]]) });
   await threadsStore.getState().ensureThread(model.ref);
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  fake.on("notes/human/set", (params) => {
-    if (params.note === "B") return gate.then(() => noteResponse(params));
+  const gate = deferred<void>();
+  scriptedSaves(fake, (params) => {
+    if (params.note === "B") return gate.promise.then(() => noteResponse(params));
     throw new WireError("C refusal sentinel", -32013, {
       clientMutationId: params.clientMutationId,
       mutationOutcome: "notAccepted",
     });
   });
   render(<LivePanel sessionRef={model.ref} />);
-  await user.clear(editor());
-  await user.type(editor(), "B");
-  await user.tab();
+  await saveDraft(user, "B", { click: false });
   await advance(10_000);
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.filter((call) => call.method === "notes/human/set")).toHaveLength(1);
-  await user.clear(editor());
-  await user.type(editor(), "C");
-  await user.tab();
-  release();
+  await saveDraft(user, "C", { click: false });
+  gate.resolve();
   await waitFor(() => expect(threadsStore.getState().threads.get(model.ref)?.humanNote).toBe("B"));
   expect(editor().value).toBe("C");
   // The enqueue now also reads the three active stores for the cross-store
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-error") !== null);
+  await act(async () => {
+    await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-error") !== null, 60);
+  });
   await screen.findByTestId("shared-notes-error");
   expect(editor().value).toBe("C");
   expect(screen.queryByTestId("shared-notes-saved")).toBeNull();
@@ -920,44 +924,30 @@ test("server whitespace and Unicode are retained and an unchanged blur does not 
 
 test("a second blur while a save is in flight replays the latest draft instead of dropping it", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let first = true;
-  fake.on("notes/human/set", (params) => {
-    seen.push(params);
-    if (first) {
-      first = false;
-      return gate.then(() => noteResponse(params));
-    }
-    return noteResponse(params);
-  });
+  const gate = deferred<void>();
+  const seen = scriptedSaves(fake, (params, attempt) =>
+    attempt === 1 ? gate.promise.then(() => noteResponse(params)) : noteResponse(params),
+  );
 
   const model = testModel({ humanNote: "old note" });
   threadsStore.setState({ threads: new Map([[model.ref, model]]) });
   void threadsStore.getState().ensureThread(model.ref);
   openPanel(model);
   // First blur starts the gated save...
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "first draft");
-  await user.tab();
+  await saveDraft(user, "first draft");
   await advance(10_000);
   await waitFor(() => expect(seen).toHaveLength(1));
   // ...while it is in flight, a second edit + blur parks (not drops) the
   // newer draft; releasing the gate lets the loop replay it.
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "second draft");
-  await user.tab();
+  await saveDraft(user, "second draft");
   // The enqueue now also reads the three active stores for the cross-store
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  release();
-  await flushIndexedDBUntil(() => seen.length === 2);
+  gate.resolve();
+  await act(async () => {
+    await flushIndexedDBUntil(() => seen.length === 2, 60);
+  });
   await waitFor(() => expect(seen).toHaveLength(2));
   expect(seen[1]).toMatchObject({ ref: model.ref, note: "second draft" });
   expect(threadsStore.getState().threads.get(model.ref)?.humanNote).toBe("second draft");
@@ -967,20 +957,10 @@ test("a second blur while a save is in flight replays the latest draft instead o
 
 test("a B-save parking behind an in-flight A-save persists instead of overwriting A", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let first = true;
-  fake.on("notes/human/set", (params) => {
-    seen.push(params);
-    if (first) {
-      first = false;
-      return gate.then(() => noteResponse(params));
-    }
-    return noteResponse(params);
-  });
+  const gate = deferred<void>();
+  const seen = scriptedSaves(fake, (params, attempt) =>
+    attempt === 1 ? gate.promise.then(() => noteResponse(params)) : noteResponse(params),
+  );
 
   const modelA = testModel({ ref: "local:aaaa", threadId: "aaaa", humanNote: "note A" });
   const modelB = testModel({ ref: "local:bbbb", threadId: "bbbb", humanNote: "note B" });
@@ -989,10 +969,7 @@ test("a B-save parking behind an in-flight A-save persists instead of overwritin
   void threadsStore.getState().ensureThread(modelA.ref);
   const { rerender } = render(<NotesPanelBody sessionRef={modelA.ref} model={modelA} />);
   // A's blur starts the gated save...
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft A2");
-  await user.tab();
+  await saveDraft(user, "draft A2");
   await advance(10_000);
   await waitFor(() => expect(seen).toHaveLength(1));
   // ...then the panel switches to B. Its independent session draft and
@@ -1005,20 +982,20 @@ test("a B-save parking behind an in-flight A-save persists instead of overwritin
   });
   void threadsStore.getState().ensureThread(modelB.ref);
   rerender(<NotesPanelBody sessionRef={modelB.ref} model={modelB} />);
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft B2");
-  await user.tab();
+  await saveDraft(user, "draft B2");
   await advance(10_000);
-  release();
+  gate.resolve();
   // The replay chain spans more real storage rounds than a waitFor poll
   // budget honestly covers; drive its actual completions instead.
-  await flushIndexedDBUntil(
-    () =>
-      seen.length === 2 &&
-      threadsStore.getState().threads.get(modelA.ref)?.humanNote === "draft A2" &&
-      threadsStore.getState().threads.get(modelB.ref)?.humanNote === "draft B2",
-  );
+  await act(async () => {
+    await flushIndexedDBUntil(
+      () =>
+        seen.length === 2 &&
+        threadsStore.getState().threads.get(modelA.ref)?.humanNote === "draft A2" &&
+        threadsStore.getState().threads.get(modelB.ref)?.humanNote === "draft B2",
+      60,
+    );
+  });
   expect(seen[0]).toMatchObject({ ref: modelA.ref, note: "draft A2" });
   expect(seen[1]).toMatchObject({ ref: modelB.ref, note: "draft B2" });
   expect(threadsStore.getState().threads.get(modelA.ref)?.humanNote).toBe("draft A2");
@@ -1027,12 +1004,8 @@ test("a B-save parking behind an in-flight A-save persists instead of overwritin
 
 test("a failed save retries on the next blur with the latest draft", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  let calls = 0;
-  fake.on("notes/human/set", (params) => {
-    calls += 1;
-    seen.push(params);
-    if (calls === 1)
+  const seen = scriptedSaves(fake, (params, attempt) => {
+    if (attempt === 1)
       throw new WireError("first save boom", -32013, {
         clientMutationId: params.clientMutationId,
         mutationOutcome: "notAccepted",
@@ -1049,25 +1022,23 @@ test("a failed save retries on the next blur with the latest draft", async () =>
       <Toast />
     </>,
   );
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "first draft");
-  await user.tab();
+  await saveDraft(user, "first draft");
   // The enqueue now also reads the three active stores for the cross-store
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  await flushIndexedDBUntil(() => screen.queryAllByText(/first save boom/i).length > 0);
+  await act(async () => {
+    await flushIndexedDBUntil(() => screen.queryAllByText(/first save boom/i).length > 0, 60);
+  });
   await screen.findAllByText(/first save boom/i);
   // A newer draft typed after the failure retries on the next explicit save
   // (the failure itself never requeues into the same drain): the next blur
   // lands the newest text.
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "second draft");
-  await user.tab();
+  await saveDraft(user, "second draft");
   await advance(10_000);
-  await flushIndexedDBUntil(() => seen.length === 2);
+  await act(async () => {
+    await flushIndexedDBUntil(() => seen.length === 2, 60);
+  });
   await waitFor(() => expect(seen).toHaveLength(2));
   expect(seen[1]).toMatchObject({ ref: model.ref, note: "second draft" });
   expect(threadsStore.getState().threads.get(model.ref)?.humanNote).toBe("second draft");
@@ -1077,9 +1048,7 @@ test("a failed save retries on the next blur with the latest draft", async () =>
 
 test("a persistently failing save does not hot-loop the same drain", async () => {
   const { user, fake } = clockClient();
-  let calls = 0;
-  fake.on("notes/human/set", (params) => {
-    calls += 1;
+  const seen = scriptedSaves(fake, (params) => {
     throw new WireError("always boom", -32013, {
       clientMutationId: params.clientMutationId,
       mutationOutcome: "notAccepted",
@@ -1095,23 +1064,23 @@ test("a persistently failing save does not hot-loop the same drain", async () =>
       <Toast />
     </>,
   );
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "doomed draft");
-  await user.tab();
+  await saveDraft(user, "doomed draft");
   // The enqueue now also reads the three active stores for the cross-store
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  await flushIndexedDBUntil(
-    () => screen.queryAllByText(/always boom/i).length > 0 && screen.queryByTestId("shared-notes-saving") === null,
-  );
+  await act(async () => {
+    await flushIndexedDBUntil(
+      () => screen.queryAllByText(/always boom/i).length > 0 && screen.queryByTestId("shared-notes-saving") === null,
+      60,
+    );
+  });
   await screen.findAllByText(/always boom/i);
   // The failed drain settles after exactly one attempt: no requeue means no
   // request/toast/saving storm, and the loop is free for the next explicit
   // save. The draft stays put for the user to retry.
   await waitFor(() => expect(screen.queryByTestId("shared-notes-saving")).toBeNull());
-  expect(calls).toBe(1);
+  expect(seen).toHaveLength(1);
   expect(editor().value).toBe("doomed draft");
 });
 
@@ -1119,10 +1088,8 @@ test("a persistently failing save does not hot-loop the same drain", async () =>
 
 test("a B-save queued behind a failing A-save still persists and reports", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  fake.on("notes/human/set", (params) => {
-    seen.push(params);
-    if ((params as { ref: string }).ref === "local:aaaa")
+  const seen = scriptedSaves(fake, (params) => {
+    if (params.ref === "local:aaaa")
       throw new WireError("A save boom", -32013, {
         clientMutationId: params.clientMutationId,
         mutationOutcome: "notAccepted",
@@ -1149,15 +1116,14 @@ test("a B-save queued behind a failing A-save still persists and reports", async
   );
   // A's blur starts the loop and fails (exactly once — failures never
   // requeue into the same drain)...
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft A2");
-  await user.tab();
+  await saveDraft(user, "draft A2");
   // The enqueue now also reads the three active stores for the cross-store
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  await flushIndexedDBUntil(() => screen.queryAllByText(/A save boom/i).length > 0);
+  await act(async () => {
+    await flushIndexedDBUntil(() => screen.queryAllByText(/A save boom/i).length > 0, 60);
+  });
   await screen.findAllByText(/A save boom/i);
   // ...then the panel switches to B, whose blur starts a fresh loop. B
   // persists and reports Saved; A's draft stays in A's textarea for an
@@ -1168,34 +1134,26 @@ test("a B-save queued behind a failing A-save still persists and reports", async
       <Toast />
     </>,
   );
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft B2");
-  await user.tab();
+  await saveDraft(user, "draft B2");
   await advance(10_000);
-  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null);
+  await act(async () => {
+    await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null, 60);
+  });
   await screen.findByTestId("shared-notes-saved");
   // A attempted once (no hot-loop retry); B attempted once and landed.
-  expect(seen.map((p) => (p as { ref: string }).ref)).toEqual(["local:aaaa", "local:bbbb"]);
+  expect(seen.map((p) => p.ref)).toEqual(["local:aaaa", "local:bbbb"]);
   expect(threadsStore.getState().threads.get(modelB.ref)?.humanNote).toBe("draft B2");
 });
 
 test("a failure superseded by a newer save in the same drain never retries stale text", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let calls = 0;
-  fake.on("notes/human/set", (params) => {
-    calls += 1;
-    seen.push(params);
+  const gate = deferred<void>();
+  const seen = scriptedSaves(fake, (params, attempt) => {
     // The first (stale) attempt gates; everything after succeeds. If the
     // stale failure were requeued unconditionally, the retry would restore
     // "stale draft" over the newer stored text.
-    if (calls === 1)
-      return gate.then(() =>
+    if (attempt === 1)
+      return gate.promise.then(() =>
         Promise.reject(
           new WireError("stale save boom", -32013, {
             clientMutationId: params.clientMutationId,
@@ -1211,21 +1169,15 @@ test("a failure superseded by a newer save in the same drain never retries stale
   void threadsStore.getState().ensureThread(model.ref);
   openPanel(model);
   // First blur starts the gated save of the stale draft...
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "stale draft");
-  await user.tab();
+  await saveDraft(user, "stale draft");
   await advance(10_000);
   await waitFor(() => expect(seen).toHaveLength(1));
   // ...while it is in flight, a newer draft parks behind it; releasing the
   // gate fails the stale attempt, and the loop must drain the newer draft
   // instead of stopping at the failure.
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "newer draft");
-  await user.tab();
+  await saveDraft(user, "newer draft");
   await advance(10_000);
-  release();
+  gate.resolve();
   await waitFor(() => expect(seen).toHaveLength(2));
   expect(seen[1]).toMatchObject({ ref: model.ref, note: "newer draft" });
   expect(threadsStore.getState().threads.get(model.ref)?.humanNote).toBe("newer draft");
@@ -1237,21 +1189,16 @@ test("a failure superseded by a newer save in the same drain never retries stale
 
 test("an earlier success still reports Saved when a sibling fails later in the drain", async () => {
   const { user, fake } = clockClient();
-  const seen: unknown[] = [];
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const gate = deferred<void>();
   let first = true;
-  fake.on("notes/human/set", (params) => {
-    seen.push(params);
+  const seen = scriptedSaves(fake, (params) => {
     // Gate A's save while B has its own deadline and request. A succeeds
     // while B fails; A's Saved must survive B's failure.
-    if (first && (params as { ref: string }).ref === "local:aaaa") {
+    if (first && params.ref === "local:aaaa") {
       first = false;
-      return gate.then(() => noteResponse(params));
+      return gate.promise.then(() => noteResponse(params));
     }
-    if ((params as { ref: string }).ref === "local:bbbb")
+    if (params.ref === "local:bbbb")
       throw new WireError("B save boom", -32013, {
         clientMutationId: params.clientMutationId,
         mutationOutcome: "notAccepted",
@@ -1270,27 +1217,24 @@ test("an earlier success still reports Saved when a sibling fails later in the d
   void threadsStore.getState().ensureThread(modelA.ref);
   holdSessionPane(modelA.ref, modelB.ref);
   const { rerender } = render(<NotesPanelBody sessionRef={modelA.ref} model={modelA} />);
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft A2");
-  await user.tab();
+  await saveDraft(user, "draft A2");
   await advance(10_000);
   await waitFor(() => expect(seen).toHaveLength(1));
   void threadsStore.getState().ensureThread(modelB.ref);
   rerender(<NotesPanelBody sessionRef={modelB.ref} model={modelB} />);
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft B2");
-  await user.tab();
+  await saveDraft(user, "draft B2");
   await advance(10_000);
-  release();
+  gate.resolve();
   // B's failure surfaces while the panel shows B, and A still landed...
-  await flushIndexedDBUntil(
-    () =>
-      seen.length === 2 &&
-      screen.queryAllByText(/B save boom/i).length > 0 &&
-      threadsStore.getState().threads.get(modelA.ref)?.humanNote === "draft A2",
-  );
+  await act(async () => {
+    await flushIndexedDBUntil(
+      () =>
+        seen.length === 2 &&
+        screen.queryAllByText(/B save boom/i).length > 0 &&
+        threadsStore.getState().threads.get(modelA.ref)?.humanNote === "draft A2",
+      60,
+    );
+  });
   expect(threadsStore.getState().threads.get(modelA.ref)?.humanNote).toBe("draft A2");
   // ...then switching back to A paints Saved: the outcome recorded for A is
   // success, and B's failure belongs to B's session, not A's status line.
@@ -1304,7 +1248,7 @@ test("an earlier success still reports Saved when a sibling fails later in the d
 
 test("a failed blur-save surfaces an error and keeps the draft", async () => {
   const { user, fake } = clockClient();
-  fake.on("notes/human/set", (params) => {
+  scriptedSaves(fake, (params) => {
     throw new WireError("save note boom", -32013, {
       clientMutationId: params.clientMutationId,
       mutationOutcome: "notAccepted",
@@ -1320,15 +1264,14 @@ test("a failed blur-save surfaces an error and keeps the draft", async () => {
       <Toast />
     </>,
   );
-  await user.click(editor());
-  await user.clear(editor());
-  await user.type(editor(), "draft note");
-  await user.tab();
+  await saveDraft(user, "draft note");
   // The enqueue now also reads the three active stores for the cross-store
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-error") !== null);
+  await act(async () => {
+    await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-error") !== null, 60);
+  });
   await screen.findAllByText(/save note boom/i);
   expect(editor().value).toBe("draft note");
   expect(screen.getByTestId("shared-notes-error")).toBeTruthy();
