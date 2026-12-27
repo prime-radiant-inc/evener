@@ -17,7 +17,7 @@ import (
 // of them per pair, and those reads were the larger part of what resolving a
 // policy costs, which is what the test suite's CPU budget measures.
 func TestResolveDoesNotRereadPaths(t *testing.T) {
-	home := t.TempDir()
+	home := canonicalTempDir(t)
 	cache := filepath.Join(home, ".config", "evener", "plugins", "cache")
 	skills := filepath.Join(home, ".config", "evener", "skills")
 	// A granted read root outside every mask, and a directory the user
