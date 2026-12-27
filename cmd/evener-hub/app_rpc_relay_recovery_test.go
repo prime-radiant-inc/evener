@@ -469,18 +469,21 @@ func TestHubRelayRecoveryDoesNotDuplicateSourceResync(t *testing.T) {
 // it, the source-side subscription — live forever.
 func TestHubRPCThreadUnsubscribeDropsStableRefRelay(t *testing.T) {
 	tests := []struct {
-		name         string
-		readThreadID string
+		name          string
+		readThreadID  string
+		wrongIdentity string
 	}{
 		{
-			name: "read names only the stable ref",
+			name:          "drops the stable-ref relay when the read names only the stable ref",
+			wrongIdentity: "thread.ID",
 		},
 		{
 			// A federated source is addressed by its ref: a read carrying both
 			// the stable ref and the current thread ID must register under the
 			// ref identity thread/unsubscribe resolves, not the current ID.
-			name:         "read also names the current thread id",
-			readThreadID: "current",
+			name:          "drops the stable-ref relay when the read also names the current thread id",
+			readThreadID:  "current",
+			wrongIdentity: "the caller's current ID",
 		},
 	}
 	for _, tc := range tests {
@@ -507,10 +510,10 @@ func TestHubRPCThreadUnsubscribeDropsStableRefRelay(t *testing.T) {
 			}
 			expectRelaySubscription(t, source.subscribed)
 			if got := web.appRPC.SubscriberCount(stableRef); got != 1 {
-				t.Fatalf("subscriber count at the stable ref = %d, want 1", got)
+				t.Fatalf("subscriber count at the stable ref = %d, want 1 (relay keyed by %s instead of the ref)", got, tc.wrongIdentity)
 			}
 			if got := web.appRPC.SubscriberCount("host:current"); got != 0 {
-				t.Fatalf("subscriber count at the live thread id = %d, want 0", got)
+				t.Fatalf("subscriber count at the live thread id = %d, want 0 (the ref is the delivery identity)", got)
 			}
 
 			if _, err := client.ThreadUnsubscribe(context.Background(), appwire.ThreadUnsubscribeParams{Ref: stableRef}); err != nil {
