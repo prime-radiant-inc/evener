@@ -55,16 +55,10 @@ hooks:
 refresh-model-catalog:
 	@scripts/ops/refresh-model-catalog.sh
 
-# generate runs the packages that carry `go generate` directives. appwire
-# produces the AppWire protocol reference and the frontend TypeScript
-# declarations from the catalog in appwire/protocol.go; internal/maketargetsdoc
-# produces the per-family target tables inside docs/developing-evener/'s marked
-# regions from the `##` annotations in these make/*.mk files;
-# internal/knobtable produces docs/developing-evener/config-knobs.md from the
-# envvars registry and the hub.toml decoder; internal/devtool/gatesurface
-# produces scripts/lib/gate-surface-lib.sh from the Go definition of the gate's
-# test-selection surface. lint-generated runs this target and diffs all of those
-# outputs, so both are gated for staleness by the required lint gate.
+# lint-generated runs this target and compares the paths listed in
+# make/linting.mk with HEAD. Check scripts/lib/gate-surface-lib.sh
+# separately. TestShellLibMatchesGeneration compares the working copy
+# with the Go definition in internal/devtool/gatesurface.
 ## Regenerate the AppWire reference, TypeScript and Swift bindings, TypeScript
 ## reasoning effort data, Make target tables, configuration reference, and
 ## gate selection script.
