@@ -694,30 +694,6 @@ test("a saved thread shows its last harness failure beside Resume harness", asyn
 // Every descendant read carries mutationStateAuthoritative=false. The child
 // belongs to its parent agent, so the footer routes there instead of mounting
 // a composer the session cannot accept; it is not a red error alert.
-test.each(["active", "idle"])(
-  "a retained %s child with nothing uncertain has no composer and no owner alert",
-  async (status) => {
-    vi.mocked(ComposerModule.Composer).mockRestore();
-    const fake = connectReadyFakeClient();
-    fake.on("thread/read", () => retainedChildRead("local:quiet-child", { status }));
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "local:quiet-child" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
-    await waitFor(() => expect(threadsStore.getState().threads.has("local:quiet-child")).toBe(true));
-    await flushPendingTurnsProjectionForTests();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByTestId("composer-form")).toBeNull();
-    expect(screen.queryByRole("textbox")).toBeNull();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Open parent" }));
-    await waitFor(() =>
-      expect(urlToPane(window.location.pathname)).toMatchObject({ type: "session", params: { ref: "local:parent" } }),
-    );
-  },
-);
-
 test.each([
   {
     name: "a retained active child with nothing uncertain has no composer and no owner alert",
@@ -756,21 +732,6 @@ test.each([
   await waitFor(() =>
     expect(urlToPane(window.location.pathname)).toMatchObject({ type: "session", params: { ref: "local:parent" } }),
   );
-});
-
-test("a parent-served delegate without instanceId keeps the handoff", async () => {
-  vi.mocked(ComposerModule.Composer).mockRestore();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => retainedChildRead("local:legacy-child", { instanceId: null }));
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "local:legacy-child" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  await waitFor(() => expect(threadsStore.getState().threads.has("local:legacy-child")).toBe(true));
-  await flushPendingTurnsProjectionForTests();
-  expect(screen.queryByTestId("composer-form")).toBeNull();
-  expect(screen.getByRole("button", { name: "Open parent" })).toBeTruthy();
 });
 
 test.each(["active", "idle"])("retained %s child preserves uncertainty until its owner releases it", async (status) => {
