@@ -820,7 +820,7 @@ test("two offline edits consolidate one durable owner and preserve typing during
   const hold = holdNextWriteTransaction(["recovery", "outbox"]);
   try {
     await user.click(screen.getByRole("button", { name: "Edit message" }));
-    // The press's own continuation is fire-and-forget (QueueStrip's handler),
+    // PendingRowStack starts the edit without waiting for it to finish,
     // and its edit mutation publishes a projection refresh plus the activation
     // state before the held recovery write reaches its gate. A projection flush
     // here would wait on this test's own held completion and could not settle,
@@ -867,10 +867,8 @@ test("two offline edits consolidate one durable owner and preserve typing during
   // notifications start the pending-turns projection's final refresh. Under
   // load such a notification can still be queued when the last await above
   // returns, and the refresh it starts then publishes its snapshot outside
-  // act at teardown - the five QueueStrip plus three Composer not-wrapped-in-
-  // act warnings this test flaked on in whole-suite runs. Hop the macrotask
-  // queue empty so every queued notification has started its refresh, then
-  // flush the projection inside act.
+  // act at teardown. Let every queued notification start its refresh,
+  // then flush the projection inside act.
   await outlastEmptyFlushRoundForTests();
   await flushPendingTurnsProjectionForTests();
 });

@@ -21,20 +21,46 @@ In unfamiliar code, ask for a plan before you authorize edits. Your wording guid
 
 ## Send, steer, queue, or stop
 
+In a web session with Evener's own agent, use **Send** for a new task
+and **Steer** for a correction the agent needs now.
+
 | You want to | Do this | What happens |
 | --- | --- | --- |
-| Give an idle session work | **Send** | A turn starts |
-| Add a request while it's busy | **Send** | It's queued for after this turn |
-| Correct the work under way | **Steer** | The agent gets it when its current step finishes |
-| Interrupt | **Stop** | The current turn stops |
+| Start work in an idle session | **Send** | A turn starts |
+| Add a task while the agent works | **Send** | The message waits for the next turn |
+| Change course | **Steer** | The agent gets the queued messages in order, then your draft, together |
+| Bring one queued message forward | **Steer now** on its row | Only that row becomes a correction |
+| Interrupt the current turn | **Stop** | Work already done stays done |
 
-**Stop does not undo anything.** File edits, finished commands and outside effects stay, and background jobs can keep running.
+Suppose you queued “Write the tests” and now want to say “Use the
+existing fixtures.” **Steer** sends both instructions together.
+To send just “Write the tests” now, use **Steer now** on that row.
+A correction usually reaches the agent when the current step ends.
+If the turn ends first, the correction can start another turn. Check
+other waiting messages before pressing **Steer**. A request to start
+a turn that hasn't run yet can join the queued messages too.
 
-While a turn runs and the message box is empty, **Stop** takes **Send**'s place. Type something and **Send** returns.
+Look for waiting messages at the end of the conversation. **Edit
+message** brings queued text back after your draft once Evener takes
+it out of the queue. Send it when you're ready. If the session has
+already accepted a queued file or image, Edit can't bring the attachment
+back. To replace the message, keep the original file, use **Remove from
+queue**, check that removal succeeded, and attach the file again.
 
-A waiting message shows at the end of the conversation. You can **Edit message**, **Remove from queue** or **Steer now**. Pressing **Steer** also delivers anything queued. After a **Stop**, queued messages stay put: a new message runs first, then the queued ones.
+**Delivery uncertain** means the browser lost track of the result.
+Check the conversation before retrying. Use **Retry** if offered.
+A changed message or a fresh copy can run alongside the original.
+Removing the local copy can't recall a message already on its way.
 
-If a message says **Delivery uncertain** after a connection loss, Evener can't tell whether it arrived. Use **Retry** if it's offered. Typing it again can run it twice. **Remove from queue** clears the row, but a copy already on its way may still arrive.
+While a turn runs, **Stop** replaces **Send** in an empty composer.
+To keep a draft, choose **Stop** from **Session actions**. Stop
+leaves file edits, finished commands, and outside effects in place.
+Background jobs can keep running.
+
+Stop holds the session's queue and pending corrections. Remove
+unwanted tasks before restarting. A new **Send** starts work ahead
+of the queue. Even **Steer now** on a single row releases the hold
+on the other messages, which can then run without another press.
 
 A failed turn offers **Retry** (or **Reconnect & retry**), which asks the agent to continue.
 
