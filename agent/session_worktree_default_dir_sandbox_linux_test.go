@@ -187,64 +187,6 @@ func TestSandboxedDefaultDirUnderTmpRetiresManagedLanes(t *testing.T) {
 	r.assertOnlyRegistered(t, []string{bystander})
 }
 
-// REAL bwrap: a workspace-write session whose state dir lives under /tmp has
-// Bubblewrap's private /tmp mount hiding its default-dir managed lanes from
-// git inspection unless the lane receives a scoped read-only bind.
-func TestSandboxedDefaultDirUnderTmpRetiresCleanLanes(t *testing.T) {
-	// Serial: newSandboxedWorktreeRepo adjusts the process-wide close pass budget.
-	ctx := context.Background()
-	tmpStateRoot, err := os.MkdirTemp("/tmp", "evener-wt-tmp-state-*")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(tmpStateRoot); err != nil {
-			t.Errorf("remove tmp state root: %v", err)
-		}
-	})
-	if tmpStateRoot, err = filepath.EvalSymlinks(tmpStateRoot); err != nil {
-		t.Fatalf("EvalSymlinks: %v", err)
-	}
-	for _, tc := range []struct {
-		name string
-		run  func(t *testing.T, r *wtRepo) (lane string)
-	}{
-		{
-			name: "remove",
-			run: func(t *testing.T, r *wtRepo) string {
-				path := r.createAndLeave(t, "boxed")
-				if _, err := r.s.worktreeRemove(ctx, "boxed", false, false, true); err != nil {
-					t.Fatalf("worktreeRemove: %v", err)
-				}
-				return path
-			},
-		},
-		{
-			name: "close",
-			run: func(t *testing.T, r *wtRepo) string {
-				_, lane, _ := r.seedStableIsolationLane(t)
-				r.s.disposeDelegateLanesAtClose(ctx)
-				return lane
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, _ := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
-			stateDir := filepath.Join(tmpStateRoot, tc.name, "evener", "projects", "sandboxed")
-			if err := os.MkdirAll(stateDir, 0o700); err != nil {
-				t.Fatalf("mkdir state: %v", err)
-			}
-			r.s.stateDir, r.s.cfg.StateDir, r.s.delegateController.stateDir, r.stateDir = stateDir, stateDir, stateDir, stateDir
-			r.setEnv(r.sandboxed(t, sandbox.ModeWorkspaceWrite, r.mainRoot))
-
-			lane := tc.run(t, r)
-			if _, err := os.Lstat(lane); !os.IsNotExist(err) {
-				t.Fatalf("lane still exists at %s (lstat err=%v)", lane, err)
-			}
-		})
-	}
-}
-
 // REAL bwrap: sweep 3 of sweep clears prunable registry entries for managed
 // default-dir lanes whose directory was deleted out of band.
 func TestSandboxedDefaultDirSweepClearsPrunableRegistryEntry(t *testing.T) {
