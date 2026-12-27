@@ -686,6 +686,7 @@ describe("compact session status", () => {
     expect(status.querySelectorAll('[data-state="working"][aria-hidden="true"]')).toHaveLength(1);
     expect(within(summary).getByText("Fix flaky test")).toBeTruthy();
 
+    expect(activity.querySelector("dl")).toBeTruthy();
     expect(within(activity).getByTestId("rail-context-jobs").textContent).toBe("2 running");
     expect(within(activity).getByTestId("session-progress-subagents").textContent?.match(/\d+/g)).toEqual(["5", "116"]);
     expect(within(activity).getByTestId("rail-context-watches").textContent).toBe("3 watches · 1 armed");
