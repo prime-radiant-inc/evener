@@ -2167,6 +2167,113 @@ func TestHubForkReportsAResolvedSessionsDeletionEvenWhenTheRefreshFails(t *testi
 	}
 }
 
+// A deleted target is terminal: the client is told the target is gone and must
+// not retry. Daemon discovery failing is transient and retryable. Refreshing
+// ownership before reading the deletion state let the transient answer mask the
+// terminal one — a deleted session whose refresh happened to fail came back as
+// a generic unavailable, so the client kept retrying a fork that can never
+// succeed. The durable deletion state is read first; a target that is not
+// deleted still gets the refresh failure.
+//
+// Deletion is terminal for the session a fork would branch, not only for the
+// alias the client named, and a transient discovery failure must not mask
+// either. A stable alias resolving to a deleted current session is the case the
+// alias-only preflight missed: the resolved session's fence was read after the
+// refresh, so a refresh that failed first answered "retry" for a fork that can
+// never succeed. The live-resolved-session row keeps the refresh error where it
+// belongs.
+func TestHubForkReportsDeletionEvenWhenTheRefreshFailsForEachTarget(t *testing.T) {
+	directTarget := func(t *testing.T, stateDir, runDir string, deleted bool) (string, hubcore.WebConfig) {
+		sessionID := buildRPCParentSession(t, stateDir)
+		store, err := hubcore.NewDeletionStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deleted {
+			if _, err := store.Begin("project-deleted-0123456789", []hubcore.DeletionTarget{{
+				Ref: localAppRef(sessionID), ThreadID: sessionID,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg := hubcore.WebConfig{
+			StateDir: stateDir, RunDir: runDir, DeletionStore: store,
+			Roster: liveClaimRoster(runDir, &hubcore.StatusProber{}), ResumeLocks: hubcore.NewResumeLocks(),
+		}
+		return "local:" + sessionID, cfg
+	}
+	resolvedTarget := func(t *testing.T, stateDir, runDir string, deleted bool) (string, hubcore.WebConfig) {
+		aliasID := buildRPCParentSession(t, stateDir)
+		currentID, err := identifier.NewSessionID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		buildRPCSessionWithWorkingDir(t, stateDir, currentID, t.TempDir())
+		writeRendezvous(t, runDir, rendezvous.Entry{
+			PID: os.Getpid(), SourceID: "local", ThreadID: currentID, SessionID: currentID, InstanceID: currentID,
+			WorkspaceRef: "local:" + aliasID, StateDir: stateDir,
+			Protocol: appwire.ProtocolVersion, StartedAt: time.Now().UTC(),
+		})
+		// A synthetic claim: PID 1001 is nobody's daemon on this host, so the
+		// identity probe must not answer for it, as SetProcessAlive's rule says.
+		roster := hubcore.NewRoster(runDir, fakeProber{sessionID: currentID, status: appwire.ThreadStatusIdle}).
+			SetProcessIdentity(func(rendezvous.Entry) hubcore.ProcessIdentity { return hubcore.ProcessIdentityUnknown })
+		roster.Refresh()
+		store, err := hubcore.NewDeletionStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deleted {
+			// The alias itself is clear: only the session it resolves to is
+			// fenced, which is the identity the alias-only preflight missed.
+			if _, err := store.Begin("project-resolved-0000000000", []hubcore.DeletionTarget{{
+				Ref: localAppRef(currentID), ThreadID: currentID,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg := hubcore.WebConfig{
+			StateDir: stateDir, RunDir: runDir, Roster: roster,
+			DeletionStore: store, ResumeLocks: hubcore.NewResumeLocks(),
+		}
+		if got := forkTargetSessionID(cfg, aliasID); got != currentID {
+			t.Fatalf("the alias resolves to %q, want the daemon's current session %q", got, currentID)
+		}
+		if deletionFenceError(cfg, "local:"+aliasID, aliasID, "") != nil {
+			t.Fatal("the alias is fenced; this row would not isolate the resolved session")
+		}
+		return "local:" + aliasID, cfg
+	}
+	for _, tc := range []struct {
+		name    string
+		deleted bool
+		target  func(t *testing.T, stateDir, runDir string, deleted bool) (string, hubcore.WebConfig)
+	}{
+		{name: "live target, refresh fails", target: directTarget},
+		{name: "deleted target, refresh fails", deleted: true, target: directTarget},
+		{name: "live resolved session, refresh fails", target: resolvedTarget},
+		{name: "deleted resolved session, refresh fails", deleted: true, target: resolvedTarget},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			runDir := t.TempDir()
+			ref, cfg := tc.target(t, stateDir, runDir, tc.deleted)
+			swapRosterRefresh(t, func(context.Context, *hubcore.Roster) error {
+				return errors.New("daemon discovery is incomplete")
+			})
+			requireNoNewSession(t, stateDir, func() {
+				_, err := hubThreadFork(t.Context(), cfg, nil, forkInput(ref))
+				if err == nil {
+					t.Fatal("fork proceeded while daemon discovery was failing")
+				}
+				if got := isTargetDeletedError(err); got != tc.deleted {
+					t.Fatalf("fork error=%v reports a deleted target=%v, want %v", err, got, tc.deleted)
+				}
+			})
+		})
+	}
+}
+
 // A rendezvous claim decides which transcript a fork branches, so a claim whose
 // process cannot be verified must not become that target. With one claim,
 // resumeClaimTarget returns it without opening anything, so treating an
