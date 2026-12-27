@@ -150,12 +150,20 @@ hash. Saving local overrides approves the saved file. The local form
 remains available if inspection fails, but the hub refuses to overwrite
 an unreviewed file.
 
-The default project MCP file is `.evener/mcp.json` at the Git root.
+For [automatic discovery](../mcp.md#approve-a-projects-servers), review
+`.evener/mcp.json` at the Git root
+and choose **Trust this file** in **Project settings**. Evener checks
+the file's content even if you already trust the launch file.
 If an approved launch file names another existing MCP file, look for
 its own [review card](../../internal/launchconfig/mcp_trust.go).
 The [resolver](../../internal/launchconfig/resolver.go) excludes a
 file also named in **Session defaults** from this additional check.
-A **New session** override can do the same for one launch. The
+A **New session** override applies to that session. On
+[restore](../../agent/session_config.go), Evener remembers who
+chose files inside the project. The [directory draft](../../cmd/evener-hub/frontend/src/panes/spawn/spawnDrafts.ts)
+can retain this override after [launch](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx).
+Clear one-time paths from **Advanced → MCP config files** before the
+next launch. The
 [project page](../../cmd/evener-hub/frontend/src/panes/settings/sections/inrepo.tsx)
 resolves the directory without that override, so it can still show
 the file for review.

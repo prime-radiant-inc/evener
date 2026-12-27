@@ -47,7 +47,7 @@ The `--plugin-dir <path>` flag continues to work for ad-hoc local loading (dev m
 
 One `config.json` schema, used identically at global and project scope:
 
-```json
+```text
 {
   "hooks":     { "PreToolUse": [...], "...": [...] },
   "mcpServers":{ "server-name": { ... } }
@@ -63,7 +63,7 @@ Three other top-level fields are recognized but produce a warning that they are 
 | Concern | Sources (lowest → highest precedence) |
 |---|---|
 | Hooks | global config.json → project config.json → `--config <path>` → plugin-provided |
-| MCP servers | global config.json → global mcp.json → project config.json → project mcp.json → `--mcp-config` → `--mcp` → plugin-provided |
+| MCP servers | See [current precedence](../../../internal/bundled/skills/operating-evener/references/mcp.md#where-servers-are-configured) |
 | Plugin loading | global `~/.config/evener/plugins/*/` → project `.evener/plugins/*/` → `--plugin-dir <path>` |
 
 Merge semantics: hooks arrays concatenate; `mcpServers` map entries replace by key; later plugin-dir paths shadow earlier ones by plugin name.
@@ -90,11 +90,10 @@ Matcher dual-mode semantics: patterns containing only `[a-zA-Z0-9_|]` parse as e
 
 Note: `PermissionRequest` and `PermissionDenied` still fire as lifecycle events because plugins may listen for them, but evener does not yet *enforce* a permission decision — the events fire with `default-allow` semantics until permissions enforcement lands as a follow-up.
 
-### MCP Parity — A-tier (unchanged)
+### MCP compatibility
 
-- `streamable-http` accepted as alias for `http`
-- `CLAUDE_PROJECT_DIR` automatically set in spawned stdio MCP server environment
-- `${CLAUDE_PROJECT_DIR}` and `${user_config.KEY}` expansion in `command`, `args`, `env`, `url`, `headers`
+See [MCP discovery and porting](../../internals/mcp.md#discovery-and-porting)
+for the supported syntax and the limits of the proposed compatibility work.
 
 ### Plugin Manifest Extensions — A-tier (unchanged surface; simpler trigger)
 
@@ -144,7 +143,7 @@ In-scope sub-projects:
 
 **SP5 — Hook parity.** Nine A-tier events at correct integration points. Three new hook types. Missing config/output/input fields. New env vars. Matcher dual-mode semantics.
 
-**SP6 — MCP parity.** `streamable-http` alias. `CLAUDE_PROJECT_DIR` env injection. `${CLAUDE_PROJECT_DIR}` and `${user_config.KEY}` expansion.
+**SP6 — MCP compatibility.** See [the runtime contract](../../internals/mcp.md#discovery-and-porting).
 
 **SP7 — Plugin manifest extensions.** `userConfig` prompt-on-first-load, secure storage, `CLAUDE_PLUGIN_OPTION_*` env injection, `${user_config.KEY}` substitution, `bin/` PATH, plugin-root `settings.json`, additive `skills` custom paths, warn-once-on-unsupported.
 
