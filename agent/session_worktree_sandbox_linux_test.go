@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -73,11 +74,11 @@ func (r *wtRepo) sandboxed(t *testing.T, mode sandbox.Mode, dir string) *execenv
 	network := true
 	policy, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode, Network: &network}, facts, dir)
 	if err != nil {
-		t.Skipf("host cannot enforce %s: %v", mode, err)
+		sandboxtest.SkipWithoutBwrap(t, "host cannot enforce %s: %v", mode, err)
 	}
 	env := execenv.NewLocalExecutionEnvironment(dir)
 	if err := env.EnableSandbox(&policy); err != nil {
-		t.Skipf("host cannot provision the sandbox: %v", err)
+		sandboxtest.SkipWithoutBwrap(t, "host cannot provision the sandbox: %v", err)
 	}
 	t.Cleanup(func() { _ = env.DisposeSessionScratch() })
 	return env

@@ -634,14 +634,18 @@ required aggregate job passes only when every part does:
 | `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/6` to `6/6`, `subpackages` |
 | | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
 
-The agent module's tests of a real bubblewrap skip under `-short`, so the gate
-never starts one. After the gate, `tests / nonroot-rest` installs bubblewrap and
-runs `agent/sandbox`, `agent/execenv`, `agent/internal/hooks` and
-`agent/internal/mcp` in full, with `EVENER_TEST_REAL_BWRAP_REQUIRED=1`: a test
-that needs bubblewrap and skips then fails. The exceptions are the tests in `needsOverlayBwrap`
-(`agent/sandbox/bwrap_integration_test.go`), because the runners' bubblewrap has
-no overlay support. In a package outside `agent/sandbox`, gate such a test with
-`sandboxtest.RealBwrap`.
+`EVENER_TEST_REAL_BWRAP_REQUIRED=1` fails a test that needs bubblewrap and would
+skip. CI sets it wherever it installs bubblewrap for the agent module's tests:
+
+- `tests / agent-1` and `tests / agent-2` set it for the gate itself, because the
+  main agent package's tests of a sandboxed session run under `-short`. They skip
+  with `sandboxtest.SkipWithoutBwrap`.
+- `tests / nonroot-rest` sets it for a step after the gate, which runs
+  `agent/sandbox`, `agent/execenv`, `agent/internal/hooks` and
+  `agent/internal/mcp` in full. Those tests skip under `-short`; outside
+  `agent/sandbox`, gate one with `sandboxtest.RealBwrap`. The tests in
+  `needsOverlayBwrap` (`agent/sandbox/bwrap_integration_test.go`) may still skip,
+  because the runners' bubblewrap has no overlay support.
 
 `static-build` runs as the build, the vet and the
 `GOOS=windows` vet, `lint-golangci` as three package sets for each of its host

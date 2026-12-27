@@ -55,6 +55,7 @@ func TestBwrapNarrowedFolderKeepsSessionDirsAndMasks(t *testing.T) {
 
 func privateParentDir(t *testing.T, parent string) string {
 	t.Helper()
+	failIfSkipped(t)
 	dir, err := os.MkdirTemp(parent, "sbxgrant-")
 	if err != nil {
 		t.Skipf("create a fixture in %s: %v", parent, err)

@@ -1000,8 +1000,8 @@ jobs:
         with:
           go-cache-kind: tests-nonroot
 
-      - name: Prepare enforcing sandbox for root tests
-        if: startsWith(matrix.scope, 'root-')
+      - name: Prepare enforcing sandbox
+        if: startsWith(matrix.scope, 'root-') || startsWith(matrix.scope, 'agent-')
         uses: ./.github/actions/enforcing-sandbox
 
       - name: Retirement timing environment
@@ -1024,6 +1024,9 @@ jobs:
           HUB_SHARD_COUNT: 16
           AGENT_SHARD_COUNT: 16
           EVENER_GATE_TIMING_TSV: /tmp/gate-timing-${{ matrix.scope }}.tsv
+          # The main agent package's tests of a sandboxed session run under
+          # -short too. Set, this fails one that skips for want of bwrap.
+          EVENER_TEST_REAL_BWRAP_REQUIRED: ${{ startsWith(matrix.scope, 'agent-') && '1' || '' }}
         run: |
           export ROOT_FULL=1 WEB=0
           case "$SCOPE" in
