@@ -1650,6 +1650,16 @@ func TestProjectDeleteRetainsSkippedDecisionsAndRemovesOnlyDeletedDecisions(t *t
 	if _, err := os.Stat(filepath.Join(f.stateDir, "sessions", skippedID+".meta.json")); err != nil {
 		t.Fatalf("skipped session metadata was removed: %v", err)
 	}
+	assignments, err := pins.Assignments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := assignments[hubcore.SessionPinKey("", deletedID)]; ok {
+		t.Fatalf("deleted assignment survived: %+v", assignments)
+	}
+	if _, ok := assignments[hubcore.SessionPinKey("", skippedID)]; !ok {
+		t.Fatalf("skipped assignment removed: %+v", assignments)
+	}
 }
 
 func TestProjectDeleteReportsFavoriteStoreFailureAfterArtifactRemoval(t *testing.T) {
