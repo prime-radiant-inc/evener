@@ -343,11 +343,14 @@ func TestGrepRgDisclosesWhenTheTailRecordIsCapped(t *testing.T) {
 		t.Fatalf("GrepStructured: %v", err)
 	}
 	got := res.Text
-	if !strings.Contains(got, "retained-output cap") {
-		t.Fatalf("a truncated search disclosed nothing: %q", got)
+	if !res.Truncated {
+		t.Fatal("a search that left stream bytes out did not report truncation")
 	}
-	if !strings.Contains(got, "the stream's last 5 records") {
-		t.Fatalf("the tail lost the capped records: %q", got)
+	if len(res.Rows) != 0 {
+		t.Errorf("a truncated search whose head holds no complete match returned rows %+v", res.Rows)
+	}
+	if n := strings.Count(got, "1:"+strings.Repeat("n", 16382)); n != 5 {
+		t.Fatalf("the tail holds %d capped records, want 5: %q", n, got)
 	}
 }
 
@@ -474,11 +477,14 @@ func TestGrepRgShowsTheRecordAfterACaptureEndingOnABoundary(t *testing.T) {
 		t.Fatalf("GrepStructured: %v", err)
 	}
 	got := res.Text
+	if res.Truncated {
+		t.Fatal("a capture that left nothing out reported truncation")
+	}
 	if !strings.Contains(got, "2:b") {
 		t.Fatalf("the record after a cap that ended on a boundary was lost: %q", got)
 	}
-	if strings.Contains(got, "retained-output cap") {
-		t.Fatalf("a capture that left nothing out disclosed truncation: %q", got)
+	if len(res.Rows) != 2 || res.Rows[0].Path != "big.txt" || res.Rows[0].Line != 1 || res.Rows[0].Text != "a" || res.Rows[1].Path != "big.txt" || res.Rows[1].Line != 2 || res.Rows[1].Text != "b" {
+		t.Fatalf("rows = %+v, want both records after the boundary cap", res.Rows)
 	}
 }
 
@@ -604,16 +610,17 @@ func TestGrepRgDisclosesACutSlotWhenNothingWasOmitted(t *testing.T) {
 	}
 	got := res.Text
 	entries, notes := searchresult.Split(got)
-	if !strings.Contains(notes, fmt.Sprintf("%d-byte slot", rgTailSlotBytes)) {
-		t.Fatalf("a cut tail slot was not disclosed: entries=%q notes=%q", entries, notes)
+	if !res.Truncated {
+		t.Fatal("a cut tail slot did not report truncation")
 	}
-	if strings.Contains(notes, "later matches omitted") {
-		t.Fatalf("nothing was omitted, but the note claims otherwise: %q", notes)
+	if entries != "1:n" {
+		t.Errorf("entries = %q, want only the first record before the cut slot", entries)
 	}
-	// The slot's own marker states the record it cut, which is honest; what must
-	// not appear is a stream-level omission marker claiming zero bytes.
-	if strings.Contains(notes, fmt.Sprintf(outputOmissionMarker, 0)) {
-		t.Fatalf("nothing was omitted, but the note carries a zero-omission marker: %q", notes)
+	if len(res.Rows) != 1 || res.Rows[0].Path != "big.txt" || res.Rows[0].Line != 1 || res.Rows[0].Text != "n" {
+		t.Errorf("rows = %+v, want the single first record", res.Rows)
+	}
+	if !strings.Contains(notes, "1:"+strings.Repeat("n", 16382)) {
+		t.Errorf("the cut slot's retained record prefix is missing from the note: %q", notes)
 	}
 }
 

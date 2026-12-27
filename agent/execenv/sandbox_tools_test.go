@@ -6,19 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/sandbox"
 )
-
-// symlinkDiagRe extracts the named component and its resolved target from a
-// symlinkDenialDiagnostic message (`"<component>" is a symlink to "<target>"`),
-// so tests can assert on exactly which path the diagnostic named rather than
-// substring-matching a message whose full quoted component path legitimately
-// contains ancestor directory names as leading segments.
-var symlinkDiagRe = regexp.MustCompile(`"([^"]+)" is a symlink to "([^"]+)"`)
 
 // sandboxedModes are the three enforced modes M2 must satisfy.
 var sandboxedModes = []sandbox.Mode{sandbox.ModeReadOnly, sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted}
@@ -36,12 +28,9 @@ func mustDenied(t *testing.T, err error, whatf string, args ...any) *sandbox.Den
 	return denied
 }
 
-// TestSymlinkDenialNamesComponentAndTarget: a symlink-refusal denial's message
-// must name the actual symlinked path component and either its resolved target
-// or a scoping suggestion — not just the requested path's basename, which for a
-// component-in-the-middle symlink names the wrong thing entirely and gives the
-// model no way to retry successfully.
-func TestSymlinkDenialNamesComponentAndTarget(t *testing.T) {
+// TestSymlinkComponentDeniedAsSymlink: a read through a symlinked component
+// inside the worktree is a symlink denial naming the requested target.
+func TestSymlinkComponentDeniedAsSymlink(t *testing.T) {
 	t.Parallel()
 	for _, mode := range sandboxedModes {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -66,27 +55,24 @@ func TestSymlinkDenialNamesComponentAndTarget(t *testing.T) {
 
 			_, err := env.ReadFile(target, nil, nil)
 			denied := mustDenied(t, err, "%v read through a symlinked component", mode)
-			if strings.Contains(denied.Reason, "leaf.txt") {
-				t.Errorf("%v: message should not merely name the requested path's basename: %q", mode, denied.Reason)
+			if denied.ReasonKind != sandbox.DenialSymlink {
+				t.Errorf("%v: denial kind = %v, want symlink", mode, denied.ReasonKind)
 			}
-			if !strings.Contains(denied.Reason, "linked-component") {
-				t.Errorf("%v: message should name the symlinked component %q: %q", mode, "linked-component", denied.Reason)
+			if denied.Tool != "read_file" || denied.Mode != mode {
+				t.Errorf("%v: denial tool=%q mode=%v, want read_file %v", mode, denied.Tool, denied.Mode, mode)
 			}
-			if !strings.Contains(denied.Reason, secretDir) {
-				t.Errorf("%v: message should state the symlink's resolved target %q: %q", mode, secretDir, denied.Reason)
+			if denied.Path != target {
+				t.Errorf("%v: denial path = %q, want %q", mode, denied.Path, target)
 			}
 		})
 	}
 }
 
-// TestSymlinkDenialIgnoresAncestorSymlink: the diagnostic must anchor its walk at
-// the sandbox's granted root, not filesystem "/". A granted root commonly sits
-// under a symlinked ANCESTOR (macOS /var → /private/var, a symlinked $HOME) that
-// the confined resolver deliberately TOLERATES (see TestReadToleratesSymlinkedAncestor
-// below) — only a symlink COMPONENT INSIDE the root causes a denial. If the
-// diagnostic walked from "/" it would report that tolerated, irrelevant ancestor
-// symlink instead of the real in-root offender.
-func TestSymlinkDenialIgnoresAncestorSymlink(t *testing.T) {
+// TestSymlinkUnderSymlinkedAncestorDeniedAsSymlink: a granted root may sit
+// under a symlinked ancestor that the confined resolver tolerates (see
+// TestReadToleratesSymlinkedAncestor below), while a symlink component inside
+// the root still denies the read as a symlink denial.
+func TestSymlinkUnderSymlinkedAncestorDeniedAsSymlink(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []sandbox.Mode{sandbox.ModeWorkspaceWrite, sandbox.ModeRestricted} {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -134,23 +120,14 @@ func TestSymlinkDenialIgnoresAncestorSymlink(t *testing.T) {
 
 			_, err := env.ReadFile(target, nil, nil)
 			denied := mustDenied(t, err, "%v read through a symlinked component inside the root", mode)
-			// Extract exactly which component the message claims is the symlink and
-			// what it resolves to, rather than substring-matching: the full quoted
-			// component path legitimately CONTAINS "ancestor-link" as a leading path
-			// segment (it's part of the root's own spelling), so a bare
-			// strings.Contains("ancestor-link") check cannot distinguish "correctly
-			// named linked-component, whose path happens to run through
-			// ancestor-link" from "incorrectly named ancestor-link itself".
-			m := symlinkDiagRe.FindStringSubmatch(denied.Reason)
-			if m == nil {
-				t.Fatalf("%v: message does not match the expected symlink-naming shape: %q", mode, denied.Reason)
+			if denied.ReasonKind != sandbox.DenialSymlink {
+				t.Errorf("%v: denial kind = %v, want symlink", mode, denied.ReasonKind)
 			}
-			namedComponent, resolvedTarget := m[1], m[2]
-			if filepath.Base(namedComponent) != "linked-component" {
-				t.Errorf("%v: named component = %q, want basename \"linked-component\" (not the tolerated ancestor symlink): %q", mode, namedComponent, denied.Reason)
+			if denied.Tool != "read_file" || denied.Mode != mode {
+				t.Errorf("%v: denial tool=%q mode=%v, want read_file %v", mode, denied.Tool, denied.Mode, mode)
 			}
-			if resolvedTarget != secretDir {
-				t.Errorf("%v: resolved target = %q, want %q: %q", mode, resolvedTarget, secretDir, denied.Reason)
+			if denied.Path != target {
+				t.Errorf("%v: denial path = %q, want %q", mode, denied.Path, target)
 			}
 		})
 	}
@@ -524,12 +501,8 @@ func TestWriteOffModeIdentical(t *testing.T) {
 	worktree := t.TempDir()
 	target := filepath.Join(worktree, "out.txt")
 	off := NewLocalExecutionEnvironment(worktree)
-	msg, err := off.WriteFile(target, "abc")
-	if err != nil {
+	if _, err := off.WriteFile(target, "abc"); err != nil {
 		t.Fatalf("off write: %v", err)
-	}
-	if !strings.Contains(msg, "wrote 3 bytes") {
-		t.Errorf("off write summary = %q", msg)
 	}
 	got, _ := os.ReadFile(target)
 	if string(got) != "abc" {

@@ -331,10 +331,10 @@ func TestDenialRedactionIsSingleRule(t *testing.T) {
 	}
 }
 
-// TestDenyReasonAnnouncesImmutablePolicy: a NON-sensitive denial appends a clause
-// telling the model the box is fixed for the session (so it stops retrying); a
-// SENSITIVE (credential) denial stays terse — no clause, no path hint.
-func TestDenyReasonAnnouncesImmutablePolicy(t *testing.T) {
+// TestDenialKindSeparatesWritesDisabledFromMasked: a read-only write denial
+// carries the writes-disabled kind and no sensitivity, while a masked
+// credential denial carries the masked kind and redacts its path.
+func TestDenialKindSeparatesWritesDisabledFromMasked(t *testing.T) {
 	t.Parallel()
 	s, home, worktree := newSB(t, sandbox.ModeReadOnly)
 
@@ -343,8 +343,11 @@ func TestDenyReasonAnnouncesImmutablePolicy(t *testing.T) {
 	if de.Sensitive {
 		t.Fatal("a write-denied error must not be Sensitive")
 	}
-	if !strings.Contains(de.Reason, "fixed for the session") {
-		t.Errorf("non-sensitive denial must announce the fixed policy, got reason %q", de.Reason)
+	if de.ReasonKind != sandbox.DenialWritesDisabled {
+		t.Errorf("write denial kind = %v, want writes-disabled", de.ReasonKind)
+	}
+	if de.Mode != sandbox.ModeReadOnly || de.Tool != "write_file" {
+		t.Errorf("write denial mode=%v tool=%q, want read-only write_file", de.Mode, de.Tool)
 	}
 
 	_, err = s.readFile("read_file", filepath.Join(home, ".ssh", "id_rsa"))
@@ -352,8 +355,11 @@ func TestDenyReasonAnnouncesImmutablePolicy(t *testing.T) {
 	if !mde.Sensitive {
 		t.Fatal("a masked credential denial must be Sensitive")
 	}
-	if strings.Contains(mde.Reason, "fixed for the session") {
-		t.Errorf("sensitive denial must stay terse, got reason %q", mde.Reason)
+	if mde.ReasonKind != sandbox.DenialMasked {
+		t.Errorf("masked read kind = %v, want masked", mde.ReasonKind)
+	}
+	if got := mde.Redacted(); got != "<denied>" {
+		t.Errorf("masked denial Redacted() = %q, want <denied>", got)
 	}
 }
 
