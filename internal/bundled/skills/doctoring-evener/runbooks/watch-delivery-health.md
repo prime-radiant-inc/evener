@@ -18,17 +18,20 @@ evener doctor watches "$ref" --json
 ```
 
 Read `failures` first. For each watch check the condition, target,
-receiver, and `deliveries`. A recorded end notice reports teardown.
+receiver, and `send_to`. A recorded end notice reports teardown.
 Even a delivered end notice cannot prove the condition matched.
 
 ## CLASSIFY
 
+- For a watch without a send target, check the receiving session's
+  transcript for the notification. `deliveries` lists only settled
+  watch sends. An empty list cannot establish a loss. If the evidence
+  is inconclusive, record the outcome as unknown.
 - Check `jobs` for the same selector. Read `diagnostics` even when
   `watches` reports no failures. A `job_journal_torn_tail` can hide
   the final drop or leave a send apparently pending. Repeat both reads
   once writes stop. If the gap remains, mark coverage incomplete.
-
-- Check each `terminal` and `diagnostic_reason`. For a confirmed
+- For each row in `deliveries`, check `terminal` and `diagnostic_reason`. For a confirmed
   unexpected drop or eviction, report a medium-severity
   `dropped_delivery` with signature
   `watch-delivery-health:dropped_delivery:<ISO-week>`. Group the

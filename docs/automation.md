@@ -76,17 +76,19 @@ evener doctor audit --runbook error-loop --since 24h --json
 ```
 
 The window selects sessions by the transcript's last modification
-time. Doctor checks the **whole session**. If you resumed an old
-session, inspect the relevant turns before attributing an error to
-the latest run.
+time. Checks can use complete records from any point in those sessions.
+If you resumed an old session, inspect the relevant turns before
+attributing an error to the latest run.
 
 For a known batch, replace `--since 24h` on `audit` with `--sessions`
 and a comma-separated list of distinct session selectors. Prefer
 qualified references from `transcript_ref`. Keep reports private.
 
-1. Check `sessions_checked` and `unreadable`. Confirm that the audit
-   covered the sessions you intended to check. Repeated selectors can
-   count the same session more than once.
+1. Compare `sessions_checked` and `unreadable` with your list.
+   Repeated selectors can count a session twice. A successful read
+   can skip an unfinished last record in a transcript or job journal.
+   Check `evener doctor jobs SESSION --json` for `job_journal_torn_tail`
+   in `diagnostics`. If a write was in progress, check again when it ends.
 2. Read `findings` and `summary`. The same session can trigger both
    checks. A successful command can return findings.
 3. Complete the steps in `manual` before drawing a conclusion. Even
