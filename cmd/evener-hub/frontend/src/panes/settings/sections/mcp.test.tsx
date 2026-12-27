@@ -16,6 +16,7 @@ import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
 import { McpSection } from "./mcp";
+import { discoveredBlock, forwardedMcpOverviewCalls } from "./mcpTestUtils";
 
 const SHARED_HEADING = requireClass(
   surfaceStyles.settingsSectionHeading,
@@ -38,10 +39,6 @@ async function launchLayerLoaded(): Promise<void> {
   await screen.findByRole("textbox", { name: "Inline MCP servers" });
 }
 
-function discoveredBlock(): Element | null {
-  return document.querySelector("[data-section='mcp-discovered']");
-}
-
 function connectMcpClient(overview: SettingsMCPOverview = { servers: [] }): FakeClient {
   const fake = connectReadyFakeClient();
   fake.on("evener/mcp/overview", () => overview);
@@ -50,14 +47,6 @@ function connectMcpClient(overview: SettingsMCPOverview = { servers: [] }): Fake
 
 function mcpOverviewCalls(fake: FakeClient): number {
   return fake.calls.filter((call) => call.method === "evener/mcp/overview").length;
-}
-
-function forwardedMcpOverviewCalls(fake: FakeClient, host: string): number {
-  return fake.calls.filter((call) => {
-    if (call.method !== "evener/host/request") return false;
-    const forwarded = call.params as { host: string; method: string };
-    return forwarded.host === host && forwarded.method === "evener/mcp/overview";
-  }).length;
 }
 
 beforeEach(() => {
