@@ -16,6 +16,7 @@ import { enterAgentCascade, popAgentCascade, returnFromAgentCascade } from "../p
 import { cascadeClient, cascadeContext } from "../panes/zoom/cascadeTestUtils";
 import { associatedCascade, cascadeOrigin } from "../panes/zoom/inspectionOrigin";
 import { parseZoomParams, type SessionZoomParams } from "../panes/zoom/intent";
+import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import "../panes/zoom";
 import { StubResizeObserver } from "../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
@@ -32,6 +33,7 @@ import { appendPopout } from "../widgets/internal/popoutTestUtils";
 import { PaneScaffold } from "../widgets/panescaffold";
 import { ActivitySidebar } from "./activitybar/ActivitySidebar";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "./activitybar/activitySidebarStore";
+import { findShellLandmark } from "./appShellTestUtils";
 import { chromeStore } from "./chromeStore";
 import { ClientProvider } from "./clientContext";
 import { DockHost } from "./DockHost";
@@ -127,7 +129,7 @@ beforeAll(async () => {
   // No pane open: DockHost's own boot fallback opens welcome in the main slot.
   await warmPane(
     () => {},
-    () => screen.findByText("No session open"),
+    () => findShellLandmark("welcome"),
   );
 });
 
@@ -752,7 +754,7 @@ test("the main pane offers no way to close it - it is replaceable, not closeable
   act(() => {
     workspaceStore.getState().closePane(workspaceStore.getState().mainPane()!.id);
   });
-  expect(await screen.findByText("No session open")).toBeTruthy();
+  expect(await findShellLandmark("welcome")).toBeTruthy();
   expect(workspaceStore.getState().mainPane()?.type).toBe("welcome");
 });
 
@@ -773,14 +775,14 @@ test("the main pane keeps a visible title with no tab of its own (PaneScaffold h
 // takes it over.
 test("navigating from the boot welcome pane to a real pane replaces it in the main group", async () => {
   render(<DockHost />);
-  await screen.findByText("No session open"); // the boot fallback's welcome pane
+  await findShellLandmark("welcome"); // the boot fallback's welcome pane
 
   act(() => {
     workspaceStore.getState().openPane("doc", { ref: "ref_a" });
   });
 
   await screen.findByText(/doc pane: ref_a/);
-  expect(screen.queryByText("No session open")).toBeNull();
+  expect(emptyStateReasons(document.body)).not.toContain("no-session");
   expect(document.querySelectorAll(".dv-groupview")).toHaveLength(1); // one column, not a split
   expect(workspaceStore.getState().mainPane()?.type).toBe("doc");
 });
@@ -798,7 +800,7 @@ test("closing the main pane relaunches welcome there without promoting a right-h
     workspaceStore.getState().closePane(main);
   });
 
-  expect(await screen.findByText("No session open")).toBeTruthy();
+  expect(await findShellLandmark("welcome")).toBeTruthy();
   expect(workspaceStore.getState().mainPane()?.type).toBe("welcome");
   // ref_b stayed put in its own group rather than being promoted into main.
   expect(screen.getByText(/doc pane: ref_b/)).toBeTruthy();
@@ -820,7 +822,7 @@ test("closing a secondary pane does NOT relaunch welcome - the main slot is stil
     expect(document.querySelectorAll(".dv-groupview")).toHaveLength(1);
   });
   expect(workspaceStore.getState().panes.map((p) => p.type)).toEqual(["doc"]);
-  expect(screen.queryByText("No session open")).toBeNull();
+  expect(emptyStateReasons(document.body)).not.toContain("no-session");
 });
 
 test("the newly-opened pane is focused (true in props, active dockview tab)", async () => {
@@ -2412,7 +2414,7 @@ test.each([
 ])("$name", async ({ saved }) => {
   if (saved !== undefined) localStorage.setItem(LAYOUT_KEY, saved);
   render(<DockHost />);
-  expect(await screen.findByText("No session open")).toBeTruthy();
+  expect(await findShellLandmark("welcome")).toBeTruthy();
 });
 
 test("restores a previously-saved layout on boot instead of falling back to welcome", async () => {
@@ -2676,9 +2678,9 @@ test.each([false, true])(
     if (routed) {
       expect(document.querySelector('[data-pane-scaffold="session:remote:routed"]')).toBeTruthy();
       expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "remote:routed" });
-      expect(screen.queryByText("No session open")).toBeNull();
+      expect(emptyStateReasons(document.body)).not.toContain("no-session");
       expectReadOnlyRestore(client);
-    } else expect(await screen.findByText("No session open")).toBeTruthy();
+    } else expect(await findShellLandmark("welcome")).toBeTruthy();
   },
 );
 

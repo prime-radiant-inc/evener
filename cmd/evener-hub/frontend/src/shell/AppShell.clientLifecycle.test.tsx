@@ -38,6 +38,7 @@ import { threadsStore } from "../stores/threads";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
 import {
+  findShellLandmark,
   installLocationForRoute,
   installMobileViewport,
   navClient,
@@ -82,9 +83,9 @@ beforeAll(async () => {
   // Then render each pane once, for the React.lazy half of the cost - see
   // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
   // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
+  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
   await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
+  await warmRoute("/s/local:ref_warm", (wait) => findShellLandmark("session", wait));
   await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
 });
 
@@ -182,7 +183,7 @@ test("rerender keeps the injected client's navigation wiring and unmount leaves 
 
 test("shows no banner while the injected client is ready", async () => {
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   expect(screen.queryByText(/reconnecting/i)).toBeNull();
   expect(screen.queryByText(/connection closed/i)).toBeNull();
 });
@@ -193,7 +194,7 @@ test("a banner retry swaps the client useClient consumers call", async () => {
   const fresh = new FakeClient("ready");
   fresh.on("evener/search", () => ({ live: [], past: [] }));
   render(<AppShell client={stale} bannerDelayMs={0} bannerCreateClient={() => fresh} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   // The banner is visible for the closed client; retry wires and adopts fresh.
   await user.click(await screen.findByRole("button", { name: "Retry" }));
@@ -551,7 +552,7 @@ test("exactly one active logical background owner across rerenders and unmount",
     }
   });
   view = render(<AppShell client={client} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   await waitFor(() => expect(membershipReads(client)).toBe(1));
   // One logical owner, not merely one deduplicated wire demand.
   expect(owners.records.length).toBe(1);
@@ -579,7 +580,7 @@ test("a replacement for a client that never became ready gets the only backgroun
   const stale = new FakeClient("closed");
   const fresh = backgroundReadyClient();
   render(<AppShell client={stale} bannerDelayMs={0} bannerCreateClient={() => fresh} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   // The closed original never became ready, so it owns nothing.
   expect(membershipReads(stale)).toBe(0);
 
@@ -664,7 +665,7 @@ test("banner reflects reconnecting state when injected", async () => {
   // bannerDelayMs={0} drives the banner synchronously so the test doesn't
   // wait the production 10s reveal delay (see ConnectionBannerProps.delayMs).
   render(<AppShell client={fake} bannerDelayMs={0} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   act(() => {
     fake.emitStateChange("reconnecting");
@@ -687,7 +688,7 @@ test("populates connectionStore metadata from one injected initialize response",
   });
 
   render(<AppShell client={fake} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   await waitFor(() => {
     expect(connectionStore.getState().serverInfo).toEqual({ name: "evener-hub-test", version: "9.9.9" });

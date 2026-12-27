@@ -23,7 +23,7 @@ import { answerActivityRead } from "../stores/sessionActivityTestUtils";
 import { resetSettingsHostForTests } from "../stores/settingsHost";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { AppShell } from "./AppShell";
-import { navClient, navigationRead, TREE_SESSION, warmRoute } from "./appShellTestUtils";
+import { findShellLandmark, navClient, navigationRead, TREE_SESSION, warmRoute } from "./appShellTestUtils";
 import { paletteStore } from "./palette/paletteController";
 import { resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
@@ -43,8 +43,8 @@ beforeAll(async () => {
   await import("../panes/settings/Settings");
   await import("../panes/spawn/Spawn");
   await import("./DockHost");
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
+  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
+  await warmRoute("/s/local:ref_warm", (wait) => findShellLandmark("session", wait));
 });
 
 beforeEach(() => {

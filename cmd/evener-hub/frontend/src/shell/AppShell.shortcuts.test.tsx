@@ -17,6 +17,7 @@ import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { FocusScope } from "../widgets/focusscope";
 import { AppShell } from "./AppShell";
 import {
+  findShellLandmark,
   installLocationForRoute,
   installMobileViewport,
   installNeedsYouRows,
@@ -54,9 +55,9 @@ beforeAll(async () => {
   // Then render each pane once, for the React.lazy half of the cost - see
   // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
   // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
+  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
   await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
+  await warmRoute("/s/local:ref_warm", (wait) => findShellLandmark("session", wait));
   await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
 });
 
@@ -130,7 +131,7 @@ test('clicking "New session" navigates to /new and opens the spawn pane', async 
 test("Cmd+K opens the command palette from anywhere in the app", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   await user.keyboard("{Meta>}k{/Meta}");
 
@@ -140,7 +141,7 @@ test("Cmd+K opens the command palette from anywhere in the app", async () => {
 test("Ctrl+K opens the command palette", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   await user.keyboard("{Control>}k{/Control}");
 
@@ -155,7 +156,7 @@ test("Mod+I focuses the focused session pane's composer", async () => {
   window.history.pushState({}, "", "/s/local:ref_abc123");
   installLocationForRoute("local:ref_abc123");
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText(/loading transcript/i);
+  await findShellLandmark("session");
 
   await user.keyboard("{Meta>}i{/Meta}");
 
@@ -167,7 +168,7 @@ test("Mod+I is a no-op when the focused pane isn't a session", async () => {
   const user = userEvent.setup();
   const focusSpy = vi.spyOn(composerFocus, "requestComposerFocus");
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   await user.keyboard("{Meta>}i{/Meta}");
 
@@ -184,7 +185,7 @@ test("Mod+I is a no-op while the command palette is open", async () => {
   window.history.pushState({}, "", "/s/local:ref_abc123");
   installLocationForRoute("local:ref_abc123");
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText(/loading transcript/i);
+  await findShellLandmark("session");
   await user.keyboard("{Meta>}k{/Meta}");
   await screen.findByRole("dialog", { name: "Command palette" });
 
@@ -296,7 +297,7 @@ test("Mod+J opens the first needs-you session when nothing is focused", async ()
   installNeedsYouRows();
   const client = navClient();
   render(<AppShell client={client} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   await waitFor(() => expect(navigationStore.getState().resources).not.toBeNull());
 
   await user.keyboard("{Meta>}j{/Meta}");
@@ -325,7 +326,7 @@ test("Mod+J cycles from the focused needs-you session to the next one, wrapping"
   window.history.pushState({}, "", "/s/local:ny2");
   installLocationForRoute("local:ny2");
   render(<AppShell client={client} />);
-  await screen.findByText(/loading transcript/i);
+  await findShellLandmark("session");
   await waitFor(() => expect(navigationStore.getState().resources).not.toBeNull());
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:ny2" }));
   expect(workspaceStore.getState().focusedPaneId).toBe(workspaceStore.getState().mainPane()?.id);
@@ -338,7 +339,7 @@ test("Mod+J cycles from the focused needs-you session to the next one, wrapping"
 test("clicking any [data-search-trigger] element opens the command palette", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   // Any element in the app can mark itself as a search trigger; the global
   // listener AppShell installs opens the palette on its click.
@@ -355,7 +356,7 @@ test("clicking any [data-search-trigger] element opens the command palette", asy
 test("clicking the rail's own Search button opens the command palette", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   // The real shipped affordance, not a synthetic stand-in: the rail header's
   // icon-only Search button is the app's one clickable way into the palette,
@@ -452,7 +453,7 @@ test("mobile: dismissing the command palette opened via Ctrl+K from the Sessions
 test("desktop: opening Command palette from inside Keyboard shortcuts places it after the shortcuts dialog in DOM order", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   await user.keyboard("{Control>}/{/Control}");
   const cheatsheet = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
@@ -487,7 +488,7 @@ test("Escape closes Settings even when focus never entered the pane (gear-click 
   // never fires. The exit must listen at the document level.
   fireEvent.keyDown(document.body, { key: "Escape" });
 
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   expect(workspaceStore.getState().mainPane()?.type).not.toBe("settings");
 });
 
@@ -498,7 +499,7 @@ test("Escape in Settings exits to welcome and the URL stays there, not reinstate
 
   fireEvent.keyDown(screen.getByRole("button", { name: "Appearance" }), { key: "Escape" });
 
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   expect(window.location.pathname).toBe("/");
   expect(workspaceStore.getState().mainPane()?.type).not.toBe("settings");
   // Give the reconciliation effect a chance to run again (it fires off the
@@ -520,7 +521,7 @@ test("Escape in Settings exits to welcome and the URL stays there, not reinstate
 test("Alt+ArrowRight/Left cycle the open session panes through the shell, wrapping", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   let a = "";
   let b = "";
@@ -545,7 +546,7 @@ test("Alt+ArrowRight/Left cycle the open session panes through the shell, wrappi
 test("Alt+Arrow cycling is a no-op with a single session pane open", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   let only = "";
   act(() => {
@@ -562,7 +563,7 @@ test("Alt+Arrow cycling is a no-op with a single session pane open", async () =>
 test("Alt+Arrow cycling is suppressed from an editable target", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   let a = "";
   act(() => {
@@ -587,7 +588,7 @@ test("mobile: Alt+Arrow cycling registers nothing and is inert", async () => {
   installMobileViewport();
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   let a = "";
   act(() => {
@@ -715,7 +716,7 @@ async function openFakeModal(): Promise<{
 
 test("Mod+K fires while an input is focused", async () => {
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   const { input, remove } = focusedInput();
 
   fireEvent.keyDown(input, { key: "k", metaKey: true });
@@ -729,7 +730,7 @@ test("Mod+I fires while an input is focused", async () => {
   window.history.pushState({}, "", "/s/local:ref_abc123");
   installLocationForRoute("local:ref_abc123");
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText(/loading transcript/i);
+  await findShellLandmark("session");
   const { input, remove } = focusedInput();
 
   fireEvent.keyDown(input, { key: "i", metaKey: true });
@@ -743,7 +744,7 @@ test("Mod+I fires while an input is focused", async () => {
 // fires from editable targets (⌘, never collides with typing).
 test("Mod+, opens the Settings pane while an input is focused", async () => {
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   const { input, remove } = focusedInput();
 
   fireEvent.keyDown(input, { key: ",", metaKey: true });
@@ -755,7 +756,7 @@ test("Mod+, opens the Settings pane while an input is focused", async () => {
 
 test("Mod+B is suppressed from editable targets (Ctrl+B keeps its emacs meaning)", async () => {
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   const { input, remove } = focusedInput();
 
   const metaEvent = new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true, cancelable: true });
@@ -778,7 +779,7 @@ test("Mod+B is suppressed from editable targets (Ctrl+B keeps its emacs meaning)
 test("Mod+K fired while the palette is already open re-opens it (the deliberate exemption)", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   await user.keyboard("{Meta>}k{/Meta}");
   await screen.findByRole("dialog", { name: "Command palette" });
   const openSeq = paletteStore.getState().openSeq;
@@ -793,7 +794,7 @@ test("Mod+K fired while the palette is already open re-opens it (the deliberate 
 
 test("Mod+K and Mod+B still fire while an [aria-modal] dialog is open", async () => {
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   const { inside, close } = await openFakeModal();
 
   fireEvent.keyDown(inside, { key: "k", metaKey: true });
@@ -812,7 +813,7 @@ test("Mod+I and Mod+J are suppressed while an [aria-modal] dialog is open", asyn
   window.history.pushState({}, "", "/s/local:ref_abc123");
   installLocationForRoute("local:ref_abc123");
   render(<AppShell client={navClient()} />);
-  await screen.findByText(/loading transcript/i);
+  await findShellLandmark("session");
   const { inside, close } = await openFakeModal();
 
   fireEvent.keyDown(inside, { key: "i", metaKey: true });
@@ -825,7 +826,7 @@ test("Mod+I and Mod+J are suppressed while an [aria-modal] dialog is open", asyn
 
 test("Mod+, is suppressed while an [aria-modal] dialog is open (allowInModal: false)", async () => {
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   const { inside, close } = await openFakeModal();
 
   fireEvent.keyDown(inside, { key: ",", metaKey: true });
@@ -837,7 +838,7 @@ test("Mod+, is suppressed while an [aria-modal] dialog is open (allowInModal: fa
 
 test("an isComposing keydown is ignored (IME input never triggers a chord)", async () => {
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
 
   fireEvent.keyDown(window, { key: "k", metaKey: true, isComposing: true });
 
@@ -864,14 +865,14 @@ test("Escape claimed by an earlier handler (defaultPrevented) does not close Set
   // Mechanism check: with the claiming handler gone, the same Escape DOES
   // close the pane - the suppression above was the gate, not a dead chord.
   fireEvent.keyDown(document.body, { key: "Escape" });
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   expect(workspaceStore.getState().mainPane()?.type).not.toBe("settings");
 });
 
 test("FocusScope Tab cycling from a text field is unaffected by the dispatcher", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   render(
     <FocusScope trap>
       <input aria-label="Field" />

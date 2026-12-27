@@ -23,8 +23,10 @@ import { activityDetailsThread, answerActivityRead } from "../stores/sessionActi
 import { resetSettingsHostForTests } from "../stores/settingsHost";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { initTranscriptDisplay } from "../stores/transcriptDisplay";
+import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
 import {
+  findShellLandmark,
   installLocation,
   installLocationForRoute,
   installMobileViewport,
@@ -68,9 +70,9 @@ beforeAll(async () => {
   // Then render each pane once, for the React.lazy half of the cost - see
   // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
   // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
+  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
   await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
+  await warmRoute("/s/local:ref_warm", (wait) => findShellLandmark("session", wait));
   await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
 });
 
@@ -371,7 +373,7 @@ test.each(["phone", "desktop"])(
         <OpenTranscriptButton transcriptRef="local:child" parentRef="local:owner" label="Open child" />
       </>,
     );
-    await screen.findByText("No session open");
+    await findShellLandmark("welcome");
     act(() => {
       workspaceStore.getState().openPane("session", { ref: "local:owner" });
       navigate("/s/local%3Aowner");
@@ -447,7 +449,7 @@ test("phone Back from an opened child returns to its owner", async () => {
   expect(paneFor("local:owner")).toEqual(owner);
   expect(workspaceStore.getState().mainPane()).toEqual(owner);
   expect(window.location.pathname).toBe("/s/local%3Aowner");
-  expect(screen.queryByText("No session open")).toBeNull();
+  expect(emptyStateReasons(document.body)).not.toContain("no-session");
 });
 
 function mixedChainClient() {
@@ -571,7 +573,7 @@ test("Opening the conversation retains focused child after settled parent route 
       <OpenTranscriptButton transcriptRef="local:child" parentRef="local:owner" />
     </>,
   );
-  await screen.findByText(/loading transcript/i);
+  await findShellLandmark("session");
   const parent = paneFor("local:owner");
   expect(parent).toMatchObject({ type: "session", slot: "main", params: { ref: "local:owner" } });
   await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(parent?.id));
@@ -608,7 +610,7 @@ test("Opening the conversation retains focused child on desktop until explicit n
       <OpenTranscriptButton transcriptRef="local:child" parentRef="local:owner" />
     </>,
   );
-  await screen.findByText(/loading transcript/i);
+  await findShellLandmark("session");
   const parent = paneFor("local:owner");
   await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(parent?.id));
 
@@ -640,7 +642,7 @@ test("Opening a nested conversation's job log retains focus on the settled paren
       <OpenTranscriptButton transcriptRef="job:child-run" parentRef="local:child" label="Open job log" />
     </>,
   );
-  await screen.findByText(/loading transcript/i);
+  await findShellLandmark("session");
   const parent = paneFor("local:owner");
   await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(parent?.id));
 
@@ -676,7 +678,7 @@ test.each(["local:owner", "local:child"])(
         <OpenTranscriptButton transcriptRef="local:grandchild" parentRef="local:child" />
       </>,
     );
-    await screen.findAllByText(/loading transcript/i);
+    await findShellLandmark("session");
     await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(paneFor(routeRef)?.id));
     const owner = workspaceStore.getState().mainPane();
     expect(owner).toMatchObject({ type: "session", params: { ref: "local:owner" } });
@@ -741,7 +743,7 @@ test.each([
   window.history.pushState({}, "", `/s/${routeRef}`);
   installLocationForRoute(routeRef);
   render(<AppShell client={navClient()} />);
-  await screen.findAllByText(/loading transcript/i);
+  await findShellLandmark("session");
   await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(paneFor(routeRef)?.id));
   let unrelated!: string;
   act(() => {
@@ -777,7 +779,7 @@ test.each(["local:owner", "local:child"])(
         />
       </>,
     );
-    await screen.findAllByText(/loading transcript/i);
+    await findShellLandmark("session");
     await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(paneFor(routeRef)?.id));
     if (routeRef === "local:owner") {
       await user.click(screen.getByRole("button", { name: "Open child" }));
@@ -828,7 +830,7 @@ test.each(["missing", "cycle"])(
         <OpenTranscriptButton transcriptRef="local:next" parentRef="local:detached" />
       </>,
     );
-    await screen.findAllByText(/loading transcript/i);
+    await findShellLandmark("session");
     await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(paneFor("local:child")?.id));
     const originalMain = workspaceStore.getState().mainPane();
     act(() => {
@@ -866,7 +868,7 @@ test("mobile: a /s/{ref} deep link still opens once the tree lands, instead of b
 
   // The mobile host settles on its welcome fallback while the location is
   // still unavailable, but must preserve the deep-link URL.
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   expect(window.location.pathname).toBe("/s/local%3As1");
 
   act(() => installLocationForRoute("local:s1"));
@@ -881,7 +883,7 @@ test("crossing desktop → mobile → desktop preserves a focused panel and its 
   window.history.pushState({}, "", "/s/local:s1");
   installLocationForRoute("local:s1");
   const { unmount } = render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText(/loading transcript/i);
+  await findShellLandmark("session");
   const root = document.documentElement;
   expect.soft(root.dataset.workspaceViewport).toBe("desktop");
 
@@ -1040,7 +1042,7 @@ test("desktop boot uses the typed AppWire navigation read seam", async () => {
   initNotifications();
   render(<AppShell client={client} />);
 
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   await waitFor(() => expect(navigationStore.getState().resources).not.toBeNull());
   await waitFor(() => expect(connectionStore.getState().serverInfo).toBeDefined());
 
