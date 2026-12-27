@@ -31,9 +31,27 @@ hello-plugin/
 | Hooks | Manifest `hooks` (a path or an inline object), otherwise `hooks/hooks.json` |
 | MCP servers | `.mcp.json` plus manifest `mcpServers`; manifest entries win. Named `plugin_<plugin>_<server>` |
 
-`${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}` expand where a component supports them. Evener does not implement every manifest field, and behavior from another agent's plugin system may not carry over. A broken component or plugin produces a warning without blocking the others.
+`${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}` expand where a component supports them. Evener does not implement every manifest field, and behavior from another agent's plugin system may not carry over. A malformed hook file can prevent the plugin from loading.
+A session can use the rest of a plugin with a skipped agent or command
+file. Install and upgrade validation reject a copy with skipped files.
+MCP warnings alone can coexist with a successful load.
 
 Formats for the parts: `use_skill(skill_name="operating-evener", doc="references/skills.md")`, `doc="references/hooks.md"`, and `doc="references/mcp.md"`.
+
+### A marketplace plugin has no manifest
+
+A source used in place needs its own manifest. For an install that
+copies the plugin into the cache, Evener can generate
+`.claude-plugin/plugin.json` when both recognized manifests are
+absent. It uses the catalog name, description, `commands`, `agents`,
+`hooks`, and `mcpServers`. The catalog's `strict` flag and custom
+`skills` paths have no effect here. Existing manifests take precedence.
+An empty component list can be valid.
+
+If the entry omits `mcpServers` and the plugin lacks `.mcp.json`,
+inspect `package.json` too. Evener may register a packaged `bin`
+script as a Node MCP server. It doesn't build the package. Check
+the install note and verify the resulting server list.
 
 ## Commands in plugins
 
@@ -84,28 +102,117 @@ Put options before positional arguments.
 
 | Command | Purpose |
 | --- | --- |
-| `evener plugin marketplace add [--yes] [--ref REF] [--replace] SOURCE` | Register a marketplace. SOURCE is a repository URL, `owner/repo`, or a local path |
+| `evener plugin marketplace add --yes [--ref REF] [--replace] SOURCE` | Register a catalog. Use `--replace` to allow replacing a registered source |
 | `evener plugin marketplace list [--json]` | List marketplaces |
 | `evener plugin marketplace browse [--json] MARKETPLACE` | Browse its catalog |
 | `evener plugin marketplace refresh MARKETPLACE` | Refresh the catalog |
-| `evener plugin marketplace remove MARKETPLACE` | Remove it |
-| `evener plugin install [--yes] PLUGIN@MARKETPLACE` | Install; enabled by default, auto-upgrade off |
-| `evener plugin list [--effective] [--json]` | Installed state, or what a launch would load |
-| `evener plugin enable` / `disable PLUGIN@MARKETPLACE` | Change the default |
-| `evener plugin upgrade PLUGIN@MARKETPLACE`, or `upgrade --all` | Upgrade one, or every installed plugin |
+| `evener plugin marketplace remove MARKETPLACE` | Unregister the marketplace. Keep its installed plugins |
+| `evener plugin install --yes PLUGIN@MARKETPLACE` | Install with enabled on and auto-upgrade off |
+| `evener plugin list [--effective] [--plugin-dir DIR] [--json]` | Installed entries, or default CLI selection with the given directories under `--effective` |
+| `evener plugin enable PLUGIN@MARKETPLACE` or `evener plugin disable PLUGIN@MARKETPLACE` | Change the default |
+| `evener plugin upgrade PLUGIN@MARKETPLACE`, or `upgrade --all` | Try one upgrade, or all eligible installations regardless of automatic opt-in |
 | `evener plugin auto-upgrade [--off] PLUGIN@MARKETPLACE` | Opt in or out of automatic upgrades |
 | `evener plugin check-now [--json]` | Run one upgrade pass for opted-in plugins |
 | `evener plugin remove PLUGIN@MARKETPLACE` | Uninstall |
 | `evener plugin doctor [--json]` | Diagnose the plugin store without changing it |
 | `evener plugin gc [--json]` | Remove leftover marketplace clones |
 
-`--yes` skips the trust confirmation, so leave it off unless the user has reviewed the source. `--ref` takes a bare branch (followed on refresh) or tag (fixed) name; `refs/heads/main` is rejected.
+Both add and install stop without `--yes`. Pass it only for an
+approved source and action. Use HTTPS, `git@…`, or GitHub `owner/repo`.
+For a local marketplace supply its absolute path on that host.
+The store retains the path. Relative paths can resolve to another
+folder on the next run. The CLI can read a path with just one slash as GitHub
+shorthand. For a directory directly under the filesystem root,
+include a trailing slash, for example `/plugins/`. For a Git source, `--ref` takes a branch or tag name.
+A branch follows updates on refresh. A tag pins the checkout.
+`refs/heads/main` is invalid.
 
-A new plugin store starts with two marketplaces, `claude-plugins-official` (`anthropics/claude-plugins-official`) and `superpowers-marketplace` (`obra/superpowers-marketplace`), each cloned on first browse or install. A removed one is not added back.
+A new store seeds `claude-plugins-official`
+(`anthropics/claude-plugins-official`) and `superpowers-marketplace`
+(`obra/superpowers-marketplace`) as unfetched entries. Browse, install,
+or refresh can fetch them. Removing one leaves it out of the list.
+The store defaults to `~/.config/evener/plugins/` under the host
+account. An absolute `XDG_CONFIG_HOME` replaces `~/.config`. Use
+the CLI or Settings to change the store.
 
-`--enabled-plugins a,b` selects the plugins for one launch, including ones that are off by default; an empty value loads none. Explicit directories load before installed plugins, and when two share a name the first wins.
+For a web install, use the selected host's hub account and match its
+`HOME` and `XDG_CONFIG_HOME`. Check `evener plugin marketplace list
+--json` against the marketplace heading. Match the source address,
+subdirectory, and pin (`sha` or `ref`). Check **Manage → Install
+location** after a fetch. A matching name
+alone can identify a different catalog. Stop if you cannot verify
+the same store. Redact credentials in URLs before sharing results.
 
-Upgrades keep old revisions on disk so existing sessions keep working. Nothing removes them automatically, and `gc` does not either. Removing a plugin or marketplace does delete it. The store is under `$XDG_CONFIG_HOME/evener/plugins/` (default `~/.config/evener/plugins/`); change it through the CLI.
+Check `evener plugin marketplace browse --json MARKETPLACE` before
+installing. The web sheet's source identifies the marketplace.
+Install and upgrade use the first exact name match in `plugins`.
+Inspect that entry's `source` for a separate repository, pin, or
+directory. Review both the entry's component declarations
+and the source files.
+
+For `source.rel: true`, run `evener plugin marketplace list --json`
+again after browsing. A first fetch fills in `installLocation`. Start
+there, append the marketplace's `source.path` for a `git-subdir`
+registration, then follow the plugin's `source.path`. A leading slash
+still starts at the catalog root. An omitted path means that root.
+Inspect the files on the host. Check links and `..`, especially in local
+catalogs, which can point outside their roots. For a `directory`
+source without `rel: true`, stop if the path is relative. The hub
+and CLI can resolve it from different working directories.
+
+Check `evener plugin list --json` before installing. When a catalog
+points to a local folder used in place, `upgrade` keeps the previous
+`installPath` even if the folder changed. To switch folders, confirm
+the new source and reinstallation with the user. Record both switches,
+reinstall, verify `installPath`, and restore the approved settings.
+Reinstalling resets enabled to true and auto-upgrade to false.
+
+## Diagnose a missing plugin
+
+1. Match the host, account, and store. Use `evener plugin list --json`
+   for installations and `evener plugin marketplace list --json` for
+   sources. A plugin can outlive its marketplace. It can still load
+   from disk even though upgrades from that marketplace fail.
+2. Check the working directory and launch settings. `list --effective`
+   shows the default CLI selection. Repeat `--plugin-dir` for each
+   explicit directory. For a hub launch check **New session → Plugins**
+   and its preview diagnostics. Read the source and version before
+   changing a switch.
+3. Selection uses the **manifest name**. The first loadable copy wins.
+   Explicit directories come first, then installations enabled by
+   default, then disabled ones. A requested bundled plugin fills a
+   name still missing. Inspect duplicate warnings before relying on
+   the source. `--enabled-plugins=a,b` selects just those names, even
+   if disabled by default. `--enabled-plugins=` selects none.
+4. In **Settings → Extensions → Plugins**, open the installed entry.
+   Contents lists bare names. For example, invoke `hello` from
+   `hello-plugin` as `/hello-plugin:hello`. Check warnings for skipped
+   components and hook events Evener won't fire. Retry a failed read.
+   A plugin load error calls for `evener plugin doctor` and inspection
+   of the files on that host.
+
+## Check an update or removal
+
+- For plugins in the marketplace repository, refresh the checkout with
+  `evener plugin marketplace refresh MARKETPLACE` before a CLI upgrade.
+  Review the updated entry. Compare `gitCommitSha` in `evener plugin
+  list --json` before and after. An unchanged revision also prints
+  “Upgraded”. An upgrade preserves the switches.
+- The web **Upgrade** button depends on a revision check. If it's
+  absent, verify the registration and catalog, the plugin's source,
+  and any fetch warnings. A plugin used in place needs no download.
+  `evener plugin check-now` can **install** updates. With `--json`,
+  inspect `error` as well as `updated` even on exit code zero.
+- Renaming a marketplace changes installed references. List them
+  again before issuing a command. Replacing the source can redirect
+  upgrades. Review the replacement and any auto-upgrade settings
+  with the user.
+- Upgrade preserves previous revisions. `gc` keeps published plugin
+  revisions and can delete unused marketplace clones. Uninstall can
+  delete the current cached revision. Protect sessions that may
+  need it on resume. If cleanup fails after removal, list plugins
+  and marketplaces again before retrying. The registry change may
+  already have succeeded.
 
 ## Bundled plugins
 

@@ -842,18 +842,9 @@ type MarketplaceUnregisteredCloneRemainsData struct {
 	AppliedUnavailable bool                    `json:"appliedUnavailable,omitempty"`
 }
 
-// MarketplaceRemoveAppliedData is the WireError.Data payload for
-// ErrorMarketplaceRemoveApplied: the removal APPLIED (the unregister save
-// landed and the clone cleanup that follows it completed) but the fresh read
-// that would carry the updated list to the caller failed. AppliedUnavailable
-// is true on this path - the failed read is the whole reason this outcome
-// exists - so a consumer reconciling the removal must not read the missing
-// list as "every marketplace gone", and must not retry: the removal already
-// applied, so a retry finds ErrMarketplaceNotFound. Applied is deliberately
-// absent (unlike MarketplaceUnregisteredCloneRemainsData, whose read can
-// succeed): no snapshot was read, and the wire carries no substitute for one.
-// The consumer binding is deliberately deferred to the marketplace
-// reconciliation successors (#1954 SDK, #1960 web).
+// MarketplaceRemoveAppliedData signals that unregister and cleanup succeeded
+// but the following list read failed. Fetch a fresh list. The absence of a
+// snapshot neither clears other registrations nor calls for another removal.
 type MarketplaceRemoveAppliedData struct {
 	EvenerErrorInfo    ErrorInfo `json:"evenerErrorInfo"`
 	AppliedUnavailable bool      `json:"appliedUnavailable,omitempty"`
@@ -866,11 +857,10 @@ type MarketplaceAddParams struct {
 	Source MarketplaceSourceInput `json:"source"`
 }
 
-// MarketplaceEditParams is the params for evener/marketplace/edit (spec
-// 2026-09-07 §3). NewName renames the registered marketplace (empty means
-// unchanged); Source replaces its source and re-fetches it (absent means
-// unchanged). Installed plugins are unaffected beyond being re-keyed under
-// the new name.
+// MarketplaceEditParams can rename a marketplace and change its source
+// in one request. An empty NewName keeps the name. Omitting Source keeps
+// the existing catalog. A rename changes registry keys and preserves
+// installed paths.
 type MarketplaceEditParams struct {
 	Name    string                  `json:"name"`
 	NewName string                  `json:"newName,omitempty"`
@@ -919,13 +909,9 @@ type PluginEntry struct {
 	GitCommitSha string `json:"gitCommitSha,omitempty"`
 	InstalledAt  int64  `json:"installedAt"`
 	LastUpdated  int64  `json:"lastUpdated"`
-	// UpdateAvailable is true when the last evener/plugin/checkUpdates found a
-	// newer version: a newer remote commit for a git-backed plugin, or new
-	// contents in its marketplace, which the check refreshes first, for one
-	// stored in its marketplace's own repo. Absent means no known update: no check has run,
-	// the check found the plugin current or could not read its source, or the
-	// plugin is used in place from a directory. Clients offer Upgrade only when
-	// it is true.
+	// UpdateAvailable means a check found a different revision for this
+	// installation. A missing flag also covers unknown revisions, failed
+	// checks, and sources used in place. Offer Upgrade only when true.
 	UpdateAvailable bool `json:"updateAvailable,omitempty"`
 }
 
@@ -983,11 +969,10 @@ type PluginComponents struct {
 	Warnings   []string          `json:"warnings,omitempty"`
 }
 
-// PluginComponentsResult is one target's answer: its target echoed back, its
-// components, or an error. Components nil with a non-empty Error is a
-// broken/unreadable target; both empty is a loadable plugin with zero
-// components. Per-target failures never fail the batch: the call returns 200
-// with an Error on the affected rows only.
+// PluginComponentsResult echoes one target in request order. A successful
+// load returns Components, including an empty inventory for a plugin with
+// no components. A failed load sets Error on that row. Validate all target
+// forms before loading any of them.
 type PluginComponentsResult struct {
 	PluginComponentsTarget
 	Components *PluginComponents `json:"components,omitempty"`

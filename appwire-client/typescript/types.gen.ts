@@ -4073,13 +4073,9 @@ export interface PluginEntry {
   installedAt: number;
   lastUpdated: number;
   /**
-   * UpdateAvailable is true when the last evener/plugin/checkUpdates found a
-   * newer version: a newer remote commit for a git-backed plugin, or new
-   * contents in its marketplace, which the check refreshes first, for one
-   * stored in its marketplace's own repo. Absent means no known update: no check has run,
-   * the check found the plugin current or could not read its source, or the
-   * plugin is used in place from a directory. Clients offer Upgrade only when
-   * it is true.
+   * UpdateAvailable means a check found a different revision for this
+   * installation. A missing flag also covers unknown revisions, failed
+   * checks, and sources used in place. Offer Upgrade only when true.
    */
   updateAvailable?: boolean;
 }
