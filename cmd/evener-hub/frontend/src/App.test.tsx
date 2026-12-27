@@ -8,6 +8,7 @@ import { initNotifications, resetNotificationsForTests } from "./notifications";
 import { replaceEditorText } from "./panes/session/testing/editor";
 import { StubResizeObserver } from "./resizeObserverTestUtils";
 import { AppShell } from "./shell/AppShell";
+import { findShellLandmark } from "./shell/appShellTestUtils";
 import { resetWorkspaceStoreForTests } from "./shell/workspace";
 import { installLocalStorage, MemoryStorage } from "./storageTestUtils";
 import { connectionStore } from "./stores/connection";
@@ -119,12 +120,15 @@ function stubDeferredNavigationRead(client: FakeClient): { requested: Promise<vo
 // is a tripwire for a hung render.
 const WARM_ROUTE_TRIPWIRE_MS = 10_000;
 
-async function warmRoute(path: string, text: string | RegExp): Promise<void> {
+async function warmRoute(
+  path: string,
+  findLandmark: (options: { timeout: number }) => Promise<unknown>,
+): Promise<void> {
   window.history.pushState({}, "", path);
   await act(async () => {
     render(<App />);
   });
-  await screen.findByText(text, undefined, { timeout: WARM_ROUTE_TRIPWIRE_MS });
+  await findLandmark({ timeout: WARM_ROUTE_TRIPWIRE_MS });
   cleanup();
   resetWorkspaceStoreForTests();
   window.history.pushState({}, "", "/");
@@ -156,10 +160,10 @@ beforeAll(async () => {
   // Then render each route once, for the React.lazy half of the cost — see
   // warmRoute above. Awaiting real completion, in a hook whose ceiling is a
   // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", "No session open");
-  await warmRoute("/dev/widgets", /widget gallery/i);
-  await warmRoute("/dev/harness", /connection:/i);
-  await warmRoute("/dev/composer-responsive", "Responsive composer");
+  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
+  await warmRoute("/dev/widgets", (wait) => screen.findByText(/widget gallery/i, undefined, wait));
+  await warmRoute("/dev/harness", (wait) => screen.findByText(/connection:/i, undefined, wait));
+  await warmRoute("/dev/composer-responsive", (wait) => screen.findByText("Responsive composer", undefined, wait));
 });
 
 beforeEach(() => {
@@ -207,7 +211,7 @@ afterEach(() => {
 
 test("renders the app shell (welcome pane) at the default route", async () => {
   render(<App />);
-  expect(await screen.findByText("No session open")).toBeTruthy();
+  expect(await findShellLandmark("welcome")).toBeTruthy();
   // DevHarness moved out of the default route onto its own /dev/harness
   // route (see the next test) - it must not also render here.
   expect(screen.queryByText(/connection:/i)).toBeNull();

@@ -241,8 +241,11 @@ shows that start as going with the next turn too, until its turn begins.
 ## Messages from other sessions
 
 With [peer tools](subsystems.md#capabilities-and-configuration), pass the
-recipient's session ref in `delegate_send`'s `to` field. With ACP delegation
-alone, `delegate_send` takes a `child_id` and only follows up with a delegate.
+recipient's session ref in `delegate_send`'s `to` field. To send an
+[ACP child](acp-harnesses.md#delegate-to-another-harness) its one
+follow-up, pass `child_id`, `after_run`, `brief`, and `request_id`.
+Use the latest settled run for `after_run`. Leave out `input_mode`,
+which can route a Full session's call to the hub.
 
 A native top-level session, including a Manager, can receive a message without
 peer tools. An ACP session needs a live full-mode host to receive messages.

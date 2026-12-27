@@ -25,6 +25,7 @@ import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { AppShell } from "./AppShell";
 import {
   EMPTY_NAV_RESPONSE,
+  findShellLandmark,
   installFailedLocation,
   installLocation,
   installLocationForRoute,
@@ -68,7 +69,7 @@ beforeAll(async () => {
   // Then render each pane once, for the React.lazy half of the cost - see
   // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
   // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
+  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
   await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
   await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
   await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
@@ -1030,7 +1031,7 @@ test.each([
 ] as const)("%s", async (_title, blocker) => {
   const held = heldNeedsYouPage(`local:${blocker}-late`);
   render(<AppShell client={held.client} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   await held.entered;
   const historyBeforeBlock = window.history.length;
   fireEvent.keyDown(window, { key: "j", metaKey: true });

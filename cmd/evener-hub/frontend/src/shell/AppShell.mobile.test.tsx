@@ -23,8 +23,10 @@ import { activityDetailsThread, answerActivityRead } from "../stores/sessionActi
 import { resetSettingsHostForTests } from "../stores/settingsHost";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { initTranscriptDisplay } from "../stores/transcriptDisplay";
+import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
 import {
+  findShellLandmark,
   installLocation,
   installLocationForRoute,
   installMobileViewport,
@@ -68,7 +70,7 @@ beforeAll(async () => {
   // Then render each pane once, for the React.lazy half of the cost - see
   // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
   // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
+  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
   await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
   await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
   await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
@@ -371,7 +373,7 @@ test.each(["phone", "desktop"])(
         <OpenTranscriptButton transcriptRef="local:child" parentRef="local:owner" label="Open child" />
       </>,
     );
-    await screen.findByText("No session open");
+    await findShellLandmark("welcome");
     act(() => {
       workspaceStore.getState().openPane("session", { ref: "local:owner" });
       navigate("/s/local%3Aowner");
@@ -447,7 +449,7 @@ test("phone Back from an opened child returns to its owner", async () => {
   expect(paneFor("local:owner")).toEqual(owner);
   expect(workspaceStore.getState().mainPane()).toEqual(owner);
   expect(window.location.pathname).toBe("/s/local%3Aowner");
-  expect(screen.queryByText("No session open")).toBeNull();
+  expect(emptyStateReasons(document.body)).not.toContain("no-session");
 });
 
 function mixedChainClient() {
@@ -866,7 +868,7 @@ test("mobile: a /s/{ref} deep link still opens once the tree lands, instead of b
 
   // The mobile host settles on its welcome fallback while the location is
   // still unavailable, but must preserve the deep-link URL.
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   expect(window.location.pathname).toBe("/s/local%3As1");
 
   act(() => installLocationForRoute("local:s1"));
@@ -1040,7 +1042,7 @@ test("desktop boot uses the typed AppWire navigation read seam", async () => {
   initNotifications();
   render(<AppShell client={client} />);
 
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   await waitFor(() => expect(navigationStore.getState().resources).not.toBeNull());
   await waitFor(() => expect(connectionStore.getState().serverInfo).toBeDefined());
 

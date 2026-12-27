@@ -549,6 +549,9 @@ test("a recovery Send refused after a peer revision keeps the composer and sourc
     "This message changed in another tab. Refresh and try again.",
   );
   expect(getToasts().map((toast) => toast.text)).not.toContain("This message was already sent in another tab.");
+  const toastReasons = getToasts().map((toast) => toast.reason);
+  expect(toastReasons).toContain("changed");
+  expect(toastReasons).not.toContain("consumed");
   expect(await peer.getRecovery(recovered.clientMutationId)).toMatchObject({
     composerText: "peer's newer composition",
     compositionRevision: peerRevision,

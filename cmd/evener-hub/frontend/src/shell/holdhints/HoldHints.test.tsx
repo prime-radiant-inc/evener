@@ -19,7 +19,7 @@
 
 import { ACTIONS, registerDefaultBindings } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { resetNotificationsForTests } from "../../notifications";
@@ -30,6 +30,7 @@ import { resetKeybindingsStoreForTests } from "../../stores/keybindings";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { resetPrefsStoreForTests } from "../../stores/prefs";
 import { AppShell } from "../AppShell";
+import { findShellLandmark } from "../appShellTestUtils";
 import { paletteStore } from "../palette/paletteController";
 import { MOBILE_QUERY, resetMobileViewportForTests } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
@@ -99,7 +100,7 @@ beforeAll(async () => {
   await act(async () => {
     render(<AppShell client={new FakeClient("ready")} />);
   });
-  await screen.findByText("No session open", undefined, { timeout: 10_000 });
+  await findShellLandmark("welcome", { timeout: 10_000 });
   cleanup();
   resetWorkspaceStoreForTests();
 });
@@ -378,7 +379,7 @@ test("mobile: no listeners installed, no chips on a touch viewport", async () =>
   const addListener = vi.spyOn(window, "addEventListener");
   window.history.pushState({}, "", "/");
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open", undefined, { timeout: 10_000 });
+  await findShellLandmark("welcome", { timeout: 10_000 });
 
   // The component never mounted: nothing subscribed to key/keyup/blur.
   const watchedTypes = new Set(addListener.mock.calls.map(([type]) => type));

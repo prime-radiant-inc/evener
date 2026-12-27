@@ -19,6 +19,7 @@ import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { AppShell } from "./AppShell";
 import {
   EMPTY_NAV_RESPONSE,
+  findShellLandmark,
   installLocationForRoute,
   LIVE_CYCLE_A,
   LIVE_CYCLE_B,
@@ -52,7 +53,7 @@ beforeAll(async () => {
   // Then render each pane once, for the React.lazy half of the cost - see
   // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
   // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
+  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
   await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
   await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
   await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
@@ -335,7 +336,7 @@ test("live-next with an unloaded live section re-requests page zero when the man
   const user = userEvent.setup();
   render(<AppShell client={client} />);
   // The initial hydration read failed: no live rows, nothing focused.
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   expect(rail().queryByText("Live A")).toBeNull();
   const unloadedReads = liveReads;
 
@@ -388,7 +389,7 @@ test("live chord does not demand a page once a settled live page owns completion
 
   const user = userEvent.setup();
   render(<AppShell client={client} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   await waitFor(() => {
     const page = [...navigationStore.getState().resources.values()].find(
       (resource) => resource.key.kind === "section" && resource.key.section === "live",

@@ -32,6 +32,7 @@ import { TranscriptRenderProvider } from "../transcriptDisplay/renderContext";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
 import {
+  findShellLandmark,
   installFailedLocation,
   installLocation,
   installLocationForRoute,
@@ -92,7 +93,7 @@ beforeAll(async () => {
   // Then render each pane once, for the React.lazy half of the cost - see
   // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
   // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
+  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
   await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
   await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
   await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
@@ -855,7 +856,7 @@ test("kata 9r5y: a reload at the welcome route over a saved layout restores the 
   expect(workspaceStore.getState().panes.some((pane) => pane.type === "welcome")).toBe(false);
   expect(workspaceStore.getState().panes.some((pane) => pane.type === "session")).toBe(true);
   expect(workspaceStore.getState().panes.some((pane) => pane.type === "doc")).toBe(true);
-  expect(screen.queryByText("No session open")).toBeNull();
+  expect(emptyStateReasons(document.body)).not.toContain("no-session");
 });
 
 test("Back from an attention target restores the saved conversation the welcome route left in place", async () => {
@@ -949,12 +950,12 @@ test("clicking Go home from NotFound returns to the welcome pane", async () => {
   window.history.pushState({}, "", "/not/a/real/route");
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("Page not found");
+  await findShellLandmark("not-found");
 
   await user.click(screen.getByRole("button", { name: "Go home" }));
 
   expect(window.location.pathname).toBe("/");
-  expect(await screen.findByText("No session open")).toBeTruthy();
+  expect(await findShellLandmark("welcome")).toBeTruthy();
 });
 
 test("navigating from one session deep link to another, post-mount, opens the new one", async () => {
@@ -1388,7 +1389,7 @@ test("Welcome at / preserves existing session panes when no provider is configur
     window.history.pushState({}, "", "/");
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   await act(async () => credentialsStore.getState().fetch());
   expect(window.location.pathname).toBe("/");
   expect(
@@ -1917,7 +1918,7 @@ test.each(["explicit-navigation", "confirmed-deletion"] as const)(
     await act(async () => {
       render(<AppShell client={client} />);
     });
-    await screen.findByText("No session open");
+    await findShellLandmark("welcome");
 
     const sourcePane: OpenPaneRecord = {
       id: "pane_session_source",
@@ -2704,7 +2705,7 @@ test("navigating from a 404 straight to a session deep link opens only that pane
   // link test above, which all mount DockHost on the very first render.
   window.history.pushState({}, "", "/not/a/real/route");
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("Page not found");
+  await findShellLandmark("not-found");
 
   act(() => {
     window.history.pushState({}, "", "/s/local:ref_from_404");
@@ -2727,7 +2728,7 @@ test("a saved welcome layout is replaced by a fresh routed primary, which lands 
   // what used to make this the slowest test in the file.
   window.history.pushState({}, "", "/");
   const { unmount } = render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open");
+  await findShellLandmark("welcome");
   unmount();
   // Asserting the saved layout actually CONTAINS the welcome pane, not
   // merely that the key exists: phase 2's whole subject is a saved welcome
@@ -2758,7 +2759,7 @@ test("a saved welcome layout is replaced by a fresh routed primary, which lands 
   // focused after the replacement.
   expect(workspaceStore.getState().panes.map((p) => p.type)).toEqual(["session"]);
   expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:ref_new_session" });
-  expect(screen.queryByText("No session open")).toBeNull();
+  expect(emptyStateReasons(document.body)).not.toContain("no-session");
 });
 
 test("deep-linking to a nested /s/{ref} opens the top-level owner in main and nested in secondary after tree arrival", async () => {
