@@ -222,6 +222,20 @@ func (rp *ResolvedPolicy) ControlPolicy(mainRepoRoot string, worktreeDirs ...str
 	return out, nil
 }
 
+// WithReadOnlyRoots returns a copy of rp with dirs added to Spawned.ReadRoots
+// (filtered against Masked), leaving all write roots unchanged. It lets a
+// restricted control env — or a workspace-write control env inspecting a path
+// hidden by Bubblewrap's private /tmp or /dev/shm mounts — read a verified
+// Evener-managed worktree outside the main checkout without granting write
+// access to it.
+func (rp ResolvedPolicy) WithReadOnlyRoots(dirs ...string) ResolvedPolicy {
+	if !rp.Enforced() || rp.Mode == ModeReadOnly || len(dirs) == 0 {
+		return rp
+	}
+	rp.Spawned.ReadRoots = filterMasked(dedupeRoots(slices.Concat(rp.Spawned.ReadRoots, dirs)), rp)
+	return rp
+}
+
 // WithSessionScratch returns a copy of rp with dir folded into the file-tool
 // layer's grants: a write root always (every mode's file-tool "temp only"/"+
 // temp" carve-out per docs/internals/sandbox-internals.md IS this grant — without it read-only

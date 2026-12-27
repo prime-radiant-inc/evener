@@ -1064,9 +1064,14 @@ would contain Evener's own state.
 Git runs no hooks here, but the repository's checkout filters do run. When the
 create fails or is cancelled, Evener asks git whether it registered the worktree, and
 its own process removes it again with write access to its parent directory. No
-command runs with that access. Other
-operations get no grant there, so a sandboxed session cannot remove an earlier
-worktree outside its checkout.
+command runs with that access. When retiring a record-backed managed worktree
+outside the checkout under a trusted project worktree directory, Evener likewise
+borrows a scoped control policy over that holder directory solely for the
+descriptor-safe host removal (and, in `restricted` mode or for lanes under
+Bubblewrap's private `/tmp` or `/dev/shm` mounts, a read-only bind of that lane
+alone for git inspection). `read-only` sandboxes, symlinks at the lane or holder,
+and worktrees outside the main checkout and those trusted directories remain
+refused.
 
 In every session, sandboxed or not, evener finds a worktree's registry entry among
 the main repository's `.git/worktrees/` by the `gitdir` that names the worktree, and
@@ -1080,7 +1085,15 @@ session's worktrees:
 
 - It runs only for a worktree a record names, after every check an unsandboxed
   removal makes, and only when the policy lets the session write both the worktree
-  and the registry. `read-only` refuses.
+  and the registry — or, for an Evener-managed worktree outside the main checkout
+  under a trusted project worktree directory, under a temporary scoped control
+  policy over that holder directory used solely for the descriptor-safe host
+  removal (no shell or git subprocess runs with that grant). The one registry-only
+  exception is sweep 3 clearing a prunable Git registration under the legacy
+  records directory after both the lane folder and its sidecar are gone, and only
+  after verifying the registration holds no detached-HEAD commits unreachable from
+  any ref. `read-only` refuses, and paths outside the main checkout and those
+  trusted project directories refuse.
 - It deletes only the one registry entry that names the worktree, and only when the
   worktree's `.git` file names that entry in return.
 - It opens every directory without following links and deletes relative to what it

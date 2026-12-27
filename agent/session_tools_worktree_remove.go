@@ -47,8 +47,12 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 		return WorktreeRemoveResult{}, err
 	}
 	target := rt.path
+	removalControl, doneRemoval := s.worktreeRemovalControl(control, rt.owned.metaDir, target, rt.record)
+	defer doneRemoval()
+	laneRun, doneRead := s.worktreeLaneReadRunner(ctx, run, control, rt.owned.metaDir, target, rt.record)
+	defer doneRead()
 	// Before anything is unlocked, exited or cascaded.
-	if err := requireRemovableLane(run, control, target); err != nil {
+	if err := requireRemovableLane(run, removalControl, target); err != nil {
 		return WorktreeRemoveResult{}, fmt.Errorf("manage_worktree remove: %w", err)
 	}
 
@@ -74,7 +78,7 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	// the merge gate (step 9) protects committed work and force_dirty (step 6)
 	// uncommitted work.
 	branch := rt.record.BranchOrName()
-	if err := guardRemoveDirty(run, rt.record, target, forceDirty); err != nil {
+	if err := guardRemoveDirty(laneRun, rt.record, target, forceDirty); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
 	discardWarning, err := guardUnreferencedCommits(run, "remove", porcelain, target, force)
@@ -101,7 +105,7 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	// Step 8: remove the worktree itself. force_dirty covers only the dirty
 	// check, which runs again here — never locks, which step 3 already resolved
 	// (spec §5 remove step 8).
-	leftoverWarning, err := removeLane(run, control, target, forceDirty)
+	leftoverWarning, err := removeLane(laneRun, removalControl, target, forceDirty)
 	if err != nil {
 		return WorktreeRemoveResult{}, fmt.Errorf("manage_worktree remove: git worktree remove failed: %w", err)
 	}

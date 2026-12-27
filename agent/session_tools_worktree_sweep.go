@@ -54,7 +54,7 @@ func (s *Session) worktreeSweep(ctx context.Context, orphanedDelegateDays float6
 		Unlocked: unlocked1,
 	}
 
-	ran, skipReason, err := pruneGitRegistry(run, control, owned)
+	ran, skipReason, err := s.pruneGitRegistry(run, control, owned)
 	if err != nil {
 		return WorktreeSweepResult{}, err
 	}
@@ -282,7 +282,14 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 		}
 		// Before any lock is released and before prepareDispose closes a
 		// delegate for good.
-		if err := requireRemovableLane(run, control, e.Path); err != nil {
+		removalControl, doneRemoval := s.worktreeRemovalControl(control, metaDir, e.Path, sc)
+		laneRun, doneRead := s.worktreeLaneReadRunner(ctx, run, control, metaDir, e.Path, sc)
+		doneLane := func() {
+			doneRead()
+			doneRemoval()
+		}
+		if err := requireRemovableLane(run, removalControl, e.Path); err != nil {
+			doneLane()
 			skipped = append(skipped, WorktreeSweepEntry{Name: e.Name, Path: e.Path, Reason: err.Error()})
 			continue
 		}
@@ -290,10 +297,12 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 		if orphanMark.DelegateID != "" {
 			released, relErr := s.releaseOrphanedDelegateMarker(control, e.Path, orphanMark, orphanBasis, policy.reclaimOrphanedDelegates)
 			if relErr != nil {
+				doneLane()
 				skipped = append(skipped, WorktreeSweepEntry{Name: e.Name, Path: e.Path, Reason: "releasing orphaned delegate marker: " + relErr.Error()})
 				continue
 			}
 			if !released {
+				doneLane()
 				skipped = append(skipped, WorktreeSweepEntry{Name: e.Name, Path: e.Path, Reason: "lock changed since listing"})
 				continue
 			}
@@ -301,12 +310,13 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 		}
 		if policy.grace > 0 {
 			if age, ageErr := worktree.SidecarAge(metaDir, e.Name); ageErr == nil && age < policy.grace {
+				doneLane()
 				skipped = append(skipped, WorktreeSweepEntry{Name: e.Name, Path: e.Path, Reason: "in-grace"})
 				continue
 			}
 		}
 
-		disposable, headSHA, reasonTag, dErr := policy.disposableAt(run, e.Path, sc)
+		disposable, headSHA, reasonTag, dErr := policy.disposableAt(laneRun, e.Path, sc)
 		if dErr == nil && disposable {
 			ok, reason, bErr := judgeLaneBranch(run, sc.BranchOrName(), headSHA, sc.BaseSHA, sc.MergeTarget, policy.disposableBranch)
 			if bErr != nil || !ok {
@@ -318,6 +328,7 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 		// lane stays, visible to the merge and force paths that were the only
 		// cleanup before, and to a later sweep once its work lands.
 		if dErr != nil || !disposable {
+			doneLane()
 			if orphanReleased {
 				unlocked = append(unlocked, WorktreeSweepEntry{Name: e.Name, Path: e.Path, Reason: reasonTag})
 				continue
@@ -351,15 +362,18 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 		if staleOwnMarker {
 			released, relErr := s.releaseStrandedOwnMarker(control, e.Path)
 			if relErr != nil {
+				doneLane()
 				skipped = append(skipped, WorktreeSweepEntry{Name: e.Name, Path: e.Path, Reason: "releasing stranded own marker: " + relErr.Error()})
 				continue
 			}
 			if !released {
+				doneLane()
 				skipped = append(skipped, WorktreeSweepEntry{Name: e.Name, Path: e.Path, Reason: "lock changed since listing"})
 				continue
 			}
 		}
-		warning, cErr := s.collectLane(run, control, metaDir, e.Name, sc.BranchOrName(), e.Path, true, policy)
+		warning, cErr := s.collectLane(laneRun, removalControl, metaDir, e.Name, sc.BranchOrName(), e.Path, true, policy)
+		doneLane()
 		if cErr != nil {
 			// The release was made for a removal that did not happen. Put the
 			// marker back so a lane this pass could not collect is exactly as
@@ -855,7 +869,7 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 // still on disk, where only its .git file is missing or damaged, or out of reach,
 // or a prunable entry's detached HEAD holds commits nothing else does. A sandboxed
 // session removes each prunable entry itself, for removeLane's reason.
-func pruneGitRegistry(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, owned managedWorktrees) (ran bool, skipReason string, err error) {
+func (s *Session) pruneGitRegistry(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, owned managedWorktrees) (ran bool, skipReason string, err error) {
 	out, err := run("worktree", "list", "--porcelain")
 	if err != nil {
 		// Named for this pass: the sweep op reads the listing twice (pass 1 and
@@ -896,7 +910,20 @@ func pruneGitRegistry(run worktree.GitRunner, control *execenv.LocalExecutionEnv
 	if sandboxed(control) {
 		var stuck []string
 		for _, path := range prunable {
-			if err := control.RemoveWorktree(path, func(string) error { return errors.New("the worktree is back") }); err != nil {
+			var (
+				removalControl *execenv.LocalExecutionEnvironment
+				doneRemoval    func()
+			)
+			if _, record, _ := owned.lookup(path); record != nil {
+				removalControl, doneRemoval = s.worktreeRemovalControl(control, owned.metaDir, path, *record)
+			} else if isUnderManagedDir(canonicalOrClean(path), owned.recordsDir) {
+				removalControl, doneRemoval = s.worktreeRemovalControlForHolder(control, path, owned.recordsDir)
+			} else {
+				removalControl, doneRemoval = control, func() {}
+			}
+			err := removalControl.RemoveWorktree(path, func(string) error { return errors.New("the worktree is back") })
+			doneRemoval()
+			if err != nil {
 				stuck = append(stuck, fmt.Sprintf("cannot remove the registry entry of %s: %v", path, err))
 			}
 		}

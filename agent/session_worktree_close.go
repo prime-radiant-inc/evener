@@ -157,7 +157,9 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 	if locked {
 		st = worktree.ClassifyReason(reason, s.id, lane.delegateID)
 	}
-	collectible, evalErr := laneAutoCollectible(run, lanePath, lane.branch, sc.BaseSHA, sc.MergeTarget)
+	laneRun, doneRead := s.worktreeLaneReadRunner(ctx, run, controlEnv, metaDir, lanePath, sc)
+	defer doneRead()
+	collectible, evalErr := laneAutoCollectible(laneRun, lanePath, lane.branch, sc.BaseSHA, sc.MergeTarget)
 	if evalErr != nil || !collectible {
 		if !s.unlockLaneIfOwn(run, worktree.EvDisposeChanged, st, lanePath, metaDir, lane.delegateID) {
 			return "", false
@@ -166,17 +168,19 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 			return lane.delegateID + " at " + lanePath + " (state unverifiable)", true
 		}
 		dirty := "dirty unknown"
-		if clean, _, cleanErr := worktree.CleanTree(run, lanePath); cleanErr == nil {
+		if clean, _, cleanErr := worktree.CleanTree(laneRun, lanePath); cleanErr == nil {
 			dirty = fmt.Sprintf("dirty=%t", !clean)
 		}
 		ahead := "ahead unknown"
-		if count, _, ok := laneAheadCount(run, lanePath, sc.BaseSHA, lane.branch); ok {
+		if count, _, ok := laneAheadCount(laneRun, lanePath, sc.BaseSHA, lane.branch); ok {
 			ahead = fmt.Sprintf("%d ahead", count)
 		}
 		return fmt.Sprintf("%s at %s (branch %s, %s, %s)", lane.delegateID, lanePath, lane.branch, ahead, dirty), true
 	}
 
-	if err := requireRemovableLane(run, controlEnv, lanePath); err != nil {
+	removalControl, doneRemoval := s.worktreeRemovalControl(controlEnv, metaDir, lanePath, sc)
+	defer doneRemoval()
+	if err := requireRemovableLane(run, removalControl, lanePath); err != nil {
 		if !s.unlockLaneIfOwn(run, worktree.EvDisposeChanged, st, lanePath, metaDir, lane.delegateID) {
 			return "", false
 		}
@@ -189,7 +193,7 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 		return lane.delegateID + " at " + lanePath + " (resumability closure failed; retained intact)", true
 	}
 	s.delegateController.emitDelegateUpdates(plans)
-	outcome, cleanupNote := s.disposeUnchangedLaneMechanics(run, controlEnv, st, lane, metaDir, downgradeUnlockKeep, false)
+	outcome, cleanupNote := s.disposeUnchangedLaneMechanics(laneRun, removalControl, st, lane, metaDir, downgradeUnlockKeep, false)
 	if outcome == laneKept {
 		return cleanupNote + " (resumability closed; retained residue)", true
 	}
