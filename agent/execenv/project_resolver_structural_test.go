@@ -63,7 +63,7 @@ func TestLocalStructuralMainRoot(t *testing.T) {
 			}
 			wantRoot := ""
 			if tc.wantRootDir {
-				wantRoot = dir
+				wantRoot = evalSym(t, dir)
 			}
 			if root != wantRoot {
 				t.Errorf("root = %q, want %q", root, wantRoot)
