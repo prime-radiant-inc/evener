@@ -360,19 +360,15 @@ frontend tooling, outside Evener.
 
 ### `ROOT_FULL=1 make test`
 
-The default non-fuzz surface: the whole root suite except the hub's
-runner-bound integration tests, every non-root module, and the frontend.
-`ROOT_FULL=1` removes root's ordinary `-short` mode while retaining the
-non-fuzz `Test`/`Example` name filter and the explicit fuzz-owned exclusions.
-The hub integration tests are the one deliberate exception: the gate skips the
-members of `GATE_HUB_INTEGRATION_RUN`, and `make test-hub-integration` runs
-them outside the timing ratchet.
+Run the deterministic tests with short mode off for the root module.
+The other Go modules keep `-short`. The root keeps the `Test`/`Example`
+filter and the fuzz exclusions. The runner also skips the hub tests in
+`GATE_HUB_INTEGRATION_RUN`. Run those with `make test-hub-integration`
+outside the timing check.
 
-Run it locally pre-merge and post-merge; `make merge-approval-gate` runs it as
-its third phase and `make test-hub-integration` after the timing check. The
-required CI equivalents are `ROOT_FULL=1 WEB=0 make test` plus the
-`hub-integration` job, because the web job owns `make test-web` and the
-deterministic Go jobs must not duplicate it.
+The [merge gate](#post-merge-gate) runs `ROOT_FULL=1 make test` fourth.
+It includes the frontend by default. CI sets `WEB=0` for the Go tests
+and runs `make test-web` and the hub integration tests in separate jobs.
 
 Requirements are the same as `make test`. `ROOT_FULL=1` enables no provider and
 no fuzz search. Any root or module failure is nonzero, and live tests stay
@@ -561,31 +557,33 @@ them.
 
 ## Post-Merge Gate
 
-Run the canonical local gate from the repository root:
+Run `make merge-approval-gate` from the repository root. The recipe in
+`make/testing.mk` starts each step only after the previous one succeeds.
+Use the command's exit status as the verdict. If it fails, start with
+the first failed step.
 
-~~~sh
-make merge-approval-gate
-~~~
+1. `make lint` checks the tree, including [generated files](linting.md#why-lint-generated-runs-make-generate).
+2. `make build` builds Evener.
+3. `make docs-check` builds the public site and tests the publisher.
+   Have Playwright Chromium available for these checks.
+4. `ROOT_FULL=1 EVENER_GATE_TIMING_TSV="$tsv" make test` records timings
+   during the [full root run](#root_full1-make-test).
+5. `scripts/gate/test-timing-budget.sh --check --measured "$tsv"`
+   compares those measurements without rerunning the tests.
+6. `make test-hub-integration` runs the hub tests excluded from step 4.
+7. `make test-api-package` qualifies the API package.
 
-For diagnosis and evidence, that target expands serially to:
+The recipe creates a temporary file for `$tsv` and removes it on exit.
+To inspect the rows, repeat steps 4 and 5 with `tsv` set to a fresh
+writable file path. A broken measurement fails the check. With a
+baseline and a nonempty `CI`, a failing package or named test verdict
+also stops the gate. Otherwise those overruns only warn. Unnamed tests
+over the flat limit always warn.
 
-~~~sh
-make lint
-make build
-ROOT_FULL=1 make test
-~~~
-
-Live/e2e tests police their own requirements: the cmd/evener-hub `TestE2E_*`
-family calls `internal/e2ecap`'s `RequireLoopbackBind`/`RequireProcessInspect`,
-which probe the capability at test time and `t.Skip` with the probe's reason when
-the host lacks it. On an unrestricted host nothing skips; on a sandboxed host the
-infeasible tests skip individually instead of failing into a denied bind.
-
-`ROOT_FULL=1` removes root's ordinary `-short` mode while retaining the non-fuzz
-`Test`/`Example` name filter. The runner excludes the rapid
-sequence and schema tests; their deterministic replay, and all other fuzz coverage, is
-owned and run by `make fuzz`. Ordinary `make test` keeps the root wave in short
-mode unless `ROOT_FULL=1` is set.
+Check skips before claiming coverage. Hub tests that require a loopback
+bind or process inspection can skip if an `internal/e2ecap` probe fails.
+Live provider tests require their own opt-ins. Run fuzz search, race
+tests, and the web app's Playwright smoke suite separately.
 
 The gate scripts pass `-count=1` deliberately (`scripts/gate/run-module-tests.sh`
 behind `make test`, plus the timing, fuzz and coverage scripts): a gate's evidence
@@ -755,15 +753,23 @@ application still owns. A failed or interrupted run retains the directory and
 prints its path so the evidence remains. Standard reusable caches outside the
 owned roots are audited separately rather than claimed as temporary cleanup.
 
-That per-run directory lives in RAM when the host offers it: the runner mints it
-under `/dev/shm` when that is a writable directory with at least
-`GATE_SCRATCH_MIN_KB` (default 2GiB) free, and under the ambient `TMPDIR`
-otherwise (scripts/lib/gate-scratch-root.sh). On a disk every `t.TempDir`, SQLite
-fixture and atomic write pays real fsync latency. macOS has no `/dev/shm` and
-stays on disk. Two consequences for test authors: a failed run's retained logs
-occupy RAM until you delete them or reboot, and a test must not assume `TMPDIR`
-is under `/tmp`: a fixture that needs a `/tmp` path creates one explicitly
-(`tmpMainCheckout` in agent/sandbox). The agent sandbox's minimal `--dev`
+The runner prefers `/dev/shm` to spare temporary SQLite fixtures and
+atomic writes the cost of disk syncs. It must be writable, run an
+executable probe, and have at least `GATE_SCRATCH_MIN_KB` free (default
+2 GiB). Otherwise `scripts/lib/gate-scratch-root.sh` falls back to
+`TMPDIR` or, if empty, `/tmp`. A `noexec` fallback fails the run. Check
+`go env GOTMPDIR` too. If set, Go builds and runs test binaries there,
+so the runner checks that directory separately.
+
+`scratch_dir` in `scripts/lib/scratch-lib.sh` resolves both the parent
+and the new directory with `pwd -P`. A trailing slash on `TMPDIR` or a
+symlink such as macOS's `/var` should leave every stream with the same
+physical spelling of the root. When changing this code, run the module
+runner with a trailing slash and check the paths its children receive.
+Retained logs on tmpfs occupy memory until you remove them or reboot.
+
+A fixture that needs a path under `/tmp` creates one explicitly (see
+`tmpMainCheckout` in `agent/sandbox`). The agent sandbox's minimal `--dev`
 replaces `/dev`, so it re-binds read roots under `/dev/shm` afterwards and masks
 secrets there, the same way it treats `/tmp`; sandbox tests behave the same with
 `TMPDIR` on disk or on `/dev/shm`. `XDG_RUNTIME_DIR` is not a usable alternative:
@@ -2064,7 +2070,7 @@ $dev proof  -pkg agent -before before.cov -after after.cov -mutations mutations.
 | `make api-package-preflight` | Ensure the appwire-client/typescript dependency install is present and healthy before the qualification runner starts. | node_modules carries every dependency package-lock.json declares (optional entries aside), including the pinned tsc and the ws the qualification runner imports, or is repaired with npm ci. | Setup prerequisite for test-api-package. | Node 22+; never runs npm ci through a symlinked node_modules. | node_modules is missing and npm ci fails, is a mismatched symlink, or is newer than the lockfile yet incomplete — lacking a working tsc, the ws, or any other declared dependency; on a real install the message names `cd appwire-client/typescript && npm ci`, and on a symlinked one it names the shared install instead. |
 | `make test-api-package` | The independently consumable AppWire package qualification gate. | A packed package installs outside the checkout, exposes ESM and CommonJS runtime/type entry points, and executes its shipped read-only example against a scripted local WebSocket server. | Package CI; local pre-merge when protocol sources change. | Node 22+ and the protocol package's installed development dependencies (installed by api-package-preflight); qualification makes no external network requests. | Build, pack, outside-checkout install, runtime import/require, declaration checking, example protocol exchange or output validation fails. |
 | `make test` | The default local test gate: Go modules (short mode) plus the frontend, run concurrently. | Root short-mode tests, other module tests, and frontend typecheck/Vitest/Biome all pass. | Local quick check; included by the merge gate. | Scripted/fake external boundaries for default tests; runs ZERO fuzz-family tests, even at reduced depth. WEB=0 skips the frontend stream. TEST_SCOPE picks the Go modules: all (default), root (the root module alone), agent (the agent module alone) or nonroot (every module but the root one). TEST_ROOT_PART (root scope only) splits the root module: all (default), hub-k/m (part k of m of cmd/evener-hub's shards), cli (cmd/evener), repo (the repository's own test package), index (internal/transcriptindex), internal (the other packages under internal/), or rest (every other root package). TEST_AGENT_PART splits the agent module: all (default), k/m (part k of m of the agent package's equally weighted shards; agent scope), or subpackages (its other packages; agent or nonroot scope). CI runs each part on its own runner. | Any module, frontend stream, or setup failure is nonzero. |
-| `make merge-approval-gate` | The canonical serial post-merge gate: lint, build, full tests, and package qualification. | make lint, make build, ROOT_FULL=1 make test, the timing budget checked against the rows that same test run produced, make test-hub-integration and make test-api-package all pass, in that order. | Local pre-merge/post-merge; CI keeps equivalent checks in separate named jobs. | Does not run fuzz search, race testing, provider calls, or browser E2E smoke tests; those have separate owners. The timing check reads the gate's own run (EVENER_GATE_TIMING_TSV), so no test executes twice; it is strict where the ratchet's own policy is (CI) and warn-only on a local run; a named per-test ceiling breach is nonzero there, while an unnamed test over the flat ceiling only warns (#4601). | The first failing phase stops the gate and returns nonzero; do not infer a verdict from partial logs. |
+| `make merge-approval-gate` | Run the seven local merge checks in order. | make lint, make build, make docs-check, ROOT_FULL=1 make test, the timing check on that run, make test-hub-integration, and make test-api-package pass in sequence. | Local pre-merge and post-merge. CI splits the work across jobs. | The tools for each step, including Chromium for docs-check. Run fuzz search, race tests, live provider checks, and test-web-browser separately. | The first failed step stops the gate. With a baseline and nonempty CI, the timing check enforces package and named test limits. Unnamed tests over the flat limit only warn. Broken measurements fail even on a local run. |
 | `make test-race` | The permanent -race gate across every non-fuzz module. | Data races in the non-fuzz modules surface; frontend is intentionally not duplicated. | Required CI; local diagnostic. | A race-capable Go toolchain and more CPU/memory; WEB=0, AGENT_SHARDS=0 (unless RACE_AGENT_PART splits it) and AGENT_PARALLEL=6 to cap test concurrency under -race's ~10x slowdown, while cmd/evener-hub and cmd/evener stay sharded (12 hub shards, no cost survey: under -race the survey costs as much as the run), and transcriptindex runs as two equal-count shard parts. RACE_SCOPE defaults to all; CI uses the root, agent and nonagent scopes, the first two in parts, each on its own runner. The agent and nonagent scopes derive from GO_MODULES; nonroot remains the local aggregate. RACE_ROOT_PART (root scope only) splits the root module as make test's TEST_ROOT_PART does, and RACE_AGENT_PART the agent module as TEST_AGENT_PART does, except that all (the default) runs it as one unsharded go test. | Any race report, test failure, or setup failure is nonzero. |
 | `make vet` | go vet across every non-fuzz workspace module. | go vet diagnostics for every module, independent of the tagged lint floors. | Required CI; local diagnostic. | Deterministic Go analysis; no provider calls. | Any module's vet failure is nonzero. |
 | `make test-timing-budget` | Ratchet per-package test CPU time, with a wall-time backstop, against testing-budget.json. | A timing regression does not silently erode the suite's runtime wins — fail at 1.5x the checked-in CPU budget, warn at 1.1x, fail at 2.5x the wall budget (a package slowed by waiting), plus a per-test ceiling: a test named in the map is compared strictly against its ceiling (a breach is nonzero under CHECK=1 in a CI-shaped environment), while a test named nowhere keeps the flat perTestCeilingSeconds and is warn-only in every mode, CHECK=1 included, so the unnamed backlog cannot red the gate (#4601). The checked-in budget carries the package-cpu-seconds metric marker, so per-package ratios are enforced; the frontend "web" row, which has no CPU measurement, keeps 1.5x/1.1x of its wall budget. A budget file without the marker downgrades every ratio failure to a warning. | Local/on-demand. merge-approval-gate runs the check through --measured over the rows its own ROOT_FULL=1 make test run captured, so enforcing the budget no longer needs a second full test run (issue #144); invoked bare it still measures by running the suite itself. CHECK=1 enforces the ratios; bare invocation only measures and prints them, except for a broken measurement, which is nonzero either way. | Deterministic; no provider calls. Reuses gate-surface-lib.sh, so it measures the same surface ROOT_FULL=1 make test proves. | A broken measurement — go list or go test exiting nonzero, a go list package with no terminal event in the stream, or a Go package that ran tests with no CPU row — is nonzero in every mode, and --bless refuses it. A narrowed bless refreshes the packages it measured and preserves the rest of the file instead of deleting entries it did not measure; a full rebaseline also drops entries go list no longer reports. Under CHECK=1 in a CI-shaped environment a Go package over 1.5x its CPU budget or 2.5x its wall budget is nonzero once the budget file carries the CPU metric marker; while the marker is absent those ratios warn, the "web" row among them. A named per-test ceiling breach is nonzero under CHECK=1; a test named nowhere that is over the flat ceiling is reported but nonzero in no mode. A missing budget file, or one whose packages and wallPackages maps are both empty, always exits zero; a malformed budget file (a top-level value that is not an object, invalid JSON, a packages or wallPackages value that is present but not an object, a package budget value that is not a finite number, a perTestCeilingSeconds that is present but not a finite number, a perTestCeiling that is present but not an object, or a per-test ceiling that is not a finite, float-convertible number including an integer too large to convert) is a broken config and is nonzero in every mode, naming the file and the entry (#4609, #4614, #4618, #4622, #4629). |

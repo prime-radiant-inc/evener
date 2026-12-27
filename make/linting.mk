@@ -5,9 +5,9 @@
 # when gitleaks is not installed (required in CI).
 ## Run gitleaks over the whole working tree using the committed
 ## .gitleaks.toml ruleset.
-## proves: No secret matches the committed gitleaks ruleset anywhere in the
-##   working tree.
-## trigger: Required CI (via make lint); local pre-merge.
+## proves: When installed, gitleaks reports no matches outside the
+##   allowlist in the files it scans, including fuzz seeds.
+## trigger: Required CI in lint-repository and local make lint.
 ## requires: gitleaks. Local absence warns and returns zero; CI sets
 ##   EVENER_GITLEAKS_REQUIRED=1.
 ## fails-when: A finding, or a required-tool absence under
@@ -236,42 +236,17 @@ lint-gofmt:
 lint-goimports:
 	$(call run_quiet_lint,scripts/gate/goimports-check.sh all)
 
-# lint-generated fails if any committed generated output is stale: the appwire
-# catalog or a make/*.mk annotation changed without the outputs being
-# regenerated.
-#
-# It invokes the `generate` target rather than carrying its own copy of the
-# generate commands. That is the whole point: a diff list wider than what the
-# recipe actually regenerates is a gate that reports green forever while
-# checking nothing — the lint-fuzz-registry failure mode this repo was already
-# bitten by once. The && chain also means a generator that FAILS fails this
-# gate; it must never fall through to a clean diff over outputs nothing
-# rewrote.
-#
-# The diff is against HEAD, not the index. A bare `git diff` compares the
-# working tree to the INDEX, so `git add`ing a regeneration without committing
-# it made the gate pass while the COMMITTED output was still stale — the gate
-# reporting green over exactly the content it claims to check (ruling R26).
-#
-# Naming HEAD is strictly stricter, never looser: an uncommitted regeneration
-# still fails, and staging no longer silences it. That is the intended cost.
-# The unit this gate wants is one commit carrying both the changed annotation
-# and its regenerated doc, which is why the message says "and commit".
-# `git diff` does not report an untracked path, so the recipe first requires
-# every expected output to remain tracked. Otherwise deleting an output from
-# HEAD and letting the generator recreate it would make the gate pass. The
-# output list is bound once so the trackedness and content checks cannot drift.
-## Fail if any committed generated output is stale: the two AppWire outputs,
-## the six docs/developing-evener/ target tables and the configuration knob
-## table.
-## proves: docs/appwire-protocol.md, the generated TypeScript protocol
-##   types, the marked target-table regions in docs/developing-evener/'s
-##   six family docs, and docs/developing-evener/config-knobs.md all match
-##   what `make generate` produces right now.
-## trigger: Required CI (via make lint); local pre-merge.
-## requires: None beyond the Go toolchain.
-## fails-when: `make generate` exits nonzero, an expected output is no longer
-##   tracked, or regenerated output differs from what is committed.
+# Keep one generator list in make/repo.mk. Stop on generation failure.
+# Compare with HEAD so staging stale-output repairs cannot silence the check.
+# Check pathspecs first because git diff ignores untracked files.
+## Regenerate files and check the listed outputs against HEAD.
+## proves: The AppWire reference, TypeScript and Swift bindings, Swift test
+##   data, TypeScript reasoning efforts, six Make target guides, and
+##   configuration reference match HEAD at the tracked paths.
+## trigger: Required CI in lint-repository and local make lint.
+## requires: Go and a Git checkout with a commit.
+## fails-when: Generation fails, a listed path matches no tracked files,
+##   or a tracked file under those paths differs from HEAD.
 lint-generated:
 	$(call run_quiet_lint,$(MAKE) generate && { outputs='docs/appwire-protocol.md appwire-client/typescript/types.gen.ts ios/Packages/EvenerKit/Sources/AppWireTypes/Generated ios/Packages/EvenerKit/Tests/AppWireTypesTests/Generated ios/Packages/EvenerKit/Tests/AppWireTypesTests/Fixtures/conformance.json appwire-client/typescript/reasoningEffort.gen.ts docs/developing-evener/README.md docs/developing-evener/building.md docs/developing-evener/testing.md docs/developing-evener/linting.md docs/developing-evener/fuzzing.md docs/developing-evener/coverage.md docs/developing-evener/config-knobs.md'; git ls-files --error-unmatch -- $$outputs >/dev/null && git diff --exit-code HEAD -- $$outputs || { echo "the paths above are untracked or differ from HEAD. make generate has already run; the fix is to commit that diff - it is either a regenerated table or a hand-written edit inside one of these files."; exit 1; }; })
 
@@ -336,18 +311,15 @@ lint-package-imports:
 # hand; #6075 was that case. The recipe downloads the workspace's build list
 # first because the consumer probe runs with GOPROXY=off and can only judge
 # versions in the module cache.
-## Prove each workspace module's go.mod is a complete statement of what its
-## own packages need, from a consumer outside the workspace.
-## proves: A scratch consumer whose go.mod requires just one workspace module
-##   (plus directory replaces for its siblings) resolves every import that
-##   module's own packages use with GOPROXY=off, so a missing requirement is
-##   reported instead of hidden by the workspace.
-## trigger: Required CI (via make lint and the lint-repository lane); local
-##   pre-merge. About 12s warm.
-## requires: The workspace's module cache; the recipe downloads its build list
-##   first.
-## fails-when: scripts/gate/go-module-consumer-check.sh exits nonzero: a module
-##   is missing a requirement, or the consumer probe cannot judge it.
+## Check each module from a consumer outside the workspace.
+## proves: A scratch consumer requiring one workspace module resolves its
+##   packages with go list -deps, GOWORK=off, and GOPROXY=off. The probe
+##   excludes test-only imports.
+## trigger: Required CI in lint-repository and local make lint.
+## requires: Go and jq. The recipe runs go mod download all before the
+##   offline probe.
+## fails-when: The download or probe fails. The script reports missing
+##   requirements separately from consumer setup errors.
 lint-go-module-consumer:
 	$(call run_quiet_lint,go mod download all && scripts/gate/go-module-consumer-check.sh)
 

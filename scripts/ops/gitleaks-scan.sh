@@ -3,12 +3,12 @@
 # gitleaks-scan.sh — repo-wide, unpushed or corpus-scoped secret scan with gitleaks.
 #
 # Usage:
-#   scripts/gitleaks-scan.sh repo      # whole working tree (make secret-scan)
-#   scripts/gitleaks-scan.sh changed   # only what a push could publish (make lint-changed)
-#   scripts/gitleaks-scan.sh corpus    # only the fuzz seed corpora (make fuzz-corpus-scan)
+#   scripts/ops/gitleaks-scan.sh repo      # working tree (make secret-scan)
+#   scripts/ops/gitleaks-scan.sh changed   # additions since the merge base (make lint-changed)
+#   scripts/ops/gitleaks-scan.sh corpus    # testdata/fuzz and fuzz/corpus directories
 #
-# All use the committed .gitleaks.toml ruleset — the same engine the harvester's
-# write-time barrier shells out to, so the writer and the repo gate cannot drift.
+# All three modes pass the repository's .gitleaks.toml to gitleaks.
+# The harvester runs a separate check after writing seeds.
 #
 # If gitleaks is not installed the scan is SKIPPED with a warning and a zero exit
 # for local runs. Set EVENER_GITLEAKS_REQUIRED=1 for gates that require the tool.
